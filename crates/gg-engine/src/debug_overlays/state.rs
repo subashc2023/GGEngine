@@ -3,7 +3,6 @@
 use gg_api::{OverlayGroup, Overlays, Pass, ViewMode};
 use gg_renderer::Channel;
 use serde::{Deserialize, Serialize};
-use tracing::warn;
 
 use crate::Context;
 
@@ -422,7 +421,11 @@ pub(crate) fn start(cx: &mut Context, flag: Option<&[String]>) {
                 .collect(),
             ..Kept::default()
         },
-        None => read_kept(cx),
+        None => {
+            let named = ["the debug overlays", "no overlay is on"];
+            let read = |text: &str| ron::from_str(text).map_err(|error| error.to_string());
+            cx.kept(KEPT, named, read).unwrap_or_default()
+        }
     };
     let state = &mut cx.dev.overlays;
     for name in &kept.on {
@@ -443,27 +446,7 @@ pub(crate) fn keep(cx: &mut Context) {
     }
     let pretty = ron::ser::PrettyConfig::default();
     let text = ron::ser::to_string_pretty(&cx.dev.overlays.kept(), pretty).expect("RON");
-    if let Err(error) = cx.save_state(KEPT, text.as_bytes()) {
-        warn!(code = error.code(), "{error:#}");
-    }
-}
-
-fn read_kept(cx: &Context) -> Kept {
-    let read = cx.read_state(KEPT).and_then(|bytes| {
-        let Some(bytes) = bytes else {
-            return Ok(Kept::default());
-        };
-        let text = std::str::from_utf8(&bytes).map_err(|e| e.to_string());
-        let kept = text.and_then(|text| ron::from_str(text).map_err(|e| e.to_string()));
-        kept.map_err(|problem| {
-            let message = format!("can't read the debug overlays kept in {KEPT}: {problem}");
-            gg_core::Error::new("engine.state", message)
-        })
-    });
-    read.unwrap_or_else(|error| {
-        warn!(code = error.code(), "{error:#}; no overlay is on");
-        Kept::default()
-    })
+    cx.keep_text(KEPT, &text);
 }
 
 /// Whether two overlays' names are the same: in any case, `_` and `-` matching a space.

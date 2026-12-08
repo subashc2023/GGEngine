@@ -18,6 +18,9 @@ pub(crate) struct Args {
     pub(crate) embedded: bool,
     /// The run ends once stdin ends, for example when its supervisor (`gg run`) ends.
     pub(crate) supervised: bool,
+    /// Whether the run opens on its front end's menus, if said
+    /// ([`Opens`](crate::front_end::Opens)).
+    pub(crate) menu: Option<bool>,
     /// A run of the game that hung started this one ([`again`]).
     pub(crate) restarted: bool,
     /// A headless run ticks in real time instead of a tick a frame as fast as it can.
@@ -154,7 +157,7 @@ pub(crate) enum Dump {
 }
 
 /// The run flags a replay refuses, because a replay renders, records and serves nothing.
-const NOT_REPLAYED: [&str; 27] = [
+const NOT_REPLAYED: [&str; 29] = [
     "--record",
     "--restore",
     "--headless",
@@ -170,6 +173,8 @@ const NOT_REPLAYED: [&str; 27] = [
     "--vsync",
     "--max-fps",
     "--render-scale",
+    "--menu",
+    "--no-menu",
     "--no-api",
     "--stopped",
     "--paused",
@@ -214,6 +219,9 @@ Options:
                       embedded run goes at its tool's pace
   --render-scale <S>  Render the view at S of its pixels across and down, 0.25 to 1, upscaled to its
                       size (1)
+  --menu              Open on the game's logos, title and menus, if it has them, as a player's run
+                      does, where it wouldn't: headless, under `gg run` or in the editor
+  --no-menu           Open in the game's start scene, without its menus or the player's settings
   --threads <N>       Run the simulation's jobs on N threads, the main one among them (CPUs less 1)
   --mods <DIR>        Run DIR's mods, not those a windowed run runs from the game's per-user folder
   --package <PATH>    Read the asset root's files from the package at PATH, which `tools/cook`
@@ -316,6 +324,7 @@ fn parse_with(
         headless: false,
         embedded: false,
         supervised: false,
+        menu: None,
         restarted: false,
         real_time: false,
         frames: None,
@@ -528,6 +537,8 @@ fn option(
         "--headless" => parsed.headless = true,
         "--embedded" => parsed.embedded = true,
         "--supervised" => parsed.supervised = true,
+        "--menu" => parsed.menu = Some(true),
+        "--no-menu" => parsed.menu = Some(false),
         "--restarted" => parsed.restarted = true,
         "--real-time" => parsed.real_time = true,
         "--validation" => parsed.validation = true,
@@ -892,13 +903,15 @@ fn conditions(text: &str) -> Option<Conditions> {
     })
 }
 
+/// [`parse`], for tests, refusing unknown arguments.
+#[cfg(test)]
+pub(crate) fn parse_strs(args: &[&str]) -> Result<Option<Args>> {
+    parse_with(args.iter().map(OsString::from), None, true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn parse_strs(args: &[&str]) -> Result<Option<Args>> {
-        parse_with(args.iter().map(OsString::from), None, true)
-    }
 
     /// A game starts again after a hang with the arguments it was given, except its session's,
     /// `--restore` and `--record`. What's left still parses.

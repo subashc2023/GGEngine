@@ -7,10 +7,10 @@ use std::mem;
 use std::ops::Range;
 
 use gg_core::math::{Mat4, Vec2, Vec3};
-use gg_renderer::{Draws, Shaders, Sprite, Viewport};
+use gg_renderer::{Draws, Panel, Shaders, Sprite, Viewport};
 
 use crate::font::Fonts;
-use crate::{Align, TextStyle};
+use crate::{Align, TextEffects, TextStyle};
 
 /// The view's height in canvas units, at any pixel size. Drawings scale with the height. The
 /// width follows the aspect ratio: 1,920 at 16:9.
@@ -19,8 +19,8 @@ pub const CANVAS_HEIGHT: f32 = 1080.0;
 /// This frame's canvas draws until they're handed off.
 ///
 /// It holds the draws, each in canvas units from its anchor; where each anchor's run starts; and
-/// the clip of later draws. It also holds each text's draws, with its first baseline's start in
-/// canvas units from the anchor.
+/// the clip of later draws. It also holds each text's draws, with where its first baseline starts
+/// once the text rests, in canvas units from the anchor.
 #[derive(Default)]
 pub(crate) struct Drawn {
     draws: Draws,
@@ -45,8 +45,11 @@ impl Drawn {
 
     /// Places this frame's draws in the pixels of a view `size`, from its bottom left.
     ///
-    /// Each text then moves less than half a pixel each way, so its first baseline starts on a
+    /// Each text then moves by half a pixel at most each way, so its first baseline starts on a
     /// pixel's corner. Its stems then fall across pixel rows as they would at the view's origin.
+    /// One that's on its way moves by as much as it will at its end, so it never steps from pixel
+    /// to pixel.
+    ///
     /// It then swaps them into `into`. It forgets `into`'s old draws but keeps their memory for the
     /// next frame.
     pub(crate) fn place(&mut self, size: [u32; 2], into: &mut Draws) {
@@ -147,6 +150,14 @@ impl<'a> Canvas<'a> {
         self.drawn.draws.push_sprite(transform, sprite);
     }
 
+    /// Like [`draw_sprite`](Self::draw_sprite) for `panel`, its middle placed by `transform`.
+    ///
+    /// A panel has its own size ([`Panel`]), so an unscaled transform gives it in canvas units.
+    pub fn draw_panel(&mut self, transform: Mat4, panel: &Panel) {
+        self.drawn.anchor(self.anchor, self.clip);
+        self.drawn.draws.push_panel(self.shaders, transform, panel);
+    }
+
     /// Like [`draw_sprite`](Self::draw_sprite) for `text` in `style`, its origin placed by
     /// `transform`.
     ///
@@ -157,24 +168,78 @@ impl<'a> Canvas<'a> {
     ///
     /// If `style.font` is another context's.
     pub fn draw_text(&mut self, transform: Mat4, text: &str, style: &TextStyle) {
-        self.draw_text_start(transform, text, style, text.len());
+        self.draw_text_with(transform, text, style, &TextEffects::default());
     }
 
-    /// Like [`draw_text`](Self::draw_text), drawing only the glyphs of `text`'s first `shown`
-    /// bytes, where the whole text puts them.
-    pub(crate) fn draw_text_start(
+    /// Like [`draw_text`](Self::draw_text), with `effects`: tracking, line height, a fade, an
+    /// outline or a shadow.
+    ///
+    /// # Panics
+    ///
+    /// If `style.font` is another context's.
+    pub fn draw_text_with(
         &mut self,
         transform: Mat4,
         text: &str,
         style: &TextStyle,
+        effects: &TextEffects,
+    ) {
+        self.draw_glyphs(transform, text, style, effects, text.len());
+    }
+
+    /// The size `text` draws at in `style` with `effects`, across then down, in canvas units.
+    ///
+    /// It's the box the text is aligned by, which its outline and shadow reach out of.
+    ///
+    /// # Panics
+    ///
+    /// If `style.font` is another context's.
+    pub fn text_size(&mut self, text: &str, style: &TextStyle, effects: &TextEffects) -> Vec2 {
+        self.fonts.measure_with(text, style, effects)
+    }
+
+    /// [`draw_text_with`](Self::draw_text_with), with only the glyphs of `text`'s first `shown`
+    /// bytes, where the whole text puts them.
+    pub(crate) fn draw_glyphs(
+        &mut self,
+        transform: Mat4,
+        text: &str,
+        style: &TextStyle,
+        effects: &TextEffects,
         shown: usize,
+    ) {
+        self.draw_moving_glyphs(
+            transform,
+            text,
+            style,
+            effects,
+            shown,
+            (transform, style.size),
+        );
+    }
+
+    /// [`draw_glyphs`](Self::draw_glyphs) of a text on its way to `rest`: the transform and the
+    /// size that it'll be drawn by at its end.
+    pub(crate) fn draw_moving_glyphs(
+        &mut self,
+        transform: Mat4,
+        text: &str,
+        style: &TextStyle,
+        effects: &TextEffects,
+        shown: usize,
+        rest: (Mat4, f32),
     ) {
         self.drawn.anchor(self.anchor, self.clip);
         let start = self.drawn.draws.len();
-        let glyphs = (self.fonts).lay_out_start(transform, text, style, 0, shown);
+        let glyphs = (self.fonts).lay_out_with(transform, text, style, 0, shown, effects);
         self.drawn.draws.extend_glyphs(self.shaders, glyphs);
-        let baseline = Vec3::new(0.0, self.fonts.baseline(), 0.0);
-        let baseline = transform.transform_point3(baseline).truncate();
+        // It's as many ems from the origin at any size.
+        let baseline = match rest.1 == style.size {
+            true => self.fonts.baseline(),
+            false => self.fonts.baseline() / style.size * rest.1,
+        };
+        let baseline = (rest.0).transform_point3(Vec3::new(0.0, baseline, 0.0));
+        let baseline = baseline.truncate();
         let glyphs = start..self.drawn.draws.len();
         if !glyphs.is_empty() {
             self.drawn.texts.push((glyphs, baseline));
@@ -314,6 +379,44 @@ mod tests {
         want.extend_glyphs(&mut shaders, glyphs.into_iter());
         want.translate(0..want.len(), moved.extend(0.0));
         assert_eq!(handed, want);
+    }
+
+    /// Text on its way moves by as much as the text it'll be does to have its baseline on whole
+    /// pixels. So it goes the fractions of a pixel it's sent, and ends where that text draws.
+    #[test]
+    fn text_on_its_way_goes_between_pixels() {
+        let mut textures = Textures::default();
+        let mut fonts = Fonts::new(&mut textures);
+        let mut shaders = Shaders::default();
+        let mut drawn = Drawn::default();
+        let style = |size: f32| TextStyle {
+            font: None,
+            size,
+            color: Vec4::ONE,
+            align: [Align::Start, Align::Center],
+        };
+        let at = |x: f32| Mat4::from_translation(Vec3::new(x, -20.7, 0.0));
+        let (anchor, size) = ([Align::Start; 2], [1280, 720]);
+        let placed = from_anchor(anchor, size);
+        let (end, effects) = ((at(10.3), 27.0), TextEffects::default());
+        fonts.lay_out(end.0, "Hi", &style(end.1), 0).for_each(drop);
+        let baseline = Vec3::new(0.0, fonts.baseline(), 0.0);
+        let exact = (placed * end.0).transform_point3(baseline).truncate();
+        let moved = (exact.round() - exact).extend(0.0);
+        for (x, em) in [(10.3, 27.0), (10.4, 27.0), (12.9, 27.0), (10.3, 20.0)] {
+            Canvas::new(&mut drawn, &mut fonts, &mut shaders, anchor, None, None)
+                .draw_moving_glyphs(at(x), "Hi", &style(em), &effects, 2, end);
+            let mut handed = Draws::default();
+            drawn.place(size, &mut handed);
+            let glyphs = fonts.lay_out(at(x), "Hi", &style(em), 0);
+            let glyphs: Vec<_> = glyphs
+                .map(|(t, glyph, id)| (placed * t, glyph, id))
+                .collect();
+            let mut want = Draws::default();
+            want.extend_glyphs(&mut shaders, glyphs.into_iter());
+            want.translate(0..want.len(), moved);
+            assert_eq!(handed, want, "{em} at {x}");
+        }
     }
 
     /// A clip is placed with its draws. One rectangle from two anchors is two clips, each placed

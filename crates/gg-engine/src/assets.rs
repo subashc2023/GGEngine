@@ -243,6 +243,12 @@ impl Assets {
         self.by_name.get(name).copied()
     }
 
+    /// The texture of index `index`, if a name names it and it isn't removed.
+    pub(crate) fn texture_at(&self, index: u32) -> Option<Texture> {
+        let named = self.textures.get(index as usize)?.as_ref()?;
+        (!named.removed).then_some(named.texture)
+    }
+
     /// Like [`texture`](Self::texture), except not a removed one: what a load finds loaded.
     pub(crate) fn live_texture(&self, name: &str) -> Option<Texture> {
         self.texture(name).filter(|&texture| !self.removed(texture))
@@ -473,18 +479,14 @@ impl Assets {
     /// Adds `texture`, the next added, named `name`, from the file `path` names. Both `name` and
     /// `path` name it, except one that names an unremoved texture already.
     pub(crate) fn add_texture(&mut self, texture: Texture, path: Arc<str>, name: Arc<str>) {
-        assert_eq!(
-            texture.index() as usize,
-            self.textures.len(),
-            "textures are named in the order they're added"
-        );
-        self.textures.push(Some(Named {
+        let named = Named {
             texture,
             name: name.clone(),
             path: path.clone(),
             removed: false,
             sheet: None,
-        }));
+        };
+        self.put_texture(texture, Some(named));
         self.alias(texture, name);
         self.alias(texture, path);
     }
@@ -505,12 +507,19 @@ impl Assets {
 
     /// Adds `texture`, the next added, which no text names, such as a font's field.
     pub(crate) fn add_unnamed(&mut self, texture: Texture) {
-        assert_eq!(
-            texture.index() as usize,
-            self.textures.len(),
+        self.put_texture(texture, None);
+    }
+
+    /// Puts `named` at `texture`'s index. Nothing names those before it that aren't here yet:
+    /// frames add textures of their own, such as sand's, with no word to the assets.
+    fn put_texture(&mut self, texture: Texture, named: Option<Named>) {
+        let at = texture.index() as usize;
+        assert!(
+            at >= self.textures.len(),
             "textures are named in the order they're added"
         );
-        self.textures.push(None);
+        self.textures.resize_with(at, || None);
+        self.textures.push(named);
     }
 
     /// Makes `path`, another path to `texture`'s file, name it too, unless `path` names an

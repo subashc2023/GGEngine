@@ -15,6 +15,11 @@ use crate::{Component, Event, Key, MouseButton, Reflect, Transform, World};
 /// back from [`event`](Self::event) for the layer to queue as commands, so ticks apply them and
 /// recordings keep them. [`update`](Self::update) has the window grab or free the cursor.
 ///
+/// A run that opens its [front end](crate::FrontEnd) needs no click, and neither does a gamepad
+/// ([`Context::set_stick_as_mouse`]). The cursor is grabbed whenever the game is played, unless
+/// [`release`](Self::release) let it go. With a front end, Escape pauses instead, and the menus have
+/// the pointer.
+///
 /// ```no_run
 /// # use gg_engine::{Context, CursorGrab, Event, Grab, Layer};
 /// # use std::ops::ControlFlow;
@@ -39,6 +44,8 @@ pub struct CursorGrab {
     grabbed: bool,
     /// Whether a click may grab. While it may not, the cursor stays free.
     allowed: bool,
+    /// Whether the layer let it go, and no click has grabbed it since.
+    released: bool,
 }
 
 impl Default for CursorGrab {
@@ -47,6 +54,7 @@ impl Default for CursorGrab {
         Self {
             grabbed: false,
             allowed: true,
+            released: false,
         }
     }
 }
@@ -62,9 +70,24 @@ pub enum Grab {
     Released,
     /// A mouse button went down or up while the cursor was grabbed.
     Button { button: MouseButton, pressed: bool },
-    /// The mouse moved while the cursor was grabbed: by this much, right and down, in the OS's
-    /// raw units. [`Look::turn`] takes it.
+    /// The mouse moved while the cursor was grabbed, or a stick in its place
+    /// ([`Context::set_stick_as_mouse`]): by this much, right and down, in the OS's raw units, as
+    /// the player's settings scale and flip it. [`Look::turn`] takes it.
     Motion(Vec2),
+}
+
+impl Context {
+    /// The raw motion `x` and `y`, right and down, as the player has the mouse turn the view, or
+    /// the stick that stands in for it ([`PlayerSettings`](crate::PlayerSettings)).
+    fn turned(&self, x: f64, y: f64) -> Vec2 {
+        let settings = self.player_settings();
+        let (sensitivity, invert) = match self.pointers.by_stick {
+            true => (settings.stick_sensitivity, settings.invert_stick),
+            false => (settings.look_sensitivity, settings.invert_look),
+        };
+        let down = if invert { -y } else { y };
+        Vec2::new(x as f32, down as f32) * sensitivity
+    }
 }
 
 impl CursorGrab {
@@ -73,9 +96,9 @@ impl CursorGrab {
         self.grabbed
     }
 
-    /// Lets the cursor go, as Escape does.
+    /// Lets the cursor go until a click grabs it, as Escape does.
     pub fn release(&mut self) {
-        self.grabbed = false;
+        (self.grabbed, self.released) = (false, true);
     }
 
     /// Sets whether a click may grab the cursor, such as only while something looks.
@@ -89,15 +112,17 @@ impl CursorGrab {
     /// Reads `event`, and says what it meant to the grab.
     ///
     /// A left click grabs the cursor if it's free, allowed and not over the game's UI
-    /// ([`Context::pointer_over_ui`]). Escape lets it go. While it's grabbed, mouse buttons and
-    /// motion come back as [`Grab::Button`] and [`Grab::Motion`].
+    /// ([`Context::pointer_over_ui`]). Escape lets it go, unless it pauses the game
+    /// ([`FrontEnd`](crate::FrontEnd)). While it's grabbed, mouse buttons and
+    /// motion come back as [`Grab::Button`] and [`Grab::Motion`], the motion as the player's
+    /// settings have it.
     pub fn event(&mut self, cx: &mut Context, event: &Event<'_>) -> Grab {
         match *event {
             Event::MouseButton {
                 button: MouseButton::Left,
                 pressed: true,
             } if !self.grabbed && self.allowed && !cx.pointer_over_ui() => {
-                self.grabbed = true;
+                (self.grabbed, self.released) = (true, false);
                 Grab::Grabbed
             }
             Event::MouseButton { button, pressed } if self.grabbed => {
@@ -107,20 +132,20 @@ impl CursorGrab {
                 key: Key::Escape,
                 pressed: true,
                 ..
-            } if self.grabbed => {
+            } if self.grabbed && !cx.has_menus() => {
                 self.grabbed = false;
                 Grab::Released
             }
-            Event::MouseMotion { x, y } if self.grabbed => {
-                Grab::Motion(Vec2::new(x as f32, y as f32))
-            }
+            Event::MouseMotion { x, y } if self.grabbed => Grab::Motion(cx.turned(x, y)),
             _ => Grab::Ignored,
         }
     }
 
     /// Has the window grab the cursor while this holds it, and free it otherwise
     /// ([`Context::set_cursor_grabbed`]). Call it in the layer's `update`.
-    pub fn update(&self, cx: &mut Context) {
+    pub fn update(&mut self, cx: &mut Context) {
+        let plays = cx.has_menus() && !cx.in_menus();
+        self.grabbed |= self.allowed && !self.released && (plays || cx.devices.on_pad());
         cx.set_cursor_grabbed(self.grabbed);
     }
 }
@@ -281,6 +306,62 @@ mod tests {
         assert_eq!(rotation(all), look.rotation());
         assert_eq!(rotation(yaw), look.heading());
         assert_eq!(rotation(nothing), Quat::IDENTITY);
+    }
+
+    /// The player's sensitivity scales the motion, and inverting flips only its Y: the mouse's by
+    /// its own settings, and a stick's by the stick's.
+    #[test]
+    fn the_player_s_settings_scale_and_flip_the_motion() {
+        let mut cx = Context::seeded(1);
+        let mut grab = CursorGrab::default();
+        let click = Event::MouseButton {
+            button: MouseButton::Left,
+            pressed: true,
+        };
+        grab.event(&mut cx, &click);
+        let motion = Event::MouseMotion { x: 3.0, y: -2.0 };
+        for (sensitivity, invert, by) in [
+            (1.0, false, Vec2::new(3.0, -2.0)),
+            (1.0, true, Vec2::new(3.0, 2.0)),
+            (0.5, false, Vec2::new(1.5, -1.0)),
+            (2.0, true, Vec2::new(6.0, 4.0)),
+        ] {
+            let mouse = crate::PlayerSettings {
+                look_sensitivity: sensitivity,
+                invert_look: invert,
+                ..Default::default()
+            };
+            let stick = crate::PlayerSettings {
+                stick_sensitivity: sensitivity,
+                invert_stick: invert,
+                ..Default::default()
+            };
+            for (by_stick, settings) in [(false, mouse), (true, stick)] {
+                cx.set_player_settings(settings);
+                cx.pointers.by_stick = by_stick;
+                assert_eq!(grab.event(&mut cx, &motion), Grab::Motion(by));
+            }
+        }
+    }
+
+    #[test]
+    fn a_pad_needs_no_click() {
+        let mut cx = Context::seeded(1);
+        let mut grab = CursorGrab::default();
+        grab.update(&mut cx);
+        assert!(!grab.grabbed(), "a mouse does");
+        let press = Event::PadButton {
+            pad: crate::Pad(0),
+            button: crate::PadButton::South,
+            pressed: true,
+        };
+        cx.devices.record(&press, 1.0);
+        grab.set_allowed(false);
+        grab.update(&mut cx);
+        assert!(!grab.grabbed());
+        grab.set_allowed(true);
+        grab.update(&mut cx);
+        assert!(grab.grabbed() && cx.cursor_grabbed());
     }
 
     /// A click grabs and is swallowed, buttons and motion come back while grabbed, Escape lets

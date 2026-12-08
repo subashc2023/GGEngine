@@ -36,6 +36,14 @@ pub struct Project {
     pub scenes: Vec<String>,
     /// The scene the game starts in, a `.ron` file in a scenes folder.
     pub start: String,
+    /// The look of the game's UIs, a `.theme` file by its path from `assets`, such as
+    /// `ui/night.theme`.
+    ///
+    /// It lies over the engine's own theme, from before any layer loads a UI. The game's package
+    /// names it too, for builds without `dev`. `None`, left out of the manifest, for the engine's
+    /// own look.
+    #[serde(default)]
+    pub theme: Option<String>,
     /// The relay the game's own sessions meet through, `host:port`, such as
     /// `relay.example.com:7800`.
     ///
@@ -107,6 +115,7 @@ impl Project {
     ///   `assets` may be `.`;
     /// - `scenes`: at least one folder, each once and inside `assets`. `start`: a `.ron` file in
     ///   one of them;
+    /// - `theme`, if any: a relative path ending in `.theme`;
     /// - `relay`, if any: `host:port`, its host letters, digits, `.` and `-`, or an IPv6 address
     ///   in brackets, and its port 1 to 65535;
     /// - `icon`, if any: a relative path ending in `.png`;
@@ -119,6 +128,7 @@ impl Project {
         let strings = [("game", &self.game), ("assets", &self.assets)].into_iter();
         let strings = strings.chain(self.scenes.iter().map(|scene| ("scenes", scene)));
         let strings = strings.chain([("start", &self.start)]);
+        let strings = strings.chain(self.theme.iter().map(|theme| ("theme", theme)));
         let strings = strings.chain(self.relay.iter().map(|relay| ("relay", relay)));
         let strings = strings.chain(self.icon.iter().map(|icon| ("icon", icon)));
         let strings = strings.chain(self.textures.iter().map(|texture| ("textures", texture)));
@@ -173,6 +183,12 @@ impl Project {
                 "`start` is `{start}`, which isn't in a scenes folder"
             ));
         }
+        if let Some(theme) = &self.theme {
+            relative("theme", theme)?;
+            if !theme.ends_with(".theme") {
+                return bad(format!("`theme` is `{theme}`, which isn't a `.theme` file"));
+            }
+        }
         if let Some(relay) = self.relay.as_deref().filter(|&relay| !is_relay(relay)) {
             return bad(format!(
                 "`relay` is `{relay}`, which isn't a relay's `host:port`: its host letters, digits, \
@@ -207,7 +223,7 @@ impl Project {
     ///
     /// For a project [`check`](Self::check) passes, the text reads back unchanged. It has a part to
     /// a line, four spaces to a level, a comma after each part, and lines ending in `\n`. It has no
-    /// line for a relay, an icon or textures the project doesn't have.
+    /// line for a theme, a relay, an icon or textures the project doesn't have.
     pub fn text(&self) -> String {
         let (game, assets, start) = (&self.game, &self.assets, &self.start);
         let mut text =
@@ -216,6 +232,9 @@ impl Project {
             let _ = writeln!(text, "        \"{scene}\",");
         }
         let _ = writeln!(text, "    ],\n    start: \"{start}\",");
+        if let Some(theme) = &self.theme {
+            let _ = writeln!(text, "    theme: Some(\"{theme}\"),");
+        }
         if let Some(relay) = &self.relay {
             let _ = writeln!(text, "    relay: Some(\"{relay}\"),");
         }
@@ -387,6 +406,7 @@ mod tests {
             assets: ".".to_owned(),
             scenes: vec!["scenes".to_owned()],
             start: "scenes/arena.ron".to_owned(),
+            theme: None,
             relay: None,
             icon: None,
             textures: Vec::new(),
@@ -402,12 +422,21 @@ mod tests {
             assets: "content".to_owned(),
             scenes: vec!["content/levels".to_owned(), "content/menus".to_owned()],
             start: "content/menus/title/main.ron".to_owned(),
+            theme: None,
             relay: None,
             icon: None,
             textures: Vec::new(),
         };
         assert_eq!(Project::parse(&nested.text()), Ok(nested));
-        // A relay, its line after the start scene's.
+        // A theme, its line after the start scene's.
+        let themed = SHARDS.replace(")\n", "    theme: Some(\"ui/night.theme\"),\n)\n");
+        let project = Project {
+            theme: Some("ui/night.theme".to_owned()),
+            ..shards()
+        };
+        assert_eq!(project.text(), themed);
+        assert_eq!(Project::parse(&themed), Ok(project));
+        // A relay, its line there without a theme.
         let relayed = SHARDS.replace(")\n", "    relay: Some(\"relay.example.com:7800\"),\n)\n");
         let project = Project {
             relay: Some("relay.example.com:7800".to_owned()),
@@ -497,7 +526,10 @@ mod tests {
             change(&mut project);
             project
         };
-        let cases: [(Change, &str); 33] = [
+        let cases: [(Change, &str); 36] = [
+            (|p| p.theme = Some("../night.theme".to_owned()), "theme"),
+            (|p| p.theme = Some("/night.theme".to_owned()), "theme"),
+            (|p| p.theme = Some("ui/night.ui".to_owned()), "theme"),
             (|p| p.textures = vec!["../art".to_owned()], "textures"),
             (|p| p.textures = vec!["/art".to_owned()], "textures"),
             (

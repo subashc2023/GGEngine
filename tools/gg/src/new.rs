@@ -1,8 +1,8 @@
 //! `gg new`: makes a new game, as ARCHITECTURE.md's Game code describes.
 //!
 //! In the engine's workspace, the game is a member at `games/<NAME>`, which `gg new` adds to the
-//! root manifest's members ([`joined`]). Elsewhere it's a workspace of its own at `<NAME>`. That workspace builds against the `--engine` and has copies of the engine's
-//! settings.
+//! root manifest's members ([`joined`]). Elsewhere it's a workspace of its own at `<NAME>`. That
+//! workspace builds against the `--engine` and has copies of the engine's settings.
 
 use std::fmt::Write as _;
 use std::fs::{self, File};
@@ -89,8 +89,9 @@ fn main() -> Result<(), gg_api::Failure> {
 const MAIN: &str = r#"//! {name}, a game made with GGEngine.
 //!
 //! Its start scene, `scenes/main.ron`, holds a camera and the player, a square that the arrow keys,
-//! WASD or a pad's left stick move, as `actions.ron` binds them. A development build applies the
-//! scene's saves as it runs, and binds the actions again as their file is saved.
+//! WASD or a pad's left stick move, as `actions.ron` binds them and the HUD, `ui/hud.ui`, says. A
+//! development build applies the scene's saves as it runs, and binds the actions again as their
+//! file is saved.
 //! The Luau scripts in `scripts/` load as the game starts, and a development build loads one added
 //! there as it's saved. So do the UI files in `ui/`, the sounds in `sounds/` and the prefabs in
 //! `prefabs/`. Scripts name the UIs, the sounds and the music in `music/` by their file names, and
@@ -114,6 +115,10 @@ fn main() -> ExitCode {
 /// The game, with the engine's debug overlays: what `main` runs, what its recordings replay, and
 /// what a restart in place builds again (`App::hot`).
 ///
+/// Its front end is the engine's: a title over the start scene, a pause, the player's settings and
+/// a Quit. A player's run opens on it, and `gg run` starts in the game, unless given `-- --menu`.
+/// `FrontEnd`'s methods name its levels, its credits and its music.
+///
 /// The identifier keys the player's saves and mods. Make it the studio's own before the game ships.
 fn app() -> App {
     let app = App::new("{name}")
@@ -121,7 +126,9 @@ fn app() -> App {
         .project(env!("CARGO_MANIFEST_DIR"))
         .source(env!("GG_SOURCE"))
         .hot(app);
-    app.layer(Game::new()).debug_overlays()
+    app.layer(Game::new())
+        .debug_overlays()
+        .front_end(FrontEnd::new("{name}"))
 }
 
 /// What the player steers: it moves `speed` units a second along `heading`.
@@ -222,7 +229,7 @@ impl Layer for Game {
 
     fn event(&mut self, cx: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
         // The top UI first. The engine queues what a UI does as input, which scripts read
-        // (`gg.ui.pressed`, `gg.ui.changed`).
+        // (`gg.ui.pressed`, `gg.ui.pressed_item`, `gg.ui.changed`).
         self.uis.event(cx, event);
         // Queued as input for the next tick, which reads it (`World::action_state`), as scripts do
         // (`gg.action`). Recordings and peers carry it.
@@ -253,6 +260,24 @@ const ACTIONS: &str = r#"// What the keys, mouse and pads do. A development buil
     ),
 ]
 "#;
+
+/// The HUD, which takes no code: what moves the player, by the action's name.
+const HUD: &str = r#"// The HUD: how the player moves, by the keys or the pad, as last used.
+//
+// - The whole language is in gg-ui's root, `crates/gg-ui/src/lib.rs` in the engine. `gg ui check`
+//   checks this file without running the game.
+// - To show a number, declare it with `data { gold: 0 }`, show it with
+//   `text "{gold}" { style: hud.value }`, and set it from a script: `gg.ui.set("hud", "gold", 12)`.
+row {
+    anchor: start end
+    margin: $space.xl
+    Prompt { action: "Steer"; label: "Move" }
+}
+"#;
+
+/// The HUD's ID file, as the engine would give it one. An ID is a project's own, so every new
+/// game's is the same.
+const HUD_META: &str = "(\n    id: \"9d3c61f0a47be825\",\n)\n";
 
 /// The start scene, in canonical text: a camera, and the player's square.
 const SCENE: &str = r#"(
@@ -343,13 +368,18 @@ open a new shell. A build that panics naming `gg setup` means this step was skip
   layer steps warns `camera.unstepped`.
 - The app's identifier, `com.example.<NAME>`, keys the player's saves and mods. Make it the
   studio's own before the game ships.
+- The front end is the engine's, as `FrontEnd` in `src/main.rs` configures it: the title, the menus,
+  the settings and the pause. `gg run` starts in the game, and `gg run -- --menu` as a player does.
+  A script goes on to the next level behind its fade by `gg.open_level`, and starts this one again
+  by `gg.restart_level`.
+- `ui/hud.ui` is the HUD, which says what moves the player.
 - `scripts/` holds the game's Luau scripts, `ui/` its UI files, `sounds/` its sounds, `music/` its
-  music and `prefabs/` its prefabs. `gg new` makes none of these folders. A missing folder holds
-  nothing, so save the first file at its path, folder and all. It loads as it's saved, except
-  music, which loads as the game starts again.
+  music and `prefabs/` its prefabs. `gg new` makes only `ui/`. A missing folder holds nothing, so
+  save the first file at its path, folder and all. It loads as it's saved, except music, which loads
+  as the game starts again.
 - The layer adds each UI file, sound and piece of music by its name within its folder, without the
   extension (`Context::add_uis`, `Context::add_sounds`, `Context::add_music_folder`). So scripts
-  name `ui/hud.ui` as `"hud"` (`gg.ui.set_text("hud", ...)`), `sounds/coin.wav` as `"coin"`
+  name `ui/hud.ui` as `"hud"` (`gg.ui.set("hud", ...)`), `sounds/coin.wav` as `"coin"`
   (`gg.play_sound("coin")`) and `music/theme.ogg` as `"theme"` (`gg.play_music("theme")`). The
   layer draws the UIs and passes them input, so their buttons and widgets work (`UiFolder`). A
   shown UI's buttons take keys the actions bind as well: the arrows move its focus, and Enter,
@@ -375,6 +405,7 @@ The engine's rules hold here as in its own games. Read these in {docs}:
 | `ARCHITECTURE.md` | Its design, and what keeps a simulation the same on every platform |
 | `crates/gg-engine/src/lib.rs`, gg-engine's root | What games use |
 | `docs/LUAU.md` | What scripts can use |
+| `crates/gg-ui/src/lib.rs`, gg-ui's root | The language of UI files and themes |
 
 The engine's games, in its `games/`, show how:
 
@@ -384,7 +415,7 @@ The engine's games, in its `games/`, show how:
 - `tps` is a 3D game in one file. It walks a capsule by a character controller, steps physics at
   each tick (`step_physics`), follows the capsule with a camera and lights its world.
 - `fps` is 3D too.
-- `cards` is a game of UI.
+- `cards` is a game of UI, with a theme of its own.
 - `showcase` shows each feature, with a scene each in `showcase/scenes` and their code in its
   `src`: navigation, sounds and music, particles, prefabs, tweens and models' clips.
 
@@ -404,12 +435,46 @@ by `Model::spawn`.
 - A script's component can ride on a Rust one (`gg.declare`'s `on`).
 - A new action, key or button is an edit to `actions.ron`, which binds again as it's saved.
   Scripts read actions by name (`gg.action`). Rust reads only `Steer`, by its name.
-- A script reads a UI's presses and changes itself (`gg.ui.pressed`, `gg.ui.changed`).
 - A script plays music and sets a bus's volume (`gg.play_music`, `gg.set_volume`), keeps the
   player's progress (`gg.save`, `gg.load`) and ends the game (`gg.quit`).
 - An editor with luau-lsp types the scripts by `gg.d.luau`, which `gg run` writes as the game
   starts. `.luaurc` makes them strict, so a misspelt field is an error, and
   `.vscode/settings.json` sets VS Code up. `docs/LUAU.md`'s Editors says more.
+
+## UI files
+
+A UI file says what shows, how it looks and how it moves. Code sets its data, by name, and hears
+what the player did.
+
+```text
+data {
+    gold: 0
+    cards: [ { key: 7, title: "Strike" } ]
+}
+column {
+    anchor: start end
+    margin: $space.xl
+    text "{gold}" { style: hud.value }
+    for card in cards { button card "{card.title}" }
+}
+```
+
+- `data` declares each name the file reads, with a default, which shows until code sets another.
+  Braces read data, `$` reads the theme, and a bare word is a literal.
+- A script sets data with `gg.ui.set("hud", "gold", 12)`, and a list whole with `gg.ui.list`. Rust
+  has `GameUi::set` and `GameUi::list`.
+- A button is heard by its name (`gg.ui.pressed`), and one in a `for` by its item's key
+  (`gg.ui.pressed_item`). A widget's new value is `gg.ui.changed`'s.
+- A widget also writes the data it shows. What the player gives `slider volume { value: {volume} }`
+  shows wherever the file reads `{volume}`, with no code between.
+- Styles hold looks, states such as `focus`, motion and sounds. The engine's library has styles and
+  components to start from, such as `menu.item`, `hud.value` and `Menu`, and every file sees them.
+- A theme, a `.theme` file, gives the whole game other colors, type, motion and sounds. Name it in
+  `project.ron`, after `start`: `theme: Some("ui/night.theme"),`.
+- `gg ui check` checks every UI file and theme without running the game, and says what to write
+  instead. Run it after an edit.
+
+gg-ui's root has the rest: every kind, property and style.
 
 ## Working on the running game
 
@@ -536,6 +601,7 @@ pub(crate) fn project(name: &str) -> Project {
         assets: ".".to_owned(),
         scenes: vec!["scenes".to_owned()],
         start: "scenes/main.ron".to_owned(),
+        theme: None,
         relay: None,
         icon: None,
         textures: Vec::new(),
@@ -830,6 +896,8 @@ fn files(name: &str) -> Vec<(&'static str, String)> {
         (Project::FILE, project(name).text()),
         ("actions.ron", ACTIONS.to_owned()),
         ("scenes/main.ron", SCENE.to_owned()),
+        ("ui/hud.ui", HUD.to_owned()),
+        ("ui/hud.ui.meta", HUD_META.to_owned()),
         ("src/main.rs", MAIN.replace("{name}", name)),
         (crate::luau::FILE, gg_api::luau::DEFINITIONS.to_owned()),
         (".luaurc", LUAURC.to_owned()),
@@ -847,8 +915,8 @@ fn files(name: &str) -> Vec<(&'static str, String)> {
 /// - the skills in `.claude/skills` and the subagents in `.claude/agents`.
 ///
 /// Its manifest names no license, because the game's is its own to choose; `gg ship` asks for one.
-/// It also has `.mcp.json`, which registers the installed `gg mcp`, and `.pi`, which gives Pi the same
-/// tools and the skills.
+/// It also has `.mcp.json`, which registers the installed `gg mcp`, and `.pi`, which gives Pi the
+/// same tools and the skills.
 fn files_outside(name: &str, source: &Source) -> Vec<(&'static str, String)> {
     let workspace =
         (WORKSPACE.replace("{engine}", &source.dependencies)).replace("{patch}", &source.patch);
@@ -1006,7 +1074,7 @@ mod tests {
             .map(|failure| failure.code);
         let empty = fs::read_dir(&there).expect("there").next().is_none();
         let _ = fs::remove_dir_all(&games);
-        assert_eq!(files.len(), 9);
+        assert_eq!(files.len(), 11);
         assert_eq!(project, Ok(super::project("probe")));
         // An editor's luau-lsp types the scripts by the engine's definitions until `gg run`
         // writes the game's.
@@ -1061,6 +1129,26 @@ mod tests {
         assert!(empty);
     }
 
+    /// A new game's HUD is in the UI language, with a prompt for the action it binds, and has an ID
+    /// file. So is the example its AGENTS.md gives.
+    #[test]
+    fn a_new_games_ui_reads() {
+        struct NoFiles;
+        impl gg_ui::Source for NoFiles {
+            fn read(&mut self, path: &str) -> Result<String, String> {
+                Err(format!("a new game has no {path}"))
+            }
+        }
+        let example = AGENTS.split("```text\n").nth(1).expect("an example");
+        let example = example.split("```").next().expect("its end");
+        for text in [HUD, example] {
+            let read = gg_ui::Library::new().load("ui/hud.ui", text, &mut NoFiles);
+            assert!(read.is_ok(), "{read:?}");
+        }
+        assert!(HUD.contains("action: \"Steer\"") && ACTIONS.contains("name: \"Steer\""));
+        assert!(gg_api::asset::Meta::parse(HUD_META).is_ok());
+    }
+
     /// A game outside the engine's workspace is a workspace of its own. It names the engine by path
     /// and has copies of the engine's files.
     #[test]
@@ -1110,7 +1198,7 @@ mod tests {
         let project = Project::read(&dir);
         let _ = fs::remove_dir_all(&here);
         let engine = |file: &str| fs::read_to_string(root().join(file)).expect("the engine's");
-        assert_eq!(written.expect("an engine").expect("written").len(), 27);
+        assert_eq!(written.expect("an engine").expect("written").len(), 29);
         assert_eq!(project, Ok(super::project("probe")));
         assert!(manifest.starts_with(WORKSPACE.split("{engine}").next().expect("a head")));
         // The game's license is its own to name.
@@ -1202,7 +1290,12 @@ mod tests {
             agents.contains("Read these in the engine's checkout, `../engine`:"),
             "{agents}"
         );
-        assert!(!agents.contains('{'), "a placeholder left: {agents}");
+        for placeholder in ["{name}", "{engine}", "{docs}", "{install}"] {
+            assert!(
+                !agents.contains(placeholder),
+                "{placeholder} left: {agents}"
+            );
+        }
         assert!(
             agents.contains("\nthe engine's checkout at `../engine`.\n"),
             "{agents}"

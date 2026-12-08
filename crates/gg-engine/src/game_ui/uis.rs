@@ -1,71 +1,189 @@
-//! The UIs a context's layers added: each file read once, and each UI's state.
+//! The UIs a context's layers added: the library of their files, and each UI with what the engine
+//! keeps of it.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 #[cfg(feature = "dev")]
 use gg_core::math::Vec2;
-use gg_renderer::{Texture, Viewport};
-
-#[cfg(doc)]
-use super::disc;
-#[cfg(feature = "dev")]
-use super::layout::Rect;
-use super::{Document, GameUi, State, cursor_on, units};
-#[cfg(feature = "dev")]
-use super::{Kind, Node, PRESSED, UiEvent, UiValue, Widget};
-#[cfg(feature = "dev")]
-use crate::Font;
-#[cfg(feature = "dev")]
-use crate::canvas::CANVAS_HEIGHT;
-use crate::font::Fonts;
 #[cfg(feature = "dev")]
 use gg_core::{Error, Result};
+use gg_renderer::Viewport;
+use gg_ui::{
+    AssetKind, DEFAULT_THEME, Diagnostic, FileId, Frame, LIBRARY, Library, Paint, SoundId, Ui,
+    UiEvent, Way,
+};
+#[cfg(feature = "dev")]
+use gg_ui::{Data, InspectedData, InspectedNode, Key, Kind, Rect, UiValue};
+#[cfg(feature = "dev")]
+use serde_json::Value;
+use tracing::warn;
 
-/// The UIs a context's layers added: each file read once, and each UI with its state.
+use super::events::{Holds, Told, cursor_on, types};
+use super::fields::Structs;
+#[cfg(any(feature = "dev", test))]
+use super::files::Reads;
+use super::files::{Disk, MOST_TOLD, Part, give};
+use super::host::{Found, Lent, Names, Texts, units};
+use super::{GameUi, UiData, UiListWriter};
+use crate::Event;
+#[cfg(feature = "dev")]
+use crate::canvas::CANVAS_HEIGHT;
+#[cfg(feature = "dev")]
+use crate::font::icons;
+use crate::package::Files;
+use crate::reflect::Reflect;
+
+/// The longest frame that moves a UI by its whole time, in seconds. A longer one, such as the one a
+/// level loads in, would end what's arriving before it's seen.
+const LONGEST: f32 = 0.1;
+
+/// The UIs a context's layers added.
 #[derive(Default)]
 pub(crate) struct Uis {
+    /// Every file and theme, parsed. Made as the first UI is added, so a run without UIs parses
+    /// none.
+    library: Option<Library>,
+    /// The files the UIs were added from.
     files: Vec<UiFile>,
     /// Each file's index, by the file its path resolves to.
     by_file: HashMap<PathBuf, usize>,
+    /// The files built into the executable, by their paths from the asset root.
+    embedded: Vec<(Arc<str>, &'static str)>,
     states: Vec<State>,
-    /// The texture of [`disc`], which rounded corners are cut from, once a UI is added.
-    pub(crate) disc: Option<Texture>,
+    /// The structs that data was set from.
+    structs: Structs,
+    /// What the files and the data name.
+    pub(crate) names: Names,
+    /// Where each UI is painted, kept for its room.
+    pub(crate) paint: Paint,
+    /// Where texts are wrapped, kept for its room.
+    wrapped: String,
+    /// The sounds that input asked for, until the context plays them.
+    pub(crate) sounds: Vec<SoundId>,
     /// Frames handed off, to tell whether a UI drew in the last frame.
     pub(super) frames: u64,
+    /// Frames started, and the last one's real time in seconds.
+    turn: u64,
+    dt: f32,
     /// Whether a UI took the event ([`GameUi::event`]).
     ///
     /// The layer stack reads it as the layer handling the event.
-    pub(super) consumed: bool,
-    /// What [`GameUi::set_text_fmt`] writes, kept for its room.
-    pub(super) written: String,
+    consumed: bool,
+    /// Whether the last UI that was sent an event keeps it from the UIs under it
+    /// ([`kept`](Self::kept)).
+    kept: bool,
+    /// The run's own player, whose sets alone [`set`](Self::set) and the rest apply.
+    pub(crate) player: u8,
     /// The scripts' sets and reads warned of
     /// ([`Context::set_queued_ui`](crate::Context::set_queued_ui)).
     ///
     /// Kept so each warns once. An entry is a UI name no UI has, with no node, or a node a script
-    /// read that no UI of that name has. Each UI keeps the refusals of its own sets.
+    /// read that no UI of that name has.
     pub(super) warned: Vec<(Arc<str>, Option<Arc<str>>)>,
+    /// What's read again as it changes.
+    #[cfg(any(feature = "dev", test))]
+    pub(super) reads: Reads,
+    /// Whether a file or the theme changed since the frame last handed off, and what was told of
+    /// the theme then ([`tell_misspelled`](Self::tell_misspelled)).
+    #[cfg(any(feature = "dev", test))]
+    misspelled: (bool, Vec<Diagnostic>),
+    /// The files of `reads` that the reload thread watches, each by its place here.
+    #[cfg(feature = "dev")]
+    watches: Vec<Watch>,
+    /// What `reads` has that isn't watched yet.
+    #[cfg(feature = "dev")]
+    unwatched: Vec<usize>,
     /// What [`GameUi::event`] gave the layers since [`heed`](Self::heed), by UI.
     ///
     /// `None` while unheeded, so frames keep nothing.
     #[cfg(feature = "dev")]
-    pub(super) heard: Option<Vec<(GameUi, UiEvent)>>,
+    heard: Option<Vec<(GameUi, UiEvent)>>,
 }
 
-/// A UI's file, shared by the UIs added from it.
-///
-/// - Its name: its asset ID, else its path, like for a texture.
-/// - Its path from the asset root, with `/` between parts.
-/// - Its document as last read.
-#[cfg_attr(
-    not(feature = "dev"),
-    allow(dead_code, reason = "only development builds reload or list a UI")
-)]
+/// A file that UIs were added from.
 struct UiFile {
+    /// Its asset ID, else its path, like for a texture.
     asset: Arc<str>,
+    /// Its path from the asset root now, `/` between parts. The library keeps the one it was loaded
+    /// by.
+    #[cfg_attr(not(feature = "dev"), allow(dead_code, reason = "only tools list it"))]
     path: Arc<str>,
-    document: Arc<Document>,
+    id: FileId,
+}
+
+/// A file that the reload thread watches.
+#[cfg(feature = "dev")]
+#[derive(Clone, Copy, Debug)]
+struct Watch {
+    /// Its place among the [`Reads`].
+    read: usize,
+    /// Whether it's the engine's source, which counts only while the game has no file in its place.
+    engines: bool,
+}
+
+/// A UI, and what the engine keeps of it beside gg-ui.
+pub(super) struct State {
+    pub(super) ui: Ui,
+    /// What its layer named it.
+    pub(super) name: Arc<str>,
+    #[cfg_attr(not(feature = "dev"), allow(dead_code, reason = "only tools list it"))]
+    file: usize,
+    /// Whether it takes input. It does until told otherwise.
+    pub(super) input: bool,
+    /// The frame that last drew it, as the number of frames handed off before it.
+    drawn: Option<u64>,
+    /// The frame that last moved it on, so a second draw in a frame moves nothing.
+    turn: Option<u64>,
+    /// Whether it's hidden and everything in it has left, so it has nothing to draw.
+    gone: bool,
+    holds: Holds,
+    /// Whether what's held was let go since it last drew.
+    let_go: bool,
+    /// The way that's due again in this frame.
+    due: Option<Way>,
+    /// Whether its tree was ever built.
+    built: bool,
+    /// Whether the last key went down while a text field of its had the focus, so the text the key
+    /// types is the field's. `None` for text that no key typed, such as a tool's.
+    types: Option<bool>,
+    /// How many draws of the canvas its last frame took, one for each change of shader or clip.
+    pub(super) runs: usize,
+}
+
+impl State {
+    /// Whether it takes input and drew this frame or within the last `frames` frames handed off.
+    ///
+    /// A UI that didn't draw, like a menu no longer drawn, takes nothing from the layers below.
+    fn takes_input(&self, frames: u64) -> bool {
+        self.listens() && self.drawn.is_some_and(|drawn| drawn + 1 >= frames)
+    }
+
+    fn listens(&self) -> bool {
+        self.input && self.ui.shown()
+    }
+
+    pub(super) fn show(&mut self, shown: bool) {
+        if self.ui.shown() != shown {
+            self.ui.show(shown);
+            (self.gone, self.holds) = (false, Holds::default());
+        }
+    }
+
+    pub(super) fn set_input(&mut self, input: bool) {
+        self.input = input;
+        self.ui.set_input(input);
+        if !input {
+            self.holds = Holds::default();
+        }
+    }
+
+    /// Whether there's something to draw, or may be once it's drawn again.
+    pub(super) fn showing(&self) -> bool {
+        self.ui.shown() || !self.gone
+    }
 }
 
 impl Uis {
@@ -75,7 +193,10 @@ impl Uis {
     /// file) matches by `file`, the file it resolves to. A path doesn't match a file named by ID
     /// that a rename left behind.
     pub(crate) fn file_of(&self, asset: &str, file: Option<&Path>) -> Option<usize> {
-        let by_id = crate::assets::is_id(asset).then(|| self.file_named(asset));
+        let by_id = crate::assets::is_id(asset).then(|| {
+            let named = |known: &UiFile| *known.asset == *asset;
+            self.files.iter().position(named)
+        });
         if let Some(found) = by_id.flatten() {
             return Some(found);
         }
@@ -83,64 +204,243 @@ impl Uis {
         (!crate::assets::is_id(&self.files[found].asset)).then_some(found)
     }
 
-    /// Takes the file at `path` and returns its index.
+    /// The file a UI was added from at `key`, if any.
+    pub(crate) fn file_at(&self, key: &str) -> Option<usize> {
+        let id = self.library.as_ref()?.file(key)?;
+        self.files.iter().position(|file| file.id == id)
+    }
+
+    /// Whether the engine's own files are read.
+    pub(crate) fn started(&self) -> bool {
+        self.library.is_some()
+    }
+
+    /// Reads the engine's library and default theme, or what takes their places.
     ///
-    /// The file is named `asset` and read as `document`. It resolves to `file`, if it resolves.
+    /// One that's refused warns, and the one built in stays.
+    pub(crate) fn start(&mut self, files: &Files, root: Option<&Path>) {
+        let mut library = Library::new();
+        let mut disk = Disk {
+            files,
+            root,
+            embedded: &[],
+            read: Vec::new(),
+        };
+        for key in [DEFAULT_THEME, LIBRARY] {
+            let Ok(text) = disk.find(key) else {
+                self.knows(Part::Engine, key);
+                continue;
+            };
+            match give(&mut library, Part::Engine, key, &text, &mut disk) {
+                Ok(()) => self.took(Part::Engine, key, &text),
+                Err(found) => {
+                    warn_refused(&found, "the engine's own stays");
+                    self.refused(Part::Engine, key, &text, found);
+                }
+            }
+        }
+        self.library = Some(library);
+    }
+
+    /// Has the file at `key` be `text` wherever nothing on the disk or in the package takes its
+    /// place. Returns the text to load.
+    pub(crate) fn embed(
+        &mut self,
+        key: &str,
+        text: &'static str,
+        files: &Files,
+        root: Option<&Path>,
+    ) -> String {
+        if self.embedded.iter().all(|(known, _)| **known != *key) {
+            self.embedded.push((key.into(), text));
+        }
+        let disk = Disk {
+            files,
+            root,
+            embedded: &self.embedded,
+            read: Vec::new(),
+        };
+        disk.find(key).expect("it's built in")
+    }
+
+    /// Loads `text` as the file at `path`, with those it uses.
+    ///
+    /// Fails with every fault found. What it uses is then known all the same, so mending that is
+    /// seen.
+    pub(crate) fn load(
+        &mut self,
+        path: &str,
+        text: &str,
+        files: &Files,
+        root: Option<&Path>,
+    ) -> std::result::Result<FileId, Vec<Diagnostic>> {
+        // A UI's file that was renamed as the run went keeps its key, so another that's now at its
+        // old path takes a key of its own.
+        let mut key = path.to_owned();
+        while self.file_at(&key).is_some() {
+            key.push('+');
+        }
+        let key = &*key;
+        let mut disk = Disk {
+            files,
+            root,
+            embedded: &self.embedded,
+            read: Vec::new(),
+        };
+        let library = self.library.as_mut().expect("started");
+        let loaded = library.load(key, text, &mut disk);
+        let used = disk.read;
+        if loaded.is_ok() {
+            self.took(Part::File, key, text);
+        }
+        for tried in used {
+            match &tried.text {
+                Some(text) if loaded.is_ok() => self.took(Part::File, &tried.key, text),
+                _ => self.knows(Part::File, &tried.key),
+            }
+        }
+        loaded
+    }
+
+    /// Takes the file loaded as `id` from `path`, named `asset`, which resolves to `file`, if it
+    /// resolves. Returns its index.
     pub(crate) fn add_file(
         &mut self,
         asset: Arc<str>,
         path: Arc<str>,
-        document: Document,
+        id: FileId,
         file: Option<PathBuf>,
     ) -> usize {
         let index = self.files.len();
-        self.files.push(UiFile {
-            asset,
-            path,
-            document: Arc::new(document),
-        });
+        self.files.push(UiFile { asset, path, id });
         if let Some(file) = file {
             self.by_file.insert(file, index);
         }
         index
     }
 
-    /// Adds a UI of file `file` and hands out its handle.
-    ///
-    /// The UI's layer named it `name`. It starts with the file's nodes and focus, taking input.
+    /// Adds a UI of file `file` and hands out its handle. Its layer named it `name`.
     pub(crate) fn add(&mut self, file: usize, name: &str) -> GameUi {
+        let library = self.library.as_ref().expect("a file of it is loaded");
         let ui = GameUi(u32::try_from(self.states.len()).expect("fewer than 2^32 UIs"));
-        self.states
-            .push(State::new(file, name, &self.files[file].document));
+        self.states.push(State {
+            ui: Ui::new(library, self.files[file].id, name),
+            name: name.into(),
+            file,
+            input: true,
+            drawn: None,
+            turn: None,
+            gone: false,
+            holds: Holds::default(),
+            let_go: true,
+            due: None,
+            built: false,
+            types: None,
+            runs: 0,
+        });
         ui
     }
 
-    /// The path of file `file`, from the asset root.
-    #[cfg(feature = "dev")]
-    pub(crate) fn path(&self, file: usize) -> &str {
-        &self.files[file].path
+    /// Sets the run's theme to `text`, the file at `key`, or with `None` to the engine's default.
+    ///
+    /// Fails with every fault found, the theme before staying.
+    pub(crate) fn set_theme(
+        &mut self,
+        theme: Option<(&str, &str)>,
+    ) -> std::result::Result<(), Vec<Diagnostic>> {
+        let library = self.library.as_mut().expect("started");
+        library.set_theme(theme)?;
+        #[cfg(any(feature = "dev", test))]
+        self.reads.forget_theme();
+        if let Some((key, text)) = theme {
+            self.took(Part::Theme, key, text);
+        }
+        Ok(())
     }
 
-    /// Whether file `file` holds `document` already.
-    #[cfg(feature = "dev")]
-    pub(crate) fn holds(&self, file: usize, document: &Document) -> bool {
-        *self.files[file].document == *document
+    /// What a file names: each font, image and sound once.
+    pub(crate) fn assets_of(&self, id: FileId) -> Vec<(AssetKind, String)> {
+        let library = self.library.as_ref().expect("a file of it is loaded");
+        let named = library.assets(id);
+        named.map(|(kind, name)| (kind, name.to_owned())).collect()
     }
 
-    /// Has file `file` hold `document`, read again, and has each UI of the file take its nodes
-    /// ([`State::refit`]).
-    #[cfg(any(feature = "dev", test))]
-    pub(crate) fn reload(&mut self, file: usize, document: Document) {
-        let document = Arc::new(document);
-        self.files[file].document = Arc::clone(&document);
-        for state in self.states.iter_mut().filter(|state| state.file == file) {
-            state.refit(&document);
+    /// Has every UI ask for its assets and its texts' sizes again at its next draw.
+    pub(crate) fn refresh(&mut self) {
+        if let Some(library) = &mut self.library {
+            library.refresh();
         }
     }
 
-    /// Counts a frame handed off, after its layers drew.
+    /// Starts a frame `dt` after the last. Finds the ways held that are due again in it.
+    ///
+    /// `dt` is real time, so menus move while the world holds or runs slowly.
+    pub(crate) fn start_frame(&mut self, dt: Duration) -> [Option<Way>; 4] {
+        self.turn += 1;
+        self.dt = dt.as_secs_f32().min(LONGEST);
+        let mut due = [None; 4];
+        for state in &mut self.states {
+            let held = state.takes_input(self.frames);
+            state.due = if held { state.ui.repeat(self.dt) } else { None };
+            // A key's text comes right after it.
+            state.types = None;
+            if let Some(way) = state.due {
+                due[way as usize] = Some(way);
+            }
+        }
+        due
+    }
+
+    /// Counts a frame handed off, after its layers drew, and warns of what code set wrongly in it.
     pub(crate) fn handed_off(&mut self) {
         self.frames += 1;
+        for state in &mut self.states {
+            let name = &*state.name;
+            for found in state.ui.warnings() {
+                let Diagnostic { code, message, .. } = found;
+                warn!(code, ui = name, "{message}");
+            }
+        }
+        #[cfg(any(feature = "dev", test))]
+        self.tell_misspelled();
+    }
+
+    /// Warns of the theme's tokens that look misspelled, once a file or the theme has changed. Each
+    /// warns once for as long as it stays.
+    ///
+    /// It asks as a frame ends, by when the layers have loaded every file that may read a token.
+    /// Only a development build asks: the cooker and `gg ui check` tell of a game's that ships.
+    #[cfg(any(feature = "dev", test))]
+    fn tell_misspelled(&mut self) {
+        let (changed, told) = &mut self.misspelled;
+        if !std::mem::take(changed) {
+            return;
+        }
+        let found = self
+            .library
+            .as_ref()
+            .map_or_else(Vec::new, Library::warnings);
+        let known = |one: &Diagnostic| told.iter().any(|known| known.message == one.message);
+        for one in found.iter().filter(|one| !known(one)) {
+            warn_at(one, "the theme is taken as it is");
+        }
+        *told = found;
+    }
+
+    /// Notes `event`, before any layer gets it, if it's a key that types going down: whether its
+    /// text is a UI's.
+    ///
+    /// A layer may open a chat as the key goes down. The key's own text comes next, and isn't meant
+    /// for the chat.
+    pub(crate) fn heed_key(&mut self, event: &Event<'_>) {
+        if let Event::Key {
+            key, pressed: true, ..
+        } = *event
+        {
+            for state in &mut self.states {
+                state.types = types(key).then(|| state.ui.typing());
+            }
+        }
     }
 
     /// Forgets that a UI took the event, as a layer is about to be sent one.
@@ -153,89 +453,21 @@ impl Uis {
         self.consumed
     }
 
+    /// Whether the UI last sent an event is to be the only one that hears it, of UIs over each
+    /// other: the pointer is over it, or it has the focus that keys and a pad move.
+    pub(crate) fn kept(&self) -> bool {
+        self.kept
+    }
+
     /// Whether the cursor is over what a UI draws ([`GameUi::pointer_over`]).
     ///
     /// Only a UI that takes input and drew in the last frame counts.
-    pub(crate) fn pointer_over(
-        &mut self,
-        fonts: &mut Fonts,
-        view: Option<Viewport>,
-        cursor: Option<[f64; 2]>,
-    ) -> bool {
+    pub(crate) fn pointer_over(&self, view: Option<Viewport>, cursor: Option<[f64; 2]>) -> bool {
         let Some(at) = cursor_on(view, cursor) else {
             return false;
         };
-        let (units, frames) = (units(view), self.frames);
-        self.states.iter_mut().any(|state| {
-            state.takes_input(frames) && {
-                state.lay_out(fonts, units);
-                state.pointer_over(at)
-            }
-        })
-    }
-
-    /// The file named `asset` that a UI was added from, if one was.
-    fn file_named(&self, asset: &str) -> Option<usize> {
-        self.files.iter().position(|file| *file.asset == *asset)
-    }
-
-    /// Has each file named by asset ID take the path `path_of` now gives that ID, after a rename
-    /// or move.
-    #[cfg(feature = "dev")]
-    pub(crate) fn follow(&mut self, path_of: impl Fn(&str) -> Option<Arc<str>>) {
-        for file in &mut self.files {
-            if let Some(path) = path_of(&file.asset) {
-                file.path = path;
-            }
-        }
-    }
-
-    /// Has each UI that writes in `font` lay out again at its next draw, once the font is baked
-    /// again.
-    #[cfg(feature = "dev")]
-    pub(crate) fn font_changed(&mut self, font: Font) {
-        for state in &mut self.states {
-            let writes = |node: &Node| node.font.as_ref().and_then(|font| font.handle);
-            if state.nodes.iter().any(|node| writes(node) == Some(font)) {
-                state.laid_for = None;
-            }
-        }
-    }
-
-    /// Has each image of `texture` fit `size`, the texture's pixels as read again.
-    ///
-    /// Each UI with such an image lays out again at its next draw.
-    #[cfg(feature = "dev")]
-    pub(crate) fn texture_resized(&mut self, texture: Texture, size: Vec2) {
-        let shows = |node: &Node| {
-            let shown = node.looks[0]
-                .texture
-                .as_ref()
-                .and_then(|shown| shown.handle);
-            node.kind == Kind::Image && shown == Some(texture)
-        };
-        for file in &mut self.files {
-            if file.document.nodes.iter().any(shows) {
-                let document = Arc::make_mut(&mut file.document);
-                for node in document.nodes.iter_mut().filter(|node| shows(node)) {
-                    node.natural = Some(size);
-                }
-            }
-        }
-        for state in &mut self.states {
-            for node in state.nodes.iter_mut().filter(|node| shows(node)) {
-                if node.natural != Some(size) {
-                    node.natural = Some(size);
-                    state.laid_for = None;
-                }
-            }
-        }
-    }
-
-    /// How many files the UIs were added from.
-    #[cfg(all(test, feature = "dev"))]
-    pub(crate) fn files(&self) -> usize {
-        self.files.len()
+        let over = |state: &State| state.takes_input(self.frames) && state.ui.pointer_over(at);
+        self.states.iter().any(over)
     }
 
     /// The UI `ui`.
@@ -250,21 +482,185 @@ impl Uis {
         }
     }
 
-    /// How many UIs the layers added.
-    pub(super) fn count(&self) -> usize {
-        self.states.len()
+    /// Sets `ui`'s data from `value`'s fields ([`GameUi::set_all`]).
+    pub(super) fn set_all(&mut self, ui: GameUi, value: &impl Reflect) {
+        // Panics for another context's.
+        self.state(ui);
+        self.structs.set(&mut self.states[ui.0 as usize].ui, value);
     }
 
-    /// Whether `ui`'s layer added it as `name`.
-    ///
-    /// # Panics
-    ///
-    /// If `ui` is another context's.
-    pub(super) fn is_named(&self, ui: GameUi, name: &str) -> bool {
-        match self.states.get(ui.0 as usize) {
-            Some(state) => state.name == name,
-            None => panic!("{ui:?} is a UI of another context"),
+    /// The path of the run's theme from the asset root. `None` for the engine's own.
+    pub(crate) fn theme(&self) -> Option<&str> {
+        self.library.as_ref()?.theme()
+    }
+
+    /// Whether the cursor, at `cursor` in the main window's pixels, is over something of `ui` that
+    /// a pointer works on.
+    pub(super) fn is_over(
+        &mut self,
+        ui: GameUi,
+        view: Option<Viewport>,
+        cursor: Option<[f64; 2]>,
+    ) -> bool {
+        let frames = self.frames;
+        let state = self.state(ui);
+        let at = cursor_on(view, cursor).filter(|_| state.takes_input(frames));
+        at.is_some_and(|at| state.ui.pointer_over(at))
+    }
+
+    /// Has `run` work on `ui` with what a frame lends it.
+    fn with<R>(
+        &mut self,
+        ui: GameUi,
+        lent: &mut Lent<'_>,
+        run: impl FnOnce(&mut State, &mut Frame<'_>) -> R,
+    ) -> R {
+        // Panics for another context's.
+        self.state(ui);
+        let Self {
+            library,
+            states,
+            names,
+            wrapped,
+            ..
+        } = self;
+        let (view, pixel) = units(lent.view);
+        let mut frame = Frame {
+            library: library.as_ref().expect("a UI of it was added"),
+            measure: &mut Texts {
+                fonts: lent.fonts,
+                wrapped,
+            },
+            assets: &mut Found {
+                assets: lent.assets,
+                names,
+                bindings: lent.bindings,
+            },
+            ambient: lent.ambient,
+            view,
+            pixel,
+        };
+        run(&mut states[ui.0 as usize], &mut frame)
+    }
+
+    /// Tells `ui` of `event`. Gives what came of it.
+    pub(super) fn event(
+        &mut self,
+        ui: GameUi,
+        lent: &mut Lent<'_>,
+        event: &Event<'_>,
+    ) -> Option<UiEvent> {
+        let frames = self.frames;
+        let (view, input) = (lent.view, lent.input);
+        let (done, takes, kept) = self.with(ui, lent, |state, frame| {
+            if !state.listens() {
+                state.holds = Holds::default();
+                return (None, false, false);
+            }
+            // So an event before the first draw finds its nodes in their places.
+            if !std::mem::replace(&mut state.built, true) {
+                state.ui.update(frame, 0.0);
+            }
+            let there = state.takes_input(frames);
+            let types = match event {
+                Event::Text(_) => state.types.take().unwrap_or(true),
+                _ => true,
+            };
+            let away = state.drawn.is_some() && !there && !state.let_go;
+            let mut told = Told {
+                ui: &mut state.ui,
+                holds: &mut state.holds,
+                frame,
+                input,
+                view,
+                due: &mut state.due,
+                types,
+            };
+            if away {
+                told.let_go();
+                state.let_go = true;
+            }
+            let (done, takes) = told.event(event);
+            let kept = match event {
+                Event::CursorMoved { .. } => {
+                    let at = cursor_on(view, input.cursor());
+                    at.is_some_and(|at| told.ui.pointer_over(at))
+                }
+                Event::Key { .. }
+                | Event::PadButton { .. }
+                | Event::PadStick { .. }
+                | Event::UiRepeat { .. } => told.ui.focused().is_some(),
+                _ => takes,
+            };
+            (done, takes && there, kept && there)
+        });
+        self.consumed |= takes;
+        self.kept = kept;
+        self.take_sounds(ui);
+        #[cfg(feature = "dev")]
+        if let (Some(heard), Some(done)) = (&mut self.heard, &done) {
+            heard.push((ui, done.clone()));
         }
+        done
+    }
+
+    /// Brings `ui` up to this frame. Returns whether it has anything to draw.
+    ///
+    /// The first time in a frame, it moves on by the frame's time. Again, as after what it asked
+    /// for was loaded, by none.
+    pub(crate) fn step(&mut self, ui: GameUi, lent: &mut Lent<'_>) -> bool {
+        let (frames, turn, dt) = (self.frames, self.turn, self.dt);
+        let (view, input) = (lent.view, lent.input);
+        let draws = self.with(ui, lent, |state, frame| {
+            let away = state.drawn.is_some_and(|drawn| drawn + 1 < frames);
+            let dt = if state.turn == Some(turn) { 0.0 } else { dt };
+            (state.turn, state.drawn) = (Some(turn), Some(frames));
+            if state.gone && !state.ui.shown() {
+                return false;
+            }
+            if state.listens() {
+                let mut told = Told {
+                    ui: &mut state.ui,
+                    holds: &mut state.holds,
+                    frame,
+                    input,
+                    view,
+                    due: &mut state.due,
+                    types: true,
+                };
+                if away && !state.let_go {
+                    told.let_go();
+                }
+                told.scroll(dt);
+            }
+            (state.let_go, state.built) = (false, true);
+            state.ui.update(frame, dt);
+            state.gone = !state.ui.showing();
+            !state.gone
+        });
+        self.take_sounds(ui);
+        draws
+    }
+
+    /// Takes the sounds that `ui` asked for, for the context to play.
+    fn take_sounds(&mut self, ui: GameUi) {
+        self.sounds.extend(self.states[ui.0 as usize].ui.sounds());
+    }
+}
+
+/// What ticks and scripts set of UIs, by the names their layers gave them.
+///
+/// Each applies to every UI of the name `ui`. Given a `player`, only that player's run applies it.
+/// A name that no UI has sets nothing. Each says whether a UI has the name, for the caller to warn.
+impl Uis {
+    fn named<'a>(
+        &'a mut self,
+        ui: &'a str,
+        player: Option<u8>,
+    ) -> impl Iterator<Item = &'a mut State> {
+        let ours = player.is_none_or(|player| player == self.player);
+        let states = self.states.iter_mut().filter(move |_| ours);
+        states.filter(move |state| *state.name == *ui)
     }
 
     /// The names the layers added their UIs as, each once, in the order they came.
@@ -278,217 +674,619 @@ impl Uis {
         names
     }
 
+    /// Whether a layer named a UI `ui`.
+    pub(crate) fn has(&self, ui: &str) -> bool {
+        self.states.iter().any(|state| *state.name == *ui)
+    }
+
+    /// Sets `name` of their data, like [`GameUi::set`].
+    pub(crate) fn set(&mut self, ui: &str, player: Option<u8>, name: &str, value: UiData<'_>) {
+        for state in self.named(ui, player) {
+            state.ui.set(name, value);
+        }
+    }
+
+    /// A writer of list `name` for each, like [`GameUi::list`].
+    pub(crate) fn list_writer<'a>(
+        &'a mut self,
+        ui: &'a str,
+        player: Option<u8>,
+        name: &'a str,
+    ) -> impl Iterator<Item = UiListWriter<'a>> {
+        self.named(ui, player).map(move |state| state.ui.list(name))
+    }
+
+    /// Moves their focus to `node`, like [`GameUi::focus`]. Gives each refusal.
+    pub(crate) fn focus(
+        &mut self,
+        ui: &str,
+        player: Option<u8>,
+        node: &str,
+    ) -> Vec<gg_core::Error> {
+        let moved = self.named(ui, player).map(|state| state.ui.focus(node));
+        moved.filter_map(gg_core::Result::err).collect()
+    }
+
+    /// Shows or hides them, like [`GameUi::show`].
+    pub(crate) fn show(&mut self, ui: &str, player: Option<u8>, shown: bool) {
+        for state in self.named(ui, player) {
+            state.show(shown);
+        }
+    }
+
+    /// Whether a UI named `ui` has a node `node`, or may make one of its file's.
+    ///
+    /// gg-ui says only what its tree has now, not what an `if` or an item would make. So a name
+    /// that's nowhere in the tree counts if it's a word of the UI's files. A build without `dev`
+    /// keeps no text, and says yes.
+    pub(crate) fn has_node(&self, ui: &str, node: &str) -> bool {
+        #[cfg(any(feature = "dev", test))]
+        {
+            let has = |state: &State| {
+                let found = state.ui.value(node).map_err(|error| error.code());
+                found != Err("ui.no_node") || self.writes(state.file, node)
+            };
+            (self.states.iter()).any(|state| *state.name == *ui && has(state))
+        }
+        #[cfg(not(any(feature = "dev", test)))]
+        {
+            let _ = node;
+            self.has(ui)
+        }
+    }
+
+    /// Whether a file that file `file` reaches has the word that the name `node` starts with.
+    #[cfg(any(feature = "dev", test))]
+    fn writes(&self, file: usize, node: &str) -> bool {
+        let Some(library) = &self.library else {
+            return false;
+        };
+        let base = node.split([':', '.']).next().unwrap_or(node);
+        let within = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-');
+        library.reaches(self.files[file].id).any(|key| {
+            let text = self.reads.text(key).unwrap_or_default();
+            text.split(|c| !within(c)).any(|word| word == base)
+        })
+    }
+}
+
+/// What a development build does with the files: it reads them again as they change.
+///
+/// The methods that note a file do nothing in a build without `dev`, so loads are written once.
+impl Uis {
+    /// Notes that the library holds `text` as the file at `key`.
+    fn took(&mut self, part: Part, key: &str, text: &str) {
+        #[cfg(any(feature = "dev", test))]
+        {
+            let (read, new) = self.reads.took(part, key, text);
+            self.noted(read, new);
+            self.misspelled.0 = true;
+        }
+        let _ = (part, key, text);
+    }
+
+    /// Notes that the file at `key` was asked for, and isn't there or doesn't read.
+    fn knows(&mut self, part: Part, key: &str) {
+        #[cfg(any(feature = "dev", test))]
+        {
+            let (read, new) = self.reads.known(part, key);
+            self.noted(read, new);
+        }
+        let _ = (part, key);
+    }
+
+    /// Notes that `text` was refused as the run's theme, the file at `key`, to try again after the
+    /// next save. With no text, the file isn't there.
+    pub(crate) fn refuse_theme(&mut self, key: &str, text: &str, found: Vec<Diagnostic>) {
+        self.refused(Part::Theme, key, text, found);
+    }
+
+    /// Notes that `text`, a game's file at `key`, was refused in place of the engine's, to try
+    /// again after the next save.
+    pub(crate) fn refuse_file(&mut self, key: &str, text: &str) {
+        self.refused(Part::File, key, text, Vec::new());
+    }
+
+    /// Notes that `text` was refused as the file at `key`, to try again after the next save.
+    fn refused(&mut self, part: Part, key: &str, text: &str, found: Vec<Diagnostic>) {
+        #[cfg(any(feature = "dev", test))]
+        {
+            let (read, new) = self.reads.keep(part, key, text, found);
+            self.noted(read, new);
+        }
+        #[cfg(not(any(feature = "dev", test)))]
+        let _ = (part, key, text, found);
+    }
+
+    #[cfg(any(feature = "dev", test))]
+    fn noted(&mut self, read: usize, new: bool) {
+        #[cfg(feature = "dev")]
+        if new {
+            self.unwatched.push(read);
+        }
+        let _ = (read, new);
+    }
+
+    /// The texts of the UI last drawn, one after another.
+    #[cfg(all(test, feature = "dev"))]
+    pub(crate) fn paint_text(&self) -> &str {
+        &self.paint.text
+    }
+
+    /// How many files the UIs were added from.
+    #[cfg(all(test, feature = "dev"))]
+    pub(crate) fn files(&self) -> usize {
+        self.files.len()
+    }
+
+    /// The library's revision, which moves with each file and theme it takes.
+    #[cfg(feature = "dev")]
+    pub(crate) fn revision(&self) -> u64 {
+        self.library.as_ref().map_or(0, Library::revision)
+    }
+
+    /// The files that aren't watched yet, taking them: each watch's number, the file's path from
+    /// the asset root, and where it is.
+    ///
+    /// One of the engine's is watched in its source, and where a game's own would be.
+    #[cfg(feature = "dev")]
+    pub(crate) fn take_unwatched(
+        &mut self,
+        root: Option<&Path>,
+    ) -> Vec<(usize, Arc<str>, PathBuf)> {
+        let mut found = Vec::new();
+        for read in std::mem::take(&mut self.unwatched) {
+            let key = self.reads.key(read);
+            let own = super::files::own(self.path_now(key)).map(|own| match root {
+                Some(root) => root.join(own),
+                None => PathBuf::from(own),
+            });
+            let source = super::files::engine_source(key);
+            let key: Arc<str> = self.path_now(key).into();
+            for (path, engines) in [(own, false), (source, true)] {
+                if let Some(path) = path {
+                    found.push((self.watches.len(), key.clone(), path));
+                    self.watches.push(Watch { read, engines });
+                }
+            }
+        }
+        found
+    }
+
+    /// Takes `text`, which the file of watch `watch` was saved as, and tells the log what came of
+    /// it: `UI reloaded` for each file that took its saved text's place, and what's wrong with each
+    /// that didn't.
+    ///
+    /// Every UI that uses a file taken follows it at its next draw, and keeps its state.
+    #[cfg(feature = "dev")]
+    pub(crate) fn reload(&mut self, watch: usize, text: &str, files: &Files, root: Option<&Path>) {
+        let Self {
+            library,
+            embedded,
+            reads,
+            watches,
+            ..
+        } = self;
+        let (Some(library), Watch { read, engines }) = (library.as_mut(), watches[watch]) else {
+            return;
+        };
+        let mut disk = Disk {
+            files,
+            root,
+            embedded,
+            read: Vec::new(),
+        };
+        if engines && disk.replaces(reads.key(read)) {
+            return;
+        }
+        let saved = reads.saved(read, text, library, &mut disk);
+        for tried in disk.read {
+            // It's in the library if what uses it is.
+            match (
+                &tried.text,
+                self.library.as_ref().and_then(|l| l.file(&tried.key)),
+            ) {
+                (Some(text), Some(_)) => self.took(Part::File, &tried.key, text),
+                _ => self.knows(Part::File, &tried.key),
+            }
+        }
+        for key in &saved.took {
+            tracing::info!(
+                code = gg_api::events::UI_RELOADED,
+                ui = self.path_now(key),
+                "UI reloaded"
+            );
+        }
+        let found = saved.refused.into_iter().map(|one| Diagnostic {
+            file: self.path_now(&one.file).into(),
+            ..one
+        });
+        let found: Vec<Diagnostic> = found.collect();
+        warn_refused(&found, "the UIs stay as they were");
+        if !saved.took.is_empty() {
+            self.names.retry();
+            self.misspelled.0 = true;
+        }
+    }
+
+    /// Where the file that the library has at `key` is now, from the asset root.
+    #[cfg(feature = "dev")]
+    fn path_now<'a>(&'a self, key: &'a str) -> &'a str {
+        let file = self.file_at(key);
+        file.map_or(key, |file| &self.files[file].path)
+    }
+
+    /// Has each file named by asset ID take the path `path_of` now gives that ID, after a rename
+    /// or move. An asset that didn't load is tried again, as its file may be there now.
+    #[cfg(feature = "dev")]
+    pub(crate) fn follow(&mut self, path_of: impl Fn(&str) -> Option<Arc<str>>) {
+        for file in &mut self.files {
+            if let Some(path) = path_of(&file.asset) {
+                file.path = path;
+            }
+        }
+        if self.names.retry() {
+            self.refresh();
+        }
+    }
+
+    /// Has each image of `texture` fit `size`, the texture's pixels as read again.
+    #[cfg(feature = "dev")]
+    pub(crate) fn texture_resized(&mut self, texture: gg_renderer::Texture, size: Vec2) {
+        if self.names.resized(texture, size) {
+            self.refresh();
+        }
+    }
+}
+
+/// Warns of each of `found`, up to [`MOST_TOLD`]. `stays` says what stays as it was.
+fn warn_refused(found: &[Diagnostic], stays: &str) {
+    for one in found.iter().take(MOST_TOLD) {
+        warn_at(one, stays);
+    }
+}
+
+/// Warns of `found` at its place, and of what comes of it, `so`.
+fn warn_at(found: &Diagnostic, so: &str) {
+    let Diagnostic {
+        code,
+        file,
+        line,
+        column,
+        message,
+    } = found;
+    let file = &**file;
+    warn!(
+        code,
+        ui = file,
+        line,
+        column,
+        "{file}:{line}:{column}: {message}; {so}"
+    );
+}
+
+/// What the tool API reads and does.
+#[cfg(feature = "dev")]
+impl Uis {
+    /// Brings every UI's tree and layout up to now, for `lent`'s view, without moving any on.
+    ///
+    /// A hidden one that has gone stays as it was.
+    fn bring_up(&mut self, lent: &mut Lent<'_>) {
+        for at in 0..self.states.len() as u32 {
+            self.with(GameUi(at), lent, |state, frame| {
+                if !state.gone || state.ui.shown() {
+                    state.built = true;
+                    state.ui.update(frame, 0.0);
+                }
+            });
+        }
+    }
+
     /// Where the tool API's `press` clicks button or widget `node`, of the UI named `ui` if given.
     ///
-    /// Returns the UI's name, and the middle of what shows of the node in `view`, in view pixels
-    /// from its top left. The UI is laid out for `view` as the last frame handed it off, like
-    /// [`GameUi::draw`].
+    /// Returns the UI's name, and the middle of what shows of the node in `lent`'s view, in view
+    /// pixels from its top left. Of several UIs with such a node, it's the one that takes input:
+    /// every page of a menu may have a `back`, and one of them shows.
     ///
     /// Fails, like gg-api's `press` says, with:
     ///
     /// - `ui.no_ui`: no UI named `ui`;
-    /// - `ui.no_node`: no node named `node`; `ui.ambiguous_node`: several UIs have one;
+    /// - `ui.no_node`: no node named `node`; `ui.ambiguous_node`: several UIs that take input have
+    ///   one;
     /// - `ui.wrong_kind`: a node that takes no focus;
     /// - `ui.no_input`: a UI that takes no input or didn't draw in the last frame;
+    /// - `ui.covered`: another node's options are open, which take every click;
     /// - `ui.hidden`: a node that doesn't show, or shows nothing within what clips it and the view;
     /// - `ui.disabled`: a disabled node.
-    #[cfg(feature = "dev")]
     pub(crate) fn aim(
         &mut self,
-        fonts: &mut Fonts,
-        view: Option<Viewport>,
+        lent: &mut Lent<'_>,
         ui: Option<&str>,
         node: &str,
     ) -> Result<(String, [f64; 2])> {
+        let fail = |code, message: String| Err(Error::new(code, message));
         if let Some(ui) = ui
-            && !self.states.iter().any(|state| state.name == ui)
+            && !self.has(ui)
         {
             let message = format!("no UI is named `{ui}`; `ui` lists them");
-            return Err(Error::new("ui.no_ui", message));
+            return fail("ui.no_ui", message);
         }
-        let mut having = (self.states.iter().enumerate())
-            .filter(|(_, state)| ui.is_none_or(|ui| state.name == ui))
-            .filter_map(|(at, state)| state.named(node).map(|i| (at, i)));
-        let Some((at, i)) = having.next() else {
+        self.bring_up(lent);
+        let asked = (self.states.iter()).filter(|state| ui.is_none_or(|ui| *state.name == *ui));
+        let having = asked.filter_map(|state| {
+            let nodes = state.ui.inspect().nodes;
+            let at = nodes.iter().position(|found| found.name == Some(node))?;
+            Some((state, nodes, at))
+        });
+        let (live, rest): (Vec<_>, Vec<_>) =
+            having.partition(|(state, ..)| state.takes_input(self.frames));
+        let also = live.get(1).map(|(also, ..)| &also.name);
+        let Some((state, nodes, at)) = live.first().or(rest.first()) else {
             let message = match ui {
                 Some(ui) => format!("UI `{ui}` has no node named `{node}`"),
                 None => format!("no UI has a node named `{node}`"),
             };
-            return Err(Error::new("ui.no_node", message));
+            return fail("ui.no_node", message);
         };
-        if let Some((also, _)) = having.next() {
-            let (first, also) = (&self.states[at].name, &self.states[also].name);
+        if let Some(also) = also {
             let message = format!(
-                "UIs `{first}` and `{also}`, at least, have a node named `{node}`: give its UI"
+                "UIs `{}` and `{also}`, at least, have a node named `{node}`: give its UI",
+                state.name
             );
-            return Err(Error::new("ui.ambiguous_node", message));
+            return fail("ui.ambiguous_node", message);
         }
-        let frames = self.frames;
-        let state = &mut self.states[at];
-        let name = state.name.clone();
-        let kind = state.nodes[i].kind;
-        if !kind.focuses() {
+        let (name, found) = (&state.name, &nodes[*at]);
+        if !found.kind.is_control() {
             let message = format!(
-                "node `{node}` of UI `{name}` is {}, which takes no click: press a button or a \
+                "node `{node}` of UI `{name}` is a `{}`, which takes no click: press a button or a \
                  widget",
-                kind.called()
+                found.kind.name()
             );
-            return Err(Error::new("ui.wrong_kind", message));
+            return fail("ui.wrong_kind", message);
         }
-        let (Some(view), true) = (view, state.takes_input(frames)) else {
-            let why = if state.input {
-                "the last frame didn't draw it"
-            } else {
-                "its layer has it take none"
+        let (Some(view), true) = (lent.view, state.takes_input(self.frames)) else {
+            let why = match (state.input, state.ui.shown()) {
+                (false, _) => "its layer has it take none",
+                (true, false) => "it's hidden",
+                (true, true) => "the last frame didn't draw it",
             };
-            let message = format!("UI `{name}` takes no input: {why}");
-            return Err(Error::new("ui.no_input", message));
+            return fail("ui.no_input", format!("UI `{name}` takes no input: {why}"));
         };
-        let units = units(Some(view));
-        state.lay_out(fonts, units);
-        let rect = state.laid.rects[i];
-        let clipped = state.laid.clips[i].map_or(rect, |clip| rect.within(clip));
-        let shows = clipped.within(Rect {
-            at: Vec2::ZERO,
-            size: units,
-        });
-        if !state.laid.shown[i] || shows.size.cmple(Vec2::ZERO).any() {
+        let open = |of: &&InspectedNode<'_>| {
+            of.kind == Kind::Dropdown && of.states.contains(&"press") && of.name != Some(node)
+        };
+        if let Some(open) = nodes.iter().find(open).and_then(|open| open.name) {
             let message = format!(
-                "node `{node}` of UI `{name}` doesn't show: it or a node above is hidden, or a \
-                 list, a clipping container or the view's edge hides it"
+                "the options of `{open}` in UI `{name}` are open, and take the click: press \
+                 `{open}` again to close them, or choose one by the arrow keys and Enter"
             );
-            return Err(Error::new("ui.hidden", message));
+            return fail("ui.covered", message);
         }
-        if state.nodes[i].disabled {
+        let shows = shown_of(nodes, *at, units(Some(view)).0);
+        let middle = shows.middle();
+        // gg-ui knows every clip, and this only the scrolls'.
+        let seen =
+            found.visible && shows.size.cmpgt(Vec2::ZERO).all() && state.ui.pointer_over(middle);
+        if !seen {
+            let why = match found.visible {
+                false => "it or a node above is hidden",
+                true => {
+                    "a scroll, a clipping container or the view's edge hides it. Scroll to it by \
+                     `input`: the arrow keys, or the wheel over the list it's in"
+                }
+            };
+            let message = format!("node `{node}` of UI `{name}` doesn't show: {why}");
+            return fail("ui.hidden", message);
+        }
+        if found.states.contains(&"disabled") {
             let message = format!("node `{node}` of UI `{name}` is disabled");
-            return Err(Error::new("ui.disabled", message));
+            return fail("ui.disabled", message);
         }
         let scale = f64::from(view.size[1]) / f64::from(CANVAS_HEIGHT);
-        let middle = shows.middle();
         let at = [f64::from(middle.x) * scale, f64::from(middle.y) * scale];
-        Ok((name, at))
+        Ok((name.to_string(), at))
+    }
+
+    /// Whether `node` is a stepper of a UI named `ui` and has the focus, so Enter steps it.
+    pub(crate) fn steps(&self, ui: &str, node: &str) -> bool {
+        let of_ui = self.states.iter().filter(|state| *state.name == *ui);
+        let mut focused = of_ui.filter(|state| state.ui.focused().is_some_and(|on| **on == *node));
+        focused.any(|state| {
+            let nodes = state.ui.inspect().nodes;
+            let stepper = |found: &InspectedNode<'_>| found.kind == Kind::Stepper;
+            (nodes.iter()).any(|found| found.name == Some(node) && stepper(found))
+        })
     }
 
     /// Keeps what [`GameUi::event`] gives the layers from now until [`heard`](Self::heard), for
     /// the tool API's `press`.
-    #[cfg(feature = "dev")]
     pub(crate) fn heed(&mut self) {
         self.heard = Some(Vec::new());
     }
 
     /// What [`GameUi::event`] gave the layers since [`heed`](Self::heed), as gg-api's
     /// `UiEvent`s. After this call it keeps no more.
-    #[cfg(feature = "dev")]
     pub(crate) fn heard(&mut self) -> Vec<gg_api::UiEvent> {
-        use gg_api::UiEventKind::{Back, Changed, Focused, Pressed};
+        use gg_api::UiEventKind::{Alt, Back, Changed, Focused, Next, Pressed, Stepped};
 
         let heard = self.heard.take().unwrap_or_default();
         let events = heard.into_iter().map(|(ui, event)| {
-            let (kind, node, value) = match event {
-                UiEvent::Pressed(node) => (Pressed, Some(node), None),
-                UiEvent::Focused(node) => (Focused, Some(node), None),
-                UiEvent::Changed(node, value) => {
-                    let value = match value {
-                        UiValue::Number(number) => Some(gg_api::UiValue::Number(number)),
-                        UiValue::On(on) => Some(gg_api::UiValue::On(on)),
-                        UiValue::Choice(choice) => Some(gg_api::UiValue::Choice(choice)),
-                        UiValue::Text(_) => None,
-                    };
-                    (Changed, Some(node), value)
+            let (mut value, mut by) = (None, None);
+            let (kind, node) = match event {
+                UiEvent::Pressed(node) => (Pressed, Some(node)),
+                UiEvent::Focused(node) => (Focused, Some(node)),
+                UiEvent::Changed(node, to) => {
+                    value = listed_value(&to);
+                    (Changed, Some(node))
                 }
-                UiEvent::Back => (Back, None, None),
+                UiEvent::Stepped { name, by: way, .. } => {
+                    by = Some(way);
+                    (Stepped, Some(name))
+                }
+                UiEvent::Next(way) => {
+                    by = Some(way.into());
+                    (Next, None)
+                }
+                UiEvent::Alt => (Alt, None),
+                UiEvent::Back => (Back, None),
             };
             gg_api::UiEvent {
-                ui: self.states[ui.0 as usize].name.clone(),
+                ui: self.states[ui.0 as usize].name.to_string(),
                 kind,
                 node: node.as_deref().map(str::to_owned),
                 value,
+                by,
             }
         });
         events.collect()
     }
 
-    /// Each UI as the tool API's `ui` lists it.
-    ///
-    /// Each UI is laid out for `view`, as the last frame handed it off, like [`GameUi::draw`].
-    #[cfg(feature = "dev")]
-    pub(crate) fn listed(&mut self, fonts: &mut Fonts, view: Option<Viewport>) -> gg_api::UiList {
-        let units = units(view);
-        let size = view.map_or([1920, 1080], |view| view.size);
+    /// Each UI as the tool API's `ui` lists it, laid out for `lent`'s view.
+    pub(crate) fn listed(&mut self, lent: &mut Lent<'_>) -> gg_api::UiList {
+        self.bring_up(lent);
+        let size = lent.view.map_or([1920, 1080], |view| view.size);
         let scale = size[1] as f32 / CANVAS_HEIGHT;
-        let Self {
-            files,
-            states,
-            frames,
-            ..
-        } = self;
-        let uis = states.iter_mut().map(|state| {
-            state.lay_out(fonts, units);
-            let file = &files[state.file];
-            let nodes = (state.nodes.iter().enumerate()).map(|(i, node)| {
-                // JSON can't carry a non-finite number. A file's numbers and node count are
-                // bounded so none arises. If one did, the node would list as nothing at the
-                // view's top left rather than break the answer.
-                let finite = |units: f32| if units.is_finite() { units } else { 0.0 };
-                let Rect { at, size } = state.laid.rects[i];
-                let rect = [at.x, at.y, size.x, size.y].map(finite);
-                let (text, value) = match &node.widget {
-                    Widget::Slider { value, .. } => (None, Some(gg_api::UiValue::Number(*value))),
-                    Widget::Toggle { on } => {
-                        (Some(node.text.clone()), Some(gg_api::UiValue::On(*on)))
-                    }
-                    Widget::Dropdown {
-                        options, choice, ..
-                    } => (
-                        Some(options[*choice].clone()),
-                        Some(gg_api::UiValue::Choice(*choice)),
-                    ),
-                    Widget::Field { .. } | Widget::None => {
-                        (node.kind.says().then(|| node.text.clone()), None)
-                    }
-                };
-                gg_api::UiNode {
-                    name: node.name.as_deref().map(str::to_owned),
-                    kind: match node.kind {
-                        Kind::Panel => gg_api::UiKind::Panel,
-                        Kind::Text => gg_api::UiKind::Text,
-                        Kind::Image => gg_api::UiKind::Image,
-                        Kind::Button => gg_api::UiKind::Button,
-                        Kind::Slider => gg_api::UiKind::Slider,
-                        Kind::Toggle => gg_api::UiKind::Toggle,
-                        Kind::Dropdown => gg_api::UiKind::Dropdown,
-                        Kind::Field => gg_api::UiKind::Field,
-                        Kind::Row => gg_api::UiKind::Row,
-                        Kind::Column => gg_api::UiKind::Column,
-                        Kind::Stack => gg_api::UiKind::Stack,
-                        Kind::List => gg_api::UiKind::List,
-                    },
-                    parent: node.parent.map(|parent| parent as usize),
-                    rect,
-                    pixels: rect.map(|units| finite(units * scale)),
-                    visible: state.laid.shown[i],
-                    text,
-                    value,
-                    disabled: node.disabled,
-                    focused: state.focused() == Some(i),
-                    pressed: state.look(i) == PRESSED,
-                    offset: node.offset.to_array().map(finite),
-                }
-            });
+        let theme = self.library.as_ref().and_then(Library::theme);
+        let uis = self.states.iter().map(|state| {
+            let file = &self.files[state.file];
+            let inspected = state.ui.inspect();
+            let data = inspected.data.iter();
+            let showing = state.showing();
+            // A front end has a dozen UIs, and shows one or two.
+            let nodes = inspected.nodes.iter().filter(|_| showing);
+            let drawn = showing && state.drawn.is_some_and(|drawn| drawn + 1 >= self.frames);
             gg_api::ListedUi {
-                name: state.name.clone(),
+                name: state.name.to_string(),
                 asset: file.asset.to_string(),
                 path: file.path.to_string(),
-                drawn: state.drawn.is_some_and(|drawn| drawn + 1 >= *frames),
+                theme: theme.map(str::to_owned),
+                drawn,
+                showing,
+                runs: if drawn { state.runs } else { 0 },
                 input: state.input,
-                focus: (state.focused())
-                    .and_then(|i| state.nodes[i].name.as_deref().map(str::to_owned)),
-                nodes: nodes.collect(),
+                focus: state.ui.focused().map(|focus| focus.to_string()),
+                data: (data.map(|(name, held)| ((*name).to_owned(), listed_data(held)))).collect(),
+                nodes: nodes.map(|node| listed_node(node, scale)).collect(),
             }
         });
         gg_api::UiList {
             view: size,
             uis: uis.collect(),
         }
+    }
+}
+
+/// What shows of node `at` of `nodes` in a view of `view` units, within the scrolls it's in.
+#[cfg(feature = "dev")]
+fn shown_of(nodes: &[InspectedNode<'_>], at: usize, view: Vec2) -> Rect {
+    let mut shows = nodes[at].rect.within(Rect {
+        at: Vec2::ZERO,
+        size: view,
+    });
+    let mut above = nodes[at].parent;
+    while let Some(node) = above.and_then(|above| nodes.get(above)) {
+        if node.kind == Kind::Scroll {
+            shows = shows.within(node.rect);
+        }
+        above = node.parent;
+    }
+    shows
+}
+
+#[cfg(feature = "dev")]
+fn listed_value(value: &UiValue) -> Option<gg_api::UiValue> {
+    match value {
+        UiValue::Number(number) => Some(gg_api::UiValue::Number(*number)),
+        UiValue::On(on) => Some(gg_api::UiValue::On(*on)),
+        UiValue::Choice(choice) => Some(gg_api::UiValue::Choice(*choice)),
+        UiValue::Text(_) => None,
+    }
+}
+
+/// What a name of a UI's data holds, as gg-api has it.
+#[cfg(feature = "dev")]
+fn listed_data(held: &InspectedData<'_>) -> Value {
+    match held {
+        InspectedData::One(value) => listed_one(value),
+        InspectedData::List(items) => {
+            let items = items.iter().map(|(key, fields)| {
+                let fields = fields.iter();
+                let fields = fields.map(|(name, value)| ((*name).to_owned(), listed_one(value)));
+                let key = match *key {
+                    Key::Number(number) => number.into(),
+                    Key::Name(name) => name.into(),
+                };
+                let item = [("key".to_owned(), key)].into_iter().chain(fields);
+                Value::Object(item.collect())
+            });
+            Value::Array(items.collect())
+        }
+    }
+}
+
+#[cfg(feature = "dev")]
+fn listed_one(value: &Data<'_>) -> Value {
+    // Below 2^53, a whole number is exact, and reads better without its `.0`.
+    const EXACT: f64 = 9_007_199_254_740_992.0;
+    match *value {
+        Data::Number(number) if number.fract() == 0.0 && number.abs() < EXACT => {
+            (number as i64).into()
+        }
+        // Null for one that isn't finite, which JSON can't carry.
+        Data::Number(number) => number.into(),
+        Data::Flag(flag) => flag.into(),
+        Data::Text(text) | Data::Asset(text) => text.into(),
+        Data::Color(color) => color.to_array().to_vec().into(),
+    }
+}
+
+/// `node` as gg-api has it, at `scale` pixels a unit.
+#[cfg(feature = "dev")]
+fn listed_node(node: &InspectedNode<'_>, scale: f32) -> gg_api::UiNode {
+    // JSON can't carry a non-finite number. None arises, and if one did, the node would list as
+    // nothing at the view's top left rather than break the answer.
+    let finite = |units: f32| if units.is_finite() { units } else { 0.0 };
+    let Rect { at, size } = node.rect;
+    let rect = [at.x, at.y, size.x, size.y].map(finite);
+    // A node in a control has the control's states too.
+    let is = |state: &str| node.kind.is_control() && node.states.contains(&state);
+    gg_api::UiNode {
+        name: node.name.map(str::to_owned),
+        kind: match node.kind {
+            Kind::Row => gg_api::UiKind::Row,
+            Kind::Column => gg_api::UiKind::Column,
+            Kind::Stack => gg_api::UiKind::Stack,
+            Kind::Scroll => gg_api::UiKind::Scroll,
+            Kind::Text => gg_api::UiKind::Text,
+            Kind::Image => gg_api::UiKind::Image,
+            Kind::Bar => gg_api::UiKind::Bar,
+            Kind::Spacer => gg_api::UiKind::Spacer,
+            Kind::Area => gg_api::UiKind::Area,
+            Kind::Prompt => gg_api::UiKind::Prompt,
+            Kind::Button => gg_api::UiKind::Button,
+            Kind::Toggle => gg_api::UiKind::Toggle,
+            Kind::Slider => gg_api::UiKind::Slider,
+            Kind::Stepper => gg_api::UiKind::Stepper,
+            Kind::Dropdown => gg_api::UiKind::Dropdown,
+            Kind::Field => gg_api::UiKind::Field,
+        },
+        parent: node.parent,
+        key: node.key.map(|key| match key {
+            Key::Number(number) => number.to_string(),
+            Key::Name(name) => name.to_owned(),
+        }),
+        style: (!node.style.is_empty()).then(|| node.style.to_owned()),
+        component: node.component.map(str::to_owned),
+        rect,
+        pixels: rect.map(|units| finite(units * scale)),
+        visible: node.visible,
+        text: node.text.map(icons::spelled),
+        value: node.value.as_ref().and_then(listed_value),
+        disabled: is("disabled"),
+        focused: is("focus"),
+        pressed: is("press"),
+        states: node.states.iter().map(|&state| state.to_owned()).collect(),
+        opacity: finite(node.opacity),
+        offset: node.offset.to_array().map(finite),
     }
 }

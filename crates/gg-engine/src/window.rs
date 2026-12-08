@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 #[cfg(feature = "dev")]
 use egui::ViewportId;
 use gg_core::{Error, Result};
-use gg_renderer::{Renderer, Settings, Viewport};
+use gg_renderer::{Renderer, Settings, Viewport, Vulkan};
 use tracing::{debug, info, trace, warn};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
@@ -32,6 +32,8 @@ use winit::window::{Fullscreen, Icon, Window, WindowId};
 
 use crate::api::{self, Api, Waited, Waiting};
 use crate::args::Args;
+use crate::audio;
+use crate::awake::Awake;
 #[cfg(feature = "dev")]
 use crate::chrome::{self, Chrome};
 use crate::dirs;
@@ -40,18 +42,20 @@ use crate::dock::{self, Dock, Under};
 #[cfg(feature = "dev")]
 use crate::egui_context;
 use crate::frame_rate::{self, Limiter};
+use crate::front_end::{self, Opens};
 use crate::input::Modifiers;
 use crate::interrupt;
 use crate::layer::Stack;
-use crate::main_loop::{
-    Clock, MainUi, Ran, Stepper, hand_off, run_frame, settings, start, take_back,
-};
+#[cfg(target_os = "macos")]
+use crate::mac_quit;
+use crate::main_loop::{Clock, Ran, Stepper, hand_off, run_frame, settings, start, take_back};
 #[cfg(feature = "dev")]
-use crate::main_loop::{keeps_egui, tessellate};
+use crate::main_loop::{keeps_egui, load_vulkan, tessellate};
 use crate::pads::Gamepads;
 use crate::pipeline_cache;
 use crate::placement::{self, Placement};
-use crate::render_thread::RenderThread;
+use crate::pointer::WindowPointer;
+use crate::render_thread::{FrameUi, RenderThread};
 #[cfg(feature = "dev")]
 use crate::restart::{self, Restart};
 use crate::snapshot::Snapshot;
@@ -65,11 +69,12 @@ use crate::{App, Context, Event, event};
 
 /// Runs `app` in a window until it closes or, under `--supervised`, stdin ends.
 ///
-/// `api` serves tools as each frame starts. It also serves them while the window is minimized,
-/// woken by each request.
+/// The window opens while `vulkan` loads, which the renderer then starts on. `api` serves tools as
+/// each frame starts. It also serves them while the window is minimized, woken by each request.
 pub(crate) fn run(
     app: &mut App,
     args: &Args,
+    vulkan: Vulkan,
     mut api: Option<Api>,
     snapshot: Option<Snapshot>,
 ) -> Result<Ran> {
@@ -85,6 +90,8 @@ pub(crate) fn run(
         // Fails only once the loop has ended, and then the run has ended too.
         let _ = proxy.send_event(());
     });
+    #[cfg(target_os = "macos")]
+    mac_quit::asks(event_loop.create_proxy());
     if args.supervised {
         // Frames look for stdin's end, but no frame runs while the window is minimized.
         let proxy = event_loop.create_proxy();
@@ -97,23 +104,31 @@ pub(crate) fn run(
     let pipelines = pipeline_cache::path(app.name, std::env::consts::OS, |name| {
         std::env::var_os(name)
     });
-    // A development build opens at the app's size each run, as tools expect.
-    let placement = (!cfg!(feature = "dev"))
+    let opens = app.opens(args, snapshot.is_some());
+    if opens != Opens::Asleep {
+        audio::own::warm();
+    }
+    // A development build opens at the app's size each run, as tools expect, unless it opens as a
+    // player's run does.
+    let placement = (!cfg!(feature = "dev") || opens != Opens::Asleep)
         .then(|| app.user_dir(dirs::Kind::State))
         .flatten()
         .map(|dir| dir.join(placement::FILE));
     let mut handler = Handler {
         pipelines,
+        opens,
         placement,
         windowed: app.window_size,
         app,
         args,
+        vulkan: Some(vulkan),
         snapshot,
         window: None,
         render: None,
         #[cfg(feature = "dev")]
         dev,
         resized: None,
+        display_moved: false,
         gamepads: Gamepads::default(),
         clipboard: Clipboard::default(),
         modifiers: Modifiers::default(),
@@ -128,6 +143,8 @@ pub(crate) fn run(
         covered: false,
         shown: false,
         grabbed: false,
+        awake: Awake::default(),
+        pointer: WindowPointer::default(),
         waiting: None,
         error: None,
         ran: None,
@@ -154,6 +171,8 @@ pub(crate) fn run(
 struct Handler<'a> {
     app: &'a mut App,
     args: &'a Args,
+    /// What the renderer starts on once the window opens.
+    vulkan: Option<Vulkan>,
     /// The snapshot the run starts from, restored once the window opens.
     snapshot: Option<Snapshot>,
     window: Option<Arc<Window>>,
@@ -166,6 +185,8 @@ struct Handler<'a> {
     dev: HandlerDev,
     /// The pipeline cache's file. It is loaded as the renderer starts and saved as it ends.
     pipelines: Option<PathBuf>,
+    /// How the run opens its front end.
+    opens: Opens,
     /// The window's placement's file, in a build without `dev` ([`placement`]). It is read as the
     /// window opens and written as the run ends.
     placement: Option<PathBuf>,
@@ -175,6 +196,9 @@ struct Handler<'a> {
     /// The main window's size since the renderer was last told. The renderer is told once back
     /// from rendering.
     resized: Option<PhysicalSize<u32>>,
+    /// Whether the main window may have come to another display since the renderer last asked what
+    /// its display takes, or the display's settings may have changed.
+    display_moved: bool,
     /// Opened with the window, because Windows gives a pad's input only to a focused window.
     gamepads: Gamepads,
     clipboard: Clipboard,
@@ -196,6 +220,8 @@ struct Handler<'a> {
     shown: bool,
     /// Whether the cursor is grabbed, as [`hold_cursor`](Self::hold_cursor) last left it.
     grabbed: bool,
+    awake: Awake,
+    pointer: WindowPointer,
     /// Tells `ping` that frames have paused while minimized.
     waiting: Option<Waited>,
     error: Option<Error>,
@@ -332,7 +358,9 @@ impl Handler<'_> {
             pipeline_cache_file: self.pipelines.as_deref(),
             ..settings(self.app, self.args)
         };
-        let renderer = Renderer::windowed(&settings, window.clone(), size.width, size.height)?;
+        let vulkan = (self.vulkan.take()).expect("the window opens once");
+        let PhysicalSize { width, height } = size;
+        let renderer = Renderer::windowed(vulkan, &settings, window.clone(), width, height)?;
         self.render = Some(RenderThread::start(renderer)?);
         #[cfg(feature = "dev")]
         self.start_egui(event_loop, &window);
@@ -390,13 +418,26 @@ impl Handler<'_> {
         };
         #[cfg(not(feature = "dev"))]
         let kept = (true, None);
+        self.cx.front.opens = self.opens;
+        let kept = if self.opens == Opens::Asleep {
+            kept
+        } else {
+            self.cx.read_settings();
+            (self.cx.vsync(), self.cx.max_fps())
+        };
         let (vsync, max) = match (self.args.vsync, self.args.max_fps) {
             (false, None) => kept,
             flags => flags,
         };
         self.cx.set_vsync(vsync);
         self.cx.set_max_fps(max);
-        self.cx.set_render_scale(self.args.render_scale);
+        // The player's own scale holds unless the flag gives one.
+        if self.opens == Opens::Asleep || self.args.render_scale != 1.0 {
+            self.cx.set_render_scale(self.args.render_scale);
+        }
+        if let Some(render) = &mut self.render {
+            self.cx.set_hdr_supported(render.renderer().hdr_supported());
+        }
         api::debug(&self.api, &mut self.cx);
         crate::debug_overlays::start(&mut self.cx, self.args.overlays.as_deref());
     }
@@ -408,6 +449,7 @@ impl Handler<'_> {
     #[cfg(feature = "dev")]
     fn restart(&mut self, event_loop: &ActiveEventLoop, restart: Restart) {
         let _loading = api::loading();
+        self.still();
         let ticks = self.stepper.ticks;
         let teardown = Instant::now();
         Restart::tear_down(&mut self.app.stack, &mut self.cx);
@@ -433,10 +475,12 @@ impl Handler<'_> {
                     pipeline_cache_file: self.pipelines.as_deref(),
                     ..settings(self.app, self.args)
                 };
-                let size = window.inner_size();
+                let vulkan = load_vulkan(self.app, self.args);
+                let PhysicalSize { width, height } = window.inner_size();
                 let renderer =
-                    Renderer::windowed(&settings, window.clone(), size.width, size.height)?;
+                    Renderer::windowed(vulkan, &settings, window.clone(), width, height)?;
                 self.render = Some(RenderThread::start(renderer)?);
+                self.opens = self.app.opens(self.args, true);
                 self.start_context();
                 self.stepper = Stepper::default();
                 let snapshot = Some(restored.snapshot);
@@ -476,6 +520,7 @@ impl Handler<'_> {
         let Self {
             gamepads, app, cx, ..
         } = self;
+        cx.devices.know(gamepads.kinds());
         gamepads.poll(|event| {
             let _ = dispatch(&mut app.stack, cx, &event);
         });
@@ -504,8 +549,12 @@ impl Handler<'_> {
             event_loop.exit();
             return;
         }
+        (self.awake).keep(self.focused && front_end::keeps_awake(&self.cx));
         // As the frames before asked.
         self.hold_cursor();
+        if let Some(window) = &self.window {
+            (self.pointer).confine(window, &self.cx, self.grabbed, self.focused);
+        }
         #[cfg(feature = "dev")]
         let (Some(window), Some(render), Some(egui_winit), Some(viewports)) = (
             &self.window,
@@ -558,9 +607,9 @@ impl Handler<'_> {
             view_input.give_focus(&self.dev.egui);
         }
         #[cfg(feature = "dev")]
-        let (ui, tessellated) = match &mut output {
+        let (mut ui, tessellated) = match &mut output {
             Some(output) => tessellate(&self.dev.egui, output),
-            None => (MainUi::none(), Duration::ZERO),
+            None => (FrameUi::default(), Duration::ZERO),
         };
         // Without `dev` there's no UI: frames run no egui pass and hand the renderer none.
         #[cfg(not(feature = "dev"))]
@@ -573,8 +622,9 @@ impl Handler<'_> {
                 &mut self.stepper,
                 None,
             );
-            (MainUi::none(), Duration::ZERO)
+            (FrameUi::default(), Duration::ZERO)
         };
+        self.gamepads.rumble(&mut self.cx);
         if let Some(copied) = self.cx.copied.take() {
             self.clipboard.copy(copied);
         }
@@ -584,6 +634,25 @@ impl Handler<'_> {
             && let Some(output) = &mut output
         {
             output.platform_output.cursor_icon = egui::CursorIcon::None;
+        }
+        // The game's pointer over its view. egui keeps its own cursors over its panels.
+        let (grabbed, focused) = (self.grabbed, self.focused);
+        #[cfg(feature = "dev")]
+        let in_egui = if let Some(output) = &mut output {
+            let over = match &self.dev.view_input {
+                Some(_) => under(&self.dev.dock, &self.dev.egui, Some(egui_winit)) == Under::View,
+                None => !self.dev.egui.egui_wants_pointer_input(),
+            };
+            let output = &mut output.platform_output;
+            (self.pointer).show_in_egui(&mut self.cx, output, over, grabbed, focused);
+            true
+        } else {
+            false
+        };
+        #[cfg(not(feature = "dev"))]
+        let in_egui = false;
+        if !in_egui {
+            (self.pointer).show(event_loop, window, &mut self.cx, grabbed, focused);
         }
         // The frame before, which rendered meanwhile.
         let (mut minimized, mut failed) = (false, None);
@@ -616,37 +685,27 @@ impl Handler<'_> {
                 renderer.resize(size.width, size.height);
             }
             renderer.set_vsync(self.cx.vsync());
+            if mem::take(&mut self.display_moved) {
+                renderer.check_display();
+            }
+            self.cx.set_hdr_supported(renderer.hdr_supported());
+            // The game's view, which is the whole window without egui.
+            let size = window.inner_size();
+            let view = Viewport {
+                origin: [0, 0],
+                size: [size.width, size.height],
+            };
             #[cfg(feature = "dev")]
-            let (view, windows) = match &mut output {
+            let view = match &mut output {
                 Some(output) => {
                     let outputs = mem::take(&mut output.viewport_output);
-                    let windows;
-                    (windows, close) =
+                    (ui.windows, close) =
                         viewports.end_frame(&self.dev.egui, egui_winit, outputs, renderer);
-                    let view = Viewport::from_points(self.dev.dock.view(), ui.pixels_per_point);
-                    (view, windows)
+                    Viewport::from_points(self.dev.dock.view(), ui.pixels_per_point)
                 }
-                // Without egui, the game's view is the whole window.
-                None => {
-                    let size = window.inner_size();
-                    let view = Viewport {
-                        origin: [0, 0],
-                        size: [size.width, size.height],
-                    };
-                    (view, Vec::new())
-                }
+                None => view,
             };
-            // Without egui, the game's view is the whole window.
-            #[cfg(not(feature = "dev"))]
-            let (view, windows) = {
-                let size = window.inner_size();
-                let view = Viewport {
-                    origin: [0, 0],
-                    size: [size.width, size.height],
-                };
-                (view, Vec::new())
-            };
-            hand_off(render, &mut self.cx, view, ui, windows);
+            hand_off(render, &mut self.cx, view, ui);
         }
         #[cfg(all(target_os = "windows", feature = "dev"))]
         if let Some(frame) = &self.dev.frame {
@@ -657,7 +716,11 @@ impl Handler<'_> {
         #[cfg(feature = "dev")]
         if let Some(output) = output {
             viewports::copy_out(&output.platform_output);
-            (egui_winit.state).handle_platform_output(window, output.platform_output);
+            (egui_winit.state).handle_platform_output_with_event_loop(
+                window,
+                event_loop,
+                output.platform_output,
+            );
         }
         if minimized {
             self.set_minimized(true);
@@ -756,7 +819,7 @@ impl Handler<'_> {
         } else {
             let _ = window.set_cursor_grab(winit::window::CursorGrabMode::None);
         }
-        window.set_cursor_visible(!grab);
+        window.set_cursor_visible(!grab && !self.cx.pointers.hidden());
         debug!(grabbed = grab, "Cursor grab");
     }
 
@@ -819,6 +882,8 @@ impl Handler<'_> {
         self.clock.resume();
         if minimized {
             debug!("Window minimized; rendering pauses until it's restored");
+            self.still();
+            self.awake.keep(false);
             api::frames_paused(&mut self.api, &mut self.cx);
             let _ = self.dispatch(&Event::Minimized);
         } else {
@@ -837,6 +902,11 @@ impl Handler<'_> {
         dispatch(&mut self.app.stack, &mut self.cx, event)
     }
 
+    /// Ends every rumble at once, where the next frame may be late or never come.
+    fn still(&mut self) {
+        self.gamepads.still(&mut self.cx);
+    }
+
     /// Gives the layers the modifier presses and releases they missed ([`Modifiers::missing`]).
     ///
     /// The layers get a press of each modifier the window says is held, where they hold neither
@@ -847,7 +917,7 @@ impl Handler<'_> {
         let presses = !self.dev.egui.egui_wants_keyboard_input();
         #[cfg(not(feature = "dev"))]
         let presses = true;
-        for event in self.modifiers.missing(self.cx.input(), presses) {
+        for event in self.modifiers.missing(self.cx.raw_input(), presses) {
             let _ = self.dispatch(&event);
         }
     }
@@ -1078,6 +1148,15 @@ impl ApplicationHandler for Handler<'_> {
         if let WindowEvent::ModifiersChanged(modifiers) = &event {
             self.modifiers.set(event::modifier_bits(modifiers));
         }
+        self.cx.pointers.window_event(&event);
+        // A player changes a display's settings in the system's, then comes back to the window.
+        self.display_moved |= matches!(
+            event,
+            WindowEvent::Moved(_)
+                | WindowEvent::Resized(_)
+                | WindowEvent::ScaleFactorChanged { .. }
+                | WindowEvent::Focused(true)
+        );
         match event {
             WindowEvent::Resized(size) => {
                 self.resized = Some(size);
@@ -1134,6 +1213,9 @@ impl ApplicationHandler for Handler<'_> {
                 }
                 if let Event::Focused(focused) = event {
                     self.focused = focused;
+                    if !focused {
+                        self.still();
+                    }
                 }
                 #[cfg(feature = "dev")]
                 match self.view_reach(&event, consumed) {
@@ -1168,7 +1250,7 @@ impl ApplicationHandler for Handler<'_> {
                     && crate::layer::toggles_mode(
                         key,
                         repeat,
-                        self.cx.input(),
+                        self.cx.raw_input(),
                         cfg!(target_os = "macos"),
                     )
                     && let Some(window) = self.cx.window()
@@ -1181,7 +1263,7 @@ impl ApplicationHandler for Handler<'_> {
                     pressed: true,
                     ..
                 } = event
-                    && self.cx.input().shortcut_down()
+                    && self.cx.raw_input().shortcut_down()
                     && let Some(pasted) = self.clipboard.paste()
                 {
                     let _ = self.dispatch(&Event::Paste(&pasted));
@@ -1224,11 +1306,17 @@ impl ApplicationHandler for Handler<'_> {
         }
     }
 
-    /// Handles a tool API request, or stdin's end under `--supervised`, while minimized.
+    /// Handles macOS's Quit, and a tool API request or stdin's end under `--supervised` while
+    /// minimized.
     ///
-    /// Frames handle both as they start. While the window is minimized, this handles them instead,
-    /// and answers a request unless it needs a frame.
+    /// Frames handle the last two as they start. While the window is minimized, this handles them
+    /// instead, and answers a request unless it needs a frame.
     fn user_event(&mut self, event_loop: &ActiveEventLoop, (): ()) {
+        #[cfg(target_os = "macos")]
+        if mac_quit::take_asked() {
+            self.close(event_loop);
+            return;
+        }
         if !self.minimized {
             return;
         }
@@ -1247,6 +1335,9 @@ impl ApplicationHandler for Handler<'_> {
     }
 
     fn exiting(&mut self, _: &ActiveEventLoop) {
+        self.still();
+        // A frame keeps them as the run ends by a layer's word, and may not have come.
+        self.cx.keep_settled(0.0, true);
         // The last frame ends here. The frame handed over last renders, and counts, before the
         // run's end is timed.
         self.take_pause();
@@ -1264,8 +1355,10 @@ impl ApplicationHandler for Handler<'_> {
         let _zone = gg_core::zone!("shutdown");
         #[cfg(feature = "dev")]
         self.dev.dock.save();
-        // Unless the window never showed, because the run failed as it started.
-        if let (Some(path), Some(window), true) = (&self.placement, &self.window, self.shown)
+        // Unless the window never showed, because the run failed as it started, or its mode is one
+        // the player was still asked about.
+        let keeps = self.shown && !self.cx.front.tries_window;
+        if let (Some(path), Some(window), true) = (&self.placement, &self.window, keeps)
             && let Some(placement) = Placement::of(window, self.windowed)
         {
             placement.save(path);

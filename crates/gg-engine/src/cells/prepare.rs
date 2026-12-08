@@ -21,7 +21,7 @@ use super::{Cell, Entering};
 use crate::assets::Asset;
 use crate::gltf::Imported;
 use crate::package::Files;
-use crate::{World, cooked, gltf};
+use crate::{World, cooked, gltf, model};
 
 /// How many threads prepare cells: two, so one reading a large model's files (tens of ms) doesn't
 /// hold up the next cell's file.
@@ -148,6 +148,9 @@ pub(crate) struct Preparing {
     pub(crate) cells: BTreeMap<Cell, Prep>,
     pub(crate) models: HashMap<PathBuf, ModelRead>,
     reading: HashSet<PathBuf>,
+    /// The models read for a scene that's about to change in
+    /// ([`Context::read_ahead`](crate::Context::read_ahead)).
+    pub(crate) ahead: Vec<PathBuf>,
     next: u64,
     pub(crate) waiting: Option<Instant>,
 }
@@ -276,14 +279,18 @@ impl Preparing {
         });
     }
 
-    /// Reads model `name`'s files on a thread, unless already read or reading.
+    /// Reads model `name`'s files on a thread and packs its meshes there, unless already read or
+    /// reading.
     pub(crate) fn read_model(&mut self, name: Arc<str>, path: PathBuf, files: Files) {
         if self.models.contains_key(&path) || !self.reading.insert(path.clone()) {
             return;
         }
         self.send(move || {
             let _zone = gg_core::zone!("read a cell's model");
-            let read = ModelRead::now(&name, &path, &files);
+            let mut read = ModelRead::now(&name, &path, &files);
+            if let Ok((imported, _)) = &mut read.read {
+                model::pack_ahead(&name, imported);
+            }
             Finished::Model { path, read }
         });
     }
@@ -336,16 +343,18 @@ impl Preparing {
         }
     }
 
-    /// Drops read model files no loading cell waits for. A cell dropped meanwhile leaves them.
+    /// Drops read model files that neither a loading cell nor a scene read ahead waits for. A cell
+    /// dropped meanwhile leaves them.
     pub(crate) fn forget_models(&mut self) {
         if self.models.is_empty() {
             return;
         }
         let waited = |path: &PathBuf| {
-            (self.cells.values()).any(|prep| match &prep.stage {
+            let cell = (self.cells.values()).any(|prep| match &prep.stage {
                 Stage::Loading { models, .. } => models.contains(path),
                 _ => false,
-            })
+            });
+            cell || self.ahead.contains(path)
         };
         let forgotten: Vec<PathBuf> = self.models.keys().filter(|p| !waited(p)).cloned().collect();
         for path in forgotten {

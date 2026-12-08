@@ -1,8 +1,10 @@
 //! The engine's events, converted from winit's and gilrs's so apps and games never see their types.
 
 use gg_core::math::Vec2;
+use gg_ui::Way as UiWay;
 use winit::event::{DeviceEvent, ElementState, Modifiers, MouseScrollDelta, WindowEvent};
 use winit::keyboard::{KeyCode, ModifiersKeyState, PhysicalKey};
+use winit::platform::modifier_supplement::KeyEventExtModifierSupplement as _;
 
 /// Something that happened to the window, or came from the keyboard, mouse or a gamepad.
 ///
@@ -16,6 +18,16 @@ pub enum Event<'a> {
     /// minimized and brought to the front. What the layer shows runs in frames, which a minimized
     /// window doesn't run.
     CloseRequested,
+    /// The player chose the scene at this path, from the asset root, in the engine's
+    /// [`FrontEnd`](crate::FrontEnd): a level, a level again, or the scene behind the menus.
+    ///
+    /// A game needs no code for it. Unless a layer handles it, the next tick changes to the scene,
+    /// as [`World::change_scene`](crate::World::change_scene) does. The engine queues the change as
+    /// input, so recordings and peers carry it.
+    ///
+    /// A layer that does more as a scene opens, such as setting a resource for it, handles the
+    /// event with a command of its own, whose tick calls `change_scene`.
+    OpenScene(&'a str),
     /// The drawable area changed size. A minimized window gets [`Event::Minimized`], not size 0.
     Resized { width: u32, height: u32 },
     /// The window has no area to draw into (minimized). Rendering pauses until
@@ -83,6 +95,45 @@ pub enum Event<'a> {
         trigger: Trigger,
         value: f32,
     },
+    /// A gamepad connected. One connected before the run started comes at its first frame.
+    ///
+    /// Unlike a pad's input, this and [`Event::PadDisconnected`] come out of focus too. They come
+    /// only in a windowed run.
+    PadConnected { pad: Pad },
+    /// A gamepad disconnected, as when its battery ran out. What it held was let go first, as
+    /// events of its buttons, sticks and triggers.
+    PadDisconnected { pad: Pad },
+    /// The way that a [`GameUi`](crate::GameUi) is held is due again, as while a key or a stick
+    /// moves down a menu.
+    ///
+    /// The engine times it and sends it down the stack as a frame starts. A layer passes it to
+    /// [`GameUi::event`](crate::GameUi::event) like any other event, and needs no code of its own
+    /// for it.
+    UiRepeat { way: UiWay },
+}
+
+impl Event<'_> {
+    /// What goes on past whatever handled the event, so that nothing below is left holding a press:
+    /// a release as it is, a stick or a trigger as at rest, and the focus's loss.
+    pub(crate) fn let_go(&self) -> Option<Self> {
+        match *self {
+            Self::Key { pressed, .. }
+            | Self::MouseButton { pressed, .. }
+            | Self::PadButton { pressed, .. } => (!pressed).then_some(*self),
+            Self::PadStick { pad, stick, .. } => Some(Self::PadStick {
+                pad,
+                stick,
+                value: Vec2::ZERO,
+            }),
+            Self::PadTrigger { pad, trigger, .. } => Some(Self::PadTrigger {
+                pad,
+                trigger,
+                value: 0.0,
+            }),
+            Self::Focused(focused) => (!focused).then_some(*self),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -277,6 +328,13 @@ pub(crate) fn convert<'a>(event: &'a WindowEvent, modifiers: u8, mut emit: impl 
                 return;
             };
             let pressed = event.state == ElementState::Pressed;
+            // Only a press says what the layout types there, for the key's label.
+            if pressed
+                && !event.repeat
+                && let winit::keyboard::Key::Character(text) = event.key_without_modifiers()
+            {
+                crate::actions::learn(key, &text);
+            }
             emit(Event::Key {
                 key,
                 pressed,

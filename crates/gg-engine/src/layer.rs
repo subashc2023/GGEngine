@@ -4,6 +4,7 @@ mod adds;
 #[cfg(feature = "dev")]
 mod catalog;
 mod cell_stream;
+mod display;
 mod folders;
 mod frame;
 mod named;
@@ -15,6 +16,7 @@ mod sound;
 mod stack;
 #[cfg(feature = "dev")]
 mod through;
+mod uis;
 mod window;
 mod world;
 
@@ -31,6 +33,7 @@ pub(crate) use window::refresh_rate;
 pub(crate) use window::toggles_mode;
 pub use window::{Monitor, Window, WindowMode};
 
+#[cfg(feature = "dev")]
 use std::any::type_name;
 #[cfg(feature = "dev")]
 use std::collections::HashMap;
@@ -52,6 +55,8 @@ use gg_renderer::{
 
 #[cfg(doc)]
 use crate::App;
+#[cfg(feature = "dev")]
+use crate::Ui;
 use crate::args::Conditions;
 #[cfg(feature = "dev")]
 use crate::asset_watch::AssetWatch;
@@ -84,7 +89,7 @@ use crate::scene_files::SceneFiles;
 #[cfg(feature = "dev")]
 use crate::scene_files::{self, SceneFile};
 use crate::skins::Skins;
-use crate::{Controls, Entity, EntityId, Event, Input, Ui, World};
+use crate::{Controls, Entity, EntityId, Event, Input, World};
 
 /// A part of an app that the main loop drives.
 ///
@@ -93,10 +98,10 @@ use crate::{Controls, Entity, EntityId, Event, Input, Ui, World};
 /// | The run starts, bottom up | [`load`], then [`attach`] or [`try_attach`], or [`restored`] from a snapshot |
 /// | Each tick, 64 a second | [`commands`] read, then [`tick`] |
 /// | Each input event, top down | [`event`] |
-/// | Each frame, after its ticks | [`update`], then [`ui`] |
+/// | Each frame, after its ticks | [`update`], then [`ui`] in a build with `dev` |
 /// | A SyncTest reruns a tick | [`swapped`] |
 /// | The run ends, top down | [`detach`] |
-/// | The tool API lists or presses actions | [`actions`] |
+/// | The run starts, an action is bound since, or the tool API asks | [`actions`] |
 ///
 /// Every method defaults to nothing. Keeping `ui`'s default also tells the engine the layer draws
 /// no UI.
@@ -214,7 +219,8 @@ pub trait Layer {
     /// The layer's controls, as [`Actions::controls`](crate::Actions::controls) gives them.
     ///
     /// They are its actions' bindings, what each does, and the controls it reads apart from them.
-    /// The tool API's `actions` lists them, so an agent learns the game's controls without reading
+    /// A player sees and rebinds the actions on a controls screen ([`Context::bound_actions`]). The
+    /// tool API's `actions` lists them all, so an agent learns the game's controls without reading
     /// its code. The tool API's `input` presses an action by name through them. The default is
     /// none.
     fn actions(&self) -> Controls {
@@ -244,9 +250,11 @@ pub trait Layer {
     ///
     /// Some apps run without egui from their second frame: those whose layers all keep this
     /// default, with OS-framed windows and no [view panel](crate::App::view_panel). Their frames
-    /// neither collect egui's input nor tessellate an empty UI. A build without `dev` never calls
-    /// this method. It compiles there and draws nothing, because [`Ui`] has no value there to call
-    /// it with.
+    /// neither collect egui's input nor tessellate an empty UI.
+    ///
+    /// Only a build with `dev` has this method, [`Ui`] and egui. So a game that ships puts its own
+    /// `ui` behind its own `dev` feature: `#[cfg(feature = "dev")]`.
+    #[cfg(feature = "dev")]
     fn ui(&mut self, _cx: &mut Context, ui: &mut Ui<'_>) {
         ui.default_ui(type_name::<Self>());
     }
@@ -419,7 +427,15 @@ pub struct Context {
     window: Option<Window>,
     input: Input,
     cursor_grabbed: bool,
+    /// The player's own input settings, and the device they last used. None reaches the world.
+    pub(crate) bindings: crate::actions::PlayerBindings,
+    pub(crate) devices: crate::input_device::Devices,
+    /// What the player's gamepad is to do. It doesn't reach the world either.
+    pub(crate) rumbles: crate::rumble::Rumbles,
+    pub(crate) pointers: crate::pointer::Pointers,
     max_fps: Option<NonZeroU32>,
+    /// What the engine's front end asks of the run, and the player's settings.
+    pub(crate) front: crate::front_end::Front,
     /// Whether a windowed run presents at the display's refresh rate.
     ///
     /// `--vsync` or the title bar's settings' Match monitor set it. The window hands it to the
@@ -431,6 +447,8 @@ pub struct Context {
     antialiasing: Option<Antialiasing>,
     /// See [`set_render_scale`](Self::set_render_scale).
     render_scale: f32,
+    /// See [`set_display_output`](Self::set_display_output).
+    display: display::Display,
     /// Set by a layer for this frame, in place of the world's camera.
     viewpoint: Option<Viewpoint>,
     origin: DVec3,
@@ -505,8 +523,8 @@ pub struct Context {
     /// - `shown_bytes`: the bytes [`show_pixels`](Self::show_pixels) last wrote, which the next
     ///   handed-off frame takes.
     /// - `shown_new`: whether the bytes are new since a frame was.
-    /// - `shown_placed`: where they show and how large, as [`place_pixels`](Self::place_pixels) last
-    ///   said. `None` shows them a pixel each from the view's top left.
+    /// - `shown_placed`: where they show and how large, as [`place_pixels`](Self::place_pixels)
+    ///   last said. `None` shows them a pixel each from the view's top left.
     shown: Option<[u32; 2]>,
     shown_bytes: Vec<u8>,
     shown_new: bool,
@@ -558,6 +576,11 @@ pub struct Context {
     ///
     /// [`App::project`]: crate::App::project
     pub(crate) start: Option<PathBuf>,
+    /// The project's theme, by its path from the asset root, which the UIs draw by unless a layer
+    /// sets another. See [`App::project`].
+    ///
+    /// [`App::project`]: crate::App::project
+    pub(crate) theme: Option<String>,
     /// See [`read_state`](Self::read_state). Only a windowed run has one.
     state: Option<PathBuf>,
     /// The assets the layers added: the world's assets.
@@ -628,6 +651,9 @@ pub struct Context {
     /// Its world's cells come in only with its server's states: see
     /// [`stream_cells`](Self::stream_cells).
     pub(crate) client: bool,
+    /// What ticks asked of the run that rollback may still take back, each with its tick, in order
+    /// ([`Context::follow_asks_of`]).
+    unsure: Vec<(u64, crate::asks::Asks)>,
     /// Whether a lockstep host's or a server's world has come to take the place of the run's own.
     ///
     /// It's set once that world reads, before its restore, which may fail with the other run's code
@@ -731,7 +757,8 @@ pub(crate) struct Dev {
     /// Another process's game's frames, as [`show_frame_times`](Context::show_frame_times) gave
     /// them, and the number of the last frame.
     pub(crate) game_perf: Option<(Perf, u64)>,
-    /// The size the app opens its window at, in points ([`App::window_size`](crate::App::window_size)).
+    /// The size the app opens its window at, in points
+    /// ([`App::window_size`](crate::App::window_size)).
     ///
     /// The tool API's `status` reports it, for an editor to frame the game as its window shows it.
     pub(crate) window_size: [u32; 2],

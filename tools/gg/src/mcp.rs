@@ -100,7 +100,8 @@ back. `scene`'s `save` writes the world as edited, never what play did.
 - After saving an edit to the game's code, scenes, scripts, UIs or prefabs, call `wait` before \
 checking what it did: it answers rustc's errors and the game's warnings.
 - `viewport` settings are shared with the editor: give back, as null, what you set.
-- `art` needs no game: it runs Python in headless Blenders and bakes sprites.";
+- `art` needs no game: it runs Python in headless Blenders and bakes sprites. Nor does `ui` with \
+`check`, which checks UI files.";
 
 /// Serves until stdin ends, then until each call under way is answered.
 ///
@@ -739,10 +740,13 @@ const TOOLS: &[Tool] = &[
         name: "press",
         description: "Clicks a `.ui` button or widget by name, as a player would, and answers the \
                       `events` the UIs gave the game's layers: none when no UI took the click. \
-                      Refused for a node that's disabled, hidden or not a button or widget.",
+                      Refused for a node that's disabled, hidden, behind open options, or not a \
+                      button or widget.",
         properties: || {
             json!({
-                "node": {"type": "string", "description": "The node's name, as `ui` lists it"},
+                "node": {"type": "string",
+                         "description": "The node's name, as `ui` lists it: `play`, or `row:vsync` \
+                                         in a list"},
                 "ui": {
                     "type": "string",
                     "description": "The UI's name: needed only where several have the node",
@@ -930,10 +934,29 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "ui",
         description: "Each UI the game's layers added from a `.ui` file, laid out, to check a \
-                      layout as data: each node's `name`, `kind`, `rect`, `pixels` (as a capture \
-                      has them), `visible`, `text`, value and state. Click one with `press`, and \
-                      type into a text field with `input`'s `text`.",
-        properties: || json!({}),
+                      layout as data: its `data`, and each node's `name`, `kind`, `rect`, `pixels` \
+                      (as a capture has them), `visible`, `text`, value and `states`. Click one \
+                      with `press`, and type into a text field with `input`'s `text`. With \
+                      `check`, it needs no game: it reads the `.ui` and `.theme` files named, and \
+                      answers each fault `found`, with its `file`, `line`, `column`, `code` and \
+                      what to write instead. Call it after writing a UI file that no running game \
+                      has loaded.",
+        properties: || {
+            json!({
+                "check": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Files to check in place of listing UIs, by path from where \
+                                    gg runs, or else from the asset root; [] for every one of the \
+                                    project",
+                },
+                "theme": {
+                    "type": "string",
+                    "description": "With `check`: the theme to check the UI files with, named as \
+                                    they are (the project's, or else the engine's default)",
+                },
+            })
+        },
         required: &[],
     },
     Tool {
@@ -1457,6 +1480,11 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
             let asked = crate::art::from_arguments(arguments, pick.project.as_deref(), timeout)?;
             crate::art::art(&asked).map(|done| Ran::Json(done.to_string()))
         }
+        "ui" if arguments.values().any(|given| !given.is_null()) => {
+            game::granted(pick, name, Some("read"))?;
+            let asked = crate::ui::Check::from_arguments(&arguments, pick.project.as_deref())?;
+            crate::ui::check(&asked).map(|checked| Ran::Json(checked.answer()))
+        }
         _ if crate::NO_PARAMETERS.contains(&name) || name == "snapshot" => call(name, Value::Null),
         // `scene`'s and `save_prefab`'s paths stay as given: from the asset root.
         "step" | "scene" | "pick" | "cast" | "world_to_screen" | "input" | "press" | "get"
@@ -1954,7 +1982,8 @@ mod tests {
             ("stop", "stop", none(), &[], &[]),
             ("hash", "hash", none(), &[], &[]),
             ("cells", "cells", none(), &[], &[]),
-            ("ui", "ui", none(), &[], &[]),
+            // gg checks files itself.
+            ("ui", "ui", none(), &[], &["check", "theme"]),
             ("images", "images", none(), &[], &[]),
             ("actions", "actions", none(), &[], &[]),
             ("step", "step", fields!(gg_api::Step), &[], &[]),

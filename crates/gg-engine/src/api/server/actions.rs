@@ -6,9 +6,10 @@
 use gg_api::{ActionKind, ActionList, ActionValue, Failure, InputEvent, Pointer, Reads};
 use gg_core::math::Vec2;
 
+use crate::actions::Slots;
 use crate::layer::Stack;
 use crate::{
-    Binding, Control, Controls, Direction, MouseButton, PadButton, Source, Stick, Trigger,
+    Binding, Context, Control, Controls, Direction, MouseButton, PadButton, Source, Stick, Trigger,
 };
 
 /// Each gamepad button as the engine and the protocol name it.
@@ -32,8 +33,9 @@ const PAD_BUTTONS: [(PadButton, gg_api::PadButton); 17] = [
     (PadButton::DPadRight, gg_api::PadButton::DPadRight),
 ];
 
-/// What `actions` answers: the layers' controls, from the top layer down.
-pub(super) fn list(stack: &Stack) -> ActionList {
+/// What `actions` answers: the layers' controls, from the top layer down, with the player's own
+/// bindings over the game's.
+pub(super) fn list(cx: &Context, stack: &Stack) -> ActionList {
     let mut actions: Vec<gg_api::Action> = Vec::new();
     let mut controls = Vec::new();
     for (layer, listed) in stack.actions() {
@@ -44,7 +46,11 @@ pub(super) fn list(stack: &Stack) -> ActionList {
         } = listed;
         let first = actions.len();
         for (name, binding) in bindings {
-            let sources = binding.sources().map(api_source).collect();
+            let slots = cx.bindings.slots(&name, binding).into_iter();
+            let slots = slots.take(binding.sources().count());
+            let sources = slots
+                .map(|source| source.map_or(gg_api::Source::Unbound, api_source))
+                .collect();
             match actions[first..]
                 .iter_mut()
                 .find(|action| action.name == name)
@@ -76,15 +82,20 @@ pub(super) fn list(stack: &Stack) -> ActionList {
     ActionList { actions, controls }
 }
 
+/// A binding as the game made it, which gives its kind, and its sources as the player has them.
+type Bound = (Binding, Slots);
+
 /// Each binding of the layers' actions, from the top layer down, with its layer's name and its
 /// action's name.
-fn bound(stack: &Stack) -> Vec<(&'static str, String, Binding)> {
-    let layers = stack.actions().into_iter();
-    let each = |(layer, listed): (&'static str, Controls)| {
-        let bindings = listed.bindings.into_iter();
-        bindings.map(move |(action, binding)| (layer, action, binding))
-    };
-    layers.flat_map(each).collect()
+fn bound(cx: &Context, stack: &Stack) -> Vec<(&'static str, String, Bound)> {
+    let mut bound = Vec::new();
+    for (layer, listed) in stack.actions() {
+        for (action, binding) in listed.bindings {
+            let slots = cx.bindings.slots(&action, binding);
+            bound.push((layer, action, (binding, slots)));
+        }
+    }
+    bound
 }
 
 /// The events that set the action `name` to `value`, in the top layer that binds an action so
@@ -100,11 +111,12 @@ fn bound(stack: &Stack) -> Vec<(&'static str, String, Binding)> {
 /// - `api.bad_params`: a value of another kind than the action's, or a value that none of its
 ///   bindings gives, such as a value between -1 and 1 for an action bound only to keys.
 pub(super) fn events(
+    cx: &Context,
     stack: &Stack,
     name: &str,
     value: Option<ActionValue>,
 ) -> Result<Vec<InputEvent>, Failure> {
-    let bound = bound(stack);
+    let bound = bound(cx, stack);
     let Some(&(layer, ..)) = bound.iter().find(|(_, action, _)| action == name) else {
         let mut names: Vec<&str> = Vec::new();
         for (_, action, _) in &bound {
@@ -122,9 +134,10 @@ pub(super) fn events(
     let bindings = (bound.iter())
         .filter(|&&(at, ref action, _)| at == layer && action == name)
         .map(|&(.., binding)| binding);
-    let bindings: Vec<Binding> = bindings.collect();
+    let bindings: Vec<Bound> = bindings.collect();
+    let kind = kind(bindings[0].0);
     let in_range = |x: f32| (-1.0..=1.0).contains(&x);
-    let wanted = match (kind(bindings[0]), value) {
+    let wanted = match (kind, value) {
         (ActionKind::Button, None) => Some(Vec2::X),
         (ActionKind::Button, Some(ActionValue::Axis(x))) if x == 0.0 || x == 1.0 => {
             Some(Vec2::new(x, 0.0))
@@ -136,7 +149,7 @@ pub(super) fn events(
         _ => None,
     };
     let Some(wanted) = wanted else {
-        let what = match kind(bindings[0]) {
+        let what = match kind {
             ActionKind::Button => "a button: its `value` is 1, pressed, the default, or 0",
             ActionKind::Axis => "an axis: its `value` is a number from -1 to 1",
             ActionKind::Axis2 => "a pair of axes: its `value` is `[x, y]`, each from -1 to 1",
@@ -146,8 +159,9 @@ pub(super) fn events(
     };
     let Some(chosen) = bindings.iter().position(|&b| levels(b, wanted).is_some()) else {
         let message = format!(
-            "`{name}` is bound to keys and buttons alone, which give -1, 0 and 1, not {value}: \
-             a value between needs a stick or trigger bound to it",
+            "`{name}`'s bindings don't give {value}, as `actions` lists them: keys and buttons give \
+             -1, 0 and 1, a value between needs a stick or trigger, and what the player unbound \
+             gives none",
             value = match value {
                 Some(ActionValue::Axis2([x, y])) => format!("[{x}, {y}]"),
                 Some(ActionValue::Axis(x)) => x.to_string(),
@@ -173,31 +187,41 @@ pub(super) fn events(
 
 /// Fails like [`events`] does, at the first action among `events` that the layers can't set so.
 pub(super) fn check<'a>(
+    cx: &Context,
     stack: &Stack,
     events: impl IntoIterator<Item = &'a InputEvent>,
 ) -> Result<(), Failure> {
     for given in events {
         if let InputEvent::Action { name, value } = given {
-            self::events(stack, name, *value)?;
+            self::events(cx, stack, name, *value)?;
         }
     }
     Ok(())
 }
 
-/// How far each of `binding`'s sources goes for the binding to give `value`, from 0 at rest.
-/// `None` where a key or button would be held part of the way.
-fn levels(binding: Binding, value: Vec2) -> Option<Vec<(Source, f32)>> {
+/// How far each of a binding's sources goes for the binding to give `value`, from 0 at rest.
+/// `None` where a key or button would be held part of the way, or the player unbound the source.
+fn levels((binding, slots): Bound, value: Vec2) -> Option<Vec<(Source, f32)>> {
     let way = |x: f32| [(-x).max(0.0), x.max(0.0)];
     let [left, right] = way(value.x);
     let [down, up] = way(value.y);
     let levels = match binding {
-        Binding::Button(source) => vec![(source, value.x)],
-        Binding::Axis { negative, positive } => vec![(negative, left), (positive, right)],
-        Binding::Axis2 { x, y } => vec![(x[0], left), (x[1], right), (y[0], down), (y[1], up)],
+        Binding::Button(_) => [value.x, 0.0, 0.0, 0.0],
+        Binding::Axis { .. } => [left, right, 0.0, 0.0],
+        Binding::Axis2 { .. } => [left, right, down, up],
     };
-    let analog = |source| matches!(source, Source::PadStick(..) | Source::PadTrigger(_));
-    let gives = |&(source, level): &(Source, f32)| analog(source) || level == 0.0 || level == 1.0;
-    levels.iter().all(gives).then_some(levels)
+    let mut given = Vec::new();
+    for (source, level) in slots.into_iter().zip(levels) {
+        let whole = level == 0.0 || level == 1.0;
+        match source {
+            Some(Source::PadStick(..) | Source::PadTrigger(_)) => {}
+            Some(_) if whole => {}
+            None if level == 0.0 => continue,
+            _ => return None,
+        }
+        given.extend(source.map(|source| (source, level)));
+    }
+    Some(given)
 }
 
 /// The events that take each source to its level, releases first, on pad 0.

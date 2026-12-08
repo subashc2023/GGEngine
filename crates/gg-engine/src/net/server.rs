@@ -1660,8 +1660,8 @@ mod tests {
     ///
     /// A dropped link's reading thread reads until the other end closes, or until nothing comes for
     /// twice [`LOST`](super::super::LOST). The server shuts each connection as it drops its client.
-    /// So a client that sends a line that isn't one, then a byte now and then, draws a reset instead
-    /// of keeping a thread and a socket of the server's, once each time it connects.
+    /// So a client that sends a line that isn't one, then a byte now and then, draws a reset
+    /// instead of keeping a thread and a socket of the server's, once each time it connects.
     #[test]
     fn a_dropped_client_keeps_none_of_the_server_s_threads() {
         use std::net::TcpStream;
@@ -2240,6 +2240,42 @@ mod tests {
             "{codes:?}"
         );
         assert!(!codes.iter().any(|code| code == "net.lost"), "{codes:?}");
+    }
+
+    /// A scene is the server's to choose. A client's input that chooses one is refused, whichever
+    /// player the client is, and changes nothing.
+    #[test]
+    fn a_client_s_scene_is_refused() {
+        let _real_time = crate::testing::real_time();
+        let logged = crate::testing::logged();
+        let mut server = Node::new(
+            &Net::Serve(crate::args::Listen::at("127.0.0.1:0")),
+            Context::seeded(1),
+        );
+        let address = match server.stack.session_mut() {
+            Some(Session::Server(server)) => server.listening.expect("listening").to_string(),
+            _ => panic!("a server"),
+        };
+        let connect = Net::Connect(crate::args::Endpoint::Address(address));
+        let mut clients = vec![Node::new(&connect, Context::seeded(2))];
+        until(&mut server, &mut clients, |_, clients| clients[0].joined());
+        assert_eq!(clients[0].cx.player(), Some(0));
+        let scene = crate::Event::OpenScene("scenes/next.ron");
+        let client = &mut clients[0];
+        let _ = client.stack.event(&mut client.cx, &scene);
+        client.queue(Command::Add {
+            player: 0,
+            points: 10,
+        });
+        until(&mut server, &mut clients, |server, _| {
+            server.score() == [10, 0]
+        });
+        assert_eq!(server.cx.world().scenes_refused(), 0, "none was looked for");
+        let codes: Vec<String> = logged.codes.try_iter().collect();
+        assert!(
+            codes.iter().any(|code| code == "net.bad_command"),
+            "{codes:?}"
+        );
     }
 
     /// A client given a code other than the server's is refused in its handshake.

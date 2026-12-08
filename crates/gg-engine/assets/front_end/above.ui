@@ -1,0 +1,18 @@
+// What's over everything, the dark between scenes too.
+data {
+    shows_rate: false       // the player's setting
+    rate: 60                // frames a second
+    loading: false          // a scene has kept the picture dark for a while
+}
+
+text "{rate} fps" { style: hud.label; anchor: end start; margin: $space.l; show: {shows_rate} }
+
+style above.loading: hud.label {
+    anchor: end end
+    margin: $margin.x $margin.y
+    text.color: $color.text.dim
+    loop  { opacity: 0.35; period: 1.6 }
+    enter { opacity: 0; motion: $motion.enter }
+    leave { opacity: 0; motion: $motion.page }
+}
+text "Loading" { style: above.loading; show: {loading} }

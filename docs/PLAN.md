@@ -102,6 +102,15 @@ Each phase's milestones, and what each deferred, are in git history.
   spectrogram --against`, `gg fit-sound` and `gg refine-sound` bring a sound near a recording; the
   editor's spectrogram window plays, zooms, compares and paints sounds, and drags a sound file's
   lines; the Assets panel records (2026-12-03)
+- **A game's UI as files, and the front end**: gg-ui's language of nodes, styles, states, motion and
+  themes; from launch to exit, the engine's mark, a title over a live scene, menus, settings that all
+  work, rebinding, a pause, credits; HDR output; sound output, window surfaces and gamepads of the
+  engine's own (2026-12-07)
+- **The front end finished, and shipped games slimmed**: a pause that costs next to nothing, levels
+  that a tick opens behind the fade, pictures of buttons in prompts, a stick that stands in for the
+  mouse, a display kept awake, menus in every new game; glyph fields, KTX2, HDR and message boxes of
+  the engine's own, egui out of shipped games, packages compressed, a start 110 ms shorter
+  (2026-12-08)
 
 ## Open
 
@@ -113,7 +122,7 @@ game's shipped builds through the rented relay.
 
 **Phase 10** closes once the sandbox is checked by hand on Linux:
 
-- gamepads;
+- gamepads and their rumble;
 - `Context::pick_file`'s dialogs;
 - the drawn title bars;
 - a torn-off window moved by its tab bar (X11 moves windows asynchronously);
@@ -173,8 +182,16 @@ What grows and what is frozen meanwhile is in [ARCHITECTURE.md's Goals](../ARCHI
 
 ## Roadmap
 
-**Phase 23, the flagship: a colony and factory simulation.** Colonists with needs and jobs, and
-machines, belts, pipes and power, in a world made chunk by chunk. It is a repository of its own.
+**The flagships** are two 2D games, each a repository of its own with its pitch and its milestones.
+They set what the engine builds next. 3D flagships come after both.
+
+| Game (working title) | Seen from | In the line of | What it asks of the engine |
+|---|---|---|---|
+| Colony | Above | Factorio and RimWorld | Phase 23 |
+| Burrow | The side | Terraria and Hollow Knight | Listed here as it meets a gap |
+
+**Phase 23, the flagship Colony: a colony and factory simulation.** Colonists with needs and jobs,
+and machines, belts, pipes and power, in a world made chunk by chunk.
 
 - Its scale: a million items moving and 100,000 machines at 60 ticks a second, deterministic, a
   tick within 8 ms. A world billions of tiles across, made as it's explored. A second player joins
@@ -212,8 +229,8 @@ Its milestones, in the order the scale probe set:
    DEFECTS.md.
 
 Its hooks, chosen 2026-12-03: a physical world, where heat, gas, liquid and fire live on every
-tile and act on materials, and mods written by players' own coding agents. The game's pitch is in
-its own folder. What the engine still needs for them:
+tile and act on materials, and mods written by players' own coding agents. What the engine still
+needs for them, each built as the game reaches it:
 
 10. **Terrain seen from above**, done (2026-12-04), `terrain.ron`: a `TerrainGen` makes biomes
     from noise read as shares, rivers, ore patches and sites solved by wave function collapse, a
@@ -267,9 +284,8 @@ its own folder. What the engine still needs for them:
     seen from above, in chunks that sleep once settled. They act on the properties of the
     materials data declares, never on named pairs, and machines trade with them. They are hashed,
     saved by chunk touched and sent to joiners.
-16. **The grid drawn in 3D at scale**: machines, belts and items as instanced models, culled by
-    chunk, measured first at 100,000 machines; the fields as water, smoke and heat; walls cut away
-    near the cursor.
+16. **The fields drawn in 2D**: water, smoke, heat shimmer and firelight over the tile world's lit
+    sprites.
 17. **Mods made by players' agents**:
     - mods carry sounds, textures and models, decoded at load in shipped builds;
     - mods reload as they're saved;
@@ -277,7 +293,7 @@ its own folder. What the engine still needs for them:
       never a save's edits;
     - the game ships luau-lsp types and an AGENTS.md for mod authors.
 18. **Layers to dig into**, after the slice: a `TileWorld`, its fields and a `PathGrid` in
-    depth, and a 3D view that reads them.
+    depth, and a view that reads them.
 
 **2D games through time.** Each era's features land as showcase scenes, and each era's demo, a
 repository of its own, asks for what its games need. The engine's one-file demos in `games/` stay
@@ -292,6 +308,10 @@ as templates and tests. The late 1980s are under Open.
 | 2010s | Terraria, Stardew Valley, Celeste, Dead Cells, Vampire Survivors | Worlds dug through, light by tile, schedules, movement's feel, tens of thousands of foes |
 | 2020s | Octopath Traveler, Noita | Sprites in a lit 3D world (HD-2D), sand where every pixel falls |
 
+**Text past Latin.** Glyphs baked as they're first used, fallback fonts and right-to-left text. It's
+what's left of replacing libraries: a study of every dependency (2026-12-07) keeps the rest, or has
+them replaced at a trigger, under Deferred.
+
 ## Deferred
 
 Defects are in [DEFECTS.md](DEFECTS.md).
@@ -300,6 +320,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 
 | Deferred | Add when |
 |---|---|
+| gg making a patch's base build itself on macOS, in place of dx, whose own stages take 2.1 s of an 8.8 s rebuild | The tools are next worked on |
 | A coding agent built into the editor: the agent is Claude Code, through the user's subscription | One built in serves the user better |
 | Results as data: `gg build` and `gg test`, codes on dependencies' warnings, an error's entity and scene line as fields | An agent needs them unparsed |
 | MCP resources, prompts, progress and roots; tools for `hello`, `view`, `patch`, `note`, `quit`; `--grant` listing granted tools alone | An agent needs one |
@@ -307,7 +328,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | RenderDoc captures through the tool API, several a run, after streaming, with synchronization validation | An agent needs a frame's GPU work |
 | Captures on macOS, and of the editor's view (`api.no_view`) | Someone captures there |
 | More through the API: each pass's GPU time, shadow draw counts, exposure, streaming, sounds playing, mods loaded, a run's last event, each log line's tick, the stats overlays' numbers | An agent needs it |
-| More debug overlays: a script's own, after a `gg.draw_line`; wireframe and overdraw views; sprites and lines counted apart; the stats and panels in a capture's image; a game's own key for the bar; a server's round trips, which its links don't time; a pad gone, which no event says; a cast's ray and hit; skeletons and axes over their meshes, which needs depth modes; lights in their own colors; colors kept apart from a game's; sounds while paused | A game or an agent needs one |
+| More debug overlays: a script's own, after a `gg.draw_line`; wireframe and overdraw views; sprites and lines counted apart; the stats and panels in a capture's image; a game's own key for the bar; a server's round trips, which its links don't time; a pad gone; a cast's ray and hit; skeletons and axes over their meshes, which needs depth modes; lights in their own colors; colors kept apart from a game's; sounds while paused | A game or an agent needs one |
 | Debug views of lights per cluster, shadow cascades, TAA's history and the navmesh; `gg pixel` at its sources' precision | They need debugging by sight |
 | Through the API: `gg mv` with the ID file; fields printed at each tick of a `step` or `input`, as a jump's height; in 2D, the way from one entity to another and the pixels a unit; a world reset to its scene file, without what code made | An agent loses IDs, samples a jump, aims by stick or resets a world |
 | A game's rules through the API, as `gg actions` gives its controls: what its enemies do, what wins | An agent plays a game it's given no goal for |
@@ -353,7 +374,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | `*IndirectCount` draws, one a pipeline, none recorded a run; visibility kept per slot and meshlet across frames | The render thread outlasts the GPU |
 | Culling shadow casters by what's hidden, spots by their cones, blended draws, the canvas, layers' own meshes | A profile shows them |
 | Less work a frame: lights that changed, rows that left tables, culling in place, IDs only when picked, a one-pass depth pyramid | A profile shows it |
-| The render scale in the title bar's settings, the tool API's viewport and Luau; sharpening after its upscale | A player or tool sets it |
+| The render scale in Luau; sharpening after its upscale | A script sets it, or a scale below 1 looks soft |
 | Visibility buffer for dev runs' models, skinned meshes, games' opaque shaders (and in the pyramid); shading by material | A profile shows the cost |
 | Several views (split screen, the editor's beside the game's), a camera's own aspect, glTF's `zfar` | A game or the editor draws several |
 | Picks: the world point under the cursor, more than 64 a frame, answers a frame sooner | Placing at the cursor, many touches, or hover latency |
@@ -382,9 +403,9 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Building: footprints colliding on tile maps (tile worlds' collide), floors that speed or slow walkers, footprints indexed by chunk for `fits` and the colony (each now reads the grid's children) | A game builds on a map, walks by floors, or holds thousands of buildings on one grid |
 | glTF that `add_model` refuses or ignores: morph targets, over 4 joints, cameras, sparse accessors, transmission, Draco | Each with its first model |
 | Materials: back-face culling for games' meshes, emission in physical units | A game needs one |
-| SMAA's other presets, T2x, S2x and 4x, edges by depth or color; FXAA; graphics options beyond antialiasing, vsync, a frame cap and borderless fullscreen: exclusive fullscreen and resolutions | A game needs them |
-| HDR displays (HDR10, scRGB); exposure metered by center or spot, local, adapting while paused, on the GPU without lag | A game's light needs it |
-| Bloom's radius and threshold, lens dirt and flares, `.cube` LUTs, curves, lens distortion, grain, moving dither | A look needs them |
+| SMAA's other presets, T2x, S2x and 4x, edges by depth or color; FXAA; exclusive fullscreen and its resolutions | A game needs them |
+| Exposure metered by center or spot, local, adapting while paused, on the GPU without lag | A game's light needs it |
+| Bloom's radius and threshold, lens dirt and flares, `.cube` LUTs, curves, lens distortion, moving dither | A look needs them |
 | Depth of field: bokeh shapes, autofocus, a camera's sensor and focal length, faster gathers for 4K | A look or its cost needs it |
 | Motion blur: inner edges and tile neighbors as later filters do, a shutter in time, objects kept sharp | Edges look wrong, or high refresh rates |
 | Shadows from point and spot lights and several suns, for models and sprites alike; blended cascades, size and count settings, soft and contact shadows | A game needs them |
@@ -395,6 +416,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | AO: bent normals, normal maps' horizons, ortho views, quality settings, a visibility bitmask, ray traced | A look, projection or device needs it |
 | Reflections: probes, rays sampled by roughness, cheaper traces, ortho views, TAA's history reused | Interiors, rough glossy floors, slow devices |
 | HD-2D: sprites in reflections, which needs their normals written; billboards casting turned to the sun, not the view, whose side light now thins their shadows; sprite shadows' and tilt-shift's frame times measured | A scene's water should mirror its sprites, a side sun looks wrong, or a profile asks |
+| The tile grid drawn in 3D at scale: machines, belts and items as instanced models, culled by chunk, measured first at 100,000 machines; walls cut away near the cursor | A 3D flagship begins |
 | Drawing at scale: culling for tilted and perspective views; children, parallax, motor-juiced rows and tables with other drawn kinds indexed; textures, lights and tile maps on the map, and picks on it; the index's scan of moving rows (0.8 ms at a million) and `Placed` visiting every row | A game draws a large world at an angle, a large world's drawn rows aren't plain sprites, or a profile asks |
 | Particles sorted back to front by view depth (now by age); what blends taken by depth of field, AO, reflections, shadows | A game blends in 3D |
 | Isometric views: props wider than a tile sorted by their footprints or per pixel; flat decals sorted by more than their origin; lit tile maps; a sprite's row picked from where it faces | A game's props overlap wrongly, its floor should take light, or its units turn |
@@ -409,17 +431,18 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 
 | Deferred | Add when |
 |---|---|
-| Text: glyphs past Windows-1252, ligatures, right to left, fallback, outlines, variable and color fonts; wrapping the world's `Text` and buttons | A game's language or look needs it |
-| A UI text wrapped to the width its parent gives it, not a width its file fixes | A box of text changes width with the view |
-| Conversations as files the editor edits, with their conditions and effects; a text that types itself out without a script | A game's writers want them |
+| Text past the Roadmap's: ligatures, variable and color fonts; wrapping the world's `Text` and buttons | A game's language or look needs it |
+| Conversations as files the editor edits, with their conditions and effects | A game's writers want them |
 | Dialogue a language model writes, its replies entered as input so recordings and peers keep them | Townsfolk must answer what players type |
-| Text facing the camera; multiline Inspector text; fonts' fields kept between dev runs (50 ms or more each) | A 3D game labels, or starts slow |
-| UI text fields: words, selection, several lines, input methods; a key a field took kept from the game's own layer and `Input` | A game takes chat |
-| UI layout: scrolling drop-downs and lists, non-rectangular clips, other canvas scalings, stretched layer draws, circles and meshes | A UI needs it |
-| UI authoring: tweens on nodes, bindings to values, shared styles, canonical writing, UI files in the editor | Menus move or show many values |
-| UI focus: repeats while a pad holds, kept in a panel, wrapping; sounds named in the file | Long menus, dialogs, or menus alike |
+| Text facing the camera; multiline Inspector text | A 3D game labels, or long texts are edited |
+| UI text fields of several lines, and input methods, which Chinese, Japanese and Korean need | A game takes chat, or ships in those languages |
+| UI layout: a grid, and rows that wrap; lists inside lists; only the rows in view made, for lists of thousands; sizes, padding and gaps that animate | An inventory of tiles, a tree, a list past about 5,000 nodes, or a panel that grows open |
+| UI drawing: a fade of a whole group drawn off screen, where children overlap; a scroll's fade by the pixel in place of by the line; meshes and circles in a UI | A fading page shows its parts through each other, or wrapped paragraphs scroll under a fade |
+| UI text of several colors or fonts; a UI file naming a button's picture inside a sentence, which code can (`Source::icon`) | Dialogue needs emphasis |
+| UI authoring: files shown and edited in the editor; a formatter that writes them one way; trees built by Rust without a file | Someone lays out UIs by hand, or a UI needs what `for` and `if` can't say |
 | Sounds: their distances, spatialization, Doppler, occlusion; volume, pitch and stop as they play; over 128 at once; pausing minimized | A game needs it |
-| Music: loop points, layers, resuming, following the time scale; buses with effects; volumes kept per user; a real-time audio thread; decoding whole to check it | A game mixes audio |
+| A mixer of the engine's own in place of kira's: occlusion and reverb for each sound, priorities as a bus fills, surround, plays that allocate nothing | A game wants sounds muffled by walls, reverb by place, or priorities |
+| Music: loop points, layers, resuming, following the time scale; more effects on buses than muffling; a real-time audio thread; decoding whole to check it | A game mixes audio |
 | Sounds seen: a live view of the mix, spectrograms of one channel | Someone mixes a game |
 | Comparing sounds: aligning onsets or stretching time first; a distance weighted as ears hear (A-weighting, masking) | Fitting a recording trips on a late onset, or matches by numbers but not by ear |
 | Sound files: synthesis live on the audio thread, driven by a game's numbers; recordings stretched in time at their pitch; LFOs, pulse widths and more filters; the editor showing each take | A game drives a sound by its numbers, or a sound file needs one |
@@ -433,8 +456,9 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 
 | Deferred | Add when |
 |---|---|
-| Bindings: per user, rebound in a UI, chords, modifiers, dead zones, sticks as buttons, labels for prompts | A game ships settings or shows bindings |
-| Gamepads polled in `Input`, connect events and names, one per player, rumble, in an embedded game | Local multiplayer, rumble, or a pad in the editor |
+| Raw mouse motion on macOS, where winit gives the system's accelerated motion; windows of the engine's own in place of winit's | A game of mouse look ships on a Mac; a console port |
+| Bindings: chords, modifiers, dead zones, sticks as buttons; rebinding what a layer reads outside actions, such as a click to fire | A game's controls need one |
+| Gamepads polled in `Input`, their names, one per player, in an embedded game | Local multiplayer, or a pad in the editor |
 | Holds shorter than a tick, fewer stick commands, a raw-mouse fly camera, zoom by keys | A game needs one |
 | The mouse's motion and buttons as action bindings, read while the cursor is grabbed; a first-person walk of the engine's | A script or `gg input` must look or fire by name |
 | Action names interned, so a shared change allocates nothing (`PlayerInput::Action`'s name as `Arc<str>`) | A profile shows input events allocating |
@@ -503,6 +527,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 
 | Deferred | Add when |
 |---|---|
+| A safe layer of the engine's own over Luau's C API, in place of mlua: no hidden methods called, no garbage for each string or table given to a script | The next Luau upgrade, if mlua still needs its workarounds |
 | Scripts: a machine's state; a mod's grant to set or read its game's UIs, or read its actions | A script needs it |
 | Script state: declared rotations and colors, lists of numbers, vectors or entities, enums with fields, asset references | A game asks for one |
 | Script saves: slots listed and deleted, versions and migration, written off the main thread | A game ships save slots, or a save hitches |
@@ -519,6 +544,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 
 | Deferred | Add when |
 |---|---|
+| 2D physics of the engine's own in place of rapier2d's: state that hashes, sends and copies flat, and bodies that collide with tiles directly | Burrow's co-op has bodies in contact, or a rollback's profile is mostly physics copies |
 | Physics: polygons, hulls, damping, a set mass, bodies under parents, children's colliders, rotation locked per axis, contacts' normals and points, collision layers by name | Each with its first game use |
 | Characters of other shapes (a 3D box, a 2D capsule), turning; casts giving every hit, overlaps, filters, 2D casts | Each with its first game use |
 | Bullets: hits Rust reads without scripts, 3D bullets, bullets that hit bullets, shapes past circles, emitters' patterns past rings, fans and spirals (waves, bursts, timelines), bullets kept in a pool rather than spawned | A shooter in Rust, in 3D, or past tens of thousands of bullets |
@@ -560,7 +586,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | More drops from Assets: textures onto space or rows, fonts as text, from a torn-off panel | Someone lays out 2D so |
 | The embedded game: its view shared without CPU copies (0.35 ms each way at 1080p), Logs filtered, `logs` saying what dropped | Past 1080p, or busy logs |
 | The hub making a project from another template than `gg new`'s | A second kind of game to start from |
-| A pause a game alone can ask for, as its menu opens; asking the other player before a session's New match | Players lose points to a menu, or start matches over each other's |
+| Asking the other player before a session's New match | Players start matches over each other's |
 | Shards' menu as a UI file | Shards' menu changes |
 | Drops onto surfaces: picks read back depth and answer the world point; models and prefabs land there; End drops the picked onto the surface below | Someone places on tables and ledges by eye |
 | Assets: thumbnails of fonts, prefabs and UIs; New Folder, Rename, and New Script and Scene | Someone browses those, or files assets from the editor |
@@ -584,8 +610,8 @@ Defects are in [DEFECTS.md](DEFECTS.md).
   - Decide before mods that spawn ship.
 - **Which game Phase 21's match is played on.** The 3D demo, whose menu hosted and joined, is
   deleted.
-  - The choices: Shards now, by its flags (`--relay`, the host printing its code), or the flagship
+  - The choices: Shards now, by its flags (`--relay`, the host printing its code), or a flagship
     once two play it online.
-  - Recommendation: Shards, so the phase closes before the flagship's work begins. Delve, whose
+  - Recommendation: Shards, so the phase closes without waiting for a flagship. Delve, whose
     menu hosted and joined, is retired.
   - Decide before the match.

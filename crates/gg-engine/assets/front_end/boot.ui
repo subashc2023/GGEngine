@@ -1,0 +1,72 @@
+// The engine's mark, then the game's cards, on true black.
+//
+// Code shows this UI once for the mark and once for each card, and hides it between them. So how
+// long each takes to come and go is here. `lit` is the mark's sound at its accent, 0.9 s in.
+data {
+    shows: "mark"                       // or "card"
+    lit: false
+    card: "A game by two friends"
+}
+
+// All of it comes nearer, slowly, for as long as it shows.
+style boot.push {
+    enter { scale: 0.96; motion: ease 3.2 linear }
+    leave { opacity: 0; motion: ease 0.4 }
+}
+
+// Drawn from its left, dark, by a band of light. At the accent it lights up, and a glint crosses
+// it.
+style boot.mark {
+    width: 420
+    tint: #6e6e6e
+    shine: 1.25 0.14 #ffffff
+    transition.tint: ease 0.2 arrive
+    lit   { tint: #e6e6e6 }
+    enter { reveal: 0; shine: -0.42 0.14 #ffffff; motion: ease 1 linear }
+    pulse change { sweep: 0.7; shine: 0 0.16 #ffffff; motion: ease 0.7 }
+}
+
+// Light round the mark, which comes with the accent and dies away. Two, one in the other, so that
+// it has no edge.
+style boot.glow {
+    width: 1500; height: 900
+    radius: 450; softness: 450
+    fill: #ffffff@0.004
+    opacity: 0
+    pulse change { opacity: 1; motion: ease 1.5 }
+}
+style boot.glow.near: boot.glow {
+    width: 900; height: 560
+    radius: 280; softness: 280
+    fill: #ffffff@0.006
+}
+
+style boot.name {
+    padding: 0 0 0 0.5em                // what the last letter's tracking adds at the right
+    text.size: $type.small
+    text.tracking: 0.5
+    text.color: $color.text.dim
+    enter { opacity: 0; motion: ease 0.7 }
+}
+
+style boot.card {
+    max_width: 1100
+    text.size: $type.head
+    text.align: center
+    enter { opacity: 0; motion: ease 0.5 }
+}
+
+if shows == "mark" {
+    stack { style: boot.push
+        stack { style: boot.glow; watch: {lit} }
+        stack { style: boot.glow.near; watch: {lit} }
+        column { gap: 56; align: center start
+            image { style: boot.mark; source: "gg:mark"; mask: true; watch: {lit}; flag lit: {lit} }
+            text "GGENGINE" { style: boot.name; show: {lit}; keep_room: true }
+        }
+    }
+} else {
+    stack { style: boot.push
+        text "{card}" { style: boot.card; wrap: true }
+    }
+}

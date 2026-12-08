@@ -97,6 +97,13 @@ impl Layer for Game {
             for score in world.query_mut::<&mut Score>() {
                 score.points[usize::from(player)] += points;
             }
+            // Its player feels each, for longer than a test takes.
+            let rumble = crate::Rumble {
+                low: 1.0,
+                high: 0.0,
+                duration: Duration::from_secs(3_600),
+            };
+            world.rumble(player, rumble);
         }
         // A press of the menu's `play` is worth 1,000 to its presser.
         if let Some(player) = world.ui_pressed("menu", "play") {
@@ -1206,6 +1213,51 @@ fn rollback_peers_over_a_slow_link_apply_each_command_once_and_hash_alike() {
         !codes.iter().any(|code| parted.contains(&code.as_str())),
         "{codes:?}"
     );
+}
+
+/// Rollback peers over a slow link each feel their own player's rumbles alone, and each once,
+/// though the ticks that queued them ran again.
+#[test]
+fn rollback_peers_feel_each_rumble_of_their_own_once() {
+    let _real_time = crate::testing::real_time();
+    let game = Game {
+        rollback: true,
+        link: Some(SLOW),
+        ..Game::default()
+    };
+    let mut host = Peer::host(Context::seeded(1), game, 1);
+    let mut joiner = Peer::joiner(&mut host);
+    join(&mut host, &mut joiner);
+    for peer in [&mut host, &mut joiner] {
+        crate::rumble::tests::use_pad(&mut peer.cx, 0);
+    }
+    // Each peer's commands reach the other late, so both run those ticks again.
+    for turn in 0..300 {
+        if turn % 10 == 0 {
+            host.stack_commands(Command::Add {
+                player: 0,
+                points: 1,
+            });
+        }
+        if turn % 15 == 0 {
+            joiner.stack_commands(Command::Add {
+                player: 1,
+                points: 1,
+            });
+        }
+        host.turn();
+        joiner.turn();
+        thread::sleep(Duration::from_millis(1));
+    }
+    let at = host.next.max(joiner.next) + ROLLBACK_DELAY + 1;
+    settle(&mut host, &mut joiner, at);
+    assert_eq!(host.score(), [30, 20]);
+    let rolled = |peer: &mut Peer| peer.net().rolled[0];
+    let (hosts, joiners) = (rolled(&mut host), rolled(&mut joiner));
+    assert!(hosts > 0 && joiners > 0, "{hosts} {joiners}");
+    let felt = [&host, &joiner].map(|peer| peer.cx.rumbles.count());
+    assert_eq!(felt, [30, 20]);
+    assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
 }
 
 /// Rollback peers over a slow link take each of a joiner's UI presses once, at one tick.
@@ -6026,9 +6078,9 @@ fn a_joiner_and_its_host_spawn_into_the_same_slots() {
 
 /// A renewal refuses the entries of every earlier log, a layer's among them.
 ///
-/// A lockstep host renews when it sends its joiner its world. An earlier log's undo is refused. Its clear
-/// frees nothing the renewal freed, so no two entities take one slot. A renewal is an edit, so a
-/// recording keeps it, and a replay renews its world where the run did.
+/// A lockstep host renews when it sends its joiner its world. An earlier log's undo is refused. Its
+/// clear frees nothing the renewal freed, so no two entities take one slot. A renewal is an edit,
+/// so a recording keeps it, and a replay renews its world where the run did.
 #[test]
 fn a_renewal_refuses_every_log_s_entries_from_before() {
     let mut cx = Context::seeded(1);
@@ -6540,4 +6592,104 @@ fn a_joiner_loads_a_texture_renamed_before_it_joined_from_where_its_file_is() {
         !codes.iter().any(|code| parted.contains(&code.as_str())),
         "{codes:?}"
     );
+}
+
+thread_local! {
+    /// How far player 1 has walked at the exit.
+    static EXIT: Cell<u32> = const { Cell::new(u32::MAX) };
+}
+
+/// Opens the next level as player 1 is at the [`EXIT`].
+struct Exits;
+
+impl Layer for Exits {
+    fn tick(&mut self, world: &mut World, _: Tick) {
+        let at = world.query::<&Score>().next().expect("a score").points[1];
+        if at == EXIT.get() {
+            world.open_level("scenes/next.ron");
+        }
+    }
+}
+
+/// A rollback host and its joiner, who walks. The host has the joiner's inputs up to now.
+fn walkers() -> (Peer, Peer) {
+    EXIT.set(u32::MAX);
+    let peer = |net: &Net, seed: u64| {
+        let mut stack = Stack::default();
+        stack.push_layer(Game::default());
+        stack.push_layer(Exits);
+        Peer::of(stack, net, Context::seeded(seed), true, None)
+    };
+    let mut host = peer(&Net::Host(crate::args::Listen::at("127.0.0.1:0")), 1);
+    let address = host.net().listening.expect("listening").to_string();
+    let mut joiner = peer(&Net::Join(crate::args::Endpoint::Address(address)), 2);
+    join(&mut host, &mut joiner);
+    joiner.cx.player_input().push(walks(1.0));
+    until(&mut host, &mut joiner, |host, joiner| {
+        host.score()[1] > 5 && joiner.score()[1] > 5
+    });
+    let at = host.next.max(joiner.next) + 2;
+    settle(&mut host, &mut joiner, at);
+    (host, joiner)
+}
+
+fn walks(x: f32) -> crate::player_input::PlayerInput {
+    crate::player_input::PlayerInput::Action {
+        player: 1,
+        action: "Walk".to_owned(),
+        value: gg_core::math::Vec2::new(x, 0.0),
+    }
+}
+
+/// A tick that a rollback takes back asks for no level. The joiner lets go before the exit, and the
+/// host walks them on to it until it hears.
+#[test]
+fn a_mispredicted_tick_opens_no_level() {
+    let _real_time = crate::testing::real_time();
+    let (mut host, mut joiner) = walkers();
+    let walked = host.score()[1];
+    assert_eq!(walked, joiner.score()[1]);
+    EXIT.set(walked + 3);
+    joiner.cx.player_input().push(walks(0.0));
+    for _ in 0..4 {
+        host.turn();
+    }
+    assert!(
+        host.score()[1] >= walked + 3,
+        "the host thinks they're there"
+    );
+    assert_eq!(host.cx.front.goes, None, "but isn't sure");
+    let at = host.next.max(joiner.next) + 4;
+    settle(&mut host, &mut joiner, at);
+    assert!(host.score()[1] == joiner.score()[1] && host.score()[1] < walked + 3);
+    assert_eq!(host.cx.front.goes, None, "nobody reached the exit");
+}
+
+/// A tick that asks and runs again, or that was predicted right and doesn't, asks once.
+#[test]
+fn a_predicted_tick_asks_once_its_final() {
+    let _real_time = crate::testing::real_time();
+    for again in [false, true] {
+        let (mut host, mut joiner) = walkers();
+        EXIT.set(host.score()[1] + 3);
+        if again {
+            // It changes nothing, and has the host run its ticks again.
+            joiner.stack_commands(Command::Add {
+                player: 1,
+                points: 0,
+            });
+        }
+        let mut asks = 0;
+        for _ in 0..4 {
+            host.turn();
+            asks += u32::from(host.cx.front.goes.take().is_some());
+        }
+        for _ in 0..200 {
+            joiner.turn();
+            host.wait();
+            asks += u32::from(host.cx.front.goes.take().is_some());
+            pause(&mut host);
+        }
+        assert_eq!(asks, 1, "run again: {again}");
+    }
 }

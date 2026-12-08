@@ -37,7 +37,6 @@ Lifecycle, in order:
 
    | Refused | Code |
    | :- | :- |
-   | `^` (use `x * x` or `math.pow`) | `script.pow` |
    | `--!optimize` and `--!native` | `script.header` |
    | text that doesn't compile | `script.bad` |
    | a function that assigns a local of the chunk | `script.state` |
@@ -51,10 +50,11 @@ Lifecycle, in order:
      types before it loads a script that names them, else `script.bad`.
    - The chunk runs again where its changes are already made. So these fail in it with
      `script.loading`, refusing the script: `gg.spawn`, `gg.despawn`, `gg.send`, `gg.add`,
-     `gg.remove`, `gg.tween`, `gg.play`, `gg.set_param`, `gg.play_sound`, `gg.change_scene`,
-     `gg.set_time_scale`, `gg.time_scale`, `gg.ui`'s and `gg.action`'s calls, `math.random`,
-     `gg.clock`, `gg.set_clock`, `gg.strike`, the factory and colony calls that change the world,
-     and field writes.
+     `gg.remove`, `gg.tween`, `gg.play`, `gg.set_param`, `gg.play_sound`, `gg.rumble`,
+     `gg.change_scene`, `gg.open_level` and the calls beside it, `gg.set_time_scale`,
+     `gg.time_scale`, `gg.ui`'s and `gg.action`'s calls, `math.random`, `gg.clock`,
+     `gg.set_clock`, `gg.strike`, the factory and colony calls that change the world, and field
+     writes.
    - Once the chunk has run, every table it keeps is frozen, globals included.
    - A chunk is refused (`script.state`) if what it keeps holds any of these. It keeps its
      globals, its tables and the locals its functions use.
@@ -344,6 +344,18 @@ scene.
 | Call | Returns | Does |
 | :- | :- | :- |
 | `gg.change_scene(scene)` | | Asks for the scene file `scene` to replace every entity once the layer's tick returns, like Rust's `World::change_scene`. `scene` is its path from the asset root, as `"scenes/level2.ron"`. A level restarts by naming its own scene. |
+| `gg.open_level(scene)` | | Takes the player to the level at `scene` behind the front end's fade, once the tick has run, like Rust's `World::open_level`. |
+| `gg.restart_level()` | | The same for the level there is, from its start, as after the player died. |
+| `gg.leave_level()` | | Takes the player to the front end's main menu. |
+| `gg.roll_credits()` | | Rolls the front end's credits, which lead to its main menu, as a game ends. |
+| `gg.set_unsaved(unsaved)` | | Says whether leaving the level now would lose something the player did, true or false. The pause menu and a closed window then ask first. A level starts with nothing to lose. |
+
+`gg.change_scene` changes the scene with no fade. The others ask the game's front end
+(`App::front_end`), and of `gg.open_level`, `gg.restart_level`, `gg.leave_level` and
+`gg.roll_credits` a tick's last counts. Where the game's menus don't show, as under `gg run`, the
+scene opens at once.
+
+Of `gg.change_scene`:
 
 - The scripts after the call, in the same tick, still run on the scene as it was.
 - The tick changes the scene at most once, to the last scene it asked for.
@@ -404,11 +416,12 @@ in sRGB, where linear 0.5 shows as 188 of 255, not 128. These convert them:
 | `gg.hex(text)` | vector | The linear color of a hex color as CSS writes it: `"#rgb"`, `"#rgba"`, `"#rrggbb"` or `"#rrggbbaa"`. Any other text is `script.bad_argument`. |
 
 ```lua
-gg.ui.set_color("hud", "Health", gg.hex("#ffd933"))
+gg.ui.set("hud", "tint", gg.hex("#ffd933"))
 ```
 
 `math` is Luau's. Its functions whose precision depends on the platform are libm's instead, so
-results match on every platform.
+results match on every platform. `x ^ y` and `x ^= y` give what `math.pow(x, y)` gives, whether `y`
+is a constant or a variable.
 
 `math.random` draws from a stream the world holds. It doesn't use Luau's stream, which the clock
 seeds. So every peer, replay and restored run draws the same numbers:
@@ -618,7 +631,7 @@ gg.tween(entity, Shard.angle, 3.14, 0.5, { curve = "Back", ease = "Out", playbac
 | :- | :- | :- |
 | `gg.play_sound(name, at?, options?)` | | Plays the sound a layer added as `name` (Rust's `Context::add_sound`, or `Context::add_sounds`, which names `sounds/coin.wav` as `coin` and, in a development build, adds one saved to the folder later), once the tick has run. `at` says where it plays from: an entity, which it follows; a vector, a point; or nowhere, for nil or `gg.entity`, like a UI's sounds. `options` is `{ volume = 0.5, pitch = 1.2 }`, each 1 if not given: the volume scales its place's, and the pitch is a rate, 2 an octave up. Another option, a volume that isn't finite or a pitch that isn't above 0 is `script.bad_option`. |
 | `gg.play_music(name?, fade?)` | | Plays the music a layer added as `name` (Rust's `Context::add_music`, or `Context::add_music_folder`, which names `music/boss.ogg` as `boss`), looping, in place of what plays, once the tick has run. nil plays silence. The old music fades out over `fade` seconds as the new fades in from its start. Asking for what already plays changes nothing, so a tick may ask each time it runs. |
-| `gg.set_volume(bus, volume, fade?)` | | Fades bus `"main"`, `"music"` or `"sounds"` to `volume` over `fade` seconds, once the tick has run. 1 is full, 0.5 about -6 dB, 0 or less silent. Each bus starts at 1. Another bus, or a volume that isn't a finite number, is `script.bad_argument`. |
+| `gg.set_volume(bus, volume, fade?)` | | Fades bus `"main"`, `"music"`, `"sounds"` or `"interface"` (the menus' sounds) to `volume` over `fade` seconds, once the tick has run. 1 is full, 0.5 about -6 dB, 0 or less silent. Each bus starts at 1. The player's own volumes, from their settings, multiply it. Another bus, or a volume that isn't a finite number, is `script.bad_argument`. |
 
 What plays never feeds the world, so a tick runs alike with or without sound, headless included.
 Rust ticks queue music and volumes the same way, with `World::play_music` and `World::set_volume`.
@@ -645,6 +658,31 @@ end
 
 function Boss.added(entity)
     gg.play_music("boss", 2)
+end
+```
+
+## Rumble
+
+| Call | Returns | Does |
+| :- | :- | :- |
+| `gg.rumble(low, high, duration, player?)` | | Shakes the player's gamepad for `duration` seconds of real time, once the tick has run. `low` is the strength of its low motor, a heavy shake, and `high` of its high one, a light buzz. Each is kept within 0 and 1. A strength that isn't a finite number, a duration that isn't one from 0, or another kind is `script.bad_argument`. |
+
+- `player` is 0 if left out. A player is 0 outside a session, else `Context::player`'s number. Only
+  that player's run feels it.
+- It goes to the gamepad the player last used, and to none while they're on the keyboard and mouse.
+- Where rumbles overlap, each motor runs at the strongest of them. The player's own setting,
+  `vibration`, multiplies every one.
+- All stop as the world holds or the run pauses, as the window loses focus, and as the gamepad
+  disconnects. They don't go on after.
+- Like sound, it never feeds the world, so a tick runs alike with or without a gamepad.
+- A tick queues at most 256, and the rest are left out. A call allocates nothing.
+
+```lua
+-- The hero's player feels each hit, as hard as it was.
+function Hero.received(entity, name, event)
+    if name == "Hit" then
+        gg.rumble(event.damage / 20, 0.2, 0.15, entity[Owner.player])
+    end
 end
 ```
 
@@ -713,50 +751,92 @@ return Score
 
 ## A game's UI
 
-A script sets what a game's UIs show, and reads what players press and change in them. It names
-the UIs a layer added (Rust's `Context::add_ui`) by the name each was added as, and their nodes by
-name. `Context::add_uis` adds a folder's UIs, naming `ui/hud.ui` as `hud`, and a development
-build adds one saved to the folder later. [game_ui's root](../crates/gg-engine/src/game_ui/mod.rs) says what a UI file holds.
+A script sets the data that a game's UI files read, and reads what players press and change in them.
+It never sets a node: the file says what shows the data, how it looks and how it moves.
+[gg-ui's root](../crates/gg-ui/src/lib.rs) is the reference of the files' language.
+
+A UI goes by the name a layer added it as (Rust's `Context::add_ui`). `Context::add_uis` adds a
+folder's UIs, naming `ui/hud.ui` as `hud`, and a development build adds one saved to the folder
+later.
 
 | Call | Returns | Does |
 | :- | :- | :- |
-| `gg.ui.set_text(ui, node, text)` | | Has a text, button, toggle or text field say `text`, a string. |
-| `gg.ui.set_visible(ui, node, visible)` | | Shows or hides a node and what's under it. |
-| `gg.ui.set_disabled(ui, node, disabled)` | | Disables or enables a button or widget. |
-| `gg.ui.set_value(ui, node, value)` | | Sets what a widget holds: a number for a slider's value or a drop-down's choice from 0; a boolean for a toggle's; a string for a text field's. |
-| `gg.ui.set_offset(ui, node, offset)` | | Moves a node and its subtree from where layout put them: a vector's `x` and `y`, in canvas units, +Y down. |
-| `gg.ui.set_fill(ui, node, across, down)` | | Draws a panel or image cut to `across` of its width from its left and `down` of its height from its bottom, each 0 to 1. `down` is 1 if left out. A health bar sets `across`. |
-| `gg.ui.set_color(ui, node, color)` | | Has a panel, text, image or list draw in `color`, a vector of linear red, green, blue and alpha. |
-| `gg.ui.set_image(ui, node, texture)` | | Has a panel or image show the texture named by asset ID or path from the asset root. It loads the first time it's named. |
-| `gg.ui.set_reveal(ui, node, characters)` | | Draws only a text's first `characters`, rounded down, each where the whole text puts it, wrapped lines included: a typewriter. nil draws it all. A new text keeps the count. |
-| `gg.ui.set_focus(ui, node)` | | Moves the focus to a button or widget, like a menu's first choice as it opens. A hidden node takes it once shown. |
-| `gg.ui.pressed(ui, node)` | number or nil | The player who pressed the button since the last tick, or nil. If several did, the host's. Enter on a text field presses it. |
-| `gg.ui.changed(ui, node)` | value, number; or nil | What a widget holds after the players' changes since the last tick, and the player who made the last. The value is as `set_value` takes it. nil if none changed it. |
-| `gg.ui.of(player)` | table | The setters above, as `set_text` to `set_focus`, whose sets only `player`'s run applies. A run outside a session is player 0's. |
+| `gg.ui.set(ui, name, value)` | | Sets `name` of the data that the UI's file declares. `value` is a number, a boolean, a string or a vector, which is a linear color. A string names an image too, by asset ID or path from the asset root. |
+| `gg.ui.set(ui, values)` | | Sets each name of the table `values` to its value: `{ gold = 3, hp = 7 }`. |
+| `gg.ui.list(ui, name, items)` | | Writes a list of the data whole. `items` is an array of tables. Each has a `key` that no other item has, a whole number from 0 or a string, and its fields. A field left out takes its value from the first item in the file. |
+| `gg.ui.focus(ui, node)` | | Moves the focus to a button or widget, scrolled into view. For a container, it goes to the control there that last had it, else to the first. |
+| `gg.ui.show(ui, shown)` | | Shows the whole UI, its nodes entering, or hides it, its nodes leaving. A hidden UI takes no input, and keeps its data and its focus. |
+| `gg.ui.pressed(ui, node)` | number or nil | The player who pressed the button since the last tick, or nil. If several did, the host's. Enter in a text field presses it. |
+| `gg.ui.pressed_item(ui, node)` | key, number; or nil | The key of the list's item whose button `node` was pressed since the last tick, and the player who pressed it. A key that reads as a whole number comes as a number. |
+| `gg.ui.changed(ui, node)` | value, number; or nil | What a widget holds after the players' changes since the last tick, and the player who made the last: a slider's number, a toggle's boolean, the choice of a stepper or a drop-down from 0, or a text field's string. nil if none changed it. |
+| `gg.ui.of(player)` | table | `set`, `list`, `focus` and `show`, whose sets only `player`'s run applies. A run outside a session is player 0's. |
 
-- A set applies once the tick has run, to every UI added under the name, like Rust's `GameUi`
-  setters.
-  - The set is kept when the file reloads.
-  - Setting what a node already shows changes nothing, so a tick may set it every time.
+- A node that a `for` makes is named with its item's key: `pressed("fight", "card:7")`, or
+  `pressed_item("fight", "card")` for whichever was pressed.
+- A set applies once the tick has run, in the calls' order, to every UI added under the name.
+  - Setting what the data holds already changes nothing, so a tick may set it every time.
+  - A widget bound to a name writes it, as the player changes it. So setting a name to its old value
+    each tick undoes the player: take the player's from `changed` first.
+  - The set is kept when the file reloads, while the file declares the name with the same type.
+  - A table or a list with a value that the data can't take sets nothing of it
+    (`script.bad_argument`).
+- `focus` finds the nodes that the UI has now, or that a list set in the same tick brings. A node that
+  an `if` makes is there once the UI has drawn. So have the file take the focus as it shows, by
+  `focus: group trap`, or call `focus` in a later tick.
 - What a UI shows belongs to the run, never the world.
   - Each lockstep peer shows what its own ticks set.
   - A script can't read it, so a tick runs alike with or without a UI, headless included.
 - `gg.ui.of(player)` shows each player its own state, such as a HUD of its own hero's health.
   Every run's ticks set every player's, and each run applies only its own player's.
 - A set that can't apply sets nothing, and warns once:
-  - a name no UI has (`ui.no_ui`), once per name;
-  - a node that refuses the set (`ui.no_node`, `ui.wrong_kind`, `ui.bad_value`,
-    `asset.no_texture`), once per UI, node and code.
-- A call allocates nothing once its VM keeps the names ([names](#the-sandbox)). The text is the
-  script's own string.
+
+  | Code | When |
+  | :- | :- |
+  | `ui.no_ui` | no UI has the name |
+  | `ui.unbound` | the file's `data`, or the list's first item, has no such name |
+  | `ui.wrong_type` | the value is of another type than the file's |
+  | `ui.duplicate_key` | two items have one key; the second isn't shown |
+  | `ui.no_node`, `ui.wrong_kind` | `focus` names no node, or one that takes no focus |
+  | `asset.no_texture` | an image it names doesn't load |
+
+- A set of a number, a boolean or a color allocates nothing once its VM keeps the names
+  ([names](#the-sandbox)).
+
+`ui/hud.ui`:
+
+```ui
+data {
+    gold: 0
+    over: false
+    slots: empty [ { key: 1, icon: "ui/sword.png", count: 1 } ]
+}
+
+column { anchor: start end; margin: $space.l; gap: $space.s
+    Stat { label: "Gold"; value: "{gold}" }
+    row { gap: $space.xs
+        for slot in slots {
+            button slot { image { source: {slot.icon}; width: 48 }; text "{slot.count}" }
+        }
+    }
+}
+text "GAME OVER" { style: title; show: {over} }
+```
+
+The script that fills it, and acts on a slot's press:
 
 ```lua
 local Run = gg.component("Run")
 local Hud = gg.declare("Hud", {}, { on = "Run" })
 
 function Hud.tick(entity)
-    gg.ui.set_text("hud", "gold", `GOLD {entity[Run.gold]}`)
-    gg.ui.set_visible("hud", "over", entity[Run.lives] == 0)
+    gg.ui.set("hud", { gold = entity[Run.gold], over = entity[Run.lives] == 0 })
+    gg.ui.list("hud", "slots", {
+        { key = "sword", icon = "ui/sword.png", count = entity[Run.swords] },
+        { key = "rope", icon = "ui/rope.png", count = entity[Run.ropes] },
+    })
+    if gg.ui.pressed_item("hud", "slot") == "rope" then
+        entity[Run.ropes] -= 1
+    end
 end
 
 return Hud
@@ -769,7 +849,9 @@ Presses and changes are input, like a layer's commands.
 - A player is 0 outside a session, else `Context::player`'s number.
 - The layer that drives the UI still gets each press from `GameUi::event`. A game may act on it in
   Rust, in a script, or both.
-- Back (Escape, a pad's East) and focus moves aren't input a tick reads.
+- Back, the tabs' next and previous, alt, focus moves, and the steps of a widget whose value is
+  code's aren't input a tick reads. Only the layer hears them. A button with `shortcut: back` is
+  pressed by Back, which a tick reads.
 - The calls read the tick's input, not the UIs, because a headless run or replay may have no UIs.
   So a misspelled UI or node gives nil, and so does `pressed` on a widget or `changed` on a button.
 - A run with UIs checks each UI and node a VM's scripts read, once, after the tick. A name no UI
@@ -857,7 +939,10 @@ world's stream ([Math](#math)). Globals and libraries are read-only. A script's 
 once its chunk has run.
 
 - **Same everywhere.** These rules keep results alike on every platform.
-  - `^` is refused.
+  - `^` is libm's `pow`, as `math.pow` is. So `x ^ 3` can differ from `x * x * x` in its last bits,
+    the same way everywhere.
+  - A NaN's sign and payload are the platform's. Only `buffer` and `string.pack` show them, as they
+    write its bytes.
   - Library functions that make an integer of a number fail on a number past the integer's range
     or not finite. They are `string.sub`'s positions, `bit32`'s and `buffer`'s arguments, and
     `string.format`'s conversions.
@@ -1153,8 +1238,8 @@ once its chunk has run.
       and a swing strikes at most 256 entities. The hits' events count once sent.
 - **Garbage.** It is collected at set points between calls, not by Luau's clock, so weak tables
   hold alike everywhere.
-- **Names.** A VM keeps up to 1024 names that scripts give calls taking one: components, UIs,
-  nodes, actions, sounds and parameters. A call naming a kept name allocates nothing.
+- **Names.** A VM keeps up to 1024 names that scripts give calls taking one: components, UIs, their
+  data and nodes, actions, sounds and parameters. A call naming a kept name allocates nothing.
   - Past 1024, each call naming another allocates its text, and `script.names` warns once.
   - Names built as the game runs, such as `"Wave " .. n`, each take one.
   - A script's load or reload lets every kept name go, so renamed ones don't fill the VM.
@@ -1331,7 +1416,7 @@ What a mod's scripts need:
 | `gg.spawn` | `write` of some type, and of each type it gives; with no components, under a `parent`, or of a `prefab`, `write` of the whole world |
 | `gg.despawn` | `write` of the whole world |
 | `gg.send` | `write` of the whole world, because the game's scripts receive it |
-| `gg.change_scene` | `write` of the whole world, because the change replaces every entity |
+| `gg.change_scene`, `gg.open_level`, `gg.restart_level`, `gg.leave_level`, `gg.roll_credits`, `gg.set_unsaved` | `write` of the whole world, because the level is every script's |
 | `gg.set_time_scale` | `write` of the whole world, because the scale paces every script's ticks |
 | `gg.time_scale`, `gg.srgb`, `gg.hex` | nothing |
 | `gg.data`, `gg.item_kind`, `gg.item_name` | nothing: data is every mod's to read |
@@ -1347,10 +1432,10 @@ What a mod's scripts need:
 | `gg.cast_ray`, `gg.cast_sphere`, `gg.cast_box`, `gg.cast_capsule`, `gg.find_path`, `gg.contacts`, `gg.contact_events` | `read` of the whole world |
 | `gg.each(T)`, `gg.has(entity, T)` | `read:T` |
 | `gg.find` | `read:Name` |
-| `gg.play_sound`, `gg.play_music`, `gg.set_volume` | nothing: what plays never feeds the world |
+| `gg.play_sound`, `gg.play_music`, `gg.set_volume`, `gg.rumble` | nothing: what plays never feeds the world |
 | `gg.save`, `gg.quit` | `write` of the whole world, because the game's scripts load the saves, and the run ends for every script |
 | `gg.load` | `read` of the whole world, because the game's scripts save |
-| `gg.ui.set_text`, `gg.ui.set_visible`, `gg.ui.set_disabled`, `gg.ui.set_value`, `gg.ui.set_offset`, `gg.ui.set_fill`, `gg.ui.set_color`, `gg.ui.set_image`, `gg.ui.set_reveal`, `gg.ui.set_focus`, `gg.ui.of`'s setters, `gg.ui.pressed`, `gg.ui.changed` | refused: no grant reaches the game's UIs |
+| `gg.ui.set`, `gg.ui.list`, `gg.ui.focus`, `gg.ui.show`, `gg.ui.of`'s setters, `gg.ui.pressed`, `gg.ui.pressed_item`, `gg.ui.changed` | refused: no grant reaches the game's UIs |
 | `gg.action.held`, `gg.action.axis`, `gg.action.axis2`, `gg.action.pressed`, `gg.action.released` | refused: no grant reaches the game's input |
 | `math.random` | nothing |
 | `gg.tween` | `write:T` of the field's type, and `write:Tweens` |
@@ -1407,7 +1492,6 @@ Each has a stable `code` and names its subject. The scripts' own:
 | Code | When |
 | :- | :- |
 | `script.unreadable` | a script file or a folder of scripts can't be read, or a script isn't a regular file or isn't UTF-8 |
-| `script.pow` | the text uses `^` |
 | `script.header` | the text sets `--!optimize` or `--!native` |
 | `script.bad` | it doesn't compile, fails as its chunk runs, declares none or two components, returns other than its component, or has a bad hook or field; a module declares a component |
 | `script.state` | a function assigns a local of the chunk, or the chunk keeps a coroutine, a buffer, a `string.gmatch` iterator, or a function that assigns a local it holds |
@@ -1416,8 +1500,8 @@ Each has a stable `code` and names its subject. The scripts' own:
 | `script.unknown` | a save of a script at a path no layer loaded, nor a folder holding it |
 | `script.no_module` | `require` names a module not there, or by a path not starting `./` or `../` |
 | `script.module_cycle` | modules require each other |
-| `script.loading` | in a chunk, a call that changes the world (field writes included) or the scene, plays a sound or music, sets a volume, sets or reads the time scale, sets or reads a UI, reads an action, draws a random number, saves, loads or quits, or reads or sets the clock |
-| `script.bad_argument` | an argument of the wrong kind to `gg.spawn`, `gg.despawn`, `gg.send`, `gg.add`, `gg.remove`, `gg.alive`, `gg.each`, `gg.has`, `gg.find`, `gg.tween`, `gg.play_sound`, `gg.play_music`, `gg.set_volume`, `gg.change_scene`, `gg.set_time_scale`, `gg.srgb`, `gg.hex`, `gg.save`, `gg.load`, `gg.strike`, `gg.paint_sand`, `gg.ui`'s or `gg.action`'s calls, `gg.set_tile`, `gg.set_floor`, `gg.set_clock`, the [factory and colony calls](#factories-and-colonies); a key of `entity[...]` that isn't a field's handle; bounds `math.random` refuses; or an axis or angle `gg.quat.from_axis_angle` refuses |
+| `script.loading` | in a chunk, a call that changes the world (field writes included) or the scene, plays a sound or music, sets a volume, shakes a gamepad, sets or reads the time scale, sets or reads a UI, reads an action, draws a random number, saves, loads or quits, or reads or sets the clock |
+| `script.bad_argument` | an argument of the wrong kind to `gg.spawn`, `gg.despawn`, `gg.send`, `gg.add`, `gg.remove`, `gg.alive`, `gg.each`, `gg.has`, `gg.find`, `gg.tween`, `gg.play_sound`, `gg.play_music`, `gg.set_volume`, `gg.rumble`, `gg.change_scene`, `gg.open_level`, `gg.set_unsaved`, `gg.set_time_scale`, `gg.srgb`, `gg.hex`, `gg.save`, `gg.load`, `gg.strike`, `gg.paint_sand`, `gg.ui`'s or `gg.action`'s calls, `gg.set_tile`, `gg.set_floor`, `gg.set_clock`, the [factory and colony calls](#factories-and-colonies); a key of `entity[...]` that isn't a field's handle; bounds `math.random` refuses; or an axis or angle `gg.quat.from_axis_angle` refuses |
 | `script.bad_option` | an unknown option of `gg.spawn`, or an unknown option or one of another kind of `gg.tween`, `gg.send`, `gg.play_sound` or `gg.post_job` |
 | `script.bad_saves` | warn: the saves' file can't be read or written, or doesn't read as saves |
 | `script.unsaved` | info, once a run and again after a restart in place: the scripts saved, but the run writes no saves file, because its world came from a lockstep host or a server |

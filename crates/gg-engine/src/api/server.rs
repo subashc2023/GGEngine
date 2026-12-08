@@ -146,13 +146,16 @@ fn hand(
                 &made[..]
             }
             InputEvent::Action { name, value } => {
-                made = actions::events(stack, name, *value)?;
+                made = actions::events(cx, stack, name, *value)?;
                 &made[..]
             }
             given => std::slice::from_ref(given),
         };
         for given in given {
             handed.push(given.clone());
+            if matches!(given, InputEvent::Cursor(_)) && cx.raw_input().cursor().is_none() {
+                cx.devices.comes_in();
+            }
             if cx.dev.handed.hand(given, origin) {
                 continue;
             }
@@ -800,7 +803,7 @@ impl Api {
                 // A misnamed action hands nothing, even though its bindings are read again as
                 // handed.
                 let after = runs.iter().flat_map(|(_, run)| run);
-                if let Err(failure) = actions::check(stack, events.iter().chain(after)) {
+                if let Err(failure) = actions::check(cx, stack, events.iter().chain(after)) {
                     reply.send(Err(failure));
                     return quit;
                 }
@@ -839,9 +842,27 @@ impl Api {
                             pressed: false,
                         },
                     ];
-                    let events = cx.ui_heard(|cx| {
-                        hand(cx, stack, &click, &mut Vec::new()).expect("a click aims at nothing");
-                    });
+                    let mut hand = |cx: &mut Context, events: &[InputEvent]| {
+                        cx.ui_heard(|cx| {
+                            hand(cx, stack, events, &mut Vec::new()).expect("it aims at nothing");
+                        })
+                    };
+                    let mut events = hand(cx, &click);
+                    // A stepper's middle may be its label's, where a click only gives it the focus.
+                    let steps = |event: &gg_api::UiEvent| {
+                        matches!(
+                            event.kind,
+                            gg_api::UiEventKind::Changed | gg_api::UiEventKind::Stepped
+                        )
+                    };
+                    if !events.iter().any(steps) && cx.ui_steps(&ui, &node) {
+                        let enter = [true, false].map(|pressed| InputEvent::Key {
+                            key: "Enter".to_owned(),
+                            pressed,
+                            repeat: false,
+                        });
+                        events.extend(hand(cx, &enter));
+                    }
                     let pressed = gg_api::Pressed {
                         ui,
                         node,
@@ -972,7 +993,7 @@ impl Api {
                 }
             },
             Call::Input(events, None) => {
-                if let Err(failure) = actions::check(stack, &events) {
+                if let Err(failure) = actions::check(cx, stack, &events) {
                     reply.send(Err(failure));
                     return;
                 }
@@ -988,7 +1009,7 @@ impl Api {
                     Err(failure) => reply.send(Err(failure)),
                 }
             }
-            Call::Actions => reply.result(&actions::list(stack)),
+            Call::Actions => reply.result(&actions::list(cx, stack)),
             Call::Overlays(asked) => {
                 cx.dev.overlays.apply(&asked);
                 reply.result(&cx.dev.overlays.report());
@@ -1726,7 +1747,7 @@ fn files_looked(cx: &Context) -> Option<u64> {
 /// A focus loss lets go of them all, and a window's own release may too. Sticks and triggers are
 /// always held down, because the layers' input doesn't keep them.
 fn still_down(cx: &Context, release: &InputEvent) -> bool {
-    let input = cx.input();
+    let input = cx.raw_input();
     match view::input_event(release, [0, 0]) {
         Some(crate::Event::Key { key, .. }) => input.key_down(key),
         Some(crate::Event::MouseButton { button, .. }) => input.button_down(button),

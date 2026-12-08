@@ -12,6 +12,7 @@ use gg_core::{Error, Result};
 use tracing::{info, warn};
 
 use super::Context;
+use super::uis::own_uis;
 use crate::assets;
 use crate::audio::{self, Music, Sound};
 use crate::game_ui::{GameUi, UiEvent};
@@ -44,7 +45,8 @@ fn is_prefab(path: &Path) -> bool {
 /// The UIs of a folder's UI files, from [`Context::add_uis`], in the order of their names.
 ///
 /// [`draw`](Self::draw) draws them, so the last is on top, and [`event`](Self::event) gives them
-/// input, the top first. It derefs to the [`GameUi`]s, for a layer that drives one itself.
+/// input, the top first. A layer that sets one finds it by its name ([`named`](Self::named)). It
+/// derefs to the [`GameUi`]s.
 ///
 /// A development build adds a UI file saved to the folder as the game runs, as a frame starts, so
 /// scripts set it in that frame's ticks:
@@ -85,26 +87,67 @@ impl<'a> IntoIterator for &'a UiFolder {
 }
 
 impl UiFolder {
+    /// The UI named `name`, its file's path within the folder without the extension: `hud`,
+    /// `menus/pause`.
+    ///
+    /// ```no_run
+    /// # use gg_engine::{Context, UiFolder};
+    /// # fn update(cx: &mut Context, uis: &mut UiFolder, gold: u32) {
+    /// if let Some(hud) = uis.named("hud") {
+    ///     hud.set(cx, "gold", gold);
+    /// }
+    /// # }
+    /// ```
+    ///
+    /// One whose file is saved to the folder as the game runs is here from the next
+    /// [`draw`](Self::draw) or [`event`](Self::event) on.
+    pub fn named(&self, name: &str) -> Option<GameUi> {
+        let mut keys = self.keys.iter();
+        let at = keys.position(|key| without_extension(key) == name)?;
+        Some(self.uis[at])
+    }
+
     /// Draws the UIs this frame, in order, so the last is on top ([`GameUi::draw`]).
     ///
-    /// In a development build, it first takes up the UIs added to the folder since.
+    /// The [front end](crate::FrontEnd)'s menus have the view to themselves, so it draws none while
+    /// they show ([`Context::in_menus`]). In a development build, it first takes up the UIs added
+    /// to the folder since.
     pub fn draw(&mut self, cx: &mut Context) {
         #[cfg(feature = "dev")]
         self.take_added(cx);
+        if cx.in_menus() {
+            return;
+        }
         for &ui in &self.uis {
             ui.draw(cx);
         }
     }
 
-    /// Gives `event` to the UIs, the top first, until one acts on it ([`GameUi::event`]).
+    /// Gives `event` to the UIs, the top first, until one is the one it's for ([`GameUi::event`]):
+    /// the one under the pointer, or the one with the focus.
     ///
-    /// Returns the UI that acted, and what it did. In a development build, it first takes up the
-    /// UIs added to the folder since.
+    /// So a click or a press acts once, where UIs lie over each other. Those under that one only
+    /// let go of what they hold. Returns the UI that acted, and what it did. In a development
+    /// build, it first takes up the UIs added to the folder since.
     pub fn event(&mut self, cx: &mut Context, event: &Event<'_>) -> Option<(GameUi, UiEvent)> {
         #[cfg(feature = "dev")]
         self.take_added(cx);
-        let mut uis = self.uis.iter().rev();
-        uis.find_map(|&ui| ui.event(cx, event).map(|done| (ui, done)))
+        let below = match event {
+            Event::CursorMoved { .. } => Some(Event::CursorLeft),
+            event => event.let_go(),
+        };
+        let (mut sent, mut acted) = (*event, None);
+        for &ui in self.uis.iter().rev() {
+            let done = ui.event(cx, &sent);
+            acted = acted.or(done.map(|done| (ui, done)));
+            if acted.is_some() || cx.uis.kept() {
+                match below {
+                    Some(below) => sent = below,
+                    None => break,
+                }
+            }
+        }
+        acted
     }
 
     /// Takes up the UIs the context added to the folder since, each in its place by its name.
@@ -134,6 +177,9 @@ impl Context {
     /// not there holds none, and a development build adds the files saved to it later
     /// ([`UiFolder`]).
     ///
+    /// The files that replace the engine's own are left out: `ui/gg.ui` and those in
+    /// `ui/front_end`. A file that only others use is a UI of no nodes, which draws nothing.
+    ///
     /// # Errors
     ///
     /// - `engine.bad_ui` if the folder, or a folder inside it, can't be read.
@@ -145,6 +191,7 @@ impl Context {
             let message = format!("can't read the UIs in {}: {error}", folder.display());
             Error::new("engine.bad_ui", message)
         })?;
+        let paths = own_uis(self.root.as_deref(), paths);
         let mut uis = UiFolder::default();
         for path in &paths {
             uis.uis
@@ -164,6 +211,8 @@ impl Context {
                     folders.push(UiWatch {
                         added,
                         uis: Vec::new(),
+                        revision: 0,
+                        told: Vec::new(),
                     });
                     folders.len() - 1
                 }
@@ -293,7 +342,12 @@ impl Context {
     pub(crate) fn look_folders(&mut self, recorded: bool) {
         let mut watches = std::mem::take(&mut self.dev.ui_folders);
         for watch in &mut watches {
-            for path in watch.added.added(is_ui) {
+            // What failed may be mended by a file it uses, or by the theme.
+            if std::mem::replace(&mut watch.revision, self.uis.revision()) != watch.revision {
+                watch.added.retry();
+            }
+            let found = watch.added.added(is_ui);
+            for path in own_uis(self.root.as_deref(), found) {
                 let name = named_within(&watch.added.folder, &path);
                 // By its path, as `ui.reloaded` names it, so `gg wait` lists both as one file's.
                 let file = assets::name_of(self.root.as_deref(), &path);
@@ -309,12 +363,17 @@ impl Context {
                         );
                     }
                     Err(error) => {
-                        warn!(
-                            code = error.code(),
-                            ui = &*file,
-                            name,
-                            "{error:#}; the UI is added once it's saved and reads"
-                        );
+                        let why = (path.clone(), format!("{error:#}"));
+                        if !watch.told.contains(&why) {
+                            warn!(
+                                code = error.code(),
+                                ui = &*file,
+                                name,
+                                "{error:#}; the UI is added once it's saved and reads"
+                            );
+                            watch.told.retain(|(told, _)| *told != path);
+                            watch.told.push(why);
+                        }
                         watch.added.failed(path);
                     }
                 }
@@ -409,10 +468,14 @@ impl Context {
 
 /// The name of the file at `path` within `folder`, without its extension, `/` between parts.
 fn named_within(folder: &Path, path: &Path) -> String {
-    let name = assets::name_of(Some(folder), path);
-    match name.rsplit_once('.') {
-        Some((stem, _)) if !stem.is_empty() && !stem.ends_with('/') => stem.to_owned(),
-        _ => name.to_string(),
+    without_extension(&assets::name_of(Some(folder), path)).to_owned()
+}
+
+/// A file's path without its extension.
+fn without_extension(path: &str) -> &str {
+    match path.rsplit_once('.') {
+        Some((stem, _)) if !stem.is_empty() && !stem.ends_with('/') => stem,
+        _ => path,
     }
 }
 
@@ -424,6 +487,10 @@ pub(super) struct UiWatch {
     /// The UIs added to the folder after it loaded, each with its file's path within the folder.
     /// Each [`UiFolder`] of the folder takes them up.
     uis: Vec<(Arc<str>, GameUi)>,
+    /// The UIs' revision as it last looked ([`Uis::revision`](crate::game_ui::Uis::revision)).
+    revision: u64,
+    /// What was last warned of each file that failed, so the same isn't told again.
+    told: Vec<(PathBuf, String)>,
 }
 
 /// A development build's watch of a folder for files added to it.
@@ -481,6 +548,13 @@ impl Added {
         found
     }
 
+    /// Has the next look try what failed again, though it didn't change.
+    fn retry(&mut self) {
+        for (path, _) in self.failed.drain(..) {
+            self.tried.remove(&path);
+        }
+    }
+
     /// Counts the file at `path` as failed, to be tried again once it changes.
     fn failed(&mut self, path: PathBuf) {
         let then = stamp(&path);
@@ -501,7 +575,7 @@ mod tests {
     use super::*;
     use crate::audio::Place;
 
-    const UI: &str = r#"(nodes: [Text(name: "score", text: "0")])"#;
+    const UI: &str = r#"text score "0""#;
 
     /// Looks at the folders now, however soon after the last look, in a run that isn't recorded.
     fn look(cx: &mut Context) {
@@ -567,7 +641,7 @@ mod tests {
         assert_eq!(uis.len(), 1, "no file was added");
 
         fs::write(folder.join("menus/pause.ui"), UI).expect("written");
-        fs::write(folder.join("a.ui"), "(nodes: [").expect("written");
+        fs::write(folder.join("a.ui"), "use \"more/b.ui\"\nB").expect("written");
         fs::write(folder.join("notes.txt"), "not a UI").expect("written");
         look(&mut cx);
         assert_eq!(
@@ -576,8 +650,12 @@ mod tests {
             "scripts set it before a draw"
         );
         assert_eq!(uis.len(), 1);
+        assert_eq!(uis.named("menus/pause"), None, "not till it draws");
         uis.take_added(&cx);
         assert_eq!(keys(&uis), ["hud.ui", "menus/pause.ui"]);
+        assert_eq!(uis.named("hud"), Some(uis[0]));
+        assert_eq!(uis.named("menus/pause"), Some(uis[1]));
+        assert_eq!(uis.named("pause"), None);
 
         look(&mut cx);
         uis.take_added(&cx);
@@ -587,9 +665,15 @@ mod tests {
             "a file that failed is tried again only once it changes"
         );
 
-        fs::write(folder.join("a.ui"), UI).expect("written");
+        // A save of what it uses mends it, as one of its own would.
+        fs::create_dir_all(scratch.0.join("more")).expect("a directory");
+        fs::write(folder.join("a.ui"), "B\nuse \"more/b.ui\"").expect("written");
         look(&mut cx);
-        assert_eq!(cx.uis.names(), ["hud", "menus/pause", "a"]);
+        assert_eq!(cx.uis.names(), ["hud", "menus/pause"], "not there yet");
+        fs::write(scratch.0.join("more/b.ui"), "component B() { text \"B\" }").expect("written");
+        cx.add_ui("more", "more/b.ui").expect("the UIs know it now");
+        look(&mut cx);
+        assert_eq!(cx.uis.names(), ["hud", "menus/pause", "more", "a"]);
         uis.take_added(&cx);
         assert_eq!(
             keys(&uis),

@@ -25,8 +25,8 @@ use super::link::Trip;
 use super::link::{Link, Reads};
 use super::{
     AHEAD, Clock, Code, DELAY, FALLS, Inputs, LEAST_DELAY, MAX_HELD, MAX_PACKET_TEXT, MAX_WORLD,
-    MOST_DELAY, MOST_PACE, MOST_PREDICTED, Merged, Outside, PACE, PREDICTED, Queued, REFUSED,
-    ROLLBACK_DELAY, SessionPhase, Stalls, Ticket, Turn, input_bytes, optional, pack_world,
+    MOST_DELAY, MOST_PACE, MOST_PREDICTED, Merged, Outside, PACE, PREDICTED, Played, Queued,
+    REFUSED, ROLLBACK_DELAY, SessionPhase, Stalls, Ticket, Turn, input_bytes, optional, pack_world,
     read_batches, tick_of, unpack_world, write_inputs,
 };
 #[cfg(doc)]
@@ -38,7 +38,7 @@ use crate::edits::{Done, Edit};
 use crate::layer::Commands;
 use crate::recording::text::{self, Text};
 use crate::reflect::Value;
-use crate::{Context, Rewind, Sound, Tick, World};
+use crate::{Context, Rewind, Tick, World};
 
 /// The hello's first part: protocol and version, for a lockstep or rollback session.
 ///
@@ -65,15 +65,15 @@ pub(super) struct Copied {
     pub(super) room: u64,
 }
 
-/// A tick run on predicted inputs: the world as it started, and the sounds its runs played.
+/// A tick run on predicted inputs: the world as it started, and what its runs played.
 ///
-/// Rollback reruns the tick if the real inputs hold something. A rerun doesn't play the sounds
-/// again. `bytes` is what the start measured, and `ring` whether it kept a `Rewind`'s ring then.
+/// Rollback reruns the tick if the real inputs hold something. A rerun doesn't play that again.
+/// `bytes` is what the start measured, and `ring` whether it kept a `Rewind`'s ring then.
 pub(super) struct Predicted {
     pub(super) start: Copied,
     bytes: u64,
     ring: bool,
-    played: Vec<Sound>,
+    played: Played,
 }
 
 impl Predicted {
@@ -952,9 +952,9 @@ impl Lockstep {
     /// taken, the host owes the joiner its world.
     ///
     /// A joiner says hello once a link, as a server's client does, so a second is a line that isn't
-    /// one. Otherwise a refusal could follow the world queued for the joiner, and the link's writing
-    /// thread would write it all for as long as the joiner reads ([`Hangup`]). A hello of this
-    /// build would queue the world again.
+    /// one. Otherwise a refusal could follow the world queued for the joiner, and the link's
+    /// writing thread would write it all for as long as the joiner reads ([`Hangup`]). A hello of
+    /// this build would queue the world again.
     fn hello(&mut self, line: &str) {
         if self
             .link
@@ -1604,7 +1604,7 @@ impl Lockstep {
                 start,
                 bytes,
                 ring,
-                played: Vec::new(),
+                played: Played::default(),
             };
             self.predicted.insert(tick, predicted);
         }
@@ -1614,8 +1614,8 @@ impl Lockstep {
         (predicted.bytes, predicted.ring) = (bytes, ring);
     }
 
-    /// The sounds tick `tick`'s runs on predicted inputs have played.
-    pub(crate) fn played(&mut self, tick: u64) -> Option<&mut Vec<Sound>> {
+    /// What tick `tick`'s runs on predicted inputs have played.
+    pub(crate) fn played(&mut self, tick: u64) -> Option<&mut Played> {
         let predicted = self.predicted.get_mut(&tick)?;
         Some(&mut predicted.played)
     }

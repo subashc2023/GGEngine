@@ -26,6 +26,7 @@ mod settings;
 mod setup;
 mod ship;
 mod test_code;
+mod ui;
 
 use std::fs;
 use std::io::Write as _;
@@ -819,6 +820,8 @@ it does: what its value moves, in what units, and when. Each binding lists what 
 button's source; an axis's negative, then positive; a pair of axes' left, right, down, up. Sources
 are named as `input` hands them: {\"key\":\"Space\"}, {\"button\":\"left\"},
 {\"pad_button\":\"south\"}, {\"pad_stick\":[\"left\",\"up\"]} or {\"pad_trigger\":\"right\"}.
+They're as bound now, with the player's own bindings over the game's. \"unbound\" is one whose
+source the player gave to another action.
 `input` sets an action by name: {\"action\":{\"name\":\"Jump\"}}.
 
 Then `controls`: what the layers read apart from their actions, each with its `layer`, `reads` and
@@ -835,18 +838,28 @@ A layer lists them through `Layer::actions`, from its `Actions`' `describe` and
                 usage: "press <NODE> [--ui <UI>] [--ticks <N>]",
                 summary: "Click a `.ui` button or widget by name, as a player would",
                 details: "\
-NODE is a node's name, as `ui` lists it; `--ui` names its UI where several have one so named. The
-click is at the middle of what shows of it, through `input`: a button presses, a toggle flips, a
-drop-down opens or closes, a text field takes the focus, a slider takes its middle value.
+NODE is a node's name, as `ui` lists it, with its item's key in a list: `row:vsync`. `--ui` names
+its UI, where several that take input have one so named. The click is at the middle of what shows of
+it, through `input`:
+- a button is pressed, a toggle flips, and a text field takes the focus, for `input`'s `text`;
+- a stepper goes to its next option. Where a label is at its middle, Enter steps it;
+- a slider takes its middle value. Where a label is at its middle it takes only the focus, and
+  `input`'s `ArrowLeft` and `ArrowRight` step it;
+- a drop-down opens or closes. With it open, `input`'s `ArrowDown` and `Enter` choose.
 `--ticks N` then runs N ticks before answering, as `step` does, so the game has acted on it.
 
 Prints the UI, the node, the pixel clicked `at`, the `ticks`, and `events`, what the UIs gave the
-game's layers: each one's `ui`, `kind` (`pressed`, `focused`, `changed` or `back`), `node` and a
-widget's `value`. No `events` means no UI took the click, as when another covers it.
+game's layers. Each has its `ui`, its `kind`, its `node` and, where it has one, a `value` or `by`:
+- `pressed`; `focused`, the focus moved there; `changed`, with the `value` a widget took;
+- `stepped`, for a widget whose value is code's, with `by`, -1 or 1;
+- `next`, with `by`, `alt` and `back`, which have no node.
+No `events` means that no UI took the click, as when a panel covers the node, or that nothing came
+of it, as when a drop-down that had the focus opens.
 
 Refused, clicking nothing: `ui.disabled`, `ui.hidden` (it or a node above hidden, or scrolled or
-clipped out of sight), `ui.wrong_kind` (no button or widget), `ui.no_input` (its UI takes no input
-or didn't draw), `ui.no_node`, `ui.ambiguous_node` (give `--ui`), `ui.no_ui`.
+clipped out of sight), `ui.covered` (a drop-down's options are open, and take the click),
+`ui.wrong_kind` (no button or widget), `ui.no_input` (its UI takes no input, is hidden or didn't
+draw), `ui.no_node`, `ui.ambiguous_node` (give `--ui`), `ui.no_ui`.
 ",
             },
             Help {
@@ -1020,14 +1033,47 @@ only where a number moved, so its comments and layout stay.
             },
             Help {
                 name: "ui",
-                usage: "ui",
-                summary: "Each UI its layers added from a `.ui` file, laid out: nodes' rectangles and state",
+                usage: "ui | ui check [FILE...] [--theme <FILE>]",
+                summary: "Each UI its layers added, laid out: nodes' rectangles and state. `ui check` checks UI files",
                 details: "\
-Each UI's focus and whether it takes input. Each node's name, kind, parent, rectangle
-[x, y, width, height] from the view's top left in the canvas's units (1,080 to its height) and in
-its pixels (`pixels`, which `input` clicks at, as `capture` has them), whether it shows, what it
-says, what a widget holds, and whether a button or widget is disabled, focused or pressed. Press a
-button or widget by name with `press`; type into a text field pressed so with `input`'s `text`.
+`ui` prints the `view`'s size in pixels and `uis`, in the order layers added them, the engine's own
+pages among them. Each UI has:
+- its `name`, as scripts and `press` know it, its `asset` and its file's `path`, and the run's
+  `theme`, null for the engine's own;
+- `showing`, whether it's shown or still leaving; `drawn`, whether the last frame drew anything of
+  it, and in how many `runs` of draws; `input`, whether it takes any; and its `focus`;
+- `data`, each name its file declares with the value it holds, whether code, the player or the file
+  gave it. To see a state without playing to it, change the file's default;
+- `nodes`, while it's showing, in the file's order.
+Each node has:
+- its `name`, its `kind`, and its `parent`'s place among the nodes;
+- where it has them, the `key` of its list's item, its `style`, and the `component` it's written in;
+- `rect`, [x, y, width, height] from the view's top left in canvas units, 1,080 to the view's
+  height, and `pixels`, the same in the view's pixels, as `input` clicks at and `capture` has them;
+- `visible`, whether it and those above it show; `text`, what it says; and a widget's `value`;
+- `disabled`, `focused` and `pressed`, for a button or widget; `states`, the names of the states and
+  flags that hold of it, as styles name them; `opacity`, below 1; and `offset`, if it's moved.
+Press a button or widget by name with `press`.
+
+`ui check` needs no game. It reads each FILE, a `.ui` file or a theme (`.theme`), and the files it
+`use`s, as a game does, and looks in the project for the fonts, images and sounds they name. FILE is
+a path from the working directory, or else from the project's asset root. Without one, it checks
+every UI file and theme of the project.
+  --theme <FILE>  Check the UI files with this theme over the engine's default, in place of the one
+                  that `project.ron` names as the game's `theme`
+Prints a line for each fault, then one for the check. A fault has:
+- `file`, `line` and `column`, both from 1, the column in characters. One of the whole file, such as
+  a file that isn't there, has only `file`;
+- `level`: `error`, or `warning` for what a game takes though it's likely a mistake, such as a
+  theme's token that nothing reads and that's nearly one of the engine's;
+- `code`: `ui.*`, as gg-ui's reference lists them, or `asset.no_font`, `asset.no_texture` or
+  `asset.no_sound` for an asset the project doesn't have;
+- `message`: what's wrong, and what to write instead; and `source`, the line it's on.
+The check's line has `ui_check`, `passed` or `failed`; how many `files`, `faults` and `warnings`;
+the `theme`; and, if it failed, the `reference` of the language. Exits 1 on an error; a warning fails
+nothing. A file's assets are looked for once the file has no other fault. A file outside every
+project has its assets looked for in `--project`'s. The engine's own pages are checked in its
+checkout, by name: `gg ui check crates/gg-engine/assets/front_end/*.ui`.
 ",
             },
             Help {
@@ -1332,6 +1378,7 @@ enum Command {
     Setup,
     Gates,
     Art(art::Art),
+    UiCheck(ui::Check),
     /// A new game's name, and the engine a game outside the workspace builds against.
     New(String, Option<new::Engine>),
     /// The running games, only those of the project whose manifest it names.
@@ -1415,6 +1462,10 @@ fn main() -> ExitCode {
         Command::Art(asked) => art::art(&asked).map(|done| {
             print(&done.to_string());
             true
+        }),
+        Command::UiCheck(asked) => ui::check(&asked).map(|checked| {
+            checked.lines().for_each(|line| print(&line));
+            checked.passed()
         }),
         Command::New(name, engine) => new::new(&name, engine.as_ref()).map(|()| true),
         Command::Sessions(project) => game::sessions(project.as_deref()).map(|sessions| {
@@ -1542,7 +1593,7 @@ fn absolute(path: &str) -> Result<PathBuf, Failure> {
 }
 
 /// The flags that take a value: `--name value` or `--name=value`.
-const VALUED: [&str; 57] = [
+const VALUED: [&str; 58] = [
     "--parent",
     "--name",
     "--children",
@@ -1574,6 +1625,7 @@ const VALUED: [&str; 57] = [
     "--hold",
     "--fields",
     "--ui",
+    "--theme",
     "--ticks",
     "--on",
     "--off",
@@ -1847,6 +1899,7 @@ fn parse(args: &[String]) -> Result<Command, Failure> {
             Command::Gates
         }
         "art" => Command::Art(art::parse(&mut parsed)?),
+        "ui" => ui_args(&mut parsed)?,
         "mcp" => mcp_args(&mut parsed)?,
         "call" => call_args(&mut parsed)?,
         "types" if parsed.switch("--luau") => {
@@ -2700,6 +2753,22 @@ fn debug_args(parsed: &mut Parsed) -> Result<Command, Failure> {
     call(parsed, "debug", params)
 }
 
+/// `ui` alone is the game's method, and `ui check` needs no game.
+fn ui_args(parsed: &mut Parsed) -> Result<Command, Failure> {
+    let usage = "ui | ui check [FILE...] [--theme <FILE>]";
+    let mut given = parsed.positional(0, usize::MAX, usage)?;
+    match given.first().map(String::as_str) {
+        None => call(parsed, "ui", Value::Null),
+        Some("check") => {
+            let files = given.split_off(1);
+            let theme = parsed.value("--theme");
+            let project = parsed.scope()?.map(|scope| scope.dir().to_owned());
+            ui::Check::new(files, theme, project).map(Command::UiCheck)
+        }
+        Some(_) => Err(bad(format!("it's `gg {usage}`"))),
+    }
+}
+
 fn mcp_args(parsed: &mut Parsed) -> Result<Command, Failure> {
     parsed.positional(0, 0, "mcp")?;
     // The MCP client's name replaces `mcp` once the client says it.
@@ -2737,6 +2806,20 @@ mod tests {
         };
         assert_eq!(pick.pid, Some(7));
         assert!(parsed(&["retry", "apply"]).is_err());
+    }
+
+    /// `gg ui` is the game's method, and `gg ui check` gg's own, which picks no game.
+    #[test]
+    fn ui_check_takes_files_and_a_theme() {
+        let given = ["ui", "check", "a.ui", "b.theme", "--theme", "b.theme"];
+        let Ok(Command::UiCheck(asked)) = parsed(&given) else {
+            panic!("a check");
+        };
+        let files = vec!["a.ui".to_owned(), "b.theme".to_owned()];
+        let want = ui::Check::new(files, Some("b.theme".to_owned()), None);
+        assert_eq!(Ok(asked), want);
+        let called = parsed(&["ui"]);
+        assert!(matches!(called, Ok(Command::Call { method, .. }) if method == "ui"));
     }
 
     #[test]
@@ -3608,6 +3691,11 @@ mod tests {
             &["set", "Player", "Flag", "true e"],
             &["assets", "x"],
             &["ui", "menu"],
+            &["ui", "check"],
+            &["ui", "check", "project.ron"],
+            &["ui", "check", "ui/hud.ui", "--theme", "ui/hud.ui"],
+            &["ui", "check", "ui/hud.ui", "--pid", "7"],
+            &["ui", "--theme", "ui/night.theme"],
             &["cells", "0_0_0"],
             &["images", "bloom"],
             &["logs", "--level", "loud"],

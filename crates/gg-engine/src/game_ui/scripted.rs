@@ -11,41 +11,11 @@ use std::mem;
 use std::ops::Range;
 use std::sync::Arc;
 
-use gg_core::math::{Vec2, Vec4};
-use gg_core::{Error, Result};
+use gg_core::math::Vec4;
 use tracing::warn;
 
-use super::{GameUi, UiValue, Widget, widgets};
+use super::{UiData, UiKey};
 use crate::{Context, World};
-
-/// What a tick sets of a UI's node.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum UiSet<'a> {
-    /// What it says, like [`GameUi::set_text`] sets it.
-    Text(&'a str),
-    /// Whether it shows, like [`GameUi::set_visible`] sets it.
-    Visible(bool),
-    /// Whether it's disabled, like [`GameUi::set_disabled`] sets it.
-    Disabled(bool),
-    /// A slider's number, or a drop-down's choice from 0.
-    Number(f64),
-    /// A toggle's value.
-    On(bool),
-    /// A text field's text.
-    Typed(&'a str),
-    /// How far it's moved, like [`GameUi::set_offset`] moves it.
-    Offset(Vec2),
-    /// What a panel or image keeps of its size, like [`GameUi::set_fill`] cuts it.
-    Fill(Vec2),
-    /// How many of a text's characters show, like [`GameUi::set_reveal`] sets it.
-    Reveal(Option<u32>),
-    /// Its color, like [`GameUi::set_color`] sets it.
-    Color(Vec4),
-    /// The texture a panel or image shows, by asset ID or path, like [`GameUi::set_image`] sets it.
-    Image(&'a str),
-    /// The focus, moved to the node like [`GameUi::set_focus`] moves it.
-    Focus,
-}
 
 /// What a world's ticks set of UIs ([`World::set_ui_for`]), in order, and the names scripts read
 /// for the run to check ([`World::read_ui`], [`World::read_action`]).
@@ -55,101 +25,252 @@ pub(crate) enum UiSet<'a> {
 #[derive(Clone, Default)]
 pub(crate) struct Sets {
     sets: Vec<Queued>,
-    /// The sets' texts, one after another, kept for their room.
+    /// The lists' items, one list after another.
+    items: Vec<Item>,
+    /// The items' fields, one item after another.
+    fields: Vec<(Span, Held)>,
+    /// The sets' names and texts, one after another. It and the lists above are kept for their
+    /// room.
     texts: String,
     /// Each UI's name and node's name read.
     nodes_read: Vec<(Arc<str>, Arc<str>)>,
     actions_read: Vec<Arc<str>>,
 }
 
-impl Sets {
-    /// The actions read and not yet checked. For tests.
-    #[cfg(all(test, feature = "dev"))]
-    pub(crate) fn actions_read(&self) -> &[Arc<str>] {
-        &self.actions_read
-    }
-}
+/// A text of [`Sets::texts`].
+type Span = Range<usize>;
 
-/// A set of node `node` of the UIs a layer added as `ui`.
-///
-/// Each name is shared with the VM that queued the set, so a set allocates nothing for its names.
-#[derive(Clone, Debug, PartialEq)]
+/// A set of the UIs a layer added as `ui`.
+#[derive(Clone)]
 struct Queued {
-    ui: Arc<str>,
-    node: Arc<str>,
+    ui: Span,
     to: To,
     /// The only player whose run applies it, if any ([`World::set_ui_for`]).
     player: Option<u8>,
 }
 
-/// A [`UiSet`] whose text is a span of [`Sets::texts`].
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone)]
 enum To {
-    Text(Range<usize>),
-    Visible(bool),
-    Disabled(bool),
+    /// A name of its data, and its value.
+    Data(Span, Held),
+    /// The list's name, and its items among [`Sets::items`].
+    List(Span, Range<usize>),
+    /// The node to move the focus to.
+    Focus(Span),
+    Show(bool),
+}
+
+#[derive(Clone)]
+struct Item {
+    key: HeldKey,
+    /// Its fields among [`Sets::fields`].
+    fields: Range<usize>,
+}
+
+#[derive(Clone)]
+enum HeldKey {
+    Number(u64),
+    Name(Span),
+}
+
+/// A [`UiData`]. An image is named by text, as data takes it.
+#[derive(Clone)]
+enum Held {
     Number(f64),
-    On(bool),
-    Typed(Range<usize>),
-    Offset(Vec2),
-    Fill(Vec2),
-    Reveal(Option<u32>),
+    Flag(bool),
+    Text(Span),
     Color(Vec4),
-    Image(Range<usize>),
-    Focus,
+}
+
+impl Held {
+    fn data<'a>(&self, texts: &'a str) -> UiData<'a> {
+        match self {
+            Self::Number(number) => UiData::Number(*number),
+            Self::Flag(flag) => UiData::Flag(*flag),
+            Self::Text(text) => UiData::Text(&texts[text.clone()]),
+            Self::Color(color) => UiData::Color(*color),
+        }
+    }
+}
+
+impl Sets {
+    fn text(&mut self, text: &str) -> Span {
+        let from = self.texts.len();
+        self.texts.push_str(text);
+        from..self.texts.len()
+    }
+
+    fn held(&mut self, value: UiData<'_>) -> Held {
+        match value {
+            UiData::Number(number) => Held::Number(number),
+            UiData::Flag(flag) => Held::Flag(flag),
+            UiData::Text(text) | UiData::Asset(text) => Held::Text(self.text(text)),
+            UiData::Color(color) => Held::Color(color),
+        }
+    }
+
+    /// The UI that `queued` sets, and what of it, for a warning: a name, a node, or nothing.
+    fn named(&self, queued: &Queued) -> (&str, &str) {
+        let what = match &queued.to {
+            To::Data(name, _) | To::List(name, _) | To::Focus(name) => &self.texts[name.clone()],
+            To::Show(_) => "",
+        };
+        (&self.texts[queued.ui.clone()], what)
+    }
+
+    /// The actions read and not yet checked. For tests.
+    #[cfg(all(test, feature = "dev"))]
+    pub(crate) fn actions_read(&self) -> &[Arc<str>] {
+        &self.actions_read
+    }
+
+    /// Each set as its UI, the only player whose run applies it, if any, and what it sets. For
+    /// tests.
+    #[cfg(test)]
+    fn written(&self) -> Vec<String> {
+        let data = |value: &Held| format!("{:?}", value.data(&self.texts));
+        let set = |queued: &Queued| {
+            let (ui, what) = self.named(queued);
+            let to = match &queued.to {
+                To::Data(_, value) => format!(" {what} = {}", data(value)),
+                To::List(_, items) => {
+                    let item = |item: &Item| {
+                        let key = match &item.key {
+                            HeldKey::Number(number) => number.to_string(),
+                            HeldKey::Name(name) => self.texts[name.clone()].to_owned(),
+                        };
+                        let fields = self.fields[item.fields.clone()].iter();
+                        let fields = fields.map(|(name, value)| {
+                            format!(" {} = {}", &self.texts[name.clone()], data(value))
+                        });
+                        // A table gives its fields in no order of their own.
+                        let mut fields: Vec<String> = fields.collect();
+                        fields.sort_unstable();
+                        format!("{key}:{}", fields.join(","))
+                    };
+                    let items: Vec<String> = self.items[items.clone()].iter().map(item).collect();
+                    format!(" {what} = [{}]", items.join("; "))
+                }
+                To::Focus(_) => format!(" focus {what}"),
+                To::Show(shown) => format!(" show {shown}"),
+            };
+            let of = queued
+                .player
+                .map_or(String::new(), |player| format!(" of {player}"));
+            format!("{ui}{of}:{to}")
+        };
+        self.sets.iter().map(set).collect()
+    }
+}
+
+/// What a tick sets of the UIs of one name. [`queue`](Self::queue) has it set. Dropped before that,
+/// it sets nothing, so a call that fails halfway sets nothing either.
+pub(crate) struct UiSets<'a> {
+    sets: &'a mut Sets,
+    ui: Span,
+    player: Option<u8>,
+    /// How many sets, items, fields and bytes of text there were before, until it's queued.
+    before: Option<[usize; 4]>,
+}
+
+impl UiSets<'_> {
+    fn push(&mut self, to: To) {
+        self.sets.sets.push(Queued {
+            ui: self.ui.clone(),
+            to,
+            player: self.player,
+        });
+    }
+
+    /// Sets a name of their data, like [`GameUi::set`](super::GameUi::set).
+    pub(crate) fn data(&mut self, name: &str, value: UiData<'_>) {
+        let (name, value) = (self.sets.text(name), self.sets.held(value));
+        self.push(To::Data(name, value));
+    }
+
+    /// Moves their focus, like [`GameUi::focus`](super::GameUi::focus).
+    pub(crate) fn focus(&mut self, node: &str) {
+        let node = self.sets.text(node);
+        self.push(To::Focus(node));
+    }
+
+    /// Shows or hides them, like [`GameUi::show`](super::GameUi::show).
+    pub(crate) fn show(&mut self, shown: bool) {
+        self.push(To::Show(shown));
+    }
+
+    /// Writes the list `name` whole, like [`GameUi::list`](super::GameUi::list), from the items
+    /// given next.
+    pub(crate) fn list(&mut self, name: &str) {
+        let (name, end) = (self.sets.text(name), self.sets.items.len());
+        self.push(To::List(name, end..end));
+    }
+
+    /// Adds an item to the list, after those given.
+    pub(crate) fn item(&mut self, key: UiKey<'_>) {
+        let key = match key {
+            UiKey::Number(number) => HeldKey::Number(number),
+            UiKey::Name(name) => HeldKey::Name(self.sets.text(name)),
+        };
+        let end = self.sets.fields.len();
+        let fields = end..end;
+        self.sets.items.push(Item { key, fields });
+        if let Some(To::List(_, items)) = self.sets.sets.last_mut().map(|last| &mut last.to) {
+            items.end = self.sets.items.len();
+        }
+    }
+
+    /// Sets `field` of the item last added.
+    pub(crate) fn field(&mut self, field: &str, value: UiData<'_>) {
+        let set = (self.sets.text(field), self.sets.held(value));
+        self.sets.fields.push(set);
+        if let Some(item) = self.sets.items.last_mut() {
+            item.fields.end = self.sets.fields.len();
+        }
+    }
+
+    pub(crate) fn queue(mut self) {
+        self.before = None;
+    }
+}
+
+impl Drop for UiSets<'_> {
+    fn drop(&mut self) {
+        if let Some([sets, items, fields, texts]) = self.before {
+            self.sets.sets.truncate(sets);
+            self.sets.items.truncate(items);
+            self.sets.fields.truncate(fields);
+            self.sets.texts.truncate(texts);
+        }
+    }
 }
 
 impl World {
-    /// Queues `set` like [`set_ui_for`](Self::set_ui_for), for every run. For tests.
-    #[cfg(test)]
-    pub(crate) fn set_ui(&mut self, ui: Arc<str>, node: Arc<str>, set: UiSet<'_>) {
-        self.set_ui_for(None, ui, node, set);
-    }
-
-    /// Queues `set` of node `node` of every UI a layer added as `ui` ([`Context::add_ui`]).
+    /// Starts sets of every UI a layer added as `ui` ([`Context::add_ui`]), for
+    /// [`UiSets::queue`] to queue.
     ///
-    /// The set applies once the tick has run, like scripts' sets do. What a UI shows never feeds
-    /// the world, as the module doc says. A name no UI has, or a node that refuses the set, sets
-    /// nothing. It warns once as the set applies: per UI name for `ui.no_ui`, and per node and
-    /// code for [`GameUi`]'s refusals. Once the queue has held as many sets and as much text, it
-    /// allocates nothing.
+    /// They apply once the tick has run. What a UI shows never feeds the world, as the module doc
+    /// says. A name no UI has sets nothing, and warns `ui.no_ui` once as the set applies. A name or
+    /// a node that the UI's file doesn't have sets nothing either, and warns with gg-ui's codes.
+    /// Once the queue has held as many sets and as much text, it allocates nothing.
     ///
-    /// Given `player`, only that player's run applies it, a run outside a session being player
+    /// Given `player`, only that player's run applies them, a run outside a session being player
     /// 0's. So each player's run can show its own player's state, such as a HUD of that player's
     /// health, while every run ticks alike.
-    pub(crate) fn set_ui_for(
-        &mut self,
-        player: Option<u8>,
-        ui: Arc<str>,
-        node: Arc<str>,
-        set: UiSet<'_>,
-    ) {
+    pub(crate) fn set_ui_for(&mut self, player: Option<u8>, ui: &str) -> UiSets<'_> {
         let sets = self.sets();
-        let mut keep = |text: &str| {
-            let from = sets.texts.len();
-            sets.texts.push_str(text);
-            from..sets.texts.len()
-        };
-        let to = match set {
-            UiSet::Text(text) => To::Text(keep(text)),
-            UiSet::Visible(visible) => To::Visible(visible),
-            UiSet::Disabled(disabled) => To::Disabled(disabled),
-            UiSet::Number(number) => To::Number(number),
-            UiSet::On(on) => To::On(on),
-            UiSet::Typed(text) => To::Typed(keep(text)),
-            UiSet::Offset(offset) => To::Offset(offset),
-            UiSet::Fill(fill) => To::Fill(fill),
-            UiSet::Reveal(characters) => To::Reveal(characters),
-            UiSet::Color(color) => To::Color(color),
-            UiSet::Image(texture) => To::Image(keep(texture)),
-            UiSet::Focus => To::Focus,
-        };
-        sets.sets.push(Queued {
-            ui,
-            node,
-            to,
+        let before = [
+            sets.sets.len(),
+            sets.items.len(),
+            sets.fields.len(),
+            sets.texts.len(),
+        ];
+        UiSets {
+            ui: sets.text(ui),
+            sets,
             player,
-        });
+            before: Some(before),
+        }
     }
 
     /// The queue of sets and names read, made if the world has none.
@@ -161,7 +282,7 @@ impl World {
     }
 
     /// Queues node `node` of the UIs added as `ui`, which a script read (`gg.ui.pressed`,
-    /// `gg.ui.changed`), for the run to check once the tick has run.
+    /// `gg.ui.pressed_item`, `gg.ui.changed`), for the run to check once the tick has run.
     ///
     /// A run with UIs warns once per UI and node of a name none has (`ui.no_ui`, `ui.no_node`). A
     /// run without UIs, such as a replay, checks nothing.
@@ -175,37 +296,10 @@ impl World {
         self.sets().actions_read.push(action);
     }
 
-    /// The player whose run alone applies each UI set queued, if any. For tests.
+    /// The UI sets queued and not yet applied, as [`Sets::written`] writes them. For tests.
     #[cfg(test)]
-    pub(crate) fn ui_sets_players(&self) -> Vec<Option<u8>> {
-        let sets = self.resource::<Sets>().map_or(&[][..], |sets| &sets.sets);
-        sets.iter().map(|queued| queued.player).collect()
-    }
-
-    /// The UI sets queued and not yet applied, with their texts. For tests.
-    #[cfg(test)]
-    pub(crate) fn ui_sets(&self) -> Vec<(&str, &str, UiSet<'_>)> {
-        let Some(sets) = self.resource::<Sets>() else {
-            return Vec::new();
-        };
-        let texts = &sets.texts;
-        let set = |to: &To| match to {
-            To::Text(span) => UiSet::Text(&texts[span.clone()]),
-            To::Visible(visible) => UiSet::Visible(*visible),
-            To::Disabled(disabled) => UiSet::Disabled(*disabled),
-            To::Number(number) => UiSet::Number(*number),
-            To::On(on) => UiSet::On(*on),
-            To::Typed(span) => UiSet::Typed(&texts[span.clone()]),
-            To::Offset(offset) => UiSet::Offset(*offset),
-            To::Fill(fill) => UiSet::Fill(*fill),
-            To::Reveal(characters) => UiSet::Reveal(*characters),
-            To::Color(color) => UiSet::Color(*color),
-            To::Image(span) => UiSet::Image(&texts[span.clone()]),
-            To::Focus => UiSet::Focus,
-        };
-        let sets = sets.sets.iter();
-        sets.map(|queued| (&*queued.ui, &*queued.node, set(&queued.to)))
-            .collect()
+    pub(crate) fn ui_sets(&self) -> Vec<String> {
+        self.resource::<Sets>().map_or(Vec::new(), Sets::written)
     }
 }
 
@@ -213,7 +307,7 @@ impl Context {
     /// Applies what the world's ticks set of UIs ([`World::set_ui_for`]), in order, and empties the
     /// queue.
     ///
-    /// Allocates nothing that setting the same through [`GameUi`] wouldn't.
+    /// Allocates nothing that setting the same through [`GameUi`](super::GameUi) wouldn't.
     ///
     /// It also checks the names scripts read ([`World::read_ui`], [`World::read_action`]).
     pub(crate) fn set_queued_ui(&mut self) {
@@ -224,11 +318,8 @@ impl Context {
             return;
         }
         let mut taken = mem::take(sets);
-        let run = self.player().unwrap_or(0);
         for queued in &taken.sets {
-            if queued.player.is_none_or(|player| player == run) {
-                self.set_queued(&taken.texts, queued);
-            }
+            self.set_queued(&taken, queued);
         }
         for (ui, node) in &taken.nodes_read {
             self.check_read(ui, node);
@@ -236,6 +327,8 @@ impl Context {
         #[cfg(feature = "dev")]
         self.dev.actions.read(&mut taken.actions_read);
         taken.sets.clear();
+        taken.items.clear();
+        taken.fields.clear();
         taken.texts.clear();
         taken.nodes_read.clear();
         taken.actions_read.clear();
@@ -245,38 +338,44 @@ impl Context {
         }
     }
 
-    /// Applies `queued`, whose text is in `texts`, to each UI it names.
+    /// Applies `queued`, one of `sets`, to each UI it names.
     ///
-    /// It warns once per UI name no UI has. Each UI warns of its own refusals, once per node and
-    /// code ([`GameUi`]'s setters).
-    fn set_queued(&mut self, texts: &str, queued: &Queued) {
-        let node = &*queued.node;
-        let mut found = false;
-        for at in 0..self.ui_parts().uis.count() {
-            let ui = GameUi(u32::try_from(at).expect("fewer than 2³² UIs"));
-            if !self.ui_parts().uis.is_named(ui, &queued.ui) {
-                continue;
-            }
-            found = true;
-            let set = match &queued.to {
-                To::Text(span) => ui.set_text(self, node, &texts[span.clone()]),
-                To::Visible(visible) => ui.set_visible(self, node, *visible),
-                To::Disabled(disabled) => ui.set_disabled(self, node, *disabled),
-                To::Number(number) => ui.set_number(self, node, *number),
-                To::On(on) => ui.set_value(self, node, UiValue::On(*on)),
-                To::Typed(span) => ui.set_typed(self, node, &texts[span.clone()]),
-                To::Offset(offset) => ui.set_offset(self, node, *offset),
-                To::Fill(fill) => ui.set_fill(self, node, *fill),
-                To::Reveal(characters) => ui.set_reveal(self, node, *characters),
-                To::Color(color) => ui.set_color(self, node, *color),
-                To::Image(span) => ui.set_image(self, node, &texts[span.clone()]),
-                To::Focus => ui.set_focus(self, node),
-            };
-            // The UI warned of a refusal already.
-            drop(set);
+    /// It warns once per UI name no UI has, and once per node that can't have the focus. gg-ui
+    /// warns of the rest, as the frame that draws the UI ends.
+    fn set_queued(&mut self, sets: &Sets, queued: &Queued) {
+        let uis = &mut *self.ui_parts().uis;
+        let ((ui, what), player) = (sets.named(queued), queued.player);
+        if !uis.has(ui) {
+            return self.warn_no_ui(ui, what);
         }
-        if !found {
-            self.warn_no_ui(queued);
+        match &queued.to {
+            To::Data(_, value) => uis.set(ui, player, what, value.data(&sets.texts)),
+            To::List(_, items) => {
+                for mut list in uis.list_writer(ui, player, what) {
+                    for item in &sets.items[items.clone()] {
+                        let key = match &item.key {
+                            HeldKey::Number(number) => UiKey::Number(*number),
+                            HeldKey::Name(name) => UiKey::Name(&sets.texts[name.clone()]),
+                        };
+                        let fields = sets.fields[item.fields.clone()].iter();
+                        fields.fold(list.item(key), |item, (field, value)| {
+                            item.set(&sets.texts[field.clone()], value.data(&sets.texts))
+                        });
+                    }
+                }
+            }
+            To::Show(shown) => uis.show(ui, player, *shown),
+            To::Focus(_) => {
+                for error in uis.focus(ui, player, what) {
+                    let known = |(of, node): &(Arc<str>, Option<Arc<str>>)| {
+                        **of == *ui && node.as_deref() == Some(what)
+                    };
+                    if !uis.warned.iter().any(known) {
+                        warn!(code = error.code(), ui, node = what, "{error:#}");
+                        uis.warned.push((ui.into(), Some(what.into())));
+                    }
+                }
+            }
         }
     }
 
@@ -284,19 +383,9 @@ impl Context {
     ///
     /// A run without UIs checks nothing, because it may be one that shows none, such as a replay.
     fn check_read(&mut self, ui: &Arc<str>, node: &Arc<str>) {
-        let uis = &mut self.ui_parts().uis;
-        if uis.count() == 0 {
-            return;
-        }
-        let (mut named, mut has) = (false, false);
-        for at in 0..uis.count() {
-            let game_ui = GameUi(u32::try_from(at).expect("fewer than 2³² UIs"));
-            if uis.is_named(game_ui, ui) {
-                named = true;
-                has |= uis.state(game_ui).named(node).is_some();
-            }
-        }
-        if has {
+        let uis = &mut *self.ui_parts().uis;
+        let named = uis.has(ui);
+        if uis.names().is_empty() || named && uis.has_node(ui, node) {
             return;
         }
         let key = (Arc::clone(ui), named.then(|| Arc::clone(node)));
@@ -325,97 +414,46 @@ impl Context {
         uis.warned.push(key);
     }
 
-    /// Warns that no UI has `queued`'s name, unless it warned of that name already.
-    fn warn_no_ui(&mut self, queued: &Queued) {
-        let uis = &mut self.ui_parts().uis;
-        let key = (Arc::clone(&queued.ui), None);
-        if uis.warned.contains(&key) {
+    /// Warns that no UI has the name `ui`, which a script set `what` of, unless it warned of that
+    /// name already.
+    fn warn_no_ui(&mut self, ui: &str, what: &str) {
+        let uis = &mut *self.ui_parts().uis;
+        if (uis.warned.iter()).any(|(known, node)| **known == *ui && node.is_none()) {
             return;
         }
-        let (ui, node) = (&*queued.ui, &*queued.node);
         let names = uis.names();
         warn!(
             code = "ui.no_ui",
             ui,
-            node,
-            "No UI was added as {ui:?}, so a script's set of {node:?} sets nothing: the UIs are \
+            name = what,
+            "No UI was added as {ui:?}, so what a script sets of it sets nothing: the UIs are \
              {names:?}"
         );
-        uis.warned.push(key);
+        uis.warned.push((ui.into(), None));
     }
-}
-
-impl GameUi {
-    /// Has the slider named `name` hold `number`, or the drop-down of that name choose its option
-    /// `number`, from 0.
-    ///
-    /// Fails like [`set_value`](Self::set_value) does. Also fails with `ui.bad_value` for a
-    /// drop-down's number that isn't a whole number from 0.
-    fn set_number(self, cx: &mut Context, name: &str, number: f64) -> Result<()> {
-        let state = cx.ui_parts().uis.state(self);
-        let found = state.settable(name, "value", widgets::holds)?;
-        let value = match state.nodes[found].widget {
-            // Below 2^53, every whole number is exact and fits.
-            Widget::Dropdown { .. } if (0.0..9.007_199_254_740_992e15).contains(&number) => {
-                if number.fract() != 0.0 {
-                    let error = not_a_choice(&state.name, name, number);
-                    return Err(state.refused(name, error));
-                }
-                UiValue::Choice(number as usize)
-            }
-            Widget::Dropdown { .. } => {
-                let error = not_a_choice(&state.name, name, number);
-                return Err(state.refused(name, error));
-            }
-            _ => UiValue::Number(number as f32),
-        };
-        self.set_value(cx, name, value)
-    }
-
-    /// Has the text field named `name` hold `text`, like [`set_text`](Self::set_text) does.
-    ///
-    /// Fails like [`set_value`](Self::set_value) does for a text: `ui.bad_value` for a widget other
-    /// than a text field.
-    fn set_typed(self, cx: &mut Context, name: &str, text: &str) -> Result<()> {
-        let state = cx.ui_parts().uis.state(self);
-        let found = state.settable(name, "value", widgets::holds)?;
-        if matches!(state.nodes[found].widget, Widget::Field { .. }) {
-            return self.set_text(cx, name, text);
-        }
-        // Refused because the node isn't a text field. It allocates only to fail.
-        self.set_value(cx, name, UiValue::Text(text.to_owned()))
-    }
-}
-
-/// `ui.bad_value` for `number`, which drop-down `name` of UI `ui` can't choose.
-fn not_a_choice(ui: &str, name: &str, number: f64) -> Error {
-    let message = format!(
-        "node `{name}` of UI `{ui}` is a drop-down, whose choice is a whole number from 0, not \
-         {number}"
-    );
-    Error::new("ui.bad_value", message)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::GameUi;
 
-    /// A HUD: a text, a button, and a widget of each kind.
-    const HUD: &str = r#"(
-    nodes: [
-        Column(
-            children: [
-                Text(name: "gold", text: "GOLD"),
-                Button(name: "start", text: "START"),
-                Slider(name: "volume", step: 0.1, value: 0.5),
-                Toggle(name: "sound", text: "SOUND"),
-                Dropdown(name: "difficulty", options: ["EASY", "NORMAL", "HARD"], choice: 1),
-                Field(name: "player", hint: "NAME", most: 8),
-                Panel(name: "bar", width: Fixed(100.0), height: Fixed(10.0)),
-            ],
-        ),
-    ],
-)"#;
+    /// A HUD: texts, two buttons, one that an `if` makes, and a list's.
+    const HUD: &str = "
+        data {
+            gold: 0; over: false; title: \"A\"; tint: #ffffff
+            slots: [ { key: 1, label: \"one\", count: 1 } ]
+        }
+        focus: start
+        column {
+            text gold \"GOLD {gold}\"
+            text title \"{title}\" { text.color: {tint} }
+            button start \"START\"
+            button stop \"STOP\"
+            if over { button again \"AGAIN\" }
+            for slot in slots { button slot \"{slot.label} {slot.count}\" }
+        }
+    ";
 
     /// A context with the HUD added as `hud` twice, and the handles.
     fn hud(scratch: &str) -> (Context, [GameUi; 2], crate::dirs::tests::Scratch) {
@@ -425,149 +463,177 @@ mod tests {
         std::fs::write(&path, HUD).expect("a UI");
         let mut cx = Context::seeded(0).root(scratch.0.clone());
         let uis = [(); 2].map(|()| cx.add_ui("hud", &path).expect("added"));
+        for ui in uis {
+            ui.draw(&mut cx);
+        }
         (cx, uis, scratch)
-    }
-
-    /// What node `name` of `ui` says.
-    fn says(cx: &mut Context, ui: GameUi, name: &str) -> String {
-        let state = cx.ui_parts().uis.state(ui);
-        let found = state.named(name).expect("a node");
-        state.nodes[found].text.clone()
     }
 
     fn arc(text: &str) -> Arc<str> {
         Arc::from(text)
     }
 
-    /// A set for one player applies only on that player's run; a run outside a session is
-    /// player 0's.
-    #[test]
-    fn a_set_for_a_player_applies_on_that_players_run() {
-        let (mut cx, uis, _scratch) = hud("ui-sets-player");
-        let world = cx.world_mut();
-        world.set_ui_for(Some(0), arc("hud"), arc("gold"), UiSet::Text("GOLD 3"));
-        world.set_ui_for(Some(1), arc("hud"), arc("gold"), UiSet::Text("GOLD 9"));
-        cx.set_queued_ui();
-        for ui in uis {
-            assert_eq!(says(&mut cx, ui, "gold"), "GOLD 3");
-        }
+    fn ui_codes(logged: &crate::testing::Logged) -> Vec<String> {
+        let codes = logged.codes.try_iter();
+        codes.filter(|code| code.starts_with("ui.")).collect()
     }
 
-    /// Sets queued in the world apply in order, once, to every UI added under the name, leaving
-    /// the queue empty.
-    #[test]
-    fn sets_queued_in_the_world_apply_to_each_ui_so_named() {
-        let (mut cx, uis, _scratch) = hud("ui-sets");
-        let world = cx.world_mut();
-        world.set_ui(arc("hud"), arc("gold"), UiSet::Text("GOLD 30"));
-        world.set_ui(arc("hud"), arc("gold"), UiSet::Text("GOLD 25"));
-        world.set_ui(arc("hud"), arc("start"), UiSet::Disabled(true));
-        world.set_ui(arc("hud"), arc("sound"), UiSet::Visible(false));
-        world.set_ui(arc("hud"), arc("volume"), UiSet::Number(0.8));
-        world.set_ui(arc("hud"), arc("sound"), UiSet::On(true));
-        world.set_ui(arc("hud"), arc("difficulty"), UiSet::Number(2.0));
-        world.set_ui(arc("hud"), arc("player"), UiSet::Typed("ADA"));
-        assert_eq!(cx.world().ui_sets().len(), 8);
-        cx.set_queued_ui();
-        assert!(cx.world().ui_sets().is_empty());
-        for ui in uis {
-            assert_eq!(says(&mut cx, ui, "gold"), "GOLD 25");
-            let state = cx.ui_parts().uis.state(ui);
-            let start = state.named("start").expect("a node");
-            let sound = state.named("sound").expect("a node");
-            assert!(state.nodes[start].disabled);
-            assert!(!state.nodes[sound].visible);
-            let values = ["volume", "sound", "difficulty", "player"]
-                .map(|name| ui.value(&mut cx, name).expect("a widget"));
-            let expected = [
-                UiValue::Number(0.8),
-                UiValue::On(true),
-                UiValue::Choice(2),
-                UiValue::Text("ADA".to_owned()),
-            ];
-            assert_eq!(values, expected);
-        }
+    /// Queues what `sets` sets of the UIs named `hud`.
+    fn queue(cx: &mut Context, player: Option<u8>, sets: impl FnOnce(&mut UiSets<'_>)) {
+        let mut queued = cx.world_mut().set_ui_for(player, "hud");
+        sets(&mut queued);
+        queued.queue();
     }
 
-    /// A set of a UI name no UI has, or a set its node refuses, sets nothing. The sets after it
-    /// apply. Each warns once per UI and node, however often it's set.
+    /// Draws `uis` in a frame, and gives what the last says.
+    fn drawn(cx: &mut Context, uis: [GameUi; 2]) -> String {
+        for ui in uis {
+            ui.draw(cx);
+        }
+        let uis = &mut *cx.ui_parts().uis;
+        uis.handed_off();
+        uis.paint.text.clone()
+    }
+
+    /// What ticks set applies in order once they have run, to every UI of the name. A tick that
+    /// runs again, like rollback's, sets it again, and the UIs show what the latest set.
     #[test]
-    fn sets_that_fail_set_nothing_and_warn_once() {
+    fn what_ticks_set_shows_in_each_ui_so_named() {
         let logged = crate::testing::logged();
-        let (mut cx, [ui, _], _scratch) = hud("ui-sets-fail");
-        for _ in 0..2 {
-            let world = cx.world_mut();
-            world.set_ui(arc("menu"), arc("gold"), UiSet::Text("GOLD 1"));
-            world.set_ui(arc("hud"), arc("silver"), UiSet::Text("SILVER 1"));
-            world.set_ui(arc("hud"), arc("gold"), UiSet::Number(1.0));
-            world.set_ui(arc("hud"), arc("difficulty"), UiSet::Number(1.5));
-            world.set_ui(arc("hud"), arc("difficulty"), UiSet::Number(3.0));
-            world.set_ui(arc("hud"), arc("volume"), UiSet::Typed("LOUD"));
-            world.set_ui(arc("hud"), arc("gold"), UiSet::Text("GOLD 2"));
+        let (mut cx, uis, _scratch) = hud("ui-sets");
+        for gold in [3.0, 12.0] {
+            queue(&mut cx, None, |sets| {
+                sets.data("gold", gold.into());
+                sets.data("title", "Zoë".into());
+                sets.data("tint", Vec4::new(1.0, 0.5, 0.0, 1.0).into());
+                sets.list("slots");
+                for (key, label) in [(UiKey::Number(7), "sword"), (UiKey::Number(2), "rope")] {
+                    sets.item(key);
+                    sets.field("label", label.into());
+                }
+                sets.field("count", 9.into());
+                sets.data("over", true.into());
+            });
             cx.set_queued_ui();
+            assert!(cx.world().ui_sets().is_empty(), "taken");
         }
-        assert_eq!(says(&mut cx, ui, "gold"), "GOLD 2");
-        let difficulty = ui.value(&mut cx, "difficulty").expect("a widget");
-        assert_eq!(difficulty, UiValue::Choice(1));
-        // Each UI of the name warns of each node's refusal once per code, and the unknown UI once:
-        // `difficulty` once for both its refusals.
-        let codes = logged
-            .codes
-            .try_iter()
-            .filter(|code| code.starts_with("ui."));
-        let codes: Vec<String> = codes.collect();
-        let codes: Vec<&str> = codes.iter().map(String::as_str).collect();
-        let refusals = [
-            "ui.no_node",
-            "ui.wrong_kind",
-            "ui.bad_value",
-            "ui.bad_value",
-        ];
-        let expected: Vec<&str> = (["ui.no_ui"].into_iter())
-            .chain(refusals)
-            .chain(refusals)
-            .collect();
-        let (mut codes, mut expected) = (codes, expected);
-        codes.sort_unstable();
-        expected.sort_unstable();
-        assert_eq!(codes, expected);
-        let warned = &cx.ui_parts().uis.warned;
-        assert_eq!(*warned, [(arc("menu"), None)]);
-    }
-
-    /// A script's offset, fill, color and texture apply like [`GameUi`]'s setters do. A texture
-    /// that doesn't load sets nothing.
-    #[test]
-    fn looks_queued_in_the_world_apply_to_each_ui_so_named() {
-        let (mut cx, uis, scratch) = hud("ui-sets-looks");
-        let pixels = [255; 8];
-        let (color, depth) = (png::ColorType::Rgba, png::BitDepth::Eight);
-        let png = crate::image::tests::png(color, depth, 2, &pixels, None);
-        std::fs::write(scratch.0.join("stripe.png"), png).expect("written");
-        let red = Vec4::new(1.0, 0.0, 0.0, 1.0);
-        let world = cx.world_mut();
-        world.set_ui(arc("hud"), arc("bar"), UiSet::Offset(Vec2::new(5.0, -5.0)));
-        world.set_ui(arc("hud"), arc("bar"), UiSet::Fill(Vec2::new(0.5, 1.0)));
-        world.set_ui(arc("hud"), arc("gold"), UiSet::Color(red));
-        world.set_ui(arc("hud"), arc("bar"), UiSet::Image("missing.png"));
-        world.set_ui(arc("hud"), arc("bar"), UiSet::Image("stripe.png"));
+        let says = drawn(&mut cx, uis);
+        assert_eq!(says, "GOLD 12ZoëSTARTSTOPAGAINSWORD 1ROPE 9");
+        assert!(uis[0].rect(&mut cx, "slot:7").is_some());
+        // Hidden, each leaves, and shown, it's there with its data.
+        queue(&mut cx, None, |sets| sets.show(false));
         cx.set_queued_ui();
+        assert_eq!(drawn(&mut cx, uis), says, "what's drawn last, gone by now");
+        assert!(uis.iter().all(|ui| !ui.showing(&mut cx)));
+        queue(&mut cx, None, |sets| sets.show(true));
+        cx.set_queued_ui();
+        assert_eq!(drawn(&mut cx, uis), says);
+        assert!(uis.iter().all(|ui| ui.showing(&mut cx)));
+        // An empty list has no items.
+        queue(&mut cx, None, |sets| sets.list("slots"));
+        cx.set_queued_ui();
+        assert_eq!(drawn(&mut cx, uis), "GOLD 12ZoëSTARTSTOPAGAIN");
+        assert!(ui_codes(&logged).is_empty(), "nothing to warn of");
+    }
+
+    /// Only the player's own run applies what's set for one. A run outside a session is player 0's.
+    #[test]
+    fn a_set_for_one_player_applies_on_that_run_alone() {
+        let (mut cx, uis, _scratch) = hud("ui-sets-player");
+        for player in [0, 1] {
+            queue(&mut cx, Some(player), |sets| {
+                sets.data("gold", (player + 5).into());
+                sets.list("slots");
+                sets.focus(if player == 0 { "stop" } else { "start" });
+            });
+        }
+        queue(&mut cx, Some(1), |sets| sets.show(false));
+        cx.set_queued_ui();
+        assert_eq!(drawn(&mut cx, uis), "GOLD 5ASTARTSTOP");
         for ui in uis {
-            let state = cx.ui_parts().uis.state(ui);
-            let [bar, gold] = ["bar", "gold"].map(|name| state.named(name).expect("a node"));
-            assert_eq!(state.nodes[bar].offset, Vec2::new(5.0, -5.0));
-            assert_eq!(state.set[bar].fill, Some(Vec2::new(0.5, 1.0)));
-            assert_eq!(state.nodes[gold].looks[0].text, red);
-            let shown = state.nodes[bar].looks[0]
-                .texture
-                .as_ref()
-                .expect("a texture");
-            assert_eq!((&*shown.name, shown.handle.is_some()), ("stripe.png", true));
+            assert_eq!(ui.focused(&mut cx).as_deref(), Some("stop"));
+            assert!(ui.showing(&mut cx));
         }
     }
 
-    /// A UI or node a script read that no UI has warns once, as the tick's sets apply. A run
-    /// without UIs, such as a replay, checks none.
+    /// Once the queue has held as much, setting the same names and keys each tick allocates
+    /// nothing, whatever the values.
+    #[test]
+    fn ticks_that_set_the_same_names_allocate_nothing() {
+        let (mut cx, uis, _scratch) = hud("ui-sets-allocations");
+        let mut tick = |gold: u32| {
+            let (allocated, ()) = crate::allocations::counted(|| {
+                queue(&mut cx, None, |sets| {
+                    sets.data("gold", gold.into());
+                    sets.data("title", ["even", "odd"][gold as usize % 2].into());
+                    sets.list("slots");
+                    for key in 0..4 {
+                        sets.item(UiKey::Number(key));
+                        sets.field("count", (gold + 1).into());
+                    }
+                    sets.focus("start");
+                });
+                cx.set_queued_ui();
+            });
+            drawn(&mut cx, uis);
+            allocated
+        };
+        let _warm: u64 = (0..3).map(&mut tick).sum();
+        assert_eq!((3..9).map(tick).sum::<u64>(), 0);
+    }
+
+    /// Sets that fail halfway are dropped, and set nothing. Those before them stay.
+    #[test]
+    fn sets_never_queued_set_nothing() {
+        let (mut cx, _, _scratch) = hud("ui-sets-dropped");
+        queue(&mut cx, None, |sets| sets.data("gold", 1.into()));
+        let mut dropped = cx.world_mut().set_ui_for(None, "hud");
+        dropped.data("gold", 2.into());
+        dropped.list("slots");
+        dropped.item(UiKey::Name("a"));
+        dropped.field("label", "b".into());
+        drop(dropped);
+        assert_eq!(cx.world().ui_sets(), ["hud: gold = Number(1.0)"]);
+        let sets = cx.ui_sets().expect("queued");
+        assert_eq!((sets.items.len(), sets.fields.len()), (0, 0));
+        assert_eq!(sets.texts, "hudgold");
+    }
+
+    /// A UI, a name of its data or a node that isn't there warns once, and so does a value of
+    /// another type.
+    #[test]
+    fn what_a_ui_can_t_take_warns_once() {
+        let logged = crate::testing::logged();
+        let (mut cx, uis, _scratch) = hud("ui-sets-refused");
+        for _ in 0..2 {
+            let mut other = cx.world_mut().set_ui_for(None, "menu");
+            other.data("gold", 3.into());
+            other.show(true);
+            other.queue();
+            queue(&mut cx, None, |sets| {
+                sets.focus("gold");
+                sets.focus("stopp");
+                sets.data("glod", 3.into());
+                sets.data("title", 3.into());
+            });
+            cx.set_queued_ui();
+            drawn(&mut cx, uis);
+        }
+        // gg-ui warns for each of the two UIs.
+        let want = [
+            "ui.no_ui",
+            "ui.wrong_kind",
+            "ui.no_node",
+            "ui.unbound",
+            "ui.wrong_type",
+            "ui.unbound",
+            "ui.wrong_type",
+        ];
+        assert_eq!(ui_codes(&logged), want);
+    }
+
+    /// A UI or node a script read that no UI has warns once, as the tick's sets apply. One that an
+    /// `if` may make doesn't. A run without UIs, such as a replay, checks none.
     #[test]
     fn names_scripts_read_that_no_ui_has_warn_once() {
         let logged = crate::testing::logged();
@@ -575,41 +641,17 @@ mod tests {
         for _ in 0..2 {
             let world = cx.world_mut();
             world.read_ui(arc("hud"), arc("start"));
+            world.read_ui(arc("hud"), arc("again"));
             world.read_ui(arc("hud"), arc("restart"));
             world.read_ui(arc("menu"), arc("play"));
             cx.set_queued_ui();
         }
-        let ui_codes = || {
-            let codes = logged.codes.try_iter();
-            codes
-                .filter(|code| code.starts_with("ui."))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(ui_codes(), ["ui.no_node", "ui.no_ui"]);
+        assert_eq!(ui_codes(&logged), ["ui.no_node", "ui.no_ui"]);
         let mut bare = Context::seeded(0);
         bare.world_mut().read_ui(arc("menu"), arc("play"));
         bare.set_queued_ui();
-        assert!(ui_codes().is_empty(), "no UIs, no check");
+        assert!(ui_codes(&logged).is_empty(), "no UIs, no check");
         let sets = bare.ui_sets().expect("queued");
         assert!(sets.nodes_read.is_empty(), "taken");
-    }
-
-    /// Each refusal keeps its setter's code.
-    #[test]
-    fn a_refused_set_keeps_its_code() {
-        let (mut cx, [ui, _], _scratch) = hud("ui-sets-codes");
-        let refusals = [
-            (ui.set_number(&mut cx, "silver", 1.0), "ui.no_node"),
-            (ui.set_number(&mut cx, "gold", 1.0), "ui.wrong_kind"),
-            (ui.set_number(&mut cx, "difficulty", 1.5), "ui.bad_value"),
-            (ui.set_number(&mut cx, "difficulty", -1.0), "ui.bad_value"),
-            (ui.set_number(&mut cx, "difficulty", 3.0), "ui.bad_value"),
-            (ui.set_number(&mut cx, "volume", f64::NAN), "ui.bad_value"),
-            (ui.set_typed(&mut cx, "volume", "LOUD"), "ui.bad_value"),
-        ];
-        for (at, (refused, code)) in refusals.into_iter().enumerate() {
-            let error = refused.expect_err("refused");
-            assert_eq!(error.code(), code, "refusal {at}: {error:#}");
-        }
     }
 }

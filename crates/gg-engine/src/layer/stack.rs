@@ -5,7 +5,6 @@ use std::mem;
 use std::ops::ControlFlow;
 use std::time::{Duration, Instant};
 
-use gg_core::math::Vec2;
 use gg_core::{Error, Result};
 #[cfg(feature = "dev")]
 use subsecond::HotFn;
@@ -14,6 +13,8 @@ use tracing::{error, info, warn};
 #[cfg(feature = "dev")]
 use super::Edited;
 use super::{Asked, Commands, Context, Layer, Tick};
+#[cfg(feature = "dev")]
+use crate::Ui;
 use crate::edits::Edit;
 #[cfg(feature = "dev")]
 use crate::edits::{Authors, Done};
@@ -23,15 +24,13 @@ use crate::hang::{self, Region};
 #[cfg(feature = "dev")]
 use crate::net::Ticket;
 use crate::net::{Outside, Session, SessionStatus, Turn};
-use crate::player_input::PLAYER_INPUT;
+use crate::player_input::{PLAYER_INPUT, PlayerInput};
 use crate::recording::Recorder;
 use crate::reflect::Value;
 use crate::scene_files;
 use crate::snapshot::{Run, Snapshot};
 use crate::sync_test::SyncTest;
-#[cfg(feature = "dev")]
-use crate::{Controls, Ui};
-use crate::{Event, World};
+use crate::{Controls, Event, World};
 
 /// Why a rollback peer doesn't restart in place. `gg run` says this too.
 #[cfg(feature = "dev")]
@@ -239,8 +238,8 @@ impl Stack {
 
     /// Each layer's controls, from the top layer down, with its name.
     ///
-    /// The controls are what [`Layer::actions`] gives.
-    #[cfg(feature = "dev")]
+    /// The controls are what [`Layer::actions`] gives: the game's own bindings, without the
+    /// player's.
     pub(crate) fn actions(&self) -> Vec<(&'static str, Controls)> {
         let layers = (self.layers.iter().zip(&self.names)).rev();
         layers
@@ -581,6 +580,7 @@ impl Stack {
         // started.
         if let Some(Session::Peer(peer)) = &self.net {
             cx.confirm_scene_from(peer.final_world());
+            cx.settle_asks(|tick| peer.settled(tick));
         }
         restored
     }
@@ -828,7 +828,8 @@ impl Stack {
         }
     }
 
-    /// Whether [`offered`](Self::offered) says what the edit or the patch offered with `ticket` did.
+    /// Whether [`offered`](Self::offered) says what the edit or the patch offered with `ticket`
+    /// did.
     #[cfg(feature = "dev")]
     pub(crate) fn offered_is_done(&self, ticket: Ticket) -> bool {
         match &self.net {
@@ -864,10 +865,18 @@ impl Stack {
             cx.share_assets();
         }
         cx.attached = true;
+        self.list_actions(cx);
         if let Some(recorder) = &mut self.recorder {
             recorder.attached(&cx.world, &cx.mods.applied(), &cx.refused);
         }
         Ok(())
+    }
+
+    /// Lists the layers' actions for the player ([`Context::bound_actions`]) as a run starts, and
+    /// warns of kept bindings the game no longer has.
+    fn list_actions(&self, cx: &mut Context) {
+        cx.bindings.list(self.actions());
+        cx.bindings.warn_unknown();
     }
 
     /// Starts a restored run.
@@ -907,6 +916,7 @@ impl Stack {
         cx.hosts.keep(&[]);
         loaded?;
         cx.attached = true;
+        self.list_actions(cx);
         // A joiner's textures go by its host's names, and its scripts and mods are its host's.
         // Its snapshot keeps them so, whatever its own files hold. So a restart in place, which
         // doesn't rejoin, goes on as its host does. Otherwise its host's world replaces them as
@@ -1357,7 +1367,8 @@ impl Stack {
     ///    again ([`Context::share_assets`]).
     /// 3. What players did leaves the world, except actions' values. The world's cells come in and
     ///    go out ([`Context::stream_cells`]), wherever a tick runs.
-    /// 4. The sounds the tick queued play ([`World::play_sound`]).
+    /// 4. The sounds the tick queued play ([`World::play_sound`]), and its rumbles start
+    ///    ([`World::rumble`]).
     ///
     /// What players did is a queue like a layer's, at the index past the layers. Sessions,
     /// recordings and SyncTest carry it like one.
@@ -1376,10 +1387,10 @@ impl Stack {
     /// - a server: its own inputs and its clients';
     /// - a client: its own inputs.
     ///
-    /// Where the tick may run again (a rollback peer's or a client's), its sounds are kept so a
-    /// rerun doesn't replay them ([`Context::play_queued_again`]). What it set of UIs applies
-    /// each run ([`Context::set_queued_ui`]). The session is told once the tick has run
-    /// ([`Session::ran`]).
+    /// Where the tick may run again (a rollback peer's or a client's), its sounds and rumbles are
+    /// kept so a rerun doesn't replay them ([`Context::play_queued_again`],
+    /// [`Context::rumble_queued_again`]). What it set of UIs applies each run
+    /// ([`Context::set_queued_ui`]). The session is told once the tick has run ([`Session::ran`]).
     ///
     /// A SyncTest copies the world once the edits apply, keeps each layer's commands as its tick
     /// applies them, and reruns the tick ([`run_again`](Self::run_again)). A failure ends the run
@@ -1409,6 +1420,10 @@ impl Stack {
         cx.drop_untimely_scene();
         if final_tick {
             cx.confirm_scene();
+        }
+        // The session that predicted has ended, and its ticks are as they ran.
+        if net.is_none() {
+            cx.settle_asks(|_| true);
         }
         let merged = match net.as_deref_mut() {
             Some(net) => {
@@ -1510,8 +1525,16 @@ impl Stack {
         cx.world.clear_player_input();
         cx.stream_cells();
         match net.as_deref_mut().and_then(|net| net.played(tick.number)) {
-            Some(played) => cx.play_queued_again(played),
-            None => cx.play_queued(),
+            Some(played) => {
+                cx.play_queued_again(&mut played.sounds);
+                cx.rumble_queued_again(&mut played.rumbles);
+                let client = matches!(net.as_deref(), Some(Session::Client(_)));
+                cx.follow_asks_of(tick.number, final_tick || client);
+            }
+            None => {
+                cx.play_queued();
+                cx.rumble_queued();
+            }
         }
         cx.set_queued_ui();
         if let Some(again) = sync_test.as_mut()
@@ -1659,6 +1682,7 @@ impl Stack {
         cx.world.clear_player_input();
         cx.stream_cells();
         cx.play_queued();
+        cx.rumble_queued();
         if let Some(again) = sync_test.as_mut()
             && let Err(error) = Self::run_again(layers, again, cx, tick)
         {
@@ -1715,9 +1739,14 @@ impl Stack {
 
     pub(crate) fn update(&mut self, cx: &mut Context, dt: Duration) {
         let _zone = gg_core::zone!();
+        // A layer bound or described actions since they were listed.
+        if cx.bindings.stale() {
+            cx.bindings.list(self.actions());
+        }
         for layer in &mut self.layers {
             layer.update(cx, dt);
         }
+        crate::front_end::update(cx, dt);
     }
 
     /// Draws UI bottom up, so upper layers draw over lower ones.
@@ -1735,8 +1764,28 @@ impl Stack {
         draws
     }
 
-    /// Records `event` in the polled input state, then hands it down from the top until a layer
-    /// handles it (`Break`).
+    /// Sends down what a stick that stands in for the mouse does in a frame `dt` after the last
+    /// ([`Context::set_stick_as_mouse`]).
+    pub(crate) fn steer(&mut self, cx: &mut Context, dt: Duration) {
+        if let Some(event) = cx.steer(dt) {
+            cx.pointers.by_stick = true;
+            let _ = self.event(cx, &event);
+            cx.pointers.by_stick = false;
+        }
+    }
+
+    /// Starts a frame `dt` after the last for the UIs, and sends down the ways held on them that
+    /// are due again ([`Event::UiRepeat`]).
+    ///
+    /// `dt` is real time. It's before the frame's ticks, which then read what the repeats changed.
+    pub(crate) fn repeat_ui(&mut self, cx: &mut Context, dt: Duration) {
+        for way in cx.uis.start_frame(dt).into_iter().flatten() {
+            let _ = self.event(cx, &Event::UiRepeat { way });
+        }
+    }
+
+    /// Records `event` in the polled input state and the device last used, then hands it down from
+    /// the top until a layer handles it (`Break`).
     ///
     /// - Releases, sticks or triggers back at rest, and focus loss go on past a handling layer,
     ///   like releases pass the UI. So no layer is left holding a press. A release without its
@@ -1747,25 +1796,24 @@ impl Stack {
     ///   layer that sent them.
     pub(crate) fn event(&mut self, cx: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
         cx.input.record(event);
-        let below = match *event {
-            Event::Key { pressed, .. }
-            | Event::MouseButton { pressed, .. }
-            | Event::PadButton { pressed, .. } => (!pressed).then_some(*event),
-            Event::PadStick { pad, stick, .. } => Some(Event::PadStick {
-                pad,
-                stick,
-                value: Vec2::ZERO,
-            }),
-            Event::PadTrigger { pad, trigger, .. } => Some(Event::PadTrigger {
-                pad,
-                trigger,
-                value: 0.0,
-            }),
-            Event::Focused(focused) => (!focused).then_some(*event),
-            _ => None,
-        };
+        let scale = cx.scale();
+        // A stick in the mouse's place isn't the mouse used.
+        if !cx.pointers.by_stick {
+            cx.devices.record(event, scale);
+        }
+        cx.pointers.tilt(event);
+        cx.uis.heed_key(event);
+        let below = event.let_go();
         let mut handled = ControlFlow::Continue(());
         let mut sent = *event;
+        // The menus are above every layer.
+        if crate::front_end::event(cx, event).is_break() {
+            handled = ControlFlow::Break(());
+            match below {
+                Some(below) => sent = below,
+                None => return handled,
+            }
+        }
         for layer in self.layers.iter_mut().rev() {
             cx.uis.forget_consumed();
             // A UI a layer sent the event to took it, if the layer let it go on.
@@ -1776,6 +1824,16 @@ impl Stack {
                     None => break,
                 }
             }
+        }
+        // A game's own UI may take Escape or Start to close. What none takes is the front end's.
+        if handled.is_continue() {
+            handled = crate::front_end::left_over(cx, event);
+        }
+        if handled.is_continue()
+            && let Event::OpenScene(scene) = *event
+        {
+            let (player, scene) = (cx.player().unwrap_or(0), scene.to_owned());
+            cx.queue_input(PlayerInput::Scene { player, scene });
         }
         handled
     }

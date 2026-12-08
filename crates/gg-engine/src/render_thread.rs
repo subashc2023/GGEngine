@@ -22,31 +22,24 @@ use gg_renderer::{
 };
 
 #[cfg(feature = "dev")]
-pub(crate) use crate::viewports::Drawn;
+use crate::viewports::Drawn;
 #[cfg(target_os = "windows")]
 use crate::windows_wait::recv as wait;
-
-/// What a window of its own drew. A build without `dev` has no UI, so no torn-off panels' windows.
-#[cfg(not(feature = "dev"))]
-pub(crate) enum Drawn {}
-
-#[cfg(not(feature = "dev"))]
-impl Drawn {
-    pub(crate) fn ui(&mut self) -> (u64, gg_renderer::Ui<'_>) {
-        match *self {}
-    }
-}
 
 /// A frame's render data: plain data the main thread fills in and the render thread renders.
 ///
 /// Its draws, uploads and picks keep their memory from frame to frame. So do the answers to picks
-/// it brings back. Its UI is egui's, made anew each frame, and empty without `dev`.
+/// it brings back. Its UI is made anew each frame.
 pub(crate) struct Extracted {
     pub(crate) clear_color: [f32; 4],
     pub(crate) tonemapper: Tonemapper,
     pub(crate) antialiasing: Antialiasing,
     /// See [`RenderData::render_scale`].
     pub(crate) render_scale: f32,
+    /// See [`RenderData::display`].
+    pub(crate) display: gg_renderer::DisplayOutput,
+    /// See [`RenderData::view_blur`].
+    pub(crate) view_blur: f32,
     /// See [`RenderData::exposure`].
     pub(crate) exposure: f32,
     pub(crate) auto_exposure: Option<gg_renderer::AutoExposure>,
@@ -87,12 +80,7 @@ pub(crate) struct Extracted {
     pub(crate) outline_ids: Vec<u64>,
     /// Answers to picks that came in as the frame rendered ([`Renderer::picked`]).
     pub(crate) picked: Vec<(u64, u64)>,
-    /// The main window's tessellated UI, and its texture changes.
-    pub(crate) primitives: Vec<egui::ClippedPrimitive>,
-    pub(crate) textures: TextureChanges,
-    pub(crate) pixels_per_point: f32,
-    /// What the windows of their own drew, in the order their passes ran.
-    pub(crate) windows: Vec<Drawn>,
+    pub(crate) ui: FrameUi,
     /// The pixels the view shows in place of what's drawn
     /// ([`Context::show_pixels`](crate::Context::show_pixels)).
     ///
@@ -172,6 +160,8 @@ impl Default for Extracted {
             tonemapper: Tonemapper::None,
             antialiasing: Antialiasing::None,
             render_scale: 1.0,
+            display: gg_renderer::DisplayOutput::default(),
+            view_blur: 0.0,
             exposure: 1.0,
             auto_exposure: None,
             from_viewport: false,
@@ -201,10 +191,7 @@ impl Default for Extracted {
             outline: None,
             outline_ids: Vec::new(),
             picked: Vec::new(),
-            primitives: Vec::new(),
-            textures: TextureChanges::default(),
-            pixels_per_point: 1.0,
-            windows: Vec::new(),
+            ui: FrameUi::default(),
             pixels: None,
             pixel_bytes: Vec::new(),
             pixels_new: false,
@@ -217,14 +204,45 @@ impl Default for Extracted {
     }
 }
 
+/// A frame's UI, as egui's passes drew it and the main thread tessellated it. The default is a
+/// frame's that ran no pass.
+#[cfg(feature = "dev")]
+pub(crate) struct FrameUi {
+    /// The main window's, and its texture changes.
+    pub(crate) primitives: Vec<egui::ClippedPrimitive>,
+    pub(crate) textures: TextureChanges,
+    pub(crate) pixels_per_point: f32,
+    /// What the windows of their own drew, in the order their passes ran.
+    pub(crate) windows: Vec<Drawn>,
+}
+
+#[cfg(feature = "dev")]
+impl Default for FrameUi {
+    fn default() -> Self {
+        Self {
+            primitives: Vec::new(),
+            textures: TextureChanges::default(),
+            pixels_per_point: 1.0,
+            windows: Vec::new(),
+        }
+    }
+}
+
+/// A frame's UI: none, in a build without `dev`.
+#[cfg(not(feature = "dev"))]
+#[derive(Default)]
+pub(crate) struct FrameUi {}
+
 /// Changes to egui's textures, for the renderer to apply.
 ///
 /// egui asserts in debug builds that none are dropped unapplied. The renderer applies the changes
 /// of every frame it's handed. So only an unrendered frame drops any: a run ending on an error, a
 /// panic or its last frame. This type clears them first.
+#[cfg(feature = "dev")]
 #[derive(Default)]
 pub(crate) struct TextureChanges(pub(crate) egui::TexturesDelta);
 
+#[cfg(feature = "dev")]
 impl Drop for TextureChanges {
     fn drop(&mut self) {
         self.0.clear();
@@ -302,6 +320,8 @@ impl Render for Renderer {
             tonemapper: frame.tonemapper,
             antialiasing: frame.antialiasing,
             render_scale: frame.render_scale,
+            display: frame.display,
+            view_blur: frame.view_blur,
             exposure: frame.exposure,
             auto_exposure: frame.auto_exposure,
             from_viewport: frame.from_viewport,
@@ -336,17 +356,22 @@ impl Render for Renderer {
             pixels,
             view_mode,
         };
-        let ui = gg_renderer::Ui {
-            primitives: &frame.primitives,
-            textures: &mut frame.textures.0,
-            pixels_per_point: frame.pixels_per_point,
-        };
-        let mut windows: Vec<_> = frame.windows.iter_mut().map(Drawn::ui).collect();
         // New assets' uploads and their streaming take a development build seconds, like a large
         // model's first frame. Meanwhile `ping` says the game is loading, not hung.
         #[cfg(feature = "dev")]
         let _loading = (uploading || !self.streaming().is_empty()).then(crate::api::loading);
-        let presented = Renderer::render(self, data, ui, &mut windows);
+        #[cfg(feature = "dev")]
+        let presented = {
+            let ui = gg_renderer::Ui {
+                primitives: &frame.ui.primitives,
+                textures: &mut frame.ui.textures.0,
+                pixels_per_point: frame.ui.pixels_per_point,
+            };
+            let mut windows: Vec<_> = frame.ui.windows.iter_mut().map(Drawn::ui).collect();
+            self.render_with_ui(data, ui, &mut windows)
+        };
+        #[cfg(not(feature = "dev"))]
+        let presented = Renderer::render(self, data);
         let rendered = matches!(presented, Ok(true));
         // Until a frame renders them, into a view with an area, the pixels stay new.
         let [width, height] = frame.viewport.size;
@@ -688,7 +713,7 @@ mod tests {
     use gg_renderer::MAX_PICKS;
 
     use super::*;
-    use crate::main_loop::{MainUi, hand_off, take_back};
+    use crate::main_loop::{hand_off, take_back};
     use crate::{Context, EntityId};
 
     /// How long the stand-in waits to go on, and a test waits for it to start.
@@ -712,6 +737,7 @@ mod tests {
         rendered: Arc<Mutex<Vec<usize>>>,
         dropped: Probe,
         /// Leaves texture changes alone; the renderer always applies them.
+        #[cfg(feature = "dev")]
         leaves_textures: bool,
     }
 
@@ -723,8 +749,9 @@ mod tests {
                 go.recv_timeout(DEADLINE).expect("told to go on");
             }
             self.rendered.lock().unwrap().push(tag);
+            #[cfg(feature = "dev")]
             if !self.leaves_textures {
-                frame.textures.0.clear();
+                frame.ui.textures.0.clear();
             }
             frame.picked.clear();
             let answers = frame.picks.iter().map(|pick| {
@@ -936,21 +963,21 @@ mod tests {
             [f64::NAN, 30.0],
         ]
         .map(|at| pick(&mut cx, at));
-        hand_off(&mut render, &mut cx, view, MainUi::none(), Vec::new());
+        hand_off(&mut render, &mut cx, view, FrameUi::default());
         assert!(cx.picked().is_empty(), "nothing has come back yet");
         let presented = take_back(&mut render, &mut cx, Duration::ZERO);
         assert_eq!(presented.expect("a frame"), Some(true));
         let mut answers = vec![(corner, None), (inside, EntityId::new(2 | 3 << 32))];
         answers.extend(outside.map(|pick| (pick, None)));
         assert_eq!(cx.picked(), answers);
-        hand_off(&mut render, &mut cx, view, MainUi::none(), Vec::new());
+        hand_off(&mut render, &mut cx, view, FrameUi::default());
         take_back(&mut render, &mut cx, Duration::ZERO).expect("a frame");
         assert!(cx.picked().is_empty(), "{:?}", cx.picked());
         for _ in 0..MAX_PICKS {
             pick(&mut cx, [50.0, 30.0]);
         }
         assert_eq!(cx.pick([50.0, 30.0]), None, "past what a frame reads back");
-        hand_off(&mut render, &mut cx, view, MainUi::none(), Vec::new());
+        hand_off(&mut render, &mut cx, view, FrameUi::default());
         assert!(cx.pick([50.0, 30.0]).is_some(), "the next frame's");
         take_back(&mut render, &mut cx, Duration::ZERO).expect("a frame");
     }
@@ -969,7 +996,7 @@ mod tests {
         };
         let mut frames = |cx: &mut Context, count: usize| {
             for _ in 0..count {
-                hand_off(&mut render, cx, view, MainUi::none(), Vec::new());
+                hand_off(&mut render, cx, view, FrameUi::default());
                 take_back(&mut render, cx, Duration::ZERO).expect("a frame");
             }
             let codes = logged.codes.try_iter();
@@ -983,12 +1010,14 @@ mod tests {
         assert_eq!(frames(&mut cx, 2), 0, "once");
     }
 
+    #[cfg(feature = "dev")]
     fn change() -> TextureChanges {
         let mut changes = TextureChanges::default();
         changes.0.free.insert(egui::TextureId::Managed(1));
         changes
     }
 
+    #[cfg(feature = "dev")]
     #[test]
     fn no_texture_change_is_dropped_unapplied() {
         let fake = || Fake {
@@ -999,7 +1028,7 @@ mod tests {
         let changed = |render: &mut RenderThread<Fake>, tag| {
             render.hand(|frame| {
                 frame.clear_color[0] = tag as f32;
-                frame.textures = change();
+                frame.ui.textures = change();
             });
         };
         // egui's assert fails a debug test as the changes drop, on each way a run ends.

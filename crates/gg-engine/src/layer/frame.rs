@@ -6,7 +6,7 @@ use bytemuck::NoUninit;
 use gg_core::math::{DVec3, Mat4, Quat, Vec2, Vec3, Vec4};
 use gg_renderer::{
     Antialiasing, Circle, ColorGrading, Line, MAX_PICKS, MIN_RENDER_SCALE, Mesh, Projection,
-    Shader, Sprite, Tonemapper, Viewpoint, Viewport,
+    Shader, Shaders, Sprite, Tonemapper, Viewpoint, Viewport,
 };
 use tracing::warn;
 
@@ -18,7 +18,7 @@ use crate::audio::Place;
 use crate::camera;
 #[cfg(doc)]
 use crate::camera::Camera;
-use crate::canvas::Canvas;
+use crate::canvas::{self, Canvas};
 #[cfg(feature = "dev")]
 use crate::cells::CellState;
 #[cfg(feature = "dev")]
@@ -28,9 +28,7 @@ use crate::environment;
 #[cfg(doc)]
 use crate::environment::Environment;
 use crate::font::{Align, TextStyle};
-use crate::game_ui;
-#[cfg(doc)]
-use crate::game_ui::GameUi;
+use crate::game_ui::{self, GameUi};
 use crate::grid::{self, Plane};
 use crate::navigation;
 #[cfg(doc)]
@@ -109,10 +107,10 @@ impl Context {
     ///
     /// - Only views seen straight down without perspective show the map, because only they cull
     ///   sprites by chunk.
-    /// - The map is of the sprites of tables whose only drawing is root sprites. It draws each chunk
-    ///   of 32 by 32 units as an image of a texel a unit, colored by the topmost sprite over each
-    ///   texel's middle: by its color and [`Tint`](crate::Tint), not its texture or light. A chunk's
-    ///   image is drawn again only when a sprite in it joins, leaves or changes.
+    /// - The map is of the sprites of tables whose only drawing is root sprites. It draws each
+    ///   chunk of 32 by 32 units as an image of a texel a unit, colored by the topmost sprite over
+    ///   each texel's middle: by its color and [`Tint`](crate::Tint), not its texture or light. A
+    ///   chunk's image is drawn again only when a sprite in it joins, leaves or changes.
     /// - The map draws after the world's other blended draws, with no entity's ID, so picks find
     ///   nothing on it.
     /// - Like [`set_render_scale`](Self::set_render_scale), the setting is the run's own.
@@ -363,9 +361,9 @@ impl Context {
     /// A line thinner than a pixel draws a pixel wide and fainter by as much. Its ends are squared
     /// off half its width past its points. `color` is linear RGBA, alpha not multiplied in.
     ///
-    /// It draws over everything else except a nearer opaque mesh, as debugging wants. A face it lies
-    /// on hides none of it, unless the face is more than 76 degrees from facing the camera. It's of
-    /// no entity: [picks](Self::pick) find none there.
+    /// It draws over everything else except a nearer opaque mesh, as debugging wants. A face it
+    /// lies on hides none of it, unless the face is more than 76 degrees from facing the camera.
+    /// It's of no entity: [picks](Self::pick) find none there.
     pub fn draw_line(&mut self, from: Vec3, to: Vec3, color: Vec4, width: f32) {
         let origin = self.origin.as_vec3();
         let line = Line {
@@ -420,20 +418,15 @@ impl Context {
     /// A game reading the mouse itself, to aim, pick or drag, leaves the mouse alone while this is
     /// true.
     pub fn pointer_over_ui(&mut self) -> bool {
-        let (view, cursor) = (self.view, self.input.cursor());
-        self.uis.pointer_over(&mut self.fonts, view, cursor)
+        self.uis.pointer_over(self.view, self.input.cursor())
     }
 
-    /// What the layers' UIs lay out, draw and take input with, lent as separate borrows.
-    ///
-    /// The parts are the UIs, fonts, canvas, shaders, the view as the last frame handed it off,
-    /// and the input as layers are sent it.
+    /// The layers' UIs, lent with what's read beside them: the view as the last frame handed it
+    /// off, and the input as layers are sent it.
     pub(crate) fn ui_parts(&mut self) -> game_ui::Parts<'_> {
+        self.uis.player = self.player.unwrap_or(0);
         game_ui::Parts {
             uis: &mut self.uis,
-            fonts: &mut self.fonts,
-            drawn: &mut self.canvas,
-            shaders: &mut self.shaders,
             view: self.view,
             input: &self.input,
         }
@@ -445,39 +438,67 @@ impl Context {
     pub fn uis_and_world(&mut self) -> (game_ui::GameUis<'_>, &crate::World) {
         let parts = game_ui::Parts {
             uis: &mut self.uis,
-            fonts: &mut self.fonts,
-            drawn: &mut self.canvas,
-            shaders: &mut self.shaders,
             view: self.view,
             input: &self.input,
         };
         (game_ui::GameUis(parts), &self.world)
     }
 
-    /// The texture `name` names, by asset ID or path from the asset root, and its size in pixels
-    /// if a file gave it, for [`GameUi::set_image`].
-    ///
-    /// With `load`, a texture nothing loaded yet loads like a UI file's
-    /// ([`load_named`](Self::load_named)).
-    ///
-    /// Fails with `asset.no_texture`, saying why.
-    pub(crate) fn ui_texture(
+    /// The layers' UIs, and what one takes input and moves by.
+    pub(crate) fn ui_lent(&mut self) -> (&mut game_ui::Uis, game_ui::Lent<'_>) {
+        let (uis, lent, ..) = self.ui_canvas();
+        (uis, lent)
+    }
+
+    /// Like [`ui_lent`](Self::ui_lent), with what a UI draws on.
+    pub(crate) fn ui_canvas(
         &mut self,
-        name: &str,
-        load: bool,
-    ) -> gg_core::Result<(gg_renderer::Texture, Option<gg_core::math::Vec2>)> {
-        if load && self.assets.live_texture(name).is_none() {
-            self.load_named([crate::assets::Asset::Texture(name)], self.follows);
-        }
-        let Some(texture) = self.assets.live_texture(name) else {
-            let why = self.assets.not_found("texture", name);
-            return Err(gg_core::Error::new("asset.no_texture", why));
+    ) -> (
+        &mut game_ui::Uis,
+        game_ui::Lent<'_>,
+        &mut canvas::Drawn,
+        &mut Shaders,
+    ) {
+        let ambient = gg_ui::Ambient {
+            text_scale: self.front.settings.text_size,
+            reduce_motion: self.front.settings.reduce_motion,
+            device: game_ui::device(self.input_device()),
+            bindings: self.bindings.prompts(),
         };
-        let loaded = self.loaded.textures.values();
-        let size = loaded.copied().find(|&(loaded, _)| loaded == texture);
-        let size =
-            size.map(|(_, [width, height])| gg_core::math::Vec2::new(width as f32, height as f32));
-        Ok((texture, size))
+        let lent = game_ui::Lent {
+            fonts: &mut self.fonts,
+            assets: &self.assets,
+            bindings: &self.bindings,
+            input: &self.input,
+            view: self.view,
+            ambient,
+        };
+        (&mut self.uis, lent, &mut self.canvas, &mut self.shaders)
+    }
+
+    /// Brings `ui` up to this frame, with what it names loaded. Returns whether it has anything to
+    /// draw.
+    pub(crate) fn step_ui(&mut self, ui: GameUi) -> bool {
+        // An image loads the first time data names it. The UI then asks again, and may ask for
+        // more, such as after an `if` turned.
+        const MOST: usize = 4;
+        self.load_wanted();
+        let mut draws = false;
+        for _ in 0..MOST {
+            let (uis, mut lent) = self.ui_lent();
+            draws = uis.step(ui, &mut lent);
+            if !self.load_wanted() {
+                break;
+            }
+        }
+        self.play_ui_sounds();
+        draws
+    }
+
+    /// The layers' UIs. For tests.
+    #[cfg(test)]
+    pub(crate) fn uis(&self) -> &game_ui::Uis {
+        &self.uis
     }
 
     /// What players did since the last tick, for the next. For tests.
@@ -498,7 +519,8 @@ impl Context {
     /// Each is laid out for the view as the last frame handed it off.
     #[cfg(feature = "dev")]
     pub(crate) fn ui_list(&mut self) -> gg_api::UiList {
-        self.uis.listed(&mut self.fonts, self.view)
+        let (uis, mut lent) = self.ui_lent();
+        uis.listed(&mut lent)
     }
 
     /// Where the tool API's `press` clicks the button or widget named `node`.
@@ -511,7 +533,15 @@ impl Context {
         ui: Option<&str>,
         node: &str,
     ) -> gg_core::Result<(String, [f64; 2])> {
-        self.uis.aim(&mut self.fonts, self.view, ui, node)
+        let (uis, mut lent) = self.ui_lent();
+        uis.aim(&mut lent, ui, node)
+    }
+
+    /// Whether Enter steps node `node` of a UI named `ui` now, like
+    /// [`Uis::steps`](game_ui::Uis::steps) says.
+    #[cfg(feature = "dev")]
+    pub(crate) fn ui_steps(&self, ui: &str, node: &str) -> bool {
+        self.uis.steps(ui, node)
     }
 
     /// The events, as gg-api's, that the layers' UIs give while `events` runs.
@@ -641,6 +671,20 @@ impl Context {
         self.hitboxes = shown;
     }
 
+    /// Whether the world's texts draw: see [`set_texts_shown`](Self::set_texts_shown). True at
+    /// first.
+    pub fn texts_shown(&self) -> bool {
+        !self.scratch.hides_texts
+    }
+
+    /// Draws the world's [`Text`](crate::Text)s each frame from now on, or not.
+    ///
+    /// A game whose scenes have captions or names hides them behind its menus, whose own words
+    /// they'd run through ([`in_menus`](Self::in_menus)).
+    pub fn set_texts_shown(&mut self, shown: bool) {
+        self.scratch.hides_texts = !shown;
+    }
+
     /// Copies where the world's entities are as a tick starts, for the frames after it to draw
     /// them from, if they draw `between` ticks.
     ///
@@ -687,7 +731,11 @@ impl Context {
         );
         let (world, past, placed) = (&self.world, &self.past, &self.placed);
         self.seen = camera::seen(world, past, placed, alpha, self.player, &mut self.tie);
-        let shaken = |(id, seen)| (id, crate::camera_rig::shaken(world, id, seen, time));
+        let strength = self.front.settings.camera_shake;
+        let shaken = |(id, seen)| {
+            let seen = crate::camera_rig::shaken(world, id, seen, time, strength);
+            (id, seen)
+        };
         self.seen = self.seen.map(shaken);
         self.environment = environment::seen(world, &mut self.environment_tie);
         (self.lit).find(world, past, placed, (alpha, self.origin), self.tick_started);
@@ -943,7 +991,8 @@ impl Context {
     ///   environment there's no tonemapper, antialiasing (unless a layer set one), auto exposure,
     ///   sky, ambient occlusion, fog, reflections or camera effects, and the default's exposure;
     /// - the draws, with the draws over the rest last, and the canvas placed from its anchors in
-    ///   the view's pixels. The last frame's draws are forgotten, but their memory is kept;
+    ///   the view's pixels, a software pointer last. The last frame's draws are forgotten, but
+    ///   their memory is kept;
     /// - the viewpoint a layer set this frame, else the world's camera's, else the default. The
     ///   frame is cut to it if it comes from elsewhere than the last frame's, as [`Seer`] says.
     ///   Audio hears from it, as [`Place`] says. The [origin](Self::origin) then follows it;
@@ -975,6 +1024,7 @@ impl Context {
             (self.environment).map_or(Antialiasing::None, |seen| seen.antialiasing)
         });
         frame.render_scale = self.render_scale;
+        self.display.extract(frame);
         frame.exposure = self.environment.unwrap_or_default().light_scale();
         frame.auto_exposure = (self.environment)
             .and_then(|seen| seen.auto_exposure)
@@ -1047,6 +1097,7 @@ impl Context {
         if pixel_art.is_some() && self.antialiasing.is_none() {
             frame.antialiasing = Antialiasing::None;
         }
+        self.front.settings.limit(frame);
         frame.viewpoint = viewpoint;
         self.drawn = Some(viewpoint);
         frame.origin = self.origin;
@@ -1100,6 +1151,9 @@ impl Context {
         mem::swap(&mut frame.draws, &mut self.draws);
         self.draws.clear();
         self.canvas.place(viewport.size, &mut frame.canvas);
+        // Over everything the layers drew, where the cursor was last seen.
+        let scale = self.scale();
+        (self.pointers).draw(&mut self.textures, &mut frame.canvas, viewport, scale);
         self.uis.handed_off();
         self.loader.take(&mut self.textures);
         frame.loading = self.loader.pending();

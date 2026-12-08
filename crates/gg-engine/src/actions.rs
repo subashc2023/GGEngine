@@ -10,8 +10,13 @@ use crate::player_input::PlayerInput;
 use crate::{Context, Event, Key, MouseButton, Pad, PadButton, Stick, Trigger};
 
 mod file;
+mod label;
+mod player;
 
 pub use file::{ActionFile, ActionName};
+pub(crate) use label::{learn, writes};
+pub(crate) use player::PlayerBindings;
+pub use player::{BoundAction, BoundSlot, SlotWay, Taken};
 
 /// What a binding reads: a key (by position), a mouse button, or any gamepad's button, stick
 /// direction (0 to 1) or trigger pull.
@@ -25,6 +30,14 @@ pub enum Source {
 }
 
 impl Source {
+    /// Whether it's a gamepad's, rather than a key or a mouse button.
+    pub fn on_pad(self) -> bool {
+        matches!(
+            self,
+            Self::PadButton(_) | Self::PadStick(..) | Self::PadTrigger(_)
+        )
+    }
+
     /// Whether the source can go part of the way.
     fn analog(self) -> bool {
         matches!(self, Self::PadStick(..) | Self::PadTrigger(_))
@@ -119,18 +132,51 @@ impl Binding {
         sources.into_iter().take(count)
     }
 
-    /// Reads the binding from the `held` sources pressed since press `since`, summed over pads.
+    /// The binding's [`sources`](Self::sources), each in its slot.
+    fn slots(self) -> Slots {
+        let mut slots = [None; 4];
+        for (slot, source) in slots.iter_mut().zip(self.sources()) {
+            *slot = Some(source);
+        }
+        slots
+    }
+}
+
+/// A binding's sources as the player has them, in the order [`Binding::sources`] gives.
+///
+/// A slot is `None` where the player gave its source to another action, and past the binding's
+/// last source.
+pub(crate) type Slots = [Option<Source>; 4];
+
+/// A binding of a layer's action.
+#[derive(Debug, Clone, Copy)]
+struct Bound<A> {
+    action: A,
+    /// As the game bound it.
+    made: Binding,
+    /// As the player has it ([`Actions::follow`]). At first as the game bound it.
+    now: Slots,
+    /// How many bindings were made before it. It counts presses from that point.
+    since: u32,
+}
+
+impl<A> Bound<A> {
+    fn sources(&self) -> impl Iterator<Item = Source> + use<A> {
+        self.now.into_iter().flatten()
+    }
+
+    /// Reads the binding from the `held` sources pressed since it was made, summed over pads.
     /// A button's 1 or 0, or an axis's value, is in `x`.
-    fn value(self, held: &[Held], since: u32) -> Vec2 {
-        let down = |source| {
-            let pressed = held.iter().filter(|h| h.source == source && h.at >= since);
+    fn value(&self, held: &[Held]) -> Vec2 {
+        let down = |slot: usize| {
+            let source = self.now[slot];
+            let pressed = (held.iter()).filter(|h| Some(h.source) == source && h.at >= self.since);
             pressed.map(|h| h.level).sum::<f32>()
         };
-        let axis = |[negative, positive]: [Source; 2]| down(positive) - down(negative);
-        match self {
-            Self::Button(source) => Vec2::new(down(source), 0.0),
-            Self::Axis { negative, positive } => Vec2::new(axis([negative, positive]), 0.0),
-            Self::Axis2 { x, y } => Vec2::new(axis(x), axis(y)),
+        match self.made {
+            Binding::Button(_) => Vec2::new(down(0), 0.0),
+            Binding::Axis { .. } => Vec2::new(down(1) - down(0), 0.0),
+            Binding::Axis2 { .. } => Vec2::new(down(1) - down(0), down(3) - down(2)),
         }
     }
 }
@@ -153,7 +199,8 @@ pub enum Control {
 /// The layer's [`Layer::actions`](crate::Layer::actions) gives them to the tool API.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Controls {
-    /// Each binding, in the order bound, with its action's name as `Debug` writes it.
+    /// Each binding as the game made it, in the order bound, with its action's name as `Debug`
+    /// writes it. [`Context::bound_actions`] has them as the player does.
     pub bindings: Vec<(String, Binding)>,
     /// What each action does, by name, from [`Actions::describe`].
     pub described: Vec<(String, String)>,
@@ -204,13 +251,15 @@ struct Held {
 /// repeats change nothing either. A key already down as focus arrives counts from its next press.
 /// Losing focus lets go of everything, because not every platform reports releases while
 /// unfocused.
+///
+/// The player's own bindings ([`Context::rebind`]) lie over the game's, by the action's name.
+/// Actions fed through `event_shared` follow them, with no code in the game. Actions fed only
+/// through `event` keep the game's bindings.
 #[derive(Debug)]
 pub struct Actions<A> {
     /// Each action, its kind, and its value as of the last change given.
     actions: Vec<(A, Kind, Vec2)>,
-    /// Each binding, and how many bindings were made before it. A binding counts presses from
-    /// that point.
-    bindings: Vec<(A, Binding, u32)>,
+    bindings: Vec<Bound<A>>,
     /// The bound sources held, as a list because few are held. It has room for every source on
     /// one device, so feeding an event allocates only when a second gamepad first holds more.
     held: Vec<Held>,
@@ -220,6 +269,9 @@ pub struct Actions<A> {
     described: Vec<(A, String)>,
     /// What [`describe_control`](Self::describe_control) lists.
     others: Vec<(Control, String)>,
+    /// The revision of the player's bindings these follow. `None` until
+    /// [`event_shared`](Self::event_shared) next looks, as after a binding is made.
+    followed: Option<u32>,
     /// How many bindings had been made when [`event_shared`](Self::event_shared) last told the
     /// run its actions' names, so a development build checks those scripts read.
     #[cfg(feature = "dev")]
@@ -235,6 +287,7 @@ impl<A> Default for Actions<A> {
             made: 0,
             described: Vec::new(),
             others: Vec::new(),
+            followed: None,
             #[cfg(feature = "dev")]
             told: 0,
         }
@@ -296,14 +349,25 @@ impl<A: Copy + Eq + Debug> Actions<A> {
             self.actions.push((action, kind, Vec2::ZERO));
         }
         self.made += 1;
-        self.bindings.push((action, binding, self.made));
+        self.bindings.push(Bound {
+            action,
+            made: binding,
+            now: binding.slots(),
+            since: self.made,
+        });
+        self.followed = None;
+        self.reserve();
+        Ok(())
+    }
+
+    /// Makes room for every bound source to be held at once on one device.
+    fn reserve(&mut self) {
         let sources = self.sources();
         let distinct = sources
             .enumerate()
             .filter(|&(i, source)| self.sources().position(|s| s == source) == Some(i))
             .count();
         self.held.reserve(distinct.saturating_sub(self.held.len()));
-        Ok(())
     }
 
     /// Binds each action to its binding, in order, like [`bind`](Self::bind).
@@ -317,13 +381,17 @@ impl<A: Copy + Eq + Debug> Actions<A> {
     /// held action reads as at rest.
     pub fn unbind(&mut self, action: A) {
         self.actions.retain(|(a, ..)| *a != action);
-        self.bindings.retain(|(a, ..)| *a != action);
+        self.bindings.retain(|bound| bound.action != action);
+        self.followed = None;
         let mut held = std::mem::take(&mut self.held);
         held.retain(|held| self.binds(held.source));
         self.held = held;
     }
 
     /// Feeds an event and gives `changed` each action value the event changes.
+    ///
+    /// It doesn't follow the player's own bindings: only
+    /// [`event_shared`](Self::event_shared) has the context that holds them.
     ///
     /// Changes come in the order the actions were bound. An action rebound after
     /// [`unbind`](Self::unbind) comes last.
@@ -378,6 +446,10 @@ impl<A: Copy + Eq + Debug> Actions<A> {
     /// scripts read it through `gg.action` (docs/LUAU.md's Actions). Use it for what the game's
     /// simulation does, and [`event`](Self::event) for what stays in the run, such as a camera.
     ///
+    /// It follows the player's own bindings ([`Context::rebind`]). Once a source changed, the next
+    /// event first lets go of everything held, like losing focus, so nothing sticks. Then the event
+    /// counts by the new bindings. A key held through the change counts from its next press.
+    ///
     /// A development build also tells the run the bound actions' names, as they're first bound
     /// or bound again. It warns `action.unknown` of a name a script reads that none has.
     pub fn event_shared(
@@ -396,7 +468,8 @@ impl<A: Copy + Eq + Debug> Actions<A> {
             cx.dev.actions.share(names);
         }
         let player = cx.player().unwrap_or(0);
-        self.event(event, |change| {
+        let lets_go = self.follow(&mut cx.bindings);
+        let mut share = |change| {
             let (action, value) = match change {
                 Change::Pressed(action) => (action, Vec2::X),
                 Change::Released(action) => (action, Vec2::ZERO),
@@ -410,7 +483,36 @@ impl<A: Copy + Eq + Debug> Actions<A> {
                 value,
             });
             changed(change);
-        });
+        };
+        if lets_go {
+            self.held.clear();
+            self.changes(&mut share);
+        }
+        self.event(event, share);
+    }
+
+    /// Takes up the player's bindings, if they or the game's have changed since the last look.
+    ///
+    /// Returns whether a source changed, so what's held must let go.
+    fn follow(&mut self, player: &mut PlayerBindings) -> bool {
+        if self.followed == Some(player.revision()) {
+            return false;
+        }
+        // The game bound or described something since, so the list of bound actions is stale.
+        if self.followed.is_none() {
+            player.relist();
+        }
+        self.followed = Some(player.revision());
+        let mut changed = false;
+        for bound in &mut self.bindings {
+            let now = player.slots(&format!("{:?}", bound.action), bound.made);
+            changed |= now != bound.now;
+            bound.now = now;
+        }
+        if changed {
+            self.reserve();
+        }
+        changed
     }
 
     /// Whether `action` is away from rest: a button held, an axis not 0.
@@ -439,6 +541,7 @@ impl<A: Copy + Eq + Debug> Actions<A> {
             Some((_, said)) => *said = does,
             None => self.described.push((action, does)),
         }
+        self.followed = None;
     }
 
     /// Lists a control the layer reads apart from its actions, with what the control does.
@@ -457,15 +560,15 @@ impl<A: Copy + Eq + Debug> Actions<A> {
 
     /// The layer's controls, which [`Layer::actions`](crate::Layer::actions) gives the tool API.
     ///
-    /// They are each binding in the order bound, what actions do, and the controls listed apart.
-    /// Actions are named as `Debug` writes them.
+    /// They are each binding as the game made it, in the order bound, what actions do, and the
+    /// controls listed apart. Actions are named as `Debug` writes them.
     pub fn controls(&self) -> Controls {
         let name = |action: A| format!("{action:?}");
         let bindings = self.bindings.iter();
         let described = self.described.iter();
         Controls {
             bindings: bindings
-                .map(|&(a, binding, _)| (name(a), binding))
+                .map(|bound| (name(bound.action), bound.made))
                 .collect(),
             described: described
                 .map(|(a, does)| (name(*a), does.clone()))
@@ -482,8 +585,7 @@ impl<A: Copy + Eq + Debug> Actions<A> {
 
     /// Every binding's sources, once per binding.
     fn sources(&self) -> impl Iterator<Item = Source> + '_ {
-        let bindings = self.bindings.iter();
-        bindings.flat_map(|&(_, binding, _)| binding.sources())
+        self.bindings.iter().flat_map(Bound::sources)
     }
 
     fn binds(&self, source: Source) -> bool {
@@ -526,10 +628,8 @@ impl<A: Copy + Eq + Debug> Actions<A> {
             ..
         } = self;
         for (action, kind, value) in actions {
-            let bound = bindings.iter().filter(|(a, ..)| *a == *action);
-            let sum: Vec2 = bound
-                .map(|&(_, binding, since)| binding.value(held, since))
-                .sum();
+            let bound = bindings.iter().filter(|bound| bound.action == *action);
+            let sum: Vec2 = bound.map(|bound| bound.value(held)).sum();
             let now = sum.clamp(Vec2::NEG_ONE, Vec2::ONE).clamp_length_max(1.0);
             if now == *value {
                 continue;

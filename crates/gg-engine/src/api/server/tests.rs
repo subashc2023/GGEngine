@@ -3534,6 +3534,34 @@ fn input_reaches_the_layers_as_the_windows_would() {
     assert_eq!(input.cursor(), Some([13.0, 24.5]));
 }
 
+/// A client's cursor takes the prompts from a pad at its first move, though it comes from nowhere
+/// and in one jump, as a hand's doesn't.
+#[test]
+fn a_clients_cursor_takes_the_prompts_from_a_pad() {
+    let (mut api, session) = started("Api Input Device");
+    let mut cx = Context::seeded(5);
+    let mut stepper = Stepper::default();
+    let client = |mut client: Client| {
+        let mut input = |events: Value| {
+            let events = json!({"events": events});
+            client.call("input", events).expect("the input");
+        };
+        let pad = json!({"pad_button": {"button": "south", "pressed": true}});
+        input(json!([pad, {"cursor": [40, 20]}]));
+    };
+    serving(
+        &mut api,
+        &mut cx,
+        &mut Stack::default(),
+        &mut stepper,
+        session,
+        client,
+        |_, _, _| {},
+    );
+    assert_eq!(cx.input_device(), crate::InputDevice::KeyboardMouse);
+    assert!(cx.devices.pointing());
+}
+
 /// A focus loss lets go of every key and button a client's input held, like the layers' input
 /// does, so the next press is one.
 #[test]
@@ -3789,6 +3817,71 @@ impl crate::Layer for Controlled {
     }
 }
 
+/// `actions` lists the bindings as the player has them, and `input` sets an action through those.
+/// A way the player unbound goes through another binding that has it.
+#[test]
+fn actions_are_listed_and_set_as_the_player_bound_them() {
+    use crate::{Binding, Direction, Source, Stick};
+    use gg_api::{ActionValue, InputEvent};
+
+    let key = |name: &str| gg_api::Source::Key(name.to_owned());
+    let mut actions = crate::Actions::default();
+    let keys = Binding::Axis {
+        negative: Source::Key(Key::KeyA),
+        positive: Source::Key(Key::KeyD),
+    };
+    let stick = Binding::Axis {
+        negative: Source::PadStick(Stick::Left, Direction::Left),
+        positive: Source::PadStick(Stick::Left, Direction::Right),
+    };
+    let jump = Binding::Button(Source::Key(Key::Space));
+    let bound = actions.bind_all([(Act::Run, keys), (Act::Run, stick), (Act::Jump, jump)]);
+    bound.expect("bound");
+    let mut stack = Stack::default();
+    stack.push_layer(Controlled {
+        actions,
+        changes: Rc::default(),
+    });
+    let mut cx = Context::seeded(5);
+    stack.attach(&mut cx).expect("attached");
+    let listed = |cx: &Context, stack: &Stack| {
+        let listed = super::actions::list(cx, stack).actions;
+        [listed[0].bindings[0].clone(), listed[1].bindings[0].clone()]
+    };
+    let made = [vec![key("KeyA"), key("KeyD")], vec![key("Space")]];
+    assert_eq!(listed(&cx, &stack), made);
+    cx.rebind("Jump", 0, Source::Key(Key::KeyD)).expect("bound");
+    let now = [
+        vec![key("KeyA"), gg_api::Source::Unbound],
+        vec![key("KeyD")],
+    ];
+    assert_eq!(listed(&cx, &stack), now);
+
+    let pressed = |name: &str, value| {
+        let value = Some(ActionValue::Axis(value));
+        let events = super::actions::events(&cx, &stack, name, value).expect("set");
+        let mut pressed = events.into_iter().filter(|event| match event {
+            InputEvent::Key { pressed, .. } => *pressed,
+            InputEvent::PadStick { value, .. } => *value != [0.0; 2],
+            _ => false,
+        });
+        (pressed.next().expect("one"), pressed.next())
+    };
+    let key = |name: &str| InputEvent::Key {
+        key: name.to_owned(),
+        pressed: true,
+        repeat: false,
+    };
+    assert_eq!(pressed("Jump", 1.0), (key("KeyD"), None));
+    assert_eq!(pressed("Run", -1.0), (key("KeyA"), None));
+    let right = InputEvent::PadStick {
+        pad: 0,
+        stick: gg_api::Stick::Left,
+        value: [1.0, 0.0],
+    };
+    assert_eq!(pressed("Run", 1.0), (right, None));
+}
+
 /// `actions` lists the layers' actions with their bindings and what they do, and the controls read
 /// apart from them.
 ///
@@ -3974,23 +4067,25 @@ fn a_press_clicks_a_ui_node_by_name_and_says_what_the_ui_gave() {
     let scratch = Scratch::new("api-press");
     fs::create_dir_all(&scratch.0).expect("a directory");
     let path = scratch.0.join("menu.ui");
-    let file = r#"(nodes: [
-            Column(gap: 20.0, children: [
-                Button(name: "play", width: Fixed(400.0), height: Fixed(80.0)),
-                Button(name: "quit", width: Fixed(400.0), height: Fixed(80.0)),
-                Button(name: "gone", width: Fixed(400.0), height: Fixed(80.0)),
-                Toggle(name: "sound", text: "SOUND", width: Fixed(400.0), height: Fixed(80.0)),
-                Text(name: "title", text: "TITLE"),
-            ]),
-        ])"#;
+    let file = r#"
+        data { locked: true; more: false }
+        style wide { width: 400; height: 80 }
+        column {
+            gap: 20
+            button play { style: wide }
+            button quit { style: wide; disabled: {locked} }
+            button gone { style: wide; show: {more} }
+            toggle sound "SOUND" { style: wide }
+            text title "TITLE"
+        }
+    "#;
     fs::write(&path, file).expect("written");
     let (mut api, session) = started("Api Press");
     let mut cx = Context::seeded(5);
     let ui = cx.add_ui("menu", &path).expect("added");
+    let twin = cx.add_ui("twin", &path).expect("added");
     // Of the same file, never drawn.
     cx.add_ui("pause", &path).expect("added");
-    ui.set_disabled(&mut cx, "quit", true).expect("disabled");
-    ui.set_visible(&mut cx, "gone", false).expect("hidden");
     let pressed = Rc::new(std::cell::RefCell::new(Vec::new()));
     let mut stack = Stack::default();
     stack.push_layer(Menu {
@@ -4031,6 +4126,7 @@ fn a_press_clicks_a_ui_node_by_name_and_says_what_the_ui_gave() {
         client,
         |_, cx, _| {
             ui.draw(cx);
+            twin.draw(cx);
             cx.extract(&mut Extracted::default(), view);
         },
     );
@@ -4045,7 +4141,7 @@ fn a_press_clicks_a_ui_node_by_name_and_says_what_the_ui_gave() {
     ];
     assert_eq!(refused, codes);
     assert_eq!((play.ui.as_str(), play.node.as_str()), ("menu", "play"));
-    // The top of a column of four 80-unit buttons 20 apart and a text, centered in the view.
+    // The top of a column of three 80-unit controls 20 apart and a text, centered in the view.
     assert_eq!(play.at[0], 960.0);
     let given = |pressed: &gg_api::Pressed| {
         let events = pressed.events.iter();
@@ -4068,6 +4164,124 @@ fn a_press_clicks_a_ui_node_by_name_and_says_what_the_ui_gave() {
     assert_eq!(given(&stepped), [focused, clicked]);
     assert_eq!(stepped.ticks, paused.ticks + 2);
     assert_eq!(*pressed.borrow(), ["play", "play"]);
+}
+
+/// `press` works each kind of control as rows of settings have them, with a label, in a list that
+/// scrolls. What an open drop-down keeps a click from is refused until it's closed.
+#[test]
+fn a_press_works_every_control_in_a_scroll_and_round_an_open_drop_down() {
+    let scratch = Scratch::new("api-press-widgets");
+    fs::create_dir_all(&scratch.0).expect("a directory");
+    let path = scratch.0.join("settings.ui");
+    let file = r#"
+        data { size: 1.0; rows: [ { key: a, label: "First" }, { key: b, label: "Second" } ] }
+        style row { width: 800; height: 100 }
+        scroll list { width: 800; height: 620
+            toggle sync { style: row; text "Sync" { width: fill } }
+            stepper quality { style: row; options: ["Low", "Mid", "High"]
+                text "Quality" { width: fill } }
+            stepper size { style: row; text: "{size:%}"; text "Size" { width: fill } }
+            slider volume { style: row }
+            dropdown lang { style: row; options: ["A", "B"]; text "Language" { width: fill } }
+            field name { style: row }
+            for row in rows { button row "{row.label}" { style: row } }
+        }
+    "#;
+    fs::write(&path, file).expect("written");
+    let (mut api, session) = started("Api Press Widgets");
+    let mut cx = Context::seeded(5);
+    // A page of the same names that doesn't show leaves no doubt which is meant.
+    let hidden = cx.add_ui("hidden", &path).expect("added");
+    hidden.show(&mut cx, false);
+    let ui = cx.add_ui("settings", &path).expect("added");
+    let mut stack = Stack::default();
+    stack.push_layer(Menu {
+        ui,
+        pressed: Rc::default(),
+    });
+    let view = Viewport {
+        origin: [0, 0],
+        size: [1920, 1080],
+    };
+    /// What pressing `node` gave, or the code it's refused with.
+    fn press(client: &mut Client, node: &str) -> String {
+        let pressed = client.call_as::<gg_api::Pressed>("press", json!({"node": node}));
+        let events = match pressed {
+            Ok(pressed) => pressed.events,
+            Err(failure) => return failure.code,
+        };
+        let given = events.iter().map(|event| {
+            assert_eq!(
+                (&*event.ui, event.node.as_deref()),
+                ("settings", Some(node))
+            );
+            let kind = format!("{:?}", event.kind);
+            match (event.value, event.by) {
+                (Some(value), _) => format!("{kind} {value:?}"),
+                (_, Some(by)) => format!("{kind} {by}"),
+                _ => kind,
+            }
+        });
+        given.collect::<Vec<_>>().join(", ")
+    }
+    let client = |mut client: Client| {
+        for (node, gives) in [
+            ("sync", "Focused, Changed On(true)"),
+            // Its middle is its label's.
+            ("quality", "Focused, Changed Choice(1)"),
+            ("quality", "Changed Choice(2)"),
+            ("size", "Focused, Stepped 1"),
+            ("volume", "Focused, Changed Number(0.5)"),
+            ("name", "Focused"),
+            // Half of it shows at the list's end.
+            ("row:a", "Focused, Pressed"),
+            ("row:b", "ui.hidden"),
+            ("lang", "Focused"),
+            ("sync", "ui.covered"),
+            ("lang", ""),
+            ("sync", "Focused, Changed On(false)"),
+        ] {
+            assert_eq!(press(&mut client, node), gives, "{node}");
+        }
+        let wheel = json!({"events": [{"cursor": [960, 500]}, {"scroll": {"lines": [0, -20]}}]});
+        client.call("input", wheel).expect("scrolled");
+        for _ in 0..60 {
+            client.call("status", Value::Null).expect("a frame");
+        }
+        assert_eq!(press(&mut client, "row:b"), "Focused, Pressed");
+        assert_eq!(press(&mut client, "sync"), "ui.hidden");
+        client.call_as::<gg_api::UiList>("ui", Value::Null)
+    };
+    let listed = serving(
+        &mut api,
+        &mut cx,
+        &mut stack,
+        &mut Stepper::default(),
+        session,
+        client,
+        |_, cx, _| {
+            Stack::default().repeat_ui(cx, Duration::from_millis(50));
+            hidden.draw(cx);
+            ui.draw(cx);
+            cx.extract(&mut Extracted::default(), view);
+        },
+    );
+    let listed = listed.expect("the UIs");
+    let [gone, shown] = &listed.uis[..] else {
+        panic!("two UIs: {listed:?}");
+    };
+    assert_eq!(
+        (gone.showing, gone.drawn, gone.nodes.len()),
+        (false, false, 0)
+    );
+    assert_eq!(gone.data["size"], 1);
+    assert!(shown.showing && shown.drawn);
+    let nodes = &shown.nodes;
+    let focused: Vec<_> = (nodes.iter())
+        .filter(|node| node.focused)
+        .map(|node| node.name.as_deref())
+        .collect();
+    assert_eq!(focused, [Some("row:b")]);
 }
 
 /// The view publishes to memory the client made.

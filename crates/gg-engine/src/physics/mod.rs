@@ -193,8 +193,7 @@ fn charge(budget: &Budget, bytes: usize) -> bool {
 /// What a world sent to another run holds of [`Physics2D`] or [`Physics3D`]: gravity (`G`, its
 /// components), the speed cap and contacts. That run makes the rest again ([`rebuild`]).
 ///
-/// A load refuses any other field, such as rapier's state, at its name, never reading its value:
-/// ron would skip the value in time that grows with the square of its length.
+/// A load refuses any other field, such as rapier's state, at its name, never reading its value.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Sent<G> {

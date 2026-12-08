@@ -1,5 +1,5 @@
-//! Hot reload of games' shaders, textures, models, fonts, prefabs, UIs, sounds and music, in
-//! development runs that serve the tool API.
+//! Hot reload of games' shaders, textures, models, fonts, prefabs, UIs, themes, sounds and music,
+//! in development runs that serve the tool API.
 //!
 //! The `gg-watch` thread watches the files each asset read as it loaded, and rereads the asset off
 //! the main thread as they change. A shader's files include its includes. A model's are its glTF
@@ -39,7 +39,7 @@ use tracing::{debug, warn};
 use crate::assets::Catalog;
 use crate::audio::{self, Encoded};
 use crate::font::{self, Bake};
-use crate::game_ui::{self, Document};
+use crate::game_ui;
 use crate::gltf::{self, Imported};
 use crate::image::{self, Image};
 use crate::package;
@@ -97,6 +97,7 @@ pub(crate) enum Source {
         path: PathBuf,
         read_at: SystemTime,
     },
+    /// A UI file or a theme. `ui` is the watch's number among the UIs'.
     Ui {
         ui: usize,
         name: String,
@@ -245,11 +246,11 @@ impl Source {
                 };
                 Ok((reloaded, vec![path.clone()]))
             }
-            Self::Ui { ui, name, path, .. } => {
+            // The main thread parses it, with the files it goes with.
+            Self::Ui { ui, path, .. } => {
                 let reloaded = Reloaded::Ui {
                     ui: *ui,
-                    path: path.clone(),
-                    document: game_ui::read(name, path, &package::Files::default())?,
+                    text: game_ui::read(path, &package::Files::default())?,
                 };
                 Ok((reloaded, vec![path.clone()]))
             }
@@ -279,8 +280,8 @@ impl Source {
     }
 }
 
-/// An asset by the main thread's key: handle (texture, font, prefab), index (UI) or the file a
-/// model resolved to.
+/// An asset by the main thread's key: handle (texture, font, prefab), a watch's number (UI) or the
+/// file a model resolved to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Asset {
     Texture(Texture),
@@ -316,8 +317,7 @@ pub(crate) enum Reloaded {
     },
     Ui {
         ui: usize,
-        path: PathBuf,
-        document: Document,
+        text: String,
     },
     /// Boxed, because kira's data, settings included, is over 400 bytes, twice the next largest.
     Sound {

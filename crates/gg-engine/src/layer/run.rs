@@ -2,12 +2,12 @@
 
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use gg_core::math::DVec3;
 use gg_core::{Error, Result};
 use gg_renderer::{Circle, Draws, Materials, Meshes, Scene, Shaders, Sprite, Streaming, Textures};
-use tracing::error;
+use tracing::{error, warn};
 
 #[cfg(doc)]
 use super::Layer;
@@ -26,6 +26,7 @@ use crate::draw::Scratch;
 use crate::edits::Authors;
 use crate::environment::Environment;
 use crate::font::{self, Fonts};
+use crate::front_end::Opens;
 use crate::game_ui;
 use crate::interpolation::Past;
 use crate::light::{self, Light};
@@ -70,12 +71,16 @@ impl Context {
         cx.mods.record.clone_from(&app.mods_in_play);
         cx.state = state;
         cx.read_script_saves();
+        cx.read_bindings();
+        cx.pointers.give(app.pointer);
+        cx.front.game.clone_from(&app.front_end);
         if aloud {
             cx.audio = Audio::aloud();
         }
         cx.root.clone_from(&app.root);
         cx.files = app.files.clone();
         cx.start.clone_from(&app.start);
+        cx.theme.clone_from(&app.theme);
         cx.load_started = app.started;
         cx.own = app.own_sessions.clone();
         #[cfg(feature = "dev")]
@@ -275,11 +280,17 @@ impl Context {
             window,
             input: Input::default(),
             cursor_grabbed: false,
+            bindings: crate::actions::PlayerBindings::default(),
+            devices: crate::input_device::Devices::default(),
+            rumbles: crate::rumble::Rumbles::default(),
+            pointers: crate::pointer::Pointers::default(),
             max_fps: None,
+            front: crate::front_end::Front::default(),
             vsync: false,
             clear_color: [0.02, 0.02, 0.02, 1.0],
             antialiasing: None,
             render_scale: 1.0,
+            display: Default::default(),
             viewpoint: None,
             origin: DVec3::ZERO,
             seen: None,
@@ -336,6 +347,7 @@ impl Context {
             root: None,
             files: Files::default(),
             start: None,
+            theme: None,
             state: None,
             assets,
             loaded: Loaded::default(),
@@ -359,6 +371,7 @@ impl Context {
             served: false,
             client: false,
             took_world: false,
+            unsure: Vec::new(),
             told_unsaved: false,
             scene_seen: 0,
             refused_seen: 0,
@@ -400,6 +413,12 @@ impl Context {
         self.player
     }
 
+    /// Whether the run plays in a session whose world another run has: a server's client, or a
+    /// lockstep joiner. Such a run opens no scene.
+    pub(crate) fn guest(&self) -> bool {
+        self.client || self.networked && self.player.is_some_and(|player| player > 0)
+    }
+
     /// Whether the run takes part in a networked session.
     ///
     /// That's a lockstep host (`--host`) or joiner (`--join`), or a server (`--serve`) or client
@@ -412,6 +431,12 @@ impl Context {
     /// back.
     pub fn networked(&self) -> bool {
         self.networked
+    }
+
+    /// Has the run be in a session or not, for tests of what only looks different in one.
+    #[cfg(test)]
+    pub(crate) fn set_networked(&mut self, networked: bool) {
+        self.networked = networked;
     }
 
     /// Hosts a lockstep session through the run's relay from the next frame.
@@ -602,6 +627,39 @@ impl Context {
         })
     }
 
+    /// What an earlier run [kept](Self::keep_text) as file `name`, as `read` reads its text.
+    ///
+    /// `None` if none did. Also `None` if it can't be read, warning `engine.state` that `what`
+    /// can't be, and that `instead` holds.
+    pub(crate) fn kept<T>(
+        &self,
+        name: &str,
+        [what, instead]: [&str; 2],
+        read: impl FnOnce(&str) -> std::result::Result<T, String>,
+    ) -> Option<T> {
+        let kept = self.read_state(name).and_then(|bytes| {
+            let Some(bytes) = bytes else {
+                return Ok(None);
+            };
+            let text = str::from_utf8(&bytes).map_err(|error| error.to_string());
+            text.and_then(read).map(Some).map_err(|why| {
+                let message = format!("can't read {what} kept in {name}: {why}");
+                Error::new("engine.state", message)
+            })
+        });
+        kept.unwrap_or_else(|error| {
+            warn!(code = error.code(), "{error:#}; {instead}");
+            None
+        })
+    }
+
+    /// Keeps `text` as file `name` for later runs, warning `engine.state` if it can't.
+    pub(crate) fn keep_text(&self, name: &str, text: &str) {
+        if let Err(error) = self.save_state(name, text.as_bytes()) {
+            warn!(code = error.code(), "{error:#}");
+        }
+    }
+
     /// Keeps the user's state in `dir` instead of the OS's directory, for a test's context.
     #[cfg(test)]
     pub(crate) fn keep_state_in(&mut self, dir: PathBuf) {
@@ -621,7 +679,19 @@ impl Context {
     }
 
     /// What's held down and where the cursor is, for layers that poll rather than follow events.
+    ///
+    /// While the [front end](crate::FrontEnd)'s menus take the player's input, nothing is held and
+    /// the cursor is nowhere.
     pub fn input(&self) -> &Input {
+        static NONE: LazyLock<Input> = LazyLock::new(Input::default);
+        match self.front.takes_input {
+            true => &NONE,
+            false => &self.input,
+        }
+    }
+
+    /// What's held down and where the cursor is, whoever takes the input.
+    pub(crate) fn raw_input(&self) -> &Input {
         &self.input
     }
 
@@ -632,9 +702,10 @@ impl Context {
     }
 
     /// Whether layers want the cursor grabbed ([`set_cursor_grabbed`](Self::set_cursor_grabbed)),
-    /// whether or not it's grabbed now.
+    /// whether or not it's grabbed now. False while the [front end](crate::FrontEnd)'s menus show,
+    /// which need the pointer.
     pub fn cursor_grabbed(&self) -> bool {
-        self.cursor_grabbed
+        self.cursor_grabbed && !self.front.takes_input
     }
 
     /// Grabs the cursor or lets it go.
@@ -736,6 +807,54 @@ impl Context {
     #[cfg(feature = "dev")]
     pub fn set_game_render_scale(&mut self, scale: Option<f32>) {
         self.dev.game_render_scale = scale;
+    }
+
+    /// Whether the world holds still: frames go on, but no tick runs ([`hold_world`]).
+    ///
+    /// [`hold_world`]: Self::hold_world
+    pub fn world_held(&self) -> bool {
+        self.front.held && !self.networked
+    }
+
+    /// Holds the world still from the next frame, as behind a pause menu, or lets it go on.
+    ///
+    /// No tick runs meanwhile, so nothing in the simulation knows of it: a recording, a replay and
+    /// the world's hash go as if the time hadn't passed. The world's sounds hold where they are and
+    /// go on with it, and none starts meanwhile. Music and the interface's sounds play on. Rumbles
+    /// stop ([`rumble`](Self::rumble)). Layers still get events and updates, and what they queue
+    /// waits for the next tick. A run in a session never holds, because its other players play on.
+    /// The engine's [`FrontEnd`](crate::FrontEnd) holds it while its pause menu shows, so a game
+    /// with one needn't.
+    pub fn hold_world(&mut self, held: bool) {
+        self.front.held = held;
+    }
+
+    /// Whether the [front end](crate::FrontEnd)'s menus show over the game: its title, its menus,
+    /// its pause, or the dark that a level loads in.
+    ///
+    /// A game draws its own HUD and screens only while they don't, because the menus are there
+    /// instead. Its world plays on behind the title and the menus, and holds behind the pause.
+    pub fn in_menus(&self) -> bool {
+        self.front.takes_input
+    }
+
+    /// Whether the run opens its game's [front end](crate::FrontEnd), so that Escape pauses.
+    pub(crate) fn has_menus(&self) -> bool {
+        self.front.opens != Opens::Asleep
+    }
+
+    /// Says whether leaving the level now would lose something the player did.
+    ///
+    /// The [front end](crate::FrontEnd) then asks before its pause menu restarts or leaves, and
+    /// before the window closes. A game says so as it's played, and takes it back as it saves. A
+    /// scene the front end opens starts with nothing to lose.
+    pub fn set_unsaved(&mut self, unsaved: bool) {
+        self.front.unsaved = unsaved;
+    }
+
+    /// What [`set_unsaved`](Self::set_unsaved) said.
+    pub(crate) fn unsaved(&self) -> bool {
+        self.front.unsaved
     }
 
     /// Ends the run before its next frame, for a game's Quit.

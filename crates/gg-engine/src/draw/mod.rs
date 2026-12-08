@@ -85,6 +85,9 @@ pub(crate) struct Scratch {
     cut: Vec<(Mat4, Sprite, u64)>,
     /// The textures sand grids draw with.
     pub(crate) sand: SandTextures,
+    /// Whether the world's texts don't draw
+    /// ([`Context::set_texts_shown`](crate::Context::set_texts_shown)).
+    pub(crate) hides_texts: bool,
     /// Root sprites by the chunk they stand in, and their quads as last drawn.
     pub(crate) chunks: Chunks,
     /// The map zoomed-out views draw indexed sprites as.
@@ -197,8 +200,8 @@ struct Group {
 ///   the tick left it. At 1, it draws where the tick left it.
 /// - Each draw's ID is its entity's ID. Picks read that ID back.
 /// - A sprite's, circle's or text's color, or a model mesh's base color, multiplies by its
-///   entity's [`Tint`]. A model mesh's emission adds its entity's [`Emissive`]. A child's tint and emissive
-///   are as `placed` has them; a root's are its own. Particles take neither.
+///   entity's [`Tint`]. A model mesh's emission adds its entity's [`Emissive`]. A child's tint and
+///   emissive are as `placed` has them; a root's are its own. Particles take neither.
 /// - A child draws where its ancestors carry it, as `placed` has it, ordered by where the tick
 ///   left it. Roots are the rows of tables without a [`Parent`], and draw by their transforms.
 ///   Roots drawing between ticks blend first, in table order, in runs of rows the job system's
@@ -220,8 +223,8 @@ struct Group {
 ///
 /// Each depth's rows stay sorted by ID in `scratch` while no entity's row and no depth changes. A
 /// frame that changes them re-sorts every row of a shared depth, O(n log n). The swarm's 100,000
-/// sprites at one z are such a case. Every frame then draws in that order, reading tables' rows out of order.
-/// A radix sort, or tables kept in ID order, waits for a game whose frames need the time.
+/// sprites at one z are such a case. Every frame then draws in that order, reading tables' rows out
+/// of order. A radix sort, or tables kept in ID order, waits for a game whose frames need the time.
 ///
 /// [`OpaqueMeshes`]: crate::opaque::OpaqueMeshes
 #[expect(
@@ -244,14 +247,15 @@ pub(crate) fn draw_world(
     let _zone = gg_core::zone!();
     draws.draw_scene();
     scratch.facing = facing;
-    scratch.emitters.begin(origin);
+    scratch.emitters.begin(origin, world.scene_changes());
     let clock = Clock::new(ticks, alpha);
     scratch.segments.clear();
     scratch.blends.clear();
     scratch.blends.resize(world.tables().len(), None);
     scratch.tile_worlds.begin();
     if let Some(drawn_transforms) = DrawnTransforms::new(world, past, placed, alpha, origin) {
-        let columns = Columns::of(world);
+        let mut columns = Columns::of(world);
+        columns.text = columns.text.filter(|_| !scratch.hides_texts);
         scratch.cull(&drawn_transforms, columns);
         scratch.find(&drawn_transforms, columns, shaders);
         scratch.shifts.find(&drawn_transforms, view);
@@ -1061,7 +1065,8 @@ fn standing_on<'w>(
         sprite.color *= placed.shade(world, child).tint;
         let id = world.id(child)?.get();
         let peeks = world.get::<Peeks>(child).is_some();
-        // A baked sheet's cell stands by its pivot, lit by the sheet's maps unless it names its own.
+        // A baked sheet's cell stands by its pivot, lit by the sheet's maps unless it names its
+        // own.
         let described = sprite
             .texture
             .and_then(|texture| world.assets().sheet(texture));
@@ -1486,7 +1491,8 @@ const AT_HAND: usize = 16;
 /// The columns for segment `index`: those `at` keeps for it, else what `find` gives, kept in the
 /// index's slot.
 // Asked to be inlined because it's called for each item drawn. Left to LLVM, inlining depends on
-// how the crate splits into codegen units, and a frame of the swarm's 100,000 sprites shows the calls.
+// how the crate splits into codegen units, and a frame of the swarm's 100,000 sprites shows the
+// calls.
 #[inline]
 fn found<T: Copy>(
     at: &mut [Option<(u32, T)>; AT_HAND],
@@ -1551,6 +1557,7 @@ mod tests {
             last_listed,
             culled: _,
             mapped: _,
+            hides_texts: _,
         } = scratch;
         [
             (segments.as_ptr().addr(), segments.capacity()),
@@ -2243,8 +2250,8 @@ mod tests {
         assert_eq!(draws, want);
     }
 
-    /// A sprite with a flipbook draws its cell before any tick has set its `rect`, flipped where its
-    /// `rect` is. The world keeps the `rect` it had.
+    /// A sprite with a flipbook draws its cell before any tick has set its `rect`, flipped where
+    /// its `rect` is. The world keeps the `rect` it had.
     #[test]
     fn sprites_draw_their_flipbooks_cell_untouched_by_ticks() {
         let flipbook = Flipbook {
@@ -2656,6 +2663,36 @@ mod tests {
         assert_eq!(draws, want);
     }
 
+    /// Hidden texts draw nothing, and what else their entities have draws on.
+    #[test]
+    fn hidden_texts_draw_nothing() {
+        let text = || Text {
+            text: "Hi".to_owned(),
+            ..Text::default()
+        };
+        let drawn = |texts: bool, hides_texts: bool| {
+            let mut world = World::seeded(1);
+            let both = world.spawn((at_x(2.0, 0.5), Circle::default()));
+            if texts {
+                world.insert(both, text()).expect("alive");
+                world.spawn((at_x(1.0, 0.2), text()));
+            }
+            let scratch = &mut Scratch {
+                hides_texts,
+                ..Scratch::default()
+            };
+            between_ticks(
+                &world,
+                &mut Past::default(),
+                1.0,
+                scratch,
+                &mut Shaders::default(),
+            )
+        };
+        assert_eq!(drawn(true, true), drawn(false, false));
+        assert_ne!(drawn(true, false), drawn(false, false));
+    }
+
     fn at_x(x: f32, z: f32) -> Transform {
         Transform {
             translation: Vec3::new(x, 0.0, z).as_dvec3(),
@@ -2689,8 +2726,9 @@ mod tests {
         draws
     }
 
-    /// Roots blended in runs on the job system's threads draw bit for bit like each row's own blend.
-    /// This holds on four threads and outside a pool, for 5,000 movers, not a whole number of runs.
+    /// Roots blended in runs on the job system's threads draw bit for bit like each row's own
+    /// blend. This holds on four threads and outside a pool, for 5,000 movers, not a whole number
+    /// of runs.
     #[test]
     fn blending_on_threads_draws_each_row_its_own_way() {
         let mut world = World::default();

@@ -305,6 +305,10 @@ impl<T: Reflect> Reflect for Option<T> {
         }
     }
 
+    fn option_value(&self) -> Option<&dyn Reflect> {
+        self.as_ref().map(|value| value as &dyn Reflect)
+    }
+
     fn entities_mut(&mut self, each: &mut dyn FnMut(&mut Entity)) {
         if let Some(value) = self {
             value.entities_mut(each);

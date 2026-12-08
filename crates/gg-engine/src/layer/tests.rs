@@ -337,7 +337,7 @@ fn a_folder_s_uis_and_sounds_are_added_by_their_names_within_it() {
     let (ui, sounds) = (scratch.0.join("ui"), scratch.0.join("sounds"));
     std::fs::create_dir_all(ui.join("menus")).expect("a directory");
     std::fs::create_dir_all(sounds.join("hits")).expect("a directory");
-    let file = r#"(nodes: [Text(name: "score", text: "0")])"#;
+    let file = r#"text score "0""#;
     for name in ["hud.ui", "menus/pause.UI", "a.ui"] {
         std::fs::write(ui.join(name), file).expect("written");
     }
@@ -379,19 +379,13 @@ fn a_game_ui_takes_the_mouse_over_what_it_draws_from_the_layers_below() {
     let scratch = crate::dirs::tests::Scratch::new("ui-takes-the-mouse");
     std::fs::create_dir_all(&scratch.0).expect("a directory");
     let path = scratch.0.join("menu.ui");
-    // A button in the view's middle, a list at its top left, a text at its top right, in canvas
+    // A button in the view's middle, a scroll at its top left, a text at its top right, in canvas
     // units of a 1,920 by 1,080 view.
-    let file = r#"(nodes: [
-            Button(name: "play", width: Fixed(400.0), height: Fixed(80.0)),
-            List(
-                name: "scores",
-                anchor: (Start, Start),
-                width: Fixed(300.0),
-                height: Fixed(200.0),
-                children: [Text(name: "score", text: "120")],
-            ),
-            Text(name: "title", anchor: (End, Start), text: "TITLE"),
-        ])"#;
+    let file = r#"
+        button play { width: 400; height: 80 }
+        scroll scores { anchor: start start; width: 300; height: 200; text score "120" }
+        text title "TITLE" { anchor: end start }
+    "#;
     std::fs::write(&path, file).expect("written");
     let mut cx = Context::seeded(1);
     let ui = cx.add_ui("menu", &path).expect("added");
@@ -434,9 +428,12 @@ fn a_game_ui_takes_the_mouse_over_what_it_draws_from_the_layers_below() {
     calls.borrow_mut().clear();
 
     at(&mut cx, &mut stack, 100.0, 100.0);
-    assert!(ui.pointer_over(&mut cx) && cx.pointer_over_ui(), "the list");
+    assert!(
+        ui.pointer_over(&mut cx) && cx.pointer_over_ui(),
+        "the scroll"
+    );
     let _ = stack.event(&mut cx, &wheel);
-    assert!(!reached(), "the wheel over a list reaches the world");
+    assert!(!reached(), "the wheel over a scroll reaches the world");
 
     for (x, y, what) in [(960.0, 100.0, "nothing"), (1850.0, 20.0, "a text")] {
         at(&mut cx, &mut stack, x, y);
@@ -1339,6 +1336,28 @@ fn a_world_put_in_the_contexts_place_shares_its_assets() {
     );
 }
 
+/// A texture that a frame adds for itself, such as sand's, has no name. What a scene loads after it
+/// is named all the same.
+#[test]
+fn a_texture_a_frame_added_keeps_no_scene_from_loading() {
+    let dir = crate::dirs::tests::Scratch::new("layer-frames-texture");
+    let png =
+        crate::image::tests::png(png::ColorType::Rgba, png::BitDepth::Eight, 1, &[9; 4], None);
+    std::fs::create_dir_all(&dir.0).expect("a directory");
+    std::fs::write(dir.0.join("a.png"), &png).expect("a PNG");
+    let mut cx = Context::seeded(1).root(&dir.0);
+    let own = cx
+        .textures
+        .add_written("sand", [1, 1], &[0; 4])
+        .expect("room");
+    let added = cx.add_texture("a", "a.png").expect("a texture");
+    let assets = cx.world().assets();
+    assert_eq!(
+        (assets.path(own), assets.path(added)),
+        (None, Some("a.png"))
+    );
+}
+
 #[test]
 fn layers_change_the_world_as_they_attach_and_detach_and_at_their_ticks() {
     let mut stack = Stack::default();
@@ -1588,6 +1607,7 @@ fn layers_draw_ui_unless_theirs_is_the_default() {
 /// - A baked sheet's cooked description, and the maps it names.
 #[test]
 fn a_run_loads_from_its_package_with_no_file_on_the_disk() {
+    use crate::image::Compressed;
     use crate::image::tests::ktx2;
     use crate::package::{Kind, Package, Writer};
 
@@ -1595,7 +1615,7 @@ fn a_run_loads_from_its_package_with_no_file_on_the_disk() {
     // The root is never made, so whatever loads, loads from the package.
     let root = dir.0.join("game");
     // A block of BC7, in KTX2.
-    let block = |size| ktx2(ktx2::Format::BC7_SRGB_BLOCK, size, &[vec![0; 16]], true);
+    let block = |size| ktx2(Compressed::Bc7Srgb.vulkan(), size, &[vec![0; 16]], true);
     // The glTF tests' model, cooked. Each primitive's triangles appear twice (the second level),
     // and each image is a block.
     let glb = crate::gltf::tests::model();
@@ -1625,7 +1645,7 @@ fn a_run_loads_from_its_package_with_no_file_on_the_disk() {
     let images: Vec<_> = (model.images.iter().enumerate())
         .map(|(i, image)| {
             let holds = crate::model::texels(&model.primitives, i);
-            let format = crate::image::Compressed::of(holds).ktx2();
+            let format = Compressed::of(holds).vulkan();
             let size = image.size.map(|side| side.min(4));
             ktx2(format, size, &[vec![0; 16]], true)
         })
@@ -2173,6 +2193,7 @@ fn an_unknown_id_the_fetch_list_gives_names_what_fetches_it() {
         assets: "content".to_owned(),
         scenes: vec!["content/scenes".to_owned()],
         start: "content/scenes/main.ron".to_owned(),
+        theme: None,
         relay: None,
         icon: None,
         textures: Vec::new(),
@@ -2554,42 +2575,37 @@ fn a_scene_names_a_prefab_by_its_id_whose_instances_reload_as_it_changes() {
 /// A UI added by its file's asset ID is named by that ID and loads the texture it names.
 ///
 /// - The UI's image fits the texture's size.
-/// - Its layer sets text by node name, and moves focus by key. Setting text is refused for an
-///   unknown node or one saying nothing.
 /// - A second add shares the file, yet is a UI of its own.
-/// - Edited, the file reads again and each UI takes its nodes. Text that code set stays, and focus
+/// - Edited, the file reads again and each UI takes its nodes. What code set stays, and the focus
 ///   stays by name.
-/// - An edit naming a texture that doesn't load warns with its code and leaves the UIs as they
-///   were.
+/// - An edit that doesn't read warns with its code and leaves the UIs as they were.
 /// - Renamed with its ID file, the file is found by ID at the new path, which each UI lists. A
-///   third add by that path shares it.
+///   third add by that path shares it, and it reads again as it's edited there.
 /// - A new file at the old path is its own.
 #[cfg(feature = "dev")]
 #[test]
 fn a_ui_added_by_its_id_reloads_as_its_file_changes() {
     use gg_api::asset::Meta;
 
-    use crate::{Key, UiEvent};
+    use crate::{GameUi, Key, UiEvent};
 
     let logged = crate::testing::logged();
     let scratch = crate::dirs::tests::Scratch::new("ui-by-id");
     let root = scratch.0.join("game");
     std::fs::create_dir_all(root.join("ui")).expect("a directory");
     // A menu focused on `play` as added: a logo, a button of each name, a score.
-    let menu = |texture: &str, buttons: &[&str]| {
+    let menu = |buttons: &[&str]| {
         let buttons: String = (buttons.iter())
-            .map(|name| format!("    Button(name: \"{name}\"),\n"))
+            .map(|name| format!("    button {name}\n"))
             .collect();
         format!(
-            "(focus: \"play\", nodes: [Column(children: [\n    Image(name: \"logo\", \
-                 texture: \"{texture}\"),\n{buttons}    Text(name: \"score\", text: \"0\"),\n])])\n"
+            "data {{ score: 0 }}\nfocus: play\ncolumn {{\n    image logo {{ source: \
+             \"ui/logo.png\" }}\n{buttons}    text score \"{{score}}\"\n}}\n"
         )
     };
     let logo = "ui/logo.png";
-    written_long_ago(
-        &root.join("ui/menu.ui"),
-        menu(logo, &["options", "play"]).as_bytes(),
-    );
+    let path = root.join("ui/menu.ui");
+    written_long_ago(&path, menu(&["options", "play"]).as_bytes());
     let id = "6b7c8d9e0fa1b2c3";
     let meta = Meta::new(id.parse().expect("an ID"));
     written_long_ago(&root.join("ui/menu.ui.meta"), meta.text().as_bytes());
@@ -2600,38 +2616,46 @@ fn a_ui_added_by_its_id_reloads_as_its_file_changes() {
     let mut cx = Context::seeded(0).root(root.clone());
     cx.dev.hot_reload = Some(HotReload::start().expect("the thread"));
     let ui = cx.add_ui("menu", id).expect("added by its ID");
+    ui.draw(&mut cx);
     assert!(cx.assets.texture(logo).is_some(), "what it names");
     let listed = cx.ui_list();
-    let (asset, path) = (&*listed.uis[0].asset, &*listed.uis[0].path);
-    assert_eq!((asset, path), (id, "ui/menu.ui"));
-    assert_eq!(
-        listed.uis[0].nodes[1].rect[2..],
-        [2.0, 1.0],
-        "its texture's size"
-    );
-    ui.set_text_fmt(&mut cx, "score", 120).expect("a text");
-    let refused = |set: Result<()>| set.expect_err("refused").code();
-    assert_eq!(refused(ui.set_text(&mut cx, "scores", "1")), "ui.no_node");
-    assert_eq!(refused(ui.set_text(&mut cx, "logo", "1")), "ui.wrong_kind");
+    let (asset, at) = (&*listed.uis[0].asset, &*listed.uis[0].path);
+    assert_eq!((asset, at), (id, "ui/menu.ui"));
+    let size = ui.rect(&mut cx, "logo").expect("it shows").size;
+    assert_eq!(size.to_array(), [2.0, 1.0], "its texture's size");
+    ui.set(&mut cx, "score", 120);
     assert_eq!(ui.focused(&mut cx).as_deref(), Some("play"), "the file's");
     let up = ui.event(&mut cx, &Event::key(Key::ArrowUp, true, false));
     assert_eq!(up, Some(UiEvent::Focused("options".into())));
-    let again = cx.add_ui("again", root.join("ui/menu.ui")).expect("added");
+    let again = cx.add_ui("again", &path).expect("added");
     assert_eq!(cx.uis.files(), 1, "the file read once");
+    again.draw(&mut cx);
     assert_eq!(again.focused(&mut cx).as_deref(), Some("play"), "its own");
 
-    // Whether UI `at` has a node named `name`.
-    let named = |cx: &mut Context, at: usize, name: &str| {
-        let listed = cx.ui_list();
-        let nodes = &listed.uis[at].nodes;
-        nodes.iter().any(|node| node.name.as_deref() == Some(name))
+    // Whether `ui` has a node named `name`, once it's drawn.
+    let has = |cx: &mut Context, ui: GameUi, name: &str| {
+        ui.draw(cx);
+        ui.rect(cx, name).is_some()
     };
-    let path = root.join("ui/menu.ui");
-    std::fs::write(&path, menu(logo, &["play", "options", "settings"])).expect("an edit");
-    let took = |cx: &mut Context| named(cx, 0, "settings");
+    let score = |cx: &mut Context, ui: GameUi| {
+        ui.draw(cx);
+        cx.uis.paint_text().to_owned()
+    };
+    let _ = logged.codes.try_iter().count();
+    std::fs::write(&path, menu(&["play", "options", "settings"])).expect("an edit");
+    let took = |cx: &mut Context| has(cx, ui, "settings");
     reloaded_until(&mut cx, false, "the UI takes its nodes", took);
+    let reloaded = |code: String| code == gg_api::events::UI_RELOADED;
+    assert_eq!(
+        logged
+            .codes
+            .try_iter()
+            .filter(|c| reloaded(c.clone()))
+            .count(),
+        1
+    );
     assert!(
-        named(&mut cx, 1, "settings"),
+        has(&mut cx, again, "settings"),
         "the second UI takes them too"
     );
     // Focus stays on `options`, though the file focuses `play` and `options` has moved.
@@ -2641,28 +2665,17 @@ fn a_ui_added_by_its_id_reloads_as_its_file_changes() {
         "by its name"
     );
     assert_eq!(again.focused(&mut cx).as_deref(), Some("play"));
-    let listed = cx.ui_list();
-    let text = |at: usize, name: &str| {
-        let nodes = listed.uis[at].nodes.iter();
-        let found = nodes
-            .clone()
-            .find(|node| node.name.as_deref() == Some(name));
-        found.and_then(|node| node.text.clone())
-    };
-    assert_eq!(text(0, "score").as_deref(), Some("120"), "what code set");
-    assert_eq!(text(1, "score").as_deref(), Some("0"));
+    assert_eq!(score(&mut cx, ui), "120", "what code set");
+    assert_eq!(score(&mut cx, again), "0");
 
-    let _ = logged.codes.try_iter().count();
-    let missing = menu("ui/none.png", &["play", "quit"]);
-    std::fs::write(&path, missing).expect("an edit");
+    std::fs::write(&path, menu(&["play", "quit {"])).expect("an edit");
     let warned = |_: &mut Context| {
         let mut codes = logged.codes.try_iter();
-        codes.any(|code| code == "asset.no_texture")
+        codes.any(|code| code == "ui.syntax")
     };
-    let what = "an edit naming what doesn't load warns";
-    reloaded_until(&mut cx, false, what, warned);
+    reloaded_until(&mut cx, false, "an edit that doesn't read warns", warned);
     assert!(
-        named(&mut cx, 0, "settings") && !named(&mut cx, 0, "quit"),
+        has(&mut cx, ui, "settings") && !has(&mut cx, ui, "quit"),
         "as it was"
     );
 
@@ -2674,18 +2687,110 @@ fn a_ui_added_by_its_id_reloads_as_its_file_changes() {
     let listed = cx.ui_list();
     let paths: Vec<&str> = listed.uis.iter().map(|ui| &*ui.path).collect();
     assert_eq!(paths, ["ui/main.ui"; 2]);
-    cx.add_ui("third", &renamed).expect("added by its new path");
+    let third = cx.add_ui("third", &renamed).expect("added by its new path");
     cx.add_ui("fourth", id).expect("added by its ID");
     assert_eq!(cx.uis.files(), 1, "the file read once still");
-    std::fs::write(&renamed, menu(logo, &["play", "quit"])).expect("an edit");
-    let quit = |cx: &mut Context| named(cx, 2, "quit") && named(cx, 0, "quit");
+    std::fs::write(&renamed, menu(&["play", "quit"])).expect("an edit");
+    let quit = |cx: &mut Context| has(cx, third, "quit") && has(cx, ui, "quit");
     let what = "the file renamed reads again as it's edited";
     reloaded_until(&mut cx, false, what, quit);
-    // A new file at the old path, without an ID file, is a file of its own.
-    std::fs::write(&path, menu(logo, &["play", "new"])).expect("a new file");
-    cx.add_ui("fifth", &path).expect("added");
+    // A new file at the old path, without an ID file, is a file of its own, there and as it's
+    // edited.
+    std::fs::write(&path, menu(&["play", "new"])).expect("a new file");
+    let fifth = cx.add_ui("fifth", &path).expect("added");
     assert_eq!(cx.uis.files(), 2, "a file of its own");
-    assert!(named(&mut cx, 4, "new") && !named(&mut cx, 0, "new"));
+    assert!(has(&mut cx, fifth, "new") && !has(&mut cx, ui, "new"));
+    std::fs::write(&path, menu(&["play", "newer"])).expect("an edit");
+    let newer = |cx: &mut Context| has(cx, fifth, "newer");
+    reloaded_until(&mut cx, false, "the new file reads again", newer);
+    assert!(!has(&mut cx, ui, "newer"));
+}
+
+/// A saved file that another uses, a saved theme, and a game's file that comes to replace one of
+/// the engine's each reach the UIs as they run, with their focus kept.
+///
+/// What's refused warns with its place, and a save of the file it's about mends it: one that isn't
+/// there yet, or a theme that lacks a token.
+#[cfg(feature = "dev")]
+#[test]
+fn a_saved_used_file_and_a_saved_theme_reach_the_uis() {
+    use crate::{Event, Key};
+
+    let logged = crate::testing::logged();
+    let scratch = crate::dirs::tests::Scratch::new("ui-used-theme");
+    let root = scratch.0.clone();
+    std::fs::create_dir_all(root.join("ui")).expect("a directory");
+    let write = |path: &str, text: &str| {
+        std::fs::create_dir_all(root.join(path).parent().expect("a folder")).expect("made");
+        std::fs::write(root.join(path), text).expect("written");
+    };
+    let row = |label: &str| format!("component Row() {{ text \"{label}\" }}");
+    for (path, text) in [
+        ("ui/common.ui", row("OLD")),
+        ("ui/night.theme", "type.body: 20".to_owned()),
+        (
+            "ui/menu.ui",
+            "use \"ui/common.ui\"\ncolumn { Row; button a \"A\"; button b \"B\" }".to_owned(),
+        ),
+    ] {
+        write(path, &text);
+    }
+    let mut cx = Context::seeded(0).root(root.clone());
+    cx.theme = Some("ui/night.theme".to_owned());
+    cx.dev.hot_reload = Some(HotReload::start().expect("the thread"));
+    let menu = cx.add_ui("menu", "ui/menu.ui").expect("added");
+    let built_in = "text \"OURS\"";
+    let screen = (cx.add_ui_embedded("screen", "ui/front_end/test_only.ui", built_in))
+        .expect("added, though no such file is there");
+    menu.draw(&mut cx);
+    for _ in 0..2 {
+        menu.event(&mut cx, &Event::key(Key::ArrowDown, true, false));
+    }
+    assert_eq!(menu.focused(&mut cx).as_deref(), Some("b"));
+    let says = |cx: &mut Context, ui: crate::GameUi, text: &str| {
+        ui.draw(cx);
+        cx.uis.paint_text().contains(text)
+    };
+    let high = |cx: &mut Context| {
+        // A button's text eases to its new size.
+        cx.uis.start_frame(Duration::from_millis(100));
+        menu.draw(cx);
+        menu.rect(cx, "a").expect("it shows").size.y
+    };
+
+    write("ui/common.ui", &row("NEW"));
+    let what = "the used file reaches the UI";
+    reloaded_until(&mut cx, false, what, |cx| says(cx, menu, "NEW"));
+    let before = high(&mut cx);
+    write("ui/night.theme", "type.body: 60");
+    let what = "the theme reaches the UI";
+    reloaded_until(&mut cx, false, what, |cx| high(cx) > before);
+    write("ui/front_end/test_only.ui", "text \"THEIRS\"");
+    let what = "the game's file replaces the one built in";
+    reloaded_until(&mut cx, false, what, |cx| says(cx, screen, "THEIRS"));
+    assert_eq!(menu.focused(&mut cx).as_deref(), Some("b"), "kept");
+
+    // A token that the theme doesn't have, then does.
+    let warned = |code: &'static str| {
+        let codes = &logged.codes;
+        move |_: &mut Context| codes.try_iter().any(|logged| logged == code)
+    };
+    let hot = "component Row() { text \"HOT\" { text.color: $color.hot } }";
+    write("ui/common.ui", hot);
+    reloaded_until(&mut cx, false, "no such token", warned("ui.no_token"));
+    assert!(says(&mut cx, menu, "NEW"), "as it was");
+    write("ui/night.theme", "type.body: 60\ncolor.hot: #ff0000");
+    let what = "the theme mends the file";
+    reloaded_until(&mut cx, false, what, |cx| says(cx, menu, "HOT"));
+    // A file that isn't there, then is.
+    let more = "use \"ui/more.ui\"\nuse \"ui/common.ui\"\ncolumn { Row; More; button b \"B\" }";
+    write("ui/menu.ui", more);
+    reloaded_until(&mut cx, false, "no such file", warned("ui.no_file"));
+    assert!(says(&mut cx, menu, "HOT"), "as it was");
+    write("ui/more.ui", "component More() { text \"MORE\" }");
+    let what = "the file that came mends what uses it";
+    reloaded_until(&mut cx, false, what, |cx| says(cx, menu, "MORE"));
+    assert_eq!(menu.focused(&mut cx).as_deref(), Some("b"), "kept");
 }
 
 /// A UI lays out again when a font it writes in bakes again.
@@ -2706,19 +2811,14 @@ fn a_ui_lays_out_again_as_its_font_or_texture_reloads() {
         |width| crate::image::tests::png(color, depth, width, &vec![255; 4 * width as usize], None);
     let logo = root.join("ui/logo.png");
     std::fs::write(&logo, image_of(2)).expect("a texture");
-    let menu = "(nodes: [Column(children: [Image(name: \"logo\", texture: \"ui/logo.png\"), \
-                    Text(name: \"label\", text: \"A WIDE LABEL\", font: \"ui/a.ttf\")])])";
+    let menu = "column { image logo { source: \"ui/logo.png\" }
+        text label \"A WIDE LABEL\" { text.font: \"ui/a.ttf\" } }";
     std::fs::write(root.join("ui/menu.ui"), menu).expect("a UI");
     let mut cx = Context::seeded(0).root(root.clone());
-    cx.add_ui("menu", root.join("ui/menu.ui")).expect("added");
+    let ui = cx.add_ui("menu", "ui/menu.ui").expect("added");
     let size = |cx: &mut Context, name: &str| {
-        let listed = cx.ui_list();
-        let found = listed.uis[0]
-            .nodes
-            .iter()
-            .find(|node| node.name.as_deref() == Some(name));
-        let rect = found.expect("a node").rect;
-        [rect[2], rect[3]]
+        ui.draw(cx);
+        ui.rect(cx, name).expect("it shows").size.to_array()
     };
     assert_eq!(size(&mut cx, "logo"), [2.0, 1.0]);
     let regular = size(&mut cx, "label");
@@ -2831,7 +2931,7 @@ fn a_scene_names_a_texts_font_by_its_id_which_bakes_again_as_it_changes() {
         std::fs::create_dir_all(root.join(dir)).expect("a directory");
     }
     let path = root.join("fonts/title.ttf");
-    written_long_ago(&path, font::INTER);
+    written_long_ago(&path, font::INTER.file);
     let id = "4d5e6f708192a3b4";
     let meta = Meta::new(id.parse().expect("an ID"));
     std::fs::write(root.join("fonts/title.ttf.meta"), meta.text()).expect("its ID file");
@@ -2866,8 +2966,7 @@ fn a_scene_names_a_texts_font_by_its_id_which_bakes_again_as_it_changes() {
         glyphs.next().expect("a W").0.x_axis.x
     };
     let regular = width(&mut cx);
-    let bold = include_bytes!("../../assets/fonts/Inter/Inter-Bold.ttf");
-    std::fs::write(&path, bold).expect("an edit");
+    std::fs::write(&path, font::INTER_BOLD.file).expect("an edit");
     reloaded_until(&mut cx, false, "the font bakes again", |cx| {
         width(cx) != regular
     });
@@ -2894,7 +2993,7 @@ fn text_naming_by_id_what_a_layer_added_notes_nothing_however_the_run_names_it()
     let png = image::tests::png(png::ColorType::Rgba, png::BitDepth::Eight, 1, &[9; 4], None);
     let model = gltf::tests::model();
     let files: [(&str, &[u8], &str); 3] = [
-        ("fonts/title.ttf", font::INTER, "4d5e6f708192a3b4"),
+        ("fonts/title.ttf", font::INTER.file, "4d5e6f708192a3b4"),
         ("textures/tile.png", &png, "1a2b3c4d5e6f7081"),
         ("models/m.glb", &model, "8192a3b4c5d6e7f8"),
     ];
@@ -3008,7 +3107,7 @@ fn loads_log_how_long_they_took() {
     let inter = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/fonts/Inter");
     let font = std::fs::read(inter.join("Inter-Regular.ttf")).expect("the engine's font");
     write("assets/inter.ttf", &font).expect("written");
-    write("assets/menu.ui", b"(nodes: [Button(name: \"play\")])").expect("written");
+    write("assets/menu.ui", b"button play").expect("written");
     let wav = audio::tests::wav(&[0; 480]);
     write("assets/chime.wav", &wav).expect("written");
     write("assets/theme.wav", &wav).expect("written");
@@ -3065,6 +3164,8 @@ fn loads_log_how_long_they_took() {
             "asset.prefab_loaded",
             "asset.font_baked",
             "asset.font_loaded",
+            // The engine's bold, which its styles name.
+            "asset.font_baked",
             "asset.ui_loaded",
             "asset.sound_loaded",
             "asset.music_loaded",
@@ -3660,15 +3761,18 @@ fn layers_know_where_the_view_was_handed_off_while_it_had_an_area() {
     let mut cx = Context::new(None);
     assert_eq!(cx.view(), None);
     let mut frame = render_thread::Extracted::default();
-    let shown = egui::Rect::from_min_max(egui::pos2(10.0, 40.0), egui::pos2(410.0, 340.0));
-    cx.extract(&mut frame, Viewport::from_points(shown, 1.5));
     let view = Viewport {
         origin: [15, 60],
         size: [600, 450],
     };
+    cx.extract(&mut frame, view);
     assert_eq!(cx.view(), Some(view));
     // Like while a tab shows over a dockspace's view, when the dock has the view nowhere.
-    cx.extract(&mut frame, Viewport::from_points(egui::Rect::NOTHING, 1.5));
+    let nowhere = Viewport {
+        origin: [0, 0],
+        size: [0, 0],
+    };
+    cx.extract(&mut frame, nowhere);
     assert_eq!(cx.view(), None);
 }
 

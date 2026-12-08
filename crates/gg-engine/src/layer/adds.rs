@@ -8,7 +8,6 @@ use std::time::Instant;
 use std::time::SystemTime;
 
 use bytemuck::NoUninit;
-use gg_core::math::Vec2;
 use gg_core::{Error, Result};
 #[cfg(feature = "dev")]
 use gg_renderer::Meshes;
@@ -18,10 +17,9 @@ use gg_renderer::{
 use tracing::{debug, info, warn};
 
 use super::{Context, Loading};
-use crate::assets::{self, Asset, Assets};
+use crate::assets::{self, Assets};
 use crate::cells::ModelRead;
 use crate::font::{self, Font};
-use crate::game_ui::{self, GameUi};
 #[cfg(feature = "dev")]
 use crate::hot_reload::Asset as HotAsset;
 use crate::image::{self, Image};
@@ -593,11 +591,11 @@ impl Context {
     ///
     /// The simulation reads nothing that changes. The texture keeps its name and path, which the
     /// world's hash, scenes and snapshots read, and its names still find it. The world's sprites
-    /// keep it, scene text a tick loads finds it, and a world hashes the same no matter when a layer
-    /// removed it. But anything that loads a texture by name or file treats a removed texture as
-    /// none, and loads the file anew as another texture. Its names find that texture from then on.
-    /// Such loaders are a layer's add, a scene the tool API or a scene file loads, a recorded or
-    /// lockstep peer's command or edit, and a restore.
+    /// keep it, scene text a tick loads finds it, and a world hashes the same no matter when a
+    /// layer removed it. But anything that loads a texture by name or file treats a removed texture
+    /// as none, and loads the file anew as another texture. Its names find that texture from then
+    /// on. Such loaders are a layer's add, a scene the tool API or a scene file loads, a recorded
+    /// or lockstep peer's command or edit, and a restore.
     ///
     /// # Panics
     ///
@@ -746,10 +744,10 @@ impl Context {
     ///
     /// [`draw_text`](Self::draw_text) draws text in the font through the handle. Loading bakes the
     /// font's field: a data texture of multi-channel signed distance fields. The field has one for
-    /// each glyph of the characters Windows-1252 prints that the font has, and one for its
-    /// `.notdef`. The `.notdef` draws for characters the font or field lacks, except whitespace
-    /// and control characters. The outlines are the default instance's (a variable font's at its
-    /// axes' defaults). They're unhinted, because the field draws at any size.
+    /// each glyph the font has of the characters Windows-1252 prints and the arrows `←↑→↓`, and one
+    /// for its `.notdef`. The `.notdef` draws for characters the font or field lacks, except
+    /// whitespace and control characters. The outlines are the default instance's (a variable
+    /// font's at its axes' defaults). They're unhinted, because the field draws at any size.
     ///
     /// `name` names the font in errors and its field in GPU captures, as `<name> field`. Frames
     /// stream the field to the GPU, and text draws nothing until it's there. The field grows as
@@ -764,8 +762,8 @@ impl Context {
     /// # Errors
     ///
     /// - `engine.bad_font` if the file can't be read, isn't a regular file, is over 256 MiB, isn't
-    ///   a TrueType or OpenType font with outlines (a bitmap-only font isn't), or has glyphs that
-    ///   don't fit a field of 8,192 texels square, singly or together.
+    ///   a TrueType or OpenType font with outlines (a bitmap-only font isn't), or has glyphs over
+    ///   8,192 texels across at 48 an em, or of over 8,388,608 texels together.
     /// - `renderer.too_many_textures` if the renderer hasn't room for its field.
     pub fn add_font(&mut self, name: &str, path: impl AsRef<Path>) -> Result<Font> {
         // `ping` says the game is loading, so `gg run` gives the load longer than a hang.
@@ -817,6 +815,46 @@ impl Context {
         };
         self.added("font", &named);
         Ok(font)
+    }
+
+    /// Adds the engine's bold font, for its own UI.
+    ///
+    /// Fails with `renderer.too_many_textures` if the renderer hasn't room for its field.
+    pub(crate) fn add_bold(&mut self) -> Result<Font> {
+        use crate::game_ui::BOLD as NAME;
+
+        if let Some(font) = self.assets.font(NAME) {
+            return Ok(font);
+        }
+        let font::Bake {
+            size,
+            pixels,
+            baked,
+        } = font::INTER_BOLD.load();
+        let field = (self.textures).add("Inter Bold field", size, pixels, Texels::Data)?;
+        let font = self.fonts.push(field, Some(baked));
+        self.add_assets(|assets| {
+            assets.add_unnamed(field);
+            assets.add_font(font, NAME.into(), NAME.into());
+        });
+        Ok(font)
+    }
+
+    /// Adds `png`, an image the engine embeds for its own UI, with mip levels, so that it draws
+    /// smooth at any size. Gives the texture and its size in pixels.
+    ///
+    /// Fails with `renderer.too_many_textures` if the renderer hasn't room for it.
+    ///
+    /// # Panics
+    ///
+    /// - If `png` doesn't decode.
+    pub(crate) fn add_embedded(&mut self, name: &str, png: &[u8]) -> Result<(Texture, [u32; 2])> {
+        let decoded = crate::image::decode_rgba8(png.to_vec());
+        let (size, pixels) = decoded.expect("the engine's own images decode");
+        let texels = Texels::Color(Mipmaps::AlphaWeighted);
+        let texture = self.textures.add(name, size, pixels, texels)?;
+        self.add_assets(|assets| assets.add_unnamed(texture));
+        Ok((texture, size))
     }
 
     /// Loads the prefab at `path`, a `.prefab` file holding a scene of one subtree.
@@ -882,137 +920,6 @@ impl Context {
         };
         self.added("prefab", &named);
         Ok(prefab)
-    }
-
-    /// Loads the UI at `path`, a `.ui` file holding a tree of named nodes (ARCHITECTURE.md's
-    /// Events and layers).
-    ///
-    /// `path` may also be an asset ID, as text names a UI: the UI file under the asset root with
-    /// that ID loads. Adds a [`GameUi`] of the file for the layer to drive through the handle. The
-    /// `GameUi` has its own focus and its own values that code sets of its nodes, apart from any
-    /// other UI of the file. The file is read once, by any form of its path. `name` names the UI
-    /// in errors, the log and the tool API's `ui`. The file is named by its asset ID where it has
-    /// one, else by its path, like a texture's.
-    ///
-    /// The fonts and textures its nodes name, by ID or path, load with it, like a scene's. The
-    /// load logs `asset.ui_loaded` with its duration, their loads included. In a development run
-    /// that serves the tool API, the file is read again as it changes:
-    ///
-    /// - every UI of the file takes its nodes;
-    /// - each node keeps what code set of it, by name;
-    /// - the focus stays on the button of its name;
-    /// - the reload logs `UI reloaded`.
-    ///
-    /// A change that doesn't read warns with its code, and the UI stays as it was.
-    ///
-    /// # Errors
-    ///
-    /// - `engine.bad_ui` if the file can't be read, isn't a regular file, is over 16 MiB or isn't
-    ///   UTF-8.
-    /// - `ui.syntax`, `ui.bad_name`, `ui.duplicate_name`, `ui.bad_field`, `ui.unnamed_button`,
-    ///   `ui.bad_value` or `ui.no_node` for a file that isn't a UI's (`game_ui::file::parse`),
-    ///   with the line and column where it's refused.
-    /// - The error of finding an ID's file, such as `asset.unknown_id`, if that fails.
-    /// - `asset.no_font` or `asset.no_texture` for a font or texture it names that doesn't load,
-    ///   saying why.
-    /// - `renderer.too_many_textures` if the renderer hasn't room for the texture that rounded
-    ///   corners are cut from. The first UI adds that texture.
-    pub fn add_ui(&mut self, name: &str, path: impl AsRef<Path>) -> Result<GameUi> {
-        // `ping` says the game is loading, so `gg run` gives the load longer than a hang.
-        #[cfg(feature = "dev")]
-        let _loading = crate::api::loading();
-        let path = path.as_ref();
-        let path = match path.to_str().filter(|given| assets::is_id(given)) {
-            Some(id) => {
-                // A run that follows another loads a UI of its own by its ID, as the run's own
-                // database has it. The UI names no asset of the world's.
-                let at = self.asset_path(id, "UI", true)?;
-                self.named_file(id, &at)?
-            }
-            None => self.resolve_path(path),
-        };
-        if self.uis.disc.is_none() {
-            let (size, pixels) = game_ui::disc();
-            let disc = self
-                .textures
-                .add("UI corners", size, pixels, Mipmaps::AlphaWeighted)?;
-            self.add_assets(|assets| assets.add_unnamed(disc));
-            self.uis.disc = Some(disc);
-        }
-        let file = self.files.file_of(&path);
-        let named = assets::name_of(self.root.as_deref(), &path);
-        let asset = self.texture_name(&named, &path, file.as_deref(), None);
-        let found = match self.uis.file_of(&asset, file.as_deref()) {
-            Some(found) => found,
-            None => {
-                let started = Instant::now();
-                #[cfg(feature = "dev")]
-                let read_at = SystemTime::now();
-                let mut document = game_ui::read(name, &path, &self.files)?;
-                self.load_ui_assets(&mut document)?;
-                info!(
-                    code = "asset.ui_loaded",
-                    ui = &*named,
-                    ms = perf::millis(started.elapsed()),
-                    "UI loaded"
-                );
-                let found = self.uis.add_file(asset.clone(), named, document, file);
-                #[cfg(feature = "dev")]
-                self.watch_ui(found, name, &path, read_at, &asset);
-                found
-            }
-        };
-        Ok(self.uis.add(found, name))
-    }
-
-    /// Loads each font and texture that the nodes of `document`, a UI's, name and that isn't
-    /// loaded yet.
-    ///
-    /// It loads them like [`load_named`](Self::load_named) does for a scene. Gives each node what
-    /// it names. Gives an image its texture's size, where a layer's add or a scene loaded the
-    /// texture from its file.
-    ///
-    /// Fails with `asset.no_font` or `asset.no_texture` for one that doesn't load, saying why.
-    pub(super) fn load_ui_assets(&mut self, document: &mut game_ui::Document) -> Result<()> {
-        let mut names = Vec::new();
-        for node in &document.nodes {
-            names.extend(node.font.iter().map(|font| Asset::Font(font.name.clone())));
-            let textures = node.looks.iter().filter_map(|look| look.texture.as_ref());
-            names.extend(textures.map(|texture| Asset::Texture(texture.name.clone())));
-        }
-        if names.is_empty() {
-            return Ok(());
-        }
-        self.load_named(names, self.follows);
-        for node in &mut document.nodes {
-            if let Some(font) = &mut node.font {
-                let found = self.assets.font(&font.name).ok_or_else(|| {
-                    Error::new("asset.no_font", self.assets.not_found("font", &font.name))
-                })?;
-                font.handle = Some(found);
-            }
-            for texture in node
-                .looks
-                .iter_mut()
-                .filter_map(|look| look.texture.as_mut())
-            {
-                let found = self.assets.live_texture(&texture.name).ok_or_else(|| {
-                    Error::new(
-                        "asset.no_texture",
-                        self.assets.not_found("texture", &texture.name),
-                    )
-                })?;
-                texture.handle = Some(found);
-            }
-            let shown = node.looks[0]
-                .texture
-                .as_ref()
-                .and_then(|texture| texture.handle);
-            let loaded = self.loaded.textures.values();
-            let size = loaded.copied().find(|&(loaded, _)| Some(loaded) == shown);
-            node.natural = size.map(|(_, size)| Vec2::new(size[0] as f32, size[1] as f32));
-        }
-        Ok(())
     }
 
     /// Records that a layer added an asset of `kind`, described by `what`.

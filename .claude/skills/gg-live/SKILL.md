@@ -22,6 +22,21 @@ last. `gg run` then builds once for them all, and a half-done edit never restart
 After each save, `gg wait` waits for the edit to apply. Read its `reloads` and `warnings`: a failed
 build or a script's error is there.
 
+## UI files
+
+- gg-ui's root doc, `crates/gg-ui/src/lib.rs` in the engine, is the reference of `.ui` and `.theme`
+  files.
+- `gg ui check` reads every UI file and theme of the game without running it. It prints each fault
+  with its place and what to write instead. Run it after writing a file that no running game has
+  loaded.
+- A running game takes each save and keeps the UI's state. `gg wait` answers what's wrong with one it
+  can't take.
+- `gg ui` shows each UI's data and nodes: where a node is, what it says and which states hold of it.
+- `gg press NODE` works a button or a widget by name, `row:vsync` in a list, and answers what the
+  game heard. `gg input` types into a text field and moves the focus.
+- A file draws from the defaults of its `data` wherever code sets nothing. So change a default to see
+  a state without playing to it.
+
 ## The world as edited, and the copy that plays
 
 The game plays a copy of the world as edited.

@@ -2834,7 +2834,7 @@ mod tests {
         let dir = Scratch::new("snapshot-font");
         let root = dir.0.clone();
         fs::create_dir_all(root.join("fonts")).expect("a directory");
-        fs::write(root.join("fonts/title.ttf"), crate::font::INTER).expect("a font");
+        fs::write(root.join("fonts/title.ttf"), crate::font::INTER.file).expect("a font");
         let id = "6f708192a3b4c5d6";
         let meta = gg_api::asset::Meta::new(id.parse().expect("an ID"));
         fs::write(root.join("fonts/title.ttf.meta"), meta.text()).expect("its ID file");

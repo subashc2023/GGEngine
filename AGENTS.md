@@ -18,6 +18,8 @@ crates/
   gg-engine/      what games use: main loop, window, input, scene, assets, hot reload, tool API;
                   vendor/luau0-src, Luau's C++ as the engine patches it
   gg-macros/      the derives gg-engine re-exports
+  gg-msdf/        glyphs' distance fields from their outlines, optimized in development builds
+  gg-ui/          a game's UI: the language of `.ui` files and themes, layout, motion, focus
   gg-api/         the tool API's protocol, a game's shared view, manifests, asset ID files
   gg-sha256/      SHA-256 and HMAC-SHA-256, optimized in development builds
   gg-relay/       the relay that sessions behind routers meet through
@@ -53,9 +55,12 @@ A crate's docs are its root `//!` and its items' docs (`cargo doc --no-deps --op
   serves it: [Agents and tools](ARCHITECTURE.md#agents-and-tools) and [the
   server](crates/gg-engine/src/api/server.rs).
 - The flags every app shares: `--help`, from [args.rs](crates/gg-engine/src/args.rs).
-- Scripts and mods: [docs/LUAU.md](docs/LUAU.md). Game UI files (`.ui`): [game_ui's
-  root](crates/gg-engine/src/game_ui/mod.rs). Sound files (`.sound`):
+- Scripts and mods: [docs/LUAU.md](docs/LUAU.md). Sound files (`.sound`):
   [synth.rs](crates/gg-engine/src/audio/synth.rs).
+- A game's UI: the language of `.ui` and `.theme` files, [gg-ui's root](crates/gg-ui/src/lib.rs);
+  its components and styles, [gg.ui](crates/gg-ui/assets/gg.ui); driving one from Rust,
+  [game_ui's root](crates/gg-engine/src/game_ui/mod.rs). Title, menus, settings and pause, the same
+  in every game: [front_end's root](crates/gg-engine/src/front_end/mod.rs).
 - Scene files, prefabs, asset IDs and manifests: [Project state](ARCHITECTURE.md#project-state). A
   scene per feature: [the showcase's scenes](games/showcase/scenes).
 - The simulation: [ECS](ARCHITECTURE.md#ecs), [Networking](ARCHITECTURE.md#networking),
@@ -84,6 +89,7 @@ cargo run -p sandbox -- --record target/run.recording   # a run's seed, commands
 cargo run -p sandbox -- --replay target/run.recording   # no GPU needed: 0 means every hash matched
 cargo run -p sandbox --release --features tracy  # with Tracy zones
 cargo test -p gg-renderer --test gpu -- picks    # the GPU tests whose names contain "picks"
+cargo gg ui check [FILE...]                      # in a game: its UI files and themes, not running
 cargo gg help                                    # every command; `cargo gg help <command>` for one
 cargo gg run sandbox                             # supervised, serving the tool API
 cargo gg run --peers 2 [-- --rollback]           # in games/shards: a host and a joiner

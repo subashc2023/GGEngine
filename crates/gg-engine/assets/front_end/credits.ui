@@ -1,0 +1,58 @@
+// The credits, as a film has them: headings on the left of the middle, names on its right. Code
+// scrolls them up, from under the view until the last lines stand in its middle.
+data {
+    at: 0
+    title: "GAME"
+    game: [
+        { key: 0, first: true, heading: "Made by", name: "One" }
+        { key: 1, first: false, heading: "", name: "Another" }
+    ]
+    engine: [ { key: 0, first: true, heading: "Engine", name: "GGEngine" } ]
+}
+
+style credits.heading {
+    width: fill
+    text.size: $type.small
+    text.case: upper
+    text.tracking: $track.caps
+    text.align: end
+    text.line: 1.6
+    text.color: $color.text.dim
+}
+style credits.name { width: fill; text.line: 1.4 }
+style credits.title { text.font: $font.strong; text.size: $type.title; text.tracking: $track.title }
+style credits.notice { text.align: center; text.color: $color.text.dim }
+
+// Code says where it is in each frame, so it has no motion of its own.
+style credits.view: fade { transition: none }
+
+component Line(first, heading, name) {
+    column { width: fill
+        if first { spacer $space.xl }
+        row { width: fill; padding: 0 $space.xs; gap: $space.l; align: start center
+            text "{heading}" { style: credits.heading; wrap: true }
+            text "{name}" { style: credits.name; wrap: true }
+        }
+    }
+}
+
+stack { style: shade.page }
+scroll view { style: credits.view; anchor: start start; margin: 0 0 0 110     // clear of the footer
+    width: fill; height: fill; fade: 150; at: {at}
+    column all { width: fill; align: center start; padding: $margin.x 0
+        spacer 980
+        text "{title}" { style: credits.title }
+        spacer $space.xl
+        for line in game { Line { ..line } }
+        spacer 260
+        for line in engine { Line { ..line } }
+        spacer 560
+        text "Made with open-source software." { style: credits.notice; text.color: $color.text }
+        spacer $space.s
+        text "Its licenses are in NOTICES.txt, beside the game." {
+            style: credits.notice; wrap: true
+        }
+        spacer 400
+    }
+}
+Footer { back: "Back" }

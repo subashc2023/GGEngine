@@ -1,0 +1,57 @@
+// The pause menu, over the game as it stood. `name` is the level's, if it's one of the game's list.
+data {
+    name: "Caves"
+    group: "Below"
+    session: false          // whether others play on meanwhile
+    lost_pad: false         // whether the gamepad in use is gone
+    controls: empty [ { key: 0, action: "Walk", label: "Walk" } ]
+    entries: [
+        { key: resume, label: "Resume" }
+        { key: restart, label: "Restart" }
+        { key: settings, label: "Settings" }
+        { key: levels, label: "Scenes" }
+        { key: home, label: "Main menu" }
+        { key: quit, label: "Quit" }
+    ]
+}
+focus: entries
+wasd: true
+
+Shade
+column { anchor: start end; margin: $margin.x $margin.y; width: 560; gap: $space.l
+    column title { width: fill; gap: $space.xs
+        if name != "" {
+            text "Paused" { style: hud.label; padding: $space.m 0; text.color: $color.text.dim }
+            text "{name}" { style: title.page; width: fill; wrap: true }
+        } else {
+            text "PAUSED" { style: title.page }
+        }
+        if lost_pad {
+            text "Your controller disconnected. Connect it again, or use another device." {
+                style: prompt.label; padding: $space.m 0; width: fill; wrap: true
+            }
+        }
+        if session {
+            text "The game goes on while you're here." {
+                style: prompt.label; padding: $space.m 0; width: fill; wrap: true
+            }
+        }
+    }
+    Menu entries {
+        for entry in entries { button entry "{entry.label}" { style: menu.item } }
+    }
+}
+
+// What plays the level, for whoever looks it up again.
+if controls.count > 0 {
+    row { style: fade; anchor: end end; margin: 0 0 0 120
+        stack { style: footer.end }
+        column { style: footer; padding: 0 $space.m $margin.x $space.m; gap: $space.s
+            text "Controls" { style: hud.label }
+            for control in controls {
+                ActionRow { action: {control.action}; label: {control.label} }
+            }
+        }
+    }
+}
+Footer { confirm: "Select"; back: "Resume" }

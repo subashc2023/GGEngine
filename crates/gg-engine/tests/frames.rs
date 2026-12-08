@@ -7,8 +7,10 @@
 //! - A turning hierarchy, and wrapping drifters whose ticks despawn and spawn entities.
 //! - Colliders' outlines.
 //! - Text, also on the canvas.
-//! - A UI from its file, laid out again each frame, with input that changes nothing.
-//! - A second UI with a list scrolled and a drop-down open.
+//! - A UI from its file, its data set each frame, with input that changes nothing.
+//! - A second UI of that file with a scroll scrolled and a drop-down open.
+//! - A settings screen of 30 rows, its list written whole each frame and its focus moving through
+//!   it, so its highlight glides, its rows scroll and fade, and its styles' sounds are asked for.
 //! - Particles, and an outline.
 //! - A sand grid that never settles, its texture written where its cells change.
 //! - A tile world, its chunks made where the view sees them.
@@ -16,13 +18,15 @@
 //! A pivot carries a camera round. The camera sees the scene under an environment with every effect
 //! on: temporal antialiasing, bloom, color grading, ambient occlusion, fog, reflections, auto
 //! exposure, depth of field, motion blur, lens, and an atmosphere. The ticks raise the atmosphere's
-//! sun, and its light is prefiltered again each degree. Then the environment switches to SMAA, and
-//! frames are counted again once the switch has settled.
+//! sun, and its light is prefiltered again each degree. The view is blurred, as behind a menu, and
+//! shown by a player's display settings. In a window whose display takes it, that's in HDR. Then
+//! the environment switches to SMAA, and frames are counted again once the switch has settled.
 //!
 //! Last, the view looks straight down without perspective, so it culls sprites by chunk. It sees
 //! part of a still field of sprites, more than one job fills, the drifters moving between
 //! chunks, and items going round a ring of transport lines, some of them past the view's edge.
-//! Then it shows them as the map, whose chunks' images are drawn again as drifters move.
+//! Then it shows them as the map, whose chunks' images are drawn again as drifters move. Then the
+//! world holds, as behind a pause menu, until frames keep the blurred view and draw only the UI.
 //! Frames are counted again after each switch.
 //!
 //! The run is the engine's main loop, headless and without the tool API. Development runs'
@@ -30,7 +34,8 @@
 //! frames draw between ticks. Counting starts after the first frames. By then every image the
 //! attach added has decoded off the main thread and streamed to the GPU.
 //!
-//! Every frame picks at the view's middle, as the frame before had it, and outside the view.
+//! Every frame before the hold outlines an entity, and picks at the view's middle, as the frame
+//! before had it, and outside the view. Those held do neither, because either draws the view.
 //! Headless, each answer comes back in the frame it's due: four frames after the ask, or two for
 //! the pick outside. The pick outside finds nothing.
 //!
@@ -42,7 +47,7 @@
 //! `--windowed` runs the app in a window, for hand checks of frames the mouse moves and clicks
 //! over: `cargo test -p gg-engine --test frames -- --windowed`. Run it without `dev`, because its
 //! watcher of the assets' files allocates. Run it with no gamepad connected, because gilrs
-//! allocates.
+//! allocates. Its UIs are silent ([`QUIET`]), because kira allocates as a sound starts.
 
 // Unsafe code is for the allocator that counts, in `common`, and for setting the environment. See
 // the SAFETY comments.
@@ -66,12 +71,12 @@ use std::time::Duration;
 use gg_engine::math::{self, DVec3, Mat4, Quat, Vec2, Vec3, Vec4};
 use gg_engine::{
     Actions, Align, AnimationPlayer, Antialiasing, App, Atmosphere, AutoExposure, Belt, Binding,
-    Blend, BoxCollider2D, Camera, Change, Circle, CircleCollider2D, ColorGrading, Component,
-    Context, DepthOfField, Entity, Environment, Event, Fog, Font, GameUi, ItemLooks, Key, Layer,
-    Lens, Light, Mesh, MeshDraw, Model, MotionBlur, MouseButton, ParticleBlend, ParticleEmitter,
-    Pick, Play, Projection, Reflections, Shader, Sky, Source, Sprite, SpriteSheet, Text, TextStyle,
-    Texture, Tick, Tile, TileGen, TileWorld, Transform, Viewpoint, World, step_animation,
-    step_belts,
+    Blend, BoxCollider2D, Camera, Change, Circle, CircleCollider2D, ColorFilter, ColorGrading,
+    Component, Context, DepthOfField, Entity, Environment, Event, Fog, Font, GameUi, ItemLooks,
+    Key, Layer, Lens, Light, Mesh, MeshDraw, Model, MotionBlur, MouseButton, ParticleBlend,
+    ParticleEmitter, Pick, Play, PlayerSettings, Projection, Reflections, Shader, Sky, Source,
+    Sprite, SpriteSheet, Text, TextStyle, Texture, Tick, Tile, TileGen, TileWorld, Transform,
+    Viewpoint, World, step_animation, step_belts,
 };
 use serde_json::json;
 
@@ -99,8 +104,13 @@ const TOP_DOWN_COUNTED: u64 = 64;
 const MAP_FROM: u64 = TOP_DOWN_FROM + TOP_DOWN_WARM_UP + TOP_DOWN_COUNTED;
 const MAP_WARM_UP: u64 = PERIOD * 5 / 3 + 8;
 const MAP_COUNTED: u64 = 64;
+/// The frame from which the world holds, its frames run before counting, and those counted. The
+/// renderer draws a still view for 65 frames before it keeps it.
+const HELD_FROM: u64 = MAP_FROM + MAP_WARM_UP + MAP_COUNTED;
+const HELD_WARM_UP: u64 = 80;
+const HELD_COUNTED: u64 = 64;
 /// Every frame the app runs. The last frame comes after the last counted.
-const FRAMES: u64 = MAP_FROM + MAP_WARM_UP + MAP_COUNTED + 1;
+const FRAMES: u64 = HELD_FROM + HELD_WARM_UP + HELD_COUNTED + 1;
 /// The still field's sprites, a unit apart, across and down, from its least corner.
 const STILL: [usize; 2] = [192, 32];
 const STILL_FROM: Vec2 = Vec2::new(20.0, -16.0);
@@ -149,7 +159,7 @@ static ASTRAY: AtomicU64 = AtomicU64::new(0);
 
 /// What the counted frames allocated: antialiased temporally, by SMAA, seen straight down, and as
 /// the map.
-static ALLOCATED: Mutex<[Option<Counted>; 4]> = Mutex::new([const { None }; 4]);
+static ALLOCATED: Mutex<[Option<Counted>; 5]> = Mutex::new([const { None }; 5]);
 
 /// A drifter: where it starts, how far it goes a tick, and its z. It goes a whole number of fields
 /// in `PERIOD` ticks, so it's back each period.
@@ -203,17 +213,21 @@ struct Assets {
     /// Opaque, so its copies draw in runs that the order of their IDs doesn't split.
     plain: Model,
     font: Font,
-    /// In the view's bottom left corner.
+    /// In the view's bottom right corner.
     ui: GameUi,
-    /// Another UI of the same file, over the first. Its list is scrolled to its last button, and
-    /// its drop-down's options are open.
+    /// Another UI of the same file, over the first. Its scroll is at its last button, and its
+    /// drop-down's options are open.
     open: GameUi,
+    /// At the view's left, clear of its middle.
+    settings: GameUi,
 }
 
 /// The app: what it spawns as it attaches, and what its ticks move, spawn and despawn.
 #[derive(Default)]
 struct Scene {
     dir: PathBuf,
+    /// Whether its UIs are silent.
+    quiet: bool,
     assets: Option<Assets>,
     turning: Option<Entity>,
     /// Carries the camera round.
@@ -238,6 +252,14 @@ struct Scene {
     asked: [Option<[Pick; 2]>; ASKED],
     /// Written again in its memory each frame.
     text: String,
+}
+
+fn pressed(key: Key) -> Event<'static> {
+    Event::Key {
+        key,
+        pressed: true,
+        repeat: false,
+    }
 }
 
 /// The atmosphere's sun at tick `tick`: 30° up, a degree higher every [`SUN_TICKS`] ticks.
@@ -287,6 +309,33 @@ impl Scene {
         self.subtrees.push_back(root);
     }
 
+    /// Writes the settings' rows, as a settings screen does each frame, moves the focus up and down
+    /// through them, and draws them.
+    fn draw_settings(&self, cx: &mut Context, fill: f32) {
+        let settings = self.assets().settings;
+        settings.set_fmt(cx, "help", format_args!("Frame {}", self.frames));
+        let mut rows = settings.list(cx, "rows");
+        for row in 0..ROWS {
+            let shape = ["toggle", "slider", "choice"][row as usize % 3];
+            let on = (self.frames / 16 + row).is_multiple_of(2);
+            let fraction = (fill + row as f32 / ROWS as f32).fract();
+            rows.item(row)
+                .set("label", "A setting of the game's")
+                .set("shape", shape)
+                .set_fmt("text", format_args!("{:.0}", fraction * 100.0))
+                .set("fraction", fraction)
+                .set("on", on);
+        }
+        drop(rows);
+        // Down through every row in a hundred or so frames, then back up.
+        if self.frames.is_multiple_of(4) {
+            let down = (self.frames / (4 * ROWS)).is_multiple_of(2);
+            let key = if down { Key::ArrowDown } else { Key::ArrowUp };
+            let _ = settings.event(cx, &pressed(key));
+        }
+        settings.draw(cx);
+    }
+
     fn spawn_copy(&mut self, world: &mut World, x: f32) {
         let at = Transform {
             translation: DVec3::new(f64::from(x), 3.0, -1.0),
@@ -299,6 +348,19 @@ impl Scene {
 
 impl Layer for Scene {
     fn attach(&mut self, cx: &mut Context) {
+        if self.quiet {
+            let path = self.dir.join("quiet.theme");
+            fs::write(&path, QUIET).expect("the theme is written");
+            cx.set_ui_theme(path).expect("the theme reads");
+        }
+        // They also show the engine's own pointer, which a windowed run's frames keep.
+        cx.set_player_settings(PlayerSettings {
+            hdr: true,
+            brightness: 1.2,
+            color_filter: ColorFilter::Deuteranopia,
+            ..PlayerSettings::default()
+        });
+        cx.set_view_blur(0.5);
         let shader = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/shaders/flat_color.slang");
         let opaque = cx.add_shader("flat color", &shader, Blend::Opaque);
         let blended = cx.add_shader("flat color, blended", &shader, Blend::Alpha);
@@ -320,23 +382,15 @@ impl Layer for Scene {
         let font = cx.add_font("inter", inter);
         let ui = cx.add_ui("corner", self.dir.join("corner.ui"));
         let open = cx.add_ui("open", self.dir.join("corner.ui"));
+        let settings = cx.add_ui("settings", self.dir.join("settings.ui"));
         let open = open.expect("the UI reads");
-        // Scroll the list by focusing its last button, then open the drop-down.
-        open.set_focus(cx, "three").expect("a button");
-        open.set_focus(cx, "mode").expect("a drop-down");
-        let enter = Event::Key {
-            key: Key::Enter,
-            pressed: true,
-            repeat: false,
-        };
-        assert_eq!(open.event(cx, &enter), None, "opened");
+        // Scroll by focusing the last button, as the first event has it, then open the drop-down.
+        open.focus(cx, "three").expect("a button");
+        let _ = open.event(cx, &Event::Focused(true));
+        open.focus(cx, "mode").expect("a drop-down");
+        assert_eq!(open.event(cx, &pressed(Key::Enter)), None, "opened");
         // The open options take the down arrow and light the second option. The focus stays.
-        let down = Event::Key {
-            key: Key::ArrowDown,
-            pressed: true,
-            repeat: false,
-        };
-        assert_eq!(open.event(cx, &down), None);
+        assert_eq!(open.event(cx, &pressed(Key::ArrowDown)), None);
         assert_eq!(open.focused(cx).as_deref(), Some("mode"), "open");
         let assets = Assets {
             quad: quad.expect("the quad is whole triangles"),
@@ -348,6 +402,7 @@ impl Layer for Scene {
             font: font.expect("Inter bakes"),
             ui: ui.expect("the UI reads"),
             open,
+            settings: settings.expect("the settings read"),
         };
         let pair = pair.expect("the pair loads");
         let fox = fox.expect("the Fox loads");
@@ -598,6 +653,8 @@ impl Layer for Scene {
         if self.frames == MAP_FROM {
             cx.set_map_view(Some(MAP_BELOW));
         }
+        let held = self.frames >= HELD_FROM;
+        cx.hold_world(held);
         let assets = self.assets();
         let (quad, opaque) = (assets.quad, assets.opaque);
         let cell = assets.sheet.sprite([1, 0], [1, 1]);
@@ -615,9 +672,11 @@ impl Layer for Scene {
             ..Circle::default()
         };
         cx.draw_circle(Mat4::from_translation(Vec3::new(1.5, 5.0, 0.0)), ring);
-        // Same-length text shaped again each frame, kerned, over two lines.
+        // Same-length text shaped again each frame, kerned, over two lines. It's in the world, so
+        // it stays as the world holds.
         self.text.clear();
-        let written = write!(self.text, "Frame {:06}\nAVA Æ€ ‘f’ \u{7}漢", self.frames);
+        let shown = self.frames.min(HELD_FROM);
+        let written = write!(self.text, "Frame {shown:06}\nAVA Æ€ ‘f’ \u{7}漢");
         written.expect("a string takes any text");
         let style = TextStyle {
             font: Some(self.assets().font),
@@ -644,40 +703,31 @@ impl Layer for Scene {
         let inset = Mat4::from_translation(Vec3::new(-40.0, -80.0, 0.0));
         canvas.draw_text(inset, &self.text, &on_canvas);
         let _ = canvas.cursor();
-        // Shape and lay out the UI's text again: a title set to what it says, and keys that change
-        // nothing. The keys are a letter the text field takes no text for, and a step down from
-        // the last field.
+        // A text that changes each frame and one set to what it says, a bar that fills and a color
+        // that flashes. Then a name the file doesn't have, which warned once, in the warm-up.
         let ui = self.assets().ui;
-        ui.set_text(cx, "frame", &self.text).expect("a text");
-        ui.set_text(cx, "title", "CORNER").expect("a text");
-        // A bar's fill and a flash's color, and a set refused each frame: it warned once, in the
-        // warm-up, and allocates nothing after.
         let fill = (self.frames % 64) as f32 / 64.0;
-        ui.set_fill(cx, "corner", Vec2::new(1.0, 0.5 + fill / 2.0))
-            .expect("a panel");
-        ui.set_color(cx, "title", Vec4::new(1.0, fill, fill, 1.0))
-            .expect("a text");
-        let refused = ui
-            .set_text(cx, "renamed", "GONE")
-            .expect_err("no such node");
-        assert_eq!(refused.code(), "ui.no_node");
+        ui.set(cx, "frame", &self.text);
+        ui.set(cx, "title", "CORNER");
+        ui.set(cx, "fill", fill);
+        ui.set(cx, "flash", Vec4::new(1.0, fill, fill, 1.0));
+        ui.set(cx, "renamed", "GONE");
         let (mut uis, world) = cx.uis_and_world();
         let alive = world.query::<&Transform>().count();
-        ui.set_visible(&mut uis, "frame", alive > 0)
-            .expect("a node");
+        ui.set(&mut uis, "alive", alive > 0);
+        // Keys that change nothing: a letter the text field takes no text for, and a step down from
+        // the last control.
         for key in [Key::KeyA, Key::ArrowDown] {
-            let pressed = Event::Key {
-                key,
-                pressed: true,
-                repeat: false,
-            };
-            let _ = ui.event(cx, &pressed);
+            let _ = ui.event(cx, &pressed(key));
         }
         ui.draw(cx);
+        self.draw_settings(cx, fill);
         self.assets().open.draw(cx);
-        let turning = self.turning.expect("attached");
-        let turning = cx.world().id(turning).expect("alive");
-        cx.outline(turning, Vec4::new(1.0, 0.6, 0.1, 1.0), 1.0);
+        if !held {
+            let turning = self.turning.expect("attached");
+            let turning = cx.world().id(turning).expect("alive");
+            cx.outline(turning, Vec4::new(1.0, 0.6, 0.1, 1.0), 1.0);
+        }
         self.frames += 1;
         let frame = self.frames;
         let asked = |back: u64| {
@@ -704,8 +754,9 @@ impl Layer for Scene {
                 let [width, height] = view.size.map(f64::from);
                 [x + width / 2.0, y + height / 2.0]
             });
-        let picks = [middle, [-1.0, middle[1]]].map(|at| cx.pick(at).expect("two a frame"));
-        self.asked[frame as usize % ASKED] = Some(picks);
+        let picks = [middle, [-1.0, middle[1]]];
+        self.asked[frame as usize % ASKED] =
+            (!held).then(|| picks.map(|at| cx.pick(at).expect("two a frame")));
         let stop = |window: usize| {
             let counted = common::stop();
             ALLOCATED.lock().expect("no thread panicked holding it")[window] = Some(counted);
@@ -722,12 +773,15 @@ impl Layer for Scene {
             stop(1);
         } else if self.frames == MAP_FROM {
             stop(2);
-        } else if self.frames == FRAMES - 1 {
+        } else if self.frames == HELD_FROM {
             stop(3);
+        } else if self.frames == FRAMES - 1 {
+            stop(4);
         } else if [
             WARM_UP + COUNTED + SMAA_WARM_UP,
             TOP_DOWN_FROM + TOP_DOWN_WARM_UP,
             MAP_FROM + MAP_WARM_UP,
+            HELD_FROM + HELD_WARM_UP,
         ]
         .contains(&self.frames)
         {
@@ -809,59 +863,87 @@ fn write_assets(dir: &Path) {
     let plain = model(json!([quad(2)]));
     fs::write(dir.join("plain.gltf"), plain.to_string()).expect("the plain model is written");
     fs::write(dir.join("corner.ui"), CORNER).expect("the UI is written");
+    fs::write(dir.join("settings.ui"), SETTINGS).expect("the settings are written");
 }
 
-/// A UI in the view's bottom left corner, away from its middle, where the picks look. Its list has
-/// more buttons than it shows. Its text field is focused, with its caret and text drawn.
-const CORNER: &str = r#"(
-    focus: "typed",
-    nodes: [
-        Panel(
-            name: "corner",
-            anchor: (Start, End),
-            margin: (24.0, 24.0),
-            padding: (16.0, 16.0),
-            color: (0.0, 0.0, 0.0, 0.6),
-            radius: 16.0,
-            children: [
-                Column(
-                    gap: 8.0,
-                    children: [
-                        Text(name: "title", text: "CORNER", size: 32.0),
-                        Text(name: "frame", size: 24.0),
-                        Row(
-                            gap: 8.0,
-                            children: [
-                                Button(name: "go", text: "GO"),
-                                Button(name: "stop", text: "STOP", disabled: true),
-                            ],
-                        ),
-                        Row(
-                            gap: 8.0,
-                            children: [
-                                Slider(name: "volume", value: 0.5, width: Fixed(160.0), height: Fixed(32.0)),
-                                Toggle(name: "sound", text: "ON", size: 20.0, on: true),
-                                Dropdown(name: "mode", options: ["A", "B"], size: 20.0),
-                            ],
-                        ),
-                        List(
-                            name: "lines",
-                            width: Fixed(240.0),
-                            height: Fixed(60.0),
-                            children: [
-                                Button(name: "one", text: "ONE", size: 24.0),
-                                Button(name: "two", text: "TWO", size: 24.0),
-                                Button(name: "three", text: "THREE", size: 24.0),
-                            ],
-                        ),
-                        Field(name: "typed", text: "TYPED", size: 20.0, width: Fixed(240.0)),
-                    ],
-                ),
-            ],
-        ),
-    ],
-)
+/// How many rows the settings have.
+const ROWS: u64 = 30;
+
+/// A UI in the view's bottom right corner, away from its middle, where the picks look. Its scroll
+/// has more buttons than it shows. Its text field is focused, with its caret and text drawn.
+const CORNER: &str = r#"
+data { title: "CORNER"; frame: ""; fill: 0.5; flash: #ffffff; alive: true }
+focus: typed
+column corner {
+    anchor: end end
+    margin: 24; padding: 16; gap: 8
+    fill: #000000@0.6; radius: 16; shadow: 0 4 12 #000000@0.5
+    text title "{title}" {
+        text.size: 32; text.color: {flash}
+        text.outline: 0.05 #000000; text.shadow: 0 0.05 0.05 #000000
+    }
+    text "{frame}" { text.size: 24; show: {alive} }
+    bar { width: 240; height: 10; value: {fill} }
+    row { gap: 8
+        button go "GO"
+        button stop "STOP" { disabled: true }
+        image { source: checker.png; width: 32 }
+    }
+    row { gap: 8
+        slider volume { value: 0.5 }
+        toggle sound "ON" { on: true }
+        dropdown mode { options: ["A", "B"] }
+    }
+    scroll lines { width: 240; height: 60
+        button one "ONE"
+        button two "TWO"
+        button three "THREE"
+    }
+    field typed "TYPED"
+}
 "#;
+
+/// A settings screen at the view's left, with tabs, a scroll of rows that a list makes, what the
+/// focused one does, and prompts.
+const SETTINGS: &str = r#"
+data {
+    tabs: [ { key: display, label: "Display" }, { key: audio, label: "Audio" } ]
+    tab: "display"
+    rows: [ { key: 0, label: "", shape: "toggle", text: "", fraction: 0, on: false } ]
+    help: ""
+}
+wasd: true
+column page {
+    anchor: start start
+    width: 900; height: 900
+    padding: 40; gap: $space.l
+    fill: $color.black@0.6
+    row { gap: $space.l; highlight: TabUnderline follows selected
+        for tab_ in tabs {
+            button tab "{tab_.label}" { style: tab; selected: {tab_.key == tab} }
+        }
+    }
+    scroll rows {
+        width: fill; height: fill; fade: 72
+        focus: group
+        highlight: MenuHighlight
+        for row in rows {
+            SettingRow { ..row }
+        }
+    }
+    text "{help}" { style: body; wrap: true }
+    Footer { confirm: "Change"; back: "Back" }
+}
+"#;
+
+/// The theme of a windowed run, whose UIs make no sound.
+const QUIET: &str = "
+sound.move: none
+sound.confirm: none
+sound.back: none
+sound.change: none
+sound.deny: none
+";
 
 fn main() {
     if gg_engine::profile::ENABLED {
@@ -888,19 +970,22 @@ fn main() {
     // validation errors. The loader warns of each layer it disables, in a general message.
     // `RUST_LOG` quiets that message by naming only its target, so the rest keeps the default
     // filter. An environment's filter could log, and so allocate, as the frames run (trace level
-    // logs every event).
+    // logs every event). Each sound that starts logs too, and the settings' focus makes one a move.
     // SAFETY: no other thread exists yet to read the environment.
     unsafe {
         std::env::set_var("VK_LOADER_LAYERS_DISABLE", "~implicit~");
-        std::env::set_var("RUST_LOG", "gg_gpu::vulkan::general=error");
+        let quiet = "gg_gpu::vulkan::general=error,gg_engine::audio=info";
+        std::env::set_var("RUST_LOG", quiet);
     }
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("frames");
     write_assets(&dir);
     let scene = Scene {
-        dir,
+        dir: dir.clone(),
+        quiet: windowed,
         ..Scene::default()
     };
     let app = App::new("Frames")
+        .root(&dir)
         .seeded(SEED)
         .headless_step(Tick::DT * 3 / 5)
         .layer(scene);
@@ -925,6 +1010,7 @@ fn main() {
         (SMAA_COUNTED, "by SMAA"),
         (TOP_DOWN_COUNTED, "seen straight down"),
         (MAP_COUNTED, "as the map"),
+        (HELD_COUNTED, "held behind a menu"),
     ];
     for (counted, (frames, antialiased)) in allocated.into_iter().zip(windows) {
         let Some(counted) = counted else {
@@ -935,17 +1021,16 @@ fn main() {
         }
         println!("{frames} frames {how}, {antialiased}, allocated nothing");
     }
-    // Headless, every frame renders, so each answer comes back when due. That is all but the last
-    // four frames' picks at the middle, and all but the last two's outside. A window's answers may
-    // not come back, because a minimized window doesn't render.
+    // Headless, every frame renders, so each answer comes back when due, as the world holds. A
+    // window's answers may not come back, because a minimized window doesn't render.
     if !windowed {
-        let frames = FRAMES;
+        let frames = HELD_FROM;
         let [found, missed, outside, astray] =
             [&FOUND, &MISSED, &OUTSIDE, &ASTRAY].map(|count| count.load(Ordering::SeqCst));
         assert_eq!(astray, 0, "answers came back in frames they weren't due");
-        assert_eq!(found + missed, frames - 4, "picks at the middle answered");
+        assert_eq!(found + missed, frames, "picks at the middle answered");
         assert!(found > 0, "no pick at the middle found an entity");
-        assert_eq!(outside, frames - 2, "the picks outside the view answered");
+        assert_eq!(outside, frames, "the picks outside the view answered");
         println!("{found} picks of {} found an entity", found + missed);
     }
 }

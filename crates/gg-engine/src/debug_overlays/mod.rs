@@ -144,8 +144,8 @@ impl Layer for DebugOverlays {
                 button: MouseButton::Left,
                 pressed: true,
             } if Self::picks(cx) => {
-                let toggles = cx.input().command_down();
-                if let Some(at) = cx.input().cursor()
+                let toggles = cx.raw_input().command_down();
+                if let Some(at) = cx.raw_input().cursor()
                     && let Some(ticket) = cx.pick(at)
                 {
                     self.picking = Some((ticket, toggles));

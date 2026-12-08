@@ -1,0 +1,1298 @@
+//! The settings screen's rows: what each setting is called, says, holds and does.
+//!
+//! A [`Setting`] is one row. Matches over it are exhaustive, so a new setting can't be shown
+//! without its label, its help and what it changes.
+
+use std::fmt::Write as _;
+use std::num::NonZeroU32;
+
+use gg_renderer::MIN_RENDER_SCALE;
+
+use crate::player_settings::{BRIGHTNESS, LOOK, PAPER_WHITE, PEAK, POINTER, TEXT};
+use crate::{
+    AntialiasingChoice, ColorFilter, Context, GameSetting, GameSettingKind, Monitor,
+    PlayerSettings, WindowMode,
+};
+
+/// The settings screen's pages.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Tab {
+    #[default]
+    Display,
+    Graphics,
+    Audio,
+    Controls,
+    Accessibility,
+    /// The game's own settings, if it has any.
+    Game,
+}
+
+impl Tab {
+    pub(super) const ALL: [Self; 6] = [
+        Self::Display,
+        Self::Graphics,
+        Self::Audio,
+        Self::Controls,
+        Self::Accessibility,
+        Self::Game,
+    ];
+
+    /// Its key in the page's list of tabs.
+    pub(super) fn id(self) -> &'static str {
+        match self {
+            Self::Display => "display",
+            Self::Graphics => "graphics",
+            Self::Audio => "audio",
+            Self::Controls => "controls",
+            Self::Accessibility => "accessibility",
+            Self::Game => "game",
+        }
+    }
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Display => "Display",
+            Self::Graphics => "Graphics",
+            Self::Audio => "Audio",
+            Self::Controls => "Controls",
+            Self::Accessibility => "Accessibility",
+            Self::Game => "Game",
+        }
+    }
+
+    /// Its settings in their groups, each group's name first. Those that aren't there in this run
+    /// are left out as it's shown ([`Setting::shows`]).
+    pub(super) fn groups(self) -> &'static [(&'static str, &'static [Setting])] {
+        use Setting as S;
+        match self {
+            Self::Display => &[
+                (
+                    "Window",
+                    &[
+                        S::WindowMode,
+                        S::Display,
+                        S::WindowSize,
+                        S::PauseInBackground,
+                    ],
+                ),
+                ("Picture", &[S::Brightness, S::Hdr, S::PaperWhite, S::Peak]),
+                ("Frame rate", &[S::Vsync, S::MaxFps, S::ShowFps]),
+            ],
+            Self::Graphics => &[
+                ("Quality", &[S::Preset, S::RenderScale, S::Antialiasing]),
+                ("Light", &[S::AmbientOcclusion, S::Reflections, S::Bloom]),
+                ("Camera", &[S::DepthOfField, S::MotionBlur, S::LensEffects]),
+            ],
+            Self::Audio => &[(
+                "Volume",
+                &[
+                    S::MainVolume,
+                    S::MusicVolume,
+                    S::SoundsVolume,
+                    S::InterfaceVolume,
+                    S::MuteInBackground,
+                ],
+            )],
+            Self::Controls => &[
+                ("Mouse look", &[S::LookSensitivity, S::InvertLook]),
+                (
+                    "Pointer",
+                    &[S::SoftwarePointer, S::PointerSize, S::ConfinePointer],
+                ),
+                (
+                    "Controller",
+                    &[S::StickSensitivity, S::InvertStick, S::Vibration],
+                ),
+            ],
+            Self::Accessibility => &[
+                ("Reading", &[S::TextSize, S::ColorFilter]),
+                ("Motion", &[S::ReduceMotion, S::CameraShake]),
+                ("Hearing", &[S::Mono]),
+            ],
+            Self::Game => &[],
+        }
+    }
+
+    /// Its settings, in order.
+    pub(super) fn settings(self) -> impl Iterator<Item = Setting> {
+        self.groups()
+            .iter()
+            .flat_map(|(_, settings)| *settings)
+            .copied()
+    }
+}
+
+/// What a first run asks before the title: what decides whether the rest can be seen and heard, and
+/// the graphics it picked ([`tune`](super::tune)).
+pub(super) const FIRST: [Setting; 7] = [
+    Setting::Brightness,
+    Setting::Hdr,
+    Setting::Preset,
+    Setting::MainVolume,
+    Setting::TextSize,
+    Setting::ColorFilter,
+    Setting::ReduceMotion,
+];
+
+/// A setting of the engine's, a row of the settings screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Setting {
+    WindowMode,
+    Display,
+    WindowSize,
+    Vsync,
+    MaxFps,
+    Hdr,
+    PaperWhite,
+    Peak,
+    Brightness,
+    ShowFps,
+    Preset,
+    RenderScale,
+    Antialiasing,
+    AmbientOcclusion,
+    Reflections,
+    Bloom,
+    DepthOfField,
+    MotionBlur,
+    LensEffects,
+    MainVolume,
+    MusicVolume,
+    SoundsVolume,
+    InterfaceVolume,
+    MuteInBackground,
+    LookSensitivity,
+    InvertLook,
+    StickSensitivity,
+    InvertStick,
+    Vibration,
+    SoftwarePointer,
+    PointerSize,
+    ConfinePointer,
+    PauseInBackground,
+    TextSize,
+    ColorFilter,
+    ReduceMotion,
+    CameraShake,
+    Mono,
+}
+
+/// What the window and its displays are, as the settings screen last read them.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Screens {
+    /// `None` in a run without a window.
+    pub(super) mode: Option<WindowMode>,
+    pub(super) monitors: Vec<Monitor>,
+    /// The monitor the window is on, among `monitors`.
+    pub(super) monitor: usize,
+    /// The view's size in physical pixels.
+    pub(super) size: [u32; 2],
+    /// Whether the display takes HDR.
+    pub(super) hdr: bool,
+}
+
+impl Screens {
+    /// Reads them. It asks the system, so it's for when a screen opens or a setting changes.
+    pub(super) fn read(cx: &Context) -> Self {
+        #[cfg(test)]
+        if let Some(window) = &cx.front.window {
+            return window.clone();
+        }
+        let Some(window) = cx.window() else {
+            return Self {
+                size: cx.view().map_or([0; 2], |view| view.size),
+                ..Self::default()
+            };
+        };
+        Self {
+            mode: Some(window.mode()),
+            monitors: window.monitors(),
+            monitor: window.monitor().unwrap_or(0),
+            size: window.size(),
+            hdr: cx.hdr_supported(),
+        }
+    }
+
+    /// The sizes offered for the window: [`SIZES`] that fit on its monitor.
+    fn sizes(&self) -> impl Iterator<Item = [u32; 2]> + '_ {
+        let most = self.monitors.get(self.monitor).map(|monitor| monitor.size);
+        (SIZES.into_iter())
+            .filter(move |size| most.is_none_or(|most| size[0] <= most[0] && size[1] <= most[1]))
+    }
+
+    /// As they'll be once the window does as `asked`.
+    pub(super) fn with(&self, asked: WindowAsk) -> Self {
+        let mut then = self.clone();
+        match asked {
+            WindowAsk::Size(size) => then.size = size,
+            WindowAsk::Mode(mode) => {
+                then.mode = Some(mode);
+                if let WindowMode::Fullscreen { monitor } = mode {
+                    then.monitor = monitor.unwrap_or(self.monitor);
+                    let filled = self.monitors.get(then.monitor);
+                    then.size = filled.map_or(self.size, |monitor| monitor.size);
+                }
+            }
+        }
+        then
+    }
+
+    /// What asks the window to go back to these from `asked`.
+    pub(super) fn back(&self, asked: WindowAsk) -> WindowAsk {
+        match (asked, self.mode) {
+            (WindowAsk::Size(_), _) => WindowAsk::Size(self.size),
+            (WindowAsk::Mode(_), Some(WindowMode::Fullscreen { .. })) => {
+                let monitor = Some(self.monitor);
+                WindowAsk::Mode(WindowMode::Fullscreen { monitor })
+            }
+            (WindowAsk::Mode(_), _) => WindowAsk::Mode(WindowMode::Windowed),
+        }
+    }
+}
+
+/// What a choice asks of the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum WindowAsk {
+    Mode(WindowMode),
+    Size([u32; 2]),
+}
+
+impl WindowAsk {
+    /// Asks it. The window follows in its own time, and may not.
+    pub(super) fn ask(self, cx: &mut Context) {
+        #[cfg(test)]
+        if let Some(window) = &mut cx.front.window {
+            *window = window.with(self);
+            return;
+        }
+        match (cx.window(), self) {
+            (Some(window), Self::Mode(mode)) => window.set_mode(mode),
+            (Some(window), Self::Size(size)) => window.set_size(size),
+            (None, _) => {}
+        }
+    }
+}
+
+/// The window's sizes offered, in physical pixels.
+const SIZES: [[u32; 2]; 8] = [
+    [1280, 720],
+    [1280, 800],
+    [1600, 900],
+    [1920, 1080],
+    [1920, 1200],
+    [2560, 1440],
+    [3200, 1800],
+    [3840, 2160],
+];
+
+/// The frame rate caps offered, before none.
+const RATES: [u32; 8] = [30, 60, 90, 120, 144, 165, 240, 360];
+
+/// How a row shows its value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Shape {
+    Toggle,
+    Choice,
+    Slider,
+}
+
+impl Shape {
+    /// What the library's `SettingRow` calls it.
+    pub(super) fn id(self) -> &'static str {
+        match self {
+            Self::Toggle => "toggle",
+            Self::Choice => "choice",
+            Self::Slider => "slider",
+        }
+    }
+}
+
+/// The reference to `$settings`' field that `$setting` is, shared or `mut`, if it's one of those.
+macro_rules! number {
+    ($setting:expr, $settings:ident $(, $mut:tt)?) => {
+        match $setting {
+            Setting::PaperWhite => Some(&$($mut)? $settings.paper_white),
+            Setting::Peak => Some(&$($mut)? $settings.peak),
+            Setting::Brightness => Some(&$($mut)? $settings.brightness),
+            Setting::RenderScale => Some(&$($mut)? $settings.render_scale),
+            Setting::MainVolume => Some(&$($mut)? $settings.main_volume),
+            Setting::MusicVolume => Some(&$($mut)? $settings.music_volume),
+            Setting::SoundsVolume => Some(&$($mut)? $settings.sounds_volume),
+            Setting::InterfaceVolume => Some(&$($mut)? $settings.interface_volume),
+            Setting::LookSensitivity => Some(&$($mut)? $settings.look_sensitivity),
+            Setting::StickSensitivity => Some(&$($mut)? $settings.stick_sensitivity),
+            Setting::Vibration => Some(&$($mut)? $settings.vibration),
+            Setting::PointerSize => Some(&$($mut)? $settings.pointer_size),
+            Setting::TextSize => Some(&$($mut)? $settings.text_size),
+            Setting::CameraShake => Some(&$($mut)? $settings.camera_shake),
+            _ => None,
+        }
+    };
+}
+
+/// Like [`number`], for what's on or off.
+macro_rules! flag {
+    ($setting:expr, $settings:ident $(, $mut:tt)?) => {
+        match $setting {
+            Setting::Vsync => Some(&$($mut)? $settings.vsync),
+            Setting::Hdr => Some(&$($mut)? $settings.hdr),
+            Setting::ShowFps => Some(&$($mut)? $settings.show_fps),
+            Setting::AmbientOcclusion => Some(&$($mut)? $settings.ambient_occlusion),
+            Setting::Reflections => Some(&$($mut)? $settings.reflections),
+            Setting::Bloom => Some(&$($mut)? $settings.bloom),
+            Setting::DepthOfField => Some(&$($mut)? $settings.depth_of_field),
+            Setting::MotionBlur => Some(&$($mut)? $settings.motion_blur),
+            Setting::LensEffects => Some(&$($mut)? $settings.lens_effects),
+            Setting::MuteInBackground => Some(&$($mut)? $settings.mute_in_background),
+            Setting::InvertLook => Some(&$($mut)? $settings.invert_look),
+            Setting::InvertStick => Some(&$($mut)? $settings.invert_stick),
+            Setting::Mono => Some(&$($mut)? $settings.mono),
+            Setting::SoftwarePointer => Some(&$($mut)? $settings.software_pointer),
+            Setting::ConfinePointer => Some(&$($mut)? $settings.confine_pointer),
+            Setting::PauseInBackground => Some(&$($mut)? $settings.pause_in_background),
+            Setting::ReduceMotion => Some(&$($mut)? $settings.reduce_motion),
+            _ => None,
+        }
+    };
+}
+
+/// A graphics preset: what it's called, and what it sets.
+const PRESETS: [(&str, Preset); 4] = [
+    (
+        "Performance",
+        Preset {
+            render_scale: 0.65,
+            antialiasing: AntialiasingChoice::Smaa,
+            effects: [false, false, true, false, false, false],
+        },
+    ),
+    (
+        "Balanced",
+        Preset {
+            render_scale: 0.8,
+            antialiasing: AntialiasingChoice::Game,
+            effects: [true, false, true, true, false, true],
+        },
+    ),
+    (
+        "Quality",
+        Preset {
+            render_scale: 1.0,
+            antialiasing: AntialiasingChoice::Game,
+            effects: [true, true, true, true, false, true],
+        },
+    ),
+    (
+        "Cinematic",
+        Preset {
+            render_scale: 1.0,
+            antialiasing: AntialiasingChoice::Game,
+            effects: [true; 6],
+        },
+    ),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Preset {
+    render_scale: f32,
+    antialiasing: AntialiasingChoice,
+    /// Ambient occlusion, reflections, bloom, depth of field, motion blur and lens effects.
+    effects: [bool; 6],
+}
+
+impl Preset {
+    pub(super) fn of(settings: &PlayerSettings) -> Self {
+        Self {
+            render_scale: settings.render_scale,
+            antialiasing: settings.antialiasing,
+            effects: [
+                settings.ambient_occlusion,
+                settings.reflections,
+                settings.bloom,
+                settings.depth_of_field,
+                settings.motion_blur,
+                settings.lens_effects,
+            ],
+        }
+    }
+
+    /// Takes `settings` a preset down. Returns the name of that one. `None` at the lowest, and for
+    /// settings of the player's own.
+    pub(super) fn lower(settings: &mut PlayerSettings) -> Option<&'static str> {
+        let now = Self::of(settings);
+        let at = PRESETS.iter().position(|(_, preset)| *preset == now)?;
+        let (name, lower) = PRESETS[at.checked_sub(1)?];
+        lower.apply(settings);
+        Some(name)
+    }
+
+    fn apply(self, settings: &mut PlayerSettings) {
+        settings.render_scale = self.render_scale;
+        settings.antialiasing = self.antialiasing;
+        [
+            settings.ambient_occlusion,
+            settings.reflections,
+            settings.bloom,
+            settings.depth_of_field,
+            settings.motion_blur,
+            settings.lens_effects,
+        ] = self.effects;
+    }
+}
+
+const ANTIALIASING: [(AntialiasingChoice, &str); 4] = [
+    (AntialiasingChoice::Game, "Automatic"),
+    (AntialiasingChoice::Off, "Off"),
+    (AntialiasingChoice::Smaa, "SMAA"),
+    (AntialiasingChoice::Temporal, "Temporal"),
+];
+
+const FILTERS: [(ColorFilter, &str); 4] = [
+    (ColorFilter::Off, "Off"),
+    (ColorFilter::Protanopia, "Protanopia"),
+    (ColorFilter::Deuteranopia, "Deuteranopia"),
+    (ColorFilter::Tritanopia, "Tritanopia"),
+];
+
+impl Setting {
+    /// Its key in the page's list of rows.
+    pub(super) fn id(self) -> &'static str {
+        match self {
+            Self::WindowMode => "window_mode",
+            Self::Display => "display",
+            Self::WindowSize => "window_size",
+            Self::Vsync => "vsync",
+            Self::MaxFps => "max_fps",
+            Self::Hdr => "hdr",
+            Self::PaperWhite => "paper_white",
+            Self::Peak => "peak",
+            Self::Brightness => "brightness",
+            Self::ShowFps => "show_fps",
+            Self::Preset => "preset",
+            Self::RenderScale => "render_scale",
+            Self::Antialiasing => "antialiasing",
+            Self::AmbientOcclusion => "ambient_occlusion",
+            Self::Reflections => "reflections",
+            Self::Bloom => "bloom",
+            Self::DepthOfField => "depth_of_field",
+            Self::MotionBlur => "motion_blur",
+            Self::LensEffects => "lens_effects",
+            Self::MainVolume => "main_volume",
+            Self::MusicVolume => "music_volume",
+            Self::SoundsVolume => "sounds_volume",
+            Self::InterfaceVolume => "interface_volume",
+            Self::MuteInBackground => "mute_in_background",
+            Self::LookSensitivity => "look_sensitivity",
+            Self::InvertLook => "invert_look",
+            Self::StickSensitivity => "stick_sensitivity",
+            Self::InvertStick => "invert_stick",
+            Self::Vibration => "vibration",
+            Self::SoftwarePointer => "software_pointer",
+            Self::PointerSize => "pointer_size",
+            Self::ConfinePointer => "confine_pointer",
+            Self::PauseInBackground => "pause_in_background",
+            Self::TextSize => "text_size",
+            Self::ColorFilter => "color_filter",
+            Self::ReduceMotion => "reduce_motion",
+            Self::CameraShake => "camera_shake",
+            Self::Mono => "mono",
+        }
+    }
+
+    /// The setting whose row has the key `id`.
+    pub(super) fn of_id(id: &str) -> Option<Self> {
+        let mut all = Tab::ALL.into_iter().flat_map(Tab::settings);
+        all.find(|setting| setting.id() == id)
+    }
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::WindowMode => "Window mode",
+            Self::Display => "Display",
+            Self::WindowSize => "Window size",
+            Self::Vsync => "V-sync",
+            Self::MaxFps => "Frame rate limit",
+            Self::Hdr => "HDR",
+            Self::PaperWhite => "HDR interface brightness",
+            Self::Peak => "HDR peak brightness",
+            Self::Brightness => "Brightness",
+            Self::ShowFps => "Show frame rate",
+            Self::Preset => "Quality preset",
+            Self::RenderScale => "Render resolution",
+            Self::Antialiasing => "Antialiasing",
+            Self::AmbientOcclusion => "Ambient occlusion",
+            Self::Reflections => "Screen-space reflections",
+            Self::Bloom => "Bloom",
+            Self::DepthOfField => "Depth of field",
+            Self::MotionBlur => "Motion blur",
+            Self::LensEffects => "Film grain and lens effects",
+            Self::MainVolume => "Main volume",
+            Self::MusicVolume => "Music",
+            Self::SoundsVolume => "Sound effects",
+            Self::InterfaceVolume => "Interface",
+            Self::MuteInBackground => "Mute in background",
+            Self::LookSensitivity => "Mouse look sensitivity",
+            Self::InvertLook => "Invert vertical look",
+            Self::StickSensitivity => "Stick sensitivity",
+            Self::InvertStick => "Invert vertical stick",
+            Self::Vibration => "Controller vibration",
+            Self::SoftwarePointer => "Pointer",
+            Self::PointerSize => "Pointer size",
+            Self::ConfinePointer => "Keep pointer in window",
+            Self::PauseInBackground => "Pause in background",
+            Self::TextSize => "Text size",
+            Self::ColorFilter => "Color vision filter",
+            Self::ReduceMotion => "Reduce menu motion",
+            Self::CameraShake => "Camera shake",
+            Self::Mono => "Mono sound",
+        }
+    }
+
+    /// What it does, and when to change it, for the panel beside the rows.
+    pub(super) fn help(self) -> &'static str {
+        match self {
+            Self::WindowMode => {
+                "Fullscreen fills the display without a frame, so switching to other windows is \
+                 instant."
+            }
+            Self::Display => "The display the game fills in fullscreen.",
+            Self::WindowSize => "The window's size in pixels. Drag its edges for any other size.",
+            Self::Vsync => {
+                "Shows each frame as the display refreshes, for an even picture without tearing. \
+                 Off renders as fast as it can, for a slightly quicker response."
+            }
+            Self::MaxFps => {
+                "The most frames rendered each second. A limit the machine can hold looks smoother \
+                 than a higher rate that varies, and runs cooler and quieter."
+            }
+            Self::Hdr => {
+                "Brighter highlights and deeper color, on a display that has HDR turned on. Black \
+                 is true black either way."
+            }
+            Self::PaperWhite => {
+                "How bright menus, text and ordinary white are under HDR, in nits. 203 suits a dim \
+                 room. Raise it in a bright one."
+            }
+            Self::Peak => {
+                "The brightest your display can show, in nits. Its specifications call it peak \
+                 brightness."
+            }
+            Self::Brightness => {
+                "Raise it until the middle mark can just be seen and the left one can't. Black \
+                 stays black at any brightness."
+            }
+            Self::ShowFps => "Shows frames a second in the top right corner.",
+            Self::Preset => {
+                "Sets everything on this page at once. Changing a line afterwards makes it Custom."
+            }
+            Self::RenderScale => {
+                "How much of the display's resolution the world renders at, across and down. The \
+                 interface stays sharp. It's the strongest lever on speed."
+            }
+            Self::Antialiasing => {
+                "Smooths jagged edges. Temporal is smoothest. SMAA is sharper, without trails \
+                 behind what moves. Automatic lets each scene choose."
+            }
+            Self::AmbientOcclusion => "Soft shade where surfaces meet, in corners and folds.",
+            Self::Reflections => {
+                "Wet floors, metal and glass reflect what's on the screen. One of the costlier \
+                 effects."
+            }
+            Self::Bloom => "Very bright light spreads a soft glow, as it does in an eye or a lens.",
+            Self::DepthOfField => "Blurs what's nearer or further than the camera's focus.",
+            Self::MotionBlur => {
+                "Blurs fast movement, as a film camera does. Turn it off if it's uncomfortable."
+            }
+            Self::LensEffects => {
+                "Grain, darkened corners and color fringes, where a scene has them."
+            }
+            Self::MainVolume => "Everything the game plays.",
+            Self::MusicVolume => "The score, in menus and in play.",
+            Self::SoundsVolume => "The world's sounds.",
+            Self::InterfaceVolume => "Menu and button sounds.",
+            Self::MuteInBackground => "Goes silent while another window is in front.",
+            Self::LookSensitivity => "How far the view turns as the mouse moves.",
+            Self::InvertLook => "Pushing the mouse forward looks down.",
+            Self::StickSensitivity => {
+                "How fast a controller's stick turns the view or moves the pointer."
+            }
+            Self::InvertStick => "Pushing the stick up looks down.",
+            Self::Vibration => {
+                "How strongly a controller shakes in your hands. At 0% it never does."
+            }
+            Self::SoftwarePointer => {
+                "Hardware is drawn by the system, and never lags. Software is drawn with the game's \
+                 own picture, for captures and displays that show the other wrongly."
+            }
+            Self::PointerSize => {
+                "A larger pointer is easier to find on a large or distant display."
+            }
+            Self::ConfinePointer => {
+                "Stops the pointer at the edges in fullscreen, so it can't wander to another \
+                 display."
+            }
+            Self::PauseInBackground => "Pauses when another window comes to the front.",
+            Self::TextSize => "The size of text in menus and in the game's own interface.",
+            Self::ColorFilter => {
+                "Moves colors that look alike apart. Protanopia and deuteranopia are for reds and \
+                 greens, tritanopia for blues and yellows."
+            }
+            Self::ReduceMotion => "Menus fade in place instead of sliding and sweeping.",
+            Self::CameraShake => "How hard impacts and explosions shake the view.",
+            Self::Mono => {
+                "Plays the same on both sides, so that one ear misses nothing. Sounds no longer tell \
+                 where they come from."
+            }
+        }
+    }
+
+    /// Whether it has a row, as `screens` and `settings` are.
+    pub(super) fn shows(self, settings: &PlayerSettings, screens: &Screens) -> bool {
+        match self {
+            Self::Hdr => screens.hdr,
+            Self::PaperWhite | Self::Peak => screens.hdr && settings.hdr,
+            _ => true,
+        }
+    }
+
+    /// Why it can't be changed now, for the panel beside the rows. `None` if it can.
+    pub(super) fn locked(self, screens: &Screens) -> Option<&'static str> {
+        let windowed = screens.mode == Some(WindowMode::Windowed);
+        match self {
+            Self::ConfinePointer if cfg!(target_os = "macos") => {
+                Some("macOS doesn't let a game keep the pointer.")
+            }
+            Self::WindowMode | Self::Display | Self::WindowSize | Self::ConfinePointer
+                if screens.mode.is_none() =>
+            {
+                Some("This run has no window.")
+            }
+            Self::Display if screens.monitors.len() < 2 => Some("There's only one display."),
+            Self::Display if windowed => {
+                Some("A window is on the display it's dragged to. Fullscreen fills the one chosen.")
+            }
+            Self::WindowSize if !windowed => {
+                Some("Fullscreen has the display's own size. Window mode changes that.")
+            }
+            Self::ConfinePointer if windowed => Some("It works only in fullscreen."),
+            _ => None,
+        }
+    }
+
+    pub(super) fn shape(self) -> Shape {
+        let settings = PlayerSettings::default();
+        if self == Self::SoftwarePointer {
+            Shape::Choice
+        } else if flag!(self, settings).is_some() {
+            Shape::Toggle
+        } else if number!(self, settings).is_some() {
+            Shape::Slider
+        } else {
+            Shape::Choice
+        }
+    }
+
+    /// Whether it's on, for a toggle.
+    pub(super) fn on(self, settings: &PlayerSettings) -> bool {
+        flag!(self, settings).is_some_and(|&on| on)
+    }
+
+    /// A slider's least, most and step.
+    fn range(self) -> ([f32; 2], f32) {
+        match self {
+            Self::PaperWhite => (PAPER_WHITE, 1.0),
+            Self::Peak => (PEAK, 50.0),
+            Self::Brightness => (BRIGHTNESS, 0.05),
+            Self::RenderScale => ([MIN_RENDER_SCALE.max(0.5), 1.0], 0.05),
+            Self::LookSensitivity | Self::StickSensitivity => (LOOK, 0.1),
+            Self::PointerSize => (POINTER, 0.25),
+            Self::TextSize => (TEXT, 0.1),
+            _ => ([0.0, 1.0], 0.05),
+        }
+    }
+
+    /// How many steps its slider has from end to end. None for what's no slider.
+    pub(super) fn steps(self) -> f32 {
+        match self.shape() {
+            Shape::Slider => {
+                let ([least, most], step) = self.range();
+                (most - least) / step
+            }
+            Shape::Toggle | Shape::Choice => 0.0,
+        }
+    }
+
+    /// How far along a slider is, from 0 to 1.
+    pub(super) fn fraction(self, settings: &PlayerSettings) -> f32 {
+        let ([least, most], _) = self.range();
+        let value = number!(self, settings).copied().unwrap_or(least);
+        ((value - least) / (most - least)).clamp(0.0, 1.0)
+    }
+
+    /// Sets a slider to the step nearest `fraction` along. Returns whether it changed.
+    pub(super) fn slide(self, fraction: f32, settings: &mut PlayerSettings) -> bool {
+        let ([least, most], step) = self.range();
+        let Some(value) = number!(self, settings, mut) else {
+            return false;
+        };
+        let to = stepped(
+            least + fraction.clamp(0.0, 1.0) * (most - least),
+            least,
+            most,
+            step,
+        );
+        std::mem::replace(value, to) != to
+    }
+
+    /// Its choice and how many there are, for a choice. A count of 0 has none.
+    ///
+    /// A choice at the count or past it is none of those offered, such as a window the player
+    /// dragged to a size of their own.
+    fn choice(self, settings: &PlayerSettings, screens: &Screens) -> (usize, usize) {
+        let place = |at: Option<usize>, count: usize| (at.unwrap_or(count), count);
+        match self {
+            Self::WindowMode => match screens.mode {
+                Some(WindowMode::Windowed) => (0, 2),
+                Some(WindowMode::Fullscreen { .. }) => (1, 2),
+                // A run without a window renders its whole view.
+                None => (1, 0),
+            },
+            Self::Display => (screens.monitor, screens.monitors.len()),
+            Self::WindowSize => place(
+                screens.sizes().position(|size| size == screens.size),
+                screens.sizes().count(),
+            ),
+            Self::MaxFps => match settings.max_fps {
+                Some(rate) => place(
+                    RATES.iter().position(|&offered| offered == rate.get()),
+                    RATES.len() + 1,
+                ),
+                None => (RATES.len(), RATES.len() + 1),
+            },
+            Self::Preset => {
+                let now = Preset::of(settings);
+                place(
+                    PRESETS.iter().position(|(_, preset)| *preset == now),
+                    PRESETS.len(),
+                )
+            }
+            Self::Antialiasing => {
+                let now = settings.antialiasing;
+                let at = ANTIALIASING.iter().position(|&(choice, _)| choice == now);
+                place(at, ANTIALIASING.len())
+            }
+            Self::SoftwarePointer => (usize::from(settings.software_pointer), 2),
+            Self::ColorFilter => {
+                let now = settings.color_filter;
+                let at = FILTERS.iter().position(|&(filter, _)| filter == now);
+                place(at, FILTERS.len())
+            }
+            _ => (0, 0),
+        }
+    }
+
+    /// Takes choice `at` of those offered. Returns what it asks of the window, if anything.
+    fn choose(
+        self,
+        at: usize,
+        settings: &mut PlayerSettings,
+        screens: &Screens,
+    ) -> Option<WindowAsk> {
+        match self {
+            Self::WindowMode => {
+                let mode = match at {
+                    0 => WindowMode::Windowed,
+                    _ => WindowMode::Fullscreen { monitor: None },
+                };
+                return Some(WindowAsk::Mode(mode));
+            }
+            Self::Display => {
+                let monitor = Some(at);
+                return Some(WindowAsk::Mode(WindowMode::Fullscreen { monitor }));
+            }
+            Self::WindowSize => return screens.sizes().nth(at).map(WindowAsk::Size),
+            Self::MaxFps => settings.max_fps = RATES.get(at).copied().and_then(NonZeroU32::new),
+            Self::Preset => PRESETS[at].1.apply(settings),
+            Self::Antialiasing => settings.antialiasing = ANTIALIASING[at].0,
+            Self::SoftwarePointer => settings.software_pointer = at == 1,
+            Self::ColorFilter => settings.color_filter = FILTERS[at].0,
+            _ => {}
+        }
+        None
+    }
+
+    /// Steps it `by` one way or the other. Returns whether it changed, and what it asks of the
+    /// window.
+    ///
+    /// Sliders stop at their ends. A toggle flips either way. Choices go round, if `round`: a held
+    /// key stops at the end instead.
+    pub(super) fn step(
+        self,
+        by: i32,
+        round: bool,
+        settings: &mut PlayerSettings,
+        screens: &Screens,
+    ) -> (bool, Option<WindowAsk>) {
+        match self.shape() {
+            Shape::Toggle => {
+                let on = flag!(self, settings, mut).expect("a toggle is a flag");
+                *on = !*on;
+                (true, None)
+            }
+            Shape::Slider => {
+                let ([least, most], step) = self.range();
+                let value = number!(self, settings, mut).expect("a slider is a number");
+                let to = stepped(*value + by as f32 * step, least, most, step);
+                (std::mem::replace(value, to) != to, None)
+            }
+            Shape::Choice => {
+                let (at, count) = self.choice(settings, screens);
+                match next(at, count, by, round) {
+                    Some(to) => (true, self.choose(to, settings, screens)),
+                    None => (false, None),
+                }
+            }
+        }
+    }
+
+    /// Puts it back as it is by default. Returns whether it changed. What's the window's stays.
+    pub(super) fn reset(self, settings: &mut PlayerSettings) -> bool {
+        let default = PlayerSettings::default();
+        let before = settings.clone();
+        if let (Some(value), Some(to)) = (number!(self, settings, mut), number!(self, default)) {
+            *value = *to;
+        } else if let (Some(on), Some(to)) = (flag!(self, settings, mut), flag!(self, default)) {
+            *on = *to;
+        } else {
+            match self {
+                Self::MaxFps => settings.max_fps = default.max_fps,
+                Self::Preset => Preset::of(&default).apply(settings),
+                Self::Antialiasing => settings.antialiasing = default.antialiasing,
+                Self::ColorFilter => settings.color_filter = default.color_filter,
+                _ => {}
+            }
+        }
+        *settings != before
+    }
+
+    /// Whether it isn't as it is by default, so that [`reset`](Self::reset) would change it.
+    pub(super) fn changed(self, settings: &PlayerSettings) -> bool {
+        self.reset(&mut settings.clone())
+    }
+
+    /// Writes its value onto `into`, as the row shows it.
+    pub(super) fn write(self, settings: &PlayerSettings, screens: &Screens, into: &mut String) {
+        let written = match self {
+            Self::PaperWhite | Self::Peak => {
+                let nits = number!(self, settings).copied().unwrap_or(0.0);
+                write!(into, "{nits:.0} nits")
+            }
+            Self::LookSensitivity => write!(into, "{:.1}", settings.look_sensitivity),
+            Self::StickSensitivity => write!(into, "{:.1}", settings.stick_sensitivity),
+            _ => match self.shape() {
+                Shape::Toggle if self.on(settings) => write!(into, "On"),
+                Shape::Toggle => write!(into, "Off"),
+                Shape::Slider => {
+                    let value = number!(self, settings).copied().unwrap_or(0.0);
+                    write!(into, "{:.0}%", value * 100.0)
+                }
+                Shape::Choice => self.write_choice(settings, screens, into),
+            },
+        };
+        written.expect("a string takes any text");
+    }
+
+    fn write_choice(
+        self,
+        settings: &PlayerSettings,
+        screens: &Screens,
+        into: &mut String,
+    ) -> std::fmt::Result {
+        let (at, _) = self.choice(settings, screens);
+        match self {
+            Self::WindowMode => into.write_str(["Windowed", "Fullscreen"][at.min(1)]),
+            // Systems give displays names of any length, so the panel beside the rows has those.
+            Self::Display => write!(into, "Display {}", at + 1),
+            Self::WindowSize => write!(into, "{} × {}", screens.size[0], screens.size[1]),
+            Self::MaxFps => match settings.max_fps {
+                Some(rate) => write!(into, "{rate} fps"),
+                None => into.write_str("Unlimited"),
+            },
+            Self::Preset => into.write_str(PRESETS.get(at).map_or("Custom", |(name, _)| name)),
+            Self::Antialiasing => into.write_str(ANTIALIASING[at].1),
+            Self::SoftwarePointer => into.write_str(["Hardware", "Software"][at.min(1)]),
+            Self::ColorFilter => into.write_str(FILTERS[at].1),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// `value` at the step from `least` nearest it, held between `least` and `most`.
+///
+/// Stepping from the least each time leaves no drift, so a slider comes back to its default.
+fn stepped(value: f32, least: f32, most: f32, step: f32) -> f32 {
+    let steps = ((value - least) / step).round();
+    // To a ten-thousandth, so a file and a screen show 0.35 and not 0.35000002.
+    let value = ((least + steps * step) * 10_000.0).round() / 10_000.0;
+    value.clamp(least, most)
+}
+
+/// The choice `by` from `at` of `count`, or `None` where there's no other. Past an end it goes
+/// round, if `round`. From a choice that's none of them, at `count`, it goes to the nearest end.
+fn next(at: usize, count: usize, by: i32, round: bool) -> Option<usize> {
+    if count == 0 {
+        return None;
+    }
+    if at >= count {
+        return Some(if by < 0 { count - 1 } else { 0 });
+    }
+    let to = at as i64 + i64::from(by);
+    let last = count as i64 - 1;
+    let to = if round && to < 0 {
+        last
+    } else if round && to > last {
+        0
+    } else {
+        to.clamp(0, last)
+    } as usize;
+    (to != at).then_some(to)
+}
+
+impl GameSetting {
+    pub(super) fn shape(&self) -> Shape {
+        match self.kind {
+            GameSettingKind::Toggle { .. } => Shape::Toggle,
+            GameSettingKind::Choice { .. } => Shape::Choice,
+            GameSettingKind::Slider { .. } => Shape::Slider,
+        }
+    }
+
+    /// Like [`Setting::steps`].
+    pub(super) fn steps(&self) -> f32 {
+        match self.kind {
+            GameSettingKind::Slider {
+                range: [least, most],
+                step,
+                ..
+            } => (most - least) / step,
+            _ => 0.0,
+        }
+    }
+
+    pub(super) fn default_value(&self) -> f32 {
+        match self.kind {
+            GameSettingKind::Toggle { default } => f32::from(u8::from(default)),
+            GameSettingKind::Choice { default, .. } => default as f32,
+            GameSettingKind::Slider { default, .. } => default,
+        }
+    }
+
+    pub(crate) fn value(&self, settings: &PlayerSettings) -> f32 {
+        let kept = settings.game.get(&self.name).copied();
+        kept.unwrap_or_else(|| self.default_value())
+    }
+
+    pub(super) fn fraction(&self, settings: &PlayerSettings) -> f32 {
+        match self.kind {
+            GameSettingKind::Slider {
+                range: [least, most],
+                ..
+            } => ((self.value(settings) - least) / (most - least)).clamp(0.0, 1.0),
+            _ => self.value(settings),
+        }
+    }
+
+    /// Sets it to `value`. Returns whether it changed.
+    pub(super) fn set(&self, value: f32, settings: &mut PlayerSettings) -> bool {
+        let before = self.value(settings);
+        settings.game.insert(self.name.clone(), value);
+        before != value
+    }
+
+    /// Like [`Setting::slide`].
+    pub(super) fn slide(&self, fraction: f32, settings: &mut PlayerSettings) -> bool {
+        match self.kind {
+            GameSettingKind::Slider {
+                range: [least, most],
+                step,
+                ..
+            } => {
+                let value = least + fraction.clamp(0.0, 1.0) * (most - least);
+                self.set(stepped(value, least, most, step), settings)
+            }
+            _ => false,
+        }
+    }
+
+    /// Like [`Setting::step`].
+    pub(super) fn step(&self, by: i32, round: bool, settings: &mut PlayerSettings) -> bool {
+        let now = self.value(settings);
+        match &self.kind {
+            GameSettingKind::Toggle { .. } => self.set(1.0 - now, settings),
+            GameSettingKind::Choice { options, .. } => {
+                let to = next(now.max(0.0) as usize, options.len(), by, round);
+                to.is_some_and(|to| self.set(to as f32, settings))
+            }
+            &GameSettingKind::Slider {
+                range: [least, most],
+                step,
+                ..
+            } => self.set(stepped(now + by as f32 * step, least, most, step), settings),
+        }
+    }
+
+    /// Like [`Setting::reset`].
+    pub(super) fn reset(&self, settings: &mut PlayerSettings) -> bool {
+        let before = self.value(settings);
+        settings.game.remove(&self.name);
+        before != self.value(settings)
+    }
+
+    /// Like [`Setting::write`].
+    pub(super) fn write(&self, settings: &PlayerSettings, into: &mut String) {
+        let now = self.value(settings);
+        let written = match &self.kind {
+            GameSettingKind::Toggle { .. } if now > 0.0 => into.write_str("On"),
+            GameSettingKind::Toggle { .. } => into.write_str("Off"),
+            GameSettingKind::Choice { options, .. } => {
+                let option = options.get(now.max(0.0) as usize);
+                into.write_str(option.map_or("", String::as_str))
+            }
+            GameSettingKind::Slider { step, .. } if *step >= 1.0 => write!(into, "{now:.0}"),
+            GameSettingKind::Slider { .. } => write!(into, "{now:.2}"),
+        };
+        written.expect("a string takes any text");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two displays, the window on the first, and HDR, so every setting shows in one mode or the
+    /// other.
+    fn screens(mode: WindowMode) -> Screens {
+        let monitor = |name: &str, size| Monitor {
+            name: Some(name.to_owned()),
+            size,
+            refresh_rate: None,
+        };
+        Screens {
+            mode: Some(mode),
+            monitors: vec![monitor("Desk", [2560, 1440]), monitor("Wall", [3840, 2160])],
+            monitor: 0,
+            size: [1280, 720],
+            hdr: true,
+        }
+    }
+
+    const FULL: WindowMode = WindowMode::Fullscreen { monitor: Some(0) };
+
+    fn all() -> impl Iterator<Item = Setting> {
+        Tab::ALL.into_iter().flat_map(Tab::settings)
+    }
+
+    /// Each setting is on one page, can be changed in some run, and says what it is, what it does
+    /// and what it's set to.
+    #[test]
+    fn every_setting_shows_once_and_says_what_it_is() {
+        let settings = PlayerSettings {
+            hdr: true,
+            ..PlayerSettings::default()
+        };
+        let (windowed, full) = (screens(WindowMode::Windowed), screens(FULL));
+        let mut labels = std::collections::HashSet::new();
+        for setting in all() {
+            assert!(labels.insert(setting.label()), "{setting:?} shows twice");
+            assert!(setting.help().ends_with('.'), "{setting:?}");
+            assert_eq!(Setting::of_id(setting.id()), Some(setting));
+            assert!(setting.shows(&settings, &windowed), "{setting:?}");
+            let open = [&windowed, &full].map(|screens| setting.locked(screens).is_none());
+            let mac = setting == Setting::ConfinePointer && cfg!(target_os = "macos");
+            assert!(open.contains(&true) || mac, "{setting:?} never changes");
+            let mut value = String::new();
+            setting.write(&settings, &windowed, &mut value);
+            assert!(!value.is_empty(), "{setting:?} shows no value");
+        }
+        assert_eq!(labels.len(), 38);
+        // Without a window there's none to change, nor HDR.
+        let none = Screens::default();
+        let hidden = all().filter(|setting| !setting.shows(&settings, &none));
+        assert_eq!(hidden.count(), 3, "HDR's");
+        let locked = all().filter(|setting| setting.locked(&none).is_some());
+        assert_eq!(
+            locked.count(),
+            4,
+            "the window's three, and the pointer's hold"
+        );
+        // What changes only a window says why not in fullscreen, and the other way round.
+        assert!(Setting::WindowSize.locked(&full).is_some());
+        assert!(Setting::Display.locked(&windowed).is_some());
+        // White and peak show only while HDR is on.
+        let off = PlayerSettings::default();
+        assert!(Setting::Hdr.shows(&off, &windowed) && !Setting::Peak.shows(&off, &windowed));
+    }
+
+    /// What asks the window to go back leaves it as it was, from any change.
+    #[test]
+    fn a_window_goes_back_to_what_it_was() {
+        let before = [screens(WindowMode::Windowed), screens(FULL)];
+        let full = |monitor| WindowAsk::Mode(WindowMode::Fullscreen { monitor });
+        for before in before {
+            for asked in [
+                WindowAsk::Mode(WindowMode::Windowed),
+                full(None),
+                full(Some(1)),
+                WindowAsk::Size([1920, 1080]),
+            ] {
+                let after = before.with(asked).with(before.back(asked));
+                assert_eq!(after.mode, before.mode, "{asked:?}");
+                // The system puts a window back where it was.
+                if before.mode == Some(FULL) {
+                    assert_eq!(after.monitor, before.monitor, "{asked:?}");
+                }
+            }
+        }
+    }
+
+    /// A step of each setting changes the player's settings or asks it of the window, and changes
+    /// what the row shows. Reset takes the settings back.
+    #[test]
+    fn a_step_of_every_setting_does_something_and_resets() {
+        for setting in all() {
+            let screens = match setting {
+                Setting::Display => screens(FULL),
+                _ => screens(WindowMode::Windowed),
+            };
+            // Up from its least, or down from its most.
+            let default = PlayerSettings::default();
+            let mut settings = default.clone();
+            let shown = |settings: &PlayerSettings| {
+                let mut value = String::new();
+                setting.write(settings, &screens, &mut value);
+                value
+            };
+            let (mut changed, mut asks) = setting.step(1, false, &mut settings, &screens);
+            if !changed {
+                (changed, asks) = setting.step(-1, false, &mut settings, &screens);
+            }
+            assert!(changed, "{setting:?}");
+            if asks.is_some() {
+                assert_eq!(settings, default, "{setting:?} is the window's");
+                continue;
+            }
+            assert_ne!(settings, default, "{setting:?}");
+            assert_ne!(shown(&settings), shown(&default), "{setting:?}");
+            assert!(setting.reset(&mut settings), "{setting:?}");
+            assert_eq!(settings, default, "{setting:?}");
+            assert!(!setting.reset(&mut settings), "{setting:?} again");
+        }
+    }
+
+    /// A slider stops at both ends, comes back to where it was step for step, and goes where it's
+    /// dragged.
+    #[test]
+    fn sliders_stop_at_their_ends_and_dont_drift() {
+        let none = Screens::default();
+        for setting in all().filter(|setting| setting.shape() == Shape::Slider) {
+            let mut settings = PlayerSettings::default();
+            while setting.step(1, true, &mut settings, &none).0 {}
+            assert_eq!(setting.fraction(&settings), 1.0, "{setting:?}");
+            let mut steps = 0;
+            while setting.step(-1, true, &mut settings, &none).0 {
+                steps += 1;
+            }
+            assert_eq!(setting.fraction(&settings), 0.0, "{setting:?}");
+            for _ in 0..steps {
+                assert!(setting.step(1, true, &mut settings, &none).0, "{setting:?}");
+            }
+            assert_eq!(setting.fraction(&settings), 1.0, "{setting:?}");
+            assert!(setting.slide(0.0, &mut settings));
+            assert_eq!(setting.fraction(&settings), 0.0, "{setting:?}");
+            assert!(!setting.slide(-1.0, &mut settings), "past its end");
+        }
+    }
+
+    /// A choice goes round on a fresh press and stops at its end while a key is held. One that's
+    /// none of those offered, like a window dragged to another size, goes to the nearest end.
+    #[test]
+    fn choices_go_round_only_on_a_fresh_press() {
+        assert_eq!(next(2, 3, 1, true), Some(0));
+        assert_eq!(next(2, 3, 1, false), None);
+        assert_eq!(next(0, 3, -1, true), Some(2));
+        assert_eq!(next(0, 3, -1, false), None);
+        assert_eq!(next(3, 3, 1, false), Some(0));
+        assert_eq!(next(3, 3, -1, false), Some(2));
+        assert_eq!(next(0, 0, 1, true), None);
+        let mut dragged = screens(WindowMode::Windowed);
+        dragged.size = [1333, 777];
+        let mut settings = PlayerSettings::default();
+        let (_, asks) = Setting::WindowSize.step(1, true, &mut settings, &dragged);
+        assert_eq!(asks, Some(WindowAsk::Size([1280, 720])));
+        // Only sizes its display has room for are offered.
+        assert!(dragged.sizes().all(|[width, _]| width <= 2560));
+    }
+
+    /// A preset sets its whole page, and a change after it is Custom.
+    #[test]
+    fn a_preset_sets_its_page_until_a_line_changes() {
+        let none = Screens::default();
+        let mut settings = PlayerSettings::default();
+        let name = |settings: &PlayerSettings| {
+            let mut value = String::new();
+            Setting::Preset.write(settings, &none, &mut value);
+            value
+        };
+        assert_eq!(name(&settings), "Cinematic", "the defaults change nothing");
+        assert!(Setting::Preset.step(1, true, &mut settings, &none).0);
+        assert_eq!(name(&settings), "Performance");
+        assert!(settings.render_scale < 1.0 && !settings.reflections);
+        assert!(Setting::Bloom.step(1, true, &mut settings, &none).0);
+        assert_eq!(name(&settings), "Custom");
+    }
+
+    /// The game's own settings step, slide, show and read back as the engine's do.
+    #[test]
+    fn a_games_own_settings_step_and_show() {
+        let setting = |kind| GameSetting {
+            name: "own".to_owned(),
+            label: "Own".to_owned(),
+            help: "The game's.".to_owned(),
+            kind,
+        };
+        let shown = |setting: &GameSetting, settings: &PlayerSettings| {
+            let mut value = String::new();
+            setting.write(settings, &mut value);
+            value
+        };
+        let mut settings = PlayerSettings::default();
+        let toggle = setting(GameSettingKind::Toggle { default: true });
+        assert_eq!(shown(&toggle, &settings), "On");
+        assert!(toggle.step(1, true, &mut settings));
+        assert_eq!(
+            (shown(&toggle, &settings), settings.game["own"]),
+            ("Off".to_owned(), 0.0)
+        );
+        settings.game.clear();
+        let choice = setting(GameSettingKind::Choice {
+            options: ["Easy", "Hard"].map(str::to_owned).to_vec(),
+            default: 1,
+        });
+        assert_eq!(shown(&choice, &settings), "Hard");
+        assert!(!choice.step(1, false, &mut settings), "held at its end");
+        assert!(choice.step(1, true, &mut settings));
+        assert_eq!(shown(&choice, &settings), "Easy");
+        settings.game.clear();
+        let slider = setting(GameSettingKind::Slider {
+            range: [60.0, 110.0],
+            step: 5.0,
+            default: 90.0,
+        });
+        assert_eq!(shown(&slider, &settings), "90");
+        assert!(slider.slide(1.0, &mut settings));
+        assert_eq!(
+            (shown(&slider, &settings), slider.fraction(&settings)),
+            ("110".to_owned(), 1.0)
+        );
+    }
+}

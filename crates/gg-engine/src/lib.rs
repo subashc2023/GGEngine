@@ -38,12 +38,14 @@
 //! - Assets are images as textures, and glTF models, whose nodes spawn as entities. Models have
 //!   metallic-roughness materials the world's lights light. Built-in [`Shape`]s are models without
 //!   a file. A [`Tint`] per entity goes over the colors it draws, and an [`Emissive`] adds to its
-//!   models' emission. A [`Parallax`] layer scrolls by a share of the view's movement. Fonts are baked into fields that draw text crisp at any size, shaped and
-//!   laid out.
+//!   models' emission. A [`Parallax`] layer scrolls by a share of the view's movement. Fonts are
+//!   baked into fields that draw text crisp at any size, shaped and laid out.
 //! - Audio runs through kira. Sounds that ticks queue and that layers play are panned and faded
 //!   as the view hears them: a 2D view by where they show, a perspective camera by direction
 //!   and distance. Music is decoded as it plays, loops, and plays one track at a time. Audio
 //!   also has volume buses.
+//! - Gamepads connect, report and shake as they come and go. Ticks and layers start a [`Rumble`],
+//!   which only its player feels.
 //! - Lockstep runs each tick between two peers on both peers' inputs.
 //! - Windowed runs keep the pipeline cache's file.
 //! - A [`Clock`] keeps the game's time of day, day, weekday and season, and the daylight they
@@ -64,8 +66,8 @@
 //! - the project's manifest and assets' ID files;
 //! - hot reload of shaders, textures, models, fonts, prefabs, UIs, sounds and music;
 //! - the OS's file dialogs;
-//! - egui's UI, which layers draw through `Ui`: the dock, its title bars, the Inspector and
-//!   Performance panels, and a game's [`DebugOverlays`].
+//! - egui's UI, which layers draw in `Layer::ui`, through `Ui`: the dock, its title bars, the
+//!   Inspector and Performance panels, and a game's [`DebugOverlays`].
 //!
 //! Below is a game in one file: a square turning before a camera. [`prelude`] names what most games
 //! use. `cargo gg new` makes a game like it, with its world in a scene file. `app` builds the game.
@@ -131,10 +133,14 @@ mod animation;
 #[doc(hidden)]
 pub mod api;
 mod args;
+mod asks;
 #[cfg(feature = "dev")]
 mod asset_watch;
 mod assets;
 mod audio;
+// Asking the OS to keep the display on is unsafe, allowed only in this module.
+#[allow(unsafe_code)]
+mod awake;
 mod bake;
 mod belts;
 mod billboard;
@@ -166,11 +172,11 @@ mod debug_overlays;
 #[cfg(feature = "dev")]
 pub mod dialog;
 mod dirs;
-// Without `dev`'s UI, `none.rs` holds the dock's items games name, doing nothing.
+// Without `dev`'s UI, only where a panel first docks, which `App::dock` takes.
 #[cfg(feature = "dev")]
 pub mod dock;
 #[cfg(not(feature = "dev"))]
-#[path = "dock/none.rs"]
+#[path = "dock/docked.rs"]
 pub mod dock;
 mod draw;
 pub mod ecs;
@@ -185,6 +191,7 @@ mod fog_of_war;
 mod font;
 mod footprint;
 mod frame_rate;
+mod front_end;
 #[cfg(feature = "dev")]
 mod game_scale;
 mod game_ui;
@@ -198,7 +205,9 @@ mod horde;
 mod hot_reload;
 mod image;
 mod input;
+mod input_device;
 mod player_input;
+mod player_settings;
 // Installing the OS's Ctrl+C handler needs unsafe code, allowed only in this module.
 #[allow(unsafe_code)]
 mod interrupt;
@@ -218,12 +227,21 @@ mod lens;
 mod light;
 mod loader;
 mod luau;
+// Giving macOS's Quit another meaning takes Objective-C's runtime: unsafe code, allowed only in
+// this module.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod mac_quit;
 mod machines;
 mod main_loop;
 // The process's memory counts come from C functions on Windows and macOS. Calling them is unsafe
 // code, allowed only in this module.
 #[allow(unsafe_code)]
 mod memory;
+// The OS's message box comes from C functions on Windows and macOS. Calling them is unsafe code,
+// allowed only in this module.
+#[allow(unsafe_code)]
+mod message_box;
 mod minimap;
 mod model;
 mod mods_in_play;
@@ -248,6 +266,7 @@ mod physics;
 mod pipeline_cache;
 mod placed;
 mod placement;
+mod pointer;
 mod prefab;
 // For tests, which replay recordings.
 #[doc(hidden)]
@@ -259,6 +278,7 @@ mod renderer_components;
 mod restart;
 mod rewind;
 mod rng;
+mod rumble;
 mod sand;
 mod scene_change;
 mod scene_files;
@@ -322,7 +342,8 @@ use args::Args;
 use package::{Files, Package};
 
 pub use actions::{
-    ActionFile, ActionName, Actions, Binding, Change, Control, Controls, Direction, Source,
+    ActionFile, ActionName, Actions, Binding, BoundAction, BoundSlot, Change, Control, Controls,
+    Direction, SlotWay, Source, Taken,
 };
 pub use animation::{
     AnimationParam, AnimationPlayer, AnimationState, AnimationStates, BlendPoint, Curve, Ease,
@@ -351,20 +372,25 @@ pub use colony::{
 };
 pub use data::{Data, DataValue, Prototype};
 pub use debug_overlays::DebugOverlays;
+#[cfg(feature = "dev")]
 #[doc(inline)]
 pub use dock::Ui;
 pub use ecs::Deferred;
 #[doc(inline)]
 pub use ecs::{Bundle, Component, Entity, EntityId, Parent, Query, Resource, World};
 /// The UI library [`Layer::ui`] draws with. Apps use it from here to share the engine's version.
-/// A build without `dev` has no UI but keeps egui for its types.
+#[cfg(feature = "dev")]
 pub use egui;
 pub use environment::{AutoExposure, Environment};
 pub use event::{Event, Key, MouseButton, Pad, PadButton, Scroll, Stick, Trigger};
 pub use fog_of_war::{EXPLORED, FogOfWar, HideInFog, Sight};
-pub use font::{Align, Font, Text, TextStyle};
+pub use font::{Align, Font, Text, TextEffects, TextStyle};
 pub use footprint::{Footprint, MOST_ACROSS, fits, footprints_on};
-pub use game_ui::{GameUi, GameUis, UiEvent, UiHost, UiValue};
+pub use front_end::{FrontEnd, GameSetting, GameSettingKind, Level};
+pub use game_ui::{
+    GameUi, GameUis, UiData, UiEvent, UiHost, UiItemWriter, UiKey, UiListWriter, UiRect, UiValue,
+    UiWay, key_of, number_of,
+};
 /// The engine's vectors, matrices and quaternions. Apps use them from here to share the engine's
 /// version.
 pub use gg_core::math;
@@ -385,11 +411,12 @@ pub use gg_renderer::MeshDraw;
 /// - An [`Environment`]'s tonemapper, antialiasing, color grading, ambient occlusion, fog and
 ///   reflections.
 /// - The least render scale ([`Context::set_render_scale`]).
+/// - How the player's settings show it on their display ([`Context::display_output`]).
 /// - What's still streaming to the GPU ([`Context::loading`]).
 pub use gg_renderer::{
-    AmbientOcclusion, Antialiasing, Blend, Circle, ColorGrading, Fog, MIN_RENDER_SCALE, Mesh,
-    Projection, Reflections, Sampler, Shader, Sprite, SpriteSheet, Streaming, Texture, Tonemapper,
-    Viewpoint, Viewport,
+    AmbientOcclusion, Antialiasing, Blend, Circle, ColorGrading, ColorVision, DisplayOutput, Fog,
+    Hdr, MIN_RENDER_SCALE, Mesh, Panel, Projection, Reflections, Sampler, Shader, Sprite,
+    SpriteSheet, Streaming, Texture, Tonemapper, Viewpoint, Viewport,
 };
 #[doc(inline)]
 pub use grant::Grant;
@@ -400,6 +427,7 @@ pub use horde::{
 };
 pub use image::decode_rgba8;
 pub use input::Input;
+pub use input_device::{InputDevice, PadKind};
 #[doc(inline)]
 pub use inspector::Inspector;
 use layer::Stack;
@@ -432,11 +460,14 @@ pub use physics::{
 };
 pub use physics::{MotorEvent, PlatformerMotor};
 pub use player_input::{ActionState, UiChange};
+pub use player_settings::{AntialiasingChoice, ColorFilter, PlayerSettings};
+pub use pointer::{Pointer, PointerKind};
 pub use prefab::{Prefab, PrefabRoot};
 use recording::Recorder;
 pub use reflect::Reflect;
 pub use rewind::{Rewind, step_rewind};
 pub use rng::Rng;
+pub use rumble::Rumble;
 pub use sand::{
     Sand, SandCells, SandForm, SandMaterial, SandMotion, SandReaction, SandShape, paint_sand,
     world_sand,
@@ -476,10 +507,11 @@ pub mod prelude {
     pub use crate::{
         ActionFile, ActionName, ActionState, Actions, Align, App, Binding, Blend, Bus, Camera,
         Change, Circle, Commands, Component, Context, Control, Controls, Direction, Emissive,
-        Entity, Error, Event, Font, GameUi, Key, Layer, Mesh, Model, ModelRoot, MouseButton, Name,
-        NavAgent, PadButton, Place, Projection, Ray, Reflect, Rng, Scripts, Shader, Shape, Sound,
-        Source, Sprite, Stick, TextStyle, Tick, Tint, Transform, UiChange, UiEvent, UiFolder,
-        UiValue, World, step_animation, step_navigation, step_physics, step_rewind,
+        Entity, Error, Event, Font, FrontEnd, GameUi, GameUis, Key, Layer, Mesh, Model, ModelRoot,
+        MouseButton, Name, NavAgent, PadButton, Place, Projection, Ray, Reflect, Rng, Rumble,
+        Scripts, Shader, Shape, Sound, Source, Sprite, Stick, TextEffects, TextStyle, Tick, Tint,
+        Transform, UiChange, UiEvent, UiFolder, UiValue, World, key_of, number_of, step_animation,
+        step_navigation, step_physics, step_rewind,
     };
     // A `Transform`'s translation, and the bodies and colliders most games make.
     pub use crate::math::{DVec2, DVec3};
@@ -520,6 +552,10 @@ pub struct App {
     fullscreen: bool,
     /// A PNG's bytes.
     icon: Option<&'static [u8]>,
+    /// The game's title, menus and settings ([`App::front_end`]).
+    front_end: Option<Rc<FrontEnd>>,
+    /// The pointer's PNG and its hotspot ([`App::pointer`]).
+    pointer: Option<(&'static [u8], [u32; 2])>,
     /// Seeds the world's IDs; `None` draws a random seed.
     seed: Option<u64>,
     /// Headless frames' spacing; `None` is a tick each.
@@ -534,6 +570,8 @@ pub struct App {
     /// The relay, from the manifest or the package. The run's own sessions meet through it unless
     /// `--relay` names another.
     relay: Option<String>,
+    /// The UIs' theme, from the manifest or the package, by its path from the asset root.
+    theme: Option<String>,
     /// Set by [`from_package`](Self::from_package).
     from_package: bool,
     /// Where the run reads files under its asset root: the package once opened, else the disk.
@@ -574,12 +612,15 @@ impl App {
             window_size: [1280, 720],
             fullscreen: false,
             icon: None,
+            front_end: None,
+            pointer: None,
             seed: None,
             headless_step: None,
             root: None,
             project_dir: None,
             project: None,
             start: None,
+            theme: None,
             relay: None,
             from_package: false,
             files: Files::default(),
@@ -738,6 +779,47 @@ impl App {
         self
     }
 
+    /// Gives the game the engine's front end: its logos, title, menus, settings, pause and exit,
+    /// with what `front_end` says of them.
+    ///
+    /// - A run a player opens starts on it. A tool's, a headless one and a server sleep, as if the
+    ///   game had none, unless `--menu` opens it.
+    /// - The scenes the player chooses open with no code of the game's ([`Event::OpenScene`]).
+    /// - A tick goes on to the next level behind the same fade by [`World::open_level`].
+    /// - Escape and a pad's Start pause the game, unless a layer handles their event.
+    /// - The player's settings apply, and are kept across runs
+    ///   ([`Context::player_settings`]).
+    #[must_use]
+    pub fn front_end(mut self, front_end: FrontEnd) -> Self {
+        self.front_end = Some(Rc::new(front_end));
+        self
+    }
+
+    /// How a run of this app with `args` opens its front end. `restored` is whether the run starts
+    /// from a snapshot.
+    pub(crate) fn opens(&self, args: &args::Args, restored: bool) -> front_end::Opens {
+        match self.front_end {
+            Some(_) => front_end::Opens::of(args, restored),
+            None => front_end::Opens::Asleep,
+        }
+    }
+
+    /// Shows the image `png`, a PNG's bytes, as the game's pointer in place of the OS's cursor.
+    ///
+    /// `hotspot` is what it points with, in the image's pixels from its top left. The image's
+    /// longer side shows 32 logical pixels long, times the player's size
+    /// ([`PlayerSettings::pointer_size`]). It's made at the size it shows at, so a large image, such
+    /// as 256 pixels square, stays sharp at every size and on every display.
+    ///
+    /// A PNG that doesn't decode, or a hotspot outside it, warns `engine.pointer`, and the engine's
+    /// white arrow shows. Without this, the OS's cursor shows until the player's settings apply
+    /// ([`Context::set_player_settings`]), as a front end's do at the start. Then that arrow shows.
+    #[must_use]
+    pub fn pointer(mut self, png: &'static [u8], hotspot: [u32; 2]) -> Self {
+        self.pointer = Some((png, hotspot));
+        self
+    }
+
     /// Names each asset the layers add from a file by its path relative to `root`.
     ///
     /// The path has `/` between parts, such as `assets/logo.png`. `root` is the game's directory,
@@ -760,16 +842,17 @@ impl App {
     ///
     /// `dir` is the game's directory, `env!("CARGO_MANIFEST_DIR")` (ARCHITECTURE.md's Project
     /// state). The layers' assets are named from the project's asset root, like
-    /// [`root`](Self::root). [`Context::load_start_scene`] loads its start scene. The tool API's
-    /// session file names the manifest, so tools inside the project find the run. A manifest that
-    /// doesn't read ends the run as it starts, with its error.
+    /// [`root`](Self::root). [`Context::load_start_scene`] loads its start scene. Its UIs draw by
+    /// its `theme`, until a layer sets another ([`Context::set_ui_theme`]). The tool API's session
+    /// file names the manifest, so tools inside the project find the run. A manifest that doesn't
+    /// read ends the run as it starts, with its error.
     ///
     /// A build without `dev` reads no manifest. Shipping builds run from cooked data: the game's
     /// package, which `tools/cook` writes. The package holds the asset root's files and names the
     /// start scene. It leaves out an image that only models name, unless the manifest's `textures`
-    /// lists it for code to load by path. The package is `<executable>.ggpk` beside the executable, or in a macOS
-    /// bundle's `Contents/Resources`, or `--package`'s. A development build can run from
-    /// `--package`'s too.
+    /// lists it for code to load by path. The package is `<executable>.ggpk` beside the executable,
+    /// or in a macOS bundle's `Contents/Resources`, or `--package`'s. A development build can run
+    /// from `--package`'s too.
     #[must_use]
     pub fn project(mut self, dir: impl AsRef<Path>) -> Self {
         let dir = dir.as_ref();
@@ -781,6 +864,7 @@ impl App {
                 self.root = Some(manifest.root.clone());
                 self.start = Some(manifest.start.clone());
                 self.relay.clone_from(&manifest.relay);
+                self.theme.clone_from(&manifest.theme);
             }
             self.project = Some(manifest);
         }
@@ -864,6 +948,7 @@ impl App {
         let root = package::under(&dir, package.assets());
         self.start = package.start().map(|start| package::under(&dir, start));
         self.relay = package.relay().map(str::to_owned);
+        self.theme = package.theme().map(str::to_owned);
         self.files = Files::package(package, root.clone());
         self.root = Some(root);
         info!(path = %path.display(), "Running from the game's package");
@@ -1131,6 +1216,7 @@ impl App {
             return Err(Error::new("api.restart", message));
         }
         self.stack.take_layers(new.stack);
+        self.front_end = new.front_end;
         self.own_sessions.layers = self.stack.names().to_vec();
         Ok(())
     }
@@ -1307,6 +1393,9 @@ fn run_logged(mut app: App, started: Instant, args: &Args, log: Option<&Path>) -
         app.mods_in_play = app.record_mods(args.restarted).map(Rc::new);
     }
     app.started = Some(started);
+    // Vulkan loads while the jobs start and the window opens. A replay and a server render nothing.
+    let serves = matches!(args.net, Some(args::Net::Serve(_)));
+    let vulkan = (args.replay.is_none() && !serves).then(|| main_loop::load_vulkan(&app, args));
     // Jobs start before the replay too, because the replay ticks on them like a run does.
     if let Err(error) = jobs::start(args.threads) {
         error!(code = error.code(), "{error:#}");
@@ -1348,15 +1437,13 @@ fn run_logged(mut app: App, started: Instant, args: &Args, log: Option<&Path>) -
         own.link = args.link;
         own.recorded = args.record.is_some();
         // A server renders nothing, so it serves no tool API: the API's tools look at frames.
-        if matches!(args.net, Some(args::Net::Serve(_))) {
+        let Some(vulkan) = vulkan else {
             interrupt::watch();
             if args.supervised {
                 interrupt::watch_stdin(|| {});
             }
             return main_loop::run_server(&mut app, args, snapshot);
-        }
-        // Inter bakes while the renderer starts and the layers attach.
-        font::bake_inter_ahead();
+        };
         // The tool API starts before the renderer, so tools find a run that hangs starting.
         let player = args.net.as_ref().and_then(|net| match net {
             args::Net::Host(_) => Some(0),
@@ -1391,9 +1478,9 @@ fn run_logged(mut app: App, started: Instant, args: &Args, log: Option<&Path>) -
             if args.supervised {
                 interrupt::watch_stdin(|| {});
             }
-            run_headless(&mut app, args, api, snapshot)
+            run_headless(&mut app, args, vulkan, api, snapshot)
         } else {
-            window::run(&mut app, args, api, snapshot)
+            window::run(&mut app, args, vulkan, api, snapshot)
         }
     });
     match ran {
@@ -1414,6 +1501,8 @@ pub(crate) struct Manifest {
     pub(crate) start: PathBuf,
     #[cfg(feature = "dev")]
     pub(crate) relay: Option<String>,
+    #[cfg(feature = "dev")]
+    pub(crate) theme: Option<String>,
     #[cfg(feature = "dev")]
     pub(crate) scenes: Vec<PathBuf>,
 }
@@ -1440,6 +1529,7 @@ impl Manifest {
                 start: project.start_path(dir),
                 scenes: project.scene_dirs(dir),
                 relay: project.relay,
+                theme: project.theme,
             })
         }
         #[cfg(not(feature = "dev"))]
@@ -1482,11 +1572,11 @@ fn egui_context() -> egui::Context {
         // the tnum lookups' substitute. The substitute is read from a copy of the font, so its
         // GSUB saves unchanged. The head table's checksum and date are what fontTools wrote as it
         // saved.
-        (egui::FontFamily::Proportional, "Inter", font::INTER),
+        (egui::FontFamily::Proportional, "Inter", font::INTER.file),
         (
             egui::FontFamily::Name(BOLD.into()),
             "Inter Bold",
-            include_bytes!("../assets/fonts/Inter/Inter-Bold.ttf"),
+            font::INTER_BOLD.file,
         ),
     ];
     for (family, name, data) in inter {
@@ -1629,12 +1719,13 @@ mod tests {
         }
     }
 
-    /// A run's sessions use the manifest's relay, like its start scene.
+    /// A run's sessions use the manifest's relay, and its UIs the manifest's theme, like its start
+    /// scene.
     ///
-    /// A run from a package uses the package's relay, or none.
+    /// A run from a package uses the package's, or none.
     #[cfg(feature = "dev")]
     #[test]
-    fn a_run_takes_its_project_s_relay_from_its_manifest_or_its_package() {
+    fn a_run_takes_its_project_s_relay_and_theme_from_its_manifest_or_its_package() {
         let scratch = crate::dirs::tests::Scratch::new("project-relay");
         let dir = &scratch.0;
         std::fs::create_dir_all(dir).expect("a directory");
@@ -1643,6 +1734,7 @@ mod tests {
             assets: ".".to_owned(),
             scenes: vec!["scenes".to_owned()],
             start: "scenes/main.ron".to_owned(),
+            theme: Some("ui/manifest.theme".to_owned()),
             relay: Some("manifest.example.com:7800".to_owned()),
             icon: None,
             textures: Vec::new(),
@@ -1650,13 +1742,15 @@ mod tests {
         std::fs::write(dir.join(gg_api::Project::FILE), project.text()).expect("written");
         let app = App::new("Relayed").project(dir);
         assert_eq!(app.relay.as_deref(), Some("manifest.example.com:7800"));
-        for relay in [Some("package.example.com:7800"), None] {
+        assert_eq!(app.theme.as_deref(), Some("ui/manifest.theme"));
+        let given = (Some("package.example.com:7800"), Some("ui/package.theme"));
+        for (relay, theme) in [given, (None, None)] {
             let path = dir.join(format!("{}.ggpk", relay.is_some()));
-            let writer = package::Writer::new(".", Some("scenes/main.ron"), relay);
+            let writer = package::Writer::new(".", Some("scenes/main.ron"), relay).theme(theme);
             writer.write(&path).expect("written");
             let app = App::new("Relayed").project(dir).package(&path);
             let app = app.unwrap_or_else(|error| panic!("{error:#}"));
-            assert_eq!(app.relay.as_deref(), relay);
+            assert_eq!((app.relay.as_deref(), app.theme.as_deref()), (relay, theme));
         }
     }
 

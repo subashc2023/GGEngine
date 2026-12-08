@@ -344,6 +344,7 @@ fn enumeration(
     let mut names = Vec::new();
     let mut digested = Vec::new();
     let mut reached = Vec::new();
+    let mut called = Vec::new();
     for (index, variant) in (0u32..).zip(variants) {
         no_hints(
             &variant.attrs,
@@ -389,6 +390,10 @@ fn enumeration(
                 ::std::borrow::Cow::Borrowed(#name),
                 ::std::vec![#(#values),*],
             ),
+        });
+
+        called.push(quote! {
+            Self::#ident { .. } => ::std::option::Option::Some(#name),
         });
 
         // Hashes the variant's index like a `u32`, so that the derive needs nothing more of
@@ -496,6 +501,12 @@ fn enumeration(
             _: ::core::primitive::u32,
         ) -> ::std::option::Option<&mut dyn #r::Reflect> {
             ::std::option::Option::None
+        }
+
+        fn variant_name(&self) -> ::std::option::Option<&'static ::core::primitive::str> {
+            match *self {
+                #(#called)*
+            }
         }
 
         fn digest(&self, __to: &mut #r::Digest<'_>) {

@@ -559,7 +559,15 @@ fn model_meshes(name: &str, primitives: &[Primitive]) -> Result<Vec<(String, Mod
         .collect()
 }
 
-/// `primitive`'s mesh as the cooker made it, else packed from glTF.
+/// Packs the meshes of model `name` that aren't, for its [`add`] to take. One that doesn't pack is
+/// left for `add` to refuse.
+pub(crate) fn pack_ahead(name: &str, imported: &mut Imported) {
+    for primitive in &mut imported.primitives {
+        primitive.mesh = model_mesh(name, primitive).ok();
+    }
+}
+
+/// `primitive`'s mesh as the cooker made it or [`pack_ahead`] did, else packed from glTF.
 ///
 /// A mesh packed from glTF has one level of all its indices, because a development run draws it
 /// whole.

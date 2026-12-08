@@ -9,11 +9,12 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use gg_core::Result;
-use gg_renderer::{Arenas, MemoryBudget, Renderer, Settings, Validation, Viewport};
+use gg_renderer::{Arenas, MemoryBudget, Renderer, Settings, Validation, Viewport, Vulkan};
 use tracing::{debug, error, info, warn};
 
 use crate::api::{self, Api};
 use crate::args::{Args, Net};
+use crate::audio;
 #[cfg(feature = "dev")]
 use crate::chrome::Chrome;
 #[cfg(feature = "dev")]
@@ -21,24 +22,29 @@ use crate::dock::{Dock, Ui};
 #[cfg(feature = "dev")]
 use crate::frame_rate;
 use crate::frame_rate::Limiter;
+use crate::front_end::{self, Opens};
 use crate::interrupt;
 use crate::layer::{Context, Stack, Tick};
 use crate::memory;
+use crate::package::Package;
 use crate::perf::{self, Perf, Summary};
 use crate::pipeline_cache;
-use crate::render_thread::{Drawn, Render, RenderThread, TextureChanges};
+#[cfg(feature = "dev")]
+use crate::render_thread::TextureChanges;
+use crate::render_thread::{FrameUi, Render, RenderThread};
 #[cfg(feature = "dev")]
 use crate::restart::{self, Restart};
 use crate::snapshot::Snapshot;
-use crate::{App, BUILD};
+use crate::{App, BUILD, Event};
 
 /// Renders offscreen at 1280 by 720 or `--size`, as fast as the GPU allows, one tick per frame, so
 /// a set number of frames runs as many ticks on any machine.
 ///
 /// `api` serves tools as each frame starts. While `api` has paused or stopped the simulation with
 /// nothing asked of the frames, each frame waits up to a tick for a request. The run starts as
-/// [`start`] says. It ends at `--frames`, Ctrl+C, or, under `--supervised`, stdin's end. A server's
-/// client (`--connect`) and `--real-time` runs step in real time, frames a tick apart.
+/// [`start`] says, its renderer on `vulkan`. It ends at `--frames`, Ctrl+C, or, under
+/// `--supervised`, stdin's end. A server's client (`--connect`) and `--real-time` runs step in real
+/// time, frames a tick apart.
 ///
 /// Embedded (`--embedded`), the run also steps in real time, with no UI, playing sound and keeping
 /// the pipeline cache. Its view fills its image at the size its client asks for. It runs one frame
@@ -48,6 +54,7 @@ use crate::{App, BUILD};
 pub(crate) fn run_headless(
     app: &mut App,
     args: &Args,
+    vulkan: Vulkan,
     mut api: Option<Api>,
     snapshot: Option<Snapshot>,
 ) -> Result<Ran> {
@@ -73,12 +80,17 @@ pub(crate) fn run_headless(
         pipeline_cache_file: pipelines.as_deref(),
         ..settings(app, args)
     };
-    let renderer = Renderer::headless(&settings, width, height)?;
+    let opens = app.opens(args, snapshot.is_some());
+    if opens != Opens::Asleep {
+        audio::own::warm();
+    }
+    let renderer = Renderer::headless(vulkan, &settings, width, height)?;
     // The device holds what it loaded of the cache.
     drop(cached);
     let mut render = RenderThread::start(renderer)?;
     // An embedded run is the game a tool shows, as the editor plays it, sounds included.
     let mut cx = Context::of_run(None, app, embedded);
+    cx.front.opens = opens;
     cx.set_render_scale(args.render_scale);
     api::debug(&api, &mut cx);
     crate::debug_overlays::start(&mut cx, args.overlays.as_deref());
@@ -149,9 +161,10 @@ pub(crate) fn run_headless(
                             pipeline_cache_file: pipelines.as_deref(),
                             ..self::settings(app, args)
                         };
-                        Renderer::headless(&settings, width, height)
+                        Renderer::headless(load_vulkan(app, args), &settings, width, height)
                     })?;
                     cx = Context::of_run(None, app, embedded);
+                    cx.front.opens = app.opens(args, true);
                     cx.set_render_scale(args.render_scale);
                     api::debug(&api, &mut cx);
                     crate::debug_overlays::start(&mut cx, args.overlays.as_deref());
@@ -238,7 +251,7 @@ pub(crate) fn run_headless(
                         origin: [0, 0],
                         size: [width, height],
                     };
-                    (MainUi::none(), Duration::ZERO, view)
+                    (FrameUi::default(), Duration::ZERO, view)
                 }
             };
             if take_back(&mut render, &mut cx, tessellated)?.is_some() {
@@ -260,7 +273,7 @@ pub(crate) fn run_headless(
                 };
             }
             let handing = api::handing(&api).filter(|_| embedded);
-            hand_off(&mut render, &mut cx, view, ui, Vec::new());
+            hand_off(&mut render, &mut cx, view, ui);
             handed += 1;
             match handing {
                 // A wait for the frame to be due, as under the frame rate limit.
@@ -372,6 +385,11 @@ pub(crate) fn run_server(app: &mut App, args: &Args, snapshot: Option<Snapshot>)
         let stack = &mut app.stack;
         let tick = |tick: Tick| stack.tick(&mut cx, tick);
         stepper.step(dt.mul_f64(scale), tick, || start.elapsed().mul_f64(scale));
+        // The level a tick asked for, which every client follows.
+        front_end::go_at_once(&mut cx);
+        if let Some(scene) = cx.front.open.take() {
+            let _ = app.stack.event(&mut cx, &Event::OpenScene(&scene));
+        }
         let ticked = start.elapsed();
         cx.perf.ran(ticked, Duration::ZERO, Duration::ZERO);
         frames += 1;
@@ -494,12 +512,16 @@ pub(crate) type Passed = std::convert::Infallible;
 
 /// The first half of a main-loop turn. In order, for a frame `dt` after the last:
 ///
-/// 1. Starts the frame, for Tracy and the frame's measure.
+/// 1. Starts the frame, for Tracy and the frame's measure. Hands the layers the scene the front
+///    end asked for ([`Event::OpenScene`]), the keys and pads still held as its menus gave the
+///    input back, what a stick does in the mouse's place, and the ways held on UIs that are due
+///    again ([`Event::UiRepeat`]).
 /// 2. Takes what the session sent ([`Stack::net_turn`]).
 /// 3. Runs the ticks the time owes, as `stepper` steps them. A peer runs a little fewer, and a
 ///    client a little more or fewer ([`Stack::paced`]). The world's time scale stretches the time
-///    owed ([`World::set_time_scale`](crate::World::set_time_scale)). It runs only the ticks a lockstep peer's inputs have come
-///    for. Each tick copies where the world's entities are as it starts.
+///    owed ([`World::set_time_scale`](crate::World::set_time_scale)). It runs only the ticks a
+///    lockstep peer's inputs have come for. Each tick copies where the world's entities are as it
+///    starts. A held world runs none ([`Context::hold_world`]).
 /// 4. Updates the layers.
 /// 5. Draws the world after them, between where the last tick found it and where it left it, as
 ///    far on as the frame is past the tick. A client's other players are drawn by
@@ -526,6 +548,15 @@ pub(crate) fn run_frame(
     let start = Instant::now();
     cx.dev.start_frame();
     stack.take_asked(cx);
+    // Before the ticks, so the layer's command is this frame's.
+    if let Some(scene) = cx.front.open.take() {
+        let _ = stack.event(cx, &Event::OpenScene(&scene));
+    }
+    for event in front_end::given_back(cx) {
+        let _ = stack.event(cx, &event);
+    }
+    stack.steer(cx, dt);
+    stack.repeat_ui(cx, dt);
     if let Some(ticks) = stack.net_turn(cx, stepper.ticks) {
         stepper.jump_to(ticks);
     }
@@ -539,8 +570,10 @@ pub(crate) fn run_frame(
     let owed = stack.paced(dt).mul_f64(scale);
     // As the requests served before the frame left it, before its ticks queue sounds.
     cx.follow_playback(stepper.stopped(), stepper.paused());
+    cx.hold_sounds();
     // A lockstep run's frames draw whole ticks only, so its ticks copy nothing to draw between.
     let between = !stepper.lockstep;
+    let held = cx.world_held();
     let tick = |tick: Tick| {
         if stack.net_waits(tick.number) {
             return false;
@@ -548,7 +581,10 @@ pub(crate) fn run_frame(
         cx.capture(between);
         stack.tick(cx, tick)
     };
-    stepper.step(owed, tick, || start.elapsed().mul_f64(scale));
+    // Held, the world owes nothing, so letting it go on doesn't catch up.
+    if !held {
+        stepper.step(owed, tick, || start.elapsed().mul_f64(scale));
+    }
     #[cfg(feature = "dev")]
     {
         cx.dev.sim = stepper.sim();
@@ -621,43 +657,25 @@ pub(crate) fn keeps_egui(stack: &Stack, layers_draw: bool, chrome: Chrome, dock:
     keeps
 }
 
-/// What the main window's pass drew, tessellated, for the render thread: nothing in a build
-/// without `dev`.
-pub(crate) struct MainUi {
-    primitives: Vec<egui::ClippedPrimitive>,
-    textures: TextureChanges,
-    pub(crate) pixels_per_point: f32,
-}
-
-impl MainUi {
-    /// For a frame that ran no pass.
-    pub(crate) fn none() -> Self {
-        Self {
-            primitives: Vec::new(),
-            textures: TextureChanges::default(),
-            pixels_per_point: 1.0,
-        }
-    }
-}
-
 /// Tessellates the main window's UI: the second half of a main-loop turn, while the frame before
 /// renders.
 ///
-/// Takes the UI and its texture changes from `output`. Returns the tessellated UI and the time
-/// taken.
+/// Takes the UI and its texture changes from `output`. Returns the tessellated UI, without other
+/// windows' yet, and the time taken.
 #[cfg(feature = "dev")]
 pub(crate) fn tessellate(
     egui: &egui::Context,
     output: &mut egui::FullOutput,
-) -> (MainUi, Duration) {
+) -> (FrameUi, Duration) {
     let _zone = gg_core::zone!("tessellate UI");
     let start = Instant::now();
     let textures = TextureChanges(mem::take(&mut output.textures_delta));
     let primitives = egui.tessellate(mem::take(&mut output.shapes), output.pixels_per_point);
-    let ui = MainUi {
+    let ui = FrameUi {
         primitives,
         textures,
         pixels_per_point: output.pixels_per_point,
+        windows: Vec::new(),
     };
     (ui, start.elapsed())
 }
@@ -710,20 +728,16 @@ fn loaded(started: Instant, gpu: Option<MemoryBudget>) {
 }
 
 /// Hands the frame to the render thread: the layers' drawing in the game's view (`view`, in the
-/// main window's pixels), `ui` over it, and what the other windows drew (`windows`).
+/// main window's pixels), and `ui`.
 pub(crate) fn hand_off<R: Render>(
     render: &mut RenderThread<R>,
     cx: &mut Context,
     view: Viewport,
-    ui: MainUi,
-    windows: Vec<Drawn>,
+    ui: FrameUi,
 ) {
     render.hand(|frame| {
         cx.extract(frame, view);
-        frame.primitives = ui.primitives;
-        frame.textures = ui.textures;
-        frame.pixels_per_point = ui.pixels_per_point;
-        frame.windows = windows;
+        frame.ui = ui;
     });
 }
 
@@ -1007,10 +1021,28 @@ impl Stepper {
     }
 }
 
+/// Starts loading Vulkan for `app`'s renderer, which has a window unless `args` say otherwise.
+pub(crate) fn load_vulkan(app: &App, args: &Args) -> Vulkan {
+    Vulkan::load(app.name, args.validation, !args.headless && !args.embedded)
+}
+
+/// The engine's shaders that a run of `app` is known to draw with before its layers load: its
+/// menus', and its models' if its package holds any.
+fn known_shaders(app: &App, args: &Args) -> &'static [&'static str] {
+    // The menus', then the models'.
+    const SHADERS: [&str; 5] = ["text", "panel", "model", "model masked", "model blended"];
+    let menus = app.opens(args, false) != Opens::Asleep;
+    let models = app.files.packaged().is_some_and(Package::holds_models);
+    match (menus, models) {
+        (true, true) => &SHADERS,
+        (true, false) => &SHADERS[..2],
+        (false, true) => &SHADERS[2..],
+        (false, false) => &[],
+    }
+}
+
 pub(crate) fn settings<'a>(app: &'a App, args: &'a Args) -> Settings<'a> {
     Settings {
-        app_name: app.name,
-        validation: args.validation,
         gpu: args.gpu.as_deref(),
         // An app that embeds a game starts at the display's rate, its limit's default
         // (`frame_rate::start`).
@@ -1023,6 +1055,7 @@ pub(crate) fn settings<'a>(app: &'a App, args: &'a Args) -> Settings<'a> {
         visibility_buffer: true,
         half_size_occlusion: None,
         upload_budget: gg_renderer::DEFAULT_UPLOAD_BUDGET,
+        shaders: known_shaders(app, args),
         pipeline_cache: None,
         pipeline_cache_file: None,
         capture: args.capture,
@@ -1223,6 +1256,152 @@ pub(crate) mod tests {
         Align, Camera, Entity, Layer, Projection, Sprite, Transform, Viewpoint, World,
         render_thread,
     };
+
+    /// A run with menus knows it draws their text and panels. Each shader it names is the engine's.
+    #[test]
+    fn a_run_names_the_shaders_its_menus_draw_with() {
+        let shaders = |app: &App, args: &[&str]| {
+            let args = crate::args::parse_strs(args).expect("arguments");
+            known_shaders(app, &args.expect("a run"))
+        };
+        let plain = App::new("Game");
+        let menus = App::new("Game").front_end(crate::FrontEnd::new("GAME"));
+        assert!(shaders(&plain, &[]).is_empty());
+        assert!(shaders(&menus, &["--headless"]).is_empty());
+        let drawn = shaders(&menus, &[]);
+        assert_eq!(drawn, ["text", "panel"]);
+        let mut engine = gg_renderer::Shaders::default();
+        assert!(drawn.iter().all(|name| engine.add_engine(name).is_some()));
+    }
+
+    /// Notes its ticks, its updates and the scenes it's asked for.
+    #[derive(Default)]
+    struct Counts(Rc<RefCell<(u64, u64, Vec<String>)>>);
+
+    impl Layer for Counts {
+        fn tick(&mut self, _: &mut World, _: Tick) {
+            self.0.borrow_mut().0 += 1;
+        }
+
+        fn update(&mut self, _: &mut Context, _: Duration) {
+            self.0.borrow_mut().1 += 1;
+        }
+
+        fn event(&mut self, _: &mut Context, event: &Event<'_>) -> std::ops::ControlFlow<()> {
+            if let Event::OpenScene(path) = event {
+                self.0.borrow_mut().2.push((*path).to_owned());
+            }
+            std::ops::ControlFlow::Continue(())
+        }
+    }
+
+    /// A held world runs no tick while its frames go on, whether they step in real time or a tick
+    /// a frame. Let go, it owes only the next frame's time.
+    #[test]
+    fn a_held_world_runs_no_tick_and_doesnt_catch_up() {
+        for mut stepper in [Stepper::default(), Stepper::lockstep()] {
+            let counts = Counts::default();
+            let seen = counts.0.clone();
+            let mut stack = Stack::default();
+            stack.push_layer(counts);
+            let mut cx = Context::seeded(1);
+            let mut frames = |cx: &mut Context, count: u32| {
+                for _ in 0..count {
+                    assert!(run_frame(&mut stack, cx, Tick::DT, &mut stepper, None).is_none());
+                }
+            };
+            frames(&mut cx, 3);
+            assert_eq!((seen.borrow().0, seen.borrow().1), (3, 3));
+            cx.hold_world(true);
+            assert!(cx.world_held());
+            frames(&mut cx, 10);
+            assert_eq!((seen.borrow().0, seen.borrow().1), (3, 13));
+            cx.hold_world(false);
+            frames(&mut cx, 1);
+            assert_eq!(seen.borrow().0, 4);
+        }
+    }
+
+    /// Moves a sprite, a camera and an emitter of particles a step a tick.
+    struct Moving;
+
+    impl Layer for Moving {
+        fn attach(&mut self, cx: &mut Context) {
+            let world = cx.world_mut();
+            world.spawn((Transform::IDENTITY, red()));
+            let camera = Camera {
+                projection: Viewpoint::default().projection,
+                primary: true,
+            };
+            world.spawn((Transform::IDENTITY, camera));
+            let emitter = crate::ParticleEmitter {
+                rate: 200.0,
+                ..crate::ParticleEmitter::default()
+            };
+            world.spawn((Transform::IDENTITY, emitter));
+        }
+
+        fn tick(&mut self, world: &mut World, _: Tick) {
+            for transform in world.query_mut::<&mut Transform>() {
+                transform.translation.x += 1.0;
+            }
+        }
+    }
+
+    /// A held world draws the same each frame, between the ticks it stopped at, with no particles
+    /// born after the first. The renderer keeps a blurred view only then.
+    #[test]
+    fn a_held_world_draws_the_same_each_frame() {
+        let mut stack = Stack::default();
+        stack.push_layer(Moving);
+        let (mut cx, mut stepper) = (Context::seeded(1), Stepper::default());
+        start(&mut stack, &mut cx, &mut stepper, None, false, false, false).expect("a run");
+        let view = Viewport {
+            origin: [0, 0],
+            size: [64, 32],
+        };
+        let mut frame = |cx: &mut Context| {
+            let dt = Tick::DT * 3 / 5;
+            assert!(run_frame(&mut stack, cx, dt, &mut stepper, None).is_none());
+            let mut frame = render_thread::Extracted::default();
+            cx.extract(&mut frame, view);
+            frame
+        };
+        let playing: Vec<_> = (0..10).map(|_| frame(&mut cx)).collect();
+        let [.., before, last] = &playing[..] else {
+            unreachable!("ten frames");
+        };
+        assert!(before.draws != last.draws && before.time != last.time);
+        cx.hold_world(true);
+        frame(&mut cx);
+        let held = [frame(&mut cx), frame(&mut cx)];
+        for held in &held {
+            let [particles] = held.draws.particles() else {
+                panic!("an emitter draws");
+            };
+            assert_eq!(particles.births.count, 0, "born, though no time passes");
+            assert!(!held.cut);
+        }
+        let [first, second] = &held;
+        assert_eq!(first.draws, second.draws);
+        assert_eq!(first.viewpoint, second.viewpoint);
+        assert_eq!((first.time, first.origin), (second.time, second.origin));
+    }
+
+    /// The scene the front end asks for reaches the layers once, before the frame's ticks.
+    #[test]
+    fn a_scene_asked_for_reaches_the_layers_once() {
+        let counts = Counts::default();
+        let seen = counts.0.clone();
+        let mut stack = Stack::default();
+        stack.push_layer(counts);
+        let (mut cx, mut stepper) = (Context::seeded(1), Stepper::default());
+        cx.front.open = Some("scenes/a.ron".to_owned());
+        for _ in 0..3 {
+            assert!(run_frame(&mut stack, &mut cx, Tick::DT, &mut stepper, None).is_none());
+        }
+        assert_eq!(seen.borrow().2, ["scenes/a.ron"]);
+    }
 
     /// Spawns a red sprite as it attaches, draws one each update, and another on the canvas, 100
     /// units across, 50 left of and below the view's top right.
@@ -2017,5 +2196,32 @@ pub(crate) mod tests {
         assert_eq!(clock.start_frame(), Duration::ZERO);
         // The run's time still counts the pause.
         assert!(clock.elapsed() >= Duration::from_millis(2));
+    }
+
+    /// A server opens the level that a tick asks for, though it has no menus and runs no updates.
+    #[test]
+    fn a_server_opens_the_level_a_tick_asks_for() {
+        struct Goes(Rc<RefCell<Option<String>>>);
+
+        impl Layer for Goes {
+            fn tick(&mut self, world: &mut World, tick: Tick) {
+                if tick.number == 2 {
+                    world.open_level("scenes/next.ron");
+                }
+                *self.0.borrow_mut() = world.scene().map(str::to_owned);
+            }
+        }
+
+        let scratch = crate::dirs::tests::Scratch::new("server-level");
+        let scenes = scratch.0.join("scenes");
+        std::fs::create_dir_all(&scenes).expect("a folder");
+        std::fs::write(scenes.join("next.ron"), "(\n    entities: {},\n)\n").expect("a scene");
+        let seen = Rc::new(RefCell::new(None));
+        let layer = Goes(seen.clone());
+        let mut app = App::new("Server").root(&scratch.0).layer(layer);
+        let args = crate::args::parse_strs(&["--headless", "--frames", "40"]);
+        let args = args.expect("arguments").expect("a run");
+        run_server(&mut app, &args, None).expect("it ran");
+        assert_eq!(seen.borrow().as_deref(), Some("scenes/next.ron"));
     }
 }

@@ -1,0 +1,50 @@
+// What a first run asks before its title, on true black so that brightness is set against it. Each
+// answer shows or sounds as it's given.
+data {
+    rows: [
+        { key: 0, label: "Brightness", shape: "slider", text: "100%", fraction: 0.5, on: false }
+        { key: 2, label: "Main volume", shape: "slider", text: "100%", fraction: 1 }
+        { key: 4, label: "Color vision filter", shape: "choice", text: "Off" }
+        { key: 5, label: "Reduce menu motion", shape: "toggle", text: "Off" }
+    ]
+    about: "Brightness"                 // what the panel is about, and what it says
+    help: "Raise it until the middle mark can just be seen and the left one can't."
+    shows: "marks"                      // "marks", "colors" or "none"
+}
+focus: continue
+wasd: true
+
+style first.ground {
+    width: fill; height: fill
+    fill: $color.black
+    leave { opacity: 0; motion: ease 0.7 }
+}
+
+stack { style: first.ground }
+row {
+    anchor: start end
+    margin: $margin.x $margin.y
+    width: fill
+    gap: $space.xl
+    align: start end
+    column { width: fill 4; gap: $space.l
+        column { width: fill; gap: $space.s
+            text "BEFORE YOU BEGIN" { style: title.page; wrap: true }
+            text "All of this is in Settings too." { style: body; padding: $space.m 0; wrap: true }
+        }
+        column { width: fill; focus: group wrap; highlight: MenuHighlight; stagger: $motion.stagger
+            for row in rows { SettingRow { ..row } }
+            spacer $space.l
+            button continue "Continue" { style: menu.item }
+        }
+    }
+    column { width: fill 3; gap: $space.l
+        if shows == "marks" { BrightnessMarks }
+        if shows == "colors" { stack { width: fill; height: 260; ColorSwatches } }
+        column { width: fill; gap: $space.s; min_height: 10em
+            text "{about}" { style: head; wrap: true }
+            text "{help}" { style: body; wrap: true }
+        }
+    }
+}
+Footer { confirm: "Select" }

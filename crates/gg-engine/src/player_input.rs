@@ -1,11 +1,16 @@
-//! What players did, as input of the engine's own: presses and changes of a game's UIs, and changes
-//! of its actions. Scripts read it through `gg.ui.pressed`, `gg.ui.changed` and `gg.action`. Rust
-//! ticks read it through [`World::ui_pressed`], [`World::ui_changed`] and [`World::action_state`].
+//! What players did, as input of the engine's own: presses and changes of a game's UIs, changes of
+//! its actions, and the scenes they chose in its front end. Scripts read it through
+//! `gg.ui.pressed`, `gg.ui.pressed_item`, `gg.ui.changed` and `gg.action`. Rust ticks read it
+//! through [`World::ui_pressed`], [`World::ui_pressed_item`], [`World::ui_changed`] and
+//! [`World::action_state`].
 //!
 //! - [`GameUi::event`] queues each press and change it gives a layer in the context.
 //!   [`Actions::event_shared`] queues each change of an action there too.
 //! - The layer stack carries that queue like a layer's commands, after the layers' queues. So
 //!   recordings, peers, rollback and SyncTest carry it too.
+//! - A scene chosen in the front end is queued there if no layer handles
+//!   [`Event::OpenScene`](crate::Event::OpenScene). The tick changes to it, like by
+//!   [`World::change_scene`].
 //! - As a tick starts, its input goes in the world ([`World::take_player_input`]). It leaves as
 //!   the tick ends ([`World::clear_player_input`]), so no snapshot holds it.
 //! - Actions' values outlast the tick: the world keeps each player's ([`Acting`]). It's a saved
@@ -13,12 +18,14 @@
 //!
 //! The input names the player whose run took it. So each lockstep peer's scripts read both
 //! players' input, and know whose each is. A peer refuses input that names another player
-//! (`net.bad_command`), like any command.
+//! (`net.bad_command`), like any command. A scene is everyone's, so it comes only from the run that
+//! has the world: a server refuses its clients', and a host its joiner's.
 
 use std::fmt::{self, Debug, Write as _};
 
 use gg_core::math::Vec2;
 use gg_core::{Error, Result};
+use gg_ui::{key_of, number_of};
 
 use crate::ecs::Saved;
 use crate::recording::text::{self, Text};
@@ -77,7 +84,12 @@ pub(crate) enum PlayerInput {
         action: String,
         value: Vec2,
     },
+    /// Chose the scene at this path from the asset root.
+    Scene { player: u8, scene: String },
 }
+
+/// The variant of [`PlayerInput`] that only the run that has the world queues.
+pub(crate) const SCENE: &str = "Scene";
 
 /// What a widget holds after a tick's changes, from [`World::ui_changed`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -117,7 +129,7 @@ impl ActionState {
 }
 
 impl PlayerInput {
-    /// The player, UI and node it names, unless it moved an action.
+    /// The player, UI and node it names, if it's of a UI.
     fn names(&self) -> Option<(u8, &str, &str)> {
         match self {
             Self::Pressed { player, ui, node }
@@ -133,14 +145,14 @@ impl PlayerInput {
             | Self::Text {
                 player, ui, node, ..
             } => Some((*player, ui, node)),
-            Self::Action { .. } => None,
+            Self::Action { .. } | Self::Scene { .. } => None,
         }
     }
 
-    /// The change of a UI it holds, unless it's a press or moved an action.
+    /// The change of a UI it holds, if it's one.
     fn change(&self) -> Option<UiChange<'_>> {
         match self {
-            Self::Pressed { .. } | Self::Action { .. } => None,
+            Self::Pressed { .. } | Self::Action { .. } | Self::Scene { .. } => None,
             Self::Number { value, .. } => Some(UiChange::Number(*value)),
             Self::On { value, .. } => Some(UiChange::On(*value)),
             Self::Choice { value, .. } => Some(UiChange::Choice(*value)),
@@ -266,6 +278,11 @@ impl World {
         if inputs.is_empty() {
             return;
         }
+        for input in inputs.iter() {
+            if let PlayerInput::Scene { scene, .. } = input {
+                self.change_scene(scene);
+            }
+        }
         let actions = inputs.iter().filter_map(|input| match input {
             PlayerInput::Action {
                 player,
@@ -319,6 +336,49 @@ impl World {
         })
     }
 
+    /// The player who pressed the button `node` of a list's item since the last tick, and the
+    /// item's key: the first, if several were pressed.
+    ///
+    /// A button that a file writes as `card` in a `for` is `card:7` to [`ui_pressed`] for the item
+    /// with the key 7. Here it's `card`, and the key says which. For a key that's a number,
+    /// [`ui_pressed_number`](Self::ui_pressed_number) gives it as one. Scripts read both through
+    /// `gg.ui.pressed_item`.
+    ///
+    /// [`ui_pressed`]: Self::ui_pressed
+    pub fn ui_pressed_item(&self, ui: &str, node: &str) -> Option<(u8, &str)> {
+        let (player, item) = self.pressed_item(ui, node)?;
+        Some((player, key_of(item)?))
+    }
+
+    /// The player who pressed `node` of an item, and the node's whole name.
+    fn pressed_item(&self, ui: &str, node: &str) -> Option<(u8, &str)> {
+        let tick_input = self.resource::<TickInput>()?;
+        tick_input.0.iter().find_map(|input| {
+            let (player, of, named) = input.names()?;
+            let pressed = matches!(input, PlayerInput::Pressed { .. }) && of == ui;
+            let item = named.strip_prefix(node)?.starts_with(':');
+            (pressed && item).then_some((player, named))
+        })
+    }
+
+    /// Like [`ui_pressed_item`](Self::ui_pressed_item), with the item's key as the number it was
+    /// given by.
+    ///
+    /// ```no_run
+    /// # use gg_engine::World;
+    /// # fn tick(world: &mut World, play: impl Fn(u32)) {
+    /// if let Some((_player, card)) = world.ui_pressed_number("fight", "card") {
+    ///     play(card);
+    /// }
+    /// # }
+    /// ```
+    ///
+    /// `None` too for a key that's a name, or a number that `N` can't hold.
+    pub fn ui_pressed_number<N: TryFrom<u64>>(&self, ui: &str, node: &str) -> Option<(u8, N)> {
+        let (player, item) = self.pressed_item(ui, node)?;
+        Some((player, number_of(item)?))
+    }
+
     /// What widget `node` of a UI a layer added as `ui` holds after the players' changes since the
     /// last tick, and the player who made the last. `None` if none changed it.
     ///
@@ -334,9 +394,9 @@ impl World {
 
     /// Player `player`'s action `action` as the input so far left it, for a tick to read.
     ///
-    /// The action is named as `Debug` writes it, as [`Actions::event_shared`] shares it: `Act::Jump`
-    /// reads `Jump`, and an [`ActionName`] reads its name. An action that never moved is at rest.
-    /// Player 0 is the run's outside a session. Nothing is allocated.
+    /// The action is named as `Debug` writes it, as [`Actions::event_shared`] shares it:
+    /// `Act::Jump` reads `Jump`, and an [`ActionName`] reads its name. An action that never moved
+    /// is at rest. Player 0 is the run's outside a session. Nothing is allocated.
     ///
     /// Only what a layer feeds through `event_shared`, or an [`ActionFile`]'s look, reaches the
     /// world. The world keeps it, so recordings, peers, rollback and snapshots carry it. A run
@@ -503,6 +563,28 @@ pub(crate) mod tests {
         world.clear_player_input();
         assert_eq!(world.ui_pressed("menu", "play"), None);
         assert_eq!(world.ui_changed("menu", "volume"), None);
+    }
+
+    /// A press of an item's button is found by the button's name, with the key as text or a number.
+    #[test]
+    fn a_tick_reads_which_item_was_pressed() {
+        let mut world = World::default();
+        let mut inputs = vec![
+            pressed(0, "card"),
+            pressed(0, "cards:3"),
+            pressed(1, "card:70000"),
+            pressed(0, "row:vsync"),
+        ];
+        world.take_player_input(&mut inputs);
+        assert_eq!(world.ui_pressed_item("menu", "card"), Some((1, "70000")));
+        assert_eq!(
+            world.ui_pressed_number("menu", "card"),
+            Some((1, 70_000_u32))
+        );
+        assert_eq!(world.ui_pressed_number::<u16>("menu", "card"), None);
+        assert_eq!(world.ui_pressed_item("menu", "row"), Some((0, "vsync")));
+        assert_eq!(world.ui_pressed_number::<u32>("menu", "row"), None);
+        assert_eq!(world.ui_pressed_item("hud", "card"), None, "another UI");
     }
 
     /// An action keeps each player's value past its tick. Its press and release are the tick's:

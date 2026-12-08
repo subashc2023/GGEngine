@@ -11,10 +11,12 @@ use tracing::{debug, info};
 use super::Context;
 #[cfg(doc)]
 use crate::World;
+use crate::asks::Asks;
 use crate::assets;
+use crate::audio::own::Own;
 use crate::audio::{self, Bus, Music, Place, Sound, SoundOptions};
 use crate::luau::saves;
-use crate::perf;
+use crate::{perf, rumble};
 
 impl Context {
     /// Loads the audio file at `path` (WAV, Ogg Vorbis, FLAC or MP3) as a sound, decoded whole
@@ -32,10 +34,10 @@ impl Context {
     /// that doesn't decode warns and keeps the old sound.
     ///
     /// Windowed and embedded runs play sound (ARCHITECTURE.md's Audio). The first sound loaded
-    /// opens the default output device, so a game without sounds opens none. A run that can't
-    /// open one plays none, warning `audio.no_output`, and tries again every 5 s. Headless runs,
-    /// replays and tests play none.
-    /// The tool API's `pause` holds what plays, and `stop` stops it.
+    /// opens the default output device, off the main thread, so a game without sounds opens none.
+    /// A run without a device warns `audio.no_output` and plays unheard, trying again every 2 s.
+    /// One whose device goes warns `audio.output_failed` and moves to the next. Headless runs,
+    /// replays and tests play none. The tool API's `pause` holds what plays, and `stop` stops it.
     ///
     /// Fails with `engine.bad_sound` if the file can't be read, isn't a regular file, is over
     /// 16 MiB, doesn't decode, or decodes past 2²⁴ frames (some 6 minutes at 48 kHz). A sound past
@@ -77,8 +79,11 @@ impl Context {
     /// Plays `sound` now from `place` ([`Place`]), in a run that plays sound
     /// ([`add_sound`](Self::add_sound)).
     ///
-    /// It's for a layer's UI. Ticks queue their sounds with [`World::play_sound`]. Past 128 sounds
-    /// at once, it's dropped, warning `audio.full`. A paused or stopped run doesn't play it.
+    /// It plays in the world, at its time scale. Ticks queue their sounds with
+    /// [`World::play_sound`], and a layer's UI plays its own with
+    /// [`play_interface_sound`](Self::play_interface_sound). Past 128 sounds at once, it's dropped,
+    /// warning `audio.full`. A paused or stopped run doesn't play it, nor does one whose world
+    /// holds ([`hold_world`](Self::hold_world)).
     ///
     /// # Panics
     ///
@@ -98,6 +103,70 @@ impl Context {
             panic!("{refused}");
         }
         self.audio.play(sound, place, options, &self.world);
+    }
+
+    /// Plays `sound` now on the interface's bus ([`Bus::Interface`]), at the volume and pitch
+    /// `options` give, in a run that plays sound ([`add_sound`](Self::add_sound)).
+    ///
+    /// It's for menus and what else a layer draws over the world. It plays from no place and at its
+    /// own rate, whatever the world's time scale. It plays while the world holds
+    /// ([`hold_world`](Self::hold_world)), and nothing muffles it. Past 128 at once, it's dropped,
+    /// warning `audio.full`. A run the tool API paused or stopped doesn't play it.
+    ///
+    /// # Panics
+    ///
+    /// - If `sound` is another context's.
+    /// - If `options`' volume isn't finite, or its pitch isn't a finite number above 0.
+    pub fn play_interface_sound(&mut self, sound: Sound, options: SoundOptions) {
+        if let Some(refused) = options.refused() {
+            panic!("{refused}");
+        }
+        self.audio.play_interface(sound, options, &self.world);
+    }
+
+    /// How far into the interface's sound last started the player has heard, in seconds, for a
+    /// picture that goes with it. `None` once that has ended, and in a run that plays no sound.
+    pub(crate) fn interface_sound_at(&self) -> Option<f32> {
+        self.audio.interface_at().map(|at| at as f32)
+    }
+
+    /// Ends the interface's sounds over `fade`, as what they go with is skipped.
+    pub(crate) fn stop_interface_sounds(&mut self, fade: Duration) {
+        self.audio.stop_interface(fade);
+    }
+
+    /// Plays `sound` as loud as the player has `bus`, so that a volume's slider is heard at its new
+    /// place.
+    ///
+    /// It plays while the world holds, and as muffled as the bus is. The music's bus plays none
+    /// while there's music, which the slider is heard by.
+    ///
+    /// # Panics
+    ///
+    /// - If `sound` is another context's.
+    pub(crate) fn sample_sound(&mut self, sound: Sound, bus: Bus) {
+        self.audio.sample(sound, bus);
+    }
+
+    /// Adds `own`, one of the engine's sounds, for
+    /// [`play_interface_sound`](Self::play_interface_sound).
+    ///
+    /// No script can name it, so it never takes the place of a game's sound. It renders now unless
+    /// this process has rendered it. It opens the output as [`add_sound`](Self::add_sound) does.
+    pub(crate) fn add_own_sound(&mut self, own: &Own) -> Sound {
+        let started = Instant::now();
+        let rendered = own.rendered();
+        let ms = perf::millis(started.elapsed());
+        self.audio.open();
+        let (data, takes) = (rendered.data.clone(), rendered.takes.clone());
+        let sound = self.audio.add_engines(own.name, data, takes);
+        debug!(
+            code = "asset.sound_loaded",
+            sound = own.name,
+            ms,
+            "Sound loaded"
+        );
+        sound
     }
 
     /// Loads the audio file at `path` (WAV, Ogg Vorbis, FLAC or MP3) as music for
@@ -156,7 +225,8 @@ impl Context {
     /// so a layer can call it each frame. Ticks queue music with
     /// [`World::play_music`](crate::World::play_music), which plays like this once the tick has
     /// run. While the run is stopped (`--stopped`, the tool API's `stop`), nothing plays. Once the
-    /// run plays, the layers' last music starts from its start, fading in over its fade.
+    /// run plays, the layers' last music starts from its start, fading in over its fade. While an
+    /// interlude plays ([`set_interlude`](Self::set_interlude)), `music` waits for its end.
     ///
     /// # Panics
     ///
@@ -165,18 +235,39 @@ impl Context {
         self.audio.play_music(music, fade);
     }
 
-    /// The last music given to [`play_music`](Self::play_music), even in a run without sound.
+    /// The music the game last asked for, with [`play_music`](Self::play_music) or from a tick,
+    /// even in a run without sound and while an interlude plays in its place
+    /// ([`set_interlude`](Self::set_interlude)).
     pub fn music_playing(&self) -> Option<Music> {
         self.audio.music_playing()
     }
 
-    /// Fades `bus`'s volume to `volume` over `fade`, like [`play_music`](Self::play_music)'s
-    /// fades.
+    /// Plays `music` looping in place of the game's own, as behind the title and menus, until
+    /// `None` gives way to the music the game last asked for, or to silence if it asked for none.
+    ///
+    /// Each fades in over `fade` from its start, as what played fades out. While an interlude
+    /// plays, [`play_music`](Self::play_music) and the music ticks queue only say what the game
+    /// wants after it. So the two never fight, however often the game asks. Setting the interlude
+    /// that plays changes nothing, so a layer can call it each frame.
+    ///
+    /// It plays on the music's bus, so its volumes and muffling apply, and the tool API pauses and
+    /// stops it like other music.
+    ///
+    /// # Panics
+    ///
+    /// If `music` is another context's.
+    pub fn set_interlude(&mut self, music: Option<Music>, fade: Duration) {
+        self.audio.set_interlude(music, fade);
+    }
+
+    /// Fades the game's volume of `bus` to `volume` over `fade`, like
+    /// [`play_music`](Self::play_music)'s fades.
     ///
     /// 1 is full, 0.5 half (about -6 dB), 0 or less silent. Each bus starts at 1 and keeps its
     /// volume for the run, even without sound. Setting the volume the bus is heading to changes
     /// nothing. So a layer can set it each frame, like a menu ducking the music does. Ticks queue
-    /// volumes with [`World::set_volume`](crate::World::set_volume).
+    /// volumes with [`World::set_volume`](crate::World::set_volume). The bus is heard at this
+    /// volume times the player's ([`player_volume`](Self::player_volume)).
     ///
     /// # Panics
     ///
@@ -185,9 +276,72 @@ impl Context {
         self.audio.set_volume(bus, volume, fade);
     }
 
-    /// `bus`'s volume as last set with [`set_volume`](Self::set_volume).
+    /// The game's volume of `bus`, as last set with [`set_volume`](Self::set_volume).
     pub fn volume(&self, bus: Bus) -> f32 {
         self.audio.volume(bus)
+    }
+
+    /// Fades the player's volume of `bus` to `volume` over `fade`. Only the player's settings and
+    /// the front end's fades set it, because the settings would write over a game's.
+    ///
+    /// It's like the game's in its range, in starting at 1 and in setting it again. It fades while
+    /// the bus is paused or held, so a slider in a pause menu works at once.
+    ///
+    /// # Panics
+    ///
+    /// If `volume` isn't a finite number.
+    pub(crate) fn set_player_volume(&mut self, bus: Bus, volume: f32, fade: Duration) {
+        self.audio.set_player_volume(bus, volume, fade);
+    }
+
+    /// The player's volume of `bus`, by their settings
+    /// ([`set_player_settings`](Self::set_player_settings)).
+    ///
+    /// It's apart from the game's volume ([`set_volume`](Self::set_volume)), which a game may set
+    /// each frame. The bus is heard at the two multiplied, and each fades on its own.
+    pub fn player_volume(&self, bus: Bus) -> f32 {
+        self.audio.player_volume(bus)
+    }
+
+    /// Muffles the music and the world's sounds by `amount` over `fade`, as behind a pause menu: 0,
+    /// as a run starts, not at all, and 1 fully.
+    ///
+    /// Fully muffled, they lose what's above 600 Hz, at 12 dB an octave, and 3 dB of level. At 0
+    /// they play exactly as they are. Other amounts are kept within 0 and 1. Muffling by the amount
+    /// they're heading to changes nothing, so a layer can ask each frame. The interface's sounds
+    /// are never muffled.
+    ///
+    /// # Panics
+    ///
+    /// If `amount` isn't a finite number.
+    pub fn set_muffled(&mut self, amount: f32, fade: Duration) {
+        self.audio.set_muffled(amount, fade);
+    }
+
+    /// Plays both sides of everything alike, as the player's settings have it, or as it's mixed.
+    pub(crate) fn set_mono(&mut self, mono: bool) {
+        self.audio.set_mono(mono);
+    }
+
+    /// What [`set_mono`](Self::set_mono) last said.
+    #[cfg(test)]
+    pub(crate) fn mono(&self) -> bool {
+        self.audio.mono()
+    }
+
+    /// Holds the world's sounds where they are while the world holds
+    /// ([`hold_world`](Self::hold_world)), else lets them go on. Rumbles end instead. Called each
+    /// frame, before its ticks queue sounds.
+    pub(crate) fn hold_sounds(&mut self) {
+        let held = self.world_held();
+        self.audio.hold_sounds(held);
+        self.rumbles.hold(held);
+    }
+
+    /// Ends the world's sounds that play or are held, as its scene gives way to another. The
+    /// music and the interface's sounds play on.
+    pub(crate) fn stop_sounds(&mut self) {
+        self.audio.stop_sounds();
     }
 
     /// Plays `sound` from `seconds[0]` to `seconds[1]` of it, looping if `looping`, to listen to
@@ -219,24 +373,29 @@ impl Context {
     /// Plays and empties what the world's ticks queued, once each tick has run.
     ///
     /// That is the sounds ([`World::play_sound`]), the music ([`World::play_music`]) and the
-    /// volumes ([`World::set_volume`]). Then it applies what the scripts asked of the run: to save
-    /// what they saved, and to quit.
+    /// volumes ([`World::set_volume`]). Then it applies what the tick asked of the run
+    /// ([`Asks`]).
     pub(crate) fn play_queued(&mut self) {
         self.audio.play_queued(&mut self.world);
-        self.follow_scripts();
+        self.follow_asks();
     }
 
     /// Like [`play_queued`](Self::play_queued), but skips the sounds in `played` and adds what it
-    /// plays to them.
+    /// plays to them, and leaves what the tick asked to [`follow_asks_of`](Self::follow_asks_of).
     ///
     /// `played` holds the sounds that earlier runs of a tick played, when rollback reruns it.
     pub(crate) fn play_queued_again(&mut self, played: &mut Vec<Sound>) {
         self.audio.play_queued_again(&mut self.world, played);
-        self.follow_scripts();
     }
 
-    /// Has what plays follow `stopped` and `paused` ([`Playback`](audio::Playback)), and fog
-    /// draw while the game isn't stopped.
+    /// The rumbles the world's ticks queued ([`World::rumble`]), which
+    /// [`rumble_queued`](Self::rumble_queued) starts.
+    pub(crate) fn queued_rumbles(&mut self) -> Option<&mut rumble::Queue> {
+        self.world.resource_mut()
+    }
+
+    /// Has what plays follow `stopped` and `paused` ([`Playback`](audio::Playback)), rumbles end at
+    /// either, and fog draw while the game isn't stopped.
     #[cfg(feature = "dev")]
     pub(crate) fn follow_playback(&mut self, stopped: bool, paused: bool) {
         self.stopped = stopped;
@@ -248,6 +407,7 @@ impl Context {
             audio::Playback::Playing
         };
         self.audio.follow(playback);
+        self.rumbles.pause(stopped || paused);
     }
 
     /// Does nothing, because a build without `dev` neither pauses nor stops.
@@ -256,15 +416,41 @@ impl Context {
 }
 
 impl Context {
-    /// Applies what the scripts asked of the run in the tick, taking it: writes their saves to
-    /// the player's data folder, and ends the run like [`exit`](Self::exit).
+    /// Applies what the tick asked of the run, taking it: writes the scripts' saves to the player's
+    /// data folder, ends the run like [`exit`](Self::exit), and tells the front end the rest.
     ///
     /// A run that keeps no state writes nothing. Nor does a run that took a lockstep host's or a
     /// server's world (`took_world`), whose saves are that run's: the player's own file stays as it
     /// was. Such a run that keeps state logs `script.unsaved` at its first save. A write that fails
     /// warns `script.bad_saves`, and the run goes on.
-    fn follow_scripts(&mut self) {
-        let asked = saves::take_asked(&mut self.world);
+    pub(crate) fn follow_asks(&mut self) {
+        let asked = self.world.take_asks();
+        self.follow(asked);
+    }
+
+    /// Applies what tick `tick` asked, like [`follow_asks`](Self::follow_asks), if it's `sure`.
+    /// Else it waits for [`settle_asks`](Self::settle_asks), because rollback may take the tick
+    /// back. A rerun's asks take the place of the run's before it.
+    pub(crate) fn follow_asks_of(&mut self, tick: u64, sure: bool) {
+        self.unsure.retain(|&(asked, _)| asked != tick);
+        let asked = self.world.take_asks();
+        if sure {
+            self.follow(asked);
+        } else if asked != Asks::default() {
+            self.unsure.push((tick, asked));
+        }
+    }
+
+    /// Applies what ticks asked that are final by now, as `settled` says of each, though they
+    /// didn't run again.
+    pub(crate) fn settle_asks(&mut self, settled: impl Fn(u64) -> bool) {
+        while self.unsure.first().is_some_and(|&(tick, _)| settled(tick)) {
+            let (_, asked) = self.unsure.remove(0);
+            self.follow(asked);
+        }
+    }
+
+    fn follow(&mut self, asked: Asks) {
         if asked.save && self.took_world {
             if self.state.is_some() && !std::mem::replace(&mut self.told_unsaved, true) {
                 info!(
@@ -283,6 +469,13 @@ impl Context {
         }
         if asked.quit {
             self.exit();
+        }
+        if let Some(unsaved) = asked.unsaved {
+            self.set_unsaved(unsaved);
+        }
+        // A client's ticks are never final, and its world follows its server's.
+        if asked.goes.is_some() && !self.client {
+            self.front.goes = asked.goes;
         }
     }
 

@@ -103,6 +103,8 @@ pub(crate) struct Perf {
     next: usize,
     /// The frame under way.
     pending: Option<Sample>,
+    /// The GPU's time that came back last, 0 if none did with the last render.
+    last_gpu: u64,
     /// The first frame's time.
     first: Option<u64>,
     measured: u64,
@@ -120,6 +122,17 @@ impl Perf {
     pub(crate) fn start_frame(&mut self, dt: Duration) {
         self.end(dt);
         self.pending = Some(Sample::default());
+    }
+
+    /// How long the last frame whose time came back took the GPU.
+    pub(crate) fn last_gpu(&self) -> Option<Duration> {
+        (self.last_gpu > 0).then(|| Duration::from_nanos(self.last_gpu))
+    }
+
+    /// Has the last frame have taken the GPU `gpu`, for a test without one.
+    #[cfg(test)]
+    pub(crate) fn took(&mut self, gpu: Duration) {
+        self.last_gpu = nanos(gpu);
     }
 
     pub(crate) fn ran(&mut self, ticks: Duration, update: Duration, ui: Duration) {
@@ -151,6 +164,7 @@ impl Perf {
             sample.wait = nanos(rendered.wait);
             sample.publish = nanos(rendered.publish);
             sample.gpu = rendered.gpu.map_or(0, nanos);
+            self.last_gpu = sample.gpu;
             sample.draws = rendered.drawn.draws as u64;
             sample.instances = rendered.drawn.instances as u64;
             sample.triangles = rendered.drawn.triangles as u64;

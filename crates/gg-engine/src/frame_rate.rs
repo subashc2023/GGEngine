@@ -11,11 +11,7 @@ use std::time::{Duration, Instant};
 #[cfg(feature = "dev")]
 use egui::{Align, ComboBox, Layout};
 #[cfg(feature = "dev")]
-use gg_core::{Error, Result};
-#[cfg(feature = "dev")]
 use serde::Deserialize;
-#[cfg(feature = "dev")]
-use tracing::warn;
 
 #[cfg(feature = "dev")]
 use crate::{Context, Ui, game_scale};
@@ -260,11 +256,11 @@ pub(crate) fn settings(ui: &mut Ui<'_>, cx: &mut Context) {
         let (vsync, max) = limit.own();
         cx.set_vsync(vsync);
         cx.set_max_fps(max);
-        keep(cx, KEPT, limit);
+        cx.keep_text(KEPT, &limit.kept_text());
     }
     if let Some(limit) = game_picked {
         set_game(cx, limit);
-        keep(cx, KEPT_GAME, limit);
+        cx.keep_text(KEPT_GAME, &limit.kept_text());
     }
 }
 
@@ -288,37 +284,18 @@ fn line(ui: &mut egui::Ui, label: &str, tip: &str, shown: Limit) -> Option<Limit
     (picked != shown).then_some(picked)
 }
 
-/// Keeps `limit` in `file` for the next runs, warning `engine.state` if it can't.
-#[cfg(feature = "dev")]
-fn keep(cx: &Context, file: &str, limit: Limit) {
-    if let Err(error) = cx.save_state(file, limit.kept_text().as_bytes()) {
-        warn!(code = error.code(), "{error:#}");
-    }
-}
-
 /// The limit kept in `file`.
 ///
 /// `None` if none is kept. Also `None`, with an `engine.state` warning, if it can't be read.
 #[cfg(feature = "dev")]
 fn kept(cx: &Context, file: &str) -> Option<Limit> {
-    let read = cx.read_state(file).and_then(|bytes| {
-        let read = bytes.map(|bytes| read_kept(&bytes, file));
-        read.transpose()
-    });
-    read.unwrap_or_else(|error| {
-        warn!(code = error.code(), "{error:#}; the default limit applies");
-        None
-    })
+    let named = ["the frame rate limit", "the default limit applies"];
+    cx.kept(file, named, read_kept)
 }
 
 #[cfg(feature = "dev")]
-fn read_kept(bytes: &[u8], file: &str) -> Result<Limit> {
-    let text = std::str::from_utf8(bytes).map_err(|e| e.to_string());
-    let limit = text.and_then(|text| ron::from_str(text).map_err(|e| e.to_string()));
-    limit.map_err(|problem| {
-        let message = format!("can't read the frame rate limit kept in {file}: {problem}");
-        Error::new("engine.state", message)
-    })
+fn read_kept(text: &str) -> Result<Limit, String> {
+    ron::from_str(text).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -570,8 +547,8 @@ mod tests {
         assert_eq!(start(&mut context(false)), (false, None));
         let mut cx = context(true);
         assert_eq!((start(&mut cx), cx.game_max_fps()), ((true, None), None));
-        keep(&cx, KEPT, Limit::rate(30));
-        keep(&cx, KEPT_GAME, Limit::Monitor);
+        cx.keep_text(KEPT, &Limit::rate(30).kept_text());
+        cx.keep_text(KEPT_GAME, &Limit::Monitor.kept_text());
         let mut cx = context(true);
         set_refresh_rate(&mut cx, rate(144));
         let started = (start(&mut cx), cx.game_max_fps());
@@ -588,16 +565,12 @@ mod tests {
     #[test]
     fn a_kept_limit_reads_back_as_it_was_kept_and_what_isnt_one_is_refused() {
         for limit in OFFERED.into_iter().chain([Limit::rate(1)]) {
-            assert_eq!(
-                read_kept(limit.kept_text().as_bytes(), KEPT).unwrap(),
-                limit
-            );
+            assert_eq!(read_kept(&limit.kept_text()), Ok(limit));
         }
         for bad in [
             "Rate(0)", "Rate(-1)", "Some(60)", "None", "60fps", "", "\u{fffd}",
         ] {
-            let error = read_kept(bad.as_bytes(), KEPT).unwrap_err();
-            assert_eq!(error.code(), "engine.state", "{bad:?}: {error}");
+            assert!(read_kept(bad).is_err(), "{bad:?}");
         }
     }
 }

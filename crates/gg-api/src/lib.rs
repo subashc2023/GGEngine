@@ -594,7 +594,7 @@ pub const METHODS: [&str; 44] = [
 /// - a change to the flags `gg` starts a game with, or to the snapshot files it reads.
 ///
 /// Adding a method or an optional field needs no bump.
-pub const PROTOCOL: u32 = 4;
+pub const PROTOCOL: u32 = 5;
 
 /// A running game's session file: where it serves the API.
 ///
@@ -1744,7 +1744,8 @@ pub struct Action {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub does: Option<String>,
     /// Each binding's sources, in the order bound: a button's one; an axis's negative then
-    /// positive; a pair of axes' left, right, down and up.
+    /// positive; a pair of axes' left, right, down and up. They're as bound now, with the player's
+    /// own bindings over the game's.
     pub bindings: Vec<Vec<Source>>,
 }
 
@@ -1794,6 +1795,8 @@ pub enum ActionKind {
 /// What a binding reads, named as `input` hands it: `{"key":"KeyW"}`, `{"button":"left"}`,
 /// `{"pad_button":"south"}`, a stick's way `{"pad_stick":["left","up"]}`, or
 /// `{"pad_trigger":"right"}`'s travel.
+///
+/// `"unbound"` is nothing: the player gave the source there to another action.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Source {
@@ -1802,6 +1805,7 @@ pub enum Source {
     PadButton(PadButton),
     PadStick(Stick, Direction),
     PadTrigger(Trigger),
+    Unbound,
 }
 
 /// A mouse button: `"left"`, `"right"`, `"middle"`, the side buttons `"back"` and `"forward"`, or
@@ -2821,41 +2825,62 @@ pub struct UiList {
 /// - `name`: the name its layer gave it.
 /// - `asset`: its file's name, as values name a texture.
 /// - `path`: its file's path from the asset root, as [`Status::scene`] names files.
-/// - `drawn`: whether the last frame handed off drew it.
+/// - `theme`: the run's theme, by its path from the asset root. `None` for the engine's own alone.
+/// - `drawn`: whether the last frame handed off drew anything of it.
+/// - `showing`: whether it's shown, or hidden and still leaving.
+/// - `runs`: how many runs of draws the last frame handed off took for it. A run starts where the
+///   shader or the clip changes.
 /// - `input`: whether it takes input.
-/// - `focus`: the focused button's name.
-/// - `nodes`: in file order, each after its parent.
+/// - `focus`: the focused button's or widget's name.
+/// - `data`: each name its file declares, with the value it holds. A color is `[r, g, b, a]`,
+///   linear. A list is an array of its items, each an object of its `key` and its fields.
+/// - `nodes`: in file order, each after its parent. Empty for a UI that isn't `showing`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ListedUi {
     pub name: String,
     pub asset: String,
     pub path: String,
+    pub theme: Option<String>,
     pub drawn: bool,
+    pub showing: bool,
+    pub runs: usize,
     pub input: bool,
     pub focus: Option<String>,
+    pub data: serde_json::Map<String, Value>,
     pub nodes: Vec<UiNode>,
 }
 
 /// A UI's node as `ui` lists it:
 ///
-/// - `name`, if its file gives one; its `kind`; its `parent`'s place among the nodes, `None` at
-///   the top;
+/// - `name`, if its file gives one, with its item's key after a colon where a `for` made it; its
+///   `kind`; its `parent`'s place among the nodes, `None` at the top;
+/// - `key`: the key of the list's item it's made for. `style`: its style's name. `component`: the
+///   one it's written in. Each is left out where it has none;
 /// - its rectangle, `[x, y, width, height]` from the view's top left, +Y down. `rect` is in canvas
 ///   units, 1,080 to the view's height. `pixels` is in view pixels as a capture's PNG has them. A
 ///   scrolled list's children are where it scrolled them;
 /// - `visible`: the node and each node above it are visible. A hidden node's rectangle has no
 ///   size;
-/// - `text`: what a text, a button or a toggle says, what's typed in a text field, or a
-///   drop-down's choice. `value`: what a slider, a toggle or a drop-down holds;
+/// - `text`: what a text or a control says, what's typed in a text field, or the choice of a
+///   stepper or a drop-down. `value`: what a widget holds, except a text field;
 /// - for a button or a widget, whether it's `disabled`, `focused`, or held `pressed`. A drop-down
 ///   is `pressed` while its options are open;
-/// - its `offset`, `[x, y]` in canvas units, when code moved it and what's under it from where
-///   layout put them. `rect` and `pixels` show the moved place. Left out while zero.
+/// - `states`: the names of the states that hold of it, its flags and its control's too, as its
+///   style's blocks name them;
+/// - `opacity`: what it draws at, those above it counted. Left out at 1;
+/// - its `offset`, `[x, y]` in canvas units, when it and what's in it are moved from where layout
+///   put them. `rect` and `pixels` show the moved place. Left out while zero.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UiNode {
     pub name: Option<String>,
     pub kind: UiKind,
     pub parent: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub component: Option<String>,
     pub rect: [f32; 4],
     pub pixels: [f32; 4],
     pub visible: bool,
@@ -2869,8 +2894,20 @@ pub struct UiNode {
     pub focused: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub pressed: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub states: Vec<String>,
+    #[serde(default = "opaque", skip_serializing_if = "is_opaque")]
+    pub opacity: f32,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub offset: [f32; 2],
+}
+
+fn opaque() -> f32 {
+    1.0
+}
+
+fn is_opaque(opacity: &f32) -> bool {
+    *opacity == opaque()
 }
 
 fn is_false(value: &bool) -> bool {
@@ -2881,34 +2918,32 @@ fn is_zero(offset: &[f32; 2]) -> bool {
     *offset == [0.0; 2]
 }
 
-/// A UI node's kind, as its file names it.
-///
-/// - a panel: a background behind the children it stacks;
-/// - a text, an image or a button;
-/// - a widget: slider, toggle, drop-down or text field;
-/// - a container laying its children out in a row, a column, a stack, or a list. A list is a
-///   column that clips and scrolls them.
+/// A UI node's kind, as its file names it. gg-ui's reference says what each is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum UiKind {
-    Panel,
-    Text,
-    Image,
-    Button,
-    Slider,
-    Toggle,
-    Dropdown,
-    Field,
     Row,
     Column,
     Stack,
-    List,
+    Scroll,
+    Text,
+    Image,
+    Bar,
+    Spacer,
+    Area,
+    Prompt,
+    Button,
+    Toggle,
+    Slider,
+    Stepper,
+    Dropdown,
+    Field,
 }
 
 /// What a UI widget holds, as `{"number": 0.5}`.
 ///
-/// It's a slider's number, whether a toggle is on, or a drop-down's choice by its place among the
-/// options, from 0.
+/// It's a slider's number, whether a toggle is on, or the choice of a stepper or a drop-down by its
+/// place among the options, from 0.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum UiValue {
@@ -2935,7 +2970,8 @@ pub struct Press {
 ///
 /// - `ui`, `node`: the UI and node clicked.
 /// - `at`: the view pixel clicked, from its top left.
-/// - `events`: what the UIs gave their layers of the click, in order.
+/// - `events`: what the UIs gave their layers of the click, in order, and of the Enter that steps a
+///   stepper whose arrows aren't at its middle.
 /// - `ticks`: the ticks run as it answered, as [`Status::ticks`].
 ///
 /// An empty `events` means no UI took the click, as when another UI's node covers the node.
@@ -2948,10 +2984,12 @@ pub struct Pressed {
     pub ticks: u64,
 }
 
-/// What a UI gave its layer of input: the UI's name, what happened, its node and value.
+/// What a UI gave its layer of input: the UI's name, what happened, and of which node.
 ///
-/// Every kind except `back` has a node. `changed` has the value a slider, toggle or drop-down took.
-/// A text field's text is its node's text, which `ui` lists.
+/// - `node`: every kind has one except `next`, `alt` and `back`.
+/// - `value`: what a widget took, for `changed`. A text field's text is its node's text, which `ui`
+///   lists.
+/// - `by`: which way, -1 or 1, for `stepped` and `next`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UiEvent {
     pub ui: String,
@@ -2960,16 +2998,26 @@ pub struct UiEvent {
     pub node: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<UiValue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<i32>,
 }
 
-/// What a UI's input did: a button `pressed`, the focus moved to a node, a widget's value
-/// `changed`, or `back` asked for.
+/// What a UI's input did.
+///
+/// - `pressed`: a button was pressed, or Enter in a text field.
+/// - `focused`: the focus moved to a node.
+/// - `changed`: a widget took a value.
+/// - `stepped`: a widget whose value is code's was stepped, such as a stepper without options.
+/// - `next`: another tab was asked for. `alt` and `back`: those controls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum UiEventKind {
     Pressed,
     Focused,
     Changed,
+    Stepped,
+    Next,
+    Alt,
     Back,
 }
 
@@ -3818,6 +3866,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::thread;
 
+    use serde_json::json;
+
     use super::*;
 
     #[test]
@@ -3963,6 +4013,74 @@ mod tests {
         assert_eq!(read.events[0].get(), event);
     }
 
+    /// A node leaves out what it doesn't have, and reads back whole either way.
+    #[test]
+    fn uis_round_trip_through_json() {
+        let data = json!({
+            "gold": 12, "over": false, "title": "SHOP", "tint": [1.0, 0.5, 0.25, 1.0],
+            "slots": [{"key": 7, "icon": "ui/sword.png"}, {"key": "cape", "icon": ""}],
+        });
+        let plain = json!({
+            "name": null, "kind": "column", "parent": null, "rect": [0.0, 0.0, 320.0, 200.0],
+            "pixels": [0.0, 0.0, 640.0, 400.0], "visible": true,
+        });
+        let slot = json!({
+            "name": "slot:7", "kind": "toggle", "parent": 0, "key": "7", "style": "hud.slot",
+            "component": "Slot", "rect": [24.0, 24.0, 72.0, 72.0],
+            "pixels": [48.0, 48.0, 144.0, 144.0], "visible": true, "text": "Sword",
+            "value": {"on": true}, "focused": true, "states": ["focus", "on", "low"],
+            "opacity": 0.5, "offset": [14.0, 0.0],
+        });
+        let listed = json!({"view": [2560, 1440], "uis": [{
+            "name": "hud", "asset": "5f3c9a1e07b2d846", "path": "ui/hud.ui",
+            "theme": "ui/night.theme", "drawn": true, "showing": true, "runs": 9, "input": true,
+            "focus": "slot:7", "data": data, "nodes": [plain, slot],
+        }]});
+        let read: UiList = serde_json::from_value(listed.clone()).unwrap();
+        let ui = &read.uis[0];
+        assert_eq!((ui.theme.as_deref(), ui.runs), (Some("ui/night.theme"), 9));
+        assert_eq!(ui.data["slots"][0]["key"], 7);
+        let [plain, slot] = &ui.nodes[..] else {
+            panic!("two nodes: {:?}", ui.nodes);
+        };
+        assert_eq!((plain.opacity, plain.states.len()), (1.0, 0));
+        assert_eq!(
+            (&plain.key, &plain.style, &plain.component),
+            (&None, &None, &None)
+        );
+        assert_eq!((slot.kind, slot.opacity), (UiKind::Toggle, 0.5));
+        assert_eq!(slot.states, ["focus", "on", "low"]);
+        assert_eq!(serde_json::to_value(&read).unwrap(), listed);
+        // The old format's kinds are gone.
+        for gone in ["panel", "list"] {
+            assert!(
+                serde_json::from_value::<UiKind>(json!(gone)).is_err(),
+                "{gone}"
+            );
+        }
+    }
+
+    #[test]
+    fn what_a_press_gave_round_trips_through_json() {
+        let answered = json!({
+            "ui": "settings", "node": "row:quality", "at": [960.0, 540.0], "ticks": 7, "events": [
+                {"ui": "settings", "kind": "focused", "node": "row:quality"},
+                {"ui": "settings", "kind": "stepped", "node": "row:quality", "by": 1},
+                {"ui": "settings", "kind": "changed", "node": "sound", "value": {"on": true}},
+                {"ui": "settings", "kind": "next", "by": -1},
+                {"ui": "settings", "kind": "alt"},
+                {"ui": "settings", "kind": "back"},
+            ],
+        });
+        let read: Pressed = serde_json::from_value(answered.clone()).unwrap();
+        let [_, stepped, changed, ..] = &read.events[..] else {
+            panic!("six events: {:?}", read.events);
+        };
+        assert_eq!((stepped.kind, stepped.by), (UiEventKind::Stepped, Some(1)));
+        assert_eq!(changed.value, Some(UiValue::On(true)));
+        assert_eq!(serde_json::to_value(&read).unwrap(), answered);
+    }
+
     #[test]
     fn input_events_read_as_their_docs_say() {
         let json = r#"{"events": [{"key": {"key": "KeyW", "pressed": true}}, "cursor_left",
@@ -4052,9 +4170,10 @@ mod tests {
             Source::PadButton(PadButton::South),
             Source::PadStick(Stick::Left, Direction::Up),
             Source::PadTrigger(Trigger::Right),
+            Source::Unbound,
         ];
         let written = serde_json::to_string(&sources).unwrap();
-        let expected = r#"[{"key":"Space"},{"button":"left"},{"pad_button":"south"},{"pad_stick":["left","up"]},{"pad_trigger":"right"}]"#;
+        let expected = r#"[{"key":"Space"},{"button":"left"},{"pad_button":"south"},{"pad_stick":["left","up"]},{"pad_trigger":"right"},"unbound"]"#;
         assert_eq!(written, expected);
     }
 

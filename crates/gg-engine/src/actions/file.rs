@@ -17,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use gg_core::{Error, Result};
 use ron::extensions::Extensions;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 #[cfg(feature = "dev")]
 use tracing::{info, warn};
 
@@ -41,20 +41,25 @@ impl ActionName {
     /// The run keeps each name it's given till it ends, so the name can be `Copy`. A file names
     /// few, and binding it again names the same ones.
     pub fn new(name: &str) -> Self {
-        static NAMES: LazyLock<Mutex<HashSet<&'static str>>> = LazyLock::new(Mutex::default);
-        let mut names = NAMES.lock().expect("no thread panics holding it");
-        if let Some(&kept) = names.get(name) {
-            return Self(kept);
-        }
-        let kept: &'static str = Box::leak(name.into());
-        names.insert(kept);
-        Self(kept)
+        Self(kept(name))
     }
 
     /// The action's name, as the file gives it.
     pub fn name(self) -> &'static str {
         self.0
     }
+}
+
+/// `text` for the rest of the process, one copy however often it's asked for.
+pub(super) fn kept(text: &str) -> &'static str {
+    static TEXTS: LazyLock<Mutex<HashSet<&'static str>>> = LazyLock::new(Mutex::default);
+    let mut texts = TEXTS.lock().expect("no thread panics holding it");
+    if let Some(&kept) = texts.get(text) {
+        return kept;
+    }
+    let kept: &'static str = Box::leak(text.into());
+    texts.insert(kept);
+    kept
 }
 
 impl fmt::Debug for ActionName {
@@ -336,9 +341,9 @@ enum Kind {
 }
 
 /// A source, as the tool API names it.
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum ListedSource {
+pub(super) enum ListedSource {
     Key(String),
     Button(ListedButton),
     PadButton(ListedPadButton),
@@ -347,7 +352,8 @@ enum ListedSource {
 }
 
 impl ListedSource {
-    fn source(&self) -> std::result::Result<Source, String> {
+    /// Fails, saying why, if it's a key no key is named.
+    pub(super) fn source(&self) -> std::result::Result<Source, String> {
         let side = |side: &ListedSide| match side {
             ListedSide::Left => (Stick::Left, Trigger::Left),
             ListedSide::Right => (Stick::Right, Trigger::Right),
@@ -379,9 +385,42 @@ impl ListedSource {
     }
 }
 
-#[derive(Clone, Copy, Deserialize)]
+impl From<Source> for ListedSource {
+    fn from(source: Source) -> Self {
+        match source {
+            Source::Key(key) => Self::Key(key.name().to_owned()),
+            Source::Button(button) => Self::Button(match button {
+                MouseButton::Left => ListedButton::Left,
+                MouseButton::Right => ListedButton::Right,
+                MouseButton::Middle => ListedButton::Middle,
+                MouseButton::Back => ListedButton::Back,
+                MouseButton::Forward => ListedButton::Forward,
+                MouseButton::Other(number) => ListedButton::Other(number),
+            }),
+            Source::PadButton(button) => Self::PadButton(ListedPadButton::ALL[button as usize]),
+            Source::PadStick(stick, direction) => Self::PadStick(
+                match stick {
+                    Stick::Left => ListedSide::Left,
+                    Stick::Right => ListedSide::Right,
+                },
+                match direction {
+                    Direction::Left => ListedDirection::Left,
+                    Direction::Right => ListedDirection::Right,
+                    Direction::Down => ListedDirection::Down,
+                    Direction::Up => ListedDirection::Up,
+                },
+            ),
+            Source::PadTrigger(trigger) => Self::PadTrigger(match trigger {
+                Trigger::Left => ListedSide::Left,
+                Trigger::Right => ListedSide::Right,
+            }),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum ListedButton {
+pub(super) enum ListedButton {
     Left,
     Right,
     Middle,
@@ -391,9 +430,9 @@ enum ListedButton {
 }
 
 /// A pad's button, in the order of [`PadButton::ALL`].
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum ListedPadButton {
+pub(super) enum ListedPadButton {
     South,
     East,
     North,
@@ -417,16 +456,39 @@ enum ListedPadButton {
     DPadRight,
 }
 
-#[derive(Clone, Copy, Deserialize)]
+impl ListedPadButton {
+    /// Every button, in order.
+    const ALL: [Self; 17] = [
+        Self::South,
+        Self::East,
+        Self::North,
+        Self::West,
+        Self::LeftShoulder,
+        Self::RightShoulder,
+        Self::LeftTrigger,
+        Self::RightTrigger,
+        Self::Select,
+        Self::Start,
+        Self::Mode,
+        Self::LeftThumb,
+        Self::RightThumb,
+        Self::DPadUp,
+        Self::DPadDown,
+        Self::DPadLeft,
+        Self::DPadRight,
+    ];
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum ListedSide {
+pub(super) enum ListedSide {
     Left,
     Right,
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum ListedDirection {
+pub(super) enum ListedDirection {
     Left,
     Right,
     Down,
@@ -554,6 +616,32 @@ mod tests {
             if why != "isn't RON" {
                 assert!(message.contains(why), "{why}: {message}");
             }
+        }
+    }
+
+    /// Every source writes as the file names it, and reads back.
+    #[test]
+    fn a_source_writes_as_the_file_reads_it() {
+        let buttons = PadButton::ALL.map(Source::PadButton);
+        let others = [
+            (Source::Key(Key::SuperLeft), r#"key("SuperLeft")"#),
+            (Source::Button(MouseButton::Back), "button(back)"),
+            (Source::Button(MouseButton::Other(9)), "button(other(9))"),
+            (Source::PadButton(PadButton::DPadUp), "pad_button(dpad_up)"),
+            (
+                Source::PadStick(Stick::Right, Direction::Down),
+                "pad_stick(right,down)",
+            ),
+            (Source::PadTrigger(Trigger::Left), "pad_trigger(left)"),
+        ];
+        for (source, text) in others {
+            let written = ron::to_string(&ListedSource::from(source)).expect("written");
+            assert_eq!(written, text);
+        }
+        for source in buttons.into_iter().chain(others.map(|(source, _)| source)) {
+            let written = ron::to_string(&ListedSource::from(source)).expect("written");
+            let read: ListedSource = ron::from_str(&written).expect("read");
+            assert_eq!(read.source(), Ok(source), "{written}");
         }
     }
 

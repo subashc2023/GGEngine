@@ -1,0 +1,51 @@
+// A question, in the menu's own place and over the scene it was asked in.
+data {
+    title: "Quit to the desktop?"
+    text: ""
+    answers: [ { key: 0, label: "Quit", waits: false }, { key: 1, label: "Stay", waits: false } ]
+    back: "Stay"                        // the answer that Back gives
+    waits: false                        // whether silence is an answer too, the one that `waits`
+    left: 15; most: 15; seconds: 15     // the time there is, and the whole seconds of it
+    dark: false                         // asked before the scene was seen
+}
+focus: answers
+wasd: true
+
+style ask.dark: fade { width: fill; height: fill; fill: $color.black }
+style ask.text: body { padding: $space.m 0; text.shadow: $text.shadow.scene }
+style ask.time: bar {
+    margin: $space.m 0
+    width: 360
+    enter { opacity: 0; motion: $motion.enter }
+    leave { opacity: 0; motion: $motion.page }
+    part trail { opacity: 0 }           // it's only ever on its way down
+}
+style ask.left {
+    text.size: $type.item
+    text.shadow: $text.shadow.scene
+    text.color: $color.text.dim
+    focus { text.color: $color.focus.text }
+}
+
+if dark { stack { style: ask.dark } } else { Shade }
+column {
+    anchor: start end
+    margin: $margin.x $margin.y
+    width: 760
+    gap: $space.l
+    column { width: fill; gap: $space.s
+        text "{title}" { style: title.page; wrap: true }
+        if text != "" { text "{text}" { style: ask.text; wrap: true } }
+    }
+    if waits { bar { style: ask.time; value: {left}; max: {most} } }
+    column { width: 560
+        Menu answers {
+            for answer in answers {
+                button answer "{answer.label}" { style: menu.item; gap: $space.m
+                    if answer.waits { text "{seconds}" { style: ask.left } }
+                }
+            }
+        }
+    }
+}
+Footer { confirm: "Select"; back: {back} }

@@ -15,7 +15,6 @@ use crate::World;
 use crate::assets;
 use crate::audio::{Music, Sound};
 use crate::font::{self, Font};
-use crate::game_ui;
 use crate::hot_reload::{Asset as HotAsset, HotReload, Reloaded, Source};
 use crate::image::Image;
 use crate::model;
@@ -77,7 +76,7 @@ impl Context {
                 Reloaded::Prefab { prefab, path, text } => {
                     self.reload_prefab(prefab, &path, text, recorded);
                 }
-                Reloaded::Ui { ui, path, document } => self.reload_ui(ui, &path, document),
+                Reloaded::Ui { ui, text } => self.reload_ui(ui, &text),
                 Reloaded::Sound { sound, path, data } => {
                     let named = assets::name_of(self.root.as_deref(), &path);
                     let frames = data.data.num_frames();
@@ -148,7 +147,7 @@ impl Context {
             return;
         }
         self.fonts.set(font, baked);
-        self.uis.font_changed(font);
+        self.uis.refresh();
         if let Some(file) = assets::file_of(path) {
             self.loaded.fonts.entry(file).or_insert(font);
         }
@@ -392,40 +391,12 @@ impl Context {
         );
     }
 
-    /// Puts `document` in place of what UI file `file` held, logging `UI reloaded`.
-    ///
-    /// `document` is the file read again from `path`. Every UI of the file takes its nodes
-    /// ([`add_ui`](Self::add_ui)). Nothing happens if the file already holds the same document.
-    /// What the document names is loaded first. A font or texture that doesn't load warns with its
-    /// code, and the UI stays as it was. A UI's state belongs only to the run, so a recorded run or
-    /// a lockstep peer takes the document too.
-    #[cfg(feature = "dev")]
-    fn reload_ui(&mut self, file: usize, path: &Path, mut document: game_ui::Document) {
-        let named = assets::name_of(self.root.as_deref(), path);
-        if let Err(error) = self.load_ui_assets(&mut document) {
-            warn!(
-                code = error.code(),
-                ui = &*named,
-                "{error:#}; the UI stays as it was"
-            );
-            return;
-        }
-        if self.uis.holds(file, &document) {
-            return;
-        }
-        self.uis.reload(file, document);
-        info!(
-            code = gg_api::events::UI_RELOADED,
-            ui = self.uis.path(file),
-            "UI reloaded"
-        );
-    }
-
-    /// Like [`watch_texture`](Self::watch_texture), for UI file `file`.
+    /// Like [`watch_texture`](Self::watch_texture), for the UI file or theme of watch `watch`
+    /// ([`Uis::take_unwatched`](crate::game_ui::Uis::take_unwatched)).
     #[cfg(feature = "dev")]
     pub(super) fn watch_ui(
         &mut self,
-        file: usize,
+        watch: usize,
         name: &str,
         path: &Path,
         read_at: SystemTime,
@@ -438,7 +409,7 @@ impl Context {
         let (id, at) = self.followed(id, path);
         if let Some(hot_reload) = &mut self.dev.hot_reload {
             let source = Source::Ui {
-                ui: file,
+                ui: watch,
                 name: name.to_owned(),
                 path: path.to_owned(),
                 read_at,

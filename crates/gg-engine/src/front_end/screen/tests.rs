@@ -1,0 +1,869 @@
+use super::*;
+use crate::front_end::testing::{Bench, with_levels};
+use crate::pointer::Shown;
+use crate::{CursorGrab, Key, Pad, PlayerSettings, Pointer, Stick};
+
+/// A run goes from the mark to the title to the menu, and any button moves it on.
+#[test]
+fn a_run_opens_on_its_mark_then_its_title_then_its_menu() {
+    let mut bench = Bench::new("front-opens", with_levels());
+    assert_eq!(
+        (bench.stage(), bench.page()),
+        (Stage::Boot, Some(Page::Boot))
+    );
+    bench.press(Key::Space);
+    assert_eq!(
+        (bench.stage(), bench.page()),
+        (Stage::Title, Some(Page::Menu))
+    );
+    bench.seconds(2.5);
+    assert!(bench.texts().iter().any(|text| text == "PRESS ANY BUTTON"));
+    bench.press_pad(PadButton::South);
+    assert_eq!(
+        (bench.stage(), bench.page()),
+        (Stage::Menu, Some(Page::Menu))
+    );
+    bench.seconds(1.0);
+    assert!(!bench.texts().iter().any(|text| text == "PRESS ANY BUTTON"));
+    assert_eq!(bench.focused().as_deref(), Some("entry:levels"));
+}
+
+/// Left alone, the mark gives way to the game's cards, one at a time, and the last to the title.
+#[test]
+fn the_mark_gives_way_to_the_cards_and_they_to_the_title() {
+    let mut bench = Bench::new("front-boots", with_levels().card("ONE").card("TWO"));
+    let mut seen: Vec<String> = Vec::new();
+    while bench.page() == Some(Page::Boot) {
+        let texts = bench.texts();
+        assert!(texts.len() < 2, "one at a time: {texts:?}");
+        seen.extend(texts);
+        seen.dedup();
+        bench.frames(1);
+    }
+    assert_eq!(seen, ["GGENGINE", "ONE", "TWO"]);
+    assert_eq!(bench.stage(), Stage::Title);
+}
+
+/// A button pressed on the mark goes on to the title only once what's behind it is in.
+#[test]
+fn a_skipped_mark_waits_for_the_scene_behind_it() {
+    let front_end = with_levels().backdrop("scenes/caves.ron");
+    let mut bench = Bench::new("front-skips", front_end);
+    bench.press(Key::Space);
+    assert_eq!(bench.stage(), Stage::Boot, "the backdrop isn't in");
+    bench.seconds(0.6);
+    assert_eq!(bench.stage(), Stage::Title);
+    assert_eq!(bench.cx.world().scene(), Some("scenes/caves.ron"));
+}
+
+/// A page opens on another, and closes back to it with its focus where it was.
+#[test]
+fn back_returns_to_the_entry_that_was_left() {
+    let mut bench = Bench::at_menu("front-back", with_levels());
+    bench.focus_down_to("entry:credits");
+    bench.press(Key::Enter);
+    assert_eq!(bench.page(), Some(Page::Credits));
+    bench.press(Key::Escape);
+    assert_eq!(bench.page(), Some(Page::Menu));
+    assert_eq!(bench.focused().as_deref(), Some("entry:credits"));
+}
+
+/// Back from the menu is the title, and any button comes back to the entry that was left.
+#[test]
+fn the_menu_goes_back_to_its_title() {
+    let mut bench = Bench::at_menu("front-title", with_levels());
+    bench.focus_down_to("entry:settings");
+    bench.press_pad(PadButton::East);
+    assert_eq!(
+        (bench.stage(), bench.page()),
+        (Stage::Title, Some(Page::Menu))
+    );
+    bench.seconds(2.5);
+    assert!(bench.texts().iter().any(|text| text == "PRESS ANY BUTTON"));
+    assert!(!bench.texts().iter().any(|text| text == "SETTINGS"));
+    bench.press(Key::Space);
+    bench.seconds(1.0);
+    assert_eq!(bench.stage(), Stage::Menu);
+    assert_eq!(bench.focused().as_deref(), Some("entry:settings"));
+}
+
+/// Keys that are held with others answer no PRESS ANY BUTTON, so switching windows doesn't.
+#[test]
+fn a_modifier_isnt_any_button() {
+    let mut bench = Bench::new("front-modifier", with_levels());
+    for key in [Key::AltLeft, Key::SuperLeft, Key::ShiftRight] {
+        bench.press(key);
+        assert_eq!(bench.stage(), Stage::Boot, "{key:?}");
+    }
+    bench.press(Key::Space);
+    bench.seconds(1.0);
+    bench.press(Key::AltLeft);
+    assert_eq!(bench.stage(), Stage::Title);
+}
+
+/// The prompts follow the device, and the pointer shows only while the mouse is used: a key or a
+/// pad hides it, and the first move of the mouse brings both back.
+#[test]
+fn the_prompts_and_the_pointer_follow_the_mouse() {
+    let mut bench = Bench::at_menu("front-pointer", with_levels());
+    bench.cx.set_pointer(Pointer::default());
+    let seen = |bench: &mut Bench, event: Event<'_>| {
+        let _ = bench.send(&event);
+        bench.frames(1);
+        let keys = bench.texts().iter().any(|text| text == "Esc");
+        let shown = bench.cx.show_pointer(true, false, true);
+        (keys, shown == Shown::Image)
+    };
+    let moved = |x: f64| Event::CursorMoved { x, y: 40.0 };
+    let pad = Event::PadButton {
+        pad: Pad(0),
+        button: PadButton::DPadDown,
+        pressed: true,
+    };
+    assert_eq!(seen(&mut bench, moved(900.0)), (true, false), "at rest");
+    assert_eq!(seen(&mut bench, moved(930.0)), (true, true));
+    assert_eq!(seen(&mut bench, pad), (false, false), "a pad");
+    assert_eq!(seen(&mut bench, moved(933.0)), (false, false), "nudged");
+    assert_eq!(seen(&mut bench, moved(950.0)), (true, true));
+    let key = Event::key(Key::ArrowDown, true, false);
+    assert_eq!(seen(&mut bench, key), (true, false), "a key");
+    assert_eq!(seen(&mut bench, moved(980.0)), (true, true));
+    // In play, the pointer is the game's again.
+    let mut plays = Bench::in_play("front-pointer-plays", with_levels());
+    plays.cx.set_pointer(Pointer::default());
+    plays.press(Key::KeyW);
+    assert_eq!(plays.cx.show_pointer(true, false, true), Shown::Image);
+}
+
+/// A footer's prompts can be clicked, as a player with a mouse would.
+#[test]
+fn a_click_on_back_goes_back() {
+    let mut bench = Bench::at_menu("front-footer", with_levels());
+    bench.focus_down_to("entry:credits");
+    bench.press(Key::Enter);
+    assert_eq!(bench.page(), Some(Page::Credits));
+    bench.seconds(0.5);
+    bench.click("footer-back");
+    assert_eq!(bench.page(), Some(Page::Menu));
+    assert_eq!(bench.focused().as_deref(), Some("entry:credits"));
+}
+
+/// While the menus show, the game hears no input and polls none. It hears what's let go.
+#[test]
+fn the_game_hears_nothing_behind_the_menus() {
+    let mut bench = Bench::at_menu("front-input", with_levels());
+    bench.heard();
+    let w = |pressed| Event::key(Key::KeyW, pressed, false);
+    let _ = bench.send(&w(true));
+    assert!(bench.heard().is_empty());
+    assert!(!bench.cx.input().key_down(Key::KeyW));
+    let _ = bench.send(&w(false));
+    assert_eq!(bench.heard().len(), 1);
+    let mut plays = Bench::in_play("front-input-plays", with_levels());
+    let _ = plays.send(&w(true));
+    assert_eq!(plays.heard().len(), 1);
+    assert!(plays.cx.input().key_down(Key::KeyW));
+}
+
+/// Escape pauses the game and holds its world. Escape again, or Start from any page of the pause,
+/// goes on with it.
+#[test]
+fn a_pause_holds_the_world_until_its_over() {
+    let mut bench = Bench::in_play("front-pause", with_levels());
+    bench.cx.set_cursor_grabbed(true);
+    assert!(bench.cx.cursor_grabbed() && bench.page().is_none());
+    bench.press(Key::Escape);
+    assert_eq!(
+        (bench.stage(), bench.page()),
+        (Stage::Pause, Some(Page::Pause))
+    );
+    assert!(bench.cx.world_held());
+    assert!(!bench.cx.cursor_grabbed(), "the menu needs the pointer");
+    bench.seconds(0.5);
+    assert_eq!(bench.cx.view_blur(), 1.0);
+    bench.press(Key::Escape);
+    bench.seconds(0.5);
+    assert_eq!((bench.stage(), bench.page()), (Stage::Play, None));
+    assert!(!bench.cx.world_held() && bench.cx.cursor_grabbed());
+    assert_eq!(bench.cx.view_blur(), 0.0);
+
+    bench.press_pad(PadButton::Start);
+    assert_eq!(bench.stage(), Stage::Pause);
+    bench.focus_down_to("entry:settings");
+    bench.press_pad(PadButton::South);
+    assert_eq!(bench.page(), Some(Page::Settings));
+    bench.press_pad(PadButton::Start);
+    assert_eq!(bench.stage(), Stage::Play);
+}
+
+/// The game pauses as its window loses the focus, if the player has it so, and as the pad in use is
+/// unplugged.
+#[test]
+fn a_game_nobody_can_play_pauses() {
+    let mut bench = Bench::in_play("front-away", with_levels());
+    let away = |bench: &mut Bench| {
+        let _ = bench.send(&Event::Focused(false));
+        bench.frames(1);
+        bench.stage()
+    };
+    let pauses = |pauses| PlayerSettings {
+        pause_in_background: pauses,
+        ..PlayerSettings::default()
+    };
+    bench.cx.set_player_settings(pauses(false));
+    assert_eq!(away(&mut bench), Stage::Play);
+    bench.cx.set_player_settings(pauses(true));
+    assert_eq!(away(&mut bench), Stage::Pause);
+    bench.press(Key::Escape);
+    let unplugged = Event::PadDisconnected { pad: Pad(0) };
+    let _ = bench.send(&unplugged);
+    assert_eq!(bench.stage(), Stage::Play, "a pad nobody used");
+    let tilted = Event::PadStick {
+        pad: Pad(0),
+        stick: Stick::Left,
+        value: Vec2::X,
+    };
+    let _ = bench.send(&tilted);
+    let _ = bench.send(&unplugged);
+    bench.frames(2);
+    assert_eq!(bench.stage(), Stage::Pause, "a stick is use too");
+    let lost = "Your controller disconnected. Connect it again, or use another device.";
+    assert!(bench.says(lost));
+    let _ = bench.send(&Event::PadConnected { pad: Pad(0) });
+    bench.frames(2);
+    assert!(!bench.says(lost));
+}
+
+/// A bench on its way into `caves`, in the dark.
+fn loading(name: &str) -> Bench {
+    let game = FrontEnd::new("GAME").start("scenes/caves.ron");
+    let mut bench = Bench::at_menu(name, game);
+    bench.press(Key::Enter);
+    let dark = (0..100).any(|_| {
+        bench.frames(1);
+        bench.stage() == Stage::Play
+    });
+    assert!(dark && bench.shell().shared().travels() && bench.page().is_none());
+    bench
+}
+
+/// A level that loads in the dark takes no input until it's seen. What's held then is the game's.
+#[test]
+fn a_level_is_played_once_its_seen() {
+    let mut bench = loading("front-dark");
+    bench.heard();
+    let _ = bench.send(&Event::key(Key::KeyW, true, false));
+    for pressed in [true, false] {
+        let _ = bench.send(&Event::key(Key::Space, pressed, false));
+    }
+    assert!(bench.cx.in_menus() && !bench.heard().iter().any(|heard| heard.contains("true")));
+    bench.seconds(1.0);
+    assert!(!bench.shell().shared().travels());
+    let heard = bench.heard();
+    let pressed: Vec<_> = heard
+        .iter()
+        .filter(|heard| heard.contains("pressed: true"))
+        .collect();
+    assert!(
+        pressed.len() == 1 && pressed[0].contains("KeyW"),
+        "{pressed:?}"
+    );
+    assert!(!bench.cx.in_menus());
+}
+
+/// A window left, or a pad lost, as a level loads pauses the level as it arrives.
+#[test]
+fn a_level_nobody_can_play_arrives_paused() {
+    let arrives = |bench: &mut Bench| {
+        bench.seconds(2.0);
+        assert!(!bench.shell().shared().travels());
+        bench.stage()
+    };
+    let mut left = loading("front-dark-left");
+    let _ = left.send(&Event::Focused(false));
+    assert_eq!(arrives(&mut left), Stage::Pause);
+    let mut back = loading("front-dark-back");
+    for focused in [false, true] {
+        let _ = back.send(&Event::Focused(focused));
+    }
+    assert_eq!(arrives(&mut back), Stage::Play);
+    let mut lost = loading("front-dark-lost");
+    lost.press_pad(PadButton::South);
+    let _ = lost.send(&Event::PadDisconnected { pad: Pad(0) });
+    assert_eq!(arrives(&mut lost), Stage::Pause);
+}
+
+/// A tick takes the player to another level, to this one again, to the menu and to the credits,
+/// each behind the fade. Only what's new says what it is. In the menus, a tick has no say.
+#[test]
+fn a_tick_takes_the_player_elsewhere() {
+    let mut bench = Bench::in_play("front-ticks", with_levels());
+    let scene = |bench: &Bench| bench.cx.world().scene().map(str::to_owned);
+    let goes = |bench: &mut Bench, ask: fn(&mut crate::World)| {
+        let changes = bench.changes();
+        bench.in_tick(ask);
+        bench.frames(4);
+        let dims = bench.shell().shared().flow.curtain();
+        assert!(dims > 0.0 && bench.changes() == changes, "it fades first");
+        bench.seconds(1.5);
+        assert_eq!(bench.changes(), changes + 1);
+    };
+    goes(&mut bench, |world| world.open_level("scenes/caves.ron"));
+    assert_eq!(scene(&bench).as_deref(), Some("scenes/caves.ron"));
+    assert_eq!((bench.stage(), bench.page()), (Stage::Play, None));
+    let toast = |bench: &mut Bench| bench.texts_over()[0].iter().any(|text| text == "Caves");
+    assert!(toast(&mut bench));
+    bench.seconds(6.0);
+    goes(&mut bench, crate::World::restart_level);
+    assert_eq!(scene(&bench).as_deref(), Some("scenes/caves.ron"));
+    assert!(!toast(&mut bench), "they know it");
+    goes(&mut bench, crate::World::roll_credits);
+    assert_eq!(scene(&bench).as_deref(), Some("scenes/home.ron"));
+    assert_eq!(
+        (bench.stage(), bench.page()),
+        (Stage::Menu, Some(Page::Credits))
+    );
+    bench.press(Key::Escape);
+    assert_eq!(bench.page(), Some(Page::Menu));
+    let changes = bench.changes();
+    bench.in_tick(|world| world.open_level("scenes/forest.ron"));
+    bench.seconds(1.5);
+    assert_eq!((bench.stage(), bench.changes()), (Stage::Menu, changes));
+}
+
+/// Where the menus sleep, a tick's level opens at once, and the menu is the scene behind it.
+#[test]
+fn without_menus_a_tick_s_level_opens_at_once() {
+    let mut bench = Bench::asleep("front-asleep", with_levels());
+    for (ask, scene) in [
+        (
+            (|world| world.open_level("scenes/caves.ron")) as fn(&mut crate::World),
+            "scenes/caves.ron",
+        ),
+        (crate::World::restart_level, "scenes/caves.ron"),
+        (crate::World::leave_level, "scenes/home.ron"),
+    ] {
+        let changes = bench.changes();
+        bench.in_tick(ask);
+        bench.frames(5);
+        assert_eq!(bench.changes(), changes + 1);
+        assert_eq!(bench.cx.world().scene(), Some(scene));
+    }
+}
+
+/// What the player holds as they resume moves them at once, except what chose to resume.
+#[test]
+fn what_is_held_through_a_pause_counts_after_it() {
+    let mut bench = Bench::in_play("front-held", with_levels());
+    let key = |key, pressed| Event::key(key, pressed, false);
+    let stick = |value| Event::PadStick {
+        pad: Pad(0),
+        stick: Stick::Left,
+        value,
+    };
+    // Held before the pause, it's the game's all along.
+    let _ = bench.send(&key(Key::KeyA, true));
+    bench.press(Key::Escape);
+    bench.heard();
+    for event in [
+        key(Key::KeyW, true),
+        key(Key::KeyD, true),
+        key(Key::KeyD, false),
+        stick(Vec2::X),
+        stick(Vec2::Y),
+    ] {
+        let _ = bench.send(&event);
+        bench.frames(1);
+    }
+    bench.focus_down_to("entry:resume");
+    bench.heard();
+    let _ = bench.send(&key(Key::Enter, true));
+    assert_eq!(bench.stage(), Stage::Play);
+    bench.frames(2);
+    let given = [key(Key::KeyW, true), stick(Vec2::Y)].map(|event| format!("{event:?}"));
+    assert_eq!(bench.heard(), given);
+    // Out of focus, everything is let go.
+    bench.press(Key::Escape);
+    let _ = bench.send(&key(Key::KeyD, true));
+    let _ = bench.send(&Event::Focused(false));
+    bench.heard();
+    bench.press(Key::Escape);
+    bench.frames(2);
+    assert!(!bench.heard().iter().any(|heard| heard.contains("KeyD")));
+}
+
+/// A direction held in a menu stops as the window loses the focus, whose OS may never say that the
+/// key was let go.
+#[test]
+fn a_menu_lets_go_out_of_focus() {
+    let mut bench = Bench::at_menu("front-lets-go", with_levels());
+    let _ = bench.send(&Event::key(Key::ArrowDown, true, false));
+    let _ = bench.send(&Event::Focused(false));
+    let focused = bench.focused();
+    bench.seconds(2.0);
+    assert_eq!(bench.focused(), focused);
+}
+
+/// Mouse look has the cursor whenever the game is played, with no click, and Escape is the pause's.
+#[test]
+fn mouse_look_goes_on_after_a_pause() {
+    let mut bench = Bench::in_play("front-look", with_levels());
+    let mut grab = CursorGrab::default();
+    let escape = Event::key(Key::Escape, true, false);
+    grab.update(&mut bench.cx);
+    assert!(bench.cx.cursor_grabbed(), "at once");
+    assert_eq!(grab.event(&mut bench.cx, &escape), crate::Grab::Ignored);
+    bench.press(Key::Escape);
+    grab.update(&mut bench.cx);
+    assert!(grab.grabbed() && !bench.cx.cursor_grabbed());
+    bench.press(Key::Escape);
+    bench.frames(1);
+    grab.update(&mut bench.cx);
+    assert!(bench.cx.cursor_grabbed(), "as it resumes");
+    grab.release();
+    grab.update(&mut bench.cx);
+    assert!(!bench.cx.cursor_grabbed(), "the layer has its way");
+}
+
+/// The display stays on while someone plays, and not behind a pause, nor for a game left alone.
+#[test]
+fn the_display_stays_on_for_a_game_thats_played() {
+    let mut bench = Bench::in_play("front-awake", with_levels());
+    let awake = |bench: &Bench| crate::front_end::keeps_awake(&bench.cx);
+    assert!(awake(&bench));
+    bench.press(Key::Escape);
+    assert!(!awake(&bench));
+    bench.press(Key::Escape);
+    bench.frames(1);
+    assert!(awake(&bench));
+    bench.cx.front.shell.as_mut().expect("it's open").idle = UNPLAYED;
+    assert!(!awake(&bench));
+    bench.press(Key::KeyW);
+    assert!(awake(&bench));
+}
+
+/// A menu left alone fades out. What brings it back does nothing else.
+#[test]
+fn a_menu_left_alone_fades_out() {
+    let mut bench = Bench::at_menu("front-alone", with_levels());
+    bench.seconds(ALONE - 2.0);
+    assert!(!bench.texts().is_empty());
+    bench.seconds(4.0);
+    assert!(bench.texts().is_empty());
+    bench.press(Key::ArrowDown);
+    bench.seconds(1.0);
+    assert!(!bench.texts().is_empty());
+    assert_eq!(bench.focused().as_deref(), Some("entry:levels"));
+    bench.press(Key::ArrowDown);
+    assert_eq!(bench.focused().as_deref(), Some("entry:settings"));
+}
+
+/// Quit asks, and Stay comes back. Then the picture fades, the question with it, before the run
+/// ends, as it does when the window is closed.
+#[test]
+fn quitting_asks_then_fades() {
+    let mut bench = Bench::at_menu("front-quits", with_levels());
+    bench.focus_down_to("entry:quit");
+    bench.press(Key::Enter);
+    assert_eq!(
+        (bench.page(), bench.focused()),
+        (Some(Page::Ask), Some("answer:1".to_owned()))
+    );
+    bench.press(Key::Enter);
+    assert_eq!(bench.page(), Some(Page::Menu));
+    assert_eq!(bench.focused().as_deref(), Some("entry:quit"));
+    bench.press(Key::Enter);
+    bench.press(Key::ArrowUp);
+    bench.press(Key::Enter);
+    assert_eq!(
+        (bench.stage(), bench.page()),
+        (Stage::Leaving, Some(Page::Ask))
+    );
+    bench.press(Key::Escape);
+    assert_eq!(bench.page(), Some(Page::Ask), "nothing is heard any more");
+    assert!(!bench.cx.exiting());
+    bench.seconds(flow::LEAVING + 0.1);
+    assert!(bench.cx.exiting());
+
+    let mut closed = Bench::in_play("front-closed", with_levels());
+    assert!(closed.send(&Event::CloseRequested).is_break());
+    assert_eq!(closed.stage(), Stage::Leaving);
+    assert!(closed.send(&Event::CloseRequested).is_continue(), "at once");
+}
+
+/// A window closed on progress that isn't saved asks over the pause. Closed again, it closes.
+#[test]
+fn a_window_closed_on_unsaved_progress_asks() {
+    let mut bench = Bench::in_play("front-closed-unsaved", with_levels());
+    bench.cx.set_unsaved(true);
+    assert!(bench.send(&Event::CloseRequested).is_break());
+    bench.frames(2);
+    assert_eq!(
+        (bench.stage(), bench.page()),
+        (Stage::Pause, Some(Page::Ask))
+    );
+    assert!(bench.says("What you did since the last save would be lost."));
+    bench.press(Key::Escape);
+    assert_eq!(bench.page(), Some(Page::Pause));
+    // From a page over the pause too.
+    bench.focus_down_to("entry:settings");
+    bench.press(Key::Enter);
+    for (page, stage) in [(Page::Ask, Stage::Pause), (Page::Ask, Stage::Leaving)] {
+        assert!(bench.send(&Event::CloseRequested).is_break());
+        assert_eq!((bench.page(), bench.stage()), (Some(page), stage));
+    }
+}
+
+/// A run that's closed as a scene is on its way in ends all the same.
+#[test]
+fn a_run_ends_though_a_scene_is_on_its_way() {
+    let game = FrontEnd::new("GAME").start("scenes/caves.ron");
+    let mut bench = Bench::at_menu("front-closes", game);
+    bench.press(Key::Enter);
+    assert!(bench.shell().shared().travels());
+    let _ = bench.send(&Event::CloseRequested);
+    bench.seconds(flow::LEAVING + 0.1);
+    assert!(bench.cx.exiting());
+}
+
+/// A bench on the page of a run with no settings kept.
+fn first_run(name: &str) -> Bench {
+    let mut bench = Bench::new(name, with_levels());
+    bench.cx.front.first_run = true;
+    bench.cx.front.shell = None;
+    bench.frames(2);
+    bench.press(Key::Enter);
+    assert_eq!(
+        (bench.stage(), bench.page()),
+        (Stage::Title, Some(Page::First))
+    );
+    bench.seconds(1.0);
+    bench
+}
+
+/// A run with no settings kept asks for them before its title, and one press takes them as they
+/// are.
+#[test]
+fn a_first_run_asks_before_its_title() {
+    let mut bench = first_run("front-first");
+    assert_eq!(bench.focused().as_deref(), Some("continue"));
+    bench.press(Key::Escape);
+    assert_eq!(
+        bench.page(),
+        Some(Page::First),
+        "there's nothing to go back to"
+    );
+    bench.press(Key::Enter);
+    assert_eq!(
+        (bench.stage(), bench.page()),
+        (Stage::Title, Some(Page::Menu))
+    );
+    bench.seconds(2.5);
+    assert!(bench.texts().iter().any(|text| text == "PRESS ANY BUTTON"));
+}
+
+/// Each answer of a first run takes effect as it's given, and the panel is about the row in focus.
+#[test]
+fn a_first_run_s_answers_take_effect_at_once() {
+    let mut bench = first_run("front-first-sets");
+    let says = |bench: &mut Bench, text: &str| bench.texts().iter().any(|says| says == text);
+    assert!(says(&mut bench, "Brightness") && !says(&mut bench, "HDR"));
+    bench.press(Key::ArrowDown);
+    assert_eq!(
+        bench.focused().as_deref(),
+        Some("row:0"),
+        "round to the first"
+    );
+    bench.press(Key::ArrowRight);
+    assert_eq!(bench.cx.player_settings().brightness, 1.05);
+    assert!(says(&mut bench, "105%"));
+    bench.focus_down_to("row:4");
+    bench.frames(1);
+    assert!(says(
+        &mut bench,
+        "The size of text in menus and in the game's own interface."
+    ));
+    bench.press(Key::ArrowRight);
+    assert_eq!(bench.cx.player_settings().text_size, 1.1);
+    bench.focus_down_to("row:5");
+    bench.press(Key::Enter);
+    assert!(says(&mut bench, "Protanopia"));
+    bench.focus_down_to("row:6");
+    bench.press(Key::Enter);
+    assert!(bench.cx.player_settings().reduce_motion);
+    assert!(says(&mut bench, "On"));
+}
+
+/// On a display that takes HDR, turning it on asks whether it stays. The answer counts down, and no
+/// answer turns it off.
+#[test]
+fn hdr_stays_only_if_the_player_says_so() {
+    let mut bench = first_run("front-first-hdr");
+    bench.cx.set_hdr_supported(true);
+    bench.frames(1);
+    for keeps in [false, true] {
+        bench.focus_down_to("row:1");
+        bench.press(Key::Enter);
+        assert_eq!(bench.page(), Some(Page::Ask));
+        assert!(bench.cx.player_settings().hdr);
+        bench.seconds(5.5);
+        assert!(bench.texts().iter().any(|text| text == "10"), "seconds");
+        if keeps {
+            bench.press(Key::ArrowUp);
+            bench.press(Key::Enter);
+        } else {
+            bench.seconds(10.0);
+        }
+        assert_eq!(bench.page(), Some(Page::First));
+        assert_eq!(bench.cx.player_settings().hdr, keeps);
+        assert_eq!(bench.focused().as_deref(), Some("row:1"));
+    }
+}
+
+/// Behind a question, the world stays as the page that asks has it, and so does its sound.
+#[test]
+fn a_question_leaves_the_world_as_it_is() {
+    let mut bench = Bench::in_play("front-asks", with_levels());
+    bench.press(Key::Escape);
+    bench.seconds(0.5);
+    let mut shell = bench.cx.front.shell.take().expect("it's open");
+    shell.go(&mut bench.cx, Go::Ask(menu::quits()));
+    bench.cx.front.shell = Some(shell);
+    for _ in 0..30 {
+        bench.frames(1);
+        assert_eq!((bench.page(), bench.cx.view_blur()), (Some(Page::Ask), 1.0));
+    }
+}
+
+/// For a player who wants less motion, all of a page is where it rests from its first frame.
+#[test]
+fn less_motion_leaves_everything_in_its_place() {
+    let mut bench = Bench::new("front-calm", with_levels());
+    bench.cx.set_player_settings(PlayerSettings {
+        reduce_motion: true,
+        ..PlayerSettings::default()
+    });
+    bench.press(Key::Space);
+    bench.seconds(2.5);
+    let places = |bench: &mut Bench| {
+        let ui = bench.shell().top_ui().expect("a page");
+        let names = ["title", "entry:levels", "entry:quit", "footer-back"];
+        names.map(|name| ui.rect(&mut bench.cx, name).expect("it shows"))
+    };
+    let _ = bench.send(&Event::key(Key::Enter, true, false));
+    bench.frames(2);
+    let first = places(&mut bench);
+    bench.seconds(1.5);
+    assert_eq!(places(&mut bench), first);
+}
+
+/// A page that rests allocates nothing from frame to frame, the title with its breathing prompt and
+/// a question with its countdown among them.
+#[test]
+fn a_page_at_rest_allocates_nothing() {
+    let mut bench = first_run("front-rests");
+    let rests = |bench: &mut Bench, what: &str| {
+        bench.seconds(3.5);
+        let (allocated, ()) = crate::allocations::counted(|| bench.frames(40));
+        assert_eq!(allocated, 0, "{what}");
+    };
+    rests(&mut bench, "the first run's page");
+    bench.cx.set_hdr_supported(true);
+    bench.frames(1);
+    bench.focus_down_to("row:1");
+    bench.press(Key::Enter);
+    rests(&mut bench, "a question that waits");
+    bench.press(Key::Enter);
+    bench.focus_down_to("continue");
+    bench.press(Key::Enter);
+    rests(&mut bench, "the title");
+    bench.press(Key::Enter);
+    rests(&mut bench, "the menu");
+}
+
+/// From a pause, the main menu comes back over its own scene, or over the one that was played with
+/// a page open.
+#[test]
+fn a_pause_leads_back_to_the_menus() {
+    let mut bench = Bench::in_play("front-home", with_levels());
+    bench.press(Key::Escape);
+    bench.focus_down_to("entry:levels");
+    bench.press(Key::Enter);
+    assert_eq!(
+        (bench.stage(), bench.page()),
+        (Stage::Menu, Some(Page::Levels))
+    );
+    assert!(!bench.cx.world_held(), "it plays on behind the list");
+    let mut bench = Bench::in_play("front-home-scene", with_levels());
+    bench.press(Key::Escape);
+    bench.focus_down_to("entry:home");
+    bench.press(Key::Enter);
+    bench.seconds(2.0);
+    assert_eq!(
+        (bench.stage(), bench.page()),
+        (Stage::Menu, Some(Page::Menu))
+    );
+    assert_eq!(bench.cx.world().scene(), Some("scenes/home.ron"));
+}
+
+/// A scene that can't be opened leaves the player where they were.
+#[test]
+fn a_scene_that_doesnt_come_leaves_the_player_where_they_were() {
+    let mut bench = Bench::at_menu(
+        "front-fails",
+        FrontEnd::new("GAME").start("scenes/none.ron"),
+    );
+    assert_eq!(bench.focused().as_deref(), Some("entry:play"));
+    bench.press(Key::Enter);
+    bench.seconds(5.0);
+    assert_eq!(
+        (bench.stage(), bench.page()),
+        (Stage::Menu, Some(Page::Menu))
+    );
+    assert_eq!(bench.cx.world().scene(), None);
+}
+
+/// A first run on a machine that the scene behind the title is too much for goes down a preset at a
+/// time, while nothing is seen of it, until the machine runs it. The page says which. One the
+/// player chooses stays.
+#[test]
+fn a_first_run_picks_graphics_the_machine_runs() {
+    let preset = |bench: &Bench| {
+        let mut name = String::new();
+        let settings = bench.cx.player_settings();
+        let screens = crate::front_end::rows::Screens::default();
+        crate::front_end::rows::Setting::Preset.write(settings, &screens, &mut name);
+        name
+    };
+    // Each preset's GPU time, from the lowest.
+    let runs = |bench: &mut Bench, times: [f32; 4], frames: u32| {
+        for _ in 0..frames {
+            let names = ["Performance", "Balanced", "Quality", "Cinematic"];
+            let now = preset(bench);
+            let at = names.iter().position(|name| *name == now);
+            (bench.cx.perf).took(Duration::from_secs_f32(times[at.unwrap_or(0)] / 1_000.0));
+            bench.frames(1);
+        }
+    };
+    let mut slow = first_run("front-tunes");
+    assert_eq!(preset(&slow), "Cinematic");
+    runs(&mut slow, [6.0, 11.0, 18.0, 25.0], 200);
+    assert_eq!(preset(&slow), "Balanced");
+    assert!(slow.says("Balanced"), "{:?}", slow.texts());
+    let mut weak = first_run("front-tunes-weak");
+    runs(&mut weak, [40.0; 4], 400);
+    assert_eq!(preset(&weak), "Performance");
+    let mut chosen = first_run("front-tunes-chosen");
+    runs(&mut chosen, [40.0; 4], 10);
+    chosen.focus_down_to("row:2");
+    chosen.press(Key::ArrowLeft);
+    let chose = preset(&chosen);
+    runs(&mut chosen, [40.0; 4], 400);
+    assert_eq!(preset(&chosen), chose);
+    let mut fast = first_run("front-tunes-fast");
+    runs(&mut fast, [8.0; 4], 200);
+    assert_eq!(preset(&fast), "Cinematic");
+}
+
+/// What a tick asks is carried out when it can be: in a new level's first ticks, after a session as
+/// another's guest, from a host's pause, whose world runs on, and once a pause is over that came in
+/// the same frame.
+#[test]
+fn what_a_tick_asks_isnt_lost() {
+    let forest = |world: &mut crate::World| world.open_level("scenes/forest.ron");
+    let there = |bench: &Bench| bench.cx.world().scene() == Some("scenes/forest.ron");
+
+    let mut new = loading("front-asks-new");
+    let before = new.changes();
+    while new.changes() == before {
+        new.frames(1);
+    }
+    new.in_tick(forest);
+    new.seconds(3.0);
+    assert!(there(&new) && new.stage() == Stage::Play, "a new level");
+
+    let mut guest = Bench::in_play("front-asks-guest", with_levels());
+    guest.cx.took_world = true;
+    guest.in_tick(forest);
+    guest.seconds(2.0);
+    assert!(there(&guest), "once a guest");
+
+    let mut host = Bench::in_play("front-asks-host", with_levels());
+    host.cx.set_networked(true);
+    let _ = host.send(&Event::Focused(false));
+    host.seconds(0.5);
+    assert!(host.stage() == Stage::Pause && !host.cx.world_held());
+    host.in_tick(forest);
+    host.seconds(0.2);
+    let _ = host.send(&Event::Focused(true));
+    host.seconds(2.0);
+    assert!(there(&host) && host.stage() == Stage::Play, "a host");
+
+    let mut pauses = Bench::in_play("front-asks-pauses", with_levels());
+    pauses.in_tick(forest);
+    pauses.press(Key::Escape);
+    pauses.seconds(1.0);
+    assert!(!there(&pauses) && pauses.stage() == Stage::Pause);
+    pauses.press(Key::Escape);
+    pauses.seconds(2.0);
+    assert!(there(&pauses) && pauses.stage() == Stage::Play, "a pause");
+}
+
+/// A level that asks for the next at every tick until it goes opens it once, with menus and
+/// without.
+#[test]
+fn a_level_that_asks_at_each_tick_goes_once() {
+    for (name, opens) in [
+        ("front-each-asleep", crate::front_end::Opens::Asleep),
+        ("front-each-awake", crate::front_end::Opens::InPlay),
+    ] {
+        let mut bench = match opens {
+            crate::front_end::Opens::Asleep => Bench::asleep(name, with_levels()),
+            _ => Bench::in_play(name, with_levels()),
+        };
+        let changes = bench.changes();
+        for _ in 0..150 {
+            bench.in_tick(|world| {
+                if world.scene() != Some("scenes/forest.ron") {
+                    world.open_level("scenes/forest.ron");
+                }
+            });
+            bench.frames(1);
+        }
+        assert_eq!(bench.changes(), changes + 1, "{name}");
+    }
+}
+
+/// A window that's closed on progress that isn't saved asks though it's minimized, and though
+/// another question shows. That one is answered as Back answers it.
+#[test]
+fn closing_never_loses_progress_unasked() {
+    let mut minimized = Bench::in_play("front-closes-minimized", with_levels());
+    let _ = minimized.send(&Event::Minimized);
+    assert!(
+        minimized.send(&Event::CloseRequested).is_continue(),
+        "saved"
+    );
+    minimized.cx.set_unsaved(true);
+    assert!(minimized.send(&Event::CloseRequested).is_break());
+    assert_eq!(minimized.page(), Some(Page::Ask));
+
+    let mut asked = Bench::in_play("front-closes-asked", with_levels());
+    asked.cx.set_unsaved(true);
+    asked.press(Key::Escape);
+    asked.seconds(0.5);
+    asked.focus_down_to("entry:restart");
+    asked.press(Key::Enter);
+    assert_eq!(asked.page(), Some(Page::Ask));
+    let changes = asked.changes();
+    assert!(asked.send(&Event::CloseRequested).is_break());
+    asked.seconds(1.0);
+    assert!(
+        asked.says("QUIT") || asked.says("Quit"),
+        "{:?}",
+        asked.texts()
+    );
+    assert_eq!((asked.stage(), asked.changes()), (Stage::Pause, changes));
+    assert!(asked.send(&Event::CloseRequested).is_break());
+    assert_eq!(asked.stage(), Stage::Leaving, "twice closes it");
+}

@@ -13,9 +13,9 @@
 //! capture as the new reference instead of comparing.
 #![cfg(feature = "dev")]
 
-use std::fs::{self, File};
+use std::fs;
 use std::panic::{self, AssertUnwindSafe};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -26,6 +26,8 @@ use serde_json::{Value, json};
 
 #[path = "support/png.rs"]
 mod png_file;
+#[path = "support/reference.rs"]
+mod reference;
 #[path = "support/session.rs"]
 mod session;
 
@@ -33,140 +35,103 @@ mod session;
 /// slowly.
 const DEADLINE: Duration = Duration::from_secs(60);
 
-/// The view's size the client asks for: a third of a pixel to each of the canvas's units.
-const SIZE: [u32; 2] = [640, 360];
+/// The view's size the client asks for: half a pixel to each of the canvas's units.
+const SIZE: [u32; 2] = [960, 540];
+
+/// The theme: everything is where it ends up at once, so any frame is the same. It also gives the
+/// title a color of its own.
+const STILL: &str = "
+motion.quick: none
+motion.page: none
+motion.enter: none
+motion.slide: none
+motion.flash: none
+motion.sweep: 0
+motion.stagger: 0
+color.title: #8fd0ff
+";
 
 /// The UI's file:
 ///
-/// - A menu, its first button focused and its last disabled.
-/// - A row of texts along the view's top.
+/// - Behind it all, a shade across the view.
+/// - A menu on a panel with a shadow and a border, its title outlined, shadowed and glowing, its
+///   first button focused under a highlight, its last disabled.
+/// - A row of texts along the view's top, with room to spare between them.
 /// - A corner panel with a textured image and a text saying what was pressed.
-/// - A panel of every widget at the right. Its list holds more than it shows, so it clips. The
-///   list holds a bar as wide as its first under its scroll bar.
-const MENU: &str = r#"(
-    focus: "play",
-    nodes: [
-        Panel(
-            name: "menu",
-            color: (0.02, 0.03, 0.06, 0.92),
-            radius: 24.0,
-            padding: (48.0, 40.0),
-            children: [
-                Column(
-                    gap: 16.0,
-                    children: [
-                        Text(name: "title", text: "MENU", size: 72.0),
-                        Button(
-                            name: "play",
-                            text: "PLAY",
-                            width: Fixed(420.0),
-                            height: Fixed(80.0),
-                        ),
-                        Button(
-                            name: "options",
-                            text: "OPTIONS",
-                            width: Fixed(420.0),
-                            height: Fixed(80.0),
-                        ),
-                        Button(
-                            name: "credits",
-                            text: "CREDITS",
-                            width: Fixed(420.0),
-                            height: Fixed(80.0),
-                            disabled: true,
-                        ),
-                    ],
-                ),
-            ],
-        ),
-        Row(
-            name: "hud",
-            anchor: (Center, Start),
-            width: Fill(1.0),
-            margin: (32.0, 24.0),
-            children: [
-                Text(name: "score", text: "SCORE 120", size: 40.0),
-                Stack(width: Fill(1.0)),
-                Text(name: "clock", text: "00:00", size: 40.0),
-            ],
-        ),
-        Panel(
-            name: "corner",
-            anchor: (Start, End),
-            margin: (32.0, 32.0),
-            padding: (16.0, 16.0),
-            color: (1.0, 1.0, 1.0, 0.1),
-            radius: 12.0,
-            children: [
-                Row(
-                    gap: 16.0,
-                    children: [
-                        Image(name: "logo", texture: "checker.png", width: Fixed(64.0)),
-                        Text(name: "status", text: "READY", size: 32.0),
-                    ],
-                ),
-            ],
-        ),
-        Panel(
-            name: "widgets",
-            anchor: (End, Center),
-            margin: (32.0, 0.0),
-            padding: (32.0, 32.0),
-            color: (0.02, 0.03, 0.06, 0.92),
-            radius: 24.0,
-            children: [
-                Column(
-                    gap: 12.0,
-                    children: [
-                        Slider(name: "volume", value: 0.7, width: Fixed(320.0)),
-                        Toggle(name: "sound", text: "SOUND", on: true, width: Fixed(320.0)),
-                        Dropdown(
-                            name: "difficulty",
-                            options: ["EASY", "NORMAL", "HARD"],
-                            choice: 1,
-                            width: Fixed(320.0),
-                        ),
-                        Field(name: "player", hint: "NAME", width: Fixed(320.0)),
-                        List(
-                            name: "lines",
-                            width: Fixed(320.0),
-                            height: Fixed(120.0),
-                            color: (1.0, 1.0, 1.0, 0.06),
-                            children: [
-                                Panel(
-                                    width: Fill(1.0),
-                                    height: Fixed(36.0),
-                                    color: (0.3, 0.32, 0.4, 1.0),
-                                ),
-                                Text(text: "FIRST LINE", size: 40.0),
-                                Text(text: "SECOND LINE", size: 40.0),
-                                Text(text: "THIRD LINE", size: 40.0),
-                                Text(text: "FOURTH LINE", size: 40.0),
-                            ],
-                        ),
-                    ],
-                ),
-            ],
-        ),
-    ],
-)
+/// - A panel of every widget at the right, its scroll at its middle. So the scroll's rows are cut
+///   at both of its edges, where they fade.
+const MENU: &str = r#"
+data { clock: "00:00"; status: "READY"; scrolled: 60 }
+focus: play
+
+style panel {
+    fill: down #141c2c #080b12
+    radius: 24; border: 2 #ffffff@0.2; shadow: 0 16 40 #000000@0.8
+    padding: 40; gap: 16
+}
+
+stack { width: fill; height: fill; fill: across #244a6b #6b3a24 }
+
+column menu { style: panel
+    text title "MENU" {
+        text.font: $font.strong; text.size: 88; text.color: $color.title; text.tracking: 0.08
+        text.outline: 0.05 #000000; text.shadow: 0.06 0.06 0.03 #ff5a4d
+        text.glow: 40 #8fd0ff@0.35
+    }
+    Menu {
+        button play "Play" { style: menu.item }
+        button options "Options" { style: menu.item }
+        button credits "Credits" { style: menu.item; disabled: true }
+    }
+    text "Text that wraps to the width it's given, a word at a time." {
+        style: body; wrap: true; width: 360
+    }
+}
+
+row hud { anchor: center start; margin: 32 24; width: fill
+    text score "SCORE 120" { style: hud.value }
+    spacer
+    text clock "{clock}" { style: hud.value }
+}
+
+row corner { style: panel; anchor: start end; margin: 32; padding: 16; align: start center
+    image logo { source: checker.png; width: 64 }
+    text status "{status}"
+}
+
+column widgets { style: panel; anchor: end center; margin: 32 0
+    slider volume { width: 360; value: 0.7 }
+    toggle sound "Sound" { width: 360; on: true }
+    stepper quality { width: 360; options: ["Low", "High"]; choice: 1 }
+    dropdown difficulty { width: 360; options: ["Easy", "Normal", "Hard"]; choice: 1 }
+    field player { width: 360; hint: "Name" }
+    bar health { width: 360; height: 12; value: 0.6 }
+    scroll lines { width: 360; height: 160; fade: 40; fill: #ffffff@0.06; at: {scrolled}
+        stack { width: fill; height: 40; fill: #4d5266 }
+        text "FIRST LINE" { text.size: 40 }
+        text "SECOND LINE" { text.size: 40 }
+        text "THIRD LINE" { text.size: 40 }
+        text fourth "FOURTH LINE" { text.size: 40 }
+    }
+}
 "#;
 
 /// Draws the menu each frame. Its status says which button was pressed or which widget changed.
+#[derive(Default)]
 struct Menu {
-    dir: PathBuf,
     ui: Option<GameUi>,
 }
 
 impl Layer for Menu {
     fn load(&mut self, cx: &mut Context) -> Result<(), Error> {
-        self.ui = Some(cx.add_ui("menu", self.dir.join("menu.ui"))?);
+        cx.set_ui_theme("still.theme")?;
+        self.ui = Some(cx.add_ui("menu", "menu.ui")?);
         Ok(())
     }
 
     fn update(&mut self, cx: &mut Context, _: Duration) {
         let ui = self.ui.expect("loaded");
-        ui.set_text(cx, "clock", "12:34").expect("a text");
+        ui.set_fmt(cx, "clock", format_args!("{}:{}", 12, 34));
         ui.draw(cx);
     }
 
@@ -177,7 +142,7 @@ impl Layer for Menu {
             Some(UiEvent::Changed(name, _)) => format!("CHANGED {}", name.to_uppercase()),
             _ => return std::ops::ControlFlow::Continue(()),
         };
-        ui.set_text(cx, "status", &status).expect("a text");
+        ui.set(cx, "status", &status);
         std::ops::ControlFlow::Continue(())
     }
 }
@@ -191,6 +156,7 @@ fn a_ui_draws_as_its_reference_and_lists_where_it_draws() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ui");
     fs::create_dir_all(&dir).expect("the test's directory is made");
     fs::write(dir.join("menu.ui"), MENU).expect("the UI's file is written");
+    fs::write(dir.join("still.theme"), STILL).expect("the theme is written");
     // 8 by 8 texels, in squares of 2, orange and white.
     png_file::write_png(&dir.join("checker.png"), [8, 8], |x, y| {
         match (x / 2 + y / 2) % 2 {
@@ -210,11 +176,7 @@ fn a_ui_draws_as_its_reference_and_lists_where_it_draws() {
         }
         quit.expect("the run asked to end");
     });
-    let menu = Menu {
-        dir: dir.clone(),
-        ui: None,
-    };
-    let app = App::new("UI Test").root(dir).layer(menu);
+    let app = App::new("UI Test").root(dir).layer(Menu::default());
     let status = gg_engine::run_with(app, ["--embedded"]);
     if let Err(panic) = client.join() {
         panic::resume_unwind(panic);
@@ -253,40 +215,46 @@ fn check(client: &mut Client) {
         .expect("a capture");
     assert_eq!([captured.width, captured.height], SIZE);
     assert!(!captured.streaming, "everything streamed");
-    let (size, pixels) = read_png(&path);
+    let (size, pixels) = reference::read_png(&path);
     assert_eq!(size, SIZE);
-    compare("ui", SIZE, &pixels);
+    reference::compare("ui", SIZE, &pixels);
 
-    // The nodes sit where the capture shows them, a third of a pixel to a unit.
+    // The nodes sit where the capture shows them, half a pixel to a unit.
     let list: UiList = client.call_as("ui", Value::Null).expect("the UIs");
     assert_eq!(list.view, SIZE);
-    assert!(list.uis[0].drawn && list.uis[0].input);
-    assert_eq!(list.uis[0].focus.as_deref(), Some("play"));
+    let ui = &list.uis[0];
+    assert!(ui.drawn && ui.showing && ui.input);
+    assert!((10..200).contains(&ui.runs), "{}", ui.runs);
+    assert_eq!(ui.theme.as_deref(), Some("still.theme"));
+    assert_eq!(ui.data["clock"], "12:34");
+    assert_eq!(ui.data["scrolled"], 60);
+    assert_eq!(ui.focus.as_deref(), Some("play"));
     let play = node(&list, "play");
-    assert_eq!(play.rect[2..], [420.0, 80.0]);
     for (units, pixels) in play.rect.iter().zip(play.pixels) {
-        assert!((units / 3.0 - pixels).abs() < 1e-3, "{play:?}");
+        assert!((units / 2.0 - pixels).abs() < 1e-3, "{play:?}");
     }
     assert!(play.focused && !node(&list, "credits").focused);
+    assert!(play.states.contains(&"focus".to_owned()), "{play:?}");
+    assert_eq!(play.style.as_deref(), Some("menu.item"));
     assert!(node(&list, "credits").disabled);
     let corner = node(&list, "corner");
     assert_eq!(corner.rect[0], 32.0, "{corner:?}");
     assert!(
-        (corner.rect[1] + corner.rect[3] - 1048.0).abs() < 1e-3,
+        (corner.rect[1] + corner.rect[3] - 1048.0).abs() <= 1.0,
         "{corner:?}"
     );
     let logo = node(&list, "logo");
     assert_eq!(logo.rect[2..], [64.0, 64.0], "its texture's shape");
     assert_eq!(node(&list, "clock").text.as_deref(), Some("12:34"));
     let hud = node(&list, "hud");
-    assert_eq!(hud.rect, [32.0, 24.0, 1920.0 - 64.0, hud.rect[3]]);
-    // The menu's middle is at the view's middle.
+    assert_eq!(hud.rect[..3], [32.0, 24.0, 1920.0 - 64.0]);
+    // The menu's middle is at the view's middle, to a pixel.
     let menu = node(&list, "menu");
     let middle = [
         menu.pixels[0] + menu.pixels[2] / 2.0,
         menu.pixels[1] + menu.pixels[3] / 2.0,
     ];
-    assert!((middle[0] - 320.0).abs() < 1e-3 && (middle[1] - 180.0).abs() < 1e-3);
+    assert!((middle[0] - 480.0).abs() <= 1.0 && (middle[1] - 270.0).abs() <= 1.0);
 
     // A click at the options' middle focuses it and presses it on release.
     let options = node(&list, "options").pixels;
@@ -299,15 +267,18 @@ fn check(client: &mut Client) {
     let status = node(&list, "status").text.as_deref();
     assert_eq!(status, Some("PRESSED OPTIONS"));
 
-    // The widgets list what they hold. The list's last line lies past its bottom, clipped.
+    // The widgets list what they hold. The scroll's last line lies past its bottom, clipped.
     assert_eq!(node(&list, "volume").value, Some(UiValue::Number(0.7)));
     assert_eq!(node(&list, "sound").value, Some(UiValue::On(true)));
     let difficulty = node(&list, "difficulty");
     assert_eq!(difficulty.value, Some(UiValue::Choice(1)));
-    assert_eq!(difficulty.text.as_deref(), Some("NORMAL"));
+    assert_eq!(difficulty.text.as_deref(), Some("Normal"));
     let lines = node(&list, "lines").rect;
-    let fourth = list.uis[0].nodes.last().expect("the fourth line").rect;
-    assert!(fourth[1] > lines[1] + lines[3], "{fourth:?} past {lines:?}");
+    let fourth = node(&list, "fourth").rect;
+    assert!(
+        fourth[1] + fourth[3] > lines[1] + lines[3],
+        "{fourth:?} past {lines:?}"
+    );
     // A click flips the toggle, and a click on the text field takes typed text.
     let middle = |name: &str| {
         let pixels = node(&list, name).pixels;
@@ -324,57 +295,4 @@ fn check(client: &mut Client) {
     assert_eq!(list.uis[0].focus.as_deref(), Some("player"));
     let status = node(&list, "status").text.as_deref();
     assert_eq!(status, Some("CHANGED PLAYER"));
-}
-
-fn read_png(path: &Path) -> ([u32; 2], Vec<u8>) {
-    let file = File::open(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-    let mut decoder = png::Decoder::new(std::io::BufReader::new(file));
-    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::ALPHA);
-    let mut reader = decoder.read_info().expect("a PNG");
-    let mut pixels = vec![0; reader.output_buffer_size().expect("a size")];
-    let info = reader.next_frame(&mut pixels).expect("its pixels");
-    pixels.truncate(info.buffer_size());
-    ([info.width, info.height], pixels)
-}
-
-/// Compares RGBA8 `pixels` with the reference image `name`, allowing for GPU differences.
-///
-/// The differences allowed are in rasterizing and filtering, like the renderer's GPU tests allow.
-/// A pixel matches if no channel is off by more than 16. Up to one pixel in a hundred may not
-/// match. A mismatch writes the pixels beside the test's directory.
-fn compare(name: &str, size: [u32; 2], pixels: &[u8]) {
-    let reference = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/references")
-        .join(format!("{name}.png"));
-    if std::env::var_os("GG_UPDATE_REFERENCES").is_some_and(|value| value == "1") {
-        fs::create_dir_all(reference.parent().expect("a folder")).expect("made");
-        png_file::write_png(&reference, size, |x, y| {
-            let at = ((y * size[0] + x) * 4) as usize;
-            pixels[at..at + 4].try_into().expect("a pixel")
-        });
-        println!("wrote {}", reference.display());
-        return;
-    }
-    let (reference_size, expected) = read_png(&reference);
-    assert_eq!(
-        reference_size, size,
-        "{name}'s reference is a different size"
-    );
-    let mismatched = (pixels.as_chunks::<4>().0.iter())
-        .zip(expected.as_chunks::<4>().0)
-        .filter(|(got, want)| got.iter().zip(*want).any(|(&a, &b)| a.abs_diff(b) > 16))
-        .count();
-    let allowed = (size[0] * size[1]) as usize / 100;
-    if mismatched > allowed {
-        let actual = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.actual.png"));
-        png_file::write_png(&actual, size, |x, y| {
-            let at = ((y * size[0] + x) * 4) as usize;
-            pixels[at..at + 4].try_into().expect("a pixel")
-        });
-        panic!(
-            "{mismatched} pixels differ from {name}'s reference, more than the {allowed} allowed; \
-             the output is at {}",
-            actual.display()
-        );
-    }
 }

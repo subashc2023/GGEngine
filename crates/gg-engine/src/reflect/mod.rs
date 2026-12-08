@@ -801,6 +801,18 @@ pub trait Reflect: std::any::Any + Send + Sync + Swap {
     /// [`part`](Self::part), to change.
     fn part_mut(&mut self, index: u32) -> Option<&mut dyn Reflect>;
 
+    /// The name of the variant it's at, for an enum. `None` for anything else.
+    ///
+    /// Unlike [`to_value`](Self::to_value), it copies none of the variant's fields.
+    fn variant_name(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// What an option holds. `None` for one that holds nothing, and for anything else.
+    fn option_value(&self) -> Option<&dyn Reflect> {
+        None
+    }
+
     /// Writes it into `to` for the world's hash: what [`to_value`](Self::to_value) reads, in its
     /// order, without what's opaque.
     ///
@@ -893,8 +905,9 @@ thread_local! {
 /// [`pick`] into `found`. On success, every place of `found` is filled.
 ///
 /// A field given at its own place among `names` is found there at once. So fields given in their
-/// type's order, as a load gives them and a script's `gg.add` and `gg.spawn` give a declared type's,
-/// take time that grows with their count, not its square: a script's type may have thousands.
+/// type's order, as a load gives them and a script's `gg.add` and `gg.spawn` give a declared
+/// type's, take time that grows with their count, not its square: a script's type may have
+/// thousands.
 pub(crate) fn pick_into<'v, N: AsRef<str>>(
     given: &'v [(Ident, Value)],
     names: &[N],

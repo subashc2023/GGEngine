@@ -110,6 +110,34 @@ fn authors(files: &[crate::scene_files::SceneFile]) -> Vec<&str> {
     files.iter().map(|file| file.author.as_str()).collect()
 }
 
+/// A scene read ahead has its models read by the time it changes in, and the change takes them. One
+/// read ahead in its place lets them go. What can't be read is the change's to refuse.
+#[test]
+fn a_scene_read_ahead_has_its_models_read() {
+    let dir = Scratch::new("scene-ahead");
+    let root = project(&dir.0);
+    let mut cx = Context::seeded(1).root(&root);
+    for scene in ["scenes/modeled.ron", "scenes/none.ron", "../outside.ron"] {
+        cx.read_ahead(scene);
+        assert!(cx.has_read_ahead());
+        cx.change_scene(scene).expect_err("refused");
+    }
+    let model = root.join("models/gone.glb");
+    fs::create_dir_all(root.join("models")).expect("a directory");
+    fs::write(&model, crate::gltf::tests::model()).expect("a model");
+    let read = |cx: &mut Context, scene: &str| {
+        cx.read_ahead(scene);
+        while !cx.has_read_ahead() {}
+        cx.cells.preparing.models.contains_key(&model)
+    };
+    assert!(read(&mut cx, "scenes/modeled.ron"));
+    assert!(!read(&mut cx, "scenes/menu.ron"));
+    assert!(read(&mut cx, "scenes/modeled.ron"));
+    let roots = cx.change_scene("scenes/modeled.ron").expect("changed");
+    assert_eq!(roots, 2);
+    assert!(cx.cells.preparing.models.is_empty(), "taken");
+}
+
 /// A scene asked for in a tick goes in as the tick returns.
 ///
 /// It replaces every entity (the layer's too) and loads the textures no layer had. The world keeps
@@ -510,12 +538,13 @@ fn edits_from_before_a_change_refuse_to_undo_and_a_save_reaches_the_next_change(
 /// in another case than the package's is refused.
 #[test]
 fn a_run_from_a_package_changes_to_a_scene_it_holds() {
+    use crate::image::Compressed;
     use crate::image::tests::ktx2;
 
     let dir = Scratch::new("scene-change-package");
     // Never made: everything loads from the package.
     let root = dir.0.join("game");
-    let block = ktx2(ktx2::Format::BC7_SRGB_BLOCK, [1, 1], &[vec![0; 16]], true);
+    let block = ktx2(Compressed::Bc7Srgb.vulkan(), [1, 1], &[vec![0; 16]], true);
     let mut writer = Writer::new(".", Some("scenes/menu.ron"), None);
     let (id, named) = (0x5f3c_9a1e_07b2_d846, "5f3c9a1e07b2d846");
     writer

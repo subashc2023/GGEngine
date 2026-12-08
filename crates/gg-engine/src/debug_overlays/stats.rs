@@ -111,7 +111,7 @@ impl Stats {
                                 lines(ui, &[simulation(cx.dev.sim, entities)]);
                             }
                             Overlay::Input => {
-                                lines(ui, &input_lines(cx.input(), &self.pads));
+                                lines(ui, &input_lines(cx.raw_input(), &self.pads));
                             }
                             Overlay::Network => lines(ui, &network_lines(cx.dev.net)),
                             _ => {}

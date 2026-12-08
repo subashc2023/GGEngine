@@ -24,9 +24,11 @@ A change to the design updates this file in the same commit.
   engine supplies what each multiplayer model needs.
 - **Grown with games.** The engine grows through small demos first, each exercising part of it.
   - The v0.1 loop is tested on the first demo, a simple networked game.
-  - The flagship, a colony and factory simulation in the line of RimWorld and Factorio, sets the
-    engine's priorities. Shipping it proves the engine.
-  - After it, demos walk through 2D games' history, each era's games asking for what they need
+  - Two 2D flagships set the engine's priorities, and shipping them proves the engine. Colony, seen
+    from above, is a colony and factory simulation in the line of RimWorld and Factorio. Burrow,
+    seen from the side, digs and fights in the line of Terraria and Hollow Knight. 3D flagships
+    come after both.
+  - After them, demos walk through 2D games' history, each era's games asking for what they need
     ([docs/PLAN.md's Roadmap](docs/PLAN.md#roadmap)).
 - Rendering like current AAA engines: bindless resources, a render graph, GPU-driven rendering.
 - Simulation and rendering pipelined across threads.
@@ -41,7 +43,7 @@ The engine grows what changing a running game by asking runs through:
 - scripts, input and the editor's panels;
 - the renderer's speed and correctness.
 
-The flagship adds what a colony and factory at scale needs:
+Colony adds what a colony and factory at scale needs:
 
 - simulation at scale: millions of items and hundreds of thousands of machines at 60 ticks a
   second, deterministic across threads, with only busy things ticked;
@@ -72,7 +74,9 @@ sandbox  editor   player       apps/: executables          gg  tools/: tools
        \    |    /                                         |
         gg-engine - gg-macros  crates/: libraries          |
             |  \  \_______________________________________ gg-api - gg-sha256
-            |   \_____________ gg-relay - relay
+            |   \  \______________________________________ gg-ui
+            |    \  \_________ gg-relay - relay
+            |     \___________ gg-msdf
        gg-renderer
             |
           gg-gpu
@@ -96,6 +100,17 @@ sandbox  editor   player       apps/: executables          gg  tools/: tools
   hot reload and the tool API in development builds.
 - **`gg-macros`:** the `Reflect` and `Component` derives. They need a crate of their own because
   Rust requires it. Games use them through `gg-engine`'s re-exports.
+- **`gg-msdf`:** a glyph's distance field from its outline, the method and what's the engine's own
+  in it ([its root](crates/gg-msdf/src/lib.rs)).
+  - It's a crate of its own so that development builds can optimize it without optimizing
+    `gg-engine`. They bake the fonts a game brings at each run's start.
+  - Of the `gg-*` crates, it uses only `gg-core`.
+- **`gg-ui`:** a game's UI ([its root](crates/gg-ui/src/lib.rs) is the language's reference): the
+  language of `.ui` files and themes, and each UI's tree, layout, motion and focus.
+  - It opens no window, file, font or sound. The engine lends it what it needs to know and draws the
+    shapes and texts it gives back ([A game's UI](#a-games-ui)).
+  - Of the `gg-*` crates, it uses only `gg-core`. So `gg ui check` reads UI files without the
+    engine.
 - **`gg-api`:** the [tool API](#agents-and-tools)'s protocol and client, and the text of projects'
   manifests and assets' ID files ([Project state](#project-state)).
   - Of the `gg-*` crates, `gg-api` uses only `gg-sha256`. So tools build without the engine.
@@ -179,11 +194,13 @@ Checks enforce some rules, and review checks the rest:
 - A game's own `dev` is on by default and turns on gg-engine's. So `--no-default-features` builds
   the game as it ships.
 
-Without `dev`, `Ui` has no values.
+Only `dev` has egui, so shipped games link none of it.
 
-- So the engine never calls `Layer::ui` or runs egui.
-- Game code, including its `ui`, builds unchanged.
-- egui stays a dependency only for its types. The linker keeps none of its code.
+- `Layer::ui`, `Ui` and the `gg_engine::egui` re-export are behind `dev`. A game that ships puts its
+  own `ui` behind its own `dev`.
+- `dev` turns on gg-renderer's `egui`, the pass that draws egui's meshes.
+- The Inspector and the debug overlays stay as layers that do nothing, because recordings name an
+  app's layers.
 - Games draw their own UI on the [canvas](#events-and-layers).
 
 Two gates build without `dev` ([AGENTS.md](AGENTS.md#gates)):
@@ -230,7 +247,7 @@ Game code is Rust, as fast and unrestricted as the engine's own. Each game is a 
 player, statically linked and optimized for shipping. Game crates deny `unsafe`, so a bug in game
 code panics instead of corrupting memory. Only the engine's demos and test beds are workspace members in
 `games/`, so one change can span engine and demo. The engine's code and tests depend on none of
-them, and CI's layering check confirms it. Every game made for players, the flagship among
+them, and CI's layering check confirms it. Every game made for players, the flagships among
 them, is a workspace and repository of its own, because its builds, lock, CI and releases are its
 own.
 
@@ -384,8 +401,8 @@ the details.
     - A chunk runs again when a lockstep joiner or a restored run loads it. So a chunk changes
       nothing (`script.loading`) and keeps no state (`script.state`). A script's state is its
       components.
-    - Scripts run alike everywhere. They use libm's math and garbage collection at set points
-      instead of by the clock. Every build has the same bytecode, with Luau's full debug
+    - Scripts run alike everywhere. They use libm's math, for `^` too, and garbage collection at
+      set points instead of by the clock. Every build has the same bytecode, with Luau's full debug
       information.
     - A budget of interrupts per call fails a loop that never ends, alike on every peer. Otherwise
       the loop would hang the game, which `gg run` would restart into. Luau's own work and a
@@ -778,8 +795,8 @@ lines.
 - **Projects.** A game's project is its crate's directory.
   - Its manifest, `project.ron`, names the package, asset root, scenes folders and start scene
     ([project.rs](crates/gg-api/src/project.rs)).
-  - The manifest may also name the relay its sessions meet through, its icon, and the images its
-    code loads as textures by path (`textures`).
+  - The manifest may also name the relay its sessions meet through, its icon, its UIs' theme, and
+    the images its code loads as textures by path (`textures`).
   - Tools never rewrite the manifest.
   - A `CREDITS.txt` beside the manifest heads a shipped folder's notices.
   - Its fetch list, `fetch.ron`, pins files the repository can't hold by URL and SHA-256
@@ -789,7 +806,10 @@ lines.
     reads only its package.
   - The package is one file, written by the [cooker](tools/cook/src/lib.rs)
     ([format](crates/gg-engine/src/package.rs)).
-  - It holds the manifest's asset root, start scene and relay, and what runs load.
+    - Each file in it that zstd makes an eighth smaller or more is compressed by itself, so a run
+      still reads one without the others.
+    - Textures are compressed already, so they and the models made of them stay as they are.
+  - It holds the manifest's asset root, start scene, relay and theme, and what runs load.
   - Anything a load would make is cooked: font fields, SPIR-V, compressed textures, optimized
     meshes. So a shipped run needs no slangc and decodes no PNG.
   - A model holds its images cooked, so the package leaves out an image that only models name.
@@ -800,6 +820,8 @@ lines.
     - A shipped run that loads a left-out image fails as for any missing file. The cooker lists
       what it left out (`cook.model_images`).
   - A run finds its files by exact path, so a package runs the same wherever it's copied.
+  - A package, a texture or a model can be a stranger's. The readers of packages, KTX2 and Radiance
+    HDR are the engine's own, and check every length and place a file gives before they use it.
   - The cooker refuses ID files that a development run would warn of. So a package names assets the
     same way and replays recordings to every hash.
   - Cooking a project again gives the same bytes.
@@ -862,11 +884,13 @@ lines.
     - Text names them `gg:cube`, `gg:sphere`, `gg:capsule` and `gg:plane`.
     - These are reserved names that find no file.
     - Every run makes them the same way.
-- **UIs.** A `.ui` file is a tree of named nodes ([game_ui](crates/gg-engine/src/game_ui/mod.rs)).
-  - People and agents write `.ui` files. The engine never does.
+- **UIs.** A `.ui` file is a UI's tree and the data it reads, and a `.theme` file its colors, sizes
+  and sounds ([A game's UI](#a-games-ui)).
+  - People and agents write them. The engine never does.
   - Every button and widget has a name. Code is told of its presses and changes by that name, and
     tools find it by that name.
-  - A UI's state belongs to the run, not the world.
+  - The cooker checks each UI and theme. It refuses a package that lacks a font, an image or a sound
+    they name.
 - **Operations.** Every authoring change, by a person or an agent, is an operation with an inverse.
   - The operations are create, duplicate, delete, add, remove, set, reparent, and unlink, link or
     revert an instance ([ops.rs](crates/gg-engine/src/ecs/ops.rs)).
@@ -1635,8 +1659,12 @@ An app is a stack of layers, then overlays above them. Its `main` describes the 
 - A run restored from a snapshot calls `Layer::restored` instead of attaching. So a layer that
   spawns as it loads panics.
 - [`Layer`](crates/gg-engine/src/layer.rs) has the rest of the lifecycle.
-- The engine turns winit's and gilrs's events into its own, so apps and games never see their
-  types.
+- The engine turns winit's, gilrs's and GameController's events into its own, so apps and games
+  never see their types.
+- Gamepads come through gilrs, and on macOS through Apple's GameController where it takes the pad.
+  - GameController has rumble and knows each pad's layout. gilrs has no rumble on macOS.
+  - A pad reports through only one of them ([claims.rs](crates/gg-engine/src/pads/claims.rs)).
+  - A pad that reconnects keeps its number, known by its name where nothing better tells.
 - Events go down from the top overlay until a layer handles one.
   - Releases, sticks and triggers back at rest, and the loss of focus, reach every layer. So no
     layer is left holding what it saw pressed.
@@ -1669,33 +1697,9 @@ nothing until turned on.
 - The Render menu's view mode and passes go under the viewport's.
 - A game names its own overlays as it asks whether each is on (`Context::debug_overlay`).
 
-A game's own UI is separate from egui. It draws on the view's canvas (`Context::canvas`).
-
-- The UI is text and sprites, anchored to the view and scaled with its height. They draw into the
-  view, so captures show them.
-- A `.ui` file is a tree of named nodes. A layer adds one (`Context::add_ui`), or a folder's
-  (`Context::add_uis`, whose `UiFolder` `gg new`'s game draws, adding files saved to the folder
-  later), and drives it by name through `GameUi`
-  ([game_ui](crates/gg-engine/src/game_ui/mod.rs)).
-- Code sets a node's text, visibility, widget value, offset, color, texture and fill, the last for
-  bars. Scripts set the same by name, from their ticks, and their sets apply as each tick ends.
-- A set a node refuses, such as one of a name the file no longer has, warns once per node and
-  code. Later refusals allocate nothing, so a HUD set each frame stays cheap.
-- A layer sets its UI through the UIs the context lends beside the world
-  (`Context::uis_and_world`), so it reads the world without copying it out first.
-- A UI's state belongs to the run, not the world. Each lockstep peer has its own, and none of it is
-  hashed, snapshot or recorded.
-  - So a script sets UI state but never reads it.
-  - A choice that changes the game queues a command, like input does.
-- What players press and change in a UI is input of the engine's own, so a game needs no Rust to
-  act on it.
-  - `GameUi::event` queues each press and change, naming the UI, the node and the run's player.
-  - The queue travels like a layer's, at the index past the layers. Recordings, peers, rollback
-    and SyncTest carry it.
-  - The next tick reads it, and only that tick: scripts through `gg.ui.pressed` and
-    `gg.ui.changed` ([docs/LUAU.md](docs/LUAU.md#a-games-ui)), Rust through `World::ui_pressed`
-    and `World::ui_changed`.
-  - The layer still gets each press, for Rust to act on.
+A game's own UI is separate from egui ([A game's UI](#a-games-ui)). It draws on the view's canvas
+(`Context::canvas`): panels, text and sprites, anchored to the view and scaled with its height. They
+draw into the view, so captures show them.
 
 Input enters the simulation only as commands.
 
@@ -1728,9 +1732,104 @@ Input enters the simulation only as commands.
   player's keys or stick would send, nothing more.
 - Mouse look adds up the mouse's raw motion into a command of its own. Motion is a distance moved,
   not a value like an action holds.
+- A gamepad's stick can stand in for the mouse (`Context::set_stick_as_mouse`). It moves the pointer,
+  or looks about while the cursor is grabbed. So a game that aims, builds or looks with the mouse
+  plays by gamepad with no second way to aim, and recordings hold the same commands.
 - Losing focus lets go of everything held: keys, buttons, actions and pads. Not every platform
   reports the releases that happen out of focus.
-- The game decides what Escape does.
+- Escape and a pad's Start are the game's. What it leaves pauses a game with a
+  [front end](#front-end).
+
+### A game's UI
+
+A UI file says how a UI looks and moves, and code says what's true. Code sets data by name and hears
+events by name, and never builds or styles a node.
+
+- Markup suits what people and agents change most: they save a file, and a running game shows it.
+- The language isn't HTML and CSS. It has no cascade, selectors or arithmetic: a node names one
+  style, a style has blocks for states such as `focus`, and code computes. So what a node looks like
+  is in one place.
+- One theme restyles everything, the engine's menus too: its corners, colors, type, timing and
+  sounds. Brutalist or soft is a theme's choice.
+- What moves is said once, in a style: how a property gets to a new value, and how a node enters and
+  leaves. Under the player's reduced motion, every UI only fades.
+
+The engine is gg-ui's host ([game_ui](crates/gg-engine/src/game_ui/mod.rs)).
+
+- A layer adds a UI (`Context::add_ui`), or a folder's (`Context::add_uis`), and drives it through
+  `GameUi`. Scripts set the same data by name from their ticks, and their sets apply as each tick
+  ends.
+- Setting the same value again costs a comparison, so a layer sets everything each frame. It reads
+  the world as it does (`Context::uis_and_world`). A steady frame allocates nothing.
+- A UI moves by real time, whatever the world's time scale, so a menu moves over a held world.
+- It's laid out in units of the view's height over 1,080, and text is drawn from distance fields. So
+  it's as sharp at 4K as at 1080p.
+- Keys, pads and the mouse work every UI without a game's code. Prompts show what the player's own
+  bindings are, for the device they used last. A pad's buttons and the mouse's are pictures, which the
+  engine's fonts draw as characters ([icons.rs](crates/gg-engine/src/font/icons.rs)).
+- A save is taken with the focus, the data and what moves kept. One that's refused warns with its
+  line and column, and the UI stays as it was until a save mends it.
+
+A UI's state belongs to the run, not the world. Each lockstep peer has its own, and none of it is
+hashed, snapshot or recorded.
+
+- So a script sets UI state but never reads it.
+- What players press and change is input of the engine's own, so a game needs no Rust to act on it.
+  - `GameUi::event` queues each press and change, naming the UI, the node and the run's player.
+  - The queue travels like a layer's, at the index past the layers. Recordings, peers, rollback
+    and SyncTest carry it.
+  - The next tick reads it, and only that tick: scripts through `gg.ui.pressed`,
+    `gg.ui.pressed_item` and `gg.ui.changed` ([docs/LUAU.md](docs/LUAU.md#a-games-ui)), Rust through
+    `World::ui_pressed`, `World::ui_pressed_item` and `World::ui_changed`.
+  - The layer still gets each press, for Rust to act on.
+
+### Front end
+
+A front end is what a game shows from launch to exit around its play: the engine's mark, the game's
+title over a live scene, its menus, its settings and its pause
+([front_end](crates/gg-engine/src/front_end/mod.rs)). A game adds one with `App::front_end`, and
+needs no other code.
+
+- Its pages are UI files like a game's. A game's file at a page's path replaces that page, and its
+  theme restyles them all.
+- It's the run's own. No world, hash, recording, snapshot or session knows of it. The scenes it opens
+  are input that the engine queues for the next tick, so recordings and peers carry them. A layer may
+  take them instead (`Event::OpenScene`).
+- A tick or a script takes the player elsewhere behind the same fade: to the next level, to this one
+  again, to the menu or to the credits (`World::open_level`).
+- It takes the player's input above every layer while it shows, and in the dark that a level loads
+  in. The game then hears only what's let go, polls nothing held, and has no grab on the cursor.
+  Once the input is the game's again, it hears what's still held.
+- It holds the world while the game is paused, and while a level loads unseen. In a session, whose
+  other players play on, the menus show over the running world.
+- A run that nobody can play pauses: its window lost the focus, if the player has it so, or the
+  gamepad in use is gone. If that comes as a level loads, the level arrives paused.
+- Closing the window fades out like Quit, and asks first if something would be lost. On macOS, Cmd+Q
+  and the Dock's Quit close the window ([mac_quit.rs](crates/gg-engine/src/mac_quit.rs)).
+- The display stays on while the game is played, because an OS doesn't count a gamepad as use
+  ([awake.rs](crates/gg-engine/src/awake.rs)).
+- A game draws its HUD only while `Context::in_menus` is false.
+- Before it asks the game for a scene, it reads the scene's models on threads. So the menus go on
+  meanwhile.
+- It sleeps in a run that no player opened: a tool's, a test's or a headless one, unless `--menu`
+  wakes it. So what an agent captures and what CI runs is the game as its start scene has it.
+
+The player's settings work in every game without its code
+([player_settings.rs](crates/gg-engine/src/player_settings.rs)).
+
+- They're applied as they change and kept for the user, apart from the game's saves. No simulation
+  reads them, so a game goes the same under any settings.
+- They're written 0.4 s after the last change. A display mode being tried is written only once the
+  player keeps it, and a first run's answers once the player continues.
+- A first run picks its graphics preset by timing the scene behind the title on the GPU, from the top
+  down, while the mark and the first page hide it
+  ([tune.rs](crates/gg-engine/src/front_end/tune.rs)).
+- They lie over what the game asks for and don't replace it. A bus is heard at the game's volume
+  times the player's, and an effect the player turned off is left out wherever a scene has it.
+- The player's bindings lie over the game's, by the action's name and the source the game bound. So
+  they outlive a game's update that reorders its controls.
+- A game adds settings of its own (`FrontEnd::setting`) and reads them with
+  `Context::game_setting`.
 
 ## World space
 
@@ -2217,6 +2316,23 @@ Every run starts at a render scale of 1, on high-density screens too.
 - On a Mac, the 16 Bistros at 1280×720 are held to 16.7 ms at the 95th percentile, 60 frames a
   second.
 
+A blurred view that holds still is kept, as behind a pause menu
+([`kept_view.rs`](crates/gg-renderer/src/kept_view.rs)). Frames then run only the canvas's pass and
+those after it. Sponza at 3840×2160 goes from 11.5 ms a frame to 0.2 on an M5 Max, the menu apart.
+
+- The renderer decides from the frame's data alone, so a menu or a game asks for nothing. Any change
+  to what the view is drawn from draws it again at once, such as a layer that still draws.
+  - The settings are compared each frame. The draws are compared only once the time stands still,
+    against a copy. So a view blurred over a running world costs nothing more.
+- It's kept once 64 frames drew it alike. Until then antialiasing, ambient occlusion and reflections
+  settle.
+- A sharp view is always drawn, because it would show the noise of the frame it stopped at. So a
+  page of graphics settings shows what each setting does.
+- What's kept is the blurred view's own image, before tonemapping. So the display's settings, HDR
+  and the canvas change over it.
+- The graph holds every other image and buffer meanwhile. What accumulates over frames counts only
+  the frames that drew. So the game goes on without a hitch, as if the pause had been 64 frames.
+
 - Colors are linear 16-bit floats, which games' pipelines are made for.
   - A shader's float can be infinite. So passes that read colors treat NaN as 0 and infinity as
     65,504.
@@ -2226,7 +2342,16 @@ Every run starts at a render scale of 1, on high-density screens too.
   - Reversed depth keeps precision where it's needed and lets perspective see infinitely far.
   - The test is greater-or-equal. So at one depth the later draw goes over, the way 2D games stack
     draws at one z.
-- Tonemapping maps the colors into 8-bit sRGB and lays the canvas over them.
+- Tonemapping maps the colors into what the display shows and lays the canvas over them: 8-bit sRGB,
+  or on an HDR display that the player turned on, scRGB, else HDR10.
+  - Under HDR, mid-tones match SDR's at the player's paper white, and highlights roll off to their
+    display's peak. The canvas's white is the paper white.
+  - The player's brightness and color filter apply to the view and the canvas together, in the last
+    pass. They keep black at 0, for OLED displays.
+  - The canvas's colors keep the share of the view that shows through them, not how much they cover.
+    Half floats hold that finely where a shade is nearly opaque, so dark pages show no bands.
+  - It dithers in the output's steps and rounds to one itself. Without a tonemapper, it dithers only
+    what the canvas covers and a blurred view, and leaves 8-bit colors on an opaque canvas alone.
   - It writes the `view` image only when something reads it after: the outline, a capture, or a
     UI that paints the view. Otherwise the frame's pass tonemaps the view as it shows it, which
     saves about 0.05 ms at 3024×1890 on an M5 Max.
@@ -2236,7 +2361,7 @@ Every run starts at a render scale of 1, on high-density screens too.
     authored at any exposure, then tonemapped like the rest of the world.
   - The canvas isn't tonemapped, so a game's UI shows its colors as authored under any
     environment. Its lit draws show their light clamped to 1.
-- Colors are linear. `math::srgb` and `math::hex`, and `.ui` files' `"#rrggbb"`, take a design's
+- Colors are linear. `math::srgb` and `math::hex`, and `.ui` files' `#rrggbb`, take a design's
   sRGB colors.
 
 A world's [`Environment`](crates/gg-engine/src/environment.rs) sets how the view shows light.
@@ -2266,12 +2391,12 @@ nothing.
 | Skin | Moves skinned meshes' vertices by their joints | `skin` (`skinned vertices`) | `skin.rs` |
 | Particle births | Writes the frame's births into the particle pool | `particle pool growth`, `particles moved`, `particles` | `particles.rs` |
 | Cull | Gathers opaque instances, culls them for the view and each cascade, picks levels, culls meshlets; on the compute queue | `cull gather`, `cull choose`, `cull offsets`, `cull write`, `cull meshlets` | `mesh/cull.rs` |
-| Shadows | Casters' depth into four cascades | `shadow cascade 0`–`3` | `shadow.rs` |
+| Shadows | Casters' depth into four cascades, where something opaque draws | `shadow cascade 0`–`3` | `shadow.rs` |
 | Light clusters | Bins lights into the view's 16×9×24 clusters; on the compute queue, beside the shadows | `light clusters` | `cluster.rs` |
 | View, first pass | Draws what was unhidden last frame: into the visibility buffer, as depth only, or shaded | `view visibility`, `opaque depth` or `view` (`view visibility`, `view ids`, `view depth`, `view colors`, `view motion`) | `lib.rs`, `mesh.rs` |
 | Occlusion cull | Builds the depth pyramid from the first pass, culls the rest against it | `depth pyramid`, `cull choose second` … `cull meshlets second` | `mesh/cull.rs` |
 | View, second pass | Draws what came into view | `view visibility second`, `opaque depth second` or `view second` | `lib.rs` |
-| Early depth, normals | With a visibility buffer, the depth of what draws forward; normals for reflections | `opaque depth`, `view normals`, `opaque normals` | `lib.rs`, `mesh/visibility.rs` |
+| Early depth, normals | With a visibility buffer, the depth of what draws forward; normals for reflections, marked where the surface shows none | `opaque depth`, `view normals`, `opaque normals` | `lib.rs`, `mesh/visibility.rs` |
 | Back faces | For reflections, the depth of the far sides of what the view's passes kept | `opaque back faces` (`opaque back depth`) | `frame.rs`, `mesh/draw.rs` |
 | Ambient occlusion | XeGTAO from the depth, denoised, accumulated over frames; at half size past 1920×1080 pixels, upsampled by depth | `ambient occlusion prefilter`, `ambient occlusion`, `ambient occlusion denoise`, `ambient occlusion upsample` | `ao.rs` |
 | Reflections | Mirror rays traced through a pyramid of the nearest front and farthest back depths; levels of the reflections and their surfaces, by which shading blurs them | `reflections depth`, `reflections`, `reflections blur` | `reflections.rs` |
@@ -2284,12 +2409,13 @@ nothing.
 | Motion blur | McGuire et al.'s reconstruction filter | `motion blur velocity`, `… tiles`, `… neighbors`, `motion blur` (`view blurred`) | `motion_blur.rs` |
 | Bloom and color grading | Downsample chain, upsample, blend; color grading in the same last pass | `bloom down 1`–`8`, `bloom up 1`–`7`, `bloom`, `bloom and color grading` or `color grading` (`bloom 1`–`8`) | `bloom.rs`, `color_grading.rs` |
 | Lens | Chromatic aberration, vignette, grain | `lens` (`view lensed`) | `lens.rs` |
-| Upscale | Below a render scale of 1, the colors and IDs to the view's size | `upscale` (`view upscaled`, `view ids upscaled`, `view motion upscaled`, `view depth upscaled`) | `upscale.rs` |
+| View blur | The view out of focus under its canvas, down and up bloom's chain | `view blur down 1`–`8`, `view blur up 1`–`7`, `view blur` (`view blur 1`–`8`, `view defocused`) | `view_blur.rs` |
+| Upscale | Below a render scale of 1, the colors to the view's size, and the IDs where something reads them | `upscale` (`view upscaled`, `view ids upscaled`) | `upscale.rs` |
 | Canvas | The game's UI, in the view's pixels, into colors of its own; its IDs into the view's | `canvas` (`canvas colors`) | `frame/record.rs` |
 | View mode | An image, by its debug name, in place of the view's light | `view mode` (`view shown`) | `view_mode.rs` |
 | Path trace | Paths through the opaque and masked models, in place of the view's light | `path trace` (`path traced`) | `trace.rs` |
-| Picks | Reads the IDs at picked pixels | `read ids` | `pick.rs` |
-| Tonemap | Into 8-bit sRGB, dithered, with the canvas over; only for the outline, a capture or a UI painting the view | `tonemap` (`view`) | `tonemap.rs` |
+| Picks | Reads the IDs at picked pixels, in a frame where a pick waits | `read ids` | `pick.rs` |
+| Tonemap | Into 8-bit sRGB, dithered, with the canvas over; only for the outline, a capture or a UI painting the view. For those of an HDR output, into 16-bit floats | `tonemap` (`view`), `tonemap hdr` (`view hdr`) | `tonemap.rs` |
 | Outline | Row distances, then band and glow | `outline distances`, `outline` | `view.rs` |
 | Frame | Shows the view under the UI, tonemapping it there unless the tonemap pass ran; the other windows' UI | `frame`, `window` | `frame.rs`, `ui.rs` |
 
@@ -2301,6 +2427,8 @@ nothing.
     shadows stop.
 - The graph's buffers last from frame to frame by name and start as zeros. The culling's record of
   what was unhidden is one.
+- A frame can show an image that an earlier frame's graph left, where nothing used its memory since
+  (`Graph::held`). Such a frame lets go of nothing, so a kept view needs no image of its own.
 - A buffer holds at most the smaller of the device's `maxBufferSize` and `maxMemoryAllocationSize`,
   in whole 64 KiB. One asked past that fails with `gpu.buffer_too_large` before Vulkan sees it.
   - The frames' arenas and the graph's buffers grow to the limit and no further.
@@ -2576,6 +2704,9 @@ nothing.
   - A composite after shading would need normal, roughness and specular weight in images. Every
     pipeline, games' too, would have to draw those images.
   - Rays sampled from GGX by roughness would need roughness before the trace, and a denoiser.
+- A model surface too rough to show a reflection traces no ray. The pass that finds the normals
+  reads its roughness and marks it. Sponza at 3840×2160 goes from 15 ms a frame to 10.5 on an M5
+  Max.
 - A ray hits between the depth and the nearest back faces behind it.
   - So closed meshes' hidden sides reflect, in their fronts' colors.
   - Rays go on past what they pass behind.
@@ -2726,6 +2857,11 @@ lockstep peers and replays agree no matter what each draws or chooses.
 Sounds and music are kira's, mixed on cpal's audio thread. The simulation's state never reaches that
 thread: what plays follows from the world, and never feeds it.
 
+- **The output is the engine's own, between the two** (`audio/output.rs`). A thread opens the
+  default device and keeps one playing.
+  - kira's backend goes silent for good once the only device goes.
+  - While there's no device the mix goes on unheard. So sounds end and music keeps its place, and
+    nothing bursts out as a device comes back.
 - **Ticks queue sounds, music and volumes in the world** (`World::play_sound`, `play_music`,
   `set_volume`). The engine plays and empties the queue once each tick has run.
   - So no snapshot, hash, recording or scene holds a sound.
@@ -2736,7 +2872,17 @@ thread: what plays follows from the world, and never feeds it.
   - Each play may have its own volume and pitch (`SoundOptions`), so a sound heard often varies.
   - Sounds play at the world's time scale, pitch included, so slow motion slows them. Music plays
     at its own rate, because a score that slowed at each hit-stop would drag.
-  - Layers play their UI's sounds as they update (`Context::play_sound`).
+  - The interface's sounds play outside the world's time scale and its hold
+    (`Context::play_interface_sound`). UIs play theirs so, as their styles say.
+- **What plays mixes through four buses:** music, the world's sounds, the interface's, and a main
+  bus over them. A bus is heard at the game's volume times the player's, each with its own fade.
+  - Layers and ticks set the game's, such as a menu that ducks the music.
+  - A held world pauses only its sounds, over 80 ms, so a menu's music and clicks go on.
+  - Behind a pause, all but the interface is muffled, by a low-pass of the engine's own. kira's
+    filter mixes by power, so it would sum up to 3 dB too loud halfway.
+  - A player who hears with one ear has the main bus in mono.
+  - An interlude, such as a menu's music, plays in place of the game's. What the game asks for
+    meanwhile is noted, and plays once it ends.
 - **Sounds decode whole as they load; music streams.**
   - Music is held in memory as compressed as its file is. So a long piece takes little memory, and
     a play never reads the disk.
@@ -2752,14 +2898,17 @@ thread: what plays follows from the world, and never feeds it.
 - **The decoder is the engine's, over symphonia.**
   - kira's decoder would hold everything a crafted file decodes to.
   - kira's decoder also leaves the codec as it was across a loop's seek.
-- **What plays mixes through three buses**: the music's, the sounds' and a main bus over both.
-  - Layers and ticks set their volumes, like a game's settings would, or a menu that ducks the
-    music.
 - **A sound at a point or on an entity is panned and faded as the game's view hears it.**
   - In a view without perspective, by where the sound shows.
   - From a camera with perspective, by the sound's direction and distance.
   - The engine does this for each play itself, as [audio.rs](crates/gg-engine/src/audio.rs) says,
     rather than through kira's spatial tracks.
+- **Rumble is shaped like sound.** Ticks queue it for a player (`World::rumble`), and layers start
+  it (`Context::rumble`). No hash, recording or snapshot holds it, and a tick run again starts none
+  twice.
+  - Only its player's run feels it, on the pad last used. Each motor runs at the strongest rumble.
+  - It stops for good as the world holds, the run pauses, focus goes or the pad disconnects.
+  - A motor is told to run for a second at most, so a hung game leaves none running.
 - **Sounds are seen as spectrograms** in development builds, because agents can't hear.
   - The tool API's `spectrogram` decodes a file as a sound loads and draws it on the PNG thread, so
     frames go on. The editor's Assets panel draws one on a thread of its own.
@@ -2835,13 +2984,31 @@ Rendering runs on its own thread, `gg-render`, a frame behind.
 - Images decode on their own threads, `gg-load`. So neither a layer's add nor a tick that names an
   asset waits for a decode.
 
+Vulkan loads on its own thread, `gg-vulkan`, while the job system starts and the window opens.
+
+- Loading the GPU's drivers takes about 90 ms on an M5 Max, and opening the window about as long.
+- The window system isn't known yet, so the instance has the surface extension of each one the
+  loader offers. A window's own system is checked as its surface is made.
+- The renderer starts by waiting for it, so its failures are reported where the renderer's are.
+
 Pipelines are made on their own threads, `gg-pipelines`, which start and end with each batch.
 
 - A batch is the renderer's passes' pipelines, or each added shader's.
+- The renderer's batch has the engine's shaders that the first frame is known to draw with: the
+  sprites', the menus', and the models' if the game's package holds a model.
 - Drivers compile shaders as pipelines are made, and Metal compiles each anew the first time an app
   starts. Made one after another, pipelines would hold that start back for seconds.
 - Pipelines don't use the job system's threads: gg-renderer doesn't own them, and a tick may hold
   them.
+
+Sounds have two kinds of threads beside kira's.
+
+- The output opens and follows the OS's default device on `gg-sound-out`, because opening a device
+  takes 20 to 60 ms and more as one goes.
+- The engine's own sounds render on `gg-own-sounds`, a thread each, as a run with menus starts.
+
+On macOS, rumble plays on its own thread, `gg-rumble`, from the run's first rumble, because opening
+a pad's haptics blocks. Elsewhere gilrs's own thread plays it, from the run's start.
 
 A watchdog's thread, `gg-hang`, ends a run whose main thread hangs with a stranger in play
 ([Trust](#trust)).
@@ -2880,8 +3047,13 @@ The engine vendors Luau's C++, luau0-src, in
   conversions and joins of long strings, `...` given again, straight-line code, `__index` chains,
   and caught errors by the calls they unwind. So a mod's call fails alike on every peer, in a
   session that goes on.
-- A mod's deadline can't replace the patch, because Luau reads no clock between interrupts. It ends
-  what the patch undercharges, such as `table.move`'s growth of its destination
+- The patch computes `^` with libm's `pow`, in Luau's VM and its compiler, because the C library's
+  differs between platforms. Luau's C++ links to the engine's function, so no build can run without
+  it. It drops Luau's shortcuts for constant exponents: a cube by multiplication has other bits than
+  `pow`'s, so a constant moved into a variable would change a script's results.
+- The copy leaves out Luau's JIT. Scripts run only in the VM.
+- A mod's deadline can't replace the charges, because Luau reads no clock between interrupts. It
+  ends what the patch undercharges, such as `table.move`'s growth of its destination
   ([DEFECTS.md](docs/DEFECTS.md)'s Scripts).
 - The root manifest names it under `[patch.crates-io]`, and so does a game of its own
   ([Game code](#game-code)). gg-engine's build refuses crates.io's luau0-src (`build.unpatched`).
@@ -2893,12 +3065,14 @@ The engine vendors Luau's C++, luau0-src, in
 | Game code | Rust; Luau through `mlua`, in every build, for mods and quick scripts |
 | GPU API | Vulkan through `ash`: one backend, no multi-API abstraction layer |
 | GPU memory | VMA, through our own binding: budgets, aliasing, pools and defragmentation |
-| UI | egui, in development builds, drawn by `gg-renderer`, with a dock of our own; text in Inter |
+| A game's UI | Our own, `gg-ui`, drawn on the canvas |
+| Text | Shaped by `harfrust`, drawn from distance fields by our own `gg-msdf`; Inter by default |
+| Development UI | egui, drawn by `gg-renderer`, with a dock of our own |
 | Project state | RON in a canonical form ([Project state](#project-state)) |
 | ECS, navigation | Our own ([ECS](#ecs), [Navigation](#navigation)) |
 | Agent access | MCP and a command-line tool, both clients of the [tool API](#agents-and-tools) |
 | Shaders | Slang, compiled to SPIR-V by the Vulkan SDK's `slangc`, not linked in |
-| Assets | A package of our own format, read at offsets; glTF 2.0 in, through our own reader |
+| Assets | A package of our own format, read at offsets; glTF 2.0, KTX2 and Radiance HDR in, through our own readers |
 | Networking | Our own, over std's TCP and UDP sockets, sealed by Noise's `NNpsk0` through `snow` |
 
 The license is `MIT OR Apache-2.0`, at the user's choice, like most Rust crates

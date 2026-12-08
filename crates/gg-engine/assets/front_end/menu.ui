@@ -1,0 +1,47 @@
+// The title over the live scene, and the main menu it glides into.
+data {
+    title: "GAME"
+    stage: "title"                      // "none" as the scene loads, "title" or "menu"
+    glides: false                       // whether the menu comes from the title
+    entries: [ { key: play, label: "Play" }, { key: quit, label: "Quit" } ]
+}
+focus: entries
+wasd: true
+
+// It comes up slowly with the scene, and quickly with the menu's other pages. Its width is in ems,
+// so a long title breaks at the same words all the way to its small size.
+style title.main: title {
+    width: fill; max_width: 10.5em
+    transition.opacity: ease 1.1
+    unseen { opacity: 0 }
+}
+style title.press: title.prompt { enter { opacity: 0; motion: ease 0.8 } }
+
+if stage == "menu" { Shade }
+column {
+    anchor: start end
+    margin: $margin.x $margin.y
+    width: fill
+    gap: $space.l
+    text title "{title}" { style: title.main; wrap: true
+        flag small: {stage == "menu"}
+        flag unseen: {stage == "none"}
+    }
+    // What comes next waits its turn after a node of no size: the prompt until the title is there,
+    // and the entries until it's out of their way.
+    if stage == "title" {
+        column { stagger: 0.8
+            spacer 0
+            text "PRESS ANY BUTTON" { style: title.press }
+        }
+    }
+    if stage == "menu" {
+        column { width: 560; stagger: 0.13
+            if glides { spacer 0 }
+            Menu entries {
+                for entry in entries { button entry "{entry.label}" { style: menu.item } }
+            }
+        }
+    }
+}
+if stage == "menu" { Footer { confirm: "Select"; back: "Title" } }

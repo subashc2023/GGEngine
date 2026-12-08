@@ -38,14 +38,14 @@ use super::server::{KEPT, PART, PROTOCOL};
 use super::states::rebuild;
 use super::{
     Clock, Code, Handshaken, Inputs, Link, Looking, MAX_PACKET_TEXT, MAX_STATE, MAX_WORLD,
-    MOST_PACE, Merged, PACE, Queued, REFUSED, Stalls, Turn, connect, hello, tick_of, unpack_world,
-    write_inputs,
+    MOST_PACE, Merged, PACE, Played, Queued, REFUSED, Stalls, Turn, connect, hello, tick_of,
+    unpack_world, write_inputs,
 };
 use crate::args::{Conditions, Endpoint};
 use crate::ecs::{Budget, WorldHash};
 use crate::layer::Commands;
 use crate::recording::text;
-use crate::{Entity, EntityId, Owner, Sound, Tick, Transform, World, interpolation};
+use crate::{Entity, EntityId, Owner, Tick, Transform, World, interpolation};
 
 /// How many ticks before the server runs their tick the client's inputs aim to come: 31.25 ms.
 ///
@@ -168,8 +168,8 @@ pub(crate) struct Client {
     gate: Option<Receiver<()>>,
     /// The world's hash after each tick run past the latest state taken.
     hashes: BTreeMap<u64, WorldHash>,
-    /// The sounds each tick's runs played, past the latest state taken.
-    pub(super) played: BTreeMap<u64, Vec<Sound>>,
+    /// What each tick's runs played, past the latest state taken.
+    pub(super) played: BTreeMap<u64, Played>,
     /// How many ticks before the server ran their tick the client's inputs came, on average.
     ///
     /// - `behind`: how many ticks the client still owes, catching up.

@@ -1,0 +1,363 @@
+//! A game with a front end, run without a window or a GPU: what the pages' tests play.
+//!
+//! A test does what a player does. It presses keys, moves the pointer and lets time pass, and it
+//! reads what a player would see: the page, the focus and the texts.
+
+use std::cell::{Cell, RefCell};
+use std::fs;
+use std::ops::ControlFlow;
+use std::rc::Rc;
+use std::time::Duration;
+
+use gg_core::math::Vec2;
+use gg_renderer::Viewport;
+use gg_ui::Piece;
+
+use super::flow::Stage;
+use super::screen::{Page, Shell};
+use super::{FrontEnd, Level, Opens};
+use crate::dirs::tests::Scratch;
+use crate::game_ui::{GameUi, UiRect};
+use crate::layer::Stack;
+use crate::main_loop::{Stepper, run_frame};
+use crate::render_thread::Extracted;
+use crate::scene_change::SceneIn;
+use crate::{
+    Actions, App, Binding, Context, Controls, Event, Key, Layer, MouseButton, Pad, PadButton,
+    Source, Stick, Tick, World,
+};
+
+/// A frame at 50 a second.
+const FRAME: Duration = Duration::from_millis(20);
+
+/// The scenes of every bench's game. The run starts in the first.
+const SCENES: [&str; 4] = ["home", "caves", "forest", "harbor"];
+
+/// What a bench's player does in the game. A pad has nothing for `Dig`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Act {
+    Walk,
+    Jump,
+    Talk,
+    Dig,
+}
+
+/// What a test has the game do in a tick.
+type Does = fn(&mut World);
+
+/// The game, which notes the input that reaches it, and does in its next tick what a test has it
+/// do.
+struct Plays {
+    actions: Actions<Act>,
+    does: Rc<Cell<Option<Does>>>,
+    heard: Rc<RefCell<Vec<String>>>,
+}
+
+impl Layer for Plays {
+    fn tick(&mut self, world: &mut World, _: Tick) {
+        if let Some(does) = self.does.take() {
+            does(world);
+        }
+    }
+
+    fn actions(&self) -> Controls {
+        self.actions.controls()
+    }
+
+    fn event(&mut self, cx: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
+        self.actions.event_shared(cx, event, |_| {});
+        if !matches!(event, Event::OpenScene(_)) {
+            self.heard.borrow_mut().push(format!("{event:?}"));
+        }
+        ControlFlow::Continue(())
+    }
+}
+
+/// A run of a game with a front end, in a view of 1,920 by 1,080 unless [`view`](Self::view) says
+/// otherwise.
+pub(super) struct Bench {
+    pub(super) cx: Context,
+    stack: Stack,
+    stepper: Stepper,
+    frame: Extracted,
+    view: [u32; 2],
+    heard: Rc<RefCell<Vec<String>>>,
+    does: Rc<Cell<Option<Does>>>,
+    _scratch: Scratch,
+}
+
+/// A front end with the levels `caves`, `forest` and `harbor` in two groups, the first played by
+/// both actions, and credits.
+pub(super) fn with_levels() -> FrontEnd {
+    let level = |scene: &str, name: &str, group: &str| Level {
+        scene: format!("scenes/{scene}.ron"),
+        name: name.to_owned(),
+        group: group.to_owned(),
+        about: format!("All about the {scene}."),
+        ..Level::default()
+    };
+    let caves = Level {
+        controls: [("Dig", ""), ("Walk", "Wander")]
+            .map(|(action, does)| (action.to_owned(), does.to_owned()))
+            .to_vec(),
+        ..level("caves", "Caves", "BELOW")
+    };
+    FrontEnd::new("GAME")
+        .levels([
+            caves,
+            level("forest", "Forest", "ABOVE"),
+            level("harbor", "Harbor", "ABOVE"),
+        ])
+        .credit("MADE BY", ["One", "Another"])
+}
+
+impl Bench {
+    /// A run that opens on its menus, `name` telling its folder from other tests'.
+    pub(super) fn new(name: &str, front_end: FrontEnd) -> Self {
+        Self::opening(name, front_end, Opens::OnMenus)
+    }
+
+    /// Like [`new`](Self::new), past the boot and the title.
+    pub(super) fn at_menu(name: &str, front_end: FrontEnd) -> Self {
+        let mut bench = Self::new(name, front_end);
+        bench.press(Key::Enter);
+        bench.seconds(1.5);
+        bench.press(Key::Enter);
+        bench.seconds(1.0);
+        assert_eq!(bench.page(), Some(Page::Menu));
+        bench
+    }
+
+    /// Like [`new`](Self::new), playing.
+    pub(super) fn in_play(name: &str, front_end: FrontEnd) -> Self {
+        Self::opening(name, front_end, Opens::InPlay)
+    }
+
+    /// Like [`new`](Self::new), with the menus asleep.
+    pub(super) fn asleep(name: &str, front_end: FrontEnd) -> Self {
+        Self::opening(name, front_end, Opens::Asleep)
+    }
+
+    fn opening(name: &str, front_end: FrontEnd, opens: Opens) -> Self {
+        let scratch = Scratch::new(name);
+        let root = &scratch.0;
+        fs::create_dir_all(root.join("scenes")).expect("a folder");
+        for scene in SCENES {
+            let path = root.join(format!("scenes/{scene}.ron"));
+            fs::write(path, "(\n    entities: {},\n)\n").expect("a scene");
+        }
+        let app = App::new("Game").root(root).front_end(front_end);
+        let mut cx = Context::of_run(None, &app, false);
+        cx.start = Some(root.join("scenes/home.ron"));
+        cx.front.opens = opens;
+        let (heard, does) = (Rc::default(), Rc::default());
+        let mut actions = Actions::default();
+        let bound = actions.bind_all([
+            (Act::Walk, Binding::WASD),
+            (Act::Walk, Binding::stick(Stick::Left)),
+            (Act::Jump, Binding::Button(Source::Key(Key::Space))),
+            (
+                Act::Jump,
+                Binding::Button(Source::PadButton(PadButton::South)),
+            ),
+            (Act::Talk, Binding::Button(Source::Key(Key::KeyE))),
+            (
+                Act::Talk,
+                Binding::Button(Source::PadButton(PadButton::West)),
+            ),
+            (Act::Dig, Binding::Button(Source::Key(Key::KeyF))),
+        ]);
+        bound.expect("bindings of one kind each");
+        let mut stack = Stack::default();
+        stack.push_layer(Plays {
+            actions,
+            heard: Rc::clone(&heard),
+            does: Rc::clone(&does),
+        });
+        stack.attach(&mut cx).expect("attached");
+        let mut bench = Self {
+            cx,
+            stack,
+            stepper: Stepper::default(),
+            frame: Extracted::default(),
+            view: [1920, 1080],
+            heard,
+            does,
+            _scratch: scratch,
+        };
+        bench.frames(2);
+        bench
+    }
+
+    /// Gives the view another size, in pixels.
+    pub(super) fn view(&mut self, size: [u32; 2]) {
+        self.view = size;
+        self.frames(2);
+    }
+
+    pub(super) fn frames(&mut self, count: u32) {
+        for _ in 0..count {
+            let (stack, cx) = (&mut self.stack, &mut self.cx);
+            run_frame(stack, cx, FRAME, &mut self.stepper, None);
+            let view = Viewport {
+                origin: [0, 0],
+                size: self.view,
+            };
+            cx.extract(&mut self.frame, view);
+        }
+    }
+
+    pub(super) fn seconds(&mut self, seconds: f32) {
+        self.frames((seconds / FRAME.as_secs_f32()).ceil() as u32);
+    }
+
+    /// Has the game do `does` in its next tick.
+    pub(super) fn in_tick(&mut self, does: Does) {
+        self.does.set(Some(does));
+    }
+
+    /// Sends `event`, as the window would.
+    pub(super) fn send(&mut self, event: &Event<'_>) -> ControlFlow<()> {
+        self.stack.event(&mut self.cx, event)
+    }
+
+    /// Presses `key` and lets go, with a frame after each.
+    pub(super) fn press(&mut self, key: Key) {
+        for pressed in [true, false] {
+            let _ = self.send(&Event::key(key, pressed, false));
+            self.frames(1);
+        }
+    }
+
+    /// Presses `button` of a pad and lets go, with a frame after each.
+    pub(super) fn press_pad(&mut self, button: PadButton) {
+        for pressed in [true, false] {
+            let pad = Pad(0);
+            let _ = self.send(&Event::PadButton {
+                pad,
+                button,
+                pressed,
+            });
+            self.frames(1);
+        }
+    }
+
+    /// Holds `key` for `seconds`, with the repeats the engine gives a held way, and lets go.
+    pub(super) fn hold(&mut self, key: Key, seconds: f32) {
+        let _ = self.send(&Event::key(key, true, false));
+        self.seconds(seconds);
+        let _ = self.send(&Event::key(key, false, false));
+        self.frames(1);
+    }
+
+    /// Clicks the middle of the node `name` of the page that shows.
+    pub(super) fn click(&mut self, name: &str) {
+        let rect = self.rect(name);
+        self.point(rect.at + rect.size / 2.0);
+        for pressed in [true, false] {
+            self.main_button(pressed);
+        }
+    }
+
+    /// Moves the pointer to `at`, in canvas units from the view's top left.
+    pub(super) fn point(&mut self, at: Vec2) {
+        let at = at * (self.view[1] as f32 / 1080.0);
+        let _ = self.send(&Event::CursorMoved {
+            x: at.x.into(),
+            y: at.y.into(),
+        });
+        self.frames(1);
+    }
+
+    pub(super) fn main_button(&mut self, pressed: bool) {
+        let button = MouseButton::Left;
+        let _ = self.send(&Event::MouseButton { button, pressed });
+        self.frames(1);
+    }
+
+    /// Where the node `name` of the page that shows is.
+    pub(super) fn rect(&mut self, name: &str) -> UiRect {
+        let rect = self.ui().rect(&mut self.cx, name);
+        rect.unwrap_or_else(|| panic!("{name} shows"))
+    }
+
+    /// The UI of the page that shows.
+    pub(super) fn ui(&self) -> GameUi {
+        self.shell().top_ui().expect("a page")
+    }
+
+    pub(super) fn shell(&self) -> &Shell {
+        self.cx.front.shell.as_ref().expect("the front end is open")
+    }
+
+    pub(super) fn stage(&self) -> Stage {
+        self.shell().shared().stage()
+    }
+
+    /// The page that shows, if any does.
+    pub(super) fn page(&self) -> Option<Page> {
+        self.shell().page()
+    }
+
+    /// The name of the focused node of the page that shows.
+    pub(super) fn focused(&mut self) -> Option<String> {
+        let ui = self.shell().top_ui()?;
+        ui.focused(&mut self.cx).map(|name| name.to_string())
+    }
+
+    /// Moves the focus down until `name` has it.
+    pub(super) fn focus_down_to(&mut self, name: &str) {
+        for _ in 0..200 {
+            if self.focused().as_deref() == Some(name) {
+                return;
+            }
+            self.press(Key::ArrowDown);
+        }
+        panic!("no way down to {name}, only to {:?}", self.focused());
+    }
+
+    /// How many scenes have changed in.
+    pub(super) fn changes(&self) -> u64 {
+        let world = self.cx.world();
+        world.resource::<SceneIn>().map_or(0, |scene| scene.changes)
+    }
+
+    /// The texts of the page that shows, in the order they draw.
+    pub(super) fn texts(&mut self) -> Vec<String> {
+        let ui = self.shell().top_ui().expect("a page");
+        self.texts_of(ui)
+    }
+
+    /// Whether the page that shows says `text`.
+    pub(super) fn says(&mut self, text: &str) -> bool {
+        self.texts().iter().any(|said| said == text)
+    }
+
+    /// The texts of what's over play, and of what's over everything.
+    pub(super) fn texts_over(&mut self) -> [Vec<String>; 2] {
+        let uis = self.shell().over_play().uis();
+        uis.map(|ui| self.texts_of(ui))
+    }
+
+    fn texts_of(&mut self, ui: GameUi) -> Vec<String> {
+        if !ui.showing(&mut self.cx) {
+            return Vec::new();
+        }
+        ui.draw(&mut self.cx);
+        let paint = &self.cx.uis().paint;
+        let texts = paint.pieces.iter().filter_map(|piece| match piece {
+            Piece::Text { text, .. } => Some(&paint.text[text.start as usize..text.end as usize]),
+            _ => None,
+        });
+        // Where a text wraps depends on the view.
+        let texts = texts.map(|text| text.replace('\n', " "));
+        texts
+            .map(|text| crate::font::icons::spelled(&text))
+            .collect()
+    }
+
+    /// What the game heard since the last time, except the scenes it's asked for.
+    pub(super) fn heard(&mut self) -> Vec<String> {
+        self.heard.take()
+    }
+}

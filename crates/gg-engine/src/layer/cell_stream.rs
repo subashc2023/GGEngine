@@ -23,9 +23,7 @@ use crate::cells::{CellRun, Preparing};
 use crate::ecs::text_digest;
 use crate::package;
 use crate::perf;
-#[cfg(feature = "dev")]
-use crate::scene_files;
-use crate::scene_files::SceneFile;
+use crate::scene_files::{self, SceneFile};
 use crate::{Entity, Shape};
 
 impl Context {
@@ -761,6 +759,17 @@ impl Context {
         texts: Texts,
         missing: &[Asset<String>],
     ) -> Stage {
+        let mut models = self.read_models(missing);
+        models.retain(|file| self.cells.preparing.reading(file));
+        match models.is_empty() {
+            true => self.finish_loading((cell, number), texts),
+            false => Stage::Loading { texts, models },
+        }
+    }
+
+    /// Reads the files of the models among `missing` on threads, for their adds to take, and gives
+    /// those models' files. A server's session reads none.
+    fn read_models(&mut self, missing: &[Asset<String>]) -> Vec<PathBuf> {
         let mut models = Vec::new();
         for asset in missing {
             // A shape has no file to read: `load_assets_of` makes it.
@@ -785,14 +794,33 @@ impl Context {
                 continue;
             }
             (self.cells.preparing).read_model(path, file.clone(), self.files.clone());
-            if self.cells.preparing.reading(&file) {
-                models.push(file);
-            }
+            models.push(file);
         }
-        match models.is_empty() {
-            true => self.finish_loading((cell, number), texts),
-            false => Stage::Loading { texts, models },
-        }
+        models
+    }
+
+    /// Reads on threads the files of the models that scene file `scene` names and the run lacks.
+    ///
+    /// The change to the scene ([`World::change_scene`](crate::World::change_scene)) then takes
+    /// them as read, and holds up no frame to read them. What can't be read is the change's to
+    /// refuse. A scene read ahead before and not changed to is let go.
+    pub(crate) fn read_ahead(&mut self, scene: &str) {
+        let text = match scene_files::scene_name(scene) {
+            true => self.scene_text(scene),
+            false => return,
+        };
+        self.share_assets();
+        let missing = text.and_then(|text| self.world.scene_assets(&text));
+        let ahead = self.read_models(&missing.unwrap_or_default());
+        self.cells.preparing.ahead = ahead;
+    }
+
+    /// Whether what [`read_ahead`](Self::read_ahead) last asked for is read.
+    pub(crate) fn has_read_ahead(&mut self) -> bool {
+        // While the world holds, no tick takes what the threads finished.
+        self.prepare_cells();
+        let preparing = &self.cells.preparing;
+        !(preparing.ahead.iter()).any(|path| preparing.reading(path))
     }
 
     /// Loads what `texts` name ([`load_assets_of`](Self::load_assets_of)), then parses the texts on

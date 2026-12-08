@@ -147,11 +147,12 @@ use crate::assets::Asset;
 use crate::cells::Seen;
 use crate::edits::{Done, Edit};
 use crate::layer::Commands;
+use crate::player_input::{PLAYER_INPUT, SCENE};
 #[cfg(doc)]
 use crate::recording::text;
 use crate::recording::text::Text;
 use crate::reflect::Value;
-use crate::{Context, Sound, World};
+use crate::{Context, Rumble, Sound, World};
 use handshake::{Accepted, Handshaken, Looking, connect, engine, hello, listen, port_of};
 use link::Link;
 
@@ -447,6 +448,15 @@ impl Merged {
                 if let Some(player) = queued.player {
                     steers_its_own(&command, player)?;
                 }
+                // A server's clients and a lockstep joiner don't have the world.
+                let guest = queued.remote || queued.player.is_some_and(|player| player > 0);
+                if guest
+                    && name == PLAYER_INPUT
+                    && matches!(&command, Value::Variant(input, _) if input == SCENE)
+                {
+                    let message = "only the run that has the session's world changes its scene";
+                    return Err(Error::new("net.bad_command", message));
+                }
                 queue.push(&command)
             });
             if let Err(error) = pushed {
@@ -629,6 +639,13 @@ pub enum SessionPhase {
     ///
     /// The joiner freezes and reconnects. Once it does, the host's world takes its place again.
     Lost,
+}
+
+/// What the runs of a tick that may run again have played. A rerun plays only what isn't here.
+#[derive(Debug, Default)]
+pub(crate) struct Played {
+    pub(crate) sounds: Vec<Sound>,
+    pub(crate) rumbles: Vec<Rumble>,
 }
 
 /// The networked session a run takes part in: a lockstep peer, a server that owns the world, or a
@@ -909,11 +926,11 @@ impl Session {
         }
     }
 
-    /// The sounds the runs of tick `tick` played, if the tick may run again.
+    /// What the runs of tick `tick` played, if the tick may run again.
     ///
     /// A tick may run again on a rollback peer if it ran on predicted inputs. On a client it may,
     /// because a server's state may correct it.
-    pub(crate) fn played(&mut self, tick: u64) -> Option<&mut Vec<Sound>> {
+    pub(crate) fn played(&mut self, tick: u64) -> Option<&mut Played> {
         match self {
             Self::Peer(net) => net.played(tick),
             Self::Server(_) => None,

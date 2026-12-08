@@ -3,8 +3,6 @@
 //! The app sends it to the game in its viewport ([`gg_api::ViewportSettings::render_scale`]).
 
 use egui::{Align, ComboBox, Layout};
-use gg_core::{Error, Result};
-use tracing::warn;
 
 use crate::{Context, MIN_RENDER_SCALE};
 
@@ -65,9 +63,7 @@ pub(crate) fn settings(ui: &mut egui::Ui, cx: &mut Context) {
     });
     if picked != shown {
         cx.set_game_render_scale(picked);
-        if let Err(error) = cx.save_state(KEPT, kept_text(picked).as_bytes()) {
-            warn!(code = error.code(), "{error:#}");
-        }
+        cx.keep_text(KEPT, &kept_text(picked));
     }
 }
 
@@ -83,32 +79,17 @@ fn kept_text(scale: Option<f32>) -> String {
 ///
 /// `None` if none is kept. Also `None`, with an `engine.state` warning, if it can't be read.
 pub(crate) fn kept(cx: &Context) -> Option<Option<f32>> {
-    let read = cx.read_state(KEPT).and_then(|bytes| {
-        let read = bytes.map(|bytes| read_kept(&bytes));
-        read.transpose()
-    });
-    read.unwrap_or_else(|error| {
-        warn!(
-            code = error.code(),
-            "{error:#}; the game's own scale applies"
-        );
-        None
-    })
+    let named = ["the render scale", "the game's own scale applies"];
+    cx.kept(KEPT, named, read_kept)
 }
 
-fn read_kept(bytes: &[u8]) -> Result<Option<f32>> {
-    let text = std::str::from_utf8(bytes).map_err(|e| e.to_string());
-    let scale = text.and_then(|text| ron::from_str::<Option<f32>>(text).map_err(|e| e.to_string()));
-    let scale = scale.and_then(|scale| match scale {
+fn read_kept(text: &str) -> Result<Option<f32>, String> {
+    match ron::from_str(text).map_err(|error| error.to_string())? {
         Some(scale) if !(MIN_RENDER_SCALE..=1.0).contains(&scale) => {
             Err(format!("{scale} isn't from {MIN_RENDER_SCALE} to 1"))
         }
         scale => Ok(scale),
-    });
-    scale.map_err(|problem| {
-        let message = format!("can't read the render scale kept in {KEPT}: {problem}");
-        Error::new("engine.state", message)
-    })
+    }
 }
 
 #[cfg(test)]
@@ -125,7 +106,7 @@ mod tests {
     #[test]
     fn a_kept_scale_reads_back_as_it_was_kept_and_what_isnt_one_is_refused() {
         for scale in OFFERED.into_iter().chain([Some(MIN_RENDER_SCALE)]) {
-            assert_eq!(read_kept(kept_text(scale).as_bytes()).unwrap(), scale);
+            assert_eq!(read_kept(&kept_text(scale)), Ok(scale));
         }
         for bad in [
             "Some(0.0)",
@@ -138,8 +119,7 @@ mod tests {
             "",
             "\u{fffd}",
         ] {
-            let error = read_kept(bad.as_bytes()).unwrap_err();
-            assert_eq!(error.code(), "engine.state", "{bad:?}: {error}");
+            assert!(read_kept(bad).is_err(), "{bad:?}");
         }
     }
 
@@ -149,15 +129,14 @@ mod tests {
         let mut cx = context(&scratch.0, true);
         start(&mut cx);
         assert_eq!(cx.game_render_scale(), None, "nothing kept");
-        cx.save_state(KEPT, kept_text(Some(0.5)).as_bytes())
-            .unwrap();
+        cx.keep_text(KEPT, &kept_text(Some(0.5)));
         let mut cx = context(&scratch.0, true);
         start(&mut cx);
         assert_eq!(cx.game_render_scale(), Some(0.5));
         let mut cx = context(&scratch.0, false);
         start(&mut cx);
         assert_eq!(cx.game_render_scale(), None, "no game to scale");
-        cx.save_state(KEPT, b"Some(7.0)").unwrap();
+        cx.keep_text(KEPT, "Some(7.0)");
         let mut cx = context(&scratch.0, true);
         start(&mut cx);
         assert_eq!(

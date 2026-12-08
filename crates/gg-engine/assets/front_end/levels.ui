@@ -1,0 +1,107 @@
+// The gallery: every level in its groups over the one that plays, and what the focused one is.
+data {
+    title: "Levels"
+    rows: [
+        { key: 0, name: "Caves", heading: false, failed: false }
+        { key: 3, name: "Above", heading: true }
+        { key: 1, name: "Forest" }
+        { key: 2, name: "Harbor" }
+    ]
+    name: "Caves"
+    group: "Below"
+    about: "An endless world of tiles from a seed."
+    controls: empty [ { key: 0, action: "Walk", label: "Walk" } ]
+    state: ""               // "loading" while it's on its way, "failed" if it can't be opened
+}
+focus: rows
+wasd: true
+
+// The dark behind the words at the lower right, as tall as they are. It fades out above them and to
+// their left. Two of them, one on the other, dim a scene in daylight without a hard edge.
+component Corner(dark = $color.shade@0.6) {
+    row { width: fill; height: fill
+        column { width: 640; height: fill
+            stack { width: fill; height: 340
+                fill: corners $color.shade.end $color.shade.end $color.shade.end {dark}
+            }
+            stack { width: fill; height: fill; fill: across $color.shade.end {dark} }
+        }
+        column { width: fill; height: fill
+            stack { width: fill; height: 340; fill: down $color.shade.end {dark} }
+            stack { width: fill; height: fill; fill: {dark} }
+        }
+    }
+}
+
+// A level that can't be opened stays in the list, as faint as what's turned off.
+style levels.name: setting.label {
+    text.shadow: $text.shadow.scene
+    text.outline: $text.outline.scene
+    failed { text.color: $color.text.faint }
+}
+
+// What the focused level is. It comes in again for each.
+style levels.about {
+    margin: 760 340 $margin.x 132
+    width: 560
+    gap: $space.s
+    pulse change { opacity: 0; motion: $motion.enter }
+}
+style levels.prose {
+    width: fill
+    text.line: 1.4
+    text.shadow: $text.shadow.scene
+    text.outline: $text.outline.scene
+}
+style levels.state: hud.label {
+    text.color: $color.text.dim
+    loop  { opacity: 0.35; period: 1.6 }
+    enter { opacity: 0; motion: $motion.enter }
+}
+
+// A thin bar, because the live scene is behind it.
+style levels.list: scroll { part bar { width: 2 } }
+
+Shade
+
+column { anchor: start start; margin: $margin.x $margin.y $margin.x 0; width: 560; height: fill
+    gap: $space.m
+    text "{title}" { style: title.page; text.case: upper; width: fill; wrap: true }
+    scroll rows { style: levels.list; width: fill; height: fill; fade: 120; focus: group wrap
+        highlight: MenuHighlight; stagger: $motion.stagger
+        for row in rows {
+            if row.heading {
+                text "{row.name}" { style: group.heading; width: fill; wrap: true }
+            } else {
+                button level { style: list.item
+                    text "{row.name}" { style: levels.name; wrap: true; flag failed: {row.failed} }
+                }
+            }
+        }
+        spacer 120
+    }
+}
+
+stack { style: fade; anchor: end end
+    Corner
+    Corner
+    column about { style: levels.about; watch: {name}
+        row { gap: $space.l
+            text "{group}" { style: hud.label }
+            if state == "loading" { text "Loading" { style: levels.state } }
+        }
+        text "{name}" { style: title.page; padding: 0; width: fill; wrap: true }
+        text "{about}" { style: levels.prose; wrap: true }
+        if state == "failed" {
+            text "It can't be opened." { style: levels.prose; text.color: $color.danger }
+        }
+        if controls.count > 0 {
+            spacer $space.s
+            for control in controls {
+                ActionRow { action: {control.action}; label: {control.label} }
+            }
+        }
+    }
+}
+
+Footer { confirm: "Play"; back: "Back" }

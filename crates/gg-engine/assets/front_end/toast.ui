@@ -1,0 +1,15 @@
+// What a level says as it opens: its name, its group and what plays it.
+data {
+    shown: false
+    name: "Caves"
+    group: "Below"
+    controls: empty [ { key: 0, action: "Walk", label: "Walk" } ]
+}
+
+if shown {
+    Toast { title: {name}; group: {group}
+        for control in controls {
+            Prompt { action: {control.action}; label: {control.label} }
+        }
+    }
+}

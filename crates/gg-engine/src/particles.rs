@@ -217,10 +217,13 @@ impl Clock {
 /// The frames' state of emitters by entity ID, outside the world.
 ///
 /// An emitter a frame doesn't draw lingers: [`finish`](Emitters::finish) draws its particles,
-/// with no births, until the last could have died. Its state is dropped then.
+/// with no births, until the last could have died. Its state is dropped then, or as the scene
+/// changes.
 #[derive(Default)]
 pub(crate) struct Emitters {
     by_id: HashMap<EntityId, Emitting>,
+    /// The world's count of scene changes as the last frame had it.
+    scene: u64,
     /// Frames begun. Each emitter's `seen` is the number of a frame.
     frame: u64,
     /// The last frame's origin. Each `from` is relative to it.
@@ -255,11 +258,15 @@ struct Emitting {
 }
 
 impl Emitters {
-    /// Begins a frame relative to `origin`.
+    /// Begins a frame relative to `origin`, of a world whose scene has changed `scene` times.
     ///
-    /// It moves the emitters' last positions into `origin`'s space.
-    pub(crate) fn begin(&mut self, origin: DVec3) {
+    /// It moves the emitters' last positions into `origin`'s space. Those of another scene are let
+    /// go of, so their particles don't drift through this one.
+    pub(crate) fn begin(&mut self, origin: DVec3, scene: u64) {
         self.frame += 1;
+        if std::mem::replace(&mut self.scene, scene) != scene {
+            self.by_id.clear();
+        }
         let moved = (self.origin - origin).as_vec3();
         self.origin = origin;
         if moved != Vec3::ZERO {
@@ -500,7 +507,7 @@ mod tests {
         let id = EntityId::new(7).expect("not 0");
         let mut born = Vec::new();
         for &(ticked, drawn) in frames {
-            emitters.begin(DVec3::ZERO);
+            emitters.begin(DVec3::ZERO, 0);
             let clock = Clock { ticked, drawn };
             let particles = emitters.emit(id, emitter, Mat4::IDENTITY, Mat4::IDENTITY, clock);
             let births = particles.births;
@@ -550,7 +557,7 @@ mod tests {
         let mut emitters = Emitters::default();
         let id = EntityId::new(7).expect("not 0");
         let mut at = |emitter: &ParticleEmitter, ticked: u64, drawn: f64| {
-            emitters.begin(DVec3::ZERO);
+            emitters.begin(DVec3::ZERO, 0);
             let clock = Clock { ticked, drawn };
             emitters.emit(id, emitter, Mat4::IDENTITY, Mat4::IDENTITY, clock)
         };
@@ -585,7 +592,7 @@ mod tests {
         let emitter = at_rate(16.0);
         let stands = DVec3::new(1_000_000.25, 2.0, -999_999.5);
         let mut frame = |origin: DVec3, ticked: u64| {
-            emitters.begin(origin);
+            emitters.begin(origin, 0);
             let drawn = Mat4::from_translation((stands - origin).as_vec3());
             let clock = Clock {
                 ticked,
@@ -714,6 +721,32 @@ mod tests {
         assert_eq!(drawn(&world, 75, &mut scratch).len(), 1);
         // World time going back further than a tick lets go of what lingers.
         assert!(drawn(&world, 20, &mut scratch).is_empty());
+    }
+
+    /// A scene that changes in has none of the last one's particles. An emitter it has under the
+    /// same ID, as a level restarted does, starts afresh.
+    #[test]
+    fn particles_go_with_their_scene() {
+        let scene = "(\n    entities: {},\n)\n";
+        let mut world = World::default();
+        world.spawn((Transform::IDENTITY, at_rate(64.0)));
+        let mut scratch = Scratch::default();
+        assert_eq!(drawn(&world, 10, &mut scratch).len(), 1);
+        world
+            .change_entities("scenes/a.ron", scene)
+            .expect("changed");
+        assert!(drawn(&world, 11, &mut scratch).is_empty());
+        world.spawn((Transform::IDENTITY, at_rate(64.0)));
+        let before = world.clone();
+        assert!(drawn(&world, 12, &mut scratch)[0].fresh);
+        assert!(!drawn(&world, 13, &mut scratch)[0].fresh);
+        world
+            .change_entities("scenes/a.ron", scene)
+            .expect("changed");
+        let changes = world.resource::<crate::scene_change::SceneIn>().cloned();
+        world = before;
+        world.insert_resource(changes.expect("changed"));
+        assert!(drawn(&world, 14, &mut scratch)[0].fresh);
     }
 
     /// An effect that despawns when done goes a tick past its most lifetime after its last burst.
