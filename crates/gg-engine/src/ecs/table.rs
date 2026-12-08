@@ -540,6 +540,7 @@ fn described(
                     ty: kind.ty(),
                     meta: Meta::default(),
                     default: Some(default),
+                    aliases: &[],
                 })
                 .collect(),
             tuple: false,

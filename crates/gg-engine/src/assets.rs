@@ -877,7 +877,8 @@ pub(crate) fn scan(
 /// - `asset.unwritten` and `asset.unlisted`: what the scan couldn't take.
 ///
 /// The run rewrites no ID file for these problems, because one that doesn't read may be a merge's
-/// conflict or someone's edit.
+/// conflict or someone's edit. It also warns of an ID file holding settings this engine doesn't
+/// know (`asset.meta_unknown`), whose asset keeps its ID, so it isn't the asset's problem.
 ///
 /// An asset found gets the ID its ID file holds, unless another asset has that ID this run. It
 /// keeps that ID for the run, even if its ID file changes later. At a run's first scan, where two
@@ -928,7 +929,7 @@ pub(crate) fn scanned<'f>(
     };
     // Each asset's ID file as found, as renamed for it or as moved beside it.
     let moved: HashMap<&str, Result<Meta, Failure>> = (renamed.iter())
-        .map(|(&path, &(_, id))| (path, Ok(Meta::new(id))))
+        .map(|(&path, &(_, meta))| (path, Ok(meta.clone())))
         .chain(respelled)
         .collect();
     // Each ID file another run was writing as the scan read it, as read again.
@@ -974,6 +975,11 @@ pub(crate) fn scanned<'f>(
         let paired = moved.contains_key(scanned.path.as_str());
         let meta = meta_of(scanned);
         let (id, problem) = identify(&mut next, &held, &first, scanned, meta, writes, paired);
+        if let Some(Ok(meta)) = meta
+            && !meta.unknown.is_empty()
+        {
+            unknown_settings(&mut next, &scanned.path, meta);
+        }
         let cataloged = (next.assets.get_mut(scanned.path.as_str())).expect("found");
         (cataloged.id, cataloged.problem) = (id, problem);
     }
@@ -1216,6 +1222,30 @@ fn identify(
     }
 }
 
+/// Warns once a run that the ID file of the asset at `path` holds settings this engine doesn't know
+/// (`asset.meta_unknown`), such as a newer engine's.
+///
+/// The asset keeps the ID the file holds, and the run never rewrites the file. It isn't a
+/// [`Problem`], because the ID reads.
+#[cfg(feature = "dev")]
+fn unknown_settings(next: &mut Catalog, path: &str, meta: &Meta) {
+    let code = "asset.meta_unknown";
+    let file = format!("{path}.{}", Meta::EXTENSION);
+    if once(&mut next.warned, code, &file) {
+        let (names, id) = (meta.unknown_names(), meta.id);
+        warn!(
+            code,
+            path = &*file,
+            id = %id,
+            settings = &*names,
+            "{file} holds settings this engine doesn't know, {names}, as a newer engine's or \
+             misspelt ones: {path} keeps the ID {id}, the settings are ignored and kept in the \
+             file, and the cooker refuses them; remove or fix them, or run the engine that wrote \
+             them"
+        );
+    }
+}
+
 /// How many times an ID file read as part written is read again, at most.
 ///
 /// Where hard links fail, as on FAT and exFAT, another run writes an ID file in place
@@ -1275,7 +1305,7 @@ fn part_written(text: &str) -> bool {
 ///
 /// Such an asset is new to the run and has no ID file. Its file holds what the ID file's asset last
 /// held (per `prints`), and what no other left-behind ID file's asset held. Each asset comes by its
-/// path, with that ID file's path and the ID. The ID file is moved beside the asset. Logs
+/// path, with that ID file's path and what it holds. The ID file is moved beside the asset. Logs
 /// `asset.renamed`.
 ///
 /// An ID file is left behind if the scan finds it without its asset, and it holds an ID that no
@@ -1292,7 +1322,7 @@ fn renamed<'f>(
     found: &'f Scan,
     respelled: &HashMap<&str, Result<Meta, Failure>>,
     prints: &mut Prints,
-) -> HashMap<&'f str, (&'f str, AssetId)> {
+) -> HashMap<&'f str, (&'f str, &'f Meta)> {
     let as_found = (found.assets.iter()).filter_map(|scanned| scanned.meta.as_ref());
     let held: HashSet<AssetId> = (as_found.chain(respelled.values()))
         .filter_map(|meta| Some(meta.as_ref().ok()?.id))
@@ -1301,13 +1331,13 @@ fn renamed<'f>(
         let holder = next.ids.get(id).and_then(|holder| next.assets.get(holder));
         held.contains(id) || holder.is_some_and(|holder| holder.present)
     };
-    let mut left: HashMap<Print, Vec<(&Orphan, AssetId)>> = HashMap::new();
+    let mut left: HashMap<Print, Vec<(&Orphan, &Meta)>> = HashMap::new();
     for orphan in &found.orphans {
         if let Ok(meta) = &orphan.meta
             && !taken(&meta.id)
             && let Some(&print) = prints.by_id.get(&meta.id)
         {
-            left.entry(print).or_default().push((orphan, meta.id));
+            left.entry(print).or_default().push((orphan, meta));
         }
     }
     if left.is_empty() {
@@ -1327,14 +1357,14 @@ fn renamed<'f>(
     }
     let mut renamed = HashMap::new();
     for (print, assets) in &new {
-        let ([asset], Some([(orphan, id)])) = (&assets[..], left.get(print).map(Vec::as_slice))
+        let ([asset], Some(&[(orphan, meta)])) = (&assets[..], left.get(print).map(Vec::as_slice))
         else {
             continue;
         };
         if dirs::move_once(&orphan.file, &Meta::path(&asset.file)).is_err() {
             continue;
         }
-        let (path, from) = (asset.path.as_str(), orphan.path.as_str());
+        let (path, from, id) = (asset.path.as_str(), orphan.path.as_str(), meta.id);
         let was = from.rsplit_once('.').map_or(from, |(asset, _)| asset);
         info!(
             code = "asset.renamed",
@@ -1344,7 +1374,7 @@ fn renamed<'f>(
             "{was} is now {path}, its file as it was: its ID file is moved beside it, so that it \
              keeps the ID {id}"
         );
-        renamed.insert(path, (from, *id));
+        renamed.insert(path, (from, meta));
     }
     renamed
 }

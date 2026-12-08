@@ -169,6 +169,12 @@ pub struct Field {
     /// [`Meta`], because the meta reaches the field's parts and elements too: a vector's default
     /// isn't its components'.
     pub default: Option<Value>,
+    /// The names it had before a rename, `#[reflect(alias = "...")]`, which text may still give.
+    ///
+    /// Scenes, prefabs and snapshots that name the field by one load as if by its name, and save
+    /// it by its name. A field's own name wins over another's alias. Paths, scripts and the tool
+    /// API name it by its name alone.
+    pub aliases: &'static [&'static str],
 }
 
 /// An enum's variant.
@@ -689,8 +695,12 @@ struct Declared;
 ///     reference hash checks. The derive refuses the hint elsewhere. In a nested type, a field
 ///     left out can't be told from the words that follow, as in a list's. A float's default
 ///     compares equal to its other zero (0.0 to -0.0), and the hash tells those apart.
+///   - `alias = "..."`, on a named field, is a name it had before a rename: one of its
+///     [`aliases`](Field::aliases). Scenes, prefabs and snapshots that give the old name still
+///     load, and save the new one. It's given once for each old name, and is no other field's
+///     name or alias.
 ///
-/// Each hint is given once. A variant takes none, nor does a field of an opaque type.
+/// Each other hint is given once. A variant takes none, nor does a field of an opaque type.
 ///
 /// ```
 /// use gg_engine::Component;
@@ -701,7 +711,8 @@ struct Declared;
 /// struct Light {
 ///     #[reflect(color, default = Vec3::ONE)]
 ///     color: Vec3,
-///     #[reflect(min = 0.0, default = 1.0)]
+///     // Renamed from `brightness`, which scenes saved before still give.
+///     #[reflect(min = 0.0, default = 1.0, alias = "brightness")]
 ///     intensity: f32,
 ///     /// Of its cone, from its axis.
 ///     #[reflect(degrees, min = 0.0, max = 3.1416)]

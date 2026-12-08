@@ -51,8 +51,8 @@ pub(crate) fn fetch(scope: &Scope) -> Result<(), Failure> {
 /// `checked`.
 ///
 /// Each asset (texture, model, font, prefab or UI) under `root` gets an ID file. The ID file gets
-/// the list's ID unless it already holds that ID. Without a list's ID, an asset without an ID file
-/// gets a fresh one.
+/// the list's ID unless it already holds that ID, and keeps its other settings, those this engine
+/// doesn't know too. Without a list's ID, an asset without an ID file gets a fresh one.
 ///
 /// Hands `print` a `fetching` line before each download and a JSON line per file. Returns the
 /// counts fetched and kept.
@@ -61,6 +61,9 @@ pub(crate) fn fetch(scope: &Scope) -> Result<(), Failure> {
 /// - a file that can't be read or written, or a download that fails;
 /// - a download whose SHA-256 isn't the list's. The download is removed, and earlier files are
 ///   kept.
+///
+/// Fails with `asset.bad_meta` for an ID file that doesn't read where the list gives an ID. The
+/// file is left as it is, like a run leaves it.
 fn fetch_with(
     list: &Fetch,
     dir: &Path,
@@ -110,18 +113,34 @@ fn fetch_with(
             json!({"fetched": file.path, "bytes": data.len()})
         };
         let meta = Meta::path(&at);
-        let id = match file.id {
-            Some(given) => {
-                (Meta::read(&meta).ok().map(|meta| meta.id) != Some(given)).then_some(given)
-            }
-            None => (!meta.exists()).then(AssetId::draw),
+        let asset = at.starts_with(root) && AssetKind::of(&at).is_some();
+        // The ID file to write: the list's ID in place of another, keeping the file's settings.
+        let written = match (file.id, meta.exists()) {
+            _ if !asset => None,
+            (None, true) => None,
+            (None, false) => Some(Meta::new(AssetId::draw())),
+            (Some(given), false) => Some(Meta::new(given)),
+            (Some(given), true) => match Meta::read(&meta) {
+                Ok(held) if held.id == given => None,
+                Ok(held) => Some(Meta { id: given, ..held }),
+                Err(failure) => {
+                    let message = format!(
+                        "{} doesn't read as an ID file: {}; it's left as it is, as it may be a \
+                         merge's conflict or someone's edit: fix it, or remove it for this to \
+                         write the list's ID",
+                        meta.display(),
+                        failure.message
+                    );
+                    return Err(Failure::new("asset.bad_meta", message));
+                }
+            },
         };
         line["file"] = json!(place);
         line["files"] = json!(files);
-        if let Some(id) = id.filter(|_| at.starts_with(root) && AssetKind::of(&at).is_some()) {
-            fs::write(&meta, Meta::new(id).text())
+        if let Some(written) = written {
+            fs::write(&meta, written.text())
                 .map_err(|error| failed(format!("can't write {}: {error}", meta.display())))?;
-            line["id"] = json!(id.to_string());
+            line["id"] = json!(written.id.to_string());
         }
         print(&line.to_string());
     }
@@ -236,8 +255,9 @@ mod tests {
     /// Missing or changed files are fetched, and matching ones are kept.
     ///
     /// Assets get ID files with the list's ID. An ID file holding another ID gets the list's ID
-    /// back. An asset without a list's ID gets a fresh one, which is then kept. A wrong download is
-    /// refused and leaves nothing in its place.
+    /// back, keeping its settings, a newer engine's too. One that doesn't read is refused and left
+    /// as it is. An asset without a list's ID gets a fresh one, which is then kept. A wrong
+    /// download is refused and leaves nothing in its place.
     #[test]
     fn fetching_puts_the_lists_files_in_place_and_refuses_others() {
         let dir = std::env::temp_dir().join(format!("gg-fetch-{}", std::process::id()));
@@ -280,11 +300,24 @@ mod tests {
         let unmeta = Meta::path(&at("m.bin")).exists();
         // Files stay as they are, except one whose bytes changed and an ID file with another ID.
         fs::write(at("m.bin"), b"changed").expect("written");
-        let other = Meta::new("0a1b2c3d4e5f6071".parse().expect("an ID"));
+        let newer = vec![("mipmaps".to_owned(), "false".to_owned())];
+        let other = Meta {
+            exact: true,
+            unknown: newer.clone(),
+            ..Meta::new("0a1b2c3d4e5f6071".parse().expect("an ID"))
+        };
         fs::write(Meta::path(&at("m.gltf")), other.text()).expect("written");
         let again = fetch_with(&list, &dir, &dir, &mut checked, serve, |_| {});
         let kept_ids = [id_of("m.gltf"), id_of("m.png")];
+        let settings =
+            Meta::read(&Meta::path(&at("m.gltf"))).map(|meta| (meta.exact, meta.unknown));
         let restored = fs::read(at("m.bin"));
+        // An ID file that doesn't read.
+        let conflict = "(\n<<<<<<< ours\n    id: \"0a1b2c3d4e5f6071\",\n";
+        fs::write(Meta::path(&at("m.gltf")), conflict).expect("written");
+        let unread = fetch_with(&list, &dir, &dir, &mut checked, serve, |_| {});
+        let unread = unread.map_err(|failure| failure.code);
+        let conflicted = fs::read_to_string(Meta::path(&at("m.gltf")));
         // A download that isn't the list's.
         fs::remove_file(at("m.gltf")).expect("removed");
         let wrong = |_: &str, to: &Path| {
@@ -317,7 +350,10 @@ mod tests {
         assert_eq!(again, Ok((1, 2)));
         assert_eq!(downloads.get(), 4);
         assert_eq!(kept_ids, ids);
+        assert_eq!(settings, Ok((true, newer)));
         assert_eq!(restored.as_deref().ok(), Some(buffer));
+        assert_eq!(unread, Err("asset.bad_meta".to_owned()));
+        assert_eq!(conflicted.as_deref().ok(), Some(conflict), "left as it is");
         assert_eq!(refused, Err("gg.fetch".to_owned()));
         assert_eq!(left, [false, false]);
     }

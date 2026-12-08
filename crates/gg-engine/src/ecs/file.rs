@@ -476,17 +476,25 @@ impl Changes {
     }
 
     /// [`match_fields`](Self::match_fields)'s match, made anew.
+    ///
+    /// A value given under a field's [alias](Field::aliases) is the field's, unless the field's
+    /// own name is given too. Then the alias's value is dropped.
     fn match_anew(&mut self, world: &World, fields: &[Field], given: &[(String, Text)], path: u32) {
         let types = world.components.types();
-        let by_name: HashMap<&str, usize> = (fields.iter().enumerate())
-            .map(|(at, field)| (&*field.name, at))
-            .collect();
+        // Each field by its name, and by its aliases where no field has that name.
+        let aliased = (fields.iter().enumerate())
+            .flat_map(|(at, field)| field.aliases.iter().map(move |&alias| (alias, (at, true))));
+        let named = (fields.iter().enumerate()).map(|(at, field)| (&*field.name, (at, false)));
+        let by_name: HashMap<&str, (usize, bool)> = aliased.chain(named).collect();
         let mut slots = vec![None; fields.len()];
         // The fields of the names given that the type has, in their order given.
         let (mut theirs, mut dropped) = (Vec::new(), Vec::new());
         for (place, (name, _)) in given.iter().enumerate() {
             match by_name.get(name.as_str()) {
-                Some(&at) => {
+                Some(&(at, true)) if given.iter().any(|(name, _)| *name == fields[at].name) => {
+                    dropped.push(place);
+                }
+                Some(&(at, _)) => {
                     slots[at].get_or_insert(place);
                     theirs.push(at);
                 }
@@ -2163,6 +2171,62 @@ mod tests {
         );
         assert_eq!(without.get::<Transform>(kept), Some(&Transform::IDENTITY));
         check_ids(&without);
+    }
+
+    /// A component as saved before its fields were renamed; [`Renamed`] replaces it.
+    #[derive(Clone, crate::Component)]
+    #[reflect(name = "Renamed")]
+    struct Unrenamed {
+        velocity: f32,
+        keep: u32,
+        old: u8,
+        new: u8,
+    }
+
+    /// [`Unrenamed`] with `velocity` renamed `speed`, and `old` an alias of a field whose name is
+    /// given too.
+    #[derive(Clone, Debug, PartialEq, crate::Component)]
+    struct Renamed {
+        #[reflect(alias = "velocity")]
+        speed: f32,
+        keep: u32,
+        #[reflect(alias = "old")]
+        new: u8,
+    }
+
+    /// A field saved under a name its type keeps as an alias takes its value, as from a snapshot
+    /// written before a rebuild that renamed it. Nothing is said of the rename. A value given
+    /// under an alias beside the field's own name is dropped.
+    #[test]
+    fn a_renamed_field_takes_the_value_saved_under_its_alias() {
+        let mut saved = World::seeded(3);
+        let unrenamed = Unrenamed {
+            velocity: 2.5,
+            keep: 7,
+            old: 1,
+            new: 9,
+        };
+        let entity = saved.spawn((Transform::IDENTITY, unrenamed));
+        let mut text = String::new();
+        saved.save_whole(&mut text).expect("saved");
+        let renamed = || {
+            let mut world = World::seeded(4);
+            world.register::<Renamed>().expect("registered");
+            world.register::<Transform>().expect("registered");
+            world
+        };
+        packed_alike(&saved, renamed, true);
+        let mut loaded = renamed();
+        let changes = loaded.load_whole(lines(&text), true).expect("loaded");
+        let renamed = Renamed {
+            speed: 2.5,
+            keep: 7,
+            new: 9,
+        };
+        assert_eq!(loaded.get::<Renamed>(entity), Some(&renamed));
+        let changes: Vec<_> = changes.iter().collect();
+        let dropped = "`Renamed.old`: dropped, since its type no longer has a field of that name";
+        assert_eq!(changes, [(dropped, 1)]);
     }
 
     /// [`Wide`] as saved: with 8 fields it no longer has, and none of its own.

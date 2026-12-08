@@ -556,6 +556,13 @@ impl<'a> Field<'a> {
             let (member, name) = match &field.ident {
                 Some(ident) => (Member::Named(ident.clone()), ident.unraw().to_string()),
                 None => {
+                    if let Some(alias) = hints.aliases.first() {
+                        return Err(syn::Error::new(
+                            alias.span(),
+                            "a tuple's fields are read by their places, not their names, so they \
+                             take no alias",
+                        ));
+                    }
                     let index = syn::Index {
                         index: i as u32,
                         span: at_type(&field.ty),
@@ -572,12 +579,38 @@ impl<'a> Field<'a> {
                 doc: doc(&field.attrs),
             });
         }
+        // Text names a field by its name or an alias, so each name is one field's.
+        for (i, field) in all.iter().enumerate() {
+            for alias in &field.hints.aliases {
+                let alias_name = alias.value();
+                let earlier = |other: &&Self| {
+                    (other.hints.aliases.iter()).any(|theirs| theirs.value() == alias_name)
+                };
+                let why = if alias_name == field.name {
+                    "is the field's own name".to_owned()
+                } else if let Some(other) = all.iter().find(|other| other.name == alias_name) {
+                    format!("is the name of field `{}`", other.name)
+                } else if let Some(other) = all[..i].iter().find(earlier) {
+                    format!("is an alias of field `{}` too", other.name)
+                } else {
+                    continue;
+                };
+                return Err(syn::Error::new(
+                    alias.span(),
+                    format!(
+                        "the alias `{alias_name}` {why}, but text names each field by names of its \
+                         own"
+                    ),
+                ));
+            }
+        }
         Ok(all)
     }
 
     fn describe(&self) -> TokenStream {
         let r = reflect();
         let Self { name, ty, doc, .. } = self;
+        let aliases = &self.hints.aliases;
         let default = match &self.hints.default {
             // Bound to the field's type first, so that a default of another type is reported there
             // as a mismatch.
@@ -619,6 +652,7 @@ impl<'a> Field<'a> {
                     doc: ::std::borrow::Cow::Borrowed(#doc),
                 },
                 default: #default,
+                aliases: &[#(#aliases),*],
             }
         }
     }
@@ -717,6 +751,8 @@ struct FieldHints {
     opaque: Option<Span>,
     /// Set when the world's hash reads the field only while it isn't its `default`.
     hashed_when_set: Option<Span>,
+    /// The names it had before, in the order given, each once.
+    aliases: Vec<LitStr>,
 }
 
 impl FieldHints {
@@ -742,13 +778,31 @@ impl FieldHints {
                     once(&mut hints.opaque, span, &meta)
                 } else if meta.path.is_ident("hashed_when_set") {
                     once(&mut hints.hashed_when_set, span, &meta)
+                } else if meta.path.is_ident("alias") {
+                    let alias: LitStr = meta.value()?.parse()?;
+                    let name = alias.value();
+                    let mut chars = name.chars();
+                    let word = chars.next().is_some_and(|c| c == '_' || c.is_alphabetic())
+                        && chars.all(|c| c == '_' || c.is_alphanumeric());
+                    if !word {
+                        return Err(syn::Error::new(
+                            alias.span(),
+                            "an alias is a name the field had, such as `\"speed\"`",
+                        ));
+                    }
+                    if hints.aliases.iter().any(|given| given.value() == name) {
+                        return Err(meta.error(format!("the alias `{name}` is given twice")));
+                    }
+                    hints.aliases.push(alias);
+                    Ok(())
                 } else {
                     Err(meta.error(
                         "unknown hint: a field takes `min = ..` and `max = ..`, which bound it, \
                          `default = ..`, its value unless something says otherwise, `degrees` \
                          for an angle in radians, `color` for a linear color, `opaque`, which \
-                         reflection keeps but doesn't read, and `hashed_when_set`, which the \
-                         world's hash reads only while it isn't its default",
+                         reflection keeps but doesn't read, `hashed_when_set`, which the world's \
+                         hash reads only while it isn't its default, and `alias = \"...\"`, a \
+                         name it had before",
                     ))
                 }
             })?;
@@ -772,7 +826,8 @@ impl FieldHints {
             || hints.default.is_some()
             || hints.degrees.is_some()
             || hints.color.is_some()
-            || hints.hashed_when_set.is_some();
+            || hints.hashed_when_set.is_some()
+            || !hints.aliases.is_empty();
         if let Some(opaque) = hints.opaque
             && other
         {
@@ -965,7 +1020,72 @@ mod tests {
 
     #[test]
     fn the_derive_refuses_what_reflection_cant_describe() {
-        let cases: [(DeriveInput, &str); 11] = [
+        let cases: [(DeriveInput, &str); 18] = [
+            (
+                parse_quote!(
+                    struct Kept {
+                        #[reflect(opaque, alias = "old")]
+                        a: Handle,
+                    }
+                ),
+                "an opaque field isn't read, so it takes no other hint",
+            ),
+            (
+                parse_quote!(
+                    struct Moved(#[reflect(alias = "at")] f32);
+                ),
+                "a tuple's fields are read by their places",
+            ),
+            (
+                parse_quote!(
+                    struct Mover {
+                        #[reflect(alias = "speed")]
+                        speed: f32,
+                    }
+                ),
+                "the alias `speed` is the field's own name",
+            ),
+            (
+                parse_quote!(
+                    enum Motion {
+                        Run {
+                            #[reflect(alias = "pace")]
+                            speed: f32,
+                            pace: f32,
+                        },
+                    }
+                ),
+                "the alias `pace` is the name of field `pace`",
+            ),
+            (
+                parse_quote!(
+                    struct Paired {
+                        #[reflect(alias = "old")]
+                        a: f32,
+                        #[reflect(alias = "old")]
+                        b: f32,
+                    }
+                ),
+                "the alias `old` is an alias of field `a` too",
+            ),
+            (
+                parse_quote!(
+                    struct Twice {
+                        #[reflect(alias = "old", alias = "old")]
+                        a: f32,
+                    }
+                ),
+                "the alias `old` is given twice",
+            ),
+            (
+                parse_quote!(
+                    struct Spaced {
+                        #[reflect(alias = "old name")]
+                        a: f32,
+                    }
+                ),
+                "an alias is a name the field had",
+            ),
             (
                 parse_quote!(
                     struct Pair<T>(T, T);

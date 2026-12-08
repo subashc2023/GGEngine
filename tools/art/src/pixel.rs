@@ -484,8 +484,8 @@ fn encoded(linear: f32) -> f32 {
     }
 }
 
-/// Makes `path`'s ID file say `exact`, keeping its ID, or writes one with a fresh ID. Returns
-/// whether it wrote.
+/// Makes `path`'s ID file say `exact`, keeping its ID and its other settings, those this engine
+/// doesn't know too, or writes one with a fresh ID. Returns whether it wrote.
 ///
 /// # Errors
 ///
@@ -942,6 +942,16 @@ mod tests {
         assert_eq!(keep_exact(&path), Ok(false), "already exact");
         let kept = gg_api::asset::Meta::read(&gg_api::asset::Meta::path(&path)).expect("reads");
         assert_eq!(kept.id, meta.id);
+        // An ID file a newer engine wrote keeps its ID and the settings this engine doesn't know.
+        let newer = format!("(id: \"{}\", mipmaps: false)", meta.id);
+        fs::write(gg_api::asset::Meta::path(&path), newer).expect("written");
+        assert_eq!(keep_exact(&path), Ok(true));
+        let kept = gg_api::asset::Meta::read(&gg_api::asset::Meta::path(&path)).expect("reads");
+        let mipmaps = vec![("mipmaps".to_owned(), "false".to_owned())];
+        assert_eq!(
+            (kept.id, kept.exact, kept.unknown),
+            (meta.id, true, mipmaps)
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

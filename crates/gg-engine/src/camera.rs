@@ -162,6 +162,7 @@ impl Reflect for Projection {
                 ..Meta::default()
             },
             default: Some(default.to_value()),
+            aliases: &[],
         };
         let variants = vec![
             reflect::Variant {

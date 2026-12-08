@@ -784,6 +784,7 @@ pub(crate) fn described(given: &gg_api::Types) -> Result<Described> {
                     doc: Cow::Owned(field.doc.clone()),
                 },
                 default: None,
+                aliases: &[],
             })
         };
         given.iter().map(field).collect()

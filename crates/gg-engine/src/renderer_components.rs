@@ -38,6 +38,7 @@ impl Reflect for Sprite {
                 ..Meta::default()
             },
             default,
+            aliases: &[],
         };
         let base = Sprite::default();
         let doc =
@@ -318,6 +319,7 @@ impl Reflect for Circle {
                 doc: doc.into(),
             },
             default: Some(default),
+            aliases: &[],
         };
         let base = Circle::default();
         let doc = "A disc or a ring of a color, as large as fits on a square a unit across.";
@@ -461,6 +463,7 @@ impl Reflect for Fog {
                         doc: doc.into(),
                     },
                     default: Some(default),
+                    aliases: &[],
                 }
             };
         let base = Fog::default();
@@ -871,6 +874,7 @@ impl Reflect for ColorGrading {
                         doc: doc.into(),
                     },
                     default: Some(default),
+                    aliases: &[],
                 }
             };
         let balance = [Some(-1.0), Some(1.0)];
@@ -1094,6 +1098,7 @@ impl Reflect for AmbientOcclusion {
                 ..Meta::default()
             },
             default: Some(default.to_value()),
+            aliases: &[],
         };
         let base = AmbientOcclusion::default();
         let doc = "How what's near each point the view shows darkens the light that reaches it \
@@ -1191,6 +1196,7 @@ impl Reflect for Reflections {
                     ..Meta::default()
                 },
                 default: Some(default.to_value()),
+                aliases: &[],
             };
         let base = Reflections::default();
         let doc = "How what's opaque reflects what the view shows: each point seen in its mirror, \
@@ -1402,6 +1408,7 @@ impl Reflect for EmitterShape {
                 ..Meta::default()
             },
             default: None,
+            aliases: &[],
         };
         let fields = [
             vec![],

@@ -967,6 +967,7 @@ fn a_default_without_end_or_without_a_variant_is_refused() {
             ty: Type::Named(index),
             meta: Meta::default(),
             default: None,
+            aliases: &[],
         };
         Ok(Shape::Struct {
             fields: vec![next],

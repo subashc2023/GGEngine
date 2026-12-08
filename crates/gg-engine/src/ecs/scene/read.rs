@@ -1536,10 +1536,15 @@ impl<'de> Visitor<'de> for Fields<'_, '_> {
             };
             let field = &self.fields[i];
             if given[i].is_some() {
+                // An alias counts as the field's name.
+                let by = match field.aliases {
+                    [] => String::new(),
+                    aliases => format!(" by its name or an alias, {}", reflect::list(aliases)),
+                };
                 let error = Error::new(
                     "reflect.duplicate_field",
                     format!(
-                        "field `{}` is given twice, but each field is given once",
+                        "field `{}` is given twice{by}, but each field is given once",
                         field.name
                     ),
                 );
@@ -1558,7 +1563,7 @@ impl<'de> Visitor<'de> for Fields<'_, '_> {
     }
 }
 
-/// A field's name; returns its index and item.
+/// A field's name, or one of its [`aliases`](Field::aliases); returns its index and item.
 struct FieldKey<'a, 'w> {
     load: &'a mut Load<'w>,
     fields: &'a [Field],
@@ -1571,7 +1576,13 @@ impl<'de> DeserializeSeed<'de> for FieldKey<'_, '_> {
         let item = self.load.enter()?;
         let (types, fields) = (self.load.types, self.fields);
         let found = deserializer.deserialize_identifier(Text(|name: &str| {
-            let Some(i) = fields.iter().position(|field| field.name == name) else {
+            let named = fields.iter().position(|field| field.name == name);
+            let aliased = || {
+                fields
+                    .iter()
+                    .position(|field| field.aliases.contains(&name))
+            };
+            let Some(i) = named.or_else(aliased) else {
                 let names = reflect::list(saved(types, fields).map(|(_, field)| &field.name));
                 return Err(Error::new(
                     "reflect.no_field",

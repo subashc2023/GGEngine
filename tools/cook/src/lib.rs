@@ -108,7 +108,8 @@ impl Take {
 ///
 /// - `cook.unread` for a folder or file it can't read;
 /// - `asset.bad_meta` or `asset.meta_case` for an ID file that doesn't read, as gg-api's scan finds
-///   it, and `asset.duplicate_id` for an ID two assets' ID files hold;
+///   it, `asset.meta_unknown` for one holding settings this cooker doesn't know, and
+///   `asset.duplicate_id` for an ID two assets' ID files hold;
 /// - `asset.no_font`, `asset.no_texture` or `asset.no_sound` for a font, texture or sound that a UI
 ///   or a theme names and a run from the package wouldn't find there;
 /// - `cook.uncompressed` for a texture that doesn't compress;
@@ -548,7 +549,8 @@ impl Package {
 /// assets whose ID files say `exact`.
 ///
 /// Fails with `asset.bad_meta` or `asset.meta_case` for an ID file that doesn't read, and
-/// `asset.duplicate_id` for an ID two ID files hold.
+/// `asset.duplicate_id` for an ID two ID files hold. Fails with `asset.meta_unknown` for one holding
+/// settings this cooker doesn't know, such as a newer engine's: the package couldn't honour them.
 fn ids(root: &Path) -> Result<(HashMap<String, u64>, BTreeSet<String>)> {
     let mut ids = HashMap::new();
     let mut exact = BTreeSet::new();
@@ -565,6 +567,16 @@ fn ids(root: &Path) -> Result<(HashMap<String, u64>, BTreeSet<String>)> {
                         scanned.path, meta.id
                     );
                     return Err(Error::new("asset.duplicate_id", message));
+                }
+                if !meta.unknown.is_empty() {
+                    let message = format!(
+                        "`{}`'s ID file holds settings this cooker doesn't know, {}, as a newer \
+                         engine's or misspelt ones, which a package can't honour: remove or fix \
+                         them, or cook with the engine that wrote them",
+                        scanned.path,
+                        meta.unknown_names()
+                    );
+                    return Err(Error::new("asset.meta_unknown", message));
                 }
                 if meta.exact {
                     exact.insert(scanned.path.clone());
@@ -1169,8 +1181,9 @@ Targets fragment_main(Varyings input) {
 
     /// A project that wouldn't run alike is refused, and no package is written.
     ///
-    /// It's refused for clashing or unreadable IDs, an asset that doesn't load, a UI a run would
-    /// refuse, or a start scene outside the scan.
+    /// It's refused for clashing or unreadable IDs, settings an ID file holds that the cooker
+    /// doesn't know, an asset that doesn't load, a UI a run would refuse, or a start scene outside
+    /// the scan.
     #[test]
     fn a_project_that_wouldnt_run_alike_is_refused() {
         let twice = id_file("5f3c9a1e07b2d846");
@@ -1183,6 +1196,12 @@ Targets fragment_main(Varyings input) {
         refused("twice", &files, "asset.duplicate_id");
         let files = [("a.png", ""), ("a.png.meta", "(id: \"5f3c")];
         refused("unread", &files, "asset.bad_meta");
+        let newer = "(id: \"5f3c9a1e07b2d846\", mipmaps: false)";
+        refused(
+            "newer",
+            &[("a.png", ""), ("a.png.meta", newer)],
+            "asset.meta_unknown",
+        );
         refused(
             "uncompiled",
             &[("broken.slang", "not a shader")],

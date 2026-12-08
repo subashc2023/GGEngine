@@ -839,6 +839,8 @@ lines.
     release. `ron` only reads them, through reflection
     ([the form](crates/gg-engine/src/ecs/scene/mod.rs)).
   - A scene writes every field and no type's name, so a rename touches only its keys.
+  - A field renamed in code keeps its old name as an alias (`#[reflect(alias = "...")]`). Scenes,
+    prefabs and snapshots that give the old name load, and save the new one.
   - A load gives any field left out its default, so a scene written by hand names only what
     differs.
   - A load checks everything before it spawns anything.
@@ -865,6 +867,10 @@ lines.
     - renames an ID file that differs from its asset's name only in case or Unicode form.
   - `gg fetch` writes the ID files of what it fetches.
   - A run never rewrites an ID file it can't read. That file may be a merge's conflict.
+  - A setting this engine doesn't know, as a newer engine's or a misspelt one, leaves the ID
+    readable. A run warns of it (`asset.meta_unknown`) and ignores it. Tools that rewrite an ID
+    file keep the setting's text, after the settings they know. The cooker refuses it, because a
+    package can't honour it.
   - A run's names travel with what other processes read of it. So a replay or a lockstep joiner
     runs as the original did, at any ID files its disk holds.
   - A stand-in (`asset.stand_in`) takes the place of an asset that won't load.

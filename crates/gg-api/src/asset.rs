@@ -128,7 +128,8 @@ impl AssetKind {
 /// - `id` is required.
 /// - Import settings follow it. Each takes its default where a file leaves it out, and the text
 ///   names only those that aren't their default.
-/// - An unknown part is refused.
+/// - A part this engine doesn't know, such as a newer engine's setting or a misspelt one, is kept
+///   in [`unknown`](Self::unknown). So the ID still reads, and a rewrite keeps the part.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Meta {
     pub id: AssetId,
@@ -137,15 +138,42 @@ pub struct Meta {
     /// pixel art and data drawn as colors can't take. It costs 4 times BC7's bytes before
     /// supercompression. Default `false`.
     pub exact: bool,
+    /// The parts this engine doesn't know, in the file's order: each one's name and its value's
+    /// text, as the file gives them.
+    ///
+    /// This engine can't honour them. A development run warns of them (`asset.meta_unknown`), and
+    /// the cooker and [`Scan::assert_committed`] refuse them. [`text`](Self::text) writes them back
+    /// after the parts it knows.
+    pub unknown: Vec<(String, String)>,
 }
 
 impl Meta {
     /// The extension an ID file adds to its asset's name.
     pub const EXTENSION: &str = "meta";
 
+    /// The parts this engine knows.
+    const KNOWN: [&str; 2] = ["id", "exact"];
+
     /// An ID file holding `id`, its import settings their defaults.
     pub fn new(id: AssetId) -> Self {
-        Self { id, exact: false }
+        Self {
+            id,
+            exact: false,
+            unknown: Vec::new(),
+        }
+    }
+
+    /// The names of [`unknown`](Self::unknown)'s parts as a list in a sentence, such as
+    /// `` `mipmaps` and `filter` ``; for warnings.
+    pub fn unknown_names(&self) -> String {
+        let names: Vec<String> = (self.unknown.iter())
+            .map(|(name, _)| format!("`{name}`"))
+            .collect();
+        match names.split_last() {
+            None => String::new(),
+            Some((last, [])) => last.clone(),
+            Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        }
     }
 
     /// The ID file of the asset at `asset`: its path with `.meta` after, such as `stone.png.meta`.
@@ -155,17 +183,22 @@ impl Meta {
 
     /// Reads an ID file's text, skipping a byte-order mark like some Windows editors write.
     ///
+    /// A part it doesn't know goes in [`unknown`](Self::unknown), whatever its value, so the ID
+    /// reads beside a newer engine's settings.
+    ///
     /// Fails with `asset.bad_meta`:
     ///
-    /// - for text that isn't an ID file's, such as one with an unknown part or no `id`; the
-    ///   message starts with the line and column where ron stopped;
+    /// - for text that isn't an ID file's RON, such as one with no `id`, a part given twice, or a
+    ///   known part's value of the wrong kind; the message starts with the line and column where
+    ///   ron stopped;
     /// - for an `id` that isn't an ID; the message names `id`.
     pub fn parse(text: &str) -> Result<Self, Failure> {
-        /// An ID file's parts before its ID is checked.
+        /// An ID file's parts before its ID is checked. ron reads each other part's value and
+        /// passes over it.
         ///
         /// It's named after the type it reads, because ron's messages name it.
         #[derive(Deserialize)]
-        #[serde(rename = "Meta", deny_unknown_fields)]
+        #[serde(rename = "Meta")]
         struct Read {
             id: String,
             #[serde(default)]
@@ -181,9 +214,23 @@ impl Meta {
         let id = read.id.parse().map_err(|failure: Failure| {
             Failure::new("asset.bad_meta", format!("`id`: {}", failure.message))
         })?;
+        let parts = parts(text).map_err(|why| {
+            Failure::new(
+                "asset.bad_meta",
+                format!("its parts can't be told apart: {why}"),
+            )
+        })?;
+        let unknown = (parts.into_iter())
+            .filter(|(name, _)| {
+                let name = name.strip_prefix("r#").unwrap_or(name);
+                !Self::KNOWN.contains(&name)
+            })
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+            .collect();
         Ok(Self {
             id,
             exact: read.exact,
+            unknown,
         })
     }
 
@@ -201,10 +248,79 @@ impl Meta {
     /// Its canonical text, which reads back unchanged.
     ///
     /// The text has a part to a line, four spaces to a level, a comma after each part, lines
-    /// ending in `\n`, and no byte-order mark.
+    /// ending in `\n`, and no byte-order mark. The [`unknown`](Self::unknown) parts come last, in
+    /// their order, each value's text as the file gave it. So a rewrite drops no part a newer
+    /// engine wrote, though it may move it after the parts this engine knows.
     pub fn text(&self) -> String {
-        let exact = if self.exact { "    exact: true,\n" } else { "" };
-        format!("(\n    id: \"{}\",\n{exact})\n", self.id)
+        let mut text = format!("(\n    id: \"{}\",\n", self.id);
+        if self.exact {
+            text.push_str("    exact: true,\n");
+        }
+        for (name, value) in &self.unknown {
+            text.push_str(&format!("    {name}: {value},\n"));
+        }
+        text.push_str(")\n");
+        text
+    }
+}
+
+/// Each part of `text`, a struct's RON that ron reads as a [`Meta`], in order: its name as
+/// written, such as `exact` or `r#type`, and its value's text.
+///
+/// ron itself finds where each name and value ends, and passes over the whitespace and comments
+/// between them. So any value ron reads keeps its text whole, comments inside it too.
+///
+/// Fails, saying why, where the text isn't a struct's parts, which ron's read refused already.
+fn parts(text: &str) -> Result<Vec<(&str, &str)>, String> {
+    use ron::{Deserializer, Options};
+    use serde::de::{Deserializer as _, IgnoredAny};
+
+    /// What follows the whitespace and comments at `rest`'s start.
+    fn skip<'t>(rest: &'t str, options: &Options) -> Result<&'t str, String> {
+        let reading = Deserializer::from_str_with_options(rest, options);
+        Ok(reading.map_err(|error| error.to_string())?.remainder())
+    }
+    /// What follows the name, or else the value, at `rest`'s start.
+    fn after<'t>(rest: &'t str, options: &Options, name: bool) -> Result<&'t str, String> {
+        let mut reading = Deserializer::from_str_with_options(rest, options)
+            .map_err(|error| error.to_string())?;
+        let read = match name {
+            true => (&mut reading).deserialize_identifier(IgnoredAny),
+            false => IgnoredAny::deserialize(&mut reading),
+        };
+        read.map_err(|error| error.to_string())?;
+        Ok(reading.remainder())
+    }
+
+    let first = Deserializer::from_str(text).map_err(|error| error.to_string())?;
+    let options = &Options::default().with_default_extension(first.extensions());
+    let mut rest = first.remainder();
+    // The struct's name, `Meta`, which may be left out.
+    if !rest.starts_with('(') {
+        rest = skip(after(rest, options, true)?, options)?;
+    }
+    rest = rest.strip_prefix('(').ok_or("no `(` opens its parts")?;
+    let mut parts = Vec::new();
+    loop {
+        rest = skip(rest, options)?;
+        if rest.starts_with(')') {
+            return Ok(parts);
+        }
+        let end = after(rest, options, true)?;
+        let name = &rest[..rest.len() - end.len()];
+        rest = skip(end, options)?;
+        rest = rest
+            .strip_prefix(':')
+            .ok_or_else(|| format!("no `:` after `{name}`"))?;
+        rest = skip(rest, options)?;
+        let end = after(rest, options, false)?;
+        parts.push((name, rest[..rest.len() - end.len()].trim_end()));
+        rest = skip(end, options)?;
+        match rest.strip_prefix(',') {
+            Some(after) => rest = after,
+            None if rest.starts_with(')') => {}
+            None => return Err(format!("no `,` or `)` after `{name}`'s value")),
+        }
     }
 }
 
@@ -233,6 +349,7 @@ impl Scan {
     /// # Panics
     ///
     /// - An asset has no ID file, or one that doesn't hold an ID.
+    /// - An ID file holds parts this engine doesn't know ([`Meta::unknown`]).
     /// - Two assets' ID files hold the same ID.
     /// - An ID file's asset is gone, or the scan couldn't take a file.
     #[doc(hidden)]
@@ -244,6 +361,11 @@ impl Scan {
                 Some(Ok(meta)) => {
                     let id = meta.id;
                     assert!(ids.insert(id), "{path}.meta holds {id}, another asset's ID");
+                    assert!(
+                        meta.unknown.is_empty(),
+                        "{path}.meta holds settings this engine doesn't know: {}",
+                        meta.unknown_names()
+                    );
                 }
                 Some(Err(failure)) => panic!("{path}'s ID file: {}: {failure}", failure.code),
                 None => panic!(
@@ -677,23 +799,109 @@ mod tests {
         );
     }
 
+    /// An ID file's ID reads beside parts a newer engine wrote, whatever their values. Its text
+    /// writes them back as the file gave them, after the parts this engine knows.
+    #[test]
+    fn an_id_file_keeps_its_id_and_the_parts_it_doesnt_know() {
+        let unknown = STONE.replace("    id:", "    mipmaps: true,\n    id:");
+        let read = Meta::parse(&unknown).expect("an ID beside a part it doesn't know");
+        let part = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+        let mipmaps = Meta {
+            unknown: vec![part("mipmaps", "true")],
+            ..Meta::new(id("5f3c9a1e07b2d846"))
+        };
+        assert_eq!(read, mipmaps);
+        assert_eq!(read.unknown_names(), "`mipmaps`");
+        let text = STONE.replace(",\n)", ",\n    mipmaps: true,\n)");
+        assert_eq!(read.text(), text);
+        assert_eq!(Meta::parse(&text), Ok(mipmaps.clone()));
+        assert_eq!(
+            Meta::parse("(id:\"5f3c9a1e07b2d846\",mipmaps:true)"),
+            Ok(mipmaps)
+        );
+
+        // Values of every kind ron reads, written by hand, comments and all.
+        let text = "Meta( // a newer engine's
+    filter: Nearest,
+    id: \"5f3c9a1e07b2d846\",
+    atlas: Some((
+        cols: 4, // across
+        rows: 2,
+    )),
+    exact: true,
+    /* names */ names: [\"a, b\", \"c)\", r#\"d\"e\"#],
+    r#type: 'x',
+    sizes: {\"small\": (8, 8)},
+    scale: -2.5e0 /* halved */ // last
+)";
+        let read = Meta::parse(text).expect("an ID beside parts it doesn't know");
+        let atlas = "Some((\n        cols: 4, // across\n        rows: 2,\n    ))";
+        let names = "[\"a, b\", \"c)\", r#\"d\"e\"#]";
+        let expected = Meta {
+            id: id("5f3c9a1e07b2d846"),
+            exact: true,
+            unknown: vec![
+                part("filter", "Nearest"),
+                part("atlas", atlas),
+                part("names", names),
+                part("r#type", "'x'"),
+                part("sizes", "{\"small\": (8, 8)}"),
+                part("scale", "-2.5e0"),
+            ],
+        };
+        assert_eq!(read, expected);
+        let names = "`filter`, `atlas`, `names`, `r#type`, `sizes` and `scale`";
+        assert_eq!(read.unknown_names(), names);
+        let rewritten = read.text();
+        assert!(rewritten.starts_with("(\n    id: \"5f3c9a1e07b2d846\",\n    exact: true,\n"));
+        assert!(
+            rewritten.ends_with("    scale: -2.5e0,\n)\n"),
+            "{rewritten}"
+        );
+        assert_eq!(Meta::parse(&rewritten), Ok(expected), "{rewritten}");
+    }
+
     #[test]
     fn an_id_file_refuses_what_it_cant_be() {
         let refused = |text: &str| Meta::parse(text).expect_err(text);
-        let unknown = STONE.replace("    id:", "    mipmaps: true,\n    id:");
         let upper = STONE.replace("5f3c9a1e07b2d846", "5F3C9A1E07B2D846");
-        for (text, field) in [(&*unknown, "mipmaps"), ("(\n)\n", "id"), (&*upper, "id")] {
+        let twice = STONE.replace(",\n)", ",\n    exact: true,\n    exact: false,\n)");
+        let kind = STONE.replace(",\n)", ",\n    exact: 1,\n)");
+        let cases = [
+            ("(\n)\n", "id"),
+            (&*upper, "id"),
+            (&*twice, "exact"),
+            (&*kind, "3:"),
+        ];
+        for (text, named) in cases {
             let failure = refused(text);
             assert_eq!(failure.code, "asset.bad_meta");
-            let named = format!("`{field}`");
-            assert!(failure.message.contains(&named), "{failure:?}");
+            assert!(failure.message.contains(named), "{failure:?}");
         }
         let syntax = refused("(id = \"5f3c9a1e07b2d846\")\n");
         assert_eq!(syntax.code, "asset.bad_meta");
         assert!(syntax.message.starts_with("1:"), "{syntax:?}");
+        let unclosed = refused("(id: \"5f3c9a1e07b2d846\", mipmaps: (true,)\n");
+        assert_eq!(unclosed.code, "asset.bad_meta");
         let unread = Meta::read(Path::new("no such folder/stone.png.meta")).unwrap_err();
         assert_eq!(unread.code, "asset.bad_meta");
         assert!(unread.message.starts_with("it can't be read"), "{unread:?}");
+    }
+
+    /// A game's check of its committed assets refuses a setting this engine can't honour, as the
+    /// cooker does.
+    #[test]
+    #[should_panic(expected = "a.png.meta holds settings this engine doesn't know: `mipmaps`")]
+    fn committed_id_files_hold_only_what_the_engine_knows() {
+        let root = std::env::temp_dir().join(format!("gg-api-committed-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("a.png"), "").unwrap();
+        let text = STONE.replace(",\n)", ",\n    mipmaps: false,\n)");
+        fs::write(root.join("a.png.meta"), text).unwrap();
+        let found = scan(&root);
+        let _ = fs::remove_dir_all(&root);
+        found.assert_committed();
     }
 
     #[test]

@@ -273,6 +273,51 @@ fn an_id_file_read_part_written_is_read_again_before_it_warns() {
     assert_eq!(codes, ["asset.bad_meta"]);
 }
 
+/// An ID file holding settings this engine doesn't know, as a newer engine's, still gives its
+/// asset its ID. The run warns of the settings once, and leaves the file's bytes as they are, in a
+/// run that writes ID files too. A renamed asset's ID file moves beside it whole.
+#[cfg(feature = "dev")]
+#[test]
+fn an_id_file_from_a_newer_engine_keeps_its_id_and_its_bytes() {
+    let logged = crate::testing::logged();
+    let scratch = Scratch::new("newer-meta");
+    let root = scratch.0.as_path();
+    fs::create_dir_all(root).expect("a directory");
+    let id: AssetId = "0a1b2c3d4e5f6071".parse().expect("an ID");
+    let newer = "(\n    id: \"0a1b2c3d4e5f6071\",\n    mipmaps: false,\n    filter: Nearest,\n)\n";
+    fs::write(root.join("a.png"), "a").expect("written");
+    fs::write(root.join("a.png.meta"), newer).expect("written");
+    let state = |catalog: &Catalog, path: &str| {
+        let found = catalog.listed().find(|&(listed, _)| listed == path);
+        let (_, cataloged) = found.unwrap_or_else(|| panic!("{path} listed"));
+        let problem = cataloged.problem.as_ref().map(|problem| problem.code);
+        (cataloged.id, problem)
+    };
+    // A look at the root, the same way the thread that watches it takes one.
+    let look = |catalog: &mut Catalog, prints: &mut Prints| {
+        let found = asset_files::scan(root);
+        if let Some(next) = scanned(catalog, &found, prints, true) {
+            *catalog = next;
+        }
+        prints.update(catalog, &found);
+    };
+    let read = |name: &str| fs::read_to_string(root.join(name)).expect("an ID file");
+    let codes = || logged.codes.try_iter().collect::<Vec<_>>();
+    let (mut catalog, mut prints) = (Catalog::default(), Prints::default());
+    look(&mut catalog, &mut prints);
+    look(&mut catalog, &mut prints);
+    assert_eq!(state(&catalog, "a.png"), (Some(id), None));
+    assert_eq!(read("a.png.meta"), newer, "left as it is");
+    assert_eq!(codes(), ["asset.meta_unknown"], "once a run");
+
+    // Renamed without its ID file, the asset takes the ID file left behind, bytes and all.
+    fs::rename(root.join("a.png"), root.join("b.png")).expect("renamed");
+    look(&mut catalog, &mut prints);
+    assert_eq!(state(&catalog, "b.png"), (Some(id), None));
+    assert_eq!(read("b.png.meta"), newer, "moved whole");
+    assert_eq!(codes(), ["asset.renamed", "asset.meta_unknown"]);
+}
+
 /// An asset renamed without its ID file, its file as it was, keeps its ID where the run writes ID
 /// files.
 ///

@@ -1212,6 +1212,84 @@ fn a_field_set_changes_only_its_lines() {
     assert_eq!(first, format!("        \"{id}\": ("), "{after}");
 }
 
+/// A component whose fields were renamed, their old names kept as aliases, as in a nested struct
+/// and an enum's variant.
+#[derive(Clone, Debug, PartialEq, crate::Component)]
+struct Mover {
+    #[reflect(alias = "velocity", alias = "pace")]
+    speed: f32,
+    stride: Stride,
+    motion: Motion,
+}
+
+#[derive(Clone, Debug, PartialEq, crate::Reflect)]
+struct Stride {
+    #[reflect(alias = "len")]
+    length: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, crate::Reflect)]
+enum Motion {
+    Still,
+    Run {
+        #[reflect(alias = "hurry")]
+        haste: u8,
+    },
+}
+
+/// A scene or prefab that names a renamed field by an alias loads as if by its name, and saves
+/// its name. A field given by its name and an alias is refused, and an unknown name lists the
+/// fields by their names alone.
+#[test]
+fn a_renamed_field_loads_by_its_old_names_and_saves_its_new_one() {
+    let mover = Mover {
+        speed: 2.5,
+        stride: Stride { length: 0.5 },
+        motion: Motion::Run { haste: 3 },
+    };
+    let mut world = World::seeded(19);
+    let entity = world.spawn(mover.clone());
+    let saved = world.save_scene(&[entity]).expect("saved");
+    let (old, older) = (
+        saved
+            .replace("speed:", "velocity:")
+            .replace("length:", "len:")
+            .replace("haste:", "hurry:"),
+        saved.replace("speed:", "pace:"),
+    );
+    assert!(old.contains("velocity: 2.5") && old.contains("len: 0.5") && old.contains("hurry: 3"));
+    let fresh = || {
+        let mut world = World::seeded(20);
+        world.register::<Mover>().expect("registered");
+        world
+    };
+    for text in [&old, &older] {
+        let mut world = fresh();
+        let roots = world
+            .load_scene(text)
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(world.get::<Mover>(roots[0]), Some(&mover), "{text}");
+        assert_eq!(world.save_scene(&roots).expect("saved"), saved);
+        let mut world = fresh();
+        let root = world.place_prefab(text, None).expect("placed");
+        assert_eq!(world.get::<Mover>(root), Some(&mover), "{text}");
+    }
+
+    let twice = old.replace(
+        "velocity: 2.5,",
+        "velocity: 2.5,\n                speed: 2.5,",
+    );
+    let error = fresh().load_scene(&twice).expect_err("given twice");
+    assert_eq!(error.code(), "reflect.duplicate_field", "{error}");
+    let given = "field `speed` is given twice by its name or an alias, `velocity` and `pace`";
+    assert!(error.to_string().contains(given), "{error}");
+    let unknown = saved.replace("speed:", "rate:");
+    let error = fresh().load_scene(&unknown).expect_err("no such field");
+    assert_eq!(error.code(), "reflect.no_field", "{error}");
+    let listed = "there's no field `rate`; the fields are `speed`, `stride` and `motion`";
+    assert!(error.to_string().contains(listed), "{error}");
+}
+
 #[test]
 fn values_nest_64_levels_deep() {
     let mut world = World::seeded(12);
