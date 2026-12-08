@@ -1,9 +1,10 @@
 //! platformer, a game made with GGEngine: a side-scrolling platformer skeleton.
 //!
 //! The player runs with A and D, the arrows or a pad's left stick, and jumps with Space or a pad's
-//! south button. A held jump floats near its top. A jump let go of early is cut short. One more
-//! press in the air jumps again. `Player` has the values. A 2D character controller moves the
-//! player, and the camera follows it along the level (`CameraFollow`).
+//! south button. It runs at full speed at once and stops dead. A held jump floats near its top. A
+//! jump let go of early is cut short. One more press in the air jumps again. The player's
+//! `PlatformerMotor` moves it so and has the values, and the camera follows it along the level
+//! (`CameraFollow`).
 //!
 //! The level is in `scenes/main.ron`:
 //!
@@ -34,41 +35,12 @@ fn app() -> App {
     app.layer(Game::new()).debug_overlays()
 }
 
-/// Ticks a jump press waits for the ground, so a press just before landing still counts.
-const JUMP_BUFFER: u32 = 6;
 /// Downward pull, in units a second squared.
 const GRAVITY: f32 = -25.0;
 
-/// What the keys steer: a character that runs and jumps.
+/// The player's way through the level. Its `PlatformerMotor` moves it by the keys.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 struct Player {
-    /// Units a second along the level at full run.
-    #[reflect(min = 0.0, default = 6.0)]
-    speed: f32,
-    #[reflect(min = 0.0, default = 11.0)]
-    jump_speed: f32,
-    /// Share of gravity that pulls while a held jump is near the top of its rise or fall.
-    ///
-    /// 1 is all of gravity, so no float. 0 hangs.
-    #[reflect(min = 0.0, max = 1.0, default = 0.5)]
-    float_gravity: f32,
-    /// Vertical speed, units a second, below which a held jump floats.
-    #[reflect(min = 0.0, default = 2.5)]
-    float_band: f32,
-    /// What a rising jump's speed is multiplied by when jump is let go. It makes a tap hop.
-    #[reflect(min = 0.0, max = 1.0, default = 0.4)]
-    cut: f32,
-    /// Whether jump is down.
-    jump_down: bool,
-    /// Jumps in the air a landing gives back: 1 is a double jump.
-    #[reflect(default = 1)]
-    air_jumps: u32,
-    /// Jumps in the air it has left before it lands.
-    air_jumps_left: u32,
-    /// The run as the last tick read it, from -1 to 1.
-    run: f32,
-    /// Ticks a jump press stays wanted.
-    jump_buffer: u32,
     /// Where it respawns.
     start: Vec2,
     /// The height below which it has fallen out of the level.
@@ -112,8 +84,8 @@ struct Coin;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
 struct Goal;
 
-/// What the keys and pads are bound to. Ticks read them as the input left them
-/// (`World::action_state`), and recordings keep that input.
+/// What the keys and pads are bound to. The player's `PlatformerMotor` reads them by name as the
+/// input left them, and recordings keep that input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Act {
     Run,
@@ -150,17 +122,17 @@ impl Game {
         ]);
         bound.expect("each action's bindings are of one kind");
         // What `gg actions` says each control does.
-        let run = "Runs the player: -1 left, 1 right; 1 is `Player.speed` units a second";
+        let run = "Runs the player: -1 left, 1 right; 1 is `PlatformerMotor.run_speed` units a \
+                   second. Its rates, `ground_acceleration` and the rest, reach that in a tick";
         actions.describe(Act::Run, run);
         let jump = format!(
-            "Asks the player to jump, and the press stays wanted for {JUMP_BUFFER} ticks: the \
-             player leaves the ground at `Player.jump_speed` units a second on the first tick it \
-             stands, so a press just before landing counts. A press in the air jumps again, at \
-             that speed, up to `Player.air_jumps` times before landing. Held, gravity pulls \
-             `Player.float_gravity` times as hard while the player's vertical speed is under \
-             `Player.float_band`; let go \
-             while rising, and the speed is multiplied by `Player.cut`. Gravity is {} units a \
-             second squared",
+            "Jumps the player off the ground at `PlatformerMotor.jump_speed` units a second, up \
+             to `coyote_time` after leaving it. A press up to `jump_buffer` before landing jumps \
+             on landing. A press in the air jumps again, at that speed, up to `air_jumps` times \
+             before landing. Held, gravity pulls `apex_gravity` times as hard while the player's \
+             vertical speed is under `apex_speed`; let go while rising, and the speed is \
+             multiplied by `jump_cut`. Gravity is {} units a second squared, times `gravity` \
+             rising and `fall_gravity` falling",
             -GRAVITY
         );
         actions.describe(Act::Jump, jump);
@@ -186,25 +158,8 @@ impl Layer for Game {
     }
 
     fn tick(&mut self, world: &mut World, _: Tick) {
-        // The run's player is 0 outside a session.
-        let run = world.action_state(0, Act::Run).axis();
-        let jump = world.action_state(0, Act::Jump);
-        for player in world.query_mut::<&mut Player>() {
-            player.run = run;
-            player.jump_down = jump.held();
-            if jump.pressed {
-                player.jump_buffer = JUMP_BUFFER;
-            }
-        }
-        // Letting go cuts a rising jump short.
-        if jump.released {
-            for (player, controller) in world.query_mut::<(&Player, &mut CharacterController2D)>() {
-                if controller.velocity.y > 0.0 {
-                    controller.velocity.y *= player.cut;
-                }
-            }
-        }
-        drive(world);
+        move_platforms(world);
+        // The player's motor runs first in the step, by the actions as the input left them.
         step_physics(world);
         finish(world);
         step_cameras(world);
@@ -233,6 +188,8 @@ impl Layer for Game {
 }
 
 /// Sets each mover's velocity toward the end it goes to, turning it round on arrival.
+///
+/// A mover a player stands on carries it, as its controller goes with kinematic bodies.
 fn move_platforms(world: &mut World) {
     let dt = Tick::SECONDS;
     for (mover, at, body) in world.query_mut::<(&mut Mover, &Transform, &mut RigidBody2D)>() {
@@ -244,38 +201,6 @@ fn move_platforms(world: &mut World) {
             mover.to_b = !mover.to_b;
         } else {
             body.velocity = delta.normalize() * mover.speed;
-        }
-    }
-}
-
-/// Sets each player's velocity from its run and its wanted jump, before physics steps.
-///
-/// A mover a player stands on carries it, as its controller goes with kinematic bodies.
-fn drive(world: &mut World) {
-    move_platforms(world);
-    for (player, controller) in world.query_mut::<(&mut Player, &mut CharacterController2D)>() {
-        let stands = controller.grounded;
-        // Only a press of this tick may jump in the air. An older press waits for the ground.
-        let fresh = player.jump_buffer == JUMP_BUFFER;
-        let wanted = player.jump_buffer > 0;
-        player.jump_buffer = player.jump_buffer.saturating_sub(1);
-        controller.velocity.x = player.run * player.speed;
-        if stands {
-            player.air_jumps_left = player.air_jumps;
-        }
-        // Near the top, a held jump gives back part of what gravity takes this tick.
-        if player.jump_down && !stands && controller.velocity.y.abs() < player.float_band {
-            controller.velocity.y -= GRAVITY * (1.0 - player.float_gravity) * Tick::SECONDS;
-        }
-        let in_the_air = wanted && fresh && !stands && player.air_jumps_left > 0;
-        if wanted && stands || in_the_air {
-            if in_the_air {
-                player.air_jumps_left -= 1;
-            }
-            // A tap let go of before the launch is a short hop from the start.
-            let hop = if player.jump_down { 1.0 } else { player.cut };
-            controller.velocity.y = player.jump_speed * hop;
-            player.jump_buffer = 0;
         }
     }
 }
@@ -347,6 +272,8 @@ fn finish(world: &mut World) {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+
+    use gg_engine::PlatformerMotor;
 
     use super::*;
 
@@ -423,7 +350,9 @@ mod tests {
         run(&mut cx, &mut game, 65, 8);
         key(&mut cx, &mut game, Key::Space, true);
         run(&mut cx, &mut game, 73, 1);
-        let jumped = cx.world().query::<&Player>().next().expect("a player");
+        let (_, jumped) = (cx.world().query::<(&Player, &PlatformerMotor)>())
+            .next()
+            .expect("a player");
         assert_eq!(jumped.air_jumps_left, 0, "jumped again in the air");
         // The camera closes on the player, 10 units in front of the level.
         run(&mut cx, &mut game, 74, 64);

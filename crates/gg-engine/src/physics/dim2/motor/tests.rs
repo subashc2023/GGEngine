@@ -343,6 +343,141 @@ fn dashes_refill_on_landing() {
     assert_eq!(motor(&world, hero).dashes_left, 1);
 }
 
+/// Gives `hero` `count` air jumps, all of them left.
+fn give_air_jumps(world: &mut World, hero: Entity, count: u32) {
+    let motor = world.get_mut::<PlatformerMotor>(hero).expect("a motor");
+    motor.air_jumps = count;
+    motor.air_jumps_left = count;
+}
+
+/// Ticks until the hero lands, at most 200. Returns the events sent meanwhile.
+fn until_landed(world: &mut World) -> Vec<String> {
+    let mut sent = Vec::new();
+    for _ in 0..200 {
+        let tick = tick(world, &[]);
+        let landed = tick.contains(&"Landed".to_owned());
+        sent.extend(tick);
+        if landed {
+            return sent;
+        }
+    }
+    panic!("never landed: {sent:?}");
+}
+
+/// A press in the air spends an air jump, and one with none left does nothing. A jump from the
+/// ground spends none, and landing gives it back.
+#[test]
+fn an_air_jump_jumps_again_until_it_lands() {
+    let (mut world, hero) = standing(0.0);
+    world
+        .get_mut::<PlatformerMotor>(hero)
+        .expect("a motor")
+        .air_jumps = 1;
+    wait(&mut world, 1);
+    assert_eq!(motor(&world, hero).air_jumps_left, 1, "given back standing");
+    assert_eq!(tick(&mut world, &[("Jump", PRESS)]), ["Jumped"]);
+    assert_eq!(motor(&world, hero).air_jumps_left, 1, "from the ground");
+    tick(&mut world, &[("Jump", LET_GO)]);
+    // Past coyote time, high in the air.
+    wait(&mut world, 10);
+    let falling = controller(&world, hero).velocity.y;
+    assert_eq!(tick(&mut world, &[("Jump", PRESS)]), ["Jumped"]);
+    assert_eq!(motor(&world, hero).air_jumps_left, 0);
+    let rising = controller(&world, hero).velocity.y;
+    assert!(rising > 12.0 && rising > falling, "{falling} to {rising}");
+    tick(&mut world, &[("Jump", LET_GO)]);
+    assert!(tick(&mut world, &[("Jump", PRESS)]).is_empty(), "none left");
+    tick(&mut world, &[("Jump", LET_GO)]);
+    let sent = until_landed(&mut world);
+    assert!(!sent.contains(&"Jumped".to_owned()), "{sent:?}");
+    assert_eq!(motor(&world, hero).air_jumps_left, 1);
+
+    // A motor without air jumps jumps only from the ground, as before.
+    let (mut world, hero) = standing(0.0);
+    tick(&mut world, &[("Jump", PRESS)]);
+    tick(&mut world, &[("Jump", LET_GO)]);
+    wait(&mut world, 10);
+    assert!(tick(&mut world, &[("Jump", PRESS)]).is_empty());
+    assert_eq!(motor(&world, hero).air_jumps_left, 0);
+}
+
+/// Only a press of its own tick jumps in the air. A press during a dash is still buffered as the
+/// dash ends in the air, and doesn't spend the air jump; the next press does.
+#[test]
+fn a_buffered_press_waits_for_the_ground_rather_than_jump_in_the_air() {
+    let mut world = World::seeded(5);
+    let hero = hero(&mut world, Vec2::new(0.0, 10.0));
+    give_air_jumps(&mut world, hero, 1);
+    wait(&mut world, 1);
+    assert_eq!(tick(&mut world, &[("Dash", PRESS)]), ["Dashed"]);
+    while motor(&world, hero).dashing > 3 {
+        tick(&mut world, &[]);
+    }
+    let mut sent = tick(&mut world, &[("Jump", PRESS)]);
+    while motor(&world, hero).dashing > 0 {
+        sent.extend(tick(&mut world, &[]));
+    }
+    assert!(sent.is_empty(), "{sent:?}");
+    let ended = motor(&world, hero);
+    assert!(ended.buffer > 0, "still buffered");
+    assert_eq!(ended.air_jumps_left, 1);
+    assert!(tick(&mut world, &[("Jump", LET_GO)]).is_empty());
+    assert_eq!(tick(&mut world, &[("Jump", PRESS)]), ["Jumped"]);
+    assert_eq!(motor(&world, hero).air_jumps_left, 0);
+}
+
+/// Coyote time and a wall in reach come before an air jump, so a jump off a ledge's end or off a
+/// wall keeps it for later.
+#[test]
+fn coyote_time_and_a_wall_come_before_an_air_jump() {
+    let (mut world, hero) = off_the_ledge();
+    give_air_jumps(&mut world, hero, 1);
+    wait(&mut world, 2);
+    assert_eq!(tick(&mut world, &[("Jump", PRESS)]), ["Jumped"]);
+    assert_eq!(motor(&world, hero).air_jumps_left, 1, "within coyote time");
+    tick(&mut world, &[("Jump", LET_GO)]);
+    assert_eq!(tick(&mut world, &[("Jump", PRESS)]), ["Jumped"]);
+    assert_eq!(motor(&world, hero).air_jumps_left, 0);
+
+    let mut world = World::seeded(5);
+    block(&mut world, Vec2::new(-20.0, -1.0), Vec2::new(20.0, 0.0));
+    block(&mut world, Vec2::new(1.0, 0.0), Vec2::new(2.0, 20.0));
+    let hero = super::tests::hero(&mut world, Vec2::new(1.0 - 0.375 - 0.1, 8.0));
+    give_air_jumps(&mut world, hero, 1);
+    tick(&mut world, &[("Walk", Vec2::X)]);
+    wait(&mut world, 40);
+    assert_eq!(motor(&world, hero).wall, 1);
+    assert_eq!(tick(&mut world, &[("Jump", PRESS)]), ["WallJumped"]);
+    assert_eq!(motor(&world, hero).air_jumps_left, 1, "off the wall");
+    tick(&mut world, &[("Jump", LET_GO)]);
+    wait(&mut world, 10);
+    assert_eq!(motor(&world, hero).wall, 0, "away from the wall");
+    assert_eq!(tick(&mut world, &[("Jump", PRESS)]), ["Jumped"]);
+    assert_eq!(motor(&world, hero).air_jumps_left, 0);
+}
+
+/// Letting go of jump cuts an air jump as it cuts one from the ground.
+#[test]
+fn letting_go_cuts_an_air_jump() {
+    let mut world = World::seeded(5);
+    let hero = hero(&mut world, Vec2::new(0.0, 10.0));
+    give_air_jumps(&mut world, hero, 1);
+    wait(&mut world, 1);
+    for held in [true, false] {
+        let mut world = world.clone();
+        assert_eq!(tick(&mut world, &[("Jump", PRESS)]), ["Jumped"]);
+        let jumped = controller(&world, hero).velocity.y;
+        let actions: &[(&str, Vec2)] = if held { &[] } else { &[("Jump", LET_GO)] };
+        tick(&mut world, actions);
+        let next = controller(&world, hero).velocity.y;
+        if held {
+            assert!(next > jumped - 1.0, "{jumped} to {next}");
+        } else {
+            assert!(next < 0.4 * jumped, "{jumped} to {next}");
+        }
+    }
+}
+
 /// Running turns round faster than it starts, and down while falling falls faster.
 #[test]
 fn turning_is_snappier_than_starting_and_down_falls_faster() {

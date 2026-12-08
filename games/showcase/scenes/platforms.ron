@@ -423,6 +423,7 @@
                 turn_with_target: false,
                 aim: (0.0, 0.0, 0.0),
                 look_at: false,
+                turn_with_look: false,
                 lag: 0.1,
                 pull_in: 0.0,
             ),

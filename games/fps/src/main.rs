@@ -47,6 +47,8 @@ const RANGE: f32 = 200.0;
 
 /// The player. It walks where its [`Look`] faces, moved by its character controller, and it
 /// fires along where the look looks. The look turns nothing of its transform.
+///
+/// The camera is its eye: a [`CameraFollow`] that turns with its look, at the follow's `offset`.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 struct Player {
     /// Walking speed, in units a second.
@@ -58,9 +60,6 @@ struct Player {
     /// How fast a jump leaves the ground, in units a second.
     #[reflect(min = 0.0, default = 6.5)]
     jump_speed: f32,
-    /// The eye's height above the capsule's center.
-    #[reflect(default = 0.7)]
-    eye: f32,
     /// The heading the last move set: across, then forward, of length at most 1.
     heading: Vec2,
     /// Whether Shift is held, as the last sprint command set it.
@@ -305,35 +304,36 @@ fn start_reload(player: &mut Player) {
 }
 
 /// Casts a ray from the player's eye along its view, and hits the target it meets first.
+///
+/// The eye is the player's place and the offset of the camera that follows it.
 fn fire(world: &mut World) {
-    let shot = world
-        .query_mut::<(Entity, &mut Player, &Look, &Transform)>()
-        .find_map(|(entity, player, look, at)| {
-            // A gun that is reloading or empty doesn't fire. An empty gun reloads.
-            if player.reload > 0.0 {
-                return None;
-            }
-            if player.ammo == 0 {
-                start_reload(player);
-                return None;
-            }
-            player.ammo -= 1;
-            // The first shot of a round starts its clock.
-            if !player.running && !player.finished {
-                player.running = true;
-                player.clock = 0.0;
-            }
-            let eye = at.translation + DVec3::Y * f64::from(player.eye);
-            let ray = Ray {
-                origin: eye,
-                direction: look.rotation() * Vec3::NEG_Z,
-                max_distance: RANGE,
-                exclude: Some(entity),
-            };
-            Some((entity, ray))
-        });
-    let Some((shooter, ray)) = shot else {
+    let eye = world.query::<&CameraFollow>().next().copied();
+    let Some((shooter, offset)) = eye.and_then(|eye| Some((eye.target?, eye.offset))) else {
         return;
+    };
+    let Some((player, look, at)) = world.fetch_mut::<(&mut Player, &Look, &Transform)>(shooter)
+    else {
+        return;
+    };
+    // A gun that is reloading or empty doesn't fire. An empty gun reloads.
+    if player.reload > 0.0 {
+        return;
+    }
+    if player.ammo == 0 {
+        start_reload(player);
+        return;
+    }
+    player.ammo -= 1;
+    // The first shot of a round starts its clock.
+    if !player.running && !player.finished {
+        player.running = true;
+        player.clock = 0.0;
+    }
+    let ray = Ray {
+        origin: at.translation + offset.as_dvec3(),
+        direction: look.rotation() * Vec3::NEG_Z,
+        max_distance: RANGE,
+        exclude: Some(shooter),
     };
     let hit = world.cast_ray(ray);
     let target = hit.filter(|hit| world.get::<Target>(hit.entity).is_some());
@@ -495,20 +495,8 @@ impl Layer for Game {
         step_physics(world);
         animate(world);
         run_clock(world);
-        // The camera sits at the eye, where the step left the player.
-        let eye = world
-            .query::<(&Player, &Look, &Transform)>()
-            .next()
-            .map(|(player, look, at)| {
-                let height = DVec3::Y * f64::from(player.eye);
-                (at.translation + height, look.rotation())
-            });
-        if let Some((translation, rotation)) = eye {
-            for (_, at) in world.query_mut::<(&Camera, &mut Transform)>() {
-                at.translation = translation;
-                at.rotation = rotation;
-            }
-        }
+        // The camera goes to the eye, where the step left the player.
+        step_cameras(world);
     }
 
     fn commands(&mut self) -> Option<&mut dyn Commands> {
@@ -650,7 +638,6 @@ mod tests {
             speed: 8.0,
             sprint: 1.6,
             jump_speed: 6.5,
-            eye: 0.7,
             heading: Vec2::ZERO,
             sprinting: false,
             ammo: 12,
@@ -698,7 +685,14 @@ mod tests {
             },
             primary: true,
         };
-        world.spawn((Transform::IDENTITY, camera));
+        let eye = CameraFollow {
+            offset: Vec3::Y * 0.7,
+            look_at: false,
+            turn_with_look: true,
+            lag: 0.0,
+            ..CameraFollow::of(player)
+        };
+        world.spawn((Transform::IDENTITY, camera, eye));
         (cx, player, target)
     }
 
@@ -765,6 +759,8 @@ mod tests {
             .next()
             .expect("a camera");
         assert!((camera.translation - up - DVec3::Y * 0.7).length() < 1e-6);
+        let look = cx.world().get::<Look>(player).expect("a look");
+        assert_eq!(camera.rotation, look.rotation());
     }
 
     /// A click grabs the cursor and fires nothing. Once it's grabbed, a click fires and the mouse

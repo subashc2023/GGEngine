@@ -1,9 +1,9 @@
 //! Platformer motors: a player's actions turned into a 2D character's velocity at each tick, the
 //! way precise platformers move their heroes.
 //!
-//! A motor runs, coyote time, jump buffering, variable jumps, apex hang, dashes, wall slides, wall
-//! jumps, corner correction and dodge rolls. Its state is its component's, so snapshots, replays,
-//! rewinds and peers move it alike.
+//! A motor runs, coyote time, jump buffering, variable jumps, air jumps, apex hang, dashes, wall
+//! slides, wall jumps, corner correction and dodge rolls. Its state is its component's, so
+//! snapshots, replays, rewinds and peers move it alike.
 
 use std::f32::consts::FRAC_1_SQRT_2;
 use std::mem;
@@ -33,6 +33,9 @@ mod tests;
 ///   ground, and a press `jump_buffer` before landing jumps on landing. Letting go while rising
 ///   keeps `jump_cut` of the speed. Near the top, while jump is held, gravity is `apex_gravity` of
 ///   itself.
+/// - **Air jumps.** A press in the air jumps again at `jump_speed`, `air_jumps` times between
+///   landings. Only a press of that tick does: an older one waits for the ground. Coyote time and
+///   a wall in reach come first, so they don't spend one.
 /// - **Falling.** It falls at most `max_fall_speed`, or `fast_fall_speed` while `walk` is held down.
 /// - **Dashing.** A dash goes `dash_distance` in `dash_time` along one of eight directions, with
 ///   gravity off, after a freeze of `dash_freeze`. It has `dashes` of them, refilled on the ground.
@@ -46,7 +49,8 @@ mod tests;
 ///   an invulnerable entity's hurt boxes.
 ///
 /// It sends its entity the events `Jumped`, `WallJumped`, `Landed`, `Dashed` and `Rolled`, each a
-/// [`MotorEvent`], for a game's effects. [`MotorJuice`](crate::MotorJuice) draws some.
+/// [`MotorEvent`], for a game's effects. An air jump sends `Jumped`.
+/// [`MotorJuice`](crate::MotorJuice) draws some.
 ///
 /// Times are seconds, rounded to whole ticks. Speeds are units a second, and rates units a second
 /// squared. Gravities are shares of [`Physics2D::gravity`]'s pull down. Its state, from `facing`
@@ -102,6 +106,9 @@ pub struct PlatformerMotor {
     /// How long before landing a press of jump still jumps on landing.
     #[reflect(min = 0.0, default = 0.1)]
     pub jump_buffer: f32,
+    /// The jumps it has in the air between landings: 1 is a double jump.
+    #[reflect(default = 0, hashed_when_set)]
+    pub air_jumps: u32,
     /// Gravity on the ground and rising.
     #[reflect(min = 0.0, default = 3.5)]
     pub gravity: f32,
@@ -179,6 +186,9 @@ pub struct PlatformerMotor {
     pub lock: u32,
     /// Whether it rises from a jump, which letting go of jump cuts.
     pub jumping: bool,
+    /// Air jumps left before it lands.
+    #[reflect(default = 0, hashed_when_set)]
+    pub air_jumps_left: u32,
     /// Dashes left before it lands.
     #[reflect(default = 1)]
     pub dashes_left: u32,
@@ -232,6 +242,7 @@ impl Default for PlatformerMotor {
             jump_cut: 0.4,
             coyote_time: 0.1,
             jump_buffer: 0.1,
+            air_jumps: 0,
             gravity: 3.5,
             fall_gravity: 4.5,
             apex_gravity: 0.5,
@@ -258,6 +269,7 @@ impl Default for PlatformerMotor {
             buffer: 0,
             lock: 0,
             jumping: false,
+            air_jumps_left: 0,
             dashes_left: 1,
             freeze: 0,
             dashing: 0,
@@ -302,6 +314,7 @@ struct Tuning {
     cut: f32,
     coyote: u32,
     buffer: u32,
+    air_jumps: u32,
     gravity: f32,
     fall_gravity: f32,
     apex_gravity: f32,
@@ -347,6 +360,7 @@ impl Tuning {
             cut: motor.jump_cut,
             coyote: ticks(motor.coyote_time),
             buffer: ticks(motor.jump_buffer).max(1),
+            air_jumps: motor.air_jumps,
             gravity: motor.gravity,
             fall_gravity: motor.fall_gravity,
             apex_gravity: motor.apex_gravity,
@@ -384,6 +398,7 @@ struct State {
     buffer: u32,
     lock: u32,
     jumping: bool,
+    air_jumps_left: u32,
     dashes_left: u32,
     freeze: u32,
     dashing: u32,
@@ -407,6 +422,7 @@ impl State {
             buffer: motor.buffer,
             lock: motor.lock,
             jumping: motor.jumping,
+            air_jumps_left: motor.air_jumps_left,
             dashes_left: motor.dashes_left,
             freeze: motor.freeze,
             dashing: motor.dashing,
@@ -429,6 +445,7 @@ impl State {
         motor.buffer = self.buffer;
         motor.lock = self.lock;
         motor.jumping = self.jumping;
+        motor.air_jumps_left = self.air_jumps_left;
         motor.dashes_left = self.dashes_left;
         motor.freeze = self.freeze;
         motor.dashing = self.dashing;
@@ -620,6 +637,7 @@ fn plan(
         state.fall = 0.0;
         state.coyote = tuning.coyote;
         state.jumping = false;
+        state.air_jumps_left = tuning.air_jumps;
         if state.dashing == 0 {
             state.dashes_left = tuning.dashes;
         }
@@ -737,6 +755,16 @@ fn plan(
                 state.buffer = 0;
                 state.since_jump = 0;
                 event("WallJumped", v);
+            } else if input.jump && state.air_jumps_left > 0 {
+                // Only a press of this tick: a buffered one waits for the ground.
+                v.y = tuning.jump;
+                state.air_jumps_left -= 1;
+                state.jumping = true;
+                state.buffer = 0;
+                state.rolling = 0;
+                state.invulnerable = false;
+                state.since_jump = 0;
+                event("Jumped", v);
             }
         }
         if state.jumping && !input.jump_held && v.y > 0.0 {

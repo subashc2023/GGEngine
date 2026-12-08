@@ -40,6 +40,7 @@
                 turn_with_target: true,
                 aim: (0.0, 0.75, 0.0),
                 look_at: true,
+                turn_with_look: false,
                 lag: 0.0,
                 pull_in: 0.25,
             ),

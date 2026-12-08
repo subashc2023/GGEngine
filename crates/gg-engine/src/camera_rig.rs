@@ -11,16 +11,18 @@ use gg_renderer::Viewpoint;
 
 use crate::ecs::mix64 as mix;
 use crate::physics::{CastShape, Ray};
-use crate::{Component, Entity, EntityId, Tick, Transform, World};
+use crate::{Component, Entity, EntityId, Look, Tick, Transform, World};
 
 /// Moves its entity, a camera, after a target at each tick, smoothly.
 ///
 /// [`step_cameras`] steps it. It sets the entity's [`Transform`]: its translation always, and its
-/// rotation when it looks at the target. Under a parent, it sets them in the parent's space.
+/// rotation when it looks at the target or turns with its look. Under a parent, it sets them in
+/// the parent's space.
 ///
 /// - A side-scroller: `offset` (0, 0, 10) in the world's axes, not looking.
 /// - Behind a character: `offset` (0, 2, 6) turned with the target, looking at its head, pulled
 ///   in by walls.
+/// - A first-person eye: `offset` (0, 0.7, 0), no lag, turned with the target's [`Look`].
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 pub struct CameraFollow {
     /// The entity it follows. None, or one gone, holds it still.
@@ -38,6 +40,10 @@ pub struct CameraFollow {
     /// Whether it turns to look at `aim`, upright. Otherwise its rotation stays as set.
     #[reflect(default = true)]
     pub look_at: bool,
+    /// Whether its rotation is the target's [`Look`]'s, as a first-person eye's. It then doesn't
+    /// look at `aim`. A target without a look leaves its rotation as set.
+    #[reflect(default = false, hashed_when_set)]
+    pub turn_with_look: bool,
     /// Seconds it takes to close 63% of the way to where it should be: 0 keeps it there exactly.
     #[reflect(min = 0.0, default = LAG)]
     pub lag: f32,
@@ -63,6 +69,7 @@ impl Default for CameraFollow {
             turn_with_target: false,
             aim: AIM,
             look_at: true,
+            turn_with_look: false,
             lag: LAG,
             pull_in: 0.0,
         }
@@ -254,7 +261,10 @@ fn followed(
             eye = aim + way.normalize_or_zero() * f64::from(hit.distance);
         }
     }
-    let rotation = follow.look_at.then(|| looking(aim - eye)).flatten();
+    let rotation = match follow.turn_with_look {
+        true => world.get::<Look>(target).map(Look::rotation),
+        false => follow.look_at.then(|| looking(aim - eye)).flatten(),
+    };
     match parent {
         Some(parent) => {
             let local = parent.matrix.inverse().transform_point3(eye);
@@ -320,6 +330,8 @@ fn noise(seed: u64, t: f64) -> f32 {
 mod tests {
     use std::f32::consts::FRAC_PI_2;
 
+    use gg_core::math::Vec2;
+
     use super::*;
     use crate::{BodyType, BoxCollider3D, RigidBody3D};
 
@@ -380,6 +392,54 @@ mod tests {
         world.despawn(followed).expect("alive");
         step_cameras(&mut world);
         assert_eq!(at(&world, camera), seen);
+    }
+
+    /// A follower that turns with its target's look sits at its offset as an eye, turned as the
+    /// look is, not looking at its aim. A target without a look leaves its rotation as set.
+    #[test]
+    fn a_follower_turns_with_its_targets_look() {
+        let mut world = World::default();
+        let followed = target(&mut world, 10.0);
+        let look = Look {
+            yaw: 0.5,
+            pitch: -0.25,
+            turns: crate::LookTurns::Nothing,
+            ..Look::default()
+        };
+        world.insert(followed, look).expect("alive");
+        let eye = CameraFollow {
+            offset: Vec3::new(0.0, 0.7, 0.0),
+            turn_with_look: true,
+            lag: 0.0,
+            ..CameraFollow::of(followed)
+        };
+        let camera = world.spawn((Transform::IDENTITY, eye));
+        let lookless = target(&mut world, -10.0);
+        let still = Quat::from_rotation_z(0.3);
+        let blind = CameraFollow {
+            turn_with_look: true,
+            ..CameraFollow::of(lookless)
+        };
+        let blind = world.spawn((Transform::IDENTITY.with_rotation(still), blind));
+        step_cameras(&mut world);
+        let seen = *world.get::<Transform>(camera).expect("alive");
+        assert!(close(seen.translation, DVec3::new(10.0, 0.7, 0.0)));
+        assert_eq!(seen.rotation, look.rotation());
+        assert_eq!(
+            world.get::<Transform>(blind).expect("alive").rotation,
+            still
+        );
+        // The look turns, and the eye with it at the next step.
+        world
+            .get_mut::<Look>(followed)
+            .expect("alive")
+            .turn(Vec2::new(40.0, 0.0));
+        step_cameras(&mut world);
+        let turned = world.get::<Look>(followed).expect("alive").rotation();
+        assert_eq!(
+            world.get::<Transform>(camera).expect("alive").rotation,
+            turned
+        );
     }
 
     /// A world's follower or shake is unstepped until a layer steps its rigs, and a world without

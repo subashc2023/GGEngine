@@ -2036,8 +2036,8 @@ Physics is rapier's, in gg-engine's `physics` module.
 - **A platformer's feel is a `PlatformerMotor`**, which turns actions into its 2D character's
   velocity first in `step_physics`, before characters move.
   - Each feel is a field: acceleration on the ground and in the air, coyote time, jump buffering,
-    a cut jump, apex hang, fall caps, 8-way dashes, wall slides and jumps, corner correction, a
-    dash's ledge pop and a dodge roll whose invulnerability hitboxes skip.
+    a cut jump, air jumps, apex hang, fall caps, 8-way dashes, wall slides and jumps, corner
+    correction, a dash's ledge pop and a dodge roll whose invulnerability hitboxes skip.
   - Times are whole ticks, rounded once, so a dash covers its distance exactly. Probes are rapier's
     queries in the order of entities' IDs. So the motor is deterministic as characters are.
   - Its state is its component's, so the hash, snapshots and rewinds hold it, and scripts read it.
