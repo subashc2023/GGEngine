@@ -1,0 +1,75 @@
+//! The workspace's codes, every crate's `codes.rs` together: no code is declared twice.
+//!
+//! The test lives in gg-diag because no crate sees all the others.
+//!
+//! - Each crate that declares codes depends on gg-diag. So gg-diag can't depend on them, tests
+//!   included (ARCHITECTURE.md's Layering rules).
+//! - No crate above depends on all of them: `gg` builds without gg-engine, and the tools' codes are
+//!   in executables no crate links.
+//!
+//! So the test compiles each `codes.rs` itself, through `include!`, and walks the workspace for any
+//! it doesn't include.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+
+use gg_diag::{Code, is_code};
+
+mod gg_relay {
+    include!("../../gg-relay/src/codes.rs");
+}
+
+/// Each crate that declares codes, by its folder from the workspace's root, with its codes.
+const CRATES: &[(&str, &[(Code, &str)])] = &[("crates/gg-relay", gg_relay::ALL)];
+
+/// The folders that hold the workspace's members.
+const MEMBERS: [&str; 4] = ["crates", "apps", "tools", "games"];
+
+#[test]
+fn every_crate_s_codes_are_here() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut found = Vec::new();
+    for folder in MEMBERS {
+        let members = fs::read_dir(root.join(folder)).expect("the members' folder lists");
+        for member in members {
+            let member = member.expect("a member's folder lists").file_name();
+            let member = format!("{folder}/{}", member.to_string_lossy());
+            if root.join(&member).join("src/codes.rs").is_file() {
+                found.push(member);
+            }
+        }
+    }
+    found.sort();
+    let mut here: Vec<String> = CRATES
+        .iter()
+        .map(|(crate_, _)| (*crate_).to_owned())
+        .collect();
+    here.sort();
+    assert_eq!(
+        found, here,
+        "each crate's `src/codes.rs` is included in gg-diag's tests/registry.rs, and named in \
+         `CRATES`"
+    );
+}
+
+#[test]
+fn no_two_crates_declare_one_code() {
+    let mut declared: BTreeMap<&str, &str> = BTreeMap::new();
+    for &(crate_, codes) in CRATES {
+        for &(code, meaning) in codes {
+            let code = code.as_str();
+            assert!(
+                is_code(code),
+                "{crate_}'s `{code}` isn't `area.name` in snake_case"
+            );
+            assert!(
+                !meaning.is_empty() && !meaning.contains('\n'),
+                "{crate_}'s `{code}` says what it means in a line"
+            );
+            if let Some(other) = declared.insert(code, crate_) {
+                panic!("`{code}` is declared by both {other} and {crate_}: keep it in one");
+            }
+        }
+    }
+}

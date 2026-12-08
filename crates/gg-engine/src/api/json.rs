@@ -4,7 +4,8 @@
 //! textures by name, ID or else path. JSON is read by the type of the field it goes in, and a
 //! texture by name or file path. A game uses its world's entities and textures. A client, such as
 //! the editor's Inspector, uses another process's ([`Remote`]). Reflection's type descriptions go
-//! to gg-api's and come back from them, as `types` answers them.
+//! to gg-api's and come back from them, as `types` answers them. An error goes as a failure
+//! ([`failure`]).
 
 use std::borrow::Cow;
 use std::fmt::Write as _;
@@ -644,6 +645,15 @@ pub(super) fn describe(world: &World, asked: &gg_api::Describe) -> Result<gg_api
     })
 }
 
+/// `error` as the API answers it: its code, its message with each cause, and what it's about.
+pub(crate) fn failure(error: &Error) -> gg_api::Failure {
+    let failure = gg_api::Failure::new(error.code(), format!("{error:#}"));
+    match error.about() {
+        Some(about) => failure.with_about(about.clone()),
+        None => failure,
+    }
+}
+
 /// Every component type of `world` and every named type, with their docs if `docs`.
 fn described_all(world: &World, docs: bool) -> gg_api::Types {
     let doc = |doc: &str| if docs { doc.to_owned() } else { String::new() };
@@ -651,7 +661,7 @@ fn described_all(world: &World, docs: bool) -> gg_api::Types {
     let components = world.component_types().map(|name| {
         let (default, refused) = match world.default_of(name) {
             Ok(default) => (Some(json(&default, world)), None),
-            Err(error) => (None, Some(format!("{error:#}"))),
+            Err(error) => (None, Some(failure(&error))),
         };
         gg_api::ComponentInfo {
             name: name.to_owned(),
@@ -858,7 +868,10 @@ pub(crate) fn described(given: &gg_api::Types) -> Result<Described> {
                     protocol(format!("`{}`'s default {default}: {error}", component.name))
                 })?)
             }
-            (None, refused) => Err(refused.clone().unwrap_or_default()),
+            (None, refused) => Err(refused
+                .as_ref()
+                .map(|refused| refused.message.clone())
+                .unwrap_or_default()),
         };
         Ok((component.name.clone(), default))
     });

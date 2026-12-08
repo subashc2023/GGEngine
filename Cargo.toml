@@ -33,6 +33,7 @@ publish = false
 [workspace.dependencies]
 gg-api = { path = "crates/gg-api" }
 gg-core = { path = "crates/gg-core" }
+gg-diag = { path = "crates/gg-diag" }
 gg-gpu = { path = "crates/gg-gpu" }
 gg-renderer = { path = "crates/gg-renderer" }
 gg-engine = { path = "crates/gg-engine" }

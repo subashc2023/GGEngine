@@ -1221,7 +1221,9 @@ pub fn label(
 pub fn pixel_text(answer: Option<&Result<Pixel, Failure>>) -> String {
     let read = match answer {
         None => return "PixelReading…".to_owned(),
-        Some(Err(Failure { code, message })) => return format!("Pixel failed: [{code}] {message}"),
+        Some(Err(Failure { code, message, .. })) => {
+            return format!("Pixel failed: [{code}] {message}");
+        }
         Some(Ok(read)) => read,
     };
     let none = || "-".to_owned();

@@ -1,0 +1,16 @@
+[package]
+name = "gg-diag"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# `About`'s JSON, which the tool API's failures carry (gg-api's `Failure`).
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

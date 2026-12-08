@@ -346,9 +346,9 @@ fn a_client_pauses_and_steps_the_simulation_and_reads_the_world() {
         .collect();
     assert_eq!(names, cx.world().component_types().collect::<Vec<_>>());
     let parent = read.types.components.iter().find(|c| c.name == "Parent");
-    let refused = parent.expect("a parent's type").refused.as_deref();
+    let refused = parent.expect("a parent's type").refused.as_ref();
     assert!(
-        refused.is_some_and(|why| why.contains("entity")),
+        refused.is_some_and(|refused| refused.message.contains("entity")),
         "{refused:?}"
     );
     let described = json::described(&read.types).expect("described");

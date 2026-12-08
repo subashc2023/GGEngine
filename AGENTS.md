@@ -13,6 +13,7 @@ adding or removing a dependency.
 ```text
 crates/
   gg-core/        math, logging, profiling, errors, base64
+  gg-diag/        diagnostics' codes, declared in each crate's codes.rs, and what one is about
   gg-gpu/         Vulkan through ash, and the render graph: the only crate that touches Vulkan
   gg-renderer/    passes and materials; gets plain render data, never the scene
   gg-engine/      what games use: main loop, window, input, scene, assets, hot reload, tool API;
@@ -33,10 +34,10 @@ tools/            gg/ (`cargo gg`), cook/ (the cooker of games' packages), art/ 
 docs/             PLAN.md (roadmap), DEFECTS.md (known defects), LUAU.md (the Luau API)
 ```
 
-Dependencies point down: apps → gg-engine → gg-renderer → gg-gpu → gg-core, and any crate may use
-gg-core. `cargo deny check bans` ([deny.toml](deny.toml)) catches skip-level edges and a crate using
-a library another crate owns (`ash`, `winit`, `rapier2d`…). It can't catch every layering rule in
-ARCHITECTURE.md: check the rest yourself.
+Dependencies point down: apps → gg-engine → gg-renderer → gg-gpu → gg-core → gg-diag, and any
+crate may use gg-core and gg-diag. `cargo deny check bans` ([deny.toml](deny.toml)) catches
+skip-level edges and a crate using a library another crate owns (`ash`, `winit`, `rapier2d`…). It
+can't catch every layering rule in ARCHITECTURE.md: check the rest yourself.
 
 ## Where to look
 

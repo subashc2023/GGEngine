@@ -6,6 +6,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The codes and `About` that errors carry.
+gg-diag.workspace = true
 glam.workspace = true
 libm.workspace = true
 nu-ansi-term.workspace = true

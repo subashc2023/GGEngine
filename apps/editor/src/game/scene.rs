@@ -332,7 +332,7 @@ impl Game {
     /// Shows `failure`, a refusal of the File menu's request, in a message titled `title`,
     /// cancelling what was to follow it.
     fn refused(&mut self, title: String, failure: Failure) {
-        let Failure { code, message } = failure;
+        let Failure { code, message, .. } = failure;
         self.message = Some(Message {
             title,
             text: format!("[{code}] {message}"),

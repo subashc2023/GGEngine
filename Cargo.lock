@@ -1199,6 +1199,7 @@ name = "gg-api"
 version = "0.1.0"
 dependencies = [
  "getrandom 0.4.3",
+ "gg-diag",
  "gg-sha256",
  "libm",
  "ron",
@@ -1227,6 +1228,7 @@ dependencies = [
 name = "gg-core"
 version = "0.1.0"
 dependencies = [
+ "gg-diag",
  "glam 0.34.1",
  "libc",
  "libm",
@@ -1236,6 +1238,14 @@ dependencies = [
  "tracy-client",
  "tracy-client-sys",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "gg-diag"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1339,6 +1349,7 @@ version = "0.1.0"
 dependencies = [
  "getrandom 0.4.3",
  "gg-core",
+ "gg-diag",
  "gg-sha256",
  "tracing",
 ]

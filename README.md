@@ -89,10 +89,10 @@ skills, once you trust the project in it. Elsewhere, register the same command, 
 ## Layout
 
 ```text
-crates/   gg-core (math, logging, profiling), gg-gpu (Vulkan, render graph),
-          gg-renderer (passes, materials), gg-ui (the language of games' UIs),
-          gg-engine (what games use), gg-macros (derives), gg-msdf (glyphs' distance fields),
-          gg-api (the tool API's protocol),
+crates/   gg-core (math, logging, profiling), gg-diag (diagnostics' codes),
+          gg-gpu (Vulkan, render graph), gg-renderer (passes, materials),
+          gg-ui (the language of games' UIs), gg-engine (what games use), gg-macros (derives),
+          gg-msdf (glyphs' distance fields), gg-api (the tool API's protocol),
           gg-sha256 (SHA-256 and HMAC), gg-relay (the relay sessions meet through)
 apps/     sandbox, editor, player, relay
 games/    the engine's demos: shards (2D, networked), showcase (a scene per feature), and six

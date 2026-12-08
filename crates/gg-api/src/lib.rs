@@ -14,7 +14,10 @@
 //!
 //! - A request is `{"id":1,"method":"step","params":{"ticks":2}}`. `params` is left out for none.
 //! - Its answer is `{"id":1,"result":...}` or `{"id":1,"error":{"code":...,"message":...}}`
-//!   ([`Failure`]). Codes are stable dotted names, such as `ecs.no_entity`.
+//!   ([`Failure`]). Codes are stable dotted names, such as `ecs.no_entity`. An error that knows
+//!   what it's about adds `"about":{...}` ([`About`]), such as `{"entity":"5f3a9c0e12b47d68"}`.
+//! - Every other failure an answer or the session file holds is a [`Failure`] too: `types`'
+//!   `refused`, `assets`' `problem`, `apply`'s `not_kept` and the session file's `cold`.
 //! - The first two requests are `hello` and `prove`, a mutual challenge ([Hello](#hello)).
 //! - The session file and `prove`'s answer name the protocol's revision, [`PROTOCOL`].
 //! - A request given a `key` ([`Request::key`]) is done once. Sent again with that key, as after
@@ -525,6 +528,7 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 
 pub use fetch::Fetch;
+pub use gg_diag::About;
 pub use look::Look;
 pub use project::{Project, UNBUILT};
 pub use sheet::Sheet;
@@ -699,7 +703,7 @@ pub fn method(name: &str) -> Option<&'static Method> {
 ///
 /// A field added to an answer or the session file needs no bump: readers ignore fields they don't
 /// know, and take a missing field's default.
-pub const PROTOCOL: u32 = 5;
+pub const PROTOCOL: u32 = 6;
 
 /// A running game's session file: where it serves the API.
 ///
@@ -756,9 +760,10 @@ pub struct Session {
     /// Why a game that names that function can't restart in place, if it can't, as for a rollback
     /// peer.
     ///
-    /// `gg run` tells it as it rebuilds instead. `None` from an engine older than this field.
+    /// It's the refusal a `patch` with `restart` answers, `api.restart`, saying why. `gg run` tells
+    /// it as it rebuilds instead. `None` from an engine older than this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cold: Option<String>,
+    pub cold: Option<Failure>,
 }
 
 impl Session {
@@ -892,21 +897,44 @@ pub fn read_line(reader: &mut impl BufRead) -> io::Result<Option<String>> {
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
-/// An error as the API gives it: a stable code, a dotted name such as `ecs.no_entity`, and a
-/// message saying what happened, naming what it's about.
+/// An error as the API gives it: a stable code, a dotted name such as `ecs.no_entity`, a message
+/// saying what happened, naming what it's about, and what it's about as data, where that's known.
+///
+/// Its JSON is `{"code":...,"message":...,"about":{...}}`, `about` left out when nothing is known.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Failure {
     pub code: String,
     pub message: String,
+    /// What the failure concerns: an entity, an asset, a file's line, a component's field.
+    ///
+    /// `None` when nothing is known, and from an engine older than this field.
+    #[serde(default, skip_serializing_if = "unknown")]
+    pub about: Option<Box<About>>,
 }
 
 impl Failure {
+    /// A failure of `code` that says `message`, about nothing known.
+    ///
+    /// `code` is a code's text, or a [`gg_diag::Code`].
     pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
             code: code.into(),
             message: message.into(),
+            about: None,
         }
     }
+
+    /// With what the failure is about, in place of what it was about. An empty `about` clears it.
+    #[must_use]
+    pub fn with_about(mut self, about: About) -> Self {
+        self.about = (!about.is_empty()).then(|| Box::new(about));
+        self
+    }
+}
+
+/// Whether `about` says nothing, so that a failure's JSON leaves it out.
+fn unknown(about: &Option<Box<About>>) -> bool {
+    about.as_deref().is_none_or(About::is_empty)
 }
 
 impl fmt::Display for Failure {
@@ -2735,15 +2763,15 @@ pub struct Types {
 
 /// A component type: its name, as its description has it, and its default.
 ///
-/// The default is the value an `add` without a value gives it. Else `refused` says why there's
-/// none, as when it holds an entity, because an entity has no default.
+/// The default is the value an `add` without a value gives it. Else `refused` is the failure of
+/// making one, as when it holds an entity, because an entity has no default.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ComponentInfo {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub refused: Option<String>,
+    pub refused: Option<Failure>,
 }
 
 /// A named type as reflection describes it: `{"name":"Spin","doc":...,"shape":{"struct":
@@ -4838,6 +4866,30 @@ mod tests {
         let written = serde_json::to_value(&model).unwrap();
         assert_eq!(written["kind"], "model");
         assert_eq!(written.get("problem"), None, "none to write");
+    }
+
+    /// A failure's `about` is in its JSON only when something is known, and reads back.
+    #[test]
+    fn a_failure_says_what_it_s_about_only_when_known() {
+        let plain = Failure::new("ecs.no_component", "no `Spin`");
+        let json = r#"{"code":"ecs.no_component","message":"no `Spin`"}"#;
+        assert_eq!(serde_json::to_string(&plain).unwrap(), json);
+        let empty = Failure {
+            about: Some(Box::default()),
+            ..plain.clone()
+        };
+        assert_eq!(serde_json::to_string(&empty).unwrap(), json);
+        assert_eq!(plain.clone().with_about(About::default()), plain);
+        let about = About::default()
+            .entity(0x5f3a_9c0e_12b4_7d68)
+            .component("Spin")
+            .field("speed");
+        let failure = plain.with_about(about);
+        let line = answer_line(7, Err(&failure));
+        let expected = r#"{"id":7,"error":{"code":"ecs.no_component","message":"no `Spin`","about":{"entity":"5f3a9c0e12b47d68","component":"Spin","field":"speed"}}}"#;
+        assert_eq!(line, format!("{expected}\n"));
+        let answer: Answer = serde_json::from_str(expected).unwrap();
+        assert_eq!(answer.error, Some(failure));
     }
 
     #[test]

@@ -1,0 +1,20 @@
+gg_diag::codes! {
+    /// The relay listens at its address, with its limits; or, as an error, it can't, and ends.
+    RELAY_START = "relay.start";
+    /// The relay listens on IPv4 only, because IPv6 can't be bound.
+    RELAY_IPV6 = "relay.ipv6";
+    /// The relay can't accept a connection, or start its thread.
+    RELAY_ACCEPT = "relay.accept";
+    /// The relay refused a connection, or closed one that sent no line it takes.
+    RELAY_REFUSED = "relay.refused";
+    /// The OS gave the relay no random numbers for a lease, a ticket or a pair's tokens.
+    RELAY_RANDOM = "relay.random";
+    /// The relay paired a host and a joiner, and carries their bytes.
+    RELAY_PAIRED = "relay.paired";
+    /// The relay holds back an end's stream, or drops its datagrams, past its rate.
+    RELAY_LIMITED = "relay.limited";
+    /// A pair ended, with what the relay carried for each end.
+    RELAY_ENDED = "relay.ended";
+    /// The relay can't read a datagram.
+    RELAY_DATAGRAMS = "relay.datagrams";
+}

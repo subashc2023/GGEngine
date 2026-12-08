@@ -54,7 +54,8 @@ use gg_core::{Error, Result};
 use gg_renderer::MAX_PICKS;
 use tracing::{info, warn};
 
-use super::{ViewMode, json};
+use super::ViewMode;
+use super::json::{self, failure};
 use crate::ecs::Operation;
 use crate::edits::{Done, Edit};
 use crate::layer::Stack;
@@ -341,7 +342,7 @@ impl Api {
             project: project.map(Path::to_owned),
             protocol: Some(gg_api::PROTOCOL),
             hot,
-            cold: cold.map(str::to_owned),
+            cold: cold.map(no_restart),
         };
         let welcome = Welcome {
             app: session.app.clone(),
@@ -1288,9 +1289,8 @@ impl Api {
         path: PathBuf,
         reply: Reply,
     ) {
-        if let Some(why) = self.restart_refusal(stack) {
-            let message = format!("the game can't restart in place: {why}");
-            reply.send(Err(Failure::new("api.restart", message)));
+        if let Some(refused) = self.restart_refusal(stack) {
+            reply.send(Err(refused));
             return;
         }
         if let Some(failure) = unticked(cx, stepper) {
@@ -1324,20 +1324,20 @@ impl Api {
         self.restart_reply = Some(reply);
     }
 
-    /// Why the run can't restart in place, if it can't.
+    /// The refusal of a restart in place, `api.restart`, if the run can't restart in place.
     ///
     /// - It doesn't name its app's function.
     /// - Its flags have it recorded, sync-tested, embedded, a rollback peer, a server or a client,
-    ///   as the session file says ([`gg_api::Session::hot`]).
+    ///   as the session file says ([`gg_api::Session::cold`]).
     /// - It's recorded or networked so otherwise, like a session a layer started
     ///   ([`Stack::restart_refusal`]).
-    fn restart_refusal(&self, stack: &Stack) -> Option<String> {
+    fn restart_refusal(&self, stack: &Stack) -> Option<Failure> {
         if !self.written.hot {
             Some(self.written.cold.clone().unwrap_or_else(|| {
-                "it doesn't name the function that builds its app (`App::hot`)".to_owned()
+                no_restart("it doesn't name the function that builds its app (`App::hot`)")
             }))
         } else {
-            stack.restart_refusal().map(str::to_owned)
+            stack.restart_refusal().map(no_restart)
         }
     }
 
@@ -1822,9 +1822,10 @@ fn taken(
     }
 }
 
-/// `error` as the API answers it.
-fn failure(error: &Error) -> Failure {
-    Failure::new(error.code(), format!("{error:#}"))
+/// The refusal of a restart in place, `api.restart`, saying `why` the run can't.
+fn no_restart(why: &str) -> Failure {
+    let message = format!("the game can't restart in place: {why}");
+    Failure::new("api.restart", message)
 }
 
 #[cfg(test)]

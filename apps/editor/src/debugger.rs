@@ -113,7 +113,7 @@ impl Debugger {
                     self.refused = None;
                     self.seen = Some(seen);
                 }
-                Err(Failure { code, message }) => {
+                Err(Failure { code, message, .. }) => {
                     let broke = matches!(code.as_str(), "api.closed" | "api.timeout");
                     self.refused = Some(format!("[{code}] {message}"));
                     if broke {

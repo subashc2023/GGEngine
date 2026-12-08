@@ -9,6 +9,8 @@ publish.workspace = true
 # The nonces and proofs of `hello`'s challenge: the OS's secure randomness, and HMAC-SHA-256.
 getrandom.workspace = true
 gg-sha256.workspace = true
+# The `About` a failure carries.
+gg-diag.workspace = true
 # Looks' trigonometry, the same bits on every platform, as the workspace's clippy.toml asks.
 libm.workspace = true
 # Reads projects' manifests and assets' ID files.

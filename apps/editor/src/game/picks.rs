@@ -88,7 +88,7 @@ impl Game {
                     }
                     self.answered.push((ticket, found));
                 }
-                Err(Failure { code, message }) => {
+                Err(Failure { code, message, .. }) => {
                     if self.view.asked == Some(ticket) {
                         self.view.asked = None;
                     }
@@ -275,7 +275,7 @@ impl Game {
         };
         let answers: Vec<_> = talker.pixels_read.try_iter().collect();
         for (ticket, answer) in answers {
-            if let Err(Failure { code, message }) = &answer {
+            if let Err(Failure { code, message, .. }) = &answer {
                 self.log(Level::Error, format!("`pixel`: [{code}] {message}"));
             }
             if let Some(pixel_reading) = self

@@ -1662,12 +1662,9 @@ fn act(diff: Diff, games: &[Process], applied: &Hashes, stale: bool, patches: bo
                     Act::Restart(file, why, files, hashes, unreadable)
                 }
                 Some((file, why)) => {
-                    let cold = sessions.iter().find_map(|session| session.cold.as_deref());
+                    let cold = sessions.iter().find_map(|session| session.cold.as_ref());
                     match cold {
-                        Some(cold) => {
-                            let why = format!("{why}, and the game can't restart in place: {cold}");
-                            Act::Rebuild(file, why)
-                        }
+                        Some(cold) => Act::Rebuild(file, format!("{why}, and {}", cold.message)),
                         None => Act::Rebuild(file, why),
                     }
                 }
@@ -4008,7 +4005,10 @@ mod tests {
         both[1].session = Some(&patchable);
         assert_eq!(act(restart(), &both, &built, false, true), rebuild);
         let rollback = Session {
-            cold: Some("its peers roll back".to_owned()),
+            cold: Some(Failure::new(
+                "api.restart",
+                "the game can't restart in place: its peers roll back",
+            )),
             ..session(26064)
         };
         let rolling = [

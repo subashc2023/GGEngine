@@ -742,10 +742,7 @@ fn hello(
     let grant = match grant.map(Grant::parse) {
         None => Grant::all(),
         Some(Ok(grant)) => grant,
-        Some(Err(error)) => {
-            let failure = Failure::new(error.code(), format!("{error:#}"));
-            return refuse(reader, hello.id, failure);
-        }
+        Some(Err(error)) => return refuse(reader, hello.id, failure(&error)),
     };
     let challenge = match Challenge::new(token, &nonce) {
         Ok(challenge) => challenge,

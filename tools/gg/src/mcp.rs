@@ -1390,7 +1390,7 @@ fn call_tool(pick: &Pick, params: &Value) -> Result<Value, String> {
             json!({"content": content, "isError": false})
         }
         Err(failure) => {
-            let error = json!({"error": {"code": failure.code, "message": failure.message}});
+            let error = json!({"error": failure});
             json!({"content": [text(error.to_string())], "isError": true})
         }
     };

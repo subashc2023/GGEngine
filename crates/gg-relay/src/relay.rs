@@ -27,7 +27,7 @@ use tracing::{debug, info, warn};
 
 use super::{
     ANSWER, BIND, BOUND, DATAGRAM, ENDS, IDLE, KEEP, KEPT, Lease, Limits, MAX_DATAGRAM, MOST_KEPT,
-    PROOF, PROVE, Proof, Rate, Room, SILENT, TAKE, Ticket, Token, VERSION, answer, random,
+    PROOF, PROVE, Proof, Rate, Room, SILENT, TAKE, Ticket, Token, VERSION, answer, codes, random,
     read_line, write_line,
 };
 
@@ -520,7 +520,7 @@ pub(crate) fn serve_within(address: &str, limits: Limits, times: Times) -> io::R
         datagram_bytes,
     } = limits;
     info!(
-        code = "relay.start",
+        code = codes::RELAY_START.as_str(),
         address = %at,
         most,
         per_address,
@@ -645,7 +645,7 @@ fn families(at: &[SocketAddr]) -> io::Result<Vec<(TcpListener, UdpSocket)>> {
         Err(error) if error.kind() == ErrorKind::AddrInUse => return Err(error),
         Err(error) => {
             warn!(
-                code = "relay.ipv6",
+                code = codes::RELAY_IPV6.as_str(),
                 "Listening on IPv4 only, because IPv6 can't be bound: {error}"
             );
             return both(&[v4]).map(|bound| vec![bound]);
@@ -709,7 +709,10 @@ fn accept(listener: TcpListener, shared: &Arc<Shared>, close: &SyncSender<TcpStr
         let mut stream = match stream {
             Ok(stream) => stream,
             Err(error) => {
-                warn!(code = "relay.accept", "Can't accept a connection: {error}");
+                warn!(
+                    code = codes::RELAY_ACCEPT.as_str(),
+                    "Can't accept a connection: {error}"
+                );
                 // For errors such as running out of files, which would come again at once.
                 thread::sleep(Duration::from_millis(100));
                 continue;
@@ -732,7 +735,7 @@ fn accept(listener: TcpListener, shared: &Arc<Shared>, close: &SyncSender<TcpStr
                     && let Some(unlogged) = shared.refusal()
                 {
                     warn!(
-                        code = "relay.refused",
+                        code = codes::RELAY_REFUSED.as_str(),
                         most,
                         unlogged,
                         "Refusing connections: the relay holds the most it holds, {most}, as \
@@ -743,7 +746,7 @@ fn accept(listener: TcpListener, shared: &Arc<Shared>, close: &SyncSender<TcpStr
             } else if from_address >= per_address {
                 // Logged without the address, because the relay logs no addresses.
                 debug!(
-                    code = "relay.refused",
+                    code = codes::RELAY_REFUSED.as_str(),
                     per_address, "Refused a connection: its address holds the most it may"
                 );
                 Err(format!(
@@ -781,7 +784,7 @@ fn accept(listener: TcpListener, shared: &Arc<Shared>, close: &SyncSender<TcpStr
             .spawn(move || serve_connection(stream, open));
         if let Err(error) = spawned {
             warn!(
-                code = "relay.accept",
+                code = codes::RELAY_ACCEPT.as_str(),
                 "Can't start a connection's thread: {error}"
             );
         }
@@ -830,7 +833,7 @@ fn serve_connection(mut stream: TcpStream, open: Open) {
         Ok(line) => line,
         Err(error) => {
             debug!(
-                code = "relay.refused",
+                code = codes::RELAY_REFUSED.as_str(),
                 "Closed a connection without a first line: {error}"
             );
             return;
@@ -849,7 +852,7 @@ fn serve_connection(mut stream: TcpStream, open: Open) {
             );
         } else {
             debug!(
-                code = "relay.refused",
+                code = codes::RELAY_REFUSED.as_str(),
                 "Closed a connection whose first line isn't one"
             );
         }
@@ -889,10 +892,13 @@ fn serve_connection(mut stream: TcpStream, open: Open) {
 fn refuse(stream: &mut TcpStream, shared: &Shared, why: &str) {
     match shared.refusal() {
         Some(unlogged) => info!(
-            code = "relay.refused",
+            code = codes::RELAY_REFUSED.as_str(),
             unlogged, "Refused a connection: {why}"
         ),
-        None => debug!(code = "relay.refused", "Refused a connection: {why}"),
+        None => debug!(
+            code = codes::RELAY_REFUSED.as_str(),
+            "Refused a connection: {why}"
+        ),
     }
     if write_line(stream, &format!("refused {why}")).is_ok() {
         let _ = stream.shutdown(Shutdown::Write);
@@ -916,7 +922,10 @@ fn host(mut stream: TcpStream, open: &Open, room: Room, lease: Option<Lease>) {
     let new = match random() {
         Ok(bytes) => Lease(bytes),
         Err(error) => {
-            warn!(code = "relay.random", "Can't make a room's lease: {error}");
+            warn!(
+                code = codes::RELAY_RANDOM.as_str(),
+                "Can't make a room's lease: {error}"
+            );
             return refuse(&mut stream, shared, "the relay has no random numbers");
         }
     };
@@ -1024,7 +1033,7 @@ fn join(mut stream: TcpStream, open: Open, room: Room) {
         Ok(ticket) => ticket,
         Err(error) => {
             warn!(
-                code = "relay.random",
+                code = codes::RELAY_RANDOM.as_str(),
                 "Can't make a joiner's ticket: {error}"
             );
             return refuse(&mut stream, &open.shared, "the relay has no random numbers");
@@ -1092,7 +1101,10 @@ fn take(mut stream: TcpStream, open: Open, ticket: &Ticket) {
     let tokens = match random().and_then(|joiner| Ok([Token(joiner), Token(random()?)])) {
         Ok(tokens) => tokens,
         Err(error) => {
-            warn!(code = "relay.random", "Can't make a pair's tokens: {error}");
+            warn!(
+                code = codes::RELAY_RANDOM.as_str(),
+                "Can't make a pair's tokens: {error}"
+            );
             return refuse(&mut stream, &open.shared, "the relay has no random numbers");
         }
     };
@@ -1139,7 +1151,7 @@ fn take(mut stream: TcpStream, open: Open, ticket: &Ticket) {
         paired,
     } = waiting;
     info!(
-        code = "relay.paired",
+        code = codes::RELAY_PAIRED.as_str(),
         room = room.short(),
         pair = number,
         "Paired a host and a joiner"
@@ -1185,7 +1197,7 @@ fn copy(mut from: TcpStream, mut to: TcpStream, open: &Open, number: u64, side: 
                 if !wait.is_zero() {
                     if held.is_zero() {
                         info!(
-                            code = "relay.limited",
+                            code = codes::RELAY_LIMITED.as_str(),
                             pair = number,
                             end = ENDS[side],
                             limit = "stream",
@@ -1238,7 +1250,7 @@ fn end(shared: &Shared, number: u64, side: usize, bytes: u64, held: Duration) {
     }
     drop(state);
     info!(
-        code = "relay.ended",
+        code = codes::RELAY_ENDED.as_str(),
         room = pair.room.short(),
         pair = number,
         joiner_bytes = pair.bytes[0],
@@ -1287,7 +1299,10 @@ fn forward(udp: &UdpSocket, datagrams: &Datagrams, shared: &Shared) {
             // gone.
             Err(error) if error.kind() == ErrorKind::ConnectionReset => continue,
             Err(error) => {
-                warn!(code = "relay.datagrams", "Can't read a datagram: {error}");
+                warn!(
+                    code = codes::RELAY_DATAGRAMS.as_str(),
+                    "Can't read a datagram: {error}"
+                );
                 thread::sleep(WAKE);
                 continue;
             }
@@ -1339,7 +1354,7 @@ fn forward(udp: &UdpSocket, datagrams: &Datagrams, shared: &Shared) {
         };
         if let Some((number, side, limit)) = limited {
             info!(
-                code = "relay.limited",
+                code = codes::RELAY_LIMITED.as_str(),
                 pair = number,
                 end = ENDS[side],
                 limit,

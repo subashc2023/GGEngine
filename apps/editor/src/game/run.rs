@@ -359,7 +359,7 @@ impl Game {
                     }
                     // An older game doesn't know `images` and refuses it.
                     if method == "images" {
-                        let Failure { code, message } = &failure;
+                        let Failure { code, message, .. } = &failure;
                         self.view.toolbar.images_refused = Some(format!("[{code}] {message}"));
                     }
                     // The File menu goes on from these codes, so they aren't refusals to show.
@@ -370,7 +370,7 @@ impl Game {
                     } else {
                         Level::Error
                     };
-                    let Failure { code, message } = &failure;
+                    let Failure { code, message, .. } = &failure;
                     self.log(level, format!("`{method}`: [{code}] {message}"));
                     // A connection that didn't open, broke or gave up on an answer takes no more
                     // requests.

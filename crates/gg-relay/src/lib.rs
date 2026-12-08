@@ -65,6 +65,8 @@
 //!
 //! Both ends read lines a byte at a time, so that no byte after `paired` is lost in a buffer.
 
+/// The codes of the relay's log events.
+pub mod codes;
 mod relay;
 
 use std::ffi::OsString;
@@ -720,7 +722,10 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(error) => {
-            tracing::error!(code = "relay.start", "Can't relay at {listen}: {error}");
+            tracing::error!(
+                code = codes::RELAY_START.as_str(),
+                "Can't relay at {listen}: {error}"
+            );
             ExitCode::FAILURE
         }
     }

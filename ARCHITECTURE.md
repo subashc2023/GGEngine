@@ -82,8 +82,14 @@ sandbox  editor   player       apps/: executables          gg  tools/: tools
           gg-gpu
             |
          gg-core               every crate may use gg-core
+            |
+         gg-diag               and gg-diag
 ```
 
+- **`gg-diag`:** diagnostics' codes and what a diagnostic is about ([Diagnostics](#diagnostics)).
+  - It's a crate of its own because `gg-api`, which doesn't use `gg-core`, declares codes too and
+    carries `About` on the wire.
+  - It uses no `gg-*` crate.
 - **`gg-core`:** math, logging, profiling, error types and base64.
 - **`gg-gpu`:** safe types over `ash`, including the render graph.
   - Safe code can't break the CPU side. Each type checks that its inputs came from its own device.
@@ -113,7 +119,8 @@ sandbox  editor   player       apps/: executables          gg  tools/: tools
     engine.
 - **`gg-api`:** the [tool API](#agents-and-tools)'s protocol and client, and the text of projects'
   manifests and assets' ID files ([Project state](#project-state)).
-  - Of the `gg-*` crates, `gg-api` uses only `gg-sha256`. So tools build without the engine.
+  - Of the `gg-*` crates, `gg-api` uses only `gg-diag` and `gg-sha256`. So tools build without
+    the engine.
   - `gg-engine`'s code uses `gg-api` only in development builds. So only development builds read a
     manifest or an ID file. Shipping builds start from cooked data.
   - `gg-engine`'s build script uses `gg-api` in every build, to check Luau's C++ flags and that
@@ -126,8 +133,8 @@ sandbox  editor   player       apps/: executables          gg  tools/: tools
   ([Networking](#networking)).
   - It holds both ends of the relay's protocol, and the relay that the `relay` app runs.
   - It has a systemd unit for a server ([gg-relay.service](apps/relay/gg-relay.service)).
-  - Of the `gg-*` crates, it uses only `gg-core` and `gg-sha256`. So a relay runs on a server
-    without Vulkan, sound or input libraries.
+  - Of the `gg-*` crates, it uses only `gg-core`, `gg-diag` and `gg-sha256`. So a relay runs on a
+    server without Vulkan, sound or input libraries.
 - **`sandbox`:** the engine's development app and benchmark: 100,000 sprites and a scene file.
 - **`editor`:** one more client of the tool API, through `gg-api`, with no world of its own.
   - The editor runs the project's game like an agent does, wherever the project is.
@@ -159,7 +166,8 @@ Shards. The showcase has a scene for each feature and grows with the engine.
 1. **Dependencies point down only.** Each crate depends on the crate below it, even before it uses
    it. So reaching up closes a cycle, which Cargo rejects.
    - Cargo allows cycles through dev-dependencies. Don't reach up through them.
-2. **`gg-core` is the leaf:** no `gg-*` dependencies, and nothing GPU- or window-specific.
+2. **`gg-diag` and `gg-core` are the base:** `gg-diag` has no `gg-*` dependencies, and `gg-core`
+   only `gg-diag`. Neither has anything GPU- or window-specific.
 3. **`gg-gpu` owns Vulkan** and knows nothing of meshes, materials or scenes.
    - This keeps the unsafe surface small and reviewable.
    - It also lets rendering techniques change quickly on safe types.
@@ -174,13 +182,14 @@ Shards. The showcase has a scene for each feature and grows with the engine.
 Checks enforce some rules, and review checks the rest:
 
 - Cargo's cycle check enforces rule 1.
-- Cargo's cycle check enforces rule 2, except for `gg-macros`, `gg-api` and `gg-sha256`, which
-  don't depend on `gg-core`.
+- Cargo's cycle check enforces rule 2, except for the crates that don't depend on a base crate:
+  `gg-macros`, `gg-api` and `gg-sha256` for `gg-core`, and `gg-macros` and `gg-sha256` for
+  `gg-diag`.
 - Cargo's cycle check doesn't see skip-level edges, such as `gg-engine` → `gg-gpu`.
 - [deny.toml](deny.toml) bans skip-level edges, `gg-macros` outside `gg-engine`, and a library's
   use outside the crate that owns it.
-- Review checks rule 4, that `gg-core` doesn't use `gg-api` or `gg-sha256`, and how a crate uses
-  its dependencies.
+- Review checks rule 4, that the base crates don't use those crates, and how a crate uses its
+  dependencies.
 
 ### Builds
 
@@ -1683,6 +1692,27 @@ Diagnostics are data, so agents and tools can act on them as reliably as people 
   - A layer that can't load returns the error from `Layer::load`. That ends the run before any layer
     attaches.
   - A panic logs `log.panic` before the process ends.
+- **Codes are declared once**, by the crate that emits them, in its `codes.rs` ([gg-diag's
+  root](crates/gg-diag/src/lib.rs)).
+  - gg-diag's `codes!` makes a constant for each code, whose one doc line says what it means. It
+    makes `ALL` too: each code with its meaning.
+  - A code is `area.name`, each part snake_case. Its constant is the code in upper case with `_`
+    for `.`, as `RELAY_START` is `relay.start`'s. The build refuses any other, so a code read in a
+    log finds its constant.
+  - gg-diag's registry test compiles every crate's `codes.rs`. It refuses a code two crates
+    declare, and a `codes.rs` it doesn't include. Another crate emits a code by its declarer's
+    constant.
+  - A log event gives its code as text (`code = codes::RELAY_START.as_str()`), which the log's
+    readers match.
+  - gg-relay declares its codes so. The other crates still write their codes' text, which gg-core's
+    `Error` takes until each crate declares its own.
+- **What a diagnostic is about is data**, gg-diag's `About`: an entity's ID, an asset's ID, a file's
+  path, line and column, and a component and its field, each known or not.
+  - gg-core's `Error` carries one (`Error::with_about`). The message still names the subject, for
+    people.
+  - The tool API answers a failure as gg-api's `Failure`: its code, its message, and its `about`,
+    left out of the JSON while nothing is known. Every failure an answer or the session file holds
+    is one: an error, `types`' `refused`, `assets`' `problem`, `apply`'s `not_kept` and `cold`.
 - **Panics in shipped builds.** `log.panic` holds the backtrace, at any `RUST_BACKTRACE` setting.
   - `log.panic` also holds its `frames`, each a module and offset, such as `Shards.exe+0x12a4f0`
     ([frames.rs](crates/gg-core/src/log/frames.rs)).

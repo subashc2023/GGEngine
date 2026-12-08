@@ -70,9 +70,11 @@ Option for every command but `new`:
   --project <PATH>     Work in this project, by its directory or its `project.ron`
 
 Each result is a line of JSON on stdout; an error, {\"error\":{\"code\":...,\"message\":...}} on stderr,
-and a warning, {\"warning\":{\"code\":...,\"message\":...,\"path\":...}}, as `gg.protocol` where a
-game speaks another revision of the tool API than gg, naming its session file. Exits 0 on success;
-1 on an error, a check that failed or a run that didn't end cleanly; 2 on bad arguments.
+with \"about\":{...} where what it's about is known: its `entity`, `asset`, `path`, `line`,
+`column`, `component` and `field`. A warning, {\"warning\":{\"code\":...,\"message\":...,\"path\":...}},
+goes to stderr too, as `gg.protocol` where a game speaks another revision of the tool API than gg,
+naming its session file. Exits 0 on success; 1 on an error, a check that failed or a run that
+didn't end cleanly; 2 on bad arguments.
 ";
 
 /// A command's help.
@@ -1556,7 +1558,7 @@ fn print(line: &str) {
 }
 
 fn report(failure: &Failure) {
-    let error = json!({"error": {"code": failure.code, "message": failure.message}});
+    let error = json!({"error": failure});
     let _ = writeln!(std::io::stderr().lock(), "{error}");
 }
 
