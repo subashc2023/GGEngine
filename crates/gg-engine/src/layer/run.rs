@@ -208,6 +208,7 @@ impl Context {
             world.register::<crate::Cells>()?;
             world.register::<crate::StreamingSource>()?;
             world.register::<crate::Streamed>()?;
+            world.register::<crate::SoundLoop>()?;
             world.register::<crate::Tint>()?;
             world.register::<crate::Emissive>()?;
             world.register::<crate::Parallax>()?;

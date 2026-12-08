@@ -5,7 +5,10 @@
 //! piece at a time, looping. Ticks queue music and the buses' volumes too, and layers set them.
 //! What plays follows the run: the tool API pauses and stops it. Both mix through volume buses in
 //! kira, whose mixer runs on cpal's audio thread, through an output of the engine's own
-//! ([`output`], and ARCHITECTURE.md's Audio).
+//! ([`output`], and ARCHITECTURE.md's Audio). A [`limiter`] comes last, so a loud moment doesn't
+//! clip.
+//!
+//! An entity's [`SoundLoop`] plays for as long as the entity has it ([`loops`]).
 //!
 //! The engine pans and fades each play itself, each frame ([`Place`]). It doesn't give each place a
 //! kira spatial track, so a sound starts and follows its entity without a track made or dropped.
@@ -20,8 +23,10 @@
 mod decode;
 #[cfg(feature = "dev")]
 mod fit;
+mod limiter;
 #[cfg(feature = "dev")]
 mod lines;
+mod loops;
 mod mono;
 mod muffle;
 mod output;
@@ -37,14 +42,13 @@ mod spectrogram;
 mod synth;
 
 #[cfg(feature = "dev")]
-pub(crate) use decode::Decoded;
-#[cfg(feature = "dev")]
 pub(crate) use decode::MAX_MUSIC;
-pub(crate) use decode::{Encoded, decode, is_sound_file, read_music};
+pub(crate) use decode::{Decoded, Encoded, decode, is_sound_file, read_music};
 #[cfg(feature = "dev")]
 pub use fit::SoundFit;
 #[cfg(feature = "dev")]
 pub use lines::{NoiseBand, PitchLine, PitchPoint, SoundLines, SoundNumber};
+pub use loops::SoundLoop;
 #[cfg(feature = "dev")]
 pub use paint::{SoundBrush, SoundStroke};
 #[cfg(feature = "dev")]
@@ -59,7 +63,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use gg_core::math::libm::log10f;
+use gg_core::math::libm::{log2f, log10f};
 use gg_core::math::{DVec3, Mat4};
 use gg_renderer::{Projection, Viewpoint};
 use kira::backend::Backend;
@@ -78,6 +82,8 @@ use tracing::{debug, warn};
 use crate::{Entity, MAX_TIME_SCALE, World};
 
 use decode::Stream;
+use limiter::Limiter;
+use loops::{Audible, Looping};
 use mono::Mono;
 use muffle::Muffle;
 use output::DeviceOutput;
@@ -136,11 +142,12 @@ pub struct Sound(u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Music(u32);
 
-/// A bus that what plays mixes through, heard at two volumes multiplied, each with its own fade.
+/// A bus that what plays mixes through, heard at two volumes, each with its own fade.
 ///
-/// - The game's: layers set it ([`Context::set_volume`]) and ticks queue it
+/// - The game's, an amplitude: layers set it ([`Context::set_volume`]) and ticks queue it
 ///   ([`World::set_volume`]).
-/// - The player's: their settings set it ([`Context::set_player_settings`]).
+/// - The player's, as loud as their slider looks: their settings set it
+///   ([`Context::set_player_settings`]).
 ///
 /// [`Context::set_volume`]: crate::Context::set_volume
 /// [`Context::set_player_settings`]: crate::Context::set_player_settings
@@ -541,6 +548,10 @@ pub(crate) struct Audio<B: Backend = DeviceOutput> {
     music: Vec<(Box<str>, Encoded)>,
     /// Each with where it plays from and its own volume, so a stop stops them all.
     playing: Vec<(StaticSoundHandle, Spot, Decibels)>,
+    /// The world's loops that play ([`Audio::follow_loops`]).
+    loops: Vec<Looping>,
+    /// Kept for its memory. Empty between frames.
+    audible: Vec<Audible>,
     /// The music the game last asked for.
     now_playing: Option<Wanted>,
     /// The music that plays in place of the game's ([`Audio::set_interlude`]).
@@ -573,6 +584,8 @@ impl<B: Backend> Default for Audio<B> {
             sounds: Vec::new(),
             music: Vec::new(),
             playing: Vec::new(),
+            loops: Vec::new(),
+            audible: Vec::new(),
             now_playing: None,
             interlude: None,
             levels: Levels::default(),
@@ -684,10 +697,13 @@ enum Output<B: Backend> {
 /// pitch times this modulator's value, the world's time scale ([`Audio::follow_scale`]).
 struct Mixer<B: Backend> {
     manager: AudioManager<B>,
-    /// The player's volume of the main bus. The main track never pauses, so an effect on it fades.
-    main: VolumeControlHandle,
+    /// The main bus at the game's volume and the player's. They're effects on the main track, which
+    /// never pauses, because the track's own volume comes after its [`Limiter`].
+    main: [VolumeControlHandle; 2],
     music: Channel,
     sounds: Channel,
+    /// The world's loops, on the sounds' bus ([`loops`]). Apart, so sounds never fill their room.
+    loops: TrackHandle,
     interface: Channel,
     scale: TweenerHandle,
     /// How muffled the music's and the sounds' channels are ([`Muffle`]).
@@ -739,11 +755,14 @@ impl<B: Backend> Mixer<B> {
     where
         B::Settings: Default,
     {
-        let [game, player] = [levels.game, levels.player].map(|volumes| volumes.map(decibels));
-        let mut main_track = MainTrackBuilder::new().volume(game[Bus::Main as usize]);
-        let main = main_track.add_effect(VolumeControlBuilder::new(player[Bus::Main as usize]));
+        let (game, player) = (levels.game.map(decibels), levels.player.map(slid));
+        let mut main_track = MainTrackBuilder::new();
+        let main = [game, player].map(|volumes| {
+            main_track.add_effect(VolumeControlBuilder::new(volumes[Bus::Main as usize]))
+        });
         let mono = Arc::new(AtomicBool::new(levels.mono));
         main_track.add_built_effect(Box::new(Mono::new(mono.clone())));
+        main_track.add_built_effect(Box::new(Limiter::new()));
         let mut manager = AudioManager::<B>::new(AudioManagerSettings {
             main_track_builder: main_track,
             backend_settings: settings,
@@ -773,13 +792,16 @@ impl<B: Backend> Mixer<B> {
             }
         };
         let music = channel(Bus::Music, true);
-        let sounds = channel(Bus::Sounds, true);
+        let mut sounds = channel(Bus::Sounds, true);
         let interface = channel(Bus::Interface, false);
+        let loops = TrackBuilder::new().sound_capacity(loops::ROOM);
+        let loops = sounds.game.add_sub_track(loops);
         Ok(Self {
             manager,
             main,
             music,
             sounds,
+            loops: loops.expect("the one track it takes"),
             interface,
             scale,
             muffled,
@@ -836,13 +858,17 @@ impl Audio {
 
     /// Pans and fades the sounds playing from a place, as the frame being handed off hears them.
     ///
-    /// The frame is seen from `viewpoint`, at `size` pixels. Follows entities in `world`. Forgets
-    /// sounds that ended.
+    /// The frame is seen from `viewpoint`, at `size` pixels. Follows entities in `world`, and
+    /// starts and ends their loops. Forgets sounds that ended.
     ///
     /// Warns `audio.music_failed` for music decoding errors, which stop the music. Allocates
-    /// nothing unless something went wrong.
+    /// nothing unless a loop starts or something went wrong.
     pub(crate) fn hear_from(&mut self, viewpoint: &Viewpoint, size: [u32; 2], world: &World) {
         self.follow_scale(world);
+        if let Some(listener) = Listener::new(viewpoint, size) {
+            self.listener = Some(listener);
+        }
+        self.follow_loops(world);
         let Output::Open(mixer) = &mut self.output else {
             return;
         };
@@ -858,9 +884,6 @@ impl Audio {
                     "Music {name:?} failed as it played: {error}; it stops"
                 );
             }
-        }
-        if let Some(listener) = Listener::new(viewpoint, size) {
-            self.listener = Some(listener);
         }
         let listener = self.listener.as_ref();
         self.playing.retain_mut(|(handle, spot, own)| {
@@ -880,8 +903,8 @@ impl Audio {
 }
 
 impl<B: Backend> Audio<B> {
-    /// Gives `each` where each sound playing from a place in the world is, and its entity if it
-    /// plays from one.
+    /// Gives `each` where each sound and loop playing from a place in the world is, and its entity
+    /// if it plays from one.
     ///
     /// An entity's sound is where the latest tick left the entity while it lives, else where it was
     /// last. Sounds from nowhere are left out.
@@ -894,6 +917,12 @@ impl<B: Backend> Audio<B> {
                 Spot::On(entity, last) => {
                     each(Some(entity), position(world, entity).unwrap_or(last))
                 }
+            }
+        }
+        for looping in &self.loops {
+            let placed = world.get::<crate::Transform>(looping.entity);
+            if let Some(at) = placed.and_then(|_| position(world, looping.entity)) {
+                each(Some(looping.entity), at);
             }
         }
     }
@@ -942,11 +971,13 @@ impl<B: Backend> Audio<B> {
         Music(index)
     }
 
-    /// Replaces what `sound` holds. Later plays take the new data. Those playing play on unchanged.
+    /// Replaces what `sound` holds. Later plays take the new data. Those playing play on unchanged,
+    /// but its loops start again with it.
     #[cfg(feature = "dev")]
     pub(crate) fn replace(&mut self, sound: Sound, data: StaticSoundData, takes: Box<[usize]>) {
         let held = &mut self.sounds[sound.0 as usize];
         (held.data, held.takes, held.next) = (data, takes, 0);
+        self.end_loops(RELOAD_FADE, |looping| looping.sound == sound);
     }
 
     /// Replaces what `music` holds.
@@ -1010,6 +1041,9 @@ impl<B: Backend> Audio<B> {
         let was = mem::replace(&mut self.playback, playback);
         if was == playback {
             return;
+        }
+        if playback == Playback::Stopped {
+            self.end_loops(Duration::ZERO, |_| true);
         }
         let Output::Open(mixer) = &mut self.output else {
             return;
@@ -1188,7 +1222,12 @@ impl<B: Backend> Audio<B> {
     }
 
     /// Ends the world's sounds, over [`QUICKEST`]. Those held end as they're let go, within it.
+    ///
+    /// Loops that play go on until the world they're in goes.
     pub(crate) fn stop_sounds(&mut self) {
+        if self.held {
+            self.end_loops(Duration::ZERO, |_| true);
+        }
         self.playing.retain_mut(|(handle, spot, _)| {
             let interface = matches!(spot, Spot::Interface);
             if !interface {
@@ -1309,26 +1348,30 @@ impl<B: Backend> Audio<B> {
     fn resolve(&mut self, queue: &mut Queue) {
         queue.named_bytes = 0;
         for (name, spot, options) in queue.named.drain(..) {
-            let named = |held: &Held| !held.engines && *held.name == *name;
-            match self.sounds.iter().position(named) {
-                Some(at) => {
-                    let index = u32::try_from(at).expect("fewer than 2³² sounds");
-                    queue.sounds.push((Sound(index), spot, options));
-                }
-                None if unwarned(&mut self.unknown, &name) => {
-                    let games = self.sounds.iter().filter(|held| !held.engines);
-                    let names: Vec<&str> = games.map(|held| &*held.name).collect();
-                    let name = crate::cut(&name, NAME_SHOWN);
-                    warn!(
-                        code = "audio.no_sound",
-                        sound = &*name,
-                        "No sound was added as {name:?}, so it plays nothing: the sounds are \
-                         {names:?}"
-                    );
-                }
-                None => {}
+            if let Some(sound) = self.sound_named(&name) {
+                queue.sounds.push((sound, spot, options));
             }
         }
+    }
+
+    /// The game's sound added as `name`. `None` if there's none, warning `audio.no_sound` the first
+    /// time ([`unwarned`]).
+    fn sound_named(&mut self, name: &str) -> Option<Sound> {
+        let named = |held: &Held| !held.engines && *held.name == *name;
+        if let Some(at) = self.sounds.iter().position(named) {
+            return Some(Sound(u32::try_from(at).expect("fewer than 2³² sounds")));
+        }
+        if unwarned(&mut self.unknown, name) {
+            let games = self.sounds.iter().filter(|held| !held.engines);
+            let names: Vec<&str> = games.map(|held| &*held.name).collect();
+            let name = crate::cut(name, NAME_SHOWN);
+            warn!(
+                code = "audio.no_sound",
+                sound = &*name,
+                "No sound was added as {name:?}, so it plays nothing: the sounds are {names:?}"
+            );
+        }
+        None
     }
 
     /// Starts `sound` from `spot` at `options`' volume and pitch, if the output's open and the run
@@ -1494,7 +1537,8 @@ impl<B: Backend> Audio<B> {
     ///
     /// [`Context::set_volume`]: crate::Context::set_volume
     pub(crate) fn set_volume(&mut self, bus: Bus, volume: f32, fade: Duration) {
-        let Some(volume) = changed(&mut self.levels.game[bus as usize], volume) else {
+        let Some(volume) = changed(&mut self.levels.game[bus as usize], volume).map(decibels)
+        else {
             return;
         };
         let Output::Open(mixer) = &mut self.output else {
@@ -1502,7 +1546,7 @@ impl<B: Backend> Audio<B> {
         };
         let fade = tween(fade);
         match bus {
-            Bus::Main => mixer.manager.main_track().set_volume(volume, fade),
+            Bus::Main => mixer.main[0].set_volume(volume, fade),
             Bus::Music => mixer.music.game.set_volume(volume, fade),
             Bus::Sounds => mixer.sounds.game.set_volume(volume, fade),
             Bus::Interface => mixer.interface.game.set_volume(volume, fade),
@@ -1521,7 +1565,7 @@ impl<B: Backend> Audio<B> {
     ///
     /// [`Context::set_player_volume`]: crate::Context::set_player_volume
     pub(crate) fn set_player_volume(&mut self, bus: Bus, volume: f32, fade: Duration) {
-        let Some(volume) = changed(&mut self.levels.player[bus as usize], volume) else {
+        let Some(volume) = changed(&mut self.levels.player[bus as usize], volume).map(slid) else {
             return;
         };
         let Output::Open(mixer) = &mut self.output else {
@@ -1529,7 +1573,7 @@ impl<B: Backend> Audio<B> {
         };
         let fade = tween(fade);
         match bus {
-            Bus::Main => mixer.main.set_volume(volume, fade),
+            Bus::Main => mixer.main[1].set_volume(volume, fade),
             Bus::Music => mixer.music.player.set_volume(volume, fade),
             Bus::Sounds => mixer.sounds.player.set_volume(volume, fade),
             Bus::Interface => mixer.interface.player.set_volume(volume, fade),
@@ -1603,6 +1647,8 @@ impl<B: Backend> Audio<B> {
                 let mut mixer = Box::new(mixer);
                 mixer.settle(self.playback, self.held, QUICKEST);
                 self.output = Output::Open(mixer);
+                // Those that started unheard start again.
+                self.loops.clear();
                 self.start_heard(0.0, None);
             }
             Err(error) => {
@@ -1624,19 +1670,18 @@ fn tween(fade: Duration) -> Tween {
     }
 }
 
-/// Sets `held`, a bus's volume, to `volume`, below 0 being silence. Gives it in decibels if it
-/// changed.
+/// Sets `held`, a bus's volume, to `volume`, below 0 being silence. Gives it if it changed.
 ///
 /// # Panics
 ///
 /// If `volume` isn't a finite number.
-fn changed(held: &mut f32, volume: f32) -> Option<Decibels> {
+fn changed(held: &mut f32, volume: f32) -> Option<f32> {
     assert!(
         volume.is_finite(),
         "a bus's volume is {volume}, not a number"
     );
     let volume = volume.max(0.0);
-    (mem::replace(held, volume) != volume).then(|| decibels(volume))
+    (mem::replace(held, volume) != volume).then_some(volume)
 }
 
 /// `amplitude` in decibels: 1 is 0 dB, and 0.5 is about -6 dB.
@@ -1645,6 +1690,18 @@ fn changed(held: &mut f32, volume: f32) -> Option<Decibels> {
 fn decibels(amplitude: f32) -> Decibels {
     if amplitude > 0.0 {
         Decibels((20.0 * log10f(amplitude)).max(Decibels::SILENCE.0))
+    } else {
+        Decibels::SILENCE
+    }
+}
+
+/// A player's volume in decibels, from where its slider is: 1 is 0 dB, and 0 silence.
+///
+/// It loses 10 dB each time the slider halves, heard as about half as loud. By amplitude, half the
+/// slider's way would barely be quieter, and nearly all it does would be at its end.
+fn slid(position: f32) -> Decibels {
+    if position > 0.0 {
+        Decibels((10.0 * log2f(position)).max(Decibels::SILENCE.0))
     } else {
         Decibels::SILENCE
     }

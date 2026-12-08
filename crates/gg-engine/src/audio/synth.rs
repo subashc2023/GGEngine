@@ -29,6 +29,7 @@
 //! | `seconds` | A number: the sound's length, more than 0 and at most 30 | Required |
 //! | `layers` | The layers, at most 32 | Required |
 //! | `level` | A value: the mix's amplitude over time | 1 |
+//! | `loops` | Whether its end meets its start, for a [`SoundLoop`](crate::SoundLoop) | false |
 //! | `variants` | How many takes it renders, 1 to 16 | 1 |
 //! | `seed` | Where the takes' draws start | 0 |
 //!
@@ -67,6 +68,16 @@
 //!     at `low`, then a flat low-pass at `high`.
 //! - A recording keeps its two channels, and plays until its end or the sound's.
 //!
+//! # Loops
+//!
+//! With `loops: true`, each layer that plays until the sound ends goes on for [`SEAM`] over the
+//! sound's start. It fades out there as it fades in, so wind or fire goes round without a click.
+//!
+//! - Layers that end sooner, such as a crackle, play as they are. So does a recording that doesn't
+//!   last as long past the sound's end.
+//! - A tone meets itself if it has a whole number of waves: its `hz` times `seconds`.
+//! - A `level` that changes should end at what it starts at.
+//!
 //! # Rendering
 //!
 //! A sound file renders at 48 kHz as it loads, the same on every machine: it draws through
@@ -103,6 +114,10 @@ pub(crate) const RATE: u32 = 48_000;
 
 /// The longest a sound file's sound may be, in seconds.
 const MOST_SECONDS: f32 = 30.0;
+
+/// How long a layer's end plays over its start in a sound that loops, in seconds. At most half the
+/// sound.
+const SEAM: f32 = 0.25;
 
 /// The most takes a sound file renders.
 const MOST_VARIANTS: u32 = 16;
@@ -274,6 +289,8 @@ struct SoundFile {
     variants: u32,
     #[serde(default)]
     seed: u64,
+    #[serde(default)]
+    loops: bool,
 }
 
 fn one() -> u32 {
@@ -597,6 +614,11 @@ impl SoundFile {
         let seconds = (self.seconds).within(draws, "seconds", [f32::MIN_POSITIVE, MOST_SECONDS])?;
         let length = frames_in(seconds);
         let mut out = vec![Frame::ZERO; length];
+        let seam = if self.loops {
+            frames_in(SEAM).min(length / 2)
+        } else {
+            0
+        };
         for (index, layer) in self.layers.iter().enumerate() {
             let what = |field: &str| format!("layer {index}'s {field}");
             let common = layer.common();
@@ -661,13 +683,34 @@ impl SoundFile {
                     }
                 }
             };
+            // Only one that could play past the sound's end has an end to meet its start.
+            let goes_on = match &source {
+                Source::Recording { frames, pitch, .. } => {
+                    frames.len() as f64 / pitch >= (left + seam) as f64
+                }
+                _ => span == left,
+            };
+            let seam = if goes_on && left > 0 { seam } else { 0 };
+            // A tone's end is in step with its start, so their amplitudes add up. Noise's isn't, so
+            // their powers do.
+            let in_step = matches!(source, Source::Tone { .. });
+            let faded = |share: f32| if in_step { share } else { share.sqrt() };
             let mut layer = Rendering { level, pan, filter };
-            for (step, out) in out[start.min(length)..][..span].iter_mut().enumerate() {
+            for step in 0..span + seam {
                 let time = step as f32 / RATE as f32;
                 let Some(frame) = source.next(time) else {
                     break;
                 };
-                *out += layer.shaped(frame, time);
+                let frame = layer.shaped(frame, time);
+                let at = start + step;
+                if at >= length {
+                    let gone = (at - length) as f32 / seam as f32;
+                    out[at - length] += frame * faded(1.0 - gone);
+                } else if at < seam {
+                    out[at] += frame * faded(at as f32 / seam as f32);
+                } else {
+                    out[at] += frame;
+                }
             }
         }
         let mut level = (self.level).line(draws, seconds, false, "level")?;

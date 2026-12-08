@@ -116,6 +116,9 @@ Each phase's milestones, and what each deferred, are in git history.
 - **A game's first launch**: shipped games open fullscreen, Reset returns to the graphics picked for
   the machine, V-sync turns off on every driver that can, files are written by a thread, and one
   identifier names a game's saves and its bundle (2026-12-08)
+- **A fuller mix**: sounds that loop from their entities, sound files that loop without a seam, a
+  limiter over the mix, volume sliders that follow the ear, and a folder's sounds decoded at once
+  (2026-12-08)
 
 ## Open
 
@@ -445,7 +448,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | UI drawing: a fade of a whole group drawn off screen, where children overlap; a scroll's fade by the pixel in place of by the line; meshes and circles in a UI | A fading page shows its parts through each other, or wrapped paragraphs scroll under a fade |
 | UI text of several colors or fonts; a UI file naming a button's picture inside a sentence, which code can (`Source::icon`) | Dialogue needs emphasis |
 | UI authoring: files shown and edited in the editor; a formatter that writes them one way; trees built by Rust without a file | Someone lays out UIs by hand, or a UI needs what `for` and `if` can't say |
-| Sounds: their distances, spatialization, Doppler, occlusion; volume, pitch and stop as they play; over 128 at once; pausing minimized | A game needs it |
+| Sounds: their distances, spatialization, Doppler, occlusion; volume, pitch and stop as they play, except a loop's; over 128 at once; pausing minimized | A game needs it |
 | A mixer of the engine's own in place of kira's: occlusion and reverb for each sound, priorities as a bus fills, surround, plays that allocate nothing | A game wants sounds muffled by walls, reverb by place, or priorities |
 | Music: loop points, layers, resuming, following the time scale; more effects on buses than muffling; a real-time audio thread; decoding whole to check it | A game mixes audio |
 | Sounds seen: a live view of the mix, spectrograms of one channel | Someone mixes a game |
@@ -472,7 +475,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 
 | Deferred | Add when |
 |---|---|
-| Loading off the main thread: assets' files, sounds' decoding, music's reads, meshes' vertices; models over 8 GiB | A game's reads hitch |
+| Loading off the main thread: assets' files, sounds' decoding one at a time, music's reads, meshes' vertices; models over 8 GiB | A game's reads hitch |
 | Streaming small mips first, a game's own upload budget (16 MiB a frame), a staging ring, copies started before submit | Pop-in shows, or a profile |
 | Removing shaders and fonts, and any asset through the tool API | A game swaps them as it plays, or an agent frees one |
 | Model and prefab edits taken live in recorded and lockstep runs and across restarts; nodes matched by name; retargeted images | Such edits are made |

@@ -301,6 +301,38 @@ fn recordings_layer_at_their_pitch() {
     );
 }
 
+/// A sound that loops goes on from its end to its start without a step, as loud there as
+/// elsewhere. Tones of whole waves come out as they would alone, and what ends before the sound
+/// does plays as it is.
+#[test]
+fn a_sound_that_loops_meets_its_start() {
+    let layers = |layers: &str, loops: bool| {
+        let text = format!("Sound(seconds: 2, loops: {loops}, layers: [{layers}])");
+        left(&rendered(&text).data.frames)
+    };
+    let low = "Noise(color: Brown, filter: LowPass(hz: 120), level: 0.8)";
+    // The step from the end to the start, over the most between any other two samples.
+    let step = |samples: &[f32]| {
+        let steps = samples.windows(2).map(|pair| (pair[1] - pair[0]).abs());
+        (samples[0] - samples[samples.len() - 1]).abs() / steps.fold(0.0, f32::max)
+    };
+    let (once, looped) = (layers(low, false), layers(low, true));
+    assert!(step(&once) > 2.0, "{}: a seam to hide", step(&once));
+    assert!(step(&looped) < 1.0, "{}", step(&looped));
+    assert_eq!(looped.len(), 96_000);
+    assert_eq!(looped[12_000..], once[12_000..], "past the seam");
+    let hiss = layers("Noise(level: 0.5)", true);
+    let (seam, rest) = (rms(&hiss[..12_000]), rms(&hiss[12_000..]));
+    assert!((seam / rest - 1.0).abs() < 0.03, "{seam} and {rest}");
+    let tone = "Tone(hz: 110, level: 0.5)";
+    let (once, looped) = (layers(tone, false), layers(tone, true));
+    let off = once.iter().zip(&looped).map(|(a, b)| (a - b).abs());
+    let off = off.fold(0.0, f32::max);
+    assert!(off < 5e-3, "a tone of whole waves, {off} off");
+    let crackle = "Noise(at: 0.1, seconds: 0.02)";
+    assert_eq!(layers(crackle, true), layers(crackle, false));
+}
+
 /// What a sound file can't be says so, naming where.
 #[test]
 fn a_bad_sound_file_says_why() {

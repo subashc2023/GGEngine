@@ -19,9 +19,9 @@
             ),
         ),
         "2682f634108b9a50": (
-            Name: ("Label: Plucks as it sweeps across, panned with it, fading out past the view's edges"),
+            Name: ("Label: Hums and plucks as it sweeps across, panned with it, fading out past the view's edges"),
             Text: (
-                text: "Plucks as it sweeps across, panned with it, fading out past the view's edges",
+                text: "Hums and plucks as it sweeps across, panned with it, fading out past the view's edges",
                 font: None,
                 size: 0.24,
                 color: (0.62, 0.66, 0.78, 1.0),
@@ -48,6 +48,11 @@
                 fade: 0.02,
             ),
             Name: ("Sweeper"),
+            SoundLoop: (
+                sound: "hum",
+                volume: 0.6,
+                pitch: 1.0,
+            ),
             Transform: (
                 translation: (-12.0, -2.2, 0.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),

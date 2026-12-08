@@ -48,7 +48,8 @@
 //! # Sound
 //!
 //! - `sounds.ron`: sounds from where their entities are: bells left, middle and right
-//!   (`sounds/bell.wav`), and a pluck sweeping past the view's edges (`sounds/pluck.wav`).
+//!   (`sounds/bell.wav`), and a pluck sweeping past the view's edges (`sounds/pluck.wav`), which
+//!   hums as it goes (`sounds/hum.sound`, a `SoundLoop`).
 //! - `music.ron`: `music/loop.ogg`, looping while the scene is open, its volume a field.
 //! - `listen.ron`: chimes heard in 3D by a camera the mouse turns (`Look`). A click grabs the
 //!   cursor, and Escape lets it go (`CursorGrab`).
@@ -503,6 +504,8 @@ impl Assets {
     fn load(cx: &mut Context) -> Result<Self, Error> {
         let sound = |cx: &mut Context, name: &str| cx.add_sound(name, format!("sounds/{name}.wav"));
         let tones = [sound(cx, "bell")?, sound(cx, "pluck")?];
+        // What `sounds.ron` names.
+        cx.add_sound("hum", "sounds/hum.sound")?;
         let music = cx.add_music("loop", "music/loop.ogg")?;
         let font = cx.add_font("Inter Bold", "fonts/Inter-Bold.ttf")?;
         let plasma = cx.add_shader("plasma", "shaders/plasma.slang", Blend::Opaque)?;

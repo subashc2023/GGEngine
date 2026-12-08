@@ -12,6 +12,9 @@ description: Making and checking a GGEngine game's sounds and music, which an ag
   `gg refine-sound <SOUND> <RECORDING>` moves a sound file's numbers nearer it.
 - A sound file, `sounds/<name>.sound`, holds tones, noise and recordings as text, which the engine
   renders as it loads. The engine's `crates/gg-engine/src/audio/synth.rs` describes the format.
-- Each sound or music started logs `Sound started` or `Music started` at the debug level, with
-  `silent` in a headless run. None starts while paused, as in the ticks `gg step` runs.
+- A sound that goes on and on (a fire, wind, an engine) is a `SoundLoop` on its entity, not a play
+  each tick. Give its sound file `loops: true`, so its end meets its start.
+- Each sound, loop or music started logs `Sound started`, `Sound loop started` or `Music started` at
+  the debug level, with `silent` in a headless run. None starts while paused, as in the ticks
+  `gg step` runs.
 - The editor's spectrogram window paints sounds, and its Assets panel records them.

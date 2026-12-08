@@ -632,7 +632,7 @@ gg.tween(entity, Shard.angle, 3.14, 0.5, { curve = "Back", ease = "Out", playbac
 | :- | :- | :- |
 | `gg.play_sound(name, at?, options?)` | | Plays the sound a layer added as `name` (Rust's `Context::add_sound`, or `Context::add_sounds`, which names `sounds/coin.wav` as `coin` and, in a development build, adds one saved to the folder later), once the tick has run. `at` says where it plays from: an entity, which it follows; a vector, a point; or nowhere, for nil or `gg.entity`, like a UI's sounds. `options` is `{ volume = 0.5, pitch = 1.2 }`, each 1 if not given: the volume scales its place's, and the pitch is a rate, 2 an octave up. Another option, a volume that isn't finite or a pitch that isn't above 0 is `script.bad_option`. |
 | `gg.play_music(name?, fade?)` | | Plays the music a layer added as `name` (Rust's `Context::add_music`, or `Context::add_music_folder`, which names `music/boss.ogg` as `boss`), looping, in place of what plays, once the tick has run. nil plays silence. The old music fades out over `fade` seconds as the new fades in from its start. Asking for what already plays changes nothing, so a tick may ask each time it runs. |
-| `gg.set_volume(bus, volume, fade?)` | | Fades bus `"main"`, `"music"`, `"sounds"` or `"interface"` (the menus' sounds) to `volume` over `fade` seconds, once the tick has run. 1 is full, 0.5 about -6 dB, 0 or less silent. Each bus starts at 1. The player's own volumes, from their settings, multiply it. Another bus, or a volume that isn't a finite number, is `script.bad_argument`. |
+| `gg.set_volume(bus, volume, fade?)` | | Fades bus `"main"`, `"music"`, `"sounds"` or `"interface"` (the menus' sounds) to `volume` over `fade` seconds, once the tick has run. 1 is full, 0.5 about -6 dB, 0 or less silent. Each bus starts at 1. The player's own volumes, from their settings, come on top. Another bus, or a volume that isn't a finite number, is `script.bad_argument`. |
 
 What plays never feeds the world, so a tick runs alike with or without sound, headless included.
 Rust ticks queue music and volumes the same way, with `World::play_music` and `World::set_volume`.
@@ -647,6 +647,19 @@ Rust ticks queue music and volumes the same way, with `World::play_music` and `W
   name against the world's room ([the sandbox](#the-sandbox)).
 - Each sound started logs `Sound started` at the debug level. None starts while the run is paused,
   as in the ticks `gg step` runs.
+
+A sound that goes on and on, such as a fire's, is a component, `SoundLoop`, so no script has to
+start or stop it. It plays from its entity for as long as the entity has it:
+
+```lua
+local SoundLoop = gg.component("SoundLoop")
+
+gg.spawn({
+    Transform = { translation = vector.create(3, 0, 0) },
+    SoundLoop = { sound = "fire", volume = 0.5 },
+})
+entity[SoundLoop.pitch] = 1 + speed / 20 -- an engine's hum, rising with its speed
+```
 
 ```lua
 -- A settings slider sets the music's volume; the boss brings its own music.

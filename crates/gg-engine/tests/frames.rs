@@ -12,6 +12,8 @@
 //! - A settings screen of 30 rows, its list written whole each frame and its focus moving through
 //!   it, so its highlight glides, its rows scroll and fade, and its styles' sounds are asked for.
 //! - Particles, and an outline.
+//! - Sounds that loop from more entities than play at once, heard as the view moves. None in a
+//!   window, where kira allocates as one starts.
 //! - A sand grid that never settles, its texture written where its cells change.
 //! - A tile world, its chunks made where the view sees them.
 //!
@@ -74,9 +76,9 @@ use gg_engine::{
     Blend, BoxCollider2D, Camera, Change, Circle, CircleCollider2D, ColorFilter, ColorGrading,
     Component, Context, DepthOfField, Entity, Environment, Event, Fog, Font, GameUi, ItemLooks,
     Key, Layer, Lens, Light, Mesh, MeshDraw, Model, MotionBlur, MouseButton, ParticleBlend,
-    ParticleEmitter, Pick, Play, PlayerSettings, Projection, Reflections, Shader, Sky, Source,
-    Sprite, SpriteSheet, Text, TextStyle, Texture, Tick, Tile, TileGen, TileWorld, Transform,
-    Viewpoint, World, step_animation, step_belts,
+    ParticleEmitter, Pick, Play, PlayerSettings, Projection, Reflections, Shader, Sky, SoundLoop,
+    Source, Sprite, SpriteSheet, Text, TextStyle, Texture, Tick, Tile, TileGen, TileWorld,
+    Transform, Viewpoint, World, step_animation, step_belts,
 };
 use serde_json::json;
 
@@ -371,6 +373,8 @@ impl Layer for Scene {
             [-0.5, 0.5, 0.0],
         ];
         let quad = cx.add_mesh("quad", &corners, &[0, 1, 2, 0, 2, 3]);
+        cx.add_sound("hum", self.dir.join("hum.sound"))
+            .expect("the hum renders");
         let texture = cx.add_texture("checker", self.dir.join("checker.png"));
         let sheet = cx.add_sprite_sheet("cells", self.dir.join("cells.png"), [8, 8]);
         let pair = cx.add_model("pair", self.dir.join("pair.gltf"));
@@ -462,7 +466,11 @@ impl Layer for Scene {
                 color: Vec4::new(shade, 0.6, 1.0 - shade, 1.0),
                 ..Sprite::default()
             };
-            world.spawn((at, sprite));
+            let still = world.spawn((at, sprite));
+            if i % 100 == 0 && !self.quiet {
+                let hum = SoundLoop::of("hum");
+                world.insert(still, hum).expect("just spawned");
+            }
         }
         let at = |x: f32, y: f32, z: f32| Transform {
             translation: Vec3::new(x, y, z).as_dvec3(),
@@ -811,6 +819,8 @@ fn write_assets(dir: &Path) {
     png_file::write_png(&dir.join("checker.png"), [16, 16], checker);
     let cells = |x: u32, y: u32| [(x / 8 * 200) as u8, (y / 8 * 200) as u8, 120, 255];
     png_file::write_png(&dir.join("cells.png"), [16, 16], cells);
+    let hum = "Sound(seconds: 0.5, loops: true, layers: [Tone(hz: 110)])";
+    fs::write(dir.join("hum.sound"), hum).expect("the sound is written");
 
     let corners = [
         -1.0f32, -1.0, 0.0, 1.0, -1.0, 0.0, 1.0, 1.0, 0.0, -1.0, 1.0, 0.0,

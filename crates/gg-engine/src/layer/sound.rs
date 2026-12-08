@@ -1,6 +1,6 @@
 //! Sounds and music: adding them, playing them, and the buses' volumes.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 #[cfg(feature = "dev")]
 use std::time::SystemTime;
 use std::time::{Duration, Instant};
@@ -14,9 +14,35 @@ use crate::World;
 use crate::asks::Asks;
 use crate::assets;
 use crate::audio::own::Own;
-use crate::audio::{self, Bus, Music, Place, Sound, SoundOptions};
+use crate::audio::{self, Bus, Decoded, Music, Place, Sound, SoundOptions};
 use crate::luau::saves;
-use crate::{perf, rumble};
+use crate::package::Files;
+use crate::{jobs, perf, rumble};
+
+/// A sound's file, read and decoded.
+struct ReadSound {
+    decoded: Decoded,
+    /// How long that took.
+    ms: f64,
+    /// When it was read, for [`Context::watch_sound`].
+    #[cfg(feature = "dev")]
+    at: SystemTime,
+}
+
+impl ReadSound {
+    fn new(name: &str, path: &Path, files: &Files) -> Result<Self> {
+        let started = Instant::now();
+        #[cfg(feature = "dev")]
+        let at = SystemTime::now();
+        let decoded = audio::decode(name, path, files)?;
+        Ok(Self {
+            decoded,
+            ms: perf::millis(started.elapsed()),
+            #[cfg(feature = "dev")]
+            at,
+        })
+    }
+}
 
 impl Context {
     /// Loads the audio file at `path` (WAV, Ogg Vorbis, FLAC or MP3) as a sound, decoded whole
@@ -48,32 +74,66 @@ impl Context {
         #[cfg(feature = "dev")]
         let _loading = crate::api::loading();
         let path = self.resolve_path(path);
-        let path = path.as_path();
-        let file = self.files.file_of(path);
-        if let Some(&sound) = file.as_ref().and_then(|file| self.loaded.sounds.get(file)) {
+        if let Some(sound) = self.sound_at(&path) {
             return Ok(sound);
         }
-        let started = Instant::now();
+        let read = ReadSound::new(name, &path, &self.files)?;
+        Ok(self.add_read_sound(name, &path, read))
+    }
+
+    /// Adds the sound of each name and absolute path in `files`, in their order, like
+    /// [`add_sound`](Self::add_sound) does. They decode at once, on the job system's threads.
+    pub(super) fn add_sound_files(&mut self, files: Vec<(String, PathBuf)>) -> Result<Vec<Sound>> {
         #[cfg(feature = "dev")]
-        let read_at = SystemTime::now();
-        let decoded = audio::decode(name, path, &self.files)?;
-        // Time the load before the output opens for the first sound, which logs `audio.opened`.
-        let ms = perf::millis(started.elapsed());
+        let _loading = crate::api::loading();
+        let _zone = gg_core::zone!();
+        let known = files.into_iter().map(|(name, path)| {
+            let known = self.sound_at(&path);
+            (name, path, known)
+        });
+        let known: Vec<_> = known.collect();
+        let from = &self.files;
+        let read = jobs::in_order(known, &|(name, path, known)| {
+            let read = (known.is_none()).then(|| ReadSound::new(&name, &path, from));
+            (name, path, known, read)
+        });
+        let added = read.into_iter().map(|(name, path, known, read)| {
+            // Two of the paths may name one file, which the first has added.
+            match known.or_else(|| self.sound_at(&path)) {
+                Some(sound) => Ok(sound),
+                None => {
+                    let read = read.expect("a sound that wasn't known is read")?;
+                    Ok(self.add_read_sound(&name, &path, read))
+                }
+            }
+        });
+        added.collect()
+    }
+
+    /// The sound added from the file at `path`, if any, by any form of its path.
+    fn sound_at(&self, path: &Path) -> Option<Sound> {
+        let file = self.files.file_of(path)?;
+        self.loaded.sounds.get(&file).copied()
+    }
+
+    /// Adds `read`, of the file at `path`, as `name`.
+    fn add_read_sound(&mut self, name: &str, path: &Path, read: ReadSound) -> Sound {
+        let decoded = read.decoded;
         self.audio.open();
         let sound = self.audio.add_takes(name, decoded.data, decoded.takes);
         #[cfg(feature = "dev")]
-        self.watch_sound(sound, name, path, decoded.files, read_at);
-        if let Some(file) = file {
+        self.watch_sound(sound, name, path, decoded.files, read.at);
+        if let Some(file) = self.files.file_of(path) {
             self.loaded.sounds.insert(file, sound);
         }
         // Log at the debug level, because a game may add many.
         debug!(
             code = "asset.sound_loaded",
             sound = &*assets::name_of(self.root.as_deref(), path),
-            ms,
+            ms = read.ms,
             "Sound loaded"
         );
-        Ok(sound)
+        sound
     }
 
     /// Plays `sound` now from `place` ([`Place`]), in a run that plays sound
@@ -267,7 +327,7 @@ impl Context {
     /// volume for the run, even without sound. Setting the volume the bus is heading to changes
     /// nothing. So a layer can set it each frame, like a menu ducking the music does. Ticks queue
     /// volumes with [`World::set_volume`](crate::World::set_volume). The bus is heard at this
-    /// volume times the player's ([`player_volume`](Self::player_volume)).
+    /// volume and the player's ([`player_volume`](Self::player_volume)).
     ///
     /// # Panics
     ///
@@ -284,8 +344,9 @@ impl Context {
     /// Fades the player's volume of `bus` to `volume` over `fade`. Only the player's settings and
     /// the front end's fades set it, because the settings would write over a game's.
     ///
-    /// It's like the game's in its range, in starting at 1 and in setting it again. It fades while
-    /// the bus is paused or held, so a slider in a pause menu works at once.
+    /// It's like the game's in starting at 1 and in setting it again, but it isn't an amplitude
+    /// ([`player_volume`](Self::player_volume)). It fades while the bus is paused or held, so a
+    /// slider in a pause menu works at once.
     ///
     /// # Panics
     ///
@@ -297,8 +358,9 @@ impl Context {
     /// The player's volume of `bus`, by their settings
     /// ([`set_player_settings`](Self::set_player_settings)).
     ///
-    /// It's apart from the game's volume ([`set_volume`](Self::set_volume)), which a game may set
-    /// each frame. The bus is heard at the two multiplied, and each fades on its own.
+    /// It's where their slider is, 0 to 1, and is heard so: at 0.5 the bus is about half as loud,
+    /// 10 dB down. It's apart from the game's volume ([`set_volume`](Self::set_volume)), which a
+    /// game may set each frame. The bus is heard at both, and each fades on its own.
     pub fn player_volume(&self, bus: Bus) -> f32 {
         self.audio.player_volume(bus)
     }

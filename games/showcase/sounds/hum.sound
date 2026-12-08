@@ -1,0 +1,13 @@
+// A hum that never ends: A and E, each with a whole number of waves in 2 s, under a little air.
+Sound(
+    seconds: 2,
+    loops: true,
+    level: Curve([(0, 0.8), (1, 1), (2, 0.8)]),
+    layers: [
+        Tone(hz: 110, wave: Triangle, level: 0.22),
+        Tone(hz: 110.5, wave: Triangle, level: 0.16, pan: -0.4),
+        Tone(hz: 165, level: 0.1, pan: 0.4),
+        Tone(hz: 220, level: 0.05),
+        Noise(color: Pink, level: 0.06, filter: BandPass(hz: 900, q: 1.2)),
+    ],
+)

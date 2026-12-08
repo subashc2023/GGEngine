@@ -1842,7 +1842,7 @@ The player's settings work in every game without its code
 - With V-sync off, frames don't wait for the display. They tear only on drivers that can't replace a
   frame that waits, such as macOS's. Where a driver always waits, the setting says so.
 - They lie over what the game asks for and don't replace it. A bus is heard at the game's volume
-  times the player's, and an effect the player turned off is left out wherever a scene has it.
+  and the player's, and an effect the player turned off is left out wherever a scene has it.
 - The player's bindings lie over the game's, by the action's name and the source the game bound. So
   they outlive a game's update that reorders its controls.
 - A game adds settings of its own (`FrontEnd::setting`) and reads them with
@@ -2891,9 +2891,17 @@ thread: what plays follows from the world, and never feeds it.
     at its own rate, because a score that slowed at each hit-stop would drag.
   - The interface's sounds play outside the world's time scale and its hold
     (`Context::play_interface_sound`). UIs play theirs so, as their styles say.
+- **What goes on and on is a component** (`SoundLoop`), such as a fire or an engine. Each frame
+  starts, moves and ends the loops by what the world holds.
+  - So a scene, a restore, a joined session or a tick run again leaves the right ones playing.
+  - The loudest 32 play, each from a place of its own in the sound.
+  - A sound file that `loops` blends its end over its start, because noise never meets itself.
 - **What plays mixes through four buses:** music, the world's sounds, the interface's, and a main
-  bus over them. A bus is heard at the game's volume times the player's, each with its own fade.
-  - Layers and ticks set the game's, such as a menu that ducks the music.
+  bus over them. A bus is heard at the game's volume and the player's, each with its own fade.
+  - Layers and ticks set the game's, such as a menu that ducks the music. It's an amplitude.
+  - The player's is as loud as its slider looks: half the way is 10 dB down, about half as loud.
+  - A limiter of the engine's own comes last. It hears 2 ms ahead, so it turns many sounds at once
+    down before they clip, and leaves what's under -1 dB as it is.
   - A held world pauses only its sounds, over 80 ms, so a menu's music and clicks go on.
   - Behind a pause, all but the interface is muffled, by a low-pass of the engine's own. kira's
     filter mixes by power, so it would sum up to 3 dB too loud halfway.

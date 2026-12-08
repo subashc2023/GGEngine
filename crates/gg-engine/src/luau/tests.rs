@@ -4800,6 +4800,31 @@ fn an_event_sent_with_a_delay_comes_that_many_ticks_later_and_a_snapshot_keeps_i
     }
 }
 
+/// A script gives an entity a sound that loops, and changes it, as docs/LUAU.md shows. What it
+/// leaves out is as the sound's file holds it.
+#[test]
+fn a_script_gives_an_entity_a_sound_that_loops() {
+    use crate::SoundLoop;
+
+    let mut world = World::default();
+    world.register::<SoundLoop>().expect("described");
+    let mut host = Host::new(None).expect("Luau starts");
+    let text = r#"
+        local SoundLoop = gg.component("SoundLoop")
+        local entity = gg.spawn({ SoundLoop = { sound = "fire", volume = 0.5 } })
+        assert(entity[SoundLoop.pitch] == 1)
+        entity[SoundLoop.pitch] = 1.5
+    "#;
+    called::<()>(&mut host, &mut world, text, ()).expect("spawned");
+    let loops: Vec<_> = world.query::<&SoundLoop>().cloned().collect();
+    let fire = SoundLoop {
+        volume: 0.5,
+        pitch: 1.5,
+        ..SoundLoop::of("fire")
+    };
+    assert_eq!(loops, [fire]);
+}
+
 /// Scripts queue sounds with their volume and pitch, music and the buses' volumes, for the run to
 /// play once the tick has run. A mod needs no grant for them.
 #[test]

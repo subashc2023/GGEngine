@@ -47,9 +47,9 @@ fn silence(frames: usize) -> StaticSoundData {
     decoded.expect("a WAV decodes")
 }
 
-/// How a 2D game's camera hears `at`. The camera is 10 units above the origin, seeing 10 units
-/// bottom to top of a view 20 across.
-fn heard_above(at: Vec3) -> (f32, f32) {
+/// A 2D game's camera, 10 units above the origin, seeing 10 units bottom to top of a view 20
+/// across.
+fn above() -> Listener {
     let camera = Viewpoint {
         position: DVec3::Z * 10.0,
         projection: Projection::Orthographic {
@@ -59,8 +59,12 @@ fn heard_above(at: Vec3) -> (f32, f32) {
         },
         ..Viewpoint::default()
     };
-    let listener = Listener::new(&camera, [200, 100]).expect("a view that projects");
-    let (panning, volume) = heard(Some(&listener), Some(at.as_dvec3()));
+    Listener::new(&camera, [200, 100]).expect("a view that projects")
+}
+
+/// How a 2D game's camera hears `at`, from [`above`].
+fn heard_above(at: Vec3) -> (f32, f32) {
+    let (panning, volume) = heard(Some(&above()), Some(at.as_dvec3()));
     (panning.0, volume.0)
 }
 
@@ -1156,7 +1160,6 @@ impl Backend for Tape {
 }
 
 impl Tape {
-    /// The next `seconds` it plays, its left side.
     /// What it plays in the next `seconds`, its left side and its right.
     fn played(&mut self, seconds: f32) -> [Vec<f32>; 2] {
         let renderer = self.0.as_mut().expect("started");
@@ -1225,8 +1228,8 @@ fn rms(samples: &[f32]) -> f32 {
     10.0 * log10f((sum / samples.len() as f32).max(1e-12))
 }
 
-/// A run that sets no volume, hold or muffling plays a sound bit for bit as kira alone plays it.
-/// So it does again once muffled and let go.
+/// A run that sets no volume, hold or muffling plays a sound bit for bit as kira alone plays it,
+/// the limiter's 2 ms later. So it does again once muffled and let go.
 #[test]
 fn what_nothing_changes_plays_as_it_is() {
     let mut state = 1u32;
@@ -1243,26 +1246,58 @@ fn what_nothing_changes_plays_as_it_is() {
     alone.play(noise.clone()).expect("played");
     let [alone, _] = alone.backend_mut().played(0.4);
     assert!(rms(&alone) > -20.0);
+    let same = |heard: &[f32]| heard[96..] == alone[..alone.len() - 96];
     let mut audio = taped();
     let sound = audio.add("noise", noise);
     let world = World::default();
     audio.play(sound, Place::Nowhere, SoundOptions::default(), &world);
-    assert!(played(&mut audio, 0.4) == alone, "the mixer changes it");
+    assert!(same(&played(&mut audio, 0.4)), "the mixer changes it");
+    played(&mut audio, 0.2);
     audio.play_interface(sound, SoundOptions::default(), &world);
-    let rest = played(&mut audio, 0.4);
     assert!(
-        rest[9_600..] == alone[9_600..],
+        same(&played(&mut audio, 0.4)),
         "the interface's bus changes it"
     );
+    played(&mut audio, 0.2);
     audio.set_muffled(1.0, Duration::ZERO);
     played(&mut audio, 0.2);
     audio.set_muffled(0.0, Duration::from_millis(50));
     played(&mut audio, 0.2);
     audio.play(sound, Place::Nowhere, SoundOptions::default(), &world);
-    assert!(played(&mut audio, 0.4) == alone, "it's muffled for good");
+    assert!(same(&played(&mut audio, 0.4)), "it's muffled for good");
 }
 
-/// A bus is heard at the game's volume times the player's, and each fades over its own time,
+/// Many loud sounds at once play under full scale, and so does a game that turns the main bus up.
+/// One sound after them is as loud as ever.
+#[test]
+fn loud_sounds_at_once_dont_clip() {
+    let mut audio = taped();
+    let tone = audio.add("tone", sine(0.5, 220.0));
+    let world = World::default();
+    let play = |audio: &mut Audio<Tape>| {
+        audio.play(tone, Place::Nowhere, SoundOptions::default(), &world);
+    };
+    let loudest = |audio: &mut Audio<Tape>| {
+        let samples = played(audio, 0.6).into_iter();
+        samples.map(f32::abs).fold(0.0, f32::max)
+    };
+    for _ in 0..20 {
+        play(&mut audio);
+    }
+    let at_once = loudest(&mut audio);
+    assert!((0.88..0.892).contains(&at_once), "20 at {at_once}");
+    audio.set_volume(Bus::Main, 4.0, Duration::ZERO);
+    play(&mut audio);
+    let up = loudest(&mut audio);
+    assert!((0.88..0.892).contains(&up), "one turned up at {up}");
+    audio.set_volume(Bus::Main, 1.0, Duration::ZERO);
+    played(&mut audio, 1.5);
+    play(&mut audio);
+    let one = loudest(&mut audio);
+    assert!((one - 0.5).abs() < 1e-3, "one at {one}");
+}
+
+/// A bus is heard at the game's volume and the player's, and each fades over its own time,
 /// evenly in decibels. It's so on the main bus, the sounds' and the interface's.
 #[test]
 fn the_game_s_and_the_player_s_volumes_multiply_and_fade_apart() {
@@ -1286,9 +1321,10 @@ fn the_game_s_and_the_player_s_volumes_multiply_and_fade_apart() {
             assert!(close, "{bus:?} at {level} dB, not {expected} dB");
         };
         near(level(&mut audio, 0.1), 0.0);
-        // Half, about -6.02 dB, at once. A tenth, -20 dB, over a second.
+        // Half the game's, about -6.02 dB, at once. A quarter of the player's, -20 dB, over a
+        // second.
         audio.set_volume(bus, 0.5, Duration::ZERO);
-        audio.set_player_volume(bus, 0.1, Duration::from_secs(1));
+        audio.set_player_volume(bus, 0.25, Duration::from_secs(1));
         near(level(&mut audio, 0.5), -6.02 - 10.0);
         // The game asks for another each frame, and the player's fade goes on.
         for _ in 0..25 {
@@ -1318,7 +1354,7 @@ fn the_player_s_volume_fades_while_the_sounds_are_held() {
     assert_eq!(rms(&played(&mut audio, 0.3)), rms(&[0.0]), "held");
     audio.hold_sounds(false);
     let loudest = played(&mut audio, 0.3).into_iter().fold(0.0, f32::max);
-    assert!((loudest - 0.2).abs() < 1e-3, "{loudest}, not 0.2");
+    assert!((loudest - 0.08).abs() < 1e-3, "{loudest}, not 0.08");
 }
 
 /// A sample of each bus is as loud as the player has that bus and the main one, whatever the game's
@@ -1330,24 +1366,21 @@ fn a_sample_is_as_loud_as_the_player_has_its_bus() {
     audio.set_volume(Bus::Sounds, 0.0, Duration::ZERO);
     audio.hold_sounds(true);
     let volumes = [
-        (Bus::Main, 0.5),
-        (Bus::Music, 0.25),
-        (Bus::Sounds, 0.5),
-        (Bus::Interface, 0.75),
+        (Bus::Main, 0.5, -10.0),
+        (Bus::Music, 0.25, -20.0),
+        (Bus::Sounds, 0.5, -10.0),
+        (Bus::Interface, 0.75, -4.15),
     ];
-    for (bus, volume) in volumes {
+    for (bus, volume, _) in volumes {
         audio.set_player_volume(bus, volume, Duration::ZERO);
     }
     played(&mut audio, 0.1);
-    for (bus, volume) in volumes {
+    for (bus, _, own) in volumes {
         audio.sample(flat, bus);
         let loudest = played(&mut audio, 0.3).into_iter().fold(0.0, f32::max);
-        let of_main = if bus == Bus::Main { 1.0 } else { 0.5 };
-        let want = 0.8 * volume * of_main;
-        assert!(
-            (loudest - want).abs() < 1e-3,
-            "{bus:?}: {loudest}, not {want}"
-        );
+        let heard = 20.0 * log10f(loudest / 0.8);
+        let want = own + if bus == Bus::Main { 0.0 } else { -10.0 };
+        assert!((heard - want).abs() < 0.05, "{bus:?}: {heard}, not {want}");
     }
     let encoded = Encoded {
         bytes: Arc::from(wav(&[0; 4_800])),
@@ -1373,6 +1406,7 @@ fn muffling_takes_the_highs_and_a_little_level() {
         } else {
             audio.play(sound, Place::Nowhere, SoundOptions::default(), &world);
         }
+        played(&mut audio, 0.1);
         let before = rms(&played(&mut audio, 0.2));
         audio.set_muffled(1.0, Duration::from_millis(300));
         // Each 10 ms, as it muffles.
@@ -1592,4 +1626,223 @@ fn the_sting_lands_at_nine_tenths_of_a_second() {
         assert!(before < accent - 4.0, "{before} dB at {at} s, {accent} dB");
     }
     assert!(loud(2.7, 2.8) < -50.0, "it ends in silence");
+}
+
+/// The loops that play: their entities, in order, and their sounds' names.
+fn looping<B: Backend>(audio: &Audio<B>) -> Vec<(Entity, &str)> {
+    let mut loops: Vec<_> = (audio.loops.iter())
+        .map(|looping| {
+            let name = &*audio.sounds[looping.sound.0 as usize].name;
+            (looping.entity, name)
+        })
+        .collect();
+    loops.sort_by_key(|(entity, _)| entity.to_bits());
+    loops
+}
+
+/// An entity's loop starts with its component, is heard where the entity is, follows its volume,
+/// pitch and sound, and ends with the component or the entity. It plays past the sound's end.
+#[test]
+fn a_loop_plays_while_its_entity_has_it() {
+    let mut audio = taped();
+    audio.add("hum", sampled(0.25, |_| 0.5));
+    audio.add("buzz", sampled(0.25, |_| 0.25));
+    audio.listener = Some(above());
+    let mut world = World::default();
+    let last = |audio: &mut Audio<Tape>, world: &World| {
+        audio.follow_loops(world);
+        let [left, right] = both_played(audio, 0.4);
+        [left[left.len() - 1], right[right.len() - 1]]
+    };
+    assert_eq!(last(&mut audio, &world), [0.0; 2]);
+    let entity = world.spawn((Transform::IDENTITY, SoundLoop::of("hum")));
+    let near = |heard: [f32; 2], expected: [f32; 2]| {
+        let off = (0..2).map(|side| (heard[side] - expected[side]).abs());
+        assert!(
+            off.fold(0.0, f32::max) < 2e-3,
+            "{heard:?}, not {expected:?}"
+        );
+    };
+    // Long after the sound's quarter of a second.
+    for _ in 0..3 {
+        near(last(&mut audio, &world), [0.5; 2]);
+    }
+    assert_eq!(looping(&audio), [(entity, "hum")]);
+    let set = |world: &mut World, set: &dyn Fn(&mut SoundLoop)| {
+        set(world.get_mut::<SoundLoop>(entity).expect("it has one"));
+    };
+    set(&mut world, &|looped| looped.volume = 0.5);
+    near(last(&mut audio, &world), [0.25; 2]);
+    set(&mut world, &|looped| looped.sound = "buzz".to_owned());
+    near(last(&mut audio, &world), [0.125; 2]);
+    assert_eq!(looping(&audio), [(entity, "buzz")]);
+    // At the view's right edge, halfway to the right ear.
+    (world.get_mut::<Transform>(entity).expect("alive")).translation = DVec3::X * 10.0;
+    let [left, right] = last(&mut audio, &world);
+    assert!(left < 0.1 && right > 0.15, "{left} and {right}");
+    // Far out of hearing it ends, and it's back as it comes near.
+    (world.get_mut::<Transform>(entity).expect("alive")).translation = DVec3::X * 900.0;
+    assert_eq!(last(&mut audio, &world), [0.0; 2]);
+    assert_eq!(looping(&audio), []);
+    (world.get_mut::<Transform>(entity).expect("alive")).translation = DVec3::ZERO;
+    near(last(&mut audio, &world), [0.125; 2]);
+    // Without a place, it's as loud wherever the view looks.
+    let wind = world.spawn(SoundLoop::of("hum"));
+    near(last(&mut audio, &world), [0.625; 2]);
+    world.despawn(wind).expect("it was there");
+    near(last(&mut audio, &world), [0.125; 2]);
+    world.remove::<SoundLoop>(entity).expect("it was there");
+    assert_eq!(last(&mut audio, &world), [0.0; 2]);
+    assert_eq!(looping(&audio), []);
+}
+
+/// A loop fades in and out over 150 ms, so it never clicks, and copies of one start apart.
+#[test]
+fn loops_fade_and_start_apart() {
+    let mut audio = taped();
+    audio.add("flat", sampled(1.0, |_| 0.4));
+    let mut world = World::default();
+    let entity = world.spawn(SoundLoop::of("flat"));
+    audio.follow_loops(&world);
+    let mut samples = played(&mut audio, 0.3);
+    world.despawn(entity).expect("it was there");
+    audio.follow_loops(&world);
+    samples.extend(played(&mut audio, 0.3));
+    let steps = samples.windows(2).map(|pair| (pair[1] - pair[0]).abs());
+    let most = steps.fold(0.0, f32::max);
+    assert!(most < 0.002, "a step of {most}");
+    let loudest = samples.iter().copied().fold(0.0, f32::max);
+    assert!((loudest - 0.4).abs() < 1e-3, "{loudest}");
+    assert_eq!(samples[samples.len() - 1], 0.0);
+    for _ in 0..8 {
+        world.spawn(SoundLoop::of("flat"));
+    }
+    audio.follow_loops(&world);
+    let mut starts = (audio.loops.iter())
+        .map(|looping| looping.handle.as_ref().expect("it plays").position())
+        .collect::<Vec<_>>();
+    starts.sort_by(f64::total_cmp);
+    let apart = starts.windows(2).map(|pair| pair[1] - pair[0]);
+    assert!(apart.fold(1.0, f64::min) > 0.02, "{starts:?}");
+}
+
+/// Past 32 loops, the loudest play. One a little louder than one that plays doesn't take its place,
+/// and one far louder does.
+#[test]
+fn the_loudest_32_loops_play() {
+    let mut audio = mocked();
+    audio.add("hum", silence(12_800));
+    let mut world = World::default();
+    let mut spawn = |volume: f32| {
+        world.spawn(SoundLoop {
+            volume,
+            ..SoundLoop::of("hum")
+        })
+    };
+    let quiet: Vec<Entity> = (0..40).map(|at| spawn(0.1 + at as f32 * 0.001)).collect();
+    let loud: Vec<Entity> = (0..31).map(|_| spawn(0.5)).collect();
+    audio.follow_loops(&world);
+    render(&mut audio);
+    let plays = |audio: &Audio<MockBackend>, entity: Entity| {
+        let mut loops = audio.loops.iter();
+        loops.any(|looping| looping.entity == entity)
+    };
+    assert_eq!(audio.loops.len(), 32);
+    assert!(loud.iter().all(|&entity| plays(&audio, entity)));
+    assert!(plays(&audio, quiet[39]));
+    let set = |world: &mut World, volume| {
+        let looped = world.get_mut::<SoundLoop>(quiet[0]);
+        looped.expect("it has one").volume = volume;
+    };
+    set(&mut world, 0.16);
+    audio.follow_loops(&world);
+    assert!(plays(&audio, quiet[39]) && !plays(&audio, quiet[0]));
+    set(&mut world, 0.3);
+    audio.follow_loops(&world);
+    assert!(plays(&audio, quiet[0]) && !plays(&audio, quiet[39]));
+    assert_eq!(audio.loops.len(), 32);
+}
+
+/// Loops hold where they are while the world or the run does, and end as the run stops, to start
+/// again as it plays. A scene that gives way while its loops are held ends them, and one that plays
+/// keeps them.
+#[test]
+fn loops_hold_and_stop_with_the_run() {
+    let mut audio = mocked();
+    audio.add("hum", silence(128_000));
+    let mut world = World::default();
+    world.spawn(SoundLoop::of("hum"));
+    let at = |audio: &Audio<MockBackend>| {
+        let looping = audio.loops.first()?;
+        Some(looping.handle.as_ref()?.position())
+    };
+    let step = |audio: &mut Audio<MockBackend>| {
+        audio.follow_loops(&world);
+        for _ in 0..4 {
+            render(audio);
+        }
+        at(audio)
+    };
+    let started = step(&mut audio).expect("it plays");
+    assert!(step(&mut audio).expect("it plays") > started);
+    audio.hold_sounds(true);
+    let held = step(&mut audio);
+    assert_eq!(step(&mut audio), held, "held");
+    audio.hold_sounds(false);
+    assert!(step(&mut audio) > held, "let go");
+    audio.follow(Playback::Paused);
+    let paused = step(&mut audio);
+    assert_eq!(step(&mut audio), paused, "paused");
+    audio.follow(Playback::Stopped);
+    assert_eq!(step(&mut audio), None, "stopped");
+    audio.follow(Playback::Playing);
+    assert!(step(&mut audio).is_some(), "played again");
+    audio.stop_sounds();
+    assert_eq!(audio.loops.len(), 1, "the world still has it");
+    audio.hold_sounds(true);
+    audio.stop_sounds();
+    assert_eq!(audio.loops.len(), 0, "held as its scene gave way");
+}
+
+/// A run without an output follows the loops all the same, and logs them, so an agent sees what a
+/// game plays. A loop of a name no sound has plays nothing, warning once. Values that aren't
+/// numbers play none, or at the sound's own pitch.
+#[test]
+fn a_run_without_output_follows_its_loops() {
+    let (mut audio, mut world) = (Audio::<MockBackend>::default(), World::default());
+    audio.add("hum", silence(48_000));
+    let hum = world.spawn(SoundLoop {
+        pitch: f32::NAN,
+        ..SoundLoop::of("hum")
+    });
+    world.spawn(SoundLoop::of("him"));
+    world.spawn(SoundLoop::default());
+    world.spawn(SoundLoop {
+        volume: f32::NAN,
+        ..SoundLoop::of("hum")
+    });
+    let logged = crate::testing::logged();
+    for _ in 0..3 {
+        audio.follow_loops(&world);
+    }
+    assert_eq!(looping(&audio), [(hum, "hum")]);
+    // `Sound loop started` has no code.
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    assert_eq!(codes, ["audio.no_sound", ""]);
+}
+
+/// A sound file saved while its loop plays has the loop go on with the new sound.
+#[cfg(feature = "dev")]
+#[test]
+fn a_loop_starts_again_as_its_sound_reloads() {
+    let mut audio = taped();
+    let sound = audio.add("hum", sampled(0.5, |_| 0.5));
+    let mut world = World::default();
+    world.spawn(SoundLoop::of("hum"));
+    audio.follow_loops(&world);
+    played(&mut audio, 0.3);
+    audio.replace(sound, sampled(0.5, |_| 0.2), Box::new([24_000]));
+    audio.follow_loops(&world);
+    let samples = played(&mut audio, 0.4);
+    assert!((samples[samples.len() - 1] - 0.2).abs() < 1e-3);
 }

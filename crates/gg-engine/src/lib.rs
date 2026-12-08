@@ -351,7 +351,7 @@ pub use animation::{
     Flipbook, ParamCondition, ParamTest, ParamValue, Play, Playback, StateMotion, StateTransition,
     Tween, TweenValue, Tweens, step_animation,
 };
-pub use audio::{Bus, Music, Place, Sound, SoundOptions};
+pub use audio::{Bus, Music, Place, Sound, SoundLoop, SoundOptions};
 #[cfg(feature = "dev")]
 pub use audio::{
     Comparison, DecodedSound, NoiseBand, PitchLine, PitchPoint, SoundBrush, SoundFit, SoundImage,
@@ -510,9 +510,9 @@ pub mod prelude {
         Change, Circle, Commands, Component, Context, Control, Controls, Direction, Emissive,
         Entity, Error, Event, Font, FrontEnd, GameUi, GameUis, Key, Layer, Mesh, Model, ModelRoot,
         MouseButton, Name, NavAgent, PadButton, Place, Projection, Ray, Reflect, Rng, Rumble,
-        Scripts, Shader, Shape, Sound, Source, Sprite, Stick, TextEffects, TextStyle, Tick, Tint,
-        Transform, UiChange, UiEvent, UiFolder, UiValue, World, key_of, number_of, step_animation,
-        step_navigation, step_physics, step_rewind,
+        Scripts, Shader, Shape, Sound, SoundLoop, Source, Sprite, Stick, TextEffects, TextStyle,
+        Tick, Tint, Transform, UiChange, UiEvent, UiFolder, UiValue, World, key_of, number_of,
+        step_animation, step_navigation, step_physics, step_rewind,
     };
     // A `Transform`'s translation, and the bodies and colliders most games make.
     pub use crate::math::{DVec2, DVec3};

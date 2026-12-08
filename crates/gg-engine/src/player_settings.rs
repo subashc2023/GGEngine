@@ -88,7 +88,8 @@ pub struct PlayerSettings {
     /// Vignette, chromatic aberration and film grain.
     pub lens_effects: bool,
 
-    /// Volumes from 0 to 1, times what the game sets of its buses.
+    /// Volumes from 0 to 1, over what the game sets of its buses. Each is heard as it reads: 0.5 is
+    /// about half as loud, 10 dB down.
     pub main_volume: f32,
     pub music_volume: f32,
     pub sounds_volume: f32,

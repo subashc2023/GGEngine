@@ -440,7 +440,7 @@ const GROUPS: [Group; 7] = [
             (
                 "sounds",
                 "Sounds in place",
-                "Bells to the left, middle and right, and a pluck sweeping past.",
+                "Bells to the left, middle and right, and a hum sweeping past.",
                 &[],
             ),
             ("music", "Music", "A loop without a seam.", &[]),

@@ -226,10 +226,10 @@ impl Context {
     /// returns them in the order of their names.
     ///
     /// An audio file is a file whose extension is `wav`, `ogg`, `flac` or `mp3`, and a sound file's
-    /// is `sound`, in any case. Each
-    /// is named by its path within `folder`, without the extension, `/` between parts:
-    /// `sounds/coin.wav` is `coin`. Scripts' `gg.play_sound` plays it by that name. Each is added
-    /// like [`add_sound`](Self::add_sound) adds it. A folder not there holds none.
+    /// is `sound`, in any case. Each is named by its path within `folder`, without the extension,
+    /// `/` between parts: `sounds/coin.wav` is `coin`. Scripts' `gg.play_sound` plays it by that
+    /// name. Each is added like [`add_sound`](Self::add_sound) adds it, and they decode at once, on
+    /// the job system's threads. A folder not there holds none.
     ///
     /// A development build adds the files saved to the folder later, as a frame starts:
     ///
@@ -250,10 +250,8 @@ impl Context {
             let message = format!("can't read the sounds in {}: {error}", folder.display());
             Error::new("engine.bad_sound", message)
         })?;
-        let mut sounds = Vec::with_capacity(paths.len());
-        for path in &paths {
-            sounds.push(self.add_sound(&named_within(folder, path), path)?);
-        }
+        let files = (paths.iter()).map(|path| (named_within(folder, path), path.clone()));
+        let sounds = self.add_sound_files(files.collect())?;
         #[cfg(feature = "dev")]
         if self.files.packaged().is_none()
             && !(self.dev.sound_folders.iter()).any(|watch| watch.folder == folder)

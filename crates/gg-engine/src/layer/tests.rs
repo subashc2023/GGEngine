@@ -368,6 +368,39 @@ fn a_folder_s_uis_and_sounds_are_added_by_their_names_within_it() {
     assert!(cx.add_sounds(&none).expect("none").is_empty());
 }
 
+/// A folder's sounds decode on several threads and are added in the order of their names, as one
+/// after another would be. One added before keeps its handle. Those before one that fails are
+/// added.
+#[test]
+fn a_folder_s_sounds_decode_at_once_and_are_added_in_order() {
+    let scratch = crate::dirs::tests::Scratch::new("sounds-at-once");
+    let sounds = scratch.0.join("sounds");
+    std::fs::create_dir_all(&sounds).expect("a directory");
+    // The first takes longest, so the others are ready before it.
+    for at in 0..24_usize {
+        let wav = audio::tests::wav(&vec![0; 48_000 >> at.min(8)]);
+        std::fs::write(sounds.join(format!("{at:02}.wav")), wav).expect("written");
+    }
+    let frames = crate::jobs::on_threads(4, || {
+        let mut cx = Context::seeded(1).root(&scratch.0);
+        let known = cx.add_sound("known", "sounds/05.wav").expect("added");
+        let added = cx.add_sounds("sounds").expect("added");
+        assert_eq!(added[5], known);
+        assert_eq!(cx.add_sounds("sounds").expect("added"), added, "again");
+        std::fs::write(sounds.join("24.wav"), "not a sound").expect("written");
+        std::fs::write(sounds.join("23a.wav"), audio::tests::wav(&[0; 7])).expect("written");
+        let error = cx.add_sounds("sounds").expect_err("one fails");
+        assert_eq!(error.code(), "engine.bad_sound");
+        assert!(error.to_string().contains("24"), "{error}");
+        let before = cx.add_sound("23a", "sounds/23a.wav").expect("added");
+        assert_eq!(cx.audio.frames(before), 7);
+        let frames = added.iter().map(|&sound| cx.audio.frames(sound));
+        frames.collect::<Vec<_>>()
+    });
+    let expected: Vec<_> = (0..24).map(|at: usize| 48_000 >> at.min(8)).collect();
+    assert_eq!(frames, expected);
+}
+
 /// A game UI takes mouse presses and wheel over its buttons and lists from the layers below.
 ///
 /// The layers below are those under the layer that sent the UI. Releases go on. UI and context
