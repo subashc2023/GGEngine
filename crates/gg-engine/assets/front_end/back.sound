@@ -1,0 +1,52 @@
+// A menu is left: `confirm` answered, falling from A4 to D4, lighter and without its low body.
+Sound(
+    seconds: 0.4,
+    level: Curve([(0, 1), (0.2, 1), (0.4, 0)]),
+    layers: [
+        // The first part, at A4.
+        Tone(
+            hz: Curve([(0, 450), (0.012, 440)]),
+            fm: Fm(ratio: 1, depth: Envelope(attack: 0.003, decay: 0.08, peak: 180)),
+            level: Envelope(attack: 0.005, decay: 0.24, peak: 0.095),
+            filter: HighPass(hz: 180),
+        ),
+        Tone(hz: 1214, level: Envelope(attack: 0.003, decay: 0.04, peak: 0.012)),
+        Noise(
+            color: Pink,
+            seconds: 0.05,
+            level: Envelope(attack: 0.004, decay: 0.026, peak: 0.085),
+            filter: Band(low: 450, high: 2000),
+        ),
+        // The second, at D4, with A3 and D3 faint below it.
+        Tone(
+            at: 0.065,
+            hz: Curve([(0, 301), (0.02, 293.66)]),
+            fm: Fm(ratio: 1, depth: Envelope(attack: 0.004, decay: 0.14, peak: 130)),
+            level: Envelope(attack: 0.006, decay: 0.5, peak: 0.095),
+            filter: HighPass(hz: 120),
+            pan: 0.15,
+        ),
+        Tone(
+            at: 0.065,
+            hz: 294.2,
+            level: Envelope(attack: 0.02, decay: 0.45, peak: 0.038),
+            pan: -0.45,
+        ),
+        Tone(at: 0.065, hz: 220, level: Envelope(attack: 0.012, decay: 0.36, peak: 0.034), pan: -0.2),
+        Tone(at: 0.065, hz: 146.83, level: Envelope(attack: 0.01, decay: 0.24, peak: 0.04)),
+        Noise(
+            at: 0.065,
+            color: Pink,
+            seconds: 0.06,
+            level: Envelope(attack: 0.004, decay: 0.03, peak: 0.065),
+            filter: Band(low: 300, high: 1400),
+        ),
+        // The air after it.
+        Noise(
+            at: 0.07,
+            color: Pink,
+            level: Envelope(attack: 0.03, decay: 0.4, peak: 0.02),
+            filter: Band(low: 450, high: 2000),
+        ),
+    ],
+)

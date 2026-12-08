@@ -1,0 +1,56 @@
+// ui/hud.ui
+data {
+    wave: 1
+    gold: 0
+    health: 1.0
+    over: false
+    slots: [ { key: 1, icon: "ui/sword.png", count: 1 } ]
+}
+
+style hud.label { text.size: $type.small; text.tracking: $track.caps; text.color: $color.text.dim
+                  text.shadow: $text.shadow.scene; text.outline: $text.outline.scene }
+style hud.value { text.font: $font.strong; text.size: $type.head; text.color: $color.text
+                  text.shadow: $text.shadow.scene; text.outline: $text.outline.scene
+                  pulse change { text.color: $color.accent; scale: 1.12; motion: ease 0.3 } }
+style hud.health {
+    width: 320; height: 10
+    part track { fill: $color.track; radius: $radius.round }
+    part fill  { fill: $color.text; radius: $radius.round; transition: ease 0.15
+                 low { fill: $color.danger } }
+    part trail { fill: $color.danger@0.6; transition: ease 0.6 }
+}
+style hud.slot { width: 72; height: 72; fill: $color.surface; radius: $radius.m
+                 border: $border.w $color.line
+                 enter { opacity: 0; scale: 0.8; motion: $motion.enter } }
+
+component Stat(label, value) {
+    column { gap: $space.xs
+        text "{label}" { style: hud.label }
+        text "{value}" { style: hud.value }
+    }
+}
+
+row top {
+    anchor: start start
+    margin: $space.l
+    gap: $space.xl
+    Stat { label: "WAVE"; value: "{wave}" }
+    Stat { label: "GOLD"; value: "{gold}" }
+}
+
+column bottom {
+    anchor: start end
+    margin: $space.l
+    gap: $space.s
+    row { gap: $space.xs
+        for slot in slots {
+            stack slot { style: hud.slot
+                image { source: {slot.icon}; width: 48; height: 48 }
+                text "{slot.count}" { style: hud.label; anchor: end end; show: {slot.count > 1} }
+            }
+        }
+    }
+    bar health { style: hud.health; value: {health}; flag low: {health < 0.25} }
+}
+
+text over "GAME OVER" { style: title; show: {over} }

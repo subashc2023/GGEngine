@@ -1,0 +1,175 @@
+// The GG mark draws, then is whole at 0.9 s.
+//
+// A low swell on D, its fourth leaning, opens from silence. At 0.9 s the fourth falls to the third:
+// D major with its ninth, struck softly, with glass on top. Then it fades for nearly two seconds.
+Sound(
+    seconds: 2.8,
+    level: Curve([(0, 1), (1.5, 1), (2.2, 0.42), (2.8, 0)]),
+    layers: [
+        // The swell: D2, A2 and D3, saws opening through a low-pass filter, the two sides of D2 a
+        // few cents apart.
+        Tone(
+            wave: Saw,
+            hz: 73.2,
+            level: Curve([(0, 0), (0.3, 0.02), (0.6, 0.06), (0.85, 0.12), (0.9, 0.07), (1.1, 0.06), (2.8, 0.015)]),
+            filter: LowPass(hz: Curve([(0, 110), (0.5, 240), (0.88, 900), (1.2, 380), (2.8, 160)])),
+            pan: -0.6,
+        ),
+        Tone(
+            wave: Saw,
+            hz: 73.65,
+            level: Curve([(0, 0), (0.3, 0.02), (0.6, 0.06), (0.85, 0.12), (0.9, 0.07), (1.1, 0.06), (2.8, 0.015)]),
+            filter: LowPass(hz: Curve([(0, 110), (0.5, 240), (0.88, 900), (1.2, 380), (2.8, 160)])),
+            pan: 0.6,
+        ),
+        Tone(
+            wave: Saw,
+            hz: 110.2,
+            level: Curve([(0, 0), (0.35, 0.012), (0.65, 0.045), (0.85, 0.085), (0.9, 0.05), (1.1, 0.045), (2.8, 0.01)]),
+            filter: LowPass(hz: Curve([(0, 130), (0.5, 280), (0.88, 1000), (1.2, 420), (2.8, 180)])),
+            pan: 0.25,
+        ),
+        Tone(
+            wave: Saw,
+            hz: 146.6,
+            level: Curve([(0, 0), (0.4, 0.008), (0.7, 0.03), (0.85, 0.06), (0.9, 0.036), (1.1, 0.03), (2.8, 0.008)]),
+            filter: LowPass(hz: Curve([(0, 160), (0.5, 320), (0.88, 1100), (1.2, 460), (2.8, 200)])),
+            pan: -0.25,
+        ),
+        // The fourth, G3, leaning, then gone as the third takes its place.
+        Tone(
+            seconds: 1,
+            hz: 196,
+            level: Curve([(0, 0), (0.4, 0.008), (0.7, 0.035), (0.87, 0.07), (0.98, 0)]),
+        ),
+        // The air drawn in.
+        Noise(
+            seconds: 1.15,
+            color: Pink,
+            level: Curve([(0, 0), (0.4, 0.01), (0.7, 0.05), (0.86, 0.12), (0.91, 0.04), (1.14, 0)]),
+            filter: Band(
+                low: Curve([(0, 200), (0.88, 600)]),
+                high: Curve([(0, 450), (0.88, 3000), (1.14, 1500)]),
+            ),
+            pan: -0.7,
+        ),
+        Noise(
+            seconds: 1.15,
+            color: Pink,
+            level: Curve([(0, 0), (0.4, 0.01), (0.7, 0.05), (0.86, 0.12), (0.91, 0.04), (1.14, 0)]),
+            filter: Band(
+                low: Curve([(0, 190), (0.88, 560)]),
+                high: Curve([(0, 420), (0.88, 2700), (1.14, 1400)]),
+            ),
+            pan: 0.7,
+        ),
+        // The accent's weight, at D2 and D3, and the felt that strikes it.
+        Tone(
+            at: 0.895,
+            hz: Curve([(0, 84), (0.06, 73.42)]),
+            level: Envelope(attack: 0.01, decay: 2.4, peak: 0.14),
+        ),
+        Tone(
+            at: 0.895,
+            hz: 146.83,
+            fm: Fm(ratio: 1, depth: Envelope(attack: 0.006, decay: 0.8, peak: 80)),
+            level: Envelope(attack: 0.008, decay: 4.5, peak: 0.1),
+            filter: HighPass(hz: 60),
+            pan: 0.15,
+        ),
+        Noise(
+            at: 0.895,
+            color: Pink,
+            seconds: 0.14,
+            level: Envelope(attack: 0.005, decay: 0.08, peak: 0.15),
+            filter: Band(low: 180, high: 1500),
+        ),
+        // The chord: A3, D4, F#4, A4 and E5, the upper ones with copies a few cents sharp, slower
+        // and across from them.
+        Tone(
+            at: 0.895,
+            hz: 219.8,
+            fm: Fm(ratio: 1, depth: Envelope(attack: 0.006, decay: 1, peak: 120)),
+            level: Envelope(attack: 0.007, decay: 5.5, peak: 0.09),
+            filter: HighPass(hz: 90),
+            pan: -0.3,
+        ),
+        Tone(
+            at: 0.9,
+            hz: 293.5,
+            fm: Fm(ratio: 1, depth: Envelope(attack: 0.006, decay: 1, peak: 170)),
+            level: Envelope(attack: 0.007, decay: 6, peak: 0.1),
+            filter: HighPass(hz: 120),
+            pan: 0.3,
+        ),
+        Tone(at: 0.9, hz: 293.95, level: Envelope(attack: 0.08, decay: 6, peak: 0.05), pan: -0.6),
+        Tone(
+            at: 0.9,
+            hz: 369.8,
+            fm: Fm(ratio: 1, depth: Envelope(attack: 0.006, decay: 1, peak: 190)),
+            level: Envelope(attack: 0.007, decay: 6, peak: 0.095),
+            filter: HighPass(hz: 150),
+            pan: -0.35,
+        ),
+        Tone(at: 0.9, hz: 370.4, level: Envelope(attack: 0.08, decay: 6, peak: 0.048), pan: 0.6),
+        Tone(
+            at: 0.905,
+            hz: 440,
+            fm: Fm(ratio: 1, depth: Envelope(attack: 0.006, decay: 0.8, peak: 200)),
+            level: Envelope(attack: 0.008, decay: 5.5, peak: 0.065),
+            filter: HighPass(hz: 180),
+            pan: 0.4,
+        ),
+        Tone(
+            at: 0.91,
+            hz: 659,
+            fm: Fm(ratio: 1, depth: Envelope(attack: 0.006, decay: 0.8, peak: 240)),
+            level: Envelope(attack: 0.01, decay: 5.5, peak: 0.052),
+            filter: HighPass(hz: 250),
+            pan: -0.5,
+        ),
+        Tone(at: 0.91, hz: 659.8, level: Envelope(attack: 0.08, decay: 5.5, peak: 0.028), pan: 0.65),
+        // The glass: D6 and E6, coming up a moment after and beating slowly, and the ring of their
+        // rim.
+        Tone(
+            at: 0.93,
+            hz: 1174.2,
+            level: Envelope(attack: 0.02, decay: 4.5, peak: 0.026),
+            pan: -0.7,
+        ),
+        Tone(
+            at: 0.95,
+            hz: 1175.1,
+            level: Envelope(attack: 0.1, decay: 4.5, peak: 0.018),
+            pan: 0.7,
+        ),
+        Tone(
+            at: 1.04,
+            hz: 1318.5,
+            level: Envelope(attack: 0.03, decay: 4.5, peak: 0.018),
+            pan: 0.5,
+        ),
+        Tone(
+            at: 0.9,
+            hz: 2349.3,
+            fm: Fm(ratio: 1.41, depth: Envelope(attack: 0.004, decay: 0.5, peak: 900)),
+            level: Envelope(attack: 0.005, decay: 1.2, peak: 0.007),
+            pan: -0.3,
+        ),
+        // The room it rings in.
+        Noise(
+            at: 0.91,
+            color: Pink,
+            level: Envelope(attack: 0.08, decay: 2.8, peak: 0.045),
+            filter: Band(low: 400, high: Curve([(0, 3000), (1.8, 1000)])),
+            pan: -0.85,
+        ),
+        Noise(
+            at: 0.935,
+            color: Pink,
+            level: Envelope(attack: 0.08, decay: 2.8, peak: 0.045),
+            filter: Band(low: 380, high: Curve([(0, 2700), (1.8, 950)])),
+            pan: 0.85,
+        ),
+    ],
+)

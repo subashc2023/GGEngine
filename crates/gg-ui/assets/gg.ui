@@ -1,0 +1,627 @@
+// The engine's styles and components, which every file sees without a `use`.
+//
+// - Every color, and every size that a game would change, is a token of the theme.
+// - What holds text is sized in ems or by its text, so it grows with the player's text size.
+// - A focused control changes its brightness and its shape, never only its hue.
+// - A state sets what no other state does where both can hold: a switch that's on has a fill, and a
+//   focused one an edge. So each shows through the other.
+// - `color.focus` tokens are for what's on the highlight, a faint sheen or a solid slab.
+
+// --- Text ---
+
+// A game's name on its title screen. With the flag `small`, as it stands over a menu.
+style title {
+    padding: $space.m 0                 // in line with the menu's entries
+    text.font: $font.strong
+    text.size: $type.title
+    text.tracking: $track.title
+    text.shadow: $text.shadow.scene
+    text.outline: $text.outline.scene
+    transition.text.size: $motion.glide
+    transition.place: $motion.glide
+    small { text.size: $type.head }
+    enter { opacity: 0; motion: $motion.enter }
+    leave { opacity: 0; motion: $motion.page }
+}
+
+// A page's name over its menu: PAUSED, or a question.
+style title.page: title { text.size: $type.head }
+
+// A line under the title that breathes: PRESS ANY BUTTON.
+style title.prompt {
+    padding: $space.m 0
+    text.size: $type.small
+    text.tracking: $track.caps
+    text.shadow: $text.shadow.scene
+    text.outline: $text.outline.scene
+    loop  { opacity: 0.45; period: 3.2 }
+    enter { opacity: 0; motion: $motion.enter }
+    leave { opacity: 0; motion: $motion.page }
+}
+
+// A heading on a page or a panel: the focused setting's name.
+style head { text.font: $font.strong; text.size: $type.head }
+
+// Prose on a page or a panel: what a setting does.
+style body { text.color: $color.text.dim; text.line: 1.4 }
+
+// A note beside or under something larger.
+style small { text.size: $type.small; text.color: $color.text.dim }
+
+// The name of a group of rows in a list, or of a role in credits.
+style group.heading {
+    padding: $space.m $space.l $space.m $space.s
+    text.font: $font.strong
+    text.size: $type.small
+    text.case: upper
+    text.tracking: $track.caps
+    text.color: $color.text.dim
+    text.shadow: $text.shadow.scene
+    text.outline: $text.outline.scene
+    transition.place: $motion.slide     // with the rows under it, as others come and go
+    enter { opacity: 0; motion: $motion.enter }
+    leave { opacity: 0; motion: $motion.page }
+}
+
+// --- The live scene behind a page ---
+
+// Anything that only fades as it comes and goes.
+style fade {
+    enter { opacity: 0; motion: $motion.enter }
+    leave { opacity: 0; motion: $motion.page }
+}
+
+// Behind a menu's column: dark at the view's left, clear by 62% across.
+//
+// A shade goes more slowly than what's on it. So the next page's is there before this one has gone,
+// and the scene doesn't flash between them.
+style shade: fade {
+    anchor: start center
+    width: 62%; height: fill
+    fill: across $color.shade $color.shade.end
+    leave { opacity: 0; motion: $motion.shade }
+}
+
+// Two of them, one on the other. In linear light a single one lets daylight through before the
+// entries end.
+component Shade() {
+    stack { style: shade
+        stack { style: shade; width: fill }
+    }
+}
+
+// Behind a whole page: settings, the pause menu, credits.
+style shade.page: fade {
+    width: fill; height: fill
+    fill: $color.shade
+    leave { opacity: 0; motion: $motion.shade }
+}
+
+// --- Menus ---
+
+// An entry of a menu, over a `MenuHighlight`.
+style menu.item {
+    width: fill
+    padding: $space.m $space.s
+    text.font: $font.strong
+    text.size: $type.item
+    text.case: $case.item
+    text.tracking: $track.caps
+    text.color: $color.text.dim
+    text.shadow: $text.shadow.scene
+    text.outline: $text.outline.scene
+    transition: $motion.quick
+    transition.offset: $motion.slide
+    transition.place: $motion.slide
+    sound.focus: $sound.move
+    sound.press: $sound.confirm
+    sound.back: $sound.back
+    sound.deny: $sound.deny
+    selected { fill: $color.selected; text.color: $color.text }
+    hover    { text.color: $color.text }
+    focus    { text.color: $color.focus.text; offset: $nudge.focus 0 }
+    press    { offset: $nudge.press $nudge.press }
+    disabled { text.color: $color.text.faint }
+    enter    { opacity: 0; offset: $nudge.enter 0; motion: $motion.enter }
+    leave    { opacity: 0; motion: $motion.page }
+}
+
+// A row of a long list: the gallery's scenes. Its right margin is the scroll bar's.
+style list.item: menu.item {
+    padding: $space.m $space.xs
+    margin: 0 0 $space.s 0
+    text.font: $font.body
+    text.size: $type.body
+    text.case: as_written
+    text.tracking: 0
+}
+
+// What slides between a menu's or a list's rows, under the focused one. A press flashes it and
+// sweeps light across it, and what's refused jolts it.
+style menu.highlight {
+    radius: $radius.s
+    fill: across $color.focus.from $color.focus.to
+    border: $border.w $color.line
+    shadow: $shadow.panel
+    transition: $motion.quick
+    transition.offset: $motion.slide
+    transition.place: $motion.slide
+    press { offset: $nudge.press $nudge.press; shadow: 0 0 0 $color.black@0 }
+    pulse press { fill: $color.flash; sweep: $motion.sweep; motion: $motion.flash }
+    pulse deny  { fill: $color.danger@0.4; offset: $nudge.focus 0; motion: $motion.flash }
+    enter { opacity: 0; motion: $motion.enter }
+    leave { opacity: 0; motion: $motion.page }
+}
+
+// The bar at the highlight's left end.
+style menu.highlight.bar {
+    anchor: start center
+    width: $bar.w; height: fill
+    fill: $color.focus.mark
+}
+
+component MenuHighlight() {
+    stack { style: menu.highlight
+        stack { style: menu.highlight.bar }
+    }
+}
+
+// A menu's column: its entries arrive in turn, and the focus goes round.
+component Menu() {
+    column {
+        width: fill
+        focus: group wrap
+        highlight: MenuHighlight
+        stagger: $motion.stagger
+        slot
+    }
+}
+
+// --- Tabs ---
+
+// A page's tab, over a `TabUnderline`. Its text is in line with the rows' below it.
+style tab {
+    padding: $space.m $space.s
+    radius: $radius.s
+    text.font: $font.strong
+    text.size: $type.small
+    text.case: $case.item
+    text.tracking: $track.caps
+    text.color: $color.text.dim
+    text.shadow: $text.shadow.scene
+    text.outline: $text.outline.scene
+    transition: $motion.quick
+    sound.focus: $sound.move
+    sound.press: $sound.change
+    sound.back: $sound.back
+    selected { text.color: $color.text }
+    hover    { text.color: $color.text }
+    focus    { fill: across $color.focus.from $color.focus.to; text.color: $color.focus.text
+               border: $line.w $color.accent }
+    disabled { text.color: $color.text.faint }
+}
+
+// What slides between tabs, under the chosen one. White, because the accent is the focus's.
+style tab.underline {
+    fill: $color.selected
+    transition.place: $motion.slide
+}
+
+style tab.underline.bar {
+    anchor: start end
+    width: fill; height: $bar.w
+    fill: $color.text
+}
+
+component TabUnderline() {
+    stack { style: tab.underline
+        stack { style: tab.underline.bar }
+    }
+}
+
+// --- Controls ---
+
+// What every widget has, in a row of settings or by itself: its parts, its sounds. At rest it's
+// dim, and the focus lights it.
+style widget {
+    gap: $space.m
+    align: start center
+    text.color: $color.text.dim
+    transition: $motion.quick
+    sound.focus: $sound.move
+    sound.change: $sound.change
+    sound.back: $sound.back
+    sound.deny: $sound.deny
+    hover    { text.color: $color.text }
+    focus    { text.color: $color.focus.text }
+    disabled { opacity: 0.4 }
+
+    part track  { width: 7em; height: $gauge.w; radius: $radius.s; fill: $color.track }
+    part filled { radius: $radius.s; fill: $color.text.dim; transition: $motion.quick
+                  hover { fill: $color.text }
+                  focus { fill: $color.focus.mark } }
+    part switch { width: 2em; height: 1em; padding: 0.25em; radius: $radius.s
+                  border: $line.w $color.text.dim; transition: $motion.quick
+                  on    { fill: $color.text@0.16 }
+                  focus { border: $line.w $color.focus.mark } }
+    // A square block: a slider's handle, and what slides in a switch.
+    part knob   { width: 0.5em; height: 0.5em; radius: $radius.s; fill: $color.text.dim
+                  transition: $motion.quick
+                  on    { fill: $color.text }
+                  hover { fill: $color.text }
+                  focus { fill: $color.focus.text; scale: 1.2 } }
+    // A stepper's arrows show only where left and right work: on the focused one.
+    part arrow  { padding: 0.25em 0; opacity: 0; text.color: $color.text
+                  transition: $motion.quick
+                  hover { opacity: 1 }
+                  focus { opacity: 1; text.color: $color.focus.text } }
+    part value  { min_width: 7em; text.align: center; text.color: $color.text.dim
+                  transition: $motion.quick
+                  hover { text.color: $color.text }
+                  focus { text.color: $color.focus.text } }
+    // A drop-down's list, over everything and opaque, because it's on other rows. `focus` is the
+    // option that confirm would choose, and `selected` the one chosen.
+    part options { padding: $space.xs; radius: $radius.m; fill: $color.list
+                   border: $line.w $color.line; shadow: $shadow.panel
+                   enter { opacity: 0; motion: $motion.quick }
+                   leave { opacity: 0; motion: $motion.page } }
+    part option  { width: fill; padding: $space.m $space.xs; radius: $radius.s
+                   text.color: $color.text.dim
+                   selected { fill: $color.selected; text.color: $color.text }
+                   focus    { fill: $color.accent; text.color: $color.on_accent } }
+    // Where a field is typed in, on the highlight. The hint goes as something's typed.
+    part caret     { width: $line.w; height: 1.2em; fill: $color.focus.mark
+                     loop { opacity: 0.2; period: 1.1 } }
+    part selection { height: 1.2em; fill: $color.shade@0.7 }
+    part hint      { text.color: $color.text.dim; focus { text.color: $color.focus.text@0.85 } }
+}
+
+// A widget by itself, outside a list with a highlight: the focus frames it.
+style control: widget {
+    padding: $space.m $space.s
+    radius: $radius.s
+    transition.offset: $motion.slide
+    focus { fill: across $color.focus.from $color.focus.to; border: $line.w $color.accent }
+    press { offset: $nudge.press $nudge.press }
+    pulse press { fill: $color.flash; sweep: $motion.sweep; motion: $motion.flash }
+    pulse deny  { fill: $color.danger@0.4; offset: $nudge.focus 0; motion: $motion.flash }
+}
+
+// A button in a game's own panels. Menus have `menu.item`.
+style button: control {
+    align: center center
+    fill: $color.surface
+    border: $line.w $color.line
+    shadow: $shadow.panel
+    text.font: $font.strong
+    text.case: $case.item
+    text.tracking: $track.caps
+    text.color: $color.text
+    sound.press: $sound.confirm
+    selected { border: $line.w $color.text }
+    focus    { fill: $color.accent; text.color: $color.on_accent; border: $line.w $color.accent }
+    press    { shadow: 0 0 0 $color.black@0 }
+}
+
+style toggle: control { }
+// By itself its track is as long as it is.
+style slider: control { part track { width: fill; min_width: 7em } }
+style stepper: control { }
+
+// For games played with a mouse. On a pad, a stepper takes fewer presses.
+style dropdown: control {
+    fill: $color.surface
+    border: $line.w $color.line
+    part value { text.align: start }
+    part arrow { opacity: 1; text.color: $color.text.dim }
+}
+
+// A line to type in: a name, a chat.
+style field: control {
+    width: 14em
+    fill: $color.surface
+    border: $line.w $color.line
+    text.color: $color.text
+    focus { fill: $color.surface; text.color: $color.text }     // what's typed stays as legible
+    part caret     { fill: $color.accent }
+    part selection { fill: $color.track }
+    part hint      { focus { text.color: $color.text.dim } }
+}
+
+// --- Settings ---
+
+// A widget as a row of settings, over a `MenuHighlight`. Its right margin is the scroll bar's.
+style setting.row: widget {
+    width: fill
+    padding: $space.m $space.s
+    margin: 0 0 $space.s 0
+    sound.press: $sound.change          // what code did to it, such as a reset
+    transition.place: $motion.slide
+    enter { opacity: 0; motion: $motion.enter }
+    leave { opacity: 0; motion: $motion.page }
+}
+
+// A row that's pressed: a key's binding, a reset.
+style setting.button: setting.row { sound.press: $sound.confirm }
+
+// A row that can't be changed now. It takes the focus, so that a page can say why. It's a stepper
+// whose value is code's: code answers no step, so each is heard as a refusal.
+style setting.locked: setting.row {
+    opacity: 0.4
+    focus { opacity: 0.7 }
+    part arrow { opacity: 0; hover { opacity: 0 } focus { opacity: 0 } }
+}
+
+// What a row is called.
+style setting.label {
+    width: fill
+    text.color: $color.text.dim
+    transition: $motion.quick
+    hover { text.color: $color.text }
+    focus { text.color: $color.focus.text }
+}
+
+// What a row is set to, in words at its right: 80%, On, a key's name.
+style setting.number: setting.label {
+    width: fit
+    min_width: 3em
+    text.align: end
+}
+
+// A row by its `shape`: "toggle", "choice", "slider" or "button". `text` is its value in words,
+// which a toggle has too, so that on and off never rest on a shape alone. A row of another shape
+// says so. One that isn't `enabled` is only its label and its value.
+component SettingRow(label, shape, text = "", fraction = 0, on = false, enabled = true) {
+    if !enabled {
+        stepper row { style: setting.locked; text: "{text}"
+            text "{label}" { style: setting.label; wrap: true }
+        }
+    } else if shape == "toggle" {
+        toggle row { style: setting.row; on: {on}
+            text "{label}" { style: setting.label; wrap: true }
+            text "{text}" { style: setting.number }
+        }
+    } else if shape == "choice" {
+        stepper row { style: setting.row; text: "{text}"
+            text "{label}" { style: setting.label; wrap: true }
+        }
+    } else if shape == "slider" {
+        slider row { style: setting.row; value: {fraction}; adjust: code
+            text "{label}" { style: setting.label; wrap: true }
+            text "{text}" { style: setting.number }
+        }
+    } else if shape == "button" {
+        button row { style: setting.button
+            text "{label}" { style: setting.label; wrap: true }
+            text "{text}" { style: setting.number }
+        }
+    } else {
+        text "{label}: a SettingRow has no shape \"{shape}\"" {
+            padding: $space.m $space.s
+            text.color: $color.danger
+        }
+    }
+}
+
+// What brightness is set by, on black: the first should be lost in it, and the second almost. They
+// shrink to the room there is.
+component BrightnessMarks(align = start) {
+    row { style: fade; width: fill; gap: $space.l; align: {align} center
+        image { width: fill; max_width: 4.5em; source: "gg:mark"; mask: true; tint: #020202 }
+        image { width: fill; max_width: 4.5em; source: "gg:mark"; mask: true; tint: #0e0e0e }
+        image { width: fill; max_width: 4.5em; source: "gg:mark"; mask: true; tint: #2a2a2a }
+    }
+}
+
+// What a color vision filter is judged by. Those side by side are the ones that look alike without
+// the filter for them. It fills what it's in.
+component ColorSwatches() {
+    column { style: fade; width: fill; height: fill
+        row { width: fill; height: fill
+            stack { width: fill; height: fill; fill: #c8372d }
+            stack { width: fill; height: fill; fill: #4f8a2b }
+            stack { width: fill; height: fill; fill: #9a6a1f }
+        }
+        row { width: fill; height: fill
+            stack { width: fill; height: fill; fill: #2f5fd0 }
+            stack { width: fill; height: fill; fill: #7a4fc4 }
+            stack { width: fill; height: fill; fill: #1f9a8a }
+        }
+        row { width: fill; height: fill
+            stack { width: fill; height: fill; fill: #f0c630 }
+            stack { width: fill; height: fill; fill: #f08a8a }
+            stack { width: fill; height: fill; fill: #c9c9c9 }
+        }
+    }
+}
+
+// --- Gauges ---
+
+// Health, stamina, progress. What's lost stays red a moment. The flag `low` is for code to raise.
+// Its shadow is a dark rim, so a full bar shows over snow.
+style bar {
+    width: 320; height: $gauge.w
+    shadow: 0 0 4 $color.black
+    part track { radius: $radius.s; fill: $color.track; border: $gauge.edge }
+    part trail { radius: $radius.s; fill: $color.danger; transition: ease 0.6 }
+    part fill  { radius: $radius.s; fill: $color.text; transition: $motion.quick
+                 low { fill: $color.danger } }
+}
+
+style scroll {
+    part bar { width: $gauge.w; radius: $radius.s; fill: $color.text.faint }
+}
+
+// --- Prompts ---
+
+// A key's cap, or a pad's button, which is round.
+style prompt {
+    part cap {
+        min_width: 1.6em
+        padding: 0.45em 0.2em
+        radius: $radius.s
+        fill: $color.surface
+        border: $line.w $color.line
+        text.font: $font.strong
+        text.size: $type.small
+        text.align: center
+        transition: $motion.quick
+        pad   { radius: $radius.round }
+        hover { border: $line.w $color.text }
+        pulse press { fill: $color.flash; motion: $motion.flash }
+    }
+    // A picture of a pad's button, or of the mouse. The engine's own fonts draw it, in any theme.
+    part icon {
+        text.font: inter-bold
+        text.size: $type.item
+        // As wide as a letter that's cut out of a button, so it fills the letter too.
+        text.outline: 0.08 $color.black
+        transition: $motion.quick
+        hover { text.color: $color.accent }
+        pulse press { scale: 1.15; motion: $motion.flash }
+    }
+}
+
+// What a prompt does.
+style prompt.label {
+    text.size: $type.small
+    text.shadow: $text.shadow.scene
+    text.outline: $text.outline.scene
+}
+
+// A control of every UI, or with `action` one of the game's, and what it does.
+component Prompt(label, control = confirm, action = "") {
+    row { gap: $space.s; align: start center
+        if action != "" { prompt { action: {action} } } else { prompt { control: {control} } }
+        text "{label}" { style: prompt.label }
+    }
+}
+
+// What an action does, then what's on the player's keys for it, for a list whose prompts line up.
+component ActionRow(action, label) {
+    row { gap: $space.m; align: start center
+        text "{label}" { style: prompt.label; min_width: 4.5em }
+        prompt { action: {action} }
+    }
+}
+
+// A button that stands for a control, with its prompt in it.
+style prompt.button {
+    gap: $space.s
+    align: start center
+    transition.offset: $motion.slide
+    sound.press: $sound.change
+    sound.back: $sound.back
+    press { offset: $nudge.press $nudge.press }
+}
+
+// A control's prompt that a click presses, for players with a mouse. Code hears the control, and
+// the focus stays where it is. Every instance has a name.
+component PromptButton(control = back, label = "") {
+    button it { style: prompt.button; control: {control}
+        prompt { control: {control} }
+        if label != "" { text "{label}" { style: prompt.label } }
+    }
+}
+
+// What a footer's prompts are on, so that they're read over a live scene in daylight: the shade,
+// from the view's right edge, which fades out past them.
+style footer { padding: 0 $space.s $margin.x $space.s; gap: $space.l; fill: $color.shade }
+style footer.end { width: 6em; height: fill; fill: across $color.shade.end $color.shade }
+
+// A page's prompts at the view's lower right, each there if it's given a label. All but confirm's
+// can be clicked: a click confirms whatever it's on.
+component Footer(confirm = "", back = "", alt = "", tabs = "") {
+    row { style: fade; anchor: end end; margin: 0 0 0 $space.m
+        stack { style: footer.end }
+        row { style: footer
+            if tabs != "" {
+                row { gap: $space.s; align: start center
+                    PromptButton footer-previous { control: previous }
+                    PromptButton footer-next { control: next; label: {tabs} }
+                }
+            }
+            if alt != "" { PromptButton footer-alt { control: alt; label: {alt} } }
+            if confirm != "" { Prompt { control: confirm; label: {confirm} } }
+            if back != "" { PromptButton footer-back { control: back; label: {back} } }
+        }
+    }
+}
+
+// --- Over play ---
+
+// What a number is, over the live scene: WAVE, the frame rate.
+style hud.label {
+    text.size: $type.small
+    text.case: upper
+    text.tracking: $track.caps
+    text.shadow: $text.shadow.scene
+    text.outline: $text.outline.scene
+}
+
+// The number, which flashes as it changes.
+style hud.value {
+    text.font: $font.strong
+    text.size: $type.head
+    text.shadow: $text.shadow.scene
+    text.outline: $text.outline.scene
+    pulse change { text.color: $color.accent; scale: 1.12; motion: $motion.flash }
+}
+
+// A number of the HUD's under what it counts: `Stat { label: "Gold"; value: {gold} }`. `align: end`
+// has both end at one edge, for the view's right.
+component Stat(label, value, align = start) {
+    column { align: {align}
+        text "{label}" { style: hud.label }
+        text "{value}" { style: hud.value }
+    }
+}
+
+// The bar of a `Gauge`, which is as wide as this.
+style gauge: bar { height: $gauge.l }
+
+// How much is left of something: `Gauge { label: "Health"; value: {hp}; max: {most} }`. The label
+// is at the left, the number at the right, and the bar under both. What's in its braces goes after
+// the label. `style` is the bar's: `style energy: gauge { width: 200 }`.
+component Gauge(label, value, max = 1, low = false, style = gauge) {
+    column { gap: $space.s
+        row { width: fill; gap: $space.m; align: start end
+            text "{label}" { style: hud.label }
+            slot
+            spacer
+            text "{value}" { style: hud.value }
+        }
+        bar { style: {style}; value: {value}; max: {max}; flag low: {low} }
+    }
+}
+
+// A panel of the HUD's: an inventory's slot, a minimap's frame.
+style hud.panel {
+    padding: $space.xs
+    radius: $radius.m
+    fill: $color.surface
+    border: $line.w $color.line
+    shadow: $shadow.panel
+}
+
+// A strip from the view's left edge that says where the player is, then goes.
+style toast {
+    anchor: start end
+    margin: 0 0 0 $margin.y
+    padding: $margin.x $space.m $space.xl $space.m
+    gap: $space.xs
+    fill: across $color.shade $color.shade.end
+    enter { opacity: 0; offset: $nudge.enter 0; motion: $motion.enter }
+    leave { opacity: 0; motion: $motion.enter }
+}
+
+// A scene's name under its group's. What's in its braces goes below them in a row: prompts.
+component Toast(title, group = "") {
+    column { style: toast
+        if group != "" { text "{group}" { style: hud.label } }
+        text "{title}" { style: hud.value }
+        row { gap: $space.l
+            slot
+        }
+    }
+}

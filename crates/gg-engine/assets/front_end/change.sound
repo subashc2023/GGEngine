@@ -1,0 +1,37 @@
+// A value steps: a small relay closing, the drier sibling of `move`. Its contact meets, then
+// settles a few milliseconds later.
+Sound(
+    seconds: 0.055,
+    variants: 5,
+    level: Curve([(0, 1.5), (0.035, 1.5), (0.055, 0)]),
+    layers: [
+        // The armature, at A3: hardly a pitch.
+        Tone(
+            hz: Curve([(0, Range(230, 238)), (0.01, 220)]),
+            level: Envelope(attack: 0.003, decay: 0.05, peak: Range(0.076, 0.09)),
+        ),
+        // The case, at A4, and its second mode.
+        Tone(
+            hz: Range(437, 443),
+            level: Envelope(attack: 0.0025, decay: 0.045, peak: Range(0.05, 0.062)),
+        ),
+        Tone(
+            hz: Range(1205, 1224),
+            level: Envelope(attack: 0.0025, decay: 0.026, peak: Range(0.018, 0.025)),
+        ),
+        // The contact meeting, and settling.
+        Noise(
+            color: Pink,
+            seconds: 0.02,
+            level: Envelope(attack: 0.0025, decay: 0.014, peak: Range(0.1, 0.125)),
+            filter: Band(low: 600, high: Range(2000, 2700)),
+        ),
+        Noise(
+            at: Range(0.0105, 0.0125),
+            color: Pink,
+            seconds: 0.02,
+            level: Envelope(attack: 0.002, decay: 0.014, peak: Range(0.05, 0.068)),
+            filter: Band(low: 700, high: Range(1800, 2400)),
+        ),
+    ],
+)

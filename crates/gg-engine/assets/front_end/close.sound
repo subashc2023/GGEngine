@@ -1,0 +1,36 @@
+// The pause menu closes: the breath out. Air falls and shuts, and lets go of A3 and D3.
+Sound(
+    seconds: 0.45,
+    layers: [
+        // The breath, its two sides a little apart.
+        Noise(
+            color: Pink,
+            level: Curve([(0, 0), (0.05, 0.17), (0.09, 0.15), (0.18, 0.06), (0.3, 0.018), (0.45, 0)]),
+            filter: Band(
+                low: Curve([(0, 430), (0.3, 170)]),
+                high: Curve([(0, 1600), (0.06, 1500), (0.3, 340)]),
+            ),
+            pan: -0.55,
+        ),
+        Noise(
+            color: Pink,
+            level: Curve([(0, 0), (0.06, 0.17), (0.1, 0.15), (0.2, 0.06), (0.32, 0.018), (0.45, 0)]),
+            filter: Band(
+                low: Curve([(0, 400), (0.32, 160)]),
+                high: Curve([(0, 1450), (0.07, 1350), (0.32, 320)]),
+            ),
+            pan: 0.55,
+        ),
+        // What it lets go of.
+        Tone(
+            hz: 220,
+            level: Curve([(0, 0), (0.03, 0.036), (0.1, 0.018), (0.28, 0)]),
+            pan: -0.3,
+        ),
+        Tone(
+            hz: Curve([(0, 146.83), (0.1, 146.83), (0.4, 138.6)]),
+            level: Curve([(0, 0), (0.05, 0.055), (0.14, 0.032), (0.4, 0)]),
+        ),
+        Tone(hz: 73.42, level: Curve([(0, 0), (0.05, 0.035), (0.12, 0.024), (0.3, 0)])),
+    ],
+)

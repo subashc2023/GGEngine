@@ -1,0 +1,41 @@
+// What was asked can't be done: a knuckle twice on a padded door. No pitch to speak of, and no
+// buzz.
+Sound(
+    seconds: 0.3,
+    level: Curve([(0, 1), (0.22, 1), (0.3, 0)]),
+    layers: [
+        // The first tap: the door, falling to D3, and its panel.
+        Tone(
+            hz: Curve([(0, 168), (0.028, 146.83)]),
+            level: Envelope(attack: 0.005, decay: 0.12, peak: 0.19),
+        ),
+        Tone(
+            hz: Curve([(0, 240), (0.02, 220)]),
+            level: Envelope(attack: 0.004, decay: 0.07, peak: 0.11),
+        ),
+        Noise(
+            color: Pink,
+            seconds: 0.07,
+            level: Envelope(attack: 0.005, decay: 0.045, peak: 0.2),
+            filter: Band(low: 160, high: 700),
+        ),
+        // The second, softer.
+        Tone(
+            at: 0.11,
+            hz: Curve([(0, 163), (0.03, 146.83)]),
+            level: Envelope(attack: 0.006, decay: 0.15, peak: 0.15),
+        ),
+        Tone(
+            at: 0.11,
+            hz: Curve([(0, 236), (0.02, 220)]),
+            level: Envelope(attack: 0.005, decay: 0.07, peak: 0.08),
+        ),
+        Noise(
+            at: 0.11,
+            color: Pink,
+            seconds: 0.08,
+            level: Envelope(attack: 0.006, decay: 0.05, peak: 0.15),
+            filter: Band(low: 150, high: 600),
+        ),
+    ],
+)

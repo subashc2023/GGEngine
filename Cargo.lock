@@ -1407,6 +1407,13 @@ name = "gg-sha256"
 version = "0.1.0"
 
 [[package]]
+name = "gg-ui"
+version = "0.1.0"
+dependencies = [
+ "gg-core",
+]
+
+[[package]]
 name = "gilrs"
 version = "0.11.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

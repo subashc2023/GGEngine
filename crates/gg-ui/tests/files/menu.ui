@@ -1,0 +1,49 @@
+// crates/gg-engine/assets/front_end/menu.ui
+use "gg.ui"
+
+data {
+    title: "SHOWCASE"
+    stage: "title"                    // "title" or "menu"
+    entries: [
+        { key: scenes,   label: "Scenes" }
+        { key: settings, label: "Settings" }
+        { key: credits,  label: "Credits" }
+        { key: quit,     label: "Quit" }
+    ]
+}
+wasd: true
+
+stack shade {                         // dark at the left, clear by 62% across
+    anchor: start center
+    width: 62%; height: fill
+    fill: across $color.black@0.82 $color.black@0
+    show: {stage == "menu"}
+    style: fade
+}
+
+column {
+    anchor: start end
+    margin: $margin.x $margin.y
+    width: 560
+    gap: $space.l
+
+    text title "{title}" {
+        style: title
+        flag small: {stage == "menu"}
+    }
+    text press "PRESS ANY BUTTON" {
+        style: title.prompt
+        show: {stage == "title"}
+    }
+    column entries {
+        show: {stage == "menu"}
+        focus: group wrap
+        highlight: MenuHighlight
+        stagger: $motion.stagger
+        for entry in entries {
+            button entry "{entry.label}" { style: menu.item }
+        }
+    }
+}
+
+Footer { confirm: "Select" }

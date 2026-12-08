@@ -1,0 +1,30 @@
+// The focus moves a step: a fingertip on felt over wood.
+//
+// The takes differ by a few cents, in how bright the felt is and in how hard the wood is touched,
+// so that a held direction doesn't sound like a machine.
+Sound(
+    seconds: 0.05,
+    variants: 6,
+    level: Curve([(0, 1.26), (0.032, 1.26), (0.05, 0)]),
+    layers: [
+        // The wood, at D4, settling as it's touched.
+        Tone(
+            hz: Curve([(0, Range(300, 308)), (0.014, Range(291.5, 296))]),
+            level: Envelope(attack: 0.004, decay: Range(0.085, 0.1), peak: Range(0.068, 0.084)),
+        ),
+        // What the wood lies on, an octave down.
+        Tone(hz: 146.83, level: Envelope(attack: 0.006, decay: 0.07, peak: 0.03)),
+        // The wood's second mode, as a bar's, 2.76 times its first.
+        Tone(
+            hz: Range(802, 818),
+            level: Envelope(attack: 0.003, decay: 0.045, peak: Range(0.014, 0.021)),
+        ),
+        // The felt.
+        Noise(
+            color: Pink,
+            seconds: 0.04,
+            level: Envelope(attack: 0.004, decay: Range(0.02, 0.028), peak: Range(0.065, 0.085)),
+            filter: Band(low: 400, high: Range(1500, 2200)),
+        ),
+    ],
+)

@@ -1,0 +1,66 @@
+// A brutalist poster in red, paper and ink: flat blocks, heavy edges, hard shadows, no easing.
+//
+// It's tokens alone, over the engine's default. No UI file, style or line of code knows of it.
+
+color.text:        #f4f1e8
+color.text.dim:    #f4f1e8              // weight and size tell text apart here, not strength
+color.text.faint:  #f4f1e8@0.4
+color.danger:      #ffe600
+color.accent:      #f4f1e8
+
+// The focus is a slab of paper with ink on it.
+color.focus.from:  #f4f1e8
+color.focus.to:    #f4f1e8
+color.focus.text:  #000000
+color.focus.mark:  #c1121f
+color.flash:       #c1121f
+
+// Pages and menus stand on solid red, with a hard edge to the live scene.
+color.shade:       #c1121f
+color.shade.end:   #c1121f
+color.surface:     #c1121f
+color.list:        #c1121f
+color.selected:    #000000
+color.line:        #000000
+color.track:       #000000
+
+radius.s:      0
+radius.m:      0
+radius.round:  0
+border.w:      5
+line.w:        5
+bar.w:         0                        // the slab says it
+gauge.w:       10
+gauge.l:       18
+gauge.edge:    2 $color.text            // black on black, the empty part of a bar would be lost
+shadow.panel:  10 10 0 #000000
+
+margin.x:  72
+margin.y:  56
+
+font.body:    inter-bold
+type.item:    46
+type.head:    60
+type.title:   150
+track.caps:   0
+track.title:  -0.05
+
+// Ink round the letters, then a red block behind them.
+text.shadow.scene:   0.05 0.05 0 #c1121f
+text.outline.scene:  0.025 #000000
+
+motion.quick:    none
+motion.page:     none
+motion.enter:    ease 0.07 linear
+motion.shade:    none
+motion.slide:    none
+motion.glide:    none
+motion.flash:    ease 0.1 linear
+motion.sweep:    0
+motion.stagger:  0.025
+nudge.enter:     -320                   // entries slam in
+nudge.focus:     0
+nudge.press:     10                     // onto the shadow, which goes
+
+sound.move:     sounds/tick.wav
+sound.confirm:  sounds/click.wav

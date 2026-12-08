@@ -1,0 +1,72 @@
+// A choice is taken: a soft touch at D4, then A4 ringing above it, over a low body at D3.
+Sound(
+    seconds: 0.55,
+    level: Curve([(0, 1), (0.3, 1), (0.55, 0)]),
+    layers: [
+        // The body.
+        Tone(
+            hz: Curve([(0, 160), (0.03, 146.83)]),
+            level: Envelope(attack: 0.007, decay: 0.36, peak: 0.12),
+        ),
+        Tone(hz: 73.42, level: Envelope(attack: 0.014, decay: 0.24, peak: 0.05)),
+        // The first part: wood under felt, at D4.
+        Tone(
+            hz: Curve([(0, 304), (0.015, 293.66)]),
+            fm: Fm(ratio: 1, depth: Envelope(attack: 0.003, decay: 0.09, peak: 160)),
+            level: Envelope(attack: 0.005, decay: 0.6, peak: 0.092),
+            filter: HighPass(hz: 120),
+        ),
+        Tone(hz: 810, level: Envelope(attack: 0.003, decay: 0.05, peak: 0.018)),
+        Noise(
+            color: Pink,
+            seconds: 0.06,
+            level: Envelope(attack: 0.004, decay: 0.032, peak: 0.1),
+            filter: Band(low: 350, high: 1900),
+        ),
+        // The second: a soft hammer on a tine, at A4, with a copy a few cents sharp across from it.
+        Tone(
+            at: 0.07,
+            hz: 440,
+            fm: Fm(ratio: 1, depth: Envelope(attack: 0.004, decay: 0.3, peak: 300)),
+            level: Envelope(attack: 0.005, decay: 0.7, peak: 0.078),
+            filter: HighPass(hz: 180),
+            pan: -0.15,
+        ),
+        Tone(
+            at: 0.07,
+            hz: 440.7,
+            level: Envelope(attack: 0.02, decay: 0.7, peak: 0.032),
+            pan: 0.45,
+        ),
+        // D5 and E6, the tine's shimmer.
+        Tone(at: 0.07, hz: 587.33, level: Envelope(attack: 0.01, decay: 0.6, peak: 0.02), pan: 0.3),
+        Tone(
+            at: 0.07,
+            hz: 1318.5,
+            level: Envelope(attack: 0.004, decay: 0.3, peak: 0.01),
+            pan: -0.3,
+        ),
+        Noise(
+            at: 0.07,
+            color: Pink,
+            seconds: 0.05,
+            level: Envelope(attack: 0.003, decay: 0.024, peak: 0.055),
+            filter: Band(low: 500, high: 2400),
+        ),
+        // The air after it, one side a little after the other.
+        Noise(
+            at: 0.07,
+            color: Pink,
+            level: Envelope(attack: 0.04, decay: 0.6, peak: 0.022),
+            filter: Band(low: 600, high: 2800),
+            pan: -0.7,
+        ),
+        Noise(
+            at: 0.085,
+            color: Pink,
+            level: Envelope(attack: 0.04, decay: 0.6, peak: 0.022),
+            filter: Band(low: 600, high: 2600),
+            pan: 0.7,
+        ),
+    ],
+)

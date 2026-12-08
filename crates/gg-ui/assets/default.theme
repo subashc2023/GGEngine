@@ -1,0 +1,89 @@
+// The engine's default look: white type on true black, space, sharp edges, an accent for the focus.
+// A game's theme gives only the tokens it changes.
+//
+// Alphas blend in linear light: black at 0.92 dims like 0.69 in CSS, and white at 0.06 shows like
+// 0.27. tests/library.rs holds the contrasts of this theme and the brutalist one.
+
+// Text at three strengths. Faint is only for what's turned off.
+color.black:       #000000
+color.text:        #ffffff
+color.text.dim:    #ffffff@0.5
+color.text.faint:  #ffffff@0.2
+color.danger:      #ff5a4d
+
+// The accent says where the focus is, and little else. `on_accent` is text on a fill of it.
+color.accent:      #f2b23a
+color.on_accent:   #000000
+
+// The highlight behind a focused row, from its left end to its right, and what's drawn on it.
+color.focus.from:  #ffffff@0.05
+color.focus.to:    #ffffff@0
+color.focus.text:  #ffffff
+color.focus.mark:  $color.accent        // its bar, a slider's fill, a switch's edge
+color.flash:       #ffffff@0.3          // what a press flashes it to
+
+// Grounds and lines.
+color.shade:       $color.black@0.92    // over the live scene, behind a menu or a page
+color.shade.end:   $color.black@0       // where a menu's shade ends, on its right
+color.surface:     $color.black@0.92    // a button, a key cap, a panel
+color.list:        $color.black         // a drop-down's list. Opaque, because it's over other rows
+color.selected:    $color.text@0        // behind the chosen tab, entry or option
+color.line:        #ffffff@0.1          // the edge of a surface
+color.track:       #404040              // the empty part of a slider or a bar, over any scene
+
+// Shapes, in canvas units.
+radius.s:      2                        // buttons, rows, switches
+radius.m:      4                        // panels
+radius.round:  999                      // a pad's buttons
+border.w:      0                        // the highlight's and panels' edge
+line.w:        2                        // the edge of a control, and of the focus round it
+bar.w:         4                        // the bar beside the focused entry and under the chosen tab
+gauge.w:       4                        // how thick sliders, bars and scroll bars are
+gauge.l:       10                       // and the bar under a `Gauge`'s number
+gauge.edge:    0 #00000000              // round a bar's track, if scenes may hide it
+shadow.panel:  0 0 0 #00000000          // under the highlight, buttons and panels
+
+space.xs:  6
+space.s:   12
+space.m:   20
+space.l:   36
+space.xl:  64
+margin.x:  128                          // from the view's sides to what a page holds
+margin.y:  76                           // and from its top and bottom
+
+// Type. Sizes are for 1,080 units of height, before the player's text size, 1 to 1.4.
+font.body:    inter
+font.strong:  inter-bold
+type.small:   24
+type.body:    28
+type.item:    32
+type.head:    48
+type.title:   112
+track.caps:   0.1
+track.title:  -0.02
+case.item:    upper                     // menu entries, tabs and buttons
+
+// Text on the live scene: titles, menu entries, tabs, prompts, HUDs. A thin rim and a soft shadow,
+// unseen over the dark, hold it over snow.
+text.shadow.scene:   0 0 0.06 #000000@0.95
+text.outline.scene:  0.02 #000000@0.6
+
+// Motion answers in the first frame and settles slowly.
+motion.quick:    ease 0.16 arrive       // a state's change
+motion.page:     ease 0.09 arrive       // what leaves, mostly gone as the next page starts to show
+motion.enter:    ease 0.32 arrive       // what arrives
+motion.shade:    ease 0.32              // a shade that leaves, as the next one arrives
+motion.slide:    spring 24              // the highlight between rows, and rows closing up
+motion.glide:    spring 16              // a title on its way to its place over the menu
+motion.flash:    ease 0.28              // a press's flash dying away
+motion.sweep:    0.35                   // its band of light crossing, in seconds. 0 for none
+motion.stagger:  0.035                  // between a menu's entries as they arrive
+nudge.enter:     -24                    // how far across from its place an entry arrives
+nudge.focus:     14                     // how far right a focused entry moves
+nudge.press:     2                      // how far right and down what's pressed sinks
+
+sound.move:     gg:move
+sound.confirm:  gg:confirm
+sound.back:     gg:back
+sound.change:   gg:change
+sound.deny:     gg:deny
