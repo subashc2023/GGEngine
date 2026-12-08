@@ -24,9 +24,11 @@ A change to the design updates this file in the same commit.
   engine supplies what each multiplayer model needs.
 - **Grown with games.** The engine grows through small demos first, each exercising part of it.
   - The v0.1 loop is tested on the first demo, a simple networked game.
-  - The flagship, a colony and factory simulation in the line of RimWorld and Factorio, sets the
-    engine's priorities. Shipping it proves the engine.
-  - After it, demos walk through 2D games' history, each era's games asking for what they need
+  - Two 2D flagships set the engine's priorities, and shipping them proves the engine. Colony, seen
+    from above, is a colony and factory simulation in the line of RimWorld and Factorio. Burrow,
+    seen from the side, digs and fights in the line of Terraria and Hollow Knight. 3D flagships
+    come after both.
+  - After them, demos walk through 2D games' history, each era's games asking for what they need
     ([docs/PLAN.md's Roadmap](docs/PLAN.md#roadmap)).
 - Rendering like current AAA engines: bindless resources, a render graph, GPU-driven rendering.
 - Simulation and rendering pipelined across threads.
@@ -41,7 +43,7 @@ The engine grows what changing a running game by asking runs through:
 - scripts, input and the editor's panels;
 - the renderer's speed and correctness.
 
-The flagship adds what a colony and factory at scale needs:
+Colony adds what a colony and factory at scale needs:
 
 - simulation at scale: millions of items and hundreds of thousands of machines at 60 ticks a
   second, deterministic across threads, with only busy things ticked;
@@ -230,7 +232,7 @@ Game code is Rust, as fast and unrestricted as the engine's own. Each game is a 
 player, statically linked and optimized for shipping. Game crates deny `unsafe`, so a bug in game
 code panics instead of corrupting memory. Only the engine's demos and test beds are workspace members in
 `games/`, so one change can span engine and demo. The engine's code and tests depend on none of
-them, and CI's layering check confirms it. Every game made for players, the flagship among
+them, and CI's layering check confirms it. Every game made for players, the flagships among
 them, is a workspace and repository of its own, because its builds, lock, CI and releases are its
 own.
 

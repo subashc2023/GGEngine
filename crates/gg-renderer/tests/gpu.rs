@@ -27,7 +27,7 @@ use gg_renderer::{
     Emission, EmitterShape, Fog, FrameImage, Glyph, Grid, GridLines, ImageKind, Lens, Light,
     LightKind, Line, Lod, Lods, MAX_MESHLET_TRIANGLES, MAX_MESHLET_VERTICES, Map, Material,
     Materials, Mesh, MeshDraw, Meshes, Meshlet, Meshlets, Mipmaps, ModelMesh, ModelVertex,
-    MotionBlur, Outline, PackedVertex, Particles, Pick, Pixels, Projection, Reflections,
+    MotionBlur, Outline, PackedVertex, Panel, Particles, Pick, Pixels, Projection, Reflections,
     RenderData, Renderer, Sampled, Sampler, Scene, Settings, Shader, Shaders, SkinVertex, Sky,
     Sprite, SpriteSheet, Texels, Texture, Textures, TiltShift, Tonemapper, Ui, UploadPath, Uploads,
     ViewCallback, ViewMode, Viewpoint, Viewport, Workflow, Wrap,
@@ -63,7 +63,9 @@ fn main() -> ExitCode {
         cut_sprites_write_depth_and_cut_out,
         batches_match_their_reference,
         circles_match_their_reference,
+        panels_match_their_reference,
         text_matches_its_reference,
+        text_effects_match_their_reference,
         the_canvas_matches_its_reference,
         the_canvas_shows_its_colors_under_any_tonemapper,
         outlines_match_their_reference,
@@ -1346,23 +1348,94 @@ fn circles_match_their_reference() {
     check(renderer, "circles", WIDTH, HEIGHT);
 }
 
-/// Glyphs of a ring and a square against their reference.
+/// Panels against their reference.
 ///
-/// This test computes the glyphs' distance field.
+/// - a rounded panel with a border;
+/// - a shade from opaque to clear across, over a sprite;
+/// - a soft glow;
+/// - a panel half revealed from the left;
+/// - a panel with a band of light across it;
+/// - a pill, its radius past half its height, and a border thinner than a pixel.
 ///
-/// - Rings are 8 to 120 pixels across, from a quarter of a pixel a texel to nearly four. Each is
-///   smoothed over a pixel.
-/// - Squares keep square corners: one plain, one turned, one half transparent and one small.
-///
-/// Drawing the whole quad would change hundreds of pixels.
-fn text_matches_its_reference() {
-    const WIDTH: u32 = 320;
+/// Dropping the rounding, the easing or the softness changes hundreds of pixels.
+fn panels_match_their_reference() {
+    const WIDTH: u32 = 240;
     const HEIGHT: u32 = 160;
-    /// Each cell's texels across and down, and how far their distances reach.
-    const CELL: u32 = 32;
-    const RANGE: f32 = 8.0;
     let mut renderer = renderer(WIDTH, HEIGHT);
     let mut stores = Stores::default();
+    // A pixel a unit, around the origin.
+    let viewpoint = Viewpoint {
+        projection: Projection::Orthographic {
+            height: HEIGHT as f32,
+            near: -1.0,
+            far: 1.0,
+        },
+        ..Viewpoint::default()
+    };
+    let blue = Vec4::new(0.05, 0.2, 0.8, 1.0);
+    let orange = Vec4::new(0.9, 0.35, 0.05, 1.0);
+    let size = Vec2::new(64.0, 56.0);
+    let under = Sprite {
+        color: orange,
+        ..Sprite::default()
+    };
+    let mut draws = Draws::default();
+    let at = |x: f32, y: f32| Mat4::from_translation(Vec3::new(x, y, 0.0));
+    draws.push_sprite(
+        at(0.0, 40.0) * Mat4::from_scale(Vec3::new(64.0, 24.0, 1.0)),
+        under,
+    );
+    let bordered = Panel {
+        radius: 14.0,
+        border: 4.0,
+        border_color: Vec4::ONE,
+        ..Panel::plain(size, blue)
+    };
+    let glow = Panel {
+        softness: 28.0,
+        ..Panel::plain(size, orange)
+    };
+    let revealed = Panel {
+        reveal: 0.5,
+        ..Panel::down(size, Vec4::ONE, blue)
+    };
+    let shining = Panel {
+        shine: Vec2::new(0.5, 0.2),
+        shine_color: Vec4::new(0.8, 0.8, 0.8, 0.0),
+        ..Panel::plain(size, blue)
+    };
+    let pill = Panel {
+        radius: 100.0,
+        border: 0.5,
+        border_color: Vec4::ONE,
+        ..Panel::plain(Vec2::new(64.0, 24.0), blue * 0.5)
+    };
+    for (x, y, panel) in [
+        (-78.0, 40.0, bordered),
+        (0.0, 40.0, Panel::across(size, blue, blue.with_w(0.0))),
+        (78.0, 40.0, glow),
+        (-78.0, -40.0, revealed),
+        (0.0, -40.0, shining),
+        (78.0, -40.0, pill),
+    ] {
+        draws.push_panel(&mut stores.shaders, at(x, y), &panel);
+    }
+    let view = filling([WIDTH, HEIGHT]);
+    // More frames than are in flight.
+    for _ in 0..3 {
+        render_without_ui(&mut renderer, stores.data(view, viewpoint, &draws));
+    }
+    settle(&mut renderer, &mut stores, view, viewpoint, &draws);
+    check(renderer, "panels", WIDTH, HEIGHT);
+}
+
+/// How far the distances of [`ring_and_square`]'s field reach, in its texels.
+const FIELD_RANGE: f32 = 8.0;
+
+/// A field of two cells, a ring then a square, as a font's field holds glyphs.
+fn ring_and_square(stores: &mut Stores) -> Texture {
+    /// Each cell's texels across and down.
+    const CELL: u32 = 32;
     // Signed distances inward from the edges, in texels, at each texel's middle.
     let ring = |x: f32, y: f32| {
         let from = Vec2::new(x, y).length();
@@ -1383,21 +1456,44 @@ fn text_matches_its_reference() {
             for x in 0..CELL {
                 let middle = CELL as f32 / 2.0;
                 let distance = cell(x as f32 + 0.5 - middle, y as f32 + 0.5 - middle);
-                let byte = ((distance / RANGE + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
+                let byte = ((distance / FIELD_RANGE + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
                 pixels.extend_from_slice(&[byte; 4]);
             }
         }
     }
-    let field = stores
-        .textures
-        .add("field", [CELL * 2, CELL], pixels, Texels::Data);
-    let field = field.expect("a field");
-    let glyph = |cell: f32, color: [f32; 4]| Glyph {
-        color: Vec4::from(color),
+    let field = (stores.textures).add("field", [CELL * 2, CELL], pixels, Texels::Data);
+    field.expect("a field")
+}
+
+/// Cell `cell` of [`ring_and_square`]'s `field`: 0 for the ring, 1 for the square.
+fn glyph_of(field: Texture, cell: f32, color: Vec4) -> Glyph {
+    Glyph {
+        color,
         field,
         rect: [Vec2::new(cell / 2.0, 0.0), Vec2::new(cell / 2.0 + 0.5, 1.0)],
-        range: RANGE,
-    };
+        range: FIELD_RANGE,
+        grow: 0.0,
+        softness: 0.0,
+        under: None,
+    }
+}
+
+/// Glyphs of a ring and a square against their reference.
+///
+/// This test computes the glyphs' distance field.
+///
+/// - Rings are 8 to 120 pixels across, from a quarter of a pixel a texel to nearly four. Each is
+///   smoothed over a pixel.
+/// - Squares keep square corners: one plain, one turned, one half transparent and one small.
+///
+/// Drawing the whole quad would change hundreds of pixels.
+fn text_matches_its_reference() {
+    const WIDTH: u32 = 320;
+    const HEIGHT: u32 = 160;
+    let mut renderer = renderer(WIDTH, HEIGHT);
+    let mut stores = Stores::default();
+    let field = ring_and_square(&mut stores);
+    let glyph = |cell, color: [f32; 4]| glyph_of(field, cell, Vec4::from(color));
     // 40 pixels a unit, around the origin.
     let viewpoint = Viewpoint {
         projection: Projection::Orthographic {
@@ -1464,6 +1560,96 @@ fn text_matches_its_reference() {
         &draws,
     );
     check(renderer, "text", WIDTH, HEIGHT);
+}
+
+/// Outlines, shadows and glows under glyphs, against their reference.
+///
+/// Along the top, over an orange bar:
+///
+/// - a ring and a square, each outlined, the square's outline round at its corners;
+/// - the two half transparent, whose outlines must not show through them;
+/// - an outline alone, its square left out.
+///
+/// Along the bottom: a soft shadow set off from its square, a glow round a ring, an outline and a
+/// glow that ask for more than the field reaches, and a small outlined ring.
+///
+/// Drawing the half transparent square's outline whole changes over 1,000 pixels.
+fn text_effects_match_their_reference() {
+    const WIDTH: u32 = 400;
+    const HEIGHT: u32 = 160;
+    let mut renderer = renderer(WIDTH, HEIGHT);
+    let mut stores = Stores::default();
+    let field = ring_and_square(&mut stores);
+    // A pixel a unit, around the origin.
+    let viewpoint = Viewpoint {
+        projection: Projection::Orthographic {
+            height: HEIGHT as f32,
+            near: -1.0,
+            far: 1.0,
+        },
+        ..Viewpoint::default()
+    };
+    let at = |x: f32, y: f32, size: f32| {
+        Mat4::from_translation(Vec3::new(x, y, 0.0)) * Mat4::from_scale(Vec3::new(size, size, 1.0))
+    };
+    let mut draws = Draws::default();
+    let orange = Sprite {
+        color: Vec4::new(0.9, 0.4, 0.1, 1.0),
+        ..Sprite::default()
+    };
+    let bar = Mat4::from_scale(Vec3::new(380.0, 24.0, 1.0));
+    draws.push_sprite(
+        Mat4::from_translation(Vec3::new(0.0, 40.0, 0.0)) * bar,
+        orange,
+    );
+    let blue = Vec4::new(0.05, 0.2, 0.8, 1.0);
+    let plain = |cell, color| glyph_of(field, cell, color);
+    let outline = |cell, grow, color: Vec4, under| Glyph {
+        grow,
+        under: Some(under),
+        ..glyph_of(field, cell, color)
+    };
+    let soft = |cell, grow, softness, color| Glyph {
+        grow,
+        softness,
+        ..glyph_of(field, cell, color)
+    };
+    let half = Vec4::new(1.0, 1.0, 1.0, 0.5);
+    let glyphs = [
+        (at(-160.0, 40.0, 72.0), outline(0.0, 2.0, blue, 1.0)),
+        (at(-160.0, 40.0, 72.0), plain(0.0, Vec4::ONE)),
+        (at(-80.0, 40.0, 72.0), outline(1.0, 2.0, blue, 1.0)),
+        (at(-80.0, 40.0, 72.0), plain(1.0, Vec4::ONE)),
+        (
+            at(0.0, 40.0, 72.0),
+            outline(0.0, 2.0, blue.with_w(0.5), 0.5),
+        ),
+        (at(0.0, 40.0, 72.0), plain(0.0, half)),
+        (
+            at(80.0, 40.0, 72.0),
+            outline(1.0, 2.0, blue.with_w(0.5), 0.5),
+        ),
+        (at(80.0, 40.0, 72.0), plain(1.0, half)),
+        (at(160.0, 40.0, 72.0), outline(1.0, 2.0, Vec4::ONE, 0.0)),
+        (at(-156.0, -44.0, 72.0), soft(1.0, 0.0, 3.0, blue)),
+        (at(-160.0, -40.0, 72.0), plain(1.0, Vec4::ONE)),
+        (at(-80.0, -40.0, 72.0), soft(0.0, 1.0, 3.0, orange.color)),
+        (at(-80.0, -40.0, 72.0), plain(0.0, Vec4::ONE)),
+        (at(0.0, -40.0, 72.0), outline(1.0, 100.0, blue, 1.0)),
+        (at(0.0, -40.0, 72.0), plain(1.0, Vec4::ONE)),
+        (at(80.0, -40.0, 72.0), soft(0.0, 0.0, 100.0, orange.color)),
+        (at(150.0, -40.0, 16.0), outline(0.0, 2.0, blue, 1.0)),
+        (at(150.0, -40.0, 16.0), plain(0.0, Vec4::ONE)),
+    ];
+    let glyphs = glyphs.map(|(at, glyph)| (at, glyph, 0));
+    draws.extend_glyphs(&mut stores.shaders, glyphs.into_iter());
+    let view = filling([WIDTH, HEIGHT]);
+    // More frames than are in flight.
+    for _ in 0..3 {
+        render_without_ui(&mut renderer, stores.data(view, viewpoint, &draws));
+    }
+    settle(&mut renderer, &mut stores, view, viewpoint, &draws);
+    check(renderer, "text_effects", WIDTH, HEIGHT);
 }
 
 /// A view's canvas over its world, against its reference.
@@ -11553,6 +11739,9 @@ fn a_part_of_shading_shows_no_particles_and_unlit_draws_as_unlit_materials() {
         field,
         rect: [Vec2::ZERO, Vec2::ONE],
         range: 4.0,
+        grow: 0.0,
+        softness: 0.0,
+        under: None,
     };
     draws.extend_glyphs(&mut stores.shaders, std::iter::once((placed(2), glyph, 0)));
     let at = placed(3);
@@ -12658,6 +12847,9 @@ fn fog_dims_and_lights_as_its_integral_says() {
             field,
             rect: [Vec2::ZERO, Vec2::ONE],
             range: 4.0,
+            grow: 0.0,
+            softness: 0.0,
+            under: None,
         };
         let glyphs = std::iter::once((placed(quads[2]), glyph, 0));
         draws.extend_glyphs(&mut stores.shaders, glyphs);

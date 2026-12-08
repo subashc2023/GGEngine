@@ -26,7 +26,7 @@ use tracing::{debug, warn};
 use crate::model::{self, AlphaMode};
 use crate::packed::PackedVertex;
 use crate::sprite::{self, Corner, Params};
-use crate::{circle, grid, line, text};
+use crate::{circle, grid, line, panel, text};
 
 /// The slangc the build found and compiled the renderer's shaders with.
 const SLANGC: &str = env!("GG_SLANGC");
@@ -98,8 +98,8 @@ pub struct Shaders {
 }
 
 /// The names of the engine's shaders added when first asked for, by slot: the model shaders, then
-/// circle, line, grid, text and the cut sprite shader.
-const LAZY: [&str; 8] = [
+/// circle, line, grid, text, the cut sprite shader and panel.
+const LAZY: [&str; 9] = [
     "model",
     "model masked",
     "model blended",
@@ -108,6 +108,7 @@ const LAZY: [&str; 8] = [
     "grid",
     "text",
     "sprite cut",
+    "panel",
 ];
 
 /// A change to a renderer's shaders, carried by [`Uploads::take`](crate::Uploads::take).
@@ -625,6 +626,11 @@ impl Shaders {
         self.lazy(7, sprite::CUT_SPIRV, shadow, None, Blend::Opaque, true)
     }
 
+    /// Added when first asked for, as the model shaders are.
+    pub(crate) fn panel(&mut self) -> Shader<Corner, panel::Params> {
+        self.lazy(8, panel::SPIRV, None, None, Blend::Alpha, true)
+    }
+
     /// The engine's shaders added so far when first asked for, each with its name and index.
     ///
     /// They come in the order added. Each one added later takes the next index, shifting the
@@ -652,7 +658,8 @@ impl Shaders {
             4 => self.line().index,
             5 => self.grid().index,
             6 => self.text().index,
-            _ => self.sprite_cut().index,
+            7 => self.sprite_cut().index,
+            _ => self.panel().index,
         };
         Some(shader)
     }
@@ -1192,6 +1199,7 @@ mod tests {
             (line::SPIRV, Types::of::<Corner, line::Params>()),
             (grid::SPIRV, Types::of::<Vec2, grid::Params>()),
             (text::SPIRV, Types::of::<Corner, text::Params>()),
+            (panel::SPIRV, Types::of::<Corner, panel::Params>()),
             (model::OPAQUE_SPIRV, models),
             (model::MASKED_SPIRV, models),
             (model::BLENDED_SPIRV, models),

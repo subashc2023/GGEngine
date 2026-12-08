@@ -16,6 +16,13 @@ pub enum Event<'a> {
     /// minimized and brought to the front. What the layer shows runs in frames, which a minimized
     /// window doesn't run.
     CloseRequested,
+    /// The player chose the scene at this path, from the asset root, in the engine's
+    /// [`FrontEnd`](crate::FrontEnd): a level, a level again, or the scene behind the menus.
+    ///
+    /// The game's layer changes to it at its next tick, as by a command of its own whose tick calls
+    /// [`World::change_scene`](crate::World::change_scene). So recordings and peers carry the
+    /// change as they carry the game's other commands.
+    OpenScene(&'a str),
     /// The drawable area changed size. A minimized window gets [`Event::Minimized`], not size 0.
     Resized { width: u32, height: u32 },
     /// The window has no area to draw into (minimized). Rendering pauses until

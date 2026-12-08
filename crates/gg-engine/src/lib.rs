@@ -185,6 +185,7 @@ mod fog_of_war;
 mod font;
 mod footprint;
 mod frame_rate;
+mod front_end;
 #[cfg(feature = "dev")]
 mod game_scale;
 mod game_ui;
@@ -199,6 +200,7 @@ mod hot_reload;
 mod image;
 mod input;
 mod player_input;
+mod player_settings;
 // Installing the OS's Ctrl+C handler needs unsafe code, allowed only in this module.
 #[allow(unsafe_code)]
 mod interrupt;
@@ -362,8 +364,9 @@ pub use egui;
 pub use environment::{AutoExposure, Environment};
 pub use event::{Event, Key, MouseButton, Pad, PadButton, Scroll, Stick, Trigger};
 pub use fog_of_war::{EXPLORED, FogOfWar, HideInFog, Sight};
-pub use font::{Align, Font, Text, TextStyle};
+pub use font::{Align, Font, Text, TextEffects, TextStyle};
 pub use footprint::{Footprint, MOST_ACROSS, fits, footprints_on};
+pub use front_end::{Credit, GameSetting, GameSettingKind, Level};
 pub use game_ui::{GameUi, GameUis, UiEvent, UiHost, UiValue};
 /// The engine's vectors, matrices and quaternions. Apps use them from here to share the engine's
 /// version.
@@ -388,8 +391,8 @@ pub use gg_renderer::MeshDraw;
 /// - What's still streaming to the GPU ([`Context::loading`]).
 pub use gg_renderer::{
     AmbientOcclusion, Antialiasing, Blend, Circle, ColorGrading, Fog, MIN_RENDER_SCALE, Mesh,
-    Projection, Reflections, Sampler, Shader, Sprite, SpriteSheet, Streaming, Texture, Tonemapper,
-    Viewpoint, Viewport,
+    Panel, Projection, Reflections, Sampler, Shader, Sprite, SpriteSheet, Streaming, Texture,
+    Tonemapper, Viewpoint, Viewport,
 };
 #[doc(inline)]
 pub use grant::Grant;
@@ -432,6 +435,7 @@ pub use physics::{
 };
 pub use physics::{MotorEvent, PlatformerMotor};
 pub use player_input::{ActionState, UiChange};
+pub use player_settings::{AntialiasingChoice, ColorFilter, PlayerSettings};
 pub use prefab::{Prefab, PrefabRoot};
 use recording::Recorder;
 pub use reflect::Reflect;
@@ -478,8 +482,8 @@ pub mod prelude {
         Change, Circle, Commands, Component, Context, Control, Controls, Direction, Emissive,
         Entity, Error, Event, Font, GameUi, Key, Layer, Mesh, Model, ModelRoot, MouseButton, Name,
         NavAgent, PadButton, Place, Projection, Ray, Reflect, Rng, Scripts, Shader, Shape, Sound,
-        Source, Sprite, Stick, TextStyle, Tick, Tint, Transform, UiChange, UiEvent, UiFolder,
-        UiValue, World, step_animation, step_navigation, step_physics, step_rewind,
+        Source, Sprite, Stick, TextEffects, TextStyle, Tick, Tint, Transform, UiChange, UiEvent,
+        UiFolder, UiValue, World, step_animation, step_navigation, step_physics, step_rewind,
     };
     // A `Transform`'s translation, and the bodies and colliders most games make.
     pub use crate::math::{DVec2, DVec3};

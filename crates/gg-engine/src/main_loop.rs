@@ -21,6 +21,7 @@ use crate::dock::{Dock, Ui};
 #[cfg(feature = "dev")]
 use crate::frame_rate;
 use crate::frame_rate::Limiter;
+use crate::front_end::Opens;
 use crate::interrupt;
 use crate::layer::{Context, Stack, Tick};
 use crate::memory;
@@ -30,7 +31,7 @@ use crate::render_thread::{Drawn, Render, RenderThread, TextureChanges};
 #[cfg(feature = "dev")]
 use crate::restart::{self, Restart};
 use crate::snapshot::Snapshot;
-use crate::{App, BUILD};
+use crate::{App, BUILD, Event};
 
 /// Renders offscreen at 1280 by 720 or `--size`, as fast as the GPU allows, one tick per frame, so
 /// a set number of frames runs as many ticks on any machine.
@@ -79,6 +80,7 @@ pub(crate) fn run_headless(
     let mut render = RenderThread::start(renderer)?;
     // An embedded run is the game a tool shows, as the editor plays it, sounds included.
     let mut cx = Context::of_run(None, app, embedded);
+    cx.front.opens = Opens::of(args, snapshot.is_some());
     cx.set_render_scale(args.render_scale);
     api::debug(&api, &mut cx);
     crate::debug_overlays::start(&mut cx, args.overlays.as_deref());
@@ -494,12 +496,14 @@ pub(crate) type Passed = std::convert::Infallible;
 
 /// The first half of a main-loop turn. In order, for a frame `dt` after the last:
 ///
-/// 1. Starts the frame, for Tracy and the frame's measure.
+/// 1. Starts the frame, for Tracy and the frame's measure. Hands the layers the scene the front
+///    end asked for ([`Event::OpenScene`]).
 /// 2. Takes what the session sent ([`Stack::net_turn`]).
 /// 3. Runs the ticks the time owes, as `stepper` steps them. A peer runs a little fewer, and a
 ///    client a little more or fewer ([`Stack::paced`]). The world's time scale stretches the time
 ///    owed ([`World::set_time_scale`](crate::World::set_time_scale)). It runs only the ticks a lockstep peer's inputs have come
-///    for. Each tick copies where the world's entities are as it starts.
+///    for. Each tick copies where the world's entities are as it starts. A held world runs none
+///    ([`Context::hold_world`]).
 /// 4. Updates the layers.
 /// 5. Draws the world after them, between where the last tick found it and where it left it, as
 ///    far on as the frame is past the tick. A client's other players are drawn by
@@ -526,6 +530,10 @@ pub(crate) fn run_frame(
     let start = Instant::now();
     cx.dev.start_frame();
     stack.take_asked(cx);
+    // Before the ticks, so the layer's command is this frame's.
+    if let Some(scene) = cx.front.open.take() {
+        let _ = stack.event(cx, &Event::OpenScene(&scene));
+    }
     if let Some(ticks) = stack.net_turn(cx, stepper.ticks) {
         stepper.jump_to(ticks);
     }
@@ -541,6 +549,7 @@ pub(crate) fn run_frame(
     cx.follow_playback(stepper.stopped(), stepper.paused());
     // A lockstep run's frames draw whole ticks only, so its ticks copy nothing to draw between.
     let between = !stepper.lockstep;
+    let held = cx.world_held();
     let tick = |tick: Tick| {
         if stack.net_waits(tick.number) {
             return false;
@@ -548,7 +557,10 @@ pub(crate) fn run_frame(
         cx.capture(between);
         stack.tick(cx, tick)
     };
-    stepper.step(owed, tick, || start.elapsed().mul_f64(scale));
+    // Held, the world owes nothing, so letting it go on doesn't catch up.
+    if !held {
+        stepper.step(owed, tick, || start.elapsed().mul_f64(scale));
+    }
     #[cfg(feature = "dev")]
     {
         cx.dev.sim = stepper.sim();
@@ -1223,6 +1235,69 @@ pub(crate) mod tests {
         Align, Camera, Entity, Layer, Projection, Sprite, Transform, Viewpoint, World,
         render_thread,
     };
+
+    /// Notes its ticks, its updates and the scenes it's asked for.
+    #[derive(Default)]
+    struct Counts(Rc<RefCell<(u64, u64, Vec<String>)>>);
+
+    impl Layer for Counts {
+        fn tick(&mut self, _: &mut World, _: Tick) {
+            self.0.borrow_mut().0 += 1;
+        }
+
+        fn update(&mut self, _: &mut Context, _: Duration) {
+            self.0.borrow_mut().1 += 1;
+        }
+
+        fn event(&mut self, _: &mut Context, event: &Event<'_>) -> std::ops::ControlFlow<()> {
+            if let Event::OpenScene(path) = event {
+                self.0.borrow_mut().2.push((*path).to_owned());
+            }
+            std::ops::ControlFlow::Continue(())
+        }
+    }
+
+    /// A held world runs no tick while its frames go on, whether they step in real time or a tick
+    /// a frame. Let go, it owes only the next frame's time.
+    #[test]
+    fn a_held_world_runs_no_tick_and_doesnt_catch_up() {
+        for mut stepper in [Stepper::default(), Stepper::lockstep()] {
+            let counts = Counts::default();
+            let seen = counts.0.clone();
+            let mut stack = Stack::default();
+            stack.push_layer(counts);
+            let mut cx = Context::seeded(1);
+            let mut frames = |cx: &mut Context, count: u32| {
+                for _ in 0..count {
+                    assert!(run_frame(&mut stack, cx, Tick::DT, &mut stepper, None).is_none());
+                }
+            };
+            frames(&mut cx, 3);
+            assert_eq!((seen.borrow().0, seen.borrow().1), (3, 3));
+            cx.hold_world(true);
+            assert!(cx.world_held());
+            frames(&mut cx, 10);
+            assert_eq!((seen.borrow().0, seen.borrow().1), (3, 13));
+            cx.hold_world(false);
+            frames(&mut cx, 1);
+            assert_eq!(seen.borrow().0, 4);
+        }
+    }
+
+    /// The scene the front end asks for reaches the layers once, before the frame's ticks.
+    #[test]
+    fn a_scene_asked_for_reaches_the_layers_once() {
+        let counts = Counts::default();
+        let seen = counts.0.clone();
+        let mut stack = Stack::default();
+        stack.push_layer(counts);
+        let (mut cx, mut stepper) = (Context::seeded(1), Stepper::default());
+        cx.front.open = Some("scenes/a.ron".to_owned());
+        for _ in 0..3 {
+            assert!(run_frame(&mut stack, &mut cx, Tick::DT, &mut stepper, None).is_none());
+        }
+        assert_eq!(seen.borrow().2, ["scenes/a.ron"]);
+    }
 
     /// Spawns a red sprite as it attaches, draws one each update, and another on the canvas, 100
     /// units across, 50 left of and below the view's top right.

@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
 /// Shaders that draw, each a vertex and a fragment shader.
-const SHADERS: [&str; 16] = [
+const SHADERS: [&str; 17] = [
     "circle",
     "egui",
     "grid",
@@ -19,6 +19,7 @@ const SHADERS: [&str; 16] = [
     "model_masked",
     "model_opaque",
     "outline",
+    "panel",
     "particles",
     "sky",
     "sprite",

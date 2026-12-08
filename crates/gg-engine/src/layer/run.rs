@@ -276,6 +276,7 @@ impl Context {
             input: Input::default(),
             cursor_grabbed: false,
             max_fps: None,
+            front: crate::front_end::Front::default(),
             vsync: false,
             clear_color: [0.02, 0.02, 0.02, 1.0],
             antialiasing: None,
@@ -736,6 +737,24 @@ impl Context {
     #[cfg(feature = "dev")]
     pub fn set_game_render_scale(&mut self, scale: Option<f32>) {
         self.dev.game_render_scale = scale;
+    }
+
+    /// Whether the world holds still: frames go on, but no tick runs ([`hold_world`]).
+    ///
+    /// [`hold_world`]: Self::hold_world
+    pub fn world_held(&self) -> bool {
+        self.front.held && !self.networked
+    }
+
+    /// Holds the world still from the next frame, as behind a pause menu, or lets it go on.
+    ///
+    /// No tick runs meanwhile, so nothing in the simulation knows of it: a recording, a replay and
+    /// the world's hash go as if the time hadn't passed. Layers still get events and updates, and
+    /// what they queue waits for the next tick. A run in a session never holds, because its other
+    /// players play on. The engine's [`FrontEnd`](crate::FrontEnd) holds it while its pause menu
+    /// shows, so a game with one needn't.
+    pub fn hold_world(&mut self, held: bool) {
+        self.front.held = held;
     }
 
     /// Ends the run before its next frame, for a game's Quit.

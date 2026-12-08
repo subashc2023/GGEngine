@@ -1,0 +1,55 @@
+// crates/gg-engine/assets/front_end/settings.ui
+use "gg.ui"
+
+data {
+    tabs: [ { key: display, label: "DISPLAY" }, { key: audio, label: "AUDIO" } ]
+    tab: "display"
+    rows: [
+        { key: vsync,  label: "Vertical sync", shape: "toggle", text: "", fraction: 0, on: true, enabled: true }
+        { key: volume, label: "Main volume",   shape: "slider", text: "80", fraction: 0.8, on: false, enabled: true }
+    ]
+    help_title: "Vertical sync"
+    help: "Presents at the display's refresh rate."
+    preview: false
+}
+wasd: true
+
+stack dim { width: fill; height: fill; fill: $color.black@0.6 }
+
+column page {
+    width: fill; height: fill
+    padding: $margin.x $margin.y
+    gap: $space.l
+
+    row tabs {
+        gap: $space.l
+        highlight: TabUnderline follows selected
+        for t in tabs {
+            button tab "{t.label}" { style: tab; selected: {t.key == tab} }
+        }
+    }
+
+    row body {
+        height: fill
+        gap: $space.xl
+        scroll rows {
+            width: fill 3; height: fill
+            gap: $space.xs
+            fade: 72
+            focus: group
+            highlight: MenuHighlight
+            for row in rows {
+                SettingRow { ..row }
+            }
+        }
+        column help {
+            width: fill 2
+            gap: $space.m
+            text "{help_title}" { style: head }
+            text "{help}" { style: body; wrap: true }
+            area preview { width: fill; height: 320; show: {preview} }
+        }
+    }
+}
+
+Footer { confirm: "Change"; back: "Back"; alt: "Reset"; tabs: "Tab" }

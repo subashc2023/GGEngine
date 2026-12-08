@@ -1777,6 +1777,10 @@ impl Stack {
                 }
             }
         }
+        // A game's own UI may take Escape or Start to close. What none takes is the front end's.
+        if handled.is_continue() && crate::front_end::pauses(event) {
+            cx.front.pause_asked = true;
+        }
         handled
     }
 }

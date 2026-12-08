@@ -40,6 +40,7 @@ use crate::dock::{self, Dock, Under};
 #[cfg(feature = "dev")]
 use crate::egui_context;
 use crate::frame_rate::{self, Limiter};
+use crate::front_end::Opens;
 use crate::input::Modifiers;
 use crate::interrupt;
 use crate::layer::Stack;
@@ -97,13 +98,16 @@ pub(crate) fn run(
     let pipelines = pipeline_cache::path(app.name, std::env::consts::OS, |name| {
         std::env::var_os(name)
     });
-    // A development build opens at the app's size each run, as tools expect.
-    let placement = (!cfg!(feature = "dev"))
+    let opens = Opens::of(args, snapshot.is_some());
+    // A development build opens at the app's size each run, as tools expect, unless it opens as a
+    // player's run does.
+    let placement = (!cfg!(feature = "dev") || opens != Opens::Asleep)
         .then(|| app.user_dir(dirs::Kind::State))
         .flatten()
         .map(|dir| dir.join(placement::FILE));
     let mut handler = Handler {
         pipelines,
+        opens,
         placement,
         windowed: app.window_size,
         app,
@@ -166,6 +170,8 @@ struct Handler<'a> {
     dev: HandlerDev,
     /// The pipeline cache's file. It is loaded as the renderer starts and saved as it ends.
     pipelines: Option<PathBuf>,
+    /// How the run opens its front end.
+    opens: Opens,
     /// The window's placement's file, in a build without `dev` ([`placement`]). It is read as the
     /// window opens and written as the run ends.
     placement: Option<PathBuf>,
@@ -390,13 +396,23 @@ impl Handler<'_> {
         };
         #[cfg(not(feature = "dev"))]
         let kept = (true, None);
+        self.cx.front.opens = self.opens;
+        let kept = if self.opens == Opens::Asleep {
+            kept
+        } else {
+            self.cx.read_settings();
+            (self.cx.vsync(), self.cx.max_fps())
+        };
         let (vsync, max) = match (self.args.vsync, self.args.max_fps) {
             (false, None) => kept,
             flags => flags,
         };
         self.cx.set_vsync(vsync);
         self.cx.set_max_fps(max);
-        self.cx.set_render_scale(self.args.render_scale);
+        // The player's own scale holds unless the flag gives one.
+        if self.opens == Opens::Asleep || self.args.render_scale != 1.0 {
+            self.cx.set_render_scale(self.args.render_scale);
+        }
         api::debug(&self.api, &mut self.cx);
         crate::debug_overlays::start(&mut self.cx, self.args.overlays.as_deref());
     }

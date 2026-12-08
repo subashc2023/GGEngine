@@ -173,8 +173,16 @@ What grows and what is frozen meanwhile is in [ARCHITECTURE.md's Goals](../ARCHI
 
 ## Roadmap
 
-**Phase 23, the flagship: a colony and factory simulation.** Colonists with needs and jobs, and
-machines, belts, pipes and power, in a world made chunk by chunk. It is a repository of its own.
+**The flagships** are two 2D games, each a repository of its own with its pitch and its milestones.
+They set what the engine builds next. 3D flagships come after both.
+
+| Game (working title) | Seen from | In the line of | What it asks of the engine |
+|---|---|---|---|
+| Colony | Above | Factorio and RimWorld | Phase 23 |
+| Burrow | The side | Terraria and Hollow Knight | Listed here as it meets a gap |
+
+**Phase 23, the flagship Colony: a colony and factory simulation.** Colonists with needs and jobs,
+and machines, belts, pipes and power, in a world made chunk by chunk.
 
 - Its scale: a million items moving and 100,000 machines at 60 ticks a second, deterministic, a
   tick within 8 ms. A world billions of tiles across, made as it's explored. A second player joins
@@ -212,8 +220,8 @@ Its milestones, in the order the scale probe set:
    DEFECTS.md.
 
 Its hooks, chosen 2026-12-03: a physical world, where heat, gas, liquid and fire live on every
-tile and act on materials, and mods written by players' own coding agents. The game's pitch is in
-its own folder. What the engine still needs for them:
+tile and act on materials, and mods written by players' own coding agents. What the engine still
+needs for them, each built as the game reaches it:
 
 10. **Terrain seen from above**, done (2026-12-04), `terrain.ron`: a `TerrainGen` makes biomes
     from noise read as shares, rivers, ore patches and sites solved by wave function collapse, a
@@ -267,9 +275,8 @@ its own folder. What the engine still needs for them:
     seen from above, in chunks that sleep once settled. They act on the properties of the
     materials data declares, never on named pairs, and machines trade with them. They are hashed,
     saved by chunk touched and sent to joiners.
-16. **The grid drawn in 3D at scale**: machines, belts and items as instanced models, culled by
-    chunk, measured first at 100,000 machines; the fields as water, smoke and heat; walls cut away
-    near the cursor.
+16. **The fields drawn in 2D**: water, smoke, heat shimmer and firelight over the tile world's lit
+    sprites.
 17. **Mods made by players' agents**:
     - mods carry sounds, textures and models, decoded at load in shipped builds;
     - mods reload as they're saved;
@@ -277,7 +284,7 @@ its own folder. What the engine still needs for them:
       never a save's edits;
     - the game ships luau-lsp types and an AGENTS.md for mod authors.
 18. **Layers to dig into**, after the slice: a `TileWorld`, its fields and a `PathGrid` in
-    depth, and a 3D view that reads them.
+    depth, and a view that reads them.
 
 **2D games through time.** Each era's features land as showcase scenes, and each era's demo, a
 repository of its own, asks for what its games need. The engine's one-file demos in `games/` stay
@@ -395,6 +402,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | AO: bent normals, normal maps' horizons, ortho views, quality settings, a visibility bitmask, ray traced | A look, projection or device needs it |
 | Reflections: probes, rays sampled by roughness, cheaper traces, ortho views, TAA's history reused | Interiors, rough glossy floors, slow devices |
 | HD-2D: sprites in reflections, which needs their normals written; billboards casting turned to the sun, not the view, whose side light now thins their shadows; sprite shadows' and tilt-shift's frame times measured | A scene's water should mirror its sprites, a side sun looks wrong, or a profile asks |
+| The tile grid drawn in 3D at scale: machines, belts and items as instanced models, culled by chunk, measured first at 100,000 machines; walls cut away near the cursor | A 3D flagship begins |
 | Drawing at scale: culling for tilted and perspective views; children, parallax, motor-juiced rows and tables with other drawn kinds indexed; textures, lights and tile maps on the map, and picks on it; the index's scan of moving rows (0.8 ms at a million) and `Placed` visiting every row | A game draws a large world at an angle, a large world's drawn rows aren't plain sprites, or a profile asks |
 | Particles sorted back to front by view depth (now by age); what blends taken by depth of field, AO, reflections, shadows | A game blends in 3D |
 | Isometric views: props wider than a tile sorted by their footprints or per pixel; flat decals sorted by more than their origin; lit tile maps; a sprite's row picked from where it faces | A game's props overlap wrongly, its floor should take light, or its units turn |
@@ -584,8 +592,8 @@ Defects are in [DEFECTS.md](DEFECTS.md).
   - Decide before mods that spawn ship.
 - **Which game Phase 21's match is played on.** The 3D demo, whose menu hosted and joined, is
   deleted.
-  - The choices: Shards now, by its flags (`--relay`, the host printing its code), or the flagship
+  - The choices: Shards now, by its flags (`--relay`, the host printing its code), or a flagship
     once two play it online.
-  - Recommendation: Shards, so the phase closes before the flagship's work begins. Delve, whose
+  - Recommendation: Shards, so the phase closes without waiting for a flagship. Delve, whose
     menu hosted and joined, is retired.
   - Decide before the match.

@@ -1,0 +1,120 @@
+// A shop: wares in a list, each with its price, what one is, and a button to buy it. Not one of the
+// plan's: it's written from the crate's reference alone.
+data {
+    gold: 340
+    picked: "lantern"
+    name: "Lantern"
+    about: "Lights the dark for eight tiles around."
+    price: 120
+    enough: true
+    wares: [
+        { key: lantern, label: "Lantern", icon: "ui/lantern.png", price: 120, affordable: true
+          sold: false }
+        { key: rope, label: "Rope", icon: "ui/rope.png", price: 35 }
+        { key: crown, label: "Crown", icon: "ui/crown.png", price: 9000, affordable: false }
+        { key: map, label: "Map", icon: "ui/map.png", price: 60, sold: true }
+    ]
+}
+focus: ware:lantern
+
+style shop.ware {
+    width: fill
+    padding: $space.s $space.m
+    gap: $space.m
+    align: start center
+    radius: $radius.s
+    transition: $motion.quick
+    sound.focus: $sound.move
+    sound.deny: $sound.deny
+    selected { fill: $color.accent@0.12 }
+    focus { border: 2 $color.accent }
+    enter { opacity: 0; offset: -16 0; motion: $motion.enter }
+}
+style shop.price {
+    text.font: $font.strong
+    text.color: $color.accent
+    transition: $motion.quick
+    dear { text.color: $color.danger }
+}
+style shop.purse: shop.price {
+    text.size: $type.head
+    pulse change { scale: 1.15; motion: ease 0.3 }
+}
+style shop.buy {
+    width: fill
+    padding: $space.m
+    align: center center
+    radius: $radius.m
+    fill: $color.accent
+    text.font: $font.strong
+    text.color: $color.on_accent
+    transition: $motion.quick
+    sound.press: $sound.confirm
+    sound.deny: $sound.deny
+    focus { scale: 1.03 }
+    press { scale: 0.98 }
+    disabled { fill: $color.track; text.color: $color.text.faint }
+}
+
+component Price(amount, dear = false) {
+    row { gap: $space.xs; align: start center
+        image { source: "ui/coin.png"; width: 24; height: 24 }
+        text "{amount}" { style: shop.price; flag dear: {dear} }
+    }
+}
+
+stack { width: fill; height: fill; fill: $color.black@0.6 }
+
+column shop {
+    width: 70%; height: 80%
+    max_width: 1400
+    padding: $space.l
+    gap: $space.l
+    fill: $color.surface
+    radius: $radius.m
+    border: 1 $color.line
+
+    row {
+        width: fill
+        align: start center
+        text title "SHOP" { style: head }
+        spacer
+        text gold "{gold}" { style: shop.purse }
+    }
+    row {
+        width: fill; height: fill
+        gap: $space.xl
+        scroll wares {
+            width: fill 3; height: fill
+            gap: $space.xs
+            fade: 48
+            focus: group wrap
+            stagger: $motion.stagger
+            for ware in wares {
+                button ware {
+                    style: shop.ware
+                    disabled: {ware.sold}
+                    selected: {ware.key == picked}
+                    image { source: {ware.icon}; width: 56; height: 56; fit: contain }
+                    text "{ware.label}" { width: fill; lines: 1 }
+                    if ware.sold {
+                        text "SOLD" { text.color: $color.text.faint }
+                    } else {
+                        Price { amount: {ware.price}; dear: {!ware.affordable} }
+                    }
+                }
+            }
+        }
+        column {
+            width: fill 2; height: fill
+            gap: $space.m
+            text "{name}" { style: head }
+            text "{about}" { style: body; wrap: true; width: fill }
+            spacer
+            Price { amount: {price}; dear: {!enough} }
+            button buy "BUY" { style: shop.buy; disabled: {!enough} }
+        }
+    }
+}
+
+Footer { confirm: "Choose"; back: "Leave" }

@@ -1,0 +1,13 @@
+[package]
+name = "gg-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Only gg-core, so `gg ui check` reads UI files without the engine.
+[dependencies]
+gg-core.workspace = true
+
+[lints]
+workspace = true

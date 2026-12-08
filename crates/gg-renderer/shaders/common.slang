@@ -37,6 +37,12 @@ float3 stored_as(float3 value) {
     return select(v <= 0.04045, v / 12.92, pow((v + 0.055) / 1.055, 2.4));
 }
 
+// `t` eased from 0 to 1, with no change of slope at either end that an eye finds as a line.
+float eased(float t) {
+    t = saturate(t);
+    return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+}
+
 // PCG2D, a hash of two numbers into two (Jarzynski and Olano, "Hash Functions for GPU Rendering",
 // 2020).
 uint2 pcg2d(uint2 v) {

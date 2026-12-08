@@ -275,18 +275,27 @@ fn looking(way: DVec3) -> Option<Quat> {
 }
 
 /// The view `world`'s camera `camera` sees, shaken by its [`CameraShake`] at `seconds` of the
-/// world's time. A camera without one sees `viewpoint`.
+/// world's time, at `strength` of it, from 0 to 1, as the player set. A camera without one sees
+/// `viewpoint`.
 pub(crate) fn shaken(
     world: &World,
     camera: EntityId,
     viewpoint: Viewpoint,
     seconds: f32,
+    strength: f32,
 ) -> Viewpoint {
     let shake = world
         .entity(camera)
         .and_then(|entity| world.get::<CameraShake>(entity));
     match shake {
-        Some(shake) => shake.shake(viewpoint, camera.get(), f64::from(seconds)),
+        Some(&shake) => {
+            let shake = CameraShake {
+                amplitude: shake.amplitude * strength,
+                roll: shake.roll * strength,
+                ..shake
+            };
+            shake.shake(viewpoint, camera.get(), f64::from(seconds))
+        }
         None => viewpoint,
     }
 }
@@ -459,13 +468,13 @@ mod tests {
             rotation: Quat::IDENTITY,
             ..Viewpoint::default()
         };
-        let seen = shaken(&world, id, viewpoint, 0.37);
+        let seen = shaken(&world, id, viewpoint, 0.37, 1.0);
         let moved = seen.position - viewpoint.position;
         assert!(moved.length() > 0.0 && moved.length() <= 0.3 * 2f64.sqrt());
         assert_eq!(moved.z, 0.0);
-        assert_eq!(shaken(&world, id, viewpoint, 0.37), seen);
+        assert_eq!(shaken(&world, id, viewpoint, 0.37, 1.0), seen);
         // A millisecond later, a little further.
-        let later = shaken(&world, id, viewpoint, 0.371);
+        let later = shaken(&world, id, viewpoint, 0.371, 1.0);
         assert!(later.position.distance(seen.position) < 0.05);
         for _ in 0..32 {
             step_cameras(&mut world);
@@ -476,7 +485,7 @@ mod tests {
             step_cameras(&mut world);
         }
         assert_eq!(world.get::<CameraShake>(camera).expect("alive").trauma, 0.0);
-        assert_eq!(shaken(&world, id, viewpoint, 0.37), viewpoint);
+        assert_eq!(shaken(&world, id, viewpoint, 0.37, 1.0), viewpoint);
         assert_eq!(world.get::<Transform>(camera), Some(&Transform::IDENTITY));
     }
 

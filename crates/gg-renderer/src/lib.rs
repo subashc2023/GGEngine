@@ -5,7 +5,7 @@
 //!
 //! What it draws, in the game's view as its camera sees it:
 //!
-//! - Meshes, sprites, circles, lines, grids and text, with games' shaders and textures and the
+//! - Meshes, sprites, circles, panels, lines, grids and text, with games' shaders and textures and the
 //!   engine's.
 //! - Emitters' particles, born on the GPU into a pool of birth records. Only age carries a particle
 //!   on from its record.
@@ -49,6 +49,7 @@ mod mesh;
 mod model;
 mod motion_blur;
 mod packed;
+mod panel;
 mod parallel;
 mod particles;
 mod pick;
@@ -113,6 +114,7 @@ pub use packed::{
     MAX_MESHLET_TRIANGLES, MAX_MESHLET_VERTICES, Meshlet, Meshlets, ModelMesh, PackedVertex,
     Packing, SkinVertex,
 };
+pub use panel::Panel;
 pub use particles::{Births, Bursts, Emission, EmitterShape, MAX_PARTICLES, Particles};
 pub use pick::{MAX_PICKS, Pick};
 pub use reflections::Reflections;

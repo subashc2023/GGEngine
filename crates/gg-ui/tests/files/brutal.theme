@@ -1,0 +1,35 @@
+// games/showcase/ui/brutal.theme: hard edges, heavy lines, no easing.
+color.text:        #f4f1e8
+color.text.dim:    #f4f1e8
+color.text.faint:  #f4f1e8@0.4
+color.accent:      #ffe600
+color.surface:     #000000
+color.line:        #f4f1e8
+color.track:       #f4f1e8@0.3
+color.focus.from:  #ffe600           // a solid slab, not a fade
+color.focus.to:    #ffe600
+color.focus.text:  #000000
+color.flash:       #ffffff
+
+radius.s:      0
+radius.m:      0
+radius.round:  0
+border.w:      3
+bar.w:         0
+
+font.body:    inter-bold
+type.item:    38
+track.caps:   0.02
+
+motion.quick:    none
+motion.page:     none
+motion.enter:    ease 0.05 linear
+motion.slide:    none
+motion.stagger:  0
+nudge.focus:     0
+
+sound.move:     ui/clack.sound
+sound.confirm:  ui/thud.sound
+
+text.shadow.scene:   0.06 0.06 0 #000000    // a hard drop, no blur
+text.outline.scene:  0.05 #000000

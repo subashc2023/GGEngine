@@ -819,6 +819,45 @@ impl Context {
         Ok(font)
     }
 
+    /// Adds the engine's bold font, for its own UI. It's baked anew only once a process.
+    ///
+    /// Fails with `renderer.too_many_textures` if the renderer hasn't room for its field.
+    pub(crate) fn add_bold(&mut self) -> Result<Font> {
+        const NAME: &str = "gg-engine/Inter Bold";
+        if let Some(font) = self.assets.font(NAME) {
+            return Ok(font);
+        }
+        let font::Bake {
+            size,
+            pixels,
+            baked,
+        } = font::bake_inter_bold();
+        let field = (self.textures).add("Inter Bold field", size, pixels, Texels::Data)?;
+        let font = self.fonts.push(field, Some(baked));
+        self.add_assets(|assets| {
+            assets.add_unnamed(field);
+            assets.add_font(font, NAME.into(), NAME.into());
+        });
+        Ok(font)
+    }
+
+    /// Adds `png`, an image the engine embeds for its own UI, with mip levels, so that it draws
+    /// smooth at any size. Gives the texture and its size in pixels.
+    ///
+    /// Fails with `renderer.too_many_textures` if the renderer hasn't room for it.
+    ///
+    /// # Panics
+    ///
+    /// - If `png` doesn't decode.
+    pub(crate) fn add_embedded(&mut self, name: &str, png: &[u8]) -> Result<(Texture, [u32; 2])> {
+        let decoded = crate::image::decode_rgba8(png.to_vec());
+        let (size, pixels) = decoded.expect("the engine's own images decode");
+        let texels = Texels::Color(Mipmaps::AlphaWeighted);
+        let texture = self.textures.add(name, size, pixels, texels)?;
+        self.add_assets(|assets| assets.add_unnamed(texture));
+        Ok((texture, size))
+    }
+
     /// Loads the prefab at `path`, a `.prefab` file holding a scene of one subtree.
     ///
     /// The file is a scene like [`World::save_scene`] saves. [`Prefab::spawn`] and the

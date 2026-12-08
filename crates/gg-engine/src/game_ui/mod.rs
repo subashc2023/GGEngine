@@ -796,7 +796,7 @@ impl State {
                 if let Some(width) = node.wrap {
                     let mut lines = mem::take(&mut node.lines);
                     let style = node.style(node.looks[0].text);
-                    fonts.wrap(&node.text, &style, width, &mut lines);
+                    fonts.wrap(&node.text, &style, 0.0, width, &mut lines);
                     node.lines = lines;
                 }
             }

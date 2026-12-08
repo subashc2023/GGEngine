@@ -939,7 +939,7 @@ impl State {
         let style = node.style(Vec4::ONE);
         let text = &node.text;
         let byte = |k: usize| text.char_indices().nth(k).map_or(text.len(), |(at, _)| at);
-        let mut width = |k: usize| fonts.measure(&text[..byte(k)], &style).x;
+        let mut width = |k: usize| fonts.caret(text, &style, 0.0, byte(k));
         // Bisect for the first boundary at or past `x`; widths grow with the boundary.
         let (mut low, mut high) = (0, text.chars().count());
         while low < high {
@@ -967,8 +967,7 @@ impl State {
         let node = &self.nodes[i];
         let text = &node.text;
         let style = node.style(Vec4::ONE);
-        let xs =
-            [self.caret.at, self.caret.from].map(|byte| fonts.measure(&text[..byte], &style).x);
+        let xs = [self.caret.at, self.caret.from].map(|byte| fonts.caret(text, &style, 0.0, byte));
         let room = self.laid.rects[i].inside(node.padding).size.x - widgets::CARET;
         let mut scroll = self.caret.scroll;
         if xs[0] - scroll > room {

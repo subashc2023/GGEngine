@@ -1,0 +1,57 @@
+// Package F replaces this file. It's the plan's, so the plan's examples load.
+color.black:       #000000
+color.text:        #ffffff
+color.text.dim:    #ffffff@0.62
+color.text.faint:  #ffffff@0.36
+color.accent:      #f2b23a
+color.on_accent:   #000000
+color.surface:     #000000@0.55
+color.line:        #ffffff@0.14
+color.track:       #ffffff@0.16
+color.danger:      #ff5a4d
+color.focus.from:  #ffffff@0.14      // the highlight's left end
+color.focus.to:    #ffffff@0         // and its right
+color.focus.text:  #ffffff
+color.flash:       #ffffff@0.35
+
+radius.s:          3
+radius.m:          6
+radius.round:      999
+border.w:          0
+bar.w:             4                  // the accent bar beside the focused entry
+
+space.xs:  6
+space.s:   12
+space.m:   20
+space.l:   36
+space.xl:  64
+margin.x:  128
+margin.y:  76
+
+font.body:    inter
+font.strong:  inter-bold
+type.small:   22
+type.body:    28
+type.item:    34
+type.head:    44
+type.title:   96
+track.caps:   0.14
+track.title: -0.01
+case.item:    upper
+
+motion.quick:    ease 0.12
+motion.page:     ease 0.09
+motion.enter:    ease 0.28 arrive
+motion.slide:    spring 22
+motion.stagger:  0.035
+nudge.focus:     14                   // how far a focused entry moves right
+
+sound.move:     gg:move
+sound.confirm:  gg:confirm
+sound.back:     gg:back
+sound.change:   gg:change
+sound.deny:     gg:deny
+
+// Text over the live scene: titles, menu entries, HUDs, toasts and the footer read it.
+text.shadow.scene:   0 0.04 0.06 #000000@0.6
+text.outline.scene:  0 #00000000

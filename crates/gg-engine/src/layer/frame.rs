@@ -687,7 +687,11 @@ impl Context {
         );
         let (world, past, placed) = (&self.world, &self.past, &self.placed);
         self.seen = camera::seen(world, past, placed, alpha, self.player, &mut self.tie);
-        let shaken = |(id, seen)| (id, crate::camera_rig::shaken(world, id, seen, time));
+        let strength = self.front.settings.camera_shake;
+        let shaken = |(id, seen)| {
+            let seen = crate::camera_rig::shaken(world, id, seen, time, strength);
+            (id, seen)
+        };
         self.seen = self.seen.map(shaken);
         self.environment = environment::seen(world, &mut self.environment_tie);
         (self.lit).find(world, past, placed, (alpha, self.origin), self.tick_started);
@@ -1047,6 +1051,7 @@ impl Context {
         if pixel_art.is_some() && self.antialiasing.is_none() {
             frame.antialiasing = Antialiasing::None;
         }
+        self.front.settings.limit(frame);
         frame.viewpoint = viewpoint;
         self.drawn = Some(viewpoint);
         frame.origin = self.origin;

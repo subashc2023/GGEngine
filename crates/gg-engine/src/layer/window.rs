@@ -80,6 +80,21 @@ impl Window {
             .collect()
     }
 
+    /// The monitor the window is on, by its index among [`monitors`](Self::monitors). `None` if the
+    /// system doesn't say.
+    pub fn monitor(&self) -> Option<usize> {
+        let on = self.raw.current_monitor()?;
+        self.raw.available_monitors().position(|other| other == on)
+    }
+
+    /// Asks for a windowed window `size` physical pixels inside its frame, for a game's display
+    /// setting. The system may give another, such as the most its screen has room for.
+    pub fn set_size(&self, size: [u32; 2]) {
+        let [width, height] = size;
+        debug!(width, height, "Window size asked");
+        let _ = (self.raw).request_inner_size(winit::dpi::PhysicalSize::new(width, height));
+    }
+
     /// How the window shows now.
     pub fn mode(&self) -> WindowMode {
         match self.raw.fullscreen() {

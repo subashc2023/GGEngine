@@ -3,6 +3,8 @@ use std::sync::{Barrier, mpsc};
 use std::thread;
 use std::time::Duration;
 
+use gg_core::math::Vec3;
+
 use super::*;
 
 /// How long a test of asks at once waits for each answer before failing.
@@ -284,7 +286,7 @@ fn text_kept_shaped_draws_as_text_shaped_afresh() {
             color: Vec4::new(1.0, 0.5, 0.25, 1.0),
             align,
         };
-        let at = Mat4::from_translation(gg_core::math::Vec3::new(3.0, -2.0, 0.5));
+        let at = Mat4::from_translation(Vec3::new(3.0, -2.0, 0.5));
         format!(
             "{:?}",
             fonts.lay_out(at, text, &style, 7).collect::<Vec<_>>()
@@ -603,16 +605,149 @@ fn text_wraps_at_spaces_within_a_width() {
     assert!(width < fonts.measure("brown fox jumps", &style).x);
     let mut lines = String::new();
     let text = "the quick brown fox jumps";
-    fonts.wrap(text, &style, width, &mut lines);
+    fonts.wrap(text, &style, 0.0, width, &mut lines);
     assert_eq!(lines, "the quick\nbrown fox\njumps");
     assert!(fonts.measure(&lines, &style).x <= width);
 
-    fonts.wrap("a\nthe quick brown", &style, width, &mut lines);
+    fonts.wrap("a\nthe quick brown", &style, 0.0, width, &mut lines);
     assert_eq!(lines, "a\nthe quick\nbrown", "a break starts a line");
-    fonts.wrap("enormously wide", &style, 1.0, &mut lines);
+    fonts.wrap("enormously wide", &style, 0.0, 1.0, &mut lines);
     assert_eq!(lines, "enormously\nwide", "each word overflows alone");
-    fonts.wrap("", &style, width, &mut lines);
+    fonts.wrap("", &style, 0.0, width, &mut lines);
     assert_eq!(lines, "");
+}
+
+/// A caret goes where its byte's glyph starts on its line, as the text before it measures, and
+/// wrapping counts tracking.
+#[test]
+fn carets_and_wraps_read_the_whole_texts_shape() {
+    let (baked, _) = inter();
+    let mut fonts = Fonts::new(&mut Textures::default());
+    let font = fonts.push(Texture::WHITE, Some(baked));
+    let style = TextStyle {
+        font: Some(font),
+        size: 2.0,
+        color: Vec4::ONE,
+        align: [Align::Start; 2],
+    };
+    let text = "wide\nwåve";
+    let mut caret = |tracking, at| fonts.caret(text, &style, tracking, at);
+    assert_eq!(
+        [caret(0.0, 0), caret(0.0, 5)],
+        [0.0; 2],
+        "each line's start"
+    );
+    let end = caret(0.0, text.len());
+    // `w` and the two bytes of `å` come before byte 8.
+    let (middle, spaced) = (caret(0.0, 8), caret(0.5, 8));
+    assert!(0.0 < middle && middle < end, "{middle} within {end}");
+    assert!(
+        (spaced - middle - 2.0).abs() < 1e-5,
+        "two letters' tracking"
+    );
+    assert_eq!(caret(0.0, 99), end, "past the end is the end");
+    assert!((end - fonts.measure("wåve", &style).x).abs() < 1e-5);
+
+    let width = fonts.measure("the quick", &style).x;
+    let mut lines = String::new();
+    fonts.wrap("the quick fox", &style, 0.0, width, &mut lines);
+    assert_eq!(lines, "the quick\nfox");
+    fonts.wrap("the quick fox", &style, 0.1, width, &mut lines);
+    assert_eq!(lines, "the\nquick\nfox", "wider by its tracking");
+    let effects = TextEffects {
+        tracking: 0.1,
+        ..TextEffects::default()
+    };
+    let tracked = fonts.measure_with("the quick", &style, &effects).x;
+    assert!((tracked - width - 8.0 * 0.1 * 2.0).abs() < 1e-4, "8 gaps");
+}
+
+/// Measuring past what a frame may keep keeps nothing more, and measures alike.
+#[test]
+fn measuring_past_the_cap_keeps_nothing() {
+    let (baked, _) = inter();
+    let mut fonts = Fonts::new(&mut Textures::default());
+    let font = fonts.push(Texture::WHITE, Some(baked));
+    let style = TextStyle {
+        font: Some(font),
+        size: 1.0,
+        color: Vec4::ONE,
+        align: [Align::Start; 2],
+    };
+    let wanted = fonts.measure("wave", &style);
+    for text in 0..=MOST_FRAME_TEXT / MOST_TEXT {
+        fonts.measure(&format!("{text:02}{}", "a".repeat(MOST_TEXT - 2)), &style);
+    }
+    let kept = (fonts.shapes.glyphs.len(), fonts.shapes.texts.len());
+    assert!(fonts.shapes.live_text <= MOST_FRAME_TEXT, "{kept:?}");
+    let long = "b".repeat(MOST_TEXT);
+    let past = fonts.measure(&long, &style);
+    assert_eq!(past, fonts.measure(&long, &style));
+    assert!(past.x > wanted.x);
+    let now = (fonts.shapes.glyphs.len(), fonts.shapes.texts.len());
+    assert_eq!(now, kept, "shaped for the read alone");
+}
+
+/// A text's shadow draws first, then its outline, then its letters, all faded by line.
+///
+/// The second line's middle is further down the box, so it takes more of the bottom's alpha. A
+/// hollow text, its letters clear, fades its outline too.
+#[test]
+fn effects_draw_under_the_whole_text_and_fade_by_line() {
+    let (baked, _) = inter();
+    let mut fonts = Fonts::new(&mut Textures::default());
+    let font = fonts.push(Texture::WHITE, Some(baked));
+    let style = TextStyle {
+        font: Some(font),
+        size: 10.0,
+        color: Vec4::new(1.0, 1.0, 1.0, 0.5),
+        align: [Align::Start; 2],
+    };
+    let effects = TextEffects {
+        fade: [1.0, 0.0],
+        outline: 0.05,
+        outline_color: Vec4::new(0.0, 0.0, 1.0, 1.0),
+        shadow: Vec2::new(0.1, -0.2),
+        shadow_softness: 0.04,
+        shadow_color: Vec4::new(0.0, 0.0, 0.0, 0.8),
+        ..TextEffects::default()
+    };
+    let text = "AV\nW";
+    let mut drawn = |style: &TextStyle, effects: &TextEffects| -> Vec<(Mat4, Glyph, u64)> {
+        let shown = text.len();
+        let glyphs = fonts.lay_out_with(Mat4::IDENTITY, text, style, 7, shown, effects);
+        glyphs.collect()
+    };
+    let plain = drawn(&style, &TextEffects::default());
+    let dressed = drawn(&style, &effects);
+    let [shadow, outline, own] = [0, 3, 6].map(|from| &dressed[from..from + 3]);
+    assert_eq!((plain.len(), dressed.len()), (3, 9));
+    let faded = own[0].1.color.w / 0.5;
+    let further = own[2].1.color.w / 0.5;
+    assert!(1.0 > faded && faded > further && further > 0.0);
+    assert!(
+        (faded + further - 1.0).abs() < 1e-5,
+        "even about its middle"
+    );
+    for i in 0..3 {
+        let fade = [faded, faded, further][i];
+        let set_off = shadow[i].0.w_axis - own[i].0.w_axis;
+        assert!((set_off.truncate() - Vec3::new(1.0, -2.0, 0.0)).length() < 1e-4);
+        assert_eq!((outline[i].0, own[i].0), (plain[i].0, plain[i].0));
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-5;
+        assert!(near(shadow[i].1.color.w, 0.8 * fade) && near(outline[i].1.color.w, fade));
+        let under = outline[i].1.under.expect("left out under its letter");
+        assert!(near(under, own[i].1.color.w), "the letter's own alpha");
+        assert!(near(shadow[i].1.grow, 0.05 * EM as f32), "from the outline");
+        assert_eq!((own[i].1.grow, own[i].1.under), (0.0, None));
+    }
+    let hollow = TextStyle {
+        color: Vec4::ZERO,
+        ..style
+    };
+    let hollow = drawn(&hollow, &effects);
+    assert!((hollow[3].1.color.w - faded).abs() < 1e-5);
+    assert!((hollow[5].1.color.w - further).abs() < 1e-5);
 }
 
 /// A text's start draws only its first characters' glyphs, each where the whole text puts it.
@@ -681,8 +816,8 @@ fn a_text_past_its_cap_draws_measures_and_wraps_as_its_start() {
     assert_eq!(fonts.measure(&long, &style), fonts.measure(&start, &style));
     let width = fonts.measure("abcdefg abcdefg abcdefg", &style).x;
     let (mut wrapped, mut wrapped_start) = (String::new(), String::new());
-    fonts.wrap(&long, &style, width, &mut wrapped);
-    fonts.wrap(&start, &style, width, &mut wrapped_start);
+    fonts.wrap(&long, &style, 0.0, width, &mut wrapped);
+    fonts.wrap(&start, &style, 0.0, width, &mut wrapped_start);
     assert!(wrapped == wrapped_start, "wrapped as its start");
     assert_eq!(cut, drawn(&mut fonts, &start), "drawn as its start");
     let warned = codes(&logged);

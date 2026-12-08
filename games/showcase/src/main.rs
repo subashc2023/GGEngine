@@ -209,6 +209,8 @@
 #![cfg_attr(not(feature = "dev"), windows_subsystem = "windows")]
 
 mod components;
+#[allow(dead_code, reason = "the front end lists it")]
+mod gallery;
 mod systems;
 mod ui;
 
@@ -907,6 +909,10 @@ impl Layer for Showcase {
             }
         }
         match *event {
+            // What the front end chose: a scene of the gallery, or the backdrop.
+            Event::OpenScene(path) => commands.push(Command::Scene {
+                path: path.to_owned(),
+            }),
             Event::Key {
                 key: key @ (Key::PageUp | Key::PageDown),
                 pressed: true,

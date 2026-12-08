@@ -1,0 +1,174 @@
+// The engine's styles and components. Every file sees them without a `use`.
+//
+// Package F replaces this file. It holds the smallest set that the plan's examples load with.
+
+style title {
+    text.font: $font.strong
+    text.size: $type.title
+    text.tracking: $track.title
+    text.color: $color.text
+    text.shadow: $text.shadow.scene
+    text.outline: $text.outline.scene
+    transition.text.size: $motion.slide
+    small { text.size: $type.head }
+}
+
+style title.prompt {
+    text.size: $type.small
+    text.tracking: $track.caps
+    text.color: $color.text.dim
+    loop { opacity: 0.45; period: 3.2 }
+    leave { opacity: 0; motion: $motion.page }
+}
+
+style menu.item {
+    width: fill
+    padding: $space.m $space.s
+    text.font: $font.strong
+    text.size: $type.item
+    text.case: $case.item
+    text.tracking: $track.caps
+    text.color: $color.text.dim
+    text.shadow: $text.shadow.scene
+    text.outline: $text.outline.scene
+    transition: $motion.quick
+    transition.offset: $motion.slide
+    sound.focus: $sound.move
+    sound.press: $sound.confirm
+    focus    { text.color: $color.focus.text; offset: $nudge.focus 0 }
+    disabled { text.color: $color.text.faint }
+    enter    { opacity: 0; offset: -24 0; motion: $motion.enter }
+}
+
+style menu.highlight {
+    fill: across $color.focus.from $color.focus.to
+    border: $border.w $color.line
+    radius: $radius.s
+    transition.place: $motion.slide
+    pulse press { fill: $color.flash; sweep: 0.35; motion: ease 0.25 }
+}
+
+style menu.highlight.bar { width: $bar.w; height: fill; fill: $color.accent }
+
+component MenuHighlight() {
+    stack {
+        style: menu.highlight
+        stack { style: menu.highlight.bar; anchor: start center }
+    }
+}
+
+style setting.row {
+    width: fill
+    padding: $space.m $space.s
+    gap: $space.m
+    align: start center
+    transition: $motion.quick
+    sound.focus: $sound.move
+    sound.change: $sound.change
+    sound.deny: $sound.deny
+    disabled { opacity: 0.4 }
+    enter { opacity: 0; motion: $motion.quick }
+    leave { opacity: 0; motion: $motion.page }
+    transition.place: $motion.slide
+
+    part track  { width: 220; height: 4; fill: $color.track; radius: $radius.round }
+    part filled { fill: $color.text.dim; focus { fill: $color.accent } }
+    part knob   { width: 18; height: 18; radius: $radius.round; fill: $color.text
+                  transition: $motion.quick; focus { scale: 1.25 } }
+    part switch { width: 52; height: 26; radius: $radius.round; fill: $color.track
+                  border: $border.w $color.line; on { fill: $color.accent } }
+    part arrow  { text.size: $type.body; text.color: $color.text.faint
+                  focus { text.color: $color.text } }
+    part value  { min_width: 220; text.size: $type.body; text.align: center
+                  text.color: $color.text.dim; focus { text.color: $color.text } }
+}
+
+style setting.label {
+    width: fill
+    text.size: $type.body
+    text.color: $color.text.dim
+    transition: $motion.quick
+    focus { text.color: $color.focus.text }
+}
+
+style setting.number { min_width: 72; text.size: $type.body; text.align: end
+                       text.color: $color.text.dim }
+
+component SettingRow(label, shape, text = "", fraction = 0, on = false, enabled = true) {
+    if shape == "toggle" {
+        toggle row { style: setting.row; on: {on}; disabled: {!enabled}
+            text "{label}" { style: setting.label }
+        }
+    }
+    if shape == "choice" {
+        stepper row { style: setting.row; text: "{text}"; disabled: {!enabled}
+            text "{label}" { style: setting.label }
+        }
+    }
+    if shape == "slider" {
+        slider row { style: setting.row; value: {fraction}; adjust: code; disabled: {!enabled}
+            text "{label}" { style: setting.label }
+            text "{text}" { style: setting.number }
+        }
+    }
+}
+
+style fade {
+    enter { opacity: 0; motion: $motion.quick }
+    leave { opacity: 0; motion: $motion.page }
+}
+
+style head { text.font: $font.strong; text.size: $type.head; text.color: $color.text }
+style body { text.size: $type.body; text.color: $color.text.dim }
+
+style tab {
+    padding: $space.s 0
+    text.font: $font.strong
+    text.size: $type.small
+    text.tracking: $track.caps
+    text.color: $color.text.faint
+    text.shadow: $text.shadow.scene
+    text.outline: $text.outline.scene
+    transition: $motion.quick
+    selected { text.color: $color.text }
+}
+
+style tab.underline {
+    height: 3
+    fill: $color.accent
+    transition.place: $motion.slide
+}
+
+component TabUnderline() {
+    stack {
+        stack { style: tab.underline; width: fill; anchor: start end }
+    }
+}
+
+style prompt.label {
+    text.size: $type.small
+    text.color: $color.text.dim
+    text.shadow: $text.shadow.scene
+    text.outline: $text.outline.scene
+}
+
+component Prompt(control, label) {
+    row {
+        gap: $space.xs
+        align: start center
+        prompt { control: {control} }
+        text "{label}" { style: prompt.label }
+    }
+}
+
+component Footer(confirm = "", back = "", alt = "", tabs = "") {
+    row {
+        anchor: end end
+        margin: $margin.x $space.l
+        gap: $space.l
+        if tabs != "" { Prompt { control: next; label: {tabs} } }
+        if alt != "" { Prompt { control: alt; label: {alt} } }
+        if back != "" { Prompt { control: back; label: {back} } }
+        if confirm != "" { Prompt { control: confirm; label: {confirm} } }
+    }
+}

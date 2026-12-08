@@ -420,6 +420,8 @@ pub struct Context {
     input: Input,
     cursor_grabbed: bool,
     max_fps: Option<NonZeroU32>,
+    /// What the engine's front end asks of the run, and the player's settings.
+    pub(crate) front: crate::front_end::Front,
     /// Whether a windowed run presents at the display's refresh rate.
     ///
     /// `--vsync` or the title bar's settings' Match monitor set it. The window hands it to the

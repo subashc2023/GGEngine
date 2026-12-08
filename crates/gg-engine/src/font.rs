@@ -77,6 +77,92 @@ pub struct TextStyle {
     pub align: [Align; 2],
 }
 
+/// What text on the canvas adds to its [`TextStyle`]: spacing, a fade, an outline and a shadow.
+///
+/// `TextEffects::default()` adds nothing. Its lengths are in ems, so they scale with the text. An
+/// outline, or a shadow's grown edge, reaches about 0.07 em, as far as a font's field does: a
+/// [`Panel`](crate::Panel) with soft edges makes a wider glow.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextEffects {
+    /// How much more room is between letters. 0.1 to 0.3 opens up small capitals, and a little
+    /// below 0 tightens a large title.
+    pub tracking: f32,
+    /// How far apart baselines are. 0 is the font's own distance, about 1.2.
+    pub line: f32,
+    /// What the text's alpha is scaled by at its box's top, then its bottom, as at a scrolling
+    /// list's edge. Each line takes one value, its middle's.
+    pub fade: [f32; 2],
+    /// How far the outline reaches past the letters. 0 has none.
+    pub outline: f32,
+    /// The outline's linear RGBA. It's left out under the letters, so a text whose colors' alphas
+    /// fade alike fades as one.
+    pub outline_color: Vec4,
+    /// How far the shadow is set off from the letters, across then up. At 0 it's a glow.
+    pub shadow: Vec2,
+    /// How far the shadow's edge fades to each side.
+    pub shadow_softness: f32,
+    /// The shadow's linear RGBA. An alpha of 0 has none. It falls from the letters and the outline,
+    /// under all of them.
+    pub shadow_color: Vec4,
+}
+
+impl Default for TextEffects {
+    fn default() -> Self {
+        Self {
+            tracking: 0.0,
+            line: 0.0,
+            fade: [1.0; 2],
+            outline: 0.0,
+            outline_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+            shadow: Vec2::ZERO,
+            shadow_softness: 0.0,
+            shadow_color: Vec4::ZERO,
+        }
+    }
+}
+
+/// A text's glyphs drawn once in one color: its shadow's, its outline's or its own.
+struct Coat {
+    color: Vec4,
+    /// In ems, across then up.
+    set_off: Vec2,
+    /// [`Glyph`]'s.
+    grow: f32,
+    softness: f32,
+    under: Option<f32>,
+}
+
+impl TextEffects {
+    /// What draws a text of `color`, the undermost first.
+    ///
+    /// Each coat goes under the whole text, so no letter's outline covers its neighbor.
+    fn coats(&self, color: Vec4) -> impl Iterator<Item = Coat> {
+        let texels = |ems: f32| ems.max(0.0) * EM as f32;
+        let own = Coat {
+            color,
+            set_off: Vec2::ZERO,
+            grow: 0.0,
+            softness: 0.0,
+            under: None,
+        };
+        let outline = texels(self.outline);
+        let shadow = (self.shadow_color.w > 0.0).then(|| Coat {
+            color: self.shadow_color,
+            set_off: self.shadow,
+            grow: outline,
+            softness: texels(self.shadow_softness),
+            under: None,
+        });
+        let outline = (outline > 0.0 && self.outline_color.w > 0.0).then(|| Coat {
+            color: self.outline_color,
+            grow: outline,
+            under: Some(color.w),
+            ..own
+        });
+        shadow.into_iter().chain(outline).chain([own])
+    }
+}
+
 /// Where along a text box's axis its origin is: [`TextStyle::align`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
 pub enum Align {
@@ -228,6 +314,16 @@ impl Lines {
     fn advance(&self) -> f32 {
         self.ascent - self.descent + self.gap
     }
+
+    /// The distance between baselines `line` apart, or the font's own for 0.
+    fn advance_of(&self, line: f32) -> f32 {
+        if line == 0.0 { self.advance() } else { line }
+    }
+
+    /// The height of a box of `count` lines, `advance` apart.
+    fn height(&self, count: usize, advance: f32) -> f32 {
+        self.ascent - self.descent + (count - 1) as f32 * advance
+    }
 }
 
 impl Baked {
@@ -368,6 +464,24 @@ impl Shapes {
         }
         shape.used = Some(self.frame);
         Some(at)
+    }
+
+    /// The entry holding `text` in `font`, which `baked` is, shaped now unless it's kept.
+    fn of(
+        &mut self,
+        baked: &Baked,
+        font: Option<u32>,
+        text: &str,
+        buffer: &mut Option<UnicodeBuffer>,
+    ) -> u32 {
+        let key = self.keyed.hash_one((font, text));
+        if let Some(at) = self.find(key, font, text) {
+            return at;
+        }
+        let from = (self.glyphs.len(), self.widths.len());
+        shape(baked, text, buffer, (&mut self.glyphs, &mut self.widths));
+        self.keep(key, font, text, from);
+        self.by_key[&key]
     }
 
     /// Keeps the glyphs and lines shaped last, from `glyphs` and `widths` on, as `text` in `font`.
@@ -590,6 +704,22 @@ impl Fonts {
         id: u64,
         shown: usize,
     ) -> Drain<'_, (Mat4, Glyph, u64)> {
+        self.lay_out_with(transform, text, style, id, shown, &TextEffects::default())
+    }
+
+    /// Like [`lay_out_start`](Self::lay_out_start), with `effects`.
+    ///
+    /// The shadow's glyphs come first, then the outline's, then the text's own. A line's width counts the tracking between its glyphs, not
+    /// after its last, so centered and right aligned text stays true.
+    pub(crate) fn lay_out_with(
+        &mut self,
+        transform: Mat4,
+        text: &str,
+        style: &TextStyle,
+        id: u64,
+        shown: usize,
+        effects: &TextEffects,
+    ) -> Drain<'_, (Mat4, Glyph, u64)> {
         let text = self.cut(text, id);
         if self.laid_out + text.len() > MOST_FRAME_TEXT {
             if !mem::replace(&mut self.warned_full, true) {
@@ -607,6 +737,7 @@ impl Fonts {
             return self.glyphs.drain(..);
         }
         self.laid_out += text.len();
+        let shaped_in = self.shaped_in(style);
         let Self {
             inter,
             unplaced,
@@ -617,34 +748,13 @@ impl Fonts {
             baseline: first,
             ..
         } = self;
-        // The font baked: `None` for Inter, drawn for no font or a stand-in.
-        let shaped_in = (style.font)
-            .filter(|font| {
-                fonts
-                    .get(font.index())
-                    .is_some_and(|slot| slot.baked.is_some())
-            })
-            .map(|font| font.0);
         let (field, baked) = baked(inter, unplaced, fonts, style.font);
-        let key = shapes.keyed.hash_one((shaped_in, text));
-        let at = match shapes.find(key, shaped_in, text) {
-            Some(at) => at,
-            None => {
-                let from = (shapes.glyphs.len(), shapes.widths.len());
-                shape(
-                    baked,
-                    text,
-                    buffer,
-                    (&mut shapes.glyphs, &mut shapes.widths),
-                );
-                shapes.keep(key, shaped_in, text, from);
-                shapes.by_key[&key]
-            }
-        };
+        let at = shapes.of(baked, shaped_in, text, buffer);
         let shape = &shapes.entries[at as usize];
         let lines = baked.lines;
+        let advance = lines.advance_of(effects.line);
         let widths = &shapes.widths[shape.widths.clone()];
-        let height = lines.ascent - lines.descent + (widths.len() - 1) as f32 * lines.advance();
+        let height = lines.height(widths.len(), advance);
         let top = match style.align[1] {
             Align::Start => 0.0,
             Align::Center => height / 2.0,
@@ -655,34 +765,50 @@ impl Fonts {
             Align::Center => -width / 2.0,
             Align::End => -width,
         };
-        // Each line's pen and baseline go on glyph by glyph and line by line, as shaping left
-        // them, so a kept text draws bit for bit as one shaped afresh.
-        let (mut line, mut baseline) = (0, top - lines.ascent);
-        *first = baseline * style.size;
-        let mut pen = start(widths[0]);
-        for shaped in &shapes.glyphs[shape.glyphs.clone()] {
-            while line < shaped.line {
-                line += 1;
-                baseline -= lines.advance();
-                pen = start(widths[line as usize]);
+        *first = (top - lines.ascent) * style.size;
+        let laid = &shapes.glyphs[shape.glyphs.clone()];
+        // Of line `line`, whose glyphs start at `from`.
+        let width = |line: u32, from: usize| {
+            widths[line as usize] + tracked(&laid[from..], line, effects.tracking)
+        };
+        // A line's alpha, by how far down the box its middle is.
+        let [above, below] = effects.fade;
+        let faded = |line: u32| {
+            let middle = (lines.ascent - lines.descent) / 2.0 + line as f32 * advance;
+            above + (below - above) * middle / height
+        };
+        for coat in effects.coats(style.color) {
+            // Each line's pen and baseline go on glyph by glyph and line by line, as shaping left
+            // them, so a kept text draws bit for bit as one shaped afresh.
+            let (mut line, mut baseline) = (0, top - lines.ascent);
+            let (mut pen, mut alpha) = (start(width(0, 0)), faded(0));
+            for (i, shaped) in laid.iter().enumerate() {
+                while line < shaped.line {
+                    line += 1;
+                    baseline -= advance;
+                    (pen, alpha) = (start(width(line, i)), faded(line));
+                }
+                let origin = Vec2::new(pen + shaped.offset.x, baseline + shaped.offset.y);
+                pen += shaped.advance + effects.tracking;
+                let Some(placed) = shaped.placed.filter(|_| (shaped.at as usize) < shown) else {
+                    continue;
+                };
+                let [low, high] = placed.plane;
+                let middle = (origin + coat.set_off + (low + high) / 2.0) * style.size;
+                let size = (high - low) * style.size;
+                let quad =
+                    Mat4::from_translation(middle.extend(0.0)) * Mat4::from_scale(size.extend(1.0));
+                let glyph = Glyph {
+                    color: coat.color.with_w(coat.color.w * alpha),
+                    field,
+                    rect: placed.rect,
+                    range: RANGE as f32,
+                    grow: coat.grow,
+                    softness: coat.softness,
+                    under: coat.under.map(|over| over * alpha),
+                };
+                glyphs.push((transform * quad, glyph, id));
             }
-            let origin = Vec2::new(pen + shaped.offset.x, baseline + shaped.offset.y);
-            pen += shaped.advance;
-            let Some(placed) = shaped.placed.filter(|_| (shaped.at as usize) < shown) else {
-                continue;
-            };
-            let [low, high] = placed.plane;
-            let middle = (origin + (low + high) / 2.0) * style.size;
-            let size = (high - low) * style.size;
-            let quad =
-                Mat4::from_translation(middle.extend(0.0)) * Mat4::from_scale(size.extend(1.0));
-            let glyph = Glyph {
-                color: style.color,
-                field,
-                rect: placed.rect,
-                range: RANGE as f32,
-            };
-            glyphs.push((transform * quad, glyph, id));
         }
         glyphs.drain(..)
     }
@@ -720,6 +846,59 @@ impl Fonts {
         cut
     }
 
+    /// The font `style`'s text is shaped in, as [`Shapes`] keeps it: `None` for Inter, drawn for no
+    /// font or a stand-in.
+    fn shaped_in(&self, style: &TextStyle) -> Option<u32> {
+        let font = style.font?;
+        let slot = self.fonts.get(font.index())?;
+        slot.baked.is_some().then_some(font.0)
+    }
+
+    /// What `read` makes of `text` shaped in `style`'s font: its line metrics, glyphs and lines'
+    /// widths, in ems.
+    ///
+    /// The text is kept shaped for drawing and the next read, like one drawn. Where that would keep
+    /// more than [`MOST_FRAME_TEXT`], it's shaped for this read alone, because reads aren't counted
+    /// against the frame's text.
+    ///
+    /// # Panics
+    ///
+    /// If `style`'s font is another context's.
+    fn read<R>(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        read: impl FnOnce(Lines, &[Shaped], &[f32]) -> R,
+    ) -> R {
+        let shaped_in = self.shaped_in(style);
+        let Self {
+            inter,
+            unplaced,
+            fonts,
+            buffer,
+            shapes,
+            ..
+        } = self;
+        let (_, baked) = baked(inter, unplaced, fonts, style.font);
+        if shapes.live.max(shapes.live_text) + text.len() <= MOST_FRAME_TEXT {
+            let at = shapes.of(baked, shaped_in, text, buffer);
+            let shape = &shapes.entries[at as usize];
+            let glyphs = &shapes.glyphs[shape.glyphs.clone()];
+            return read(baked.lines, glyphs, &shapes.widths[shape.widths.clone()]);
+        }
+        let (glyphs, widths) = (shapes.glyphs.len(), shapes.widths.len());
+        let into = (&mut shapes.glyphs, &mut shapes.widths);
+        shape(baked, text, buffer, into);
+        let made = read(
+            baked.lines,
+            &shapes.glyphs[glyphs..],
+            &shapes.widths[widths..],
+        );
+        shapes.glyphs.truncate(glyphs);
+        shapes.widths.truncate(widths);
+        made
+    }
+
     /// The size of `text` in `style`, across then down, in `style.size` units.
     ///
     /// It is the widest line's advance and the box's height, which [`lay_out`](Self::lay_out)
@@ -730,64 +909,113 @@ impl Fonts {
     ///
     /// If `style`'s font is another context's.
     pub(crate) fn measure(&mut self, text: &str, style: &TextStyle) -> Vec2 {
+        self.measure_with(text, style, &TextEffects::default())
+    }
+
+    /// Like [`measure`](Self::measure), with `effects`' tracking and line.
+    pub(crate) fn measure_with(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        effects: &TextEffects,
+    ) -> Vec2 {
         let text = self.cut(text, 0);
-        let Self {
-            inter,
-            unplaced,
-            fonts,
-            buffer,
-            ..
-        } = self;
-        let (_, baked) = baked(inter, unplaced, fonts, style.font);
-        let font = FontRef::new(&baked.bytes).expect("it read as it baked");
-        let shaper = baked.shaping.shaper(&font).build();
-        let features = features();
-        let (mut widest, mut lines) = (0.0_f32, 0);
-        let mut unshaped = buffer.take().unwrap_or_default();
-        for line in text.split('\n') {
-            lines += 1;
-            unshaped.push_str(line.strip_suffix('\r').unwrap_or(line));
-            unshaped.set_direction(Direction::LeftToRight);
-            unshaped.set_script(harfrust::script::LATIN);
-            let options = ShapeOptions::new().plan(Some(&baked.plan));
-            let shaped = shaper.shape(unshaped, options.features(&features));
-            let advance: i32 = shaped.glyph_positions().iter().map(|at| at.x_advance).sum();
-            widest = widest.max(advance as f32 / baked.units_per_em);
-            unshaped = shaped.clear();
-        }
-        *buffer = Some(unshaped);
-        let metrics = baked.lines;
-        let height = metrics.ascent - metrics.descent + (lines - 1) as f32 * metrics.advance();
-        Vec2::new(widest, height) * style.size
+        let size = self.read(text, style, |lines, glyphs, widths| {
+            let (mut widest, mut from) = (0.0_f32, 0);
+            for (line, width) in (0..).zip(widths) {
+                widest = widest.max(width + tracked(&glyphs[from..], line, effects.tracking));
+                from += on_line(&glyphs[from..], line);
+            }
+            let height = lines.height(widths.len(), lines.advance_of(effects.line));
+            Vec2::new(widest, height)
+        });
+        size * style.size
+    }
+
+    /// How far across its line byte `at` of `text` starts, in `style.size` units, with `tracking`
+    /// ems more between letters: where a caret goes.
+    ///
+    /// It reads the whole text's shape, so asking for each byte of a text shapes it once.
+    ///
+    /// # Panics
+    ///
+    /// If `style`'s font is another context's.
+    pub(crate) fn caret(&mut self, text: &str, style: &TextStyle, tracking: f32, at: usize) -> f32 {
+        let text = self.cut(text, 0);
+        let start = &text.as_bytes()[..at.min(text.len())];
+        let line = start.iter().filter(|&&byte| byte == b'\n').count();
+        let across = self.read(text, style, |_, glyphs, _| {
+            let glyphs = glyphs.iter().filter(|glyph| glyph.line as usize == line);
+            let before = glyphs.take_while(|glyph| (glyph.at as usize) < at);
+            before.map(|glyph| glyph.advance + tracking).sum::<f32>()
+        });
+        across * style.size
     }
 
     /// Writes `text` into `into` with a space made a line break wherever the line would be wider
-    /// than `width` canvas units in `style`.
+    /// than `width` canvas units in `style`, with `tracking` ems more between letters.
     ///
     /// Only spaces break, each into a `\n`, so `into` has the same characters at the same bytes.
     /// A word wider than `width` overflows its own line. Allocates nothing once `into` has grown.
     /// It writes only what draws: `text`'s first [`MOST_TEXT`] bytes.
-    pub(crate) fn wrap(&mut self, text: &str, style: &TextStyle, width: f32, into: &mut String) {
+    pub(crate) fn wrap(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        tracking: f32,
+        width: f32,
+        into: &mut String,
+    ) {
         let text = self.cut(text, 0);
         into.clear();
         into.push_str(text);
-        let (mut line, mut space) = (0, None::<usize>);
-        let ends = text.match_indices([' ', '\n']).map(|(at, _)| at);
-        for end in ends.chain([text.len()]) {
-            if self.measure(&into[line..end], style).x > width
-                && let Some(at) = space.take()
-            {
-                into.replace_range(at..=at, "\n");
-                line = at + 1;
-                // The word may be too wide still: it's alone on its line now, and overflows it.
+        let width = width / style.size;
+        self.read(text, style, |_, glyphs, _| {
+            // The glyphs not passed yet, how far the line has come, tracking after its last glyph
+            // included, and its last space: its byte and how far the line came past it.
+            let (mut glyphs, mut pen, mut space) = (glyphs, 0.0, None::<(usize, f32)>);
+            let mut pass = |pen: &mut f32, end: usize| {
+                let count = glyphs.partition_point(|glyph| (glyph.at as usize) < end);
+                for glyph in &glyphs[..count] {
+                    *pen += glyph.advance + tracking;
+                }
+                glyphs = &glyphs[count..];
+            };
+            let ends = text.match_indices([' ', '\n']).map(|(at, _)| at);
+            for end in ends.chain([text.len()]) {
+                pass(&mut pen, end);
+                if pen - tracking > width
+                    && let Some((at, past)) = space.take()
+                {
+                    into.replace_range(at..=at, "\n");
+                    // The word may be too wide still: it's alone on its line now, and overflows it.
+                    pen -= past;
+                }
+                match text.as_bytes().get(end) {
+                    Some(b'\n') => (pen, space) = (0.0, None),
+                    Some(_) => {
+                        pass(&mut pen, end + 1);
+                        space = Some((end, pen));
+                    }
+                    None => {}
+                }
             }
-            match text.as_bytes().get(end) {
-                Some(b'\n') => (line, space) = (end + 1, None),
-                Some(_) => space = Some(end),
-                None => {}
-            }
-        }
+        });
     }
+}
+
+/// How many glyphs `glyphs` starts with that are on `line`.
+fn on_line(glyphs: &[Shaped], line: u32) -> usize {
+    glyphs.iter().take_while(|glyph| glyph.line == line).count()
+}
+
+/// What `tracking` adds to the width of `line`, whose glyphs `glyphs` starts with: the room between
+/// them.
+fn tracked(glyphs: &[Shaped], line: u32, tracking: f32) -> f32 {
+    if tracking == 0.0 {
+        return 0.0;
+    }
+    tracking * on_line(glyphs, line).saturating_sub(1) as f32
 }
 
 /// `text`'s first [`MOST_TEXT`] bytes, cut at a character's start: what of it draws.
@@ -1105,6 +1333,13 @@ pub(crate) fn bake_inter_ahead() {
     jobs::spawn(|| {
         field_of(INTER).expect("the engine's font bakes");
     });
+}
+
+/// Bakes the engine's bold font, for its own UI, like [`bake`].
+pub(crate) fn bake_inter_bold() -> Bake {
+    let path = Path::new("gg-engine/assets/fonts/Inter/Inter-Bold.ttf");
+    let bytes = include_bytes!("../assets/fonts/Inter/Inter-Bold.ttf");
+    bake_bytes("Inter Bold", path, bytes[..].into()).expect("the engine's font bakes")
 }
 
 /// Bakes the engine's font like [`bake`].

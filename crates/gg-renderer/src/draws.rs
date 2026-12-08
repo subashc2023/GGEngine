@@ -9,8 +9,8 @@ use gg_gpu::Faces;
 use tracing::warn;
 
 use crate::{
-    Circle, Glyph, Grid, Line, Mesh, MeshDraw, Meshes, Particles, Shader, Shaders, Sprite, halves,
-    sprite,
+    Circle, Glyph, Grid, Line, Mesh, MeshDraw, Meshes, Panel, Particles, Shader, Shaders, Sprite,
+    halves, sprite,
 };
 
 /// The most draws a [`Draws`] keeps. Draws past it are dropped, and counted
@@ -437,6 +437,14 @@ impl Draws {
         }
         let circles = circles.map(|(transform, circle, id)| (transform, circle.params(), id));
         self.extend_quads(shaders.circle(), circles);
+    }
+
+    /// Draws `panel` among those that blend ([`Panel`]), with the engine's panel shader.
+    ///
+    /// `shaders` adds the shader when first asked. `transform` takes the panel's space, where it's
+    /// its own size round the origin, to the world's. Its ID is 0.
+    pub fn push_panel(&mut self, shaders: &mut Shaders, transform: Mat4, panel: &Panel) {
+        self.push(sprite::QUAD, shaders.panel(), transform, panel.params());
     }
 
     /// Draws each of `glyphs`, a transform, a glyph and an ID, among those that blend ([`Glyph`]).
