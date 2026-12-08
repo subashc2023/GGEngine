@@ -1,32 +1,23 @@
 use std::fmt::Write;
-use std::sync::{Barrier, mpsc};
-use std::thread;
-use std::time::Duration;
+use std::hash::BuildHasher;
+use std::path::Path;
+use std::sync::mpsc;
 
+use gg_core::math::{DVec2, Vec3};
+use gg_msdf::Curve;
+use skrifa::instance::{LocationRef, Size};
+use skrifa::outline::DrawSettings;
+use skrifa::{FontRef, GlyphId, MetadataProvider};
+
+use super::bake::{Field, Pen, RANGE, characters, field, field_with, outline};
+use super::baked::{bake_bytes, field_of};
+use super::shapes::{KEPT_FRAMES, MOST_FRAME_TEXT, Shaped};
 use super::*;
+use crate::jobs;
 
-/// How long a test of asks at once waits for each answer before failing.
-///
-/// An ask that never ends fails its test instead of stalling the run.
-const ANSWERED: Duration = Duration::from_secs(30);
-
-/// Inter, baked once a process.
-fn inter() -> (Baked, Field) {
-    let (field, _) = field_of(INTER).expect("Inter bakes");
-    let font = FontRef::new(INTER).expect("Inter reads");
-    let shaping = ShaperData::new(&font);
-    let shaper = shaping.shaper(&font).build();
-    let latin = Some(harfrust::script::LATIN);
-    let plan = ShapePlan::new(&shaper, Direction::LeftToRight, latin, None, &features());
-    let baked = Baked {
-        bytes: INTER.into(),
-        shaping,
-        plan,
-        glyphs: field.glyphs.clone(),
-        units_per_em: field.units_per_em,
-        lines: field.lines,
-    };
-    (baked, field)
+/// Inter, as it ships.
+fn inter() -> Baked {
+    INTER.load().baked
 }
 
 /// The field's red, green and blue at `uv`, 0 to 1, linearly filtered and edge-clamped like the
@@ -58,112 +49,130 @@ fn median([r, g, b]: [f32; 3]) -> f32 {
     r.min(g).max(r.max(g).min(b))
 }
 
-/// Compares `character`'s coverage of each pixel of a square `pixels` across an em.
-///
-/// It compares the coverage the text shader draws from `field` with the outline's coverage
-/// (sampled 4 by 4). Returns the pixels differing by over half, and the pixels covered.
-fn coverage(baked: &Baked, field: &Field, character: char, pixels: u32) -> (usize, usize) {
-    let font = FontRef::new(INTER).expect("Inter reads");
-    let id = font.charmap().map(character).expect("Inter maps it");
-    let placed = baked
-        .placed(id.to_u32(), "", 0)
-        .expect("its glyph is in the field");
+/// The contours of glyph `id` of `font`, in its units.
+fn contours(font: &FontRef, id: u32) -> Vec<Vec<Curve>> {
     let mut pen = Pen::default();
-    let outline = font.outline_glyphs().get(id).expect("its outline");
+    let outline = font.outline_glyphs().get(GlyphId::new(id));
     let settings = DrawSettings::unhinted(Size::unscaled(), LocationRef::default());
-    outline.draw(settings, &mut pen).expect("its outline draws");
-    let units = f64::from(
-        font.metrics(Size::unscaled(), LocationRef::default())
-            .units_per_em,
-    );
-    let mut shape: Shape<Contour> = Shape::default();
-    for contour in &pen.contours {
-        let segments = contour
-            .iter()
-            .filter_map(|command| command.segment(|at| at));
-        shape.contours.push(Contour {
-            segments: segments.collect(),
-        });
-    }
-    let prepared = shape.prepare();
-    let [low, high] = placed.plane;
-    // View pixels the field's range spans, as the shader finds it.
-    let range = (RANGE as f32 * pixels as f32 / EM as f32).max(1.0);
-    let (mut wrong, mut covered) = (0, 0);
+    let drawn = outline.expect("its outline").draw(settings, &mut pen);
+    drawn.expect("its outline draws");
+    pen.contours
+}
+
+/// How far what the text shader draws of glyph `id` from `field` is from what its `contours` cover,
+/// for each pixel either covers of a square `pixels` across an em.
+fn misses(contours: &[Vec<Curve>], field: &Field, id: u32, pixels: u32) -> Vec<f32> {
+    let glyph = field.glyphs.binary_search_by_key(&id, |&(id, _)| id);
+    let Some(placed) = field.glyphs[glyph.expect("its glyph is in the field")].1 else {
+        return Vec::new();
+    };
     let per_em = pixels as f32;
+    let per_unit = f64::from(per_em / field.units_per_em);
+    let [low, high] = placed.plane;
     let (from, to) = ((low * per_em).floor(), (high * per_em).ceil());
-    for py in from.y as i32..to.y as i32 {
-        let lines: Vec<_> = (0..4)
-            .map(|sy| {
-                let y = (py as f64 + (sy as f64 + 0.5) / 4.0) / f64::from(pixels) * units;
-                prepared.scanline(y)
-            })
-            .collect();
-        for px in from.x as i32..to.x as i32 {
-            let at = Vec2::new(px as f32 + 0.5, py as f32 + 0.5) / per_em;
-            let across = (at - low) / (high - low);
-            let [top_left, bottom_right] = placed.rect;
-            let uv = Vec2::new(
-                top_left.x + (bottom_right.x - top_left.x) * across.x,
-                bottom_right.y + (top_left.y - bottom_right.y) * across.y,
-            );
-            let inside = (median(sample(field, uv)) - 0.5) * range;
-            let drawn = (inside + 0.5).clamp(0.0, 1.0);
-            let mut hits = 0;
-            for line in &lines {
-                let mut cursor = line.cursor();
-                for sx in 0..4 {
-                    let x = (px as f64 + (sx as f64 + 0.5) / 4.0) / f64::from(pixels) * units;
-                    hits += usize::from(cursor.filled(x, FillRule::Nonzero));
-                }
-            }
-            let real = hits as f32 / 16.0;
-            covered += usize::from(real > 0.0);
-            wrong += usize::from((drawn - real).abs() > 0.5);
-        }
-    }
-    (wrong, covered)
+    let size = to - from;
+    let [width, height] = [size.x as usize, size.y as usize];
+    let place = |point: DVec2| point * per_unit - from.as_dvec2();
+    let real = gg_msdf::truth::coverage(contours, place, [width, height]);
+    // View pixels the field's range spans, as the shader finds it.
+    let range = (RANGE as f32 * per_em / EM as f32).max(1.0);
+    let misses = real.into_iter().enumerate().filter_map(|(pixel, real)| {
+        let at = Vec2::new((pixel % width) as f32, (pixel / width) as f32);
+        let across = ((from + at + 0.5) / per_em - low) / (high - low);
+        let [top_left, bottom_right] = placed.rect;
+        let uv = Vec2::new(
+            top_left.x + (bottom_right.x - top_left.x) * across.x,
+            bottom_right.y + (top_left.y - bottom_right.y) * across.y,
+        );
+        let inside = (median(sample(field, uv)) - 0.5) * range;
+        let drawn = (inside + 0.5).clamp(0.0, 1.0);
+        (real > 0.0 || drawn > 0.0).then_some((drawn - real).abs())
+    });
+    misses.collect()
 }
 
-/// A field draws glyphs as their outlines cover pixels, above and below its own size.
+/// The engine's fonts' fields draw every glyph as its outline covers pixels, from small text to
+/// text far above the field's own size.
 ///
-/// At most 1% of covered pixels are over half wrong (a corner rounding off). A misplaced, flipped
-/// or misscaled cell, or a wrong distance sign, would get most pixels wrong.
+/// The bounds are just above what the fields draw. A misplaced, flipped or misscaled cell, or a
+/// wrong side of an edge, would be far past them.
 #[test]
-fn a_field_draws_its_glyphs_as_their_outlines_cover() {
-    let (baked, field) = inter();
-    for character in ['A', 'g', '&', '@', 'é', '€', 'W'] {
-        for pixels in [16, 48, 160] {
-            let (wrong, covered) = coverage(&baked, &field, character, pixels);
+fn the_engines_fields_draw_their_glyphs_as_their_outlines_cover() {
+    for own in [&INTER, &INTER_BOLD] {
+        let font = FontRef::new(own.file).expect("it reads");
+        let field = own.field().expect("it ships");
+        let icons = icons::outlines(f64::from(field.units_per_em));
+        let first = icons[0].0;
+        let letters = (field.glyphs.iter().map(|&(id, _)| id)).filter(|&id| id < first);
+        let letters = letters.map(|id| (id, contours(&font, id)));
+        let glyphs: Vec<(u32, Vec<Vec<Curve>>)> = letters.chain(icons).collect();
+        for (pixels, mean, over_half) in [(12, 0.032, 0.0), (48, 0.0085, 0.0), (96, 0.006, 2e-5)] {
+            let misses: Vec<f32> = (glyphs.iter())
+                .flat_map(|(id, contours)| misses(contours, &field, *id, pixels))
+                .collect();
+            let count = misses.len() as f32;
+            let missed = misses.iter().sum::<f32>() / count;
+            let wrong = misses.iter().filter(|miss| **miss > 0.5).count() as f32 / count;
             assert!(
-                wrong * 100 <= covered,
-                "{character:?} at {pixels} pixels an em: {wrong} of {covered} drawn wrong"
+                missed <= mean && wrong <= over_half,
+                "{} at {pixels} pixels an em: {missed} off on average, {wrong} over half",
+                own.name
             );
         }
     }
 }
 
-/// A baked font reads back from its package bytes.
+/// The engine's fonts ship with the fields they bake into, so nothing bakes them.
+///
+/// The bake is the same on every platform, and on any number of threads. `GG_UPDATE_REFERENCES=1`
+/// writes the fields again instead, after a change meant to change what fonts bake into.
+#[test]
+fn the_engines_fonts_ship_as_they_bake() {
+    let update = std::env::var_os("GG_UPDATE_REFERENCES").is_some_and(|value| value == "1");
+    for own in [&INTER, &INTER_BOLD] {
+        let baked = jobs::on_threads(3, || field_with(own.file, icons::outlines));
+        let baked = baked.expect("it bakes");
+        if update {
+            let bytes = zstd::bulk::compress(&baked.bytes(), 22).expect("compressed");
+            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/fonts/Inter");
+            std::fs::write(path.join(own.name).with_extension("field"), bytes).expect("written");
+            continue;
+        }
+        let ships = own.field().map(|ships| ships.bytes() == baked.bytes());
+        assert_eq!(
+            ships,
+            Ok(true),
+            "{} ships another field than it bakes into; after a change meant to change it, \
+             `GG_UPDATE_REFERENCES=1 cargo test -p gg-engine font` writes it again",
+            own.name
+        );
+        let (_, ahead) = field_of(own.file).expect("it loads");
+        assert!(ahead, "{} bakes as it's loaded", own.name);
+    }
+}
+
+/// A font reads back from what a package holds of it.
 ///
 /// Bytes cut short, bytes past the field, or under 1 unit per em (positions divide by it) are
 /// refused.
 #[test]
-fn a_baked_font_reads_back_from_its_bytes() {
-    let bake = bake_inter();
-    let bytes = bake.bytes();
+fn a_cooked_font_reads_back_from_its_bytes() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/fonts/Inter/Inter-Regular.ttf");
+    let bytes = cook("Inter", &path).expect("it cooks");
     let read = Bake::read(&bytes).expect("it reads back");
+    let bake = INTER.load();
     assert_eq!(read.size, bake.size);
     assert_eq!(read.pixels, bake.pixels);
     assert_eq!(read.baked.glyphs, bake.baked.glyphs);
     assert_eq!(read.baked.units_per_em, bake.baked.units_per_em);
     assert_eq!(read.baked.lines, bake.baked.lines);
     assert_eq!(read.baked.bytes, bake.baked.bytes);
-    assert_eq!(read.bytes(), bytes);
     assert!(Bake::read(&bytes[..bytes.len() - 1]).is_err(), "cut short");
-    // Units per em, after the field's width and height.
+    // Units per em, after the file and its length, and the field's width and height.
+    let at = 8 + INTER.file.len() + 8;
     for units in [0.0_f32, -2048.0, 0.5] {
         let mut unitless = bytes.clone();
-        unitless[8..12].copy_from_slice(&units.to_le_bytes());
+        unitless[at..at + 4].copy_from_slice(&units.to_le_bytes());
         let error = Bake::read(&unitless).err();
         assert!(
             error.is_some_and(|error| error.contains("units per em")),
@@ -175,19 +184,23 @@ fn a_baked_font_reads_back_from_its_bytes() {
     assert!(Bake::read(&longer).is_err(), "a byte past its field");
 }
 
-/// A field holds a glyph per mapped Windows-1252 character, and the `.notdef`.
+/// A field holds a glyph per mapped character of Windows-1252 and the arrows, and the `.notdef`.
 ///
 /// A space's glyph has no cell. The `.notdef` draws for a character the font lacks, except
 /// whitespace or controls. The field fits a texture every device takes.
 #[test]
-fn a_field_holds_windows_1252s_glyphs() {
-    let (baked, field) = inter();
-    let font = FontRef::new(INTER).expect("Inter reads");
+fn a_field_holds_windows_1252s_glyphs_and_the_arrows() {
+    let Bake {
+        size: [width, height],
+        pixels,
+        baked,
+    } = INTER.load();
+    let font = FontRef::new(INTER.file).expect("Inter reads");
     let charmap = font.charmap();
     for character in characters() {
         let id = charmap
             .map(character)
-            .expect("Inter maps Windows-1252")
+            .expect("Inter maps them all")
             .to_u32();
         let held = baked.glyphs.binary_search_by_key(&id, |&(id, _)| id);
         assert!(held.is_ok(), "{character:?}");
@@ -199,9 +212,8 @@ fn a_field_holds_windows_1252s_glyphs() {
     assert_eq!(baked.placed(0, "\u{7}", 0), None);
     let a = charmap.map('a').expect("an a").to_u32();
     assert_ne!(baked.placed(a, "a", 0), Some(notdef));
-    let [width, height] = field.size;
     assert!(width <= 1024 && height <= 1024, "{width}x{height}");
-    assert_eq!(field.pixels.len(), width as usize * height as usize * 4);
+    assert_eq!(pixels.len(), width as usize * height as usize * 4);
 }
 
 /// Text lays out in lines a line apart, aligned as the style says, and kerned.
@@ -209,7 +221,7 @@ fn a_field_holds_windows_1252s_glyphs() {
 /// `AV` is narrower than `A` and `V` apart.
 #[test]
 fn text_lays_out_in_aligned_lines_kerned() {
-    let (baked, _) = inter();
+    let baked = inter();
     let mut fonts = Fonts::new(&mut Textures::default());
     let font = fonts.push(Texture::WHITE, Some(baked));
     let style = |align| TextStyle {
@@ -266,8 +278,8 @@ fn text_lays_out_in_aligned_lines_kerned() {
 /// The fresh fonts forget each text by ending more frames than a text is kept.
 #[test]
 fn text_kept_shaped_draws_as_text_shaped_afresh() {
-    let (baked, _) = inter();
-    let (more, _) = inter();
+    let baked = inter();
+    let more = inter();
     let mut kept = Fonts::new(&mut Textures::default());
     let mut fresh = Fonts::new(&mut Textures::default());
     let font = kept.push(Texture::WHITE, Some(baked));
@@ -284,7 +296,7 @@ fn text_kept_shaped_draws_as_text_shaped_afresh() {
             color: Vec4::new(1.0, 0.5, 0.25, 1.0),
             align,
         };
-        let at = Mat4::from_translation(gg_core::math::Vec3::new(3.0, -2.0, 0.5));
+        let at = Mat4::from_translation(Vec3::new(3.0, -2.0, 0.5));
         format!(
             "{:?}",
             fonts.lay_out(at, text, &style, 7).collect::<Vec<_>>()
@@ -369,7 +381,7 @@ fn kept_shapes_of_a_text_new_each_frame_allocate_nothing_once_steady() {
 /// per line. Empty text is a line tall, with no width.
 #[test]
 fn text_measures_as_it_lays_out() {
-    let (baked, _) = inter();
+    let baked = inter();
     let mut fonts = Fonts::new(&mut Textures::default());
     let font = fonts.push(Texture::WHITE, Some(baked));
     let style = TextStyle {
@@ -403,7 +415,7 @@ fn text_measures_as_it_lays_out() {
 ///
 /// Its glyphs are `2048 / units` times as large.
 fn inter_of(units: u16) -> Vec<u8> {
-    let mut bytes = INTER.to_vec();
+    let mut bytes = INTER.file.to_vec();
     let tables = usize::from(u16::from_be_bytes([bytes[4], bytes[5]]));
     // A table's record, past the font's 12 header bytes: tag, checksum, start and length.
     let record = (0..tables)
@@ -433,148 +445,20 @@ fn a_font_too_large_for_a_field_is_refused_before_its_cells_are_made() {
     let message = error.to_string();
     let alone = "too large for a field of 8192 texels square: its cell, at 48 texels an em";
     assert!(message.contains(alone), "{message}");
-    let error = super::field(&inter_of(64)).err().expect("refused");
+    let error = field(&inter_of(64)).err().expect("refused");
     assert!(
-        error.contains("has glyphs too large together for a field of 8192 texels square"),
+        error.contains("has glyphs too large together for a field"),
         "{error}"
     );
-    let nowhere = Point::new(f64::NAN, 1.0);
-    let contour = vec![Command::Line(Point::new(0.0, 0.0), nowhere)];
+    let contour = vec![Curve::Line([DVec2::ZERO, DVec2::new(f64::NAN, 1.0)])];
     let error = outline(1, &[contour], 2048.0).err().expect("refused");
     assert!(error.contains("isn't a finite number"), "{error}");
-}
-
-/// A process bakes a font's bytes once, and other bytes bake apart.
-///
-/// The test uses Inter at 8,192 and 16,384 units to the em (quick to bake). No other test bakes
-/// those, so each first bake here is the process's first.
-#[test]
-fn a_process_bakes_a_fonts_bytes_once() {
-    let bytes = inter_of(8192);
-    let (first, cached) = field_of(&bytes).expect("it bakes");
-    assert!(!cached, "the process's first bake of these bytes");
-    let (again, cached) = field_of(&bytes).expect("it bakes again");
-    assert!(cached, "the field the first bake made");
-    assert_eq!(again.size, first.size);
-    assert_eq!(again.pixels, first.pixels);
-    assert_eq!(again.glyphs, first.glyphs);
-    assert_eq!(again.units_per_em, first.units_per_em);
-    assert_eq!(again.lines, first.lines);
-    let (other, cached) = field_of(&inter_of(16384)).expect("it bakes");
-    assert!(!cached, "other bytes bake apart");
-    assert_ne!(other.units_per_em, first.units_per_em);
-}
-
-/// Threads asking for two fonts at once share one bake a font.
-///
-/// Each font bakes once, by the first asker. The rest wait for that bake and take its field: its
-/// units, its texels. The test uses Inter at 4,096 and 12,288 units to the em, which no other test
-/// bakes.
-#[test]
-fn threads_asking_at_once_share_one_bake_a_font() {
-    let fonts = [inter_of(4096), inter_of(12288)].map(Arc::new);
-    let asking = Arc::new(Barrier::new(8));
-    let (answer, answers) = mpsc::channel();
-    for ask in 0..8 {
-        let font = ask % 2;
-        let (bytes, asking) = (Arc::clone(&fonts[font]), Arc::clone(&asking));
-        let answer = answer.clone();
-        thread::spawn(move || {
-            asking.wait();
-            answer.send((font, field_of(&bytes)))
-        });
-    }
-    let asked: Vec<_> = (0..8)
-        .map(|_| answers.recv_timeout(ANSWERED).expect("an ask ends"))
-        .collect();
-    for (font, units) in [4096.0, 12288.0].into_iter().enumerate() {
-        let fields: Vec<_> = (asked.iter().filter(|(of, _)| *of == font))
-            .map(|(_, asked)| asked.as_ref().expect("it bakes"))
-            .collect();
-        let bakes = fields.iter().filter(|(_, cached)| !cached).count();
-        assert_eq!(bakes, 1, "font {font}'s bakes");
-        for (field, _) in &fields {
-            assert_eq!(field.units_per_em, units, "font {font}'s own field");
-            assert!(field.pixels == fields[0].0.pixels, "font {font}'s texels");
-        }
-    }
-}
-
-/// A bake in flight is waited for off the pool, and a failed one isn't kept.
-///
-/// Threads outside the job system's pool that ask meanwhile wait for the bake, and take its error
-/// when it fails. A pool thread that asks bakes on its own instead, because it may be running that
-/// bake itself. The next ask after the failure bakes again.
-#[test]
-fn a_bake_in_flight_is_waited_for_off_the_pool_and_a_failed_one_isnt_kept() {
-    fn tiny() -> Field {
-        Field {
-            size: [1, 1],
-            pixels: vec![0; 4],
-            glyphs: Vec::new(),
-            units_per_em: 1.0,
-            lines: Lines {
-                ascent: 1.0,
-                descent: 0.0,
-                gap: 0.0,
-            },
-        }
-    }
-    let bytes: &'static [u8] = b"a font's bytes that only this test bakes";
-    let (started, baking) = mpsc::channel();
-    let (release, released) = mpsc::channel::<()>();
-    let baker = thread::spawn(move || {
-        bake_once(bytes, |_| {
-            started.send(()).expect("the test waits");
-            released.recv().expect("the test releases it");
-            Err("it failed".to_owned())
-        })
-    });
-    baking.recv().expect("it bakes");
-    let fields = FIELDS.lock().expect("no thread panics holding it");
-    let found = fields.iter().find(|flight| *flight.bytes == *bytes);
-    let flight = Arc::clone(found.expect("in flight"));
-    drop(fields);
-
-    let (answer, answers) = mpsc::channel();
-    for _ in 0..3 {
-        let answer = answer.clone();
-        let waited = move || answer.send(bake_once(bytes, |_| Err("a waiter baked".to_owned())));
-        thread::spawn(waited);
-    }
-    let (pooled, pool_answer) = mpsc::channel();
-    let on_pool = move || pooled.send(jobs::on_threads(2, || bake_once(bytes, |_| Ok(tiny()))));
-    thread::spawn(on_pool);
-    let on_pool = pool_answer
-        .recv_timeout(ANSWERED)
-        .expect("a pool thread doesn't wait");
-    assert_eq!(
-        on_pool.map(|(_, cached)| cached),
-        Ok(false),
-        "it baked alone"
-    );
-    // The flight is held by the cache, the baker, this test and each waiter.
-    let deadline = Instant::now() + ANSWERED;
-    while Arc::strong_count(&flight) < 6 {
-        assert!(Instant::now() < deadline, "the waiters never asked");
-        thread::yield_now();
-    }
-
-    release.send(()).expect("the baker waits");
-    for _ in 0..3 {
-        let waited = answers.recv_timeout(ANSWERED).expect("a waiter wakes");
-        assert_eq!(waited.err().as_deref(), Some("it failed"));
-    }
-    let baked = baker.join().expect("it baked");
-    assert_eq!(baked.err().as_deref(), Some("it failed"));
-    let again = bake_once(bytes, |_| Ok(tiny()));
-    assert_eq!(again.map(|(_, cached)| cached), Ok(false), "baked again");
 }
 
 /// A file that isn't a font, or is one without outlines, is refused, saying why.
 #[test]
 fn what_isnt_a_font_of_outlines_is_refused() {
-    let error = super::field(b"not a font").err().expect("refused");
+    let error = field(b"not a font").err().expect("refused");
     assert!(
         error.contains("isn't a TrueType or OpenType font"),
         "{error}"
@@ -589,7 +473,7 @@ fn what_isnt_a_font_of_outlines_is_refused() {
 /// width overflows its own line.
 #[test]
 fn text_wraps_at_spaces_within_a_width() {
-    let (baked, _) = inter();
+    let baked = inter();
     let mut fonts = Fonts::new(&mut Textures::default());
     let font = fonts.push(Texture::WHITE, Some(baked));
     let style = TextStyle {
@@ -603,22 +487,155 @@ fn text_wraps_at_spaces_within_a_width() {
     assert!(width < fonts.measure("brown fox jumps", &style).x);
     let mut lines = String::new();
     let text = "the quick brown fox jumps";
-    fonts.wrap(text, &style, width, &mut lines);
+    fonts.wrap(text, &style, 0.0, width, &mut lines);
     assert_eq!(lines, "the quick\nbrown fox\njumps");
     assert!(fonts.measure(&lines, &style).x <= width);
 
-    fonts.wrap("a\nthe quick brown", &style, width, &mut lines);
+    fonts.wrap("a\nthe quick brown", &style, 0.0, width, &mut lines);
     assert_eq!(lines, "a\nthe quick\nbrown", "a break starts a line");
-    fonts.wrap("enormously wide", &style, 1.0, &mut lines);
+    fonts.wrap("enormously wide", &style, 0.0, 1.0, &mut lines);
     assert_eq!(lines, "enormously\nwide", "each word overflows alone");
-    fonts.wrap("", &style, width, &mut lines);
+    fonts.wrap("", &style, 0.0, width, &mut lines);
     assert_eq!(lines, "");
+}
+
+/// A caret goes where its byte's glyph starts on its line, as the text before it measures, and
+/// wrapping counts tracking.
+#[test]
+fn carets_and_wraps_read_the_whole_texts_shape() {
+    let baked = inter();
+    let mut fonts = Fonts::new(&mut Textures::default());
+    let font = fonts.push(Texture::WHITE, Some(baked));
+    let style = TextStyle {
+        font: Some(font),
+        size: 2.0,
+        color: Vec4::ONE,
+        align: [Align::Start; 2],
+    };
+    let text = "wide\nwåve";
+    let mut caret = |tracking, at| fonts.caret(text, &style, tracking, at);
+    assert_eq!(
+        [caret(0.0, 0), caret(0.0, 5)],
+        [0.0; 2],
+        "each line's start"
+    );
+    let end = caret(0.0, text.len());
+    // `w` and the two bytes of `å` come before byte 8.
+    let (middle, spaced) = (caret(0.0, 8), caret(0.5, 8));
+    assert!(0.0 < middle && middle < end, "{middle} within {end}");
+    assert!(
+        (spaced - middle - 2.0).abs() < 1e-5,
+        "two letters' tracking"
+    );
+    assert_eq!(caret(0.0, 99), end, "past the end is the end");
+    assert!((end - fonts.measure("wåve", &style).x).abs() < 1e-5);
+
+    let width = fonts.measure("the quick", &style).x;
+    let mut lines = String::new();
+    fonts.wrap("the quick fox", &style, 0.0, width, &mut lines);
+    assert_eq!(lines, "the quick\nfox");
+    fonts.wrap("the quick fox", &style, 0.1, width, &mut lines);
+    assert_eq!(lines, "the\nquick\nfox", "wider by its tracking");
+    let effects = TextEffects {
+        tracking: 0.1,
+        ..TextEffects::default()
+    };
+    let tracked = fonts.measure_with("the quick", &style, &effects).x;
+    assert!((tracked - width - 8.0 * 0.1 * 2.0).abs() < 1e-4, "8 gaps");
+}
+
+/// Measuring past what a frame may keep keeps nothing more, and measures alike.
+#[test]
+fn measuring_past_the_cap_keeps_nothing() {
+    let baked = inter();
+    let mut fonts = Fonts::new(&mut Textures::default());
+    let font = fonts.push(Texture::WHITE, Some(baked));
+    let style = TextStyle {
+        font: Some(font),
+        size: 1.0,
+        color: Vec4::ONE,
+        align: [Align::Start; 2],
+    };
+    let wanted = fonts.measure("wave", &style);
+    for text in 0..=MOST_FRAME_TEXT / MOST_TEXT {
+        fonts.measure(&format!("{text:02}{}", "a".repeat(MOST_TEXT - 2)), &style);
+    }
+    let kept = (fonts.shapes.glyphs.len(), fonts.shapes.texts.len());
+    assert!(fonts.shapes.live_text <= MOST_FRAME_TEXT, "{kept:?}");
+    let long = "b".repeat(MOST_TEXT);
+    let past = fonts.measure(&long, &style);
+    assert_eq!(past, fonts.measure(&long, &style));
+    assert!(past.x > wanted.x);
+    let now = (fonts.shapes.glyphs.len(), fonts.shapes.texts.len());
+    assert_eq!(now, kept, "shaped for the read alone");
+}
+
+/// A text's shadow draws first, then its outline, then its letters, all faded by line.
+///
+/// The second line's middle is further down the box, so it takes more of the bottom's alpha. A
+/// hollow text, its letters clear, fades its outline too.
+#[test]
+fn effects_draw_under_the_whole_text_and_fade_by_line() {
+    let baked = inter();
+    let mut fonts = Fonts::new(&mut Textures::default());
+    let font = fonts.push(Texture::WHITE, Some(baked));
+    let style = TextStyle {
+        font: Some(font),
+        size: 10.0,
+        color: Vec4::new(1.0, 1.0, 1.0, 0.5),
+        align: [Align::Start; 2],
+    };
+    let effects = TextEffects {
+        fade: [1.0, 0.0],
+        outline: 0.05,
+        outline_color: Vec4::new(0.0, 0.0, 1.0, 1.0),
+        shadow: Vec2::new(0.1, -0.2),
+        shadow_softness: 0.04,
+        shadow_color: Vec4::new(0.0, 0.0, 0.0, 0.8),
+        ..TextEffects::default()
+    };
+    let text = "AV\nW";
+    let mut drawn = |style: &TextStyle, effects: &TextEffects| -> Vec<(Mat4, Glyph, u64)> {
+        let shown = text.len();
+        let glyphs = fonts.lay_out_with(Mat4::IDENTITY, text, style, 7, shown, effects);
+        glyphs.collect()
+    };
+    let plain = drawn(&style, &TextEffects::default());
+    let dressed = drawn(&style, &effects);
+    let [shadow, outline, own] = [0, 3, 6].map(|from| &dressed[from..from + 3]);
+    assert_eq!((plain.len(), dressed.len()), (3, 9));
+    let faded = own[0].1.color.w / 0.5;
+    let further = own[2].1.color.w / 0.5;
+    assert!(1.0 > faded && faded > further && further > 0.0);
+    assert!(
+        (faded + further - 1.0).abs() < 1e-5,
+        "even about its middle"
+    );
+    for i in 0..3 {
+        let fade = [faded, faded, further][i];
+        let set_off = shadow[i].0.w_axis - own[i].0.w_axis;
+        assert!((set_off.truncate() - Vec3::new(1.0, -2.0, 0.0)).length() < 1e-4);
+        assert_eq!((outline[i].0, own[i].0), (plain[i].0, plain[i].0));
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-5;
+        assert!(near(shadow[i].1.color.w, 0.8 * fade) && near(outline[i].1.color.w, fade));
+        let under = outline[i].1.under.expect("left out under its letter");
+        assert!(near(under, own[i].1.color.w), "the letter's own alpha");
+        assert!(near(shadow[i].1.grow, 0.05 * EM as f32), "from the outline");
+        assert_eq!((own[i].1.grow, own[i].1.under), (0.0, None));
+    }
+    let hollow = TextStyle {
+        color: Vec4::ZERO,
+        ..style
+    };
+    let hollow = drawn(&hollow, &effects);
+    assert!((hollow[3].1.color.w - faded).abs() < 1e-5);
+    assert!((hollow[5].1.color.w - further).abs() < 1e-5);
 }
 
 /// A text's start draws only its first characters' glyphs, each where the whole text puts it.
 #[test]
 fn a_texts_start_draws_where_the_whole_text_puts_it() {
-    let (baked, _) = inter();
+    let baked = inter();
     let mut fonts = Fonts::new(&mut Textures::default());
     let font = fonts.push(Texture::WHITE, Some(baked));
     let style = TextStyle {
@@ -629,7 +646,8 @@ fn a_texts_start_draws_where_the_whole_text_puts_it() {
     };
     let text = "AV wave\nAV";
     let at = |fonts: &mut Fonts, shown: usize| -> Vec<Vec2> {
-        let glyphs = fonts.lay_out_start(Mat4::IDENTITY, text, &style, 0, shown);
+        let effects = TextEffects::default();
+        let glyphs = fonts.lay_out_with(Mat4::IDENTITY, text, &style, 0, shown, &effects);
         glyphs
             .map(|(at, ..)| at.w_axis.truncate().truncate())
             .collect()
@@ -653,7 +671,7 @@ fn codes(logged: &crate::testing::Logged) -> Vec<String> {
 /// Its start is one line of words, and the cut falls inside an `é`, so it's cut before it.
 #[test]
 fn a_text_past_its_cap_draws_measures_and_wraps_as_its_start() {
-    let (baked, _) = inter();
+    let baked = inter();
     let mut fonts = Fonts::new(&mut Textures::default());
     let font = fonts.push(Texture::WHITE, Some(baked));
     let style = TextStyle {
@@ -681,8 +699,8 @@ fn a_text_past_its_cap_draws_measures_and_wraps_as_its_start() {
     assert_eq!(fonts.measure(&long, &style), fonts.measure(&start, &style));
     let width = fonts.measure("abcdefg abcdefg abcdefg", &style).x;
     let (mut wrapped, mut wrapped_start) = (String::new(), String::new());
-    fonts.wrap(&long, &style, width, &mut wrapped);
-    fonts.wrap(&start, &style, width, &mut wrapped_start);
+    fonts.wrap(&long, &style, 0.0, width, &mut wrapped);
+    fonts.wrap(&start, &style, 0.0, width, &mut wrapped_start);
     assert!(wrapped == wrapped_start, "wrapped as its start");
     assert_eq!(cut, drawn(&mut fonts, &start), "drawn as its start");
     let warned = codes(&logged);
@@ -717,7 +735,7 @@ fn a_cut_text_s_warning_names_its_start() {
         }
     }
 
-    let (baked, _) = inter();
+    let baked = inter();
     let mut fonts = Fonts::new(&mut Textures::default());
     let font = fonts.push(Texture::WHITE, Some(baked));
     let style = TextStyle {
@@ -743,7 +761,7 @@ fn a_cut_text_s_warning_names_its_start() {
 /// It warns once. The texts are [`MOST_TEXT`] bytes each, so 16 fill a frame.
 #[test]
 fn a_frames_text_past_its_cap_draws_nothing_until_the_next_frame() {
-    let (baked, _) = inter();
+    let baked = inter();
     let mut textures = Textures::default();
     let mut fonts = Fonts::new(&mut textures);
     let font = fonts.push(Texture::WHITE, Some(baked));
