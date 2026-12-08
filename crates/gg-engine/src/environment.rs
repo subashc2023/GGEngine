@@ -1,12 +1,16 @@
 //! Environments: the component that says how the game's view shows its world's light and sky.
 //!
 //! An environment applies from any viewpoint the view sees from. The module also picks which of a
-//! world's environments the view renders with.
+//! world's environments the view renders with, and mirrors `gg-renderer`'s auto exposure for
+//! reflection.
 
-use gg_renderer::{AmbientOcclusion, Antialiasing, ColorGrading, Fog, Reflections, Tonemapper};
+use gg_renderer::{
+    AmbientOcclusion, Antialiasing, Atmosphere, AutoExposure, ColorGrading, DepthOfField, Fog,
+    Lens, MotionBlur, Reflections, Tonemapper,
+};
 use tracing::warn;
 
-use crate::{Component, DepthOfField, Entity, EntityId, Lens, MotionBlur, Reflect, Sky, World};
+use crate::{Component, Entity, EntityId, Reflect, Sky, World};
 
 /// How the game's view shows its world's light, from any viewpoint.
 ///
@@ -139,18 +143,13 @@ impl Environment {
         }
     }
 
-    /// The atmosphere the view shows, as the renderer takes it, if it has one.
-    pub(crate) fn atmosphere(&self) -> Option<gg_renderer::Atmosphere> {
+    /// The atmosphere the view shows, if it has one.
+    pub(crate) fn atmosphere(&self) -> Option<Atmosphere> {
         match self.sky {
-            Sky::Atmosphere(atmosphere) => Some(atmosphere.rendered()),
+            Sky::Atmosphere(atmosphere) => Some(atmosphere),
             Sky::ClearColor | Sky::Image(_) => None,
         }
     }
-}
-
-/// The renderer's default auto exposure, which gives the fields' defaults.
-fn renderer_default() -> gg_renderer::AutoExposure {
-    gg_renderer::AutoExposure::default()
 }
 
 /// How an [`Environment`]'s exposure adapts to what the view sees, as eyes do between sunlight and
@@ -173,85 +172,39 @@ fn renderer_default() -> gg_renderer::AutoExposure {
 ///
 /// What isn't lit (sprites, text, unlit materials) shows its colors at any exposure. It is still
 /// metered as though lit, brighter at darker exposures, so a view of little else runs to a bound.
-#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
-pub struct AutoExposure {
+#[derive(Reflect)]
+#[reflect(remote = AutoExposure)]
+struct AutoExposureMirror {
     /// The lowest exposure value, EV100, it adapts to. A scene calling for lower shows darker.
     ///
     /// It is 0, about a street at night, so a moonlit world shows as dark as it is.
-    #[reflect(default = renderer_default().min)]
-    pub min: f32,
+    #[reflect(default = AutoExposure::default().min)]
+    min: f32,
     /// The highest exposure value it adapts to. A scene calling for higher shows brighter.
     ///
     /// It is 18, past snow in sunlight.
-    #[reflect(default = renderer_default().max)]
-    pub max: f32,
+    #[reflect(default = AutoExposure::default().max)]
+    max: f32,
     /// How many stops brighter than the meter calls for the view is exposed.
     ///
     /// It works like a camera's exposure compensation: 1 doubles the brightness, -1 halves it.
-    pub compensation: f32,
+    compensation: f32,
     /// How fast the exposure rises toward a brighter view's, in stops a second. It is 3, like
     /// Unreal's.
-    #[reflect(min = 0.0, default = renderer_default().speed_up)]
-    pub speed_up: f32,
+    #[reflect(min = 0.0, default = AutoExposure::default().speed_up)]
+    speed_up: f32,
     /// How fast the exposure falls toward a darker view's, in stops a second. It is 1, slower,
     /// like eyes adapting to the dark.
-    #[reflect(min = 0.0, default = renderer_default().speed_down)]
-    pub speed_down: f32,
+    #[reflect(min = 0.0, default = AutoExposure::default().speed_down)]
+    speed_down: f32,
     /// The luminance percentile, as a fraction, below which pixels aren't metered. It is 0.1,
     /// leaving out the darkest tenth.
-    #[reflect(min = 0.0, max = 1.0, default = renderer_default().low_percentile)]
-    pub low_percentile: f32,
+    #[reflect(min = 0.0, max = 1.0, default = AutoExposure::default().low_percentile)]
+    low_percentile: f32,
     /// The percentile above which pixels aren't metered. It is 0.9, leaving out the brightest
     /// tenth.
-    #[reflect(min = 0.0, max = 1.0, default = renderer_default().high_percentile)]
-    pub high_percentile: f32,
-}
-
-impl Default for AutoExposure {
-    fn default() -> Self {
-        let gg_renderer::AutoExposure {
-            min,
-            max,
-            compensation,
-            speed_up,
-            speed_down,
-            low_percentile,
-            high_percentile,
-        } = renderer_default();
-        Self {
-            min,
-            max,
-            compensation,
-            speed_up,
-            speed_down,
-            low_percentile,
-            high_percentile,
-        }
-    }
-}
-
-impl AutoExposure {
-    /// The auto exposure as the renderer takes it.
-    pub(crate) fn rendered(&self) -> gg_renderer::AutoExposure {
-        let &Self {
-            min,
-            max,
-            compensation,
-            speed_up,
-            speed_down,
-            low_percentile,
-            high_percentile,
-        } = self;
-        gg_renderer::AutoExposure {
-            min,
-            max,
-            compensation,
-            speed_up,
-            speed_down,
-            low_percentile,
-            high_percentile,
-        }
-    }
+    #[reflect(min = 0.0, max = 1.0, default = AutoExposure::default().high_percentile)]
+    high_percentile: f32,
 }
 
 /// Several entities' environments: the lowest ID, which the view renders with, and how many there
@@ -372,42 +325,56 @@ mod tests {
 
     /// An auto exposure reflects whole.
     ///
-    /// Its description's default is the renderer's default, which switching it on takes. An
-    /// adapting environment round-trips through its value and hands the renderer each field
-    /// unchanged.
+    /// Its description's default is its default, which switching it on takes. An adapting
+    /// environment round-trips through its value.
     #[test]
     fn auto_exposure_reflects_whole() {
         use crate::reflect::Reflect;
 
-        let made = described_default::<AutoExposure>();
-        assert_eq!(made, AutoExposure::default());
-        assert_eq!(made.rendered(), gg_renderer::AutoExposure::default());
-        let auto_exposure = AutoExposure {
-            min: -3.0,
-            max: 14.0,
-            compensation: 0.5,
-            speed_up: 2.5,
-            speed_down: 0.75,
-            low_percentile: 0.2,
-            high_percentile: 0.95,
-        };
+        assert_eq!(described_default::<AutoExposure>(), AutoExposure::default());
         let adapting = Environment {
-            auto_exposure: Some(auto_exposure),
+            auto_exposure: Some(AutoExposure {
+                min: -3.0,
+                max: 14.0,
+                compensation: 0.5,
+                speed_up: 2.5,
+                speed_down: 0.75,
+                low_percentile: 0.2,
+                high_percentile: 0.95,
+            }),
             ..Environment::default()
         };
         let made = Environment::from_value(&adapting.to_value()).expect("made");
         assert_eq!(made, adapting);
-        let rendered = gg_renderer::AutoExposure {
-            min: -3.0,
-            max: 14.0,
-            compensation: 0.5,
-            speed_up: 2.5,
-            speed_down: 0.75,
-            low_percentile: 0.2,
-            high_percentile: 0.95,
-        };
-        assert_eq!(auto_exposure.rendered(), rendered);
         assert_eq!(Environment::default().auto_exposure, None);
+    }
+
+    /// An atmosphere reflects whole.
+    ///
+    /// Its description's default is Earth's, which switching the sky to it takes. An environment
+    /// with one round-trips through its value.
+    #[test]
+    fn an_atmosphere_reflects_whole() {
+        use gg_core::math::Vec3;
+
+        use crate::reflect::Reflect;
+
+        assert_eq!(described_default::<Atmosphere>(), Atmosphere::EARTH);
+        let aired = Environment {
+            sky: Sky::Atmosphere(Atmosphere {
+                rayleigh: Vec3::new(1.0, 2.0, 3.0),
+                mie: 20.0,
+                mie_absorption: 0.3,
+                mie_anisotropy: 0.6,
+                ozone: Vec3::new(0.1, 0.2, 0.3),
+                ground_albedo: Vec3::splat(0.4),
+                altitude: 300.0,
+                sun_size: 0.02,
+            }),
+            ..Environment::default()
+        };
+        let made = Environment::from_value(&aired.to_value()).expect("made");
+        assert_eq!(made, aired);
     }
 
     /// The camera's effects reflect whole.
@@ -419,19 +386,10 @@ mod tests {
         use crate::TiltShift;
         use crate::reflect::Reflect;
 
-        let focus = described_default::<DepthOfField>();
-        assert_eq!(focus, DepthOfField::default());
-        assert_eq!(focus.rendered(), gg_renderer::DepthOfField::default());
-        let tilt = described_default::<TiltShift>();
-        assert_eq!(tilt, TiltShift::default());
-        let tilted = DepthOfField {
-            tilt_shift: Some(tilt),
-            ..focus
-        };
-        let rendered = tilted.rendered().tilt_shift;
-        assert_eq!(rendered, Some(gg_renderer::TiltShift::default()));
-        let blur = described_default::<MotionBlur>();
-        assert_eq!(blur.rendered(), gg_renderer::MotionBlur::default());
+        assert_eq!(described_default::<DepthOfField>(), DepthOfField::default());
+        assert_eq!(described_default::<TiltShift>(), TiltShift::default());
+        assert_eq!(described_default::<MotionBlur>(), MotionBlur::default());
+        assert_eq!(described_default::<Lens>(), Lens::NONE);
         let filmed = Environment {
             depth_of_field: Some(DepthOfField {
                 focus_distance: 7.5,
@@ -457,7 +415,6 @@ mod tests {
             (plain.depth_of_field, plain.motion_blur, plain.lens),
             (None, None, Lens::NONE)
         );
-        assert_eq!(filmed.lens.rendered().grain, 0.1);
     }
 
     /// An environment hands the renderer its image sky at its luminance and rotation, or its
@@ -477,18 +434,13 @@ mod tests {
             rotation: 1.5,
         };
         assert_eq!((image.sky(), image.atmosphere()), (Some(shown), None));
-        let hazy = crate::Atmosphere {
+        let hazy = Atmosphere {
             mie: 20.0,
             altitude: 300.0,
-            ..crate::Atmosphere::default()
+            ..Atmosphere::EARTH
         };
         let aired = with(Sky::Atmosphere(hazy));
-        let rendered = gg_renderer::Atmosphere {
-            mie: 20.0,
-            altitude: 300.0,
-            ..gg_renderer::Atmosphere::EARTH
-        };
-        assert_eq!((aired.sky(), aired.atmosphere()), (None, Some(rendered)));
+        assert_eq!((aired.sky(), aired.atmosphere()), (None, Some(hazy)));
         let clear = Environment::default();
         assert_eq!((clear.sky(), clear.atmosphere()), (None, None));
     }

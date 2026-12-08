@@ -38,6 +38,7 @@ pub struct Lens {
 }
 
 impl Lens {
+    /// No effect.
     pub const NONE: Self = Self {
         vignette: 0.0,
         chromatic_aberration: 0.0,

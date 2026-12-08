@@ -1,7 +1,8 @@
 //! The derives that `gg-engine` re-exports beside its traits of the same names.
 //!
 //! `Reflect` describes a type to the engine's reflection. `Component` also makes the type a
-//! component that code changes.
+//! component that code changes. Either describes a struct of another crate through a mirror of it
+//! (`#[reflect(remote = path)]`).
 //!
 //! A derive must be a crate of its own. Games use these through `gg-engine`, such as
 //! `#[derive(Clone, gg_engine::Component)]`. So the code the derives write names everything through
@@ -76,12 +77,36 @@ fn expand(input: &DeriveInput, component: bool) -> syn::Result<TokenStream> {
     // A component implemented by hand is a component's own fields' type too.
     let component_fields = component || hints.component.is_some();
     let ident = &input.ident;
-    let name = match &hints.name {
-        Some(name) => name.value(),
-        None => ident.unraw().to_string(),
+    let mut checks = Vec::new();
+    // The type the impls are for: the struct mirrored, or the type itself.
+    let target = match &hints.remote {
+        Some(remote) => {
+            let Data::Struct(data) = &input.data else {
+                return Err(syn::Error::new_spanned(
+                    remote,
+                    "`remote` mirrors a struct: an enum of another crate is described by hand",
+                ));
+            };
+            if let Some(hint) = hints.opaque {
+                return Err(syn::Error::new(
+                    hint,
+                    "a mirror lists the fields reflection reads, so it isn't `opaque`",
+                ));
+            }
+            checks.push(mirrored(ident, remote, &data.fields));
+            remote.to_token_stream()
+        }
+        None => ident.to_token_stream(),
+    };
+    let name = match (&hints.name, &hints.remote) {
+        (Some(name), _) => name.value(),
+        (None, Some(remote)) => {
+            let last = remote.segments.last().expect("a path has a segment");
+            last.ident.unraw().to_string()
+        }
+        (None, None) => ident.unraw().to_string(),
     };
     let doc = doc(&input.attrs);
-    let mut checks = Vec::new();
     let methods = match (&input.data, hints.opaque) {
         (data, Some(hint)) => {
             unread(data)?;
@@ -96,14 +121,14 @@ fn expand(input: &DeriveInput, component: bool) -> syn::Result<TokenStream> {
     let r = reflect();
     let component = component.then(|| {
         quote! {
-            impl ::gg_engine::Component for #ident {}
-            impl ::gg_engine::ecs::Writable for #ident {}
+            impl ::gg_engine::Component for #target {}
+            impl ::gg_engine::ecs::Writable for #target {}
         }
     });
     Ok(quote! {
         #(#checks)*
 
-        impl #r::Reflect for #ident {
+        impl #r::Reflect for #target {
             #methods
 
             fn set_value(&mut self, __value: &#r::Value) -> #r::Result<()> {
@@ -114,6 +139,42 @@ fn expand(input: &DeriveInput, component: bool) -> syn::Result<TokenStream> {
 
         #component
     })
+}
+
+/// Checks that the struct `mirror`'s `fields` are `remote`'s, each of its type. It also makes and
+/// reads the mirror, which nothing else does, so the mirror isn't dead code.
+///
+/// A closure in a const, never called, takes a remote apart into a mirror, and the mirror apart.
+/// Each names every field. So a field that one struct has and the other lacks fails to compile, as
+/// does a field of another type.
+fn mirrored(mirror: &Ident, remote: &syn::Path, fields: &Fields) -> TokenStream {
+    let members: Vec<_> = (0u32..)
+        .zip(fields)
+        .map(|(index, field)| match &field.ident {
+            Some(ident) => Member::Named(ident.clone()),
+            None => Member::Unnamed(syn::Index {
+                index,
+                span: at_type(&field.ty),
+            }),
+        })
+        .collect();
+    let bindings: Vec<_> = (0..fields.len())
+        .map(|i| format_ident!("__field{}", i))
+        .collect();
+    // Spanned at the mirror's types, so that a type that differs is reported there.
+    let typed = fields.iter().zip(&bindings).map(|(field, binding)| {
+        let mut binding = binding.clone();
+        binding.set_span(at_type(&field.ty));
+        binding
+    });
+    quote! {
+        const _: () = {
+            let _ = |__remote: #remote| {
+                let #remote { #(#members: #bindings),* } = __remote;
+                let #mirror { #(#members: #bindings),* } = #mirror { #(#members: #typed),* };
+            };
+        };
+    }
 }
 
 /// Refuses hints on the fields and variants of an opaque type, because reflection doesn't read it.
@@ -718,6 +779,8 @@ struct TypeHints {
     /// Set on a type that derives `Reflect` and implements `Component` by hand, so its own fields
     /// take what a component's do.
     component: Option<Span>,
+    /// The struct of another crate that the type mirrors, which the derive describes in its place.
+    remote: Option<syn::Path>,
 }
 
 impl TypeHints {
@@ -732,11 +795,27 @@ impl TypeHints {
                     once(&mut hints.opaque, meta.path.span(), &meta)
                 } else if meta.path.is_ident("component") {
                     once(&mut hints.component, meta.path.span(), &meta)
+                } else if meta.path.is_ident("remote") {
+                    let remote: syn::Path = meta.value()?.parse()?;
+                    let generic = remote
+                        .segments
+                        .iter()
+                        .find(|part| !part.arguments.is_none());
+                    if let Some(part) = generic {
+                        return Err(syn::Error::new_spanned(
+                            part,
+                            "a remote type is a path without generic arguments: reflection \
+                             describes each type once, by name",
+                        ));
+                    }
+                    once(&mut hints.remote, remote, &meta)
                 } else {
                     Err(meta.error(
                         "unknown hint: a type takes `name = \"...\"`, which names it in place of \
                          its identifier, `opaque`, which reflection keeps but doesn't read, and \
-                         `component`, for a component that implements `Component` by hand",
+                         its identifier, `opaque`, which reflection keeps but doesn't read, \
+                         `component`, for a component that implements `Component` by hand, and \
+                         `remote = path`, a struct of another crate that it mirrors",
                     ))
                 }
             })?;
@@ -1037,7 +1116,7 @@ mod tests {
 
     #[test]
     fn the_derive_refuses_what_reflection_cant_describe() {
-        let cases: [(DeriveInput, &str); 18] = [
+        let cases: [(DeriveInput, &str); 22] = [
             (
                 parse_quote!(
                     struct Kept {
@@ -1172,6 +1251,36 @@ mod tests {
                     struct Inner(#[reflect(default = 1, hashed_when_set)] u32);
                 ),
                 "`hashed_when_set` is for a component's own integer and bool fields",
+            ),
+            (
+                parse_quote!(
+                    #[reflect(remote = elsewhere::Mode)]
+                    enum ModeMirror {
+                        Idle,
+                    }
+                ),
+                "`remote` mirrors a struct",
+            ),
+            (
+                parse_quote!(
+                    #[reflect(opaque, remote = elsewhere::Sealed)]
+                    struct SealedMirror(u8);
+                ),
+                "a mirror lists the fields reflection reads, so it isn't `opaque`",
+            ),
+            (
+                parse_quote!(
+                    #[reflect(remote = elsewhere::Pair<f32>)]
+                    struct PairMirror(f32, f32);
+                ),
+                "a remote type is a path without generic arguments",
+            ),
+            (
+                parse_quote!(
+                    #[reflect(remote = elsewhere::Gauge, remote = elsewhere::Meter)]
+                    struct GaugeMirror(f32);
+                ),
+                "`remote` is given twice",
             ),
         ];
         for (input, says) in cases {

@@ -5,7 +5,7 @@ use std::mem;
 use bytemuck::NoUninit;
 use gg_core::math::{DVec3, Mat4, Quat, Vec2, Vec3, Vec4};
 use gg_renderer::{
-    Antialiasing, Circle, ColorGrading, Line, MAX_PICKS, MIN_RENDER_SCALE, Mesh, Projection,
+    Antialiasing, Circle, ColorGrading, Lens, Line, MAX_PICKS, MIN_RENDER_SCALE, Mesh, Projection,
     Shader, Shaders, Sprite, Tonemapper, Viewpoint, Viewport,
 };
 use tracing::warn;
@@ -1026,9 +1026,7 @@ impl Context {
         frame.render_scale = self.render_scale;
         self.display.extract(frame);
         frame.exposure = self.environment.unwrap_or_default().light_scale();
-        frame.auto_exposure = (self.environment)
-            .and_then(|seen| seen.auto_exposure)
-            .map(|auto_exposure| auto_exposure.rendered());
+        frame.auto_exposure = self.environment.and_then(|seen| seen.auto_exposure);
         frame.sky = self.environment.and_then(|seen| seen.sky());
         // Without an environment, it isn't bloomed or graded either.
         frame.bloom = self.environment.map_or(0.0, |seen| seen.bloom);
@@ -1053,15 +1051,9 @@ impl Context {
         frame.fog = fog.filter(|_| broken.is_none());
         frame.reflections = self.environment.and_then(|seen| seen.reflections);
         frame.atmosphere = self.environment.and_then(|seen| seen.atmosphere());
-        frame.depth_of_field = (self.environment)
-            .and_then(|seen| seen.depth_of_field)
-            .map(|focus| focus.rendered());
-        frame.motion_blur = (self.environment)
-            .and_then(|seen| seen.motion_blur)
-            .map(|blur| blur.rendered());
-        frame.lens = self
-            .environment
-            .map_or(gg_renderer::Lens::NONE, |seen| seen.lens.rendered());
+        frame.depth_of_field = self.environment.and_then(|seen| seen.depth_of_field);
+        frame.motion_blur = self.environment.and_then(|seen| seen.motion_blur);
+        frame.lens = self.environment.map_or(Lens::NONE, |seen| seen.lens);
         frame.lights.clear();
         frame.lights.extend_from_slice(self.lit.lights());
         frame.time = self.time;

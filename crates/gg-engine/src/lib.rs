@@ -385,7 +385,7 @@ pub use ecs::{Bundle, Component, Entity, EntityId, Parent, Query, Resource, Worl
 /// version.
 #[cfg(feature = "dev")]
 pub use egui;
-pub use environment::{AutoExposure, Environment};
+pub use environment::Environment;
 pub use event::{Event, Key, MouseButton, Pad, PadButton, Scroll, Stick, Trigger};
 pub use fog_of_war::{EXPLORED, FogOfWar, HideInFog, Sight};
 pub use font::{Align, Font, Text, TextEffects, TextStyle};
@@ -412,15 +412,16 @@ pub use gg_renderer::MeshDraw;
 /// - What layers add and draw: sprites, sprite sheets, circles, meshes, shaders for their vertex
 ///   types (each added with its blend), textures and samplers.
 /// - The view's viewpoint and projection (a [`Camera`] has one too) and its place in the window.
-/// - An [`Environment`]'s tonemapper, antialiasing, color grading, ambient occlusion, fog and
-///   reflections.
+/// - An [`Environment`]'s tonemapper, antialiasing, auto exposure, atmosphere, color grading,
+///   ambient occlusion, fog, reflections, depth of field, motion blur and lens.
 /// - The least render scale ([`Context::set_render_scale`]).
 /// - How the player's settings show it on their display ([`Context::display_output`]).
 /// - What's still streaming to the GPU ([`Context::loading`]).
 pub use gg_renderer::{
-    AmbientOcclusion, Antialiasing, Blend, Circle, ColorGrading, ColorVision, DisplayOutput, Fog,
-    Hdr, MIN_RENDER_SCALE, Mesh, Panel, Projection, Reflections, Sampler, Shader, Sprite,
-    SpriteSheet, Streaming, Texture, Tonemapper, Viewpoint, Viewport,
+    AmbientOcclusion, Antialiasing, Atmosphere, AutoExposure, Blend, Circle, ColorGrading,
+    ColorVision, DepthOfField, DisplayOutput, Fog, Hdr, Lens, MIN_RENDER_SCALE, Mesh, MotionBlur,
+    Panel, Projection, Reflections, Sampler, Shader, Sprite, SpriteSheet, Streaming, Texture,
+    TiltShift, Tonemapper, Viewpoint, Viewport,
 };
 #[doc(inline)]
 pub use grant::Grant;
@@ -438,7 +439,6 @@ use layer::Stack;
 pub use layer::{
     Commands, Context, Layer, Loading, Monitor, Pick, Tick, UiFolder, Window, WindowMode,
 };
-pub use lens::{DepthOfField, Lens, MotionBlur, TiltShift};
 pub use light::{Light, LightKind};
 pub use luau::{GameMod, Mods, Scripts};
 pub use machines::{MACHINE_SLOTS, Machine, step_machines};
@@ -479,7 +479,7 @@ pub use sand::{
 pub use schedule::{Schedule, ScheduleArrived, ScheduleClip, ScheduleEntry, Spot};
 pub use script::{Script, run_scripts};
 pub use shape::Shape;
-pub use sky::{Atmosphere, Sky};
+pub use sky::Sky;
 pub use sleep::{Asleep, wake_due};
 use snapshot::Snapshot;
 pub use terrain::{Biome, Deposit, Site, Slope, TerrainGen};

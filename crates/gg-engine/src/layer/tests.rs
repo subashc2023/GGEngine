@@ -712,14 +712,12 @@ fn the_passes_the_viewport_leaves_out_are_left_out_of_the_frame_but_a_bare_one()
         Some(shadows),
         everything.fog,
         everything.bloom,
-        everything.depth_of_field.map(|focus| focus.rendered()),
-        everything.motion_blur.map(|blur| blur.rendered()),
+        everything.depth_of_field,
+        everything.motion_blur,
         Antialiasing::Taa,
         everything.color_grading,
-        everything.lens.rendered(),
-        everything
-            .auto_exposure
-            .map(|auto_exposure| auto_exposure.rendered()),
+        everything.lens,
+        everything.auto_exposure,
     );
     assert_eq!(drawn, game, "the game's own");
     cx.dev.viewport.skip = gg_api::Pass::ALL.to_vec();

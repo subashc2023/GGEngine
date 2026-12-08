@@ -680,6 +680,15 @@ struct Declared;
 ///   - `opaque`, on a `Clone` type, keeps its values unread, such as a handle no value may make.
 ///   - `component`, on a type that derives `Reflect` and implements `Component` by hand: its own
 ///     fields take `hashed_when_set`, as a derived component's do.
+///   - `remote = path`, on a struct, makes it a mirror of `path`: a struct of another crate that
+///     can't derive reflection, such as `gg-renderer`'s. The derive implements its traits for
+///     `path` in the mirror's place.
+///     - The mirror lists `path`'s fields, each with its type, hints and doc. A field more or
+///       less, or of another type, fails to compile.
+///     - Reflection gives the fields in the mirror's order, which needn't be `path`'s.
+///     - The type is named by `path`'s last segment as written, and its doc is the mirror's.
+///     - `path`'s fields are visible where the mirror is, and it isn't `#[non_exhaustive]`.
+///     - An enum, an opaque type or a path with generic arguments is refused.
 /// - On a field:
 ///   - `min = ..`, `max = ..` bound its numbers and its vectors' components, in its own unit,
 ///     such as radians. A value outside them is refused.
@@ -742,6 +751,56 @@ struct Declared;
 /// struct Speed(#[reflect(default = 1)] f32);
 /// ```
 ///
+/// A struct of another crate takes a mirror. Here a module stands in for the crate:
+///
+/// ```
+/// mod elsewhere {
+///     pub struct Gauge {
+///         pub level: f32,
+///     }
+/// }
+///
+/// /// How full a tank is.
+/// #[derive(gg_engine::Reflect)]
+/// #[reflect(remote = elsewhere::Gauge)]
+/// struct GaugeMirror {
+///     /// The share of the tank that's full.
+///     #[reflect(min = 0.0, max = 1.0)]
+///     level: f32,
+/// }
+/// ```
+///
+/// A mirror that leaves out a field, or gives one another type, doesn't compile:
+///
+/// ```compile_fail,E0027
+/// mod elsewhere {
+///     pub struct Gauge {
+///         pub level: f32,
+///         pub capacity: f32,
+///     }
+/// }
+///
+/// #[derive(gg_engine::Reflect)]
+/// #[reflect(remote = elsewhere::Gauge)]
+/// struct GaugeMirror {
+///     level: f32,
+/// }
+/// ```
+///
+/// ```compile_fail,E0308
+/// mod elsewhere {
+///     pub struct Gauge {
+///         pub level: f32,
+///     }
+/// }
+///
+/// #[derive(gg_engine::Reflect)]
+/// #[reflect(remote = elsewhere::Gauge)]
+/// struct GaugeMirror {
+///     level: f64,
+/// }
+/// ```
+///
 /// Implemented by hand, `describe` calls [`Types::add`] only for its own type, a struct or enum.
 /// The other methods keep to its description:
 ///
@@ -752,8 +811,9 @@ struct Declared;
 #[diagnostic::on_unimplemented(
     message = "`{Self}` isn't reflected",
     note = "a type of fields describes itself with `#[derive(gg_engine::Reflect)]`, and a \
-            component with `#[derive(Clone, gg_engine::Component)]`; a field of a type that isn't \
-            reflected can be kept with `#[reflect(opaque)]`"
+            component with `#[derive(Clone, gg_engine::Component)]`; a struct of another crate is \
+            described through a mirror with `#[reflect(remote = path)]`; a field of a type that \
+            isn't reflected can be kept with `#[reflect(opaque)]`"
 )]
 pub trait Reflect: std::any::Any + Send + Sync + Swap {
     /// Adds the type's description to `types` if it's a struct or enum.

@@ -385,6 +385,122 @@ mod beside_lowercase_consts {
     }
 }
 
+/// Stands in for another crate, whose structs can't derive reflection.
+mod elsewhere {
+    use crate::Entity;
+
+    #[derive(Clone, Debug, PartialEq)]
+    pub(crate) struct Gauge {
+        pub(crate) marks: Vec<u8>,
+        pub(crate) level: f32,
+        pub(crate) watched: Option<Entity>,
+    }
+
+    #[derive(Clone, Debug, PartialEq)]
+    pub(crate) struct Span(pub(crate) u16, pub(crate) u16);
+}
+
+/// How full a tank is.
+#[derive(Component)]
+#[reflect(remote = elsewhere::Gauge)]
+struct GaugeMirror {
+    /// The share of the tank that's full.
+    #[reflect(min = 0.0, max = 1.0, default = 0.5)]
+    level: f32,
+    #[reflect(max = 9)]
+    marks: Vec<u8>,
+    watched: Option<Entity>,
+}
+
+/// How full a tank is.
+///
+/// [`GaugeMirror`]'s twin: the same fields, derived on its own type.
+#[derive(Clone, Component)]
+#[reflect(name = "Gauge")]
+struct Twin {
+    /// The share of the tank that's full.
+    #[reflect(min = 0.0, max = 1.0, default = 0.5)]
+    level: f32,
+    #[reflect(max = 9)]
+    marks: Vec<u8>,
+    watched: Option<Entity>,
+}
+
+/// Two numbers.
+#[derive(Reflect)]
+#[reflect(remote = elsewhere::Span, name = "Reach")]
+struct SpanMirror(u16, #[reflect(min = 1)] u16);
+
+/// A mirror describes a struct of another crate as a derive on the struct would.
+///
+/// The struct takes its own name, or the mirror's `name`, and the mirror's docs, hints and field
+/// order. Its values, parts, entities and hash are those of a twin that derives the same fields.
+#[test]
+fn a_mirror_describes_a_struct_of_another_crate() {
+    let mut mirrored = World::seeded(3);
+    let mut derived = World::seeded(3);
+    mirrored.register::<elsewhere::Gauge>().expect("described");
+    derived.register::<Twin>().expect("described");
+    let info = |world: &World| {
+        let types = world.types();
+        types.info(types.find("Gauge").expect("described")).clone()
+    };
+    let (gauge, twin) = (info(&mirrored), info(&derived));
+    assert_eq!(gauge.shape, twin.shape);
+    assert_eq!(gauge.doc, "How full a tank is.");
+    let Shape::Struct { fields, .. } = &gauge.shape else {
+        panic!("a gauge is a struct");
+    };
+    let names: Vec<&str> = fields.iter().map(|field| &*field.name).collect();
+    assert_eq!(names, ["level", "marks", "watched"], "the mirror's order");
+    assert_eq!(fields[0].meta.doc, "The share of the tank that's full.");
+    assert_eq!(fields[0].default, Some(Value::F32(0.5)));
+
+    let watched = [&mut mirrored, &mut derived].map(|world| world.spawn(Name("Watched".into())));
+    let mut gauge = elsewhere::Gauge {
+        marks: vec![1, 2],
+        level: 0.25,
+        watched: Some(watched[0]),
+    };
+    let twin = Twin {
+        level: 0.25,
+        marks: vec![1, 2],
+        watched: Some(watched[1]),
+    };
+    assert_eq!(gauge.to_value(), twin.to_value());
+    let made = elsewhere::Gauge::from_value(&gauge.to_value()).expect("made");
+    assert_eq!(made, gauge);
+    let marks = gauge.part(1).expect("marks").to_value();
+    assert_eq!(marks, Value::List(vec![Value::UInt(1), Value::UInt(2)]));
+    let mut reached = 0;
+    gauge.entities_mut(&mut |_| reached += 1);
+    assert_eq!(reached, 1);
+    mirrored.spawn(gauge.clone());
+    derived.spawn(twin);
+    assert_eq!(mirrored.hash(), derived.hash());
+
+    let emptied = Twin {
+        level: 1.0,
+        marks: Vec::new(),
+        watched: None,
+    };
+    gauge.set_value(&emptied.to_value()).expect("set");
+    let emptied = (gauge.level, gauge.marks.len(), gauge.watched);
+    assert_eq!(emptied, (1.0, 0, None));
+
+    let mut types = Types::default();
+    let reach = elsewhere::Span::describe(&mut types).expect("described");
+    let Type::Named(index) = reach else {
+        panic!("a span is named");
+    };
+    let info = types.info(index);
+    assert_eq!((&*info.name, &*info.doc), ("Reach", "Two numbers."));
+    assert_eq!(field(&types, &reach, "1").meta.min, Some(Bound::Int(1)));
+    let span = elsewhere::Span(4, 5);
+    let made = elsewhere::Span::from_value(&span.to_value()).expect("made");
+    assert_eq!(made, span);
+}
+
 mod other {
     /// Named like the outer module's `Inner`.
     #[derive(Clone, super::Reflect)]

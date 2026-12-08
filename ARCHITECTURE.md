@@ -106,6 +106,8 @@ sandbox  editor   player       apps/: executables          gg  tools/: tools
   hot reload and the tool API in development builds.
 - **`gg-macros`:** the `Reflect` and `Component` derives. They need a crate of their own because
   Rust requires it. Games use them through `gg-engine`'s re-exports.
+  - A derive on a mirror (`#[reflect(remote = ..)]`) describes a struct of another crate, such as
+    gg-renderer's ([ECS](#ecs)).
 - **`gg-msdf`:** a glyph's distance field from its outline, the method and what's the engine's own
   in it ([its root](crates/gg-msdf/src/lib.rs)).
   - It's a crate of its own so that development builds can optimize it without optimizing
@@ -1091,6 +1093,13 @@ The world lives in our own ECS, built for what the tools, hot reload and multipl
   - This holds for Rust's component types and scripts'.
   - Saving, operations, the Inspector, snapshots, replication and Luau's bindings all work from
     these descriptions.
+  - A component holds gg-renderer's plain data as it is, such as an environment's `Lens`.
+    gg-renderer knows nothing of reflection, so gg-engine describes those types.
+    - The derive describes one through a mirror (`#[reflect(remote = ..)]`): a declaration of the
+      struct's fields with their hints and docs. It checks the mirror against the struct as it
+      compiles.
+    - Others are described by hand
+      ([renderer_components.rs](crates/gg-engine/src/renderer_components.rs)).
 - **Snapshots:** the whole world saves and restores fast enough to take one every frame. Snapshots
   serve rollback and client-side prediction as well as hot reload.
 - **Commands:** only a command applied at a tick changes the simulation's state from outside it.
