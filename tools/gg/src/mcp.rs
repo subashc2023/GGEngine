@@ -2098,6 +2098,25 @@ mod tests {
         sorted.0.sort_unstable();
         sorted.1.sort_unstable();
         assert_eq!(sorted.0, sorted.1, "each tool is checked once");
+        // The methods no tool calls, each with why. So a method added to gg-api gets a tool, or a
+        // reason here.
+        let no_tool = [
+            ("hello", "each call's connection says it"),
+            ("prove", "each call's connection says it"),
+            ("ping", "`sessions` and `wait` say whether a game answers"),
+            ("view", "an editor's shared memory; `capture` is a tool's"),
+            ("patch", "`gg run` patches a game, as `rebuild` asks"),
+            ("note", "`gg run` notes what it does to a game"),
+            ("quit", "no tool ends the game"),
+        ];
+        for method in gg_api::METHODS {
+            let tooled = mapped.iter().any(|&(_, called, ..)| called == method);
+            let why = no_tool.iter().find(|&&(named, _)| named == method);
+            assert!(
+                tooled != why.is_some(),
+                "`{method}` is a tool's method, or `no_tool` says why it isn't, never both: {why:?}"
+            );
+        }
         for (tool, method, fields, left_out, added) in mapped {
             assert!(gg_api::METHODS.contains(&method), "{tool}: `{method}`");
             for field in left_out {

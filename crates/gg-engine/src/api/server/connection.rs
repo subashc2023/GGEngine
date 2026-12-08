@@ -282,8 +282,10 @@ impl Drop for Flight {
 ///
 /// - The first two requests must be `hello` and `prove`, proving the client holds `token`
 ///   ([`hello`], within [`HELLO_TIMEOUT`]). The `prove` is answered with `welcome`.
-/// - `ping`, `logs`, `note` and `debug` are answered here. The rest go to the main loop through
-///   `to_main`, waking it.
+/// - Each later request is parsed and checked against the grant, then answered from the kept
+///   answers if its key is kept ([`Keyed`]).
+/// - [`OWN`]'s methods are answered here. The rest go to the main loop through `to_main`, waking
+///   it.
 /// - A thread started once the `hello` is granted writes the answers as they come.
 ///
 /// A request is read only while fewer than [`gg_api::MOST_IN_FLIGHT`] are in flight. So a client
@@ -335,115 +337,135 @@ fn connection(
             flight,
             keyed: None,
         };
+        let method = request.method.as_str();
+        // Granted before a kept answer is looked up, so a kept answer goes only to a connection
+        // that may make the request. `None` is a method this thread answers.
+        let checked = if OWN.contains(&method) {
+            granted(&grant, method, &method_needs(method)).map(|()| None)
+        } else {
+            parse(&request).and_then(|call| {
+                granted(&grant, method, &needs(method, &call))?;
+                Ok(Some(call))
+            })
+        };
+        let call = match checked {
+            Ok(call) => call,
+            Err(failure) => {
+                reply.send(Err(failure));
+                continue;
+            }
+        };
         // A request with a key already taken is answered like that one was, not done again.
         let reply = match request.key.as_deref() {
-            Some(key) => {
-                match Keyed::take(&shared.keyed, &request.method, key, request.again, reply) {
-                    Some(reply) => reply,
-                    None => continue,
-                }
-            }
+            Some(key) => match Keyed::take(&shared.keyed, method, key, request.again, reply) {
+                Some(reply) => reply,
+                None => continue,
+            },
             None => reply,
         };
-        let own = match request.method.as_str() {
-            "logs" => Some(Capability::Read(None)),
-            "note" => Some(Capability::Note),
-            "debug" => Some(Capability::Debug),
-            _ => None,
+        let Some(call) = call else {
+            reply.send(match method {
+                "ping" => Ok(serde_json::to_string(&pulse(shared)).expect("a pulse serializes")),
+                "logs" => logs(&request.params, shared),
+                "note" => note(&request.params, &client),
+                "debug" => debug(&request.params, shared),
+                own => unreachable!("`OWN` names `{own}` without its answer"),
+            });
+            continue;
         };
-        if let Some(Err(failure)) = own.map(|own| granted(&grant, &request.method, &[own])) {
-            reply.send(Err(failure));
-            continue;
+        let client = client.clone();
+        let incoming = Incoming {
+            call,
+            client,
+            names,
+            reply,
+        };
+        if let Err(mpsc::SendError(incoming)) = to_main.send(incoming) {
+            let message = "the game is ending, and took nothing of the request";
+            incoming
+                .reply
+                .send(Err(Failure::new("api.closed", message)));
+            return;
         }
-        if request.method == "ping" {
-            // A stopped script comes first, because it holds the main thread even while the
-            // window's minimized. Otherwise the main thread answers between frames then.
-            let stopped = shared.debugger.stopped().then_some("breakpoint");
-            let waiting = || Waiting::now().map(Waiting::name);
-            let loading = || super::super::loads().then_some("loading");
-            let pulse = Pulse {
-                frames: shared.frames.load(Ordering::Relaxed),
-                waiting: stopped.or_else(waiting).or_else(loading).map(str::to_owned),
-            };
-            reply.result(&pulse);
-            continue;
-        }
-        if request.method == "logs" {
-            reply.send(logs(&request.params, shared));
-            continue;
-        }
-        if request.method == "note" {
-            reply.send(note(&request.params, &client));
-            continue;
-        }
-        if request.method == "debug" {
-            reply.send(debug(&request.params, shared));
-            continue;
-        }
-        let parsed = parse(&request).and_then(|call| {
-            granted(&grant, &request.method, &needs(&call))?;
-            Ok(call)
-        });
-        match parsed {
-            Ok(call) => {
-                let client = client.clone();
-                let incoming = Incoming {
-                    call,
-                    client,
-                    names,
-                    reply,
-                };
-                if let Err(mpsc::SendError(incoming)) = to_main.send(incoming) {
-                    let message = "the game is ending, and took nothing of the request";
-                    incoming
-                        .reply
-                        .send(Err(Failure::new("api.closed", message)));
-                    return;
-                }
-                shared.passed.fetch_add(1, Ordering::Release);
-                if let Some(wake) = shared
-                    .waker
-                    .lock()
-                    .expect("no thread panics holding it")
-                    .as_ref()
-                {
-                    wake();
-                }
-            }
-            Err(failure) => reply.send(Err(failure)),
+        shared.passed.fetch_add(1, Ordering::Release);
+        if let Some(wake) = shared
+            .waker
+            .lock()
+            .expect("no thread panics holding it")
+            .as_ref()
+        {
+            wake();
         }
     }
 }
 
-/// The capabilities `call` needs.
-///
-/// These are `read` or `write` of the type it names, else of the whole world. Or they are its
-/// method's tool API capability, plus `files` for a path to write at.
-pub(super) fn needs(call: &Call) -> Vec<Capability> {
-    use Capability::{Files, Input, Patch, Play, Quit, Read, Scene, Snapshot, View, Write};
+/// The methods a connection's own thread answers after `hello`. The main loop answers the rest.
+pub(super) const OWN: [&str; 4] = ["ping", "logs", "note", "debug"];
 
+/// What `ping` answers: frames run, and why they wait.
+///
+/// A stopped script comes first, because it holds the main thread even while the window's
+/// minimized. Otherwise the main thread answers between frames then.
+fn pulse(shared: &Shared) -> Pulse {
+    let stopped = shared.debugger.stopped().then_some("breakpoint");
+    let waiting = || Waiting::now().map(Waiting::name);
+    let loading = || super::super::loads().then_some("loading");
+    Pulse {
+        frames: shared.frames.load(Ordering::Relaxed),
+        waiting: stopped.or_else(waiting).or_else(loading).map(str::to_owned),
+    }
+}
+
+/// The capabilities a request of `method` needs whatever its params: its
+/// [`gg_api::Method::needs`]. None for an unknown method.
+pub(super) fn method_needs(method: &str) -> Vec<Capability> {
+    let needs = gg_api::method(method).map_or(&[][..], |method| method.needs);
+    (needs.iter())
+        .map(|need| need.parse().expect("gg-api's methods need capabilities"))
+        .collect()
+}
+
+/// The capabilities `call`, a request of `method`, needs.
+///
+/// They are its method's ([`method_needs`]), with `read` or `write` narrowed to the types it names,
+/// and more for what its params ask (gg-api's Grants):
+///
+/// - `get`: `read` of its component's type;
+/// - `apply`: `write` of the type each operation on a component names, else of the whole world;
+/// - `files` for a path to write at;
+/// - `quit` for a snapshot that quits;
+/// - `view` for an `input`'s aim, and `read` for an aim at an entity or `world_to_screen`'s entity.
+pub(super) fn needs(method: &str, call: &Call) -> Vec<Capability> {
+    use Capability::{Files, Quit, Read, View, Write};
+
+    let mut needs = method_needs(method);
+    let narrowed = |needs: &mut Vec<Capability>, whole: &Capability, to: Vec<Capability>| {
+        if let Some(at) = needs.iter().position(|need| need == whole) {
+            needs.splice(at..=at, to);
+        }
+    };
     match call {
-        Call::Status => Vec::new(),
-        Call::Pause | Call::Resume | Call::Play | Call::Stop | Call::Step(_) => vec![Play],
-        Call::Scene(_) => vec![Scene],
-        Call::Capture { path, .. } => [Some(View), path.as_ref().map(|_| Files)]
-            .into_iter()
-            .flatten()
-            .collect(),
-        Call::Frames { .. } => vec![View, Files],
-        Call::FitSound { .. } | Call::RefineSound { .. } => vec![Read(None), Files],
-        Call::Spectrogram { path, .. } => [Some(Read(None)), path.as_ref().map(|_| Files)]
-            .into_iter()
-            .flatten()
-            .collect(),
-        Call::View(_)
-        | Call::Viewport(_)
-        | Call::Overlays(_)
-        | Call::Pick(..)
-        | Call::Cast(..)
-        | Call::Images => vec![View],
-        Call::WorldToScreen(WorldToScreenTarget::Point(_)) => vec![View],
-        Call::WorldToScreen(WorldToScreenTarget::Entity(_)) => vec![View, Read(None)],
+        Call::Get { component, .. } => {
+            narrowed(&mut needs, &Read(None), vec![Read(Some(component.clone()))]);
+        }
+        Call::Apply(operations, ..) if !operations.is_empty() => {
+            let writes = (operations.iter()).map(|operation| match operation {
+                gg_api::Operation::Add { component, .. }
+                | gg_api::Operation::Remove { component, .. }
+                | gg_api::Operation::Set { component, .. }
+                | gg_api::Operation::Revert { component, .. } => Write(Some(component.clone())),
+                _ => Write(None),
+            });
+            narrowed(&mut needs, &Write(None), writes.collect());
+        }
+        Call::Capture { path, .. } | Call::Spectrogram { path, .. } => {
+            needs.extend(path.as_ref().map(|_| Files));
+        }
+        Call::Snapshot { path, quit } => {
+            needs.extend(path.as_ref().map(|_| Files));
+            needs.extend(quit.then_some(Quit));
+        }
+        Call::WorldToScreen(WorldToScreenTarget::Entity(_)) => needs.push(Read(None)),
         // An aim reads where its entity is, like `world_to_screen` does.
         Call::Input(events, hold) => {
             let runs = (hold.iter()).flat_map(|hold| hold.runs.iter().flat_map(|(_, run)| run));
@@ -451,47 +473,14 @@ pub(super) fn needs(call: &Call) -> Vec<Capability> {
                 InputEvent::Aim(aimed) => Some(matches!(aimed, Aimed::Entity(_))),
                 _ => None,
             });
-            match aims.reduce(|entity, next| entity || next) {
-                Some(true) => vec![Input, View, Read(None)],
-                Some(false) => vec![Input, View],
-                None => vec![Input],
+            if let Some(entity) = aims.reduce(|entity, next| entity || next) {
+                needs.push(View);
+                needs.extend(entity.then_some(Read(None)));
             }
         }
-        Call::Press { .. } | Call::Actions => vec![Input],
-        Call::Get { component, .. } => vec![Read(Some(component.clone()))],
-        Call::Entities { .. }
-        | Call::Entity(_)
-        | Call::Types(_)
-        | Call::Hash
-        | Call::Cells
-        | Call::Assets { .. }
-        | Call::Ui
-        | Call::Edits(..) => {
-            vec![Read(None)]
-        }
-        Call::Snapshot { path, quit } => [
-            Some(Snapshot),
-            path.as_ref().map(|_| Files),
-            quit.then_some(Quit),
-        ]
-        .into_iter()
-        .flatten()
-        .collect(),
-        Call::Patch(..) => vec![Patch],
-        Call::Apply(operations, ..) => operations
-            .iter()
-            .map(|operation| match operation {
-                gg_api::Operation::Add { component, .. }
-                | gg_api::Operation::Remove { component, .. }
-                | gg_api::Operation::Set { component, .. }
-                | gg_api::Operation::Revert { component, .. } => Write(Some(component.clone())),
-                _ => Write(None),
-            })
-            .collect(),
-        Call::SavePrefab { .. } => vec![Write(None), Scene],
-        Call::Undo { .. } => vec![Write(None)],
-        Call::Quit => vec![Quit],
+        _ => {}
     }
+    needs
 }
 
 /// Checks `grant` covers each of `needs` for a request of `method`.
@@ -697,7 +686,8 @@ fn is_code(code: &str) -> bool {
 /// Otherwise it answers the failure and returns `None`. A failure is:
 ///
 /// - `api.unauthorized`: a first request that isn't a `hello` with a nonce, such as an older
-///   client's `hello` with the token; or a second that isn't a `prove` with the client's proof;
+///   client's `hello` with the token, or a newer client's with a field the engine doesn't know; or
+///   a second that isn't a `prove` with the client's proof;
 /// - `api.bad_request`: a nonce that isn't one;
 /// - `grant.unknown`: a grant naming an unknown capability;
 /// - `api.no_random`: the OS gives no random numbers for the game's nonce.
@@ -721,23 +711,29 @@ fn hello(
     };
     let hello = read_hello(reader, deadline)?;
     let token_given = hello.params.get("token").is_some();
-    let given = (hello.method == "hello")
-        .then(|| serde_json::from_value::<Hello>(hello.params).ok())
-        .flatten();
-    let Some(Hello {
-        nonce,
-        client,
-        grant,
-    }) = given
-    else {
-        let message = if token_given {
-            "a connection's first request is `hello` with a nonce, a challenge that never sends \
-             the token; this client sends the token, so it's older than the game's engine: \
-             rebuild it against this engine"
-        } else {
-            "a connection's first request is `hello` with a nonce (gg-api's Hello)"
-        };
-        return refuse(reader, hello.id, Failure::new("api.unauthorized", message));
+    let given = (hello.method == "hello").then(|| serde_json::from_value::<Hello>(hello.params));
+    let (nonce, client, grant) = match given {
+        Some(Ok(Hello {
+            nonce,
+            client,
+            grant,
+        })) => (nonce, client, grant),
+        refused => {
+            let first = "a connection's first request is `hello` with a nonce";
+            let message = match refused {
+                _ if token_given => format!(
+                    "{first}, a challenge that never sends the token; this client sends the \
+                     token, so it's older than the game's engine: rebuild it against this engine"
+                ),
+                // A field the engine doesn't know may be a newer client's: one it dropped might
+                // limit the connection.
+                Some(Err(error)) => {
+                    format!("{first} (gg-api's Hello), which this one isn't: {error}")
+                }
+                _ => format!("{first} (gg-api's Hello)"),
+            };
+            return refuse(reader, hello.id, Failure::new("api.unauthorized", message));
+        }
     };
     if !gg_api::is_nonce(&nonce) {
         let message = "`hello`'s nonce isn't 64 lowercase hex digits";

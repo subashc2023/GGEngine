@@ -19,7 +19,8 @@ use tracing::Level;
 use super::*;
 
 use super::connection::{
-    Answer, HELLO_TIMEOUT, InFlight, Keyed, MOST_SAYING_HELLO, granted, needs, note, read_hello,
+    Answer, HELLO_TIMEOUT, InFlight, Keyed, MOST_SAYING_HELLO, OWN, granted, method_needs, needs,
+    note, read_hello,
 };
 use super::files::{engine_named, prune};
 use super::parse::{Among, METHODS, MOST_STEPS, parse};
@@ -825,6 +826,17 @@ fn a_connection_proves_each_side_holds_the_token() {
     let short = said(&stream, &mut reader, "hello", json!({"nonce": "00"}));
     let short = short.error.map(|failure| failure.code);
     assert_eq!(short.as_deref(), Some("api.bad_request"));
+    // A newer client's field is refused by name, never dropped.
+    let stream = TcpStream::connect(session.address).expect("it connects");
+    stream.set_read_timeout(Some(DEADLINE)).expect("a timeout");
+    let mut reader = BufReader::new(stream.try_clone().expect("a clone"));
+    let nonce = gg_api::nonce().expect("a nonce");
+    let newer = json!({"nonce": nonce, "newer": true});
+    let newer = said(&stream, &mut reader, "hello", newer)
+        .error
+        .expect("refused");
+    assert_eq!(newer.code, "api.unauthorized");
+    assert!(newer.message.contains("`newer`"), "{}", newer.message);
 }
 
 /// `hello` grants a connection its capabilities. The connection's thread refuses requests beyond
@@ -1094,7 +1106,46 @@ fn a_request_needs_what_its_method_and_the_types_it_names_need() {
         ("step", json!({"ticks": 1}), Some("play")),
         ("snapshot", Value::Null, Some("snapshot")),
         ("quit", Value::Null, Some("quit")),
+        ("world_to_screen", json!({"point": [0, 0, 0]}), None),
+        ("world_to_screen", json!({"entity": "Hero"}), Some("read")),
+        ("overlays", Value::Null, None),
     ];
+    granted_as(&grant, asked);
+    let grant = Grant::parse(["read", "input"]).expect("a grant");
+    let aim = |at: Value| json!({"events": [{"aim": at}]});
+    let asked = [
+        ("spectrogram", json!({"sound": "a.wav"}), None),
+        (
+            "spectrogram",
+            json!({"sound": "a.wav", "path": path}),
+            Some("files"),
+        ),
+        ("input", json!({"events": ["cursor_left"]}), None),
+        ("input", aim(json!("Hero")), Some("view")),
+        ("input", aim(json!([0, 0, 0])), Some("view")),
+        ("apply", json!({"operations": []}), Some("write")),
+        ("snapshot", json!({ "path": path }), Some("snapshot")),
+        ("ping", Value::Null, None),
+        ("note", Value::Null, Some("note")),
+    ];
+    granted_as(&grant, asked);
+    let grant = Grant::parse(["input", "view"]).expect("a grant");
+    granted_as(&grant, [("input", aim(json!("Hero")), Some("read"))]);
+    // Each method needs capabilities by their names.
+    for method in gg_api::METHOD_TABLE {
+        assert_eq!(method_needs(method.name).len(), method.needs.len());
+    }
+}
+
+/// Checks `grant` refuses each request of `asked` with `api.ungranted` for the capability named,
+/// or takes it for none.
+///
+/// The connection's own methods need their method's capabilities. The rest need what their parsed
+/// call needs.
+fn granted_as<'a>(
+    grant: &Grant,
+    asked: impl IntoIterator<Item = (&'a str, Value, Option<&'a str>)>,
+) {
     for (method, params, needed) in asked {
         let request = Request {
             id: 1,
@@ -1103,8 +1154,12 @@ fn a_request_needs_what_its_method_and_the_types_it_names_need() {
             key: None,
             again: false,
         };
-        let call = parse(&request).expect("a call");
-        let refused = granted(&grant, method, &needs(&call)).err();
+        let needs = if OWN.contains(&method) {
+            method_needs(method)
+        } else {
+            needs(method, &parse(&request).expect("a call"))
+        };
+        let refused = granted(grant, method, &needs).err();
         let named = needed.map(|needed| format!("`{method}` needs `{needed}`,"));
         let message = refused.map(|failure| (failure.code, failure.message));
         match (named, message) {
@@ -1358,6 +1413,66 @@ fn a_request_sent_again_with_its_key_is_answered_not_done_again() {
     assert_eq!(after, before + 2, "stepped once");
     assert_ne!(third, first);
     assert_eq!(last, before + 4, "another key steps again");
+}
+
+/// A kept answer goes only to a connection granted its request.
+///
+/// A connection kept to `read` sends a `step` and a `note` with the keys another connection's
+/// were answered for. Each is refused with `api.ungranted`, sent anew or again, and nothing more is
+/// done. The connection that made them still gets their answers.
+#[test]
+fn a_kept_answer_goes_only_where_its_request_is_granted() {
+    let (mut api, session) = started("Api Keyed Grants");
+    let mut cx = Context::seeded(1);
+    let other = session.clone();
+    let client = move |mut client: Client| {
+        let ticks = |client: &mut Client| -> u64 {
+            let status: Status = client.call_as("status", ()).expect("a status");
+            status.ticks
+        };
+        let _: Status = client.call_as("pause", ()).expect("paused");
+        let step = || json!({"ticks": 2});
+        let note = || json!({"code": "test.noted", "level": "info", "message": "noted"});
+        let stepped = client
+            .call_keyed("step", step(), Some("s"))
+            .expect("stepped");
+        let noted = client.call_keyed("note", note(), Some("n")).expect("noted");
+        let before = ticks(&mut client);
+        let grant = Some(vec!["read".to_owned()]);
+        let mut reader =
+            Client::connect_granted(&other, "reader", grant, DEADLINE).expect("it connects");
+        let refused = [
+            reader.call_keyed("step", step(), Some("s")),
+            reader.call_again("step", step(), "s"),
+            reader.call_keyed("note", note(), Some("n")),
+            reader.call_again("note", note(), "n"),
+        ];
+        let refused: Vec<String> = (refused.into_iter())
+            .map(|answer| answer.expect_err("refused").code)
+            .collect();
+        let after = ticks(&mut client);
+        let kept = client.call_again("step", step(), "s").expect("kept");
+        (
+            refused,
+            before,
+            after,
+            stepped.get() == kept.get(),
+            noted.get().to_owned(),
+        )
+    };
+    let (refused, before, after, kept, noted) = serving(
+        &mut api,
+        &mut cx,
+        &mut Stack::default(),
+        &mut Stepper::default(),
+        session,
+        client,
+        |_, _, _| {},
+    );
+    assert_eq!(refused, ["api.ungranted"; 4]);
+    assert_eq!(after, before, "nothing more stepped");
+    assert!(kept, "the granted connection still gets its answer");
+    assert_eq!(noted, "{}");
 }
 
 /// A request whose key is under way waits for that request's answer, and gets it too.
@@ -6097,10 +6212,10 @@ fn requests_parse_into_calls_or_are_refused_with_a_code() {
     }
 }
 
-/// `METHODS`, which `api.unknown_method` lists, matches the methods there are.
+/// `METHODS`, gg-api's methods, which `api.unknown_method` lists, matches the methods there are.
 ///
 /// No method is unknown to a connection. `METHODS` holds each one the parser matches or the
-/// connection answers itself.
+/// connection answers itself ([`OWN`]).
 #[test]
 fn each_method_is_listed_and_each_one_listed_is_answered() {
     let (_api, session) = started("Api Methods");
@@ -6117,8 +6232,7 @@ fn each_method_is_listed_and_each_one_listed_is_answered() {
         let code = answer.error.map(|failure| failure.code);
         assert_ne!(code.as_deref(), Some("api.unknown_method"), "{method}");
     }
-    // The parser's arms (`"step" =>`, `"undo" | "redo" =>`) and the connection's own
-    // (`request.method == "ping"`).
+    // The parser's arms (`"step" =>`, `"undo" | "redo" =>`) and the connection's own.
     let parser = include_str!("parse.rs").split("fn parse(").nth(1);
     let arms = parser.expect("the parser").lines().filter_map(|line| {
         let (patterns, _) = line.trim_start().split_once(" =>")?;
@@ -6126,18 +6240,12 @@ fn each_method_is_listed_and_each_one_listed_is_answered() {
         let names = names.map(|name| name.strip_prefix('"')?.strip_suffix('"'));
         names.collect::<Option<Vec<_>>>()
     });
-    let own = include_str!("connection.rs")
-        .split("request.method == \"")
-        .skip(1);
-    let own = own.map(|rest| rest.split('"').next().expect("a name"));
-    let named: Vec<&str> = arms.flatten().chain(own).collect();
-    assert!(
-        named.len() >= METHODS.len(),
-        "the sources no longer name methods as this test reads them: {named:?}"
+    let mut named: Vec<&str> = arms.flatten().chain(OWN).collect();
+    named.sort_unstable();
+    let mut methods = METHODS;
+    methods.sort_unstable();
+    assert_eq!(
+        named, methods,
+        "each method once, as the parser or the connection answers it"
     );
-    let unlisted: Vec<&str> = named
-        .into_iter()
-        .filter(|name| !METHODS.contains(name))
-        .collect();
-    assert!(unlisted.is_empty(), "`METHODS` doesn't list {unlisted:?}");
 }

@@ -349,6 +349,7 @@ impl Api {
             engine: session.engine.clone(),
             log: session.log.clone(),
             keys: true,
+            protocol: session.protocol,
         };
         let welcome = serde_json::to_string(&welcome).expect("a welcome serializes");
         let (to_main, incoming) = mpsc::channel();

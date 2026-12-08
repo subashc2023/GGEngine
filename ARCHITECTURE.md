@@ -529,10 +529,14 @@ port the OS picks. Clients can:
     `api.ungranted`. `rebuild`, `hold` and `release` need `patch`. `rebuild --fresh --discard`
     needs `scene` too, like a game's `scene` that discards unsaved edits. `quit` of a run without a
     game needs `quit`. `art` runs Python as the user, so `gg mcp --grant` refuses it.
-- **Revisions.** The session file names the protocol's revision, gg-api's `PROTOCOL`.
-  - `PROTOCOL` is bumped by hand at each change an older `gg` would misread.
+- **Revisions.** The session file and `prove`'s answer name the protocol's revision, gg-api's
+  `PROTOCOL`.
+  - Requests are strict: a game refuses a method or field its engine doesn't know, so an agent's
+    typo is never read as a default. Answers and the session file are lenient.
+  - So `PROTOCOL` is bumped by hand at each change one side would refuse or misread, a method or
+    request field added included. Its docs list them.
   - `gg` warns of a game whose revision isn't its own (`gg.protocol`). A game built against another
-    engine may have one.
+    engine may have one. A client adds both revisions to a refusal of what the game doesn't know.
   - The revision is a number, not the engine's commit. A commit would rebuild games and `gg` at
     every commit, and `gg` would warn of every game running across one.
 - **Who answers.** Each connection's thread answers some requests itself, and the main loop answers

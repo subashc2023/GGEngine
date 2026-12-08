@@ -16,10 +16,17 @@
 //! - Its answer is `{"id":1,"result":...}` or `{"id":1,"error":{"code":...,"message":...}}`
 //!   ([`Failure`]). Codes are stable dotted names, such as `ecs.no_entity`.
 //! - The first two requests are `hello` and `prove`, a mutual challenge ([Hello](#hello)).
-//! - The session file names the protocol's revision, [`PROTOCOL`].
+//! - The session file and `prove`'s answer name the protocol's revision, [`PROTOCOL`].
 //! - A request given a `key` ([`Request::key`]) is done once. Sent again with that key, as after
 //!   `api.timeout`, it gets the first request's answer. It fails with `api.forgotten` if the game
 //!   no longer keeps that answer.
+//! - Requests are strict, so an agent's typo is refused, never read as a default. A game refuses a
+//!   method its engine doesn't know with `api.unknown_method`. It refuses a field or variant its
+//!   engine doesn't know with `api.bad_params`, naming it. A [`Client`] adds both sides' revisions
+//!   to such a refusal when they differ.
+//! - Answers and the session file are lenient. A reader ignores fields it doesn't know, and takes
+//!   a missing field's default, as each such field's docs say for older engines.
+//! - [`PROTOCOL`] says which changes take a new revision.
 //!
 //! # Entities
 //!
@@ -66,51 +73,61 @@
 //! then fails with `api.old_engine` and never falls back to sending the token. A game refuses a
 //! `hello` that gives the token, an older client's, with `api.unauthorized` too.
 //!
+//! A game also refuses a `hello` with a field its engine doesn't know with `api.unauthorized`, so a
+//! client newer than the game fails with `api.old_engine`. It never drops such a field, because a
+//! hello's fields, such as its grant, limit the connection.
+//!
 //! # Methods
 //!
-//! `-` is none; `needs` is a [grant](#grants)'s capability. Notes follow the table.
+//! [`METHOD_TABLE`] holds the methods, in this table's order, with what each does and needs. `-` is
+//! none; `needs` is a [grant](#grants)'s capability. Notes follow the table.
 //!
-//! | method | params | result | needs |
-//! |---|---|---|---|
-//! | `hello` | [`Hello`] | [`Challenge`] | - |
-//! | `prove` | [`Prove`] | [`Welcome`] | - |
-//! | `ping` | - | [`Pulse`] | - |
-//! | `status` | - | [`Status`] | - |
-//! | `pause`, `resume`, `play`, `stop` | - | [`Status`] | `play` |
-//! | `step` | [`Step`] | [`Status`] | `play` |
-//! | `scene` | [`Scene`] | [`Status`] | `scene` |
-//! | `capture` | [`Capture`] | [`Captured`] | `view` |
-//! | `frames` | [`Frames`] | [`Framed`] | `view`, `files` |
-//! | `view` | [`View`] | `{}` | `view` |
-//! | `input` | [`Input`] | [`Handed`] | `input` |
-//! | `press` | [`Press`] | [`Pressed`] | `input` |
-//! | `actions` | - | [`ActionList`] | `input` |
-//! | `viewport` | [`ViewportSettings`] | [`ViewportState`] | `view` |
-//! | `pick` | [`Pick`] | [`Picked`] | `view` |
-//! | `cast` | [`Cast`] | [`Hit`] | `view` |
-//! | `world_to_screen` | [`WorldToScreen`] | [`ScreenPoint`] | `view` |
-//! | `images` | - | [`ImageList`] | `view` |
-//! | `spectrogram` | [`Spectrogram`] | [`Heard`] | `read` |
-//! | `fit_sound` | [`FitSound`] | [`Fitted`] | `read`, `files` |
-//! | `refine_sound` | [`RefineSound`] | [`Refined`] | `read`, `files` |
-//! | `entities` | [`Entities`] | [`EntityList`] | `read` |
-//! | `entity` | [`Entity`] | see notes | `read` |
-//! | `get` | [`Field`] | a value | `read` |
-//! | `types` | [`Describe`] | [`Types`] | `read` |
-//! | `hash` | - | [`struct@Hash`] | `read` |
-//! | `cells` | - | [`CellList`] | `read` |
-//! | `assets` | [`Assets`] | [`AssetList`] | `read` |
-//! | `ui` | - | [`UiList`] | `read` |
-//! | `snapshot` | [`Snapshot`] | [`Snapshotted`] | `snapshot` |
-//! | `patch` | [`Patch`] | [`Patched`] | `patch` |
-//! | `apply` | [`Apply`] | [`Applied`] | `write` |
-//! | `save_prefab` | [`SavePrefab`] | [`SavedPrefab`] | `write`, `scene` |
-//! | `undo`, `redo` | [`Undo`] | [`Edit`] or `null` | `write` |
-//! | `edits` | [`Edits`] | [`History`] | `read` |
-//! | `logs` | [`Logs`] | [`LogEvents`] | `read` |
-//! | `note` | [`Note`] | `{}` | `note` |
-//! | `quit` | - | `{}` | `quit` |
-//! | `debug` | [`Debug`](struct@Debug) | [`Debugging`] | `debug` |
+//! | method | does | params | result | needs |
+//! |---|---|---|---|---|
+//! | `hello` | opens a connection | [`Hello`] | [`Challenge`] | - |
+//! | `prove` | proves the client holds the token | [`Prove`] | [`Welcome`] | - |
+//! | `ping` | answers at once, frames or not | - | [`Pulse`] | - |
+//! | `status` | answers the game's state | - | [`Status`] | - |
+//! | `pause` | pauses the simulation | - | [`Status`] | `play` |
+//! | `resume` | resumes the simulation | - | [`Status`] | `play` |
+//! | `play` | plays a copy of the world as edited | - | [`Status`] | `play` |
+//! | `stop` | brings back the world as edited | - | [`Status`] | `play` |
+//! | `step` | runs ticks, then pauses | [`Step`] | [`Status`] | `play` |
+//! | `scene` | opens, saves or empties the open scene | [`Scene`] | [`Status`] | `scene` |
+//! | `capture` | writes the view as a PNG | [`Capture`] | [`Captured`] | `view` |
+//! | `frames` | captures frames in a row | [`Frames`] | [`Framed`] | `view`, `files` |
+//! | `view` | publishes each frame's view | [`View`] | `{}` | `view` |
+//! | `input` | hands the layers input | [`Input`] | [`Handed`] | `input` |
+//! | `press` | clicks a UI's node | [`Press`] | [`Pressed`] | `input` |
+//! | `actions` | lists the layers' controls | - | [`ActionList`] | `input` |
+//! | `viewport` | sets the view settings clients share | [`ViewportSettings`] | [`ViewportState`] | `view` |
+//! | `overlays` | turns debug overlays on and off | [`Overlays`] | [`Overlaid`] | `view` |
+//! | `pick` | answers the entity at a pixel | [`Pick`] | [`Picked`] | `view` |
+//! | `cast` | casts a ray through a pixel | [`Cast`] | [`Hit`] | `view` |
+//! | `world_to_screen` | finds a point in the view | [`WorldToScreen`] | [`ScreenPoint`] | `view` |
+//! | `images` | lists the images a frame makes | - | [`ImageList`] | `view` |
+//! | `spectrogram` | draws a sound's spectrogram | [`Spectrogram`] | [`Heard`] | `read` |
+//! | `fit_sound` | fits a sound file to a recording | [`FitSound`] | [`Fitted`] | `read`, `files` |
+//! | `refine_sound` | refines a sound file's numbers | [`RefineSound`] | [`Refined`] | `read`, `files` |
+//! | `entities` | lists entities | [`Entities`] | [`EntityList`] | `read` |
+//! | `entity` | answers an entity whole | [`Entity`] | see notes | `read` |
+//! | `get` | reads a component's field | [`Field`] | a value | `read` |
+//! | `types` | describes the component types | [`Describe`] | [`Types`] | `read` |
+//! | `hash` | hashes the world | - | [`struct@Hash`] | `read` |
+//! | `cells` | answers the world's cells | - | [`CellList`] | `read` |
+//! | `assets` | lists the assets | [`Assets`] | [`AssetList`] | `read` |
+//! | `ui` | lists the UIs, laid out | - | [`UiList`] | `read` |
+//! | `snapshot` | saves the world as a file | [`Snapshot`] | [`Snapshotted`] | `snapshot` |
+//! | `patch` | applies a patch of the game's code | [`Patch`] | [`Patched`] | `patch` |
+//! | `apply` | applies an edit | [`Apply`] | [`Applied`] | `write` |
+//! | `save_prefab` | saves an entity as a prefab | [`SavePrefab`] | [`SavedPrefab`] | `write`, `scene` |
+//! | `undo` | undoes an author's last edit | [`Undo`] | [`Edit`] or `null` | `write` |
+//! | `redo` | redoes the last edit undone | [`Undo`] | [`Edit`] or `null` | `write` |
+//! | `edits` | lists authors' edits | [`Edits`] | [`History`] | `read` |
+//! | `logs` | answers the game's log events | [`Logs`] | [`LogEvents`] | `read` |
+//! | `note` | logs a client's event | [`Note`] | `{}` | `note` |
+//! | `quit` | ends the run | - | `{}` | `quit` |
+//! | `debug` | debugs the game's scripts | [`Debug`](struct@Debug) | [`Debugging`] | `debug` |
 //!
 //! ## Notes
 //!
@@ -437,14 +454,16 @@
 //!
 //! A connection is kept to what its `hello` grants ([`Hello::grant`]). A `hello` without a grant
 //! grants every capability. A request beyond the grant fails with `api.ungranted`, naming the
-//! capability. Besides the table's `needs`:
+//! capability. The grant is checked before a kept answer ([`Request::key`]) is looked up. Besides
+//! the table's `needs`:
 //!
 //! - `get` needs `read` of its component's type. `apply` needs `write` of the type each `set`,
 //!   `add`, `remove` and `revert` names, and `write` of the whole world for any other operation;
 //! - `pick` and `cast` name their entity only with `read` of `Name` too. `world_to_screen` of an
-//!   entity needs `read` too;
-//! - a `capture` or a `snapshot` given a path needs `files` too. A `snapshot` with `quit` needs
-//!   `quit` too.
+//!   entity needs `read` too. An `input` with an aim needs `view` too, and `read` for an entity's
+//!   aim;
+//! - a `capture`, `spectrogram` or `snapshot` given a path needs `files` too. A `snapshot` with
+//!   `quit` needs `quit` too.
 //!
 //! # Values
 //!
@@ -530,70 +549,156 @@ pub const MOST_IN_FLIGHT: usize = 16;
 /// left for the client's name and the component types a grant names.
 pub const MAX_HELLO: usize = 4 << 10;
 
-/// The methods a game serves, as the [table](crate#methods) lists them.
+/// A method a game serves, as the [table](crate#methods) lists it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Method {
+    pub name: &'static str,
+    /// Whether it changes nothing, so a client may send it again whether or not the first was
+    /// taken ([`changes`]).
+    pub reads: bool,
+    /// The capabilities a connection's grant needs for it, by name, whatever its params.
+    ///
+    /// Its params may narrow `read` or `write` to a type, or need more ([Grants](crate#grants)).
+    pub needs: &'static [&'static str],
+    /// What it does, in a few words, as the table says.
+    pub does: &'static str,
+}
+
+impl Method {
+    const fn reading(
+        name: &'static str,
+        needs: &'static [&'static str],
+        does: &'static str,
+    ) -> Self {
+        Self {
+            name,
+            reads: true,
+            needs,
+            does,
+        }
+    }
+
+    const fn changing(
+        name: &'static str,
+        needs: &'static [&'static str],
+        does: &'static str,
+    ) -> Self {
+        Self {
+            name,
+            reads: false,
+            needs,
+            does,
+        }
+    }
+}
+
+/// The methods a game serves, in the [table](crate#methods)'s order: the one list of them.
+///
+/// The table, [`METHODS`], [`changes`], a game's grant checks and parser, and gg's MCP tools are
+/// checked against it or built from it.
+pub const METHOD_TABLE: [Method; 44] = [
+    Method::reading("hello", &[], "opens a connection"),
+    Method::reading("prove", &[], "proves the client holds the token"),
+    Method::reading("ping", &[], "answers at once, frames or not"),
+    Method::reading("status", &[], "answers the game's state"),
+    Method::changing("pause", &["play"], "pauses the simulation"),
+    Method::changing("resume", &["play"], "resumes the simulation"),
+    Method::changing("play", &["play"], "plays a copy of the world as edited"),
+    Method::changing("stop", &["play"], "brings back the world as edited"),
+    Method::changing("step", &["play"], "runs ticks, then pauses"),
+    Method::changing(
+        "scene",
+        &["scene"],
+        "opens, saves or empties the open scene",
+    ),
+    Method::changing("capture", &["view"], "writes the view as a PNG"),
+    Method::changing("frames", &["view", "files"], "captures frames in a row"),
+    Method::changing("view", &["view"], "publishes each frame's view"),
+    Method::changing("input", &["input"], "hands the layers input"),
+    Method::changing("press", &["input"], "clicks a UI's node"),
+    Method::reading("actions", &["input"], "lists the layers' controls"),
+    Method::changing(
+        "viewport",
+        &["view"],
+        "sets the view settings clients share",
+    ),
+    Method::changing("overlays", &["view"], "turns debug overlays on and off"),
+    Method::reading("pick", &["view"], "answers the entity at a pixel"),
+    Method::reading("cast", &["view"], "casts a ray through a pixel"),
+    Method::reading("world_to_screen", &["view"], "finds a point in the view"),
+    Method::reading("images", &["view"], "lists the images a frame makes"),
+    Method::changing("spectrogram", &["read"], "draws a sound's spectrogram"),
+    Method::changing(
+        "fit_sound",
+        &["read", "files"],
+        "fits a sound file to a recording",
+    ),
+    Method::changing(
+        "refine_sound",
+        &["read", "files"],
+        "refines a sound file's numbers",
+    ),
+    Method::reading("entities", &["read"], "lists entities"),
+    Method::reading("entity", &["read"], "answers an entity whole"),
+    Method::reading("get", &["read"], "reads a component's field"),
+    Method::reading("types", &["read"], "describes the component types"),
+    Method::reading("hash", &["read"], "hashes the world"),
+    Method::reading("cells", &["read"], "answers the world's cells"),
+    Method::reading("assets", &["read"], "lists the assets"),
+    Method::reading("ui", &["read"], "lists the UIs, laid out"),
+    Method::changing("snapshot", &["snapshot"], "saves the world as a file"),
+    Method::changing("patch", &["patch"], "applies a patch of the game's code"),
+    Method::changing("apply", &["write"], "applies an edit"),
+    Method::changing(
+        "save_prefab",
+        &["write", "scene"],
+        "saves an entity as a prefab",
+    ),
+    Method::changing("undo", &["write"], "undoes an author's last edit"),
+    Method::changing("redo", &["write"], "redoes the last edit undone"),
+    Method::reading("edits", &["read"], "lists authors' edits"),
+    Method::reading("logs", &["read"], "answers the game's log events"),
+    Method::changing("note", &["note"], "logs a client's event"),
+    Method::changing("quit", &["quit"], "ends the run"),
+    Method::changing("debug", &["debug"], "debugs the game's scripts"),
+];
+
+/// The methods' names, in [`METHOD_TABLE`]'s order.
 ///
 /// `api.unknown_method` lists them. gg's commands and MCP tools check theirs against it.
-pub const METHODS: [&str; 44] = [
-    "hello",
-    "prove",
-    "ping",
-    "status",
-    "pause",
-    "resume",
-    "play",
-    "stop",
-    "step",
-    "scene",
-    "capture",
-    "frames",
-    "view",
-    "input",
-    "press",
-    "actions",
-    "viewport",
-    "overlays",
-    "pick",
-    "cast",
-    "world_to_screen",
-    "images",
-    "spectrogram",
-    "fit_sound",
-    "refine_sound",
-    "entities",
-    "entity",
-    "get",
-    "types",
-    "hash",
-    "cells",
-    "assets",
-    "ui",
-    "snapshot",
-    "patch",
-    "apply",
-    "save_prefab",
-    "undo",
-    "redo",
-    "edits",
-    "logs",
-    "note",
-    "debug",
-    "quit",
-];
+pub const METHODS: [&str; METHOD_TABLE.len()] = {
+    let mut names = [""; METHOD_TABLE.len()];
+    let mut at = 0;
+    while at < names.len() {
+        names[at] = METHOD_TABLE[at].name;
+        at += 1;
+    }
+    names
+};
+
+/// The method a game serves by `name`, if any.
+pub fn method(name: &str) -> Option<&'static Method> {
+    METHOD_TABLE.iter().find(|method| method.name == name)
+}
 
 /// The revision of what `gg` and a game's engine rely on of each other.
 ///
-/// The session file names it ([`Session::protocol`]). `gg` warns of a game whose revision isn't its
-/// own (`gg.protocol`).
+/// The session file names it ([`Session::protocol`]), and so does `prove`'s answer
+/// ([`Welcome::protocol`]). `gg` warns of a game whose revision isn't its own (`gg.protocol`). A
+/// [`Client`] adds both revisions to a refusal a mismatch may explain.
 ///
-/// Bump it for a change after which an older `gg` would misread a game, a game would misread it, or
-/// either would be refused:
+/// Bump it for a change after which one side would refuse or misread what the other sends:
 ///
+/// - a method, a request's field, or a variant of what a request holds, added. A game refuses each
+///   one its engine doesn't know ([Wire](crate#wire)), so `gg` leaves an added field out unless
+///   it's asked for;
+/// - a variant added to what an answer holds, which a client reading it as its type refuses;
 /// - a method, parameter, answer or session-file field, or error code, renamed, removed or changed
 ///   in meaning;
-/// - a required parameter added;
 /// - a change to the flags `gg` starts a game with, or to the snapshot files it reads.
 ///
-/// Adding a method or an optional field needs no bump.
+/// A field added to an answer or the session file needs no bump: readers ignore fields they don't
+/// know, and take a missing field's default.
 pub const PROTOCOL: u32 = 5;
 
 /// A running game's session file: where it serves the API.
@@ -716,6 +821,7 @@ pub struct Request {
     /// A request of the same method and key as one the game already took, from any client, gets
     /// that one's answer when it comes, and isn't done again. The game keeps the last
     /// [`KEPT_KEYS`] answered, and every one under way, until it starts again ([`Welcome::keys`]).
+    /// A request its connection isn't granted is refused first ([Grants](crate#grants)).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
     /// Whether the request is sent again, with its `key`.
@@ -936,6 +1042,11 @@ pub struct Welcome {
     /// A game of an older engine, without the field, ignores keys.
     #[serde(default)]
     pub keys: bool,
+    /// The [`PROTOCOL`] the game's engine was built with, as [`Session::protocol`].
+    ///
+    /// `None` from an engine older than this field. [`Client`] then keeps the session file's.
+    #[serde(default)]
+    pub protocol: Option<u32>,
 }
 
 /// What `ping` answers: frames run, and why frames are paused.
@@ -3021,34 +3132,12 @@ pub enum UiEventKind {
     Back,
 }
 
-/// The methods that change nothing.
-///
-/// A client may send one again whether or not the first was taken.
-const READS: [&str; 16] = [
-    "hello",
-    "ping",
-    "status",
-    "entities",
-    "entity",
-    "get",
-    "types",
-    "hash",
-    "assets",
-    "ui",
-    "edits",
-    "logs",
-    "pick",
-    "cast",
-    "world_to_screen",
-    "cells",
-];
-
 /// Whether `method` may change the game, its world, run or files.
 ///
-/// Every method except the reads may, an unknown one too. An unanswered request of such a method
-/// may have applied, so it's sent again only once a read says it hasn't.
+/// Every method except the reads ([`Method::reads`]) may, an unknown one too. An unanswered request
+/// of such a method may have applied, so it's sent again only once a read says it hasn't.
 pub fn changes(method: &str) -> bool {
-    !READS.contains(&method)
+    self::method(method).is_none_or(|method| !method.reads)
 }
 
 /// What an unanswered `method`'s error adds ([`Client::call`]): that it may have applied, if it
@@ -3059,6 +3148,33 @@ pub fn unanswered(method: &str) -> &'static str {
          before sending it again, or send it with the same `key`, which the game does once"
     } else {
         ""
+    }
+}
+
+/// What a refusal of what a game's engine doesn't know adds, from a game of revision `theirs`
+/// ([`Client::call`]): both revisions, if `theirs` isn't [`PROTOCOL`].
+///
+/// A game refuses a method, field or variant newer than its engine as it refuses a typo
+/// ([Wire](crate#wire)). So the error says which side is older, and what to rebuild.
+fn revisions(theirs: Option<u32>) -> Option<String> {
+    let ours = PROTOCOL;
+    match theirs {
+        Some(theirs) if theirs == ours => None,
+        Some(theirs) if theirs > ours => Some(format!(
+            "; the game's engine speaks revision {theirs} of the tool API, newer than this \
+             client's {ours}, so it may no longer take what this client sends: use a client built \
+             against the game's engine"
+        )),
+        theirs => {
+            let theirs = theirs.map_or_else(
+                || "no revision of the tool API".to_owned(),
+                |theirs| format!("revision {theirs} of the tool API"),
+            );
+            Some(format!(
+                "; the game's engine speaks {theirs}, older than this client's {ours}, so it may \
+                 not know what this client sends: rebuild the game against this client's engine"
+            ))
+        }
     }
 }
 
@@ -3646,7 +3762,11 @@ impl Client {
             return Err(Failure::new("api.unproven", message));
         }
         let proof = proof(token, Side::Client, &ours, theirs);
-        client.welcome = client.call_as("prove", Prove { proof })?;
+        let welcome: Welcome = client.call_as("prove", Prove { proof })?;
+        client.welcome = Welcome {
+            protocol: welcome.protocol.or(session.protocol),
+            ..welcome
+        };
         Ok(client)
     }
 
@@ -3674,6 +3794,7 @@ impl Client {
                 engine: session.engine.clone(),
                 log: session.log.clone(),
                 keys: false,
+                protocol: session.protocol,
             },
             broken: false,
         })
@@ -3698,7 +3819,9 @@ impl Client {
     ///
     /// Fails with:
     ///
-    /// - the game's error;
+    /// - the game's error. An `api.unknown_method` or `api.bad_params` from a game whose
+    ///   [`PROTOCOL`] isn't this client's names both revisions, which may explain it
+    ///   ([Wire](crate#wire));
     /// - `api.timeout` if its answer is late;
     /// - `api.closed` if the connection closes first, as when the game ends;
     /// - `api.protocol` for an answer that isn't one.
@@ -3806,7 +3929,13 @@ impl Client {
             return Err(protocol(message));
         }
         match (answer.result, answer.error) {
-            (_, Some(failure)) => Err(failure),
+            (_, Some(mut failure)) => {
+                let unknown = matches!(&*failure.code, "api.unknown_method" | "api.bad_params");
+                if unknown && let Some(revisions) = revisions(self.welcome.protocol) {
+                    failure.message += &revisions;
+                }
+                Err(failure)
+            }
             (Some(result), None) => Ok(result),
             (None, None) => Err(protocol(format!("an answer without a result: {line}"))),
         }
@@ -4928,5 +5057,102 @@ mod tests {
             ]
         );
         assert!(changes("apply") && changes("snapshot") && !changes("status"));
+        assert!(changes("nonsense"), "an unknown method may change the game");
+    }
+
+    /// The crate's table of methods lists [`METHOD_TABLE`]'s, in its order, each with what it does
+    /// and needs. So the table can't fall behind the methods a game serves.
+    #[test]
+    fn the_methods_table_lists_each_method_as_method_table_has_it() {
+        let rows = include_str!("lib.rs")
+            .lines()
+            .skip_while(|line| !line.starts_with("//! | method |"))
+            .skip(2)
+            .take_while(|line| line.starts_with("//! |"));
+        let listed: Vec<(String, String, Vec<String>)> = rows
+            .map(|row| {
+                let cells: Vec<&str> = row["//! ".len()..].split('|').map(str::trim).collect();
+                let [_, name, does, _params, _result, needs, _] = cells[..] else {
+                    panic!("a row of five cells: {row}");
+                };
+                let needs = match needs {
+                    "-" => Vec::new(),
+                    needs => needs
+                        .split(", ")
+                        .map(|need| need.replace('`', ""))
+                        .collect(),
+                };
+                (name.replace('`', ""), does.to_owned(), needs)
+            })
+            .collect();
+        let want: Vec<(String, String, Vec<String>)> = (METHOD_TABLE.iter())
+            .map(|method| {
+                let needs = method.needs.iter().map(|&need| need.to_owned()).collect();
+                (method.name.to_owned(), method.does.to_owned(), needs)
+            })
+            .collect();
+        assert_eq!(listed, want);
+    }
+
+    #[test]
+    fn methods_are_named_once_and_listed_by_name() {
+        for (at, method) in METHOD_TABLE.iter().enumerate() {
+            assert_eq!(METHODS[at], method.name);
+            assert_eq!(self::method(method.name), Some(method));
+            let named = METHOD_TABLE
+                .iter()
+                .filter(|other| other.name == method.name);
+            assert_eq!(named.count(), 1, "{}", method.name);
+        }
+        assert_eq!(self::method("nonsense"), None);
+    }
+
+    /// A refusal of what a game's engine may not know names both revisions when they differ. The
+    /// welcome's revision wins over the session file's, which stands in for a welcome without one.
+    #[test]
+    fn a_refusal_by_a_game_of_another_revision_names_both() {
+        let older = |request: Request| match request.method.as_str() {
+            "prove" => {
+                let welcome = json!({
+                    "app": "Sandbox", "pid": 1, "engine": "0.1.0 debug", "log": null,
+                    "protocol": PROTOCOL - 1,
+                });
+                Some(answer_line(request.id, Ok(&welcome.to_string())))
+            }
+            "bad" => {
+                let refused = Failure::new("api.bad_params", "`bad` takes unknown field `x`");
+                Some(answer_line(request.id, Err(&refused)))
+            }
+            "missing" => {
+                let refused = Failure::new("ecs.no_entity", "no entity `Hero`");
+                Some(answer_line(request.id, Err(&refused)))
+            }
+            _ => game(request),
+        };
+        let session = serve(older);
+        let timeout = Duration::from_secs(10);
+        let mut client = Client::connect(&session, "test", timeout).unwrap();
+        assert_eq!(client.welcome().protocol, Some(PROTOCOL - 1));
+        for method in ["nonsense", "bad"] {
+            let refused = client.call(method, Value::Null).unwrap_err();
+            let older = format!("revision {} of the tool API, older than", PROTOCOL - 1);
+            assert!(refused.message.contains(&older), "{}", refused.message);
+        }
+        let missing = client.call("missing", Value::Null).unwrap_err();
+        assert_eq!(missing.message, "no entity `Hero`");
+
+        // The welcome of an engine older than its `protocol` leaves the session file's.
+        let mut session = serve(game);
+        session.protocol = None;
+        let mut client = Client::connect(&session, "test", timeout).unwrap();
+        assert_eq!(client.welcome().protocol, None);
+        let refused = client.call("nonsense", Value::Null).unwrap_err();
+        assert!(
+            refused.message.contains("no revision"),
+            "{}",
+            refused.message
+        );
+        assert!(revisions(Some(PROTOCOL + 1)).is_some_and(|said| said.contains("newer")));
+        assert_eq!(revisions(Some(PROTOCOL)), None);
     }
 }
