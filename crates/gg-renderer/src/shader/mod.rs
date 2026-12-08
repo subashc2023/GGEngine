@@ -26,7 +26,7 @@ use tracing::{debug, warn};
 use crate::model::{self, AlphaMode};
 use crate::packed::PackedVertex;
 use crate::sprite::{self, Corner, Params};
-use crate::{circle, grid, line, panel, text};
+use crate::{circle, codes, grid, line, panel, text};
 
 /// The slangc the build found and compiled the renderer's shaders with.
 const SLANGC: &str = env!("GG_SLANGC");
@@ -850,7 +850,7 @@ fn checked(name: &str, path: &Path, spirv: Vec<u8>, types: &Types) -> Result<Vec
         path.display(),
         breaches.join("\n")
     );
-    Err(Error::new("renderer.shader_mismatch", message))
+    Err(Error::new(codes::RENDERER_SHADER_MISMATCH, message))
 }
 
 /// Compiles a game's shader `name` at `path` to SPIR-V with the build's slangc, unchecked.
@@ -873,7 +873,7 @@ fn compile(slangc: &Path, name: &str, path: &Path) -> Result<(Vec<u8>, Vec<PathB
     let written = Written::new().map_err(|error| {
         let temporary = std::env::temp_dir();
         Error::new(
-            "renderer.shader_files",
+            codes::RENDERER_SHADER_FILES,
             format!(
                 "can't make a directory in {} for slangc to compile shader {name:?} at {} into",
                 temporary.display(),
@@ -908,7 +908,7 @@ fn compile(slangc: &Path, name: &str, path: &Path) -> Result<(Vec<u8>, Vec<PathB
         .arg(&written.depfile);
     let output = command.output().map_err(|error| {
         Error::new(
-            "renderer.no_slangc",
+            codes::RENDERER_NO_SLANGC,
             format!(
                 "can't run slangc, {}, to compile shader {name:?}; run `gg setup` (`cargo gg \
                  setup` in the engine's workspace), or set SLANGC to slangc's path, and rebuild",
@@ -923,7 +923,7 @@ fn compile(slangc: &Path, name: &str, path: &Path) -> Result<(Vec<u8>, Vec<PathB
     let diagnostics = diagnostics.trim_end();
     if !output.status.success() {
         return Err(Error::new(
-            "renderer.bad_shader",
+            codes::RENDERER_BAD_SHADER,
             format!(
                 "shader {name:?} at {} doesn't compile ({}):\n{diagnostics}",
                 path.display(),
@@ -933,7 +933,7 @@ fn compile(slangc: &Path, name: &str, path: &Path) -> Result<(Vec<u8>, Vec<PathB
     }
     if !diagnostics.is_empty() {
         warn!(
-            code = "renderer.shader_warning",
+            code = codes::RENDERER_SHADER_WARNING.as_str(),
             shader = name,
             path = %path.display(),
             "{diagnostics}"
@@ -941,7 +941,7 @@ fn compile(slangc: &Path, name: &str, path: &Path) -> Result<(Vec<u8>, Vec<PathB
     }
     let unreadable = |file: &Path, error: io::Error| {
         Error::new(
-            "renderer.shader_files",
+            codes::RENDERER_SHADER_FILES,
             format!(
                 "can't read {}, which slangc wrote as it compiled shader {name:?} at {}",
                 file.display(),
@@ -1191,7 +1191,7 @@ mod tests {
             let error = shaders
                 .add::<[f32; 3], ()>("broken", &path, Blend::Opaque)
                 .expect_err("a shader that doesn't compile");
-            assert_eq!(error.code(), "renderer.bad_shader", "{file}");
+            assert_eq!(error.code(), codes::RENDERER_BAD_SHADER, "{file}");
             let message = error.to_string();
             assert!(
                 message.contains("\"broken\"") && message.contains(&path.display().to_string()),
@@ -1218,7 +1218,7 @@ mod tests {
         let mut shaders = Shaders::default();
         let path = fixture(file);
         let error = (shaders.add::<V, P>(file, &path, Blend::Opaque)).expect_err(file);
-        assert_eq!(error.code(), "renderer.shader_mismatch", "{error:#}");
+        assert_eq!(error.code(), codes::RENDERER_SHADER_MISMATCH, "{error:#}");
         assert!(shaders.sources().is_empty(), "{file}");
         assert_eq!(shaders.changes.len(), 1, "{file}: the sprite shader alone");
         let message = error.to_string();
@@ -1645,7 +1645,7 @@ mod tests {
         // A change that doesn't compile, and one that breaks the contract.
         fs::write(&include, "struct Vertex {").expect("the include broken");
         let error = source.compile().expect_err("the include doesn't compile");
-        assert_eq!(error.code(), "renderer.bad_shader");
+        assert_eq!(error.code(), codes::RENDERER_BAD_SHADER);
         // Makes the packed vertex, the first struct with a color, a word wider than its type.
         fs::write(&include, &text).expect("the include as it was");
         let shading = dir.0.join("shading.slang");
@@ -1654,7 +1654,7 @@ mod tests {
         assert_ne!(wider, shading_text, "the vertex is wider");
         fs::write(&shading, wider).expect("the include's include changed");
         let error = source.compile().expect_err("a vertex too wide");
-        assert_eq!(error.code(), "renderer.shader_mismatch");
+        assert_eq!(error.code(), codes::RENDERER_SHADER_MISMATCH);
     }
 
     #[test]
@@ -1736,6 +1736,6 @@ mod tests {
     fn a_missing_slangc_is_its_own_error() {
         let flat = fixture("flat_color.slang");
         let error = compile(Path::new("no-such-slangc"), "flat", &flat).expect_err("no slangc");
-        assert_eq!(error.code(), "renderer.no_slangc");
+        assert_eq!(error.code(), codes::RENDERER_NO_SLANGC);
     }
 }

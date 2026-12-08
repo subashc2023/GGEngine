@@ -21,6 +21,7 @@ use gg_engine::egui::{
 };
 use tracing::warn;
 
+use crate::codes;
 use crate::sound::{Ears, Spectrograms, is_sound};
 use crate::thumbnails::Thumbnails;
 
@@ -281,7 +282,11 @@ impl Assets {
         if let Err(why) = &entries {
             let before = (self.listed.as_ref()).and_then(|listed| listed.entries.as_ref().err());
             if before != Some(why) {
-                warn!(code = "editor.unlisted_folder", path = %folder.display(), "{why}");
+                warn!(
+                    code = codes::EDITOR_UNLISTED_FOLDER.as_str(),
+                    path = %folder.display(),
+                    "{why}"
+                );
             }
         }
         self.listed = Some(Listed {
@@ -354,7 +359,11 @@ impl Shell {
             Ok(child) => child,
             Err(error) => {
                 let why = format!("Can't run {program} to {verb} {shown}: {error}");
-                warn!(code = "editor.shell_failed", path = shown, "{why}");
+                warn!(
+                    code = codes::EDITOR_SHELL_FAILED.as_str(),
+                    path = shown,
+                    "{why}"
+                );
                 return;
             }
         };
@@ -366,7 +375,11 @@ impl Shell {
                 Err(error) => error.to_string(),
             };
             let why = format!("{program} couldn't {verb} {shown}: {why}");
-            warn!(code = "editor.shell_failed", path = shown, "{why}");
+            warn!(
+                code = codes::EDITOR_SHELL_FAILED.as_str(),
+                path = shown,
+                "{why}"
+            );
         });
     }
 }
@@ -995,7 +1008,10 @@ pub(crate) mod tests {
         assert_eq!(names(&assets), ["textures", "sky.png"]);
         let problems = [
             listed("sky.png", Some("asset.duplicate_id")),
-            listed("textures/rock.png", Some("asset.bad_meta")),
+            listed(
+                "textures/rock.png",
+                Some(gg_api::codes::ASSET_BAD_META.as_str()),
+            ),
             listed("textures/moss.png", None),
         ];
         assets.take_listed(&problems);

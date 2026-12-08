@@ -33,6 +33,8 @@ use gg_engine::{BOLD, Context};
 use serde_json::{Value, json};
 use tracing::warn;
 
+use crate::codes;
+
 /// Where [`Context::read_state`] keeps the projects.
 const FILE: &str = "projects.json";
 /// The most projects it keeps. Past this, the one opened longest ago goes.
@@ -262,7 +264,7 @@ impl Hub {
         match kept {
             Ok(kept) => self.kept = kept,
             Err(why) => warn!(
-                code = "editor.projects",
+                code = codes::EDITOR_PROJECTS.as_str(),
                 file = FILE,
                 "can't read the projects the editor kept: {why}; it keeps them afresh"
             ),
@@ -277,7 +279,11 @@ impl Hub {
         }
         self.changed = false;
         if let Err(error) = cx.save_state(FILE, self.kept.text().as_bytes()) {
-            warn!(code = "editor.projects", file = FILE, "{error:#}");
+            warn!(
+                code = codes::EDITOR_PROJECTS.as_str(),
+                file = FILE,
+                "{error:#}"
+            );
         }
     }
 
@@ -1044,7 +1050,7 @@ mod tests {
         let gone = &listed.recent[1].project;
         assert_eq!(
             gone.as_ref().err().map(|f| f.code.as_str()),
-            Some("project.read")
+            Some(gg_api::codes::PROJECT_READ.as_str())
         );
         let mut hub = Hub::new(Some(scratch.0.clone()));
         hub.kept = kept;

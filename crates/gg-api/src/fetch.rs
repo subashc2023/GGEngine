@@ -13,6 +13,7 @@ use serde::Deserialize;
 
 use crate::Failure;
 use crate::asset::{AssetId, AssetKind};
+use crate::codes;
 use crate::project::{is_relative, under};
 
 /// A project's fetch list: [`Source`]s, each fetched from one folder into one project folder.
@@ -77,7 +78,7 @@ impl Fetch {
         let fetch: Self = ron::from_str(text).map_err(|error| {
             let at = error.span.end;
             let message = format!("{}:{}: {}", at.line, at.col, error.code);
-            Failure::new("fetch.bad", message)
+            Failure::new(codes::FETCH_BAD, message)
         })?;
         fetch.check()?;
         Ok(fetch)
@@ -91,7 +92,7 @@ impl Fetch {
         let path = dir.join(Self::FILE);
         let text = fs::read_to_string(&path).map_err(|error| {
             let message = format!("can't read the fetch list {}: {error}", path.display());
-            Failure::new("fetch.read", message)
+            Failure::new(codes::FETCH_READ, message)
         })?;
         Self::parse(&text).map_err(|failure| {
             let message = format!("{}: {}", path.display(), failure.message);
@@ -112,7 +113,7 @@ impl Fetch {
     ///
     /// Fails with `fetch.bad`, naming what's wrong.
     pub fn check(&self) -> Result<(), Failure> {
-        let bad = |message: String| Err(Failure::new("fetch.bad", message));
+        let bad = |message: String| Err(Failure::new(codes::FETCH_BAD, message));
         let mut paths = BTreeSet::new();
         let mut ids = BTreeSet::new();
         for source in &self.0 {
@@ -154,7 +155,7 @@ impl Fetch {
             for (name, id) in &source.ids {
                 let parsed = id.parse::<AssetId>().map_err(|failure| {
                     let message = format!("`ids` gives `{name}` {}", failure.message);
-                    Failure::new("fetch.bad", message)
+                    Failure::new(codes::FETCH_BAD, message)
                 })?;
                 if !(source.files.contains_key(name) && AssetKind::of(Path::new(name)).is_some()) {
                     return bad(format!(
@@ -251,7 +252,7 @@ mod tests {
         for (from, into, name, hash, named) in cases {
             let text = list(from, into, name, hash);
             let failure = Fetch::parse(&text).expect_err(&text);
-            assert_eq!(failure.code, "fetch.bad");
+            assert_eq!(failure.code, codes::FETCH_BAD.as_str());
             assert!(failure.message.contains(named), "{failure:?}");
         }
         // The same file from two sources.
@@ -262,7 +263,7 @@ mod tests {
         let unknown = one.replace("into:", "license: \"MIT\",\n        into:");
         assert_eq!(
             Fetch::parse(&unknown).map_err(|f| f.code),
-            Err("fetch.bad".to_owned())
+            Err(codes::FETCH_BAD.as_str().to_owned())
         );
         // Text that isn't an ID, IDs of what isn't an asset or isn't fetched, and an ID given
         // twice.
@@ -283,11 +284,11 @@ mod tests {
         ] {
             let text = both(&ids);
             let failure = Fetch::parse(&text).expect_err(&text);
-            assert_eq!(failure.code, "fetch.bad");
+            assert_eq!(failure.code, codes::FETCH_BAD.as_str());
             assert!(failure.message.contains(named), "{failure:?}");
         }
         Fetch::parse(&both(&id("m.gltf", "0a1b2c3d4e5f6071"))).expect("IDs of their own");
         let missing = Fetch::read(Path::new("no such project")).map_err(|f| f.code);
-        assert_eq!(missing, Err("fetch.read".to_owned()));
+        assert_eq!(missing, Err(codes::FETCH_READ.as_str().to_owned()));
     }
 }

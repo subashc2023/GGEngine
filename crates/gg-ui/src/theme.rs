@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::ast::{Assign, Part, Said, Unit, What};
+use crate::codes;
 use crate::diag::{Diags, Text, brief, nearest};
 use crate::elsewhere;
 use crate::syntax;
@@ -27,7 +28,7 @@ impl Theme {
         let mut tokens = syntax::parse_theme(&source, diags);
         if let Some(past) = tokens.get(MOST_TOKENS) {
             let message = format!("a theme holds at most {MOST_TOKENS} tokens");
-            diags.add(&source, past.name.span, "ui.too_big", message);
+            diags.add(&source, past.name.span, codes::UI_TOO_BIG, message);
             tokens.truncate(MOST_TOKENS);
         }
         Self { source, tokens }
@@ -51,7 +52,7 @@ impl Theme {
                     "nothing reads `{}`, so it changes nothing; did you mean `{like}`?",
                     name.text
                 );
-                diags.add(&self.source, name.span, "ui.no_token", message);
+                diags.add(&self.source, name.span, codes::UI_NO_TOKEN, message);
             }
         }
     }
@@ -87,7 +88,12 @@ impl Tokens {
                     let (line, _) = first.place(&theme.source.text);
                     let message =
                         format!("`{name}` is given on line {line} already: keep one of the two");
-                    diags.add(&theme.source, token.name.span, "ui.duplicate_name", message);
+                    diags.add(
+                        &theme.source,
+                        token.name.span,
+                        codes::UI_DUPLICATE_NAME,
+                        message,
+                    );
                 }
                 written.insert(name, (theme, token));
             }
@@ -169,7 +175,7 @@ fn check_form(theme: &Theme, token: &Assign, was: &[Lit], is: &[Lit], diags: &mu
         "`{}` is {} in the default theme, and the styles that read it need that: this is {}",
         token.name.text, wanted, given
     );
-    diags.add(&theme.source, span, "ui.bad_value", message);
+    diags.add(&theme.source, span, codes::UI_BAD_VALUE, message);
 }
 
 /// Tokens being resolved, each once.
@@ -203,11 +209,11 @@ impl<'a> Resolving<'a> {
             if self.path.contains(&&**next) {
                 let message = format!("`{name}` leads back to itself through `${next}`");
                 self.diags
-                    .add(&theme.source, part.span, "ui.cycle", message);
+                    .add(&theme.source, part.span, codes::UI_CYCLE, message);
             } else if self.path.len() == MOST_ALIASES {
                 let message = format!("`{name}` goes through more than {MOST_ALIASES} tokens");
                 self.diags
-                    .add(&theme.source, part.span, "ui.too_big", message);
+                    .add(&theme.source, part.span, codes::UI_TOO_BIG, message);
             } else {
                 self.token(next);
                 continue;
@@ -242,7 +248,7 @@ impl<'a> Resolving<'a> {
             diags,
             &mut |part, diags| {
                 let message = "a theme reads no data. Write `{{` for a brace";
-                diags.add(&theme.source, part.span, "ui.bad_value", message);
+                diags.add(&theme.source, part.span, codes::UI_BAD_VALUE, message);
                 None
             },
         );
@@ -296,7 +302,7 @@ pub(crate) fn flatten(
         let span = part.span;
         if flat.len() >= MOST_PARTS {
             let message = format!("a value has at most {MOST_PARTS} parts");
-            diags.add(source, span, "ui.bad_value", message);
+            diags.add(source, span, codes::UI_BAD_VALUE, message);
             return None;
         }
         let lit = match &part.what {
@@ -312,7 +318,7 @@ pub(crate) fn flatten(
             What::Bound(..) => reads(part, diags),
             What::List(_) => {
                 let message = "a list goes only in `options` and in `data`";
-                diags.add(source, span, "ui.bad_value", message);
+                diags.add(source, span, codes::UI_BAD_VALUE, message);
                 None
             }
             What::Token(name, alpha) => {
@@ -329,7 +335,7 @@ pub(crate) fn flatten(
                         false => format!("; did you mean {}?", like.join(" or ")),
                     };
                     let message = format!("no theme gives `${}`{near}", brief(name));
-                    diags.add(source, span, "ui.no_token", message);
+                    diags.add(source, span, codes::UI_NO_TOKEN, message);
                     whole = false;
                     continue;
                 };
@@ -340,7 +346,7 @@ pub(crate) fn flatten(
                         let message = format!(
                             "`@` multiplies a color's alpha, and `${name}` starts with {called}"
                         );
-                        diags.add(source, span, "ui.bad_value", message);
+                        diags.add(source, span, codes::UI_BAD_VALUE, message);
                         None
                     }
                     _ => {

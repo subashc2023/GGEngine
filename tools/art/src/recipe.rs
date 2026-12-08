@@ -27,6 +27,7 @@ use serde_json::Value;
 
 use gg_api::{Failure, Look, Project};
 
+use crate::codes;
 use crate::craft::App;
 use crate::pixel::Passes;
 
@@ -190,10 +191,11 @@ impl Recipe {
     pub fn read(path: &Path) -> Result<Self, Failure> {
         let text = fs::read_to_string(path).map_err(|error| {
             let message = format!("can't read the recipe {}: {error}", path.display());
-            Failure::new("recipe.read", message)
+            Failure::new(codes::RECIPE_READ, message)
         })?;
-        let bad =
-            |message: String| Failure::new("recipe.bad", format!("{}: {message}", path.display()));
+        let bad = |message: String| {
+            Failure::new(codes::RECIPE_BAD, format!("{}: {message}", path.display()))
+        };
         let recipe: Self = ron::from_str(&text).map_err(|error| {
             let at = error.span.end;
             bad(format!("{}:{}: {}", at.line, at.col, error.code))
@@ -211,7 +213,7 @@ impl Recipe {
     ///   pass over, a picture no stage writes, or passes that don't check; a path that's absolute,
     ///   empty or climbs out with `..`.
     pub fn check(&self) -> Result<(), Failure> {
-        let bad = |message: String| Err(Failure::new("recipe.bad", message));
+        let bad = |message: String| Err(Failure::new(codes::RECIPE_BAD, message));
         if self.blender.is_none()
             && self.bake.is_none()
             && self.craft.is_none()
@@ -248,7 +250,7 @@ impl Recipe {
         }
         if let Some(craft) = &self.craft {
             App::named(&craft.app)
-                .map_err(|failure| Failure::new("recipe.bad", failure.message))?;
+                .map_err(|failure| Failure::new(codes::RECIPE_BAD, failure.message))?;
             if craft.writes.is_empty() {
                 return bad("its Craft stage writes nothing: list what it writes".to_owned());
             }
@@ -270,7 +272,7 @@ impl Recipe {
                 ));
             }
             (pixel.passes().check())
-                .map_err(|failure| Failure::new("recipe.bad", failure.message))?;
+                .map_err(|failure| Failure::new(codes::RECIPE_BAD, failure.message))?;
             paths.extend(&pixel.pictures);
         }
         for path in paths {
@@ -351,7 +353,7 @@ impl Place {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(error) => {
                 let message = format!("can't read {}: {error}", folder.display());
-                return Err(Failure::new("recipe.read", message));
+                return Err(Failure::new(codes::RECIPE_READ, message));
             }
         };
         let mut names: Vec<String> = (entries.flatten())
@@ -450,7 +452,7 @@ impl Stamp {
         text.push('\n');
         fs::write(&path, text).map_err(|error| {
             let message = format!("can't write {}: {error}", path.display());
-            Failure::new("recipe.write", message)
+            Failure::new(codes::RECIPE_WRITE, message)
         })
     }
 }
@@ -463,7 +465,7 @@ impl Stamp {
 pub fn hash(path: &Path) -> Result<String, Failure> {
     let bytes = fs::read(path).map_err(|error| {
         let message = format!("can't read {}: {error}", path.display());
-        Failure::new("recipe.missing", message)
+        Failure::new(codes::RECIPE_MISSING, message)
     })?;
     Ok(gg_sha256::sha256(&bytes))
 }
@@ -611,7 +613,10 @@ mod tests {
             POTION.replace("#16111a", "dark"),
         ] {
             let recipe: Recipe = ron::from_str(&wrong).expect("reads");
-            assert_eq!(recipe.check().expect_err(&wrong).code, "recipe.bad");
+            assert_eq!(
+                recipe.check().expect_err(&wrong).code,
+                codes::RECIPE_BAD.as_str()
+            );
         }
     }
 
@@ -622,7 +627,7 @@ mod tests {
             recipe.blender.as_mut().expect("a script").script = wrong.to_owned();
             assert_eq!(
                 recipe.check().expect_err("refused").code,
-                "recipe.bad",
+                codes::RECIPE_BAD.as_str(),
                 "{wrong}"
             );
         }
@@ -632,7 +637,10 @@ mod tests {
             craft: None,
             pixel: None,
         };
-        assert_eq!(none.check().expect_err("refused").code, "recipe.bad");
+        assert_eq!(
+            none.check().expect_err("refused").code,
+            codes::RECIPE_BAD.as_str()
+        );
     }
 
     #[test]

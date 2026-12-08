@@ -5,6 +5,8 @@
 //! made ahead, as a run would make them. Textures and models are compressed and optimized to load
 //! and draw faster. [`cook()`] says what the package holds.
 
+/// The codes of the cooker's errors and lines.
+pub mod codes;
 mod mesh;
 mod texture;
 
@@ -120,8 +122,8 @@ impl Take {
 pub fn cook(dir: &Path, out: &Path) -> Result<Cook> {
     let project = Project::read(dir).map_err(|failure| {
         let code = match failure.code.as_str() {
-            "project.read" => "project.read",
-            _ => "project.bad",
+            read if read == gg_api::codes::PROJECT_READ => gg_api::codes::PROJECT_READ,
+            _ => gg_api::codes::PROJECT_BAD,
         };
         Error::new(code, failure.message)
     })?;
@@ -134,7 +136,7 @@ pub fn cook(dir: &Path, out: &Path) -> Result<Cook> {
             root.display(),
             unread.error
         );
-        return Err(Error::new("cook.unread", message));
+        return Err(Error::new(codes::COOK_UNREAD, message));
     }
     let (ids, exact) = ids(&root)?;
     let mods: Vec<&str> = (found.iter())
@@ -228,14 +230,14 @@ pub fn cook(dir: &Path, out: &Path) -> Result<Cook> {
             start.display(),
             root.display()
         );
-        return Err(Error::new("cook.no_start", message));
+        return Err(Error::new(codes::COOK_NO_START, message));
     }
     if let Some(theme) = theme.filter(|&theme| !package.cooked.contains_key(theme)) {
         let message = format!(
             "the UIs' theme, {theme}, isn't under the asset root, {}, where the cook looks",
             root.display()
         );
-        return Err(Error::new("cook.no_theme", message));
+        return Err(Error::new(codes::COOK_NO_THEME, message));
     }
     package.writer.write(out)?;
     let cooked = package.cooked.into_values().collect();
@@ -585,8 +587,10 @@ fn ids(root: &Path) -> Result<(HashMap<String, u64>, BTreeSet<String>)> {
             }
             Some(Err(failure)) => {
                 let code = match failure.code.as_str() {
-                    "asset.meta_case" => "asset.meta_case",
-                    _ => "asset.bad_meta",
+                    case if case == gg_api::codes::ASSET_META_CASE => {
+                        gg_api::codes::ASSET_META_CASE
+                    }
+                    _ => gg_api::codes::ASSET_BAD_META,
                 };
                 let message = format!("`{}`'s ID file: {}", scanned.path, failure.message);
                 return Err(Error::new(code, message));
@@ -600,7 +604,7 @@ fn ids(root: &Path) -> Result<(HashMap<String, u64>, BTreeSet<String>)> {
 fn read(file: &Path) -> Result<Vec<u8>> {
     fs::read(file).map_err(|error| {
         let message = format!("can't read {}", file.display());
-        Error::new("cook.unread", message).with_source(error)
+        Error::new(codes::COOK_UNREAD, message).with_source(error)
     })
 }
 
@@ -1195,7 +1199,7 @@ Targets fragment_main(Varyings input) {
         ];
         refused("twice", &files, "asset.duplicate_id");
         let files = [("a.png", ""), ("a.png.meta", "(id: \"5f3c")];
-        refused("unread", &files, "asset.bad_meta");
+        refused("unread", &files, gg_api::codes::ASSET_BAD_META.as_str());
         let newer = "(id: \"5f3c9a1e07b2d846\", mipmaps: false)";
         refused(
             "newer",
@@ -1240,7 +1244,7 @@ Targets fragment_main(Varyings input) {
         // A start scene where the scan doesn't look, as in `tests` at the root.
         let project = PROJECT.replace("\"scenes", "\"tests");
         let files = [("project.ron", &*project), ("tests/main.ron", SCENE)];
-        refused("nostart", &files, "cook.no_start");
+        refused("nostart", &files, codes::COOK_NO_START.as_str());
     }
 
     /// A package holds the theme that the manifest names, and its UIs may read its tokens. A theme
@@ -1281,7 +1285,7 @@ Targets fragment_main(Varyings input) {
             refused(name, &files, code);
         }
         let files = [("project.ron", &*project)];
-        refused("no_theme", &files, "cook.no_theme");
+        refused("no_theme", &files, codes::COOK_NO_THEME.as_str());
         for (name, ui, code) in [
             (
                 "no_image",

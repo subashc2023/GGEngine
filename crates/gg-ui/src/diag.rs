@@ -5,6 +5,8 @@ use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
 
+use gg_diag::Code;
+
 /// A refusal of a file or a warning about one: its code, where it is, and what to write instead.
 ///
 /// `{}` writes `ui/hud.ui:12:5: [ui.no_token] …`, which editors and agents read as a place.
@@ -102,13 +104,8 @@ pub(crate) struct Diags {
 
 impl Diags {
     /// Adds one at `span` of `file`, unless one of `code` is there or there are enough.
-    pub(crate) fn add(
-        &mut self,
-        file: &Text,
-        span: Span,
-        code: &'static str,
-        message: impl Into<String>,
-    ) {
+    pub(crate) fn add(&mut self, file: &Text, span: Span, code: Code, message: impl Into<String>) {
+        let code = code.as_str();
         if self.list.len() >= MOST_DIAGNOSTICS || !self.said.insert((file.path.clone(), span, code))
         {
             return;
@@ -136,11 +133,11 @@ impl Diags {
     }
 
     /// Drops those of `codes`, found since the list had `from`.
-    pub(crate) fn forget(&mut self, from: usize, codes: &[&str]) {
+    pub(crate) fn forget(&mut self, from: usize, codes: &[Code]) {
         let mut at = 0;
         self.list.retain(|found| {
             at += 1;
-            at <= from || !codes.contains(&found.code)
+            at <= from || !codes.iter().any(|&code| code == found.code)
         });
     }
 
@@ -183,12 +180,8 @@ impl Warnings {
     ///
     /// Later times it allocates nothing, so code that sets a wrong name each frame costs a search
     /// of what was warned of.
-    pub(crate) fn once(
-        &mut self,
-        code: &'static str,
-        about: &str,
-        message: impl FnOnce(&str) -> String,
-    ) {
+    pub(crate) fn once(&mut self, code: Code, about: &str, message: impl FnOnce(&str) -> String) {
+        let code = code.as_str();
         if (self.said.iter()).any(|(said, name)| *said == code && **name == *about) {
             return;
         }

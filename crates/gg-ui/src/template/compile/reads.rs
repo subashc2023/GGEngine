@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use super::super::{Const, Expr, ExprId, Holds, List, Slot, Type};
 use super::{Env, Given, Weaver};
 use crate::ast::{self, Assign, Bound, DatumValue, Format, Op, OperandWhat, Said, What, Word};
+use crate::codes;
 use crate::diag::{Diags, Span, Text, brief, suggest};
 use crate::elsewhere;
 use crate::host::AssetKind;
@@ -34,7 +35,7 @@ impl<'a> Weaver<'a> {
             let name = &datum.name;
             if self.out.slots.len() == MOST_SLOTS {
                 let message = format!("`data` declares at most {MOST_SLOTS} names");
-                diags.add(source, name.span, "ui.too_big", message);
+                diags.add(source, name.span, codes::UI_TOO_BIG, message);
                 return;
             }
             if let Some(first) = seen.insert(&*name.text, name.span) {
@@ -43,7 +44,7 @@ impl<'a> Weaver<'a> {
             }
             if matches!(&*name.text, "true" | "false") {
                 let message = format!("`{}` is a value, so it can't name data", name.text);
-                diags.add(source, name.span, "ui.bad_name", message);
+                diags.add(source, name.span, codes::UI_BAD_NAME, message);
                 continue;
             }
             let holds = match &datum.value {
@@ -82,7 +83,7 @@ impl<'a> Weaver<'a> {
         }
         let mut reads = |part: &ast::Part, diags: &mut Diags| {
             let message = format!("{what} reads nothing: write a value. `{{{{` is a brace");
-            diags.add(source, part.span, "ui.bad_value", message);
+            diags.add(source, part.span, codes::UI_BAD_VALUE, message);
             None
         };
         let flat = theme::flatten(parts, source, self.linked.tokens, diags, &mut reads)?;
@@ -99,7 +100,7 @@ impl<'a> Weaver<'a> {
                 "{what} is a value, which gives the type: write {default}. If `{word}` is text, \
                  it goes in quotes"
             );
-            diags.add(source, *span, "ui.bad_value", message);
+            diags.add(source, *span, codes::UI_BAD_VALUE, message);
             return None;
         }
         let value = match flat.as_slice() {
@@ -116,7 +117,7 @@ impl<'a> Weaver<'a> {
                  \"ui/coin.png\"`, not `{}`",
                 brief(source.slice(span))
             );
-            diags.add(source, span, "ui.bad_value", message);
+            diags.add(source, span, codes::UI_BAD_VALUE, message);
         }
         value
     }
@@ -138,7 +139,7 @@ impl<'a> Weaver<'a> {
                     "a list in `data` has at most {MOST_SAMPLES} items, of at most {MOST_FIELDS} \
                      fields each"
                 );
-                diags.add(source, sample.span, "ui.too_big", message);
+                diags.add(source, sample.span, codes::UI_TOO_BIG, message);
                 return list;
             }
             let first = list.items.is_empty();
@@ -169,11 +170,11 @@ impl<'a> Weaver<'a> {
                                 "another item has the key `{}`: an item's key is its own",
                                 brief(source.slice(span))
                             );
-                            diags.add(source, span, "ui.duplicate_key", message);
+                            diags.add(source, span, codes::UI_DUPLICATE_KEY, message);
                         }
                         if !first && matches!(key, Const::Number(_)) != list.numbered {
                             let message = "a list's keys are all numbers or all names";
-                            diags.add(source, span, "ui.wrong_type", message);
+                            diags.add(source, span, codes::UI_WRONG_TYPE, message);
                         }
                         keys.push(key.clone());
                     }
@@ -196,7 +197,7 @@ impl<'a> Weaver<'a> {
                             name.text,
                             suggest(&name.text, names)
                         );
-                        diags.add(source, name.span, "ui.no_data", message);
+                        diags.add(source, name.span, codes::UI_NO_DATA, message);
                     }
                     Some(at) if given.ty().fits(list.fields[at].1.ty()) => values[at] = given,
                     Some(at) => {
@@ -206,14 +207,14 @@ impl<'a> Weaver<'a> {
                             list.fields[at].1.ty().called(),
                             given.ty().called()
                         );
-                        diags.add(source, span, "ui.wrong_type", message);
+                        diags.add(source, span, codes::UI_WRONG_TYPE, message);
                     }
                 }
             }
             if !seen.contains_key("key") {
                 let message = "an item needs a `key`, a number or a name that no other item of the \
                                list has: `{ key: 1, … }`";
-                diags.add(source, sample.span, "ui.bad_value", message);
+                diags.add(source, sample.span, codes::UI_BAD_VALUE, message);
             }
             let key = key.unwrap_or(Const::Number(0.0));
             if first {
@@ -244,7 +245,7 @@ impl<'a> Weaver<'a> {
                 "a key is a whole number from 0, or a name of at most 64 bytes, not `{}`",
                 brief(source.slice(span))
             );
-            diags.add(source, span, "ui.bad_value", message);
+            diags.add(source, span, codes::UI_BAD_VALUE, message);
         }
         good.then_some(given)
     }
@@ -282,7 +283,7 @@ impl<'a> Weaver<'a> {
                         let message = format!(
                             "`{item}` is a list: `{{{item}.count}}` is how many items it has{how}"
                         );
-                        diags.add(source, span, "ui.no_data", message);
+                        diags.add(source, span, codes::UI_NO_DATA, message);
                         return None;
                     }
                 }
@@ -294,7 +295,7 @@ impl<'a> Weaver<'a> {
                         "`{item}` is no item here: nodes in `for {item} in … {{ … }}` have one"
                     ),
                 };
-                diags.add(source, span, "ui.no_data", message);
+                diags.add(source, span, codes::UI_NO_DATA, message);
                 return None;
             };
             let Some(at) = list else {
@@ -330,13 +331,13 @@ impl<'a> Weaver<'a> {
                     format!("`{slot}`'s items have no field `{}`{near}", brief(field))
                 }
             };
-            diags.add(source, span, "ui.no_data", message);
+            diags.add(source, span, codes::UI_NO_DATA, message);
             return None;
         }
         if env.item.is_some_and(|(item, _)| item == name) {
             let message =
                 format!("`{name}` is an item: read a field of it, such as `{{{name}.key}}`");
-            diags.add(source, span, "ui.wrong_type", message);
+            diags.add(source, span, codes::UI_WRONG_TYPE, message);
             return None;
         }
         if let Some((component, args)) = env.component {
@@ -350,7 +351,7 @@ impl<'a> Weaver<'a> {
                 component.name.text,
                 suggest(name, names)
             );
-            diags.add(source, span, "ui.no_data", message);
+            diags.add(source, span, codes::UI_NO_DATA, message);
             return None;
         }
         let slots = &self.out.slots;
@@ -372,7 +373,7 @@ impl<'a> Weaver<'a> {
             false => near,
         };
         let message = format!("`data` declares no `{}`{how}", brief(name));
-        diags.add(source, span, "ui.no_data", message);
+        diags.add(source, span, codes::UI_NO_DATA, message);
         None
     }
 
@@ -476,7 +477,7 @@ impl<'a> Weaver<'a> {
             brief(&name.text),
             given.ty.called()
         );
-        diags.add(self.source(file), span, "ui.wrong_type", message);
+        diags.add(self.source(file), span, codes::UI_WRONG_TYPE, message);
         None
     }
 
@@ -509,7 +510,7 @@ impl<'a> Weaver<'a> {
                     left.ty.called(),
                     brief(name)
                 );
-                diags.add(self.source(file), span, "ui.wrong_type", message);
+                diags.add(self.source(file), span, codes::UI_WRONG_TYPE, message);
                 return None;
             }
             let not = self.push(Expr::Not(left.expr));
@@ -529,7 +530,7 @@ impl<'a> Weaver<'a> {
                          `\"{other}\"`"
                     );
                     let source = self.source(env.file);
-                    diags.add(source, operand.span, "ui.no_data", message);
+                    diags.add(source, operand.span, codes::UI_NO_DATA, message);
                     return None;
                 }
                 self.name(other, operand.span, env, diags)?
@@ -572,7 +573,7 @@ impl<'a> Weaver<'a> {
         });
         if let Some(message) = wrong {
             let (file, span) = blame;
-            diags.add(self.source(file), span, "ui.wrong_type", message);
+            diags.add(self.source(file), span, codes::UI_WRONG_TYPE, message);
             return None;
         }
         let test = self.push(Expr::Test(*op, left.expr, right.expr));

@@ -31,6 +31,7 @@ use serde_json::{Value, json};
 
 use crate::build::{self, Package, fit};
 use crate::classify::{self, Edit, Uses};
+use crate::codes;
 use crate::dx::{self, Dx, Fat};
 use crate::hotpatch::Restart;
 use crate::reach::{self, Code, Prints};
@@ -262,20 +263,20 @@ impl Patches {
         if let Some(why) = run.unpatched()
             && !(watches && run.release)
         {
-            off("gg.no_patch", why);
+            off(codes::GG_NO_PATCH.as_str(), why);
             return Ok(None);
         }
         let package = build::package(&run.package, run.dir())?;
         let unpatchable = if run.release {
             run.unpatched()
-                .map(|why| ("gg.no_patch".to_owned(), why.to_owned()))
+                .map(|why| (codes::GG_NO_PATCH.as_str().to_owned(), why.to_owned()))
         } else if package.library {
             let why = format!(
                 "package `{}` has a library beside its binary, and subsecond patches the binary's \
                  crate alone",
                 run.package
             );
-            Some(("gg.library".to_owned(), why))
+            Some((codes::GG_LIBRARY.as_str().to_owned(), why))
         } else {
             match &package.subsecond {
                 None => {
@@ -283,7 +284,7 @@ impl Patches {
                         "package `{}` doesn't build with subsecond, which applies patches",
                         run.package
                     );
-                    Some(("gg.no_subsecond".to_owned(), why))
+                    Some((codes::GG_NO_SUBSECOND.as_str().to_owned(), why))
                 }
                 Some(subsecond) => dx::check(subsecond)
                     .err()
@@ -956,7 +957,7 @@ impl Patches {
                                 // Minimized since the look: it restarts once the window shows.
                                 Err(failure)
                                     if restarts
-                                        && failure.code == "api.restart"
+                                        && failure.code == gg_api::codes::API_RESTART.as_str()
                                         && minimized(&session) =>
                                 {
                                     Outcome::Held
@@ -967,7 +968,8 @@ impl Patches {
                         (pid, thread)
                     });
                     let applying: Vec<_> = applying.collect();
-                    let panicked = || Failure::new("gg.patch", "the thread sending it panicked");
+                    let panicked =
+                        || Failure::new(codes::GG_PATCH, "the thread sending it panicked");
                     let joined = applying.into_iter().map(|(pid, thread)| {
                         let outcome = thread
                             .join()
@@ -1000,7 +1002,7 @@ impl Patches {
     /// Has `games` log failures, and edits to code only `attach` reaches that a patch brought in
     /// (see [`note`]).
     fn land(&mut self, games: &[Process]) -> bool {
-        let panicked = || Failure::new("gg.build", "the thread making it panicked");
+        let panicked = || Failure::new(codes::GG_BUILD, "the thread making it panicked");
         // The serving sessions: `pid`'s, or all.
         let serving = |pid: Option<u32>| -> Vec<Session> {
             let games = games
@@ -1045,7 +1047,12 @@ impl Patches {
                         failure.message
                     );
                     let fields = json!({"error": failure.code});
-                    note(serving(None), "gg.rebuild_failed", &message, &fields);
+                    note(
+                        serving(None),
+                        codes::GG_REBUILD_FAILED.as_str(),
+                        &message,
+                        &fields,
+                    );
                     self.stale = true;
                     self.failed = Some(failure);
                     false
@@ -1153,7 +1160,9 @@ impl Patches {
                             tell_attach(to, &attach);
                         }
                         Outcome::Failed(failure)
-                            if matches!(failure.code.as_str(), "api.closed" | "api.timeout") =>
+                            if [gg_api::codes::API_CLOSED, gg_api::codes::API_TIMEOUT]
+                                .iter()
+                                .any(|&code| code == *failure.code) =>
                         {
                             // The patch was sent, but no answer came. The process may yet apply
                             // it, or may have, so what it runs isn't known. Look again at once,
@@ -1171,7 +1180,7 @@ impl Patches {
                                 listed(&files),
                                 failure.message
                             );
-                            let lost = Failure::new("gg.patch_unanswered", message);
+                            let lost = Failure::new(codes::GG_PATCH_UNANSWERED, message);
                             event(&json!({
                                 "event": "patch_unanswered",
                                 "pid": pid,
@@ -1199,7 +1208,7 @@ impl Patches {
                                 failure.message
                             );
                             let fields = json!({"files": files, "error": failure.code});
-                            note(to, "gg.patch_failed", &message, &fields);
+                            note(to, codes::GG_PATCH_FAILED.as_str(), &message, &fields);
                             self.failed = Some(failure);
                         }
                         // Only a restart in place is held.
@@ -1375,7 +1384,7 @@ impl Patches {
                         listed(files),
                         failure.message
                     );
-                    note(to, "gg.restart_failed", &message, &fields);
+                    note(to, codes::GG_RESTART_FAILED.as_str(), &message, &fields);
                     self.failed = Some(failure);
                     return;
                 }
@@ -1384,9 +1393,9 @@ impl Patches {
                     listed(files),
                     failure.message
                 );
-                note(to, "gg.restart_failed", &message, &fields);
+                note(to, codes::GG_RESTART_FAILED.as_str(), &message, &fields);
                 // The game ended with its world in the snapshot, written before its layers ended.
-                if failure.code == "api.restart_failed" {
+                if failure.code == gg_api::codes::API_RESTART_FAILED.as_str() {
                     self.take_snapshot(pid, restart.since);
                 }
                 let why = format!("{}, after the restart in place failed", restart.why);
@@ -2446,14 +2455,14 @@ fn note(sessions: Vec<Session>, code: &str, message: &str, fields: &Value) {
     });
 }
 
-/// Has each game of `sessions` log `gg.attach_changed` for the edits to `codes`, code only a
+/// Has each game of `sessions` log `gg.attach_changed` for the edits to `edited`, code only a
 /// layer's `attach` reaches, if any.
-fn tell_attach(sessions: Vec<Session>, codes: &[Code]) {
-    if codes.is_empty() {
+fn tell_attach(sessions: Vec<Session>, edited: &[Code]) {
+    if edited.is_empty() {
         return;
     }
-    let files = modules(codes);
-    let names: Vec<&str> = codes.iter().map(|code| code.name.as_str()).collect();
+    let files = modules(edited);
+    let names: Vec<&str> = edited.iter().map(|code| code.name.as_str()).collect();
     let quoted: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
     let message = format!(
         "Edits to {} change code only a layer's `attach` runs ({}), which builds the world as the \
@@ -2464,7 +2473,12 @@ fn tell_attach(sessions: Vec<Session>, codes: &[Code]) {
         quoted.join(", ")
     );
     let fields = json!({"files": files, "functions": names});
-    note(sessions, "gg.attach_changed", &message, &fields);
+    note(
+        sessions,
+        codes::GG_ATTACH_CHANGED.as_str(),
+        &message,
+        &fields,
+    );
 }
 
 /// The modules of `codes`, which come sorted, each once.
@@ -3746,15 +3760,15 @@ mod tests {
         patches.seen = Stamps::new();
         assert_eq!(told(&patches, &serving), ("changed", Some(false), false));
         patches.seen = looked;
-        patches.failed = Some(Failure::new("gg.build", "error: expected `;`"));
+        patches.failed = Some(Failure::new(codes::GG_BUILD, "error: expected `;`"));
         assert_eq!(told(&patches, &serving), ("running", Some(false), true));
         // A look finding the processes run what the sources hold, like when an edit is undone.
         patches.fresh = true;
         patches.look(&serving);
         assert_eq!(told(&patches, &serving), ("running", Some(true), false));
         assert_eq!(
-            recovered(&Failure::new("gg.build", "x")),
-            json!({"event": "recovered", "was": "gg.build"})
+            recovered(&Failure::new(codes::GG_BUILD, "x")),
+            json!({"event": "recovered", "was": codes::GG_BUILD.as_str()})
         );
         // An edit a patch would carry rebuilds a cargo-built game. Here the rebuild fails.
         fs::write(&main, "fn main() {}\n\nfn run() {\n    step(22);\n}\n").expect("written");
@@ -3773,7 +3787,7 @@ mod tests {
         assert_eq!(told(&patches, &serving), ("running", Some(false), true));
         // An unanswered patch isn't a build failure: the run looks again at once. A patch that
         // failed to build is a failure.
-        for (code, failed) in [("api.closed", false), ("gg.build", true)] {
+        for (code, failed) in [(gg_api::codes::API_CLOSED, false), (codes::GG_BUILD, true)] {
             patches.failed = None;
             let outcome = Outcome::Failed(Failure::new(code, "it went"));
             patches.job = Some(Job::Patch {
@@ -3875,7 +3889,7 @@ mod tests {
         let answered = (answered.as_ref())
             .map(|(asked, failed)| (*asked, failed.as_ref().map(|failed| failed.code.as_str())));
         let one = Asked { at: 5, fresh: true };
-        assert_eq!(answered, Some((one, Some("gg.build"))));
+        assert_eq!(answered, Some((one, Some(codes::GG_BUILD.as_str()))));
         assert_eq!(patches.answered(), None, "answered once");
         assert!(!patches.afresh(), "nothing to start afresh on");
         let _ = fs::remove_dir_all(&root);
@@ -4006,7 +4020,7 @@ mod tests {
         assert_eq!(act(restart(), &both, &built, false, true), rebuild);
         let rollback = Session {
             cold: Some(Failure::new(
-                "api.restart",
+                gg_api::codes::API_RESTART,
                 "the game can't restart in place: its peers roll back",
             )),
             ..session(26064)

@@ -4,7 +4,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use gg_core::math::{Vec2, Vec3, Vec4};
+use gg_diag::Code;
 
+use crate::codes;
 use crate::diag::{Span, Text, brief};
 use crate::elsewhere;
 use crate::host::{Align, AssetKind, Data};
@@ -557,7 +559,7 @@ impl Lit {
 #[derive(Debug)]
 pub(crate) struct Refusal {
     pub(crate) span: Span,
-    pub(crate) code: &'static str,
+    pub(crate) code: Code,
     pub(crate) message: String,
 }
 
@@ -608,7 +610,7 @@ impl<'a> Parts<'a> {
             let given = brief(source.slice(span));
             return Refusal {
                 span,
-                code: "ui.bad_value",
+                code: codes::UI_BAD_VALUE,
                 message: format!("`{name}` takes {takes}: `{given}` leaves a part out"),
             };
         };
@@ -642,8 +644,8 @@ impl<'a> Parts<'a> {
             _ => String::new(),
         };
         let code = match part.lit {
-            Lit::Read { .. } => "ui.wrong_type",
-            _ => "ui.bad_value",
+            Lit::Read { .. } => codes::UI_WRONG_TYPE,
+            _ => codes::UI_BAD_VALUE,
         };
         Refusal {
             span: part.span,
@@ -664,7 +666,7 @@ impl<'a> Parts<'a> {
         };
         Refusal {
             span: part.span,
-            code: "ui.bad_value",
+            code: codes::UI_BAD_VALUE,
             message: format!("`{name}` is from {least} to {most} here, and `{given}` isn't{back}"),
         }
     }
@@ -677,7 +679,7 @@ impl<'a> Parts<'a> {
                 let (name, takes) = (self.name, self.takes);
                 Err(Refusal {
                     span: part.span,
-                    code: "ui.bad_value",
+                    code: codes::UI_BAD_VALUE,
                     message: format!("`{name}` takes {takes}, so `{given}` is a part too many"),
                 })
             }

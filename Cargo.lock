@@ -457,6 +457,7 @@ dependencies = [
  "gg-api",
  "gg-art",
  "gg-core",
+ "gg-diag",
  "gg-engine",
  "meshopt",
  "png",
@@ -808,6 +809,7 @@ name = "editor"
 version = "0.1.0"
 dependencies = [
  "gg-api",
+ "gg-diag",
  "gg-engine",
  "serde_json",
  "tracing",
@@ -1186,6 +1188,7 @@ dependencies = [
  "gg-api",
  "gg-art",
  "gg-core",
+ "gg-diag",
  "gg-sha256",
  "gg-ui",
  "object",
@@ -1216,6 +1219,7 @@ version = "0.1.0"
 dependencies = [
  "gg-api",
  "gg-core",
+ "gg-diag",
  "gg-sha256",
  "libm",
  "png",
@@ -1320,6 +1324,7 @@ dependencies = [
  "bytemuck",
  "cc",
  "gg-core",
+ "gg-diag",
  "libloading",
  "objc2 0.6.5",
  "raw-window-handle",
@@ -1362,6 +1367,7 @@ dependencies = [
  "egui",
  "epaint",
  "gg-core",
+ "gg-diag",
  "gg-gpu",
  "gg-renderer",
  "png",
@@ -1377,6 +1383,7 @@ name = "gg-ui"
 version = "0.1.0"
 dependencies = [
  "gg-core",
+ "gg-diag",
 ]
 
 [[package]]

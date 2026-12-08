@@ -39,6 +39,7 @@ use tracing::{error, warn};
 
 use crate::bindless::PUSH_CONSTANTS;
 use crate::buffer::Buffer;
+use crate::codes;
 use crate::swapchain::{Failure, failure};
 use crate::vma::Memory;
 use crate::{
@@ -511,7 +512,7 @@ impl Frames {
         );
         if self.failed {
             return Err(Error::new(
-                "gpu.frame_failed",
+                codes::GPU_FRAME_FAILED,
                 "a frame failed after acquiring an image, or to submit, or the device was lost, \
                  which can leave its semaphores signaled, so no frame begins after it; the frames \
                  can only be dropped",
@@ -1062,7 +1063,7 @@ impl Drop for Frames {
     fn drop(&mut self) {
         if self.recording {
             error!(
-                code = "gpu.frame_forgotten",
+                code = codes::GPU_FRAME_FORGOTTEN.as_str(),
                 frame = self.submitted + 1,
                 "A frame was forgotten rather than submitted or dropped, so its images were never presented"
             );
@@ -1679,7 +1680,7 @@ impl<'a> Frame<'a> {
         }
         let sent = if self.rendering {
             Err(Error::new(
-                "gpu.pass_forgotten",
+                codes::GPU_PASS_FORGOTTEN,
                 "a pass was forgotten rather than dropped, so its rendering never ended and the \
                  frame can't be submitted; its images go unpresented",
             ))
@@ -2288,10 +2289,10 @@ mod tests {
         let memory = Err(failed(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY));
         assert_eq!(skip_lost(memory, 1).ok(), Some(None));
         let first = skip_lost(surface_lost(), 0).expect_err("the frame fails");
-        assert_eq!(first.code(), "gpu.surface_lost");
+        assert_eq!(first.code(), codes::GPU_SURFACE_LOST);
         let device_lost = Err(failed(vk::Result::ERROR_DEVICE_LOST));
         let device = skip_lost(device_lost, 1).expect_err("the frame fails");
-        assert_eq!(device.code(), "gpu.device_lost");
+        assert_eq!(device.code(), codes::GPU_DEVICE_LOST);
         assert_eq!(skip_lost(Ok(Some(3)), 1).ok(), Some(Some(3)));
         assert_eq!(skip_lost(Ok(None), 0).ok(), Some(None));
     }
@@ -2315,13 +2316,13 @@ mod tests {
         let presented = outcome(Some(device), Some(surface));
         assert_eq!(
             presented.as_ref().err().map(Error::code),
-            Some("gpu.device_lost")
+            Some(codes::GPU_DEVICE_LOST.as_str())
         );
         assert!(fails_frames(&presented));
         let first = outcome(None, Some(failed(vk::Result::ERROR_SURFACE_LOST_KHR)));
         assert_eq!(
             first.as_ref().err().map(Error::code),
-            Some("gpu.surface_lost")
+            Some(codes::GPU_SURFACE_LOST.as_str())
         );
         assert!(!fails_frames(&first));
         assert!(outcome(None, None).is_ok());

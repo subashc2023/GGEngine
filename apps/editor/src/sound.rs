@@ -43,6 +43,7 @@ use gg_engine::math::libm::{floor, log2f, log10, pow, powf};
 use gg_engine::{Comparison, Context, DecodedSound, SoundImage, SoundRecorder, SoundSpan};
 use tracing::warn;
 
+use crate::codes;
 use brush::{Asked, Brush};
 use lines::Lines;
 use record::{Done, Recording};
@@ -389,7 +390,7 @@ impl Spectrograms {
                         _ => "its thread panicked".to_owned(),
                     };
                     let shown = path.display();
-                    warn!(code = "editor.no_spectrogram", path = %shown, "{why}");
+                    warn!(code = codes::EDITOR_NO_SPECTROGRAM.as_str(), path = %shown, "{why}");
                     *state = State::Failed(why);
                 }
             }
@@ -492,7 +493,7 @@ impl Looked {
                         _ => "its thread panicked".to_owned(),
                     };
                     let shown = path.display();
-                    warn!(code = "editor.sound_file", path = %shown, "{why}");
+                    warn!(code = codes::EDITOR_SOUND_FILE.as_str(), path = %shown, "{why}");
                     self.unread = Some(why);
                 }
             }
@@ -546,7 +547,7 @@ impl Looked {
                     _ => "its thread panicked".to_owned(),
                 };
                 let shown = path.display();
-                warn!(code = "editor.no_spectrogram", path = %shown, "{why}");
+                warn!(code = codes::EDITOR_NO_SPECTROGRAM.as_str(), path = %shown, "{why}");
                 self.unmatched = Some(why);
             }
         }
@@ -802,7 +803,7 @@ impl Looked {
                 Ok(false) => {}
                 Err(why) => {
                     let shown = path.display();
-                    warn!(code = "editor.sound_file", path = %shown, "{why}");
+                    warn!(code = codes::EDITOR_SOUND_FILE.as_str(), path = %shown, "{why}");
                     self.unread = Some(why);
                 }
             }

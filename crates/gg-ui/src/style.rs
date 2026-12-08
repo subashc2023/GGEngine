@@ -12,6 +12,7 @@ use std::sync::Arc;
 use gg_core::math::Vec2;
 
 use crate::ast::{Assign, Block, BlockKind, Part as ValuePart, StyleBody, What};
+use crate::codes;
 use crate::diag::{Diags, Span, Text, brief, nearest, suggest};
 use crate::elsewhere;
 use crate::host::{Ambient, AssetKind, Assets, FontId, ImageId, SoundId};
@@ -494,11 +495,11 @@ impl<'a> Builder<'a> {
             let Some(&next) = found else {
                 let (code, message) = if own == &name.text {
                     let message = format!("style `{own}` extends itself");
-                    ("ui.cycle", message)
+                    (codes::UI_CYCLE, message)
                 } else {
                     let near = suggest(&name.text, scope.styles.keys().copied());
                     (
-                        "ui.no_style",
+                        codes::UI_NO_STYLE,
                         format!("no style is named `{}`{near}", name.text),
                     )
                 };
@@ -511,7 +512,7 @@ impl<'a> Builder<'a> {
             }
             if chain.contains(&next) {
                 let message = format!("style `{own}` leads back to itself through `{}`", name.text);
-                diags.add(file, name.span, "ui.cycle", message);
+                diags.add(file, name.span, codes::UI_CYCLE, message);
                 break;
             }
             if chain.len() > MOST_PARENTS {
@@ -526,7 +527,7 @@ impl<'a> Builder<'a> {
             if self.sheet.style(parent).parents == MOST_PARENTS {
                 let span = style.parent.as_ref().unwrap_or(&style.name).span;
                 let message = format!("a style extends at most {MOST_PARENTS} others in a line");
-                diags.add(&file.source, span, "ui.too_big", message);
+                diags.add(&file.source, span, codes::UI_TOO_BIG, message);
                 parent = StyleId::PLAIN;
             }
             let name = &style.name.text;
@@ -587,7 +588,7 @@ impl<'a> Builder<'a> {
                             names.join(", "),
                             suggest(&name.text, names.iter().copied())
                         );
-                        diags.add(source, name.span, "ui.bad_property", message);
+                        diags.add(source, name.span, codes::UI_BAD_PROPERTY, message);
                         continue;
                     };
                     let over = style.parts[part as usize];
@@ -610,7 +611,7 @@ impl<'a> Builder<'a> {
                                      `focus` or `deny`{near}",
                                     brief(&name.text)
                                 );
-                                diags.add(source, name.span, "ui.bad_property", message);
+                                diags.add(source, name.span, codes::UI_BAD_PROPERTY, message);
                             }
                         },
                     }
@@ -625,7 +626,7 @@ impl<'a> Builder<'a> {
         let start = self.sheet.layers.len() as u32;
         if self.full(style.layers.len() + layers.len()) {
             let message = "this file's styles and those they extend are too many: split the file";
-            diags.add(source, Span::default(), "ui.too_big", message);
+            diags.add(source, Span::default(), codes::UI_TOO_BIG, message);
             return parent;
         }
         self.sheet.layers.extend_from_within(range(&style.layers));
@@ -673,7 +674,7 @@ impl<'a> Builder<'a> {
                     brief(&name.text)
                 );
                 let source = &self.linked.files[file].source;
-                diags.add(source, name.span, "ui.bad_property", message);
+                diags.add(source, name.span, codes::UI_BAD_PROPERTY, message);
             }
         }
         None
@@ -759,7 +760,7 @@ impl<'a> Builder<'a> {
     ) -> Result<(), Refusal> {
         let refuse = |message: String| Refusal {
             span: name.span,
-            code: "ui.bad_property",
+            code: codes::UI_BAD_PROPERTY,
             message,
         };
         let text = &*name.text;
@@ -1044,7 +1045,7 @@ fn reads_nothing(part: &ValuePart, source: &Text, diags: &mut Diags) -> Option<L
         "a style reads no data, and {name} does: write it on the node, or give the node a `flag` \
          and the style a block of its name"
     );
-    diags.add(source, part.span, "ui.bad_value", message);
+    diags.add(source, part.span, codes::UI_BAD_VALUE, message);
     None
 }
 
@@ -1054,7 +1055,7 @@ pub(crate) fn written_twice(name: &str, span: Span, first: Span, source: &Text, 
         "`{}` is written twice here, first on line {line}: keep one",
         brief(name)
     );
-    diags.add(source, span, "ui.duplicate_name", message);
+    diags.add(source, span, codes::UI_DUPLICATE_NAME, message);
 }
 
 /// Refuses a block written twice in one style.

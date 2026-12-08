@@ -11,7 +11,7 @@ use gg_core::Error;
 use gg_core::math::{Vec2, Vec3, Vec4};
 use gg_gpu::{Sampler, Wrap};
 
-use crate::{Mesh, MeshDraw, PackedVertex, Shaders, Texture};
+use crate::{Mesh, MeshDraw, PackedVertex, Shaders, Texture, codes};
 
 /// The model shaders, compiled by the build.
 ///
@@ -600,7 +600,7 @@ impl fmt::Display for BadDraw {
 impl BadDraw {
     /// The `renderer.bad_draw` error that says why.
     pub fn error(&self) -> Error {
-        Error::new("renderer.bad_draw", self.to_string())
+        Error::new(codes::RENDERER_BAD_DRAW, self.to_string())
     }
 }
 
@@ -744,7 +744,7 @@ mod tests {
         let bad = [past(1), past(u32::MAX), short];
         for draw in bad {
             let error = draw.check(&shaders, 1).unwrap_err().error();
-            assert_eq!(error.code(), "renderer.bad_draw", "{draw:?}");
+            assert_eq!(error.code(), codes::RENDERER_BAD_DRAW, "{draw:?}");
         }
         assert!(past(1).check(&shaders, 2).is_ok(), "once the run has two");
     }
@@ -784,7 +784,7 @@ mod tests {
         let narrow = MeshDraw::from_parts(0, flat.index, false, false, &[0; 4]).unwrap();
         for draw in engine.into_iter().chain([unknown, narrow]) {
             let error = draw.check(&shaders, u32::MAX).unwrap_err().error();
-            assert_eq!(error.code(), "renderer.bad_draw", "{draw:?}");
+            assert_eq!(error.code(), codes::RENDERER_BAD_DRAW, "{draw:?}");
         }
         let game = MeshDraw::new(Mesh::new(0), flat, Vec4::ONE);
         assert!(game.check(&shaders, 0).is_ok(), "a game's shader's");

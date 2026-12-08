@@ -11,6 +11,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::Deserialize;
 
 use crate::Failure;
+use crate::codes;
 
 /// The directories at a package's root that no build of it reads.
 ///
@@ -96,7 +97,7 @@ impl Project {
         let project: Self = ron::from_str(text).map_err(|error| {
             let at = error.span.end;
             let message = format!("{}:{}: {}", at.line, at.col, error.code);
-            Failure::new("project.bad", message)
+            Failure::new(codes::PROJECT_BAD, message)
         })?;
         project.check()?;
         Ok(project)
@@ -110,7 +111,7 @@ impl Project {
         let path = dir.join(Self::FILE);
         let text = fs::read_to_string(&path).map_err(|error| {
             let message = format!("can't read the project {}: {error}", path.display());
-            Failure::new("project.read", message)
+            Failure::new(codes::PROJECT_READ, message)
         })?;
         Self::parse(&text).map_err(|failure| {
             let message = format!("{}: {}", path.display(), failure.message);
@@ -139,7 +140,7 @@ impl Project {
     ///
     /// Fails with `project.bad`, naming the field.
     pub fn check(&self) -> Result<(), Failure> {
-        let bad = |message: String| Err(Failure::new("project.bad", message));
+        let bad = |message: String| Err(Failure::new(codes::PROJECT_BAD, message));
         let strings = [("game", &self.game), ("assets", &self.assets)].into_iter();
         let identifier = self.identifier.iter();
         let strings = strings.chain(identifier.map(|identifier| ("identifier", identifier)));
@@ -327,7 +328,7 @@ fn relative(field: &str, path: &str) -> Result<(), Failure> {
         "`{field}` holds `{path}`, which isn't a path inside the project's directory: its parts \
          named, neither `.` nor `..`, with `/` between them"
     );
-    Err(Failure::new("project.bad", message))
+    Err(Failure::new(codes::PROJECT_BAD, message))
 }
 
 /// Whether `path` is inside a directory, relative to it.
@@ -567,7 +568,7 @@ mod tests {
         let missing = SHARDS.replace("    start: \"scenes/arena.ron\",\n", "");
         for (text, field) in [(unknown, "name"), (missing, "start")] {
             let failure = refused(&text);
-            assert_eq!(failure.code, "project.bad");
+            assert_eq!(failure.code, codes::PROJECT_BAD.as_str());
             assert!(failure.message.contains(field), "{failure:?}");
         }
         type Change = fn(&mut Project);
@@ -653,7 +654,7 @@ mod tests {
         for (change, field) in cases {
             let project = changed(change);
             for failure in [project.check().expect_err(field), refused(&project.text())] {
-                assert_eq!(failure.code, "project.bad", "{project:?}");
+                assert_eq!(failure.code, codes::PROJECT_BAD.as_str(), "{project:?}");
                 assert!(failure.message.contains(field), "{project:?}: {failure:?}");
             }
         }
@@ -671,7 +672,7 @@ mod tests {
             ("\"scenes\",", r#""scenes\\levels","#, "scenes"),
         ] {
             let failure = refused(&SHARDS.replace(from, to));
-            assert_eq!(failure.code, "project.bad");
+            assert_eq!(failure.code, codes::PROJECT_BAD.as_str());
             assert!(failure.message.contains(field), "{failure:?}");
         }
         let syntax = refused("(\n    game: shards,\n)\n");
@@ -750,7 +751,7 @@ mod tests {
         let missing = Project::read(&stray.join("none"))
             .err()
             .map(|failure| failure.code);
-        assert_eq!(missing.as_deref(), Some("project.read"));
+        assert_eq!(missing.as_deref(), Some(codes::PROJECT_READ.as_str()));
         fs::remove_dir_all(&root).unwrap();
     }
 }

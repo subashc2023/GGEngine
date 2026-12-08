@@ -9,6 +9,7 @@ use ash::vk;
 use gg_core::{Error, Result};
 
 use crate::buffer::Buffer;
+use crate::codes;
 use crate::device::Retired;
 use crate::frame::graph::Hazard;
 use crate::vma::{Allocation, Memory};
@@ -265,7 +266,7 @@ pub(crate) fn check_size(
              {most_width}x{most_height} pixels"
         )
     };
-    Err(Error::new("gpu.image_too_large", message))
+    Err(Error::new(codes::GPU_IMAGE_TOO_LARGE, message))
 }
 
 /// The largest one-layer 2D image made for `usage` on a device of `limits`, in pixels across and

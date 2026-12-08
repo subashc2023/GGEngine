@@ -761,7 +761,11 @@ fn the_games_assets_are_listed_a_page_at_a_time_every_second() {
     let rock = asset("rock.png", "55bcfa88ac30e5a5", None);
     ends.answer.send(page(vec![rock])).expect("sent");
     assert_eq!(asked(&mut game), [json!({"skip": 1, "take": 10_000})]);
-    let moss = asset("textures/moss.png", "", Some("asset.bad_meta"));
+    let moss = asset(
+        "textures/moss.png",
+        "",
+        Some(gg_api::codes::ASSET_BAD_META.as_str()),
+    );
     ends.answer.send(page(vec![moss])).expect("sent");
     assert!(asked(&mut game).is_empty(), "until a second on");
     let problems = game.assets.as_ref().expect("a panel").problems();
@@ -773,7 +777,10 @@ fn the_games_assets_are_listed_a_page_at_a_time_every_second() {
     let at = &mut game.listing.at;
     *at = at.and_then(|at| at.checked_sub(listing::ASSETS_EVERY));
     assert_eq!(asked(&mut game).len(), 1, "a second on");
-    let refused = Err(Failure::new("api.unknown_method", "no `assets`"));
+    let refused = Err(Failure::new(
+        gg_api::codes::API_UNKNOWN_METHOD,
+        "no `assets`",
+    ));
     ends.answer
         .send(("assets".to_owned(), refused))
         .expect("sent");
@@ -845,7 +852,10 @@ fn a_refusal_for_unsaved_edits_prompts_and_dont_save_discards_them() {
         discard,
     };
     assert_eq!(scenes(&ends), [open(false)]);
-    let unsaved = Failure::new("scene.unsaved", "the open scene has unsaved edits");
+    let unsaved = Failure::new(
+        gg_api::codes::SCENE_UNSAVED,
+        "the open scene has unsaved edits",
+    );
     ends.answer
         .send(("scene".to_owned(), Err(unsaved)))
         .expect("sent");
@@ -2282,7 +2292,10 @@ fn the_images_are_asked_for_as_the_list_opens_and_listed() {
         .expect("sent");
     game.update(&mut cx, Duration::ZERO);
     assert_eq!(game.view.toolbar.images, [depth]);
-    let refused = Failure::new("api.unknown_method", "there's no method `images`");
+    let refused = Failure::new(
+        gg_api::codes::API_UNKNOWN_METHOD,
+        "there's no method `images`",
+    );
     ends.answer
         .send(("images".to_owned(), Err(refused)))
         .expect("sent");

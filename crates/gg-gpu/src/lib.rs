@@ -14,6 +14,8 @@ mod accel;
 mod bindless;
 mod buffer;
 mod capture;
+/// The codes of gg-gpu's errors and log events.
+pub mod codes;
 mod color_space;
 mod device;
 mod frame;
@@ -111,12 +113,12 @@ const DEPTH_RANGE: vk::ImageSubresourceRange = vk::ImageSubresourceRange {
 /// have codes of their own.
 fn vk_error(call: &str, subject: impl fmt::Display, result: vk::Result) -> Error {
     let code = match result {
-        vk::Result::ERROR_DEVICE_LOST => "gpu.device_lost",
+        vk::Result::ERROR_DEVICE_LOST => codes::GPU_DEVICE_LOST,
         vk::Result::ERROR_OUT_OF_HOST_MEMORY | vk::Result::ERROR_OUT_OF_DEVICE_MEMORY => {
-            "gpu.out_of_memory"
+            codes::GPU_OUT_OF_MEMORY
         }
-        vk::Result::ERROR_SURFACE_LOST_KHR => "gpu.surface_lost",
-        _ => "gpu.vulkan",
+        vk::Result::ERROR_SURFACE_LOST_KHR => codes::GPU_SURFACE_LOST,
+        _ => codes::GPU_VULKAN,
     };
     // The message gives the result only by its name, not also as the error's source. ash 0.38
     // describes only Vulkan 1.0's results and ERROR_UNKNOWN, and names the rest. As a source, the

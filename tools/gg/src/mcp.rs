@@ -17,6 +17,7 @@ use gg_api::{Failure, LogEvents};
 use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 
+use crate::codes;
 use crate::game::{self, Pick};
 use crate::{pixel, runs};
 
@@ -107,7 +108,8 @@ checking what it did: it answers rustc's errors and the game's warnings.
 ///
 /// Fails with `gg.io` if stdin or stdout breaks.
 pub(crate) fn serve(mut pick: Pick) -> Result<(), Failure> {
-    let io = |error: io::Error| Failure::new("gg.io", format!("stdin or stdout broke: {error}"));
+    let io =
+        |error: io::Error| Failure::new(codes::GG_IO, format!("stdin or stdout broke: {error}"));
     let written = |answer: &Value| {
         let mut out = io::stdout().lock();
         writeln!(out, "{answer}").and_then(|()| out.flush())
@@ -1418,7 +1420,7 @@ fn help(arguments: &Map<String, Value>) -> Result<String, Failure> {
             .map(|listed| format!("`{}`", listed.name))
             .collect();
         let message = format!("`tool` names a tool: one of {}", known.join(", "));
-        return Err(Failure::new("gg.args", message));
+        return Err(Failure::new(codes::GG_ARGS, message));
     }
     let mut text = crate::section(&tool.replace('_', "-"))?;
     if VIEW_MODE_TOOLS.contains(&tool) {
@@ -1472,7 +1474,7 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
                     .and_then(|most| usize::try_from(most).ok())
                     .ok_or_else(|| {
                         let message = format!("`children` is a whole number, not {given}");
-                        Failure::new("gg.args", message)
+                        Failure::new(codes::GG_ARGS, message)
                     })?,
             };
             let answer = game::call(pick, name, Value::Object(arguments))?;
@@ -1517,7 +1519,7 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
                 None | Some(Value::Null) => (Vec::new(), false),
                 Some(Value::Array(given)) if given.is_empty() => {
                     let message = "`view_mode` is a name, or an array of at least one";
-                    return Err(Failure::new("gg.args", message));
+                    return Err(Failure::new(codes::GG_ARGS, message));
                 }
                 Some(Value::Array(given)) => (view_modes_of(&given)?, true),
                 Some(given) => (view_modes_of(&[given])?, false),
@@ -1526,7 +1528,7 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
             captured_as(&taken, listed, inline)
         }
         "pixel" => {
-            let bad = |message: String| Failure::new("gg.args", message);
+            let bad = |message: String| Failure::new(codes::GG_ARGS, message);
             let at = arguments.get("at").and_then(Value::as_array);
             let at = match at.map(|at| at.iter().map(Value::as_f64).collect::<Vec<_>>()) {
                 Some(at) => match at[..] {
@@ -1552,7 +1554,7 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
                     .ok_or_else(|| {
                         let message =
                             format!("`timeout_s` is a whole number of seconds, not {given}");
-                        Failure::new("gg.args", message)
+                        Failure::new(codes::GG_ARGS, message)
                     })?,
             };
             let timeout = Duration::from_secs(timeout);
@@ -1565,7 +1567,7 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
                         Some(Value::Bool(on)) => Ok(*on),
                         Some(given) => {
                             let message = format!("`{name}` is true or false, not {given}");
-                            Err(Failure::new("gg.args", message))
+                            Err(Failure::new(codes::GG_ARGS, message))
                         }
                     };
                     runs::rebuild(pick, timeout, switch("fresh")?, switch("discard")?)?
@@ -1580,13 +1582,13 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
                 let message = format!(
                     "`level` is `error`, `warn`, `info`, `debug` or `trace`, not `{level}`"
                 );
-                return Err(Failure::new("gg.args", message));
+                return Err(Failure::new(codes::GG_ARGS, message));
             }
             let number = |name: &str| match arguments.get(name) {
                 None | Some(Value::Null) => Ok(None),
                 Some(given) => given.as_u64().map(Some).ok_or_else(|| {
                     let message = format!("`{name}` is a whole number, not {given}");
-                    Failure::new("gg.args", message)
+                    Failure::new(codes::GG_ARGS, message)
                 }),
             };
             let last = number("last")?.unwrap_or(crate::MOST_LOG_LINES as u64);
@@ -1594,7 +1596,7 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
                 // A cursor numbers one run's events, and a restart starts the numbers again.
                 (Some(_), None) => {
                     let message = "takes `from` with the `run` of the answer it came from";
-                    return Err(Failure::new("gg.args", message));
+                    return Err(Failure::new(codes::GG_ARGS, message));
                 }
                 (Some(from), run) => json!({"level": level, "from": from, "run": run}),
                 (None, _) => json!({"level": level, "last": last}),
@@ -1605,7 +1607,7 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
                 Some(Value::String(code)) => params["code"] = json!(code),
                 Some(given) => {
                     let message = format!("`code` is a code's start, as `script.`, not {given}");
-                    return Err(Failure::new("gg.args", message));
+                    return Err(Failure::new(codes::GG_ARGS, message));
                 }
             }
             let read: LogEvents = game::connect(pick)?.call_as("logs", params)?;
@@ -1619,7 +1621,7 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
             )))
         }
         other => Err(Failure::new(
-            "gg.args",
+            codes::GG_ARGS,
             format!("there's no tool `{other}`"),
         )),
     }
@@ -1652,7 +1654,7 @@ fn inline_of(arguments: &mut Map<String, Value>, default: bool) -> Result<bool, 
         Some(Value::Bool(inline)) => Ok(inline),
         Some(given) => {
             let message = format!("`inline` is true or false, not {given}");
-            Err(Failure::new("gg.args", message))
+            Err(Failure::new(codes::GG_ARGS, message))
         }
     }
 }
@@ -1684,7 +1686,10 @@ fn captured_as(taken: &[Box<RawValue>], listed: bool, inline: bool) -> Result<Ra
             .and_then(Value::as_str)
             .unwrap_or_default();
         pngs.push(fs::read(path).map_err(|error| {
-            Failure::new("gg.io", format!("can't read the capture {path}: {error}"))
+            Failure::new(
+                codes::GG_IO,
+                format!("can't read the capture {path}: {error}"),
+            )
         })?);
     }
     Ok(Ran::Image(answer, pngs))
@@ -1753,14 +1758,17 @@ mod tests {
             };
             run(pick, tool, arguments).err().map(|failure| failure.code)
         };
-        let ungranted = Some("api.ungranted".to_owned());
+        let ungranted = Some(gg_api::codes::API_UNGRANTED.as_str().to_owned());
         let tools = ["art", "rebuild", "hold", "release"];
-        let codes = tools.map(|tool| code(&granted(&["read", "view", "play"]), tool));
-        assert_eq!(codes, [(); 4].map(|()| ungranted.clone()), "{tools:?}");
+        let seen = tools.map(|tool| code(&granted(&["read", "view", "play"]), tool));
+        assert_eq!(seen, [(); 4].map(|()| ungranted.clone()), "{tools:?}");
         // `art` runs Python as the user, which could do all the rest.
         assert_eq!(code(&granted(&["patch", "files"]), "art"), ungranted);
         // Without a grant, `art` reads its arguments: `run` takes `file` or `code`.
-        assert_eq!(code(&pick(), "art"), Some("gg.args".to_owned()));
+        assert_eq!(
+            code(&pick(), "art"),
+            Some(codes::GG_ARGS.as_str().to_owned())
+        );
     }
 
     #[test]
@@ -1782,7 +1790,7 @@ mod tests {
         let gone = captured_as(&taken, true, true)
             .err()
             .map(|failure| failure.code);
-        assert_eq!(gone.as_deref(), Some("gg.io"));
+        assert_eq!(gone.as_deref(), Some(codes::GG_IO.as_str()));
     }
 
     #[test]
@@ -2216,7 +2224,9 @@ mod tests {
         let Ok(Ran::Json(wait)) = asked(json!("wait")) else {
             panic!("wait's help");
         };
-        assert!(wait.starts_with("Usage: gg wait") && wait.contains("gg.build_failed"));
+        assert!(
+            wait.starts_with("Usage: gg wait") && wait.contains(codes::GG_BUILD_FAILED.as_str())
+        );
         let Ok(Ran::Json(prefab)) = asked(json!("save_prefab")) else {
             panic!("save_prefab's help");
         };
@@ -2228,7 +2238,7 @@ mod tests {
         assert!(!wait.contains(VIEW_MODE));
         for refused in [json!("nope"), json!("help"), json!(3)] {
             let code = asked(refused).err().map(|failure| failure.code);
-            assert_eq!(code.as_deref(), Some("gg.args"));
+            assert_eq!(code.as_deref(), Some(codes::GG_ARGS.as_str()));
         }
     }
 
@@ -2280,7 +2290,7 @@ mod tests {
             assert_eq!(answer["result"]["isError"], true, "{arguments}");
             let text = answer["result"]["content"][0]["text"].as_str();
             assert!(
-                text.is_some_and(|text| text.contains("gg.args")),
+                text.is_some_and(|text| text.contains(codes::GG_ARGS.as_str())),
                 "{arguments}"
             );
         }
@@ -2438,7 +2448,10 @@ mod tests {
             let text = answer["result"]["content"][0]["text"]
                 .as_str()
                 .expect("text");
-            assert!(text.contains("gg.args"), "{arguments}: {text}");
+            assert!(
+                text.contains(codes::GG_ARGS.as_str()),
+                "{arguments}: {text}"
+            );
         }
         let call = r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"nope"}}"#;
         let answer = super::answer(&mut pick(), call).expect("answered");

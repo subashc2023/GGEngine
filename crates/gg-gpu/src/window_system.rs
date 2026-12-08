@@ -12,6 +12,7 @@ use ash::{ext, khr, vk};
 use gg_core::{Error, Result};
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 
+use crate::codes;
 use crate::{Instance, vk_failed};
 
 /// A Vulkan surface, and what has to live as long as it.
@@ -72,7 +73,7 @@ pub(crate) unsafe fn create_surface(
     let subject = format_args!("surface \"{name} surface\"");
     let missing = |what: &str| {
         Error::new(
-            "gpu.window",
+            codes::GPU_WINDOW,
             format!("the window's handles have no {what}, which {subject} needs"),
         )
     };
@@ -84,7 +85,7 @@ pub(crate) unsafe fn create_surface(
             "can't make {subject}: no GPU driver offers {extension}, which windows of this window \
              system need; install a GPU driver that presents to them"
         );
-        return Err(Error::new("gpu.window_system", message));
+        return Err(Error::new(codes::GPU_WINDOW_SYSTEM, message));
     }
     let raw = match (display, window) {
         (RawDisplayHandle::Windows(_), RawWindowHandle::Win32(window)) => {
@@ -141,7 +142,7 @@ pub(crate) unsafe fn create_surface(
         (RawDisplayHandle::AppKit(_), RawWindowHandle::AppKit(window)) => {
             let main = objc2::MainThreadMarker::new().ok_or_else(|| {
                 Error::new(
-                    "gpu.window",
+                    codes::GPU_WINDOW,
                     format!("{subject} can only be made on the main thread, where AppKit is used"),
                 )
             })?;
@@ -174,7 +175,7 @@ pub(crate) unsafe fn create_surface(
 
 fn unsupported(handles: fmt::Arguments<'_>) -> Error {
     Error::new(
-        "gpu.window_system",
+        codes::GPU_WINDOW_SYSTEM,
         format!(
             "can't present to {handles}: the engine presents to windows of Win32, Xlib, XCB, \
              Wayland and, on macOS, AppKit"
@@ -222,7 +223,7 @@ mod tests {
             (WebDisplayHandle::new().into(), "Web"),
         ] {
             let error = extension(display).expect_err("the engine doesn't run on it");
-            assert_eq!(error.code(), "gpu.window_system");
+            assert_eq!(error.code(), codes::GPU_WINDOW_SYSTEM);
             assert!(error.to_string().contains(name), "{error}");
         }
     }

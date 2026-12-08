@@ -7,6 +7,8 @@ use std::thread::{self, JoinHandle};
 use gg_core::{Error, Result};
 use gg_gpu::{Instance, InstanceDesc};
 
+use crate::codes;
+
 /// Vulkan's loader, drivers and instance, which a thread loads for a [`Renderer`] to start on.
 ///
 /// Loading the drivers takes most of a renderer's start: 90 to 150 ms on an M5 Max. It needs no
@@ -35,8 +37,11 @@ impl Vulkan {
                 })
             })
             .map_err(|error| {
-                Error::new("renderer.threads", "can't start a thread to load Vulkan")
-                    .with_source(error)
+                Error::new(
+                    codes::RENDERER_THREADS,
+                    "can't start a thread to load Vulkan",
+                )
+                .with_source(error)
             });
         Self(Some(loading))
     }

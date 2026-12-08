@@ -6,12 +6,14 @@
 use std::sync::Arc;
 
 use gg_core::math;
+use gg_diag::Code;
 
 use crate::ast::{
     Assign, Block, BlockKind, Bound, Component, Datum, DatumValue, File, Flag, For, Format, If,
     Item, Node, Op, Operand, OperandWhat, Param, Part, Said, Sample, Style, StyleBody, Unit, What,
     Word,
 };
+use crate::codes;
 use crate::diag::{Diags, Span, Text, brief};
 use crate::elsewhere;
 use crate::lex::{self, Lexeme, Tok};
@@ -48,7 +50,7 @@ pub(crate) fn parse(source: Text, diags: &mut Diags) -> File {
         let message = "this is the old UI format, RON. A `.ui` file is written in the engine's \
                        own language now, such as `button play \"PLAY\"`; gg-ui's docs hold all \
                        of it (`cargo doc -p gg-ui --open`)";
-        diags.add(&source, open.span, "ui.old_format", message);
+        diags.add(&source, open.span, codes::UI_OLD_FORMAT, message);
         return file;
     }
     let mut parser = Parser::new(&source, lexemes, diags);
@@ -81,7 +83,7 @@ pub(crate) fn parse_theme(source: &Text, diags: &mut Diags) -> Vec<Assign> {
                      and components go in a `.ui` file",
                     parser.here()
                 );
-                parser.refuse("ui.syntax", message);
+                parser.refuse(codes::UI_SYNTAX, message);
                 parser.bump();
                 parser.recover();
             }
@@ -93,7 +95,7 @@ fn too_big(source: &Text, diags: &mut Diags) -> bool {
     let big = source.text.len() > MOST_BYTES;
     if big {
         let message = "the file is over 1 MiB: split it, and bring the parts in with `use`";
-        diags.add(source, Span::default(), "ui.too_big", message);
+        diags.add(source, Span::default(), codes::UI_TOO_BIG, message);
     }
     big
 }
@@ -193,11 +195,11 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn refuse(&mut self, code: &'static str, message: impl Into<String>) {
+    fn refuse(&mut self, code: Code, message: impl Into<String>) {
         self.refuse_at(self.span(), code, message);
     }
 
-    fn refuse_at(&mut self, span: Span, code: &'static str, message: impl Into<String>) {
+    fn refuse_at(&mut self, span: Span, code: Code, message: impl Into<String>) {
         self.diags.add(self.source, span, code, message);
     }
 
@@ -245,7 +247,7 @@ impl<'a> Parser<'a> {
             Tok::Line | Tok::Semi | Tok::CloseBrace | Tok::End => {}
             Tok::Comma => {
                 self.refuse(
-                    "ui.syntax",
+                    codes::UI_SYNTAX,
                     "a statement ends at a new line or `;`, not `,`",
                 );
                 self.bump();
@@ -253,11 +255,11 @@ impl<'a> Parser<'a> {
             Tok::Word | Tok::Spread if closed => {}
             Tok::Word => {
                 let message = format!("a new line or `;` goes before {}", self.here());
-                self.refuse("ui.syntax", message);
+                self.refuse(codes::UI_SYNTAX, message);
             }
             _ => {
                 let message = format!("a new line or `;` goes here, not {}", self.here());
-                self.refuse("ui.syntax", message);
+                self.refuse(codes::UI_SYNTAX, message);
                 self.recover();
             }
         }
@@ -271,7 +273,7 @@ impl<'a> Parser<'a> {
         if self.depth == MOST_DEPTH {
             let message =
                 format!("braces nest {MOST_DEPTH} deep at most: move what's here into a component");
-            self.refuse("ui.too_big", message);
+            self.refuse(codes::UI_TOO_BIG, message);
             self.skip_block();
             return;
         }
@@ -285,7 +287,7 @@ impl<'a> Parser<'a> {
         } else if !self.unclosed {
             self.unclosed = true;
             let open = self.suspect.unwrap_or(open);
-            self.refuse_at(open, "ui.syntax", "this `{` isn't closed by a `}`");
+            self.refuse_at(open, codes::UI_SYNTAX, "this `{` isn't closed by a `}`");
         }
     }
 
@@ -313,7 +315,7 @@ impl<'a> Parser<'a> {
             self.block(parse);
         } else {
             let message = format!("a `{{` goes here, after {after}, not {}", self.here());
-            self.refuse("ui.syntax", message);
+            self.refuse(codes::UI_SYNTAX, message);
             self.recover();
         }
         opens
@@ -328,7 +330,7 @@ impl<'a> Parser<'a> {
         let found = ahead > 0 && self.peek(ahead).tok == Tok::OpenBrace;
         if found {
             self.at += ahead;
-            self.refuse("ui.syntax", "a `{` goes on the line of what it opens");
+            self.refuse(codes::UI_SYNTAX, "a `{` goes on the line of what it opens");
         }
         found
     }
@@ -342,7 +344,7 @@ impl<'a> Parser<'a> {
         let start = |c: char| c.is_ascii_alphabetic() || c == '_';
         if text.len() > MOST_NAME {
             let message = format!("{what} is named by at most {MOST_NAME} bytes");
-            self.refuse_at(lexeme.span, "ui.bad_name", message);
+            self.refuse_at(lexeme.span, codes::UI_BAD_NAME, message);
         } else if !text.starts_with(start) || !text.chars().all(plain) || text.ends_with('.') {
             let dotted = if dots { ", `-` and `.`" } else { " and `-`" };
             let message = format!(
@@ -350,7 +352,7 @@ impl<'a> Parser<'a> {
                  digits, `_`{dotted}",
                 brief(text)
             );
-            self.refuse_at(lexeme.span, "ui.bad_name", message);
+            self.refuse_at(lexeme.span, codes::UI_BAD_NAME, message);
         }
         Word {
             text: text.into(),
@@ -367,7 +369,7 @@ impl<'a> Parser<'a> {
                 Tok::End => return,
                 Tok::CloseBrace if holder != Holder::File => return,
                 Tok::CloseBrace => {
-                    self.refuse("ui.syntax", "this `}` closes nothing");
+                    self.refuse(codes::UI_SYNTAX, "this `}` closes nothing");
                     self.bump();
                     continue;
                 }
@@ -380,7 +382,7 @@ impl<'a> Parser<'a> {
                             "`{}` goes on a node: these braces hold only nodes",
                             brief(self.slice(name))
                         );
-                        self.refuse_at(name, "ui.syntax", message);
+                        self.refuse_at(name, codes::UI_SYNTAX, message);
                     } else {
                         body.props.push(assign);
                     }
@@ -398,7 +400,7 @@ impl<'a> Parser<'a> {
                         (Some(file), true) => self.top(word, file),
                         (None, true) => {
                             let message = format!("`{word}` goes outside every node");
-                            self.refuse("ui.syntax", message);
+                            self.refuse(codes::UI_SYNTAX, message);
                             self.recover();
                         }
                         (_, false) => self.item(holder, body),
@@ -415,7 +417,7 @@ impl<'a> Parser<'a> {
                             self.here()
                         ),
                     };
-                    self.refuse("ui.syntax", message);
+                    self.refuse(codes::UI_SYNTAX, message);
                     self.bump();
                     self.recover();
                 }
@@ -429,7 +431,7 @@ impl<'a> Parser<'a> {
         if self.tok() != Tok::Word || !self.joined() {
             self.refuse_at(
                 start,
-                "ui.syntax",
+                codes::UI_SYNTAX,
                 "`..` is followed by a `for`'s item, such as `..row`",
             );
             self.recover();
@@ -440,7 +442,7 @@ impl<'a> Parser<'a> {
             body.spreads.push(item);
         } else {
             let message = "`..` passes an item's fields to a component, so it goes in one's braces";
-            self.refuse_at(start.to(item.span), "ui.syntax", message);
+            self.refuse_at(start.to(item.span), codes::UI_SYNTAX, message);
         }
     }
 
@@ -457,7 +459,7 @@ impl<'a> Parser<'a> {
                         Said::Text(text) => path.push_str(text),
                         Said::Read(..) => {
                             let message = "a `use` names its file outright, with no braces";
-                            self.refuse_at(span, "ui.syntax", message);
+                            self.refuse_at(span, codes::UI_SYNTAX, message);
                             return;
                         }
                     }
@@ -495,7 +497,7 @@ impl<'a> Parser<'a> {
                     } else if self.is_word("empty") && self.peek(1).tok == Tok::OpenBrace {
                         let message =
                             "a list's items are in brackets: `slots: empty [ { key: 1 } ]`";
-                        self.refuse("ui.syntax", message);
+                        self.refuse(codes::UI_SYNTAX, message);
                         self.recover();
                         continue;
                     }
@@ -511,7 +513,7 @@ impl<'a> Parser<'a> {
                         "`data` holds names with their defaults, such as `gold: 0`, not {}",
                         self.here()
                     );
-                    self.refuse("ui.syntax", message);
+                    self.refuse(codes::UI_SYNTAX, message);
                     self.bump();
                     self.recover();
                 }
@@ -540,7 +542,7 @@ impl<'a> Parser<'a> {
                     samples.push(Sample { span, fields });
                 }
                 Tok::End | Tok::CloseBrace => {
-                    self.refuse_at(open, "ui.syntax", "this `[` isn't closed by a `]`");
+                    self.refuse_at(open, codes::UI_SYNTAX, "this `[` isn't closed by a `]`");
                     return samples;
                 }
                 _ => {
@@ -548,7 +550,7 @@ impl<'a> Parser<'a> {
                         "a list holds items, such as `{{ key: 1, count: 3 }}`, not {}",
                         self.here()
                     );
-                    self.refuse("ui.syntax", message);
+                    self.refuse(codes::UI_SYNTAX, message);
                     while !matches!(
                         self.tok(),
                         Tok::OpenBrace
@@ -584,7 +586,7 @@ impl<'a> Parser<'a> {
                         "an item holds fields, such as `count: 3`, not {}",
                         self.here()
                     );
-                    self.refuse("ui.syntax", message);
+                    self.refuse(codes::UI_SYNTAX, message);
                     self.bump();
                     self.recover();
                 }
@@ -598,7 +600,7 @@ impl<'a> Parser<'a> {
         if self.eat(Tok::Colon) {
             if self.tok() != Tok::Word {
                 let message = format!("a style's name goes here, after `:`, not {}", self.here());
-                self.refuse("ui.syntax", message);
+                self.refuse(codes::UI_SYNTAX, message);
                 self.recover();
                 return None;
             }
@@ -609,7 +611,7 @@ impl<'a> Parser<'a> {
                 brief(&name.text),
                 brief(self.slice(self.peek(1).span))
             );
-            self.refuse("ui.syntax", message);
+            self.refuse(codes::UI_SYNTAX, message);
             self.bump();
             parent = Some(self.name("a style", true));
         }
@@ -636,7 +638,7 @@ impl<'a> Parser<'a> {
                     let colon = Some(self.peek(1)).filter(|next| next.tok == Tok::Colon);
                     if let Some(colon) = colon {
                         let message = format!("a block has no `:`: `{} {{ … }}`", brief(word));
-                        self.refuse_at(colon.span, "ui.syntax", message);
+                        self.refuse_at(colon.span, codes::UI_SYNTAX, message);
                     }
                     let next = self.peek(1 + usize::from(colon.is_some())).tok;
                     let kind = match word {
@@ -665,7 +667,7 @@ impl<'a> Parser<'a> {
                                 brief(word)
                             ),
                         };
-                        self.refuse("ui.syntax", message);
+                        self.refuse(codes::UI_SYNTAX, message);
                         self.bump();
                         self.recover();
                     } else {
@@ -674,7 +676,7 @@ impl<'a> Parser<'a> {
                                 "a block holds only properties: `{}` goes beside it, in the style",
                                 brief(word)
                             );
-                            self.refuse("ui.syntax", message);
+                            self.refuse(codes::UI_SYNTAX, message);
                         }
                         if named {
                             self.bump();
@@ -691,7 +693,7 @@ impl<'a> Parser<'a> {
                                 brief(&name.text),
                                 brief(state)
                             );
-                            self.refuse("ui.syntax", message);
+                            self.refuse(codes::UI_SYNTAX, message);
                             self.recover();
                             continue;
                         }
@@ -710,7 +712,7 @@ impl<'a> Parser<'a> {
                          `focus {{ … }}`, not {}",
                         self.here()
                     );
-                    self.refuse("ui.syntax", message);
+                    self.refuse(codes::UI_SYNTAX, message);
                     self.bump();
                     self.recover();
                 }
@@ -739,7 +741,7 @@ impl<'a> Parser<'a> {
                 "a component's name starts with a capital, which tells it from a kind, unlike `{}`",
                 brief(&name.text)
             );
-            self.refuse_at(name.span, "ui.bad_name", message);
+            self.refuse_at(name.span, codes::UI_BAD_NAME, message);
         }
         let mut params = Vec::new();
         if self.eat(Tok::OpenParen) {
@@ -751,7 +753,7 @@ impl<'a> Parser<'a> {
                 "parentheses go here, with or without parameters: `component {}() {{ … }}`",
                 brief(&name.text)
             );
-            self.refuse("ui.syntax", message);
+            self.refuse(codes::UI_SYNTAX, message);
         }
         let mut body = Body::default();
         self.must_block("the component's parameters", |parser| {
@@ -778,7 +780,7 @@ impl<'a> Parser<'a> {
                     let mut default = Vec::new();
                     if self.tok() == Tok::Colon {
                         let message = "a parameter's default follows `=`: `text = \"\"`";
-                        self.refuse("ui.syntax", message);
+                        self.refuse(codes::UI_SYNTAX, message);
                         self.bump();
                         default = self.value(false).unwrap_or_default();
                     } else if self.eat(Tok::Equals) {
@@ -789,14 +791,14 @@ impl<'a> Parser<'a> {
                     if self.tok() != Tok::CloseParen && !self.eat(Tok::Comma) {
                         let message =
                             format!("a `,` or `)` goes after a parameter, not {}", self.here());
-                        self.refuse("ui.syntax", message);
+                        self.refuse(codes::UI_SYNTAX, message);
                         self.recover();
                         return false;
                     }
                 }
                 _ => {
                     let message = format!("a parameter's name goes here, not {}", self.here());
-                    self.refuse("ui.syntax", message);
+                    self.refuse(codes::UI_SYNTAX, message);
                     self.recover();
                     return false;
                 }
@@ -817,7 +819,7 @@ impl<'a> Parser<'a> {
             }
             "else" => {
                 let message = "this `else` follows no `if`: it goes after the `}` of one";
-                self.refuse("ui.syntax", message);
+                self.refuse(codes::UI_SYNTAX, message);
                 self.bump();
                 self.recover();
             }
@@ -838,7 +840,7 @@ impl<'a> Parser<'a> {
                 "a flag has a test: `flag {}: {{health < 0.25}}`",
                 brief(&name.text)
             );
-            self.refuse_at(name.span, "ui.syntax", message);
+            self.refuse_at(name.span, codes::UI_SYNTAX, message);
             self.recover();
             return;
         }
@@ -849,7 +851,7 @@ impl<'a> Parser<'a> {
             body.flags.push(Flag { name, value });
         } else {
             let message = "a flag goes in a node's braces: it's a state of that node";
-            self.refuse_at(start.to(name.span), "ui.syntax", message);
+            self.refuse_at(start.to(name.span), codes::UI_SYNTAX, message);
         }
     }
 
@@ -862,7 +864,7 @@ impl<'a> Parser<'a> {
                 true => "a `for` names its list without braces: `for slot in slots { … }`",
                 false => "a `for` is written `for slot in slots { … }`",
             };
-            self.refuse("ui.syntax", message);
+            self.refuse(codes::UI_SYNTAX, message);
             if braced {
                 self.bump();
                 self.skip_block();
@@ -891,7 +893,7 @@ impl<'a> Parser<'a> {
         let test = self.bound();
         if braced {
             let message = "an `if` takes its test without braces: `if shape == \"toggle\" { … }`";
-            self.refuse_at(start, "ui.syntax", message);
+            self.refuse_at(start, codes::UI_SYNTAX, message);
             self.close_bound();
         }
         let Some((bound, span)) = test else {
@@ -916,7 +918,7 @@ impl<'a> Parser<'a> {
                 });
             } else if self.depth == MOST_DEPTH {
                 let message = format!("`else if`s nest {MOST_DEPTH} deep at most");
-                self.refuse("ui.too_big", message);
+                self.refuse(codes::UI_TOO_BIG, message);
                 self.recover();
             } else {
                 self.depth += 1;
@@ -955,7 +957,7 @@ impl<'a> Parser<'a> {
                 word => elsewhere::statement(word).unwrap_or_default(),
             };
             if !keyword.is_empty() {
-                self.refuse_at(kind.span, "ui.syntax", keyword);
+                self.refuse_at(kind.span, codes::UI_SYNTAX, keyword);
                 self.recover();
                 return None;
             }
@@ -970,14 +972,14 @@ impl<'a> Parser<'a> {
                     "`{word}` goes in a style, not on a node: `style card {{ {whole} {{ … }} }}`, \
                      and `style: card` on it"
                 );
-                self.refuse_at(kind.span, "ui.bad_property", message);
+                self.refuse_at(kind.span, codes::UI_BAD_PROPERTY, message);
                 self.recover();
                 return None;
             }
             if !opens && known(word) {
                 let value = if FLAGS.contains(&word) { "true" } else { "…" };
                 let message = format!("a property has a `:` after its name: `{word}: {value}`");
-                self.refuse_at(kind.span, "ui.syntax", message);
+                self.refuse_at(kind.span, codes::UI_SYNTAX, message);
                 self.recover();
                 return None;
             }
@@ -990,14 +992,14 @@ impl<'a> Parser<'a> {
                     brief(word),
                     brief(self.slice(self.span()))
                 );
-                self.refuse("ui.syntax", message);
+                self.refuse(codes::UI_SYNTAX, message);
                 self.recover();
                 return None;
             }
             name = Some(self.name("a node", false));
         }
         if let Some(message) = self.unsaid(word, name.as_ref()) {
-            self.refuse("ui.syntax", message);
+            self.refuse(codes::UI_SYNTAX, message);
             self.recover();
             return None;
         }
@@ -1012,7 +1014,7 @@ impl<'a> Parser<'a> {
                     self.here(),
                     brief(word)
                 );
-                self.refuse("ui.bad_name", message);
+                self.refuse(codes::UI_BAD_NAME, message);
                 self.bump();
             }
         }
@@ -1132,7 +1134,7 @@ impl<'a> Parser<'a> {
             let opens = self.tok() == Tok::OpenBrace;
             if opens && theme {
                 let message = "a theme reads no data: its values are the same for every UI";
-                self.refuse("ui.bad_value", message);
+                self.refuse(codes::UI_BAD_VALUE, message);
                 self.recover();
                 return None;
             }
@@ -1146,7 +1148,7 @@ impl<'a> Parser<'a> {
         }
         if parts.is_empty() {
             let message = format!("a value goes here, not {}", self.here());
-            self.refuse("ui.syntax", message);
+            self.refuse(codes::UI_SYNTAX, message);
             return None;
         }
         Some(parts)
@@ -1166,7 +1168,7 @@ impl<'a> Parser<'a> {
                 }
                 if percent && unit == Unit::Em {
                     let message = "a number is in ems or percent, not both";
-                    self.refuse_at(span, "ui.bad_value", message);
+                    self.refuse_at(span, codes::UI_BAD_VALUE, message);
                     return None;
                 }
                 What::Number(number, if percent { Unit::Percent } else { unit })
@@ -1174,7 +1176,11 @@ impl<'a> Parser<'a> {
             Tok::Word => {
                 self.bump();
                 if self.tok() == Tok::OpenParen && self.joined() {
-                    self.refuse_at(span, "ui.syntax", elsewhere::function(self.slice(span)));
+                    self.refuse_at(
+                        span,
+                        codes::UI_SYNTAX,
+                        elsewhere::function(self.slice(span)),
+                    );
                     return None;
                 }
                 // A sound or a node named with a colon: `gg:move`, `entry:quit`.
@@ -1197,7 +1203,7 @@ impl<'a> Parser<'a> {
                          starts with `//`",
                         brief(self.slice(span))
                     );
-                    self.refuse_at(span, "ui.bad_value", message);
+                    self.refuse_at(span, codes::UI_BAD_VALUE, message);
                     return None;
                 };
                 let alpha = self.alpha(&mut span)?;
@@ -1208,7 +1214,7 @@ impl<'a> Parser<'a> {
                 let name = &self.slice(span)[1..];
                 if name.is_empty() {
                     let message = "a `$` is followed by a token's name: `$color.accent`";
-                    self.refuse_at(span, "ui.syntax", message);
+                    self.refuse_at(span, codes::UI_SYNTAX, message);
                     return None;
                 }
                 let alpha = self.alpha(&mut span)?;
@@ -1247,7 +1253,7 @@ impl<'a> Parser<'a> {
                                 "a list here holds strings: `[\"Low\", \"High\"]`, not {}",
                                 self.here()
                             );
-                            self.refuse("ui.syntax", message);
+                            self.refuse(codes::UI_SYNTAX, message);
                             return None;
                         }
                     }
@@ -1264,7 +1270,7 @@ impl<'a> Parser<'a> {
                     }
                     _ => format!("a value goes here, not {}", self.here()),
                 };
-                self.refuse("ui.syntax", message);
+                self.refuse(codes::UI_SYNTAX, message);
                 return None;
             }
         };
@@ -1292,7 +1298,7 @@ impl<'a> Parser<'a> {
             }
             _ => {
                 let message = "an `@` is followed by an alpha from 0 to 1: `$color.text@0.6`";
-                self.refuse_at(given, "ui.bad_value", message);
+                self.refuse_at(given, codes::UI_BAD_VALUE, message);
                 None
             }
         }
@@ -1326,7 +1332,7 @@ impl<'a> Parser<'a> {
                 brief(text)
             ),
         };
-        self.refuse_at(span, "ui.bad_value", message);
+        self.refuse_at(span, codes::UI_BAD_VALUE, message);
         None
     }
 
@@ -1338,7 +1344,7 @@ impl<'a> Parser<'a> {
         let mut span = start.to(left.span);
         if !matches!(left.what, OperandWhat::Name(_)) {
             let message = "a test starts with a name that `data` declares: `{gold > 10}`";
-            self.refuse_at(left.span, "ui.syntax", message);
+            self.refuse_at(left.span, codes::UI_SYNTAX, message);
             return None;
         }
         let op = match self.tok() {
@@ -1349,7 +1355,7 @@ impl<'a> Parser<'a> {
             Tok::More => Op::More,
             Tok::MoreOrIs => Op::MoreOrIs,
             Tok::Equals => {
-                self.refuse("ui.syntax", "a test for the same value is `==`");
+                self.refuse(codes::UI_SYNTAX, "a test for the same value is `==`");
                 Op::Is
             }
             _ => {
@@ -1362,7 +1368,7 @@ impl<'a> Parser<'a> {
         span = span.to(right.span);
         if not {
             let message = "`!` goes before a lone name: use `!=`, `<` or `>` to test otherwise";
-            self.refuse_at(start, "ui.syntax", message);
+            self.refuse_at(start, codes::UI_SYNTAX, message);
         }
         let test = Some((op, right));
         Some((
@@ -1392,7 +1398,7 @@ impl<'a> Parser<'a> {
                     (number, Unit::Canvas) => OperandWhat::Number(number),
                     _ => {
                         let message = "a test compares plain numbers, with no unit";
-                        self.refuse_at(span, "ui.bad_value", message);
+                        self.refuse_at(span, codes::UI_BAD_VALUE, message);
                         return None;
                     }
                 }
@@ -1405,7 +1411,7 @@ impl<'a> Parser<'a> {
                         Said::Text(piece) => text.push_str(piece),
                         Said::Read(..) => {
                             let message = "a test's text reads nothing: compare two names instead";
-                            self.refuse_at(span, "ui.syntax", message);
+                            self.refuse_at(span, codes::UI_SYNTAX, message);
                             return None;
                         }
                     }
@@ -1418,7 +1424,7 @@ impl<'a> Parser<'a> {
                     Some(color) => OperandWhat::Color(color),
                     None => {
                         let message = "a color is `#rgb`, `#rrggbb` or `#rrggbbaa`";
-                        self.refuse_at(span, "ui.bad_value", message);
+                        self.refuse_at(span, codes::UI_BAD_VALUE, message);
                         return None;
                     }
                 }
@@ -1429,7 +1435,7 @@ impl<'a> Parser<'a> {
                      `{{gold > 10}}`, so a name or a value goes here, not {}",
                     self.here()
                 );
-                self.refuse("ui.syntax", message);
+                self.refuse(codes::UI_SYNTAX, message);
                 return None;
             }
         };
@@ -1474,7 +1480,7 @@ impl<'a> Parser<'a> {
             }
             _ => format!("a `}}` goes here, after the binding, not {}", self.here()),
         };
-        self.refuse("ui.syntax", message);
+        self.refuse(codes::UI_SYNTAX, message);
     }
 
     /// The string that's next, as the text and the names it's made of. Reports what it can't read
@@ -1502,7 +1508,7 @@ impl<'a> Parser<'a> {
                             let len = 1 + escaped.map_or(0, char::len_utf8);
                             let message = "a string escapes only `\\n`, `\\\"` and `\\\\`: write \
                                            any other character as itself";
-                            self.refuse_at(place(at, at + len), "ui.syntax", message);
+                            self.refuse_at(place(at, at + len), codes::UI_SYNTAX, message);
                         }
                     }
                     at += 1 + escaped.map_or(0, char::len_utf8);
@@ -1514,7 +1520,7 @@ impl<'a> Parser<'a> {
                 '{' => {
                     let Some(len) = rest.find('}') else {
                         let message = "this `{` isn't closed by a `}`. Write `{{` for a brace";
-                        self.refuse_at(place(at, at + 1), "ui.syntax", message);
+                        self.refuse_at(place(at, at + 1), codes::UI_SYNTAX, message);
                         break;
                     };
                     if !text.is_empty() {
@@ -1549,7 +1555,7 @@ impl<'a> Parser<'a> {
             let message = "a string's braces hold a name that `data` declares, maybe with a \
                            format: `{gold}`, `{volume:%}`. Use `if` or `show` for a test, and \
                            `{{` for a brace";
-            self.refuse_at(whole, "ui.syntax", message);
+            self.refuse_at(whole, codes::UI_SYNTAX, message);
             return None;
         }
         let span = Span::new(start + lead..start + lead + trimmed.len());
@@ -1569,7 +1575,7 @@ impl<'a> Parser<'a> {
                         brief(given)
                     );
                     let span = Span::new(at..start + inside.len());
-                    self.refuse_at(span, "ui.bad_value", message);
+                    self.refuse_at(span, codes::UI_BAD_VALUE, message);
                     return None;
                 };
                 Format::Decimals(decimals)

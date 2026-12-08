@@ -6,7 +6,10 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+use gg_diag::Code;
+
 use crate::ast::File;
+use crate::codes;
 use crate::diag::{Checked, Diagnostic, Diags, Span, Text, brief};
 use crate::host::{AssetKind, Source};
 use crate::lex;
@@ -25,13 +28,13 @@ pub const DEFAULT_THEME: &str = "default.theme";
 const MOST_FILES: usize = 64;
 
 /// What a file that didn't parse whole is refused for too, though only for what it left out.
-const FOLLOWS_FROM_SYNTAX: [&str; 6] = [
-    "ui.no_style",
-    "ui.no_component",
-    "ui.no_data",
-    "ui.bad_param",
-    "ui.no_node",
-    "ui.wrong_type",
+const FOLLOWS_FROM_SYNTAX: [Code; 6] = [
+    codes::UI_NO_STYLE,
+    codes::UI_NO_COMPONENT,
+    codes::UI_NO_DATA,
+    codes::UI_BAD_PARAM,
+    codes::UI_NO_NODE,
+    codes::UI_WRONG_TYPE,
 ];
 
 /// Every file and theme loaded, parsed and checked.
@@ -169,7 +172,7 @@ impl Library {
                 let file = parse(&path, given, &mut diags);
                 if let Some(used) = file.uses.first() {
                     let message = "the library is what every file uses, so it uses none itself";
-                    diags.add(&file.source, used.span, "ui.cycle", message);
+                    diags.add(&file.source, used.span, codes::UI_CYCLE, message);
                 }
                 self.keep(Staged::from([(path.clone(), file)]), &path, diags)
             }
@@ -184,7 +187,7 @@ impl Library {
             _ => {
                 let message = format!("the engine embeds `{LIBRARY}` and `{DEFAULT_THEME}`");
                 Err(vec![Diagnostic {
-                    code: "ui.no_file",
+                    code: codes::UI_NO_FILE.as_str(),
                     file: path.into(),
                     line: 0,
                     column: 0,
@@ -271,7 +274,12 @@ impl Library {
         }
         for token in style::lacking(tokens) {
             let message = format!("the default theme gives no `{token}` that plain text can have");
-            diags.add(&default.source, Span::default(), "ui.no_token", message);
+            diags.add(
+                &default.source,
+                Span::default(),
+                codes::UI_NO_TOKEN,
+                message,
+            );
         }
     }
 
@@ -296,7 +304,7 @@ impl Library {
                         "`{}` isn't a path from the asset root, such as `ui/common.ui`",
                         brief(name)
                     );
-                    diags.add(&file.source, used.span, "ui.no_file", message);
+                    diags.add(&file.source, used.span, codes::UI_NO_FILE, message);
                     continue;
                 }
                 if known(staged) || diags.full() {
@@ -304,7 +312,7 @@ impl Library {
                 }
                 if staged.len() == MOST_FILES {
                     let message = format!("a file uses at most {MOST_FILES} files, theirs counted");
-                    diags.add(&file.source, used.span, "ui.too_big", message);
+                    diags.add(&file.source, used.span, codes::UI_TOO_BIG, message);
                     return;
                 }
                 match source.read(name) {
@@ -314,7 +322,7 @@ impl Library {
                     }
                     Err(why) => {
                         let message = format!("can't read `{}`: {why}", brief(name));
-                        diags.add(&file.source, used.span, "ui.no_file", message);
+                        diags.add(&file.source, used.span, codes::UI_NO_FILE, message);
                     }
                 }
             }
@@ -470,7 +478,7 @@ fn parse(path: &str, given: &str, diags: &mut Diags) -> Arc<File> {
                 "a {what} is named `{}` on line {line} already",
                 brief(&name.text)
             );
-            diags.add(&file.source, name.span, "ui.duplicate_name", message);
+            diags.add(&file.source, name.span, codes::UI_DUPLICATE_NAME, message);
         }
     }
     Arc::new(file)
@@ -510,11 +518,11 @@ fn link<'a>(
         if let Some(known) = known {
             if open.iter().any(|(at, _)| *at == known) {
                 let message = format!("`{}` uses this file, through others maybe", used.text);
-                diags.add(&file.source, used.span, "ui.cycle", message);
+                diags.add(&file.source, used.span, codes::UI_CYCLE, message);
             }
         } else if files.len() == MOST_FILES {
             let message = format!("a file uses at most {MOST_FILES} files, theirs counted");
-            diags.add(&file.source, used.span, "ui.too_big", message);
+            diags.add(&file.source, used.span, codes::UI_TOO_BIG, message);
         } else if let Some(used) = get(&used.text) {
             files.push(used);
             open.push((files.len() - 1, 0));

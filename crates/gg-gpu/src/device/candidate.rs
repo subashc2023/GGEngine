@@ -7,6 +7,7 @@ use gg_core::{Error, Result};
 
 use super::{UploadPath, has_bindless};
 use crate::capture;
+use crate::codes;
 use crate::frame::graph::ImageKind;
 use crate::pipeline_cache::Identity;
 use crate::{
@@ -312,7 +313,7 @@ impl Candidate {
                      geometryShader, by which their fragments read their primitives' IDs",
                     self.name
                 );
-                Err(Error::new("gpu.no_mesh_shaders", message))
+                Err(Error::new(codes::GPU_NO_MESH_SHADERS, message))
             }
             Some(wanted) => Ok(wanted),
             None => Ok(self.mesh_shaders),
@@ -331,7 +332,7 @@ impl Candidate {
                      acceleration-structure vertices",
                     self.name
                 );
-                Err(Error::new("gpu.no_ray_query", message))
+                Err(Error::new(codes::GPU_NO_RAY_QUERY, message))
             }
             Some(wanted) => Ok(wanted),
             None => Ok(self.ray_query),
@@ -375,7 +376,7 @@ impl Candidate {
             "uploads by {wanted} were asked for, but {} {missing}",
             self.name
         );
-        Err(Error::new("gpu.no_upload_path", message))
+        Err(Error::new(codes::GPU_NO_UPLOAD_PATH, message))
     }
 }
 
@@ -710,7 +711,7 @@ pub(super) fn pick<'a>(candidates: &'a [Candidate], gpu: Option<&str>) -> Result
             .collect();
         format!("no GPU can run the engine: {}", problems.join("; "))
     };
-    Err(Error::new("gpu.no_device", message))
+    Err(Error::new(codes::GPU_NO_DEVICE, message))
 }
 
 #[cfg(test)]
@@ -779,7 +780,7 @@ mod tests {
         old.problem = Some("supports Vulkan 1.3.0, not 1.4".to_owned());
         let candidates = [old];
         let error = pick(&candidates, None).err().expect("no GPU fits");
-        assert_eq!(error.code(), "gpu.no_device");
+        assert_eq!(error.code(), codes::GPU_NO_DEVICE);
         assert!(
             error.to_string().contains("Old GPU supports Vulkan 1.3.0"),
             "{error}"
@@ -885,7 +886,7 @@ mod tests {
         let error = free
             .upload_path(Some(TransferQueue))
             .expect_err("no transfer family");
-        assert_eq!(error.code(), "gpu.no_upload_path");
+        assert_eq!(error.code(), codes::GPU_NO_UPLOAD_PATH);
         assert!(
             error
                 .to_string()
@@ -896,7 +897,7 @@ mod tests {
         let error = unsupported
             .upload_path(Some(HostImageCopy))
             .expect_err("no host image copy");
-        assert_eq!(error.code(), "gpu.no_upload_path");
+        assert_eq!(error.code(), codes::GPU_NO_UPLOAD_PATH);
     }
 
     #[test]
@@ -911,7 +912,7 @@ mod tests {
         assert!(!used(&with, Some(false)));
         assert!(!used(&without, None) && !used(&without, Some(false)));
         let error = without.mesh_shaders(Some(true)).expect_err("none");
-        assert_eq!(error.code(), "gpu.no_mesh_shaders");
+        assert_eq!(error.code(), codes::GPU_NO_MESH_SHADERS);
         assert!(error.to_string().contains("Some GPU has none"), "{error}");
     }
 
@@ -927,7 +928,7 @@ mod tests {
         assert!(!used(&with, Some(false)));
         assert!(!used(&without, None) && !used(&without, Some(false)));
         let error = without.ray_query(Some(true)).expect_err("none");
-        assert_eq!(error.code(), "gpu.no_ray_query");
+        assert_eq!(error.code(), codes::GPU_NO_RAY_QUERY);
         assert!(
             error.to_string().contains("Some GPU hasn't them"),
             "{error}"

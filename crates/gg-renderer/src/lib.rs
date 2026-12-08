@@ -36,6 +36,8 @@ mod atmosphere;
 mod bloom;
 mod circle;
 mod cluster;
+/// The codes of gg-renderer's errors and log events.
+pub mod codes;
 mod color_grading;
 mod data;
 mod depth_of_field;
@@ -110,6 +112,9 @@ pub use draws::{Draws, DrawsMark, MAX_DRAWS, MAX_JOINTS, MAX_PARAM_BYTES, Sprite
 pub use egui_frame::{EguiFrame, ViewCallback};
 pub use exposure::{AutoExposure, light_scale};
 pub use fog::Fog;
+/// The codes of gg-gpu's errors and log events, which the renderer passes up, for the crates above
+/// it that can't name gg-gpu.
+pub use gg_gpu::codes as gpu_codes;
 pub use gg_gpu::{
     Arenas, Blend, ImageKind, ImageRead, MAX_TEXTURE_SIZE, MemoryBudget, Sampler, UploadPath,
     Validation, Window, Wrap, mip_sizes,
@@ -406,7 +411,7 @@ impl Renderer {
                  {:?}; run the app through `renderdoccmd capture`",
                 device.name()
             );
-            return Err(Error::new("renderer.no_renderdoc", message));
+            return Err(Error::new(codes::RENDERER_NO_RENDERDOC, message));
         }
         // The cache loads before the passes make their pipelines.
         if let Some(data) = settings.pipeline_cache {
@@ -725,7 +730,7 @@ impl Renderer {
         self.picks.ask(data.picks);
         if self.failed {
             return Err(Error::new(
-                "renderer.failed",
+                codes::RENDERER_FAILED,
                 "a frame failed before, which can leave meshes and textures unfinished on the \
                  GPU; the renderer can only be dropped",
             ));

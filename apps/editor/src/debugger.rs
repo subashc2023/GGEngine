@@ -114,7 +114,8 @@ impl Debugger {
                     self.seen = Some(seen);
                 }
                 Err(Failure { code, message, .. }) => {
-                    let broke = matches!(code.as_str(), "api.closed" | "api.timeout");
+                    let broke =
+                        code == gg_api::codes::API_CLOSED || code == gg_api::codes::API_TIMEOUT;
                     self.refused = Some(format!("[{code}] {message}"));
                     if broke {
                         self.link = None;
@@ -436,7 +437,8 @@ fn connect(session: Session, client: String) -> Link {
             };
             let answered = client.call_as::<Debugging>("debug", params);
             let broke = (answered.as_ref()).is_err_and(|failure| {
-                matches!(failure.code.as_str(), "api.closed" | "api.timeout")
+                failure.code == gg_api::codes::API_CLOSED
+                    || failure.code == gg_api::codes::API_TIMEOUT
             });
             if answer.send(answered).is_err() || broke {
                 return;
@@ -504,7 +506,7 @@ mod tests {
         );
         assert!(panel.link.is_some(), "a refusal keeps the connection");
         answer
-            .send(Err(Failure::new("api.closed", "gone")))
+            .send(Err(Failure::new(gg_api::codes::API_CLOSED, "gone")))
             .expect("sent");
         panel.update();
         assert!(panel.link.is_none() && panel.seen.is_none());

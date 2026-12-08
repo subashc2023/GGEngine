@@ -23,6 +23,8 @@ use gg_engine::egui::{
 };
 use tracing::warn;
 
+use crate::codes;
+
 /// How long a listing lasts before the scenes are listed again.
 /// Listing again shows others' changes there, such as an agent's new scene.
 const RELIST: Duration = Duration::from_secs(1);
@@ -204,7 +206,7 @@ impl Scenes {
         let before = self.listed.as_ref().map(|listed| &listed.unlisted);
         for why in &unlisted {
             if !before.is_some_and(|before| before.contains(why)) {
-                warn!(code = "editor.unlisted_folder", "{why}");
+                warn!(code = codes::EDITOR_UNLISTED_FOLDER.as_str(), "{why}");
             }
         }
         self.listed = Some(Listed {

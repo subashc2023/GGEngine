@@ -22,6 +22,7 @@ use gg_engine::reflect::{Reflect, Value};
 use gg_engine::{EntityId, Event, MouseButton, TileMap};
 use tracing::warn;
 
+use crate::codes;
 use crate::handles::{Picked, Reading, Sight};
 use crate::view::OUTLINE;
 
@@ -535,7 +536,11 @@ impl Sheets {
                 }
                 Err(why) => {
                     let shown = path.display();
-                    warn!(code = "editor.unread_sheet", path = %shown, "a tile sheet {why}");
+                    warn!(
+                        code = codes::EDITOR_UNREAD_SHEET.as_str(),
+                        path = %shown,
+                        "a tile sheet {why}"
+                    );
                     None
                 }
             };

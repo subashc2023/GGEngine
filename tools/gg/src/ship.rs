@@ -19,6 +19,7 @@ use std::process::{Command, Stdio};
 use gg_api::{Failure, Project};
 use serde_json::{Value, json};
 
+use crate::codes;
 use crate::{Scope, build, run};
 
 /// What `gg ship` ships: a package, a project's game, and the project gg works in, if any.
@@ -133,7 +134,7 @@ fn licensed(manifest: &Path, licensed: bool) -> Result<(), Failure> {
          engine's workspace",
         manifest.display()
     );
-    Err(Failure::new("gg.ship", message))
+    Err(Failure::new(codes::GG_SHIP, message))
 }
 
 /// Checks that `project`, in `dir`, doesn't ship under the identifier `gg new` gave it.
@@ -153,7 +154,7 @@ fn identified(project: &Project, dir: &Path) -> Result<(), Failure> {
          `com.<studio>.{game}`",
         dir.join(Project::FILE).display()
     );
-    Err(Failure::new("gg.ship", message))
+    Err(Failure::new(codes::GG_SHIP, message))
 }
 
 /// The cargo-about release that writes a shipped game's notices, as CI installs it.
@@ -245,14 +246,14 @@ pub(crate) fn ship(ship: &Ship) -> Result<(), Failure> {
             project.game,
             ship.package
         );
-        return Err(Failure::new("gg.project", message));
+        return Err(Failure::new(codes::GG_PROJECT, message));
     }
     let engine = package.engine.as_deref().ok_or_else(|| {
         let message = format!(
             "package `{}` doesn't build with gg-engine, whose cooker cooks a game's project",
             ship.package
         );
-        Failure::new("gg.cook", message)
+        Failure::new(codes::GG_COOK, message)
     })?;
     // Checked before the build, because the build takes minutes.
     licensed(&package.manifest, package.licensed)?;
@@ -264,7 +265,7 @@ pub(crate) fn ship(ship: &Ship) -> Result<(), Failure> {
             .map(|path| {
                 fs::read(&path).map_err(|error| {
                     let message = format!("can't read the icon {}: {error}", path.display());
-                    Failure::new("gg.ship", message)
+                    Failure::new(codes::GG_SHIP, message)
                 })
             })
             .transpose()?;
@@ -290,7 +291,7 @@ pub(crate) fn ship(ship: &Ship) -> Result<(), Failure> {
         let message = "gg can't tell which `LUAU_CXXFLAGS` cargo gives this build, as a config \
                        includes another or doesn't read, so Luau's C++ builds as it does \
                        elsewhere: it asserts, and names the build machine's folders";
-        crate::warn("gg.luau_flags", message, &cargo_dir);
+        crate::warn(codes::GG_LUAU_FLAGS, message, &cargo_dir);
     }
     let forced = (luau.as_ref()).and_then(|(flags, forced)| forced.then_some(flags.as_str()));
     let args = shipping(&remaps, forced);
@@ -311,7 +312,7 @@ pub(crate) fn ship(ship: &Ship) -> Result<(), Failure> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => {
             let message = format!("can't read {}: {error}", credits.display());
-            return Err(Failure::new("gg.notices", message));
+            return Err(Failure::new(codes::GG_NOTICES, message));
         }
     };
     let written = built
@@ -391,7 +392,7 @@ pub(crate) fn ship(ship: &Ship) -> Result<(), Failure> {
              it, and some antivirus quarantines it: `{SIGN_CERT}` names a code-signing \
              certificate by its thumbprint"
         );
-        crate::warn("gg.unsigned", &message, &out);
+        crate::warn(codes::GG_UNSIGNED, &message, &out);
     }
     let symbols = json!({"dir": symbols_out, "files": symbols});
     crate::print(
@@ -428,7 +429,7 @@ fn cook(
     cooker: &[OsString],
     dir: Option<&Path>,
 ) -> Result<(), Failure> {
-    let failed = |what: String| Failure::new("gg.cook", what);
+    let failed = |what: String| Failure::new(codes::GG_COOK, what);
     let status = (build::cargo(dir).args(cooker))
         .args([project, ggpk])
         .stdout(io::stderr())
@@ -639,7 +640,7 @@ struct Sdk {
 fn sdk(dir: Option<OsString>) -> Result<Sdk, Failure> {
     let install = "run `gg setup`, or install the Vulkan SDK, 1.4.363.0 or later, and set VULKAN_SDK \
                    to its `macOS` folder, whose loader and KosmicKrisp a macOS bundle holds";
-    let missing = |what: String| Failure::new("gg.no_sdk", format!("{what}; {install}"));
+    let missing = |what: String| Failure::new(codes::GG_NO_SDK, format!("{what}; {install}"));
     let dir = dir.filter(|dir| !dir.is_empty()).map(PathBuf::from);
     let dir = dir.ok_or_else(|| missing("VULKAN_SDK isn't set".to_owned()))?;
     let lib = dir.join("lib");
@@ -653,7 +654,7 @@ fn sdk(dir: Option<OsString>) -> Result<Sdk, Failure> {
              {install}",
             loader.display()
         );
-        return Err(Failure::new("gg.sdk_version", message));
+        return Err(Failure::new(codes::GG_SDK_VERSION, message));
     }
     let driver = lib.join(DRIVER);
     if !driver.is_file() {
@@ -714,7 +715,7 @@ fn redist(var: Option<OsString>) -> Result<PathBuf, Failure> {
             "{what}; a game shipped for Windows holds the Visual C++ runtime, which Visual Studio's \
              C++ tools install"
         );
-        Failure::new("gg.no_redist", message)
+        Failure::new(codes::GG_NO_REDIST, message)
     };
     let programs = std::env::var_os("ProgramFiles(x86)").unwrap_or_default();
     let vswhere = Path::new(&programs).join("Microsoft Visual Studio/Installer/vswhere.exe");
@@ -746,7 +747,7 @@ fn redist(var: Option<OsString>) -> Result<PathBuf, Failure> {
 fn runtime(redist: &Path, arch: &str) -> Result<Vec<PathBuf>, Failure> {
     let failed = |what: String| {
         let message = format!("{what}, the Visual C++ runtime a game shipped for Windows holds");
-        Failure::new("gg.no_redist", message)
+        Failure::new(codes::GG_NO_REDIST, message)
     };
     let arch_dir = redist.join(arch);
     let crt = fs::read_dir(&arch_dir)
@@ -781,7 +782,7 @@ fn about(root: &Path) -> Result<(), Failure> {
         "cargo-about, which writes a shipped game's notices, doesn't run: install it, `gg setup` \
          or `cargo install --locked --features cli cargo-about@{CARGO_ABOUT}`"
     );
-    Err(Failure::new("gg.notices", message))
+    Err(Failure::new(codes::GG_NOTICES, message))
 }
 
 /// The licenses of the crates the game at `manifest` (workspace `root`) ships with, for gg's OS and
@@ -797,7 +798,7 @@ fn about(root: &Path) -> Result<(), Failure> {
 /// - `gg.notices`: rustc can't say what it builds for, the template can't be written, cargo-about
 ///   fails (for example for a license `about.toml` doesn't accept) or its output can't be read.
 fn licenses(root: &Path, manifest: &Path, out: &Path) -> Result<String, Failure> {
-    let failed = |what: String| Failure::new("gg.notices", what);
+    let failed = |what: String| Failure::new(codes::GG_NOTICES, what);
     let rustc = (Command::new("rustc").arg("-vV").current_dir(root))
         .output()
         .map_err(|error| failed(format!("can't run rustc: {error}")))?;
@@ -915,7 +916,7 @@ fn pdb(exe: &Path) -> Result<PathBuf, Failure> {
     let pdb = exe.with_file_name(format!("{}.pdb", stem.replace('-', "_")));
     if !pdb.is_file() {
         let message = format!("the build left no PDB, {}", pdb.display());
-        return Err(Failure::new("gg.symbols", message));
+        return Err(Failure::new(codes::GG_SYMBOLS, message));
     }
     Ok(pdb)
 }
@@ -948,7 +949,7 @@ fn dsym(exe: &Path, out: &Path) -> Result<(), Failure> {
     let made = exe.with_file_name(format!("{name}.dSYM"));
     if !made.is_dir() {
         let message = format!("the build left no dSYM, {}", made.display());
-        return Err(Failure::new("gg.symbols", message));
+        return Err(Failure::new(codes::GG_SYMBOLS, message));
     }
     copy_dir(&made, out).map_err(|error| {
         let message = format!(
@@ -956,7 +957,7 @@ fn dsym(exe: &Path, out: &Path) -> Result<(), Failure> {
             made.display(),
             out.display()
         );
-        Failure::new("gg.symbols", message)
+        Failure::new(codes::GG_SYMBOLS, message)
     })
 }
 
@@ -981,7 +982,7 @@ fn copy_dir(from: &Path, to: &Path) -> io::Result<()> {
 ///
 /// - `gg.symbols`: it can't run or fails.
 fn tool(mut command: Command, name: &str) -> Result<(), Failure> {
-    let failed = |what: String| Failure::new("gg.symbols", what);
+    let failed = |what: String| Failure::new(codes::GG_SYMBOLS, what);
     let status = (command.stdout(io::stderr()).status())
         .map_err(|error| failed(format!("can't run {name}: {error}")))?;
     if !status.success() {
@@ -1004,7 +1005,7 @@ fn at(dir: &Path, path: &str) -> PathBuf {
 fn lay_out(out: &Path, files: &[(String, Content)]) -> Result<Vec<Value>, Failure> {
     let failed = |path: &Path, error: io::Error| {
         Failure::new(
-            "gg.ship",
+            codes::GG_SHIP,
             format!("can't lay out {}: {error}", path.display()),
         )
     };
@@ -1065,7 +1066,7 @@ impl Authenticode {
     fn sign(&self, exe: &Path) -> Result<(), Failure> {
         let args = self.args(exe);
         let shown = format!("signtool sign /sha1 {} {}", self.thumbprint, exe.display());
-        let failed = |what: String| Failure::new("gg.sign", what);
+        let failed = |what: String| Failure::new(codes::GG_SIGN, what);
         let status = (Command::new("signtool").args(&args))
             .stdout(io::stderr())
             .status()
@@ -1100,7 +1101,7 @@ fn sign(app: &Path, libraries: &[PathBuf]) -> Result<(), Failure> {
 /// - `gg.sign`: it can't run or fails.
 fn codesign(args: &[&str], path: &Path) -> Result<(), Failure> {
     let shown = format!("codesign {} {}", args.join(" "), path.display());
-    let failed = |what: String| Failure::new("gg.sign", what);
+    let failed = |what: String| Failure::new(codes::GG_SIGN, what);
     let status = (Command::new("codesign").args(args).arg(path))
         .stdout(io::stderr())
         .status()
@@ -1295,7 +1296,7 @@ mod tests {
     fn a_game_ships_under_an_identifier_of_its_own() {
         let mut project = crate::new::project("my_game");
         let refused = identified(&project, Path::new("games/my_game")).expect_err("refused");
-        assert_eq!(refused.code, "gg.ship");
+        assert_eq!(refused.code, codes::GG_SHIP.as_str());
         for named in ["project.ron", "com.example.my-game", "com.<studio>.my-game"] {
             assert!(refused.message.contains(named), "{named}: {refused:?}");
         }
@@ -1352,7 +1353,7 @@ mod tests {
         let refused = [None, Some(OsString::new()), Some(empty.clone().into())]
             .map(|dir| sdk(dir).err().map(|failure| failure.code));
         let _ = fs::remove_dir_all(&empty);
-        let no_sdk = |code: &Option<String>| code.as_deref() == Some("gg.no_sdk");
+        let no_sdk = |code: &Option<String>| code.as_deref() == Some(codes::GG_NO_SDK.as_str());
         assert!(refused.iter().all(no_sdk), "{refused:?}");
     }
 
@@ -1386,7 +1387,7 @@ mod tests {
         };
         let _ = (fs::remove_dir_all(&new), fs::remove_dir_all(&old));
         assert_eq!(found, Ok(want));
-        assert_eq!(refused.as_deref(), Some("gg.sdk_version"));
+        assert_eq!(refused.as_deref(), Some(codes::GG_SDK_VERSION.as_str()));
     }
 
     /// The runtime is in the architecture's CRT folder, not onecore's (other Windows editions).
@@ -1411,8 +1412,8 @@ mod tests {
         let short = runtime(&redist, "x64").err().map(|failure| failure.code);
         let _ = fs::remove_dir_all(&redist);
         assert_eq!(found, Ok(want));
-        assert_eq!(arm.as_deref(), Some("gg.no_redist"));
-        assert_eq!(short.as_deref(), Some("gg.no_redist"));
+        assert_eq!(arm.as_deref(), Some(codes::GG_NO_REDIST.as_str()));
+        assert_eq!(short.as_deref(), Some(codes::GG_NO_REDIST.as_str()));
     }
 
     #[test]
@@ -1475,7 +1476,7 @@ mod tests {
         fs::write(dir.join("gg_shards.pdb"), b"pdb").expect("written");
         let found = pdb(&exe);
         let _ = fs::remove_dir_all(&dir);
-        assert_eq!(missing.as_deref(), Some("gg.symbols"));
+        assert_eq!(missing.as_deref(), Some(codes::GG_SYMBOLS.as_str()));
         assert_eq!(found, Ok(dir.join("gg_shards.pdb")));
     }
 
@@ -1492,7 +1493,7 @@ mod tests {
         let copied = dsym(&exe, &dir.join("out/Shards.dSYM"));
         let held = fs::read(dir.join("out/Shards.dSYM/Contents/Resources/DWARF/gg_shards-1"));
         let _ = fs::remove_dir_all(&dir);
-        assert_eq!(missing.as_deref(), Some("gg.symbols"));
+        assert_eq!(missing.as_deref(), Some(codes::GG_SYMBOLS.as_str()));
         assert!(copied.is_ok());
         assert_eq!(held.expect("copied"), b"dwarf");
     }
@@ -1620,7 +1621,7 @@ mod tests {
         let manifest = Path::new("/w/game/Cargo.toml");
         assert_eq!(licensed(manifest, true), Ok(()));
         let refused = licensed(manifest, false).expect_err("refused");
-        assert_eq!(refused.code, "gg.ship");
+        assert_eq!(refused.code, codes::GG_SHIP.as_str());
         assert!(refused.message.contains("/w/game/Cargo.toml"), "{refused}");
         assert!(refused.message.contains("`license"), "{refused}");
     }
@@ -1685,6 +1686,6 @@ mod tests {
         assert!(!left);
         assert_eq!(kept.as_deref(), Some(&b"kept"[..]));
         let refused = refused.err().map(|failure| failure.code);
-        assert_eq!(refused.as_deref(), Some("gg.ship"));
+        assert_eq!(refused.as_deref(), Some(codes::GG_SHIP.as_str()));
     }
 }

@@ -8,6 +8,8 @@ use std::thread::{self, Scope, ScopedJoinHandle};
 
 use gg_core::{Error, Result};
 
+use crate::codes;
+
 /// What a thread of a scope is making, or why the thread didn't start.
 pub(crate) struct Making<'scope, T>(Result<ScopedJoinHandle<'scope, Result<T>>>);
 
@@ -21,8 +23,11 @@ pub(crate) fn make<'scope, T: Send + 'scope>(
         .name("gg-pipelines".to_owned())
         .spawn_scoped(scope, make)
         .map_err(|error| {
-            Error::new("renderer.threads", "can't start a thread to make pipelines")
-                .with_source(error)
+            Error::new(
+                codes::RENDERER_THREADS,
+                "can't start a thread to make pipelines",
+            )
+            .with_source(error)
         });
     Making(started)
 }

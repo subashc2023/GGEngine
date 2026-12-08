@@ -333,8 +333,8 @@
 //!   root. An asset's `problem` says what's wrong with its ID file:
 //!   - `asset.no_id`: none, in a run that writes none, such as a lockstep joiner. Its host writes
 //!     it, like a game on its own does;
-//!   - `asset.bad_meta`: one that doesn't read. Fix it, or remove it for a fresh one;
-//!   - `asset.meta_case`: one whose name differs from `<file>.meta` only in case or Unicode form,
+//!   - [`asset.bad_meta`]: one that doesn't read. Fix it, or remove it for a fresh one;
+//!   - [`asset.meta_case`]: one whose name differs from `<file>.meta` only in case or Unicode form,
 //!     in a run that writes no ID files or couldn't rename it. Rename it;
 //!   - `asset.duplicate_id`: one holding the ID another asset has this run, as a copy's ID file
 //!     does. Or none, while another ID file holds its ID. From the next run, the first asset by
@@ -500,9 +500,15 @@
 //! `"Name": "Hero"` for `{"0": "Hero"}`. An object given for one is its field's value, unless it's
 //! empty or has the key `0`. What's opaque is kept as it is, or made as the type's own is, as an
 //! `(opaque)` that a create or an add gives says.
+//!
+//! [`asset.bad_meta`]: codes::ASSET_BAD_META
+//! [`asset.meta_case`]: codes::ASSET_META_CASE
 
 pub mod asset;
 pub mod build;
+/// The codes of gg-api's failures, of the protocol's that tools match on, and of the events tools
+/// read from development builds.
+pub mod codes;
 pub mod events;
 pub mod fetch;
 mod look;
@@ -3757,7 +3763,10 @@ impl Client {
         timeout: Duration,
     ) -> Result<Self, Failure> {
         let ours = nonce().map_err(|error| {
-            Failure::new("api.connect", format!("can't draw hello's nonce: {error}"))
+            Failure::new(
+                codes::API_CONNECT,
+                format!("can't draw hello's nonce: {error}"),
+            )
         })?;
         let mut client = Self::open(session, timeout)?;
         let hello = Hello {
@@ -3768,13 +3777,13 @@ impl Client {
         // A game that predates the challenge refuses any `hello` without a token this way. Sending
         // the token instead would hand it to whatever listens.
         let challenge: Challenge = match client.call_as("hello", hello) {
-            Err(refused) if refused.code == "api.unauthorized" => {
+            Err(refused) if refused.code == codes::API_UNAUTHORIZED.as_str() => {
                 let message = format!(
                     "{} (process {}) refused hello's challenge, so its engine is older than this \
                      tool's; rebuild the game against this engine ({})",
                     session.app, session.pid, refused.message
                 );
-                return Err(Failure::new("api.old_engine", message));
+                return Err(Failure::new(codes::API_OLD_ENGINE, message));
             }
             challenge => challenge?,
         };
@@ -3787,7 +3796,7 @@ impl Client {
                  another process",
                 session.address, session.app, session.pid
             );
-            return Err(Failure::new("api.unproven", message));
+            return Err(Failure::new(codes::API_UNPROVEN, message));
         }
         let proof = proof(token, Side::Client, &ours, theirs);
         let welcome: Welcome = client.call_as("prove", Prove { proof })?;
@@ -3806,9 +3815,9 @@ impl Client {
                  starting",
                 session.app, session.pid, session.address
             );
-            Failure::new("api.connect", message)
+            Failure::new(codes::API_CONNECT, message)
         })?;
-        let io = |error: io::Error| Failure::new("api.connect", error.to_string());
+        let io = |error: io::Error| Failure::new(codes::API_CONNECT, error.to_string());
         stream.set_nodelay(true).map_err(io)?;
         stream.set_read_timeout(Some(timeout)).map_err(io)?;
         let writer = stream.try_clone().map_err(io)?;
@@ -3839,7 +3848,7 @@ impl Client {
         let stream = self.reader.get_ref();
         stream
             .set_read_timeout(timeout)
-            .map_err(|error| Failure::new("api.connect", error.to_string()))
+            .map_err(|error| Failure::new(codes::API_CONNECT, error.to_string()))
     }
 
     /// Sends request `method` with `params`, `null` for a method that takes nothing, and returns
@@ -3898,7 +3907,7 @@ impl Client {
         key: Option<&str>,
         again: bool,
     ) -> Result<Box<RawValue>, Failure> {
-        let closed = || Failure::new("api.closed", "the connection to the game closed");
+        let closed = || Failure::new(codes::API_CLOSED, "the connection to the game closed");
         if self.broken {
             return Err(closed());
         }
@@ -3925,7 +3934,7 @@ impl Client {
                     "the connection to the game closed before it answered `{method}`{}",
                     unanswered(method)
                 );
-                return Err(Failure::new("api.closed", message));
+                return Err(Failure::new(codes::API_CLOSED, message));
             }
             Err(error)
                 if matches!(
@@ -3938,7 +3947,7 @@ impl Client {
                     "the game didn't answer `{method}` in time; it may be hung or busy{}",
                     unanswered(method)
                 );
-                return Err(Failure::new("api.timeout", message));
+                return Err(Failure::new(codes::API_TIMEOUT, message));
             }
             Err(error) => {
                 self.broken = true;
@@ -3946,10 +3955,10 @@ impl Client {
                     "the connection to the game broke before it answered `{method}`: {error}{}",
                     unanswered(method)
                 );
-                return Err(Failure::new("api.closed", message));
+                return Err(Failure::new(codes::API_CLOSED, message));
             }
         };
-        let protocol = |what: String| Failure::new("api.protocol", what);
+        let protocol = |what: String| Failure::new(codes::API_PROTOCOL, what);
         let answer: Answer = serde_json::from_str(&line)
             .map_err(|error| protocol(format!("an answer that isn't one: {error}: {line}")))?;
         if answer.id != id {
@@ -3958,7 +3967,9 @@ impl Client {
         }
         match (answer.result, answer.error) {
             (_, Some(mut failure)) => {
-                let unknown = matches!(&*failure.code, "api.unknown_method" | "api.bad_params");
+                let unknown = [codes::API_UNKNOWN_METHOD, codes::API_BAD_PARAMS]
+                    .iter()
+                    .any(|&code| code == *failure.code);
                 if unknown && let Some(revisions) = revisions(self.welcome.protocol) {
                     failure.message += &revisions;
                 }
@@ -3981,7 +3992,7 @@ impl Client {
         let result = self.call(method, params)?;
         serde_json::from_str(result.get()).map_err(|error| {
             let message = format!("`{method}` answered what isn't its result: {error}");
-            Failure::new("api.protocol", message)
+            Failure::new(codes::API_PROTOCOL, message)
         })
     }
 }
@@ -3999,7 +4010,7 @@ pub fn while_paused<T>(
     ) -> Result<T, Failure>,
 ) -> Result<T, Failure> {
     let status: Status = serde_json::from_str(call("status", Value::Null)?.get())
-        .map_err(|error| Failure::new("api.protocol", format!("`status` answered {error}")))?;
+        .map_err(|error| Failure::new(codes::API_PROTOCOL, format!("`status` answered {error}")))?;
     let plays = !status.paused && !status.stopped;
     if plays {
         call("pause", Value::Null)?;
@@ -4963,7 +4974,7 @@ mod tests {
                 Ok("{}".to_owned())
             }
             "close" => return None,
-            method => Err(Failure::new("api.unknown_method", method)),
+            method => Err(Failure::new(codes::API_UNKNOWN_METHOD, method)),
         };
         Some(answer_line(request.id, answer.as_ref().map(String::as_str)))
     }
@@ -4977,11 +4988,11 @@ mod tests {
         let status = client.call("status", Value::Null).unwrap();
         assert_eq!(status.get(), r#"{"zebra":1,"apple":2}"#);
         let error = client.call("nonsense", Value::Null).unwrap_err();
-        assert_eq!(error, Failure::new("api.unknown_method", "nonsense"));
+        assert_eq!(error, Failure::new(codes::API_UNKNOWN_METHOD, "nonsense"));
         let closed = client.call("close", Value::Null).unwrap_err();
-        assert_eq!(closed.code, "api.closed");
+        assert_eq!(closed.code, codes::API_CLOSED.as_str());
         let after = client.call("status", Value::Null).unwrap_err();
-        assert_eq!(after.code, "api.closed");
+        assert_eq!(after.code, codes::API_CLOSED.as_str());
     }
 
     /// The client proves the token only to a game that proved it first. A game under another
@@ -5024,21 +5035,21 @@ mod tests {
         let error = Client::connect(&impostor, "test", Duration::from_secs(10)).err();
         assert_eq!(
             error.map(|error| error.code).as_deref(),
-            Some("api.unproven")
+            Some(codes::API_UNPROVEN.as_str())
         );
         let said = std::mem::take(&mut *heard.lock().unwrap());
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(!said[0].1.to_string().contains("guess"));
 
         let old = |request: Request| {
-            let refused = Failure::new("api.unauthorized", "not the token");
+            let refused = Failure::new(codes::API_UNAUTHORIZED, "not the token");
             Some(answer_line(request.id, Err(&refused)))
         };
         let session = serve(hearing(old));
         let error = Client::connect(&session, "test", Duration::from_secs(10)).err();
         assert_eq!(
             error.map(|error| error.code).as_deref(),
-            Some("api.old_engine")
+            Some(codes::API_OLD_ENGINE.as_str())
         );
         assert_eq!(heard.lock().unwrap().len(), 1);
     }
@@ -5071,10 +5082,10 @@ mod tests {
         let mut client = Client::connect(&session, "test", Duration::from_secs(10)).unwrap();
         client.set_timeout(Some(Duration::from_millis(50))).unwrap();
         let error = client.call("slow", Value::Null).unwrap_err();
-        assert_eq!(error.code, "api.timeout");
+        assert_eq!(error.code, codes::API_TIMEOUT.as_str());
         assert_eq!(
             client.call("status", Value::Null).unwrap_err().code,
-            "api.closed"
+            codes::API_CLOSED.as_str()
         );
 
         let mut gone = serve(game);
@@ -5082,7 +5093,7 @@ mod tests {
         let error = Client::connect(&gone, "test", Duration::from_secs(10)).err();
         assert_eq!(
             error.map(|error| error.code).as_deref(),
-            Some("api.connect")
+            Some(codes::API_CONNECT.as_str())
         );
     }
 
@@ -5103,9 +5114,9 @@ mod tests {
         assert_eq!(
             said,
             [
-                ("api.timeout", true),
-                ("api.timeout", false),
-                ("api.closed", true)
+                (codes::API_TIMEOUT.as_str(), true),
+                (codes::API_TIMEOUT.as_str(), false),
+                (codes::API_CLOSED.as_str(), true)
             ]
         );
         assert!(changes("apply") && changes("snapshot") && !changes("status"));
@@ -5172,7 +5183,7 @@ mod tests {
                 Some(answer_line(request.id, Ok(&welcome.to_string())))
             }
             "bad" => {
-                let refused = Failure::new("api.bad_params", "`bad` takes unknown field `x`");
+                let refused = Failure::new(codes::API_BAD_PARAMS, "`bad` takes unknown field `x`");
                 Some(answer_line(request.id, Err(&refused)))
             }
             "missing" => {

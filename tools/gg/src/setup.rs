@@ -35,6 +35,7 @@ use gg_api::Failure;
 use gg_art::craft::{self, App};
 use serde_json::json;
 
+use crate::codes;
 use crate::fetch::{curl, sha256};
 use crate::{build, dx, ship};
 
@@ -168,7 +169,7 @@ fn blender_line() -> serde_json::Value {
 }
 
 fn failed(message: String) -> Failure {
-    Failure::new("gg.setup", message)
+    Failure::new(codes::GG_SETUP, message)
 }
 
 /// The folder setup installs into, beside the engine's per-user folders (gg-engine's `dirs`).
@@ -760,13 +761,13 @@ mod tests {
             tool_line("dx", "0.7.2", Ok("kept")),
             json!({"dx": "0.7.2", "state": "kept"})
         );
-        let failure = Failure::new("gg.setup", "Homebrew doesn't run");
+        let failure = Failure::new(codes::GG_SETUP, "Homebrew doesn't run");
         assert_eq!(
             tool_line("dx", "0.7.2", Err(failure)),
             json!({
                 "dx": "0.7.2",
                 "state": "failed",
-                "code": "gg.setup",
+                "code": codes::GG_SETUP.as_str(),
                 "why": "Homebrew doesn't run",
             })
         );
@@ -783,7 +784,7 @@ mod tests {
         assert!(ps1.ends_with("$env:SLANGC = '/a b/slangc'\n$env:VULKAN_SDK = '/sdk/macOS'\n"));
         for bad in ["/a\"b", "/a'b", "/a$b", "/a`b"] {
             let failure = env_texts(&[("SLANGC", PathBuf::from(bad))]).expect_err(bad);
-            assert_eq!(failure.code, "gg.setup");
+            assert_eq!(failure.code, codes::GG_SETUP.as_str());
         }
     }
 }

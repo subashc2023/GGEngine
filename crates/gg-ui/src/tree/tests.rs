@@ -6,6 +6,7 @@ use gg_core::math::{Vec2, Vec4};
 
 use super::*;
 use crate::allocations::counted;
+use crate::codes;
 use crate::diag::Diagnostic;
 use crate::host::{Ambient, Data, PadLook, Rect};
 use crate::library::{FileId, Library};
@@ -843,7 +844,7 @@ fn two_nodes_of_one_name_are_never_there() {
     assert!(!bench.has("in_two"));
     let told = bench.warnings();
     assert_eq!(told.len(), 1);
-    assert_eq!(told[0].code, "ui.duplicate_name");
+    assert_eq!(told[0].code, codes::UI_DUPLICATE_NAME);
     assert!(told[0].message.contains("`go`"), "{}", told[0].message);
     bench.ui.set("a", false);
     bench.step();
@@ -864,7 +865,7 @@ fn two_nodes_of_one_name_are_never_there() {
     drop(list);
     bench.step();
     assert_eq!(bench.says(), ["TWO", "two", "X", "X", "Y"]);
-    assert_eq!(bench.warnings()[0].code, "ui.duplicate_key");
+    assert_eq!(bench.warnings()[0].code, codes::UI_DUPLICATE_KEY);
 }
 
 /// Items past what a tree holds are dropped, and everything else of the file has its room.
@@ -888,8 +889,8 @@ fn a_tree_holds_so_many_nodes() {
     assert!(bench.has("on:10000") && !bench.has("on:39999"));
     assert!(bench.has("footer") && bench.has("much") && !bench.has("more:40"));
     let told = bench.warnings();
-    let codes: Vec<_> = told.iter().map(|told| told.code).collect();
-    assert_eq!(codes, ["ui.too_many_nodes"; 2], "one for each list");
+    let seen: Vec<_> = told.iter().map(|told| told.code).collect();
+    assert_eq!(seen, [codes::UI_TOO_MANY_NODES; 2], "one for each list");
     assert!(told[0].message.contains("`list`"), "{}", told[0].message);
     let mut list = bench.ui.list("list");
     list.item(39_999_u32);

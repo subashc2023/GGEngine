@@ -11,6 +11,7 @@ use ash::vk;
 use gg_core::{Error, Result};
 use tracing::debug;
 
+use crate::codes;
 use crate::device::Retired;
 use crate::frame::graph::ImageKind;
 use crate::{Device, vk_error, vk_failed};
@@ -593,7 +594,7 @@ impl Drop for ComputePipeline {
 fn shader_module(device: &Device, name: &str, spirv: &[u8]) -> Result<vk::ShaderModule> {
     let code = ash::util::read_spv(&mut Cursor::new(spirv)).map_err(|error| {
         Error::new(
-            "gpu.bad_shader",
+            codes::GPU_BAD_SHADER,
             format!("the shaders of pipeline {name:?} aren't SPIR-V"),
         )
         .with_source(error)

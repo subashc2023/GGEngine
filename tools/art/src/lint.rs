@@ -11,6 +11,9 @@ use serde::Serialize;
 use serde_json::Value;
 
 use gg_api::Failure;
+use gg_diag::Code;
+
+use crate::codes;
 
 /// The extensions the engine reads, as gg-engine's glTF reader lists them.
 const READ: [&str; 5] = [
@@ -72,7 +75,7 @@ impl Lint {
 ///
 /// - `lint.read`: the file can't be read, or isn't glTF 2.0's binary or JSON form.
 pub fn lint(path: &Path) -> Result<Lint, Failure> {
-    let unread = |why: String| Failure::new("lint.read", format!("{}: {why}", path.display()));
+    let unread = |why: String| Failure::new(codes::LINT_READ, format!("{}: {why}", path.display()));
     let bytes = fs::read(path).map_err(|error| unread(format!("can't be read: {error}")))?;
     let (json, bin) = split(&bytes).map_err(unread)?;
     let gltf: Value =
@@ -122,9 +125,9 @@ impl<'a> Linter<'a> {
         }
     }
 
-    fn found(&mut self, code: &'static str, level: Level, message: String) {
+    fn found(&mut self, code: Code, level: Level, message: String) {
         self.findings.push(Finding {
-            code,
+            code: code.as_str(),
             level,
             message,
         });
@@ -138,7 +141,7 @@ impl<'a> Linter<'a> {
         let version = self.gltf["asset"]["version"].as_str().unwrap_or("none");
         if version != "2.0" {
             let message = format!("its asset's version is {version}, not 2.0");
-            self.found("lint.version", Level::Error, message);
+            self.found(codes::LINT_VERSION, Level::Error, message);
         }
         self.extensions();
         self.files();
@@ -146,11 +149,11 @@ impl<'a> Linter<'a> {
         let (triangles, bounds) = self.scene();
         if !self.list("skins").is_empty() {
             let message = "it has skins: bakes refuse them, as they don't pose a model yet";
-            self.found("lint.skin", Level::Warning, message.to_owned());
+            self.found(codes::LINT_SKIN, Level::Warning, message.to_owned());
         }
         if !self.list("cameras").is_empty() {
             let message = "it has cameras, which the engine ignores: export without them";
-            self.found("lint.extra", Level::Warning, message.to_owned());
+            self.found(codes::LINT_EXTRA, Level::Warning, message.to_owned());
         }
         Lint {
             findings: self.findings,
@@ -173,7 +176,7 @@ impl<'a> Linter<'a> {
                 "it requires {}, which the engine doesn't read",
                 required.join(", ")
             );
-            self.found("lint.required", Level::Error, message);
+            self.found(codes::LINT_REQUIRED, Level::Error, message);
         }
         let ignored: Vec<_> = used
             .into_iter()
@@ -181,7 +184,7 @@ impl<'a> Linter<'a> {
             .collect();
         if !ignored.is_empty() {
             let message = format!("it uses {}, which the engine ignores", ignored.join(", "));
-            self.found("lint.ignored", Level::Warning, message);
+            self.found(codes::LINT_IGNORED, Level::Warning, message);
         }
     }
 
@@ -203,7 +206,7 @@ impl<'a> Linter<'a> {
                 "it names files beside it ({}): a model Blender exports holds them, as a GLB",
                 external.join(", ")
             );
-            self.found("lint.external", Level::Warning, message);
+            self.found(codes::LINT_EXTERNAL, Level::Warning, message);
         }
         for (index, image) in self.list("images").iter().enumerate() {
             let Some(size) = self.png_size(image) else {
@@ -215,7 +218,7 @@ impl<'a> Linter<'a> {
                     "image {index} is {width}×{height}: packages compress textures in blocks of 4 \
                      pixels, at most 8,192 a side"
                 );
-                self.found("lint.texture", Level::Warning, message);
+                self.found(codes::LINT_TEXTURE, Level::Warning, message);
             }
         }
     }
@@ -241,7 +244,7 @@ impl<'a> Linter<'a> {
                     "material {index} blends: bakes and the engine draw it unsorted, so use MASK \
                      for cut-outs"
                 );
-                self.found("lint.blend", Level::Warning, message);
+                self.found(codes::LINT_BLEND, Level::Warning, message);
             }
         }
     }
@@ -323,7 +326,7 @@ impl<'a> Linter<'a> {
         match bounds {
             None => {
                 let message = "its scene draws no mesh".to_owned();
-                self.found("lint.empty", Level::Error, message);
+                self.found(codes::LINT_EMPTY, Level::Error, message);
             }
             Some([least, most]) => {
                 let size = (0..3).map(|i| most[i] - least[i]).fold(0.0, f64::max);
@@ -332,7 +335,7 @@ impl<'a> Linter<'a> {
                         "it's {size:.3} m across at most: the engine's units are metres, as \
                          Blender's are by default"
                     );
-                    self.found("lint.size", Level::Warning, message);
+                    self.found(codes::LINT_SIZE, Level::Warning, message);
                 }
                 if least[1] < -0.001 {
                     let message = format!(
@@ -340,13 +343,13 @@ impl<'a> Linter<'a> {
                          stands, at the bottom of what stands on the ground",
                         -least[1]
                     );
-                    self.found("lint.below", Level::Warning, message);
+                    self.found(codes::LINT_BELOW, Level::Warning, message);
                 }
             }
         }
         if triangles > MOST_TRIANGLES {
             let message = format!("it draws {triangles} triangles, past {MOST_TRIANGLES}");
-            self.found("lint.triangles", Level::Warning, message);
+            self.found(codes::LINT_TRIANGLES, Level::Warning, message);
         }
         (triangles, bounds)
     }
@@ -357,7 +360,7 @@ impl<'a> Linter<'a> {
         if mode != 4 {
             let message =
                 format!("{name} draws mode {mode}, not triangles: bakes draw only triangles");
-            self.found("lint.mode", Level::Warning, message);
+            self.found(codes::LINT_MODE, Level::Warning, message);
         }
         let material = (primitive["material"].as_u64())
             .and_then(|material| self.list("materials").get(material as usize));
@@ -366,7 +369,7 @@ impl<'a> Linter<'a> {
         if attributes["NORMAL"].is_null() && !unlit {
             let message =
                 format!("{name} has no normals, so the engine draws it flat: export with normals");
-            self.found("lint.no_normals", Level::Warning, message);
+            self.found(codes::LINT_NO_NORMALS, Level::Warning, message);
         }
         let Some(material) = material else {
             return;
@@ -386,7 +389,7 @@ impl<'a> Linter<'a> {
                     "{name}'s material samples a texture by TEXCOORD_{set}, which it hasn't: unwrap \
                      it before baking its textures"
                 );
-                self.found("lint.no_uvs", Level::Error, message);
+                self.found(codes::LINT_NO_UVS, Level::Error, message);
                 break;
             }
         }
@@ -395,7 +398,7 @@ impl<'a> Linter<'a> {
                 "{name} has a normal map but no tangents, so the engine makes its own, which may \
                  not be those the map was baked with: export with tangents"
             );
-            self.found("lint.no_tangents", Level::Warning, message);
+            self.found(codes::LINT_NO_TANGENTS, Level::Warning, message);
         }
     }
 }
@@ -479,7 +482,7 @@ mod tests {
         Linter::new(gltf, &[]).lint()
     }
 
-    fn codes(lint: &Lint) -> Vec<&'static str> {
+    fn found_codes(lint: &Lint) -> Vec<&'static str> {
         lint.findings.iter().map(|finding| finding.code).collect()
     }
 
@@ -501,7 +504,7 @@ mod tests {
             json!({"POSITION": 0, "NORMAL": 0, "TEXCOORD_0": 0, "TANGENT": 0}),
             json!({"normalTexture": {"index": 0}}),
         ));
-        assert_eq!(codes(&lint), Vec::<&str>::new());
+        assert_eq!(found_codes(&lint), Vec::<&str>::new());
         assert_eq!(lint.triangles, 12);
         assert_eq!(lint.bounds, Some([[-0.5, 0.0, -0.5], [0.5, 1.0, 0.5]]));
         assert!(!lint.failed());
@@ -518,15 +521,15 @@ mod tests {
         gltf["cameras"] = json!([{}]);
         let lint = linted(&gltf);
         assert_eq!(
-            codes(&lint),
+            found_codes(&lint),
             [
-                "lint.ignored",
-                "lint.blend",
-                "lint.no_normals",
-                "lint.no_uvs",
-                "lint.no_tangents",
-                "lint.below",
-                "lint.extra",
+                codes::LINT_IGNORED,
+                codes::LINT_BLEND,
+                codes::LINT_NO_NORMALS,
+                codes::LINT_NO_UVS,
+                codes::LINT_NO_TANGENTS,
+                codes::LINT_BELOW,
+                codes::LINT_EXTRA,
             ]
         );
         assert!(lint.failed());
@@ -537,9 +540,9 @@ mod tests {
         let mut gltf = model(json!({"POSITION": 0, "NORMAL": 0}), json!({}));
         gltf["nodes"][0]["scale"] = json!([100.0, 100.0, 100.0]);
         gltf["nodes"][0]["translation"] = json!([0.0, 50.0, 0.0]);
-        assert_eq!(codes(&linted(&gltf)), ["lint.size"]);
+        assert_eq!(found_codes(&linted(&gltf)), [codes::LINT_SIZE]);
         gltf["scenes"][0]["nodes"] = json!([]);
-        assert_eq!(codes(&linted(&gltf)), ["lint.empty"]);
+        assert_eq!(found_codes(&linted(&gltf)), [codes::LINT_EMPTY]);
     }
 
     #[test]

@@ -94,7 +94,7 @@ impl Game {
                     }
                     self.log(Level::Error, format!("`pick`: [{code}] {message}"));
                     // The connection broke or gave up on an answer.
-                    if matches!(code.as_str(), "api.closed" | "api.timeout") {
+                    if code == gg_api::codes::API_CLOSED || code == gg_api::codes::API_TIMEOUT {
                         self.disconnect();
                         return;
                     }

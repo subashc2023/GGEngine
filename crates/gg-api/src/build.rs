@@ -64,6 +64,7 @@ use std::process::Command;
 
 use serde::Deserialize;
 
+use crate::codes;
 use crate::{Failure, Project};
 
 mod resource;
@@ -89,7 +90,7 @@ pub fn emit() -> Result<(), Failure> {
     let var = |name: &str| {
         env::var_os(name).ok_or_else(|| {
             let message = format!("cargo set no `{name}`, as it does for a build script");
-            Failure::new("build.metadata", message)
+            Failure::new(codes::BUILD_METADATA, message)
         })
     };
     let mut features: Vec<String> = env::vars_os()
@@ -135,7 +136,7 @@ pub fn emit() -> Result<(), Failure> {
         let path = PathBuf::from(var("OUT_DIR")?).join("gg.res");
         fs::write(&path, resources).map_err(|error| {
             let message = format!("can't write {}: {error}", path.display());
-            Failure::new("build.write", message)
+            Failure::new(codes::BUILD_WRITE, message)
         })?;
         // link.exe takes a resource file the same way it takes an object.
         println!("cargo::rustc-link-arg-bins={}", path.display());
@@ -164,11 +165,11 @@ fn check_icon(path: &Path, png: &[u8]) -> Result<(), Failure> {
                  take a game's icon",
                 path.display()
             );
-            Err(Failure::new("build.icon", message))
+            Err(Failure::new(codes::BUILD_ICON, message))
         }
         None => {
             let message = format!("the icon {} isn't a PNG", path.display());
-            Err(Failure::new("build.icon", message))
+            Err(Failure::new(codes::BUILD_ICON, message))
         }
     }
 }
@@ -228,7 +229,7 @@ pub fn check_cxx_contract(
              rather than in a `CXXFLAGS`, as Luau builds again when `LUAU_CXXFLAGS` changes, and \
              not when those do."
         );
-        return Err(Failure::new("build.flags", message));
+        return Err(Failure::new(codes::BUILD_FLAGS, message));
     }
     let later = (flags[1..].iter().rev()).find_map(|(name, flag)| Some((name, flag.as_deref()?)));
     if let Some((name, flag)) = later
@@ -239,7 +240,7 @@ pub fn check_cxx_contract(
              `LUAU_CXXFLAGS`, {effect}: take it out, and then run `cargo clean -p mlua-sys`, as \
              Luau doesn't build again when `{name}` changes."
         );
-        return Err(Failure::new("build.flags", message));
+        return Err(Failure::new(codes::BUILD_FLAGS, message));
     }
     Ok(())
 }
@@ -267,7 +268,7 @@ pub fn check_luau_patched(patched: bool, engine: &Path) -> Result<(), Failure> {
          Cargo.toml of the workspace that builds the game, or `luau0-src = {{ git = \"<URL>\", \
          rev = \"<REVISION>\" }}` for an engine named by git, as `gg new` writes it."
     );
-    Err(Failure::new("build.unpatched", message))
+    Err(Failure::new(codes::BUILD_UNPATCHED, message))
 }
 
 /// What cargo tells a build script, for the digest.
@@ -321,7 +322,7 @@ fn source(given: &Given) -> Result<Source, Failure> {
     let game = (workspaces[0].packages.iter()).position(|package| package.name == given.package);
     let Some(game) = game else {
         let message = format!("`cargo metadata` lists no package `{}`", given.package);
-        return Err(Failure::new("build.metadata", message));
+        return Err(Failure::new(codes::BUILD_METADATA, message));
     };
     // Each package to read, by its workspace's place in `workspaces`, its own place in that
     // workspace, and whether to read its C and C++ wherever they are, as for a patch.
@@ -440,7 +441,7 @@ fn located(
             "{by} the package at {}, which `cargo metadata` there doesn't list",
             dir.display()
         );
-        Failure::new("build.metadata", message)
+        Failure::new(codes::BUILD_METADATA, message)
     })
 }
 
@@ -458,7 +459,7 @@ fn patched(root: &Path) -> Result<Vec<PathBuf>, Failure> {
         let text = fs::read_to_string(&file).map_err(|error| unreadable(&file, &error))?;
         let document: toml_edit::DocumentMut = text.parse().map_err(|error| {
             let message = format!("can't read {} as TOML: {error}", file.display());
-            Failure::new("build.metadata", message)
+            Failure::new(codes::BUILD_METADATA, message)
         })?;
         let Some(registries) = document
             .get("patch")
@@ -526,7 +527,7 @@ fn prefix(at: usize) -> String {
 fn metadata(cargo: &OsStr, dir: &Path) -> Result<Metadata, Failure> {
     let failed = |why: String| {
         let message = format!("can't list the workspace's packages, `cargo metadata`: {why}");
-        Failure::new("build.metadata", message)
+        Failure::new(codes::BUILD_METADATA, message)
     };
     let output = Command::new(cargo)
         .args([
@@ -619,7 +620,7 @@ fn relative(root: &Path, path: &Path) -> Result<String, Failure> {
             path.display(),
             root.display()
         );
-        Failure::new("build.metadata", message)
+        Failure::new(codes::BUILD_METADATA, message)
     })?;
     let parts: Vec<_> = relative.iter().map(OsStr::to_string_lossy).collect();
     Ok(parts.join("/"))
@@ -629,7 +630,7 @@ fn relative(root: &Path, path: &Path) -> Result<String, Failure> {
 fn toolchain(rustc: &OsStr) -> Result<String, Failure> {
     let failed = |why: String| {
         let message = format!("can't ask {} its version: {why}", rustc.display());
-        Failure::new("build.metadata", message)
+        Failure::new(codes::BUILD_METADATA, message)
     };
     let output =
         (Command::new(rustc).arg("-vV").output()).map_err(|error| failed(error.to_string()))?;
@@ -648,7 +649,7 @@ fn toolchain(rustc: &OsStr) -> Result<String, Failure> {
 
 fn unreadable(path: &Path, error: &std::io::Error) -> Failure {
     Failure::new(
-        "build.read",
+        codes::BUILD_READ,
         format!("can't read {}: {error}", path.display()),
     )
 }
@@ -934,7 +935,11 @@ mod tests {
             Vec::new(),
         ] {
             let code = check_icon(path, &refused).err().map(|failure| failure.code);
-            assert_eq!(code.as_deref(), Some("build.icon"), "{refused:?}");
+            assert_eq!(
+                code.as_deref(),
+                Some(codes::BUILD_ICON.as_str()),
+                "{refused:?}"
+            );
         }
     }
 
@@ -951,7 +956,7 @@ mod tests {
             check_cxx_contract(target, host, var)
         };
         let failure = check(linux, linux, &[]).expect_err("no flags");
-        assert_eq!(failure.code, "build.flags");
+        assert_eq!(failure.code, codes::BUILD_FLAGS.as_str());
         let fix = "`LUAU_CXXFLAGS = \"-ffp-contract=off\"`";
         assert!(failure.message.contains(fix), "{}", failure.message);
         assert_eq!(check("aarch64-pc-windows-msvc", linux, &[]), Ok(()));
@@ -989,7 +994,7 @@ mod tests {
         let engine = Path::new("/work/engine/crates/gg-engine");
         assert_eq!(check_luau_patched(true, engine), Ok(()));
         let failure = check_luau_patched(false, engine).expect_err("unpatched");
-        assert_eq!(failure.code, "build.unpatched");
+        assert_eq!(failure.code, codes::BUILD_UNPATCHED.as_str());
         let line = "luau0-src = { path = \"/work/engine/crates/gg-engine/vendor/luau0-src\" }";
         for part in ["`[patch.crates-io]`", line] {
             assert!(failure.message.contains(part), "{}", failure.message);

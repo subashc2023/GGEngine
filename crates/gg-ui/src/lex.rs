@@ -1,5 +1,6 @@
 //! The words of a UI file or a theme. It never fails: what isn't a word is [`Tok::Odd`].
 
+use crate::codes;
 use crate::diag::{Diags, Span, Text};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,7 +79,7 @@ pub(crate) fn lex(file: &Text, diags: &mut Diags) -> Vec<Lexeme> {
                 diags.add(
                     file,
                     start,
-                    "ui.syntax",
+                    codes::UI_SYNTAX,
                     "a comment starts with `//` and ends with its line",
                 );
                 at += len;
@@ -90,7 +91,7 @@ pub(crate) fn lex(file: &Text, diags: &mut Diags) -> Vec<Lexeme> {
                 Some(len) if rest[1 + len..].starts_with('\'') => {
                     let span = Span::new(at..at + len + 2);
                     let message = "a string is in double quotes: `\"…\"`";
-                    diags.add(file, span, "ui.syntax", message);
+                    diags.add(file, span, codes::UI_SYNTAX, message);
                     (Tok::Said, len + 2)
                 }
                 _ => (Tok::Odd, 1),
@@ -192,5 +193,5 @@ fn open(file: &Text, start: usize, diags: &mut Diags) {
     let span = Span::new(start..start + 1);
     let message = "this string isn't closed: it ends with a `\"` on its line, and `\\n` in it \
                    breaks a line";
-    diags.add(file, span, "ui.syntax", message);
+    diags.add(file, span, codes::UI_SYNTAX, message);
 }

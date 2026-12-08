@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
+use crate::codes;
 use crate::{Captured, Failure, Picked, Projection, ViewportState, while_paused};
 
 /// The parts of shading a reading captures, named like a capture's `view_mode` and [`Pixel`]'s
@@ -110,7 +111,7 @@ pub fn read(
     own: bool,
 ) -> Result<Pixel, Failure> {
     let unread = |method: &str, error: serde_json::Error| {
-        Failure::new("api.protocol", format!("`{method}` answered {error}"))
+        Failure::new(codes::API_PROTOCOL, format!("`{method}` answered {error}"))
     };
     let mut params = json!({"at": at});
     if own {

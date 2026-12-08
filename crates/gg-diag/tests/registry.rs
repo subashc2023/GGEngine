@@ -4,8 +4,8 @@
 //!
 //! - Each crate that declares codes depends on gg-diag. So gg-diag can't depend on them, tests
 //!   included (ARCHITECTURE.md's Layering rules).
-//! - No crate above depends on all of them: `gg` builds without gg-engine, and the tools' codes are
-//!   in executables no crate links.
+//! - No crate above depends on all of them: `gg` builds without gg-engine, and the tools' and the
+//!   editor's codes are in executables no crate links.
 //!
 //! So the test compiles each `codes.rs` itself, through `include!`, and walks the workspace for any
 //! it doesn't include.
@@ -16,12 +16,59 @@ use std::path::Path;
 
 use gg_diag::{Code, is_code};
 
+mod cook {
+    include!("../../../tools/cook/src/codes.rs");
+}
+
+mod editor {
+    include!("../../../apps/editor/src/codes.rs");
+}
+
+mod gg {
+    include!("../../../tools/gg/src/codes.rs");
+}
+
+mod gg_api {
+    include!("../../gg-api/src/codes.rs");
+}
+
+mod gg_art {
+    include!("../../../tools/art/src/codes.rs");
+}
+
+mod gg_core {
+    include!("../../gg-core/src/codes.rs");
+}
+
+mod gg_gpu {
+    include!("../../gg-gpu/src/codes.rs");
+}
+
 mod gg_relay {
     include!("../../gg-relay/src/codes.rs");
 }
 
+mod gg_renderer {
+    include!("../../gg-renderer/src/codes.rs");
+}
+
+mod gg_ui {
+    include!("../../gg-ui/src/codes.rs");
+}
+
 /// Each crate that declares codes, by its folder from the workspace's root, with its codes.
-const CRATES: &[(&str, &[(Code, &str)])] = &[("crates/gg-relay", gg_relay::ALL)];
+const CRATES: &[(&str, &[(Code, &str)])] = &[
+    ("apps/editor", editor::ALL),
+    ("crates/gg-api", gg_api::ALL),
+    ("crates/gg-core", gg_core::ALL),
+    ("crates/gg-gpu", gg_gpu::ALL),
+    ("crates/gg-relay", gg_relay::ALL),
+    ("crates/gg-renderer", gg_renderer::ALL),
+    ("crates/gg-ui", gg_ui::ALL),
+    ("tools/art", gg_art::ALL),
+    ("tools/cook", cook::ALL),
+    ("tools/gg", gg::ALL),
+];
 
 /// The folders that hold the workspace's members.
 const MEMBERS: [&str; 4] = ["crates", "apps", "tools", "games"];

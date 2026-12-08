@@ -11,6 +11,8 @@ publish.workspace = true
 bytemuck = { workspace = true, features = ["derive", "min_const_generics"] }
 epaint = { workspace = true, optional = true }
 gg-core.workspace = true
+# Its codes (src/codes.rs).
+gg-diag.workspace = true
 gg-gpu.workspace = true
 tracing.workspace = true
 

@@ -10,6 +10,8 @@ use gg_core::math::srgb_to_linear;
 use gg_core::{Error, Result};
 use gg_gpu::{MAX_TEXTURE_SIZE, PLACED_TEXTURES, TextureFormat, mip_sizes};
 
+use crate::codes;
+
 /// A handle [`Textures::add`] handed out, or the engine's white texture. In shader parameters it's
 /// a `uint`, its bindless index, sampled as `textures[index]`.
 #[repr(transparent)]
@@ -331,7 +333,7 @@ impl Textures {
         let index = self.count();
         if index == PLACED_TEXTURES {
             return Err(Error::new(
-                "renderer.too_many_textures",
+                codes::RENDERER_TOO_MANY_TEXTURES,
                 format!(
                     "texture {name:?} is one more than the {PLACED_TEXTURES} a renderer holds, \
                      the engine's white one among them"
@@ -471,7 +473,7 @@ impl Textures {
         let index = self.count();
         if index == PLACED_TEXTURES {
             return Err(Error::new(
-                "renderer.too_many_textures",
+                codes::RENDERER_TOO_MANY_TEXTURES,
                 format!(
                     "texture {name:?} is one more than the {PLACED_TEXTURES} a renderer holds, \
                      the engine's white one among them"
@@ -579,7 +581,7 @@ impl Textures {
 /// The error for texture `name`, with `problem` a phrase following its name.
 fn bad_texture(name: &str, problem: String) -> Error {
     Error::new(
-        "renderer.bad_texture",
+        codes::RENDERER_BAD_TEXTURE,
         format!("texture {name:?} {problem}"),
     )
 }
@@ -1055,7 +1057,7 @@ mod tests {
                 .expect_err("a broken texture");
             assert_eq!(
                 error.code(),
-                "renderer.bad_texture",
+                codes::RENDERER_BAD_TEXTURE,
                 "{size:?}, {bytes} bytes"
             );
             assert!(error.to_string().contains("\"broken\""), "{error}");
@@ -1083,7 +1085,7 @@ mod tests {
         let error = textures
             .add("one more", [1, 1], &[0; 4], Mipmaps::None)
             .expect_err("no slot left");
-        assert_eq!(error.code(), "renderer.too_many_textures");
+        assert_eq!(error.code(), codes::RENDERER_TOO_MANY_TEXTURES);
     }
 
     /// The changes waiting: each slot by index and kind, each image by texture index, size and
@@ -1141,7 +1143,7 @@ mod tests {
         let error = textures
             .replace("a", a, [2, 2], &[0; 4], Mipmaps::None)
             .expect_err("a broken image");
-        assert_eq!(error.code(), "renderer.bad_texture");
+        assert_eq!(error.code(), codes::RENDERER_BAD_TEXTURE);
         assert_eq!(waiting(&textures), [Image(1, [1, 2], none)]);
         assert_eq!(images(&textures)[0].pixels, [7; 8]);
         // Data, replaced by data.
@@ -1172,7 +1174,7 @@ mod tests {
         assert_eq!(field.index, 1);
         assert_eq!(waiting(&textures), [Slot(1, Kind::Data)]);
         let error = textures.fill(field, &[0; 4]).expect_err("too few pixels");
-        assert_eq!(error.code(), "renderer.bad_texture");
+        assert_eq!(error.code(), codes::RENDERER_BAD_TEXTURE);
         assert!(error.to_string().contains("\"field\""), "{error}");
         textures.fill(field, &[0; 8]).expect("its pixels");
         assert_eq!(
@@ -1180,7 +1182,10 @@ mod tests {
             [Slot(1, Kind::Data), Image(1, [2, 1], Texels::Data)]
         );
         let error = textures.reserve("huge", [MAX_TEXTURE_SIZE + 1, 1], Mipmaps::None);
-        assert_eq!(error.expect_err("too wide").code(), "renderer.bad_texture");
+        assert_eq!(
+            error.expect_err("too wide").code(),
+            codes::RENDERER_BAD_TEXTURE
+        );
         let message = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _ = textures.fill(field, &[0; 8]);
         }));
@@ -1217,7 +1222,7 @@ mod tests {
         let error = textures.replace("a", a, [1, 1], &[0; 3], Mipmaps::None);
         assert_eq!(
             error.expect_err("too few pixels").code(),
-            "renderer.bad_texture"
+            codes::RENDERER_BAD_TEXTURE
         );
         assert_eq!(textures.room(), PLACED_TEXTURES - 4);
     }
@@ -1275,7 +1280,11 @@ mod tests {
         for (texels, count) in [(one, 12), (chain, 8), (one, 7)] {
             let error = (textures.add("short", [13, 5], blocks(count), texels))
                 .expect_err("blocks that don't fill it");
-            assert_eq!(error.code(), "renderer.bad_texture", "{texels:?}, {count}");
+            assert_eq!(
+                error.code(),
+                codes::RENDERER_BAD_TEXTURE,
+                "{texels:?}, {count}"
+            );
         }
         // Colors take compressed colors in their place, and back.
         let replaced = textures.replace("one", texture, [2, 2], &[0; 16], Mipmaps::None);

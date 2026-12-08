@@ -3,6 +3,7 @@
 use gg_core::math::Vec2;
 
 use crate::allocations::counted;
+use crate::codes;
 use crate::diag::Warnings;
 use crate::host::{By, Input, Paint, Piece, Way};
 use crate::library::Library;
@@ -63,7 +64,7 @@ fn a_warning_comes_once_and_then_allocates_nothing() {
     let mut warnings = Warnings::new("hud", "ui/hud.ui");
     let mut warn = |name: &str| {
         let message = |ui: &str| format!("UI `{ui}` declares no `{name}`");
-        warnings.once("ui.unbound", name, message);
+        warnings.once(codes::UI_UNBOUND, name, message);
     };
     warn("a");
     warn("b");
@@ -72,7 +73,7 @@ fn a_warning_comes_once_and_then_allocates_nothing() {
     assert_eq!(said[1], "ui/hud.ui: [ui.unbound] UI `hud` declares no `b`");
     assert_eq!(said.len(), 2);
     warnings.forget();
-    warnings.once("ui.unbound", "a", |_| String::new());
+    warnings.once(codes::UI_UNBOUND, "a", |_| String::new());
     assert_eq!(warnings.take().count(), 1);
 }
 
@@ -89,26 +90,26 @@ fn a_focus_waits_for_its_node() {
     assert_eq!(ui.0.wanted, Some(("item:b".into(), false)));
     assert_eq!(
         ui.focus("still").expect_err("a row").code(),
-        "ui.wrong_kind"
+        codes::UI_WRONG_KIND
     );
     assert_eq!(
         ui.focus("nothing").expect_err("no node").code(),
-        "ui.no_node"
+        codes::UI_NO_NODE
     );
     let mut ui = UiInstance(grow("button go\nrow still"));
     ui.focus("go").expect("a button");
     assert_eq!(ui.focused().map(|name| &**name), Some("go"));
     assert_eq!(
         ui.focus("go:1").expect_err("no such item").code(),
-        "ui.no_node"
+        codes::UI_NO_NODE
     );
     assert_eq!(
         ui.focus("still").expect_err("a row").code(),
-        "ui.wrong_kind"
+        codes::UI_WRONG_KIND
     );
     assert_eq!(
         ui.value("go").expect_err("no widget").code(),
-        "ui.wrong_kind"
+        codes::UI_WRONG_KIND
     );
 }
 
@@ -146,7 +147,7 @@ fn the_first_of_a_container_is_asked_for() {
     ui.focus_first("hand").expect("a container");
     assert_eq!(focused(&mut ui).as_deref(), Some("card:2"), "4 is off");
     let error = ui.focus_first("nothing").expect_err("no node");
-    assert_eq!(error.code(), "ui.no_node");
+    assert_eq!(error.code(), codes::UI_NO_NODE);
 }
 
 /// A component's parameters place and style its nodes by the words they're given, or by default.

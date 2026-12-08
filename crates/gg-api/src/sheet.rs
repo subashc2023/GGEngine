@@ -9,6 +9,7 @@ use std::{fs, path::Path};
 use serde::{Deserialize, Serialize};
 
 use crate::Failure;
+use crate::codes;
 
 /// A set of sprite sheets' description, as its `.sheet` file holds it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -86,12 +87,12 @@ impl Sheet {
     pub fn read(path: &Path) -> Result<Self, Failure> {
         let text = fs::read_to_string(path).map_err(|error| {
             let message = format!("can't read the sheet {}: {error}", path.display());
-            Failure::new("sheet.read", message)
+            Failure::new(codes::SHEET_READ, message)
         })?;
         ron::from_str(&text).map_err(|error| {
             let at = error.span.end;
             let message = format!("{}:{}:{}: {}", path.display(), at.line, at.col, error.code);
-            Failure::new("sheet.bad", message)
+            Failure::new(codes::SHEET_BAD, message)
         })
     }
 }

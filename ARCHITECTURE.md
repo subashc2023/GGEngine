@@ -117,8 +117,8 @@ sandbox  editor   player       apps/: executables          gg  tools/: tools
   language of `.ui` files and themes, and each UI's tree, layout, motion and focus.
   - It opens no window, file, font or sound. The engine lends it what it needs to know and draws the
     shapes and texts it gives back ([A game's UI](#a-games-ui)).
-  - Of the `gg-*` crates, it uses only `gg-core`. So `gg ui check` reads UI files without the
-    engine.
+  - Of the `gg-*` crates, it uses only `gg-core` and `gg-diag`. So `gg ui check` reads UI files
+    without the engine.
 - **`gg-api`:** the [tool API](#agents-and-tools)'s protocol and client, and the text of projects'
   manifests and assets' ID files ([Project state](#project-state)).
   - Of the `gg-*` crates, `gg-api` uses only `gg-diag` and `gg-sha256`. So tools build without
@@ -1713,8 +1713,8 @@ Diagnostics are data, so agents and tools can act on them as reliably as people 
     constant.
   - A log event gives its code as text (`code = codes::RELAY_START.as_str()`), which the log's
     readers match.
-  - gg-relay declares its codes so. The other crates still write their codes' text, which gg-core's
-    `Error` takes until each crate declares its own.
+  - Every crate declares its codes so, except gg-engine, whose conversion is open. Until then,
+    gg-engine's codes are written as text, which gg-core's `Error` takes.
 - **What a diagnostic is about is data**, gg-diag's `About`: an entity's ID, an asset's ID, a file's
   path, line and column, and a component and its field, each known or not.
   - gg-core's `Error` carries one (`Error::with_about`). The message still names the subject, for

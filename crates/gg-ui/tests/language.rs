@@ -5,6 +5,8 @@
 
 use std::collections::HashMap;
 
+use gg_diag::Code;
+use gg_ui::codes;
 use gg_ui::{
     AssetKind, DEFAULT_THEME, Diagnostic, LIBRARY, Library, Source, UiInstance, key_of, number_of,
 };
@@ -63,7 +65,7 @@ fn said(found: &[Diagnostic]) -> String {
 /// Checks that `marked` is refused with `code` at each mark, and nothing else, and that the first
 /// message has `says` in it.
 #[track_caller]
-fn refused(marked: &str, code: &str, says: &str) {
+fn refused(marked: &str, code: Code, says: &str) {
     let (text, places) = unmark(marked);
     let found = Library::new().load("test.ui", &text, &mut none());
     let found = found.expect_err("a fault");
@@ -73,7 +75,7 @@ fn refused(marked: &str, code: &str, says: &str) {
         .collect();
     let wanted: Vec<_> = places
         .iter()
-        .map(|&(line, column)| (code, line, column))
+        .map(|&(line, column)| (code.as_str(), line, column))
         .collect();
     assert_eq!(at, wanted, "\n{text}\n{}", said(&found));
     assert!(
@@ -243,7 +245,7 @@ fn text_that_is_not_the_language_is_refused() {
         ("style a { «pulse» { opacity: 1 } }", "names its event"),
     ];
     for (marked, says) in syntax {
-        refused(marked, "ui.syntax", says);
+        refused(marked, codes::UI_SYNTAX, says);
     }
 }
 
@@ -454,33 +456,33 @@ fn what_other_languages_write_is_told_what_it_is_here() {
     let lists = [
         (
             "if «slots» { row }",
-            "ui.wrong_type",
+            codes::UI_WRONG_TYPE,
             "`if slots.count > 0 {`",
         ),
-        ("text \"{«slots»}\"", "ui.wrong_type", "by its `count`"),
+        ("text \"{«slots»}\"", codes::UI_WRONG_TYPE, "by its `count`"),
         (
             "row { show: {slots > «0»} }",
-            "ui.wrong_type",
+            codes::UI_WRONG_TYPE,
             "`slots.count > 0`",
         ),
         (
             "row { show: «{slots}» }",
-            "ui.wrong_type",
+            codes::UI_WRONG_TYPE,
             "its `count` is how many items",
         ),
         (
             "row { watch: «{slots}» }",
-            "ui.wrong_type",
+            codes::UI_WRONG_TYPE,
             "its `count` is how many items",
         ),
         (
             "text \"{«slots.length»}\"",
-            "ui.no_data",
+            codes::UI_NO_DATA,
             "`{slots.count}` is how many items it has",
         ),
         (
             "text \"{«slots.icon»}\"",
-            "ui.no_data",
+            codes::UI_NO_DATA,
             "`for one in slots { … }`",
         ),
     ];
@@ -489,14 +491,14 @@ fn what_other_languages_write_is_told_what_it_is_here() {
     }
     refused(
         "data { slots: «empty» { key: 1 } }",
-        "ui.syntax",
+        codes::UI_SYNTAX,
         "in brackets: `slots: empty [ { key: 1 } ]`",
     );
     for (cases, code) in [
-        (&syntax[..], "ui.syntax"),
-        (&property, "ui.bad_property"),
-        (&value, "ui.bad_value"),
-        (&param, "ui.bad_param"),
+        (&syntax[..], codes::UI_SYNTAX),
+        (&property, codes::UI_BAD_PROPERTY),
+        (&value, codes::UI_BAD_VALUE),
+        (&param, codes::UI_BAD_PARAM),
     ] {
         for (marked, says) in cases {
             refused(marked, code, says);
@@ -504,12 +506,12 @@ fn what_other_languages_write_is_told_what_it_is_here() {
     }
     refused(
         "text \"a\" { text.color: «$accent» }",
-        "ui.no_token",
+        codes::UI_NO_TOKEN,
         "did you mean `$color.accent`?",
     );
     refused(
         "text \"a\" { text.size: «$body» }",
-        "ui.no_token",
+        codes::UI_NO_TOKEN,
         "did you mean `$font.body` or `$type.body`?",
     );
 }
@@ -553,7 +555,9 @@ fn a_theme_s_misspelled_token_is_warned_of() {
         let at: Vec<_> = (found.iter())
             .map(|one| (one.code, one.line, one.column))
             .collect();
-        let wanted = places.iter().map(|place| ("ui.no_token", place.0, place.1));
+        let wanted = places
+            .iter()
+            .map(|place| (codes::UI_NO_TOKEN.as_str(), place.0, place.1));
         assert_eq!(at, wanted.collect::<Vec<_>>(), "{}", said(&found));
         said(&found)
     };
@@ -582,17 +586,21 @@ fn a_theme_s_misspelled_token_is_warned_of() {
 /// The brace told of is the one whose block ends at the wrong indentation, not the file's last.
 #[test]
 fn a_brace_left_open_is_told_where_it_opens() {
-    refused("column a «{»\n    row b", "ui.syntax", "isn't closed");
+    refused("column a «{»\n    row b", codes::UI_SYNTAX, "isn't closed");
     refused(
         "column a {\n    row b «{»\n        text \"x\"\n    text \"y\"\n}\nrow c\n",
-        "ui.syntax",
+        codes::UI_SYNTAX,
         "isn't closed",
     );
 }
 
 #[test]
 fn the_old_format_is_named() {
-    refused("// a HUD\n«(»\n    nodes: [],\n)", "ui.old_format", "gg-ui");
+    refused(
+        "// a HUD\n«(»\n    nodes: [],\n)",
+        codes::UI_OLD_FORMAT,
+        "gg-ui",
+    );
 }
 
 #[test]
@@ -610,7 +618,7 @@ fn names_that_cannot_be_are_refused() {
         ("component A() { row { «button» \"A\" } }", "`button play`"),
         (&long, "64 bytes"),
     ] {
-        refused(marked, "ui.bad_name", says);
+        refused(marked, codes::UI_BAD_NAME, says);
     }
 }
 
@@ -648,7 +656,7 @@ fn names_given_twice_are_refused() {
             "on line 2",
         ),
     ] {
-        refused(marked, "ui.duplicate_name", says);
+        refused(marked, codes::UI_DUPLICATE_NAME, says);
     }
     // Nodes that aren't there at once, or that an instance or an item names.
     loads(
@@ -668,154 +676,154 @@ fn names_given_twice_are_refused() {
 #[test]
 fn what_is_not_there_is_named_with_what_is_like_it() {
     let cases = [
-        ("«buton» play", "ui.no_kind", "did you mean `button`?"),
+        ("«buton» play", codes::UI_NO_KIND, "did you mean `button`?"),
         (
             "«panel» { gap: 8 }",
-            "ui.no_kind",
+            codes::UI_NO_KIND,
             "a `stack` with a `fill`",
         ),
-        ("«list» a", "ui.no_kind", "a `scroll`"),
-        ("«wibble»", "ui.no_kind", "the kinds are row, column"),
+        ("«list» a", codes::UI_NO_KIND, "a `scroll`"),
+        ("«wibble»", codes::UI_NO_KIND, "the kinds are row, column"),
         (
             "row { «widht»: 24 }",
-            "ui.bad_property",
+            codes::UI_BAD_PROPERTY,
             "did you mean `width`?",
         ),
         (
             "row { «background»: #fff }",
-            "ui.bad_property",
+            codes::UI_BAD_PROPERTY,
             "its `fill`",
         ),
         (
             "style a { «text.colour»: #fff }",
-            "ui.bad_property",
+            codes::UI_BAD_PROPERTY,
             "did you mean `text.color`?",
         ),
         (
             "style a { «foucs» { gap: 8 } }",
-            "ui.bad_property",
+            codes::UI_BAD_PROPERTY,
             "did you mean `focus`?",
         ),
         (
             "style a { «pressed» { gap: 8 } }",
-            "ui.bad_property",
+            codes::UI_BAD_PROPERTY,
             "did you mean `press`?",
         ),
         (
             "data { h: 1 }\nstyle a { «lwo» { gap: 8 } }\nrow { style: a; flag low: {h < 1} }",
-            "ui.bad_property",
+            codes::UI_BAD_PROPERTY,
             "did you mean `low`?",
         ),
         (
             "style a { part «knbo» { gap: 8 } }",
-            "ui.bad_property",
+            codes::UI_BAD_PROPERTY,
             "did you mean `knob`?",
         ),
         (
             "style a { pulse «pres» { opacity: 1 } }",
-            "ui.bad_property",
+            codes::UI_BAD_PROPERTY,
             "did you mean `press`?",
         ),
         (
             "style a { «sound.pres»: gg:a }",
-            "ui.bad_property",
+            codes::UI_BAD_PROPERTY,
             "did you mean `sound.press`?",
         ),
         (
             "style a { «transition.ofset»: none }",
-            "ui.bad_property",
+            codes::UI_BAD_PROPERTY,
             "did you mean `offset`?",
         ),
         (
             "row { fill: «$color.acent» }",
-            "ui.no_token",
+            codes::UI_NO_TOKEN,
             "did you mean `$color.accent`?",
         ),
         (
             "style a { fill: «$color.acent»@0.5 }",
-            "ui.no_token",
+            codes::UI_NO_TOKEN,
             "did you mean `$color.accent`?",
         ),
         (
             "text t \"x\" { style: «tilte» }",
-            "ui.no_style",
+            codes::UI_NO_STYLE,
             "did you mean `title`?",
         ),
         (
             "style a: «tilte» { gap: 1 }",
-            "ui.no_style",
+            codes::UI_NO_STYLE,
             "did you mean `title`?",
         ),
-        ("«Footr»", "ui.no_component", "did you mean `Footer`?"),
-        ("«Row»", "ui.no_component", "`row`"),
+        ("«Footr»", codes::UI_NO_COMPONENT, "did you mean `Footer`?"),
+        ("«Row»", codes::UI_NO_COMPONENT, "`row`"),
         (
             "column { highlight: «MenuHighlit» }",
-            "ui.no_component",
+            codes::UI_NO_COMPONENT,
             "did you mean `MenuHighlight`?",
         ),
-        ("use «\"ui/common.ui\"»", "ui.no_file", "no such file"),
+        ("use «\"ui/common.ui\"»", codes::UI_NO_FILE, "no such file"),
         (
             "use «\"../common.ui\"»",
-            "ui.no_file",
+            codes::UI_NO_FILE,
             "from the asset root",
         ),
         (
             "focus: «paly»\nbutton play",
-            "ui.no_node",
+            codes::UI_NO_NODE,
             "did you mean `play`?",
         ),
-        ("focus: «a»\nrow a", "ui.no_node", "holds none"),
-        ("focus: «a»\ntext a \"A\"", "ui.no_node", "holds none"),
+        ("focus: «a»\nrow a", codes::UI_NO_NODE, "holds none"),
+        ("focus: «a»\ntext a \"A\"", codes::UI_NO_NODE, "holds none"),
         (
             "focus: «lits»\ncolumn list { button a }",
-            "ui.no_node",
+            codes::UI_NO_NODE,
             "did you mean `list`?",
         ),
         (
             "row { focus: group first «b»; button a }",
-            "ui.no_node",
+            codes::UI_NO_NODE,
             "no button or widget",
         ),
         (
             "data { l: [ { key: 1 } ] }\nfocus: «a»\nfor i in l { button a }",
-            "ui.no_node",
+            codes::UI_NO_NODE,
             "`a:1`",
         ),
         (
             "data { gold: 1 }\ntext \"{«glod»}\"",
-            "ui.no_data",
+            codes::UI_NO_DATA,
             "did you mean `gold`?",
         ),
-        ("text \"{«gold»}\"", "ui.no_data", "`gold: 0`"),
+        ("text \"{«gold»}\"", codes::UI_NO_DATA, "`gold: 0`"),
         (
             "data { tab: \"a\" }\nrow { show: {tab == «audio»} }",
-            "ui.no_data",
+            codes::UI_NO_DATA,
             "`\"audio\"`",
         ),
         (
             "row { for a in «slots» { row } }",
-            "ui.no_data",
+            codes::UI_NO_DATA,
             "declare it",
         ),
         (
             "data { l: [ { key: 1, count: 2 } ] }\nfor i in l { text \"{«i.cuont»}\" }",
-            "ui.no_data",
+            codes::UI_NO_DATA,
             "did you mean `count`?",
         ),
         (
             "data { l: [] }\nfor i in l { text \"{«i.count»}\" }",
-            "ui.no_data",
+            codes::UI_NO_DATA,
             "write `l: empty [ { key: 1, count: 0 } ]`",
         ),
-        ("text \"{«i.count»}\"", "ui.no_data", "no item here"),
+        ("text \"{«i.count»}\"", codes::UI_NO_DATA, "no item here"),
         (
             "data { l: [ { key: 1, a: 2 }, { key: 2, «b»: 3 } ] }",
-            "ui.no_data",
+            codes::UI_NO_DATA,
             "names every field",
         ),
         (
             "data { gold: 1 }\ncomponent A(b) { text \"{b} {«gold»}\" }",
-            "ui.no_data",
+            codes::UI_NO_DATA,
             "reads only its parameters",
         ),
     ];
@@ -853,7 +861,7 @@ fn properties_on_the_wrong_thing_are_refused() {
         ("«prompt»", "`control`"),
         ("text t \"x\" { «text»: \"y\" }", "follows its name"),
     ] {
-        refused(marked, "ui.bad_property", says);
+        refused(marked, codes::UI_BAD_PROPERTY, says);
     }
 }
 
@@ -909,7 +917,7 @@ fn values_of_the_wrong_form_or_out_of_range_are_refused() {
             "no input",
         ),
     ] {
-        refused(marked, "ui.bad_value", says);
+        refused(marked, codes::UI_BAD_VALUE, says);
     }
 }
 
@@ -933,7 +941,7 @@ fn parameters_are_checked_where_they_are_given() {
             "needs `c`",
         ),
     ] {
-        refused(marked, "ui.bad_param", says);
+        refused(marked, codes::UI_BAD_PARAM, says);
     }
 }
 
@@ -992,7 +1000,7 @@ fn data_of_the_wrong_type_is_refused() {
             "in pieces",
         ),
     ] {
-        refused(marked, "ui.wrong_type", says);
+        refused(marked, codes::UI_WRONG_TYPE, says);
     }
 }
 
@@ -1025,22 +1033,22 @@ fn a_parameter_gives_a_word() {
     for (marked, code, says) in [
         (
             "component A(b) { row { align: {b} } }\nA { b: «middle» }",
-            "ui.bad_value",
+            codes::UI_BAD_VALUE,
             "not `middle`, which is `center` here",
         ),
         (
             "component A(b = middle) { row { align: «{b}» } }",
-            "ui.bad_value",
+            codes::UI_BAD_VALUE,
             "not `middle`, which is `center` here",
         ),
         (
             "data { c: \"end\" }\ncomponent A(b) { row { align: {b} } }\nA { b: «{c}» }",
-            "ui.wrong_type",
+            codes::UI_WRONG_TYPE,
             "`A` gives its `b`",
         ),
         (
             "component A(b) { row { style: {b} } }\nA { b: «hud.valu» }",
-            "ui.no_style",
+            codes::UI_NO_STYLE,
             "did you mean `hud.value`?",
         ),
     ] {
@@ -1066,7 +1074,7 @@ fn what_comes_back_to_itself_is_refused() {
             "holds itself",
         ),
     ] {
-        refused(marked, "ui.cycle", says);
+        refused(marked, codes::UI_CYCLE, says);
     }
     // A component in its own slot's children is no circle.
     loads("component Card() { stack { slot } }\nCard { Card { Card { row } } }");
@@ -1076,14 +1084,14 @@ fn what_comes_back_to_itself_is_refused() {
 fn a_for_in_a_for_is_refused() {
     let data = "data { l: [ { key: 1 } ]; m: [ { key: 1 } ] }\n";
     let marked = format!("{data}for a in l {{ «for» b in m {{ row }} }}");
-    refused(&marked, "ui.syntax", "flatten");
+    refused(&marked, codes::UI_SYNTAX, "flatten");
     let marked = format!(
         "{data}component A(c) {{ «for» b in c {{ row }} }}\nfor a in l {{ A {{ c: {{m}} }} }}"
     );
-    refused(&marked, "ui.syntax", "flatten");
+    refused(&marked, codes::UI_SYNTAX, "flatten");
     refused(
         "data { l: [ { key: 1 }, { key: «1» } ] }",
-        "ui.duplicate_key",
+        codes::UI_DUPLICATE_KEY,
         "its own",
     );
 }
@@ -1138,7 +1146,10 @@ fn a_theme_lies_over_the_default() {
         .expect("a file");
     // Without the theme, its own token is gone, so the theme stays.
     let found = library.set_theme(None).expect_err("a token missed");
-    assert_eq!((found[0].code, &*found[0].file), ("ui.no_token", "a.ui"));
+    assert_eq!(
+        (found[0].code, &*found[0].file),
+        (codes::UI_NO_TOKEN.as_str(), "a.ui")
+    );
     assert_eq!(library.theme(), Some("a.theme"));
 }
 
@@ -1146,49 +1157,57 @@ fn a_theme_lies_over_the_default() {
 fn a_theme_s_faults_are_told_where_they_are() {
     for (marked, code, says) in [
         // Told once, where it closes.
-        ("a.b: $c\nc: «$a.b»", "ui.cycle", "leads back"),
-        ("a: «$b»", "ui.no_token", "no theme gives"),
+        ("a.b: $c\nc: «$a.b»", codes::UI_CYCLE, "leads back"),
+        ("a: «$b»", codes::UI_NO_TOKEN, "no theme gives"),
         (
             "a: «$color.acent»",
-            "ui.no_token",
+            codes::UI_NO_TOKEN,
             "did you mean `$color.accent`?",
         ),
         (
             "color.accent: «24»",
-            "ui.bad_value",
+            codes::UI_BAD_VALUE,
             "a color in the default theme",
         ),
-        ("motion.quick: «0.2»", "ui.bad_value", "a motion"),
+        ("motion.quick: «0.2»", codes::UI_BAD_VALUE, "a motion"),
         // Told once, though what's left of it has no form at all.
-        ("type.body: «28px»", "ui.bad_value", "written as `28`"),
+        ("type.body: «28px»", codes::UI_BAD_VALUE, "written as `28`"),
         (
             "text.shadow.scene: «none»",
-            "ui.bad_value",
+            codes::UI_BAD_VALUE,
             "the word `none`. For none, write `0 0 0 #00000000`",
         ),
-        ("border.w: «none»", "ui.bad_value", "For none, write `0`"),
+        (
+            "border.w: «none»",
+            codes::UI_BAD_VALUE,
+            "For none, write `0`",
+        ),
         (
             "color.accent: «red»",
-            "ui.bad_value",
+            codes::UI_BAD_VALUE,
             "which is `#ff0000` here",
         ),
         (
             "color.accent: «rgb»(1, 2, 3)",
-            "ui.syntax",
+            codes::UI_SYNTAX,
             "a color is in hex: `#ff0000`",
         ),
         (
             "text.shadow.scene: «0 0 #000»",
-            "ui.bad_value",
+            codes::UI_BAD_VALUE,
             "a number, then a number",
         ),
         // Told once, though several styles of the library read them.
-        ("case.item: «up»", "ui.bad_value", "the word `up` (gg.ui:"),
-        ("space.s: «-4»", "ui.bad_value", "from 0 to 1000000"),
-        ("a: 1\n«a»: 2", "ui.duplicate_name", "on line 1"),
-        ("«style» a { gap: 1 }", "ui.syntax", "only tokens"),
-        ("a: «{»b}", "ui.bad_value", "reads no data"),
-        ("«a/b»: 1", "ui.bad_name", "a token"),
+        (
+            "case.item: «up»",
+            codes::UI_BAD_VALUE,
+            "the word `up` (gg.ui:",
+        ),
+        ("space.s: «-4»", codes::UI_BAD_VALUE, "from 0 to 1000000"),
+        ("a: 1\n«a»: 2", codes::UI_DUPLICATE_NAME, "on line 1"),
+        ("«style» a { gap: 1 }", codes::UI_SYNTAX, "only tokens"),
+        ("a: «{»b}", codes::UI_BAD_VALUE, "reads no data"),
+        ("«a/b»: 1", codes::UI_BAD_NAME, "a token"),
     ] {
         let (text, places) = unmark(marked);
         let found = Library::new().set_theme(Some(("test.theme", &text)));
@@ -1199,7 +1218,7 @@ fn a_theme_s_faults_are_told_where_they_are() {
             .collect();
         let wanted: Vec<_> = places
             .iter()
-            .map(|place| (code, place.0, place.1))
+            .map(|place| (code.as_str(), place.0, place.1))
             .collect();
         assert_eq!(at, wanted, "{}", said(&found));
         assert!(found[0].message.contains(says), "{}", said(&found));
@@ -1236,11 +1255,11 @@ fn a_use_brings_in_what_its_file_holds() {
     let found = library
         .load("b.ui", text, &mut shared())
         .expect_err("not in scope");
-    assert_eq!(found[0].code, "ui.no_component");
+    assert_eq!(found[0].code, codes::UI_NO_COMPONENT);
     let found = library.load("ui/round.ui", "use \"ui/other.ui\"", &mut shared());
     let found = found.expect_err("a circle");
     assert!(
-        found.iter().all(|one| one.code == "ui.cycle"),
+        found.iter().all(|one| one.code == codes::UI_CYCLE),
         "{}",
         said(&found)
     );
@@ -1272,7 +1291,7 @@ fn a_load_is_all_or_nothing() {
     let found = found.expect_err("its user breaks");
     assert_eq!(
         (&*found[0].file, found[0].code, found[0].line),
-        ("a.ui", "ui.no_style", 2)
+        ("a.ui", codes::UI_NO_STYLE.as_str(), 2)
     );
     assert_eq!(library.revision(), before);
     let again = library.load("ui/common.ui", "style card { gap: 8 }", &mut none());
@@ -1289,7 +1308,10 @@ fn the_engine_s_own_files_can_be_replaced() {
     let found = library
         .set_embedded(LIBRARY, "style other { gap: 1 }")
         .expect_err("its user");
-    assert_eq!((&*found[0].file, found[0].code), ("a.ui", "ui.no_style"));
+    assert_eq!(
+        (&*found[0].file, found[0].code),
+        ("a.ui", codes::UI_NO_STYLE.as_str())
+    );
     library
         .set_embedded(LIBRARY, "style title { text.size: 8 }")
         .expect("a library");
@@ -1297,7 +1319,7 @@ fn the_engine_s_own_files_can_be_replaced() {
         .set_embedded(DEFAULT_THEME, "a: 1")
         .expect_err("tokens missed");
     assert!(
-        found.iter().all(|one| one.code == "ui.no_token"),
+        found.iter().all(|one| one.code == codes::UI_NO_TOKEN),
         "{}",
         said(&found)
     );
@@ -1327,7 +1349,7 @@ fn a_ui_takes_what_code_sets() {
     assert_eq!(ui.rect("nothing"), None);
     assert_eq!(
         ui.focus("nothing").expect_err("no node").code(),
-        "ui.no_node"
+        codes::UI_NO_NODE
     );
 }
 
@@ -1372,16 +1394,16 @@ fn a_file_has_limits_and_each_is_told() {
     );
     let big = format!("row\n{}", " ".repeat(1 << 20));
     for (text, code) in [
-        (nested(65), "ui.too_big"),
-        (nested(5000), "ui.too_big"),
-        (chain(20), "ui.too_big"),
-        (flags(9), "ui.too_big"),
-        (empty, "ui.too_many_nodes"),
-        (full, "ui.too_many_nodes"),
-        (deep, "ui.too_big"),
-        (many, "ui.too_many_nodes"),
-        (wide, "ui.too_many_nodes"),
-        (big, "ui.too_big"),
+        (nested(65), codes::UI_TOO_BIG),
+        (nested(5000), codes::UI_TOO_BIG),
+        (chain(20), codes::UI_TOO_BIG),
+        (flags(9), codes::UI_TOO_BIG),
+        (empty, codes::UI_TOO_MANY_NODES),
+        (full, codes::UI_TOO_MANY_NODES),
+        (deep, codes::UI_TOO_BIG),
+        (many, codes::UI_TOO_MANY_NODES),
+        (wide, codes::UI_TOO_MANY_NODES),
+        (big, codes::UI_TOO_BIG),
     ] {
         let found = Library::new()
             .load("test.ui", &text, &mut none())

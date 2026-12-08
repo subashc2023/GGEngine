@@ -17,6 +17,7 @@ pub(crate) use gg_sha256::sha256;
 use serde_json::json;
 
 use crate::Scope;
+use crate::codes;
 
 /// Prints JSON lines as it goes, then one for the list.
 ///
@@ -72,7 +73,7 @@ fn fetch_with(
     download: impl Fn(&str, &Path) -> Result<(), Failure>,
     print: impl Fn(&str),
 ) -> Result<(usize, usize), Failure> {
-    let failed = |message: String| Failure::new("gg.fetch", message);
+    let failed = |message: String| Failure::new(codes::GG_FETCH, message);
     let (mut fetched, mut kept) = (0, 0);
     let files = list.files().count();
     for (index, file) in list.files().enumerate() {
@@ -131,7 +132,7 @@ fn fetch_with(
                         meta.display(),
                         failure.message
                     );
-                    return Err(Failure::new("asset.bad_meta", message));
+                    return Err(Failure::new(gg_api::codes::ASSET_BAD_META, message));
                 }
             },
         };
@@ -232,7 +233,7 @@ pub(crate) fn curl(url: &str, to: &Path) -> Result<(), Failure> {
     }
     let output = command.output().map_err(|error| {
         let message = format!("curl, which fetches the files, doesn't start: {error}");
-        Failure::new("gg.no_curl", message)
+        Failure::new(codes::GG_NO_CURL, message)
     })?;
     if output.status.success() {
         return Ok(());
@@ -243,7 +244,7 @@ pub(crate) fn curl(url: &str, to: &Path) -> Result<(), Failure> {
         String::from_utf8_lossy(&output.stderr).trim().to_owned()
     };
     let message = format!("curl couldn't fetch {url}: {said}");
-    Err(Failure::new("gg.fetch", message))
+    Err(Failure::new(codes::GG_FETCH, message))
 }
 
 #[cfg(test)]
@@ -283,7 +284,7 @@ mod tests {
                 Some("png") => image,
                 _ => buffer,
             };
-            fs::write(to, data).map_err(|error| Failure::new("gg.fetch", error.to_string()))
+            fs::write(to, data).map_err(|error| Failure::new(codes::GG_FETCH, error.to_string()))
         };
         let at = |file: &str| dir.join("models").join("m").join(file);
         let id_of = |file: &str| Meta::read(&Meta::path(&at(file))).map(|meta| meta.id.to_string());
@@ -321,7 +322,8 @@ mod tests {
         // A download that isn't the list's.
         fs::remove_file(at("m.gltf")).expect("removed");
         let wrong = |_: &str, to: &Path| {
-            fs::write(to, b"other").map_err(|error| Failure::new("gg.fetch", error.to_string()))
+            fs::write(to, b"other")
+                .map_err(|error| Failure::new(codes::GG_FETCH, error.to_string()))
         };
         let refused = fetch_with(&list, &dir, &dir, &mut checked, wrong, |_| {});
         let refused = refused.map_err(|failure| failure.code);
@@ -352,9 +354,12 @@ mod tests {
         assert_eq!(kept_ids, ids);
         assert_eq!(settings, Ok((true, newer)));
         assert_eq!(restored.as_deref().ok(), Some(buffer));
-        assert_eq!(unread, Err("asset.bad_meta".to_owned()));
+        assert_eq!(
+            unread,
+            Err(gg_api::codes::ASSET_BAD_META.as_str().to_owned())
+        );
         assert_eq!(conflicted.as_deref().ok(), Some(conflict), "left as it is");
-        assert_eq!(refused, Err("gg.fetch".to_owned()));
+        assert_eq!(refused, Err(codes::GG_FETCH.as_str().to_owned()));
         assert_eq!(left, [false, false]);
     }
 
@@ -373,7 +378,8 @@ mod tests {
         );
         let list = Fetch::parse(&text).expect("a list");
         let serve = |_: &str, to: &Path| {
-            fs::write(to, b"right").map_err(|error| Failure::new("gg.fetch", error.to_string()))
+            fs::write(to, b"right")
+                .map_err(|error| Failure::new(codes::GG_FETCH, error.to_string()))
         };
         let mut checked = Checked::default();
         let first = fetch_with(&list, &dir, &dir, &mut checked, serve, |_| {});

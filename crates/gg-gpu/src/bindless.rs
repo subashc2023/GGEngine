@@ -20,6 +20,7 @@ use std::sync::{Mutex, PoisonError};
 use ash::vk;
 use gg_core::{Error, Result};
 
+use crate::codes;
 use crate::frame::FRAMES_IN_FLIGHT;
 use crate::{Device, vk_failed};
 
@@ -234,7 +235,7 @@ impl StorageSlots {
                 Ok(self.next - 1)
             }
             None => Err(Error::new(
-                "gpu.too_many_storage_images",
+                codes::GPU_TOO_MANY_STORAGE_IMAGES,
                 format!(
                     "a level of storage image {name:?} has no slot: the bindless set holds \
                      {STORAGE_IMAGES} storage images, and all are in use"
@@ -341,7 +342,7 @@ impl Slots {
                 Ok(self.next - 1)
             }
             None => Err(Error::new(
-                "gpu.too_many_textures",
+                codes::GPU_TOO_MANY_TEXTURES,
                 format!(
                     "image {name:?} has no slot: the bindless set gives out {} textures past the \
                      placed ones, and all are in use",
@@ -877,7 +878,7 @@ mod tests {
             assert!(slots.take(None, "given out").is_ok());
         }
         let error = slots.take(None, "one too many").expect_err("no slot left");
-        assert_eq!(error.code(), "gpu.too_many_textures");
+        assert_eq!(error.code(), codes::GPU_TOO_MANY_TEXTURES);
         assert!(error.to_string().contains("\"one too many\""), "{error}");
     }
 
@@ -891,7 +892,7 @@ mod tests {
             assert_eq!(slots.take("given out").ok(), Some(expected));
         }
         let error = slots.take("one too many").expect_err("no slot left");
-        assert_eq!(error.code(), "gpu.too_many_storage_images");
+        assert_eq!(error.code(), codes::GPU_TOO_MANY_STORAGE_IMAGES);
         slots.free.push(7);
         assert_eq!(slots.take("again").ok(), Some(7));
     }

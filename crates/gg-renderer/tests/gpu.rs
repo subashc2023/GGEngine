@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use bytemuck::NoUninit;
 use gg_core::math::{self, DVec3, Mat4, Quat, Vec2, Vec3, Vec4};
+use gg_diag::Code;
 use gg_gpu::ColorSpace;
 use gg_gpu::harness::{self, Tests};
 use gg_renderer::{
@@ -32,7 +33,7 @@ use gg_renderer::{
     Projection, Reflections, RenderData, RenderLight, RenderLightKind, Renderer, Sampled, Sampler,
     Scene, Settings, Shader, Shaders, ShadowQuality, SkinVertex, SkyImage, Sprite, SpriteSheet,
     Texels, Texture, Textures, TiltShift, Tonemapper, UploadPath, Uploads, ViewCallback, ViewMode,
-    Viewpoint, Viewport, Vulkan, Workflow, Wrap,
+    Viewpoint, Viewport, Vulkan, Workflow, Wrap, codes,
 };
 
 /// Runs each test by name. With `uploading by`, it passes the upload path to each test and names
@@ -310,7 +311,11 @@ fn main() -> ExitCode {
             ..settings(None)
         };
         if let Err(error) = Renderer::headless_on(&harness::instance(), &settings, 1, 1) {
-            assert_eq!(error.code(), "gpu.no_mesh_shaders", "{error:#}");
+            assert_eq!(
+                error.code(),
+                gg_gpu::codes::GPU_NO_MESH_SHADERS,
+                "{error:#}"
+            );
             println!("tests drawing meshlets through mesh shaders skipped: {error}");
             continue;
         }
@@ -532,6 +537,12 @@ fn pixel_at(frame: &[u8], width: u32, [x, y]: [u32; 2]) -> [u8; 4] {
 /// Whether two pixels are within 1 a channel, because sRGB encoding may round.
 fn close(pixel: [u8; 4], color: [u8; 4]) -> bool {
     pixel.iter().zip(color).all(|(&a, b)| a.abs_diff(b) <= 1)
+}
+
+/// How many events of `code` the JSON log at `log` holds.
+fn logged(log: &Path, code: Code) -> usize {
+    let log = fs::read_to_string(log).expect("the JSON log");
+    log.matches(&format!("\"code\":\"{code}\"")).count()
 }
 
 /// `CLEAR`, sRGB-encoded, as a frame reads back.
@@ -9686,7 +9697,7 @@ fn tracing_renderer(width: u32, height: u32) -> Option<Renderer> {
     match Renderer::headless_on(&harness::instance(), &settings, width, height) {
         Ok(renderer) => Some(renderer),
         Err(error) => {
-            assert_eq!(error.code(), "gpu.no_ray_query", "{error:#}");
+            assert_eq!(error.code(), gg_gpu::codes::GPU_NO_RAY_QUERY, "{error:#}");
             println!("path traced tests skipped: {error}");
             None
         }
@@ -10736,10 +10747,7 @@ fn path_traced_without_ray_queries_shows_black(log: &Path) {
     let draws = Draws::default();
     let viewport = filling([SIZE, SIZE]);
     let viewpoint = Viewpoint::default();
-    let warned = || {
-        let log = std::fs::read_to_string(log).expect("the JSON log");
-        log.matches("\"code\":\"renderer.no_ray_query\"").count()
-    };
+    let warned = || logged(log, codes::RENDERER_NO_RAY_QUERY);
     let before = warned();
     for _ in 0..3 {
         let data = RenderData {
@@ -15946,10 +15954,7 @@ fn culling_past_its_budget_draws_unculled(log: &Path) {
     let gray = Vec4::new(0.5, 0.5, 0.5, 1.0);
     let mut huge_params = [Vec4::ZERO; 64];
     huge_params[0] = gray;
-    let warned = || {
-        let log = fs::read_to_string(log).expect("the JSON log");
-        log.matches("\"code\":\"renderer.too_many_draws\"").count()
-    };
+    let warned = || logged(log, codes::RENDERER_TOO_MANY_DRAWS);
     let before = warned();
     for (caps, wide) in [false, true].into_iter().enumerate() {
         let mut draws = Draws::default();
@@ -16119,10 +16124,7 @@ fn frames_whose_buffers_dont_fit_are_skipped(log: &Path) {
     for i in 1..1 << 19 {
         large.push(square, flat, place(1000.0 + i as f32, 0.0), gray);
     }
-    let warned = || {
-        let log = fs::read_to_string(log).expect("the JSON log");
-        log.matches("\"code\":\"renderer.frame_skipped\"").count()
-    };
+    let warned = || logged(log, codes::RENDERER_FRAME_SKIPPED);
     let before = warned();
     let (viewport, viewpoint) = (filling([MISFIT_SIDE; 2]), Viewpoint::default());
     settle(&mut renderer, &mut stores, viewport, viewpoint, &small);
@@ -16552,10 +16554,10 @@ fn frames_skipped_past_the_limit_end_the_renderer() {
             assert!(render_or_skip(&mut renderer, &mut stores, &draws), "drawn");
         }
     }
-    for code in ["gpu.out_of_memory", "renderer.failed"] {
+    for code in [gg_gpu::codes::GPU_OUT_OF_MEMORY, codes::RENDERER_FAILED] {
         let (viewport, viewpoint) = (filling([MISFIT_SIDE; 2]), Viewpoint::default());
         let data = stores.data(viewport, viewpoint, &draws);
-        let error = renderer.render(data).expect_err(code);
+        let error = renderer.render(data).expect_err(code.as_str());
         assert_eq!(error.code(), code, "{error:#}");
     }
     shut_down(renderer);
@@ -16724,10 +16726,7 @@ fn meshes_past_the_buffer_limit_are_refused_for_good(log: &Path) {
     let large = (stores.meshes)
         .add("large square", &corners, &[0, 1, 2, 2, 3, 0])
         .expect("a mesh");
-    let warned = || {
-        let log = fs::read_to_string(log).expect("the JSON log");
-        log.matches("\"code\":\"renderer.mesh_too_large\"").count()
-    };
+    let warned = || logged(log, codes::RENDERER_MESH_TOO_LARGE);
     let before = warned();
     let red = Vec4::new(1.0, 0.0, 0.0, 1.0);
     let put = |_: &mut Stores, draws: &mut Draws, at| draws.push(large, flat, at, red);
@@ -19397,7 +19396,7 @@ fn capturing_needs_renderdoc() {
     };
     let error = (Renderer::headless(vulkan(), &settings, 16, 16).err())
         .expect("a renderer that can't capture doesn't start");
-    assert_eq!(error.code(), "renderer.no_renderdoc", "{error:#}");
+    assert_eq!(error.code(), codes::RENDERER_NO_RENDERDOC, "{error:#}");
 }
 
 /// Compares `renderer`'s last frame with reference image `name`, shutting it down as [`shut_down`]

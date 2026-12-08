@@ -13,10 +13,10 @@ use gg_gpu::{
 };
 use tracing::warn;
 
-use crate::Viewport;
 use crate::display::OutputLight;
 use crate::pipelines::Pipelines;
 use crate::view::View;
+use crate::{Viewport, codes};
 
 static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/egui.spv"));
 
@@ -290,7 +290,7 @@ fn makes_texture(id: TextureId, size: [usize; 2], pixels: usize) -> bool {
     if !size.iter().all(|side| sides.contains(side)) {
         if !size.contains(&0) {
             warn!(
-                code = "renderer.bad_texture",
+                code = codes::RENDERER_BAD_TEXTURE.as_str(),
                 texture = ?id,
                 "egui texture {id:?} is {}x{} pixels, but textures are 1 to {MAX_TEXTURE_SIZE} \
                  pixels a side, so it draws nothing",
@@ -303,7 +303,7 @@ fn makes_texture(id: TextureId, size: [usize; 2], pixels: usize) -> bool {
     // Sides of at most `MAX_TEXTURE_SIZE` have a product that fits.
     if pixels != size[0] * size[1] {
         warn!(
-            code = "renderer.bad_texture",
+            code = codes::RENDERER_BAD_TEXTURE.as_str(),
             texture = ?id,
             "egui texture {id:?} is {}x{} pixels, but has {pixels}, so it draws nothing",
             size[0],
@@ -332,7 +332,7 @@ fn patches_texture(id: TextureId, pos: [usize; 2], image: &ColorImage, texture: 
         return true;
     };
     warn!(
-        code = "renderer.bad_texture",
+        code = codes::RENDERER_BAD_TEXTURE.as_str(),
         texture = ?id,
         "a {}x{} patch of egui texture {id:?} at {pos:?} {problem}, so it changes nothing",
         size[0],

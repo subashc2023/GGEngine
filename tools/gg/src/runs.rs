@@ -15,6 +15,7 @@ use gg_api::events::{self, BY_PATH, RELOADED};
 use gg_api::{Failure, LogEvents, Status};
 use serde_json::{Value, json};
 
+use crate::codes;
 use crate::game::{self, Pick};
 
 /// How often the file is written when what it tells hasn't changed, to refresh its `updated`.
@@ -522,7 +523,7 @@ pub(crate) fn quit(pick: &Pick, down: Failure) -> Result<Value, Failure> {
             "can't ask the `gg run` in process {gg} to end, writing {}: {error}",
             request.display()
         );
-        Failure::new("gg.run", message)
+        Failure::new(codes::GG_RUN, message)
     })?;
     let start = Instant::now();
     while start.elapsed() < pick.timeout {
@@ -537,17 +538,17 @@ pub(crate) fn quit(pick: &Pick, down: Failure) -> Result<Value, Failure> {
          began a build first; `gg quit` asks the game once it runs",
         pick.timeout.as_secs()
     );
-    Err(Failure::new("gg.timeout", message))
+    Err(Failure::new(codes::GG_TIMEOUT, message))
 }
 
 fn down_as(told: &Value) -> Failure {
     let phase = told["state"].as_str().unwrap_or_default();
     let error = &told["error"];
     let code = match phase {
-        "building" | "rebuilding" | "restarting" => "gg.rebuilding",
-        "waiting" if !error.is_null() => "gg.build_failed",
-        "waiting" => "gg.waiting",
-        _ => "gg.starting",
+        "building" | "rebuilding" | "restarting" => codes::GG_REBUILDING,
+        "waiting" if !error.is_null() => codes::GG_BUILD_FAILED,
+        "waiting" => codes::GG_WAITING,
+        _ => codes::GG_STARTING,
     };
     let doing = match phase {
         "building" => "builds the game",
@@ -629,7 +630,7 @@ pub(crate) fn wait(pick: &Pick, timeout: Duration) -> Result<Value, Failure> {
                  run's state is `{phase}`{why}",
                 timeout.as_secs()
             );
-            return Err(Failure::new("gg.timeout", message));
+            return Err(Failure::new(codes::GG_TIMEOUT, message));
         }
         thread::sleep(READ);
     }
@@ -661,7 +662,7 @@ fn found(
                      that directory: set it for gg too",
                     game::listed(targets)
                 );
-                return Err(Failure::new("gg.no_run", message));
+                return Err(Failure::new(codes::GG_NO_RUN, message));
             }
             1 => return Ok(runs.remove(0)),
             _ => {
@@ -669,7 +670,7 @@ fn found(
                     "{} `gg run`s run games; `--pid` chooses one by its game's process",
                     runs.len()
                 );
-                return Err(Failure::new("gg.which_run", message));
+                return Err(Failure::new(codes::GG_WHICH_RUN, message));
             }
         }
     }
@@ -723,7 +724,7 @@ pub(crate) fn rebuild(
              restarts the game from a snapshot as you rebuild it; with restarts off (`--snapshot \
              0`, `--record`, `--replay` or `--no-api`), it never restarts it"
         );
-        return Err(Failure::new("gg.no_rebuild", message));
+        return Err(Failure::new(codes::GG_NO_REBUILD, message));
     }
     let request = rebuild_path(&path(&target, package), fresh);
     let asked = asking();
@@ -732,7 +733,7 @@ pub(crate) fn rebuild(
             "can't ask the `gg run` in process {gg} to rebuild the game, writing {}: {error}",
             request.display()
         );
-        Failure::new("gg.run", message)
+        Failure::new(codes::GG_RUN, message)
     })?;
     loop {
         let (_, told) = found(&targets, pick, start, timeout)?;
@@ -742,7 +743,7 @@ pub(crate) fn rebuild(
             if let Some(failed) = answer["error"]["message"].as_str() {
                 let message =
                     format!("the rebuild failed, so the game runs its code as it was: {failed}");
-                return Err(Failure::new("gg.build_failed", message));
+                return Err(Failure::new(codes::GG_BUILD_FAILED, message));
             }
             return wait(pick, timeout.saturating_sub(start.elapsed()));
         }
@@ -754,7 +755,7 @@ pub(crate) fn rebuild(
                  as a patch or build under way goes first; the run's state is `{phase}`",
                 timeout.as_secs()
             );
-            return Err(Failure::new("gg.timeout", message));
+            return Err(Failure::new(codes::GG_TIMEOUT, message));
         }
         thread::sleep(READ);
     }
@@ -792,7 +793,7 @@ pub(crate) fn hold(pick: &Pick, release: bool, timeout: Duration) -> Result<Valu
              hold: with `--no-patch`, it restarts the game as you rebuild it; with restarts off \
              (`--snapshot 0`, `--record`, `--replay` or `--no-api`), it never restarts it"
         );
-        return Err(Failure::new("gg.no_rebuild", message));
+        return Err(Failure::new(codes::GG_NO_REBUILD, message));
     }
     let request = hold_path(&path(&target, package));
     let done = match release {
@@ -808,7 +809,7 @@ pub(crate) fn hold(pick: &Pick, release: bool, timeout: Duration) -> Result<Valu
             "can't ask the `gg run` in process {gg} to {asked} the edits, through {}: {error}",
             request.display()
         );
-        Failure::new("gg.run", message)
+        Failure::new(codes::GG_RUN, message)
     })?;
     loop {
         let (_, told) = found(&targets, pick, start, timeout)?;
@@ -826,7 +827,7 @@ pub(crate) fn hold(pick: &Pick, release: bool, timeout: Duration) -> Result<Valu
                 "the `gg run` in process {gg} didn't take the request within {} s",
                 timeout.as_secs()
             );
-            return Err(Failure::new("gg.timeout", message));
+            return Err(Failure::new(codes::GG_TIMEOUT, message));
         }
         thread::sleep(READ);
     }
@@ -846,7 +847,7 @@ fn unsaved(status: &Status) -> Option<Failure> {
          builds the world anew: `gg scene save` writes them{scene} first; `gg rebuild --fresh \
          --discard` drops them"
     );
-    Some(Failure::new("scene.unsaved", message))
+    Some(Failure::new(gg_api::codes::SCENE_UNSAVED, message))
 }
 
 /// The time a [`rebuild`] asks at (ms since the epoch): the next millisecond, returned once it
@@ -906,7 +907,7 @@ fn looked(
                  scene, script and asset files within {} s, as while its frames pause",
                 timeout.as_secs()
             );
-            return Err(Failure::new("gg.timeout", message));
+            return Err(Failure::new(codes::GG_TIMEOUT, message));
         }
         thread::sleep(READ);
     };
@@ -1197,27 +1198,35 @@ fn waited(told: &Value, asked: u64) -> Option<Result<Value, Failure>> {
                 "the edits' build failed, so the game runs its code as it was, or not at all: \
                  {failed}"
             );
-            Some(Err(Failure::new("gg.build_failed", message)))
+            Some(Err(Failure::new(codes::GG_BUILD_FAILED, message)))
         }
         ("waiting", _, None) => Some(Err(down_as(told))),
         ("held", ..) => {
             let message = "`gg hold` holds the edits saved since, so the game runs its code as it \
                            was: `gg release` lets the run act on them all at once, and waits as \
                            `gg wait` does";
-            Some(Err(Failure::new("gg.held", message)))
+            Some(Err(Failure::new(codes::GG_HELD, message)))
         }
         _ => None,
     }
 }
 
 /// The codes of the failures a wait answers the run's outcomes with ([`answer_failed`]).
-const ANSWERING: [&str; 3] = ["gg.build_failed", "gg.crashed", "gg.hung"];
+const ANSWERING: [&str; 3] = [
+    codes::GG_BUILD_FAILED.as_str(),
+    codes::GG_CRASHED.as_str(),
+    codes::GG_HUNG.as_str(),
+];
 
 /// The codes of the warnings gg has the game log for a failed patch, restart in place or rebuild.
 ///
 /// A wait leaves them out of `warnings`: the outcome it lists in `reloads`, or an earlier wait's
 /// failure, tells the same failure.
-const OUTCOME_NOTES: [&str; 3] = ["gg.patch_failed", "gg.restart_failed", "gg.rebuild_failed"];
+const OUTCOME_NOTES: [&str; 3] = [
+    codes::GG_PATCH_FAILED.as_str(),
+    codes::GG_RESTART_FAILED.as_str(),
+    codes::GG_REBUILD_FAILED.as_str(),
+];
 
 /// The failure for the crashes and hangs among `told`'s outcomes after `answered` (ms since the
 /// epoch), or `None` if there are none.
@@ -1280,7 +1289,11 @@ fn crashed_since(told: &Value, answered: u64) -> Option<Failure> {
             ended.len()
         ));
     }
-    let code = if hung { "gg.hung" } else { "gg.crashed" };
+    let code = if hung {
+        codes::GG_HUNG
+    } else {
+        codes::GG_CRASHED
+    };
     Some(Failure::new(code, message))
 }
 
@@ -1389,20 +1402,24 @@ mod tests {
         let events = vec![
             logged("WARN", "snapshot.changed", "lives added"),
             logged("INFO", "scene.applied", "applied"),
-            logged("WARN", "gg.attach_changed", "attach"),
+            logged("WARN", codes::GG_ATTACH_CHANGED.as_str(), "attach"),
             logged("WARN", "snapshot.changed", "lives added"),
             logged("ERROR", "asset.missing", "a.png"),
             logged("WARN", "snapshot.changed", "lives added"),
             logged("WARN", "snapshot.changed", "score added"),
         ];
         let (told, more) = about_warnings(&events, 3);
-        let codes: Vec<_> = told
+        let seen: Vec<_> = told
             .iter()
             .map(|told| told["code"].as_str().unwrap())
             .collect();
         assert_eq!(
-            codes,
-            ["snapshot.changed", "gg.attach_changed", "asset.missing"]
+            seen,
+            [
+                "snapshot.changed",
+                codes::GG_ATTACH_CHANGED.as_str(),
+                "asset.missing"
+            ]
         );
         assert_eq!(
             (told[0]["count"].clone(), told[1].get("count")),
@@ -1517,7 +1534,7 @@ mod tests {
         let at = path(&dir, "shards");
         let patched = |at: u64| json!({"event": "patched", "files": ["src/main.rs"], "at": at});
         let rebuilt = json!({"event": "rebuilt", "why": "a field", "build_ms": 900, "at": 200});
-        let failed = json!({"event": "patch_failed", "error": {"code": "gg.build"}, "at": 300});
+        let failed = json!({"event": "patch_failed", "error": {"code": codes::GG_BUILD.as_str()}, "at": 300});
         // What the run has told so far, and what each wait answers with.
         let mut told = json!({"gg": 7, "reloads": [rebuilt, patched(250)]});
         let wait = |told: &Value| {
@@ -1646,9 +1663,9 @@ mod tests {
     #[test]
     fn a_wait_lists_each_kind_of_file_by_its_latest_event() {
         let actions = "/game/actions.ron";
-        let shader = json!({"level": "INFO", "code": "shader.reloaded", "shader": "floor",
+        let shader = json!({"level": "INFO", "code": gg_api::codes::SHADER_RELOADED.as_str(), "shader": "floor",
                             "path": "shaders/floor.slang", "message": "Shader reloaded"});
-        let texture = json!({"level": "INFO", "code": "texture.reloaded", "texture": "disc.png",
+        let texture = json!({"level": "INFO", "code": gg_api::codes::TEXTURE_RELOADED.as_str(), "texture": "disc.png",
                              "path": "/game/assets/disc.png", "message": "Texture reloaded"});
         let font = json!({"level": "WARN", "code": "asset.outside_root", "font": "ui.ttf",
                           "message": "outside"});
@@ -1656,49 +1673,49 @@ mod tests {
             (
                 "UIs and prefabs",
                 vec![
-                    json!({"timestamp": "t", "level": "INFO", "code": "ui.reloaded",
+                    json!({"timestamp": "t", "level": "INFO", "code": gg_api::codes::UI_RELOADED.as_str(),
                            "ui": "ui/hud.ui", "message": "UI reloaded", "target": "gg_engine"}),
-                    json!({"level": "INFO", "code": "prefab.reloaded",
+                    json!({"level": "INFO", "code": gg_api::codes::PREFAB_RELOADED.as_str(),
                            "prefab": "prefabs/ship.prefab", "message": "Prefab reloaded"}),
-                    json!({"level": "WARN", "code": "ui.syntax", "ui": "ui/hud.ui",
+                    json!({"level": "WARN", "code": gg_ui::codes::UI_SYNTAX.as_str(), "ui": "ui/hud.ui",
                            "message": "expected a node"}),
                     json!({"level": "INFO", "prefab": "prefabs/other.prefab", "message": "Loaded"}),
                 ],
                 vec![
-                    json!({"level": "INFO", "code": "prefab.reloaded", "message": "Prefab reloaded",
+                    json!({"level": "INFO", "code": gg_api::codes::PREFAB_RELOADED.as_str(), "message": "Prefab reloaded",
                            "prefab": "prefabs/ship.prefab"}),
-                    json!({"level": "WARN", "code": "ui.syntax", "message": "expected a node",
+                    json!({"level": "WARN", "code": gg_ui::codes::UI_SYNTAX.as_str(), "message": "expected a node",
                            "ui": "ui/hud.ui"}),
                 ],
             ),
             (
                 "added files, sounds and actions",
                 vec![
-                    json!({"level": "INFO", "code": "ui.added", "ui": "ui/over.ui", "name": "over",
+                    json!({"level": "INFO", "code": gg_api::codes::UI_ADDED.as_str(), "ui": "ui/over.ui", "name": "over",
                            "message": "Added a UI saved to its folder"}),
-                    json!({"level": "INFO", "code": "sound.added", "sound": "sounds/dash.wav",
+                    json!({"level": "INFO", "code": gg_api::codes::SOUND_ADDED.as_str(), "sound": "sounds/dash.wav",
                            "message": "Added a sound saved to its folder"}),
-                    json!({"level": "INFO", "code": "sound.reloaded", "sound": "sounds/dash.wav",
+                    json!({"level": "INFO", "code": gg_api::codes::SOUND_RELOADED.as_str(), "sound": "sounds/dash.wav",
                            "message": "Sound reloaded"}),
-                    json!({"level": "INFO", "code": "music.reloaded", "music": "music/day.ogg",
+                    json!({"level": "INFO", "code": gg_api::codes::MUSIC_RELOADED.as_str(), "music": "music/day.ogg",
                            "message": "Music reloaded"}),
                     json!({"level": "WARN", "code": "engine.bad_sound", "sound": "sounds/bad.wav",
                            "message": "doesn't decode"}),
-                    json!({"level": "WARN", "code": "engine.bad_actions", "path": actions,
+                    json!({"level": "WARN", "code": gg_core::codes::ENGINE_BAD_ACTIONS.as_str(), "path": actions,
                            "message": "unknown key"}),
-                    json!({"level": "INFO", "code": "actions.bound", "path": actions,
+                    json!({"level": "INFO", "code": gg_api::codes::ACTIONS_BOUND.as_str(), "path": actions,
                            "message": "Bound the actions again"}),
                 ],
                 vec![
-                    json!({"level": "INFO", "code": "ui.added", "ui": "ui/over.ui",
+                    json!({"level": "INFO", "code": gg_api::codes::UI_ADDED.as_str(), "ui": "ui/over.ui",
                            "message": "Added a UI saved to its folder"}),
-                    json!({"level": "INFO", "code": "sound.reloaded", "sound": "sounds/dash.wav",
+                    json!({"level": "INFO", "code": gg_api::codes::SOUND_RELOADED.as_str(), "sound": "sounds/dash.wav",
                            "message": "Sound reloaded"}),
-                    json!({"level": "INFO", "code": "music.reloaded", "music": "music/day.ogg",
+                    json!({"level": "INFO", "code": gg_api::codes::MUSIC_RELOADED.as_str(), "music": "music/day.ogg",
                            "message": "Music reloaded"}),
                     json!({"level": "WARN", "code": "engine.bad_sound", "sound": "sounds/bad.wav",
                            "message": "doesn't decode"}),
-                    json!({"level": "INFO", "code": "actions.bound", "path": actions,
+                    json!({"level": "INFO", "code": gg_api::codes::ACTIONS_BOUND.as_str(), "path": actions,
                            "message": "Bound the actions again"}),
                 ],
             ),
@@ -1733,7 +1750,7 @@ mod tests {
         let project = here.join(format!("quit-{}.ron", std::process::id()));
         let package = format!("quit-{}", std::process::id());
         let at = path(&target, &package);
-        let failed = Failure::new("gg.build", "error[E0308]: mismatched types");
+        let failed = Failure::new(codes::GG_BUILD, "error[E0308]: mismatched types");
         let waiting = State {
             error: Some(failed),
             ..State::new("waiting")
@@ -1742,7 +1759,7 @@ mod tests {
         // Another run's request is left alone.
         fs::write(quit_path(&at), "4243").expect("written");
         let others = told.asked_to_quit();
-        let down = || Failure::new("gg.build_failed", "its last build failed");
+        let down = || Failure::new(codes::GG_BUILD_FAILED, "its last build failed");
         let granted = |grant: &[&str]| Pick {
             grant: Some(grant.iter().map(|&given| given.to_owned()).collect()),
             ..pick(Some(project.clone()))
@@ -1768,9 +1785,16 @@ mod tests {
         run.join().expect("no panic");
         let left = (at.exists(), quit_path(&at).exists());
         assert!(!others, "a request for another run");
-        assert_eq!(running, Err("gg.build_failed".to_owned()));
-        assert_eq!(ungranted, Err("gg.build_failed".to_owned()), "no run waits");
-        assert_eq!(refused, Err("api.ungranted".to_owned()));
+        assert_eq!(running, Err(codes::GG_BUILD_FAILED.as_str().to_owned()));
+        assert_eq!(
+            ungranted,
+            Err(codes::GG_BUILD_FAILED.as_str().to_owned()),
+            "no run waits"
+        );
+        assert_eq!(
+            refused,
+            Err(gg_api::codes::API_UNGRANTED.as_str().to_owned())
+        );
         assert_eq!(request.as_deref(), Some("4243"), "nothing asked");
         assert_eq!(ended, Ok(json!({"run": 4242})));
         assert_eq!(
@@ -1823,7 +1847,12 @@ mod tests {
         let asking = Arc::new(AtomicBool::new(true));
         let going = asking.clone();
         let run = thread::spawn(move || {
-            let failed = || Some(Failure::new("gg.build", "error[E0308]: mismatched types"));
+            let failed = || {
+                Some(Failure::new(
+                    codes::GG_BUILD,
+                    "error[E0308]: mismatched types",
+                ))
+            };
             let mut answers = [failed(), None].into_iter();
             let mut taken = Vec::new();
             while going.load(Ordering::Relaxed) {
@@ -1858,7 +1887,7 @@ mod tests {
             rebuild_path(&at, true),
         ]
         .map(|at| at.exists());
-        assert_eq!(refused, Err("gg.no_rebuild".to_owned()));
+        assert_eq!(refused, Err(codes::GG_NO_REBUILD.as_str().to_owned()));
         assert_eq!(others, None, "a request for another run");
         assert_eq!(both, Some(true));
         assert_eq!(taken, [false, false, true]);
@@ -1866,7 +1895,7 @@ mod tests {
             panic!("a failed rebuild answers {failed:?}");
         };
         assert!(
-            code == "gg.build_failed" && message.contains("E0308"),
+            code == codes::GG_BUILD_FAILED.as_str() && message.contains("E0308"),
             "{message}"
         );
         for rebuilt in [rebuilt, fresh] {
@@ -1874,7 +1903,7 @@ mod tests {
                 panic!("no game answers here, but {rebuilt:?}");
             };
             assert!(
-                code == "gg.waiting" && message.starts_with("no game answers"),
+                code == codes::GG_WAITING.as_str() && message.starts_with("no game answers"),
                 "{message}"
             );
         }
@@ -1903,10 +1932,17 @@ mod tests {
         let kept = ask(&["read", "patch"], true, false).map_err(|(code, _)| code);
         let unfresh = ask(&["read", "patch"], false, true).map_err(|(code, _)| code);
         let discarded = ask(&["patch", "scene"], true, true).map_err(|(code, _)| code);
-        assert_eq!(refused, Err("api.ungranted".to_owned()));
-        assert_eq!(kept, Err("gg.no_run".to_owned()));
-        assert_eq!(unfresh, Err("gg.no_run".to_owned()), "not fresh");
-        assert_eq!(discarded, Err("gg.no_run".to_owned()));
+        assert_eq!(
+            refused,
+            Err(gg_api::codes::API_UNGRANTED.as_str().to_owned())
+        );
+        assert_eq!(kept, Err(codes::GG_NO_RUN.as_str().to_owned()));
+        assert_eq!(
+            unfresh,
+            Err(codes::GG_NO_RUN.as_str().to_owned()),
+            "not fresh"
+        );
+        assert_eq!(discarded, Err(codes::GG_NO_RUN.as_str().to_owned()));
     }
 
     /// `hold` asks a run that builds the game to hold its edits, through a request the run takes
@@ -1959,11 +1995,15 @@ mod tests {
         let released = ask(true);
         asking.store(false, Ordering::Relaxed);
         run.join().expect("no panic");
-        assert_eq!(refused, Err("gg.no_rebuild".to_owned()));
+        assert_eq!(refused, Err(codes::GG_NO_REBUILD.as_str().to_owned()));
         assert!(!others, "a request for another run");
         assert_eq!(held, Ok((json!("held"), json!(true))));
-        assert_eq!(waited, Err("gg.held".to_owned()));
-        assert_eq!(released, Err("gg.waiting".to_owned()), "waited like `wait`");
+        assert_eq!(waited, Err(codes::GG_HELD.as_str().to_owned()));
+        assert_eq!(
+            released,
+            Err(codes::GG_WAITING.as_str().to_owned()),
+            "waited like `wait`"
+        );
         let left = [at.clone(), hold_path(&at)].map(|at| at.exists());
         assert_eq!(left, [false; 2], "the run's file and request are gone");
     }
@@ -1987,8 +2027,9 @@ mod tests {
     #[test]
     fn a_game_down_says_what_its_run_does() {
         let told = |phase: &str, error: Value| json!({"gg": 7, "state": phase, "why": null, "error": error});
-        let failed = json!({"code": "gg.build", "message": "error[E0308]: mismatched types"});
-        let codes: Vec<String> = [
+        let failed =
+            json!({"code": codes::GG_BUILD.as_str(), "message": "error[E0308]: mismatched types"});
+        let seen: Vec<String> = [
             told("rebuilding", Value::Null),
             told("building", Value::Null),
             told("waiting", failed.clone()),
@@ -1999,13 +2040,13 @@ mod tests {
         .map(|told| down_as(told).code)
         .collect();
         assert_eq!(
-            codes,
+            seen,
             [
-                "gg.rebuilding",
-                "gg.rebuilding",
-                "gg.build_failed",
-                "gg.waiting",
-                "gg.starting"
+                codes::GG_REBUILDING.as_str(),
+                codes::GG_REBUILDING.as_str(),
+                codes::GG_BUILD_FAILED.as_str(),
+                codes::GG_WAITING.as_str(),
+                codes::GG_STARTING.as_str()
             ]
         );
         let message = down_as(&told("waiting", failed)).message;
@@ -2044,14 +2085,14 @@ mod tests {
         let other = find(Some(43)).map(|(target, _)| target);
         let _ = fs::remove_dir_all(&dir);
         let none = none.expect_err("no run");
-        assert_eq!(none.code, "gg.no_run");
+        assert_eq!(none.code, codes::GG_NO_RUN.as_str());
         let named =
             (targets.iter()).all(|target| none.message.contains(&*target.to_string_lossy()));
         assert!(named, "{}", none.message);
         assert_eq!(one.ok(), Some((targets[1].clone(), json!(8))));
         assert_eq!(
             other.map_err(|failure| failure.code).err().as_deref(),
-            Some("gg.no_run")
+            Some(codes::GG_NO_RUN.as_str())
         );
     }
 
@@ -2066,7 +2107,7 @@ mod tests {
         let start = Instant::now();
         let waited = wait(&pick(Some(project)), timeout);
         let failed = waited.err().map(|failure| failure.code);
-        assert_eq!(failed.as_deref(), Some("gg.no_run"));
+        assert_eq!(failed.as_deref(), Some(codes::GG_NO_RUN.as_str()));
         assert!(start.elapsed() >= timeout && start.elapsed() < GRACE * 2);
     }
 
@@ -2074,7 +2115,7 @@ mod tests {
     #[test]
     fn a_wait_ends_once_the_edits_code_runs_or_fails() {
         let told = |phase: &str, looked: u64, current: Option<bool>, error: Value| json!({"gg": 7, "state": phase, "looked": looked, "current": current, "error": error});
-        let failed = json!({"code": "gg.build", "message": "error: expected `;`"});
+        let failed = json!({"code": codes::GG_BUILD.as_str(), "message": "error: expected `;`"});
         let at = |told: Value| waited(&told, 100).map(|waited| waited.map_err(|f| f.code));
         // Looked before the wait started: waits on.
         assert!(at(told("running", 99, Some(true), Value::Null)).is_none());
@@ -2100,7 +2141,7 @@ mod tests {
             at(told("running", 100, None, Value::Null)),
             Some(Ok(_))
         ));
-        let build_failed = Some(Err("gg.build_failed".to_owned()));
+        let build_failed = Some(Err(codes::GG_BUILD_FAILED.as_str().to_owned()));
         assert_eq!(
             at(told("running", 100, Some(false), failed.clone())),
             build_failed
@@ -2108,7 +2149,7 @@ mod tests {
         assert_eq!(at(told("waiting", 100, Some(false), failed)), build_failed);
         assert_eq!(
             at(told("waiting", 100, Some(false), Value::Null)),
-            Some(Err("gg.waiting".to_owned()))
+            Some(Err(codes::GG_WAITING.as_str().to_owned()))
         );
     }
 
@@ -2116,7 +2157,7 @@ mod tests {
     /// restart lost. A wait that fails so answers it, so the wait after lists it no more.
     #[test]
     fn a_crash_fails_the_next_wait_once() {
-        let panic = json!({"level": "ERROR", "code": "log.panic", "message": "boost 6 is too high",
+        let panic = json!({"level": "ERROR", "code": gg_core::codes::LOG_PANIC.as_str(), "message": "boost 6 is too high",
                            "location": "src/main.rs:133:13"});
         let crashed = json!({
             "event": "crashed", "pid": 42, "status": 101, "log": "logs/game-42.jsonl",
@@ -2129,7 +2170,7 @@ mod tests {
         let Some(failure) = crashed_since(&told, 0) else {
             panic!("a crash");
         };
-        assert_eq!(failure.code, "gg.crashed");
+        assert_eq!(failure.code, codes::GG_CRASHED.as_str());
         for said in [
             "process 42 crashed (101)",
             "log.panic: boost 6 is too high, at src/main.rs:133:13",
@@ -2155,7 +2196,7 @@ mod tests {
                           "at": 30});
         let told = json!({"reloads": [hung]});
         let failure = crashed_since(&told, 20).expect("a hang");
-        assert_eq!(failure.code, "gg.hung");
+        assert_eq!(failure.code, codes::GG_HUNG.as_str());
         for said in [
             "stopped for 10 s",
             "hung-42.txt",
@@ -2165,22 +2206,37 @@ mod tests {
         }
     }
 
+    /// The three events that builds without gg-api log are gg-core's codes. gg-api, which doesn't
+    /// use gg-core, names them as text, which this holds to gg-core's.
+    #[test]
+    fn the_events_of_builds_without_gg_api_are_gg_core_s() {
+        assert_eq!(events::SCRIPT_RELOADED, gg_core::codes::SCRIPT_RELOADED);
+        assert_eq!(events::BAD_ACTIONS, gg_core::codes::ENGINE_BAD_ACTIONS);
+        assert_eq!(events::ENGINE_PERF, gg_core::codes::ENGINE_PERF);
+    }
+
     /// gg's notes of its failed patches, restarts and rebuilds leave a wait's warnings, because
     /// its outcomes tell them. The game's own warnings stay.
     #[test]
     fn a_wait_leaves_out_ggs_notes_of_its_failures() {
         let mut tally = Tally::new();
         for code in [
-            "gg.patch_failed",
+            codes::GG_PATCH_FAILED.as_str(),
             "script.error",
-            "gg.rebuild_failed",
-            "gg.attach_changed",
+            codes::GG_REBUILD_FAILED.as_str(),
+            codes::GG_ATTACH_CHANGED.as_str(),
         ] {
             tally_add(&mut tally, json!(code), json!("said"), None, 1);
         }
         without_outcome_notes(&mut tally);
-        let codes: Vec<&Value> = tally.iter().map(|(code, ..)| code).collect();
-        assert_eq!(codes, [&json!("script.error"), &json!("gg.attach_changed")]);
+        let seen: Vec<&Value> = tally.iter().map(|(code, ..)| code).collect();
+        assert_eq!(
+            seen,
+            [
+                &json!("script.error"),
+                &json!(codes::GG_ATTACH_CHANGED.as_str())
+            ]
+        );
     }
 
     /// A fresh start is refused while the open scene has unsaved edits, naming the scene.
@@ -2193,7 +2249,7 @@ mod tests {
         };
         assert!(unsaved(&status(false)).is_none());
         let refused = unsaved(&status(true)).expect("refused");
-        assert_eq!(refused.code, "scene.unsaved");
+        assert_eq!(refused.code, gg_api::codes::SCENE_UNSAVED.as_str());
         assert!(
             refused
                 .message

@@ -7,6 +7,8 @@ use std::{
 
 use gg_api::Failure;
 
+use crate::codes;
+
 /// The oldest Blender workers run on: `tools/blender` is written against its Python API, which
 /// changes between releases.
 pub const OLDEST: (u32, u32) = (5, 3);
@@ -45,7 +47,7 @@ impl Blender {
             OLDEST.0,
             OLDEST.1
         );
-        Err(Failure::new("art.no_blender", message))
+        Err(Failure::new(codes::ART_NO_BLENDER, message))
     }
 
     fn check(self) -> Result<Self, Failure> {
@@ -57,7 +59,7 @@ impl Blender {
                 OLDEST.0,
                 OLDEST.1
             );
-            return Err(Failure::new("art.old_blender", message));
+            return Err(Failure::new(codes::ART_OLD_BLENDER, message));
         }
         Ok(self)
     }
@@ -139,7 +141,10 @@ mod tests {
             path: PathBuf::from("blender"),
             version: (4, 5, 2),
         };
-        assert_eq!(old.check().expect_err("old").code, "art.old_blender");
+        assert_eq!(
+            old.check().expect_err("old").code,
+            codes::ART_OLD_BLENDER.as_str()
+        );
         let new = Blender {
             path: PathBuf::from("blender"),
             version: (5, 3, 1),

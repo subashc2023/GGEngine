@@ -13,6 +13,7 @@ use std::time::Instant;
 use serde_json::{Value, json};
 
 use crate::build;
+use crate::codes;
 use crate::run::{event, millis};
 
 /// `gg run`'s check of its game's test code.
@@ -107,7 +108,7 @@ impl TestCode {
             Ok(child) => child,
             Err(error) => {
                 let message = format!("`{}` can't run: {error}", self.what());
-                let error = json!({"code": "gg.cargo", "message": message});
+                let error = json!({"code": codes::GG_CARGO.as_str(), "message": message});
                 event(&json!({"event": "tests_unchecked", "error": error}));
                 return;
             }
@@ -181,7 +182,7 @@ impl TestCode {
                     self.what(),
                     build::listed_errors(&errors)
                 );
-                let error = json!({"code": "gg.tests_broken", "message": message});
+                let error = json!({"code": codes::GG_TESTS_BROKEN.as_str(), "message": message});
                 Some(json!({"event": "tests_broken", "error": error, "check_ms": ms}))
             }
         }
@@ -236,7 +237,7 @@ mod tests {
         fs::write(dir.join("src/main.rs"), main("gone();")).unwrap();
         let broken = checked(&mut test_code, 2).expect("an outcome");
         assert_eq!(broken["event"], "tests_broken");
-        assert_eq!(broken["error"]["code"], "gg.tests_broken");
+        assert_eq!(broken["error"]["code"], codes::GG_TESTS_BROKEN.as_str());
         let message = broken["error"]["message"].as_str().unwrap();
         assert!(
             message.contains("E0425") && message.contains("gone"),

@@ -12,7 +12,7 @@ use crate::packed::{MeshletBounds, ModelMesh, PackedVertex};
 use crate::shader::Shader;
 #[cfg(doc)]
 use crate::{Draws, Uploads};
-use crate::{grid, sprite};
+use crate::{codes, grid, sprite};
 
 /// A handle [`Meshes::add`] handed out, of vertex type `V`.
 pub struct Mesh<V> {
@@ -720,7 +720,7 @@ pub(crate) fn check_lods(name: &str, indices: &[u32], lods: &Lods) -> Result<()>
 
 /// The error for mesh `name`, with `problem` a phrase following its name.
 pub(crate) fn bad_mesh(name: &str, problem: String) -> Error {
-    Error::new("renderer.bad_mesh", format!("mesh {name:?} {problem}"))
+    Error::new(codes::RENDERER_BAD_MESH, format!("mesh {name:?} {problem}"))
 }
 
 impl Default for Meshes {

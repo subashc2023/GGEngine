@@ -23,6 +23,7 @@ use gg_api::Failure;
 use serde_json::{Value, json};
 
 use crate::build::{cargo, metadata};
+use crate::codes;
 
 /// The gates cargo runs one after another before the tests are built, as AGENTS.md lists them.
 const CHECKS: &[&[&str]] = &[
@@ -166,7 +167,7 @@ pub(crate) fn gates() -> Result<bool, Failure> {
 }
 
 fn failed(message: String) -> Failure {
-    Failure::new("gg.gates", message)
+    Failure::new(codes::GG_GATES, message)
 }
 
 /// The last line: whether every gate passed, the tests' counts and the time it all took.

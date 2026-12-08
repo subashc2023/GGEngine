@@ -10,6 +10,7 @@ use gg_api::{Client, Failure, LogEvents, Pulse, Session, ViewMode, while_paused}
 use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 
+use crate::codes;
 use crate::{build, runs};
 
 /// On the loopback only an ended game's refusal takes time.
@@ -56,7 +57,7 @@ pub(crate) fn granted(pick: &Pick, tool: &str, need: Option<&str>) -> Result<(),
         "`{tool}` needs {need}: `--grant` grants `{}`",
         grant.join(",")
     );
-    Err(Failure::new("api.ungranted", message))
+    Err(Failure::new(gg_api::codes::API_UNGRANTED, message))
 }
 
 fn session_files(project: Option<&Path>) -> Result<Vec<(PathBuf, Session)>, Failure> {
@@ -150,7 +151,7 @@ fn connect_to(
 ) -> Result<Option<Client>, Failure> {
     match Client::connect_granted(session, client, grant.map(<[String]>::to_vec), CONNECT) {
         Ok(client) => Ok(Some(client)),
-        Err(failure) if failure.code == "api.connect" => {
+        Err(failure) if failure.code == gg_api::codes::API_CONNECT.as_str() => {
             let _ = fs::remove_file(path);
             Ok(None)
         }
@@ -193,7 +194,7 @@ fn answering(
 /// Warns `gg.protocol` if the game's tool API revision isn't [`gg_api::PROTOCOL`].
 pub(crate) fn warn_protocol(path: &Path, session: &Session) {
     if let Some(message) = protocol_drift(session) {
-        crate::warn("gg.protocol", &message, path);
+        crate::warn(codes::GG_PROTOCOL, &message, path);
     }
 }
 
@@ -261,7 +262,7 @@ pub(crate) fn connect(pick: &Pick) -> Result<Client, Failure> {
                  running. A game built with another CARGO_TARGET_DIR is under that directory: \
                  set it for gg too"
             );
-            return Err(Failure::new("gg.no_game", message));
+            return Err(Failure::new(codes::GG_NO_GAME, message));
         }
         1 => running.remove(0),
         _ => {
@@ -276,7 +277,7 @@ pub(crate) fn connect(pick: &Pick) -> Result<Client, Failure> {
                 games.len(),
                 games.join(", ")
             );
-            return Err(Failure::new("gg.which_game", message));
+            return Err(Failure::new(codes::GG_WHICH_GAME, message));
         }
     };
     client.set_timeout(Some(pick.timeout))?;
@@ -302,11 +303,14 @@ pub(crate) fn call(pick: &Pick, method: &str, params: Value) -> Result<Box<RawVa
     let mut client = match connect(pick) {
         Ok(client) => client,
         Err(down)
-            if method == "quit" && matches!(&*down.code, "gg.build_failed" | "gg.waiting") =>
+            if method == "quit"
+                && [codes::GG_BUILD_FAILED, codes::GG_WAITING]
+                    .iter()
+                    .any(|&code| code == *down.code) =>
         {
             let ended = runs::quit(pick, down)?;
             return serde_json::value::to_raw_value(&ended)
-                .map_err(|error| Failure::new("gg.run", error.to_string()));
+                .map_err(|error| Failure::new(codes::GG_RUN, error.to_string()));
         }
         Err(failure) => return Err(failure),
     };
@@ -344,7 +348,9 @@ pub(crate) fn call(pick: &Pick, method: &str, params: Value) -> Result<Box<RawVa
 
 /// Whether `failure` leaves a call unanswered. The game may still have taken such a call.
 fn unanswered(failure: &Failure) -> bool {
-    matches!(failure.code.as_str(), "api.timeout" | "api.closed")
+    [gg_api::codes::API_TIMEOUT, gg_api::codes::API_CLOSED]
+        .iter()
+        .any(|&code| code == *failure.code)
 }
 
 /// A key no other call has: 64 bits from `RandomState`, as hex.
@@ -371,7 +377,7 @@ impl Unanswered {
     fn keep(&self, path: &Path) -> Result<(), Failure> {
         let kept = json!({"method": self.method, "params": self.params, "key": self.key});
         let written = fs::write(path, kept.to_string());
-        written.map_err(|error| Failure::new("gg.retry", error.to_string()))?;
+        written.map_err(|error| Failure::new(codes::GG_RETRY, error.to_string()))?;
         if let Some(target) = path.parent() {
             Self::prune(target, path);
         }
@@ -443,7 +449,7 @@ pub(crate) fn retry(pick: &Pick) -> Result<Box<RawValue>, Failure> {
             "{app}, process {pid}, is of an engine that ignores keys, so a retry may do the call \
              again: read what it changes before sending it again"
         );
-        return Err(Failure::new("gg.no_keys", message));
+        return Err(Failure::new(codes::GG_NO_KEYS, message));
     }
     let path = Unanswered::path(pick, pid)?;
     if let Some(target) = path.parent() {
@@ -451,7 +457,7 @@ pub(crate) fn retry(pick: &Pick) -> Result<Box<RawValue>, Failure> {
     }
     let Some(kept) = Unanswered::read(&path) else {
         let message = format!("no call that changes {app}, process {pid}, went unanswered");
-        return Err(Failure::new("gg.no_retry", message));
+        return Err(Failure::new(codes::GG_NO_RETRY, message));
     };
     let answered = client.call_again(&kept.method, kept.params, &kept.key);
     if !answered.as_ref().is_err_and(unanswered) {
@@ -469,7 +475,7 @@ pub(crate) fn retry(pick: &Pick) -> Result<Box<RawValue>, Failure> {
 /// Fails with `gg.args` for an empty name, one over [`gg_api::MOST_IMAGE_NAME`] bytes, or
 /// anything else.
 pub(crate) fn view_mode(given: &Value) -> Result<Value, Failure> {
-    let args = |message: String| Failure::new("gg.args", message);
+    let args = |message: String| Failure::new(codes::GG_ARGS, message);
     let name = match (given, serde_json::from_value::<ViewMode>(given.clone())) {
         (Value::String(_), Ok(_)) => return Ok(given.clone()),
         (Value::String(name), Err(_)) => name.clone(),
@@ -549,7 +555,7 @@ pub(crate) fn joined(answers: &[Box<RawValue>]) -> String {
 /// the main thread, not a hang. The game's `ping`, on a new connection, says what it waits for. Any
 /// other failure is returned as it is.
 pub(crate) fn waits(pick: &Pick, method: &str, failure: Failure) -> Failure {
-    if failure.code != "api.timeout" {
+    if failure.code != gg_api::codes::API_TIMEOUT.as_str() {
         return failure;
     }
     let pulse = connect(pick).and_then(|mut client| client.call_as::<Pulse>("ping", Value::Null));
@@ -651,7 +657,10 @@ pub(crate) fn logs(pick: &Pick, asked: &LogsAsked) -> Result<(), Failure> {
         read = match client.call_as("logs", params) {
             Ok(read) => read,
             Err(failure)
-                if follow && matches!(failure.code.as_str(), "api.closed" | "api.connect") =>
+                if follow
+                    && [gg_api::codes::API_CLOSED, gg_api::codes::API_CONNECT]
+                        .iter()
+                        .any(|&code| code == *failure.code) =>
             {
                 return Ok(());
             }
@@ -819,7 +828,7 @@ mod tests {
             project: None,
         };
         let code = |pick: &Pick, need| granted(pick, "rebuild", need).err().map(|f| f.code);
-        let ungranted = Some("api.ungranted".to_owned());
+        let ungranted = Some(gg_api::codes::API_UNGRANTED.as_str().to_owned());
         assert_eq!(code(&pick(Some(&["read", "patch"])), Some("patch")), None);
         assert_eq!(
             code(&pick(Some(&["read", "view"])), Some("patch")),
@@ -1171,7 +1180,10 @@ mod tests {
         assert_eq!(pids(answered), [1]);
         assert_eq!(left, [true, true, false]);
         let refused = refused.map(|failure| failure.code);
-        assert_eq!(refused.as_deref(), Some("api.unproven"));
+        assert_eq!(
+            refused.as_deref(),
+            Some(gg_api::codes::API_UNPROVEN.as_str())
+        );
         assert!(none.is_empty());
     }
 
@@ -1204,7 +1216,7 @@ mod tests {
             json!(["roughness"]),
         ] {
             let refused = view_mode(&given).err().map(|failure| failure.code);
-            assert_eq!(refused.as_deref(), Some("gg.args"), "{given}");
+            assert_eq!(refused.as_deref(), Some(codes::GG_ARGS.as_str()), "{given}");
         }
     }
 

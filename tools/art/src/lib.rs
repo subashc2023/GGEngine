@@ -13,6 +13,8 @@
 //! apps: both run as programs.
 
 pub mod blender;
+/// The codes of gg-art's failures and lints.
+pub mod codes;
 pub mod craft;
 pub mod lint;
 pub mod pixel;
@@ -47,7 +49,7 @@ pub fn scripts() -> Result<PathBuf, Failure> {
             "no serve.py in {}: set GG_BLENDER_SCRIPTS to an engine checkout's tools/blender",
             dir.display()
         );
-        return Err(Failure::new("art.no_scripts", message));
+        return Err(Failure::new(codes::ART_NO_SCRIPTS, message));
     }
     Ok(dir)
 }
@@ -76,7 +78,7 @@ fn user_dir(name: &str) -> Result<PathBuf, Failure> {
         .ok_or_else(|| {
             let message =
                 "can't tell the user's folders: HOME, or LOCALAPPDATA on Windows, is unset";
-            Failure::new("art.no_home", message)
+            Failure::new(codes::ART_NO_HOME, message)
         })
 }
 

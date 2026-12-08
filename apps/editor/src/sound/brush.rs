@@ -21,6 +21,7 @@ use gg_engine::{DecodedSound, SoundBrush, SoundStroke};
 use tracing::warn;
 
 use super::{Axes, unused};
+use crate::codes;
 
 /// The brush's least and most radius, in points, and its first.
 const SIZES: [f32; 2] = [2.0, 80.0];
@@ -252,7 +253,7 @@ impl Brush {
                 }
                 Err(TryRecvError::Disconnected) => {
                     let why = format!("Painting {} strokes panicked", strokes.len());
-                    warn!(code = "editor.no_paint", "{why}");
+                    warn!(code = codes::EDITOR_NO_PAINT.as_str(), "{why}");
                     self.saved = Some(Err(why));
                 }
             }
@@ -290,7 +291,7 @@ impl Brush {
             .map(|()| to.clone())
             .map_err(|error| format!("Can't write {}: {error}", to.display()));
         if let Err(why) = &saved {
-            warn!(code = "editor.sound_file", path = %to.display(), "{why}");
+            warn!(code = codes::EDITOR_SOUND_FILE.as_str(), path = %to.display(), "{why}");
         }
         self.unsaved = saved.is_err();
         self.saved = Some(saved);

@@ -6,6 +6,7 @@
 //! `VS_VERSIONINFO`.
 
 use crate::Failure;
+use crate::codes;
 
 /// The resource types, as `RT_ICON`, `RT_GROUP_ICON` and `RT_VERSION` number them.
 const ICON: u16 = 3;
@@ -52,7 +53,7 @@ pub(super) fn resources(
             "the package's version, {version}, isn't three numbers of at most 65,535 each, as \
              Windows' version info holds them"
         );
-        Failure::new("build.version", message)
+        Failure::new(codes::BUILD_VERSION, message)
     })?;
     let mut file = EMPTY.to_vec();
     if let Some(png) = icon {
@@ -381,7 +382,11 @@ mod tests {
         for version in ["65536.0.0", "1.2", "1.2.3.4", "1.x.3", ""] {
             let refused = resources("Shards", version, None).err();
             let code = refused.map(|failure| failure.code);
-            assert_eq!(code.as_deref(), Some("build.version"), "{version}");
+            assert_eq!(
+                code.as_deref(),
+                Some(codes::BUILD_VERSION.as_str()),
+                "{version}"
+            );
         }
     }
 }

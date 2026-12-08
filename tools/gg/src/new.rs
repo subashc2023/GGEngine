@@ -13,6 +13,7 @@ use gg_api::{Failure, Project};
 use serde_json::{Value, json};
 
 use crate::build;
+use crate::codes;
 
 const MANIFEST: &str = r#"[package]
 name = "{name}"
@@ -690,7 +691,7 @@ impl Engine {
 ///
 /// Fails with `gg.new` if `given` lacks gg-engine or gg-api, or its path isn't Unicode.
 fn checkout(given: &Path, here: &Path) -> Result<Source, Failure> {
-    let failed = |message: String| Failure::new("gg.new", message);
+    let failed = |message: String| Failure::new(codes::GG_NEW, message);
     for member in ["gg-engine", "gg-api"] {
         let manifest = here.join(given).join("crates").join(member);
         if !manifest.join("Cargo.toml").is_file() {
@@ -770,7 +771,7 @@ struct Source {
 ///
 /// Fails with `gg.cargo` if cargo can't describe a workspace there.
 pub(crate) fn new(name: &str, engine: Option<&Engine>) -> Result<(), Failure> {
-    let failed = |message: String| Failure::new("gg.new", message);
+    let failed = |message: String| Failure::new(codes::GG_NEW, message);
     if locked(name) {
         return Err(failed(format!(
             "the engine's lock has a package `{name}`, which cargo couldn't tell from the game's, \
@@ -791,7 +792,7 @@ pub(crate) fn new(name: &str, engine: Option<&Engine>) -> Result<(), Failure> {
                 )));
             }
             let root = metadata["workspace_root"].as_str().ok_or_else(|| {
-                Failure::new("gg.cargo", "`cargo metadata` named no workspace root")
+                Failure::new(codes::GG_CARGO, "`cargo metadata` named no workspace root")
             })?;
             let dir = Path::new(root).join("games").join(name);
             let files = write_files(&dir, &files(name))?;
@@ -841,7 +842,7 @@ pub(crate) fn new(name: &str, engine: Option<&Engine>) -> Result<(), Failure> {
 ///
 /// Fails with `gg.new` if the manifest doesn't read, parse or write.
 fn join(manifest: &Path, name: &str) -> Result<(), Failure> {
-    let failed = |what: String| Failure::new("gg.new", what);
+    let failed = |what: String| Failure::new(codes::GG_NEW, what);
     let text = fs::read_to_string(manifest)
         .map_err(|error| failed(format!("can't read {}: {error}", manifest.display())))?;
     let Some(joined) = joined(&text, name) else {
@@ -1001,7 +1002,7 @@ pub(crate) fn toml_string(text: &str) -> String {
 /// Fails with `gg.new` if `dir` is there, and then writes nothing. Also fails with `gg.new` if a
 /// file can't be written, and then keeps the files already written.
 fn write_files(dir: &Path, files: &[(&str, String)]) -> Result<Vec<PathBuf>, Failure> {
-    let failed = |message: String| Failure::new("gg.new", message);
+    let failed = |message: String| Failure::new(codes::GG_NEW, message);
     if dir.exists() {
         return Err(failed(format!("{} is there already", dir.display())));
     }
@@ -1140,7 +1141,7 @@ mod tests {
             main.contains("cx.load_start_scene()?") && !main.contains("panic!"),
             "{main}"
         );
-        assert_eq!(refused.as_deref(), Some("gg.new"));
+        assert_eq!(refused.as_deref(), Some(codes::GG_NEW.as_str()));
         assert!(empty);
     }
 
@@ -1389,7 +1390,7 @@ mod tests {
             absolute.contains(&toml_string(&format!("{at}/gg-api"))),
             "{absolute}"
         );
-        assert_eq!(without.as_deref(), Some("gg.new"));
+        assert_eq!(without.as_deref(), Some(codes::GG_NEW.as_str()));
         assert_eq!(toml_string("a\"b\\c\u{7f}"), "\"a\\\"b\\\\c\\u007F\"");
     }
 

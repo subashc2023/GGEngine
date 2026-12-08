@@ -10,7 +10,7 @@ use tracing::warn;
 
 use crate::{
     Circle, Glyph, Grid, Line, Mesh, MeshDraw, Meshes, Panel, Particles, Shader, Shaders, Sprite,
-    halves, sprite,
+    codes, halves, sprite,
 };
 
 /// The most draws a [`Draws`] keeps. Draws past it are dropped, and counted
@@ -37,7 +37,7 @@ pub const MAX_JOINTS: usize = 1 << 20;
 pub(crate) fn too_many(warned: &AtomicBool, what: &str, (most, asked): (u64, u64), past: &str) {
     if !warned.swap(true, Ordering::Relaxed) {
         warn!(
-            code = "renderer.too_many_draws",
+            code = codes::RENDERER_TOO_MANY_DRAWS.as_str(),
             cap = what,
             most,
             asked,

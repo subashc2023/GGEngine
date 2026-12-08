@@ -17,6 +17,7 @@ use std::time::{Duration, Instant, SystemTime};
 use gg_api::{Client, Failure, Pulse, Session, Snapshot, Snapshotted, Status};
 use serde_json::{Value, json};
 
+use crate::codes;
 use crate::patch::{self, Patches, Process, Watcher};
 use crate::runs::{self, Asked, State, Told};
 use crate::{Scope, build, game, settings};
@@ -387,7 +388,7 @@ fn first_build(run: &Run, told: &Told, closed: Option<&AtomicBool>) -> Result<Fi
                 }
                 return Ok(First::Built(patches.map(Box::new)));
             }
-            Err(failure) if watches && failure.code == "gg.build" => failure,
+            Err(failure) if watches && failure.code == codes::GG_BUILD.as_str() => failure,
             Err(failure) => return Err(failure),
         };
         if let Some(asked) = asked.take() {
@@ -442,7 +443,7 @@ fn lock(package: &str, dir: Option<&Path>) -> Result<(fs::File, PathBuf), Failur
 fn lock_at(path: &Path, package: &str) -> Result<fs::File, Failure> {
     let failed = |error: &dyn std::fmt::Display| {
         let message = format!("can't lock {}: {error}", path.display());
-        Failure::new("gg.run", message)
+        Failure::new(codes::GG_RUN, message)
     };
     let file = fs::OpenOptions::new()
         .create(true)
@@ -453,7 +454,7 @@ fn lock_at(path: &Path, package: &str) -> Result<fs::File, Failure> {
     match file.try_lock() {
         Ok(()) => Ok(file),
         Err(TryLockError::WouldBlock) => Err(Failure::new(
-            "gg.running",
+            codes::GG_RUNNING,
             format!(
                 "another `gg run` runs {package}, holding {}, and one run builds, patches and \
                  restarts a game; end it, or reach its game with gg's other commands",
@@ -503,14 +504,14 @@ fn peers_args(peers: usize, key: &Path) -> Result<Vec<Vec<String>>, Failure> {
     let free = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).and_then(|free| free.local_addr());
     let address = free.map_err(|error| {
         Failure::new(
-            "gg.run",
+            codes::GG_RUN,
             format!("no port of the loopback is free for the peers: {error}"),
         )
     })?;
     let (address, file) = (address.to_string(), key.to_str());
     let file = file.ok_or_else(|| {
         let why = format!("the peers' key's path isn't UTF-8: {}", key.display());
-        Failure::new("gg.run", why)
+        Failure::new(codes::GG_RUN, why)
     })?;
     make_key(key)?;
     let session = |flag: &str| [flag, &address, "--key", file].map(str::to_owned).to_vec();
@@ -530,7 +531,7 @@ fn make_key(path: &Path) -> Result<(), Failure> {
     let mut drawn = [0; 32];
     getrandom::fill(&mut drawn).map_err(|error| {
         Failure::new(
-            "gg.run",
+            codes::GG_RUN,
             format!("the OS gave no random numbers for the peers' key: {error}"),
         )
     })?;
@@ -538,7 +539,7 @@ fn make_key(path: &Path) -> Result<(), Failure> {
     text.push('\n');
     write_new(path, text.as_bytes()).map_err(|error| {
         let why = format!("can't write the peers' key in {}: {error}", path.display());
-        Failure::new("gg.run", why)
+        Failure::new(codes::GG_RUN, why)
     })
 }
 
@@ -1010,7 +1011,7 @@ impl Supervisor<'_> {
         if let Some(taking) = &game.snapshotting
             && taking.is_finished()
             && let Some(taken) = game.landed()
-            && !matches!(&taken, Err(failure) if failure.code == "api.not_ticked")
+            && !matches!(&taken, Err(failure) if failure.code == gg_api::codes::API_NOT_TICKED.as_str())
         {
             self.note(peer, game, taken);
         }
@@ -1200,7 +1201,7 @@ impl Supervisor<'_> {
                         latest.path.display(),
                         kept.display()
                     );
-                    let error = json!({"code": "gg.recovery", "message": message});
+                    let error = json!({"code": codes::GG_RECOVERY.as_str(), "message": message});
                     event(&json!({"event": "snapshot_failed", "error": error}));
                 }
             },
@@ -1243,7 +1244,9 @@ impl Supervisor<'_> {
         if let Some((taken, sent)) = asked {
             let path = &self.peers[peer].snapshot;
             let taken = taken.or_else(|failure| {
-                let unanswered = matches!(failure.code.as_str(), "api.closed" | "api.timeout");
+                let unanswered = [gg_api::codes::API_CLOSED, gg_api::codes::API_TIMEOUT]
+                    .iter()
+                    .any(|&code| code == *failure.code);
                 (unanswered.then(|| written_since(path, sent)).flatten()).ok_or(failure)
             });
             self.note(peer, game, taken);
@@ -1566,7 +1569,7 @@ fn copy(exe: &Path, to: &Path) -> Result<(), Failure> {
     // (https://golang.org/issue/54132).
     retrying(|| remove(to).and_then(|()| fs::copy(exe, to).map(drop))).map_err(|error| {
         let message = format!("can't copy {} to {}: {error}", exe.display(), to.display());
-        Failure::new("gg.run", message)
+        Failure::new(codes::GG_RUN, message)
     })
 }
 
@@ -1780,7 +1783,10 @@ fn errors(log: &Path) -> Vec<Value> {
 }
 
 fn failed(exe: &Path, error: std::io::Error) -> Failure {
-    Failure::new("gg.run", format!("can't run {}: {error}", exe.display()))
+    Failure::new(
+        codes::GG_RUN,
+        format!("can't run {}: {error}", exe.display()),
+    )
 }
 
 /// Builds `check`'s package, runs it headless for its frames without the tool API, and prints a
@@ -1877,13 +1883,13 @@ fn warn_settings(package: &str, project: Option<&Scope>) -> Result<(), Failure> 
         Some(dir) => dir.to_owned(),
         None => std::env::current_dir().map_err(|error| {
             Failure::new(
-                "gg.run",
+                codes::GG_RUN,
                 format!("can't tell gg's working directory: {error}"),
             )
         })?,
     };
     for drift in settings::drifts(&clippy_from, &cargo_dir, &engine) {
-        crate::warn("gg.settings", &drift.message, &drift.path);
+        crate::warn(codes::GG_SETTINGS, &drift.message, &drift.path);
     }
     Ok(())
 }
@@ -2418,14 +2424,14 @@ mod tests {
         let path = dir.join("gg-run-shards.lock");
         let first = lock_at(&path, "shards").expect("the first run's lock");
         let refused = lock_at(&path, "shards").err().map(|failure| failure.code);
-        assert_eq!(refused.as_deref(), Some("gg.running"));
+        assert_eq!(refused.as_deref(), Some(codes::GG_RUNNING.as_str()));
         drop(first);
         // Another test's spawn holds copies of every open file, `first`'s too, until it execs
         // (posix_spawn on macOS and Linux): the lock comes free then.
         let deadline = Instant::now() + Duration::from_secs(10);
         let again = loop {
             let again = lock_at(&path, "shards").map(drop);
-            let held = matches!(&again, Err(failure) if failure.code == "gg.running");
+            let held = matches!(&again, Err(failure) if failure.code == codes::GG_RUNNING.as_str());
             if !held || Instant::now() >= deadline {
                 break again;
             }
@@ -2486,7 +2492,8 @@ mod tests {
                             .lock()
                             .expect("noted")
                             .push((method.to_owned(), params.clone()));
-                        let refused = Failure::new("api.not_ticked", "it hasn't ticked");
+                        let refused =
+                            Failure::new(gg_api::codes::API_NOT_TICKED, "it hasn't ticked");
                         let answer = match method {
                             "hello" => {
                                 let nonce = params["nonce"].as_str().expect("a nonce");
@@ -2569,7 +2576,10 @@ mod tests {
         assert_eq!(methods(&asked), [("snapshot".to_owned(), true)]);
         let (session, asked) = faking(None, false);
         let refused = end(&session, Some(&path)).map(|taken| taken.map_err(|failure| failure.code));
-        assert_eq!(refused, Some(Err("api.not_ticked".to_owned())));
+        assert_eq!(
+            refused,
+            Some(Err(gg_api::codes::API_NOT_TICKED.as_str().to_owned()))
+        );
         let both = [("snapshot".to_owned(), true), ("quit".to_owned(), false)];
         assert_eq!(methods(&asked), both);
         let (session, asked) = faking(None, true);
@@ -2785,7 +2795,7 @@ mod tests {
     /// from and the play that's lost, or why the run waits.
     #[test]
     fn a_crash_is_an_outcome_with_its_errors_and_what_it_lost() {
-        let panic = json!({"level": "ERROR", "code": "log.panic", "message": "boost 6 is too high",
+        let panic = json!({"level": "ERROR", "code": gg_core::codes::LOG_PANIC.as_str(), "message": "boost 6 is too high",
                            "location": "src/main.rs:133:13"});
         let crashed = json!({
             "event": "crashed",

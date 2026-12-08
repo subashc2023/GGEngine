@@ -23,6 +23,7 @@ use gg_api::Failure;
 use serde_json::{Value, json};
 
 use crate::build::{self, Package};
+use crate::codes;
 use crate::hotpatch::{self, Failed, Restart, Symbols};
 use crate::run::{event, millis};
 
@@ -170,7 +171,7 @@ impl Dx {
         } else {
             format!("{what}:\n\n{}", build::listed_errors(&said.errors))
         };
-        Err(Failure::new("gg.build", message))
+        Err(Failure::new(codes::GG_BUILD, message))
     }
 
     /// Removes the session cache's rustc wrapper files.
@@ -199,7 +200,7 @@ impl Dx {
     fn hold(&self) -> Result<(File, Duration), Failure> {
         let failed = |error: io::Error| {
             let message = format!("can't lock {}: {error}", self.lock.display());
-            Failure::new("gg.build", message)
+            Failure::new(codes::GG_BUILD, message)
         };
         if let Some(dir) = self.lock.parent() {
             let _ = fs::create_dir_all(dir);
@@ -315,7 +316,7 @@ impl Dx {
         {
             keep_rax(Path::new(lib), aslr_reference).map_err(|error| {
                 let message = format!("can't mend the thunks of patch {lib}: {error}");
-                Failure::new("gg.build", message)
+                Failure::new(codes::GG_BUILD, message)
             })?;
         }
         Ok(table)
@@ -333,7 +334,7 @@ impl Dx {
         let (package, bin) = (&self.package, &self.bin);
         let symbols = fat.symbols().as_ref().map_err(|error| {
             Failure::new(
-                "gg.build",
+                codes::GG_BUILD,
                 format!("can't build a patch of {package}: {error}"),
             )
         })?;
@@ -357,7 +358,7 @@ impl Dx {
                 }
                 Failed::Other(why) => format!("a patch of -p {package} --bin {bin}: {why}"),
             };
-            Failure::new("gg.build", message)
+            Failure::new(codes::GG_BUILD, message)
         })
     }
 
@@ -407,7 +408,7 @@ impl Dx {
         } else {
             format!("`{what}` failed:\n\n{}", build::listed_errors(&errors))
         };
-        Failure::new("gg.build", message)
+        Failure::new(codes::GG_BUILD, message)
     }
 }
 
@@ -462,7 +463,7 @@ fn path_with(first: &Path, path: Option<&OsStr>) -> Option<OsString> {
 }
 
 fn cant(error: std::io::Error) -> Failure {
-    Failure::new("gg.build", format!("can't run dx: {error}"))
+    Failure::new(codes::GG_BUILD, format!("can't run dx: {error}"))
 }
 
 /// Checks that dx on the PATH is release `release`, the game's subsecond release.
@@ -476,7 +477,7 @@ pub(crate) fn check(release: &str) -> Result<(), Failure> {
         .output()
         .map_err(|error| {
             let message = format!("can't run dx, which builds patches: {error}; {install}");
-            Failure::new("gg.no_dx", message)
+            Failure::new(codes::GG_NO_DX, message)
         })?;
     match version(&String::from_utf8_lossy(&output.stdout)) {
         Some(theirs) if theirs == release => Ok(()),
@@ -486,7 +487,7 @@ pub(crate) fn check(release: &str) -> Result<(), Failure> {
                 "dx is {theirs}, and the game's subsecond {release}: patches need dx of \
                  subsecond's release; {install}"
             );
-            Err(Failure::new("gg.dx_version", message))
+            Err(Failure::new(codes::GG_DX_VERSION, message))
         }
     }
 }

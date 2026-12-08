@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use gg_api::{Client, Failure, Types};
 use serde_json::{Value, json};
 
+use crate::codes;
+
 /// The definitions' file, beside the project's manifest. Projects keep it out of git: it's written.
 pub(crate) const FILE: &str = "gg.d.luau";
 
@@ -31,6 +33,9 @@ fn write_text(path: &Path, text: &str) -> Result<(), Failure> {
     }
     fs::write(path, text).map_err(|error| {
         let path = PathBuf::from(path);
-        Failure::new("gg.io", format!("can't write {}: {error}", path.display()))
+        Failure::new(
+            codes::GG_IO,
+            format!("can't write {}: {error}", path.display()),
+        )
     })
 }

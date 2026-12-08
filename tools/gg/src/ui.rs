@@ -13,6 +13,8 @@ use gg_api::{Failure, Project};
 use gg_ui::{AssetKind, DEFAULT_THEME, Diagnostic, LIBRARY, Library, Source};
 use serde_json::{Map, Value, json};
 
+use crate::codes;
+
 /// The engine's fonts, by the names a UI gives them.
 const FONTS: [&str; 2] = ["inter", "inter-bold"];
 
@@ -63,7 +65,7 @@ impl Check {
         theme: Option<String>,
         project: Option<PathBuf>,
     ) -> Result<Self, Failure> {
-        let bad = |message: String| Err(Failure::new("gg.args", message));
+        let bad = |message: String| Err(Failure::new(codes::GG_ARGS, message));
         if let Some(other) = files.iter().find(|file| !is_ui(file) && !is_theme(file)) {
             return bad(format!(
                 "`gg ui check` takes `.ui` and `.theme` files, not `{other}`: without a file, it \
@@ -99,13 +101,13 @@ impl Check {
         let files = files.and_then(|files| files.iter().map(text).collect());
         let Some(files) = files else {
             let message = "`check` is an array of files' paths: `[]` for every one of the project";
-            return Err(Failure::new("gg.args", message));
+            return Err(Failure::new(codes::GG_ARGS, message));
         };
         let theme = match arguments.get("theme") {
             None | Some(Value::Null) => None,
             Some(theme) => match text(theme) {
                 Some(theme) => Some(theme),
-                None => return Err(Failure::new("gg.args", "`theme` is a theme's path")),
+                None => return Err(Failure::new(codes::GG_ARGS, "`theme` is a theme's path")),
             },
         };
         let project = project.and_then(Path::parent).map(Path::to_owned);
@@ -231,7 +233,7 @@ impl Fault {
 pub(crate) fn check(asked: &Check) -> Result<Checked, Failure> {
     let here = std::env::current_dir().map_err(|error| {
         let message = format!("can't tell which directory gg runs in: {error}");
-        Failure::new("gg.args", message)
+        Failure::new(codes::GG_ARGS, message)
     })?;
     let project = asked.project.as_deref();
     let home = project.map(read_project).transpose()?.map(|(root, _)| root);
@@ -433,7 +435,7 @@ impl Bench {
         let file = match self.library.load(&name, &text, &mut self.files) {
             Ok(file) => file,
             Err(mut found) => {
-                found.retain(|one| !(self.themeless && one.code == "ui.no_token"));
+                found.retain(|one| !(self.themeless && one.code == gg_ui::codes::UI_NO_TOKEN));
                 return self.told(found);
             }
         };
@@ -479,7 +481,7 @@ impl Bench {
             let name = text.and_then(|text| name_at(text, place)).unwrap_or("");
             let in_ui = is_ui(&one.file);
             let elsewhere = match one.code {
-                "ui.no_token" if in_ui && self.theme.is_none() => {
+                code if code == gg_ui::codes::UI_NO_TOKEN && in_ui && self.theme.is_none() => {
                     self.files.holder(name, is_theme).map(|theme| {
                         let at = shown(&self.files.root.dir.join(theme), &self.files.here);
                         format!(
@@ -488,7 +490,9 @@ impl Bench {
                         )
                     })
                 }
-                "ui.no_style" | "ui.no_component" => {
+                code if code == gg_ui::codes::UI_NO_STYLE
+                    || code == gg_ui::codes::UI_NO_COMPONENT =>
+                {
                     let what = &one.code["ui.no_".len()..];
                     let file = self.files.holder(&format!("{what} {name}"), is_ui);
                     file.map(|file| format!("`{file}` has one: `use \"{file}\"`"))
@@ -563,7 +567,12 @@ impl Files {
                     false => is_ui(path),
                 };
                 let near = self.root.suggest(name, &[], alike).unwrap_or_default();
-                let mut fault = self.fault(name, (0, 0), "ui.no_file", format!("{why}{near}"));
+                let mut fault = self.fault(
+                    name,
+                    (0, 0),
+                    gg_ui::codes::UI_NO_FILE.as_str(),
+                    format!("{why}{near}"),
+                );
                 fault.file = shown(path, &self.here);
                 Err(vec![fault])
             }
@@ -1054,7 +1063,7 @@ mod tests {
             file: "ui/hud.ui".to_owned(),
             place: (line, 1),
             warns: false,
-            code: "ui.no_token",
+            code: gg_ui::codes::UI_NO_TOKEN.as_str(),
             message: "no".to_owned(),
             source: String::new(),
         };
@@ -1099,7 +1108,7 @@ mod tests {
             json!({"check": ["project.ron"]}),
         ] {
             let code = asked(refused.clone()).err().map(|failure| failure.code);
-            assert_eq!(code.as_deref(), Some("gg.args"), "{refused}");
+            assert_eq!(code.as_deref(), Some(codes::GG_ARGS.as_str()), "{refused}");
         }
     }
 }

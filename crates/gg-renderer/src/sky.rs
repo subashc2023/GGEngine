@@ -21,7 +21,7 @@ use gg_gpu::{
 use tracing::{info, warn};
 
 use crate::atmosphere::{self, Lit};
-use crate::{RenderLight, RenderLightKind, Texture, Viewpoint, taa};
+use crate::{RenderLight, RenderLightKind, Texture, Viewpoint, codes, taa};
 
 static PREFILTER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/prefilter.spv"));
 static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sky.spv"));
@@ -120,7 +120,7 @@ pub(crate) fn report(sun: Option<Found>, luminance: f32, lights: &[RenderLight])
     let lux = |color: Vec3| color.dot(Vec3::new(0.2126, 0.7152, 0.0722));
     let Some(sun) = sun else {
         info!(
-            code = "renderer.sky_sun",
+            code = codes::RENDERER_SKY_SUN.as_str(),
             found = false,
             "the image sky has no sun, so it lights by all of itself"
         );
@@ -129,7 +129,7 @@ pub(crate) fn report(sun: Option<Found>, luminance: f32, lights: &[RenderLight])
     let sky_lux = lux(sun.color) * luminance;
     let elevation = to_degrees(libm::asinf(sun.way.y.clamp(-1.0, 1.0)));
     info!(
-        code = "renderer.sky_sun",
+        code = codes::RENDERER_SKY_SUN.as_str(),
         found = true,
         lux = sky_lux,
         elevation,
@@ -147,7 +147,7 @@ pub(crate) fn report(sun: Option<Found>, luminance: f32, lights: &[RenderLight])
         let toward = -light.direction.normalize();
         let off = to_degrees(libm::acosf(toward.dot(sun.way).clamp(-1.0, 1.0)));
         warn!(
-            code = "renderer.sky_sun_replaces",
+            code = codes::RENDERER_SKY_SUN_REPLACES.as_str(),
             lights = given_way,
             off,
             lux = lux(light.color),

@@ -47,7 +47,7 @@ fn a_mesh_is_whole_triangles_of_its_own_vertices() {
         let error = meshes
             .add("broken", &TRIANGLE, indices)
             .expect_err("a broken mesh");
-        assert_eq!(error.code(), "renderer.bad_mesh", "{indices:?}");
+        assert_eq!(error.code(), codes::RENDERER_BAD_MESH, "{indices:?}");
         assert!(error.to_string().contains("\"broken\""), "{error}");
     }
     let mut add = |indices: &[u32]| meshes.add("a", &TRIANGLE, indices).map(|mesh| mesh.index);
@@ -119,7 +119,7 @@ fn a_mesh_replaced_keeps_its_handle_and_the_place_of_triangles_waiting() {
     assert_eq!(waiting(&meshes), [(1, true, vec![2, 1, 0])]);
     // Broken triangles leave it as it was.
     let error = (meshes.replace("a", a, &TRIANGLE, &[0, 1, 3])).expect_err("broken");
-    assert_eq!(error.code(), "renderer.bad_mesh");
+    assert_eq!(error.code(), codes::RENDERER_BAD_MESH);
     assert_eq!(waiting(&meshes), [(1, true, vec![2, 1, 0])]);
 }
 
@@ -150,7 +150,7 @@ fn a_mesh_removed_stays_removed_in_order() {
         .expect("checked");
     assert!(meshes.changes.is_empty(), "dropped");
     let error = (meshes.replace("a", a, &TRIANGLE, &[0, 1, 3])).expect_err("broken");
-    assert_eq!(error.code(), "renderer.bad_mesh");
+    assert_eq!(error.code(), codes::RENDERER_BAD_MESH);
 }
 
 #[test]
@@ -193,19 +193,22 @@ fn a_frame_copies_nothing_once_the_transfer_queue_falls_behind() {
 #[test]
 fn an_asset_that_doesnt_fit_waits_and_other_failures_propagate() {
     let mut warned = false;
-    let no_room = || Error::new("gpu.out_of_memory", "vkCreateBuffer failed");
+    let no_room = || Error::new(gg_gpu::codes::GPU_OUT_OF_MEMORY, "vkCreateBuffer failed");
     assert_eq!(
         room_for(Err::<u32, _>(no_room()), "a", 16, &mut warned).ok(),
         Some(None)
     );
     assert!(warned);
     assert!(!too_large(&no_room(), "a", 16), "waits");
-    let past = Error::new("gpu.buffer_too_large", "buffer \"a\" would hold 2^31 bytes");
+    let past = Error::new(
+        gg_gpu::codes::GPU_BUFFER_TOO_LARGE,
+        "buffer \"a\" would hold 2^31 bytes",
+    );
     assert!(too_large(&past, "a", 1 << 31));
     assert_eq!(room_for(Ok(5), "a", 16, &mut warned).ok(), Some(Some(5)));
-    let lost = Error::new("gpu.device_lost", "vkCreateBuffer failed");
+    let lost = Error::new(gg_gpu::codes::GPU_DEVICE_LOST, "vkCreateBuffer failed");
     let error = room_for(Err::<u32, _>(lost), "a", 16, &mut warned).expect_err("propagated");
-    assert_eq!(error.code(), "gpu.device_lost");
+    assert_eq!(error.code(), gg_gpu::codes::GPU_DEVICE_LOST);
 }
 
 #[test]
@@ -294,7 +297,7 @@ fn levels_of_detail_are_whole_triangles_among_the_indices_with_errors_that_grow(
         let error = meshes
             .add_lods("broken", &TRIANGLE, &THREE, lods.clone())
             .expect_err(problem);
-        assert_eq!(error.code(), "renderer.bad_mesh", "{lods:?}");
+        assert_eq!(error.code(), codes::RENDERER_BAD_MESH, "{lods:?}");
         let message = error.to_string();
         assert!(message.contains("\"broken\""), "{message}");
         assert!(message.contains(problem), "{message} for {problem}");
@@ -307,7 +310,7 @@ fn levels_of_detail_are_whole_triangles_among_the_indices_with_errors_that_grow(
         levels(vec![level(0, 3, 0.0)]),
     ))
     .expect_err("an index past the vertices");
-    assert_eq!(error.code(), "renderer.bad_mesh");
+    assert_eq!(error.code(), codes::RENDERER_BAD_MESH);
     assert!(error.to_string().contains("past its 3 vertices"), "{error}");
     // Only the engine's quad was added; the next handle follows it.
     assert_eq!(meshes.count(), 1);
@@ -376,7 +379,10 @@ fn a_mesh_has_one_level_of_all_its_indices_unless_added_with_more_and_again_once
         ..finer.clone()
     };
     let refused = meshes.replace_lods("plain", plain, &TRIANGLE, &THREE, unbounded);
-    assert_eq!(refused.expect_err("no sphere").code(), "renderer.bad_mesh");
+    assert_eq!(
+        refused.expect_err("no sphere").code(),
+        codes::RENDERER_BAD_MESH
+    );
     assert_eq!(adds(&meshes)[0].lods, finer);
 }
 

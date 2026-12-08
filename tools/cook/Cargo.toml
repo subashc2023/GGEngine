@@ -13,6 +13,8 @@ path = "src/main.rs"
 [dependencies]
 # Compresses textures to BC7, in KTX2.
 ctt.workspace = true
+# Its codes (src/codes.rs).
+gg-diag.workspace = true
 # Reads the project's manifest and its assets' ID files, and walks its asset root.
 gg-api.workspace = true
 # What the engine makes of a file as it loads it, so that the package holds the same.

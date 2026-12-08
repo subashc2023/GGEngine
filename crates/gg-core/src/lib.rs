@@ -4,6 +4,8 @@
 //! GPU- or window-specific. So any crate can use it.
 
 pub mod base64;
+/// The codes of gg-core's log events, and of the engine's events logged in builds without gg-api.
+pub mod codes;
 mod error;
 pub mod log;
 pub mod math;

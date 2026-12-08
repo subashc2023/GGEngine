@@ -8,6 +8,7 @@ use gg_core::{Error, Result};
 use raw_window_handle::{HandleError, HasDisplayHandle, HasWindowHandle};
 
 use crate::Instance;
+use crate::codes;
 use crate::window_system::{self, RawSurface};
 
 /// A window the engine can present to: any type with raw window handles, such as winit's.
@@ -33,12 +34,12 @@ impl Surface {
     pub fn new(instance: &Arc<Instance>, window: Arc<dyn Window>, name: &str) -> Result<Self> {
         if instance.surface_fn().is_none() {
             return Err(Error::new(
-                "gpu.no_surface",
+                codes::GPU_NO_SURFACE,
                 "the Vulkan instance was made to render offscreen, so it can't present to a window",
             ));
         }
         let handle_error = |error: HandleError| {
-            Error::new("gpu.window", "can't get the window's handles").with_source(error)
+            Error::new(codes::GPU_WINDOW, "can't get the window's handles").with_source(error)
         };
         let display = window.display_handle().map_err(handle_error)?.as_raw();
         let handle = window.window_handle().map_err(handle_error)?.as_raw();

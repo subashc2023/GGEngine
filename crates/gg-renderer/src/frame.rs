@@ -40,7 +40,7 @@ use crate::view_mode::ViewModePass;
 use crate::{
     AmbientOcclusion, Antialiasing, DrawCounts, Fog, Hdr, ImagePlacement, OFFSCREEN, Outline,
     Output, Pixels, Projection, Reflections, RenderData, RenderLight, RenderLightKind, Renderer,
-    ViewMode, Viewport, ao, atmosphere, bloom, depth_of_field, exposure, fog, lens, mesh,
+    ViewMode, Viewport, ao, atmosphere, bloom, codes, depth_of_field, exposure, fog, lens, mesh,
     motion_blur, reflections, sky, smaa, taa, view_blur, view_mode,
 };
 
@@ -56,7 +56,7 @@ fn show_missing(missing: &mut Option<String>, name: &str, found: bool) {
         *missing = None;
     } else if missing.as_deref() != Some(name) {
         warn!(
-            code = "renderer.no_image",
+            code = codes::RENDERER_NO_IMAGE.as_str(),
             image = name,
             "the view shows image {name:?}, which the frame doesn't make, as black"
         );
@@ -119,7 +119,7 @@ fn skipped(
     number: u64,
     error: Error,
 ) -> Result<bool> {
-    if error.code() != "gpu.out_of_memory" || frames.failed() {
+    if error.code() != gg_gpu::codes::GPU_OUT_OF_MEMORY || frames.failed() {
         return Err(error);
     }
     frames.settle()?;
@@ -129,7 +129,7 @@ fn skipped(
     }
     if *skips == 0 {
         warn!(
-            code = "renderer.frame_skipped",
+            code = codes::RENDERER_FRAME_SKIPPED.as_str(),
             frame = number,
             "Frame {number} doesn't fit in GPU memory, so it's skipped: {error:#}. The window keeps \
              its last image. Later frames that don't fit aren't warned of until one fits"
@@ -1210,7 +1210,7 @@ impl Renderer {
         if path_traced == Some(false) {
             if !self.no_ray_query {
                 warn!(
-                    code = "renderer.no_ray_query",
+                    code = codes::RENDERER_NO_RAY_QUERY.as_str(),
                     gpu = self.device.name(),
                     "the view shows paths traced, but the GPU has no ray queries: it shows black"
                 );

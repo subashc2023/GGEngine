@@ -16,6 +16,7 @@ use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
+use crate::codes;
 use crate::{Failure, UNBUILT};
 
 /// An asset's ID: a 64-bit number, never 0.
@@ -79,7 +80,7 @@ impl FromStr for AssetId {
                 "`{text}` isn't an asset's ID: an ID is 16 lowercase hex digits, not all zero, \
                  such as `5f3c9a1e07b2d846`"
             );
-            Failure::new("asset.bad_id", message)
+            Failure::new(codes::ASSET_BAD_ID, message)
         })
     }
 }
@@ -209,14 +210,14 @@ impl Meta {
         let read: Read = ron::from_str(text).map_err(|error| {
             let at = error.span.end;
             let message = format!("{}:{}: {}", at.line, at.col, error.code);
-            Failure::new("asset.bad_meta", message)
+            Failure::new(codes::ASSET_BAD_META, message)
         })?;
         let id = read.id.parse().map_err(|failure: Failure| {
-            Failure::new("asset.bad_meta", format!("`id`: {}", failure.message))
+            Failure::new(codes::ASSET_BAD_META, format!("`id`: {}", failure.message))
         })?;
         let parts = parts(text).map_err(|why| {
             Failure::new(
-                "asset.bad_meta",
+                codes::ASSET_BAD_META,
                 format!("its parts can't be told apart: {why}"),
             )
         })?;
@@ -240,7 +241,7 @@ impl Meta {
     /// doesn't name the file, because its caller names it by its path from the asset root.
     pub fn read(path: &Path) -> Result<Self, Failure> {
         let text = fs::read_to_string(path).map_err(|error| {
-            Failure::new("asset.bad_meta", format!("it can't be read: {error}"))
+            Failure::new(codes::ASSET_BAD_META, format!("it can't be read: {error}"))
         })?;
         Self::parse(&text)
     }
@@ -475,7 +476,7 @@ pub fn scan(root: &Path) -> Scan {
             let meta = match entries.get(&id_file) {
                 Some(Entry::File(_)) => Some(Meta::read(&dir.join(&id_file))),
                 Some(_) => Some(Err(Failure::new(
-                    "asset.bad_meta",
+                    codes::ASSET_BAD_META,
                     "it isn't a regular file",
                 ))),
                 None => {
@@ -495,7 +496,7 @@ pub fn scan(root: &Path) -> Scan {
                         let message = format!(
                             "its ID file is `{found}`, whose name differs from `{id_file}` {how}"
                         );
-                        Err(Failure::new("asset.meta_case", message))
+                        Err(Failure::new(codes::ASSET_META_CASE, message))
                     })
                 }
             };
@@ -751,7 +752,7 @@ mod tests {
             "+f3c9a1e07b2d846",
         ] {
             let failure = text.parse::<AssetId>().expect_err(text);
-            assert_eq!(failure.code, "asset.bad_id", "{text:?}");
+            assert_eq!(failure.code, codes::ASSET_BAD_ID.as_str(), "{text:?}");
         }
     }
 
@@ -875,16 +876,16 @@ mod tests {
         ];
         for (text, named) in cases {
             let failure = refused(text);
-            assert_eq!(failure.code, "asset.bad_meta");
+            assert_eq!(failure.code, codes::ASSET_BAD_META.as_str());
             assert!(failure.message.contains(named), "{failure:?}");
         }
         let syntax = refused("(id = \"5f3c9a1e07b2d846\")\n");
-        assert_eq!(syntax.code, "asset.bad_meta");
+        assert_eq!(syntax.code, codes::ASSET_BAD_META.as_str());
         assert!(syntax.message.starts_with("1:"), "{syntax:?}");
         let unclosed = refused("(id: \"5f3c9a1e07b2d846\", mipmaps: (true,)\n");
-        assert_eq!(unclosed.code, "asset.bad_meta");
+        assert_eq!(unclosed.code, codes::ASSET_BAD_META.as_str());
         let unread = Meta::read(Path::new("no such folder/stone.png.meta")).unwrap_err();
-        assert_eq!(unread.code, "asset.bad_meta");
+        assert_eq!(unread.code, codes::ASSET_BAD_META.as_str());
         assert!(unread.message.starts_with("it can't be read"), "{unread:?}");
     }
 
@@ -997,11 +998,23 @@ mod tests {
         let code = |code: &str| Some(Err(code.to_owned()));
         let stone = Some(Ok(id("5f3c9a1e07b2d846")));
         let expected: [Listed; 8] = [
-            ("assets/Case.png", Texture, code("asset.meta_case")),
-            ("assets/bad.png", Texture, code("asset.bad_meta")),
+            (
+                "assets/Case.png",
+                Texture,
+                code(codes::ASSET_META_CASE.as_str()),
+            ),
+            (
+                "assets/bad.png",
+                Texture,
+                code(codes::ASSET_BAD_META.as_str()),
+            ),
             ("assets/new.jpg", Texture, None),
             ("assets/stone.png", Texture, stone),
-            ("models/tree.gltf", Model, code("asset.bad_meta")),
+            (
+                "models/tree.gltf",
+                Model,
+                code(codes::ASSET_BAD_META.as_str()),
+            ),
             ("models/truck.glb", Model, None),
             ("sub/tests/y.png", Texture, None),
             ("ui/title.otf", Font, None),
@@ -1133,7 +1146,7 @@ mod tests {
             let Some(Err(failure)) = &asset.meta else {
                 panic!("misnamed: {asset:?}");
             };
-            assert_eq!(failure.code, "asset.meta_case", "{failure:?}");
+            assert_eq!(failure.code, codes::ASSET_META_CASE.as_str(), "{failure:?}");
             assert_eq!(asset.misnamed, Some(format!("{composed}.meta")));
             assert!(found.orphans.is_empty(), "{:?}", found.orphans);
         } else {

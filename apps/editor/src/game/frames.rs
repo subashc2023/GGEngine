@@ -11,6 +11,7 @@ use gg_engine::{Context, DevUi, EntityId, Event, Viewpoint, Viewport};
 use serde_json::json;
 use tracing::info;
 
+use crate::codes;
 use crate::handles::Reading;
 use crate::overlay::{self, Mode};
 use crate::view::{OUTLINE, OUTLINE_WIDTH, ViewTools};
@@ -483,7 +484,7 @@ impl Measures {
         let [age_p50, age_p95, age_p99, age_max] = stats(&self.ages);
         let [copy_p50, copy_p95, copy_p99, copy_max] = stats(&self.copies);
         info!(
-            code = "editor.view",
+            code = codes::EDITOR_VIEW.as_str(),
             frames = self.frames,
             measured = self.ages.len(),
             width = self.size[0],

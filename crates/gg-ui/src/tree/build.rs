@@ -8,6 +8,7 @@ use gg_core::math::Vec2;
 use super::edit::{changes, fits, next};
 use super::{Branch, MOST_NODES, OptionFrom, Read, Reader, Touched, Was, What, clear, dragged};
 use super::{now, shows_value, tells};
+use crate::codes;
 use crate::data::reserve;
 use crate::diag::{Warnings, brief};
 use crate::host::{Assets, Device, Frame, Rect};
@@ -185,7 +186,7 @@ impl Builder<'_> {
             if self.tree.nodes.len() + cost > self.most {
                 let name = &self.reader.template.slots[list as usize].name;
                 let count = self.reader.model.len(list);
-                self.warnings.once("ui.too_many_nodes", name, |ui| {
+                self.warnings.once(codes::UI_TOO_MANY_NODES, name, |ui| {
                     format!(
                         "UI `{ui}` has room for {item} of the {count} items of `{name}`: it holds \
                          at most {MOST_NODES} nodes"
@@ -257,7 +258,7 @@ impl Builder<'_> {
         let name = self.name(from, above, kept);
         if self.taken(ident, name.as_ref()) {
             let about = from.name.as_deref().unwrap_or(from.kind.name());
-            self.warnings.once("ui.duplicate_name", about, |ui| {
+            self.warnings.once(codes::UI_DUPLICATE_NAME, about, |ui| {
                 let name = brief(name.as_deref().unwrap_or(about));
                 format!(
                     "UI `{ui}` makes two nodes named `{name}` at once, in two `if`s that both hold \
@@ -770,7 +771,7 @@ impl Builder<'_> {
         let room = MOST_NODES.saturating_sub(self.tree.nodes.len()) as u32;
         if room < count {
             let name = from.name.as_deref().unwrap_or_default();
-            self.warnings.once("ui.too_many_nodes", name, |ui| {
+            self.warnings.once(codes::UI_TOO_MANY_NODES, name, |ui| {
                 format!(
                     "UI `{ui}` has room for {room} of the {count} options of `{name}`: it holds at \
                      most {MOST_NODES} nodes"

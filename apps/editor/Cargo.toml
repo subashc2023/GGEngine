@@ -14,6 +14,8 @@ path = "src/main.rs"
 # The tool API's client, and the memory a game's view is shared through: the editor reaches a
 # project's game as the tools do.
 gg-api.workspace = true
+# Its codes (src/codes.rs).
+gg-diag.workspace = true
 # A development build, as tools are.
 gg-engine = { workspace = true, features = ["dev"] }
 serde_json.workspace = true

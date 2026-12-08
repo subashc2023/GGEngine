@@ -13,6 +13,7 @@ use libm::{cosf, sinf};
 use serde::{Deserialize, Serialize};
 
 use crate::Failure;
+use crate::codes;
 
 /// A look's camera, as its file gives it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -97,7 +98,7 @@ impl Look {
             path.display(),
             known.join(", ")
         );
-        Err(Failure::new("look.missing", message))
+        Err(Failure::new(codes::LOOK_MISSING, message))
     }
 
     /// Reads a look's file, and checks it like [`check`](Self::check).
@@ -109,7 +110,7 @@ impl Look {
     pub fn read(path: &Path) -> Result<Self, Failure> {
         let text = fs::read_to_string(path).map_err(|error| {
             let message = format!("can't read the look {}: {error}", path.display());
-            Failure::new("look.read", message)
+            Failure::new(codes::LOOK_READ, message)
         })?;
         Self::parse(&text).map_err(|failure| {
             Failure::new(
@@ -129,7 +130,7 @@ impl Look {
         let look: Self = ron::from_str(text).map_err(|error| {
             let at = error.span.end;
             Failure::new(
-                "look.bad",
+                codes::LOOK_BAD,
                 format!("{}:{}: {}", at.line, at.col, error.code),
             )
         })?;
@@ -145,7 +146,7 @@ impl Look {
     ///   that isn't finite; pixels per metre that aren't above 0 and finite; no directions; a
     ///   light that isn't of unit length, within 0.001.
     pub fn check(&self) -> Result<(), Failure> {
-        let bad = |message: String| Err(Failure::new("look.bad", message));
+        let bad = |message: String| Err(Failure::new(codes::LOOK_BAD, message));
         if !(self.pitch > 0.0 && self.pitch <= 90.0) {
             return bad(format!(
                 "pitch {} isn't above 0° and at most 90°",
@@ -334,9 +335,12 @@ mod tests {
         assert_eq!(found.pitch, 90.0);
         assert_eq!(Look::find(&dir, "iso").expect("built in"), built_in("iso"));
         let missing = Look::find(&dir, "nope").expect_err("missing");
-        assert_eq!(missing.code, "look.missing");
+        assert_eq!(missing.code, codes::LOOK_MISSING.as_str());
         fs::write(dir.join("looks/flat.ron"), text.replace("90.0", "0.0")).expect("written");
-        assert_eq!(Look::find(&dir, "flat").expect_err("bad").code, "look.bad");
+        assert_eq!(
+            Look::find(&dir, "flat").expect_err("bad").code,
+            codes::LOOK_BAD.as_str()
+        );
         fs::remove_dir_all(&dir).expect("removed");
     }
 }

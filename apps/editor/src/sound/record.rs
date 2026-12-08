@@ -12,6 +12,7 @@ use gg_engine::{DecodedSound, SoundRecorder};
 use tracing::warn;
 
 use super::unused;
+use crate::codes;
 
 /// The quietest level the meter shows, in dBFS.
 const QUIETEST: f32 = -60.0;
@@ -89,7 +90,11 @@ impl Recording {
                 level: QUIETEST,
             },
             Err(why) => {
-                warn!(code = "editor.no_microphone", folder = %folder.display(), "{why}");
+                warn!(
+                    code = codes::EDITOR_NO_MICROPHONE.as_str(),
+                    folder = %folder.display(),
+                    "{why}"
+                );
                 State::Failed(why)
             }
         };
@@ -133,7 +138,7 @@ impl Recording {
                         }
                     });
                     if let Some(why) = recorder.failed() {
-                        warn!(code = "editor.no_microphone", "{why}");
+                        warn!(code = codes::EDITOR_NO_MICROPHONE.as_str(), "{why}");
                         self.state = State::Failed(why);
                     } else if stop {
                         done = self.save();
@@ -159,7 +164,7 @@ impl Recording {
             Ok(()) => Done::Saved(path),
             Err(error) => {
                 let why = format!("Can't write {}: {error}", path.display());
-                warn!(code = "editor.sound_file", path = %path.display(), "{why}");
+                warn!(code = codes::EDITOR_SOUND_FILE.as_str(), path = %path.display(), "{why}");
                 self.state = State::Failed(why);
                 Done::Not
             }

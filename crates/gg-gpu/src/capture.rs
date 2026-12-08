@@ -25,6 +25,7 @@ use ash::vk::{self, Handle};
 use gg_core::{Error, Result};
 
 use crate::Device;
+use crate::codes;
 
 /// The API version the engine asks for: 1.4.0.
 ///
@@ -149,7 +150,7 @@ impl RenderDoc {
                  overlap",
                 device.name()
             );
-            Error::new("gpu.capture_busy", message)
+            Error::new(codes::GPU_CAPTURE_BUSY, message)
         };
         if self.capturing.swap(true, Ordering::Acquire) {
             return Err(busy());
@@ -250,7 +251,7 @@ impl Capture<'_> {
                 "RenderDoc made no capture of device {:?}'s work",
                 self.device.name()
             );
-            Error::new("gpu.capture_failed", message)
+            Error::new(codes::GPU_CAPTURE_FAILED, message)
         };
         if !made {
             return Err(failed());

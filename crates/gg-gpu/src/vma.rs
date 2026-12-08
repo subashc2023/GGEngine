@@ -14,6 +14,7 @@ use ash::{ext, vk};
 use gg_core::Result;
 use tracing::error;
 
+use crate::codes;
 use crate::vk_error;
 
 // bindgen's output keeps VMA's C names, and the engine calls only part of its API. Clippy's
@@ -580,7 +581,7 @@ extern "C" fn gg_vma_assert_failed(
     // SAFETY: VMA passes string literals, which end in a nul and live forever.
     let (expression, file) = unsafe { (literal(expression), literal(file)) };
     error!(
-        code = "gpu.vma_assert",
+        code = codes::GPU_VMA_ASSERT.as_str(),
         %expression,
         %file,
         line,

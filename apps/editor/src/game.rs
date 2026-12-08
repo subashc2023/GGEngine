@@ -190,6 +190,7 @@ use serde_json::{Value, json};
 use tracing::warn;
 
 use crate::assets::{Assets, Dragged};
+use crate::codes;
 use crate::debugger::Debugger;
 use crate::file::{self, Item, Message};
 use crate::handles::Sight;
@@ -881,14 +882,17 @@ impl Layer for Game {
                     }
                     Ok(None) => {
                         warn!(
-                            code = "editor.run",
+                            code = codes::EDITOR_RUN.as_str(),
                             "`gg run` didn't end within {} s of the editor's",
                             ENDING.as_secs()
                         );
                         break;
                     }
                     Err(error) => {
-                        warn!(code = "editor.run", "can't wait for `gg run`: {error}");
+                        warn!(
+                            code = codes::EDITOR_RUN.as_str(),
+                            "can't wait for `gg run`: {error}"
+                        );
                         break;
                     }
                 }

@@ -21,6 +21,8 @@ use std::time::{Duration, Instant};
 use gg_api::Failure;
 use serde_json::{Map, Value, json};
 
+use crate::codes;
+
 /// The MCP version sessions speak.
 const PROTOCOL: &str = "2025-06-18";
 
@@ -78,7 +80,7 @@ impl App {
                 let message = format!(
                     "there's no Craft app `{name}`: it's photocraft, vectorcraft or anicraft"
                 );
-                Failure::new("craft.no_app", message)
+                Failure::new(codes::CRAFT_NO_APP, message)
             })
     }
 
@@ -123,7 +125,7 @@ impl App {
                 return Ok(path);
             }
             let message = format!("{variable} names {}, which isn't a file", path.display());
-            return Err(Failure::new("craft.missing", message));
+            return Err(Failure::new(codes::CRAFT_MISSING, message));
         }
         let path = crate::tools_dir()?.join(self.folder()).join(self.exe());
         if path.is_file() {
@@ -136,7 +138,7 @@ impl App {
             self.version,
             path.display()
         );
-        Err(Failure::new("craft.missing", message))
+        Err(Failure::new(codes::CRAFT_MISSING, message))
     }
 }
 
@@ -190,7 +192,7 @@ impl Session {
         timeout: Duration,
     ) -> Result<Self, Failure> {
         let exe = app.find()?;
-        let failed = |message: String| Failure::new("craft.start", message);
+        let failed = |message: String| Failure::new(codes::CRAFT_START, message);
         for dir in roots
             .read
             .iter()
@@ -258,7 +260,7 @@ impl Session {
     fn send(&mut self, message: &Value) -> Result<(), Failure> {
         let gone = |error: std::io::Error| {
             let message = format!("{} stopped taking requests: {error}", self.app.name);
-            Failure::new("craft.gone", message)
+            Failure::new(codes::CRAFT_GONE, message)
         };
         let stdin = self.stdin.as_mut().expect("open while the session is");
         let mut line = message.to_string();
@@ -291,7 +293,7 @@ impl Session {
                         self.app.name,
                         self.timeout.as_secs()
                     );
-                    return Err(Failure::new("craft.timeout", message));
+                    return Err(Failure::new(codes::CRAFT_TIMEOUT, message));
                 }
                 Err(RecvTimeoutError::Disconnected) => {
                     let message = format!(
@@ -299,7 +301,7 @@ impl Session {
                         self.app.name,
                         self.images.join("craft.log").display()
                     );
-                    return Err(Failure::new("craft.gone", message));
+                    return Err(Failure::new(codes::CRAFT_GONE, message));
                 }
             };
             let Ok(message) = serde_json::from_str::<Value>(&line) else {
@@ -311,7 +313,7 @@ impl Session {
             if let Some(error) = message.get("error") {
                 let text = error["message"].as_str().unwrap_or("an error");
                 let message = format!("{}'s {method}: {text}", self.app.name);
-                return Err(Failure::new("craft.error", message));
+                return Err(Failure::new(codes::CRAFT_ERROR, message));
             }
             return Ok(message.get("result").cloned().unwrap_or(Value::Null));
         }
@@ -367,7 +369,7 @@ impl Session {
                 other => other.to_string(),
             };
             let message = format!("{}'s {tool}: {said}", self.app.name);
-            return Err(Failure::new("craft.failed", message));
+            return Err(Failure::new(codes::CRAFT_FAILED, message));
         }
         Ok(called)
     }
@@ -408,7 +410,7 @@ impl Session {
     }
 
     fn save(&mut self, item: &Value) -> Result<PathBuf, Failure> {
-        let failed = |message: String| Failure::new("craft.image", message);
+        let failed = |message: String| Failure::new(codes::CRAFT_IMAGE, message);
         let extension = match item["mimeType"].as_str() {
             Some("image/jpeg") => "jpg",
             Some("image/webp") => "webp",
@@ -465,7 +467,7 @@ pub fn steps(text: &str, places: &[(&str, &Path)]) -> Result<Vec<Step>, Failure>
     let mut steps: Vec<Step> = serde_json::from_str(text).map_err(|error| {
         let message =
             format!("steps are a JSON array of {{\"tool\": NAME, \"args\": {{...}}}}: {error}");
-        Failure::new("craft.steps", message)
+        Failure::new(codes::CRAFT_STEPS, message)
     })?;
     for step in &mut steps {
         placed(&mut step.args, places);
@@ -551,7 +553,7 @@ mod tests {
         assert_eq!(steps[1].args["list"][0], "/game/art");
         assert_eq!(steps[2].args, json!({}));
         let wrong = super::steps("[{\"tool\": 3}]", &[]).expect_err("refused");
-        assert_eq!(wrong.code, "craft.steps");
+        assert_eq!(wrong.code, codes::CRAFT_STEPS.as_str());
     }
 
     #[test]
@@ -559,6 +561,9 @@ mod tests {
         let app = App::named("vectorcraft").expect("an app");
         assert_eq!(app.variable(), "GG_VECTORCRAFT");
         assert_eq!(app.folder(), "craft/vectorcraft-cli-0.25.2");
-        assert_eq!(App::named("krita").expect_err("none").code, "craft.no_app");
+        assert_eq!(
+            App::named("krita").expect_err("none").code,
+            codes::CRAFT_NO_APP.as_str()
+        );
     }
 }

@@ -99,6 +99,19 @@ impl PartialEq<Code> for &str {
     }
 }
 
+/// Owned text, such as a gg-api `Failure`'s code, compares with a code without `as_str`.
+impl PartialEq<String> for Code {
+    fn eq(&self, other: &String) -> bool {
+        self.0 == other
+    }
+}
+
+impl PartialEq<Code> for String {
+    fn eq(&self, other: &Code) -> bool {
+        self == other.0
+    }
+}
+
 /// Whether `text` is a code's: `area.name`, each part snake_case.
 ///
 /// A snake_case part has ASCII lowercase letters, digits and single underscores. It starts with a
@@ -381,6 +394,11 @@ mod tests {
         assert_eq!(LOST, Code::from("gpu.lost"));
         assert_eq!(format!("{LOST} {LOST:?}"), "gpu.lost \"gpu.lost\"");
         assert_eq!(String::from(LOST), "gpu.lost");
+        let owned = "gpu.lost".to_owned();
+        assert_eq!(owned, LOST);
+        assert_eq!(LOST, owned);
+        assert_ne!("gpu.found".to_owned(), LOST);
+        assert_ne!(LOST, "gpu.found".to_owned());
     }
 
     /// Each part is left out of the JSON while unknown, and IDs are 16 hex digits.

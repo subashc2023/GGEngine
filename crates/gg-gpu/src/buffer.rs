@@ -6,6 +6,7 @@ use ash::vk;
 use gg_core::{Error, Result};
 
 use crate::Device;
+use crate::codes;
 use crate::device::Retired;
 use crate::vma::{Allocation, Memory};
 
@@ -45,7 +46,7 @@ impl Buffer {
                  {limit} (maxBufferSize and maxMemoryAllocationSize)",
                 device.name()
             );
-            return Err(Error::new("gpu.buffer_too_large", message));
+            return Err(Error::new(codes::GPU_BUFFER_TOO_LARGE, message));
         }
         let families = device.families();
         let info = vk::BufferCreateInfo::default().size(size).usage(usage);

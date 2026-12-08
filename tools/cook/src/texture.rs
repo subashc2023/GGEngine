@@ -17,6 +17,8 @@ use ctt::{
 use gg_engine::cook::{Compressed, mip_sizes};
 use gg_engine::{Error, Result};
 
+use crate::codes;
+
 /// The zstd level of each mip level's supercompression.
 ///
 /// It's zstd's highest level short of its ultra levels, which take far more memory. Blocks shrink
@@ -131,7 +133,7 @@ pub(crate) fn compress(
     };
     let uncompressed = |problem: String| {
         let message = format!("texture {name:?} doesn't compress to {compressed:?}: {problem}");
-        Error::new("cook.uncompressed", message)
+        Error::new(codes::COOK_UNCOMPRESSED, message)
     };
     match ctt::convert(image, settings) {
         Ok(PipelineOutput::Encoded(bytes)) => Ok(bytes),
@@ -176,7 +178,7 @@ pub(crate) fn exact(name: &str, size: [u32; 2], pixels: &[u8]) -> Result<Vec<u8>
     };
     let unwritten = |problem: String| {
         let message = format!("texture {name:?} doesn't go into KTX2 as RGBA8: {problem}");
-        Error::new("cook.uncompressed", message)
+        Error::new(codes::COOK_UNCOMPRESSED, message)
     };
     match ctt::convert(image, settings) {
         Ok(PipelineOutput::Encoded(bytes)) => Ok(bytes),
@@ -247,7 +249,7 @@ pub(crate) fn keep(
     };
     let unwritten = |problem: String| {
         let message = format!("texture {name:?}'s blocks don't go into KTX2: {problem}");
-        Error::new("cook.uncompressed", message)
+        Error::new(codes::COOK_UNCOMPRESSED, message)
     };
     match ctt::convert(image, settings) {
         Ok(PipelineOutput::Encoded(bytes)) => Ok(bytes),

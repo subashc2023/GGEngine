@@ -18,6 +18,7 @@ use std::sync::Arc;
 
 use gg_core::math::Vec4;
 
+use crate::codes;
 use crate::diag::{Warnings, brief, suggest};
 use crate::host::{Data, Key};
 use crate::node::{IdentMap, hash, write_key};
@@ -693,7 +694,7 @@ impl Model {
         let name = &whole[..fault.name];
         let field = whole.get(fault.name + 1..).unwrap_or_default();
         let Some(slot) = self.find(name) else {
-            return warnings.once("ui.unbound", name, |ui| {
+            return warnings.once(codes::UI_UNBOUND, name, |ui| {
                 let near = suggest(name, self.slots.iter().map(|slot| &*slot.name));
                 let name = brief(name);
                 format!("code sets `{name}`, which UI `{ui}` doesn't declare in `data`{near}")
@@ -707,7 +708,7 @@ impl Model {
             (Of::Key, Held::List(items)) => items.numbered.map_or(fault.given, key_type),
             (Of::Field, Held::List(items)) => {
                 let Some(at) = items.field(field, 0) else {
-                    return warnings.once("ui.unbound", whole, |ui| {
+                    return warnings.once(codes::UI_UNBOUND, whole, |ui| {
                         let near = suggest(field, items.fields.iter().map(|(name, _)| &**name));
                         match field {
                             "key" => format!(
@@ -726,7 +727,7 @@ impl Model {
             }
         };
         if !fits(fault.given, wanted) {
-            warnings.once("ui.wrong_type", whole, |ui| {
+            warnings.once(codes::UI_WRONG_TYPE, whole, |ui| {
                 let of = match fault.of {
                     Of::Itself => String::new(),
                     Of::Field | Of::Key => format!("the `{field}` of "),
@@ -944,7 +945,7 @@ impl<'a> ListWriter<'a> {
         }
         if self.searches && keys.insert(hash, 0).is_some() {
             let name = &slot.name;
-            self.warnings.once("ui.duplicate_key", name, |ui| {
+            self.warnings.once(codes::UI_DUPLICATE_KEY, name, |ui| {
                 let mut written = String::new();
                 write_key(key, &mut written);
                 format!(

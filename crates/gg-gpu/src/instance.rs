@@ -11,6 +11,7 @@ use ash::{ext, khr, vk};
 use gg_core::{Error, Result};
 use tracing::{debug, info, trace, warn};
 
+use crate::codes;
 use crate::{Device, Version, capture, vk_error, vk_failed, window_system};
 
 const VALIDATION_LAYER: &CStr = c"VK_LAYER_KHRONOS_validation";
@@ -138,7 +139,7 @@ impl Instance {
                         .to_owned()
                 }
             };
-            Error::new("gpu.no_loader", message).with_source(error)
+            Error::new(codes::GPU_NO_LOADER, message).with_source(error)
         })?;
         // SAFETY: these queries take no handles, and the entry is loaded.
         let (loader, layers, extensions) = unsafe {
@@ -170,7 +171,7 @@ impl Instance {
             .any(|layer| layer.layer_name_as_c_str() == Ok(VALIDATION_LAYER));
         if desc.validation && !has_layer {
             warn!(
-                code = "gpu.no_validation_layer",
+                code = codes::GPU_NO_VALIDATION_LAYER.as_str(),
                 layer = "VK_LAYER_KHRONOS_validation",
                 "Validation is on, but its layer isn't installed, so nothing is validated; install the Vulkan SDK (on macOS, `gg setup`, or `cargo gg setup` in the engine's workspace)"
             );
@@ -294,7 +295,7 @@ impl Instance {
                 "its layer takes no settings, so synchronization isn't validated; install a newer Vulkan SDK"
             };
             warn!(
-                code = "gpu.no_sync_validation",
+                code = codes::GPU_NO_SYNC_VALIDATION.as_str(),
                 layer = "VK_LAYER_KHRONOS_validation",
                 extension = "VK_EXT_layer_settings",
                 "Validation is on, but {why}"
@@ -523,11 +524,11 @@ unsafe extern "system" fn on_message(
         )
     };
     let code = if validation {
-        "gpu.validation"
+        codes::GPU_VALIDATION
     } else if types.contains(Type::PERFORMANCE) {
-        "gpu.performance"
+        codes::GPU_PERFORMANCE
     } else {
-        "gpu.general"
+        codes::GPU_GENERAL
     };
     // Validation's message IDs are VUIDs. The loader calls all of its messages "Loader Message".
     let vuid = id.as_deref().filter(|_| validation);
@@ -536,18 +537,18 @@ unsafe extern "system" fn on_message(
     macro_rules! log {
         ($target:literal) => {
             if severity.contains(Severity::ERROR) {
-                tracing::error!(target: $target, code, vuid, objects, labels, "{message}");
+                tracing::error!(target: $target, code = code.as_str(), vuid, objects, labels, "{message}");
             } else if severity.contains(Severity::WARNING) {
-                tracing::warn!(target: $target, code, vuid, objects, labels, "{message}");
+                tracing::warn!(target: $target, code = code.as_str(), vuid, objects, labels, "{message}");
             } else {
-                tracing::trace!(target: $target, code, vuid, objects, labels, "{message}");
+                tracing::trace!(target: $target, code = code.as_str(), vuid, objects, labels, "{message}");
             }
         };
     }
     // The loader's and other layers' messages have a target of their own. So a filter can quiet
     // them without quieting validation. The GPU tests use this to quiet the loader's warning per
     // skipped implicit layer.
-    if code == "gpu.general" {
+    if code == codes::GPU_GENERAL {
         log!("gg_gpu::vulkan::general");
     } else {
         log!("gg_gpu::vulkan");

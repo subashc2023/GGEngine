@@ -6,6 +6,7 @@ use std::sync::Arc;
 use gg_core::math::Vec2;
 use gg_core::{Error, Result};
 
+use crate::codes;
 use crate::data::{ListWriter, Model};
 use crate::diag::{Diagnostic, Warnings};
 use crate::host::{Ambient, By, Data, Frame, Input, Paint, Rect, SoundId, UiEvent, UiValue, Way};
@@ -562,7 +563,7 @@ impl UiState {
         let found = found.filter(|&at| self.name_of(at).is_some_and(|known| **known == *name));
         found.ok_or_else(|| {
             let message = format!("UI `{}` has no node named `{name}`", self.warnings.ui);
-            Error::new("ui.no_node", message)
+            Error::new(codes::UI_NO_NODE, message)
         })
     }
 
@@ -573,7 +574,7 @@ impl UiState {
     fn wrong_kind(&self, name: &str, kind: Kind, why: &str) -> Error {
         let (kind, ui) = (kind.name(), &self.warnings.ui);
         let message = format!("node `{name}` of UI `{ui}` is a `{kind}`, which {why}");
-        Error::new("ui.wrong_kind", message)
+        Error::new(codes::UI_WRONG_KIND, message)
     }
 
     /// What widget `node` holds. `None` for what's no widget.

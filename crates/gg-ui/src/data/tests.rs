@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::allocations::counted;
+use crate::codes;
 use crate::library::Library;
 use crate::testing::{NoFiles, library};
 
@@ -156,16 +157,40 @@ fn what_the_file_doesn_t_take_is_told_once() {
     }
     let told = bench.told();
     let expected = [
-        ("ui.unbound", "code sets `glod`, which UI `hud` doesn't"),
-        ("ui.wrong_type", "`gold` in UI `hud` is a number, and code"),
-        ("ui.wrong_type", "`slots` in UI `hud` is a list, and code"),
-        ("ui.wrong_type", "the `key` of `slots` in UI `hud` is a num"),
-        ("ui.unbound", "code sets `cuont` of an item of `slots`, and"),
-        ("ui.wrong_type", "the `count` of `slots` in UI `hud` is a n"),
-        ("ui.unbound", "code sets the `key` of an item of `slots` in"),
-        ("ui.wrong_type", "`over` in UI `hud` is a flag, and code gi"),
         (
-            "ui.unbound",
+            codes::UI_UNBOUND,
+            "code sets `glod`, which UI `hud` doesn't",
+        ),
+        (
+            codes::UI_WRONG_TYPE,
+            "`gold` in UI `hud` is a number, and code",
+        ),
+        (
+            codes::UI_WRONG_TYPE,
+            "`slots` in UI `hud` is a list, and code",
+        ),
+        (
+            codes::UI_WRONG_TYPE,
+            "the `key` of `slots` in UI `hud` is a num",
+        ),
+        (
+            codes::UI_UNBOUND,
+            "code sets `cuont` of an item of `slots`, and",
+        ),
+        (
+            codes::UI_WRONG_TYPE,
+            "the `count` of `slots` in UI `hud` is a n",
+        ),
+        (
+            codes::UI_UNBOUND,
+            "code sets the `key` of an item of `slots` in",
+        ),
+        (
+            codes::UI_WRONG_TYPE,
+            "`over` in UI `hud` is a flag, and code gi",
+        ),
+        (
+            codes::UI_UNBOUND,
             "code sets `shop`, which UI `hud` doesn't decl",
         ),
     ];
@@ -273,7 +298,7 @@ fn a_key_given_twice_is_dropped() {
     assert_eq!(bench.slots(), [item(2, "a", 1.0), item(1, "c", 3.0)]);
     let told = bench.told();
     assert_eq!(told.len(), 1, "{told:?}");
-    assert_eq!(told[0].0, "ui.duplicate_key");
+    assert_eq!(told[0].0, codes::UI_DUPLICATE_KEY);
     assert!(told[0].1.contains("`slots`") && told[0].1.contains("`1`"));
     // A node's name is the same for both.
     let mut list = bench.model.list("slots", &mut bench.warnings);

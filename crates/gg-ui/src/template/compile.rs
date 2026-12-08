@@ -13,6 +13,7 @@ use reads::{image, literal, whole_span};
 
 use super::{BoundSet, Compiled, Const, Expr, ExprId, Holds, Step, Template, TemplateNode, Type};
 use crate::ast::{self, Assign, Component, For, If, Item, What, Word};
+use crate::codes;
 use crate::diag::{Diags, Span, Text, brief, suggest};
 use crate::elsewhere;
 use crate::host::AssetKind;
@@ -61,7 +62,7 @@ pub(crate) fn compile(linked: &Linked<'_>, diags: &mut Diags) -> Compiled {
     };
     if let Some(past) = file.styles.get(MOST_STYLES) {
         let message = format!("a file holds at most {MOST_STYLES} styles");
-        diags.add(&file.source, past.name.span, "ui.too_big", message);
+        diags.add(&file.source, past.name.span, codes::UI_TOO_BIG, message);
     } else {
         for at in 0..file.styles.len() {
             if diags.full() {
@@ -161,7 +162,7 @@ fn cycles(linked: &Linked<'_>, diags: &mut Diags) {
                 }
                 1 => {
                     let message = format!("component `{name}` holds itself through this `{name}`");
-                    diags.add(&file.source, span, "ui.cycle", message);
+                    diags.add(&file.source, span, codes::UI_CYCLE, message);
                 }
                 _ => {}
             }
@@ -192,7 +193,7 @@ fn flags(linked: &Linked<'_>, diags: &mut Diags) -> Vec<Arc<str>> {
                                 "`{name}` means something in every style already: name the flag \
                                  otherwise"
                             );
-                            diags.add(source, flag.name.span, "ui.bad_name", message);
+                            diags.add(source, flag.name.span, codes::UI_BAD_NAME, message);
                         } else if !found.contains(name) {
                             if found.len() == States::FLAGS {
                                 let message = format!(
@@ -201,7 +202,7 @@ fn flags(linked: &Linked<'_>, diags: &mut Diags) -> Vec<Arc<str>> {
                                     States::FLAGS,
                                     found.join(", ")
                                 );
-                                diags.add(source, flag.name.span, "ui.too_big", message);
+                                diags.add(source, flag.name.span, codes::UI_TOO_BIG, message);
                                 return found;
                             }
                             found.push(name.clone());
@@ -392,7 +393,7 @@ impl<'a> Weaver<'a> {
                         "a file itself takes only `focus` and `wasd`: `{}` goes in a node's braces",
                         brief(&name.text)
                     );
-                    diags.add(&file.source, name.span, "ui.bad_property", message);
+                    diags.add(&file.source, name.span, codes::UI_BAD_PROPERTY, message);
                 }
             }
         }
@@ -415,7 +416,7 @@ impl<'a> Weaver<'a> {
         let source = self.source(0);
         if let Some(past) = component.params.get(MOST_PARAMS) {
             let message = format!("a component takes at most {MOST_PARAMS} parameters");
-            diags.add(source, past.name.span, "ui.too_big", message);
+            diags.add(source, past.name.span, codes::UI_TOO_BIG, message);
             return;
         }
         let mut args = Args::new();
@@ -439,7 +440,7 @@ impl<'a> Weaver<'a> {
             if args.insert(&name.text, given).is_some() {
                 let called = &component.name.text;
                 let message = format!("`{called}` has two parameters `{}`", name.text);
-                diags.add(source, name.span, "ui.duplicate_name", message);
+                diags.add(source, name.span, codes::UI_DUPLICATE_NAME, message);
             }
         }
         let env = Env {
@@ -479,7 +480,7 @@ impl<'a> Weaver<'a> {
                     "a file makes at most {MOST_NODES} nodes, its components' counted, and they \
                      read at most {MOST_READS} values: a `for` over a list makes any number"
                 );
-                diags.add(self.source(file), span, "ui.too_many_nodes", message);
+                diags.add(self.source(file), span, codes::UI_TOO_MANY_NODES, message);
                 self.full = true;
                 return;
             }
@@ -487,7 +488,7 @@ impl<'a> Weaver<'a> {
                 let message = format!(
                     "nodes nest {MOST_DEPTH} deep at most, their components and branches counted"
                 );
-                diags.add(self.source(file), span, "ui.too_big", message);
+                diags.add(self.source(file), span, codes::UI_TOO_BIG, message);
                 return;
             }
             match item {
@@ -512,7 +513,7 @@ impl<'a> Weaver<'a> {
     ) {
         if env.component.is_none() {
             let message = "a `slot` goes in a component: it's where its instances' children go";
-            diags.add(self.source(env.file), span, "ui.syntax", message);
+            diags.add(self.source(env.file), span, codes::UI_SYNTAX, message);
         }
         let Some((items, outer)) = env.slot else {
             return;
@@ -540,7 +541,7 @@ impl<'a> Weaver<'a> {
         if spot.list.is_some() {
             let message = "a `for` can't go in another, not through a component either: flatten \
                            the two lists into one";
-            diags.add(source, each.span, "ui.syntax", message);
+            diags.add(source, each.span, codes::UI_SYNTAX, message);
             return;
         }
         let Some(given) = self.name(&each.list.text, each.list.span, env, diags) else {
@@ -556,7 +557,7 @@ impl<'a> Weaver<'a> {
                     each.list.text,
                     ty.called()
                 );
-                diags.add(self.source(file), span, "ui.wrong_type", message);
+                diags.add(self.source(file), span, codes::UI_WRONG_TYPE, message);
                 return;
             }
         };
@@ -600,7 +601,7 @@ impl<'a> Weaver<'a> {
             let given = brief(self.source(env.file).slice(branch.test.span));
             let refusal = Refusal {
                 span: branch.test.span,
-                code: "ui.wrong_type",
+                code: codes::UI_WRONG_TYPE,
                 message: format!(
                     "an `if` takes a flag or a test, and `{given}` is {}: write one, such as `if \
                      {given}{} {{`",
@@ -698,7 +699,7 @@ impl<'a> Weaver<'a> {
                     }
                     _ => format!("`{name}` has no parameter `{}`{near}", brief(&word.text)),
                 };
-                diags.add(source, word.span, "ui.bad_param", message);
+                diags.add(source, word.span, codes::UI_BAD_PARAM, message);
                 continue;
             };
             let Some(given) = self.argument(assign, env, diags) else {
@@ -718,7 +719,7 @@ impl<'a> Weaver<'a> {
                     "`..{0}` passes a `for`'s item, and `{0}` isn't one here",
                     item.text
                 );
-                diags.add(source, item.span, "ui.no_data", message);
+                diags.add(source, item.span, codes::UI_NO_DATA, message);
                 whole = false;
                 continue;
             };
@@ -779,7 +780,7 @@ impl<'a> Weaver<'a> {
                         default.ty().called(),
                         given.ty.called()
                     );
-                    diags.add(self.source(file), span, "ui.wrong_type", message);
+                    diags.add(self.source(file), span, codes::UI_WRONG_TYPE, message);
                     whole = false;
                 }
                 (Some(_), _) => {}
@@ -804,7 +805,7 @@ impl<'a> Weaver<'a> {
                 missing.join(", "),
                 if missing.len() == 1 { "has" } else { "have" }
             );
-            diags.add(source, called.span, "ui.bad_param", message);
+            diags.add(source, called.span, codes::UI_BAD_PARAM, message);
             whole = false;
         }
         whole.then_some(args)
@@ -835,7 +836,7 @@ impl<'a> Weaver<'a> {
                  or a binding, not `{}`",
                 brief(source.slice(span))
             );
-            diags.add(source, span, "ui.bad_value", message);
+            diags.add(source, span, codes::UI_BAD_VALUE, message);
             return None;
         };
         if let Const::Image(name) = &value {
@@ -867,7 +868,7 @@ impl<'a> Weaver<'a> {
                 }
             };
             let source = self.source(env.file);
-            diags.add(source, name.span, "ui.no_component", message);
+            diags.add(source, name.span, codes::UI_NO_COMPONENT, message);
         }
         found.copied()
     }
@@ -896,7 +897,7 @@ impl<'a> Weaver<'a> {
                 ),
                 None => "a component takes no string, and this one no parameters".to_owned(),
             };
-            diags.add(source, text.span, "ui.bad_param", message);
+            diags.add(source, text.span, codes::UI_BAD_PARAM, message);
         }
         let Some(at) = at else {
             // What's in its braces is checked all the same.
@@ -912,11 +913,11 @@ impl<'a> Weaver<'a> {
             let message = format!(
                 "`{called}` has no `slot`, so it holds no nodes: put one in it where they should go"
             );
-            diags.add(source, inside, "ui.bad_param", message);
+            diags.add(source, inside, codes::UI_BAD_PARAM, message);
         }
         if self.stack.contains(&at) {
             let message = format!("component `{called}` holds itself through this `{called}`");
-            diags.add(source, node.kind.span, "ui.cycle", message);
+            diags.add(source, node.kind.span, codes::UI_CYCLE, message);
             return;
         }
         let name = match (&spot.top, &node.name) {
@@ -986,7 +987,12 @@ impl<'a> Weaver<'a> {
         if whole.len() > 256 {
             let message = "a node's name, after those of the instances around it, is at most 256 \
                            bytes";
-            diags.add(self.source(env.file), name.span, "ui.bad_name", message);
+            diags.add(
+                self.source(env.file),
+                name.span,
+                codes::UI_BAD_NAME,
+                message,
+            );
             return None;
         }
         Some(whole.into())
@@ -1027,7 +1033,7 @@ impl<'a> Weaver<'a> {
                     (message, (env.file, span))
                 }
             };
-            diags.add(self.source(file), span, "ui.duplicate_name", message);
+            diags.add(self.source(file), span, codes::UI_DUPLICATE_NAME, message);
         }
         self.names.entry(name.clone()).or_default().push(Named {
             cond: spot.cond,
@@ -1096,7 +1102,7 @@ impl<'a> Weaver<'a> {
                     format!("no button or widget is named `{}`{near}", brief(name))
                 }
             };
-            diags.add(self.source(file), span, "ui.no_node", message);
+            diags.add(self.source(file), span, codes::UI_NO_NODE, message);
         }
     }
 
@@ -1120,7 +1126,7 @@ impl<'a> Weaver<'a> {
                 },
             };
             let message = format!("no kind of node is named `{}`{hint}", brief(word));
-            diags.add(source, node.kind.span, "ui.no_kind", message);
+            diags.add(source, node.kind.span, codes::UI_NO_KIND, message);
             self.items(&node.items, env, &spot.deeper(), &mut Kin::new(), diags);
             return;
         };
@@ -1131,7 +1137,7 @@ impl<'a> Weaver<'a> {
         };
         if spot.highlight && kind.is_control() {
             let message = format!("a highlight takes no input, so it holds no `{word}`");
-            diags.add(source, node.kind.span, "ui.bad_value", message);
+            diags.add(source, node.kind.span, codes::UI_BAD_VALUE, message);
         } else if let Some(name) = &name
             && !spot.highlight
         {
@@ -1216,7 +1222,7 @@ impl<'a> Weaver<'a> {
         {
             let span = item.span();
             let message = format!("a `{word}` holds no nodes: put both in a `row`, or a `stack`");
-            diags.add(source, span, "ui.bad_property", message);
+            diags.add(source, span, codes::UI_BAD_PROPERTY, message);
         }
         let across = match &draft.axis {
             Some(across) => *across,
@@ -1260,7 +1266,7 @@ impl<'a> Weaver<'a> {
                 (message, (env.file, node.kind.span))
             }
         };
-        diags.add(self.source(file), span, "ui.bad_name", message);
+        diags.add(self.source(file), span, codes::UI_BAD_NAME, message);
     }
 }
 

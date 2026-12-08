@@ -735,38 +735,61 @@
 //!
 //! | Code | When |
 //! |---|---|
-//! | `ui.syntax` | The text can't be read. Says what was expected. |
-//! | `ui.old_format` | The file is in the old form, RON. |
-//! | `ui.bad_name` | What can't be a name, or a button or a widget without one. |
-//! | `ui.duplicate_name` | A name, a property or a block given twice, or a node as it runs. |
-//! | `ui.duplicate_key` | Two items of a list with one key. |
-//! | `ui.no_kind` | A node of no kind. |
-//! | `ui.bad_property` | A property, a state or a part that isn't there, or that a kind lacks. |
-//! | `ui.bad_value` | A value of the wrong form or out of range. |
-//! | `ui.no_token` | A `$name` that no theme gives. |
-//! | `ui.no_style`, `ui.no_component` | A style or a component that isn't in scope. |
-//! | `ui.no_file` | A `use` of a file that can't be read. |
-//! | `ui.no_node` | A `focus` or `first` that names no button or widget, nor what holds one. |
-//! | `ui.bad_param` | A parameter that's missing or isn't one, or nodes with no `slot` to go in. |
-//! | `ui.cycle` | A style, a component, a token or a `use` that comes back to itself. |
-//! | `ui.no_data` | A name that `data`, a list's items or a component's parameters don't have. |
-//! | `ui.wrong_type` | Data of another type than is needed there. |
-//! | `ui.too_many_nodes` | Past a file's nodes. As it runs, past a UI's: later items are dropped. |
-//! | `ui.too_big` | Past another limit. |
+//! | [`ui.syntax`] | The text can't be read. Says what was expected. |
+//! | [`ui.old_format`] | The file is in the old form, RON. |
+//! | [`ui.bad_name`] | What can't be a name, or a button or a widget without one. |
+//! | [`ui.duplicate_name`] | A name, a property or a block given twice, or a node as it runs. |
+//! | [`ui.duplicate_key`] | Two items of a list with one key. |
+//! | [`ui.no_kind`] | A node of no kind. |
+//! | [`ui.bad_property`] | A property, a state or a part that isn't there, or that a kind lacks. |
+//! | [`ui.bad_value`] | A value of the wrong form or out of range. |
+//! | [`ui.no_token`] | A `$name` that no theme gives. |
+//! | [`ui.no_style`], [`ui.no_component`] | A style or a component that isn't in scope. |
+//! | [`ui.no_file`] | A `use` of a file that can't be read. |
+//! | [`ui.no_node`] | A `focus` or `first` that names no button or widget, nor what holds one. |
+//! | [`ui.bad_param`] | A parameter that's missing or isn't one, or nodes with no `slot` to go in. |
+//! | [`ui.cycle`] | A style, a component, a token or a `use` that comes back to itself. |
+//! | [`ui.no_data`] | A name that `data`, a list's items or a component's parameters don't have. |
+//! | [`ui.wrong_type`] | Data of another type than is needed there. |
+//! | [`ui.too_many_nodes`] | Past a file's nodes. As it runs, past a UI's: later items are dropped. |
+//! | [`ui.too_big`] | Past another limit. |
 //!
-//! As a UI runs, [`UiInstance::warnings`] gives `ui.unbound` for a name that code sets and the file
-//! doesn't declare, `ui.wrong_type` for a value of another type than its default,
-//! `ui.duplicate_key`, `ui.too_many_nodes`, and `ui.duplicate_name` where two `if`s, or the items
-//! of two lists, make a node of one name at once. The second node or item is left out.
+//! As a UI runs, [`UiInstance::warnings`] gives [`ui.unbound`] for a name that code sets and the
+//! file doesn't declare, [`ui.wrong_type`] for a value of another type than its default,
+//! [`ui.duplicate_key`], [`ui.too_many_nodes`], and [`ui.duplicate_name`] where two `if`s, or the
+//! items of two lists, make a node of one name at once. The second node or item is left out.
 //!
-//! [`Library::warnings`] gives `ui.no_token` for a theme's token that nothing reads and that's
+//! [`Library::warnings`] gives [`ui.no_token`] for a theme's token that nothing reads and that's
 //! nearly one of the default's: `color.acent`.
+//!
+//! [`ui.bad_name`]: codes::UI_BAD_NAME
+//! [`ui.bad_param`]: codes::UI_BAD_PARAM
+//! [`ui.bad_property`]: codes::UI_BAD_PROPERTY
+//! [`ui.bad_value`]: codes::UI_BAD_VALUE
+//! [`ui.cycle`]: codes::UI_CYCLE
+//! [`ui.duplicate_key`]: codes::UI_DUPLICATE_KEY
+//! [`ui.duplicate_name`]: codes::UI_DUPLICATE_NAME
+//! [`ui.no_component`]: codes::UI_NO_COMPONENT
+//! [`ui.no_data`]: codes::UI_NO_DATA
+//! [`ui.no_file`]: codes::UI_NO_FILE
+//! [`ui.no_kind`]: codes::UI_NO_KIND
+//! [`ui.no_node`]: codes::UI_NO_NODE
+//! [`ui.no_style`]: codes::UI_NO_STYLE
+//! [`ui.no_token`]: codes::UI_NO_TOKEN
+//! [`ui.old_format`]: codes::UI_OLD_FORMAT
+//! [`ui.syntax`]: codes::UI_SYNTAX
+//! [`ui.too_big`]: codes::UI_TOO_BIG
+//! [`ui.too_many_nodes`]: codes::UI_TOO_MANY_NODES
+//! [`ui.unbound`]: codes::UI_UNBOUND
+//! [`ui.wrong_type`]: codes::UI_WRONG_TYPE
 
 // Counting a unit test's allocations takes a global allocator: unsafe code, allowed only here.
 #[cfg(test)]
 #[allow(unsafe_code)]
 mod allocations;
 mod ast;
+/// The codes of gg-ui's diagnostics and errors.
+pub mod codes;
 mod data;
 mod diag;
 mod elsewhere;

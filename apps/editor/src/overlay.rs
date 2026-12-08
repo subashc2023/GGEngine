@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use tracing::warn;
 
 use crate::camera::{OrbitCamera, Side, Space, Tool};
+use crate::codes;
 use crate::handles::Pivot;
 use crate::shortcuts::{Does, SHORTCUTS};
 
@@ -278,7 +279,7 @@ impl Toolbar {
         match read.and_then(parsed) {
             Ok(placement) => self.placement = placement,
             Err(why) => warn!(
-                code = "editor.toolbar",
+                code = codes::EDITOR_TOOLBAR.as_str(),
                 file = FILE,
                 "can't read where the toolbar was: {why}; it starts at the view's top left"
             ),
@@ -293,7 +294,11 @@ impl Toolbar {
         }
         placement.changed = false;
         if let Err(error) = cx.save_state(FILE, placement.text().as_bytes()) {
-            warn!(code = "editor.toolbar", file = FILE, "{error:#}");
+            warn!(
+                code = codes::EDITOR_TOOLBAR.as_str(),
+                file = FILE,
+                "{error:#}"
+            );
         }
     }
 

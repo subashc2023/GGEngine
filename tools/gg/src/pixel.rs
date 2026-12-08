@@ -4,6 +4,7 @@ use gg_api::Failure;
 use serde_json::Value;
 use serde_json::value::RawValue;
 
+use crate::codes;
 use crate::game::{self, Pick};
 
 /// Returns `at`, a pixel `[x, y]` from the view's top left.
@@ -14,7 +15,7 @@ pub(crate) fn checked(at: [f64; 2]) -> Result<[f64; 2], Failure> {
         return Ok(at);
     }
     let message = format!("a pixel's X and Y are numbers, not negative, not {at:?}");
-    Err(Failure::new("gg.args", message))
+    Err(Failure::new(codes::GG_ARGS, message))
 }
 
 /// Reads pixel `at` of the game's view, or its own with `own`.
@@ -93,7 +94,7 @@ mod tests {
             [0.0, f64::INFINITY],
         ] {
             let code = checked(at).err().map(|failure| failure.code);
-            assert_eq!(code.as_deref(), Some("gg.args"), "{at:?}");
+            assert_eq!(code.as_deref(), Some(codes::GG_ARGS.as_str()), "{at:?}");
         }
     }
 }

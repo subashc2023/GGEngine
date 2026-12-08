@@ -6,6 +6,7 @@ use std::sync::Arc;
 use super::super::{Const, Does, Expr, ExprId, Group, Holds, Options, Step, Type};
 use super::{Along, Env, Kin, Spot, Top, Weaver};
 use crate::ast::{self, Assign, Item, Said, What, Word};
+use crate::codes;
 use crate::diag::{Diags, brief, suggest};
 use crate::elsewhere;
 use crate::host::Control;
@@ -106,7 +107,7 @@ impl<'a> Weaver<'a> {
                 ),
             };
             let source = self.source(env.file);
-            diags.add(source, text.span, "ui.bad_property", message);
+            diags.add(source, text.span, codes::UI_BAD_PROPERTY, message);
             return None;
         }
         match &text.what {
@@ -208,7 +209,7 @@ impl<'a> Weaver<'a> {
             let reveals = text == "reveal" && kind == Kind::Text;
             if let Some(prop) = Prop::named(text).filter(|_| !reveals) {
                 if let Some(why) = refuses(kind, prop) {
-                    diags.add(source, name.span, "ui.bad_property", why);
+                    diags.add(source, name.span, codes::UI_BAD_PROPERTY, why);
                     continue;
                 }
                 let Some(flat) = self.flat(&assign.value, env, diags) else {
@@ -335,7 +336,7 @@ impl<'a> Weaver<'a> {
             };
             format!("a `{called}` has no property `{}`{near}", brief(text))
         };
-        diags.add(source, name.span, "ui.bad_property", message);
+        diags.add(source, name.span, codes::UI_BAD_PROPERTY, message);
     }
 
     /// The data that a `watch` names. A string that reads several watches them all.
@@ -397,7 +398,7 @@ impl<'a> Weaver<'a> {
             names.sort_unstable();
             let refusal = Refusal {
                 span: assign.place(),
-                code: "ui.no_style",
+                code: codes::UI_NO_STYLE,
                 message: format!(
                     "no style is named `{}`{}",
                     brief(&name),
@@ -427,7 +428,7 @@ impl<'a> Weaver<'a> {
         match word.and_then(|word| parts.end().map(|_| word)) {
             Ok(word) => Some(word),
             Err(refusal) => {
-                let code = "ui.bad_value";
+                let code = codes::UI_BAD_VALUE;
                 self.refuse(Refusal { code, ..refusal }, &flat, env, diags);
                 None
             }
@@ -474,7 +475,12 @@ impl<'a> Weaver<'a> {
             let message = "a button's `control` is the one it's pressed for, written out: `back`, \
                            `alt`, `next` or `previous`";
             let source = self.source(env.file);
-            diags.add(source, assign.place(), "ui.bad_value", message.to_owned());
+            diags.add(
+                source,
+                assign.place(),
+                codes::UI_BAD_VALUE,
+                message.to_owned(),
+            );
         }
         self.out.shortcuts |= control.is_some();
         control
@@ -615,7 +621,7 @@ impl<'a> Weaver<'a> {
                 "`{}` can't be a highlight, which is one node and what's in it",
                 component.name.text
             );
-            diags.add(source, name.span, "ui.bad_value", message);
+            diags.add(source, name.span, codes::UI_BAD_VALUE, message);
             return;
         }
         let Some(args) = self.args(at, &name, None, env, diags) else {
@@ -667,7 +673,7 @@ impl<'a> Weaver<'a> {
             let source = &self.linked.files[env.file].source;
             let a = if kind == Kind::Image { "an" } else { "a" };
             let message = format!("{a} `{}` needs {what}", node.kind.text);
-            diags.add(source, node.kind.span, "ui.bad_property", message);
+            diags.add(source, node.kind.span, codes::UI_BAD_PROPERTY, message);
         };
         // What can't be read stands in as this, so one fault is told once.
         let none = ExprId(0);
@@ -767,7 +773,7 @@ impl<'a> Weaver<'a> {
                             texts.len().saturating_sub(1)
                         );
                         let source = self.source(env.file);
-                        diags.add(source, given.place(), "ui.bad_value", message);
+                        diags.add(source, given.place(), codes::UI_BAD_VALUE, message);
                     }
                     Some(choice)
                 });
@@ -805,7 +811,7 @@ impl<'a> Weaver<'a> {
                             suggest(name, names).trim_end_matches('?')
                         );
                         let source = self.source(env.file);
-                        diags.add(source, control.place(), "ui.bad_value", message);
+                        diags.add(source, control.place(), codes::UI_BAD_VALUE, message);
                     }
                     Does::Control(expr.unwrap_or(none))
                 }
@@ -878,7 +884,7 @@ impl<'a> Weaver<'a> {
                 .all(|name| read(given(name)));
             if let Some((at, message)) = wrong.filter(|_| read && !self.trial) {
                 let source = self.source(env.file);
-                diags.add(source, at.place(), "ui.bad_value", message);
+                diags.add(source, at.place(), codes::UI_BAD_VALUE, message);
             }
         }
         let adjust = given("adjust").and_then(|adjust| {
@@ -915,7 +921,12 @@ impl<'a> Weaver<'a> {
             let message = "a bar's own `fill` is behind its track, which covers it. Color its \
                            parts in its style: `style health: bar { part fill { fill: #ff0000 } \
                            }`. With a `padding`, its own `fill` frames it";
-            diags.add(self.source(env.file), place, "ui.bad_property", message);
+            diags.add(
+                self.source(env.file),
+                place,
+                codes::UI_BAD_PROPERTY,
+                message,
+            );
         }
     }
 
@@ -960,7 +971,7 @@ impl<'a> Weaver<'a> {
                 ),
             };
             let span = assign.place();
-            let code = "ui.bad_value";
+            let code = codes::UI_BAD_VALUE;
             let flat = self.flat(&assign.value, env, &mut Diags::default());
             let flat = flat.unwrap_or_default();
             self.refuse(
@@ -995,7 +1006,7 @@ impl<'a> Weaver<'a> {
             if assign.value.is_empty() {
                 return Options::None;
             }
-            return refuse(assign.place(), "ui.bad_value", takes, diags);
+            return refuse(assign.place(), codes::UI_BAD_VALUE, takes, diags);
         };
         match &part.what {
             What::List(texts) if (1..=MOST_OPTIONS).contains(&texts.len()) => {
@@ -1018,7 +1029,7 @@ impl<'a> Weaver<'a> {
             }
             What::List(_) => {
                 let message = format!("`options` has from 1 to {MOST_OPTIONS} strings");
-                refuse(part.span, "ui.bad_value", &message, diags)
+                refuse(part.span, codes::UI_BAD_VALUE, &message, diags)
             }
             What::Bound(bound, _) => {
                 let Some(given) = self.bound(bound, env, diags) else {
@@ -1028,7 +1039,7 @@ impl<'a> Weaver<'a> {
                     if given.ty == Type::Any {
                         return Options::None;
                     }
-                    return refuse(part.span, "ui.wrong_type", takes, diags);
+                    return refuse(part.span, codes::UI_WRONG_TYPE, takes, diags);
                 };
                 let Holds::List(shape) = &self.out.slots[list as usize].holds else {
                     return Options::None;
@@ -1045,11 +1056,11 @@ impl<'a> Weaver<'a> {
                     None => {
                         let message = "`options` shows each item's `label`, and this list's items \
                                        have no text of that name";
-                        refuse(part.span, "ui.no_data", message, diags)
+                        refuse(part.span, codes::UI_NO_DATA, message, diags)
                     }
                 }
             }
-            _ => refuse(part.span, "ui.bad_value", takes, diags),
+            _ => refuse(part.span, codes::UI_BAD_VALUE, takes, diags),
         }
     }
 }

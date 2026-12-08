@@ -578,6 +578,7 @@ mod tests {
     use gg_gpu::Blend;
 
     use super::*;
+    use crate::codes;
     use crate::mesh::Push;
     use crate::shader::{Shaders, Types, compile_shader};
 
@@ -772,7 +773,7 @@ mod tests {
         let (mut shaders, blend) = (Shaders::default(), Blend::Opaque);
         let added = shaders.add_compiled::<[f32; 5], [u32; 2]>("textured", &path, spirv, blend);
         let error = added.expect_err("refused");
-        assert_eq!(error.code(), "renderer.shader_mismatch");
+        assert_eq!(error.code(), codes::RENDERER_SHADER_MISMATCH);
         let (message, why) = (error.to_string(), "which isn't a 32-bit integer");
         assert!(message.contains(why), "{message}");
         assert!(shaders.sources().is_empty());

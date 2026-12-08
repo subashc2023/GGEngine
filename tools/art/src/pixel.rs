@@ -24,6 +24,8 @@ use gg_api::Sheet;
 use gg_api::asset::{AssetId, Meta};
 use serde::{Deserialize, Serialize};
 
+use crate::codes;
+
 /// A picture: rows of sRGB-encoded RGBA8, top first, alpha not multiplied in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Picture {
@@ -38,8 +40,9 @@ impl Picture {
     ///
     /// - `pixel.read`: it can't be read, or isn't a PNG of 8 bits a channel or fewer.
     pub fn read(path: &Path) -> Result<Self, Failure> {
-        let failed =
-            |problem: String| Failure::new("pixel.read", format!("{}: {problem}", path.display()));
+        let failed = |problem: String| {
+            Failure::new(codes::PIXEL_READ, format!("{}: {problem}", path.display()))
+        };
         let file = File::open(path).map_err(|error| failed(format!("can't be read: {error}")))?;
         let mut decoder = png::Decoder::new(std::io::BufReader::new(file));
         // Palettes and low bit depths to 8 bits; gray to RGB is done below.
@@ -87,8 +90,9 @@ impl Picture {
     ///
     /// - `pixel.write`: it can't be written.
     pub fn write(&self, path: &Path) -> Result<(), Failure> {
-        let failed =
-            |problem: String| Failure::new("pixel.write", format!("{}: {problem}", path.display()));
+        let failed = |problem: String| {
+            Failure::new(codes::PIXEL_WRITE, format!("{}: {problem}", path.display()))
+        };
         let file = File::create(path).map_err(|error| failed(format!("can't be made: {error}")))?;
         let mut encoder = png::Encoder::new(BufWriter::new(file), self.size[0], self.size[1]);
         encoder.set_color(png::ColorType::Rgba);
@@ -319,7 +323,7 @@ pub fn posterize_normals(normals: &mut [&mut Picture], count: usize) -> Vec<[f32
 pub fn color(text: &str) -> Result<[u8; 3], Failure> {
     let bad = || {
         let message = format!("a color is `#` and six hex digits, as `#16111a`, not `{text}`");
-        Failure::new("pixel.color", message)
+        Failure::new(codes::PIXEL_COLOR, message)
     };
     let digits = text.strip_prefix('#').filter(|digits| digits.len() == 6);
     let digits = digits.ok_or_else(bad)?;
@@ -515,12 +519,12 @@ pub fn keep_exact(path: &Path) -> Result<bool, Failure> {
         },
         Err(error) => {
             let message = format!("{}: can't be read: {error}", file.display());
-            return Err(Failure::new("asset.bad_meta", message));
+            return Err(Failure::new(gg_api::codes::ASSET_BAD_META, message));
         }
     };
     fs::write(&file, meta.text()).map_err(|error| {
         let message = format!("{}: can't be written: {error}", file.display());
-        Failure::new("pixel.write", message)
+        Failure::new(codes::PIXEL_WRITE, message)
     })?;
     Ok(true)
 }
@@ -575,7 +579,7 @@ impl Passes {
     /// - `pixel.bad`: an alpha of 0, or colors or normals of 0 or over 256.
     /// - `pixel.color`: an outline that isn't a color.
     pub fn check(&self) -> Result<(), Failure> {
-        let bad = |message: String| Err(Failure::new("pixel.bad", message));
+        let bad = |message: String| Err(Failure::new(codes::PIXEL_BAD, message));
         if self.alpha == Some(0) {
             return bad(
                 "an alpha of 0 makes every pixel opaque: give 1 to 255, or none".to_owned(),
@@ -637,7 +641,7 @@ pub fn apply(
         let description = sheet.with_added_extension(Sheet::EXTENSION);
         let read = Sheet::read(&description).map_err(|failure| {
             let message = format!("{}: {}", description.display(), failure.message);
-            Failure::new("pixel.no_sheet", message)
+            Failure::new(codes::PIXEL_NO_SHEET, message)
         })?;
         let map = |name: &str| {
             if name == "color" {
@@ -658,7 +662,7 @@ pub fn apply(
                     picture.size,
                     color_picture.size
                 );
-                return Err(Failure::new("pixel.size", message));
+                return Err(Failure::new(codes::PIXEL_SIZE, message));
             }
             match &**name {
                 "normal" => {
@@ -849,7 +853,10 @@ mod tests {
     fn colors_read_as_hex() {
         assert_eq!(color("#16111a"), Ok([0x16, 0x11, 0x1a]));
         for wrong in ["16111a", "#16111", "#16111g"] {
-            assert_eq!(color(wrong).expect_err(wrong).code, "pixel.color");
+            assert_eq!(
+                color(wrong).expect_err(wrong).code,
+                codes::PIXEL_COLOR.as_str()
+            );
         }
     }
 

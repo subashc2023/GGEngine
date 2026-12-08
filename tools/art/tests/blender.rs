@@ -6,6 +6,7 @@
 use std::time::Duration;
 
 use gg_art::blender::Blender;
+use gg_art::codes;
 use gg_art::worker::{self, Script, State};
 use serde_json::json;
 
@@ -77,7 +78,7 @@ result = {"cover": cover, "normal": baked["normal"] is not None}
         Some(Duration::from_secs(30)),
     );
     let raised = raised.expect_err("raised");
-    assert_eq!(raised.code, "art.script");
+    assert_eq!(raised.code, codes::ART_SCRIPT.as_str());
     assert!(raised.message.contains("KeyError"), "{}", raised.message);
 
     worker::stop(&record).expect("stopped");

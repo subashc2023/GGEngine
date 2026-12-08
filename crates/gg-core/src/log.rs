@@ -27,6 +27,8 @@ use tracing_subscriber::fmt::time::{FormatTime, SystemTime};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
+use crate::codes;
+
 /// The engine's crates, logged at debug in debug builds unless `RUST_LOG` says otherwise.
 const ENGINE_CRATES: [&str; 4] = ["gg_core", "gg_gpu", "gg_renderer", "gg_engine"];
 
@@ -130,7 +132,7 @@ pub fn init(name: &str, dir: Option<&Path>, console: bool) -> Option<PathBuf> {
 
     if let Some(value) = bad_filter {
         warn!(
-            code = "log.filter",
+            code = codes::LOG_FILTER.as_str(),
             value,
             "RUST_LOG isn't a filter, so the default applies; it takes the form `debug` or `info,gg_gpu=trace`"
         );
@@ -146,7 +148,7 @@ pub fn init(name: &str, dir: Option<&Path>, console: bool) -> Option<PathBuf> {
         Ok(path) => Some(path),
         Err((path, error)) => {
             warn!(
-                code = "log.file",
+                code = codes::LOG_FILE.as_str(),
                 path = %path.display(),
                 %error,
                 "Can't create the JSON log, so only the console and the events kept in memory log"
@@ -414,10 +416,11 @@ impl Filed {
         let mut time = String::new();
         let _ = SystemTime.format_time(&mut Writer::new(&mut time));
         let full = format!(
-            "{{\"timestamp\":\"{time}\",\"level\":\"WARN\",\"code\":\"log.full\",\"message\":\"The \
+            "{{\"timestamp\":\"{time}\",\"level\":\"WARN\",\"code\":\"{code}\",\"message\":\"The \
              log's file has taken its most, {} bytes: later events go only to the console and to \
              those kept in memory\",\"target\":\"gg_core::log\"}}\n",
-            self.most
+            self.most,
+            code = codes::LOG_FULL,
         );
         io::Write::write_all(&mut self.file, full.as_bytes())
     }
@@ -683,7 +686,7 @@ fn log_panic(info: &PanicHookInfo<'_>) {
     let thread = thread.name().unwrap_or("unnamed");
     let frames = frames::capture();
     let backtrace = Backtrace::force_capture();
-    error!(target: PANICS, code = "log.panic", location, thread, frames, %backtrace, "{message}");
+    error!(target: PANICS, code = codes::LOG_PANIC.as_str(), location, thread, frames, %backtrace, "{message}");
 }
 
 #[cfg(test)]

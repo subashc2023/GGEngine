@@ -14,7 +14,7 @@ use gg_gpu::Format;
 use gg_gpu::{ComputePipeline, Device, Faces, GpuBuffer, Pipeline};
 use tracing::warn;
 
-use crate::{Draws, model, parallel, shader};
+use crate::{Draws, codes, model, parallel, shader};
 
 mod cull;
 mod draw;
@@ -119,7 +119,7 @@ fn drawable<'a>(
     let misfit = |problem: fmt::Arguments<'_>| {
         if !warned.swap(true, Ordering::Relaxed) {
             warn!(
-                code = "renderer.bad_draw",
+                code = codes::RENDERER_BAD_DRAW.as_str(),
                 mesh,
                 shader,
                 "A run of mesh {mesh} with shader {shader} {problem}, so it draws nothing. Later \

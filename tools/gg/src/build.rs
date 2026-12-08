@@ -18,6 +18,7 @@ use std::sync::{Mutex, PoisonError};
 use gg_api::Failure;
 use serde_json::Value;
 
+use crate::codes;
 use crate::{Scope, dx};
 
 /// Cargo ([`cargo_program`]), run in `dir`, else in `gg`'s own directory.
@@ -66,7 +67,7 @@ pub(crate) fn build_with(
         "--message-format=json"
     };
     command.arg(format);
-    let failed = |what: String| Failure::new("gg.build", what);
+    let failed = |what: String| Failure::new(codes::GG_BUILD, what);
     let mut child = command
         .stdout(Stdio::piped())
         .spawn()
@@ -405,7 +406,7 @@ fn read(path: &Path) -> Option<Option<String>> {
 ///
 /// - `gg.cargo`: cargo can't say, for example outside a workspace.
 pub(crate) fn metadata(deps: bool, dir: Option<&Path>) -> Result<Value, Failure> {
-    let failed = |what: String| Failure::new("gg.cargo", what);
+    let failed = |what: String| Failure::new(codes::GG_CARGO, what);
     let mut command = cargo(dir);
     command.args(["metadata", "--format-version", "1"]);
     if !deps {
@@ -427,9 +428,12 @@ pub(crate) fn metadata(deps: bool, dir: Option<&Path>) -> Result<Value, Failure>
 ///
 /// - `gg.cargo`: `metadata` names no target directory.
 fn target_of(metadata: &Value) -> Result<PathBuf, Failure> {
-    let target = metadata["target_directory"]
-        .as_str()
-        .ok_or_else(|| Failure::new("gg.cargo", "`cargo metadata` named no target directory"))?;
+    let target = metadata["target_directory"].as_str().ok_or_else(|| {
+        Failure::new(
+            codes::GG_CARGO,
+            "`cargo metadata` named no target directory",
+        )
+    })?;
     Ok(PathBuf::from(target))
 }
 
@@ -509,7 +513,7 @@ fn beside(metadata: &Value, scope: &Scope) -> Result<(), Failure> {
     };
     let project = scope.manifest.display();
     let message = format!("the project {project} names its game `{game}`, but {found}");
-    Err(Failure::new("gg.project", message))
+    Err(Failure::new(codes::GG_PROJECT, message))
 }
 
 /// Package `name` of `metadata`. `metadata` has the dependencies.
@@ -520,7 +524,7 @@ fn beside(metadata: &Value, scope: &Scope) -> Result<(), Failure> {
 ///   or its `default-run`).
 /// - `gg.cargo`: `metadata` names no target directory.
 fn package_in(metadata: &Value, name: &str) -> Result<Package, Failure> {
-    let failed = |what: String| Failure::new("gg.build", what);
+    let failed = |what: String| Failure::new(codes::GG_BUILD, what);
     let path = |value: &Value| PathBuf::from(value.as_str().unwrap_or_default());
     let dir = |package: &Value| {
         let manifest = path(&package["manifest_path"]);
@@ -878,7 +882,7 @@ mod tests {
             let refused = beside(&workspace(), &scope(game)).err();
             assert_eq!(
                 refused.map(|failure| failure.code).as_deref(),
-                Some("gg.project")
+                Some(codes::GG_PROJECT.as_str())
             );
         }
     }
@@ -916,11 +920,19 @@ mod tests {
         let engine = package_in(&workspace(), "engine")
             .err()
             .map(|error| error.code);
-        assert_eq!(engine.as_deref(), Some("gg.build"), "no binary");
+        assert_eq!(
+            engine.as_deref(),
+            Some(codes::GG_BUILD.as_str()),
+            "no binary"
+        );
         let pair = package_in(&workspace(), "pair")
             .err()
             .map(|error| error.code);
-        assert_eq!(pair.as_deref(), Some("gg.build"), "no binary to pick");
+        assert_eq!(
+            pair.as_deref(),
+            Some(codes::GG_BUILD.as_str()),
+            "no binary to pick"
+        );
         let mut picked = workspace();
         picked["packages"][4]["default_run"] = json!("second");
         let pair = package_in(&picked, "pair").expect("the pair");
@@ -929,7 +941,7 @@ mod tests {
         let none = package_in(&workspace(), "nothing")
             .err()
             .map(|error| error.code);
-        assert_eq!(none.as_deref(), Some("gg.build"));
+        assert_eq!(none.as_deref(), Some(codes::GG_BUILD.as_str()));
     }
 
     /// A game in a workspace of its own builds with the engine's crates by path, which a run

@@ -22,6 +22,7 @@ use appkit::{
 use ash::vk;
 use gg_core::label;
 use gg_core::math::srgb_to_linear;
+use gg_gpu::codes;
 use gg_gpu::harness::{self, Tests, check};
 use gg_gpu::{
     Arenas, Blend, COMPARISON_SAMPLER, ColorImage, ComputePipeline, Device, Format, Frame, Frames,
@@ -2018,7 +2019,7 @@ fn streamed_textures_can_be_written_over_on_every_path() {
         let device = match Device::new(&harness::instance(), None, None, Some(path), None, None) {
             Ok(device) => device,
             Err(error) => {
-                assert_eq!(error.code(), "gpu.no_upload_path", "{error:#}");
+                assert_eq!(error.code(), codes::GPU_NO_UPLOAD_PATH, "{error:#}");
                 println!("uploading by {path} skipped: {error}");
                 continue;
             }
@@ -2094,7 +2095,7 @@ fn bc7_textures_stream_and_decode_on_every_path() {
         let device = match Device::new(&harness::instance(), None, None, Some(path), None, None) {
             Ok(device) => device,
             Err(error) => {
-                assert_eq!(error.code(), "gpu.no_upload_path", "{error:#}");
+                assert_eq!(error.code(), codes::GPU_NO_UPLOAD_PATH, "{error:#}");
                 println!("uploading by {path} skipped: {error}");
                 continue;
             }
@@ -2184,7 +2185,7 @@ fn textures_refill_between_rgba8_and_bc7_on_every_path() {
         let device = match Device::new(&harness::instance(), None, None, Some(path), None, None) {
             Ok(device) => device,
             Err(error) => {
-                assert_eq!(error.code(), "gpu.no_upload_path", "{error:#}");
+                assert_eq!(error.code(), codes::GPU_NO_UPLOAD_PATH, "{error:#}");
                 println!("uploading by {path} skipped: {error}");
                 continue;
             }
@@ -2282,7 +2283,7 @@ fn textures_and_buffers_stream_by_parts_on_every_path() {
         let device = match Device::new(&harness::instance(), None, None, Some(path), None, None) {
             Ok(device) => device,
             Err(error) => {
-                assert_eq!(error.code(), "gpu.no_upload_path", "{error:#}");
+                assert_eq!(error.code(), codes::GPU_NO_UPLOAD_PATH, "{error:#}");
                 println!("uploading by {path} skipped: {error}");
                 continue;
             }
@@ -2646,13 +2647,13 @@ fn missed_signals_end_waits_with_a_code(log: &Path) {
     }
     let (slice, deadline) = (Duration::from_millis(20), Duration::from_millis(100));
     let error = harness::miss_a_signal(&device, slice, deadline).expect_err("a hang");
-    assert_eq!(error.code(), "gpu.hang", "{error:#}");
+    assert_eq!(error.code(), codes::GPU_HANG, "{error:#}");
     let start = Instant::now();
     let begun = frames
         .begin([Target::Image(&mut image)], &graph)
         .map(|_| ());
     let error = begun.expect_err("a hung device's wait fails");
-    assert_eq!(error.code(), "gpu.hang", "{error:#}");
+    assert_eq!(error.code(), codes::GPU_HANG, "{error:#}");
     assert!(
         start.elapsed() < Duration::from_secs(1),
         "the wait failed at once"
@@ -2661,14 +2662,14 @@ fn missed_signals_end_waits_with_a_code(log: &Path) {
     check(&validation);
 
     let log = std::fs::read_to_string(log).expect("the JSON log");
-    let codes: Vec<String> = log
+    let seen: Vec<String> = log
         .lines()
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
         .filter_map(|event| event["code"].as_str().map(str::to_owned))
         .collect();
-    for code in ["gpu.slow_wait", "gpu.hang_leaked"] {
+    for code in [codes::GPU_SLOW_WAIT, codes::GPU_HANG_LEAKED] {
         assert!(
-            codes.iter().any(|logged| logged == code),
+            seen.iter().any(|logged| logged == code.as_str()),
             "no {code} logged"
         );
     }
@@ -2684,7 +2685,7 @@ fn images_past_the_devices_most_are_refused() {
     let error = ColorImage::new(&device, past, 1, "too wide")
         .err()
         .expect("refused");
-    assert_eq!(error.code(), "gpu.image_too_large", "{error:#}");
+    assert_eq!(error.code(), codes::GPU_IMAGE_TOO_LARGE, "{error:#}");
     assert!(error.to_string().contains("\"too wide\""), "{error}");
     let mut image = ColorImage::new(&device, 1, 1, "too large target").expect("an image");
     let mut frames = Frames::new(&device).expect("frames");
@@ -2695,7 +2696,7 @@ fn images_past_the_devices_most_are_refused() {
         .begin([Target::Image(&mut image)], &graph)
         .err()
         .expect("refused");
-    assert_eq!(error.code(), "gpu.image_too_large", "{error:#}");
+    assert_eq!(error.code(), codes::GPU_IMAGE_TOO_LARGE, "{error:#}");
     let (graph, passes) = clearing(1, [0.0; 4]);
     let frame = frames.begin([Target::Image(&mut image)], &graph);
     let mut frame = frame.expect("a frame").expect("an offscreen image");
@@ -2717,7 +2718,7 @@ fn buffers_past_the_devices_limit_are_refused() {
     let error = GpuBuffer::new(&device, LIMIT + 1, "too large")
         .err()
         .expect("refused");
-    assert_eq!(error.code(), "gpu.buffer_too_large", "{error:#}");
+    assert_eq!(error.code(), codes::GPU_BUFFER_TOO_LARGE, "{error:#}");
     assert!(error.to_string().contains("\"too large\""), "{error}");
     drop(GpuBuffer::new(&device, LIMIT, "at the limit").expect("a buffer"));
     let mut image = ColorImage::new(&device, 1, 1, "buffer limit target").expect("an image");
@@ -2739,7 +2740,7 @@ fn buffers_past_the_devices_limit_are_refused() {
             }
             let past = vec![1; LIMIT as usize + 1];
             let error = frame.upload(&past).expect_err("refused");
-            assert_eq!(error.code(), "gpu.buffer_too_large", "{error:#}");
+            assert_eq!(error.code(), codes::GPU_BUFFER_TOO_LARGE, "{error:#}");
         }
         drop(frame.render(passes[0]));
         drop(frame.compute(write));
@@ -2785,7 +2786,7 @@ fn a_frame_finds_its_reserve_before_it_begins() {
     let error = (frames.begin([Target::Image(&mut image)], &graph))
         .err()
         .expect("no room");
-    assert_eq!(error.code(), "gpu.out_of_memory", "{error:#}");
+    assert_eq!(error.code(), codes::GPU_OUT_OF_MEMORY, "{error:#}");
     assert!(!frames.failed());
     harness::limit_memory(&device, u64::MAX);
     let frame = frames.begin([Target::Image(&mut image)], &graph);
@@ -2846,7 +2847,7 @@ fn a_frame_that_doesnt_fit_holds_nothing_it_made() {
     let before = allocated();
     harness::limit_memory(&device, LIMIT + (1 << 19));
     let error = render(&mut frames, &mut image, &large).expect_err("no room for the second");
-    assert_eq!(error.code(), "gpu.out_of_memory", "{error:#}");
+    assert_eq!(error.code(), codes::GPU_OUT_OF_MEMORY, "{error:#}");
     assert_eq!(
         allocated(),
         before,
@@ -2861,12 +2862,12 @@ fn a_frame_that_doesnt_fit_holds_nothing_it_made() {
         render(&mut frames, &mut image, &small)
     };
     let error = reserving(7 << 20).expect_err("no room for the second");
-    assert_eq!(error.code(), "gpu.out_of_memory", "{error:#}");
+    assert_eq!(error.code(), codes::GPU_OUT_OF_MEMORY, "{error:#}");
     reserving(2 << 20).expect("room once the first went");
     harness::limit_memory(&device, (2 << 20) + (1 << 18));
     reserving(2 << 20).expect("room for the reserve alone");
     let error = reserving(7 << 20).expect_err("no room for the first");
-    assert_eq!(error.code(), "gpu.out_of_memory", "{error:#}");
+    assert_eq!(error.code(), codes::GPU_OUT_OF_MEMORY, "{error:#}");
     harness::limit_memory(&device, 0);
     reserving(2 << 20).expect("the arena's buffer kept");
     assert!(!frames.failed());
@@ -2908,7 +2909,7 @@ fn an_arena_goes_on_only_with_buffers_that_take_its_reserve() {
     render(&mut frames, 0, &[]).expect("a frame");
     harness::limit_memory(&device, 0);
     let error = render(&mut frames, 25 * TENTH, &[4, 7, 14]).expect_err("no room as placed");
-    assert_eq!(error.code(), "gpu.out_of_memory", "{error:#}");
+    assert_eq!(error.code(), codes::GPU_OUT_OF_MEMORY, "{error:#}");
     assert!(!frames.failed());
     // Merged into one buffer, they take it.
     harness::limit_memory(&device, u64::MAX);
@@ -2918,7 +2919,7 @@ fn an_arena_goes_on_only_with_buffers_that_take_its_reserve() {
     render(&mut frames, 0, &[]).expect("a frame");
     harness::limit_memory(&device, 0);
     let error = render(&mut frames, 40 * TENTH, &[5, 26, 9]).expect_err("two buffers of three");
-    assert_eq!(error.code(), "gpu.out_of_memory", "{error:#}");
+    assert_eq!(error.code(), codes::GPU_OUT_OF_MEMORY, "{error:#}");
     harness::limit_memory(&device, u64::MAX);
     render(&mut frames, 40 * TENTH, &[5, 26, 9]).expect("a frame");
     render(&mut frames, 0, &[]).expect("a frame");
@@ -3016,7 +3017,7 @@ fn skipped_frames_let_go_of_nothing_the_frames_before_had() {
         for _ in 0..skips {
             frames.reserve(16 << 20);
             let error = render(&mut frames, &mut image, graph).expect_err("no room");
-            assert_eq!(error.code(), "gpu.out_of_memory", "{error:#}");
+            assert_eq!(error.code(), codes::GPU_OUT_OF_MEMORY, "{error:#}");
         }
     }
     for i in 0..4 {
@@ -3088,16 +3089,16 @@ fn forgotten_frames_and_passes_are_caught(log: &Path) {
             .begin([Target::Image(&mut image)], &graph)
             .err()
             .expect("no frame begins after a failed one");
-        assert_eq!(error.code(), "gpu.frame_failed");
+        assert_eq!(error.code(), codes::GPU_FRAME_FAILED);
         drop((frames, image, device));
     }
 
     let log = std::fs::read_to_string(log).expect("the JSON log");
-    for code in ["gpu.frame_forgotten", "gpu.pass_forgotten"] {
+    for code in [codes::GPU_FRAME_FORGOTTEN, codes::GPU_PASS_FORGOTTEN] {
         let logged = log
             .lines()
             .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-            .any(|event| event["code"] == code && event["level"] == "ERROR");
+            .any(|event| event["code"] == code.as_str() && event["level"] == "ERROR");
         assert!(logged, "the JSON log has no {code} error");
     }
 }
@@ -3291,7 +3292,7 @@ fn pipeline_caches_load_what_this_gpu_saved_whole(log: &Path) {
     let named = (log.lines())
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
         .any(|event| {
-            event["code"] == "gpu.pipeline_cache"
+            event["code"] == codes::GPU_PIPELINE_CACHE.as_str()
                 && event["path"] == file.display().to_string()
                 && (event["message"].as_str()).is_some_and(|text| text.contains("cut short/"))
         });
@@ -3311,7 +3312,7 @@ fn captures_are_refused_without_renderdoc() {
         .start_capture()
         .err()
         .expect("no capture without RenderDoc");
-    assert_eq!(error.code(), "gpu.no_renderdoc", "{error:#}");
+    assert_eq!(error.code(), codes::GPU_NO_RENDERDOC, "{error:#}");
 }
 
 /// Breaks a Vulkan rule on purpose, and checks that validation's error reaches the JSON log
@@ -3352,7 +3353,7 @@ fn validation_errors_reach_the_json_log(log: &Path) {
         .lines()
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
         .find(|event| {
-            event["code"] == "gpu.validation"
+            event["code"] == codes::GPU_VALIDATION.as_str()
                 && event["objects"]
                     .as_str()
                     .is_some_and(|objects| objects.contains(NAME))
@@ -3626,6 +3627,6 @@ mod appkit {
                 scope.spawn(|| Surface::new(&instance, window.clone(), "window").map(drop));
             making.join().expect("no panic")
         });
-        assert_eq!(made.expect_err("another thread").code(), "gpu.window");
+        assert_eq!(made.expect_err("another thread").code(), codes::GPU_WINDOW);
     }
 }

@@ -363,8 +363,8 @@ impl Game {
                         self.view.toolbar.images_refused = Some(format!("[{code}] {message}"));
                     }
                     // The File menu goes on from these codes, so they aren't refusals to show.
-                    let goes_on =
-                        matches!(failure.code.as_str(), "scene.unsaved" | "scene.untitled");
+                    let goes_on = failure.code == gg_api::codes::SCENE_UNSAVED
+                        || failure.code == "scene.untitled";
                     let level = if scene.is_some() && goes_on {
                         Level::Info
                     } else {
@@ -374,7 +374,10 @@ impl Game {
                     self.log(level, format!("`{method}`: [{code}] {message}"));
                     // A connection that didn't open, broke or gave up on an answer takes no more
                     // requests.
-                    if method == "hello" || matches!(code.as_str(), "api.closed" | "api.timeout") {
+                    if method == "hello"
+                        || *code == gg_api::codes::API_CLOSED
+                        || *code == gg_api::codes::API_TIMEOUT
+                    {
                         self.disconnect();
                         return;
                     }

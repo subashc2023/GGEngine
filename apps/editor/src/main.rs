@@ -4,6 +4,8 @@
 
 mod assets;
 mod camera;
+/// The codes of the editor's log events.
+mod codes;
 mod debugger;
 mod file;
 mod game;

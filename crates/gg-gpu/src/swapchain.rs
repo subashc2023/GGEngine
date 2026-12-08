@@ -7,6 +7,7 @@ use ash::vk;
 use gg_core::{Error, Result};
 use tracing::{debug, info, trace, warn};
 
+use crate::codes;
 use crate::color_space::{self, hdr_format, sdr_format};
 use crate::image::image_view;
 use crate::wait::{self, Watch};
@@ -91,7 +92,7 @@ impl Swapchain {
         let gpu = device.name();
         if device.swapchain_fn().is_none() {
             return Err(Error::new(
-                "gpu.no_swapchain",
+                codes::GPU_NO_SWAPCHAIN,
                 format!("device {gpu:?} was opened without a surface, so it can't present"),
             ));
         }
@@ -99,7 +100,7 @@ impl Swapchain {
         let (formats, present_modes) = support(device, &surface)?;
         let format = sdr_format(&formats).ok_or_else(|| {
             Error::new(
-                "gpu.no_surface_format",
+                codes::GPU_NO_SURFACE_FORMAT,
                 format!("{} offers no formats for the window", device.name()),
             )
         })?;
@@ -320,7 +321,7 @@ impl Swapchain {
         if self.lost {
             let name = self.surface.name();
             return Err(Error::new(
-                "gpu.swapchain_lost",
+                codes::GPU_SWAPCHAIN_LOST,
                 format!(
                     "swapchain \"{name} swapchain\" was lost, as a failure before said, and \
                      presents nothing again; drop it and make another for the window"
@@ -393,7 +394,7 @@ impl Swapchain {
         if formats.is_empty() {
             let name = surface.name();
             return Err(Error::new(
-                "gpu.no_surface_format",
+                codes::GPU_NO_SURFACE_FORMAT,
                 format!("surface \"{name} surface\", made again, offers no formats"),
             ));
         }
@@ -834,7 +835,7 @@ impl Swapchain {
                 }
             } else if !self.rendered.is_empty() {
                 warn!(
-                    code = "gpu.semaphores_leaked",
+                    code = codes::GPU_SEMAPHORES_LEAKED.as_str(),
                     swapchain = self.surface.name(),
                     "A present never finished, so the swapchain's semaphores are left undestroyed"
                 );
@@ -862,7 +863,7 @@ impl Drop for Swapchain {
         };
         if !fence_done {
             warn!(
-                code = "gpu.fence_leaked",
+                code = codes::GPU_FENCE_LEAKED.as_str(),
                 swapchain = self.surface.name(),
                 "The swapchain's acquire fence never signaled, so it's left undestroyed"
             );
@@ -902,9 +903,9 @@ pub(crate) enum Failure {
 /// What a swapchain's `error` leaves the swapchain to do, by the error's code.
 pub(crate) fn failure(error: &Error) -> Failure {
     match error.code() {
-        "gpu.device_lost" => Failure::Device,
-        "gpu.surface_lost" => Failure::Surface,
-        "gpu.out_of_memory" => Failure::Memory,
+        code if code == codes::GPU_DEVICE_LOST => Failure::Device,
+        code if code == codes::GPU_SURFACE_LOST => Failure::Surface,
+        code if code == codes::GPU_OUT_OF_MEMORY => Failure::Memory,
         _ => Failure::Lost,
     }
 }
@@ -933,7 +934,7 @@ fn support(
     ))?;
     if !presents {
         return Err(Error::new(
-            "gpu.no_present",
+            codes::GPU_NO_PRESENT,
             format!("{gpu}'s graphics queue can't present to the window"),
         ));
     }

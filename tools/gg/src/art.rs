@@ -22,6 +22,7 @@ use gg_art::recipe::{self, Frame, Place, Recipe, Stamp};
 use gg_art::worker::{self, Record, Script, State};
 use serde_json::{Map, Value, json};
 
+use crate::codes;
 use crate::{Parsed, bad, build, ship};
 
 /// How long `gg art run` waits for a script, unless given `--timeout`.
@@ -547,7 +548,7 @@ pub fn art(art: &Art) -> Result<Value, Failure> {
             for port in ports {
                 if !workers.iter().any(|(record, _)| record.port == *port) {
                     let message = format!("no worker on port {port}: `gg art ls` lists them");
-                    return Err(Failure::new("art.no_worker", message));
+                    return Err(Failure::new(gg_art::codes::ART_NO_WORKER, message));
                 }
             }
             for (record, _) in &workers {
@@ -567,7 +568,11 @@ pub fn art(art: &Art) -> Result<Value, Failure> {
         } => {
             let found = match worker::find(*port) {
                 Ok(record) => Some(record),
-                Err(failure) if failure.code == "art.no_worker" && port.is_none() => None,
+                Err(failure)
+                    if failure.code == gg_art::codes::ART_NO_WORKER.as_str() && port.is_none() =>
+                {
+                    None
+                }
                 Err(failure) => return Err(failure),
             };
             let (record, started) = match found {
@@ -767,7 +772,7 @@ impl Cooker {
                  built from: run gg in a project",
                 engine.display()
             );
-            return Err(Failure::new("art.no_cooker", message));
+            return Err(Failure::new(codes::ART_NO_COOKER, message));
         }
         Ok(Self {
             args: ship::cooker(&engine, &engine, &engine.join("target")),
@@ -792,7 +797,7 @@ fn bake(baking: &Baking, cooker: &Cooker, assets: &Path) -> Result<Value, Failur
     if let Some(folder) = sheet.parent() {
         std::fs::create_dir_all(folder).map_err(|error| {
             let message = format!("can't make {}: {error}", folder.display());
-            Failure::new("art.cook", message)
+            Failure::new(codes::ART_COOK, message)
         })?;
     }
     let mut command = build::cargo(Some(&cooker.dir));
@@ -823,7 +828,7 @@ fn bake(baking: &Baking, cooker: &Cooker, assets: &Path) -> Result<Value, Failur
 
 /// Runs the cooker's `command`, echoing what cargo prints on stderr, and returns its line.
 fn cooked(mut command: std::process::Command) -> Result<Value, Failure> {
-    let failed = |message: String| Failure::new("art.cook", message);
+    let failed = |message: String| Failure::new(codes::ART_COOK, message);
     let mut child = (command.stdout(Stdio::piped()).stderr(Stdio::piped()))
         .spawn()
         .map_err(|error| failed(format!("can't run cargo: {error}")))?;
@@ -850,7 +855,7 @@ fn cooked(mut command: std::process::Command) -> Result<Value, Failure> {
     if !status.success() {
         return Err(match error {
             Some(error) => Failure::new(
-                error["code"].as_str().unwrap_or("art.cook"),
+                error["code"].as_str().unwrap_or(codes::ART_COOK.as_str()),
                 error["message"].as_str().unwrap_or("the cooker failed"),
             ),
             None => failed("the cooker failed, as cargo said above".to_owned()),
@@ -874,7 +879,10 @@ impl Worker {
         if self.record.is_none() {
             let found = match worker::find(None) {
                 Ok(record) => Some(record),
-                Err(failure) if failure.code == "art.no_worker" || failure.code == "art.busy" => {
+                Err(failure)
+                    if failure.code == gg_art::codes::ART_NO_WORKER.as_str()
+                        || failure.code == gg_art::codes::ART_BUSY.as_str() =>
+                {
                     None
                 }
                 Err(failure) => return Err(failure),
@@ -957,7 +965,7 @@ fn build_one(
                 "{name}'s outputs {} changed since it built them: `--force` overwrites them",
                 outputs.join(", ")
             );
-            return Err(Failure::new("art.edited", message));
+            return Err(Failure::new(codes::ART_EDITED, message));
         }
         _ => {}
     }
@@ -972,7 +980,7 @@ fn build_one(
         for folder in writes.iter().filter_map(|path| path.parent()) {
             std::fs::create_dir_all(folder).map_err(|error| {
                 let message = format!("can't make {}: {error}", folder.display());
-                Failure::new("recipe.write", message)
+                Failure::new(gg_art::codes::RECIPE_WRITE, message)
             })?;
         }
         let mut args = blender.args.clone();
@@ -991,7 +999,7 @@ fn build_one(
                     "{name}'s script didn't write {}, which it lists",
                     path.display()
                 );
-                return Err(Failure::new("art.unwritten", message));
+                return Err(Failure::new(codes::ART_UNWRITTEN, message));
             }
             let model = (path.extension().and_then(|extension| extension.to_str()))
                 .is_some_and(|extension| matches!(extension, "glb" | "gltf"));
@@ -1002,7 +1010,7 @@ fn build_one(
                     .collect();
                 if linted.failed() {
                     let message = format!("{} has errors: {}", path.display(), shown.join("; "));
-                    return Err(Failure::new("art.lint", message));
+                    return Err(Failure::new(codes::ART_LINT, message));
                 }
                 warnings.extend(linted.findings.into_iter().map(|finding| {
                     json!({"model": place.shown(path), "code": finding.code, "message": finding.message})
@@ -1047,7 +1055,7 @@ fn build_one(
             if let Some(folder) = path.parent() {
                 std::fs::create_dir_all(folder).map_err(|error| {
                     let message = format!("can't make {}: {error}", folder.display());
-                    Failure::new("recipe.write", message)
+                    Failure::new(gg_art::codes::RECIPE_WRITE, message)
                 })?;
             }
             // The apps refuse or ask before replacing a file.
@@ -1062,7 +1070,7 @@ fn build_one(
         let file = place.folder().join(&stage.steps);
         let text = std::fs::read_to_string(&file).map_err(|error| {
             let message = format!("can't read {}: {error}", file.display());
-            Failure::new("recipe.read", message)
+            Failure::new(gg_art::codes::RECIPE_READ, message)
         })?;
         let steps = craft::steps(&text, &places).map_err(|failure| {
             Failure::new(failure.code, format!("{name}'s steps: {}", failure.message))
@@ -1080,7 +1088,7 @@ fn build_one(
                     "{name}'s steps didn't write {}, which they list",
                     path.display()
                 );
-                return Err(Failure::new("art.unwritten", message));
+                return Err(Failure::new(codes::ART_UNWRITTEN, message));
             }
             outputs.push(place.shown(path));
         }
@@ -1201,7 +1209,7 @@ fn watched(place: &Place) -> Watched {
 fn project_of(manifest: Option<&Path>) -> Result<PathBuf, Failure> {
     manifest.map(Path::to_path_buf).ok_or_else(|| {
         let message = "recipes are a project's: run gg in one, or name it with `--project`";
-        Failure::new("gg.project", message)
+        Failure::new(codes::GG_PROJECT, message)
     })
 }
 
@@ -1310,7 +1318,7 @@ mod tests {
         ] {
             assert_eq!(
                 parsed(wrong).expect_err("refused").code,
-                "gg.args",
+                codes::GG_ARGS.as_str(),
                 "{wrong:?}"
             );
         }
@@ -1325,9 +1333,18 @@ mod tests {
         assert!(
             matches!(parsed(&["down", "5000", "5001"]), Ok(Art::Down(ports)) if ports == [5000, 5001])
         );
-        assert_eq!(parsed(&["up", "0"]).expect_err("refused").code, "gg.args");
-        assert_eq!(parsed(&["nope"]).expect_err("refused").code, "gg.args");
-        assert_eq!(parsed(&[]).expect_err("refused").code, "gg.args");
+        assert_eq!(
+            parsed(&["up", "0"]).expect_err("refused").code,
+            codes::GG_ARGS.as_str()
+        );
+        assert_eq!(
+            parsed(&["nope"]).expect_err("refused").code,
+            codes::GG_ARGS.as_str()
+        );
+        assert_eq!(
+            parsed(&[]).expect_err("refused").code,
+            codes::GG_ARGS.as_str()
+        );
     }
 
     /// The command's options become the tool's arguments; an option of another action is refused.
@@ -1377,7 +1394,7 @@ mod tests {
             &["run", "--code", "x", "--timeout", "0"],
         ] {
             let code = parsed(wrong).expect_err("refused").code;
-            assert_eq!(code, "gg.args", "{wrong:?}");
+            assert_eq!(code, codes::GG_ARGS.as_str(), "{wrong:?}");
         }
     }
 
@@ -1417,7 +1434,7 @@ mod tests {
             None,
             Duration::ZERO,
         );
-        assert_eq!(stray.expect_err("refused").code, "gg.args");
+        assert_eq!(stray.expect_err("refused").code, codes::GG_ARGS.as_str());
     }
 
     #[test]
@@ -1441,7 +1458,7 @@ mod tests {
             parsed(&["craft", "krita", "tools"])
                 .expect_err("no app")
                 .code,
-            "gg.args"
+            codes::GG_ARGS.as_str()
         );
         let pixel = parsed(&["pixel", "a.png", "--colors", "16", "--alpha", "none"]);
         let Ok(Art::Pixel {
@@ -1457,7 +1474,10 @@ mod tests {
             (None, Some(16), true)
         );
         assert_eq!((sheet, pictures), (None, vec![PathBuf::from("a.png")]));
-        assert_eq!(parsed(&["pixel"]).expect_err("nothing").code, "gg.args");
+        assert_eq!(
+            parsed(&["pixel"]).expect_err("nothing").code,
+            codes::GG_ARGS.as_str()
+        );
 
         let arguments = |value: Value| value.as_object().expect("an object").clone();
         let listed = from_arguments(

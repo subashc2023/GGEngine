@@ -12,6 +12,7 @@ use gg_engine::dialog::{FileDialog, Picks};
 use serde_json::Value;
 use tracing::{info, warn};
 
+use crate::codes;
 use crate::file::Message;
 use crate::hub::{self};
 
@@ -137,7 +138,11 @@ impl Game {
                 format!("Recovering the unsaved edits in {}", snapshot.display()),
             ),
             None => {
-                info!(code = "editor.project", dir = %dir.display(), "Opened a project");
+                info!(
+                    code = codes::EDITOR_PROJECT.as_str(),
+                    dir = %dir.display(),
+                    "Opened a project"
+                );
                 self.log(
                     Level::Info,
                     format!("Opened the project in {}", dir.display()),
@@ -200,7 +205,7 @@ impl Game {
                 kept.snapshot.display(),
                 restoring.display()
             );
-            warn!(code = "editor.recovery", "{text}");
+            warn!(code = codes::EDITOR_RECOVERY.as_str(), "{text}");
             self.log(Level::Error, text.clone());
             let title = "Can't recover the unsaved edits".to_owned();
             self.message = Some(Message { title, text });
@@ -220,7 +225,7 @@ impl Game {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => {
                 let text = format!("can't remove {shown}: {error}");
-                warn!(code = "editor.recovery", "{text}");
+                warn!(code = codes::EDITOR_RECOVERY.as_str(), "{text}");
                 self.log(Level::Warn, text);
             }
         }

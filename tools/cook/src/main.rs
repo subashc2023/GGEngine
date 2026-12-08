@@ -59,7 +59,7 @@ fn main() -> ExitCode {
         return bake(&args[1..]);
     }
     let [project, package] = <[_; 2]>::try_from(args).unwrap_or_else(|_| {
-        let error = json!({"error": {"code": "cook.args", "message": "gg-cook takes a project's directory and a package's path; `gg-cook --help` says more"}});
+        let error = json!({"error": {"code": cook::codes::COOK_ARGS.as_str(), "message": "gg-cook takes a project's directory and a package's path; `gg-cook --help` says more"}});
         let _ = writeln!(std::io::stderr().lock(), "{error}");
         std::process::exit(2);
     });
@@ -98,8 +98,7 @@ fn main() -> ExitCode {
             "left out {images} that only models name, because each model holds its images. Code \
              or a mod that loads one fails to find it; the manifest's `textures` keeps it"
         );
-        let info =
-            json!({"info": {"code": "cook.model_images", "message": message, "paths": left_out}});
+        let info = json!({"info": {"code": cook::codes::COOK_MODEL_IMAGES.as_str(), "message": message, "paths": left_out}});
         print(&info.to_string());
     }
     let bytes = std::fs::metadata(&package).map_or(0, |file| file.len());
@@ -112,7 +111,7 @@ fn main() -> ExitCode {
 /// Runs `bake` with its arguments: models, the sheets' path without its extension, and options.
 fn bake(args: &[std::ffi::OsString]) -> ExitCode {
     let bad = |message: String| {
-        let error = json!({"error": {"code": "cook.args", "message": message}});
+        let error = json!({"error": {"code": cook::codes::COOK_ARGS.as_str(), "message": message}});
         let _ = writeln!(std::io::stderr().lock(), "{error}");
         ExitCode::from(2)
     };
@@ -234,7 +233,7 @@ fn bake(args: &[std::ffi::OsString]) -> ExitCode {
         let path = sheets.with_file_name(file);
         if let Err(error) = std::fs::write(&path, gg_engine::cook::png(pixels, baked.size)) {
             return failed(
-                "cook.write",
+                cook::codes::COOK_WRITE.as_str(),
                 format!("can't write {}: {error}", path.display()),
             );
         }
@@ -270,7 +269,7 @@ fn bake(args: &[std::ffi::OsString]) -> ExitCode {
     let path = sheets.with_file_name(format!("{name}.{}", gg_api::Sheet::EXTENSION));
     if let Err(error) = std::fs::write(&path, sheet.text()) {
         return failed(
-            "cook.write",
+            cook::codes::COOK_WRITE.as_str(),
             format!("can't write {}: {error}", path.display()),
         );
     }

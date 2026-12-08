@@ -11,7 +11,7 @@ use super::registry::{MeshletParts, Positions};
 use super::{Change, GpuMesh, Held, Lods, MeshPass};
 use crate::packed::MeshletBounds;
 use crate::texture::{self, Map, Texels};
-use crate::{Streaming, Uploads, model};
+use crate::{Streaming, Uploads, codes, model};
 
 /// A texture's slot.
 ///
@@ -262,14 +262,14 @@ impl Item {
         let ms = gg_core::log::millis(self.queued.elapsed());
         match &self.asset {
             Asset::Mesh { .. } => debug!(
-                code = "renderer.mesh_streamed",
+                code = codes::RENDERER_MESH_STREAMED.as_str(),
                 mesh = &*self.name,
                 bytes = self.total,
                 ms,
                 "Mesh streamed"
             ),
             Asset::Texture { size, .. } => debug!(
-                code = "renderer.texture_streamed",
+                code = codes::RENDERER_TEXTURE_STREAMED.as_str(),
                 texture = &*self.name,
                 ?size,
                 bytes = self.total,
@@ -355,7 +355,7 @@ fn waits_for_room(
             "goes ahead alone, as nothing else is being copied"
         };
         warn!(
-            code = "renderer.over_budget",
+            code = codes::RENDERER_OVER_BUDGET.as_str(),
             asset = name,
             bytes,
             usage,
@@ -373,7 +373,7 @@ fn waits_for_room(
 /// [`room_for`] waits this out rather than ending the renderer, because its budget gate is an
 /// estimate.
 fn out_of_memory(error: &Error) -> bool {
-    error.code() == "gpu.out_of_memory"
+    error.code() == gg_gpu::codes::GPU_OUT_OF_MEMORY
 }
 
 /// Whether mesh `name`'s buffers, of `bytes` together, failed with `error` because one would pass
@@ -382,10 +382,10 @@ fn out_of_memory(error: &Error) -> bool {
 /// The limit never changes, so such a mesh is refused for good rather than tried again each frame.
 /// A mesh it replaces draws on.
 pub(super) fn too_large(error: &Error, name: &str, bytes: u64) -> bool {
-    let refused = error.code() == "gpu.buffer_too_large";
+    let refused = error.code() == gg_gpu::codes::GPU_BUFFER_TOO_LARGE;
     if refused {
         warn!(
-            code = "renderer.mesh_too_large",
+            code = codes::RENDERER_MESH_TOO_LARGE.as_str(),
             mesh = name,
             bytes,
             "Mesh {name:?} of {bytes} bytes never draws: {error:#}"
@@ -409,7 +409,7 @@ pub(super) fn room_for<T>(
         Err(error) if out_of_memory(&error) => {
             if !*warned {
                 warn!(
-                    code = "renderer.out_of_memory",
+                    code = codes::RENDERER_OUT_OF_MEMORY.as_str(),
                     asset = name,
                     bytes,
                     "{name:?}'s {bytes} bytes don't fit the GPU's memory: {error:#}; it waits, \

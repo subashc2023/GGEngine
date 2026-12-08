@@ -17,6 +17,7 @@ use tracing::{debug, error, info, warn};
 
 use crate::bindless::Bindless;
 use crate::capture::{self, Capture, RenderDoc};
+use crate::codes;
 use crate::image::image_view;
 use crate::pipeline_cache::{self, Identity, Refusal};
 use crate::vma::{Allocation, Allocator, Memory};
@@ -692,7 +693,7 @@ impl Device {
                 "device {:?} can't capture: RenderDoc's layer isn't active on it",
                 self.name
             );
-            return Err(Error::new("gpu.no_renderdoc", message));
+            return Err(Error::new(codes::GPU_NO_RENDERDOC, message));
         };
         renderdoc.start(self)
     }
@@ -728,7 +729,7 @@ impl Device {
             }
             Err(Refusal::Damaged(why)) => {
                 warn!(
-                    code = "gpu.pipeline_cache",
+                    code = codes::GPU_PIPELINE_CACHE.as_str(),
                     gpu = self.name,
                     path = shown(file).as_deref(),
                     "{} is damaged: {why}; pipelines are made anew",
@@ -750,7 +751,7 @@ impl Device {
                     let cache = format_args!("device {:?}'s pipeline cache", self.name);
                     let error = vk_error("vkCreatePipelineCache", cache, e);
                     warn!(
-                        code = "gpu.pipeline_cache",
+                        code = codes::GPU_PIPELINE_CACHE.as_str(),
                         gpu = self.name,
                         path = shown(file).as_deref(),
                         "{} can't be loaded: {error:#}; pipelines are made anew",
@@ -907,7 +908,7 @@ impl Device {
     ) -> Result<()> {
         if watch.fails() && self.hung() {
             return Err(Error::new(
-                "gpu.hang",
+                codes::GPU_HANG,
                 format!(
                     "{call} for {subject} wasn't tried, because device {:?} hung before",
                     self.name
@@ -916,7 +917,7 @@ impl Device {
         }
         let slow = |waited: Duration| {
             warn!(
-                code = "gpu.slow_wait",
+                code = codes::GPU_SLOW_WAIT.as_str(),
                 gpu = self.name,
                 waited_s = waited.as_secs_f32(),
                 "{call} has waited {:.1} s for {subject}",
@@ -929,7 +930,7 @@ impl Device {
             Waited::Hung(waited) => {
                 self.hung.store(true, Ordering::Relaxed);
                 Err(Error::new(
-                    "gpu.hang",
+                    codes::GPU_HANG,
                     format!(
                         "{call} waited {} s for {subject}, past the deadline: device {:?} hung \
                          without a watchdog to lose it, so what it may still use is leaked",
@@ -1581,7 +1582,7 @@ impl Drop for Device {
         let waited = self.wait_idle();
         if self.hung() {
             error!(
-                code = "gpu.hang_leaked",
+                code = codes::GPU_HANG_LEAKED.as_str(),
                 gpu = self.name,
                 "Device {:?} hung, so it and its instance are left undestroyed",
                 self.name

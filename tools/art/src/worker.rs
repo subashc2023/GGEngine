@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::blender::Blender;
+use crate::codes;
 
 /// How long a worker has to start listening. Blender starts in a few seconds, more when its
 /// first start on a machine compiles shaders.
@@ -130,7 +131,7 @@ pub fn start(tag: Option<&str>) -> Result<Record, Failure> {
     detach(&mut command);
     let failed = |message: String| {
         let message = format!("{message}{}", tail(&log));
-        Failure::new("art.start_failed", message)
+        Failure::new(codes::ART_START_FAILED, message)
     };
     let mut child = (command.spawn())
         .map_err(|error| failed(format!("can't start {}: {error}", blender.path.display())))?;
@@ -211,7 +212,7 @@ fn state(record: &Record) -> Option<State> {
     }
     match call(record, json!({"op": "ping"}), Some(PING)) {
         Ok(_) => Some(State::Idle),
-        Err(failure) if failure.code == "art.timeout" => Some(State::Busy),
+        Err(failure) if failure.code == codes::ART_TIMEOUT.as_str() => Some(State::Busy),
         Err(_) => None,
     }
 }
@@ -237,11 +238,11 @@ pub fn find(port: Option<u16>) -> Result<Record, Failure> {
         let message = format!("no worker on port {port}: `gg art ls` lists them");
         return found
             .map(|(record, _)| record)
-            .ok_or(Failure::new("art.no_worker", message));
+            .ok_or(Failure::new(codes::ART_NO_WORKER, message));
     }
     if workers.is_empty() {
         let message = "no worker: start one with `gg art up`";
-        return Err(Failure::new("art.no_worker", message));
+        return Err(Failure::new(codes::ART_NO_WORKER, message));
     }
     let idle = workers.iter().find(|(_, state)| *state == State::Idle);
     match idle {
@@ -249,7 +250,7 @@ pub fn find(port: Option<u16>) -> Result<Record, Failure> {
         None => {
             let message = "every worker is running a request: wait, or start another with `gg \
                            art up`";
-            Err(Failure::new("art.busy", message))
+            Err(Failure::new(codes::ART_BUSY, message))
         }
     }
 }
@@ -274,7 +275,7 @@ pub fn run(
         Script::File(path) => {
             let absolute = fs::canonicalize(path).map_err(|error| {
                 let message = format!("can't read the script {}: {error}", path.display());
-                Failure::new("art.read", message)
+                Failure::new(codes::ART_READ, message)
             })?;
             json!({"op": "run", "path": absolute, "args": args})
         }
@@ -293,7 +294,10 @@ pub fn run(
                 message += &format!("{stream}:\n{text}");
             }
         }
-        return Err(Failure::new("art.script", message.trim_end().to_owned()));
+        return Err(Failure::new(
+            codes::ART_SCRIPT,
+            message.trim_end().to_owned(),
+        ));
     }
     if let Some(object) = reply.as_object_mut() {
         object.remove("ok");
@@ -320,7 +324,7 @@ pub fn call(
     let mut stream =
         TcpStream::connect_timeout(&address, Duration::from_secs(2)).map_err(|error| {
             let message = format!("no worker listens on port {}: {error}", record.port);
-            Failure::new("art.no_worker", message)
+            Failure::new(codes::ART_NO_WORKER, message)
         })?;
     let timed_out = || {
         let message = format!(
@@ -328,7 +332,7 @@ pub fn call(
              `gg art down {}` stops it",
             record.port, record.port
         );
-        Failure::new("art.timeout", message)
+        Failure::new(codes::ART_TIMEOUT, message)
     };
     let crashed = |what: String| {
         let message = format!(
@@ -336,7 +340,7 @@ pub fn call(
             record.port,
             tail(&record.log)
         );
-        Failure::new("art.crashed", message)
+        Failure::new(codes::ART_CRASHED, message)
     };
     let _ = stream.set_read_timeout(timeout);
     let mut bytes = serde_json::to_vec(&request).expect("JSON");
@@ -372,7 +376,7 @@ pub fn call(
         .map_err(|error| crashed(format!("answered what isn't JSON: {error}")))?;
     if reply["ok"] != json!(true) && reply["error"]["type"] == "token" {
         let message = format!("the worker on port {} refused its token", record.port);
-        return Err(Failure::new("art.refused", message));
+        return Err(Failure::new(codes::ART_REFUSED, message));
     }
     Ok(reply)
 }
@@ -396,7 +400,7 @@ pub fn stop(record: &Record) -> Result<(), Failure> {
                  it isn't killed",
                 record.port, record.pid
             );
-            return Err(Failure::new("art.unkillable", message));
+            return Err(Failure::new(codes::ART_UNKILLABLE, message));
         }
         kill(record.pid);
     }
@@ -497,7 +501,7 @@ fn tail(path: &Path) -> String {
 }
 
 fn io_failure(path: &Path, error: &io::Error) -> Failure {
-    Failure::new("art.io", format!("{}: {error}", path.display()))
+    Failure::new(codes::ART_IO, format!("{}: {error}", path.display()))
 }
 
 #[cfg(test)]

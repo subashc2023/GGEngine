@@ -8,6 +8,8 @@ publish.workspace = true
 # Only gg-core, so `gg ui check` reads UI files without the engine.
 [dependencies]
 gg-core.workspace = true
+# Its codes (src/codes.rs).
+gg-diag.workspace = true
 
 [lints]
 workspace = true

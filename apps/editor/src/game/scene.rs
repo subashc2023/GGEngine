@@ -9,6 +9,7 @@ use gg_engine::Context;
 use gg_engine::dialog::{FileDialog, Picks};
 use tracing::warn;
 
+use crate::codes;
 use crate::file::{Choice, Item, Message};
 use crate::viewport::Part;
 
@@ -165,7 +166,7 @@ impl Game {
         if !extension.is_some_and(|extension| extension.eq_ignore_ascii_case("ron")) {
             picked.as_mut_os_string().push(".ron");
             if picked.exists() {
-                let code = "editor.scene_exists";
+                let code = codes::EDITOR_SCENE_EXISTS.as_str();
                 let shown = picked.display();
                 let message =
                     format!("{shown} is there already: pick it in the dialog to replace it");
@@ -313,7 +314,7 @@ impl Game {
             }
             (SceneAction::Open, None) => unreachable!("the File menu opens a file"),
         };
-        if failure.code == "scene.unsaved" {
+        if failure.code == gg_api::codes::SCENE_UNSAVED {
             if self.closing == Closing::No {
                 self.prompt = Some(action);
             }

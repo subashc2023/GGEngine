@@ -722,6 +722,7 @@ fn unorm8(value: f32) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::codes;
     use gg_core::math::Vec4;
 
     fn vertex(position: Vec3) -> ModelVertex {
@@ -1053,7 +1054,7 @@ mod tests {
             let mut mesh = good.clone();
             edit(&mut mesh);
             let error = mesh.check("m").expect_err(case);
-            assert_eq!(error.code(), "renderer.bad_mesh", "{case}");
+            assert_eq!(error.code(), codes::RENDERER_BAD_MESH, "{case}");
         }
         let mut unpackable = good.clone();
         unpackable.packing.step = 0.0;
@@ -1085,7 +1086,7 @@ mod tests {
             let vertices = [vertex(Vec3::new(far, 0.0, 0.0)), vertex(Vec3::ZERO)];
             let packed = ModelMesh::pack("far", &vertices, vec![0, 1, 1], vec![]);
             let error = packed.expect_err("past the grid");
-            assert_eq!(error.code(), "renderer.bad_mesh", "{far}");
+            assert_eq!(error.code(), codes::RENDERER_BAD_MESH, "{far}");
             assert!(
                 error.to_string().contains("\"far\" has vertex 0"),
                 "{error}"

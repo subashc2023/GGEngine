@@ -17,7 +17,7 @@ use gg_gpu::{
 };
 use tracing::warn;
 
-use crate::{DrawCounts, Draws, Texture};
+use crate::{DrawCounts, Draws, Texture, codes};
 
 static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/particles.spv"));
 static EMIT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/emit.spv"));
@@ -368,7 +368,7 @@ impl Rings {
         match self.full {
             Some(full) if !self.warned => {
                 warn!(
-                    code = "renderer.particles_full",
+                    code = codes::RENDERER_PARTICLES_FULL.as_str(),
                     emitter = full.id,
                     most = full.most,
                     pool = MAX_PARTICLES,
@@ -1300,7 +1300,7 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         let counting = Arc::new(Counting {
-            code: "renderer.particles_full",
+            code: codes::RENDERER_PARTICLES_FULL.as_str(),
             count: AtomicUsize::new(0),
         });
         // A second dispatcher, so tracing-core asks this thread's for each callsite's interest

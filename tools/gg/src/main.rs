@@ -9,6 +9,8 @@ mod agents_md;
 mod art;
 mod build;
 mod classify;
+/// The codes of gg's failures, warnings and notes.
+mod codes;
 mod dx;
 mod fetch;
 mod game;
@@ -36,6 +38,7 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use gg_api::{Failure, Project};
+use gg_diag::Code;
 use serde_json::{Value, json};
 
 use game::Pick;
@@ -1448,7 +1451,11 @@ fn main() -> ExitCode {
         Err(failure) => {
             report(&failure);
             // Bad arguments exit 2; an unreadable manifest, 1.
-            return ExitCode::from(if failure.code == "gg.args" { 2 } else { 1 });
+            return ExitCode::from(if failure.code == codes::GG_ARGS.as_str() {
+                2
+            } else {
+                1
+            });
         }
     };
     let done = match command {
@@ -1483,7 +1490,7 @@ fn main() -> ExitCode {
                      CARGO_TARGET_DIR is under that directory: set it for gg too",
                     game::listed(&targets)
                 );
-                warn("gg.no_sessions", &message, &targets[0]);
+                warn(codes::GG_NO_SESSIONS, &message, &targets[0]);
             }
             true
         }),
@@ -1562,7 +1569,8 @@ fn report(failure: &Failure) {
     let _ = writeln!(std::io::stderr().lock(), "{error}");
 }
 
-fn warn(code: &str, message: &str, path: &Path) {
+fn warn(code: Code, message: &str, path: &Path) {
+    let code = code.as_str();
     let warning = json!({"warning": {"code": code, "message": message, "path": path}});
     let _ = writeln!(std::io::stderr().lock(), "{warning}");
 }
@@ -1582,7 +1590,7 @@ fn number(command: &str, what: &str, given: &str) -> Result<f64, Failure> {
 
 fn bad(message: String) -> Failure {
     Failure::new(
-        "gg.args",
+        codes::GG_ARGS,
         format!("{message}; `gg help` lists the commands"),
     )
 }
@@ -2920,6 +2928,69 @@ mod tests {
         }
     }
 
+    /// Each code `gg help` names is one that a `codes.rs` gg builds with declares, or one of
+    /// `ELSEWHERE`'s. So the help can't name a code gg's crates no longer have.
+    #[test]
+    fn the_help_names_declared_codes() {
+        // The engine's codes, which gg doesn't build with, and names shaped like codes.
+        const ELSEWHERE: [&str; 26] = [
+            "api.forgotten",
+            "api.no_action",
+            "api.stopped",
+            "api.unseen",
+            "asset.no_font",
+            "asset.no_sound",
+            "asset.no_texture",
+            "ops.overwrites",
+            "scene.applied",
+            "script.error",
+            "script.unattended",
+            "snapshot.changed",
+            "ui.ambiguous_node",
+            "ui.covered",
+            "ui.disabled",
+            "ui.hidden",
+            "ui.no_input",
+            "ui.no_ui",
+            "about.toml",
+            "actions.ron",
+            "clippy.toml",
+            "env.ps1",
+            "env.sh",
+            "fetch.ron",
+            "project.ron",
+            "translation.x",
+        ];
+        let mut help = overview();
+        for command in COMMANDS.iter().flat_map(|(_, commands)| commands.iter()) {
+            help += &section(command.name).expect("a section");
+        }
+        let alls = [
+            codes::ALL,
+            gg_api::codes::ALL,
+            gg_art::codes::ALL,
+            gg_core::codes::ALL,
+            gg_ui::codes::ALL,
+        ];
+        let declared = |name: &str| {
+            alls.iter()
+                .flat_map(|all| all.iter())
+                .any(|&(code, _)| code == name)
+        };
+        let named: Vec<&str> = (help.split('`').skip(1).step_by(2))
+            .filter(|&name| gg_diag::is_code(name))
+            .collect();
+        for name in &named {
+            assert!(
+                declared(name) || ELSEWHERE.contains(name),
+                "`gg help` names `{name}`, which no `codes.rs` gg builds with declares"
+            );
+        }
+        for name in ELSEWHERE {
+            assert!(named.contains(&name), "`gg help` no longer names `{name}`");
+        }
+    }
+
     #[test]
     fn help_lists_each_command_and_prints_its_section() {
         let Ok(Command::Help(overview)) = parsed(&[]) else {
@@ -2949,7 +3020,7 @@ mod tests {
             "the game's own `--help`"
         );
         let refused = parsed(&["help", "nonsense"]).err().expect("refused");
-        assert_eq!(refused.code, "gg.args");
+        assert_eq!(refused.code, codes::GG_ARGS.as_str());
         for named in ["`nonsense`", "`run`", "`save-prefab`", "`gg help`"] {
             assert!(refused.message.contains(named), "{}", refused.message);
         }
@@ -3165,7 +3236,7 @@ mod tests {
         let refused = parsed(&["run", "shards", "--embedded", "--peers", "2"]).err();
         assert_eq!(
             refused.map(|failure| failure.code).as_deref(),
-            Some("gg.args")
+            Some(codes::GG_ARGS.as_str())
         );
         // Tests run outside any project.
         assert_eq!(run.project, None);
@@ -3206,7 +3277,7 @@ mod tests {
         let outside = parsed(&["types", "--luau"])
             .err()
             .map(|failure| failure.code);
-        assert_eq!(outside.as_deref(), Some("gg.args"));
+        assert_eq!(outside.as_deref(), Some(codes::GG_ARGS.as_str()));
         let Ok(Command::Ship(ship)) = parsed(&["ship", "shards"]) else {
             panic!("a ship");
         };
@@ -3521,7 +3592,7 @@ mod tests {
         assert_eq!(params["viewpoints"], json!([viewpoint, viewpoint]));
         assert_eq!(
             refused.err().map(|error| error.code).as_deref(),
-            Some("gg.args")
+            Some(codes::GG_ARGS.as_str())
         );
         for (args, want_own) in [
             (&["pixel", "3", "4.5"][..], false),
@@ -3728,13 +3799,13 @@ mod tests {
             &["new", "probe", "--engine", "https://example.com/engine.git"],
         ] {
             let error = parsed(args).err().map(|error| error.code);
-            assert_eq!(error.as_deref(), Some("gg.args"), "{args:?}");
+            assert_eq!(error.as_deref(), Some(codes::GG_ARGS.as_str()), "{args:?}");
         }
         // An unreadable manifest fails, but not as bad arguments.
         let error = parsed(&["status", "--project", "src"]).err();
         assert_eq!(
             error.map(|error| error.code).as_deref(),
-            Some("project.read")
+            Some(gg_api::codes::PROJECT_READ.as_str())
         );
     }
 
