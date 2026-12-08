@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use gg_core::math::{Vec2, libm};
 use tracing::warn;
 
-use crate::ecs::{PrefabCopies, Writable, splitmix64};
+use crate::ecs::{Mut, PrefabCopies, Writable, splitmix64};
 use crate::navigation::near::Grid;
 use crate::navigation::{HordeFlows, Navigation};
 use crate::{Component, Entity, EntityId, Prefab, PrefabRoot, Reflect, Tick, Transform, World};
@@ -1065,8 +1065,9 @@ impl Horde2D {
         let dt = Tick::SECONDS;
         let gone = &mut self.gone;
         gone.clear();
-        let pickups = world.query_mut::<(Entity, &mut Pickup2D, &mut Transform)>();
-        for (entity, pickup, transform) in pickups {
+        // Most pickups lie still, out of every pull, so only those that change are written.
+        let pickups = world.query_mut::<(Entity, Mut<Pickup2D>, Mut<Transform>)>();
+        for (entity, mut pickup, mut transform) in pickups {
             if children.binary_search(&(entity.slot() as u32)).is_ok() {
                 continue;
             }
@@ -1083,7 +1084,10 @@ impl Horde2D {
                     }
                 }
             }
-            pickup.toward = toward.map(|index| collectors[index].0);
+            let flies_to = toward.map(|index| collectors[index].0);
+            if pickup.toward != flies_to {
+                pickup.toward = flies_to;
+            }
             let Some(index) = toward else {
                 if pickup.ticks > 0 {
                     pickup.ticks -= 1;
@@ -1143,8 +1147,10 @@ pub fn strike_swarm(
     }
     children.sort_unstable();
     let mut count = 0;
-    for (entity, swarmer, transform) in world.query_mut::<(Entity, &mut Swarmer2D, &Transform)>() {
-        if !struck(swarmer, transform, at, radius) || children.binary_search(&entity).is_ok() {
+    // A strike reaches a few of the swarm, so only those are written.
+    let swarm = world.query_mut::<(Entity, Mut<Swarmer2D>, &Transform)>();
+    for (entity, mut swarmer, transform) in swarm {
+        if !struck(&swarmer, transform, at, radius) || children.binary_search(&entity).is_ok() {
             continue;
         }
         let middle = transform.translation.truncate().as_vec2();

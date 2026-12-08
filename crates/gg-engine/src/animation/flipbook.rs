@@ -3,6 +3,7 @@
 use gg_core::math::Vec2;
 
 use super::Playback;
+use crate::ecs::Mut;
 use crate::{Component, Sprite, Tick, World};
 
 /// Plays the cells of the sheet its entity's [`Sprite`] shows.
@@ -149,11 +150,19 @@ impl Flipbook {
 }
 
 /// Advances each flipbook a tick and sets its sprite's `rect` to its cell.
+///
+/// It writes a sprite only as its cell changes, so a sprite showing each frame for several ticks is
+/// marked changed once a frame. It compares bits, so the sprite ends as if written each tick, its
+/// `-0.0`s and NaNs alike.
 pub(super) fn step(world: &mut World) {
     let dt = Tick::DT.as_secs_f32();
-    for (flipbook, sprite) in world.query_mut::<(&mut Flipbook, &mut Sprite)>() {
+    let bits = |rect: [Vec2; 2]| rect.map(|corner| corner.to_array().map(f32::to_bits));
+    for (flipbook, mut sprite) in world.query_mut::<(&mut Flipbook, Mut<Sprite>)>() {
         flipbook.advance(dt);
-        sprite.rect = flipbook.shown(sprite.rect);
+        let rect = flipbook.shown(sprite.rect);
+        if bits(rect) != bits(sprite.rect) {
+            sprite.rect = rect;
+        }
     }
 }
 

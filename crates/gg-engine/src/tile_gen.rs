@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::ecs::{ComponentId, Writable};
+use crate::ecs::{ComponentId, Mut, Writable};
 use crate::reflect::Value;
 use crate::terrain::{Slope, TerrainMaker};
 use crate::{Component, Entity, Reflect, TerrainGen, TileMap, World};
@@ -497,15 +497,16 @@ impl TileGen {
 /// Fills each [`TileGen`]'s and [`TerrainGen`]'s map that's empty or whose generator changed
 /// since it filled.
 ///
-/// It allocates nothing while no map needs filling.
+/// It allocates nothing while no map needs filling. It writes only the maps it fills, so the
+/// others, whose tiles the hash reads whole, aren't marked changed.
 pub(crate) fn fill(world: &mut World) {
     let _region = crate::hang::region(crate::hang::Region::Content);
     if world.component::<TileGen>().is_some() {
         let fills =
             (world.query::<(&TileGen, &TileMap)>()).any(|(generator, map)| generator.fills(map));
         if fills {
-            for (generator, map) in world.query_mut::<(&mut TileGen, &mut TileMap)>() {
-                if generator.fills(map) {
+            for (mut generator, mut map) in world.query_mut::<(Mut<TileGen>, Mut<TileMap>)>() {
+                if generator.fills(&map) {
                     map.tiles = generator.generate();
                     generator.made = generator.digest();
                 }
@@ -517,8 +518,8 @@ pub(crate) fn fill(world: &mut World) {
             map.tiles.is_empty() || generator.made != generator.digest()
         };
         if (world.query::<(&TerrainGen, &TileMap)>()).any(|(it, map)| fills(it, map)) {
-            for (generator, map) in world.query_mut::<(&mut TerrainGen, &mut TileMap)>() {
-                if fills(generator, map) {
+            for (mut generator, mut map) in world.query_mut::<(Mut<TerrainGen>, Mut<TileMap>)>() {
+                if fills(&generator, &map) {
                     map.tiles = generator.generate();
                     generator.made = generator.digest();
                 }

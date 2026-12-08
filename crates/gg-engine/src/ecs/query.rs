@@ -1,11 +1,15 @@
 //! Queries: each entity's components of some types, from every table that has them all.
 
 use std::any::{TypeId, type_name};
+use std::fmt;
 use std::iter::{self, Copied, Zip};
 use std::marker::PhantomData;
+use std::ops::{Deref, DerefMut};
 use std::slice;
 
-use super::table::{AnyColumn, ComponentId, Components, Table};
+use super::table::{
+    AnyColumn, Changed, ComponentId, Components, Reached, RowMark, RowMarks, Table,
+};
 use super::{Component, Entity, Writable};
 use crate::jobs;
 
@@ -15,10 +19,12 @@ use crate::jobs;
 /// 1,024 of the sandbox's drifters take about 17 µs in a release build.
 const CHUNK: usize = 1024;
 
-/// What a query takes of each entity: `&T`, `&mut T`, `Entity`, or a tuple of up to 8 of them.
+/// What a query takes of each entity: `&T`, `&mut T`, [`Mut<T>`], `Entity`, or a tuple of up to 8
+/// of them.
 ///
 /// - `&T` reads its `T`.
-/// - `&mut T` changes its `T` ([`Writable`] only).
+/// - `&mut T` changes its `T` ([`Writable`] only), and marks every row it reaches changed.
+/// - [`Mut<T>`] changes its `T` like `&mut T`, but marks only the rows written.
 /// - `Entity` is the entity.
 /// - [`Without<T>`], in a tuple, takes only entities without a `T`.
 ///
@@ -26,9 +32,9 @@ const CHUNK: usize = 1024;
 /// term; [`World::query`](super::World::query) takes only readers.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` isn't a query",
-    note = "a query's terms are `&T` and `&mut T` for components `T`, and `Entity`, alone or in a \
-            tuple of up to 8, such as `(Entity, &Transform, &mut Sprite)`; `&mut` doesn't take \
-            `Parent`, which the world keeps"
+    note = "a query's terms are `&T`, `&mut T` and `Mut<T>` for components `T`, and `Entity`, \
+            alone or in a tuple of up to 8, such as `(Entity, &Transform, &mut Sprite)`; `&mut` \
+            and `Mut` don't take `Parent`, which the world keeps"
 )]
 pub trait Query: seal::Query {}
 
@@ -36,7 +42,7 @@ pub trait Query: seal::Query {}
 #[diagnostic::on_unimplemented(
     message = "`{Self}` isn't a query that only reads",
     note = "`World::query` takes `&T` and `Entity` terms, alone or in a tuple of up to 8; \
-            `&mut T` needs `World::query_mut`"
+            `&mut T` and `Mut<T>` need `World::query_mut`"
 )]
 pub trait ReadOnlyQuery: Query + seal::ReadOnlyQuery {}
 
@@ -54,8 +60,9 @@ pub struct QueryIterMut<'w, Q: Query> {
     tables: slice::IterMut<'w, Table>,
     needs: Option<Q::Needs>,
     rows: Option<Q::Fetch<'w>>,
-    /// The tick that marks the `&mut` terms' columns changed, at all rows, in each table reached,
-    /// written or not ([`World::query_mut`](super::World::query_mut) says what that costs).
+    /// The tick that marks changed the `&mut` terms' columns, at all rows, in each table reached,
+    /// written or not, and the rows that `Mut` terms write
+    /// ([`World::query_mut`](super::World::query_mut) says what each costs).
     tick: u64,
 }
 
@@ -197,7 +204,8 @@ pub(super) fn row<'w, Q: ReadOnlyQuery>(
     Some(Q::fetch_row(needs, table, row))
 }
 
-/// [`row`] with `&mut T` terms, whose columns are marked changed at `tick`, at that row only.
+/// [`row`] with `&mut T` terms, whose columns are marked changed at `tick`, at that row only, and
+/// `Mut<T>` terms, which mark it as it's written.
 ///
 /// # Panics
 ///
@@ -305,21 +313,23 @@ mod seal {
         fn fetch_row<'w>(needs: Self::Needs, table: &'w Table, row: usize) -> Self::Item<'w>;
     }
 
-    /// A query's term: `&T`, `&mut T` or `Entity`.
+    /// A query's term: `&T`, `&mut T`, `Mut<T>`, `Entity` or `Without<T>`.
     #[diagnostic::on_unimplemented(
         message = "`{Self}` isn't a query's term",
-        note = "a query's terms are `&T` and `&mut T` for components `T`, and `Entity`; `&mut` \
-                doesn't take `Parent`, which the world keeps"
+        note = "a query's terms are `&T`, `&mut T` and `Mut<T>` for components `T`, and `Entity`; \
+                `&mut` and `Mut` don't take `Parent`, which the world keeps"
     )]
     pub trait Term {
         type Item<'w>;
         type Fetch<'w>: Iterator<Item = Self::Item<'w>>;
-        /// Its rows of a table: `&[T]`, `&mut [T]` or the table's entities.
+        /// Its rows of a table: `&[T]`, `&mut [T]` or the table's entities, or for `Mut<T>`,
+        /// `&mut [T]` and the rows' change marks.
         type Slice<'w>: Send;
         /// What it needs of a table: its component's id, or nothing for `Entity`.
         type Need: Copy;
-        /// Whether it changes the values it takes, like `&mut T`.
-        const CHANGES: bool;
+        /// Whether reaching a table marks its column changed, like `&mut T`: at every row, or at
+        /// the one row a fetch takes. `Mut<T>` marks rows as they're written instead.
+        const MARKS: bool;
 
         /// Its component's type and name; `None` for `Entity`.
         fn component() -> Option<(TypeId, &'static str)>;
@@ -331,10 +341,12 @@ mod seal {
         /// Whether the column of component `id` is the one it takes.
         fn takes(need: Self::Need, id: ComponentId) -> bool;
 
-        /// Its rows of a table: the column it takes, or the entities. The table has that column.
+        /// Its rows of a table: the column it takes, with its change marks, or the entities. The
+        /// table has that column. A `Mut<T>` term marks written rows at `tick`.
         fn slice_mut<'w>(
-            column: Option<&'w mut Box<dyn AnyColumn>>,
+            column: Option<(&'w mut Box<dyn AnyColumn>, &'w mut Changed)>,
             entities: &'w [Entity],
+            tick: u64,
         ) -> Self::Slice<'w>;
 
         fn split_at<'w>(slice: Self::Slice<'w>, mid: usize) -> (Self::Slice<'w>, Self::Slice<'w>);
@@ -344,7 +356,7 @@ mod seal {
 
     #[diagnostic::on_unimplemented(
         message = "`{Self}` changes components, which `World::query` doesn't",
-        note = "`&mut T` needs `World::query_mut`"
+        note = "`&mut T` and `Mut<T>` need `World::query_mut`"
     )]
     pub trait ReadTerm: Term {
         fn fetch<'w>(need: Self::Need, table: &'w Table) -> Self::Fetch<'w>;
@@ -361,7 +373,7 @@ impl<T: Component> Term for &T {
     type Fetch<'w> = slice::Iter<'w, T>;
     type Slice<'w> = &'w [T];
     type Need = ComponentId;
-    const CHANGES: bool = false;
+    const MARKS: bool = false;
 
     fn component() -> Option<(TypeId, &'static str)> {
         Some((TypeId::of::<T>(), type_name::<T>()))
@@ -379,8 +391,13 @@ impl<T: Component> Term for &T {
         need == id
     }
 
-    fn slice_mut<'w>(column: Option<&'w mut Box<dyn AnyColumn>>, _: &'w [Entity]) -> &'w [T] {
-        let column: &'w dyn AnyColumn = &**column.expect("a matching table has the column");
+    fn slice_mut<'w>(
+        column: Option<(&'w mut Box<dyn AnyColumn>, &'w mut Changed)>,
+        _: &'w [Entity],
+        _: u64,
+    ) -> &'w [T] {
+        let (column, _) = column.expect("a matching table has the column");
+        let column: &'w dyn AnyColumn = &**column;
         column.vec()
     }
 
@@ -410,7 +427,7 @@ impl<T: Writable> Term for &mut T {
     type Fetch<'w> = slice::IterMut<'w, T>;
     type Slice<'w> = &'w mut [T];
     type Need = ComponentId;
-    const CHANGES: bool = true;
+    const MARKS: bool = true;
 
     fn component() -> Option<(TypeId, &'static str)> {
         Some((TypeId::of::<T>(), type_name::<T>()))
@@ -428,8 +445,12 @@ impl<T: Writable> Term for &mut T {
         need == id
     }
 
-    fn slice_mut<'w>(column: Option<&'w mut Box<dyn AnyColumn>>, _: &'w [Entity]) -> &'w mut [T] {
-        let column = column.expect("a matching table has the column");
+    fn slice_mut<'w>(
+        column: Option<(&'w mut Box<dyn AnyColumn>, &'w mut Changed)>,
+        _: &'w [Entity],
+        _: u64,
+    ) -> &'w mut [T] {
+        let (column, _) = column.expect("a matching table has the column");
         column.vec_mut()
     }
 
@@ -442,12 +463,154 @@ impl<T: Writable> Term for &mut T {
     }
 }
 
+/// A query's term that changes its `T` like `&mut T`, but marks a row changed only as it's
+/// written.
+///
+/// It gives each row a [`RowMut`], which reads the row's `T` freely and marks the row on its first
+/// write, on whichever thread [`par_for_each`](QueryIterMut::par_for_each) runs it. So a system
+/// that writes a few of many rows costs what it writes: the world's hash, drawing's placement and
+/// a server's states visit only those rows.
+///
+/// `&mut T` marks a table's every row at once as the query reaches it, and visits a row for less.
+/// So it stays the choice for a system that writes every row
+/// ([`World::query_mut`](super::World::query_mut)).
+///
+/// It takes [`Writable`] components only, like `&mut T`:
+/// `world.query_mut::<(&Velocity, Mut<Transform>)>()`.
+pub struct Mut<T>(PhantomData<fn() -> T>);
+
+/// A row's `T` from a [`Mut<T>`] term: reading it marks nothing, and writing it marks its row
+/// changed.
+///
+/// Its first write through `DerefMut` marks the row at the query's tick, as
+/// [`World::get_mut`](super::World::get_mut) marks one. A row only read stays unmarked, so a system
+/// that writes a value only where it differs marks only the rows it changes:
+///
+/// ```
+/// use gg_engine::ecs::Mut;
+/// use gg_engine::{Transform, World};
+///
+/// let mut world = World::default();
+/// world.spawn(Transform::from_xyz(-2.0, 0.0, 0.0));
+/// world.spawn(Transform::from_xyz(3.0, 0.0, 0.0));
+/// // Only the first row is marked changed.
+/// for mut at in world.query_mut::<Mut<Transform>>() {
+///     if at.translation.x < 0.0 {
+///         at.translation.x = 0.0;
+///     }
+/// }
+/// ```
+pub struct RowMut<'w, T> {
+    value: &'w mut T,
+    mark: RowMark<'w>,
+}
+
+impl<'w, T> RowMut<'w, T> {
+    /// The value, to change for as long as the query's borrow lasts, its row marked changed now.
+    pub fn into_mut(mut self) -> &'w mut T {
+        self.mark.mark();
+        self.value
+    }
+}
+
+impl<T> Deref for RowMut<'_, T> {
+    type Target = T;
+
+    #[inline]
+    fn deref(&self) -> &T {
+        self.value
+    }
+}
+
+impl<T> DerefMut for RowMut<'_, T> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut T {
+        self.mark.mark();
+        self.value
+    }
+}
+
+impl<T: fmt::Debug> fmt::Debug for RowMut<'_, T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&**self, f)
+    }
+}
+
+/// A table's rows for a [`Mut`] term: its values with their change marks.
+pub struct MutRows<'w, T> {
+    values: slice::IterMut<'w, T>,
+    marks: RowMarks<'w>,
+}
+
+impl<'w, T> Iterator for MutRows<'w, T> {
+    type Item = RowMut<'w, T>;
+
+    #[inline]
+    fn next(&mut self) -> Option<RowMut<'w, T>> {
+        let value = self.values.next()?;
+        let mark = self.marks.next()?;
+        Some(RowMut { value, mark })
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.values.size_hint()
+    }
+}
+
+impl<T: Writable> Term for Mut<T> {
+    type Item<'w> = RowMut<'w, T>;
+    type Fetch<'w> = MutRows<'w, T>;
+    type Slice<'w> = (&'w mut [T], RowMarks<'w>);
+    type Need = ComponentId;
+    const MARKS: bool = false;
+
+    fn component() -> Option<(TypeId, &'static str)> {
+        Some((TypeId::of::<T>(), type_name::<T>()))
+    }
+
+    fn need(components: &Components) -> Option<ComponentId> {
+        components.get(TypeId::of::<T>())
+    }
+
+    fn has(need: ComponentId, table: &Table) -> bool {
+        table.has(need)
+    }
+
+    fn takes(need: ComponentId, id: ComponentId) -> bool {
+        need == id
+    }
+
+    fn slice_mut<'w>(
+        column: Option<(&'w mut Box<dyn AnyColumn>, &'w mut Changed)>,
+        _: &'w [Entity],
+        tick: u64,
+    ) -> Self::Slice<'w> {
+        let (column, changed) = column.expect("a matching table has the column");
+        (column.vec_mut(), changed.row_marks(tick))
+    }
+
+    fn split_at<'w>(slice: Self::Slice<'w>, mid: usize) -> (Self::Slice<'w>, Self::Slice<'w>) {
+        let (values, marks) = slice;
+        let (first, rest) = values.split_at_mut(mid);
+        let (first_marks, rest_marks) = marks.split_at(mid);
+        ((first, first_marks), (rest, rest_marks))
+    }
+
+    fn rows<'w>((values, marks): Self::Slice<'w>) -> Self::Fetch<'w> {
+        MutRows {
+            values: values.iter_mut(),
+            marks,
+        }
+    }
+}
+
 impl Term for Entity {
     type Item<'w> = Entity;
     type Fetch<'w> = Copied<slice::Iter<'w, Entity>>;
     type Slice<'w> = &'w [Entity];
     type Need = ();
-    const CHANGES: bool = false;
+    const MARKS: bool = false;
 
     fn component() -> Option<(TypeId, &'static str)> {
         None
@@ -466,8 +629,9 @@ impl Term for Entity {
     }
 
     fn slice_mut<'w>(
-        _: Option<&'w mut Box<dyn AnyColumn>>,
+        _: Option<(&'w mut Box<dyn AnyColumn>, &'w mut Changed)>,
         entities: &'w [Entity],
+        _: u64,
     ) -> &'w [Entity] {
         entities
     }
@@ -503,7 +667,7 @@ impl<T: Component> Term for Without<T> {
     type Fetch<'w> = iter::Map<slice::Iter<'w, Entity>, fn(&'w Entity)>;
     type Slice<'w> = &'w [Entity];
     type Need = Option<ComponentId>;
-    const CHANGES: bool = false;
+    const MARKS: bool = false;
 
     /// None, so a query may also name `T` without taking its values twice.
     fn component() -> Option<(TypeId, &'static str)> {
@@ -523,8 +687,9 @@ impl<T: Component> Term for Without<T> {
     }
 
     fn slice_mut<'w>(
-        _: Option<&'w mut Box<dyn AnyColumn>>,
+        _: Option<(&'w mut Box<dyn AnyColumn>, &'w mut Changed)>,
         entities: &'w [Entity],
+        _: u64,
     ) -> &'w [Entity] {
         entities
     }
@@ -574,14 +739,17 @@ macro_rules! term_query {
                 row: Option<usize>,
                 tick: u64,
             ) -> Self::Slices<'w> {
-                let changes = |id| <$term as Term>::CHANGES && <$term as Term>::takes(needs, id);
-                let (components, columns, entities) = table.reach(row, tick, changes);
-                let column = components
-                    .iter()
-                    .zip(columns.iter_mut())
-                    .find(|&(&id, _)| <$term as Term>::takes(needs, id))
-                    .map(|(_, column)| column);
-                <$term as Term>::slice_mut(column, entities)
+                let marks = |id| <$term as Term>::MARKS && <$term as Term>::takes(needs, id);
+                let Reached {
+                    components,
+                    columns,
+                    changed,
+                    entities,
+                } = table.reach(row, tick, marks);
+                let column = (components.iter().zip(columns.iter_mut()).zip(changed.iter_mut()))
+                    .find(|&((&id, _), _)| <$term as Term>::takes(needs, id))
+                    .map(|((_, column), changed)| (column, changed));
+                <$term as Term>::slice_mut(column, entities, tick)
             }
 
             fn split_at<'w>(
@@ -600,7 +768,12 @@ macro_rules! term_query {
     )*};
 }
 
-term_query!(&'a T => ['a, T: Component], &'a mut T => ['a, T: Writable], Entity => []);
+term_query!(
+    &'a T => ['a, T: Component],
+    &'a mut T => ['a, T: Writable],
+    Mut<T> => [T: Writable],
+    Entity => []
+);
 
 impl<'a, T: Component> seal::ReadOnlyQuery for &'a T {
     fn fetch<'w>(needs: ComponentId, table: &'w Table) -> slice::Iter<'w, T> {
@@ -733,20 +906,26 @@ macro_rules! tuple_query {
                 row: Option<usize>,
                 tick: u64,
             ) -> Self::Slices<'w> {
-                let changes = |id| $(($T::CHANGES && $T::takes(needs.$i, id)))||+;
-                let (components, columns, entities) = table.reach(row, tick, changes);
+                let marks = |id| $(($T::MARKS && $T::takes(needs.$i, id)))||+;
+                let Reached {
+                    components,
+                    columns,
+                    changed,
+                    entities,
+                } = table.reach(row, tick, marks);
                 // Each column goes to the one term that takes it, so no two terms reach the same
                 // values: the borrow checker sees each reference moved once.
                 $(let mut $t = None;)+
-                for (&id, column) in components.iter().zip(columns.iter_mut()) {
+                let columns = components.iter().zip(columns.iter_mut()).zip(changed.iter_mut());
+                for ((&id, column), changed) in columns {
                     $(
                         if $T::takes(needs.$i, id) {
-                            $t = Some(column);
+                            $t = Some((column, changed));
                             continue;
                         }
                     )+
                 }
-                ($($T::slice_mut($t, entities),)+)
+                ($($T::slice_mut($t, entities, tick),)+)
             }
 
             fn split_at<'w>(
@@ -801,6 +980,7 @@ mod tests {
 
     use super::*;
     use crate::World;
+    use crate::ecs::marked_since;
 
     #[derive(Clone, Copy, Debug, PartialEq, Component)]
     struct Visits(u32);
@@ -932,9 +1112,10 @@ mod tests {
         assert!(world.fetch::<Entity>(b).is_none());
     }
 
-    /// `query_mut` marks every row of a `&mut` term's column changed in each table it reaches, as
-    /// it reaches the table, written or not. A table it doesn't reach stays unmarked. `fetch_mut`
-    /// marks only its row.
+    /// A `&mut` term marks every row of its column changed in each table `query_mut` reaches, as
+    /// it reaches the table, written or not: one write marks a system's every row. A table it
+    /// doesn't reach stays unmarked. `fetch_mut` marks only its row. A `Mut` term marks only the
+    /// rows written (`mut_marks_only_the_rows_written`).
     #[test]
     fn query_mut_marks_whole_columns_of_the_tables_it_reaches() {
         let mut world = World::default();
@@ -969,6 +1150,151 @@ mod tests {
         let tick = world.change_tick();
         world.fetch_mut::<&mut Visits>(marked[1]).expect("found").0 += 1;
         assert_eq!(changed_at(&world, tick, &marked), [false, true, false]);
+    }
+
+    /// Whether `Visits`' row of each of `entities` is marked changed at `tick`, the last tick.
+    ///
+    /// # Panics
+    ///
+    /// - A table's runs' marks don't find just the rows marked (`marked_since`).
+    /// - A column's latest mark isn't past `tick - 1` just when a row is marked.
+    fn marked_at(world: &World, tick: u64, entities: &[Entity], what: &str) -> Vec<bool> {
+        let id = world.component::<Visits>().expect("registered");
+        for table in world.tables() {
+            let Some(marks) = table.changed(id) else {
+                continue;
+            };
+            let len = table.entities().len();
+            let rows: Vec<usize> = (0..len).filter(|&row| marks.row(row) == tick).collect();
+            let found: Vec<usize> = marked_since(&[marks], len, tick - 1).collect();
+            assert_eq!(found, rows, "{what}: the rows its runs' marks find");
+            let latest = marks.since(tick - 1);
+            assert_eq!(latest, !rows.is_empty(), "{what}: its latest");
+        }
+        let at = |&entity: &Entity| {
+            let (table, row) = world.table_row(entity).expect("alive");
+            let marks = world.tables()[table as usize].changed(id);
+            marks.expect("a column").row(row as usize) == tick
+        };
+        entities.iter().map(at).collect()
+    }
+
+    /// A `Mut` term marks a row changed only where it's written, through `next`, `for_each` and
+    /// `par_for_each` on one thread and on four: the row's own tick, its run's and its column's.
+    /// Reading a row marks nothing, and `fetch_mut` marks its row only once written.
+    #[test]
+    fn mut_marks_only_the_rows_written() {
+        // Scattered rows, and 200 in a row across a job's edge in the largest table.
+        let written = |order: &Order| order.0 % 97 == 3 || (4000..4200).contains(&order.0);
+        let step = |(order, mut visits): (&Order, RowMut<'_, Visits>)| {
+            let read = visits.0;
+            if written(order) {
+                visits.0 = read + 1;
+                visits.0 += 1;
+            }
+        };
+        // The last takes a few rows with `next` first.
+        let ways = ["for_each", "next", "par_for_each", "next, then par"];
+        for threads in [1, 4] {
+            for way in ways {
+                let (mut world, entities) = world();
+                world.advance();
+                let tick = world.change_tick();
+                let mut run = || {
+                    let mut query = world.query_mut::<(&Order, Mut<Visits>)>();
+                    match way {
+                        "for_each" => query.for_each(step),
+                        "next" => {
+                            for row in query {
+                                step(row);
+                            }
+                        }
+                        "par_for_each" => query.par_for_each(step),
+                        _ => {
+                            query.by_ref().take(5).for_each(step);
+                            query.par_for_each(step);
+                        }
+                    }
+                };
+                if threads == 1 {
+                    run();
+                } else {
+                    jobs::on_threads(threads, run);
+                }
+                let at = format!("{way} on {threads} threads");
+                let expected = (0..entities.len() as u32).map(|n| written(&Order(n)));
+                let marked = marked_at(&world, tick, &entities, &at);
+                assert_eq!(marked, expected.collect::<Vec<_>>(), "{at}");
+                for (order, visits) in world.query::<(&Order, &Visits)>() {
+                    let twice = if written(order) { 2 } else { 0 };
+                    assert_eq!(visits.0, twice, "{at}: row {}", order.0);
+                }
+            }
+        }
+
+        let (mut world, entities) = world();
+        world.advance();
+        let tick = world.change_tick();
+        let found = world.fetch_mut::<(Mut<Visits>, &Order)>(entities[9]);
+        let (visits, order) = found.expect("found");
+        assert_eq!((visits.0, order.0), (0, 9));
+        let none = vec![false; entities.len()];
+        assert_eq!(marked_at(&world, tick, &entities, "read"), none);
+        let mut visits = world.fetch_mut::<Mut<Visits>>(entities[9]).expect("found");
+        visits.0 += 1;
+        let one: Vec<bool> = (0..entities.len()).map(|at| at == 9).collect();
+        assert_eq!(marked_at(&world, tick, &entities, "written"), one);
+    }
+
+    /// After a system writes some rows through `Mut` terms, the world hashes as after the same
+    /// system through `&mut` terms, whose marks are a superset, and as a hash computed afresh.
+    #[test]
+    fn mut_hashes_like_mut_references() {
+        let written = |order: &Order| order.0 % 13 == 5;
+        for threads in [1, 4] {
+            for parallel in [false, true] {
+                let (mut dense, _) = world();
+                let before = dense.hash();
+                let mut sparse = dense.clone();
+                assert_eq!(sparse.hash(), before);
+                dense.advance();
+                sparse.advance();
+                let mut run = || {
+                    let dense = dense.query_mut::<(&Order, &mut Visits)>();
+                    let step = |(order, visits): (&Order, &mut Visits)| {
+                        if written(order) {
+                            visits.0 += 1;
+                        }
+                    };
+                    if parallel {
+                        dense.par_for_each(step);
+                    } else {
+                        dense.for_each(step);
+                    }
+                    let sparse = sparse.query_mut::<(&Order, Mut<Visits>)>();
+                    let step = |(order, mut visits): (&Order, RowMut<'_, Visits>)| {
+                        if written(order) {
+                            visits.0 += 1;
+                        }
+                    };
+                    if parallel {
+                        sparse.par_for_each(step);
+                    } else {
+                        sparse.for_each(step);
+                    }
+                };
+                if threads == 1 {
+                    run();
+                } else {
+                    jobs::on_threads(threads, run);
+                }
+                let at = format!("on {threads} threads, in parallel {parallel}");
+                let after = sparse.hash();
+                assert_ne!(after, before, "{at}");
+                assert_eq!(dense.hash(), after, "{at}");
+                assert_eq!(sparse.hash_afresh(None), after, "{at}");
+            }
+        }
     }
 
     /// A panic in `f` reaches `par_for_each`'s caller with its payload, on one thread and four,

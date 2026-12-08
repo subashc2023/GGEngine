@@ -119,6 +119,61 @@ fn lines_merging_into_one_take_turns_by_id() {
     assert_eq!(belt(&world, lines[2]).len(), 6, "both emptied in turn");
 }
 
+/// `moves` is false only where `advance` changes nothing and brings no item to rest: lines empty,
+/// packed, stopped, and with `moving` past their items.
+#[test]
+fn a_line_that_does_not_move_advances_to_itself() {
+    let lines = [
+        line(256, &[]),
+        line(256, &[(200, 1)]),
+        line(1024, &[(900, 1), (500, 2), (100, 3)]),
+        Belt {
+            speed: 0,
+            ..line(1024, &[(500, 1)])
+        },
+        Belt {
+            moving: 7,
+            ..line(1024, &[(500, 1)])
+        },
+    ];
+    let mut still = 0;
+    for mut belt in lines {
+        for _ in 0..200 {
+            let (before, moves) = (belt.clone(), belt.moves());
+            let came = belt.advance();
+            if !moves {
+                still += 1;
+                assert!(!came && belt == before, "{before:?}");
+            }
+        }
+    }
+    assert!(still > 400, "{still}");
+}
+
+/// A step writes only the lines that move: a line whose items all rest, or that holds none, stays
+/// unmarked, so the hash and a server's states skip it.
+#[test]
+fn a_step_marks_only_the_lines_that_move() {
+    let mut world = World::default();
+    let rests = world.spawn((Transform::IDENTITY, line(256, &[(200, 1)])));
+    let empty = world.spawn((Transform::IDENTITY, line(256, &[])));
+    let moves = world.spawn((Transform::IDENTITY, line(4096, &[(0, 2)])));
+    for _ in 0..20 {
+        step_belts(&mut world);
+    }
+    assert_eq!(belt(&world, rests).front(), Some(1), "at rest");
+    world.advance();
+    let tick = world.change_tick();
+    step_belts(&mut world);
+    let id = world.component::<Belt>().expect("registered");
+    let marked = |entity| {
+        let (table, row) = world.table_row(entity).expect("alive");
+        let marks = world.tables()[table as usize].changed(id);
+        marks.expect("a column").row(row as usize) == tick
+    };
+    assert_eq!([rests, empty, moves].map(marked), [false, false, true]);
+}
+
 #[test]
 fn an_item_resting_at_the_front_wakes_what_waits_for_it() {
     let mut world = World::default();

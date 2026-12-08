@@ -14,7 +14,7 @@ pub use cells::SandCells;
 pub(crate) use drawn::SandTextures;
 pub(crate) use step::step;
 
-use crate::ecs::{ComponentId, Writable};
+use crate::ecs::{ComponentId, Mut, Writable};
 use crate::reflect::Value;
 use crate::{Component, Entity, EntityId, Reflect, World};
 
@@ -815,8 +815,9 @@ pub(crate) fn fill(world: &mut World) {
     if !world.query::<&Sand>().any(unmade) {
         return;
     }
-    for sand in world.query_mut::<&mut Sand>() {
-        if unmade(sand) {
+    // Only the grids made are written, so the others' cells aren't hashed again.
+    for mut sand in world.query_mut::<Mut<Sand>>() {
+        if unmade(&sand) {
             sand.make();
         }
     }

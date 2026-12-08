@@ -5,7 +5,8 @@
 //! which to compute again:
 //!
 //! - a row's value marked changed after the last hash's change tick (`clean`) gets its term again,
-//!   and a row that joined gets every value's;
+//!   and a row that joined gets every value's. Only blocks whose run of marks ([`RUN`] rows) is
+//!   past `clean`, in a column or the joins, are looked in;
 //! - a column marked changed whole after it gets every row's term of it again;
 //! - a block whose rows' entities changed, by a push or a removal's swap, gets its digest again;
 //! - a block whose terms read an entity's ID gets every term again once any entity died or came
@@ -21,12 +22,15 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64};
 
 use super::hash::{Held, absorb, block_seed};
-use super::table::{AnyColumn, Changed, ComponentId};
+use super::table::{AnyColumn, Changed, ComponentId, RUN};
 use super::{Entity, EntityId, World};
 use crate::jobs;
 
 /// Rows a block holds: the unit of the layout's digests and of the search for changed rows.
 pub(crate) const BLOCK: usize = 64;
+
+// A block's rows are a run of change marks, so a run's mark tells whether a block changed.
+const _: () = assert!(BLOCK == RUN);
 
 /// Blocks a job takes: 1,024 rows, a query's run.
 const JOB: usize = 16;
@@ -39,11 +43,10 @@ pub(super) const HELD: u8 = 2;
 pub(super) const NAMED: u8 = 4;
 
 /// [`BLOCK`] rows of a table, as the last hash left them.
+///
+/// Its rows' change marks are its table's ([`Changed::run_mark`]).
 #[derive(Debug, Default)]
 struct Block {
-    /// The latest change tick of its rows' marks, including rows moved into it. No row's mark is
-    /// past it.
-    changed: u64,
     /// The digest of its rows' entities' IDs in order, as summed into [`Hashed::layout`].
     digest: AtomicU64,
     /// [`MOVED`], [`HELD`] and [`NAMED`].
@@ -53,7 +56,6 @@ struct Block {
 impl Clone for Block {
     fn clone(&self) -> Self {
         Self {
-            changed: self.changed,
             digest: AtomicU64::new(self.digest.load(Relaxed)),
             flags: AtomicU8::new(self.flags.load(Relaxed)),
         }
@@ -138,7 +140,6 @@ impl Clone for Hashed {
         self.held.extend(source.held[have..].iter().map(words));
         self.blocks.truncate(source.blocks.len());
         for (from, to) in source.blocks.iter().zip(&mut self.blocks) {
-            to.changed = from.changed;
             *to.digest.get_mut() = from.digest.load(Relaxed);
             *to.flags.get_mut() = from.flags.load(Relaxed);
         }
@@ -204,8 +205,8 @@ impl Hashed {
         self.blocks.shrink_to(rows.div_ceil(BLOCK));
     }
 
-    /// A row pushed, joining at `tick`. Its term is 0 until the next hash.
-    pub(super) fn push(&mut self, tick: u64) {
+    /// A row pushed. Its term is 0 until the next hash, which finds it by its join's mark.
+    pub(super) fn push(&mut self) {
         let row = self.held.len();
         self.terms
             .extend(std::iter::repeat_with(|| AtomicU64::new(0)).take(self.columns));
@@ -213,25 +214,18 @@ impl Hashed {
         self.held.push(none.map(AtomicU64::new));
         if row.is_multiple_of(BLOCK) {
             self.blocks.push(Block {
-                changed: tick,
                 digest: AtomicU64::new(0),
                 flags: AtomicU8::new(MOVED),
             });
         } else {
-            let block = &mut self.blocks[row / BLOCK];
-            block.changed = block.changed.max(tick);
-            *block.flags.get_mut() |= MOVED;
+            *self.blocks[row / BLOCK].flags.get_mut() |= MOVED;
         }
         *self.moved.get_mut() = true;
     }
 
-    /// Row `row` marked changed at `tick`.
-    pub(super) fn mark(&mut self, row: usize, tick: u64) {
-        let block = &mut self.blocks[row / BLOCK];
-        block.changed = block.changed.max(tick);
-    }
-
     /// Row `row` taken out, the last row taking its place with its term.
+    ///
+    /// The moved row's marks move with it in its table's change marks.
     pub(super) fn remove(&mut self, row: usize) {
         let last = self.held.len() - 1;
         let columns = self.columns;
@@ -246,16 +240,12 @@ impl Hashed {
         self.held.swap_remove(row);
         let content = self.content.get_mut();
         *content = content.wrapping_sub(gone);
-        let (changed, flags) = {
-            let block = &mut self.blocks[last / BLOCK];
-            *block.flags.get_mut() |= MOVED;
-            (block.changed, *block.flags.get_mut())
-        };
+        let flags = self.blocks[last / BLOCK].flags.get_mut();
+        *flags |= MOVED;
+        let flags = *flags;
         if row != last {
-            // The moved row's mark and reads move with it.
-            let block = &mut self.blocks[row / BLOCK];
-            block.changed = block.changed.max(changed);
-            *block.flags.get_mut() |= MOVED | (flags & (HELD | NAMED));
+            // The moved row's reads move with it.
+            *self.blocks[row / BLOCK].flags.get_mut() |= MOVED | (flags & (HELD | NAMED));
         }
         if last.is_multiple_of(BLOCK) {
             let block = self.blocks.pop().expect("the last row's block");
@@ -381,7 +371,8 @@ impl Pass<'_> {
             _ => 0,
         };
         let mut content = 0u64;
-        let marked = block.changed > self.clean;
+        let marked = joined.run_mark(at) > self.clean
+            || changed.iter().any(|marks| marks.run_mark(at) > self.clean);
         if whole || lived != 0 || marked || self.columns_whole {
             let all = u64::MAX >> (BLOCK - (end - start));
             let rows_of = |marks: &Changed| {

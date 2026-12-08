@@ -81,7 +81,7 @@ pub(crate) use memory::map_bytes;
 pub use memory::{Memory, TableMemory};
 pub(crate) use nodes::node_id;
 pub use ops::Operation;
-pub use query::{Query, QueryIter, QueryIterMut, ReadOnlyQuery, Without};
+pub use query::{Mut, Query, QueryIter, QueryIterMut, ReadOnlyQuery, RowMut, Without};
 pub(crate) use resources::Measure;
 use resources::Resources;
 pub use resources::{Resource, Saved};
@@ -210,10 +210,10 @@ pub trait Component: Reflect + Clone {
 
 /// A component code may spawn, insert, remove and edit.
 ///
-/// That is through [`World::spawn`], [`World::insert`], [`World::remove`], [`World::get_mut`] and
-/// `&mut T` in [`World::query_mut`]. The derive implements it, and a hand-written component
-/// implements it beside `Component`. Every engine component is one except [`Parent`]. The world
-/// keeps `Parent` so the hierarchy stays whole: only [`World::set_parent`] changes it.
+/// That is through [`World::spawn`], [`World::insert`], [`World::remove`], [`World::get_mut`], and
+/// `&mut T` and [`Mut<T>`] in [`World::query_mut`]. The derive implements it, and a hand-written
+/// component implements it beside `Component`. Every engine component is one except [`Parent`].
+/// The world keeps `Parent` so the hierarchy stays whole: only [`World::set_parent`] changes it.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` isn't a component that code changes",
     note = "a type becomes one with `#[derive(Clone, gg_engine::Component)]`, or with \
@@ -819,11 +819,11 @@ impl World {
         query::row::<Q>(table, &self.components, at.row as usize)
     }
 
-    /// Like [`fetch`](Self::fetch), with `&mut T` terms too, such as
+    /// Like [`fetch`](Self::fetch), with `&mut T` and [`Mut<T>`] terms too, such as
     /// `world.fetch_mut::<(&mut Health, &mut Transform)>(entity)`.
     ///
     /// Only the entity's components that `&mut` terms take count as changed, as with
-    /// [`get_mut`](Self::get_mut).
+    /// [`get_mut`](Self::get_mut), and those that `Mut` terms take once written.
     ///
     /// # Panics
     ///
@@ -923,18 +923,18 @@ impl World {
         QueryIter::new(&self.tables, &self.components)
     }
 
-    /// Like [`query`](Self::query), with `&mut T` terms too, such as
+    /// Like [`query`](Self::query), with terms that change components too, such as
     /// `world.query_mut::<(&Velocity, &mut Transform)>()`. `for_each` is the tightest loop,
     /// over each table's columns.
     ///
-    /// A `&mut T` term marks every row of its column changed, in each table the query reaches.
-    /// It marks them as the query reaches the table, whether or not a row is written.
+    /// What a term marks changed decides what the world's hash, drawing's placement and a server's
+    /// states pay for, because each costs what changed:
     ///
-    /// - So whatever costs what changed pays for those tables whole: the world's hash, drawing's
-    ///   placement and a server's states.
-    /// - That suits a system that changes every row. A system that changes a few of many rows
-    ///   finds them with [`query`](Self::query), then changes each through
-    ///   [`fetch_mut`](Self::fetch_mut) or [`get_mut`](Self::get_mut), which mark that row only.
+    /// - `&mut T` marks every row of its column, in each table the query reaches, as it reaches
+    ///   the table, whether or not a row is written. That suits a system that changes every row:
+    ///   one write marks them all.
+    /// - [`Mut<T>`] marks a row only as it's written. It's the cheap choice for a system that
+    ///   changes a few of many rows, such as only those a condition picks.
     /// - A marker, such as [`Asleep`](crate::Asleep) with [`Without`], keeps rows that won't change
     ///   out of the query's tables.
     ///

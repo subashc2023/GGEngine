@@ -8,7 +8,9 @@ use std::any::{Any, TypeId, type_name};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::{iter, mem};
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering::Relaxed;
+use std::{iter, mem, slice};
 
 use gg_core::{Error, Result};
 
@@ -579,15 +581,46 @@ pub struct Table {
 /// It keeps each row's own tick, plus the tick at which all rows changed. So a query changing the
 /// column needn't visit the rows. A row is new at the tick it joins the table. When a row is taken
 /// out, the last row moves into its place with its values.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct Changed {
+///
+/// Runs' marks and `latest` are atomic only so a query's `Mut` terms can mark rows on the job
+/// system's threads ([`RowMarks`]). Everything else writes them through `&mut`.
+#[derive(Debug, Default)]
+pub struct Changed {
     rows: Vec<u64>,
     /// Each run of [`RUN`] rows' latest own mark, or later: no row's mark in the run is past it.
-    /// So a look for rows marked since a tick skips the runs before it.
-    runs: Vec<u64>,
+    /// So a look for rows marked since a tick skips the runs before it, and so does a hash.
+    runs: Vec<AtomicU64>,
     all: u64,
     /// The latest tick of any row or of all rows. No row's tick is past it.
-    latest: u64,
+    latest: AtomicU64,
+}
+
+impl Clone for Changed {
+    fn clone(&self) -> Self {
+        Self {
+            rows: self.rows.clone(),
+            runs: (self.runs.iter())
+                .map(|run| AtomicU64::new(run.load(Relaxed)))
+                .collect(),
+            all: self.all,
+            latest: AtomicU64::new(self.latest.load(Relaxed)),
+        }
+    }
+
+    /// Copies into the memory it holds.
+    fn clone_from(&mut self, source: &Self) {
+        self.rows.clone_from(&source.rows);
+        self.runs.truncate(source.runs.len());
+        for (to, from) in self.runs.iter_mut().zip(&source.runs) {
+            *to.get_mut() = from.load(Relaxed);
+        }
+        let have = self.runs.len();
+        let rest = source.runs[have..].iter();
+        self.runs
+            .extend(rest.map(|run| AtomicU64::new(run.load(Relaxed))));
+        self.all = source.all;
+        *self.latest.get_mut() = source.latest.load(Relaxed);
+    }
 }
 
 impl Changed {
@@ -595,7 +628,7 @@ impl Changed {
     ///
     /// A row that changed and then left keeps its tick here.
     pub(crate) fn since(&self, tick: u64) -> bool {
-        self.latest > tick
+        self.latest.load(Relaxed) > tick
     }
 
     /// Whether every row changed after `tick`, all at once, as a query that changes the column
@@ -616,21 +649,37 @@ impl Changed {
 
     /// The latest mark of run `run`'s rows ([`RUN`] rows from `run * RUN`), or later.
     pub(crate) fn run(&self, run: usize) -> u64 {
-        self.runs[run].max(self.all)
+        self.runs[run].load(Relaxed).max(self.all)
+    }
+
+    /// The latest own mark of run `run`'s rows, or later, apart from marks of all rows.
+    pub(super) fn run_mark(&self, run: usize) -> u64 {
+        self.runs[run].load(Relaxed)
     }
 
     fn mark(&mut self, row: usize, tick: u64) {
         self.rows[row] = tick;
-        let run = &mut self.runs[row / RUN];
+        let run = self.runs[row / RUN].get_mut();
         *run = (*run).max(tick);
-        self.latest = tick;
+        *self.latest.get_mut() = tick;
+    }
+
+    /// Its rows' marks, for a query's `Mut` term to mark each row at `tick` as it's written.
+    pub(super) fn row_marks(&mut self, tick: u64) -> RowMarks<'_> {
+        RowMarks {
+            rows: self.rows.iter_mut(),
+            row: 0,
+            runs: &self.runs,
+            latest: &self.latest,
+            tick,
+        }
     }
 
     /// Takes row `row`'s mark out, the last row's taking its place.
     fn swap_remove(&mut self, row: usize) {
         self.rows.swap_remove(row);
         if let Some(&moved) = self.rows.get(row) {
-            let run = &mut self.runs[row / RUN];
+            let run = self.runs[row / RUN].get_mut();
             *run = (*run).max(moved);
         }
         self.runs.truncate(self.rows.len().div_ceil(RUN));
@@ -638,7 +687,7 @@ impl Changed {
 
     fn mark_all(&mut self, tick: u64) {
         self.all = tick;
-        self.latest = tick;
+        *self.latest.get_mut() = tick;
     }
 
     /// Gives back the room of its rows' ticks past `rows` rows.
@@ -654,17 +703,104 @@ impl Changed {
 
     fn push(&mut self, tick: u64) {
         if self.rows.len().is_multiple_of(RUN) {
-            self.runs.push(tick);
+            self.runs.push(AtomicU64::new(tick));
         } else if let Some(run) = self.runs.last_mut() {
+            let run = run.get_mut();
             *run = (*run).max(tick);
         }
         self.rows.push(tick);
-        self.latest = tick;
+        *self.latest.get_mut() = tick;
     }
 }
 
 /// Rows a [`Changed`] run covers.
 pub(crate) const RUN: usize = 64;
+
+/// A column's rows' change marks, handed out a row at a time, each to mark as its row is written.
+///
+/// It serves a query's `Mut` terms, whose rows split across the job system's threads. Each row's
+/// own mark goes to its row alone. Its run's mark and the column's latest are shared, so they're
+/// atomics. Every writer of one query stores the query's one tick, and only over a lesser mark. So
+/// a load and a store make the max, with no read-modify-write.
+pub struct RowMarks<'w> {
+    rows: slice::IterMut<'w, u64>,
+    /// The table's row of the next of `rows`.
+    row: usize,
+    runs: &'w [AtomicU64],
+    latest: &'w AtomicU64,
+    tick: u64,
+}
+
+impl<'w> RowMarks<'w> {
+    /// The first `mid` rows' marks, and the rest's.
+    pub(crate) fn split_at(self, mid: usize) -> (Self, Self) {
+        let Self {
+            rows,
+            row,
+            runs,
+            latest,
+            tick,
+        } = self;
+        let (first, rest) = rows.into_slice().split_at_mut(mid);
+        let part = |rows: &'w mut [u64], row| RowMarks {
+            rows: rows.iter_mut(),
+            row,
+            runs,
+            latest,
+            tick,
+        };
+        (part(first, row), part(rest, row + mid))
+    }
+}
+
+impl<'w> Iterator for RowMarks<'w> {
+    type Item = RowMark<'w>;
+
+    #[inline]
+    fn next(&mut self) -> Option<RowMark<'w>> {
+        let own = self.rows.next()?;
+        let run = &self.runs[self.row / RUN];
+        self.row += 1;
+        Some(RowMark {
+            own,
+            run,
+            latest: self.latest,
+            tick: self.tick,
+        })
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.rows.size_hint()
+    }
+}
+
+/// One row's change marks, from [`RowMarks`].
+pub struct RowMark<'w> {
+    own: &'w mut u64,
+    run: &'w AtomicU64,
+    latest: &'w AtomicU64,
+    tick: u64,
+}
+
+impl RowMark<'_> {
+    /// Marks the row changed at the query's tick.
+    ///
+    /// A row marked at that tick already has its run and the column marked, so it costs a compare.
+    #[inline]
+    pub(crate) fn mark(&mut self) {
+        if *self.own >= self.tick {
+            return;
+        }
+        *self.own = self.tick;
+        for shared in [self.run, self.latest] {
+            // Loaded first: once one thread marked it, the others only read its cache line.
+            if shared.load(Relaxed) < self.tick {
+                shared.store(self.tick, Relaxed);
+            }
+        }
+    }
+}
 
 /// The rows below `len` that any of `marks` marked after `tick`, in order.
 ///
@@ -763,7 +899,6 @@ impl Table {
     /// The untyped column at `position`, to change row `row`, marked changed at `tick`.
     pub(super) fn row_mut(&mut self, position: usize, row: usize, tick: u64) -> &mut dyn AnyColumn {
         self.changed[position].mark(row, tick);
-        self.hashed.mark(row, tick);
         &mut *self.columns[position]
     }
 
@@ -784,28 +919,30 @@ impl Table {
         Some(&mut self.row_mut(position, row, tick).vec_mut::<T>()[row])
     }
 
-    /// Its component types, columns and entities, for a query whose terms take the columns apart.
+    /// Its parts, for a query whose terms take the columns apart.
     ///
-    /// A column whose type `changes` accepts is marked changed at `tick`: at row `row` only if
+    /// A column whose type `marks` accepts is marked changed at `tick`: at row `row` only if
     /// given, else at all rows.
     pub(super) fn reach(
         &mut self,
         row: Option<usize>,
         tick: u64,
-        changes: impl Fn(ComponentId) -> bool,
-    ) -> (&[ComponentId], &mut [Box<dyn AnyColumn>], &[Entity]) {
+        marks: impl Fn(ComponentId) -> bool,
+    ) -> Reached<'_> {
         for (&id, changed) in self.components.iter().zip(&mut self.changed) {
-            if changes(id) {
+            if marks(id) {
                 match row {
-                    Some(row) => {
-                        changed.mark(row, tick);
-                        self.hashed.mark(row, tick);
-                    }
+                    Some(row) => changed.mark(row, tick),
                     None => changed.mark_all(tick),
                 }
             }
         }
-        (&self.components, &mut self.columns, &self.entities)
+        Reached {
+            components: &self.components,
+            columns: &mut self.columns,
+            changed: &mut self.changed,
+            entities: &self.entities,
+        }
     }
 
     /// Pushes `value` onto component `id`'s column for the row [`push_entity`](Self::push_entity)
@@ -855,7 +992,7 @@ impl Table {
         for changed in &mut self.changed {
             changed.push(tick);
         }
-        self.hashed.push(tick);
+        self.hashed.push();
     }
 
     /// Moves row `row`'s value in the column at `position` onto `to`, a column of its type.
@@ -1001,6 +1138,15 @@ impl Table {
     }
 }
 
+/// A table's parts as a query's terms take them ([`Table::reach`]): each column with its change
+/// marks, in its components' order.
+pub(super) struct Reached<'t> {
+    pub(super) components: &'t [ComponentId],
+    pub(super) columns: &'t mut [Box<dyn AnyColumn>],
+    pub(super) changed: &'t mut [Changed],
+    pub(super) entities: &'t [Entity],
+}
+
 impl Clone for Table {
     fn clone(&self) -> Self {
         Self {
@@ -1027,9 +1173,7 @@ impl Clone for Table {
         }
         let changed = source.changed.iter().zip(&mut self.changed);
         for (from, to) in changed.chain([(&source.joined, &mut self.joined)]) {
-            to.rows.clone_from(&from.rows);
-            to.runs.clone_from(&from.runs);
-            (to.all, to.latest) = (from.all, from.latest);
+            to.clone_from(from);
         }
         self.entities.clone_from(&source.entities);
         self.hashed.clone_from(&source.hashed);

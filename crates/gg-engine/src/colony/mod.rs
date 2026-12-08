@@ -50,7 +50,7 @@ use self::regions::{RegionKey, Regions};
 use self::rooms::Rooms;
 use self::search::{High, Low, STEPS, steps};
 use self::work::{Board, IDLE_TICKS, SKIP_TICKS, held, open};
-use crate::ecs::{Measure, Without};
+use crate::ecs::{Measure, Mut, Without};
 use crate::happenings::Happening;
 use crate::tile_world::{ChunkKey, SIDE, TileEdits, chunk_corner};
 use crate::{Asleep, Entity, EntityId, Tick, TileMap, TileWorld, Transform, World, jobs, wake_due};
@@ -665,19 +665,22 @@ impl Colony {
     }
 
     /// Walks every awake walker, on the job system's threads, and places its transform.
+    ///
+    /// Awake workers stand at their work for many ticks, so only the transforms that move are
+    /// written.
     fn walk(&mut self, world: &mut World, now: u64, default: Entity) {
         let _zone = gg_core::zone!();
         self.placed.clear();
         self.placed
             .extend(self.grids.iter().map(|state| (state.entity, state.placed)));
         let placed = &self.placed;
-        let walkers = world.query_mut::<(&mut Walker, &mut Transform, Without<Asleep>)>();
-        walkers.par_for_each(|(walker, transform, ())| {
+        let walkers = world.query_mut::<(&mut Walker, Mut<Transform>, Without<Asleep>)>();
+        walkers.par_for_each(|(walker, mut transform, ())| {
             walker.walk(now);
             let grid = walker.grid.unwrap_or(default);
             let found = placed.binary_search_by_key(&grid.to_bits(), |(it, _)| it.to_bits());
             if let Ok(at) = found {
-                walker.place_in(&placed[at].1, transform);
+                walker.place_in(&placed[at].1, &mut transform);
             }
         });
     }

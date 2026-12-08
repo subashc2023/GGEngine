@@ -14,7 +14,8 @@
 //! - a tick on one thread, and on every core;
 //! - a 1% churn: that many despawned and spawned;
 //! - the world's hash, which lockstep peers compare: computed afresh, kept after a tick that
-//!   changed every row, and kept after 1% of rows changed;
+//!   changed every row, and kept after 1% of rows changed, through `get_mut` and through a
+//!   query's `Mut` term;
 //! - a snapshot (a clone) and one into a kept copy (`clone_from`);
 //! - a snapshot file's world, written (`save_packed`) and read back (`load_packed`) on every core,
 //!   with its size;
@@ -208,8 +209,9 @@ fn least_after<W>(runs: u32, world: &mut W, setup: impl Fn(&mut W), f: impl Fn(&
         .fold(f64::INFINITY, f64::min)
 }
 
-/// The hash's three costs, on every core: afresh, after `changed_all` and after a 1% change.
-fn hashes(world: &mut World, changed_all: impl Fn(&mut World) + Sync) -> [f64; 3] {
+/// The hash's four costs, on every core: afresh, after `changed_all`, and after a 1% change, made
+/// through `get_mut` and through a query's `Mut` term.
+fn hashes(world: &mut World, changed_all: impl Fn(&mut World) + Sync) -> [f64; 4] {
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
     let some: Vec<Entity> = (world.query::<(Entity, &Transform)>())
         .map(|(entity, _)| entity)
@@ -220,6 +222,12 @@ fn hashes(world: &mut World, changed_all: impl Fn(&mut World) + Sync) -> [f64; 3
             world.get_mut::<Transform>(entity).expect("alive").scale.x += 1.0;
         }
     };
+    // The same rows, found by a query that reads every row and writes those.
+    let one_in_100_by_query = |world: &mut World| {
+        for mut at in world.query_mut::<Mut<Transform>>().step_by(100) {
+            at.scale.x += 1.0;
+        }
+    };
     let hash = |world: &mut World| _ = std::hint::black_box(world.hash());
     jobs::on_threads(cores, || {
         let afresh = least(3, || _ = std::hint::black_box(world.hash_afresh(None)));
@@ -227,6 +235,7 @@ fn hashes(world: &mut World, changed_all: impl Fn(&mut World) + Sync) -> [f64; 3
             afresh,
             least_after(3, world, &changed_all, hash),
             least_after(5, world, one_in_100, hash),
+            least_after(5, world, one_in_100_by_query, hash),
         ]
     })
 }
@@ -238,7 +247,7 @@ fn scale_probe() {
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
     println!("{cores} cores; times in ms, the least of a few runs");
     println!(
-        "{:>9} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8}",
+        "{:>9} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8}",
         "entities",
         "spawn",
         "tick 1",
@@ -247,6 +256,7 @@ fn scale_probe() {
         "hash new",
         "hash all",
         "hash 1%",
+        "hash Mut",
         "clone",
         "clone in",
         "save",
@@ -277,7 +287,8 @@ fn scale_probe() {
                 next += 1;
             }
         });
-        let [afresh, after_all, after_some] = hashes(&mut world, |world| tick(world, true));
+        let [afresh, after_all, after_some, after_mut] =
+            hashes(&mut world, |world| tick(world, true));
         let clone = least(3, || drop(std::hint::black_box(world.clone())));
         let mut kept = world.clone();
         let clone_in = least(3, || kept.clone_from(&world));
@@ -301,8 +312,8 @@ fn scale_probe() {
         let megabytes = bytes.len() as f64 / 1e6;
         println!(
             "{size:>9} {spawned:>8.1} {one:>8.2} {all:>8.2} {churn:>8.2} {afresh:>8.2} \
-             {after_all:>8.2} {after_some:>8.2} {clone:>8.2} {clone_in:>8.2} {save:>8.1} \
-             {megabytes:>8.1} {load:>8.1}"
+             {after_all:>8.2} {after_some:>8.2} {after_mut:>8.2} {clone:>8.2} {clone_in:>8.2} \
+             {save:>8.1} {megabytes:>8.1} {load:>8.1}"
         );
     }
     print_memory("size", &memories);
@@ -390,7 +401,7 @@ fn factory_probe() {
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
     println!("{cores} cores; {CRAFTERS} machines; times in ms, the least of a few runs");
     println!(
-        "{:>9} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8}",
+        "{:>9} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8}",
         "items",
         "busy",
         "tick 1",
@@ -398,6 +409,7 @@ fn factory_probe() {
         "hash new",
         "hash tick",
         "hash 1%",
+        "hash Mut",
         "clone",
         "clone in",
         "save",
@@ -421,7 +433,7 @@ fn factory_probe() {
         let held: usize = world.query::<&Belt>().map(Belt::len).sum();
         assert_eq!(held, items as usize, "no item lost");
         let ticked = std::sync::atomic::AtomicU64::new(number);
-        let [afresh, after_tick, after_some] = hashes(&mut world, |world| {
+        let [afresh, after_tick, after_some, after_mut] = hashes(&mut world, |world| {
             let mut at = ticked.load(Relaxed);
             factory_tick(world, &mut at);
             ticked.store(at, Relaxed);
@@ -457,8 +469,8 @@ fn factory_probe() {
         let megabytes = bytes.len() as f64 / 1e6;
         println!(
             "{items:>9} {busy:>8} {one:>8.2} {all:>8.2} {afresh:>8.2} {after_tick:>8.2} \
-             {after_some:>8.2} {clone:>8.2} {clone_in:>8.2} {save:>8.1} {megabytes:>8.1} \
-             {load:>8.1} {first:>8.2}"
+             {after_some:>8.2} {after_mut:>8.2} {clone:>8.2} {clone_in:>8.2} {save:>8.1} \
+             {megabytes:>8.1} {load:>8.1} {first:>8.2}"
         );
     }
     print_memory("items", &memories);

@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize};
 
 use gg_renderer::Sprite;
 
-use crate::ecs::Writable;
+use crate::ecs::{Mut, Writable};
 use crate::happenings::Happening;
 use crate::{Component, Entity, EntityId, Reflect, World};
 
@@ -311,6 +311,14 @@ impl Belt {
         item.kind
     }
 
+    /// Whether [`advance`](Self::advance) would change it: it has items still moving and a speed,
+    /// or a `moving` past its items to bring back. A line that doesn't change brings no item to
+    /// rest.
+    fn moves(&self) -> bool {
+        let len = self.items.len() as u32;
+        self.moving > len || (self.speed > 0 && self.moving < len)
+    }
+
     /// Moves its items `speed` steps toward the front, as far as they go. Returns whether an item
     /// came to rest at the front.
     fn advance(&mut self) -> bool {
@@ -392,10 +400,11 @@ pub fn step_belts(world: &mut World) {
         arrived.start(lines);
         feeding.start(lines);
         let (arrived, feeding, rested) = (&*arrived, &*feeding, &lines_kept.rested);
+        // A line whose items all rest, full or empty, isn't written, so it isn't hashed again.
         world
-            .query_mut::<(Entity, &mut Belt)>()
-            .par_for_each(|(entity, belt)| {
-                let came = belt.advance();
+            .query_mut::<(Entity, Mut<Belt>)>()
+            .par_for_each(|(entity, mut belt)| {
+                let came = belt.moves() && belt.advance();
                 if belt.feeds.is_some() && belt.front().is_some() {
                     feeding.push(entity);
                 }

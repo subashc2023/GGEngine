@@ -1079,8 +1079,8 @@ mod tests {
     }
 
     /// A random change outside a log: spawns and despawns that free slots and leave references
-    /// dead, parents set, columns changed whole by a query, rows changed one by one, and rows
-    /// moved between tables.
+    /// dead, parents set, columns changed whole by a query, rows changed one by one or a few by a
+    /// query, and rows moved between tables.
     fn shake(world: &mut World, rng: &mut Rng) {
         let living: Vec<Entity> = world.entities(None).expect("every entity").collect();
         let pick = |rng: &mut Rng| living[rng.below(living.len())];
@@ -1129,6 +1129,15 @@ mod tests {
                     target,
                     ..everything()
                 });
+            }
+            7 => {
+                let every = 1 + rng.below(90);
+                let rows = world.query_mut::<crate::ecs::Mut<Transform>>().enumerate();
+                for (n, mut at) in rows {
+                    if n % every == 0 {
+                        at.translation.z += 1.0;
+                    }
+                }
             }
             _ => {}
         }

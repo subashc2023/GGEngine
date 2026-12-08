@@ -1144,6 +1144,9 @@ The world is a `World` of entities and their components, in safe Rust:
 - Each column marks when each of its rows last changed.
   - Only its table reaches a column, so nothing changes a row unmarked.
   - Drawing and a server's states cost what changed, not the world's size.
+  - A query's `&mut T` marks its column's every row at once, which suits a system that writes
+    every row. `Mut<T>` marks a row only as it's written, so a system that writes few rows costs
+    what it writes.
 - A child's `Parent` names its parent, and its `Transform` is relative to the parent's.
   - A despawn takes the descendants.
   - Only `World::set_parent` changes a `Parent`, which isn't `Writable`. So the hierarchy stays

@@ -4,7 +4,7 @@
 use gg_core::math::{DAffine3, DVec3};
 
 use super::search::{RUNS_MOST, STEPS, at_goal, unrun};
-use crate::ecs::Writable;
+use crate::ecs::{RowMut, Writable};
 use crate::{Component, Entity, Reflect, Transform};
 
 /// Steps of progress in a tile, along an edge: a walker's `speed` and `progress` count in them.
@@ -254,7 +254,9 @@ impl Walker {
     }
 
     /// Puts `transform`'s X and Y where it stands, under a grid placed by `placed`, if they differ.
-    pub(crate) fn place_in(&self, placed: &DAffine3, transform: &mut Transform) {
+    ///
+    /// A walker that stands writes nothing, so its row isn't marked changed.
+    pub(crate) fn place_in(&self, placed: &DAffine3, transform: &mut RowMut<'_, Transform>) {
         let [x, row] = self.place();
         let at = placed.transform_point3(DVec3::new(x, -row, 0.0));
         let to = DVec3::new(at.x, at.y, transform.translation.z);

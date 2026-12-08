@@ -18,6 +18,7 @@ use tracing::warn;
 use super::cells::shade_of;
 use super::{CHUNK, Rect, Sand, SandMotion, chance, index_of, materials_digest, mix, solid_of};
 use crate::World;
+use crate::ecs::Mut;
 
 /// Steps every [`Sand`] grid that isn't paused, once. It makes each grid that isn't made first.
 pub(crate) fn step(world: &mut World) {
@@ -30,9 +31,10 @@ pub(crate) fn step(world: &mut World) {
     }
     let _zone = gg_core::zone!();
     let mut stepping = (world.resource_mut::<Stepping>()).map_or_else(Stepping::default, mem::take);
-    for sand in world.query_mut::<&mut Sand>() {
+    // A paused grid isn't written, so its cells aren't hashed again.
+    for mut sand in world.query_mut::<Mut<Sand>>() {
         if !sand.paused {
-            stepping.step(sand);
+            stepping.step(&mut sand);
         }
     }
     match world.resource_mut::<Stepping>() {
