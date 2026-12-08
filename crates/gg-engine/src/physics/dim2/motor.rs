@@ -13,6 +13,7 @@ use rapier2d::parry::query::ShapeCastOptions;
 use rapier2d::prelude::{Collider, ColliderHandle, Pose, QueryFilter, Shape, Vector};
 
 use super::{CharacterController2D, Physics2D, one_way_up};
+use crate::player_input::WorldInputInternal;
 use crate::{Component, Entity, EntityId, Reflect, Tick, Transform, World};
 
 #[cfg(test)]

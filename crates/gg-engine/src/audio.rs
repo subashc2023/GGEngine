@@ -79,6 +79,7 @@ use kira::{
 };
 use tracing::{debug, warn};
 
+use crate::sealed::Sealed;
 use crate::{Entity, MAX_TIME_SCALE, World};
 
 use decode::Stream;
@@ -123,8 +124,9 @@ const RELOAD_FADE: Duration = Duration::from_millis(100);
 
 /// A sound loaded with [`Context::add_sound`], whole in memory.
 ///
-/// Ticks queue it with [`World::play_sound`], and layers play it with [`Context::play_sound`], many
-/// at once, each from its start. It's a handle of the context that loaded it.
+/// Ticks queue it with [`World::play_sound`](WorldAudio::play_sound), and layers play it with
+/// [`Context::play_sound`], many at once, each from its start. It's a handle of the context that
+/// loaded it.
 ///
 /// [`Context::add_sound`]: crate::Context::add_sound
 /// [`Context::play_sound`]: crate::Context::play_sound
@@ -145,7 +147,7 @@ pub struct Music(u32);
 /// A bus that what plays mixes through, heard at two volumes, each with its own fade.
 ///
 /// - The game's, an amplitude: layers set it ([`Context::set_volume`]) and ticks queue it
-///   ([`World::set_volume`]).
+///   ([`World::set_volume`](WorldAudio::set_volume)).
 /// - The player's, as loud as their slider looks: their settings set it
 ///   ([`Context::set_player_settings`]).
 ///
@@ -213,7 +215,8 @@ impl Default for Levels {
     }
 }
 
-/// How loud and how high one play of a sound is ([`World::play_sound_with`]).
+/// How loud and how high one play of a sound is
+/// ([`World::play_sound_with`](WorldAudio::play_sound_with)).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SoundOptions {
     /// An amplitude, like a bus's volume: 1 as the file holds it, 0.5 about -6 dB, 0 or less
@@ -337,9 +340,9 @@ fn position(world: &World, entity: Entity) -> Option<DVec3> {
 
 /// The sounds, music and volumes a world's ticks queued.
 ///
-/// Sounds and music are queued by handle ([`World::play_sound`]), or by the name a layer added
-/// them as, like scripts do. It's a resource, empty between ticks, so no snapshot holds one. No
-/// hash, recording or scene reads it.
+/// Sounds and music are queued by handle ([`World::play_sound`](WorldAudio::play_sound)), or by the
+/// name a layer added them as, like scripts do. It's a resource, empty between ticks, so no
+/// snapshot holds one. No hash, recording or scene reads it.
 #[derive(Clone, Default)]
 pub(crate) struct Queue {
     sounds: Vec<(Sound, Spot, SoundOptions)>,
@@ -408,7 +411,10 @@ impl Queue {
     }
 }
 
-impl World {
+/// What audio adds to [`World`]: sounds, music and volumes a tick queues to play once it has run.
+///
+/// It's implemented only for `World`. The [prelude](crate::prelude) brings it in scope.
+pub trait WorldAudio: Sealed {
     /// Queues `sound` to play from `place` once the tick has run, in a run that plays sound
     /// ([`Context::add_sound`](crate::Context::add_sound)).
     ///
@@ -416,9 +422,7 @@ impl World {
     /// each lockstep peer plays what its own ticks queue. Outside its ticks, a layer plays with
     /// [`Context::play_sound`](crate::Context::play_sound). Once the queue has held as many sounds,
     /// it allocates nothing.
-    pub fn play_sound(&mut self, sound: Sound, place: Place) {
-        self.play_sound_with(sound, place, SoundOptions::default());
-    }
+    fn play_sound(&mut self, sound: Sound, place: Place);
 
     /// Like [`play_sound`](Self::play_sound), at the volume and pitch `options` give.
     ///
@@ -427,13 +431,7 @@ impl World {
     /// # Panics
     ///
     /// - If `options`' volume isn't finite, or its pitch isn't a finite number above 0.
-    pub fn play_sound_with(&mut self, sound: Sound, place: Place, options: SoundOptions) {
-        if let Some(refused) = options.refused() {
-            panic!("{refused}");
-        }
-        let spot = Spot::new(place, self);
-        self.queue().sounds.push((sound, spot, options));
-    }
+    fn play_sound_with(&mut self, sound: Sound, place: Place, options: SoundOptions);
 
     /// Queues `music` to play once the tick has run, like a layer's
     /// [`Context::play_music`](crate::Context::play_music): looping in place of what plays, or
@@ -441,17 +439,7 @@ impl World {
     ///
     /// Like sounds, what plays never feeds the world. The tick's last call wins. Asking for what
     /// already plays changes nothing, so a tick can ask each time it runs.
-    pub fn play_music(&mut self, music: Option<Music>, fade: Duration) {
-        self.queue().music = Some((Asked::Handle(music), fade));
-    }
-
-    /// Queues the music a layer added as `name`, or silence for `None`, like
-    /// [`play_music`](Self::play_music), for scripts. A name no music has plays nothing, warning
-    /// `audio.no_music` once per name as the queue plays, for the first [`MOST_UNKNOWN`] such
-    /// names.
-    pub(crate) fn play_music_named(&mut self, name: Option<Arc<str>>, fade: Duration) {
-        self.queue().music = Some((Asked::Named(name), fade));
-    }
+    fn play_music(&mut self, music: Option<Music>, fade: Duration);
 
     /// Queues `bus`'s volume to fade to `volume` over `fade` once the tick has run, like a layer's
     /// [`Context::set_volume`](crate::Context::set_volume). The tick's last call for a bus wins.
@@ -459,45 +447,84 @@ impl World {
     /// # Panics
     ///
     /// - If `volume` isn't a finite number.
-    pub fn set_volume(&mut self, bus: Bus, volume: f32, fade: Duration) {
-        assert!(
-            volume.is_finite(),
-            "a bus's volume is {volume}, not a number"
-        );
-        self.queue().volumes[bus as usize] = Some((volume, fade));
-    }
-
-    /// Queues the sound a layer added as `name` ([`Context::add_sound`](crate::Context::add_sound))
-    /// to play from `place`, like [`play_sound`](Self::play_sound), for scripts.
-    ///
-    /// A name no sound has plays nothing. It warns `audio.no_sound` once per name as the queue
-    /// plays, for the first [`MOST_UNKNOWN`] such names. So the tick, which never reads what
-    /// plays, runs alike in runs with and without the sound.
-    pub(crate) fn play_named(&mut self, name: Arc<str>, place: Place, options: SoundOptions) {
-        let spot = Spot::new(place, self);
-        let queue = self.queue();
-        let bytes = QUEUED_BYTES.saturating_add(name.len() as u64);
-        queue.named_bytes = queue.named_bytes.saturating_add(bytes);
-        queue.named.push((name, spot, options));
-    }
-
-    /// Gives the world a queue if it has none.
-    fn queue(&mut self) -> &mut Queue {
-        if self.resource::<Queue>().is_none() {
-            self.insert_resource(Queue::default());
-        }
-        self.resource_mut::<Queue>().expect("inserted")
-    }
+    fn set_volume(&mut self, bus: Bus, volume: f32, fade: Duration);
 
     /// The sounds queued by handle and not yet played. It's for tests that call a game's ticks
     /// directly.
     #[doc(hidden)]
-    pub fn sounds_queued(&self) -> impl Iterator<Item = (Sound, Place)> + '_ {
+    fn sounds_queued(&self) -> impl Iterator<Item = (Sound, Place)> + '_;
+}
+
+impl WorldAudio for World {
+    fn play_sound(&mut self, sound: Sound, place: Place) {
+        self.play_sound_with(sound, place, SoundOptions::default());
+    }
+
+    fn play_sound_with(&mut self, sound: Sound, place: Place, options: SoundOptions) {
+        if let Some(refused) = options.refused() {
+            panic!("{refused}");
+        }
+        let spot = Spot::new(place, self);
+        queue(self).sounds.push((sound, spot, options));
+    }
+
+    fn play_music(&mut self, music: Option<Music>, fade: Duration) {
+        queue(self).music = Some((Asked::Handle(music), fade));
+    }
+
+    fn set_volume(&mut self, bus: Bus, volume: f32, fade: Duration) {
+        assert!(
+            volume.is_finite(),
+            "a bus's volume is {volume}, not a number"
+        );
+        queue(self).volumes[bus as usize] = Some((volume, fade));
+    }
+
+    fn sounds_queued(&self) -> impl Iterator<Item = (Sound, Place)> + '_ {
         let queued = self
             .resource::<Queue>()
             .map_or(&[][..], |queue| &queue.sounds);
         queued.iter().map(|&(sound, spot, _)| (sound, spot.place()))
     }
+}
+
+/// What scripts queue in [`World`] to play: sounds and music by the names layers added them as.
+pub(crate) trait WorldAudioInternal {
+    /// Queues the music a layer added as `name`, or silence for `None`, like
+    /// [`play_music`](WorldAudio::play_music), for scripts. A name no music has plays nothing,
+    /// warning `audio.no_music` once per name as the queue plays, for the first [`MOST_UNKNOWN`]
+    /// such names.
+    fn play_music_named(&mut self, name: Option<Arc<str>>, fade: Duration);
+
+    /// Queues the sound a layer added as `name` ([`Context::add_sound`](crate::Context::add_sound))
+    /// to play from `place`, like [`play_sound`](WorldAudio::play_sound), for scripts.
+    ///
+    /// A name no sound has plays nothing. It warns `audio.no_sound` once per name as the queue
+    /// plays, for the first [`MOST_UNKNOWN`] such names. So the tick, which never reads what
+    /// plays, runs alike in runs with and without the sound.
+    fn play_named(&mut self, name: Arc<str>, place: Place, options: SoundOptions);
+}
+
+impl WorldAudioInternal for World {
+    fn play_music_named(&mut self, name: Option<Arc<str>>, fade: Duration) {
+        queue(self).music = Some((Asked::Named(name), fade));
+    }
+
+    fn play_named(&mut self, name: Arc<str>, place: Place, options: SoundOptions) {
+        let spot = Spot::new(place, self);
+        let queue = queue(self);
+        let bytes = QUEUED_BYTES.saturating_add(name.len() as u64);
+        queue.named_bytes = queue.named_bytes.saturating_add(bytes);
+        queue.named.push((name, spot, options));
+    }
+}
+
+/// Gives `world` a queue if it has none.
+fn queue(world: &mut World) -> &mut Queue {
+    if world.resource::<Queue>().is_none() {
+        world.insert_resource(Queue::default());
+    }
+    world.resource_mut::<Queue>().expect("inserted")
 }
 
 type MusicHandle = StreamingSoundHandle<FromFileError>;

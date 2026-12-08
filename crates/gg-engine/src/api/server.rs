@@ -56,6 +56,7 @@ use tracing::{info, warn};
 
 use super::ViewMode;
 use super::json::{self, failure};
+use crate::cells::WorldCellsInternal;
 use crate::ecs::Operation;
 use crate::edits::{Done, Edit};
 use crate::layer::Stack;

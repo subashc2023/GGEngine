@@ -30,7 +30,8 @@ pub(crate) const DOOR: u8 = 2;
 /// - **Tiers.** Paths are found as [`step_colony`](crate::step_colony) says: over regions, each a
 ///   chunk's open or door tiles that touch, then over the tiles of the regions found.
 /// - **Rooms.** A room is open tiles that touch, bounded by blocked tiles and doors
-///   ([`World::room_at`]). One of more than `room_most` tiles is outdoors.
+///   ([`World::room_at`](crate::WorldColony::room_at)). One of more than `room_most` tiles is
+///   outdoors.
 /// - **Budgets.** A tick serves at most `searches` of its walkers' path searches, and lets at most
 ///   `picks` of its idle workers pick a job. The rest wait for later ticks, in the order they asked.
 /// - **What's kept.** Regions and rooms are the world's [`Colony`](crate::Colony), a resource whose

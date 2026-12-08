@@ -12,7 +12,7 @@ use std::marker::PhantomData;
 use gg_core::math::DVec2;
 
 use crate::ecs::{ComponentId, RUN, Table, Writable};
-use crate::{Component, Entity, EntityId, Parent, Reflect, Transform, World};
+use crate::{Component, Entity, EntityId, Parent, Reflect, Transform, World, WorldChunks};
 
 /// A piece of pipe: it holds fluid, and a pump or drain moves fluid in or out of its network.
 ///

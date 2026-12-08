@@ -691,7 +691,7 @@ pub(super) mod tests {
     use super::super::BoxCollider3D;
     use super::super::tests::{crate_at, floor, step, transform};
     use super::*;
-    use crate::BodyType;
+    use crate::{BodyType, WorldPhysics};
 
     /// A character with the default capsule, 2 units tall and 0.5 in radius, its middle at `at`.
     pub(in super::super) fn character(world: &mut World, at: Vec3) -> Entity {

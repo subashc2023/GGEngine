@@ -2,7 +2,7 @@
 //!
 //! - A navmesh is baked from the world's static 3D colliders ([`NavMeshVolume`]), or from a 2D
 //!   world's static 2D colliders and tile maps, in the XY plane ([`NavMeshVolume2D`]).
-//! - Paths are found over it ([`World::find_path`]).
+//! - Paths are found over it ([`World::find_path`](WorldNavigation::find_path)).
 //! - Agents walk the paths, steering round each other ([`NavAgent`]). Agents heading for the
 //!   same destination can share one flow field instead ([`NavAgent::flow`]).
 //!
@@ -40,6 +40,7 @@ use crate::draw::DrawnTransforms;
 use crate::ecs::ComponentId;
 use crate::ecs::mix64;
 use crate::model::{Model, ModelRoot, Surface};
+use crate::sealed::Sealed;
 use crate::{
     BodyType, BoxCollider2D, BoxCollider3D, CapsuleCollider3D, CircleCollider2D, Component, Entity,
     EntityId, MeshCollider3D, RigidBody2D, RigidBody3D, SphereCollider3D, TileMap, Transform,
@@ -1117,7 +1118,10 @@ impl HordeFlows {
     }
 }
 
-impl World {
+/// What navigation adds to [`World`]: paths over its navmesh.
+///
+/// It's implemented only for `World`. The [prelude](crate::prelude) brings it in scope.
+pub trait WorldNavigation: Sealed {
     /// The corners of the shortest path over the world's navmesh from `from` to `to`.
     ///
     /// The corners are points where the path turns, past `from`. The last is `to`. An end is on
@@ -1131,9 +1135,7 @@ impl World {
     /// changed, and a bake if the fingerprint did. It takes the world mutably for those.
     ///
     /// Gives nothing for a world without a volume, an end farther off the navmesh, or no path.
-    pub fn find_path(&mut self, from: Vec3, to: Vec3) -> Option<Vec<Vec3>> {
-        self.find_path_within(from, to, true, None).0
-    }
+    fn find_path(&mut self, from: Vec3, to: Vec3) -> Option<Vec<Vec3>>;
 
     /// [`find_path`](Self::find_path) for a script, which pays for its search: it brings the
     /// navmesh up to date only with `refresh`, else plans on the navmesh as it is, and stops a
@@ -1142,7 +1144,24 @@ impl World {
     /// Returns the corners and the search's steps, past `most` where it stopped: cells looked at
     /// for its ends, polygons closed, portals tried and gates passed. The same navmesh and ends
     /// take the same steps on every peer, whatever the searches before.
-    pub(crate) fn find_path_within(
+    ///
+    /// It's public for scripts, which sit above the simulation.
+    #[doc(hidden)]
+    fn find_path_within(
+        &mut self,
+        from: Vec3,
+        to: Vec3,
+        refresh: bool,
+        most: Option<u64>,
+    ) -> (Option<Vec<Vec3>>, u64);
+}
+
+impl WorldNavigation for World {
+    fn find_path(&mut self, from: Vec3, to: Vec3) -> Option<Vec<Vec3>> {
+        self.find_path_within(from, to, true, None).0
+    }
+
+    fn find_path_within(
         &mut self,
         from: Vec3,
         to: Vec3,

@@ -5,6 +5,7 @@ use tracing::{error, warn};
 use super::lockstep::Lockstep;
 use super::{AHEAD, REFUSED};
 use crate::World;
+use crate::cells::WorldCellsInternal;
 use crate::ecs::Budget;
 
 /// The most copies of the world a peer keeps for ticks not yet compared.
@@ -163,8 +164,8 @@ impl Lockstep {
     /// `tick` is where the hashes parted. The host's world loads within [`Budget::another_run`].
     /// Logs the first entity, component and field where ours differs ([`World::difference`],
     /// `net.desync_field`). If a cell's file differs from the host's
-    /// ([`World::cell_file_parted`]), names it (`net.cell_file`) and leaves the session to try
-    /// again later, like after a refusal.
+    /// ([`World::cell_file_parted`](WorldCellsInternal::cell_file_parted)), names it
+    /// (`net.cell_file`) and leaves the session to try again later, like after a refusal.
     pub(super) fn name_parting(&mut self, tick: u64, text: &str) {
         // None after a tick it kept no world after, such as one it didn't part at.
         let Some(ours) = self.worlds.remove(&tick) else {

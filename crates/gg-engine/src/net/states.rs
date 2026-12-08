@@ -46,7 +46,7 @@ use gg_core::{Error, Result};
 
 #[cfg(doc)]
 use super::MAX_WORLD;
-use crate::cells::{Cell, Seen};
+use crate::cells::{Cell, Seen, WorldCellsInternal};
 use crate::ecs::WorldHash;
 use crate::{Parent, World};
 
@@ -105,7 +105,8 @@ pub(super) struct Wanted {
     /// The server's number for the client, and its player.
     pub(super) client: u64,
     pub(super) player: u8,
-    /// The cells the client saw as its last state was written ([`World::seen_by`]).
+    /// The cells the client saw as its last state was written
+    /// ([`World::seen_by`](WorldCellsInternal::seen_by)).
     pub(super) had: BTreeSet<Cell>,
     /// The latest state the client has said it has, by tick, if the server still keeps it.
     pub(super) base: Option<(u64, Arc<Base>)>,
@@ -292,7 +293,7 @@ impl States {
 /// Writes the state of each of `wanted` from `world`, a copy of the server's world `source` says,
 /// within `limits`.
 ///
-/// - Each view of the world ([`World::seen_by`]) is hashed once.
+/// - Each view of the world ([`World::seen_by`](WorldCellsInternal::seen_by)) is hashed once.
 /// - A view's head, its resources, and the tables and children its clients' states need are
 ///   written once. The views are written one at a time, each dropped before the next, in the order
 ///   `wanted` first sees them.

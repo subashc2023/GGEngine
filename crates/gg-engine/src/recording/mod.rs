@@ -68,7 +68,7 @@ use tracing::{error, info, warn};
 
 use crate::args::Dump;
 use crate::assets::Counts;
-use crate::cells::Cell;
+use crate::cells::{Cell, WorldCellsInternal};
 use crate::ecs::{MAX_DEPTH, WorldHash};
 use crate::edits::Edit;
 use crate::layer::Commands;
@@ -1038,10 +1038,11 @@ mod tests {
     use crate::layer::Stack;
     use crate::main_loop::Stepper;
     use crate::main_loop::tests::{Turner, red};
+    use crate::player_input::WorldInputInternal;
     use crate::reflect::tests::Handle;
     use crate::{
         Actions, Binding, Change, Component, Event, Key, Layer, Reflect, Source, Sprite, Transform,
-        args, recording,
+        WorldInput, args, recording,
     };
 
     /// Spawns an entity turned by this angle.

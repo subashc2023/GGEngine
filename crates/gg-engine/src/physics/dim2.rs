@@ -143,8 +143,9 @@ pub struct BoxCollider2D {
     /// Fraction of impact speed it bounces back with: 0 none, 1 all.
     #[reflect(min = 0.0, max = 1.0)]
     pub restitution: f32,
-    /// Whether it's a sensor, like a trigger zone. A sensor finds overlaps ([`World::contacts`])
-    /// but pushes nothing, and nothing pushes it. Its density still weighs its body.
+    /// Whether it's a sensor, like a trigger zone. A sensor finds overlaps
+    /// ([`World::contacts`](crate::WorldPhysics::contacts)) but pushes nothing, and nothing pushes
+    /// it. Its density still weighs its body.
     #[reflect(default = false, hashed_when_set)]
     pub sensor: bool,
     /// The groups it's in, a bit for each of 32: all by default.
@@ -229,8 +230,9 @@ pub struct CircleCollider2D {
     /// Fraction of impact speed it bounces back with: 0 none, 1 all.
     #[reflect(min = 0.0, max = 1.0)]
     pub restitution: f32,
-    /// Whether it's a sensor, like a trigger zone. A sensor finds overlaps ([`World::contacts`])
-    /// but pushes nothing, and nothing pushes it. Its density still weighs its body.
+    /// Whether it's a sensor, like a trigger zone. A sensor finds overlaps
+    /// ([`World::contacts`](crate::WorldPhysics::contacts)) but pushes nothing, and nothing pushes
+    /// it. Its density still weighs its body.
     #[reflect(default = false, hashed_when_set)]
     pub sensor: bool,
     /// The groups it's in, a bit for each of 32: all by default.
@@ -1010,17 +1012,18 @@ impl Physics2D {
         self.stream_worlds(world);
     }
 
-    /// Only 2D's part of [`World::contacts`].
+    /// Only 2D's part of [`World::contacts`](crate::WorldPhysics::contacts).
     pub fn contacts(&self) -> impl Iterator<Item = Contact> + '_ {
         self.contacts.touching()
     }
 
-    /// Only 2D's part of [`World::contact_events`].
+    /// Only 2D's part of [`World::contact_events`](crate::WorldPhysics::contact_events).
     pub fn contact_events(&self) -> impl Iterator<Item = ContactEvent> + '_ {
         self.contacts.events()
     }
 
-    /// The entity of the lowest ID whose collider holds `point` ([`World::collider_at_2d`]).
+    /// The entity of the lowest ID whose collider holds `point`
+    /// ([`World::collider_at_2d`](crate::WorldPhysics::collider_at_2d)).
     ///
     /// It looks only at entities alive in `world`, and skips sensors and `exclude`'s colliders.
     fn collider_at(&self, world: &World, point: DVec2, exclude: Option<Entity>) -> Option<Entity> {
@@ -1095,18 +1098,13 @@ impl Physics2D {
     }
 }
 
-impl World {
-    /// The entity whose 2D collider holds `point`, in the XY plane 2D physics lies in.
-    ///
-    /// This is what's under a 2D game's cursor, where [`Context::ray`](crate::Context::ray) meets
-    /// z = 0 ([`Ray::meets_plane`](crate::Ray::meets_plane)).
-    ///
-    /// It skips sensors, `exclude`'s colliders and the colliders of entities gone. Of several
-    /// entities, it returns the one of the lowest ID. It returns nothing for a world that has never
-    /// stepped 2D physics. It sees the colliders as the last step left them, and none made since.
-    pub fn collider_at_2d(&self, point: DVec2, exclude: Option<Entity>) -> Option<Entity> {
-        (self.resource::<Physics2D>()?).collider_at(self, point, exclude)
-    }
+/// [`WorldPhysics::collider_at_2d`](super::WorldPhysics::collider_at_2d)'s body.
+pub(super) fn collider_at_2d(
+    world: &World,
+    point: DVec2,
+    exclude: Option<Entity>,
+) -> Option<Entity> {
+    (world.resource::<Physics2D>()?).collider_at(world, point, exclude)
 }
 
 #[cfg(feature = "dev")]
@@ -1546,6 +1544,7 @@ mod tests {
     use super::super::MADE_PHYSICS;
     use super::super::tests::edited;
     use super::*;
+    use crate::WorldPhysics;
     use crate::interpolation::Past;
     use crate::placed::Placements;
 

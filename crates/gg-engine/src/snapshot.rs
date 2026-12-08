@@ -87,7 +87,7 @@ use gg_core::{Error, Result};
 use tracing::{info, warn};
 
 use crate::assets::Asset;
-use crate::cells::Seen;
+use crate::cells::{Seen, WorldCellsInternal};
 use crate::ecs::{Budget, WorldHash};
 use crate::luau::ModText;
 use crate::recording::text::{Text, read_mod, read_named, read_quoted, read_strings};

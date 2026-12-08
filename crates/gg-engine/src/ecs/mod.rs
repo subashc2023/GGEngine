@@ -1014,7 +1014,8 @@ impl World {
         self.change_tick.advance();
     }
 
-    /// Counts a tick begun, as each tick takes its input ([`World::take_player_input`]).
+    /// Counts a tick begun, as each tick takes its input
+    /// ([`World::take_player_input`](crate::player_input::WorldInputInternal::take_player_input)).
     ///
     /// Each [`TRIMMED`] ticks, where the tables' rows' room passes [`TRIM_ROOM`] together, each
     /// table gives back room its rows left ([`Table::trim`](table::Table::trim)). So room a mod's

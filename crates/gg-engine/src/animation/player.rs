@@ -14,10 +14,10 @@ use crate::{AnimationStates, Component, Entity, ModelRoot, Reflect, Tick, Transf
 
 /// What a model's root plays on its parts: clips of its model, each at a weight.
 ///
-/// Plays that move the same part blend by [`weight`](Play::weight), so a walk and a run make a
-/// jog. They cross-fade as their weights ease ([`World::play`]). A part no play moves keeps its
-/// transform, as spawned or set by code. A part whose node has a skin's joints moves the skinned
-/// mesh's vertices with it. An entity without a [`ModelRoot`] plays nothing.
+/// Plays that move the same part blend by [`weight`](Play::weight), so a walk and a run make a jog.
+/// They cross-fade as their weights ease ([`World::play`](crate::WorldAnimation::play)). A part no
+/// play moves keeps its transform, as spawned or set by code. A part whose node has a skin's joints
+/// moves the skinned mesh's vertices with it. An entity without a [`ModelRoot`] plays nothing.
 #[derive(Clone, Debug, Default, PartialEq, Component)]
 pub struct AnimationPlayer(pub Vec<Play>);
 
@@ -351,68 +351,56 @@ fn blend(clips: &[Clip], plays: &[(u32, f32, f32)], part: u32, path: Path) -> Ve
     }
 }
 
-impl World {
-    /// Has `entity`, a model's root, play its model's `clip`, cross-fading over `fade` seconds.
-    ///
-    /// The cross-fade starts from what the entity's [`AnimationPlayer`] plays. Every other play
-    /// eases to weight 0 and leaves there. `clip` eases to 1 from where it is. If `clip` isn't
-    /// playing, it starts from its start at weight 0, looping. A fade of 0 cuts at once. Gives the
-    /// entity an animation player if it has none.
-    ///
-    /// # Errors
-    ///
-    /// - `animation.no_clip`, naming the model's clips: no [`ModelRoot`], or no such clip.
-    /// - `reflect.out_of_range`: `fade` is negative or NaN.
-    pub fn play(&mut self, entity: Entity, clip: &str, fade: f32) -> Result<()> {
-        if fade.is_nan() || fade < 0.0 {
-            return Err(Error::new(
-                "reflect.out_of_range",
-                format!("a fade of {fade} seconds, where a fade is 0 or more"),
-            ));
-        }
-        let model = self.get::<ModelRoot>(entity).map(|&ModelRoot(model)| model);
-        let clips = model.and_then(|model| self.assets().nodes(model));
-        let clips = clips.map(|nodes| Arc::clone(&nodes.clips));
-        if !clips
-            .as_ref()
-            .is_some_and(|clips| named(clips, clip).is_some())
-        {
-            let names: Vec<&str> = (clips.iter().flat_map(|clips| clips.iter()))
-                .map(|clip| clip.name.as_str())
-                .collect();
-            let id = self
-                .id(entity)
-                .map_or_else(|| "that's gone".to_owned(), |id| id.to_string());
-            // A clip a script names shows by its first bytes.
-            let clip = crate::reflect::shown(clip);
-            return Err(Error::new(
-                "animation.no_clip",
-                format!(
-                    "entity {id} has no clip {clip:?} to play: its model's clips are {names:?}"
-                ),
-            ));
-        }
-        if self.get::<AnimationPlayer>(entity).is_none() {
-            self.insert(entity, AnimationPlayer::default())?;
-        }
-        let player = self.get_mut::<AnimationPlayer>(entity).expect("given one");
-        for play in player.0.iter_mut().filter(|play| play.clip != clip) {
-            play.target = 0.0;
+/// [`WorldAnimation::play`](super::WorldAnimation::play)'s body.
+pub(super) fn play(world: &mut World, entity: Entity, clip: &str, fade: f32) -> Result<()> {
+    if fade.is_nan() || fade < 0.0 {
+        return Err(Error::new(
+            "reflect.out_of_range",
+            format!("a fade of {fade} seconds, where a fade is 0 or more"),
+        ));
+    }
+    let model = world
+        .get::<ModelRoot>(entity)
+        .map(|&ModelRoot(model)| model);
+    let clips = model.and_then(|model| world.assets().nodes(model));
+    let clips = clips.map(|nodes| Arc::clone(&nodes.clips));
+    if !clips
+        .as_ref()
+        .is_some_and(|clips| named(clips, clip).is_some())
+    {
+        let names: Vec<&str> = (clips.iter().flat_map(|clips| clips.iter()))
+            .map(|clip| clip.name.as_str())
+            .collect();
+        let id = world
+            .id(entity)
+            .map_or_else(|| "that's gone".to_owned(), |id| id.to_string());
+        // A clip a script names shows by its first bytes.
+        let clip = crate::reflect::shown(clip);
+        return Err(Error::new(
+            "animation.no_clip",
+            format!("entity {id} has no clip {clip:?} to play: its model's clips are {names:?}"),
+        ));
+    }
+    if world.get::<AnimationPlayer>(entity).is_none() {
+        world.insert(entity, AnimationPlayer::default())?;
+    }
+    let player = world.get_mut::<AnimationPlayer>(entity).expect("given one");
+    for play in player.0.iter_mut().filter(|play| play.clip != clip) {
+        play.target = 0.0;
+        play.fade = fade;
+    }
+    match player.0.iter_mut().find(|play| play.clip == clip) {
+        Some(play) => {
+            play.target = 1.0;
             play.fade = fade;
         }
-        match player.0.iter_mut().find(|play| play.clip == clip) {
-            Some(play) => {
-                play.target = 1.0;
-                play.fade = fade;
-            }
-            None => player.0.push(Play {
-                weight: if fade > 0.0 { 0.0 } else { 1.0 },
-                fade,
-                ..Play::new(clip)
-            }),
-        }
-        Ok(())
+        None => player.0.push(Play {
+            weight: if fade > 0.0 { 0.0 } else { 1.0 },
+            fade,
+            ..Play::new(clip)
+        }),
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -423,7 +411,7 @@ pub(crate) mod tests {
     use crate::animation::{Channel, Interpolation, step_animation};
     use crate::gltf::{Imported, Part};
     use crate::model::tests::added;
-    use crate::{Context, Model};
+    use crate::{Context, Model, WorldAnimation};
 
     /// A model of a root part and its child, with three clips.
     ///

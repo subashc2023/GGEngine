@@ -14,6 +14,7 @@ use super::Context;
 #[cfg(doc)]
 use super::{Layer, Stack};
 use crate::assets::{self, Asset};
+use crate::cells::WorldCellsInternal;
 #[cfg(doc)]
 use crate::edits::Authors;
 use crate::edits::{Done, Edit};

@@ -9,7 +9,9 @@ use crate::draw::DrawnTransforms;
 use crate::tile_map::{Lookup, Spot, Window, row_chars};
 use crate::tile_world::{ChunkKey, Made, SIDE, WorldsDrawn, chunk_corner, chunk_of, local_tile};
 use crate::transform::from_origin;
-use crate::{Component, Entity, EntityId, Reflect, Tile, TileMap, TileWorld, Transform};
+use crate::{
+    Component, Entity, EntityId, Reflect, Tile, TileMap, TileWorld, Transform, WorldClock,
+};
 
 #[cfg(test)]
 mod tests;

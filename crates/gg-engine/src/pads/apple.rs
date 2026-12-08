@@ -379,7 +379,7 @@ mod tests {
     use super::super::haptics::tests::{Did, Fake, next_did};
     use super::super::{Backends, Gamepads, Pads, SETTLE, dead_zone};
     use super::*;
-    use crate::{Context, Event, Key, Rumble};
+    use crate::{Context, Event, Key, Rumble, WorldRumble};
 
     const A: Pad = Pad(0);
 

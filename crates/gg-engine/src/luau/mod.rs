@@ -205,16 +205,21 @@ thread_local! {
 /// kind. A script gets each as a string, `path:line: [code] message`, which its VM's memory holds.
 ///
 /// `gg.quat`, the casts, `gg.find_path`, `gg.tween`, `gg.play` and `gg.set_param` work like
-/// [`World::cast_ray`], [`World::cast_shape`], [`World::find_path`], [`World::tween`],
-/// [`World::play`] and [`World::set_param`]. `gg.change_scene` asks like
+/// [`World::cast_ray`](crate::WorldPhysics::cast_ray),
+/// [`World::cast_shape`](crate::WorldPhysics::cast_shape),
+/// [`World::find_path`](crate::WorldNavigation::find_path),
+/// [`World::tween`](crate::WorldAnimation::tween), [`World::play`](crate::WorldAnimation::play) and
+/// [`World::set_param`](crate::WorldAnimation::set_param). `gg.change_scene` asks like
 /// [`World::change_scene`], and `gg.open_level`, `gg.restart_level`, `gg.leave_level`,
 /// `gg.roll_credits`, `gg.unlock_level` and `gg.set_unsaved` like the `World`'s of their names.
 /// `gg.set_time_scale` sets like [`World::set_time_scale`]. `gg.srgb` and `gg.hex` make linear
 /// colors like [`gg_core::math::srgb`] and [`gg_core::math::hex`]. `gg.each`, `gg.has` and
 /// `gg.find` find entities by component and by [`Name`](crate::Name), ordered by ID.
-/// `gg.play_sound` queues a sound by the name a layer added it as, like [`World::play_sound`]
-/// queues one by handle. `gg.play_music` and `gg.set_volume` queue like [`World::play_music`] and
-/// [`World::set_volume`], and `gg.rumble` like [`World::rumble`]. `gg.send`'s `after` waits like
+/// `gg.play_sound` queues a sound by the name a layer added it as, like
+/// [`World::play_sound`](crate::WorldAudio::play_sound) queues one by handle. `gg.play_music` and
+/// `gg.set_volume` queue like [`World::play_music`](crate::WorldAudio::play_music) and
+/// [`World::set_volume`](crate::WorldAudio::set_volume), and `gg.rumble` like
+/// [`World::rumble`](crate::WorldRumble::rumble). `gg.send`'s `after` waits like
 /// [`World::send_after`]. `gg.save` keeps a save in the world, which `gg.load` reads, and asks the
 /// run to write the saves; `gg.quit` asks the run to end. `gg.ui`'s sets queue what they set of the
 /// UIs a layer added, by name. They apply once the tick has run. `gg.ui.pressed`,

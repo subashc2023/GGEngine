@@ -63,6 +63,7 @@ pub(super) use joint::joint_lines;
 pub use joint::{Joint3D, JointKind3D};
 use joint::{Jointed, SavedJoint};
 pub use query::{CastShape, Hit3D, Ray};
+pub(super) use query::{cast_ray, cast_shape};
 
 /// A body 3D physics moves at each [`step_physics`](crate::step_physics).
 ///
@@ -132,8 +133,9 @@ pub struct BoxCollider3D {
     #[reflect(min = 0.0, max = 1.0)]
     pub restitution: f32,
     /// Whether it's a sensor, like a trigger zone. A sensor finds overlaps
-    /// ([`World::contacts`](crate::World::contacts)) but pushes nothing, and nothing pushes it.
-    /// Characters move through it, like casts pass through it. Its density still weighs its body.
+    /// ([`World::contacts`](crate::WorldPhysics::contacts)) but pushes nothing, and nothing pushes
+    /// it. Characters move through it, like casts pass through it. Its density still weighs its
+    /// body.
     #[reflect(default = false, hashed_when_set)]
     pub sensor: bool,
     /// The groups it's in, a bit for each of 32: all by default.
@@ -212,8 +214,9 @@ pub struct SphereCollider3D {
     #[reflect(min = 0.0, max = 1.0)]
     pub restitution: f32,
     /// Whether it's a sensor, like a trigger zone. A sensor finds overlaps
-    /// ([`World::contacts`](crate::World::contacts)) but pushes nothing, and nothing pushes it.
-    /// Characters move through it, like casts pass through it. Its density still weighs its body.
+    /// ([`World::contacts`](crate::WorldPhysics::contacts)) but pushes nothing, and nothing pushes
+    /// it. Characters move through it, like casts pass through it. Its density still weighs its
+    /// body.
     #[reflect(default = false, hashed_when_set)]
     pub sensor: bool,
     /// The groups it's in, a bit for each of 32: all by default.
@@ -296,8 +299,9 @@ pub struct CapsuleCollider3D {
     #[reflect(min = 0.0, max = 1.0)]
     pub restitution: f32,
     /// Whether it's a sensor, like a trigger zone. A sensor finds overlaps
-    /// ([`World::contacts`](crate::World::contacts)) but pushes nothing, and nothing pushes it.
-    /// Characters move through it, like casts pass through it. Its density still weighs its body.
+    /// ([`World::contacts`](crate::WorldPhysics::contacts)) but pushes nothing, and nothing pushes
+    /// it. Characters move through it, like casts pass through it. Its density still weighs its
+    /// body.
     #[reflect(default = false, hashed_when_set)]
     pub sensor: bool,
     /// The groups it's in, a bit for each of 32: all by default.
@@ -386,7 +390,8 @@ pub struct MeshCollider3D {
     #[reflect(min = 0.0, max = 1.0)]
     pub restitution: f32,
     /// Whether it's a sensor, like a trigger zone. A sensor finds overlaps
-    /// ([`World::contacts`](crate::World::contacts)) but pushes nothing, and nothing pushes it.
+    /// ([`World::contacts`](crate::WorldPhysics::contacts)) but pushes nothing, and nothing pushes
+    /// it.
     ///
     /// Characters move through it, like casts pass through it.
     #[reflect(default = false, hashed_when_set)]
@@ -1068,12 +1073,12 @@ impl Physics3D {
         }
     }
 
-    /// Only 3D's part of [`World::contacts`].
+    /// Only 3D's part of [`World::contacts`](crate::WorldPhysics::contacts).
     pub fn contacts(&self) -> impl Iterator<Item = Contact> + '_ {
         self.contacts.touching()
     }
 
-    /// Only 3D's part of [`World::contact_events`].
+    /// Only 3D's part of [`World::contact_events`](crate::WorldPhysics::contact_events).
     pub fn contact_events(&self) -> impl Iterator<Item = ContactEvent> + '_ {
         self.contacts.events()
     }
@@ -1517,6 +1522,7 @@ mod tests {
 
     use super::super::tests::edited;
     use super::*;
+    use crate::WorldPhysics;
     use crate::interpolation::Past;
     use crate::placed::Placements;
 

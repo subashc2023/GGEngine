@@ -1083,10 +1083,11 @@ mod tests {
     use gg_core::math::libm;
 
     use super::*;
-    use crate::Component;
     use crate::DataValue;
     use crate::dirs::tests::Scratch;
+    use crate::happenings::WorldHappenings;
     use crate::reflect::Value;
+    use crate::{Component, WorldSleep};
 
     /// What the mods' scripts reach: a count, and a mark only a whole-world write grant reaches.
     #[derive(Clone, Component)]

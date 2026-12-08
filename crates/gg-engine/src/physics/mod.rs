@@ -18,13 +18,14 @@ use std::f32::consts::TAU;
 use gg_core::Result;
 #[cfg(feature = "dev")]
 use gg_core::math::DVec3;
-use gg_core::math::{Mat4, Vec3, Vec4, libm};
+use gg_core::math::{DVec2, Mat4, Quat, Vec3, Vec4, libm};
 use gg_renderer::{Draws, Line, Shaders};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
 use crate::draw::DrawnTransforms;
 use crate::ecs::{Budget, Hooks};
+use crate::sealed::Sealed;
 use crate::{Component, Entity, Reflect, Transform, World};
 
 mod contacts;
@@ -40,6 +41,109 @@ pub use dim3::{
     BoxCollider3D, CapsuleCollider3D, CastShape, CharacterController3D, Hit3D, Joint3D,
     JointKind3D, MeshCollider3D, Physics3D, Ray, RigidBody3D, SphereCollider3D,
 };
+
+/// What physics adds to [`World`]: casts through its colliders, and the contacts its last step
+/// left.
+///
+/// It's implemented only for `World`. The [prelude](crate::prelude) brings it in scope.
+pub trait WorldPhysics: Sealed {
+    /// What `ray` hits first of the world's 3D colliders.
+    ///
+    /// It looks within `ray.max_distance`, skipping sensors, the colliders of `ray.exclude` and
+    /// those of entities gone. It finds nothing for a world that has never stepped 3D physics, a
+    /// zero direction, or a distance that isn't 0 or more. It sees the colliders as the last step
+    /// left them, none made since. A ray that starts inside a collider hits it there.
+    fn cast_ray(&self, ray: Ray) -> Option<Hit3D>;
+
+    /// Like [`cast_ray`](Self::cast_ray), but passes through the colliders `ray.origin` is inside,
+    /// such as a first-person camera inside its player's.
+    ///
+    /// It's public for the tool API, which sits above the simulation.
+    #[cfg(feature = "dev")]
+    #[doc(hidden)]
+    fn cast_ray_from_outside(&self, ray: Ray) -> Option<Hit3D>;
+
+    /// What `shape`, turned by `rotation` and swept along `ray`, hits first.
+    ///
+    /// It works like [`cast_ray`](Self::cast_ray). `point` is where the shape's surface first
+    /// touches the collider's, with the shape at `distance` along the way. A shape that starts
+    /// inside a collider hits it there.
+    fn cast_shape(&self, shape: CastShape, rotation: Quat, ray: Ray) -> Option<Hit3D>;
+
+    /// The entity whose 2D collider holds `point`, in the XY plane 2D physics lies in.
+    ///
+    /// This is what's under a 2D game's cursor, where [`Context::ray`](crate::Context::ray) meets
+    /// z = 0 ([`Ray::meets_plane`]).
+    ///
+    /// It skips sensors, `exclude`'s colliders and the colliders of entities gone. Of several
+    /// entities, it returns the one of the lowest ID. It returns nothing for a world that has never
+    /// stepped 2D physics. It sees the colliders as the last step left them, and none made since.
+    fn collider_at_2d(&self, point: DVec2, exclude: Option<Entity>) -> Option<Entity>;
+
+    /// The contacts the last step of physics left.
+    ///
+    /// Each is two entities whose colliders touch, or overlap where either is a sensor. 2D's
+    /// contacts come first, then 3D's, each sorted by entity IDs. Contacts are rapier's, between a
+    /// dynamic body and another. A sensor finds kinematic bodies and characters too. A sensor
+    /// finds static bodies only when it is a static body's sensor. A world that never stepped
+    /// physics has none.
+    fn contacts(&self) -> impl Iterator<Item = Contact> + '_;
+
+    /// The contacts that started and stopped at the last step of physics.
+    ///
+    /// They are ordered like [`contacts`](Self::contacts). They are for a system after
+    /// [`step_physics`] or a script at the next tick. A restored world, for example by rollback,
+    /// has the events of the step its snapshot was taken after. A changed collider is made again,
+    /// but its contacts go on.
+    fn contact_events(&self) -> impl Iterator<Item = ContactEvent> + '_;
+
+    /// The [`contacts`](Self::contacts) of `entity`, in their order.
+    ///
+    /// It finds them by binary search, without a look at every contact. So a system or script
+    /// asking for each of many entities costs each entity's contacts, not the world's.
+    fn contacts_of(&self, entity: Entity) -> impl Iterator<Item = Contact> + '_;
+
+    /// The [`contact_events`](Self::contact_events) of `entity`, in their order, found like
+    /// [`contacts_of`](Self::contacts_of) finds its contacts.
+    ///
+    /// An entity gone since the step is in the events of its contacts stopping.
+    fn contact_events_of(&self, entity: Entity) -> impl Iterator<Item = ContactEvent> + '_;
+}
+
+impl WorldPhysics for World {
+    fn cast_ray(&self, ray: Ray) -> Option<Hit3D> {
+        dim3::cast_ray(self, ray, false)
+    }
+
+    #[cfg(feature = "dev")]
+    fn cast_ray_from_outside(&self, ray: Ray) -> Option<Hit3D> {
+        dim3::cast_ray(self, ray, true)
+    }
+
+    fn cast_shape(&self, shape: CastShape, rotation: Quat, ray: Ray) -> Option<Hit3D> {
+        dim3::cast_shape(self, shape, rotation, ray)
+    }
+
+    fn collider_at_2d(&self, point: DVec2, exclude: Option<Entity>) -> Option<Entity> {
+        dim2::collider_at_2d(self, point, exclude)
+    }
+
+    fn contacts(&self) -> impl Iterator<Item = Contact> + '_ {
+        contacts::contacts(self)
+    }
+
+    fn contact_events(&self) -> impl Iterator<Item = ContactEvent> + '_ {
+        contacts::contact_events(self)
+    }
+
+    fn contacts_of(&self, entity: Entity) -> impl Iterator<Item = Contact> + '_ {
+        contacts::contacts_of(self, entity)
+    }
+
+    fn contact_events_of(&self, entity: Entity) -> impl Iterator<Item = ContactEvent> + '_ {
+        contacts::contact_events_of(self, entity)
+    }
+}
 
 /// How a [`RigidBody2D`] or a [`RigidBody3D`] moves.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
@@ -652,8 +756,8 @@ pub(crate) fn draw_colliders(
 /// The entities `entity` touches, alive and each once by ID. The tool API's `entity` answers them.
 ///
 /// - Each comes with whether the touch is a sensor's.
-/// - They are its [contacts](World::contacts), then what a character hit as it moved, or what hit
-///   it. rapier's contacts leave those hits out.
+/// - They are its [contacts](WorldPhysics::contacts), then what a character hit as it moved, or
+///   what hit it. rapier's contacts leave those hits out.
 /// - They are as the last step of physics left them, except for bodies whose transforms or
 ///   colliders were set since, as by a teleport or a resize. Those are tested where they are now,
 ///   with colliders made afresh from their components where those or their scales changed.

@@ -20,6 +20,7 @@ use tracing::warn;
 use crate::ecs::Saved;
 use crate::ecs::{Parsed, text_digest};
 use crate::package::{self, Files};
+use crate::sealed::Sealed;
 use crate::snapshot::MOST_SCENE;
 use crate::{Component, Entity, EntityId, Owner, Transform, World};
 
@@ -359,8 +360,8 @@ impl Saved for CellState {
     }
 }
 
-/// What a server's client sees ([`World::seen_by`]), held by its states ([`World::save_seen`],
-/// [`World::hash_seen`]).
+/// What a server's client sees ([`World::seen_by`](WorldCellsInternal::seen_by)), held by its
+/// states ([`World::save_seen`], [`World::hash_seen`]).
 ///
 /// - By slot, whether the entity is hidden. A hidden entity is a streamed root of an unseen cell,
 ///   or is under one. So no shown entity has a hidden child, and none lies past the end.
@@ -410,8 +411,9 @@ pub(crate) fn came_as(world: &World, file: &str) -> Option<u64> {
     Some(text_digest(&saved))
 }
 
-/// What the cells' step does as a tick ends ([`World::plan_cells`]). Kept between ticks so a quiet
-/// tick allocates nothing once it has grown. Cells are in order.
+/// What the cells' step does as a tick ends
+/// ([`World::plan_cells`](WorldCellsInternal::plan_cells)). Kept between ticks so a quiet tick
+/// allocates nothing once it has grown. Cells are in order.
 #[derive(Default)]
 pub(crate) struct Plan {
     pub(crate) leaving: Vec<Cell>,
@@ -431,7 +433,7 @@ pub(crate) struct Plan {
     pub(crate) ahead: Vec<(f64, Cell)>,
     /// `ahead`'s cells, in order, to search.
     pub(crate) nearby: Vec<Cell>,
-    /// Scratch for [`World::plan_cells`].
+    /// Scratch for [`World::plan_cells`](WorldCellsInternal::plan_cells).
     ///
     /// - Streaming sources (position, radius).
     /// - Streamed roots with cell and ID.
@@ -455,54 +457,49 @@ impl Plan {
     }
 }
 
-impl World {
+/// What worlds of cells add to [`World`]: the cells in, and the cell a point is in.
+///
+/// It's implemented only for `World`. The [prelude](crate::prelude) brings it in scope.
+pub trait WorldCells: Sealed {
     /// The cells in, in order; none without [`Cells`].
-    pub fn cells_in(&self) -> impl Iterator<Item = Cell> + '_ {
+    fn cells_in(&self) -> impl Iterator<Item = Cell> + '_;
+
+    /// The cell `point` is in, under the world's [`Cells`]. `None` without one, or if its size
+    /// isn't finite and positive.
+    fn cell_at(&self, point: DVec3) -> Option<Cell>;
+}
+
+impl WorldCells for World {
+    fn cells_in(&self) -> impl Iterator<Item = Cell> + '_ {
         let state = self.resource::<CellState>();
         state
             .into_iter()
             .flat_map(|state| state.cells_in.iter().copied())
     }
 
-    /// The cell `point` is in, under the world's [`Cells`]. `None` without one, or if its size
-    /// isn't finite and positive.
-    pub fn cell_at(&self, point: DVec3) -> Option<Cell> {
+    fn cell_at(&self, point: DVec3) -> Option<Cell> {
         let (_, cells, _) = self.world_cells()?;
         let size = cells.size;
         (size.is_finite() && size > 0.0).then(|| Cell::at(point, size))
     }
+}
 
+/// The engine's own part of cells in [`World`]: planning the cells' step, bringing cells in and
+/// out, and what their files hold.
+pub(crate) trait WorldCellsInternal {
     /// Cells in, and cells out that keep something, for the tool API's `status`. `None` if no cell
     /// ever came in.
     #[cfg(feature = "dev")]
-    pub(crate) fn cell_counts(&self) -> Option<(usize, usize)> {
-        let state = self.resource::<CellState>()?;
-        Some((state.cells_in.len(), state.kept.len()))
-    }
+    fn cell_counts(&self) -> Option<(usize, usize)>;
 
     /// The world's [`Cells`] (the lowest ID's), that ID, and how many entities have one.
-    pub(crate) fn world_cells(&self) -> Option<(EntityId, &Cells, usize)> {
-        let mut lowest: Option<(EntityId, &Cells)> = None;
-        let mut count = 0;
-        for (entity, cells) in self.query::<(Entity, &Cells)>() {
-            let id = self.id(entity).expect("a query's entities are alive");
-            count += 1;
-            if lowest.is_none_or(|(low, _)| id < low) {
-                lowest = Some((id, cells));
-            }
-        }
-        lowest.map(|(id, cells)| (id, cells, count))
-    }
+    fn world_cells(&self) -> Option<(EntityId, &Cells, usize)>;
 
     /// Empties what the world holds of its cells, like a scene change empties its entities.
     ///
     /// The resource stays, because a client keeps a resource its server's state lacks. So the
     /// client's copy empties too.
-    pub(crate) fn empty_cells(&mut self) {
-        if let Some(state) = self.resource_mut::<CellState>() {
-            *state = CellState::default();
-        }
-    }
+    fn empty_cells(&mut self);
 
     /// Fills `plan` with what the cells' step does as this tick ends, for cells of side `size`.
     ///
@@ -519,7 +516,153 @@ impl World {
     ///
     /// `extra` (position, radius) is a streaming source too: a development build's viewport
     /// viewpoint while the run is stopped (`Context::stream_stopped`).
-    pub(crate) fn plan_cells(
+    fn plan_cells(
+        &self,
+        size: f32,
+        listed: &[Cell],
+        made: Option<(Cell, Cell)>,
+        extra: Option<([f64; 3], f64)>,
+        plan: &mut Plan,
+    );
+
+    /// Fills `roots` with the streamed roots, each with its cell and ID, ordered by cell, then ID.
+    /// A root's cell is found by its [`Transform`], or is the origin's without one.
+    fn streamed_roots(&self, size: f32, roots: &mut Vec<(Cell, EntityId, Entity)>);
+
+    /// What player `player`'s client sees, as a server's states send it.
+    ///
+    /// `had` are the cells it saw. It sees:
+    ///
+    /// - Each cell in that's within the radius of a [`StreamingSource`] of its own, and each cell
+    ///   in it saw within the radius plus half a cell. A streaming source is its own when its or an
+    ///   ancestor's [`Owner`] names the player.
+    /// - Every entity except the streamed roots of unseen cells and what's under them. A root that
+    ///   is or holds a streaming source of its own stays seen.
+    ///
+    /// A streaming source no player owns is no client's. Without [`Cells`], or with a size that
+    /// isn't finite and positive, nothing is hidden and no cell is seen.
+    fn seen_by(&self, player: u8, had: &BTreeSet<Cell>) -> Seen;
+
+    /// Takes `roots`, streamed roots of `cell`, out of the world with everything under them.
+    ///
+    /// They go into the cell's keep as a scene text after its others. If `leaving`, they go with
+    /// the cell going out; else they go at once into a cell out. A cell going out whose roots save
+    /// as they came ([`came_as`]) keeps nothing. Its file is then no longer noted as come in, so it
+    /// returns from its source. Returns how many roots went.
+    ///
+    /// Fails like [`save_scene`](World::save_scene), taking none out. For example, a root may refer
+    /// to an entity that doesn't go with it.
+    fn keep_cell(&mut self, cell: Cell, roots: &[Entity], leaving: bool) -> Result<usize>;
+
+    /// Takes `cell` out while the run is stopped
+    /// ([`Context::stream_stopped`](crate::Context::stream_stopped)).
+    ///
+    /// `roots`, its streamed roots, go with everything under them, keeping nothing. Its file is no
+    /// longer noted as come in, so the cell comes in from its file again.
+    #[cfg(feature = "dev")]
+    fn forget_cell(&mut self, cell: Cell, roots: &[Entity]);
+
+    /// Notes that `cell`'s file, of digest `digest`, now holds the cell as the world does, so the
+    /// cell doesn't come in from it. Also forgets what its roots came as.
+    #[cfg(feature = "dev")]
+    fn note_filed(&mut self, cell: Cell, digest: u64);
+
+    /// Forgets what `cell`'s roots came as ([`came_as`]) when their source text changes. The cell
+    /// then keeps what it holds as it goes out, because returning from the old text would lose an
+    /// edit.
+    fn forget_came_as(&mut self, cell: Cell);
+
+    /// The cell whose file has path `author` from the asset root, under the world's [`Cells`].
+    fn cell_of_file(&self, author: &str) -> Option<Cell>;
+
+    /// Like [`cell_of_file`](Self::cell_of_file), but only if the cell is in and its file has come
+    /// in, so a save of the file applies.
+    #[cfg(feature = "dev")]
+    fn filed_cell_in(&self, author: &str) -> Option<Cell>;
+
+    /// What a cell's file should be written as, if that differs from `file`.
+    ///
+    /// The text comes from `roots`: the cell's streamed roots, with everything under them. `file`
+    /// is the file's text as last applied, `None` if it hasn't come in. Returns nothing for a
+    /// rootless cell whose file hasn't come in. Texts are compared and written
+    /// [canonical](Self::cell_canonical). A `file` that no longer loads differs.
+    ///
+    /// Fails like [`save_scene`](World::save_scene) for `roots`.
+    #[cfg(feature = "dev")]
+    fn cell_written(&self, file: Option<&str>, roots: &[Entity]) -> Result<Option<String>>;
+
+    /// Scene `text` as a cell's file holds it: [canonical](World::scene_canonical), with roots
+    /// lacking the [`Streamed`] a cell's load gives them.
+    ///
+    /// Fails like `scene_canonical`.
+    #[cfg(feature = "dev")]
+    fn cell_canonical(&self, text: &str) -> Result<String>;
+
+    /// Scene `text` canonical with its roots given [`Streamed`], as a cell brings them in. It's
+    /// used to compare a cell file's save with the cell in.
+    ///
+    /// Fails like [`scene_canonical`](World::scene_canonical).
+    #[cfg(feature = "dev")]
+    fn streamed_text(&self, text: &str) -> Result<String>;
+
+    /// Notes that `cells` come in as the next tick starts ([`enter_cell`](Self::enter_cell)).
+    fn note_coming(&mut self, cells: &[Cell]);
+
+    /// Takes the cells coming in, in order. They're no longer noted.
+    fn take_coming(&mut self) -> BTreeSet<Cell>;
+
+    /// Brings `cell` in with `entering`'s texts in turn, each root given [`Streamed`].
+    ///
+    /// It notes the file's digest and what the roots came as, if given. Returns how many roots
+    /// came. All or none: if a text is refused, the cell stays as it was.
+    ///
+    /// Fails like [`commit_scene`](World::commit_scene), such as for an ID a live entity has
+    /// (`ecs.id_taken`).
+    fn enter_cell(&mut self, cell: Cell, entering: Entering) -> Result<usize>;
+
+    /// Notes that `cell`'s load was refused, so it doesn't retry while a streaming source stays
+    /// near.
+    fn refuse_cell(&mut self, cell: Cell);
+
+    /// Forgets that `cells` were refused, so they retry as a streaming source comes near.
+    fn forget_refused(&mut self, cells: &[Cell]);
+
+    /// `cell`'s file's path from the asset root, under the world's [`Cells`]. Without one, the
+    /// folder is `?`.
+    fn cell_file(&self, cell: Cell) -> String;
+
+    /// The first cell, in order, that both worlds brought in from files of different digests.
+    /// Returns its [path](Self::cell_file), and the digests of this world's file and `other`'s.
+    fn cell_file_parted(&self, other: &World) -> Option<(String, u64, u64)>;
+}
+
+impl WorldCellsInternal for World {
+    #[cfg(feature = "dev")]
+    fn cell_counts(&self) -> Option<(usize, usize)> {
+        let state = self.resource::<CellState>()?;
+        Some((state.cells_in.len(), state.kept.len()))
+    }
+
+    fn world_cells(&self) -> Option<(EntityId, &Cells, usize)> {
+        let mut lowest: Option<(EntityId, &Cells)> = None;
+        let mut count = 0;
+        for (entity, cells) in self.query::<(Entity, &Cells)>() {
+            let id = self.id(entity).expect("a query's entities are alive");
+            count += 1;
+            if lowest.is_none_or(|(low, _)| id < low) {
+                lowest = Some((id, cells));
+            }
+        }
+        lowest.map(|(id, cells)| (id, cells, count))
+    }
+
+    fn empty_cells(&mut self) {
+        if let Some(state) = self.resource_mut::<CellState>() {
+            *state = CellState::default();
+        }
+    }
+
+    fn plan_cells(
         &self,
         size: f32,
         listed: &[Cell],
@@ -649,7 +792,7 @@ impl World {
             let staying = !going && state.cells_in.contains(&cell);
             if staying
                 || entering.binary_search(&cell).is_ok()
-                || self.holds_streaming_source(root, walk)
+                || holds_streaming_source(self, root, walk)
             {
                 continue;
             }
@@ -660,9 +803,7 @@ impl World {
         }
     }
 
-    /// Fills `roots` with the streamed roots, each with its cell and ID, ordered by cell, then ID.
-    /// A root's cell is found by its [`Transform`], or is the origin's without one.
-    pub(crate) fn streamed_roots(&self, size: f32, roots: &mut Vec<(Cell, EntityId, Entity)>) {
+    fn streamed_roots(&self, size: f32, roots: &mut Vec<(Cell, EntityId, Entity)>) {
         roots.clear();
         for (entity, _) in self.query::<(Entity, &Streamed)>() {
             if self.parent(entity).expect("alive").is_some() {
@@ -677,19 +818,7 @@ impl World {
         roots.sort_unstable_by_key(|&(cell, id, _)| (cell, id));
     }
 
-    /// What player `player`'s client sees, as a server's states send it.
-    ///
-    /// `had` are the cells it saw. It sees:
-    ///
-    /// - Each cell in that's within the radius of a [`StreamingSource`] of its own, and each cell
-    ///   in it saw within the radius plus half a cell. A streaming source is its own when its or an
-    ///   ancestor's [`Owner`] names the player.
-    /// - Every entity except the streamed roots of unseen cells and what's under them. A root that
-    ///   is or holds a streaming source of its own stays seen.
-    ///
-    /// A streaming source no player owns is no client's. Without [`Cells`], or with a size that
-    /// isn't finite and positive, nothing is hidden and no cell is seen.
-    pub(crate) fn seen_by(&self, player: u8, had: &BTreeSet<Cell>) -> Seen {
+    fn seen_by(&self, player: u8, had: &BTreeSet<Cell>) -> Seen {
         let _zone = gg_core::zone!();
         let mut seen = Seen::default();
         let size = self.world_cells().map(|(_, cells, _)| cells.size);
@@ -750,33 +879,7 @@ impl World {
         seen
     }
 
-    fn holds_streaming_source(&self, root: Entity, walk: &mut Vec<Entity>) -> bool {
-        walk.clear();
-        walk.push(root);
-        while let Some(entity) = walk.pop() {
-            if self.get::<StreamingSource>(entity).is_some() {
-                return true;
-            }
-            walk.extend(self.children(entity).expect("alive"));
-        }
-        false
-    }
-
-    /// Takes `roots`, streamed roots of `cell`, out of the world with everything under them.
-    ///
-    /// They go into the cell's keep as a scene text after its others. If `leaving`, they go with
-    /// the cell going out; else they go at once into a cell out. A cell going out whose roots save
-    /// as they came ([`came_as`]) keeps nothing. Its file is then no longer noted as come in, so it
-    /// returns from its source. Returns how many roots went.
-    ///
-    /// Fails like [`save_scene`](Self::save_scene), taking none out. For example, a root may refer
-    /// to an entity that doesn't go with it.
-    pub(crate) fn keep_cell(
-        &mut self,
-        cell: Cell,
-        roots: &[Entity],
-        leaving: bool,
-    ) -> Result<usize> {
+    fn keep_cell(&mut self, cell: Cell, roots: &[Entity], leaving: bool) -> Result<usize> {
         let state = self.resource::<CellState>();
         let came_as = state.and_then(|state| state.came_as.get(&cell).copied());
         let came_as = came_as.filter(|_| leaving);
@@ -804,7 +907,7 @@ impl World {
         for &root in roots {
             self.despawn(root).expect("a streamed root is alive");
         }
-        let state = self.cell_state_mut();
+        let state = cell_state_mut(self);
         if leaving {
             state.cells_in.remove(&cell);
             state.came_as.remove(&cell);
@@ -822,41 +925,30 @@ impl World {
         Ok(roots.len())
     }
 
-    /// Takes `cell` out while the run is stopped
-    /// ([`Context::stream_stopped`](crate::Context::stream_stopped)).
-    ///
-    /// `roots`, its streamed roots, go with everything under them, keeping nothing. Its file is no
-    /// longer noted as come in, so the cell comes in from its file again.
     #[cfg(feature = "dev")]
-    pub(crate) fn forget_cell(&mut self, cell: Cell, roots: &[Entity]) {
+    fn forget_cell(&mut self, cell: Cell, roots: &[Entity]) {
         for &root in roots {
             self.despawn(root).expect("a streamed root is alive");
         }
-        let state = self.cell_state_mut();
+        let state = cell_state_mut(self);
         state.cells_in.remove(&cell);
         state.files.remove(&cell);
         state.came_as.remove(&cell);
     }
 
-    /// Notes that `cell`'s file, of digest `digest`, now holds the cell as the world does, so the
-    /// cell doesn't come in from it. Also forgets what its roots came as.
     #[cfg(feature = "dev")]
-    pub(crate) fn note_filed(&mut self, cell: Cell, digest: u64) {
-        self.cell_state_mut().files.insert(cell, digest);
+    fn note_filed(&mut self, cell: Cell, digest: u64) {
+        cell_state_mut(self).files.insert(cell, digest);
         self.forget_came_as(cell);
     }
 
-    /// Forgets what `cell`'s roots came as ([`came_as`]) when their source text changes. The cell
-    /// then keeps what it holds as it goes out, because returning from the old text would lose an
-    /// edit.
-    pub(crate) fn forget_came_as(&mut self, cell: Cell) {
+    fn forget_came_as(&mut self, cell: Cell) {
         if let Some(state) = self.resource_mut::<CellState>() {
             state.came_as.remove(&cell);
         }
     }
 
-    /// The cell whose file has path `author` from the asset root, under the world's [`Cells`].
-    pub(crate) fn cell_of_file(&self, author: &str) -> Option<Cell> {
+    fn cell_of_file(&self, author: &str) -> Option<Cell> {
         let (_, cells, _) = self.world_cells()?;
         let name = author
             .strip_prefix(cells.folder.as_str())?
@@ -864,29 +956,15 @@ impl World {
         Cell::of_file(name)
     }
 
-    /// Like [`cell_of_file`](Self::cell_of_file), but only if the cell is in and its file has come
-    /// in, so a save of the file applies.
     #[cfg(feature = "dev")]
-    pub(crate) fn filed_cell_in(&self, author: &str) -> Option<Cell> {
+    fn filed_cell_in(&self, author: &str) -> Option<Cell> {
         let cell = self.cell_of_file(author)?;
         let state = self.resource::<CellState>()?;
         (state.cells_in.contains(&cell) && state.files.contains_key(&cell)).then_some(cell)
     }
 
-    /// What a cell's file should be written as, if that differs from `file`.
-    ///
-    /// The text comes from `roots`: the cell's streamed roots, with everything under them. `file`
-    /// is the file's text as last applied, `None` if it hasn't come in. Returns nothing for a
-    /// rootless cell whose file hasn't come in. Texts are compared and written
-    /// [canonical](Self::cell_canonical). A `file` that no longer loads differs.
-    ///
-    /// Fails like [`save_scene`](Self::save_scene) for `roots`.
     #[cfg(feature = "dev")]
-    pub(crate) fn cell_written(
-        &self,
-        file: Option<&str>,
-        roots: &[Entity],
-    ) -> Result<Option<String>> {
+    fn cell_written(&self, file: Option<&str>, roots: &[Entity]) -> Result<Option<String>> {
         if roots.is_empty() && file.is_none() {
             return Ok(None);
         }
@@ -895,12 +973,8 @@ impl World {
         Ok((!matches!(was, Some(Ok(was)) if was == now)).then_some(now))
     }
 
-    /// Scene `text` as a cell's file holds it: [canonical](Self::scene_canonical), with roots
-    /// lacking the [`Streamed`] a cell's load gives them.
-    ///
-    /// Fails like `scene_canonical`.
     #[cfg(feature = "dev")]
-    pub(crate) fn cell_canonical(&self, text: &str) -> Result<String> {
+    fn cell_canonical(&self, text: &str) -> Result<String> {
         let mut loaded = self.scratch();
         let roots = loaded.load_scene(text)?;
         for &root in &roots {
@@ -909,12 +983,8 @@ impl World {
         loaded.save_scene(&roots)
     }
 
-    /// Scene `text` canonical with its roots given [`Streamed`], as a cell brings them in. It's
-    /// used to compare a cell file's save with the cell in.
-    ///
-    /// Fails like [`scene_canonical`](Self::scene_canonical).
     #[cfg(feature = "dev")]
-    pub(crate) fn streamed_text(&self, text: &str) -> Result<String> {
+    fn streamed_text(&self, text: &str) -> Result<String> {
         let mut loaded = self.scratch();
         let roots = loaded.load_scene(text)?;
         for &root in &roots {
@@ -923,25 +993,16 @@ impl World {
         loaded.save_scene(&roots)
     }
 
-    /// Notes that `cells` come in as the next tick starts ([`enter_cell`](Self::enter_cell)).
-    pub(crate) fn note_coming(&mut self, cells: &[Cell]) {
-        self.cell_state_mut().coming.extend(cells);
+    fn note_coming(&mut self, cells: &[Cell]) {
+        cell_state_mut(self).coming.extend(cells);
     }
 
-    /// Takes the cells coming in, in order. They're no longer noted.
-    pub(crate) fn take_coming(&mut self) -> BTreeSet<Cell> {
+    fn take_coming(&mut self) -> BTreeSet<Cell> {
         let state = self.resource_mut::<CellState>();
         state.map_or_else(BTreeSet::new, |state| mem::take(&mut state.coming))
     }
 
-    /// Brings `cell` in with `entering`'s texts in turn, each root given [`Streamed`].
-    ///
-    /// It notes the file's digest and what the roots came as, if given. Returns how many roots
-    /// came. All or none: if a text is refused, the cell stays as it was.
-    ///
-    /// Fails like [`commit_scene`](Self::commit_scene), such as for an ID a live entity has
-    /// (`ecs.id_taken`).
-    pub(crate) fn enter_cell(&mut self, cell: Cell, entering: Entering) -> Result<usize> {
+    fn enter_cell(&mut self, cell: Cell, entering: Entering) -> Result<usize> {
         let Entering {
             file,
             kept,
@@ -963,7 +1024,7 @@ impl World {
         for &root in &roots {
             self.insert(root, Streamed).expect("loaded");
         }
-        let state = self.cell_state_mut();
+        let state = cell_state_mut(self);
         state.kept.remove(&cell);
         state.cells_in.insert(cell);
         if let Some(digest) = digest {
@@ -975,32 +1036,25 @@ impl World {
         Ok(roots.len())
     }
 
-    /// Notes that `cell`'s load was refused, so it doesn't retry while a streaming source stays
-    /// near.
-    pub(crate) fn refuse_cell(&mut self, cell: Cell) {
-        self.cell_state_mut().refused.insert(cell);
+    fn refuse_cell(&mut self, cell: Cell) {
+        cell_state_mut(self).refused.insert(cell);
     }
 
-    /// Forgets that `cells` were refused, so they retry as a streaming source comes near.
-    pub(crate) fn forget_refused(&mut self, cells: &[Cell]) {
-        let state = self.cell_state_mut();
+    fn forget_refused(&mut self, cells: &[Cell]) {
+        let state = cell_state_mut(self);
         for cell in cells {
             state.refused.remove(cell);
         }
     }
 
-    /// `cell`'s file's path from the asset root, under the world's [`Cells`]. Without one, the
-    /// folder is `?`.
-    pub(crate) fn cell_file(&self, cell: Cell) -> String {
+    fn cell_file(&self, cell: Cell) -> String {
         let folder = self
             .world_cells()
             .map(|(_, cells, _)| cells.folder.as_str());
         format!("{}/{cell}.ron", folder.unwrap_or("?"))
     }
 
-    /// The first cell, in order, that both worlds brought in from files of different digests.
-    /// Returns its [path](Self::cell_file), and the digests of this world's file and `other`'s.
-    pub(crate) fn cell_file_parted(&self, other: &World) -> Option<(String, u64, u64)> {
+    fn cell_file_parted(&self, other: &World) -> Option<(String, u64, u64)> {
         let (ours, theirs) = (
             self.resource::<CellState>()?,
             other.resource::<CellState>()?,
@@ -1011,13 +1065,25 @@ impl World {
         })?;
         Some((self.cell_file(cell), ours, theirs))
     }
+}
 
-    fn cell_state_mut(&mut self) -> &mut CellState {
-        if self.resource::<CellState>().is_none() {
-            self.insert_resource(CellState::default());
+fn holds_streaming_source(world: &World, root: Entity, walk: &mut Vec<Entity>) -> bool {
+    walk.clear();
+    walk.push(root);
+    while let Some(entity) = walk.pop() {
+        if world.get::<StreamingSource>(entity).is_some() {
+            return true;
         }
-        self.resource_mut::<CellState>().expect("inserted")
+        walk.extend(world.children(entity).expect("alive"));
     }
+    false
+}
+
+fn cell_state_mut(world: &mut World) -> &mut CellState {
+    if world.resource::<CellState>().is_none() {
+        world.insert_resource(CellState::default());
+    }
+    world.resource_mut::<CellState>().expect("inserted")
 }
 
 /// What a run keeps of its worlds' cells beside the world.

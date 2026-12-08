@@ -888,7 +888,7 @@ impl Scratch {
                 }
                 Kind::Items => {
                     let belt = belt.expect("a table has lines");
-                    let looks = looks.get_or_insert_with(|| world.item_looks());
+                    let looks = looks.get_or_insert_with(|| crate::belts::item_looks(world));
                     let Some(looks) = *looks else {
                         continue;
                     };

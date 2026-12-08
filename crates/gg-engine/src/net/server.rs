@@ -98,7 +98,7 @@ use super::{
 };
 use crate::World;
 use crate::args::{Conditions, Listen};
-use crate::cells::{Cell, Seen};
+use crate::cells::{Cell, Seen, WorldCellsInternal};
 use crate::layer::Commands;
 use crate::recording::text;
 
@@ -242,7 +242,8 @@ struct Remote {
     lead: i64,
     /// The latest tick the client has said it has the state after.
     have: Option<u64>,
-    /// The cells the client saw as its last state was written ([`World::seen_by`]).
+    /// The cells the client saw as its last state was written
+    /// ([`World::seen_by`](WorldCellsInternal::seen_by)).
     ///
     /// `texts` holds each of the client's latest [`KEPT`] states whole, by tick, from its `have`
     /// on, within the server's `most_kept` bytes. The client's next state is against one of them.
@@ -466,11 +467,11 @@ impl Server {
     /// Sends the first client owed its world, and those owed that see alike, what `write` gives
     /// of `world`; runs between ticks.
     ///
-    /// `next` is the next tick to run. `write` gives a snapshot file's text of what the clients
-    /// see ([`World::seen_by`]), which goes packed ([`pack_world`]), one packed text for them all.
-    /// Each client also gets its player, where the server's packets come from, and the text's
-    /// bytes. The client's inputs are then needed from `next` on, and it has [`JOIN`], and
-    /// [`JOIN_PER_MIB`] for each MiB packed, to take its world.
+    /// `next` is the next tick to run. `write` gives a snapshot file's text of what the clients see
+    /// ([`World::seen_by`](WorldCellsInternal::seen_by)), which goes packed ([`pack_world`]), one
+    /// packed text for them all. Each client also gets its player, where the server's packets come
+    /// from, and the text's bytes. The client's inputs are then needed from `next` on, and it has
+    /// [`JOIN`], and [`JOIN_PER_MIB`] for each MiB packed, to take its world.
     ///
     /// It sends at most one world a turn, and only within `most_flying` ([`may_send`]). A world
     /// packed that doesn't fit beside those in flight stays owed, and no world is written again
@@ -1075,7 +1076,6 @@ mod tests {
     };
     use super::super::{BUILD, Build, Client, Session, TESTED};
     use super::*;
-    use crate::Context;
     use crate::args::Net;
     use crate::dirs::tests::Scratch;
     use crate::ecs::WorldHash;
@@ -1089,6 +1089,7 @@ mod tests {
         SphereCollider3D, StateMotion, StateTransition, Tick, Transform, step_animation,
         step_navigation, step_physics,
     };
+    use crate::{Context, WorldCells};
 
     /// A run of a [`Game`] over [`SLOW`], stepping ticks in real time.
     struct Node {

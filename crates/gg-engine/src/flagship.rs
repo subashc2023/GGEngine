@@ -38,8 +38,8 @@ use crate::tile_gen::mix;
 use crate::{
     Asleep, Belt, Colony, Component, Context, Entity, EntityId, GameMod, Job, Machine, Mods, Need,
     Needs, PathGrid, Power, PowerNetwork, StreamingSource, Tick, Tile, TileGen, TileWorld,
-    Transform, Walker, Worker, World, jobs, step_belts, step_colony, step_machines, step_networks,
-    wake_due,
+    Transform, Walker, Worker, World, WorldInput, jobs, step_belts, step_colony, step_machines,
+    step_networks, wake_due,
 };
 
 /// How big the whole is.

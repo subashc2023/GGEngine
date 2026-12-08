@@ -355,6 +355,7 @@ mod watch {
     use gg_core::{Error, Result};
 
     use super::{LOOK, SceneFile};
+    use crate::cells::WorldCellsInternal;
     use crate::ecs::SceneEdit;
     use crate::edits::{Done, Edit};
     use crate::layer::Stack;
@@ -433,9 +434,10 @@ mod watch {
     /// It also keeps the text through an edit, [`Edit::Scene`], so a replay and each lockstep peer
     /// keep it at the same tick. A file in the world keeps the text once applied. A kept-only file
     /// keeps it as saved. An author that isn't a scene name ([`scene_name`](super::scene_name))
-    /// keeps none, because no scene change can name it. A kept cell file whose cell is in and
-    /// whose file came in ([`World::filed_cell_in`]) applies like a file in the world. Its roots
-    /// are given `Streamed` in both texts, as the cell's load gives them.
+    /// keeps none, because no scene change can name it. A kept cell file whose cell is in and whose
+    /// file came in ([`World::filed_cell_in`](crate::cells::WorldCellsInternal::filed_cell_in))
+    /// applies like a file in the world. Its roots are given `Streamed` in both texts, as the
+    /// cell's load gives them.
     ///
     /// Fails with `scene.not_watched` for an author no scene file has, and as [`apply`] does.
     pub(crate) fn apply_save(
@@ -703,7 +705,7 @@ mod open_scene {
     use gg_core::{Error, Result};
 
     use super::{Open, SceneFile, same_file};
-    use crate::cells::{Cell, CellState, MadeCells};
+    use crate::cells::{Cell, CellState, MadeCells, WorldCellsInternal};
     use crate::ecs::Operation;
     use crate::ecs::{SceneEdit, text_digest};
     use crate::layer::Stack;
@@ -837,7 +839,8 @@ mod open_scene {
         ids.filter_map(|id| world.entity(id)).collect()
     }
 
-    /// Streamed roots with their cell and ID, as [`World::streamed_roots`] gives them.
+    /// Streamed roots with their cell and ID, as
+    /// [`World::streamed_roots`](crate::cells::WorldCellsInternal::streamed_roots) gives them.
     type Roots = Vec<(Cell, EntityId, Entity)>;
 
     /// If `world`'s cells stream ([`Cells`](crate::Cells)), their folder and the streamed roots.
@@ -934,10 +937,10 @@ mod open_scene {
     /// else nothing.
     ///
     /// It covers each cell in, or with a streamed root in it, whose file would change
-    /// ([`World::cell_written`]). For each it gives the cell and its file under asset root `root`,
-    /// or why the save is refused that cell. The last-applied file is [`applied`]'s. So a cell the
-    /// game made gets a file once it changes, and the file stands for the game's making of it from
-    /// then on.
+    /// ([`World::cell_written`](crate::cells::WorldCellsInternal::cell_written)). For each it gives
+    /// the cell and its file under asset root `root`, or why the save is refused that cell. The
+    /// last-applied file is [`applied`]'s. So a cell the game made gets a file once it changes, and
+    /// the file stands for the game's making of it from then on.
     ///
     /// It refuses each cell with `scene.bad_path`, naming the file, while the cells' folder is
     /// outside the project's scenes folders, `folders`, like the open scene's file. The folder is

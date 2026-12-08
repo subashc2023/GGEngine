@@ -14,8 +14,8 @@ use std::sync::atomic::{AtomicU64, AtomicUsize};
 use gg_renderer::Sprite;
 
 use crate::ecs::{Mut, Writable};
-use crate::happenings::Happening;
-use crate::{Component, Entity, EntityId, Reflect, World};
+use crate::happenings::{Happening, WorldHappenings, hears};
+use crate::{Component, Entity, EntityId, Reflect, World, WorldSleep};
 
 /// Steps in a unit along a belt. Lengths, speeds and gaps are whole steps, so every platform moves
 /// items alike.
@@ -37,7 +37,7 @@ pub const BELT_STEPS: u32 = 256;
 /// - **Points.** [`insert`](Self::insert) and [`take`](Self::take) give and take items at any point,
 ///   as an inserter does, where there's room or an item.
 /// - **Waking.** As an item comes to rest at the front, the step wakes `wakes`, as
-///   [`World::wake`](crate::World::wake) does: a machine starved of input rests until its input
+///   [`World::wake`](WorldSleep::wake) does: a machine starved of input rests until its input
 ///   arrives.
 /// - **State.** It's a component, so the hash, snapshots, rewinds, peers and scene files carry its
 ///   items. `moving` is the step's: the items ahead of it are packed. 0 is always right, and a
@@ -363,15 +363,15 @@ impl Default for ItemLooks {
     }
 }
 
-impl World {
-    /// The world's [`ItemLooks`]: the one of least ID, if any.
-    pub(crate) fn item_looks(&self) -> Option<&ItemLooks> {
-        let looks = self.query::<(Entity, &ItemLooks)>();
-        let id = |entity| self.id(entity);
-        looks
-            .min_by_key(|&(entity, _)| id(entity))
-            .map(|(_, looks)| looks)
-    }
+/// The world's [`ItemLooks`]: the one of least ID, if any.
+///
+/// It's public because drawing, above the simulation, reads it.
+pub fn item_looks(world: &World) -> Option<&ItemLooks> {
+    let looks = world.query::<(Entity, &ItemLooks)>();
+    let id = |entity| world.id(entity);
+    looks
+        .min_by_key(|&(entity, _)| id(entity))
+        .map(|(_, looks)| looks)
 }
 
 /// Steps every [`Belt`] once: moves each line's items, then hands each item at rest at a front to
@@ -390,7 +390,7 @@ pub fn step_belts(world: &mut World) {
     if world.resource::<Lines>().is_none() {
         world.insert_resource(Lines::default());
     }
-    let hears = world.hears();
+    let hears = hears(world);
     let lines: usize = (world.tables().iter())
         .filter(|rows| rows.has(belt))
         .map(|rows| rows.entities().len())

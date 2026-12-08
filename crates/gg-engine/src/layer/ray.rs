@@ -9,8 +9,8 @@ use crate::Ray;
 impl Context {
     /// The ray from the view's camera through `pixel`: the cursor as a point in the world.
     ///
-    /// The ray is for [`World::cast_ray`](crate::World::cast_ray) or
-    /// [`Ray::meets_plane`]. It is unlimited and goes through every collider.
+    /// The ray is for [`World::cast_ray`](crate::WorldPhysics::cast_ray) or [`Ray::meets_plane`].
+    /// It is unlimited and goes through every collider.
     ///
     /// - `pixel` is in the main window's physical pixels from its top left, like
     ///   [`Input::cursor`](crate::Input::cursor) and

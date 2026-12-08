@@ -7,6 +7,7 @@
 use std::mem;
 use std::time::{Duration, Instant};
 
+use crate::sealed::Sealed;
 use crate::{Context, Pad, World};
 
 /// The most rumbles mixed at once. Past it, the one that ends first gives way.
@@ -28,7 +29,8 @@ const SAMPLE: Duration = Duration::from_millis(250);
 /// How long before its lease ends a motor that shakes on is told again: more than a frame.
 const RENEW: Duration = Duration::from_millis(50);
 
-/// How hard a gamepad shakes, and for how long: [`World::rumble`] and [`Context::rumble`].
+/// How hard a gamepad shakes, and for how long: [`World::rumble`](WorldRumble::rumble) and
+/// [`Context::rumble`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rumble {
     /// The low motor's strength from 0 to 1: the heavy, slow shake of a landing or an explosion.
@@ -66,7 +68,10 @@ impl Queue {
     }
 }
 
-impl World {
+/// What rumble adds to [`World`]: a tick's rumbles of players' gamepads.
+///
+/// It's implemented only for `World`. The [prelude](crate::prelude) brings it in scope.
+pub trait WorldRumble: Sealed {
     /// Queues `rumble` for `player`'s gamepad, to start once the tick has run.
     ///
     /// Only that player's run feels it. A run outside a session is player 0's, and a server is no
@@ -80,7 +85,11 @@ impl World {
     /// # Panics
     ///
     /// - If a strength isn't a finite number. Others are kept within 0 and 1.
-    pub fn rumble(&mut self, player: u8, rumble: Rumble) {
+    fn rumble(&mut self, player: u8, rumble: Rumble);
+}
+
+impl WorldRumble for World {
+    fn rumble(&mut self, player: u8, rumble: Rumble) {
         if let Some(refused) = rumble.refused() {
             panic!("{refused}");
         }
@@ -95,7 +104,8 @@ impl World {
 }
 
 impl Context {
-    /// Shakes the player's gamepad now, for a layer. Ticks queue theirs with [`World::rumble`].
+    /// Shakes the player's gamepad now, for a layer. Ticks queue theirs with
+    /// [`World::rumble`](WorldRumble::rumble).
     ///
     /// - It goes to the pad the player last used, and to none while they're on the keyboard and
     ///   mouse ([`input_device`](Self::input_device)).

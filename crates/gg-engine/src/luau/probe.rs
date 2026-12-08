@@ -19,7 +19,7 @@ use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 use crate::grant::Grant;
-use crate::{Context, GameMod, Machine, Mods, Tick, step_machines};
+use crate::{Context, GameMod, Machine, Mods, Tick, WorldInput, step_machines};
 
 /// Times a load is measured.
 const LOADS: usize = 5;

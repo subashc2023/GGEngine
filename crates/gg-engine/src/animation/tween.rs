@@ -23,8 +23,9 @@ use crate::{Component, Entity, Reflect, Tick, World};
 /// field when the entity lacks the component, or when the field refuses the value, such as one
 /// past its bounds that an overshooting curve reaches.
 ///
-/// Scenes list tweens. Code and scripts start them with [`World::tween`] and `gg.tween`. These give
-/// the entity a `Tweens` if it has none, and replace a tween of the same field.
+/// Scenes list tweens. Code and scripts start them with
+/// [`World::tween`](crate::WorldAnimation::tween) and `gg.tween`. These give the entity a `Tweens`
+/// if it has none, and replace a tween of the same field.
 ///
 /// A tween of a kinematic body's `Transform`, such as a lift's, moves the body as its velocity
 /// would at the next step of physics. So the body carries and pushes what it meets
@@ -495,42 +496,29 @@ fn unlike(held: &Value, part: Option<usize>, from: &TweenValue, to: &TweenValue)
     )
 }
 
-impl World {
-    /// Starts `tween` on `entity` in its [`Tweens`].
-    ///
-    /// The tween replaces a tween of the same field, or else is appended. The `Tweens` is created
-    /// if there is none.
-    ///
-    /// Starts nothing and fails with:
-    ///
-    /// - `ecs.no_entity` if `entity` isn't alive;
-    /// - what the tween's first step would fail with: `reflect.unknown_type`,
-    ///   `reflect.missing_component` or `reflect.no_field` for a field it hasn't, and
-    ///   `reflect.wrong_kind` for ends of another kind than the field;
-    /// - `reflect.out_of_range` for a duration that is negative or NaN, like a scene's is refused.
-    pub fn tween(&mut self, entity: Entity, tween: Tween) -> Result<()> {
-        if tween.duration.is_nan() || tween.duration < 0.0 {
-            return Err(Error::new(
-                "reflect.out_of_range",
-                format!(
-                    "a tween's duration is 0 or more seconds, not {}",
-                    tween.duration
-                ),
-            ));
-        }
-        let target = Target::find(self, &tween.component, &tween.field)?;
-        let held = self.field_at(entity, target.id, target.index)?.to_value();
-        eased_value(&held, target.part, (&tween.from, &tween.to), 0.0)?;
-        let Some(Tweens(tweens)) = self.get_mut::<Tweens>(entity) else {
-            return self.insert(entity, Tweens(vec![tween]));
-        };
-        let same = |of: &Tween| of.component == tween.component && of.field == tween.field;
-        match tweens.iter_mut().find(|of| same(of)) {
-            Some(of) => *of = tween,
-            None => tweens.push(tween),
-        }
-        Ok(())
+/// [`WorldAnimation::tween`](super::WorldAnimation::tween)'s body.
+pub(super) fn tween(world: &mut World, entity: Entity, tween: Tween) -> Result<()> {
+    if tween.duration.is_nan() || tween.duration < 0.0 {
+        return Err(Error::new(
+            "reflect.out_of_range",
+            format!(
+                "a tween's duration is 0 or more seconds, not {}",
+                tween.duration
+            ),
+        ));
     }
+    let target = Target::find(world, &tween.component, &tween.field)?;
+    let held = world.field_at(entity, target.id, target.index)?.to_value();
+    eased_value(&held, target.part, (&tween.from, &tween.to), 0.0)?;
+    let Some(Tweens(tweens)) = world.get_mut::<Tweens>(entity) else {
+        return world.insert(entity, Tweens(vec![tween]));
+    };
+    let same = |of: &Tween| of.component == tween.component && of.field == tween.field;
+    match tweens.iter_mut().find(|of| same(of)) {
+        Some(of) => *of = tween,
+        None => tweens.push(tween),
+    }
+    Ok(())
 }
 
 /// The targets a tick's tweens found last, so tweens of a field already found compare names
@@ -596,7 +584,7 @@ pub(super) fn step(world: &mut World) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Sprite, Transform};
+    use crate::{Sprite, Transform, WorldAnimation};
 
     /// Steps `world`'s tweens `ticks` times.
     fn run(world: &mut World, ticks: usize) {

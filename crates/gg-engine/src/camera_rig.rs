@@ -11,7 +11,7 @@ use gg_renderer::Viewpoint;
 
 use crate::ecs::mix64 as mix;
 use crate::physics::{CastShape, Ray};
-use crate::{Component, Entity, EntityId, Look, Tick, Transform, World};
+use crate::{Component, Entity, EntityId, Look, Tick, Transform, World, WorldPhysics};
 
 /// Moves its entity, a camera, after a target at each tick, smoothly.
 ///

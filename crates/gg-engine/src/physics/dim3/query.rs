@@ -10,7 +10,8 @@ use rapier3d::prelude::{
 use super::{Physics3D, at, vector};
 use crate::{Entity, World};
 
-/// A ray through the world's 3D colliders, for [`World::cast_ray`] or [`World::cast_shape`].
+/// A ray through the world's 3D colliders, for [`World::cast_ray`](crate::WorldPhysics::cast_ray)
+/// or [`World::cast_shape`](crate::WorldPhysics::cast_shape).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ray {
     /// Where it starts, in the world's space, in `f64` like positions.
@@ -56,9 +57,9 @@ impl Ray {
     /// [ray](crate::Context::ray) meets the ground (`DVec3::ZERO`, `Vec3::Y`) or a 2D game's z = 0
     /// plane (`DVec3::ZERO`, `Vec3::Z`).
     ///
-    /// `None` for a ray that goes nowhere (the way [`World::cast_ray`] reads one), one parallel
-    /// to the plane, a plane behind it or beyond its distance, or a `point` or `normal` that isn't
-    /// finite or is 0.
+    /// `None` for a ray that goes nowhere (the way
+    /// [`World::cast_ray`](crate::WorldPhysics::cast_ray) reads one), one parallel to the plane, a
+    /// plane behind it or beyond its distance, or a `point` or `normal` that isn't finite or is 0.
     pub fn meets_plane(&self, point: DVec3, normal: Vec3) -> Option<DVec3> {
         let way = self.way()?;
         let normal = normal.as_dvec3();
@@ -81,8 +82,8 @@ impl Ray {
     }
 }
 
-/// A shape that [`World::cast_shape`] sweeps through the world, like the colliders of the same
-/// names. It's unscaled, in the space it's cast from.
+/// A shape that [`World::cast_shape`](crate::WorldPhysics::cast_shape) sweeps through the world,
+/// like the colliders of the same names. It's unscaled, in the space it's cast from.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum CastShape {
     /// A box around its middle, `size` wide, tall and deep.
@@ -127,62 +128,45 @@ pub struct Hit3D {
     pub distance: f32,
 }
 
-impl World {
-    /// What `ray` hits first of the world's 3D colliders.
-    ///
-    /// It looks within `ray.max_distance`, skipping sensors, the colliders of `ray.exclude` and
-    /// those of entities gone. It finds nothing for a world that has never stepped 3D physics, a
-    /// zero direction, or a distance that isn't 0 or more. It sees the colliders as the last step
-    /// left them, none made since. A ray that starts inside a collider hits it there.
-    pub fn cast_ray(&self, ray: Ray) -> Option<Hit3D> {
-        self.ray(ray, false)
-    }
+/// [`WorldPhysics::cast_ray`](crate::WorldPhysics::cast_ray)'s body, or with `from_outside`,
+/// `cast_ray_from_outside`'s.
+pub(in crate::physics) fn cast_ray(world: &World, ray: Ray, from_outside: bool) -> Option<Hit3D> {
+    let physics = world.resource::<Physics3D>()?;
+    let direction = ray.way()?;
+    let along = RapierRay::new(at(ray.origin), vector(direction));
+    let max_distance = f64::from(ray.max_distance);
+    let inside = from_outside.then_some(ray.origin);
+    physics.cast(world, ray.exclude, inside, |queries| {
+        let (collider, hit) = queries.cast_ray_and_get_normal(&along, max_distance, true)?;
+        let point = ray.origin + direction.as_dvec3() * hit.time_of_impact;
+        let normal = Vec3::from_array(hit.normal.to_array().map(|x| x as f32));
+        Some((collider, point, normal, hit.time_of_impact as f32))
+    })
+}
 
-    /// Like [`cast_ray`](Self::cast_ray), but passes through the colliders `ray.origin` is inside,
-    /// such as a first-person camera inside its player's.
-    #[cfg(feature = "dev")]
-    pub(crate) fn cast_ray_from_outside(&self, ray: Ray) -> Option<Hit3D> {
-        self.ray(ray, true)
-    }
-
-    fn ray(&self, ray: Ray, from_outside: bool) -> Option<Hit3D> {
-        let physics = self.resource::<Physics3D>()?;
-        let direction = ray.way()?;
-        let along = RapierRay::new(at(ray.origin), vector(direction));
-        let max_distance = f64::from(ray.max_distance);
-        let inside = from_outside.then_some(ray.origin);
-        physics.cast(self, ray.exclude, inside, |queries| {
-            let (collider, hit) = queries.cast_ray_and_get_normal(&along, max_distance, true)?;
-            let point = ray.origin + direction.as_dvec3() * hit.time_of_impact;
-            let normal = Vec3::from_array(hit.normal.to_array().map(|x| x as f32));
-            Some((collider, point, normal, hit.time_of_impact as f32))
-        })
-    }
-
-    /// What `shape`, turned by `rotation` and swept along `ray`, hits first.
-    ///
-    /// It works like [`cast_ray`](Self::cast_ray). `point` is where the shape's surface first
-    /// touches the collider's, with the shape at `distance` along the way. A shape that starts
-    /// inside a collider hits it there.
-    pub fn cast_shape(&self, shape: CastShape, rotation: Quat, ray: Ray) -> Option<Hit3D> {
-        let physics = self.resource::<Physics3D>()?;
-        let direction = ray.way()?;
-        let at = Pose::from_parts(at(ray.origin), super::rotation(rotation));
-        let options = ShapeCastOptions {
-            max_time_of_impact: ray.max_distance.into(),
-            target_distance: 0.0,
-            stop_at_penetration: true,
-            compute_impact_geometry_on_penetration: true,
-        };
-        physics.cast(self, ray.exclude, None, |queries| {
-            let cast =
-                |shape: &dyn Shape| queries.cast_shape(&at, vector(direction), shape, options);
-            let (collider, hit) = shape.with(cast)?;
-            let point = DVec3::from_array(hit.witness1.to_array());
-            let normal = Vec3::from_array(hit.normal1.to_array().map(|x| x as f32));
-            Some((collider, point, normal, hit.time_of_impact as f32))
-        })
-    }
+/// [`WorldPhysics::cast_shape`](crate::WorldPhysics::cast_shape)'s body.
+pub(in crate::physics) fn cast_shape(
+    world: &World,
+    shape: CastShape,
+    rotation: Quat,
+    ray: Ray,
+) -> Option<Hit3D> {
+    let physics = world.resource::<Physics3D>()?;
+    let direction = ray.way()?;
+    let at = Pose::from_parts(at(ray.origin), super::rotation(rotation));
+    let options = ShapeCastOptions {
+        max_time_of_impact: ray.max_distance.into(),
+        target_distance: 0.0,
+        stop_at_penetration: true,
+        compute_impact_geometry_on_penetration: true,
+    };
+    physics.cast(world, ray.exclude, None, |queries| {
+        let cast = |shape: &dyn Shape| queries.cast_shape(&at, vector(direction), shape, options);
+        let (collider, hit) = shape.with(cast)?;
+        let point = DVec3::from_array(hit.witness1.to_array());
+        let normal = Vec3::from_array(hit.normal1.to_array().map(|x| x as f32));
+        Some((collider, point, normal, hit.time_of_impact as f32))
+    })
 }
 
 impl Physics3D {
@@ -240,6 +224,7 @@ mod tests {
     use super::super::character::tests::{character, wall};
     use super::super::tests::{floor, step};
     use super::*;
+    use crate::WorldPhysics;
 
     /// A floor with its top at y 0.5 and a unit box on it around (0, 1, 0), stepped once.
     fn stepped() -> (World, Entity, Entity) {

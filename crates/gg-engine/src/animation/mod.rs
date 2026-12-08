@@ -23,9 +23,79 @@ pub use tween::{Curve, Ease, Tween, TweenValue, Tweens};
 
 use std::mem;
 
+use gg_core::Result;
+
 use player::SpareNames;
 
-use crate::{Reflect, World};
+use crate::sealed::Sealed;
+use crate::{Entity, Reflect, World};
+
+/// What animation adds to [`World`]: playing models' clips, tweening fields and setting state
+/// machines' parameters.
+///
+/// It's implemented only for `World`. The [prelude](crate::prelude) brings it in scope.
+pub trait WorldAnimation: Sealed {
+    /// Has `entity`, a model's root, play its model's `clip`, cross-fading over `fade` seconds.
+    ///
+    /// The cross-fade starts from what the entity's [`AnimationPlayer`] plays. Every other play
+    /// eases to weight 0 and leaves there. `clip` eases to 1 from where it is. If `clip` isn't
+    /// playing, it starts from its start at weight 0, looping. A fade of 0 cuts at once. Gives the
+    /// entity an animation player if it has none.
+    ///
+    /// # Errors
+    ///
+    /// - `animation.no_clip`, naming the model's clips: no [`ModelRoot`](crate::ModelRoot), or no
+    ///   such clip.
+    /// - `reflect.out_of_range`: `fade` is negative or NaN.
+    fn play(&mut self, entity: Entity, clip: &str, fade: f32) -> Result<()>;
+
+    /// Starts `tween` on `entity` in its [`Tweens`].
+    ///
+    /// The tween replaces a tween of the same field, or else is appended. The `Tweens` is created
+    /// if there is none.
+    ///
+    /// Starts nothing and fails with:
+    ///
+    /// - `ecs.no_entity` if `entity` isn't alive;
+    /// - what the tween's first step would fail with: `reflect.unknown_type`,
+    ///   `reflect.missing_component` or `reflect.no_field` for a field it hasn't, and
+    ///   `reflect.wrong_kind` for ends of another kind than the field;
+    /// - `reflect.out_of_range` for a duration that is negative or NaN, like a scene's is refused.
+    fn tween(&mut self, entity: Entity, tween: Tween) -> Result<()>;
+
+    /// Sets parameter `name` of `entity`'s [`AnimationStates`] to `value`, like
+    /// [`AnimationStates::set_param`].
+    ///
+    /// `world.set_param(fox, "speed", 2.5)` sets a float, and
+    /// `world.set_param(fox, "pounce", true)` sets a bool or trigger.
+    ///
+    /// # Errors
+    ///
+    /// - `ecs.no_entity`: `entity` isn't alive.
+    /// - `reflect.missing_component`: it has no state machine.
+    /// - Those of `AnimationStates::set_param`.
+    fn set_param(&mut self, entity: Entity, name: &str, value: impl Into<ParamValue>)
+    -> Result<()>;
+}
+
+impl WorldAnimation for World {
+    fn play(&mut self, entity: Entity, clip: &str, fade: f32) -> Result<()> {
+        player::play(self, entity, clip, fade)
+    }
+
+    fn tween(&mut self, entity: Entity, tween: Tween) -> Result<()> {
+        tween::tween(self, entity, tween)
+    }
+
+    fn set_param(
+        &mut self,
+        entity: Entity,
+        name: &str,
+        value: impl Into<ParamValue>,
+    ) -> Result<()> {
+        states::set_param(self, entity, name, value)
+    }
+}
 
 /// How an animation goes on once it reaches its end.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]

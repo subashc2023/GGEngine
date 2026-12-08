@@ -13,7 +13,7 @@ use super::entities::{argument, entity_arg, ticking};
 use super::fields::handle;
 use super::{Shared, fail, hooks, room, shared, ungranted};
 use crate::ecs::ENTITY_BYTES;
-use crate::{Asleep, Belt, Entity, Job, Needs, World};
+use crate::{Asleep, Belt, Entity, Job, Needs, World, WorldSleep};
 
 /// Adds this module's functions to `gg`.
 pub(super) fn install(lua: &Lua, gg: &Table) -> mlua::Result<()> {
@@ -145,8 +145,8 @@ fn sleep(_: &Lua, (entity, ticks): (Lua_, Lua_)) -> mlua::Result<()> {
     })
 }
 
-/// `gg.wake(entity)`: wakes `entity`, as [`World::wake`](crate::World::wake) does. Returns whether
-/// it slept or rested. Needs `write:Asleep`.
+/// `gg.wake(entity)`: wakes `entity`, as [`World::wake`](WorldSleep::wake) does. Returns whether it
+/// slept or rested. Needs `write:Asleep`.
 fn wake(_: &Lua, entity: Lua_) -> mlua::Result<bool> {
     shared(|shared| {
         ticking(shared, "wakes an entity")?;
@@ -347,6 +347,7 @@ fn set_need(lua: &Lua, (entity, name, level): (Lua_, LuaString, Lua_)) -> mlua::
 mod tests {
     use super::*;
     use crate::grant::Grant;
+    use crate::player_input::WorldInputInternal;
     use crate::{
         Context, GameMod, Job, Machine, Mods, Need, PowerNetwork, Tick, Worker, step_belts,
         step_machines,

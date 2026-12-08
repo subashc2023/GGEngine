@@ -292,54 +292,38 @@ pub(super) struct SavedContacts {
     events: Vec<([u64; 2], bool, bool)>,
 }
 
-impl World {
-    /// The contacts the last step of physics left.
-    ///
-    /// Each is two entities whose colliders touch, or overlap where either is a sensor. 2D's
-    /// contacts come first, then 3D's, each sorted by entity IDs. Contacts are rapier's, between a
-    /// dynamic body and another. A sensor finds kinematic bodies and characters too. A sensor
-    /// finds static bodies only when it is a static body's sensor. A world that never stepped
-    /// physics has none.
-    pub fn contacts(&self) -> impl Iterator<Item = Contact> + '_ {
-        self.physics_contacts().flat_map(Contacts::touching)
-    }
+/// [`WorldPhysics::contacts`](super::WorldPhysics::contacts)'s body.
+pub(super) fn contacts(world: &World) -> impl Iterator<Item = Contact> + '_ {
+    physics_contacts(world).flat_map(Contacts::touching)
+}
 
-    /// The contacts that started and stopped at the last step of physics.
-    ///
-    /// They are ordered like [`contacts`](Self::contacts). They are for a system after
-    /// [`step_physics`](crate::step_physics) or a script at the next tick. A restored world, for
-    /// example by rollback, has the events of the step its snapshot was taken after. A changed
-    /// collider is made again, but its contacts go on.
-    pub fn contact_events(&self) -> impl Iterator<Item = ContactEvent> + '_ {
-        self.physics_contacts().flat_map(Contacts::events)
-    }
+/// [`WorldPhysics::contact_events`](super::WorldPhysics::contact_events)'s body.
+pub(super) fn contact_events(world: &World) -> impl Iterator<Item = ContactEvent> + '_ {
+    physics_contacts(world).flat_map(Contacts::events)
+}
 
-    /// The [`contacts`](Self::contacts) of `entity`, in their order.
-    ///
-    /// It finds them by binary search, without a look at every contact. So a system or script
-    /// asking for each of many entities costs each entity's contacts, not the world's.
-    pub fn contacts_of(&self, entity: Entity) -> impl Iterator<Item = Contact> + '_ {
-        (self.physics_contacts()).flat_map(move |contacts| contacts.touching_of(entity))
-    }
+/// [`WorldPhysics::contacts_of`](super::WorldPhysics::contacts_of)'s body.
+pub(super) fn contacts_of(world: &World, entity: Entity) -> impl Iterator<Item = Contact> + '_ {
+    (physics_contacts(world)).flat_map(move |contacts| contacts.touching_of(entity))
+}
 
-    /// The [`contact_events`](Self::contact_events) of `entity`, in their order, found like
-    /// [`contacts_of`](Self::contacts_of) finds its contacts.
-    ///
-    /// An entity gone since the step is in the events of its contacts stopping.
-    pub fn contact_events_of(&self, entity: Entity) -> impl Iterator<Item = ContactEvent> + '_ {
-        (self.physics_contacts()).flat_map(move |contacts| contacts.events_of(entity))
-    }
+/// [`WorldPhysics::contact_events_of`](super::WorldPhysics::contact_events_of)'s body.
+pub(super) fn contact_events_of(
+    world: &World,
+    entity: Entity,
+) -> impl Iterator<Item = ContactEvent> + '_ {
+    (physics_contacts(world)).flat_map(move |contacts| contacts.events_of(entity))
+}
 
-    /// 2D's contacts, then 3D's, for the physics resources the world has.
-    fn physics_contacts(&self) -> impl Iterator<Item = &Contacts> {
-        let two = self
-            .resource::<Physics2D>()
-            .map(|physics| &physics.contacts);
-        let three = self
-            .resource::<Physics3D>()
-            .map(|physics| &physics.contacts);
-        two.into_iter().chain(three)
-    }
+/// 2D's contacts, then 3D's, for the physics resources the world has.
+fn physics_contacts(world: &World) -> impl Iterator<Item = &Contacts> {
+    let two = world
+        .resource::<Physics2D>()
+        .map(|physics| &physics.contacts);
+    let three = world
+        .resource::<Physics3D>()
+        .map(|physics| &physics.contacts);
+    two.into_iter().chain(three)
 }
 
 #[cfg(test)]

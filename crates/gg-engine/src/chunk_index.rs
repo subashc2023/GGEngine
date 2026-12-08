@@ -1,9 +1,10 @@
 //! What's where: the root entities of a component type, indexed by the chunk of the world they
 //! stand in, for the simulation to ask which are in a tile, a rectangle or a radius.
 //!
-//! A [`ChunkIndex<T>`] is a world resource that [`World::chunk_index`] brings up to date from the
-//! tables' change ticks, so a still entity costs nothing. Chunks are [`CHUNK`] units on a side, the
-//! same chunks drawing culls sprites by ([`draw`](crate::draw)'s index).
+//! A [`ChunkIndex<T>`] is a world resource that [`World::chunk_index`](WorldChunks::chunk_index)
+//! brings up to date from the tables' change ticks, so a still entity costs nothing. Chunks are
+//! [`CHUNK`] units on a side, the same chunks drawing culls sprites by ([`draw`](crate::draw)'s
+//! index).
 //!
 //! The two indexes share the chunk's size and key, so a chunk is one region to drawing and to the
 //! simulation. They share nothing else, because they differ:
@@ -21,6 +22,7 @@ use std::marker::PhantomData;
 use gg_core::math::{DVec2, IVec2};
 
 use crate::ecs::{ComponentId, RUN, Table, marked_since};
+use crate::sealed::Sealed;
 use crate::{Component, Entity, EntityId, Parent, Transform, World};
 
 /// A chunk's side, in world units: drawing's and the simulation's.
@@ -42,9 +44,9 @@ pub(crate) fn chunk_key(x: f64, y: f64) -> Option<[i32; 2]> {
 /// - **What.** An entity is indexed while it has a `T` and a `Transform` and no [`Parent`], and its
 ///   translation's X and Y are numbers within `i32`'s chunks. A child isn't indexed: its place is
 ///   its parent's to say.
-/// - **Up to date.** [`World::chunk_index`] brings it up to date before it answers. It looks only at
-///   the rows that joined, left or moved since it last did, so still entities cost nothing. A world
-///   copied, restored or replaced is indexed afresh.
+/// - **Up to date.** [`World::chunk_index`](WorldChunks::chunk_index) brings it up to date before
+///   it answers. It looks only at the rows that joined, left or moved since it last did, so still
+///   entities cost nothing. A world copied, restored or replaced is indexed afresh.
 /// - **Order.** A chunk's members are in entity ID order. Answers go chunk by chunk, rows of chunks
 ///   from least Y to most and each row from least X, then by ID. So two worlds with the same
 ///   entities in the same places answer alike, however they came to be: a restored world, a
@@ -54,7 +56,7 @@ pub(crate) fn chunk_key(x: f64, y: f64) -> Option<[i32; 2]> {
 ///
 /// ```
 /// use gg_engine::math::{DVec2, DVec3, IVec2};
-/// use gg_engine::{Name, Transform, World};
+/// use gg_engine::{Name, Transform, World, WorldChunks};
 ///
 /// let mut world = World::default();
 /// let at = |x, y| Transform::from_translation(DVec3::new(x, y, 0.0));
@@ -157,14 +159,21 @@ impl<T> Clone for ChunkIndex<T> {
     }
 }
 
-impl World {
+/// What chunk indexes add to [`World`]: the [`ChunkIndex`] of a component, kept up to date.
+///
+/// It's implemented only for `World`. The [prelude](crate::prelude) brings it in scope.
+pub trait WorldChunks: Sealed {
     /// The root entities with a `T` and a [`Transform`], indexed by chunk ([`ChunkIndex`]), brought
     /// up to date.
     ///
     /// The world keeps the index as a resource. Bringing it up to date costs the entities that
     /// joined, left or moved since the last call. Once grown, it allocates nothing for entities
     /// that come and go within the chunks it has.
-    pub fn chunk_index<T: Component>(&mut self) -> &ChunkIndex<T> {
+    fn chunk_index<T: Component>(&mut self) -> &ChunkIndex<T>;
+}
+
+impl WorldChunks for World {
+    fn chunk_index<T: Component>(&mut self) -> &ChunkIndex<T> {
         if self.resource::<ChunkIndex<T>>().is_none() {
             self.insert_resource(ChunkIndex::<T>::default());
             self.measure_resource::<ChunkIndex<T>>();

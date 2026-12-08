@@ -126,7 +126,7 @@ mod tests {
     use crate::reflect::Reflect;
     use crate::reflect::tests::Handle;
     use crate::testing::logged;
-    use crate::{Component, Entity, Place, Sound, Transform, audio};
+    use crate::{Component, Entity, Place, Sound, Transform, WorldAudio, WorldInput, audio};
 
     /// Moves the entity along x by this far.
     #[derive(Reflect)]

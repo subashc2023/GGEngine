@@ -9,6 +9,7 @@ use tracing::warn;
 
 use crate::{
     Clock, Component, Entity, EntityId, Flipbook, Name, NavAgent, Reflect, Transform, World,
+    WorldClock,
 };
 
 #[cfg(test)]

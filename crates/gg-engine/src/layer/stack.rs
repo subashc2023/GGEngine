@@ -24,13 +24,13 @@ use crate::hang::{self, Region};
 #[cfg(feature = "dev")]
 use crate::net::Ticket;
 use crate::net::{Outside, Session, SessionStatus, Turn};
-use crate::player_input::{PLAYER_INPUT, PlayerInput};
+use crate::player_input::{PLAYER_INPUT, PlayerInput, WorldInputInternal};
 use crate::recording::Recorder;
 use crate::reflect::Value;
-use crate::scene_files;
 use crate::snapshot::{Run, Snapshot};
 use crate::sync_test::SyncTest;
 use crate::{Controls, Event, World};
+use crate::{WorldSleep, scene_files};
 
 /// Why a rollback peer doesn't restart in place. `gg run` says this too.
 #[cfg(feature = "dev")]
@@ -1372,13 +1372,14 @@ impl Stack {
     ///
     /// In order:
     ///
-    /// 1. What players did since the last tick goes in the world ([`World::take_player_input`]).
+    /// 1. What players did since the last tick goes in the world
+    ///    ([`World::take_player_input`](WorldInputInternal::take_player_input)).
     /// 2. Each layer's tick, from the bottom up. After each, the world shares the context's assets
     ///    again ([`Context::share_assets`]).
     /// 3. What players did leaves the world, except actions' values. The world's cells come in and
     ///    go out ([`Context::stream_cells`]), wherever a tick runs.
-    /// 4. The sounds the tick queued play ([`World::play_sound`]), and its rumbles start
-    ///    ([`World::rumble`]).
+    /// 4. The sounds the tick queued play ([`World::play_sound`](crate::WorldAudio::play_sound)),
+    ///    and its rumbles start ([`World::rumble`](crate::WorldRumble::rumble)).
     ///
     /// What players did is a queue like a layer's, at the index past the layers. Sessions,
     /// recordings and SyncTest carry it like one.

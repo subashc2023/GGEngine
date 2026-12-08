@@ -49,8 +49,8 @@ impl Context {
     /// into memory, or renders the sound file there (a `.sound` file: tones, noise and recordings
     /// as text, which gg-engine's `audio/synth.rs` describes).
     ///
-    /// Ticks queue it with [`World::play_sound`]. Layers play it with
-    /// [`play_sound`](Self::play_sound).
+    /// Ticks queue it with [`World::play_sound`](crate::WorldAudio::play_sound). Layers play it
+    /// with [`play_sound`](Self::play_sound).
     ///
     /// A relative `path` is from the asset root ([`resolve_path`](Self::resolve_path)). `name`
     /// names it in errors and the log, and to scripts, whose `gg.play_sound` plays it by name. The
@@ -140,7 +140,7 @@ impl Context {
     /// ([`add_sound`](Self::add_sound)).
     ///
     /// It plays in the world, at its time scale. Ticks queue their sounds with
-    /// [`World::play_sound`], and a layer's UI plays its own with
+    /// [`World::play_sound`](crate::WorldAudio::play_sound), and a layer's UI plays its own with
     /// [`play_interface_sound`](Self::play_interface_sound). Past 128 sounds at once, it's dropped,
     /// warning `audio.full`. A paused or stopped run doesn't play it, nor does one whose world
     /// holds ([`hold_world`](Self::hold_world)).
@@ -283,10 +283,10 @@ impl Context {
     /// The old music fades out over `fade` as `music` fades in from its start, on the music bus. A
     /// zero fade takes kira's 10 ms, to avoid a click. Playing what already plays changes nothing,
     /// so a layer can call it each frame. Ticks queue music with
-    /// [`World::play_music`](crate::World::play_music), which plays like this once the tick has
-    /// run. While the run is stopped (`--stopped`, the tool API's `stop`), nothing plays. Once the
-    /// run plays, the layers' last music starts from its start, fading in over its fade. While an
-    /// interlude plays ([`set_interlude`](Self::set_interlude)), `music` waits for its end.
+    /// [`World::play_music`](crate::WorldAudio::play_music), which plays like this once the tick
+    /// has run. While the run is stopped (`--stopped`, the tool API's `stop`), nothing plays. Once
+    /// the run plays, the layers' last music starts from its start, fading in over its fade. While
+    /// an interlude plays ([`set_interlude`](Self::set_interlude)), `music` waits for its end.
     ///
     /// # Panics
     ///
@@ -326,7 +326,7 @@ impl Context {
     /// 1 is full, 0.5 half (about -6 dB), 0 or less silent. Each bus starts at 1 and keeps its
     /// volume for the run, even without sound. Setting the volume the bus is heading to changes
     /// nothing. So a layer can set it each frame, like a menu ducking the music does. Ticks queue
-    /// volumes with [`World::set_volume`](crate::World::set_volume). The bus is heard at this
+    /// volumes with [`World::set_volume`](crate::WorldAudio::set_volume). The bus is heard at this
     /// volume and the player's ([`player_volume`](Self::player_volume)).
     ///
     /// # Panics
@@ -434,9 +434,10 @@ impl Context {
 
     /// Plays and empties what the world's ticks queued, once each tick has run.
     ///
-    /// That is the sounds ([`World::play_sound`]), the music ([`World::play_music`]) and the
-    /// volumes ([`World::set_volume`]). Then it applies what the tick asked of the run
-    /// ([`Asks`]).
+    /// That is the sounds ([`World::play_sound`](crate::WorldAudio::play_sound)), the music
+    /// ([`World::play_music`](crate::WorldAudio::play_music)) and the volumes
+    /// ([`World::set_volume`](crate::WorldAudio::set_volume)). Then it applies what the tick asked
+    /// of the run ([`Asks`]).
     pub(crate) fn play_queued(&mut self) {
         self.audio.play_queued(&mut self.world);
         self.follow_asks();
@@ -450,7 +451,7 @@ impl Context {
         self.audio.play_queued_again(&mut self.world, played);
     }
 
-    /// The rumbles the world's ticks queued ([`World::rumble`]), which
+    /// The rumbles the world's ticks queued ([`World::rumble`](crate::WorldRumble::rumble)), which
     /// [`rumble_queued`](Self::rumble_queued) starts.
     pub(crate) fn queued_rumbles(&mut self) -> Option<&mut rumble::Queue> {
         self.world.resource_mut()

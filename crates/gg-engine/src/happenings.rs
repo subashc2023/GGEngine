@@ -10,11 +10,12 @@ use gg_core::{Error, Result};
 use crate::ecs::{Hooks, Saved, field};
 use crate::recording::text::{self, Text};
 use crate::reflect::{Ident, Value};
+use crate::sealed::Sealed;
 use crate::{Entity, World};
 
 /// One thing that happened, which a script hook hears.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Happening {
+pub enum Happening {
     /// A [`Machine`](crate::Machine) finished a craft: `crafted(machine)`.
     Crafted { machine: Entity },
     /// An item of `kind` came to rest at a [`Belt`](crate::Belt)'s front: `arrived(line, kind)`.
@@ -25,7 +26,7 @@ pub(crate) enum Happening {
 
 impl Happening {
     /// The entity whose scripts hear it.
-    pub(crate) fn entity(self) -> Entity {
+    pub fn entity(self) -> Entity {
         match self {
             Self::Crafted { machine } => machine,
             Self::Arrived { line, .. } => line,
@@ -36,9 +37,11 @@ impl Happening {
 
 /// The happenings of this tick, and those of the tick before, which scripts hear in this one.
 ///
-/// A tick's start ([`World::take_player_input`]) turns this tick's into the tick before's, as it
-/// turns events. Each list is in the order things happened: the order of the systems a tick runs,
-/// and within one, the order it says, such as machines by ID. So every peer hears alike.
+/// A tick's start
+/// ([`World::take_player_input`](crate::player_input::WorldInputInternal::take_player_input)) turns
+/// this tick's into the tick before's, as it turns events. Each list is in the order things
+/// happened: the order of the systems a tick runs, and within one, the order it says, such as
+/// machines by ID. So every peer hears alike.
 ///
 /// Both are one list, the tick before's first, so the list's room serves both: a tick's room grows
 /// only past the most two ticks have held.
@@ -61,55 +64,71 @@ impl Happenings {
     }
 }
 
-impl World {
+/// What happenings add to [`World`]: recording them, and reading the tick before's.
+///
+/// It's implemented only for `World`. It's public because scripts and the start of a tick, above
+/// the simulation, read and turn the happenings.
+pub trait WorldHappenings: Sealed {
     /// Records `happening`, if a script that hears such has run in this world. Allocates nothing
     /// once the world has held as many.
-    pub(crate) fn happened(&mut self, happening: Happening) {
+    fn happened(&mut self, happening: Happening);
+
+    /// Records happenings from now on, as a script that hears them runs, and has a clear forget
+    /// them ([`HOOKS`]).
+    fn listen(&mut self);
+
+    /// Happening `at` of the tick before, which scripts hear in this one. None past the last.
+    fn happening(&self, at: usize) -> Option<Happening>;
+
+    /// How many happenings of the tick before scripts hear in this one, which a type that hears
+    /// them walks.
+    fn happenings(&self) -> usize;
+
+    /// Turns this tick's happenings into the tick before's, as a tick begins.
+    fn turn_happenings(&mut self);
+}
+
+impl WorldHappenings for World {
+    fn happened(&mut self, happening: Happening) {
         if let Some(happenings) = self.resource_mut::<Happenings>() {
             happenings.list.push(happening);
         }
     }
 
-    /// Whether the world records happenings: whether a script that hears them has run in it.
-    pub(crate) fn hears(&self) -> bool {
-        self.resource::<Happenings>().is_some()
-    }
-
-    /// Records happenings from now on, as a script that hears them runs, and has a clear forget
-    /// them ([`HOOKS`]).
-    pub(crate) fn listen(&mut self) {
-        if !self.hears() {
+    fn listen(&mut self) {
+        if !hears(self) {
             self.insert_resource(Happenings::default());
             self.add_hooks(&HOOKS);
         }
     }
 
-    /// Happening `at` of the tick before, which scripts hear in this one. None past the last.
-    pub(crate) fn happening(&self, at: usize) -> Option<Happening> {
+    fn happening(&self, at: usize) -> Option<Happening> {
         self.resource::<Happenings>()?.now().get(at).copied()
     }
 
-    /// How many happenings of the tick before scripts hear in this one, which a type that hears
-    /// them walks.
-    pub(crate) fn happenings(&self) -> usize {
+    fn happenings(&self) -> usize {
         self.resource::<Happenings>()
             .map_or(0, |happenings| happenings.now().len())
     }
 
-    /// Turns this tick's happenings into the tick before's, as a tick begins.
-    pub(crate) fn turn_happenings(&mut self) {
+    fn turn_happenings(&mut self) {
         if let Some(happenings) = self.resource_mut::<Happenings>() {
             happenings.list.drain(..happenings.heard);
             happenings.heard = happenings.list.len();
         }
     }
+}
 
-    /// Forgets every happening, as a clear despawns every entity they name ([`Hooks::cleared`]).
-    fn forget_happenings(&mut self) {
-        if let Some(happenings) = self.resource_mut::<Happenings>() {
-            happenings.list.clear();
-            happenings.heard = 0;
-        }
+/// Whether `world` records happenings: whether a script that hears them has run in it.
+pub(crate) fn hears(world: &World) -> bool {
+    world.resource::<Happenings>().is_some()
+}
+
+/// Forgets every happening, as a clear despawns every entity they name ([`Hooks::cleared`]).
+fn forget_happenings(world: &mut World) {
+    if let Some(happenings) = world.resource_mut::<Happenings>() {
+        happenings.list.clear();
+        happenings.heard = 0;
     }
 }
 
@@ -119,7 +138,7 @@ static HOOKS: Hooks = Hooks {
     name: "happenings",
     saved: None,
     rebuild: None,
-    cleared: Some(World::forget_happenings),
+    cleared: Some(forget_happenings),
 };
 
 impl Saved for Happenings {
@@ -219,7 +238,7 @@ mod tests {
         let (a, b) = (world.spawn(()), world.spawn(()));
         world.happened(Happening::Crafted { machine: a });
         assert!(
-            !world.hears(),
+            !hears(&world),
             "a world records nothing until a script hears"
         );
         world.listen();
@@ -239,7 +258,7 @@ mod tests {
             (loaded.next(), loaded.now()),
             (happenings.next(), happenings.now())
         );
-        world.forget_happenings();
+        forget_happenings(&mut world);
         assert_eq!(world.happening(0), None);
     }
 

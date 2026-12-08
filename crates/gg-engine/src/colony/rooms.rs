@@ -19,8 +19,8 @@ pub struct RoomId {
     pub region: u16,
 }
 
-/// What a tile of a [`PathGrid`](crate::PathGrid) is in, as [`World::room_at`](crate::World::room_at)
-/// says.
+/// What a tile of a [`PathGrid`](crate::PathGrid) is in, as
+/// [`World::room_at`](crate::WorldColony::room_at) says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RoomAt {
     /// A blocked tile, in no room.

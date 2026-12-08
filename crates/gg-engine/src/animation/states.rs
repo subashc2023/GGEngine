@@ -18,9 +18,9 @@ use crate::{Component, Entity, EntityId, ModelRoot, Reflect, Tick, World, reflec
 /// Parameters and transitions on them move between states. Code, scripts and tools set the
 /// parameters. Each state is a clip, or clips blended along a parameter. Each tick, the transitions
 /// from the current state and from any state are checked in order. The first that holds fires, and
-/// the animation player cross-fades like [`World::play`]. Then the state's plays take its motion's
-/// weights. Every other play eases to 0 and leaves, so a lone clip plays exactly once its fade is
-/// done.
+/// the animation player cross-fades like [`World::play`](crate::WorldAnimation::play). Then the
+/// state's plays take its motion's weights. Every other play eases to 0 and leaves, so a lone clip
+/// plays exactly once its fade is done.
 ///
 /// The state and its seconds are fields here, and the plays' times are the animation player's. So a
 /// snapshot, replay or joining peer continues exactly. An entity without a [`ModelRoot`] steps no
@@ -48,7 +48,8 @@ use crate::{Component, Entity, EntityId, ModelRoot, Reflect, Tick, World, reflec
 #[derive(Clone, Debug, Default, PartialEq, Component)]
 pub struct AnimationStates {
     /// The values transitions test and blends blend along, by name. Code sets them with
-    /// [`World::set_param`], scripts with `gg.set_param`, and tools through these fields.
+    /// [`World::set_param`](crate::WorldAnimation::set_param), scripts with `gg.set_param`, and
+    /// tools through these fields.
     pub params: Vec<AnimationParam>,
     /// The states, by name.
     pub states: Vec<AnimationState>,
@@ -164,7 +165,7 @@ pub struct StateTransition {
     /// blend's length (weighted as [`AnimationStates`] says). Past 1 is more than a loop's round.
     pub exit_time: Option<f32>,
     /// Seconds the animation player takes to cross-fade from the state it leaves, like
-    /// [`World::play`]. At 0 it cuts.
+    /// [`World::play`](crate::WorldAnimation::play). At 0 it cuts.
     #[reflect(min = 0.0)]
     pub fade: f32,
 }
@@ -750,41 +751,29 @@ pub(super) fn step(world: &mut World, spare: &mut SpareNames) {
     world.keep_list(roots);
 }
 
-impl World {
-    /// Sets parameter `name` of `entity`'s [`AnimationStates`] to `value`, like
-    /// [`AnimationStates::set_param`].
-    ///
-    /// `world.set_param(fox, "speed", 2.5)` sets a float, and
-    /// `world.set_param(fox, "pounce", true)` sets a bool or trigger.
-    ///
-    /// # Errors
-    ///
-    /// - `ecs.no_entity`: `entity` isn't alive.
-    /// - `reflect.missing_component`: it has no state machine.
-    /// - Those of `AnimationStates::set_param`.
-    pub fn set_param(
-        &mut self,
-        entity: Entity,
-        name: &str,
-        value: impl Into<ParamValue>,
-    ) -> Result<()> {
-        let Some(id) = self.id(entity) else {
-            return Err(Error::new(
-                "ecs.no_entity",
-                "the entity isn't in the world: it was despawned, or is another world's",
-            ));
-        };
-        let Some(machine) = self.get_mut::<AnimationStates>(entity) else {
-            return Err(Error::new(
-                "reflect.missing_component",
-                format!("entity {id} has no `AnimationStates`, whose parameters it would set"),
-            ));
-        };
-        machine.set_param(name, value).map_err(|error| {
-            let message = format!("entity {id}: {error}");
-            error.with_message(message)
-        })
-    }
+/// [`WorldAnimation::set_param`](super::WorldAnimation::set_param)'s body.
+pub(super) fn set_param(
+    world: &mut World,
+    entity: Entity,
+    name: &str,
+    value: impl Into<ParamValue>,
+) -> Result<()> {
+    let Some(id) = world.id(entity) else {
+        return Err(Error::new(
+            "ecs.no_entity",
+            "the entity isn't in the world: it was despawned, or is another world's",
+        ));
+    };
+    let Some(machine) = world.get_mut::<AnimationStates>(entity) else {
+        return Err(Error::new(
+            "reflect.missing_component",
+            format!("entity {id} has no `AnimationStates`, whose parameters it would set"),
+        ));
+    };
+    machine.set_param(name, value).map_err(|error| {
+        let message = format!("entity {id}: {error}");
+        error.with_message(message)
+    })
 }
 
 #[cfg(test)]
@@ -801,7 +790,7 @@ mod tests {
     use crate::animation::step_animation;
     use crate::model::tests::added;
     use crate::reflect::Value;
-    use crate::{Context, Model, Transform};
+    use crate::{Context, Model, Transform, WorldAnimation};
 
     /// A state `name` playing `clip` at its own speed.
     fn state(name: &str, clip: &str, playback: Playback) -> AnimationState {

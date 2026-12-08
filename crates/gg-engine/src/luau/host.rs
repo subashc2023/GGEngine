@@ -36,9 +36,9 @@ use super::{
 use super::{Hosts, Scripts};
 use crate::ecs::{ComponentId, Declared, Gone, Kind, Slot};
 use crate::grant::Capability;
-use crate::happenings::Happening;
+use crate::happenings::{Happening, WorldHappenings};
 use crate::reflect::{Ident, Value, list};
-use crate::{Entity, Tick, World};
+use crate::{Entity, Tick, World, WorldSleep};
 
 /// The least garbage a VM gathers before a set point collects it; see [`Host::collect`]. A VM with
 /// a larger live heap lets its garbage grow to the live heap's size.

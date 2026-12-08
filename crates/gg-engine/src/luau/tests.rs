@@ -10,10 +10,12 @@ use super::fields::{handle, set};
 #[cfg(feature = "dev")]
 use super::host::lent;
 use super::*;
-use crate::Component;
 use crate::dirs::tests::Scratch;
 use crate::edits::{Done, Edit};
+use crate::happenings::WorldHappenings;
+use crate::player_input::WorldInputInternal;
 use crate::reflect::Reflect;
+use crate::{Component, WorldClock, WorldNavigation};
 
 /// A Rust component that scripts reach, with a field of each kind they do.
 #[derive(Clone, Component)]

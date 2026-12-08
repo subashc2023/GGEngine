@@ -17,12 +17,13 @@ use super::fields::{
 };
 use super::{Shared, action, denied, entities, fail, hooks, room, shared, shown};
 use crate::animation::{PLAY_BYTES, PLAYER_BYTES};
-use crate::audio::{Bus, QUEUED_BYTES, SoundOptions};
+use crate::audio::{Bus, QUEUED_BYTES, SoundOptions, WorldAudioInternal};
 use crate::grant::Capability;
 use crate::reflect::{Reflect, Value};
 use crate::{
     AnimationPlayer, CastShape, Curve, Ease, Hit3D, ParamValue, Place, Playback, Ray, Rumble,
-    Tween, TweenValue, World,
+    Tween, TweenValue, World, WorldAnimation, WorldAudio, WorldNavigation, WorldPhysics,
+    WorldRumble,
 };
 
 /// The most bytes of a printed line. A longer line is cut, saying so.
@@ -125,13 +126,14 @@ type CastArgs = (Vector, Vector, Option<f64>, Option<LightUserData>);
 /// four nils for no hit.
 type CastHit = (Lua_, Lua_, Lua_, Lua_);
 
-/// `gg.cast_ray(origin, direction, distance, exclude)`: [`World::cast_ray`].
+/// `gg.cast_ray(origin, direction, distance, exclude)`:
+/// [`World::cast_ray`](WorldPhysics::cast_ray).
 pub(super) fn cast_ray(_: &Lua, args: CastArgs) -> mlua::Result<CastHit> {
     cast(args, |world, ray| world.cast_ray(ray))
 }
 
-/// `gg.cast_sphere(radius, origin, direction, distance, exclude)`: [`World::cast_shape`] of a
-/// sphere.
+/// `gg.cast_sphere(radius, origin, direction, distance, exclude)`:
+/// [`World::cast_shape`](WorldPhysics::cast_shape) of a sphere.
 pub(super) fn cast_sphere(_: &Lua, (radius, args): (f64, CastArgs)) -> mlua::Result<CastHit> {
     let shape = CastShape::Sphere {
         radius: radius as f32,
@@ -141,8 +143,8 @@ pub(super) fn cast_sphere(_: &Lua, (radius, args): (f64, CastArgs)) -> mlua::Res
     })
 }
 
-/// `gg.cast_box(size, rotation, origin, direction, distance, exclude)`: [`World::cast_shape`] of a
-/// turned box.
+/// `gg.cast_box(size, rotation, origin, direction, distance, exclude)`:
+/// [`World::cast_shape`](WorldPhysics::cast_shape) of a turned box.
 pub(super) fn cast_box(
     _: &Lua,
     (size, rotation, args): (Vector, Vector, CastArgs),
@@ -156,7 +158,7 @@ pub(super) fn cast_box(
 }
 
 /// `gg.cast_capsule(height, radius, rotation, origin, direction, distance, exclude)`:
-/// [`World::cast_shape`] of a capsule upright along its Y, turned.
+/// [`World::cast_shape`](WorldPhysics::cast_shape) of a capsule upright along its Y, turned.
 pub(super) fn cast_capsule(
     _: &Lua,
     (height, radius, rotation, args): (f64, f64, Vector, CastArgs),
@@ -238,17 +240,20 @@ pub(super) fn text_of(shared: &Shared, name: &LuaString) -> mlua::Result<Arc<str
     Ok(text)
 }
 
-/// `gg.find_path(from, to)`: [`World::find_path`]'s corners as an array of vectors, or nil.
+/// `gg.find_path(from, to)`: [`World::find_path`](WorldNavigation::find_path)'s corners as an array
+/// of vectors, or nil.
 ///
 /// A mod needs `read` of the whole world, because the navmesh tells where every static collider
 /// is.
 ///
 /// It pays for its search's steps, which the navmesh and the ends tell alike on every peer, and
-/// stops the search where the budget would ([`World::find_path_within`]).
+/// stops the search where the budget would
+/// ([`World::find_path_within`](WorldNavigation::find_path_within)).
 ///
-/// A game's search brings the navmesh up to date first, as [`World::find_path`] does. Of a mod's
-/// searches, only a pass's first does. Later ones plan on the navmesh it left, so a mod that moves
-/// static colliders bakes it at most once a pass.
+/// A game's search brings the navmesh up to date first, as
+/// [`World::find_path`](WorldNavigation::find_path) does. Of a mod's searches, only a pass's first
+/// does. Later ones plan on the navmesh it left, so a mod that moves static colliders bakes it at
+/// most once a pass.
 pub(super) fn find_path(lua: &Lua, (from, to): (Vector, Vector)) -> mlua::Result<Lua_> {
     shared(|shared| {
         shared.needs(
@@ -915,7 +920,8 @@ pub(super) fn set_param(
     })
 }
 
-/// `gg.play_sound(name, at, options)`: [`World::play_named`] from `at`.
+/// `gg.play_sound(name, at, options)`: [`World::play_named`](WorldAudioInternal::play_named) from
+/// `at`.
 ///
 /// `at` is an entity, a point, or nowhere (nil or `gg.entity`). `options` may give a `volume` and
 /// a `pitch` ([`SoundOptions`]). What plays never feeds the world, so a mod needs nothing to play a
@@ -1026,7 +1032,8 @@ fn fade_of(call: &str, seconds: Lua_) -> mlua::Result<Duration> {
     })
 }
 
-/// `gg.play_music(name, fade)`: [`World::play_music_named`], or silence for nil.
+/// `gg.play_music(name, fade)`: [`World::play_music_named`](WorldAudioInternal::play_music_named),
+/// or silence for nil.
 ///
 /// What plays never feeds the world, so a mod needs nothing to play music. The world's queue holds
 /// the name until the tick has run, so a mod's name counts against the world's room.
@@ -1051,8 +1058,8 @@ pub(super) fn play_music(_: &Lua, (name, fade): (Lua_, Lua_)) -> mlua::Result<()
     })
 }
 
-/// `gg.set_volume(bus, volume, fade)`: [`World::set_volume`] of the bus named `main`, `music`,
-/// `sounds` or `interface`.
+/// `gg.set_volume(bus, volume, fade)`: [`World::set_volume`](WorldAudio::set_volume) of the bus
+/// named `main`, `music`, `sounds` or `interface`.
 ///
 /// What plays never feeds the world, so a mod needs nothing to set a volume.
 pub(super) fn set_volume(_: &Lua, (bus, volume, fade): (Lua_, Lua_, Lua_)) -> mlua::Result<()> {
@@ -1076,7 +1083,8 @@ pub(super) fn set_volume(_: &Lua, (bus, volume, fade): (Lua_, Lua_, Lua_)) -> ml
     })
 }
 
-/// `gg.rumble(low, high, duration, player)`: [`World::rumble`], for player 0 if none is given.
+/// `gg.rumble(low, high, duration, player)`: [`World::rumble`](WorldRumble::rumble), for player 0
+/// if none is given.
 ///
 /// Like a sound, it never feeds the world, so a mod needs nothing to call it. The world's queue
 /// holds only so many of a tick's, so a mod's needs no room either.

@@ -16,9 +16,10 @@ use super::action::player_of;
 use super::api::text_of;
 use super::entities::{self, argument};
 use super::{Shared, fail, shared, shown};
-use crate::World;
+use crate::game_ui::WorldUi;
 use crate::player_input::UiChange;
 use crate::{UiData, UiKey};
+use crate::{World, WorldInput};
 
 /// The UIs' nodes and the actions a VM's scripts read, each queued once for the run to check
 /// (`World::read_ui`, `World::read_action`).
@@ -440,6 +441,7 @@ mod tests {
     use super::*;
     use crate::World;
     use crate::grant::Grant;
+    use crate::player_input::WorldInputInternal;
 
     /// What `text` queues to set.
     fn queued(text: &str) -> Vec<String> {

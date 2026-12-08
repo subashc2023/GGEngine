@@ -1,6 +1,6 @@
 //! `gg.contacts` and `gg.contact_events` (docs/LUAU.md): scripts' view of
-//! [`World::contacts`](crate::World::contacts) and
-//! [`World::contact_events`](crate::World::contact_events).
+//! [`World::contacts`](WorldPhysics::contacts) and
+//! [`World::contact_events`](WorldPhysics::contact_events).
 //!
 //! The lists keep those methods' order: 2D's then 3D's, each by entity ID. So every peer and replay
 //! reads them alike. A mod's scripts need `read` of the whole world, because contacts tell where
@@ -11,7 +11,7 @@ use mlua::{LightUserData, Lua, Table, Value as Lua_};
 use super::fields::{entity_of, handle};
 use super::shared;
 use crate::grant::Capability;
-use crate::{Contact, Entity, World};
+use crate::{Contact, Entity, World, WorldPhysics};
 
 /// Adds `gg.contacts` and `gg.contact_events` to `gg`.
 pub(super) fn install(lua: &Lua, gg: &Table) -> mlua::Result<()> {

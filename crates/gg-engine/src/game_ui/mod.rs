@@ -18,7 +18,7 @@
 //!   hud.set(&mut uis, "rich", run.gold > 100);               // what's worked out
 //!   ```
 //! - A pressed item of a list gives its key back as a number ([`number_of`]), in a tick too
-//!   ([`World::ui_pressed_number`](crate::World::ui_pressed_number)).
+//!   ([`World::ui_pressed_number`](crate::WorldInput::ui_pressed_number)).
 //! - Code never sets a node. It sets data by name, and the file says what shows it and how. So the
 //!   same value again costs a comparison, and a layer may set everything each frame.
 //! - One theme is the run's ([`Context::set_ui_theme`]), over the engine's default.
@@ -77,7 +77,7 @@ use crate::{Context, Event, Input};
 
 pub(crate) use files::{Checked, check, is_engines, read, refused};
 pub(crate) use host::{BOLD, IMAGES, Lent, device};
-pub(crate) use scripted::Sets;
+pub(crate) use scripted::{Sets, WorldUi};
 pub(crate) use uis::Uis;
 
 /// A UI that [`Context::add_ui`] added: its index among its context's UIs.

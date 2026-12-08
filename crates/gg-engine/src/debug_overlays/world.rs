@@ -784,7 +784,8 @@ mod tests {
     use crate::model::Nodes;
     use crate::render_thread::Extracted;
     use crate::{
-        BoxCollider2D, BoxCollider3D, CapsuleCollider3D, Context, Name, Shape, step_physics,
+        BoxCollider2D, BoxCollider3D, CapsuleCollider3D, Context, Name, Shape, WorldPhysics,
+        step_physics,
     };
 
     const VIEWPORT: Viewport = Viewport {

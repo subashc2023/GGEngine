@@ -20,7 +20,7 @@ use crate::camera;
 use crate::camera::Camera;
 use crate::canvas::{self, Canvas};
 #[cfg(feature = "dev")]
-use crate::cells::CellState;
+use crate::cells::{CellState, WorldCellsInternal};
 #[cfg(feature = "dev")]
 use crate::debug_overlays::{self, Overlay};
 use crate::draw::{self, DrawnTransforms};
@@ -507,7 +507,8 @@ impl Context {
         &mut self.player_input
     }
 
-    /// The UI sets that the world's ticks queued ([`World::set_ui_for`](crate::World::set_ui_for)).
+    /// The UI sets that the world's ticks queued
+    /// ([`World::set_ui_for`](crate::game_ui::WorldUi::set_ui_for)).
     ///
     /// [`set_queued_ui`](Self::set_queued_ui) applies them.
     pub(crate) fn ui_sets(&mut self) -> Option<&mut game_ui::Sets> {

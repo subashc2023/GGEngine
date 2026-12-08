@@ -1,8 +1,10 @@
 //! What players did, as input of the engine's own: presses and changes of a game's UIs, changes of
 //! its actions, and the scenes they chose in its front end. Scripts read it through
 //! `gg.ui.pressed`, `gg.ui.pressed_item`, `gg.ui.changed` and `gg.action`. Rust ticks read it
-//! through [`World::ui_pressed`], [`World::ui_pressed_item`], [`World::ui_changed`] and
-//! [`World::action_state`].
+//! through [`World::ui_pressed`](WorldInput::ui_pressed),
+//! [`World::ui_pressed_item`](WorldInput::ui_pressed_item),
+//! [`World::ui_changed`](WorldInput::ui_changed) and
+//! [`World::action_state`](WorldInput::action_state).
 //!
 //! - [`GameUi::event`] queues each press and change it gives a layer in the context.
 //!   [`Actions::event_shared`] queues each change of an action there too.
@@ -11,8 +13,10 @@
 //! - A scene chosen in the front end is queued there if no layer handles
 //!   [`Event::OpenScene`](crate::Event::OpenScene). The tick changes to it, like by
 //!   [`World::change_scene`].
-//! - As a tick starts, its input goes in the world ([`World::take_player_input`]). It leaves as
-//!   the tick ends ([`World::clear_player_input`]), so no snapshot holds it.
+//! - As a tick starts, its input goes in the world
+//!   ([`World::take_player_input`](WorldInputInternal::take_player_input)). It leaves as the tick
+//!   ends ([`World::clear_player_input`](WorldInputInternal::clear_player_input)), so no snapshot
+//!   holds it.
 //! - Actions' values outlast the tick: the world keeps each player's ([`Acting`]). It's a saved
 //!   resource, so rollback, snapshots and lockstep joiners have it. The hash reads no resource.
 //!
@@ -28,11 +32,13 @@ use gg_core::{Error, Result};
 use gg_ui::{key_of, number_of};
 
 use crate::ecs::Saved;
+use crate::happenings::WorldHappenings;
 use crate::recording::text::{self, Text};
 use crate::reflect::Reflect;
+use crate::sealed::Sealed;
 #[cfg(doc)]
 use crate::{ActionFile, ActionName, Actions, GameUi};
-use crate::{Context, Layer, Tick, World};
+use crate::{Context, Layer, Tick, World, WorldSleep};
 
 /// What the layer stack names the queue of [`PlayerInput`] in diagnostics, in a layer's place.
 pub(crate) const PLAYER_INPUT: &str = "the engine's input";
@@ -91,7 +97,7 @@ pub(crate) enum PlayerInput {
 /// The variant of [`PlayerInput`] that only the run that has the world queues.
 pub(crate) const SCENE: &str = "Scene";
 
-/// What a widget holds after a tick's changes, from [`World::ui_changed`].
+/// What a widget holds after a tick's changes, from [`World::ui_changed`](WorldInput::ui_changed).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum UiChange<'a> {
     /// A slider's value.
@@ -104,7 +110,8 @@ pub enum UiChange<'a> {
     Text(&'a str),
 }
 
-/// A player's action as the input so far left it, from [`World::action_state`].
+/// A player's action as the input so far left it, from
+/// [`World::action_state`](WorldInput::action_state).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ActionState {
     /// A button's 1 or 0, or an axis's value, in `x`; or a pair of axes' value. Zero at rest.
@@ -215,11 +222,12 @@ impl Context {
     /// does, for a layer's tests.
     ///
     /// The tick reads the input, such as an action [`Actions::event_shared`] fed from a key
-    /// ([`World::action_state`]) or a press [`GameUi::event`] gave ([`World::ui_pressed`]). Its
-    /// scripts receive the events sent since the last tick. The input leaves as the tick ends, and
-    /// actions keep their values. The edits the tick queued apply as it returns
-    /// ([`World::apply_deferred`]), and so do what it set of the UIs (`gg.ui`'s setters). Only
-    /// this layer ticks: no scene change, cell or sound the tick asked for happens.
+    /// ([`World::action_state`](WorldInput::action_state)) or a press [`GameUi::event`] gave
+    /// ([`World::ui_pressed`](WorldInput::ui_pressed)). Its scripts receive the events sent since
+    /// the last tick. The input leaves as the tick ends, and actions keep their values. The edits
+    /// the tick queued apply as it returns ([`World::apply_deferred`]), and so do what it set of
+    /// the UIs (`gg.ui`'s setters). Only this layer ticks: no scene change, cell or sound the tick
+    /// asked for happens.
     pub fn tick_layer(&mut self, layer: &mut dyn Layer, tick: Tick) {
         let mut input = std::mem::take(&mut self.player_input);
         self.world_mut().take_player_input(&mut input);
@@ -251,27 +259,157 @@ impl Context {
     }
 }
 
-impl World {
+/// What players' input adds to [`World`]: starting a tick by hand, and reading what players did
+/// to UIs and actions since the last.
+///
+/// It's implemented only for `World`. The [prelude](crate::prelude) brings it in scope.
+pub trait WorldInput: Sealed {
     /// Starts `tick` as a run does before any layer ticks: the events sent and what happened since
     /// the last tick began become what this tick's scripts hear, and the tick under way is `tick`.
     ///
     /// A run calls it itself. Code that ticks a world by hand, as a game's tests do, calls it
     /// before each tick's systems, so scripts' `received`, `crafted`, `arrived` and `job_done`
     /// hooks hear (docs/LUAU.md). It allocates nothing.
-    pub fn start_tick(&mut self, tick: crate::Tick) {
+    fn start_tick(&mut self, tick: crate::Tick);
+
+    /// The player who pressed button `node` of a UI a layer added as `ui` since the last tick: the
+    /// first, if several did. Enter on a text field presses it too.
+    ///
+    /// [`GameUi::event`] queues each press as input for the next tick, so a tick reads it here
+    /// with no command of its own. Recordings and peers carry it. Scripts read it through
+    /// `gg.ui.pressed`.
+    fn ui_pressed(&self, ui: &str, node: &str) -> Option<u8>;
+
+    /// The player who pressed the button `node` of a list's item since the last tick, and the
+    /// item's key: the first, if several were pressed.
+    ///
+    /// A button that a file writes as `card` in a `for` is `card:7` to [`ui_pressed`] for the item
+    /// with the key 7. Here it's `card`, and the key says which. For a key that's a number,
+    /// [`ui_pressed_number`](Self::ui_pressed_number) gives it as one. Scripts read both through
+    /// `gg.ui.pressed_item`.
+    ///
+    /// [`ui_pressed`]: Self::ui_pressed
+    fn ui_pressed_item(&self, ui: &str, node: &str) -> Option<(u8, &str)>;
+
+    /// Like [`ui_pressed_item`](Self::ui_pressed_item), with the item's key as the number it was
+    /// given by.
+    ///
+    /// ```no_run
+    /// # use gg_engine::{World, WorldInput};
+    /// # fn tick(world: &mut World, play: impl Fn(u32)) {
+    /// if let Some((_player, card)) = world.ui_pressed_number("fight", "card") {
+    ///     play(card);
+    /// }
+    /// # }
+    /// ```
+    ///
+    /// `None` too for a key that's a name, or a number that `N` can't hold.
+    fn ui_pressed_number<N: TryFrom<u64>>(&self, ui: &str, node: &str) -> Option<(u8, N)>;
+
+    /// What widget `node` of a UI a layer added as `ui` holds after the players' changes since the
+    /// last tick, and the player who made the last. `None` if none changed it.
+    ///
+    /// It comes like [`ui_pressed`](Self::ui_pressed). Scripts read it through `gg.ui.changed`.
+    fn ui_changed(&self, ui: &str, node: &str) -> Option<(UiChange<'_>, u8)>;
+
+    /// Player `player`'s action `action` as the input so far left it, for a tick to read.
+    ///
+    /// The action is named as `Debug` writes it, as [`Actions::event_shared`] shares it:
+    /// `Act::Jump` reads `Jump`, and an [`ActionName`] reads its name. An action that never moved
+    /// is at rest. Player 0 is the run's outside a session. Nothing is allocated.
+    ///
+    /// Only what a layer feeds through `event_shared`, or an [`ActionFile`]'s look, reaches the
+    /// world. The world keeps it, so recordings, peers, rollback and snapshots carry it. A run
+    /// restored, as after a restart in place, lets go of what its player held at its next tick.
+    /// So a tick reads its actions here, with no commands of its own and no release in
+    /// [`Layer::restored`].
+    fn action_state(&self, player: u8, action: impl Debug) -> ActionState;
+}
+
+impl WorldInput for World {
+    fn start_tick(&mut self, tick: crate::Tick) {
         self.take_player_input(&mut Vec::new());
         self.set_now(tick.number);
     }
 
+    fn ui_pressed(&self, ui: &str, node: &str) -> Option<u8> {
+        let tick_input = self.resource::<TickInput>()?;
+        tick_input.0.iter().find_map(|input| {
+            let (player, of, named) = input.names()?;
+            let pressed = matches!(input, PlayerInput::Pressed { .. }) && of == ui && named == node;
+            pressed.then_some(player)
+        })
+    }
+
+    fn ui_pressed_item(&self, ui: &str, node: &str) -> Option<(u8, &str)> {
+        let (player, item) = pressed_item(self, ui, node)?;
+        Some((player, key_of(item)?))
+    }
+
+    fn ui_pressed_number<N: TryFrom<u64>>(&self, ui: &str, node: &str) -> Option<(u8, N)> {
+        let (player, item) = pressed_item(self, ui, node)?;
+        Some((player, number_of(item)?))
+    }
+
+    fn ui_changed(&self, ui: &str, node: &str) -> Option<(UiChange<'_>, u8)> {
+        let tick_input = self.resource::<TickInput>()?;
+        tick_input.0.iter().rev().find_map(|input| {
+            let (player, of, named) = input.names()?;
+            let change = input.change().filter(|_| of == ui && named == node)?;
+            Some((change, player))
+        })
+    }
+
+    fn action_state(&self, player: u8, action: impl Debug) -> ActionState {
+        let acted = acted(self, |acted| {
+            acted.player == player && writes(&action, &acted.action)
+        });
+        acted.map_or_else(ActionState::default, |acted| ActionState {
+            value: acted.value,
+            pressed: acted.pressed,
+            released: acted.released,
+        })
+    }
+}
+
+/// The engine's own part of players' input in [`World`]: a tick's input coming and going, and
+/// actions read by name, as scripts and the layer stack read them.
+pub(crate) trait WorldInputInternal {
     /// Takes `inputs` as the tick's input, after any it holds, and empties `inputs`.
     ///
     /// It's called as each tick begins, so it also makes the events sent since the last tick began
     /// the ones scripts receive in this one ([`World::turn_events`]), and likewise what happened
-    /// ([`World::turn_happenings`]). It counts the tick begun ([`World::begin_tick`]) too.
+    /// ([`WorldHappenings::turn_happenings`]). It counts the tick begun ([`World::begin_tick`])
+    /// too.
     ///
     /// Each action's change applies to [`Acting`] as it comes. Once the world has held as many
     /// inputs and actions, it allocates nothing.
-    pub(crate) fn take_player_input(&mut self, inputs: &mut Vec<PlayerInput>) {
+    fn take_player_input(&mut self, inputs: &mut Vec<PlayerInput>);
+
+    /// Drops the tick's input, as the tick ends. Actions keep their values.
+    fn clear_player_input(&mut self);
+
+    /// Player `player`'s action `action`, named as `Debug` writes it: at rest if it never moved.
+    fn action(&self, player: u8, action: &str) -> Vec2;
+
+    /// Whether any player holds action `action` away from rest.
+    fn action_held_by_any(&self, action: &str) -> bool;
+
+    /// The player who moved action `action` from rest this tick: the lowest, if several did.
+    fn action_pressed(&self, action: &str) -> Option<u8>;
+
+    /// The player who brought action `action` back to rest this tick: the lowest, if several did.
+    fn action_released(&self, action: &str) -> Option<u8>;
+
+    /// Whether player `player` moved action `action` from rest this tick.
+    fn action_pressed_by(&self, action: &str, player: u8) -> bool;
+
+    /// Whether player `player` brought action `action` back to rest this tick.
+    fn action_released_by(&self, action: &str, player: u8) -> bool;
+}
+
+impl WorldInputInternal for World {
+    fn take_player_input(&mut self, inputs: &mut Vec<PlayerInput>) {
         self.turn_events();
         self.turn_happenings();
         self.begin_tick();
@@ -308,8 +446,7 @@ impl World {
         tick_input.0.append(inputs);
     }
 
-    /// Drops the tick's input, as the tick ends. Actions keep their values.
-    pub(crate) fn clear_player_input(&mut self) {
+    fn clear_player_input(&mut self) {
         if let Some(tick_input) = self.resource_mut::<TickInput>() {
             tick_input.0.clear();
         }
@@ -321,139 +458,55 @@ impl World {
         }
     }
 
-    /// The player who pressed button `node` of a UI a layer added as `ui` since the last tick: the
-    /// first, if several did. Enter on a text field presses it too.
-    ///
-    /// [`GameUi::event`] queues each press as input for the next tick, so a tick reads it here
-    /// with no command of its own. Recordings and peers carry it. Scripts read it through
-    /// `gg.ui.pressed`.
-    pub fn ui_pressed(&self, ui: &str, node: &str) -> Option<u8> {
-        let tick_input = self.resource::<TickInput>()?;
-        tick_input.0.iter().find_map(|input| {
-            let (player, of, named) = input.names()?;
-            let pressed = matches!(input, PlayerInput::Pressed { .. }) && of == ui && named == node;
-            pressed.then_some(player)
-        })
-    }
-
-    /// The player who pressed the button `node` of a list's item since the last tick, and the
-    /// item's key: the first, if several were pressed.
-    ///
-    /// A button that a file writes as `card` in a `for` is `card:7` to [`ui_pressed`] for the item
-    /// with the key 7. Here it's `card`, and the key says which. For a key that's a number,
-    /// [`ui_pressed_number`](Self::ui_pressed_number) gives it as one. Scripts read both through
-    /// `gg.ui.pressed_item`.
-    ///
-    /// [`ui_pressed`]: Self::ui_pressed
-    pub fn ui_pressed_item(&self, ui: &str, node: &str) -> Option<(u8, &str)> {
-        let (player, item) = self.pressed_item(ui, node)?;
-        Some((player, key_of(item)?))
-    }
-
-    /// The player who pressed `node` of an item, and the node's whole name.
-    fn pressed_item(&self, ui: &str, node: &str) -> Option<(u8, &str)> {
-        let tick_input = self.resource::<TickInput>()?;
-        tick_input.0.iter().find_map(|input| {
-            let (player, of, named) = input.names()?;
-            let pressed = matches!(input, PlayerInput::Pressed { .. }) && of == ui;
-            let item = named.strip_prefix(node)?.starts_with(':');
-            (pressed && item).then_some((player, named))
-        })
-    }
-
-    /// Like [`ui_pressed_item`](Self::ui_pressed_item), with the item's key as the number it was
-    /// given by.
-    ///
-    /// ```no_run
-    /// # use gg_engine::World;
-    /// # fn tick(world: &mut World, play: impl Fn(u32)) {
-    /// if let Some((_player, card)) = world.ui_pressed_number("fight", "card") {
-    ///     play(card);
-    /// }
-    /// # }
-    /// ```
-    ///
-    /// `None` too for a key that's a name, or a number that `N` can't hold.
-    pub fn ui_pressed_number<N: TryFrom<u64>>(&self, ui: &str, node: &str) -> Option<(u8, N)> {
-        let (player, item) = self.pressed_item(ui, node)?;
-        Some((player, number_of(item)?))
-    }
-
-    /// What widget `node` of a UI a layer added as `ui` holds after the players' changes since the
-    /// last tick, and the player who made the last. `None` if none changed it.
-    ///
-    /// It comes like [`ui_pressed`](Self::ui_pressed). Scripts read it through `gg.ui.changed`.
-    pub fn ui_changed(&self, ui: &str, node: &str) -> Option<(UiChange<'_>, u8)> {
-        let tick_input = self.resource::<TickInput>()?;
-        tick_input.0.iter().rev().find_map(|input| {
-            let (player, of, named) = input.names()?;
-            let change = input.change().filter(|_| of == ui && named == node)?;
-            Some((change, player))
-        })
-    }
-
-    /// Player `player`'s action `action` as the input so far left it, for a tick to read.
-    ///
-    /// The action is named as `Debug` writes it, as [`Actions::event_shared`] shares it:
-    /// `Act::Jump` reads `Jump`, and an [`ActionName`] reads its name. An action that never moved
-    /// is at rest. Player 0 is the run's outside a session. Nothing is allocated.
-    ///
-    /// Only what a layer feeds through `event_shared`, or an [`ActionFile`]'s look, reaches the
-    /// world. The world keeps it, so recordings, peers, rollback and snapshots carry it. A run
-    /// restored, as after a restart in place, lets go of what its player held at its next tick.
-    /// So a tick reads its actions here, with no commands of its own and no release in
-    /// [`Layer::restored`].
-    pub fn action_state(&self, player: u8, action: impl Debug) -> ActionState {
-        let acted = self.acted(|acted| acted.player == player && writes(&action, &acted.action));
-        acted.map_or_else(ActionState::default, |acted| ActionState {
-            value: acted.value,
-            pressed: acted.pressed,
-            released: acted.released,
-        })
-    }
-
-    /// Player `player`'s action `action`, named as `Debug` writes it: at rest if it never moved.
-    pub(crate) fn action(&self, player: u8, action: &str) -> Vec2 {
-        let acted = self.acted(|acted| acted.player == player && acted.action == action);
+    fn action(&self, player: u8, action: &str) -> Vec2 {
+        let acted = acted(self, |acted| {
+            acted.player == player && acted.action == action
+        });
         acted.map_or(Vec2::ZERO, |acted| acted.value)
     }
 
-    /// Whether any player holds action `action` away from rest.
-    pub(crate) fn action_held_by_any(&self, action: &str) -> bool {
+    fn action_held_by_any(&self, action: &str) -> bool {
         let held = |acted: &Acted| acted.action == action && acted.value != Vec2::ZERO;
-        self.acted(held).is_some()
+        acted(self, held).is_some()
     }
 
-    /// The player who moved action `action` from rest this tick: the lowest, if several did.
-    pub(crate) fn action_pressed(&self, action: &str) -> Option<u8> {
-        let acted = self.acted(|acted| acted.pressed && acted.action == action);
+    fn action_pressed(&self, action: &str) -> Option<u8> {
+        let acted = acted(self, |acted| acted.pressed && acted.action == action);
         acted.map(|acted| acted.player)
     }
 
-    /// The player who brought action `action` back to rest this tick: the lowest, if several did.
-    pub(crate) fn action_released(&self, action: &str) -> Option<u8> {
-        let acted = self.acted(|acted| acted.released && acted.action == action);
+    fn action_released(&self, action: &str) -> Option<u8> {
+        let acted = acted(self, |acted| acted.released && acted.action == action);
         acted.map(|acted| acted.player)
     }
 
-    /// Whether player `player` moved action `action` from rest this tick.
-    pub(crate) fn action_pressed_by(&self, action: &str, player: u8) -> bool {
+    fn action_pressed_by(&self, action: &str, player: u8) -> bool {
         let by = |acted: &Acted| acted.pressed && acted.player == player && acted.action == action;
-        self.acted(by).is_some()
+        acted(self, by).is_some()
     }
 
-    /// Whether player `player` brought action `action` back to rest this tick.
-    pub(crate) fn action_released_by(&self, action: &str, player: u8) -> bool {
+    fn action_released_by(&self, action: &str, player: u8) -> bool {
         let by = |acted: &Acted| acted.released && acted.player == player && acted.action == action;
-        self.acted(by).is_some()
+        acted(self, by).is_some()
     }
+}
 
-    /// The action `which` picks, of the lowest player if several.
-    fn acted(&self, which: impl Fn(&Acted) -> bool) -> Option<&Acted> {
-        let acting = self.resource::<Acting>()?;
-        let picked = acting.acted.iter().filter(|acted| which(acted));
-        picked.min_by_key(|acted| acted.player)
-    }
+/// The player who pressed `node` of an item, and the node's whole name.
+fn pressed_item<'w>(world: &'w World, ui: &str, node: &str) -> Option<(u8, &'w str)> {
+    let tick_input = world.resource::<TickInput>()?;
+    tick_input.0.iter().find_map(|input| {
+        let (player, of, named) = input.names()?;
+        let pressed = matches!(input, PlayerInput::Pressed { .. }) && of == ui;
+        let item = named.strip_prefix(node)?.starts_with(':');
+        (pressed && item).then_some((player, named))
+    })
+}
+
+/// The action `which` picks, of the lowest player if several.
+fn acted(world: &World, which: impl Fn(&Acted) -> bool) -> Option<&Acted> {
+    let acting = world.resource::<Acting>()?;
+    let picked = acting.acted.iter().filter(|acted| which(acted));
+    picked.min_by_key(|acted| acted.player)
 }
 
 /// Whether `action`'s `Debug` writes `name`, compared as it writes, so nothing is allocated.

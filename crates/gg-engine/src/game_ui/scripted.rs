@@ -17,8 +17,9 @@ use tracing::warn;
 use super::{UiData, UiKey};
 use crate::{Context, World};
 
-/// What a world's ticks set of UIs ([`World::set_ui_for`]), in order, and the names scripts read
-/// for the run to check ([`World::read_ui`], [`World::read_action`]).
+/// What a world's ticks set of UIs ([`World::set_ui_for`](WorldUi::set_ui_for)), in order, and the
+/// names scripts read for the run to check ([`World::read_ui`](WorldUi::read_ui),
+/// [`World::read_action`](WorldUi::read_action)).
 ///
 /// It is a resource, empty between ticks, so no snapshot holds one. No hash, recording or scene
 /// reads it.
@@ -45,7 +46,7 @@ type Span = Range<usize>;
 struct Queued {
     ui: Span,
     to: To,
-    /// The only player whose run applies it, if any ([`World::set_ui_for`]).
+    /// The only player whose run applies it, if any ([`World::set_ui_for`](WorldUi::set_ui_for)).
     player: Option<u8>,
 }
 
@@ -245,7 +246,8 @@ impl Drop for UiSets<'_> {
     }
 }
 
-impl World {
+/// What scripts' UIs add to [`World`]: sets of UIs a tick queues, and the names scripts read.
+pub(crate) trait WorldUi {
     /// Starts sets of every UI a layer added as `ui` ([`Context::add_ui`]), for
     /// [`UiSets::queue`] to queue.
     ///
@@ -257,8 +259,27 @@ impl World {
     /// Given `player`, only that player's run applies them, a run outside a session being player
     /// 0's. So each player's run can show its own player's state, such as a HUD of that player's
     /// health, while every run ticks alike.
-    pub(crate) fn set_ui_for(&mut self, player: Option<u8>, ui: &str) -> UiSets<'_> {
-        let sets = self.sets();
+    fn set_ui_for(&mut self, player: Option<u8>, ui: &str) -> UiSets<'_>;
+
+    /// Queues node `node` of the UIs added as `ui`, which a script read (`gg.ui.pressed`,
+    /// `gg.ui.pressed_item`, `gg.ui.changed`), for the run to check once the tick has run.
+    ///
+    /// A run with UIs warns once per UI and node of a name none has (`ui.no_ui`, `ui.no_node`). A
+    /// run without UIs, such as a replay, checks nothing.
+    fn read_ui(&mut self, ui: Arc<str>, node: Arc<str>);
+
+    /// Queues action `action`, which a script read (`gg.action`'s calls), for the run to check
+    /// once the tick has run, like `luau::Known` says.
+    fn read_action(&mut self, action: Arc<str>);
+
+    /// The UI sets queued and not yet applied, as [`Sets::written`] writes them. For tests.
+    #[cfg(test)]
+    fn ui_sets(&self) -> Vec<String>;
+}
+
+impl WorldUi for World {
+    fn set_ui_for(&mut self, player: Option<u8>, ui: &str) -> UiSets<'_> {
+        let sets = sets(self);
         let before = [
             sets.sets.len(),
             sets.items.len(),
@@ -273,43 +294,36 @@ impl World {
         }
     }
 
-    /// The queue of sets and names read, made if the world has none.
-    fn sets(&mut self) -> &mut Sets {
-        if self.resource::<Sets>().is_none() {
-            self.insert_resource(Sets::default());
-        }
-        self.resource_mut::<Sets>().expect("inserted")
+    fn read_ui(&mut self, ui: Arc<str>, node: Arc<str>) {
+        sets(self).nodes_read.push((ui, node));
     }
 
-    /// Queues node `node` of the UIs added as `ui`, which a script read (`gg.ui.pressed`,
-    /// `gg.ui.pressed_item`, `gg.ui.changed`), for the run to check once the tick has run.
-    ///
-    /// A run with UIs warns once per UI and node of a name none has (`ui.no_ui`, `ui.no_node`). A
-    /// run without UIs, such as a replay, checks nothing.
-    pub(crate) fn read_ui(&mut self, ui: Arc<str>, node: Arc<str>) {
-        self.sets().nodes_read.push((ui, node));
+    fn read_action(&mut self, action: Arc<str>) {
+        sets(self).actions_read.push(action);
     }
 
-    /// Queues action `action`, which a script read (`gg.action`'s calls), for the run to check
-    /// once the tick has run, like `luau::Known` says.
-    pub(crate) fn read_action(&mut self, action: Arc<str>) {
-        self.sets().actions_read.push(action);
-    }
-
-    /// The UI sets queued and not yet applied, as [`Sets::written`] writes them. For tests.
     #[cfg(test)]
-    pub(crate) fn ui_sets(&self) -> Vec<String> {
+    fn ui_sets(&self) -> Vec<String> {
         self.resource::<Sets>().map_or(Vec::new(), Sets::written)
     }
 }
 
+/// The queue of sets and names read, made if `world` has none.
+fn sets(world: &mut World) -> &mut Sets {
+    if world.resource::<Sets>().is_none() {
+        world.insert_resource(Sets::default());
+    }
+    world.resource_mut::<Sets>().expect("inserted")
+}
+
 impl Context {
-    /// Applies what the world's ticks set of UIs ([`World::set_ui_for`]), in order, and empties the
-    /// queue.
+    /// Applies what the world's ticks set of UIs ([`World::set_ui_for`](WorldUi::set_ui_for)), in
+    /// order, and empties the queue.
     ///
     /// Allocates nothing that setting the same through [`GameUi`](super::GameUi) wouldn't.
     ///
-    /// It also checks the names scripts read ([`World::read_ui`], [`World::read_action`]).
+    /// It also checks the names scripts read ([`World::read_ui`](WorldUi::read_ui),
+    /// [`World::read_action`](WorldUi::read_action)).
     pub(crate) fn set_queued_ui(&mut self) {
         let Some(sets) = self.ui_sets() else {
             return;

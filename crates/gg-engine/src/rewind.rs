@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use crate::ecs::Measured;
 use crate::net::MAX_WORLD;
-use crate::player_input::{Acting, TickInput};
+use crate::player_input::{Acting, TickInput, WorldInputInternal};
 use crate::{Component, Tick, World};
 
 #[cfg(test)]

@@ -25,7 +25,9 @@ use crate::grid::Plane;
 use crate::layer::Outlining;
 use crate::main_loop::Stepper;
 use crate::render_thread::{Extracted, Publish, Shot};
-use crate::{Context, Entity, EntityId, Event, Key, MouseButton, Pad, Scroll, bounds};
+use crate::{
+    Context, Entity, EntityId, Event, Key, MouseButton, Pad, Scroll, WorldPhysics, bounds,
+};
 
 /// The longest a `capture` waits for a frame that shows every texture and mesh added before it.
 ///
@@ -608,7 +610,7 @@ fn engine_projection(given: gg_api::Projection) -> Projection {
 /// The ray goes through the view's pixel `at`, else through the view's middle. It passes
 /// `exclude`'s colliders and those the camera is inside. The hit has its entity's name if `named`.
 /// A 2D collider is hit where the ray meets the plane z = 0
-/// ([`World::collider_at_2d`](crate::World::collider_at_2d)).
+/// ([`World::collider_at_2d`](WorldPhysics::collider_at_2d)).
 ///
 /// Fails with `api.no_view` before a frame has drawn the view, and in replays. Fails as resolving
 /// `exclude` fails. An `exclude` of no living entity excludes none.

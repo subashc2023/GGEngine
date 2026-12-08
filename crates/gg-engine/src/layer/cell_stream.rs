@@ -16,7 +16,7 @@ use crate::World;
 use crate::assets::Asset;
 use crate::cells::{
     self, Cell, CellSource, CellState, Entering, Finished, Kept, MadeCells, Prep, Prepared, Stage,
-    Texts,
+    Texts, WorldCellsInternal,
 };
 #[cfg(doc)]
 use crate::cells::{CellRun, Preparing};
@@ -68,9 +68,10 @@ impl Context {
     ///
     /// [`Cells`](crate::Cells), [`StreamingSource`](crate::StreamingSource) and
     /// [`Streamed`](crate::Streamed) say which. It runs as each tick ends, after the tick's layers,
-    /// in a rollback or a SyncTest too. It plans only from the world ([`World::plan_cells`]), so
-    /// every run of the tick does the same. Cells go out first, in order, then the roots left in
-    /// cells that are out. Cells coming in are noted in the world. The next tick brings them in
+    /// in a rollback or a SyncTest too. It plans only from the world
+    /// ([`World::plan_cells`](WorldCellsInternal::plan_cells)), so every run of the tick does the
+    /// same. Cells go out first, in order, then the roots left in cells that are out. Cells coming
+    /// in are noted in the world. The next tick brings them in
     /// ([`enter_coming`](Self::enter_coming)), and waits if they aren't ready.
     ///
     /// Logs `cells.left` at the debug level. A cell whose roots can't be kept as text stays in,
@@ -184,8 +185,9 @@ impl Context {
     /// - A cell that a streamed root is in comes in wherever it is, so a root moved into a cell
     ///   brings the cell's file with it.
     /// - A cell no streaming source is near goes out only if its roots, written as a save would
-    ///   write them ([`World::cell_written`]), equal the file as last applied. It keeps nothing
-    ///   ([`World::forget_cell`]) and logs `cells.left` at the debug level.
+    ///   write them ([`World::cell_written`](WorldCellsInternal::cell_written)), equal the file as
+    ///   last applied. It keeps nothing ([`World::forget_cell`](WorldCellsInternal::forget_cell))
+    ///   and logs `cells.left` at the debug level.
     ///
     /// So what's edited stays in until saved, and nothing edited is kept as text. A server's client
     /// streams no cell.
@@ -394,7 +396,7 @@ impl Context {
         }
     }
 
-    /// Calls [`World::note_filed`] for each cell.
+    /// Calls [`World::note_filed`](WorldCellsInternal::note_filed) for each cell.
     ///
     /// It notes them in the world held aside while a copy plays, else in the context's own world.
     #[cfg(feature = "dev")]
@@ -492,8 +494,8 @@ impl Context {
     /// prepared.
     ///
     /// Fails like [`scene_text`](Self::scene_text), [`load_assets_of`](Self::load_assets_of),
-    /// [`World::parse_scene`] and [`World::enter_cell`], and then brings nothing in. The cell's
-    /// path begins the message.
+    /// [`World::parse_scene`] and [`World::enter_cell`](WorldCellsInternal::enter_cell), and then
+    /// brings nothing in. The cell's path begins the message.
     fn enter_cell(
         &mut self,
         folder: &str,

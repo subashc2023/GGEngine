@@ -3,6 +3,7 @@
 
 use gg_core::math::Vec4;
 
+use crate::sealed::Sealed;
 use crate::{Component, Entity, Reflect, Tick, World};
 
 #[cfg(test)]
@@ -31,8 +32,8 @@ const SEASONS: [&str; 4] = ["Spring", "Summer", "Autumn", "Winter"];
 /// - **State.** It's a component, so hashes, snapshots, rewinds, peers and scene files carry it,
 ///   and a scene sets its lengths and names as data.
 /// - **The world's clock.** A world has one, on an entity of its own. Each clock steps, and
-///   [`World::clock`] is the one of the least ID, which [`Schedule`](crate::Schedule)s and
-///   `gg.clock` read.
+///   [`World::clock`](WorldClock::clock) is the one of the least ID, which
+///   [`Schedule`](crate::Schedule)s and `gg.clock` read.
 /// - **Precision.** `minute` is an `f64`, so ticks' steps don't drift over years of play, as an
 ///   `f32`'s would within hours.
 #[derive(Clone, Debug, PartialEq, Component)]
@@ -291,30 +292,39 @@ fn daylight_at(curve: &[Daylight], hour: f32, hours: f32) -> Vec4 {
     }
 }
 
-impl World {
+/// What the game clock adds to [`World`]: the world's [`Clock`].
+///
+/// It's implemented only for `World`. The [prelude](crate::prelude) brings it in scope.
+pub trait WorldClock: Sealed {
     /// The world's clock: the [`Clock`] of the least entity ID, if any.
-    pub fn clock(&self) -> Option<&Clock> {
-        let entity = self.clock_entity()?;
+    fn clock(&self) -> Option<&Clock>;
+
+    /// The world's clock, to set, as [`clock`](Self::clock) finds it.
+    fn clock_mut(&mut self) -> Option<&mut Clock>;
+}
+
+impl WorldClock for World {
+    fn clock(&self) -> Option<&Clock> {
+        let entity = clock_entity(self)?;
         self.get::<Clock>(entity)
     }
 
-    /// The world's clock, to set, as [`clock`](Self::clock) finds it.
-    pub fn clock_mut(&mut self) -> Option<&mut Clock> {
-        let entity = self.clock_entity()?;
+    fn clock_mut(&mut self) -> Option<&mut Clock> {
+        let entity = clock_entity(self)?;
         self.get_mut::<Clock>(entity)
     }
+}
 
-    /// The entity of the world's clock.
-    fn clock_entity(&self) -> Option<Entity> {
-        let mut least = None;
-        for (entity, _) in self.query::<(Entity, &Clock)>() {
-            let id = self.id(entity).expect("a query's entities are alive");
-            if least.is_none_or(|(was, _)| id < was) {
-                least = Some((id, entity));
-            }
+/// The entity of the world's clock.
+fn clock_entity(world: &World) -> Option<Entity> {
+    let mut least = None;
+    for (entity, _) in world.query::<(Entity, &Clock)>() {
+        let id = world.id(entity).expect("a query's entities are alive");
+        if least.is_none_or(|(was, _)| id < was) {
+            least = Some((id, entity));
         }
-        least.map(|(_, entity)| entity)
     }
+    least.map(|(_, entity)| entity)
 }
 
 /// Steps every [`Clock`] a tick, except those paused.

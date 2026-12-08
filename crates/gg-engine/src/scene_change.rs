@@ -9,6 +9,7 @@
 
 use gg_core::{Error, Result};
 
+use crate::cells::WorldCellsInternal;
 use crate::ecs::Saved;
 use crate::{Entity, World};
 

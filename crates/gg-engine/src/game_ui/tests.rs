@@ -25,7 +25,9 @@ use crate::player_input::PlayerInput;
 use crate::reflect::Reflect;
 use crate::render_thread::Extracted;
 use crate::testing::{Logged, logged};
-use crate::{Context, Event, Key, Layer, MouseButton, Pad, PadButton, Scroll, Stick, Tick, World};
+use crate::{
+    Context, Event, Key, Layer, MouseButton, Pad, PadButton, Scroll, Stick, Tick, World, WorldInput,
+};
 
 /// A frame at 50 a second.
 const FRAME: Duration = Duration::from_millis(20);

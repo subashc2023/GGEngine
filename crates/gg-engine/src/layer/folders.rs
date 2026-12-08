@@ -571,7 +571,7 @@ mod tests {
     use std::fs;
 
     use super::*;
-    use crate::audio::Place;
+    use crate::audio::{Place, WorldAudioInternal};
 
     const UI: &str = r#"text score "0""#;
 

@@ -213,7 +213,7 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Belt, Transform};
+    use crate::{Belt, Transform, WorldChunks};
 
     /// A world's memory counts each table's columns, what belts' items hold, and its chunk
     /// indexes, and its copies count the same.

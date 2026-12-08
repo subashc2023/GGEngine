@@ -10,7 +10,9 @@
 //! - Reflection describes component types so tools reach them by name. The Inspector edits them.
 //! - Scripts are components that act at ticks.
 //! - Physics, 2D and 3D, runs through rapier, and its state is a world resource.
-//!   [`World::cast_ray`] and [`World::cast_shape`] find what a ray or a moving shape meets in 3D.
+//!   [`World::cast_ray`](crate::WorldPhysics::cast_ray) and
+//!   [`World::cast_shape`](crate::WorldPhysics::cast_shape) find what a ray or a moving shape meets
+//!   in 3D.
 //! - A seed draws random numbers alike on every machine ([`Rng`]). Logging goes to the run's JSON
 //!   log through [`tracing`].
 //! - Navigation bakes a navmesh from static colliders and finds paths over it. Agents walk the
@@ -59,7 +61,8 @@
 //!   [`Machine`]s craft the recipes mods declare in their [`Data`] ([`step_machines`]).
 //! - Colonies run on tile grids ([`step_colony`]). [`Walker`]s find paths over a [`PathGrid`]'s
 //!   regions, then its tiles; [`Worker`]s claim [`Job`]s one each; [`Needs`] send them to the jobs
-//!   that fill them; and rooms are flooded up to doors ([`World::room_at`]).
+//!   that fill them; and rooms are flooded up to doors
+//!   ([`World::room_at`](crate::WorldColony::room_at)).
 //!
 //! Development builds (`dev`) add:
 //!
@@ -286,6 +289,12 @@ mod scene_change;
 mod scene_files;
 mod schedule;
 mod script;
+// Keeps the extension traits of `World` (`WorldPhysics` and the like) to `World` alone.
+mod sealed {
+    pub trait Sealed {}
+
+    impl Sealed for crate::World {}
+}
 mod shape;
 mod sheet;
 mod skins;
@@ -351,9 +360,9 @@ pub use actions::{
 pub use animation::{
     AnimationParam, AnimationPlayer, AnimationState, AnimationStates, BlendPoint, Curve, Ease,
     Flipbook, ParamCondition, ParamTest, ParamValue, Play, Playback, StateMotion, StateTransition,
-    Tween, TweenValue, Tweens, step_animation,
+    Tween, TweenValue, Tweens, WorldAnimation, step_animation,
 };
-pub use audio::{Bus, Music, Place, Sound, SoundLoop, SoundOptions};
+pub use audio::{Bus, Music, Place, Sound, SoundLoop, SoundOptions, WorldAudio};
 #[cfg(feature = "dev")]
 pub use audio::{
     Comparison, DecodedSound, NoiseBand, PitchLine, PitchPoint, SoundBrush, SoundFit, SoundImage,
@@ -367,11 +376,12 @@ pub use camera::{
 };
 pub use camera_rig::{CameraFollow, CameraShake, step_cameras};
 pub use canvas::{CANVAS_HEIGHT, Canvas};
-pub use cells::{Cell, Cells, Streamed, StreamingSource};
-pub use chunk_index::{CHUNK, ChunkIndex};
-pub use clock::{Clock, Daylight};
+pub use cells::{Cell, Cells, Streamed, StreamingSource, WorldCells};
+pub use chunk_index::{CHUNK, ChunkIndex, WorldChunks};
+pub use clock::{Clock, Daylight, WorldClock};
 pub use colony::{
-    Colony, Job, Need, Needs, PathGrid, RoomAt, RoomId, TILE_STEPS, Walker, Worker, step_colony,
+    Colony, Job, Need, Needs, PathGrid, RoomAt, RoomId, TILE_STEPS, Walker, Worker, WorldColony,
+    step_colony,
 };
 pub use data::{Data, DataValue, Prototype};
 pub use debug_overlays::DebugOverlays;
@@ -448,7 +458,9 @@ pub use model::{Model, ModelNode, ModelRoot};
 pub use motor_juice::MotorJuice;
 pub use mouse_look::{CursorGrab, Grab, Look, LookTurns, turn_looks};
 pub use name::Name;
-pub use navigation::{NavAgent, NavMeshVolume, NavMeshVolume2D, Navigation, step_navigation};
+pub use navigation::{
+    NavAgent, NavMeshVolume, NavMeshVolume2D, Navigation, WorldNavigation, step_navigation,
+};
 pub use net::{SessionPhase, SessionStatus};
 pub use networks::{Pipe, PipeNetwork, Power, PowerNetwork, step_networks};
 pub use owner::Owner;
@@ -462,8 +474,8 @@ pub use physics::{
     MeshCollider3D, Physics2D, Physics3D, Ray, RigidBody2D, RigidBody3D, SphereCollider3D,
     step_physics,
 };
-pub use physics::{MotorEvent, PlatformerMotor};
-pub use player_input::{ActionState, UiChange};
+pub use physics::{MotorEvent, PlatformerMotor, WorldPhysics};
+pub use player_input::{ActionState, UiChange, WorldInput};
 pub use player_settings::{AntialiasingChoice, ColorFilter, PlayerSettings, ShadowChoice};
 pub use pointer::{Pointer, PointerKind};
 pub use prefab::{Prefab, PrefabRoot};
@@ -471,7 +483,7 @@ use recording::Recorder;
 pub use reflect::Reflect;
 pub use rewind::{Rewind, step_rewind};
 pub use rng::Rng;
-pub use rumble::Rumble;
+pub use rumble::{Rumble, WorldRumble};
 pub use sand::{
     Sand, SandCells, SandForm, SandMaterial, SandMotion, SandReaction, SandShape, paint_sand,
     world_sand,
@@ -480,7 +492,7 @@ pub use schedule::{Schedule, ScheduleArrived, ScheduleClip, ScheduleEntry, Spot}
 pub use script::{Script, run_scripts};
 pub use shape::Shape;
 pub use sky::Sky;
-pub use sleep::{Asleep, wake_due};
+pub use sleep::{Asleep, WorldSleep, wake_due};
 use snapshot::Snapshot;
 pub use terrain::{Biome, Deposit, Site, Slope, TerrainGen};
 #[cfg(feature = "dev")]
@@ -524,6 +536,12 @@ pub mod prelude {
         CircleCollider2D, Physics2D, Physics3D, RigidBody2D, RigidBody3D, SphereCollider3D,
     };
     pub use crate::{CameraFollow, CameraShake, step_cameras};
+    // What the engine adds to `World`, in scope for its methods: `world.cast_ray(..)` and the like.
+    pub use crate::{
+        WorldAnimation as _, WorldAudio as _, WorldCells as _, WorldChunks as _, WorldClock as _,
+        WorldColony as _, WorldInput as _, WorldNavigation as _, WorldPhysics as _,
+        WorldRumble as _, WorldSleep as _,
+    };
 }
 
 const BUILD: &str = if cfg!(debug_assertions) {

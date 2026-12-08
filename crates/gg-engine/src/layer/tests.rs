@@ -19,7 +19,7 @@ use crate::Name;
 #[cfg(feature = "dev")]
 use crate::assets;
 use crate::assets::Asset;
-use crate::audio::{self, Place, Sound};
+use crate::audio::{self, Place, Sound, WorldAudioInternal};
 use crate::camera::{Camera, PixelArt};
 #[cfg(feature = "dev")]
 use crate::cells::{Cell, CellState};
@@ -38,7 +38,7 @@ use crate::package;
 #[cfg(feature = "dev")]
 use crate::recording::Recorder;
 use crate::render_thread::Extracted;
-use crate::{Fog, Key, Projection, Transform, render_thread};
+use crate::{Fog, Key, Projection, Transform, WorldAudio, render_thread};
 use crate::{MeshDraw, Model, ModelNode, gltf};
 
 fn handed_off(cx: &mut Context) -> Extracted {

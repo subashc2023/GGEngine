@@ -5,7 +5,7 @@ use gg_core::math::{DVec2, DVec3, Quat, libm, to_radians};
 
 use super::super::tests::{controller, crate_at, step, transform};
 use super::*;
-use crate::{BodyType, Tween};
+use crate::{BodyType, Tween, WorldAnimation, WorldPhysics};
 
 /// A static floor 100 units wide, its top at y 0.
 fn floor(world: &mut World) -> Entity {

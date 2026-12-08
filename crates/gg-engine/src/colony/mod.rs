@@ -51,9 +51,13 @@ use self::rooms::Rooms;
 use self::search::{High, Low, STEPS, steps};
 use self::work::{Board, IDLE_TICKS, SKIP_TICKS, held, open};
 use crate::ecs::{Measure, Mut, Without};
-use crate::happenings::Happening;
+use crate::happenings::{Happening, WorldHappenings};
+use crate::sealed::Sealed;
 use crate::tile_world::{ChunkKey, SIDE, TileEdits, chunk_corner};
-use crate::{Asleep, Entity, EntityId, Tick, TileMap, TileWorld, Transform, World, jobs, wake_due};
+use crate::{
+    Asleep, Entity, EntityId, Tick, TileMap, TileWorld, Transform, World, WorldSleep, jobs,
+    wake_due,
+};
 
 /// Tile searches' memories: the most threads that search at once. A search's result doesn't hang
 /// on the memory it took.
@@ -62,7 +66,7 @@ const LOWS: usize = 16;
 /// Regions a search's corridor holds before its buffer grows.
 const CORRIDOR_ROOM: usize = 512;
 
-/// The most regions [`World::connected`] floods before it answers `None`.
+/// The most regions [`World::connected`](WorldColony::connected) floods before it answers `None`.
 const REACH_MOST: usize = 65_536;
 
 /// What the colony keeps about a grid.
@@ -922,7 +926,10 @@ fn contest(world: &mut World, worker: Entity, job: Entity, now: u64) {
     world.get_mut::<Job>(job).expect("alive").claimant = Some(worker);
 }
 
-impl World {
+/// What colonies add to [`World`]: the rooms of a [`PathGrid`], and whether its tiles connect.
+///
+/// It's implemented only for `World`. The [prelude](crate::prelude) brings it in scope.
+pub trait WorldColony: Sealed {
     /// What `tile` of `grid`'s [`PathGrid`] is in: a room, outdoors, a door or a wall. `None` if
     /// `grid` isn't a path grid.
     ///
@@ -930,7 +937,16 @@ impl World {
     /// and blocked tiles, and kept until a change of the tiles reaches it. So asking again costs a
     /// lookup. A flood that passes the grid's `room_most` tiles stops: the tile is outdoors. So
     /// does one that meets an outdoors flood: the answer doesn't hang on what was asked first.
-    pub fn room_at(&mut self, grid: Entity, tile: [i64; 2]) -> Option<RoomAt> {
+    fn room_at(&mut self, grid: Entity, tile: [i64; 2]) -> Option<RoomAt>;
+
+    /// Whether a walker on tile `a` of `grid`'s [`PathGrid`] reaches tile `b`, through doors:
+    /// flooded over regions from `a`'s. `None` if `grid` isn't a path grid, either tile is
+    /// blocked, or the flood passes 65,536 regions without finding `b`'s.
+    fn connected(&mut self, grid: Entity, a: [i64; 2], b: [i64; 2]) -> Option<bool>;
+}
+
+impl WorldColony for World {
+    fn room_at(&mut self, grid: Entity, tile: [i64; 2]) -> Option<RoomAt> {
         added(self);
         self.resource_scope(|world, colony: &mut Colony| {
             let at = colony.state(world, grid)?;
@@ -942,10 +958,7 @@ impl World {
         .flatten()
     }
 
-    /// Whether a walker on tile `a` of `grid`'s [`PathGrid`] reaches tile `b`, through doors:
-    /// flooded over regions from `a`'s. `None` if `grid` isn't a path grid, either tile is
-    /// blocked, or the flood passes 65,536 regions without finding `b`'s.
-    pub fn connected(&mut self, grid: Entity, a: [i64; 2], b: [i64; 2]) -> Option<bool> {
+    fn connected(&mut self, grid: Entity, a: [i64; 2], b: [i64; 2]) -> Option<bool> {
         added(self);
         self.resource_scope(|world, colony: &mut Colony| {
             let at = colony.state(world, grid)?;

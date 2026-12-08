@@ -3,9 +3,9 @@
 //!
 //! An [`Asleep`] entity moves to a table of its own, so a system that queries
 //! [`Without<Asleep>`](crate::ecs::Without) never visits it. [`wake_due`] wakes the rows whose tick
-//! has come, and [`World::wake`] or [`Deferred::wake`] wakes one at an event, such as an item
-//! arriving at a starved machine. A [`Machine`](crate::Machine) rests in a field of its own
-//! instead, so its many rests and wakes move no rows; both keep their due entities in a
+//! has come, and [`World::wake`](WorldSleep::wake) or [`Deferred::wake`] wakes one at an event,
+//! such as an item arriving at a starved machine. A [`Machine`](crate::Machine) rests in a field of
+//! its own instead, so its many rests and wakes move no rows; both keep their due entities in a
 //! [`Wheel`].
 
 use std::cmp::Reverse;
@@ -14,18 +14,20 @@ use std::collections::BinaryHeap;
 use gg_core::Result;
 
 use crate::ecs::{ComponentId, Deferred, marked_since};
+use crate::sealed::Sealed;
 use crate::{Component, Entity, EntityId, Tick, World};
 
 /// Marks its entity asleep: systems that tick only busy rows leave it out by querying
 /// `Without<Asleep>`, until a tick number or an event wakes it.
 ///
-/// - **Sleeping.** Giving an entity an `Asleep` ([`World::sleep`], [`Deferred::sleep`]) moves it to
-///   a table of its own, so a query of busy rows skips it whole. A colonist with nothing to do
-///   sleeps until a need falls low. A [`Machine`](crate::Machine) rests in its own `asleep`
-///   field, which takes the same values, and an `Asleep` holds it asleep besides.
+/// - **Sleeping.** Giving an entity an `Asleep` ([`World::sleep`](WorldSleep::sleep),
+///   [`Deferred::sleep`]) moves it to a table of its own, so a query of busy rows skips it whole. A
+///   colonist with nothing to do sleeps until a need falls low. A [`Machine`](crate::Machine) rests
+///   in its own `asleep` field, which takes the same values, and an `Asleep` holds it asleep
+///   besides.
 /// - **Waking.** [`wake_due`] takes it away at the start of tick `until` or the first call after.
-///   [`World::wake`] and [`Deferred::wake`] take it away at once, at an event, and end a machine's
-///   rest. Taking it away moves the entity back among the busy rows.
+///   [`World::wake`](WorldSleep::wake) and [`Deferred::wake`] take it away at once, at an event,
+///   and end a machine's rest. Taking it away moves the entity back among the busy rows.
 /// - **Determinism.** It's a component, so the hash, snapshots, rewinds, peers and scene files carry
 ///   it. `wake_due` wakes in order of `until`, then of entity ID, so every run wakes alike.
 /// - **Tick numbers.** `until` counts as [`Tick::number`] does. A run restored from a snapshot goes
@@ -37,15 +39,16 @@ pub struct Asleep {
     pub until: Option<u64>,
 }
 
-impl World {
+/// What sleep adds to [`World`]: putting entities to sleep and waking them.
+///
+/// It's implemented only for `World`. The [prelude](crate::prelude) brings it in scope.
+pub trait WorldSleep: Sealed {
     /// Puts `entity` to sleep until tick `until`, or until woken for `None` ([`Asleep`]).
     ///
     /// # Errors
     ///
     /// - `ecs.no_entity` if `entity` isn't alive.
-    pub fn sleep(&mut self, entity: Entity, until: Option<u64>) -> Result<()> {
-        self.insert(entity, Asleep { until })
-    }
+    fn sleep(&mut self, entity: Entity, until: Option<u64>) -> Result<()>;
 
     /// Wakes `entity`, taking its [`Asleep`] away and ending its [`Machine`](crate::Machine)'s
     /// rest. Returns whether it slept or rested.
@@ -53,9 +56,42 @@ impl World {
     /// # Errors
     ///
     /// - `ecs.no_entity` if `entity` isn't alive.
-    pub fn wake(&mut self, entity: Entity) -> Result<bool> {
+    fn wake(&mut self, entity: Entity) -> Result<bool>;
+
+    /// Sets the number of the tick under way ([`Now`]).
+    ///
+    /// It's public for the layer stack and scripts, which sit above the simulation.
+    #[doc(hidden)]
+    fn set_now(&mut self, number: u64);
+
+    /// The number of the tick under way ([`Now`]): 0 before the first.
+    ///
+    /// It's public for scripts, which sit above the simulation.
+    #[doc(hidden)]
+    fn now(&self) -> u64;
+}
+
+impl WorldSleep for World {
+    fn sleep(&mut self, entity: Entity, until: Option<u64>) -> Result<()> {
+        self.insert(entity, Asleep { until })
+    }
+
+    fn wake(&mut self, entity: Entity) -> Result<bool> {
         let slept = self.remove::<Asleep>(entity)?.is_some();
         Ok(crate::machines::wake_machine(self, entity) || slept)
+    }
+
+    fn set_now(&mut self, number: u64) {
+        match self.resource_mut::<Now>() {
+            Some(now) => now.0 = number,
+            None => {
+                self.insert_resource(Now(number));
+            }
+        }
+    }
+
+    fn now(&self) -> u64 {
+        self.resource::<Now>().map_or(0, |now| now.0)
     }
 }
 
@@ -68,30 +104,14 @@ impl World {
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Now(u64);
 
-impl World {
-    /// Sets the number of the tick under way ([`Now`]).
-    pub(crate) fn set_now(&mut self, number: u64) {
-        match self.resource_mut::<Now>() {
-            Some(now) => now.0 = number,
-            None => {
-                self.insert_resource(Now(number));
-            }
-        }
-    }
-
-    /// The number of the tick under way ([`Now`]): 0 before the first.
-    pub(crate) fn now(&self) -> u64 {
-        self.resource::<Now>().map_or(0, |now| now.0)
-    }
-}
-
 impl Deferred {
-    /// Queues putting `entity` to sleep until tick `until`, or until woken ([`World::sleep`]).
+    /// Queues putting `entity` to sleep until tick `until`, or until woken
+    /// ([`World::sleep`](WorldSleep::sleep)).
     pub fn sleep(&mut self, entity: Entity, until: Option<u64>) {
         self.insert(entity, Asleep { until });
     }
 
-    /// Queues waking `entity` ([`World::wake`]).
+    /// Queues waking `entity` ([`World::wake`](WorldSleep::wake)).
     pub fn wake(&mut self, entity: Entity) {
         let wake = |world: &mut World, entity| world.wake(entity).map(drop);
         self.remove_by(entity, wake, std::any::type_name::<Asleep>());

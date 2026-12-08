@@ -18,6 +18,7 @@ use super::entities::{self, argument};
 use super::{Shared, fail, shared};
 #[cfg(doc)]
 use crate::Actions;
+use crate::player_input::WorldInputInternal;
 
 /// Adds `gg.action` and its functions to `gg`.
 pub(super) fn install(lua: &Lua, gg: &Table) -> mlua::Result<()> {

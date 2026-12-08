@@ -7,6 +7,7 @@ use mlua::{Lua, Table, Value as Lua_, Vector};
 
 use super::entities::{self, argument};
 use super::shared;
+use crate::WorldClock;
 use crate::grant::Capability;
 
 /// Adds `gg.clock` and `gg.set_clock` to `gg`.

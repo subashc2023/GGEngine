@@ -6,7 +6,7 @@ use gg_core::math::Vec4;
 use tracing::warn;
 
 use crate::ecs::{ComponentId, Writable, marked_since};
-use crate::happenings::Happening;
+use crate::happenings::{Happening, WorldHappenings};
 use crate::sleep::{Due, Wheel};
 use crate::{
     Asleep, Belt, Component, Data, DataValue, Entity, EntityId, ItemLooks, Power, PowerNetwork,
@@ -37,8 +37,8 @@ const RETRY: u64 = 8;
 /// - **Resting.** It rests in its own `asleep` while it crafts, until its craft is done. Starved,
 ///   it rests until woken if its input's `wakes` names it, and otherwise tries again 8 ticks on.
 ///   With its output full, it tries again 8 ticks on. Its rest is a field, not an [`Asleep`]
-///   component, so resting moves no row between tables. [`World::wake`] wakes it, and an
-///   [`Asleep`] component holds it asleep besides, as on any entity.
+///   component, so resting moves no row between tables. [`World::wake`](crate::WorldSleep::wake)
+///   wakes it, and an [`Asleep`] component holds it asleep besides, as on any entity.
 /// - **Errors.** A machine whose kind or recipe isn't in the data, or whose kind doesn't craft its
 ///   recipe, warns (`machine.unknown`) and rests until woken.
 /// - **Hooks.** A finished craft is heard by the machine's scripts' `crafted` hook in the next tick
