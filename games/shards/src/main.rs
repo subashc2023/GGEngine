@@ -10,9 +10,10 @@
 //! - As clients of a run given `--serve <address>`, each run given `--connect <address>` steers
 //!   the player the server gives it. Each disc has its player's [`Owner`].
 //!
-//! A joiner or client also takes the session's `--code`, which its host or server prints. Behind
-//! routers, each run takes `--relay <address>`, the address of a relay that `gg-relay` runs. A
-//! joiner or client takes the relay in place of its host's or server's address.
+//! A joiner or client also takes the session's `--code`, which its host or server prints, or the
+//! host's `--key` file, which `cargo gg run --peers 2` gives both peers. Behind routers, each run
+//! takes `--relay <address>`, the address of a relay that `gg-relay` runs. A joiner or client
+//! takes the relay in place of its host's or server's address.
 //!
 //! What it shows:
 //!

@@ -1403,9 +1403,26 @@ A game can also host and join sessions from its own UI, so its players need no f
     reference hashes keep the simulation alike on each.
   - An app that names no source, such as the sandbox, is named by its executable's bytes. Those
     bytes differ between machines, because rustc writes paths into them.
-- **A session is kept to the runs given its code** (`--code` or `GG_CODE`, 80 random bits).
-  - The code keys each connection's Noise `NNpsk0` handshake, through `snow`.
+- **A session is kept to the runs given its code, and hosted only by the run that holds its key.**
+  - A host or server holds a key, an X25519 key pair. Its code is the first 100 bits of an HMAC of
+    the key's public half: 20 symbols in fours, as `7KQ2-9XMB-4TZD-P0WH-3RNA`, to type or paste.
+  - A host or server prints its code (`code <CODE>`). A joiner or client is given it (`--code` or
+    `GG_CODE`), or the host's key file, as `gg run --peers 2` gives both peers.
+  - A host makes a key for each session, so each session has a code of its own. `--key` keeps a
+    host's or server's key in a file, so its code stays the same across restarts. By default the
+    file is beside the game's settings, in its per-user folder. Only the user reads it, and no log
+    names the key or the code.
+  - The code keys each connection's Noise `NXpsk0` handshake, through `snow`. Lockstep and rollback
+    peers, servers and clients all shake hands so, direct and through a relay.
   - The handshake refuses a run without the code at its first message.
+  - The host's answer holds its key, sealed, and proves the host holds the key's private half. The
+    joiner refuses a key the code doesn't name (`net.not_host`). So a run given the code can join,
+    as any client can, but can't pose as the host.
+  - Why NX: NK would need the whole key before the first message, 52 symbols to type. XK and XX
+    send the joiner's key too, which nothing checks.
+  - Why 100 bits: a first message recorded on the path lets someone test codes against it offline,
+    2¹⁰⁰ of them. A run with the code that would pose as the host must find a key with the same
+    code: 2¹⁰⁰ keys, or 2⁸⁰ to match any one of a million codes.
   - The first message holds nothing fresh, so one recorded on the way passes again. So a
     connection takes a joiner's place, or becomes a client, only once its first frame opens under
     the handshake's keys. A recording can't seal one.
@@ -1441,10 +1458,11 @@ A game can also host and join sessions from its own UI, so its players need no f
     link is lost. So an end that reads at a trickle holds at most about a world of the other's
     memory, such as a peer that says it joined and desyncs again and again.
 - **Runs behind routers meet through a relay** (`gg-relay`). Each run connects out to it.
-  - The host's room on the relay is an HMAC of the code.
+  - The host's room on the relay is an HMAC of the code, and so comes from the host's key.
   - The relay sees the room. It can't find the code, nor read or forge what it carries.
   - A run given another code asks for a room no host holds. A run with the room but not the code
-    fails the handshake.
+    fails the handshake. A run with the code but not the key that takes the room fails every
+    joiner's and client's handshake. So the relay checks no one's right to a room.
   - Packets go direct by UDP hole punching where the routers let them. They go direct only while
     both ends hear each other directly, so a path that works in only one direction is never taken.
   - Each end probes the addresses the other names, and where the other's packets come from.
@@ -1467,9 +1485,11 @@ A game can also host and join sessions from its own UI, so its players need no f
 - **A room stays its host's for 30 s after its host's connection to the relay ends.**
   - The relay gives the host a lease as it registers. Only the lease takes the room back meanwhile,
     and a joiner finds no host.
-  - So a run with the code can't take the room from a host that loses its relay for a moment, and
-    serve the joiners and clients that come meanwhile. A host registers again within 15 s.
-  - Before its host registers, and 30 s after its host left, anyone with the room takes it
+  - So a run with the room can't take it from a host that loses its relay for a moment, and keep
+    the joiners and clients that come meanwhile out. A host registers again within 15 s.
+  - A restarted host has no lease, so it waits up to 30 s for its room.
+  - Before its host registers, and 30 s after its host left, anyone with the room takes it. It
+    can't pose as the host, so it only keeps joiners out until it leaves
     ([DEFECTS.md](docs/DEFECTS.md)).
   - A relay keeps at most 65,536 rooms for hosts that left, about 8 MiB. Past it, a room frees as
     its host leaves.
@@ -1510,7 +1530,7 @@ what the budgets miss.
 | The user's own processes | Trusted | They hold the tool API's token ([the tool API](#the-tool-api)'s Trust) |
 | A lockstep peer | A friend | A joiner runs its host's mods, held to its own grant. A development build's joiner runs its host's scripts too, as it takes its host's edits. A joiner without `dev` runs only its own scripts, and leaves a host whose scripts differ (`net.scripts_differ`). A joiner writes no saves file, nor does a run restored from a snapshot of its world. Only the host sends scripts, scene files and renewals |
 | A mod | A stranger | It's held to its grant, budget, deadline, prints and memory, and what it adds to the world ([Game code](#game-code)'s Mods) |
-| A server and its clients | Strangers both ways | A client's commands steer only its player. A client runs its own scripts and writes no saves file, nor does a run restored from a snapshot of its world. It holds its server's mods to its own grant |
+| A server and its clients | Strangers both ways | A client's commands steer only its player. A client runs its own scripts and writes no saves file, nor does a run restored from a snapshot of its world. It holds its server's mods to its own grant. A client holds the code but not the server's key, which the code names, so it can't pose as its server to other clients |
 | Anyone without the session's code, and the relay | Strangers | [Trust and transport](#trust-and-transport) |
 
 **What it reaches.** Checks hold these where a party's data and calls enter the run. A way past one
@@ -3137,7 +3157,7 @@ The engine vendors Luau's C++, luau0-src, in
 | Agent access | MCP and a command-line tool, both clients of the [tool API](#agents-and-tools) |
 | Shaders | Slang, compiled to SPIR-V by the Vulkan SDK's `slangc`, not linked in |
 | Assets | A package of our own format, read at offsets; glTF 2.0, KTX2 and Radiance HDR in, through our own readers |
-| Networking | Our own, over std's TCP and UDP sockets, sealed by Noise's `NNpsk0` through `snow` |
+| Networking | Our own, over std's TCP and UDP sockets, sealed by Noise's `NXpsk0` through `snow` |
 
 The license is `MIT OR Apache-2.0`, at the user's choice, like most Rust crates
 ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE)).

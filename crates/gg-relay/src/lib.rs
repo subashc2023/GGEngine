@@ -55,7 +55,9 @@
 //!   or more before.
 //!
 //! A room is its host's while the host's connection lasts, and for 30 s after, for the host to take
-//! back with its lease. Meanwhile a joiner finds no host, and anyone else is refused.
+//! back with its lease. Meanwhile a joiner finds no host, and anyone else is refused. The relay
+//! checks no one's right to a room. The runs check it themselves: a joiner refuses an end that
+//! doesn't hold the key its code names, so a run that takes another's room fails every handshake.
 //!
 //! A relay holds each end of a pair to its [`Limits`]' rates. It refuses a connection past the most
 //! it holds, in all or from one address. It answers that connection `refused <why>` before the
@@ -74,7 +76,7 @@ use std::process::ExitCode;
 use std::str::FromStr;
 use std::time::{Duration, Instant};
 
-pub use relay::{Relay, key, serve};
+pub use relay::{Relay, key, serve, serve_keeping};
 
 /// What logs call a pair's ends, by side.
 const ENDS: [&str; 2] = ["joiner", "host"];
@@ -197,8 +199,8 @@ impl Default for Limits {
 
 /// A session's room at a relay: 16 bytes, as 32 hex digits.
 ///
-/// Runs derive it from the session's code, so that only they find it. The relay and the path see
-/// the room, but can't find the code from it.
+/// Runs derive it from the session's code, which names the host's key, so that only they find it.
+/// The relay and the path see the room, but can't find the code from it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Room(pub [u8; 16]);
 

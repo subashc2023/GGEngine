@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Write as _;
 use std::hash::{BuildHasher, RandomState};
+use std::io::ErrorKind;
 use std::mem;
 #[cfg(test)]
 use std::net::SocketAddr;
@@ -24,10 +25,10 @@ use super::handshake::{
 use super::link::Trip;
 use super::link::{Link, Reads};
 use super::{
-    AHEAD, Clock, Code, DELAY, FALLS, Inputs, LEAST_DELAY, MAX_HELD, MAX_PACKET_TEXT, MAX_WORLD,
-    MOST_DELAY, MOST_PACE, MOST_PREDICTED, Merged, Outside, PACE, PREDICTED, Played, Queued,
-    REFUSED, ROLLBACK_DELAY, SessionPhase, Stalls, Ticket, Turn, input_bytes, optional, pack_world,
-    read_batches, tick_of, unpack_world, write_inputs,
+    AHEAD, Clock, Code, DELAY, FALLS, Given, Inputs, LEAST_DELAY, MAX_HELD, MAX_PACKET_TEXT,
+    MAX_WORLD, MOST_DELAY, MOST_PACE, MOST_PREDICTED, Merged, Outside, PACE, PREDICTED, Played,
+    Queued, REFUSED, ROLLBACK_DELAY, SessionPhase, Stalls, Ticket, Turn, input_bytes, optional,
+    pack_world, read_batches, tick_of, unpack_world, write_inputs,
 };
 #[cfg(doc)]
 use super::{Build, SessionStatus};
@@ -327,24 +328,30 @@ pub(crate) struct DueRestart {
 pub(super) const UNSENT: u64 = u64::MAX;
 
 impl Lockstep {
-    /// Starts the session `net` says, keyed by `code`.
+    /// Starts the session `net` says, as `given` names it.
     ///
     /// The session is for `app` of `build` ([`Build::name`]) with `layers` from the bottom up. The
-    /// host listens. The joiner tries to connect in the background until it does.
+    /// host listens with its key. The joiner tries to connect in the background until it does,
+    /// refusing a host that doesn't hold the key the code names.
     ///
-    /// Fails with `net.start` if the host can't listen at its address.
+    /// Fails with `net.start` if the host can't listen at its address, or is given only a code.
     pub(crate) fn start(
         net: &Net,
-        code: Code,
+        given: impl Into<Given>,
         app: &'static str,
         build: &str,
         layers: &[&str],
     ) -> Result<Self> {
         #[cfg(test)]
         let mut listening = None;
+        let given = given.into();
+        let code = given.code();
         let find = match net {
             Net::Host(at) => {
-                let (find, at) = listen(at, "a lockstep peer", code)?;
+                let Given::Key(key) = given else {
+                    return Err(Error::new("net.start", super::KEYLESS));
+                };
+                let (find, at) = listen(at, "a lockstep peer", key)?;
                 #[cfg(test)]
                 {
                     listening = at;
@@ -649,12 +656,20 @@ impl Lockstep {
                 match handshaken {
                     Ok(shaken) => (shaken, endpoint.clone()),
                     Err(why) => {
-                        error!(
-                            code = "net.refused",
-                            "The lockstep host refused this peer in the handshake: {why}; it \
-                             tries again in {} s",
-                            REFUSED.as_secs()
-                        );
+                        let again = REFUSED.as_secs();
+                        if why.kind() == ErrorKind::PermissionDenied {
+                            error!(
+                                code = "net.not_host",
+                                "This peer refused the run that answered for the lockstep host: \
+                                 {why}; it tries again in {again} s"
+                            );
+                        } else {
+                            error!(
+                                code = "net.refused",
+                                "The lockstep host refused this peer in the handshake: {why}; it \
+                                 tries again in {again} s"
+                            );
+                        }
                         self.refused = Some(why.to_string().into());
                         self.find.again();
                         return;

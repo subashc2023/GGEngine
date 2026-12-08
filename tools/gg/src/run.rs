@@ -286,15 +286,15 @@ pub(crate) fn run(run: &Run) -> Result<bool, Failure> {
                       "kept_s": kept.map(|kept| kept.as_secs()), "why": KEPT}),
         );
     }
-    let peers = peers_args(run.peers)?.into_iter().enumerate();
-    let peers = peers.map(|(peer, (mut args, code))| {
+    let key = snapshots.join(format!("{}.key", run.package));
+    let peers = peers_args(run.peers, &key)?.into_iter().enumerate();
+    let peers = peers.map(|(peer, mut args)| {
         args.insert(0, "--supervised".to_owned());
         if run.embedded {
             args.insert(0, "--embedded".to_owned());
         }
         Peer {
             args,
-            code,
             copy: running_copy(&exe, pid, peer),
             snapshot: snapshots.join(snapshot_name(&run.package, pid, peer)),
             latest: None,
@@ -486,21 +486,19 @@ fn closes() -> Arc<AtomicBool> {
     closed
 }
 
-/// A peer's arguments beside the run's, and its session's code, for `GG_CODE`.
-type PeerArgs = (Vec<String>, Option<String>);
-
-/// Each peer's arguments beside the run's, and its session's code.
+/// Each peer's arguments beside the run's.
 ///
-/// A lone game gets none. Two peers get `--host` and `--join` at a free loopback port, and a code
-/// ([`session_code`]). Each peer takes the code from `GG_CODE`, because other users see arguments
-/// in the process list.
+/// A lone game gets none. Two peers get `--host` and `--join` at a free loopback port, and
+/// `--key` naming the host's key, which gg makes at `key` ([`make_key`]). The host takes
+/// connections with the key, and the joiner finds the session's code from it. The file keeps the
+/// code the same as the peers restart.
 ///
 /// # Errors
 ///
-/// - `gg.run` if no port is free, or the OS gives no random numbers
-fn peers_args(peers: usize) -> Result<Vec<PeerArgs>, Failure> {
+/// - `gg.run` if no port is free, or the key can't be made
+fn peers_args(peers: usize, key: &Path) -> Result<Vec<Vec<String>>, Failure> {
     if peers == 1 {
-        return Ok(vec![(Vec::new(), None)]);
+        return Ok(vec![Vec::new()]);
     }
     let free = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).and_then(|free| free.local_addr());
     let address = free.map_err(|error| {
@@ -509,33 +507,57 @@ fn peers_args(peers: usize) -> Result<Vec<PeerArgs>, Failure> {
             format!("no port of the loopback is free for the peers: {error}"),
         )
     })?;
-    let (address, code) = (address.to_string(), session_code()?);
-    let session = |flag: &str| (vec![flag.to_owned(), address.clone()], Some(code.clone()));
+    let (address, file) = (address.to_string(), key.to_str());
+    let file = file.ok_or_else(|| {
+        let why = format!("the peers' key's path isn't UTF-8: {}", key.display());
+        Failure::new("gg.run", why)
+    })?;
+    make_key(key)?;
+    let session = |flag: &str| [flag, &address, "--key", file].map(str::to_owned).to_vec();
     Ok(vec![session("--host"), session("--join")])
 }
 
-/// A session's code, as gg-engine's `--code` reads it.
+/// Makes a host's key at `path`, in place of any there: 64 hex digits from the OS's secure
+/// randomness, as gg-engine's `--key` reads them.
 ///
-/// The code is 80 bits from the OS's secure randomness, as 16 Crockford base-32 symbols in fours,
-/// like `7KQ2-9XMB-4TZD-P0WH`. It keeps the session apart from this machine's other runs.
-fn session_code() -> Result<String, Failure> {
-    const SYMBOLS: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-    let mut drawn = [0; 16];
-    getrandom::fill(&mut drawn[6..]).map_err(|error| {
+/// The key keeps the session apart from this machine's other runs. On Unix, only the user reads
+/// its file (0600).
+///
+/// # Errors
+///
+/// - `gg.run` if the OS gives no random numbers, or the file can't be written
+fn make_key(path: &Path) -> Result<(), Failure> {
+    let mut drawn = [0; 32];
+    getrandom::fill(&mut drawn).map_err(|error| {
         Failure::new(
             "gg.run",
-            format!("the OS gave no random numbers for the peers' session code: {error}"),
+            format!("the OS gave no random numbers for the peers' key: {error}"),
         )
     })?;
-    let bits = u128::from_be_bytes(drawn);
-    let mut code = String::new();
-    for at in 0..16 {
-        if at > 0 && at % 4 == 0 {
-            code.push('-');
-        }
-        code.push(char::from(SYMBOLS[(bits >> (75 - 5 * at)) as usize & 31]));
+    let mut text: String = drawn.iter().map(|byte| format!("{byte:02x}")).collect();
+    text.push('\n');
+    write_new(path, text.as_bytes()).map_err(|error| {
+        let why = format!("can't write the peers' key in {}: {error}", path.display());
+        Failure::new("gg.run", why)
+    })
+}
+
+/// Writes `data` to a file made anew at `path`, in place of any there, and makes its directory.
+///
+/// Made anew, the file takes the mode it's opened with: on Unix, only the user reads it (0600).
+fn write_new(path: &Path, data: &[u8]) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
     }
-    Ok(code)
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    let mut options = fs::File::options();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    io::Write::write_all(&mut options.open(path)?, data)
 }
 
 /// The file name of the snapshot a run keeps for recovery, like `sandbox.recovery`.
@@ -620,8 +642,6 @@ struct Supervisor<'a> {
 /// A peer, or the lone game.
 struct Peer {
     args: Vec<String>,
-    /// Its session's code, which it takes from `GG_CODE`.
-    code: Option<String>,
     copy: PathBuf,
     snapshot: PathBuf,
     latest: Option<Snapshotted>,
@@ -935,7 +955,6 @@ impl Supervisor<'_> {
         command
             .args(&self.run.args)
             .args(&them.args)
-            .envs(them.code.as_ref().map(|code| ("GG_CODE", code)))
             .stdin(Stdio::piped())
             // gg's stdout is only JSON lines, so the game's own output goes to stderr.
             .stdout(io::stderr());
@@ -2009,29 +2028,35 @@ mod tests {
         assert_eq!(project_of(&run(&[], 5)), None);
     }
 
+    /// Two peers are given one host's key, a file of its own for each `gg run`, which only the user
+    /// reads. A lone game is given none.
     #[test]
-    fn two_peers_are_given_their_session_s_code() {
-        assert_eq!(peers_args(1).expect("a game's"), [(Vec::new(), None)]);
-        let [(host, hosts), (join, joins)] =
-            <[_; 2]>::try_from(peers_args(2).expect("the peers'")).expect("two");
-        assert_eq!((host[0].as_str(), join[0].as_str()), ("--host", "--join"));
+    fn two_peers_are_given_their_host_s_key() {
+        let dir = std::env::temp_dir().join(format!("gg-peers-key-{}", std::process::id()));
+        let key = dir.join("shards.key");
         assert_eq!(
-            (&host[1..], host.len()),
-            (&join[1..], 2),
-            "no code in the arguments"
+            peers_args(1, &key).expect("a game's"),
+            [Vec::<String>::new()]
         );
-        assert_eq!(hosts, joins);
-        let code = hosts.expect("a code");
-        let groups: Vec<&str> = code.split('-').collect();
-        assert!(groups.iter().all(|group| group.len() == 4), "{code}");
-        let symbols = |symbol: char| symbol.is_ascii_digit() || symbol.is_ascii_uppercase();
-        assert!(
-            groups.len() == 4 && groups.concat().chars().all(symbols),
-            "{code}"
-        );
-        assert!(!code.contains(['I', 'L', 'O', 'U']), "{code}");
-        let drawn = || session_code().expect("the OS's random numbers");
-        assert_ne!(drawn(), drawn());
+        assert!(!key.exists(), "a lone game's key");
+        let [host, join] =
+            <[_; 2]>::try_from(peers_args(2, &key).expect("the peers'")).expect("two");
+        assert_eq!((host[0].as_str(), join[0].as_str()), ("--host", "--join"));
+        assert_eq!(&host[1..], &join[1..]);
+        assert_eq!(host[2..], ["--key", key.to_str().expect("UTF-8")]);
+        let read = || fs::read_to_string(&key).expect("the key");
+        let made = read();
+        let digits = made.strip_suffix('\n').expect("a line");
+        assert!(digits.len() == 64 && digits.bytes().all(|digit| digit.is_ascii_hexdigit()));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&key).expect("the key").permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "{mode:o}");
+        }
+        peers_args(2, &key).expect("the peers'");
+        assert_ne!(read(), made, "a run's own");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// A game goes on while its frames count, while it waits for the user, and while it loads.
@@ -2239,7 +2264,6 @@ mod tests {
             exe: dir.join("gg-sandbox"),
             peers: vec![Peer {
                 args: Vec::new(),
-                code: None,
                 copy: dir.join("gg-sandbox-running"),
                 snapshot: snapshot.clone(),
                 latest: None,
@@ -2324,7 +2348,6 @@ mod tests {
                 exe: dir.join("gg-sandbox"),
                 peers: vec![Peer {
                     args: Vec::new(),
-                    code: None,
                     copy: dir.join("gg-sandbox-running"),
                     snapshot: snapshot.clone(),
                     latest: Some(Snapshotted {
@@ -2643,7 +2666,6 @@ mod tests {
             exe: dir.join("gg-sandbox"),
             peers: vec![Peer {
                 args: Vec::new(),
-                code: None,
                 copy: dir.join("gg-sandbox-running"),
                 snapshot: latest.path.clone(),
                 latest: None,

@@ -1,10 +1,15 @@
-//! What keeps a session to the runs given its code
+//! What keeps a session to the runs given its code, and its host to the run that holds its key
 //! ([Networking](../../../../ARCHITECTURE.md#networking)):
 //!
-//! - The code.
-//! - The Noise `NNpsk0` handshake, through `snow`. The handshake opens each connection, is keyed
-//!   by the code, and makes the link's keys.
+//! - The host's key, and the code that names it.
+//! - The Noise `NXpsk0` handshake, through `snow`. The handshake opens each connection, is keyed
+//!   by the code, proves that the end that took the connection holds the key, and makes the link's
+//!   keys.
 //! - The stream's frames and the packets, sealed under those keys.
+//!
+//! The handshake's first message is the maker's key made for the connection and an empty
+//! payload's tag: 48 bytes. The answer is the taker's key made for it, the host's key sealed, and
+//! the tag: 96 bytes. Each goes as a frame.
 //!
 //! Stream nonces count from 0 each way, and packets' nonces count from [`PACKETS`]. So no two
 //! messages share a nonce under a key.
@@ -16,36 +21,46 @@
 
 use std::fmt::{self, Write as _};
 use std::io::{self, BufRead, ErrorKind, Read, Write};
+use std::path::Path;
 use std::str::FromStr;
 use std::sync::Arc;
 
 use gg_relay::Room;
-use snow::params::HashChoice;
+use snow::params::{DHChoice, HashChoice};
 use snow::resolvers::{CryptoResolver, DefaultResolver};
 use snow::{Builder, StatelessTransportState};
 
-/// The handshake's Noise pattern: NN, with the code's key mixed in before the first message.
+/// The handshake's Noise pattern: NX, with the code's key mixed in before the first message.
 ///
-/// In NN, each end's key is made only for the connection. Mixing the code's key in before the
-/// first message (`psk0`) lets the end that took the connection refuse a run without the code at
-/// the first message, before any work of its own. X25519, ChaCha20-Poly1305 and BLAKE2s are fast
-/// without the CPU's AES instructions.
+/// - Mixing the code's key in before the first message (`psk0`) lets the host refuse a run
+///   without the code at the first message, before any work of its own.
+/// - In NX, the host sends its static key in its answer, sealed, and proves that it holds the
+///   key's private half (`es`). The joiner refuses a key that its code doesn't name.
+/// - Why not NK: the joiner would need the whole key before the first message, 52 symbols that a
+///   typed code has no room for. Why not XK or XX: nothing needs the joiner's key, because the
+///   code is all that a joiner holds.
+/// - X25519, ChaCha20-Poly1305 and BLAKE2s are fast without the CPU's AES instructions.
 ///
-/// The first message holds nothing fresh, so one recorded on the way passes again. So that end
+/// The first message holds nothing fresh, so one recorded on the way passes again. So the host
 /// counts the connection only once its first frame opens ([`first_frame`]).
-const PATTERN: &str = "Noise_NNpsk0_25519_ChaChaPoly_BLAKE2s";
+const PATTERN: &str = "Noise_NXpsk0_25519_ChaChaPoly_BLAKE2s";
 
 /// The prologue both ends' handshakes are bound to.
 ///
 /// A later version of these formats changes it.
-const PROLOGUE: &[u8] = b"gg-engine session 1";
+const PROLOGUE: &[u8] = b"gg-engine session 2";
 
-/// The keys of the code's two HMACs: the code's own key (Noise's pre-shared key) and its room's at
-/// a relay.
+/// The keys of the three HMACs: the code's of the host's public key, the code's own key (Noise's
+/// pre-shared key), and its room's at a relay.
 ///
-/// The keys differ, so the code's key can't be found from the room.
+/// The keys differ, so neither the code's key nor the code can be found from the room.
+const HOST_KEY: &[u8] = b"gg-engine host key";
 const CODE_KEY: &[u8] = b"gg-engine session code";
 const ROOM_KEY: &[u8] = b"gg-engine relay room";
+
+/// The bits of a code, and the symbols that write them, 5 bits each.
+const BITS: u32 = 100;
+const WRITTEN: u32 = BITS / 5;
 
 /// Bytes Noise's tag takes, and the most a Noise message may have, tag included.
 const TAG: usize = 16;
@@ -77,52 +92,64 @@ pub(crate) fn random(bytes: &mut [u8]) -> io::Result<()> {
 /// Those four letters read as other symbols or spell words.
 const SYMBOLS: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
-/// A session's code, given to each of its runs, that keys its links.
+/// A session's code: the name of its host's key, given to each of its runs, that keys its links.
 ///
-/// A code is 80 random bits, written as 16 of [`SYMBOLS`] in fours, as `7KQ2-9XMB-4TZD-P0WH`. Its
-/// `Debug` writes none of it, because the code is the session's key.
+/// A code is 100 bits, written as 20 of [`SYMBOLS`] in fours, as `7KQ2-9XMB-4TZD-P0WH-3RNA`. Its
+/// `Debug` writes none of it, because the code keys the session's links.
 ///
-/// 80 bits suffice. A first message recorded on the path lets someone test codes against it
-/// offline, a microsecond each. At 10¹⁰ a second, 2⁸⁰ codes take some 10¹⁴ s. Each handshake's
-/// keys also come from both ends' keys made for it, so a code found later opens no earlier link.
+/// The bits are the first 100 of an HMAC-BLAKE2s of the host's public key, under [`HOST_KEY`]
+/// ([`Code::of`]). Only the runs given the code learn the key, in a handshake's sealed answer. They
+/// stand against two searches:
+///
+/// - A first message recorded on the path lets someone test codes against it offline, a
+///   microsecond each. At 10¹⁰ a second, 2¹⁰⁰ codes take some 10²⁰ s.
+/// - A run with the code that would pose as its host must find a key whose code is the same: 2¹⁰⁰
+///   keys. It's 2⁸⁰ to match any one of a million codes, as many as a million public servers give.
+///
+/// Each handshake's keys also come from both ends' keys made for it, so a code found later opens
+/// no earlier link.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Code([u8; 10]);
+pub(crate) struct Code(u128);
 
 impl Code {
-    /// Makes a code from the OS's randomness, like Noise's own keys.
-    ///
-    /// Fails if the OS gives none.
-    pub(crate) fn make() -> io::Result<Self> {
-        let mut bytes = [0; 10];
-        random(&mut bytes)?;
-        Ok(Self(bytes))
+    /// The code that names the host whose public key is `public`.
+    pub(crate) fn of(public: &[u8]) -> Self {
+        let hmac = hmac(HOST_KEY, public);
+        let mut bytes = [0; 16];
+        bytes[3..].copy_from_slice(&hmac[..13]);
+        // The first 100 of the 104 bits.
+        Self(u128::from_be_bytes(bytes) >> 4)
     }
 
+    /// The code's key, Noise's pre-shared key: the HMAC of its bits, 16 bytes big-endian, under
+    /// [`CODE_KEY`].
     fn key(&self) -> [u8; 32] {
-        self.hmac(CODE_KEY)
+        hmac(CODE_KEY, &self.0.to_be_bytes())
     }
 
     /// The session's room at a relay, where its runs find each other.
     ///
-    /// The room is the first 16 bytes of the code's HMAC-BLAKE2s under [`ROOM_KEY`]. A relay, and
-    /// anyone on the path to it, sees the room. From the room, they can't find the code or its key
-    /// (an HMAC under another key).
+    /// The room is the first 16 bytes of the code's HMAC under [`ROOM_KEY`], like its key. A
+    /// relay, and anyone on the path to it, sees the room. From the room, they can't find the code
+    /// or its key, which are HMACs under other keys. The code names the host's key, so a run that
+    /// takes the room without the key fails every joiner's handshake.
     pub(crate) fn room(&self) -> Room {
-        let hmac = self.hmac(ROOM_KEY);
+        let hmac = hmac(ROOM_KEY, &self.0.to_be_bytes());
         Room(hmac[..16].try_into().expect("32 bytes"))
-    }
-
-    fn hmac(&self, key: &[u8]) -> [u8; 32] {
-        let mut hash = DefaultResolver
-            .resolve_hash(&HashChoice::Blake2s)
-            .expect("snow's resolver has BLAKE2s, as its `use-blake2` feature is on");
-        let mut hmac = [0; 32];
-        hash.hmac(key, &self.0, &mut hmac);
-        hmac
     }
 }
 
-/// Reads 16 symbols in any case. `I` and `L` read as `1`, `O` as `0`, and hyphens and spaces are
+/// HMAC-BLAKE2s of `data` under `key`.
+fn hmac(key: &[u8], data: &[u8]) -> [u8; 32] {
+    let mut hash = DefaultResolver
+        .resolve_hash(&HashChoice::Blake2s)
+        .expect("snow's resolver has BLAKE2s, as its `use-blake2` feature is on");
+    let mut hmac = [0; 32];
+    hash.hmac(key, data, &mut hmac);
+    hmac
+}
+
+/// Reads 20 symbols in any case. `I` and `L` read as `1`, `O` as `0`, and hyphens and spaces are
 /// skipped.
 impl FromStr for Code {
     type Err = String;
@@ -143,24 +170,20 @@ impl FromStr for Code {
             symbols += 1;
             bits = bits << 5 | value as u128;
         }
-        if symbols != 16 {
-            return Err(format!("it has {symbols} symbols, and a code 16"));
+        if symbols != WRITTEN {
+            return Err(format!("it has {symbols} symbols, and a code {WRITTEN}"));
         }
-        let bytes = bits.to_be_bytes();
-        Ok(Self(bytes[6..].try_into().expect("16 bytes less 6")))
+        Ok(Self(bits))
     }
 }
 
 impl fmt::Display for Code {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut bytes = [0; 16];
-        bytes[6..].copy_from_slice(&self.0);
-        let bits = u128::from_be_bytes(bytes);
-        for at in 0..16 {
+        for at in 0..WRITTEN {
             if at > 0 && at % 4 == 0 {
                 f.write_char('-')?;
             }
-            let value = (bits >> (75 - 5 * at)) & 31;
+            let value = (self.0 >> (BITS - 5 - 5 * at)) & 31;
             f.write_char(char::from(SYMBOLS[value as usize]))?;
         }
         Ok(())
@@ -173,44 +196,189 @@ impl fmt::Debug for Code {
     }
 }
 
+/// A host's or server's key: an X25519 key pair, whose public half its session's code names.
+///
+/// Its `Debug` writes none of it. Its file holds the private half as 64 hex digits and a line
+/// break ([`Key::keep`]).
+#[derive(Clone, Copy)]
+pub(crate) struct Key {
+    private: [u8; 32],
+    public: [u8; 32],
+}
+
+impl Key {
+    /// Makes a key from the OS's randomness, like Noise's own keys.
+    ///
+    /// Fails if the OS gives none.
+    pub(crate) fn make() -> io::Result<Self> {
+        let mut private = [0; 32];
+        random(&mut private)?;
+        Ok(Self::of(private))
+    }
+
+    /// The key whose private half is `private`, any 32 bytes, as X25519 takes them.
+    fn of(private: [u8; 32]) -> Self {
+        let mut dh = DefaultResolver
+            .resolve_dh(&DHChoice::Curve25519)
+            .expect("snow's resolver has X25519, as its `use-curve25519` feature is on");
+        dh.set(&private);
+        let public = dh.pubkey().try_into().expect("an X25519 key is 32 bytes");
+        Self { private, public }
+    }
+
+    /// The code that names this key.
+    pub(crate) fn code(&self) -> Code {
+        Code::of(&self.public)
+    }
+
+    /// Reads the key kept in the file at `path`.
+    ///
+    /// Fails with:
+    ///
+    /// - `InvalidData` if the file doesn't hold a key, without saying what it holds;
+    /// - `NotFound` if nothing is there;
+    /// - the file's errors, like one that isn't a regular file.
+    pub(crate) fn read(path: &Path) -> io::Result<Self> {
+        let bytes = crate::dirs::read_file(path, 1 << 10)?;
+        let digits = bytes.trim_ascii();
+        let mut private = [0; 32];
+        if digits.len() != 64 || !digits.iter().all(u8::is_ascii_hexdigit) {
+            let why = "it isn't a key: a key's file holds 64 hex digits";
+            return Err(io::Error::new(ErrorKind::InvalidData, why));
+        }
+        for (byte, pair) in private.iter_mut().zip(digits.chunks(2)) {
+            let pair = std::str::from_utf8(pair).expect("hex digits");
+            *byte = u8::from_str_radix(pair, 16).expect("hex digits");
+        }
+        Ok(Self::of(private))
+    }
+
+    /// Reads the key kept in the file at `path`, or makes one and keeps it there if nothing is
+    /// there. Returns it, and whether it was made.
+    ///
+    /// The file it makes is the user's alone, whole or not at all
+    /// ([`crate::dirs::create_private`]). Of two runs that make one at once, both take the one
+    /// that was kept.
+    ///
+    /// Fails like [`read`](Self::read), and if the OS gives no randomness or the file can't be
+    /// written.
+    pub(crate) fn keep(path: &Path) -> io::Result<(Self, bool)> {
+        match Self::read(path) {
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            read => return read.map(|key| (key, false)),
+        }
+        let key = Self::make()?;
+        let mut text = String::with_capacity(65);
+        for byte in key.private {
+            write!(text, "{byte:02x}").expect("a string takes what's written");
+        }
+        text.push('\n');
+        match crate::dirs::create_private(path, text.as_bytes()) {
+            Ok(()) => Ok((key, true)),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                Self::read(path).map(|key| (key, false))
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
+impl fmt::Debug for Key {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Key(..)")
+    }
+}
+
+/// What a run is given of its session: its host's key, or the session's code alone.
+///
+/// A host or server holds its key. A joiner or client holds the code, or the key that the code
+/// names, as a tool that starts both ends gives it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Given {
+    Key(Key),
+    Code(Code),
+}
+
+impl Given {
+    pub(crate) fn code(&self) -> Code {
+        match self {
+            Self::Key(key) => key.code(),
+            Self::Code(code) => *code,
+        }
+    }
+}
+
+impl From<Key> for Given {
+    fn from(key: Key) -> Self {
+        Self::Key(key)
+    }
+}
+
 /// A link's keys, one per direction, made by its handshake.
 ///
 /// They are usable from any thread. Each message is sealed under the nonce it's given.
 pub(super) type Keys = StatelessTransportState;
 
-/// Runs the handshake on `stream` keyed by `code`, and returns the link's keys.
+/// Which end of a handshake a run is.
+#[derive(Clone, Copy)]
+pub(super) enum End<'a> {
+    /// The end that took the connection: a host or server, holding its key.
+    Takes(&'a Key),
+    /// The end that made it: a joiner or client, holding the session's code.
+    Makes(&'a Code),
+}
+
+/// Runs the handshake on `stream` as `end`, and returns the link's keys.
 ///
-/// This end is the one that made the connection, or, if `accepted`, the one that took it. The
-/// maker writes the first message, and the other end can't read it without the code. The other end
-/// answers. Each message is a frame. Reads wait as long as the stream's timeout.
+/// The maker writes the first message, and the taker can't read it without the code. The taker
+/// answers with its key, which the maker checks against the code. Each message is a frame. Reads
+/// wait as long as the stream's timeout.
 ///
 /// Fails with:
 ///
 /// - `InvalidData` at a first message that doesn't open, from a run of another session or from
-///   something that isn't a run, or at an answer that doesn't open;
+///   something that isn't a run, or at an answer that doesn't open, as from a run that sends the
+///   host's key but doesn't hold it;
+/// - `PermissionDenied` at an answer whose key isn't the one the code names: a run with the code
+///   that poses as the host;
 /// - `UnexpectedEof` where the other end closed the connection, like an end that refuses this one
 ///   or has the most handshakes under way it takes;
 /// - the stream's errors.
-pub(super) fn handshake<S: Read + Write>(
-    stream: &mut S,
-    code: &Code,
-    accepted: bool,
-) -> io::Result<Keys> {
-    let key = code.key();
-    let builder = Builder::new(PATTERN.parse().expect("a pattern snow knows"))
-        .psk(0, &key)
-        .and_then(|builder| builder.prologue(PROLOGUE))
-        .map_err(io::Error::other)?;
-    let made = if accepted {
+pub(super) fn handshake<S: Read + Write>(stream: &mut S, end: End<'_>) -> io::Result<Keys> {
+    match end {
+        End::Takes(key) => keyed(stream, &key.code(), Some(key)),
+        End::Makes(code) => keyed(stream, code, None),
+    }
+}
+
+/// The handshake of a run that takes connections with `key`, for the session whose code is `code`:
+/// a run with the code that poses as its host.
+#[cfg(test)]
+pub(super) fn posing<S: Read + Write>(stream: &mut S, code: &Code, key: &Key) -> io::Result<Keys> {
+    keyed(stream, code, Some(key))
+}
+
+/// [`handshake`], keyed by `code`, as the end that took the connection with `key`, or as the end
+/// that made it.
+fn keyed<S: Read + Write>(stream: &mut S, code: &Code, key: Option<&Key>) -> io::Result<Keys> {
+    let psk = code.key();
+    let mut builder = Builder::new(PATTERN.parse().expect("a pattern snow knows"))
+        .psk(0, &psk)
+        .and_then(|builder| builder.prologue(PROLOGUE));
+    if let Some(key) = key {
+        builder = builder.and_then(|builder| builder.local_private_key(&key.private));
+    }
+    let builder = builder.map_err(io::Error::other)?;
+    let made = if key.is_some() {
         builder.build_responder()
     } else {
         builder.build_initiator()
     };
     let mut state = made.map_err(io::Error::other)?;
-    // Each message is 48 bytes: a key and an empty payload's tag.
-    let (mut message, mut payload) = ([0; 64], [0; 64]);
+    // The first message is 48 bytes, the answer 96 (this module's root).
+    let (mut message, mut payload) = ([0; 128], [0; 128]);
     let closed = |why: &str| io::Error::new(ErrorKind::UnexpectedEof, why.to_owned());
-    if accepted {
+    if key.is_some() {
         let size =
             read_frame(stream, &mut message)?.ok_or_else(|| closed("it closed the connection"))?;
         state
@@ -236,6 +404,13 @@ pub(super) fn handshake<S: Read + Write>(
         state
             .read_message(&message[..size], &mut payload)
             .map_err(|_| io::Error::new(ErrorKind::InvalidData, "its answer doesn't open"))?;
+        // Its answer opened, so it holds the key it sent. X25519's few weak keys need no private
+        // half, but no code names one.
+        if state.get_remote_static().map(Code::of) != Some(*code) {
+            let why = "its key isn't the one the session's code names: it's a run given the code \
+                       that poses as the host";
+            return Err(io::Error::new(ErrorKind::PermissionDenied, why));
+        }
     }
     state
         .into_stateless_transport_mode()
@@ -463,10 +638,11 @@ impl Replays {
     }
 }
 
-/// The ends of a loopback connection (maker, then taker) with their keys, keyed by [`TESTED`].
+/// The ends of a loopback connection (maker, then taker) with their keys, the taker holding
+/// [`TESTED`] and the maker its code.
 #[cfg(test)]
 pub(super) fn linked() -> [(std::net::TcpStream, Keys); 2] {
-    linked_by(&TESTED, &TESTED).map(|end| end.expect("a handshake"))
+    linked_by(&TESTED.code(), &TESTED).map(|end| end.expect("a handshake"))
 }
 
 /// Like [`linked`], with the maker given `making` and the taker `taking`.
@@ -475,7 +651,16 @@ pub(super) fn linked() -> [(std::net::TcpStream, Keys); 2] {
 #[cfg(test)]
 pub(super) fn linked_by(
     making: &Code,
-    taking: &Code,
+    taking: &Key,
+) -> [io::Result<(std::net::TcpStream, Keys)>; 2] {
+    linked_through(making, |stream| handshake(stream, End::Takes(taking)))
+}
+
+/// Like [`linked_by`], with the taker's handshake `taking`.
+#[cfg(test)]
+pub(super) fn linked_through(
+    making: &Code,
+    taking: impl FnOnce(&mut std::net::TcpStream) -> io::Result<Keys>,
 ) -> [io::Result<(std::net::TcpStream, Keys)>; 2] {
     use std::net::{TcpListener, TcpStream};
 
@@ -484,18 +669,27 @@ pub(super) fn linked_by(
     std::thread::scope(|scope| {
         let made = scope.spawn(|| {
             let mut stream = TcpStream::connect(at)?;
-            handshake(&mut stream, making, false).map(|keys| (stream, keys))
+            handshake(&mut stream, End::Makes(making)).map(|keys| (stream, keys))
         });
         let (mut stream, _) = listener.accept().expect("accepted");
         // At a refusal, this end drops before the other end is awaited. The other end then reads
         // the close.
-        let took = handshake(&mut stream, taking, true).map(|keys| (stream, keys));
+        let took = taking(&mut stream).map(|keys| (stream, keys));
         [made.join().expect("made"), took]
     })
 }
 
+/// The tests' host key, whose code keys their sessions.
 #[cfg(test)]
-pub(crate) const TESTED: Code = Code(*b"tested run");
+pub(crate) const TESTED: Key = Key {
+    private: *b"tested run's key, made for tests",
+    // X25519 of the private half, as `Key::of` makes it and a test checks.
+    public: [
+        0x82, 0xab, 0xdd, 0x04, 0x4c, 0x0c, 0x6f, 0xb6, 0xee, 0xa1, 0x4b, 0xb9, 0x9f, 0xf0, 0x8f,
+        0x34, 0x26, 0x20, 0x9f, 0x9d, 0xfe, 0x46, 0x56, 0xb5, 0x1b, 0x1e, 0x51, 0x17, 0x9f, 0x5d,
+        0xc4, 0x55,
+    ],
+};
 
 #[cfg(test)]
 mod tests {
@@ -503,33 +697,84 @@ mod tests {
 
     /// A code is written in fours and read back in any case.
     ///
-    /// Reading treats `I`, `L` and `O` as `1`, `1` and `0`, and spaces as hyphens. 15 or 17
+    /// Reading treats `I`, `L` and `O` as `1`, `1` and `0`, and spaces as hyphens. 19 or 21
     /// symbols, or a `U`, isn't a code.
     #[test]
     fn a_code_reads_back_as_it_s_written() {
-        let code = Code([0x39, 0xe8, 0x51, 0x37, 0x4b, 0x1f, 0xa6, 0x9b, 0x5d, 0x42]);
+        let code = Code(0x39e8_5137_4b1f_a69b_5d42_c0de);
         let written = code.to_string();
-        assert_eq!(written, "77M5-2DTB-3YK9-PQA2");
+        assert_eq!(written, "0EF8-A4VM-P7X6-KDEM-5G6Y");
         assert_eq!(written.parse(), Ok(code));
-        assert_eq!("77m5 2dtb 3yk9 pqa2".parse(), Ok(code));
+        assert_eq!("0ef8 a4vm p7x6 kdem 5g6y".parse(), Ok(code));
         assert_eq!(
-            Code::from_str("0000-1111-0000-1111"),
-            "oOoo-IiLl-OOOO-1lI1".parse()
+            Code::from_str("0000-1111-0000-1111-0101"),
+            "oOoo-IiLl-OOOO-1lI1-O1o1".parse()
         );
-        let all = "ZZZZ-ZZZZ-ZZZZ-ZZZZ".parse::<Code>().expect("a code");
-        assert_eq!(all, Code([0xff; 10]));
-        assert_eq!(all.to_string(), "ZZZZ-ZZZZ-ZZZZ-ZZZZ");
+        let all = "ZZZZ-ZZZZ-ZZZZ-ZZZZ-ZZZZ".parse::<Code>().expect("a code");
+        assert_eq!(all, Code((1 << BITS) - 1));
+        assert_eq!(all.to_string(), "ZZZZ-ZZZZ-ZZZZ-ZZZZ-ZZZZ");
         for wrong in [
-            "77M5-2DTB-3YK9-PQA",
-            "77M5-2DTB-3YK9-PQA22",
-            "77M5-2DTB-3YK9-PQAU",
+            "0EF8-A4VM-P7X6-KDEM-5G6",
+            "0EF8-A4VM-P7X6-KDEM-5G6Y2",
+            "0EF8-A4VM-P7X6-KDEM-5G6U",
+            "0EF8-A4VM-P7X6-KDEM",
             "",
         ] {
             assert!(wrong.parse::<Code>().is_err(), "{wrong}");
         }
         assert_eq!(format!("{code:?}"), "Code(..)");
-        // Made from the OS's randomness, each its own.
-        assert_ne!(Code::make().expect("a code"), Code::make().expect("a code"));
+    }
+
+    /// A key's code is the same each time, and another key's is another. A key made from the OS's
+    /// randomness is its own.
+    ///
+    /// A key's file keeps it: the run that makes the file and each run that reads it after have
+    /// one key, and so one code. A file that holds no key isn't taken for one, and is left as it
+    /// was. Neither a key's `Debug` nor a refusal shows a key.
+    #[test]
+    fn a_key_names_its_code_and_its_file_keeps_it() {
+        assert_eq!(Key::of(TESTED.private).public, TESTED.public);
+        let made = Key::make().expect("a key");
+        assert_ne!(made.code(), TESTED.code());
+        assert_eq!(made.code(), Key::of(made.private).code());
+        assert_eq!(format!("{made:?}"), "Key(..)");
+
+        let scratch = crate::dirs::tests::Scratch::new("key-file");
+        let path = scratch.0.join("keys").join("session.key");
+        let unread = Key::read(&path).expect_err("nothing there");
+        assert_eq!(unread.kind(), ErrorKind::NotFound);
+        let (kept, was_made) = Key::keep(&path).expect("made");
+        assert!(was_made);
+        let (again, was_made) = Key::keep(&path).expect("read");
+        assert!(!was_made);
+        assert_eq!(again.code(), kept.code());
+        assert_eq!(Key::read(&path).expect("read").code(), kept.code());
+        let text = std::fs::read_to_string(&path).expect("its file");
+        assert_eq!(text.len(), 65, "64 hex digits and a line break");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path)
+                .expect("its file")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600, "{mode:o}");
+        }
+        let not_a_key = scratch.0.join("not.key");
+        for held in ["", "secret 0123", &"g".repeat(64), &"a".repeat(66)] {
+            std::fs::write(&not_a_key, held).expect("written");
+            let refused = Key::keep(&not_a_key).expect_err("not a key");
+            assert_eq!(refused.kind(), ErrorKind::InvalidData, "{held}");
+            if !held.is_empty() {
+                assert!(!refused.to_string().contains(held), "{refused}");
+            }
+            assert_eq!(std::fs::read_to_string(&not_a_key).expect("kept"), held);
+        }
+        std::fs::write(&not_a_key, format!("  {}\r\n", "0f".repeat(32))).expect("written");
+        assert_eq!(
+            Key::read(&not_a_key).expect("a key").code(),
+            Key::of([0x0f; 32]).code()
+        );
     }
 
     /// A code's room at a relay is its own and the same each time; another code has another room.
@@ -537,8 +782,8 @@ mod tests {
     /// The room holds none of the code's key. The relay sees the room and mustn't learn the key.
     #[test]
     fn a_code_s_room_is_its_own_and_not_its_key() {
-        let code = Code([0x39, 0xe8, 0x51, 0x37, 0x4b, 0x1f, 0xa6, 0x9b, 0x5d, 0x42]);
-        let other = Code([0; 10]);
+        let code = TESTED.code();
+        let other = Code(0);
         assert_eq!(code.room(), code.room());
         assert_ne!(code.room(), other.room());
         let key = code.key();
@@ -613,8 +858,40 @@ mod tests {
         assert_eq!(open_packet(&taking, &changed), None);
         assert_eq!(open_packet(&taking, &packet[..SEALED - 1]), None);
 
-        let other = Code(*b"other run!");
+        let other = Code(7);
         let [Err(made), Err(took)] = linked_by(&other, &TESTED) else {
+            panic!("a run of another code was taken");
+        };
+        assert_eq!(took.kind(), ErrorKind::InvalidData, "{took}");
+        assert_eq!(made.kind(), ErrorKind::UnexpectedEof, "{made}");
+    }
+
+    /// A joiner refuses a run that holds the session's code but not the key it names, whatever key
+    /// that run takes connections with.
+    ///
+    /// Such a run reads the first message and answers it, because it holds the code. Its answer
+    /// opens, but its key isn't the code's. The joiner refuses it before it seals a frame, so that
+    /// run never takes a link. A joiner given that run's own code instead meets the host, which
+    /// refuses it as any run without the session's code.
+    #[test]
+    fn a_joiner_refuses_a_run_with_the_code_but_another_key() {
+        let poser = Key::make().expect("a key");
+        let code = TESTED.code();
+        let [Err(made), took] = linked_through(&code, |stream| posing(stream, &code, &poser))
+        else {
+            panic!("a run that poses as the host was taken for it");
+        };
+        assert_eq!(made.kind(), ErrorKind::PermissionDenied, "{made}");
+        assert!(made.to_string().contains("poses as the host"), "{made}");
+        let (mut stream, keys) = took.expect("its own part of the handshake");
+        // It never learns of the refusal in its handshake. Its first frame shows the joiner made
+        // no link: none comes.
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .expect("a timeout");
+        let never = first_frame(&mut stream, &keys).expect_err("no frame");
+        assert_eq!(never.kind(), ErrorKind::UnexpectedEof, "{never}");
+        let [Err(made), Err(took)] = linked_by(&poser.code(), &TESTED) else {
             panic!("a run of another code was taken");
         };
         assert_eq!(took.kind(), ErrorKind::InvalidData, "{took}");
@@ -646,23 +923,29 @@ mod tests {
 
     /// Either end of a handshake refuses messages that aren't the other's without a panic, at any
     /// bytes. Only the messages as sent complete it.
+    ///
+    /// The messages are the maker's first, 48 bytes, and the taker's answer, 96 bytes with its
+    /// sealed key, each as a frame. Changes to the answer's sealed key fail like any other.
     #[test]
     fn hostile_handshake_messages_fail_without_a_panic() {
+        let code = TESTED.code();
         // The maker's first message, as it writes it before it waits for the answer.
         let mut maker = Duplex {
             input: &[],
             written: Vec::new(),
         };
-        let closed = handshake(&mut maker, &TESTED, false).expect_err("no answer");
+        let closed = handshake(&mut maker, End::Makes(&code)).expect_err("no answer");
         assert_eq!(closed.kind(), ErrorKind::UnexpectedEof);
         let first = maker.written;
+        assert_eq!(first.len(), 2 + 48);
         // The taker's answer to it.
         let mut taker = Duplex {
             input: &first,
             written: Vec::new(),
         };
-        handshake(&mut taker, &TESTED, true).expect("taken");
+        handshake(&mut taker, End::Takes(&TESTED)).expect("taken");
         let answer = taker.written;
+        assert_eq!(answer.len(), 2 + 96);
         let mut taken = 0;
         let most = |len: usize| (64 << 10) + 4 * len as u64;
         crate::mutation::fuzz(4, &[&first], 3000, most, |input| {
@@ -670,7 +953,7 @@ mod tests {
                 input,
                 written: Vec::new(),
             };
-            taken += usize::from(handshake(&mut taker, &TESTED, true).is_ok());
+            taken += usize::from(handshake(&mut taker, End::Takes(&TESTED)).is_ok());
         });
         // The corpus's own first message, and those with only bytes after it.
         assert!(taken >= 1, "{taken}");
@@ -681,7 +964,7 @@ mod tests {
                 input,
                 written: Vec::new(),
             };
-            assert!(handshake(&mut maker, &TESTED, false).is_err());
+            assert!(handshake(&mut maker, End::Makes(&code)).is_err());
         });
     }
 
@@ -724,7 +1007,10 @@ mod tests {
             }
         });
         assert!(fresh >= 2, "{fresh}");
-        let codes = ["77M5-2DTB-3YK9-PQA2".as_bytes(), b"77m5 2dtb 3yk9 pqa2"];
+        let codes = [
+            "0EF8-A4VM-P7X6-KDEM-5G6Y".as_bytes(),
+            b"0ef8 a4vm p7x6 kdem 5g6y",
+        ];
         let read = |input: &[u8]| {
             if let Ok(text) = std::str::from_utf8(input) {
                 let _ = text.parse::<Code>();

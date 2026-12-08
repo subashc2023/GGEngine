@@ -186,6 +186,30 @@ fn write_in_place(path: &Path, data: &[u8]) -> io::Result<()> {
 /// - Windows: the file's DACL allows only its owner, like `windows_private` says.
 #[cfg(feature = "dev")]
 pub(crate) fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
+    make_private_dir(path)?;
+    let (temporary, file) = create_beside(path, open_private)?;
+    let written = flush(file, data, None).and_then(|()| fs::rename(&temporary, path));
+    if written.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    written
+}
+
+/// Like [`create`], but only the user the process runs as can read the file, as [`write_private`]
+/// makes one, and it makes the directories, as `write_private` does.
+///
+/// It's for a host's key file, whose key lets a run pose as the host.
+pub(crate) fn create_private(path: &Path, data: &[u8]) -> io::Result<()> {
+    make_private_dir(path)?;
+    let (temporary, file) = create_beside(path, open_private)?;
+    let created =
+        flush(file, data, None).and_then(|()| place(&temporary, path, link, open_private));
+    let _ = fs::remove_file(&temporary);
+    created
+}
+
+/// Makes the directories of `path`, 0700 on Unix.
+fn make_private_dir(path: &Path) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(fs::DirBuilder::new().recursive(true), 0o700)
@@ -193,24 +217,28 @@ pub(crate) fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
         #[cfg(not(unix))]
         fs::create_dir_all(dir)?;
     }
-    // The umask can only narrow the mode it's created with.
-    #[cfg(unix)]
-    let open_private = |path: &Path| {
-        use std::os::unix::fs::OpenOptionsExt;
-        File::options()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(path)
-    };
-    #[cfg(target_os = "windows")]
-    let open_private = crate::windows_private::create_new;
-    let (temporary, file) = create_beside(path, open_private)?;
-    let written = flush(file, data, None).and_then(|()| fs::rename(&temporary, path));
-    if written.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    written
+    Ok(())
+}
+
+/// A new file at `path`, open for writing, that only the user the process runs as can read.
+///
+/// - Unix: mode 0600. The umask can only narrow the mode it's created with.
+/// - Windows: its DACL allows only its owner, like `windows_private` says.
+///
+/// Fails with `AlreadyExists` if anything is there.
+#[cfg(unix)]
+fn open_private(path: &Path) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+}
+
+#[cfg(target_os = "windows")]
+fn open_private(path: &Path) -> io::Result<File> {
+    crate::windows_private::create_new(path)
 }
 
 /// Writes `data` as a new file at `path`, whole or not at all.
@@ -222,7 +250,7 @@ pub(crate) fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
 #[cfg(feature = "dev")]
 pub(crate) fn create(path: &Path, data: &[u8]) -> io::Result<()> {
     let (temporary, file) = create_beside(path, open_new)?;
-    let created = flush(file, data, None).and_then(|()| place(&temporary, path, link));
+    let created = flush(file, data, None).and_then(|()| place(&temporary, path, link, open_new));
     let _ = fs::remove_file(&temporary);
     created
 }
@@ -251,12 +279,12 @@ fn move_once_with(
     claimed.push(format!(".{}-{count}.moving", std::process::id()));
     let claimed = PathBuf::from(claimed);
     fs::rename(from, &claimed)?;
-    let placed = place(&claimed, to, &link);
+    let placed = place(&claimed, to, &link, open_new);
     // Put the file back as it was placed, never over a file someone wrote at `from` meanwhile. If
     // that fails, it stays under the claimed name, which says what it was.
     let back = match &placed {
         Ok(()) => Ok(()),
-        Err(_) => place(&claimed, from, &link),
+        Err(_) => place(&claimed, from, &link, open_new),
     };
     if back.is_ok() {
         let _ = fs::remove_file(&claimed);
@@ -289,7 +317,6 @@ pub(crate) fn respell(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 /// [`fs::hard_link`], for any lifetimes of its paths.
-#[cfg(feature = "dev")]
 fn link(from: &Path, to: &Path) -> io::Result<()> {
     fs::hard_link(from, to)
 }
@@ -297,17 +324,18 @@ fn link(from: &Path, to: &Path) -> io::Result<()> {
 /// Places the file `temporary` at `path` by `link`.
 ///
 /// It fails with `AlreadyExists` if anything is there. Where linking fails otherwise, as on FAT and
-/// exFAT, it writes the file's bytes there as a new file, removed if the write fails.
-#[cfg(feature = "dev")]
+/// exFAT, it writes the file's bytes there as a new file made by `open`, removed if the write
+/// fails. `open` must fail with `AlreadyExists` if anything is there.
 fn place(
     temporary: &Path,
     path: &Path,
     link: impl Fn(&Path, &Path) -> io::Result<()>,
+    open: impl Fn(&Path) -> io::Result<File>,
 ) -> io::Result<()> {
     match link(temporary, path) {
         Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
             let data = fs::read(temporary)?;
-            let written = flush(open_new(path)?, &data, None);
+            let written = flush(open(path)?, &data, None);
             if written.is_err() {
                 let _ = fs::remove_file(path);
             }
@@ -575,9 +603,9 @@ pub(crate) mod tests {
         }
         let [a, b, c] = ["a.meta", "b.meta", "c.meta"].map(|name| scratch.0.join(name));
         fs::write(&a, b"held").expect("written");
-        place(&a, &b, unlinked).expect("written new");
+        place(&a, &b, unlinked, open_new).expect("written new");
         assert_eq!(fs::read(&b).expect("the file"), b"held");
-        let taken = place(&a, &b, unlinked).expect_err("there already");
+        let taken = place(&a, &b, unlinked, open_new).expect_err("there already");
         assert_eq!(taken.kind(), io::ErrorKind::AlreadyExists);
         move_once_with(&b, &c, unlinked).expect("moved");
         assert_eq!(fs::read(&c).expect("the file"), b"held");

@@ -509,10 +509,14 @@ mod tests {
             let woken: Vec<&str> = tools.iter().copied().chain(["--menu"]).collect();
             assert_eq!(opens(&woken), Opens::OnMenus, "{woken:?}");
         }
-        let code = "0000-0000-0000-7700";
-        let serves = ["--serve", "127.0.0.1:7700", "--code", code];
+        let serves = ["--serve", "127.0.0.1:7700"];
         assert_eq!(opens(&serves), Opens::Asleep);
-        let joins = ["--join", "127.0.0.1:7700", "--code", code];
+        let joins = [
+            "--join",
+            "127.0.0.1:7700",
+            "--code",
+            "0000-0000-0000-7700-0000",
+        ];
         assert_eq!(opens(&joins), Opens::InPlay);
         let args = parse_strs(&[]).expect("arguments").expect("a run");
         assert_eq!(Opens::of(&args, true), Opens::InPlay, "from a snapshot");

@@ -125,11 +125,11 @@ pub(crate) use handshake::Build;
 #[cfg(feature = "dev")]
 pub(crate) use lockstep::DueRestart;
 pub(crate) use lockstep::Lockstep;
-pub(crate) use secure::Code;
 #[cfg(test)]
 pub(crate) use secure::TESTED;
 #[cfg(feature = "dev")]
 pub(crate) use secure::random;
+pub(crate) use secure::{Code, Given, Key};
 /// The build of the tests' sessions ([`Build::name`]).
 #[cfg(test)]
 pub(crate) const BUILD: &str = "0123456789abcdef-fedcba9876543210";
@@ -138,6 +138,7 @@ pub(crate) use server::Server;
 use std::fmt::Write as _;
 use std::hash::{BuildHasher, RandomState};
 use std::io::{self, Write as _};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -317,6 +318,10 @@ const AHEAD: u64 = 64;
 ///
 /// A host of another build refuses until one of the two is rebuilt.
 const REFUSED: Duration = Duration::from_secs(5);
+
+/// Why a host or server given only a code can't start.
+const KEYLESS: &str = "a host or server holds the key that its session's code names, and was \
+                       given only a code";
 
 /// How long a link may receive nothing, line or packet, before it's lost.
 ///
@@ -621,10 +626,11 @@ pub struct SessionStatus {
 }
 
 impl SessionStatus {
-    /// The session's code in fours, as `7KQ2-9XMB-4TZD-P0WH`.
+    /// The session's code in fours, as `7KQ2-9XMB-4TZD-P0WH-3RNA`.
     ///
-    /// The host's UI shows it, for the player to give the joiner. It's the session's key, so the
-    /// engine logs it nowhere and doesn't write it in this type's `Debug`.
+    /// The host's UI shows it, for the player to give the joiner. It keys the session's links and
+    /// names the host's key, so the engine logs it nowhere and doesn't write it in this type's
+    /// `Debug`.
     pub fn code(&self) -> &str {
         &self.code
     }
@@ -662,7 +668,8 @@ pub enum SessionPhase {
     Playing,
     /// The joiner's, refused by its host, saying why. It retries in 5 s.
     ///
-    /// A run of another build is refused like this.
+    /// A run of another build is refused like this. So is a joiner that refused a run posing as
+    /// its host, one with the code but not the host's key.
     Refused { why: Arc<str> },
     /// The relay can't be reached, or refused or lost the session's room, saying why.
     ///
@@ -728,55 +735,101 @@ pub(crate) enum NetRole {
     Client,
 }
 
+/// What a run's flags give it of session `net`: its own key, or its host's code.
+///
+/// - A host or server takes its key from the file at `key` if given ([`Key::keep`]), or else makes
+///   one for this session. It prints its code to stdout, `code 7KQ2-9XMB-4TZD-P0WH-3RNA`, for the
+///   joining runs. The log says only where the key came from (`net.code`), because the code keys
+///   the session's links and the key lets a run pose as the host.
+/// - A joiner or client takes `code`, or the code of the key in the file at `key`, as a tool that
+///   starts both ends gives it.
+///
+/// Fails with `net.key`, naming the file but not the key, if the key's file can't be read, holds
+/// no key or can't be written. Fails with `net.start` if a host or server can't make or print its
+/// code, or if a joiner or client is given neither code nor key.
+pub(crate) fn given(net: &Net, code: Option<Code>, key: Option<&Path>) -> Result<Given> {
+    let unkept = |error: io::Error, path: &Path| {
+        let why = format!("can't keep the run's key in {}", path.display());
+        Error::new("net.key", why).with_source(error)
+    };
+    if matches!(net, Net::Join(_) | Net::Connect(_)) {
+        return match (code, key) {
+            (Some(code), _) => Ok(Given::Code(code)),
+            (None, Some(path)) => (Key::read(path).map(|key| Given::Code(key.code())))
+                .map_err(|error| unkept(error, path)),
+            (None, None) => {
+                let why = "a joiner or a client is given the session's code, as its host printed \
+                           it, or its host's key";
+                Err(Error::new("net.start", why))
+            }
+        };
+    }
+    let failed = |why: &str, error: io::Error| {
+        Error::new("net.start", format!("can't {why} the session's code")).with_source(error)
+    };
+    let (key, kept) = match key {
+        Some(path) => {
+            let (key, made) = Key::keep(path).map_err(|error| unkept(error, path))?;
+            (key, Some((path, made)))
+        }
+        None => (Key::make().map_err(|error| failed("make", error))?, None),
+    };
+    writeln!(io::stdout(), "code {}", key.code()).map_err(|error| failed("print", error))?;
+    match kept {
+        Some((path, made)) => {
+            let how = if made { "Made" } else { "Read" };
+            info!(
+                code = "net.code",
+                path = %path.display(),
+                "{how} the run's key in {}, and printed the session's code it names to stdout",
+                path.display()
+            );
+        }
+        None => info!(
+            code = "net.code",
+            "Made a key for this session, and printed the session's code it names to stdout, for \
+             the runs that join it"
+        ),
+    }
+    Ok(Given::Key(key))
+}
+
 impl Session {
-    /// Starts the session `net` says, keyed by `code`.
+    /// Starts the session `net` says, as `given` names it.
     ///
     /// The session is for app `app` of build `build` with `layers` bottom up ([`Lockstep::start`],
-    /// [`Server::start`], [`Client::start`]). A host or server given no code makes one. It prints
-    /// the code to stdout, `code 7KQ2-9XMB-4TZD-P0WH`, for the joining runs. The log says only that
-    /// it made one (`net.code`), because the code is the session's key.
+    /// [`Server::start`], [`Client::start`]). A host or server takes connections with its key. A
+    /// joiner or client refuses a host or server that doesn't hold the key its code names.
     ///
     /// Fails with `net.build` if the run's build can't be read ([`Build::name`]). Fails with
-    /// `net.start` if a host or server can't listen at its address or make or print its code, if a
-    /// joiner or client is given none, or if a server's or a client's thread can't start. An
-    /// unreachable relay isn't a failure. A host or server registers once it can, and a joiner or
-    /// client comes for its room once it can ([`listen`], [`connect`]).
+    /// `net.start` if a host or server can't listen at its address or is given only a code, or if
+    /// a server's or a client's thread can't start. An unreachable relay isn't a failure. A host or
+    /// server registers once it can, and a joiner or client comes for its room once it can
+    /// ([`listen`], [`connect`]).
     pub(crate) fn start(
         net: &Net,
-        code: Option<Code>,
+        given: Given,
         app: &'static str,
         build: &Build,
         layers: &[&str],
     ) -> Result<Self> {
         let build = build.name()?;
-        let code = match code {
-            Some(code) => code,
-            None if matches!(net, Net::Host(_) | Net::Serve(_)) => {
-                let failed = |why: &str, error: io::Error| {
-                    Error::new("net.start", format!("can't {why} the session's code"))
-                        .with_source(error)
-                };
-                let code = Code::make().map_err(|error| failed("make", error))?;
-                writeln!(io::stdout(), "code {code}").map_err(|error| failed("print", error))?;
-                info!(
-                    code = "net.code",
-                    "Made the session's code, which this run printed to stdout, for the runs that \
-                     join it to be given"
-                );
-                code
-            }
-            None => {
-                let why = "a joiner or a client is given the session's code, as its host made it";
-                return Err(Error::new("net.start", why));
-            }
-        };
         Ok(match net {
             Net::Host(_) | Net::Join(_) => {
-                Self::Peer(Box::new(Lockstep::start(net, code, app, &build, layers)?))
+                Self::Peer(Box::new(Lockstep::start(net, given, app, &build, layers)?))
             }
-            Net::Serve(at) => Self::Server(Box::new(Server::start(at, code, app, &build, layers)?)),
+            Net::Serve(at) => {
+                let Given::Key(key) = given else {
+                    return Err(Error::new("net.start", KEYLESS));
+                };
+                Self::Server(Box::new(Server::start(at, key, app, &build, layers)?))
+            }
             Net::Connect(endpoint) => Self::Client(Box::new(Client::start(
-                endpoint, code, app, &build, layers,
+                endpoint,
+                given.code(),
+                app,
+                &build,
+                layers,
             )?)),
         })
     }
@@ -789,14 +842,14 @@ impl Session {
     /// Fails like `start`.
     pub(crate) fn begin(
         net: &Net,
-        code: Option<Code>,
+        given: Given,
         app: &'static str,
         build: &Build,
         layers: &[&str],
         rollback: bool,
         link: Option<Conditions>,
     ) -> Result<Self> {
-        let mut session = Self::start(net, code, app, build, layers)?;
+        let mut session = Self::start(net, given, app, build, layers)?;
         if rollback {
             session.predict();
         }

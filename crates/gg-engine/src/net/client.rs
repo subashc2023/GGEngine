@@ -23,6 +23,7 @@
 //! it takes allocate for their text and the other players' transforms.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::io::ErrorKind;
 use std::mem;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -503,11 +504,19 @@ impl Client {
             Ok(shaken) => shaken,
             Err(why) => {
                 let again = REFUSED.as_secs();
-                error!(
-                    code = "net.refused",
-                    "The server refused this client in the handshake: {why}; it tries again in \
-                     {again} s"
-                );
+                if why.kind() == ErrorKind::PermissionDenied {
+                    error!(
+                        code = "net.not_host",
+                        "This client refused the run that answered for the server: {why}; it \
+                         tries again in {again} s"
+                    );
+                } else {
+                    error!(
+                        code = "net.refused",
+                        "The server refused this client in the handshake: {why}; it tries again \
+                         in {again} s"
+                    );
+                }
                 let endpoint = self.endpoint.clone();
                 let connecting = connect(endpoint, "the server", REFUSED, self.code, &self.looking);
                 self.connecting = Some(connecting);
@@ -1387,7 +1396,7 @@ mod tests {
     fn tested(now: Instant) -> Client {
         let mut client = Client::start(
             &Endpoint::Address("127.0.0.1:1".to_owned()),
-            TESTED,
+            TESTED.code(),
             "Tested",
             BUILD,
             &[],
@@ -1430,7 +1439,7 @@ mod tests {
     fn a_state_the_server_cant_have_run_yet_is_dropped() {
         let mut client = Client::start(
             &Endpoint::Address("127.0.0.1:1".to_owned()),
-            TESTED,
+            TESTED.code(),
             "Tested",
             BUILD,
             &[],
@@ -1489,7 +1498,7 @@ mod tests {
     fn the_states_kept_hold_a_most_in_bytes_together() {
         let mut client = Client::start(
             &Endpoint::Address("127.0.0.1:1".to_owned()),
-            TESTED,
+            TESTED.code(),
             "Tested",
             BUILD,
             &[],
@@ -1660,7 +1669,7 @@ mod tests {
     fn connecting() -> (std::net::TcpListener, Client) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listening");
         let at = listener.local_addr().expect("an address").to_string();
-        let client = Client::start(&Endpoint::Address(at), TESTED, "Tested", BUILD, &[]);
+        let client = Client::start(&Endpoint::Address(at), TESTED.code(), "Tested", BUILD, &[]);
         let client = client.expect("started");
         (listener, client)
     }
@@ -1708,7 +1717,7 @@ mod tests {
         let logged = crate::testing::logged();
         let mut client = Client::start(
             &Endpoint::Address("127.0.0.1:1".to_owned()),
-            TESTED,
+            TESTED.code(),
             "Tested",
             BUILD,
             &[],
@@ -1741,7 +1750,7 @@ mod tests {
         let _real_time = crate::testing::real_time();
         let mut client = Client::start(
             &Endpoint::Address("127.0.0.1:1".to_owned()),
-            TESTED,
+            TESTED.code(),
             "Tested",
             BUILD,
             &[],
@@ -1778,7 +1787,7 @@ mod tests {
         let logged = crate::testing::logged();
         let mut client = Client::start(
             &Endpoint::Address("127.0.0.1:1".to_owned()),
-            TESTED,
+            TESTED.code(),
             "Tested",
             BUILD,
             &[],
@@ -1835,7 +1844,7 @@ mod tests {
         let client = |ago: Duration| {
             let mut client = Client::start(
                 &Endpoint::Address("127.0.0.1:1".to_owned()),
-                TESTED,
+                TESTED.code(),
                 "Tested",
                 BUILD,
                 &[],
@@ -1969,7 +1978,7 @@ mod tests {
     /// A client whose `settle` waits for each read it starts, as if it read at once.
     fn waiting() -> Client {
         let endpoint = Endpoint::Address("127.0.0.1:1".to_owned());
-        let client = Client::start(&endpoint, TESTED, "Tested", BUILD, &[]);
+        let client = Client::start(&endpoint, TESTED.code(), "Tested", BUILD, &[]);
         let mut client = client.expect("started");
         client.wait = Duration::from_secs(60);
         client
@@ -2111,7 +2120,7 @@ mod tests {
         }
         let mut client = Client::start(
             &Endpoint::Address("127.0.0.1:1".to_owned()),
-            TESTED,
+            TESTED.code(),
             "Tested",
             BUILD,
             &[],

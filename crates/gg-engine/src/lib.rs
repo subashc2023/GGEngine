@@ -320,9 +320,9 @@ mod window;
 #[cfg(all(target_os = "windows", feature = "dev"))]
 #[allow(unsafe_code)]
 mod windows_frame;
-// An owner-only file, such as the tool API's session file, needs its own security descriptor on
-// Windows. Passing it is unsafe, allowed only in this module.
-#[cfg(all(target_os = "windows", feature = "dev"))]
+// An owner-only file, such as the tool API's session file or a host's key file, needs its own
+// security descriptor on Windows. Passing it is unsafe, allowed only in this module.
+#[cfg(target_os = "windows")]
 #[allow(unsafe_code)]
 mod windows_private;
 // The main thread's wait for the render thread answers its windows' messages meanwhile.
@@ -1487,10 +1487,15 @@ fn run_logged(mut app: App, started: Instant, args: &Args, log: Option<&Path>) -
         }
         app.own_sessions.build.files = app.files.clone();
         if let Some(net) = &args.net {
-            let (code, names, rollback) = (args.code, app.stack.names(), args.rollback);
+            let settings = || app.user_dir(dirs::Kind::Data);
+            let key = (args.key.as_ref())
+                .map(|key| key.path(settings()))
+                .transpose()?;
+            let given = net::given(net, args.code, key.as_deref())?;
+            let (names, rollback) = (app.stack.names(), args.rollback);
             let build = &app.own_sessions.build;
             let session =
-                net::Session::begin(net, code, app.name, build, names, rollback, args.link)?;
+                net::Session::begin(net, given, app.name, build, names, rollback, args.link)?;
             app.stack.session(session);
         }
         let own = &mut app.own_sessions;

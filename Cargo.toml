@@ -85,9 +85,9 @@ egui-winit = { version = "0.37.0", default-features = false, features = ["waylan
 # apart from development builds.
 either = { version = "1.19.0", features = ["use_std"] }
 epaint = { version = "0.37.0", features = ["bytemuck"] }
-# The OS's secure random numbers, for a relay's tickets and tokens, the code `gg run --peers 2`
+# The OS's secure random numbers, for a relay's tickets and tokens, the key `gg run --peers 2`
 # gives its peers and the nonces of the tool API's `hello`, as std has no secure generator. snow's
-# version, through which gg-engine draws a session's code and the tool API's token.
+# version, through which gg-engine draws a host's key and the tool API's token.
 getrandom = "0.4.3"
 # Gamepads, and their rumble on Windows and Linux. On Windows its default backend,
 # Windows.Gaming.Input, delivers input only to a focused window of the process; on Linux it builds

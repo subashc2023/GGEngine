@@ -1,7 +1,7 @@
 //! A file only its owner can open, on Windows.
 //!
-//! The tool API's session file must be such a file, because its token unlocks the game. The file
-//! is created with its own DACL:
+//! The tool API's session file must be such a file, because its token unlocks the game. So must a
+//! host's key file, whose key lets a run pose as the host. The file is created with its own DACL:
 //!
 //! - No ACEs inherited from its directory.
 //! - All access for its owner, the user the process runs as.
@@ -110,7 +110,8 @@ pub(crate) fn create_new(path: &Path) -> io::Result<File> {
     Ok(unsafe { File::from_raw_handle(handle as RawHandle) })
 }
 
-#[cfg(test)]
+// The tests write through `write_private`, which only development builds have.
+#[cfg(all(test, feature = "dev"))]
 mod tests {
     use windows_sys::Win32::Security::Authorization::{
         ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW, SE_FILE_OBJECT,

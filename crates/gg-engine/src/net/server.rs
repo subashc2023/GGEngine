@@ -93,8 +93,8 @@ use super::handshake::{Hangup, Slot, Warnings};
 use super::link::Reads;
 use super::states::{Base, Limits, States, Wanted, Written, Wrote};
 use super::{
-    AHEAD, Accepted, Clock, Code, Link, MAX_PACKET_TEXT, MAX_STATE, MAX_WORLD, Merged, Queued,
-    Turn, engine, input_bytes, listen, pack_world, port_of, read_batches, tick_of,
+    AHEAD, Accepted, Clock, Key, Link, MAX_PACKET_TEXT, MAX_STATE, MAX_WORLD, Merged, Queued, Turn,
+    engine, input_bytes, listen, pack_world, port_of, read_batches, tick_of,
 };
 use crate::World;
 use crate::args::{Conditions, Listen};
@@ -255,18 +255,18 @@ impl Server {
     /// Starts taking clients of app `app`, [build](super::Build::name) `build` and `layers`
     /// (bottom up).
     ///
-    /// It listens where `at` says ([`listen`]), given the session's `code`.
+    /// It listens where `at` says ([`listen`]), with its `key`, which the session's code names.
     ///
     /// Fails with `net.start` if it can't listen at its address or start the states thread.
     pub(crate) fn start(
         at: &Listen,
-        code: Code,
+        key: Key,
         app: &'static str,
         build: &str,
         layers: &[&str],
     ) -> Result<Self> {
         let states = States::start()?;
-        let (accepted, at) = listen(at, "clients", code)?;
+        let (accepted, at) = listen(at, "clients", key)?;
         match at {
             Some(at) => info!(address = %at, "Serving the world"),
             None => info!("Serving the world at its relay alone"),
@@ -1068,11 +1068,12 @@ mod tests {
     use super::super::client::{LATE, LEAD};
     use super::super::link::PROBE_BYTES;
     use super::super::path::{PUNCH, REPROBE};
+    use super::super::secure::{self, End::Makes};
     use super::super::tests::{
         Command, Game, MOST_PROBES, Rewinding, SLOW, Score, UNPUNCHED, Unpunched, bystander,
         came_to,
     };
-    use super::super::{BUILD, Build, Client, Session, TESTED, secure};
+    use super::super::{BUILD, Build, Client, Session, TESTED};
     use super::*;
     use crate::Context;
     use crate::args::Net;
@@ -1106,8 +1107,9 @@ mod tests {
             let mut stack = Stack::default();
             stack.push_layer(layer);
             let names = stack.names();
-            let mut session = Session::start(net, Some(TESTED), "Tested", &Build::default(), names)
-                .expect("started");
+            let mut session =
+                Session::start(net, TESTED.into(), "Tested", &Build::default(), names)
+                    .expect("started");
             session.condition(SLOW);
             stack.session(session);
             stack.attach(&mut cx).expect("loaded");
@@ -1686,7 +1688,8 @@ mod tests {
         let mut unhello: Vec<(TcpStream, Sealer)> = (0..PER_ADDRESS)
             .map(|_| {
                 let mut stream = TcpStream::connect(address).expect("connected");
-                let keys = secure::handshake(&mut stream, &TESTED, false).expect("a handshake");
+                let keys =
+                    secure::handshake(&mut stream, Makes(&TESTED.code())).expect("a handshake");
                 let mut sealer = Sealer::new(Arc::new(keys));
                 sealer.write(&mut stream, b"k\n").expect("said it's there");
                 (stream, sealer)
@@ -1702,7 +1705,8 @@ mod tests {
         }
         assert_eq!(server.accepted.under_way(), [PER_ADDRESS, 0]);
         let mut past = TcpStream::connect(address).expect("connected");
-        let refused = secure::handshake(&mut past, &TESTED, false).expect_err("past the cap");
+        let refused =
+            secure::handshake(&mut past, Makes(&TESTED.code())).expect_err("past the cap");
         // Closing a connection with its first message unread resets it on some OSes.
         let closed = matches!(
             refused.kind(),
@@ -1743,7 +1747,7 @@ mod tests {
         let mut server = Server::start(&listen, TESTED, "Tested", BUILD, &[]).expect("started");
         let address = server.listening.expect("listening");
         let mut stream = TcpStream::connect(address).expect("connected");
-        let keys = secure::handshake(&mut stream, &TESTED, false).expect("a handshake");
+        let keys = secure::handshake(&mut stream, Makes(&TESTED.code())).expect("a handshake");
         // Its first frame, a line that isn't one, has the server drop it.
         let mut sealer = Sealer::new(Arc::new(keys));
         sealer.write(&mut stream, b"x\n").expect("written");
@@ -1777,7 +1781,7 @@ mod tests {
         let mut server = Server::start(&listen, TESTED, "Tested", BUILD, &[]).expect("started");
         let address = server.listening.expect("listening");
         let mut stream = TcpStream::connect(address).expect("connected");
-        let keys = secure::handshake(&mut stream, &TESTED, false).expect("a handshake");
+        let keys = secure::handshake(&mut stream, Makes(&TESTED.code())).expect("a handshake");
         let keys = Arc::new(keys);
         let mut sealer = Sealer::new(Arc::clone(&keys));
         sealer.write(&mut stream, b"k\n").expect("said it's there");
@@ -2362,7 +2366,10 @@ mod tests {
             _ => panic!("a server"),
         };
         // The server's app and layers, so only the code differs.
-        let (other, layers) = ("0000-0000-0000-0000".parse(), server.stack.names().to_vec());
+        let (other, layers) = (
+            "0000-0000-0000-0000-0000".parse(),
+            server.stack.names().to_vec(),
+        );
         let other = other.expect("a code");
         let endpoint = crate::args::Endpoint::Address(address.clone());
         let stranger = Client::start(&endpoint, other, "Tested", BUILD, &layers);

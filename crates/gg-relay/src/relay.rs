@@ -445,6 +445,18 @@ pub fn serve(address: &str, limits: Limits) -> io::Result<Relay> {
     serve_within(address, limits, Times::default())
 }
 
+/// [`serve`], keeping a room for its host's lease for `kept` in place of 30 s.
+///
+/// It's for the tests of hosts that come back for their rooms, and of runs that take a room from
+/// another, so that they needn't wait 30 s.
+pub fn serve_keeping(address: &str, limits: Limits, kept: Duration) -> io::Result<Relay> {
+    let times = Times {
+        kept,
+        ..Times::default()
+    };
+    serve_within(address, limits, times)
+}
+
 /// [`serve`] with `times` in place of the relay's.
 pub(crate) fn serve_within(address: &str, limits: Limits, times: Times) -> io::Result<Relay> {
     let rates = [limits.stream, limits.datagrams, limits.datagram_bytes];

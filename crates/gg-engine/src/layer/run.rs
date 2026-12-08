@@ -30,7 +30,7 @@ use crate::interpolation::Past;
 use crate::light::{self, Light};
 use crate::loader::Loader;
 use crate::navigation::{NavAgent, NavMeshVolume, NavMeshVolume2D};
-use crate::net::{Code, Session, SessionStatus};
+use crate::net::{Code, Given, Key, Session, SessionStatus};
 use crate::opaque::OpaqueMeshes;
 use crate::package::Files;
 use crate::perf::Perf;
@@ -467,7 +467,9 @@ impl Context {
     ///
     /// This is like `--host` with only `--relay`. The run becomes player 0 and plays on alone
     /// until a run joins by the code [`session`](Self::session) gives, for the game's UI to show.
-    /// Its peers predict each other's inputs if the app's sessions do ([`App::rollback`]).
+    /// The run makes a key for the session, which the code names, so each session has a code of
+    /// its own. Its peers predict each other's inputs if the app's sessions do
+    /// ([`App::rollback`]).
     ///
     /// The relay is the one `--relay` names without a session flag, else the project
     /// manifest's (a build without `dev` reads it from its package). Games' sessions use one,
@@ -481,20 +483,20 @@ impl Context {
     ///   start;
     /// - has a mod that its deadline turned off (`net.mod_off`; [`Mods`](crate::Mods)), because the
     ///   other run would run the mod, and their worlds would part;
-    /// - can't read its build (`net.build`) or make the code (`net.start`).
+    /// - can't read its build (`net.build`) or make the key (`net.start`).
     ///
     /// It reads the run's executable to name its build, like a session does as it starts. That
     /// takes some milliseconds on the calling thread.
     pub fn host(&mut self) -> Result<()> {
         let relay = self.startable()?;
-        let code = Code::make().map_err(|error| {
-            Error::new("net.start", "can't make the session's code").with_source(error)
+        let key = Key::make().map_err(|error| {
+            Error::new("net.start", "can't make the session's key").with_source(error)
         })?;
         let net = Net::Host(Listen {
             address: None,
             relay: Some(relay),
         });
-        self.start_session(&net, code)
+        self.start_session(&net, Given::Key(key))
     }
 
     /// Joins the lockstep session `code` names through the run's relay, as player 1, from the
@@ -502,8 +504,9 @@ impl Context {
     ///
     /// This is like `--join` with only `--relay` and `--code`. It runs no tick until the host's
     /// world replaces its own. Its layers then pick up as [`Layer::restored`] says.
-    /// [`session`](Self::session) says how it goes meanwhile. `code` is read as a player types it:
-    /// any case, hyphens and spaces skipped, `I` and `L` as `1`, `O` as `0`.
+    /// [`session`](Self::session) says how it goes meanwhile, such as refused by a run that
+    /// answered for the host without its key. `code` is read as a player types it: any case,
+    /// hyphens and spaces skipped, `I` and `L` as `1`, `O` as `0`.
     ///
     /// Fails like [`host`](Self::host), and if `code` isn't a session's (`net.code`). The error
     /// omits the code, because the code is a session's key.
@@ -512,7 +515,7 @@ impl Context {
         let code: Code = code.parse().map_err(|why: String| {
             Error::new("net.code", format!("that isn't a session's code: {why}"))
         })?;
-        self.start_session(&Net::Join(Endpoint::Relay(relay)), code)
+        self.start_session(&Net::Join(Endpoint::Relay(relay)), Given::Code(code))
     }
 
     /// The relay for [`host`](Self::host) and [`join`](Self::join), if the run can start a session.
@@ -538,12 +541,12 @@ impl Context {
         })
     }
 
-    /// Starts the session `net` says, keyed by `code`, for the stack to take up next frame.
-    fn start_session(&mut self, net: &Net, code: Code) -> Result<()> {
+    /// Starts the session `net` says, as `given` names it, for the stack to take up next frame.
+    fn start_session(&mut self, net: &Net, given: Given) -> Result<()> {
         let own = &self.own;
         let (rollback, link) = (own.rollback, own.link);
         let (app, build, layers) = (own.app, &own.build, &own.layers);
-        let session = Session::begin(net, Some(code), app, build, layers, rollback, link)?;
+        let session = Session::begin(net, given, app, build, layers, rollback, link)?;
         self.asked = Some(Asked::Start(Box::new(session)));
         Ok(())
     }

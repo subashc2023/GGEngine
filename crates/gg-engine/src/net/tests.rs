@@ -2361,7 +2361,7 @@ fn a_joiner_given_another_code_is_refused() {
     // Of the host's app and layers, so only its code differs.
     let layers = host.net().layers.clone();
     let layers: Vec<&str> = layers.split(' ').collect();
-    let code = "0000-0000-0000-0000".parse().expect("a code");
+    let code = Given::Code("0000-0000-0000-0000-0000".parse().expect("a code"));
     let net = Net::Join(crate::args::Endpoint::Address(address));
     let mut other = Lockstep::start(&net, code, "Tested", BUILD, &layers).expect("started");
     let mut refused = 0;
@@ -2512,7 +2512,7 @@ pub(super) fn taken(
     // An accepted stream may take the listener's nonblocking.
     stream.set_nonblocking(false).expect("blocking");
     stream.set_read_timeout(Some(LOST)).expect("a timeout");
-    let keys = secure::handshake(&mut stream, &TESTED, true).expect("a handshake");
+    let keys = secure::handshake(&mut stream, secure::End::Takes(&TESTED)).expect("a handshake");
     (stream, Sealer::new(Arc::new(keys)))
 }
 
@@ -2768,7 +2768,7 @@ fn a_stranger_who_has_the_room_but_not_the_code_is_refused_at_the_handshake() {
     let logged = crate::testing::logged();
     let (relay, at) = relay();
     let (mut host, mut joiner) = relayed(&at, Game::default);
-    let other: Code = "0000-0000-0000-0000".parse().expect("a code");
+    let other: Code = "0000-0000-0000-0000-0000".parse().expect("a code");
     let address = relay.address();
     let stranger = thread::spawn(move || {
         assert!(matches!(
@@ -2776,7 +2776,7 @@ fn a_stranger_who_has_the_room_but_not_the_code_is_refused_at_the_handshake() {
             Ok(Joined::Unhosted)
         ));
         let mut paired = loop {
-            match gg_relay::join(address, TESTED.room()).expect("joined") {
+            match gg_relay::join(address, TESTED.code().room()).expect("joined") {
                 Joined::Paired(paired) => break paired,
                 Joined::Unhosted => thread::sleep(Duration::from_millis(20)),
             }
@@ -2785,7 +2785,7 @@ fn a_stranger_who_has_the_room_but_not_the_code_is_refused_at_the_handshake() {
             .stream
             .set_read_timeout(Some(LOST))
             .expect("a timeout");
-        secure::handshake(&mut paired.stream, &other, false).err()
+        secure::handshake(&mut paired.stream, secure::End::Makes(&other)).err()
     });
     let start = Instant::now();
     let mut refused = 0;
@@ -2800,6 +2800,158 @@ fn a_stranger_who_has_the_room_but_not_the_code_is_refused_at_the_handshake() {
     let error = stranger.join().expect("the stranger's").expect("refused");
     assert_eq!(error.kind(), ErrorKind::UnexpectedEof, "{error}");
     join(&mut host, &mut joiner);
+    relay.stop();
+}
+
+/// Takes a connection on `stream` as a run with the session's code that poses as its host, with a
+/// key of its own. Returns why the joiner's first frame never came.
+///
+/// It reads the first message and answers it, because it holds the code. The joiner then refuses
+/// its key, so no first frame comes.
+fn pose(stream: &mut TcpStream) -> std::io::Error {
+    let poser = Key::make().expect("a key");
+    stream.set_read_timeout(Some(LOST)).expect("a timeout");
+    let keys = secure::posing(stream, &TESTED.code(), &poser).expect("its part of the handshake");
+    secure::first_frame(stream, &keys).expect_err("no first frame")
+}
+
+/// Whether `phase` is a joiner's refusal of a run that posed as its host.
+fn refused_a_poser(phase: Option<SessionPhase>) -> bool {
+    matches!(phase, Some(SessionPhase::Refused { why }) if why.contains("poses as the host"))
+}
+
+/// A run with the code but not the host's key can't pose as the host, direct or through the
+/// relay.
+///
+/// - Direct, at the address a joiner is given: the joiner refuses its key (`net.not_host`).
+/// - Through the relay, having taken the room before the host registered: each joiner and client
+///   paired with it refuses it at the handshake, so it never gets a first frame. The host can't
+///   register the room meanwhile. Once that run leaves, and the relay's kept time for its lease
+///   passes, the host registers, and the joiner joins it.
+#[test]
+fn a_run_with_the_code_but_not_the_key_can_t_pose_as_the_host() {
+    let _real_time = crate::testing::real_time();
+    let logged = crate::testing::logged();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listening");
+    let address = listener.local_addr().expect("an address").to_string();
+    let direct = thread::spawn(move || pose(&mut listener.accept().expect("accepted").0));
+    let endpoint = Endpoint::Address(address);
+    let mut joiner = Peer::new(&Net::Join(endpoint), Context::seeded(2), Game::default());
+    until_phase(&mut joiner, refused_a_poser);
+    let never = direct.join().expect("the poser's");
+    let closed = [ErrorKind::UnexpectedEof, ErrorKind::ConnectionReset];
+    assert!(closed.contains(&never.kind()), "{never}");
+    drop(joiner);
+
+    let kept = Duration::from_millis(500);
+    let relay = gg_relay::serve_keeping("127.0.0.1:0", gg_relay::Limits::default(), kept);
+    let relay = relay.expect("a relay");
+    let (address, at) = (relay.address(), relay.address().to_string());
+    let (left, leave) = mpsc::channel::<()>();
+    let squatter = thread::spawn(move || {
+        let room = TESTED.code().room();
+        let mut hosting = gg_relay::Hosting::start(address, room, None).expect("the room");
+        let mut nevers = Vec::new();
+        while leave.try_recv().is_err() {
+            if let Some(ticket) = hosting.joiner().expect("the room held") {
+                let mut paired = gg_relay::take(address, &ticket).expect("paired");
+                nevers.push(pose(&mut paired.stream).kind());
+            }
+        }
+        nevers
+    });
+    let endpoint = Endpoint::Relay(at.clone());
+    let mut joiner = Peer::new(
+        &Net::Join(endpoint.clone()),
+        Context::seeded(2),
+        Game::default(),
+    );
+    until_phase(&mut joiner, refused_a_poser);
+    let looking = Looking::default();
+    let client = connect(
+        endpoint,
+        "the server",
+        Duration::ZERO,
+        TESTED.code(),
+        &looking,
+    );
+    let refused = client
+        .recv_timeout(Duration::from_secs(10))
+        .expect("an end");
+    let refused = refused.err().expect("refused");
+    assert_eq!(refused.kind(), ErrorKind::PermissionDenied, "{refused}");
+    let listen = Listen {
+        address: None,
+        relay: Some(at),
+    };
+    let mut host = Peer::new(&Net::Host(listen), Context::seeded(1), Game::default());
+    until_phase(&mut host, |phase| {
+        matches!(phase, Some(SessionPhase::Unreachable { .. }))
+    });
+    left.send(()).expect("sent");
+    let nevers = squatter.join().expect("the squatter's");
+    assert!(nevers.len() >= 2, "{nevers:?}");
+    assert!(
+        nevers.iter().all(|never| closed.contains(never)),
+        "{nevers:?}"
+    );
+    // The host registers within 5 s, and a refused joiner tries again within 5 s.
+    let start = Instant::now();
+    while host.net().from.is_none() {
+        assert!(start.elapsed() < Duration::from_secs(20), "never joined");
+        host.turn();
+        joiner.turn();
+        thread::sleep(Duration::from_millis(1));
+    }
+    join(&mut host, &mut joiner);
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    let posed = codes.iter().filter(|code| *code == "net.not_host").count();
+    assert!(posed >= 2, "{codes:?}");
+    relay.stop();
+}
+
+/// A server restarted with its key's file keeps its code, and gets its room back.
+///
+/// Its first run makes the key and keeps it. As it registers again, the relay keeps the room for
+/// the lease of the run that left, and a client finds no server. Once that time passes, the server
+/// registers again, and a client that comes for the room by the same code takes its key.
+#[test]
+fn a_server_restarted_with_its_key_s_file_keeps_its_code_and_its_room() {
+    let _real_time = crate::testing::real_time();
+    let kept = Duration::from_secs(3);
+    let relay = gg_relay::serve_keeping("127.0.0.1:0", gg_relay::Limits::default(), kept);
+    let relay = relay.expect("a relay");
+    let at = relay.address().to_string();
+    let listen = Listen {
+        address: None,
+        relay: Some(at.clone()),
+    };
+    let scratch = crate::dirs::tests::Scratch::new("restarted-server");
+    let path = scratch.0.join("server.key");
+    let kept_key = || match given(&Net::Serve(listen.clone()), None, Some(&path)) {
+        Ok(Given::Key(key)) => key,
+        _ => panic!("a server's key"),
+    };
+    let key = kept_key();
+    let code = key.code();
+    let reach = |within: Duration| {
+        let looking = Looking::default();
+        let endpoint = Endpoint::Relay(at.clone());
+        let client = connect(endpoint, "the server", Duration::ZERO, code, &looking);
+        client.recv_timeout(within).expect("an end").map(drop)
+    };
+    let server = Server::start(&listen, key, "Tested", BUILD, &[]).expect("started");
+    reach(Duration::from_secs(10)).expect("the server");
+    // Its thread that holds the room lets it go within a second, like a process that ends.
+    drop(server);
+    thread::sleep(Duration::from_millis(1500));
+    let again = kept_key();
+    assert_eq!(again.code(), code);
+    let _server = Server::start(&listen, again, "Tested", BUILD, &[]).expect("started");
+    let found = gg_relay::join(at.as_str(), code.room()).expect("an answer");
+    assert!(matches!(found, Joined::Unhosted), "the room kept");
+    // It registers again 5 s after the relay refused it the room it kept.
+    reach(Duration::from_secs(20)).expect("the server restarted");
     relay.stop();
 }
 
@@ -2848,7 +3000,7 @@ fn runs_alone_host_and_join_by_the_code(rollback: bool) {
     assert_eq!(host.next, 6);
     let code = host.cx.session().expect("a session").code().to_owned();
     // A code no run hosts, until the joiner leaves it.
-    joiner.cx.join("0000 0000 0000 0000").expect("a code");
+    joiner.cx.join("0000 0000 0000 0000 0000").expect("a code");
     until_phase(&mut joiner, |phase| phase == Some(SessionPhase::Unhosted));
     assert_eq!(joiner.cx.player(), Some(1));
     let waited = joiner.next;
@@ -2916,7 +3068,13 @@ fn a_thread_that_connects_ends_with_its_session() {
     let (relay, at) = relay();
     let looking = Looking::default();
     let host = "the lockstep host";
-    let connecting = connect(Endpoint::Relay(at), host, Duration::ZERO, TESTED, &looking);
+    let connecting = connect(
+        Endpoint::Relay(at),
+        host,
+        Duration::ZERO,
+        TESTED.code(),
+        &looking,
+    );
     let start = Instant::now();
     while !matches!(looking.heard.get(), Answer::Unhosted) {
         assert!(start.elapsed() < Duration::from_secs(10), "never unhosted");
@@ -2949,12 +3107,12 @@ fn a_run_starts_a_session_of_its_own_only_where_it_can() {
         "net.recorded"
     );
     nowhere.cx.own.recorded = false;
-    let typed = "7KQ2-9XMB-4TZD-P0WU";
+    let typed = "7KQ2-9XMB-4TZD-P0WH-3RNU";
     let bad = nowhere.cx.join(typed).expect_err("U isn't a symbol");
     assert_eq!(bad.code(), "net.code");
     assert!(!format!("{bad:#}").contains("7KQ2"), "{bad:#}");
-    assert!(nowhere.cx.join("7KQ2-9XMB").is_err());
-    nowhere.cx.join("7KQ2-9XMB-4TZD-P0WH").expect("a code");
+    assert!(nowhere.cx.join("7KQ2-9XMB-4TZD-P0WH").is_err());
+    nowhere.cx.join("7KQ2-9XMB-4TZD-P0WH-3RNA").expect("a code");
     until_phase(&mut nowhere, |phase| {
         matches!(phase, Some(SessionPhase::Unreachable { .. }))
     });
@@ -3469,7 +3627,8 @@ fn keyed_stranger(host: &mut Peer) -> (TcpStream, Arc<secure::Keys>) {
     let address = host.net().listening.expect("listening");
     let made = thread::spawn(move || {
         let mut stream = TcpStream::connect(address)?;
-        secure::handshake(&mut stream, &TESTED, false).map(|keys| (stream, keys))
+        secure::handshake(&mut stream, secure::End::Makes(&TESTED.code()))
+            .map(|keys| (stream, keys))
     });
     while !made.is_finished() {
         host.turn();
@@ -3500,7 +3659,7 @@ pub(super) fn recorded_first_message() -> Vec<u8> {
         }
     }
     let mut recording = Recording(Vec::new());
-    let unanswered = secure::handshake(&mut recording, &TESTED, false);
+    let unanswered = secure::handshake(&mut recording, secure::End::Makes(&TESTED.code()));
     assert!(unanswered.is_err(), "nothing answers it");
     recording.0
 }
@@ -3522,7 +3681,7 @@ pub(super) fn played_again(address: std::net::SocketAddr, first: &[u8]) -> TcpSt
 
 /// A first handshake message played again takes no joiner's place, and holds up no joiner.
 ///
-/// NNpsk0's first message holds nothing fresh, so the host answers one recorded on the way. A
+/// NXpsk0's first message holds nothing fresh, so the host answers one recorded on the way. A
 /// connection counts only once a frame sealed under the handshake's keys opens. The one playing
 /// the message again can't seal one, because it lacks the key the message was made with.
 #[test]
@@ -4378,7 +4537,7 @@ fn a_run_naming_its_source_is_named_by_it_and_its_package() {
         source,
         files: ours,
     };
-    let session = Session::start(&net, Some(TESTED), "Tested", &build, &[]).expect("started");
+    let session = Session::start(&net, TESTED.into(), "Tested", &build, &[]).expect("started");
     let Session::Peer(peer) = &session else {
         panic!("a peer");
     };
@@ -4993,7 +5152,7 @@ fn left_for_its_deadline(late: &mut Peer, other: &mut Peer, logged: &crate::test
     assert_eq!(late.next, next + 5, "it plays on alone");
     assert_eq!(tallied(&late.cx), count, "without the mod, its count kept");
     late.cx.own.relay = Some("127.0.0.1:1".to_owned());
-    let refused = [late.cx.host(), late.cx.join("7KQ2-9XMB-4TZD-P0WH")];
+    let refused = [late.cx.host(), late.cx.join("7KQ2-9XMB-4TZD-P0WH-3RNA")];
     for refused in refused {
         assert_eq!(refused.expect_err("a rejoin").code(), "net.mod_off");
     }

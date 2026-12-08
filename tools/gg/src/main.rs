@@ -133,9 +133,10 @@ ends when gg does, however gg ends. A second `run` of PACKAGE is refused (`gg.ru
                         assets (`ping` says `loading`), get 120 s, or SECONDS if longer. 0: never
   --snapshot <SECONDS>  Snapshot the world this often (5) from the first frame. 0: no restarts
   --peers 2             A lockstep host (`--host`) and joiner (`--join`) from one build, at a free
-                        loopback port, with a code gg makes in `GG_CODE`; each `started` names its
-                        `player`. They patch and restart in place together, and stop and restart
-                        together as either ends or the game is rebuilt
+                        loopback port, with the host's key that gg makes beside its snapshots
+                        (`--key`); each `started` names its `player`. They patch and restart in
+                        place together, and stop and restart together as either ends or the game is
+                        rebuilt
   --embedded            For the tool that started gg, such as the editor: the game gets
                         `--embedded`, offscreen, the tool showing its view. When gg's stdin closes
                         (`closed`), after any build under way, gg stops the game and ends cleanly.
@@ -2065,12 +2066,12 @@ fn build_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
                 )));
             }
             if run.peers > 1
-                && let Some(flag) = ["--host", "--join", "--relay", "--code", "--record"]
+                && let Some(flag) = ["--host", "--join", "--relay", "--code", "--key", "--record"]
                     .into_iter()
                     .find(|&flag| run.given(flag))
             {
                 return Err(bad(format!(
-                    "`--peers 2` gives the peers their `--host`, `--join` and `--code` itself, on \
+                    "`--peers 2` gives the peers their `--host`, `--join` and `--key` itself, on \
                      this machine and without a relay, and a joiner records nothing, so the game's \
                      arguments take no `{flag}`"
                 )));
@@ -3583,8 +3584,9 @@ mod tests {
                 "2",
                 "--",
                 "--code",
-                "7KQ2-9XMB-4TZD-P0WH",
+                "7KQ2-9XMB-4TZD-P0WH-3RNA",
             ],
+            &["run", "a", "--peers", "2", "--", "--key", "a.key"],
             &["run", "a", "--peers", "2", "--", "--record=run.recording"],
             &[
                 "run",

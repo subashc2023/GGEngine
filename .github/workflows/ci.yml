@@ -187,18 +187,20 @@ jobs:
           cargo run -p sandbox --locked -- --replay target/run.recording --threads 1
       # The demo's two peers in lockstep on the loopback, each exiting 0: the joiner starts from the
       # host's world, and their worlds hash alike at every tick, as no `net.desync` in either log
-      # says; the host plays on alone once the joiner has gone. Each session's runs here are given
-      # a code of their own, which a host or a server not given one makes and prints. Pairs run in
-      # real time: at a tick a frame, a host on a fast GPU can spend its frames before the joiner
-      # has loaded.
+      # says; the host plays on alone once the joiner has gone. Each session's host here is given a
+      # key's file of its own, and its joiners the same file, as `gg run --peers 2` gives them; a
+      # host or a server given none makes a key and prints its code, as the relay's server does
+      # below. Pairs run in real time: at a tick a frame, a host on a fast GPU can spend its frames
+      # before the joiner has loaded.
       - name: Run the demo as two lockstep peers
         if: matrix.part == 'runs'
         run: |
           cargo build -p shards --locked
           pair="--headless --size 320x180 --real-time"
-          target/debug/gg-shards $pair --frames 600 --host 127.0.0.1:7700 --code 0000-0000-0000-7700 &
+          printf '%064x\n' 7700 > target/7700.key
+          target/debug/gg-shards $pair --frames 600 --host 127.0.0.1:7700 --key target/7700.key &
           host=$!
-          target/debug/gg-shards $pair --frames 300 --join 127.0.0.1:7700 --code 0000-0000-0000-7700
+          target/debug/gg-shards $pair --frames 300 --join 127.0.0.1:7700 --key target/7700.key
           wait $host
           grep -q '"message":"The joiner joined the lockstep session"' target/debug/logs/shards-*.jsonl
           ! grep -q '"code":"net.desync"' target/debug/logs/shards-*.jsonl
@@ -209,9 +211,10 @@ jobs:
         if: matrix.part == 'runs'
         run: |
           pair="--headless --size 320x180 --real-time --rollback --link 100,20,5"
-          target/debug/gg-shards $pair --frames 600 --host 127.0.0.1:7701 --code 0000-0000-0000-7701 &
+          printf '%064x\n' 7701 > target/7701.key
+          target/debug/gg-shards $pair --frames 600 --host 127.0.0.1:7701 --key target/7701.key &
           host=$!
-          target/debug/gg-shards $pair --frames 300 --join 127.0.0.1:7701 --code 0000-0000-0000-7701
+          target/debug/gg-shards $pair --frames 300 --join 127.0.0.1:7701 --key target/7701.key
           wait $host
           test "$(grep -h '"message":"The joiner joined the lockstep session"' target/debug/logs/shards-*.jsonl | wc -l)" = 2
           grep -q '"code":"net.rollback","rollbacks":[1-9]' target/debug/logs/shards-*.jsonl
@@ -223,11 +226,12 @@ jobs:
       - name: Run the demo as a server and two clients over a slow link
         if: matrix.part == 'runs'
         run: |
-          target/debug/gg-shards --serve 127.0.0.1:7702 --code 0000-0000-0000-7702 --link 100,20,5 &
+          printf '%064x\n' 7702 > target/7702.key
+          target/debug/gg-shards --serve 127.0.0.1:7702 --key target/7702.key --link 100,20,5 &
           server=$!
-          target/debug/gg-shards --headless --frames 300 --connect 127.0.0.1:7702 --code 0000-0000-0000-7702 --link 100,20,5 &
+          target/debug/gg-shards --headless --frames 300 --connect 127.0.0.1:7702 --key target/7702.key --link 100,20,5 &
           client=$!
-          target/debug/gg-shards --headless --frames 300 --connect 127.0.0.1:7702 --code 0000-0000-0000-7702 --link 100,20,5
+          target/debug/gg-shards --headless --frames 300 --connect 127.0.0.1:7702 --key target/7702.key --link 100,20,5
           wait $client
           kill -INT $server
           wait $server
@@ -237,15 +241,15 @@ jobs:
           ! grep -q '"code":"net.desync"' target/debug/logs/shards-*.jsonl
       # The demo's peers across the internet, as far as a runner can have it: a lockstep host and
       # joiner, then a rollback pair, meeting through a relay, `gg-relay`, the host registered there
-      # alone and the joiner given the relay and the code alone, each in real time over a link of
-      # 75 ms each way, up to 30 more and 2% lost, for 640 ticks. Each joiner joins, the third and
-      # fourth to in these steps, every link's packets go direct once each end sees that way work,
-      # as no router stands between them here, their worlds hash alike, each logs what its link
-      # carried and how its delay went, and the relay logs the pairs. Then the demo's server,
-      # registered at the relay alone, and two clients given the relay and the code alone, over the
-      # same link: each client joins as a player of its own, the third and fourth to, and takes the
-      # server's states, as each client of these steps does, each of the four links' ends goes
-      # direct, and the server, sent Ctrl+C, ends cleanly.
+      # alone and the joiner given the relay and its host's key's file alone, each in real time over
+      # a link of 75 ms each way, up to 30 more and 2% lost, for 640 ticks. Each joiner joins, the
+      # third and fourth to in these steps, every link's packets go direct once each end sees that
+      # way work, as no router stands between them here, their worlds hash alike, each logs what its
+      # link carried and how its delay went, and the relay logs the pairs. Then the demo's server,
+      # registered at the relay alone with a key it makes, and two clients given the relay and the
+      # code it printed alone, over the same link: each client joins as a player of its own, the
+      # third and fourth to, and takes the server's states, as each client of these steps does,
+      # each of the four links' ends goes direct, and the server, sent Ctrl+C, ends cleanly.
       - name: Run the demo's peers, and its server and clients, through a relay, over a slow link
         if: matrix.part == 'runs'
         run: |
@@ -253,19 +257,24 @@ jobs:
           target/debug/gg-relay --listen 127.0.0.1:7800 &
           relay=$!
           slow="--headless --size 320x180 --real-time --relay 127.0.0.1:7800 --link 75,30,2"
-          target/debug/gg-shards $slow --frames 800 --host --code 0000-0000-0000-7800 &
+          printf '%064x\n' 7800 > target/7800.key
+          target/debug/gg-shards $slow --frames 800 --host --key target/7800.key &
           host=$!
-          target/debug/gg-shards $slow --frames 640 --join --code 0000-0000-0000-7800
+          target/debug/gg-shards $slow --frames 640 --join --key target/7800.key
           wait $host
-          target/debug/gg-shards $slow --frames 800 --host --code 0000-0000-0000-7802 --rollback &
+          printf '%064x\n' 7802 > target/7802.key
+          target/debug/gg-shards $slow --frames 800 --host --key target/7802.key --rollback &
           host=$!
-          target/debug/gg-shards $slow --frames 640 --join --code 0000-0000-0000-7802 --rollback
+          target/debug/gg-shards $slow --frames 640 --join --key target/7802.key --rollback
           wait $host
-          target/debug/gg-shards --serve --relay 127.0.0.1:7800 --code 0000-0000-0000-7804 --link 75,30,2 &
+          target/debug/gg-shards --serve --relay 127.0.0.1:7800 --link 75,30,2 > target/7804.out &
           server=$!
-          target/debug/gg-shards $slow --frames 640 --connect --code 0000-0000-0000-7804 &
+          for _ in $(seq 100); do grep -q '^code ' target/7804.out && break; sleep 0.1; done
+          export GG_CODE="$(sed -n 's/^code //p' target/7804.out)"
+          test -n "$GG_CODE"
+          target/debug/gg-shards $slow --frames 640 --connect &
           client=$!
-          target/debug/gg-shards $slow --frames 640 --connect --code 0000-0000-0000-7804
+          target/debug/gg-shards $slow --frames 640 --connect
           wait $client
           kill -INT $server
           wait $server

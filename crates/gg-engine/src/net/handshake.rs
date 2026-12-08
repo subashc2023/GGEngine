@@ -18,7 +18,7 @@ use tracing::{info, warn};
 use super::HELLO;
 #[cfg(doc)]
 use super::SessionPhase;
-use super::secure::{self, Code, Keys};
+use super::secure::{self, Code, End, Key, Keys};
 use crate::args::{Endpoint, Listen};
 use crate::package::Files;
 
@@ -192,11 +192,12 @@ pub(super) fn port_of(line: &str, ours: [&str; 6], who: &str) -> std::result::Re
     }
 }
 
-/// Takes `what` where `at` says.
+/// Takes `what` where `at` says, as the host whose key is `key`.
 ///
 /// Listens at its address on one thread ([`accept`]), and registers at its relay ([`register`]) on
-/// another. Returns where connections come ([`Accepted`]), each through its handshake keyed by
-/// `code` ([`shake`]). Also returns the address listened at, which a test's port 0 picks.
+/// another, in the room of the key's code. Returns where connections come ([`Accepted`]), each
+/// through its handshake ([`shake`]). Also returns the address listened at, which a test's port 0
+/// picks.
 ///
 /// A connection past the caps on handshakes under way ([`DIRECT`]) is refused as it comes.
 /// Refused connections and handshakes log as `net.refused` at a bounded rate ([`WARNINGS`]).
@@ -205,7 +206,7 @@ pub(super) fn port_of(line: &str, ours: [&str; 6], who: &str) -> std::result::Re
 pub(super) fn listen(
     at: &Listen,
     what: &'static str,
-    code: Code,
+    key: Key,
 ) -> Result<(Accepted, Option<SocketAddr>)> {
     let (shaken, handshaken) = mpsc::channel();
     let session = Arc::new(());
@@ -217,7 +218,7 @@ pub(super) fn listen(
     let within = HELLO;
     let taker = Taker {
         what,
-        code,
+        key,
         within,
         shakes: Arc::clone(&shakes),
         shaken,
@@ -261,7 +262,7 @@ pub(super) fn listen(
 struct Taker {
     /// What the run takes, for its logs.
     what: &'static str,
-    code: Code,
+    key: Key,
     /// How long a connection's handshake and first frame may take together: [`HELLO`] but in
     /// tests.
     within: Duration,
@@ -336,8 +337,9 @@ fn accept(listener: &TcpListener, taker: &Taker, kept: &Weak<()>) {
         };
         match admit(&taker.shakes, Some(address)) {
             Ok(slot) => {
-                let (code, within) = (taker.code, taker.within);
-                taker.shake_on_its_own(slot, move || shake(stream, &code, true, None, within));
+                let (key, within) = (taker.key, taker.within);
+                let taking = move || shake(stream, End::Takes(&key), None, within);
+                taker.shake_on_its_own(slot, taking);
             }
             Err(why) => {
                 if let Some(unlogged) = may_log(&taker.shakes) {
@@ -372,7 +374,7 @@ fn waits_after(error: &io::Error) -> bool {
 /// ([`Hosting::start`]). A relay refuses the room while the host it lost still holds it. Logs
 /// `net.relay` once each time. Notes in `heard` whether the room is registered, or why not.
 fn register(relay: &str, taker: &Taker, kept: &Weak<()>, heard: &Heard) {
-    let (what, room) = (taker.what, taker.code.room());
+    let (what, room) = (taker.what, taker.key.code().room());
     let mut warned = false;
     let mut lease = None;
     while kept.strong_count() > 0 {
@@ -391,14 +393,15 @@ fn register(relay: &str, taker: &Taker, kept: &Weak<()>, heard: &Heard) {
                         Ok(None) => {}
                         Ok(Some(ticket)) => match admit(&taker.shakes, None) {
                             Ok(slot) => {
-                                let (code, within) = (taker.code, taker.within);
+                                let (key, within) = (taker.key, taker.within);
                                 taker.shake_on_its_own(slot, move || {
                                     let paired = gg_relay::take(at, &ticket)?;
                                     let relayed = Relayed {
                                         relay: at,
                                         token: paired.token,
                                     };
-                                    shake(paired.stream, &code, true, Some(relayed), within)
+                                    let end = End::Takes(&key);
+                                    shake(paired.stream, end, Some(relayed), within)
                                 });
                             }
                             Err(why) => {
@@ -722,17 +725,15 @@ impl Drop for Hangup {
     }
 }
 
-/// Runs [`secure::handshake`] on `stream`, keyed by `code`.
+/// Runs [`secure::handshake`] on `stream` as `end`.
 ///
-/// It runs as the end that made the connection, or, if `accepted`, the end that took it. The end
-/// that took it then reads the other's first frame ([`secure::first_frame`]). A first message
-/// recorded on the way passes the handshake again, and only that frame shows the other end made
-/// the keys. The handshake and that frame end within `within` together, whatever the other end
-/// sends ([`Deadline`]). Returns the stream with its keys, and where it's `relayed`.
+/// The end that took the connection then reads the other's first frame ([`secure::first_frame`]).
+/// A first message recorded on the way passes the handshake again, and only that frame shows the
+/// other end made the keys. The handshake and that frame end within `within` together, whatever
+/// the other end sends ([`Deadline`]). Returns the stream with its keys, and where it's `relayed`.
 fn shake(
     stream: TcpStream,
-    code: &Code,
-    accepted: bool,
+    end: End<'_>,
     relayed: Option<Relayed>,
     within: Duration,
 ) -> Handshaken {
@@ -750,9 +751,9 @@ fn shake(
         }
         _ => error,
     };
-    let keys = secure::handshake(&mut timed, code, accepted)
+    let keys = secure::handshake(&mut timed, end)
         .map_err(|error| late("its part of the handshake", error))?;
-    let first = if accepted {
+    let first = if matches!(end, End::Takes(_)) {
         secure::first_frame(&mut timed, &keys).map_err(|error| late("its first frame", error))?
     } else {
         Vec::new()
@@ -814,8 +815,9 @@ impl Write for Deadline<'_> {
 ///   host takes it ([`gg_relay::join`]).
 ///
 /// Each answer is noted in `looking`'s [`Heard`]. Starting through a relay is logged, so a join's
-/// time reads from the log. Then runs the handshake ([`shake`]). Returns where the connection
-/// comes, with its keys, or why the handshake failed. The thread ends once `looking` is gone.
+/// time reads from the log. Then runs the handshake ([`shake`]), which refuses an end that doesn't
+/// hold the key `code` names. Returns where the connection comes, with its keys, or why the
+/// handshake failed. The thread ends once `looking` is gone.
 pub(super) fn connect(
     endpoint: Endpoint,
     what: &'static str,
@@ -841,7 +843,8 @@ pub(super) fn connect(
                         let stream = address.to_socket_addrs().ok().and_then(|mut addresses| {
                             addresses.find_map(|at| TcpStream::connect(at).ok())
                         });
-                        let shaken = stream.map(|stream| shake(stream, &code, false, None, HELLO));
+                        let shaken =
+                            stream.map(|stream| shake(stream, End::Makes(&code), None, HELLO));
                         if shaken.is_none() && !mem::replace(&mut warned, true) {
                             info!(address = %address, "Waiting for {what}");
                         }
@@ -855,7 +858,8 @@ pub(super) fn connect(
                                     relay: paired.relay,
                                     token: paired.token,
                                 };
-                                Some(shake(paired.stream, &code, false, Some(relayed), HELLO))
+                                let end = End::Makes(&code);
+                                Some(shake(paired.stream, end, Some(relayed), HELLO))
                             }
                             Ok(Joined::Unhosted) => {
                                 heard.set(Answer::Unhosted);
@@ -954,7 +958,7 @@ mod tests {
     #[test]
     fn ends_wait_for_the_main_thread_within_the_caps() {
         let listening = crate::args::Listen::at("127.0.0.1:0");
-        let (accepted, at) = listen(&listening, "tests", super::super::TESTED).expect("listening");
+        let (accepted, at) = listen(&listening, "tests", secure::TESTED).expect("listening");
         let at = at.expect("an address");
         for _ in 0..4 * PER_ADDRESS {
             drop(TcpStream::connect(at).expect("connected"));

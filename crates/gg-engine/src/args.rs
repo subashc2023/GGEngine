@@ -56,10 +56,13 @@ pub(crate) struct Args {
     pub(crate) stopped: bool,
     /// Without a snapshot, the run starts paused at tick 0, until the tool API's `resume`.
     pub(crate) paused: bool,
-    /// The session the run hosts, joins, serves or connects to. A host or server makes a code if
-    /// not given one.
+    /// The session the run hosts, joins, serves or connects to.
     pub(crate) net: Option<Net>,
+    /// A joiner's or client's code. A host's or server's code names its key.
     pub(crate) code: Option<Code>,
+    /// The file of a host's or server's key, or of a joiner's or client's host's (`--key`). A host
+    /// or server not given one makes a key for its session.
+    pub(crate) key: Option<KeyFile>,
     /// The relay for sessions started from the game's UI ([`Context::host`](crate::Context::host)),
     /// instead of its project's relay. It comes from `--relay` without a session flag.
     pub(crate) relay: Option<String>,
@@ -117,6 +120,36 @@ pub(crate) enum Endpoint {
     Relay(String),
 }
 
+/// Where `--key` keeps a run's key.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum KeyFile {
+    /// The file `--key` names.
+    At(PathBuf),
+    /// [`KEY_FILE`] in the app's per-user folder, beside its settings, for `--key` alone.
+    BesideSettings,
+}
+
+/// The name of the key's file that `--key` alone names.
+pub(crate) const KEY_FILE: &str = "session.key";
+
+impl KeyFile {
+    /// The file's path, given the app's per-user folder `settings`, if the OS gives one.
+    ///
+    /// Fails with `net.key` for [`KeyFile::BesideSettings`] without that folder.
+    pub(crate) fn path(&self, settings: Option<PathBuf>) -> Result<PathBuf> {
+        match self {
+            Self::At(path) => Ok(path.clone()),
+            Self::BesideSettings => Ok(settings
+                .ok_or_else(|| {
+                    let why = "`--key` alone keeps the run's key beside the game's settings, and \
+                               the OS gives no per-user folder: give it a file";
+                    Error::new("net.key", why)
+                })?
+                .join(KEY_FILE)),
+        }
+    }
+}
+
 /// What `--link` does to what a peer receives.
 ///
 /// Each packet is held `latency` plus up to `jitter`, which may reorder packets. A share `loss` of
@@ -157,7 +190,7 @@ pub(crate) enum Dump {
 }
 
 /// The run flags a replay refuses, because a replay renders, records and serves nothing.
-const NOT_REPLAYED: [&str; 29] = [
+const NOT_REPLAYED: [&str; 30] = [
     "--record",
     "--restore",
     "--headless",
@@ -184,6 +217,7 @@ const NOT_REPLAYED: [&str; 29] = [
     "--connect",
     "--relay",
     "--code",
+    "--key",
     "--rollback",
     "--link",
     "--mods",
@@ -267,10 +301,15 @@ diverge log `net.desync`, the joiner `net.desync_field`, naming the field and va
   --relay <ADDRESS>   Meet through the relay `gg-relay` runs at ADDRESS, as `relay.example.com:7800`,
                       for runs that can't connect, each behind its own router. The code finds the
                       session's room; packets go direct where the routers let them, else through it
-  --code <CODE>       The session's code, 16 digits and letters as `7KQ2-9XMB-4TZD-P0WH`: only runs
-                      given it take part, and only what they send reaches them. A host or server not
-                      given one prints one on stdout (`code <CODE>`); --join and --connect need it, or
-                      GG_CODE
+  --code <CODE>       The session's code, 20 digits and letters as `7KQ2-9XMB-4TZD-P0WH-3RNA`, which
+                      its host or server prints on stdout (`code <CODE>`): only runs given it take
+                      part, only what they send reaches them, and only the run that holds the key it
+                      names hosts. --join and --connect need it, GG_CODE or --key
+  --key [FILE]        A host's or server's key, which its code names, kept in FILE so that the code
+                      stays across runs, and made there if missing; without FILE, `session.key`
+                      beside the game's settings in its per-user folder. Keep it out of repositories
+                      and logs: it lets a run pose as the host. Without --key, a host makes a key,
+                      and so a code, for each session. A joiner or client given it joins that host
   --link <MS,MS,%>    Hold each packet this run receives the first MS, plus up to the second, and
                       lose the percent, such as `100,20,5`; hold its stream the first MS
 
@@ -284,8 +323,8 @@ Environment:
                       builds have no trace events), add to that; a level for every target, as
                       `info` or `info,gg_gpu=trace`, replaces it
   NO_COLOR            Turns the console's colors off
-  GG_CODE             The session's code, for a networked run given no --code: other users see a
-                      process's arguments, but not its environment
+  GG_CODE             The session's code, for a joiner or client given no --code or --key: other
+                      users see a process's arguments, but not its environment
 
 Exits 0 on success; 1 on an error, a validation message, a replay that diverges or a tick that
 diverges run again; 2 on bad arguments. A build without `dev` ignores arguments it doesn't know,
@@ -302,8 +341,8 @@ session, --restore and --record.
 
 /// Parses the arguments after the program name, or returns `None` for `--help`.
 ///
-/// A networked run given no `--code` takes the session's code from `GG_CODE`. Other users can read
-/// arguments in the process list, but they can't read `GG_CODE` there.
+/// A joiner or client given no `--code` or `--key` takes the session's code from `GG_CODE`. Other
+/// users can read arguments in the process list, but they can't read `GG_CODE` there.
 ///
 /// A build without `dev` ignores arguments it doesn't know ([`Args::ignored`]), because launchers
 /// and stores pass their own, such as Epic's `-epicapp=<NAME>`. A development build refuses them.
@@ -349,6 +388,7 @@ fn parse_with(
         paused: false,
         net: None,
         code: None,
+        key: None,
         relay: None,
         rollback: false,
         link: None,
@@ -402,6 +442,18 @@ fn parse_with(
                 ));
             }
             session = Some((end, address(&mut value, &mut args)));
+            not_replayed.get_or_insert_with(|| flag.to_owned());
+            continue;
+        }
+        // Its file is left out like a session flag's address.
+        if flag == "--key" {
+            parsed.key = Some(match address(&mut value, &mut args) {
+                None => KeyFile::BesideSettings,
+                Some(file) if file.is_empty() => {
+                    return Err(bad("`--key` takes a file, not nothing".to_owned()));
+                }
+                Some(file) => KeyFile::At(file.into()),
+            });
             not_replayed.get_or_insert_with(|| flag.to_owned());
             continue;
         }
@@ -471,10 +523,11 @@ fn parse_with(
             (End::Connect, None, Some(relay)) => Net::Connect(Endpoint::Relay(relay)),
         }),
     };
-    // The code isn't echoed in its error either. Only a networked run reads it: a single player's
-    // run ignores it.
+    // The code isn't echoed in its error either. Only a joiner or client reads it: a host's code
+    // names its key, and a single player's run ignores it.
     if parsed.code.is_none()
-        && parsed.net.is_some()
+        && parsed.key.is_none()
+        && matches!(parsed.net, Some(Net::Join(_) | Net::Connect(_)))
         && let Some(code) = code_var
     {
         let code = code.to_str().map(str::parse).ok_or_else(|| {
@@ -484,8 +537,8 @@ fn parse_with(
         })?;
         parsed.code = Some(code.map_err(|why| {
             bad(format!(
-                "`{CODE_VAR}` takes the session's code, 16 digits and letters such as \
-                 `7KQ2-9XMB-4TZD-P0WH`: {why}"
+                "`{CODE_VAR}` takes the session's code, 20 digits and letters such as \
+                 `7KQ2-9XMB-4TZD-P0WH-3RNA`: {why}"
             ))
         })?);
     }
@@ -511,7 +564,7 @@ pub(crate) fn again(args: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
         match flag {
             "--rollback" => {}
             // The address is left out where the next argument is another flag, as `parse` reads it.
-            "--host" | "--join" | "--serve" | "--connect" => {
+            "--host" | "--join" | "--serve" | "--connect" | "--key" => {
                 let address = |next: &OsString| !next.to_string_lossy().starts_with('-');
                 let _ = args.next_if(|next| !valued && address(next));
             }
@@ -682,8 +735,8 @@ fn networking(
         "--code" => {
             parsed.code = Some(value_of(flag)?.parse().map_err(|why| {
                 bad(format!(
-                    "`--code` takes the session's code, 16 digits and letters such as \
-                     `7KQ2-9XMB-4TZD-P0WH`: {why}"
+                    "`--code` takes the session's code, 20 digits and letters such as \
+                     `7KQ2-9XMB-4TZD-P0WH-3RNA`: {why}"
                 ))
             })?);
         }
@@ -844,24 +897,41 @@ fn check(parsed: &Args) -> Result<()> {
              `--frames {frames}`"
         )));
     }
-    if parsed.code.is_some() && parsed.net.is_none() {
-        return Err(bad(
-            "`--code` is a networked session's, so it needs `--host`, `--join`, `--serve` or \
-             `--connect`"
-                .to_owned(),
-        ));
+    for (given, flag) in [
+        (parsed.code.is_some(), "--code"),
+        (parsed.key.is_some(), "--key"),
+    ] {
+        if given && parsed.net.is_none() {
+            return Err(bad(format!(
+                "`{flag}` is a networked session's, so it needs `--host`, `--join`, `--serve` or \
+                 `--connect`"
+            )));
+        }
     }
-    let joins = match parsed.net {
-        Some(Net::Join(_)) => Some("--join"),
-        Some(Net::Connect(_)) => Some("--connect"),
-        _ => None,
+    let (flag, joins) = match parsed.net {
+        Some(Net::Host(_)) => ("--host", false),
+        Some(Net::Serve(_)) => ("--serve", false),
+        Some(Net::Join(_)) => ("--join", true),
+        Some(Net::Connect(_)) => ("--connect", true),
+        None => return Ok(()),
     };
-    if let Some(flag) = joins
-        && parsed.code.is_none()
-    {
+    if !joins && parsed.code.is_some() {
+        return Err(bad(format!(
+            "`{flag}`'s code names its key, which it makes for its session or `--key` keeps, so \
+             it takes no `--code`"
+        )));
+    }
+    if joins && parsed.code.is_some() && parsed.key.is_some() {
+        return Err(bad(format!(
+            "`{flag}` finds its host or server by its code or by its key's file, so it takes \
+             `--code` or `--key`, one"
+        )));
+    }
+    if joins && parsed.code.is_none() && parsed.key.is_none() {
         return Err(bad(format!(
             "`{flag}` takes part in a session kept to the runs given its code, which its host or \
-             server was given or printed, so it needs `--code`, or the code in `{CODE_VAR}`"
+             server printed, so it needs `--code`, the code in `{CODE_VAR}`, or its host's key's \
+             file in `--key`"
         )));
     }
     Ok(())
@@ -917,7 +987,7 @@ mod tests {
     /// `--restore` and `--record`. What's left still parses.
     #[test]
     fn a_game_starts_again_without_its_session() {
-        let code = "7KQ2-9XMB-4TZD-P0WH";
+        let code = "7KQ2-9XMB-4TZD-P0WH-3RNA";
         for (given, kept) in [
             (&[][..], &[][..]),
             (
@@ -943,6 +1013,12 @@ mod tests {
                 &["--relay", "r:1"],
             ),
             (&["--host", "a:1", "--link", "1,2,3"], &[]),
+            // A key's file is left out like an address, and so is `--key` alone.
+            (
+                &["--serve", "a:1", "--key", "server.key", "--vsync"],
+                &["--vsync"],
+            ),
+            (&["--key", "--serve", "a:1", "--key=b.key"], &[]),
             (
                 &["--restore", "a.snapshot", "--max-fps", "60"],
                 &["--max-fps", "60"],
@@ -1033,9 +1109,16 @@ mod tests {
         let paced = parse_strs(&["--headless", "--real-time", "--frames", "60"]);
         assert_eq!(paced.unwrap().unwrap().frames, Some(60));
         // Peers too.
-        for peer in [["--host", "0.0.0.0:7700"], ["--join", "127.0.0.1:7700"]] {
-            let code = ["--code", "7KQ2-9XMB-4TZD-P0WH"];
-            let paced = parse_strs(&[&["--headless", "--real-time"][..], &peer, &code].concat());
+        for peer in [
+            &["--host", "0.0.0.0:7700"][..],
+            &[
+                "--join",
+                "127.0.0.1:7700",
+                "--code",
+                "7KQ2-9XMB-4TZD-P0WH-3RNA",
+            ],
+        ] {
+            let paced = parse_strs(&[&["--headless", "--real-time"][..], peer].concat());
             let paced = paced.unwrap().unwrap();
             assert!(paced.real_time && paced.net.is_some(), "{peer:?}");
         }
@@ -1072,11 +1155,12 @@ mod tests {
         }
         let host = parse_strs(&["--host", "0.0.0.0:7700"]).unwrap().unwrap();
         assert_eq!(host.net, Some(Net::Host(Listen::at("0.0.0.0:7700"))));
-        // A host makes a code unless given one; a joiner's is read as written.
-        assert_eq!(host.code, None);
-        let code = "7KQ2-9XMB-4TZD-P0WH".parse::<Code>().unwrap();
+        // A host makes a key, and so a code, unless `--key` keeps one; a joiner's code is read as
+        // written.
+        assert_eq!((host.code, host.key), (None, None));
+        let code = "7KQ2-9XMB-4TZD-P0WH-3RNA".parse::<Code>().unwrap();
         let join = ["--join=127.0.0.1:7700", "--restore", "a.snapshot", "--code"];
-        for given in ["7KQ2-9XMB-4TZD-P0WH", "7kq2 9xmb 4tzd p0wh"] {
+        for given in ["7KQ2-9XMB-4TZD-P0WH-3RNA", "7kq2 9xmb 4tzd p0wh 3rna"] {
             let join = parse_strs(&[&join[..], &[given]].concat())
                 .unwrap()
                 .unwrap();
@@ -1084,10 +1168,40 @@ mod tests {
             assert_eq!(join.net, Some(Net::Join(endpoint)));
             assert_eq!(join.code, Some(code));
         }
-        let host = parse_strs(&["--host", "0.0.0.0:7700", "--code=7KQ2-9XMB-4TZD-P0WH"]);
-        assert_eq!(host.unwrap().unwrap().code, Some(code));
-        // A networked run given no `--code` takes `GG_CODE`'s code. `--code` wins, and a single
-        // player's run ignores `GG_CODE`. A bad code isn't echoed.
+        // `--key` names its file, or alone the one beside the game's settings. The file is left
+        // out before another flag, like a session flag's address.
+        for (args, key) in [
+            (
+                &["--serve", "0.0.0.0:7700", "--key", "server.key"][..],
+                KeyFile::At("server.key".into()),
+            ),
+            (
+                &["--key=a.key", "--host", "--relay", "r:1"],
+                KeyFile::At("a.key".into()),
+            ),
+            (
+                &["--serve", "0.0.0.0:7700", "--key"],
+                KeyFile::BesideSettings,
+            ),
+            (
+                &["--key", "--host", "0.0.0.0:7700"],
+                KeyFile::BesideSettings,
+            ),
+            (
+                &["--connect", "127.0.0.1:7700", "--key", "server.key"],
+                KeyFile::At("server.key".into()),
+            ),
+        ] {
+            let parsed = parse_strs(args).unwrap().unwrap();
+            assert_eq!(parsed.key, Some(key), "{args:?}");
+        }
+        let beside = KeyFile::BesideSettings.path(Some(PathBuf::from("game")));
+        assert_eq!(beside.unwrap(), PathBuf::from("game").join(KEY_FILE));
+        let nowhere = KeyFile::BesideSettings.path(None).unwrap_err();
+        assert_eq!(nowhere.code(), "net.key");
+        // A joiner or client given no `--code` or `--key` takes `GG_CODE`'s code. `--code` and
+        // `--key` win, and a host's or a single player's run ignores `GG_CODE`. A bad code isn't
+        // echoed.
         let var = |args: &[&str], var: &str| {
             parse_with(
                 args.iter().map(OsString::from),
@@ -1096,19 +1210,21 @@ mod tests {
             )
         };
         let join = ["--join", "127.0.0.1:7700"];
-        let joined = var(&join, "7kq2 9xmb 4tzd p0wh").unwrap().unwrap();
+        let joined = var(&join, "7kq2 9xmb 4tzd p0wh 3rna").unwrap().unwrap();
         assert_eq!(joined.code, Some(code));
-        let other = "0000-0000-0000-7700";
+        let other = "0000-0000-0000-7700-0000";
         let given = var(
             &[&join[..], &["--code", other]].concat(),
-            "7KQ2-9XMB-4TZD-P0WH",
+            "7KQ2-9XMB-4TZD-P0WH-3RNA",
         );
         assert_eq!(given.unwrap().unwrap().code, other.parse().ok());
-        assert_eq!(
-            var(&["--headless"], "not a code").unwrap().unwrap().code,
-            None
-        );
-        let short = "ABCD-EFGH-JKMN-PQR";
+        let keyed = var(&[&join[..], &["--key", "a.key"]].concat(), "not a code");
+        assert_eq!(keyed.unwrap().unwrap().code, None);
+        for unread in [&["--headless"][..], &["--serve", "0.0.0.0:7700"]] {
+            let parsed = var(unread, "not a code").unwrap().unwrap();
+            assert_eq!(parsed.code, None, "{unread:?}");
+        }
+        let short = "ABCD-EFGH-JKMN-PQRS-TVW";
         let error = var(&join, short).expect_err("a code too short").to_string();
         assert!(
             error.contains("`GG_CODE`") && !error.contains(short),
@@ -1119,7 +1235,7 @@ mod tests {
             "--join",
             "127.0.0.1:7700",
             "--code",
-            "7KQ2-9XMB-4TZD-P0WH",
+            "7KQ2-9XMB-4TZD-P0WH-3RNA",
             "--rollback",
             "--link=100,20,2.5",
         ];
@@ -1140,7 +1256,7 @@ mod tests {
         assert!(serve.link.is_some());
         let connect = parse_strs(&[
             "--connect=127.0.0.1:7700",
-            "--code=7KQ2-9XMB-4TZD-P0WH",
+            "--code=7KQ2-9XMB-4TZD-P0WH-3RNA",
             "--headless",
             "--link=100,20,5",
         ]);
@@ -1200,7 +1316,7 @@ mod tests {
     #[test]
     fn a_session_meets_through_a_relay() {
         let relay = Some("relay.example.com:7800".to_owned());
-        let code = ["--code", "7KQ2-9XMB-4TZD-P0WH"];
+        let key = ["--key", "game.key"];
         for (args, net) in [
             (
                 &["--host", "--relay", "relay.example.com:7800"][..],
@@ -1230,7 +1346,7 @@ mod tests {
                 Net::Connect(Endpoint::Relay("relay.example.com:7800".to_owned())),
             ),
         ] {
-            let parsed = parse_strs(&[args, &code[..]].concat()).unwrap().unwrap();
+            let parsed = parse_strs(&[args, &key[..]].concat()).unwrap().unwrap();
             assert_eq!(parsed.net, Some(net), "{args:?}");
         }
         for args in [
@@ -1249,10 +1365,10 @@ mod tests {
                 "--relay",
                 "relay.example.com:7800",
             ],
-            &["--join", "--code", "7KQ2-9XMB-4TZD-P0WH"],
+            &["--join", "--code", "7KQ2-9XMB-4TZD-P0WH-3RNA"],
             &["--serve", "--headless"],
         ] {
-            let error = parse_strs(&[args, &code[..]].concat()).unwrap_err();
+            let error = parse_strs(&[args, &key[..]].concat()).unwrap_err();
             assert_eq!(error.code(), "engine.args", "{args:?}: {error}");
         }
     }
@@ -1382,13 +1498,42 @@ mod tests {
             &["--serve", "0.0.0.0:7700", "--headless", "--size", "320x180"],
             &["--stopped", "--serve", "0.0.0.0:7700"],
             &["--stopped", "--connect", "127.0.0.1:7700"],
-            // A joiner or client needs the code. Only sessions take one. A code is 16 symbols.
+            // A joiner or client needs the code or its host's key, one. Only sessions take either.
+            // A host's or server's code names its key, so it takes none. A code is 20 symbols.
             &["--join", "127.0.0.1:7700"],
             &["--connect", "127.0.0.1:7700"],
-            &["--code", "7KQ2-9XMB-4TZD-P0WH"],
-            &["--host", "0.0.0.0:7700", "--code"],
-            &["--host", "0.0.0.0:7700", "--code", "7KQ2-9XMB-4TZD-P0W"],
-            &["--join", "127.0.0.1:7700", "--code", "7KQ2-9XMB-4TZD-P0WU"],
+            &["--code", "7KQ2-9XMB-4TZD-P0WH-3RNA"],
+            &["--key", "server.key"],
+            &["--key"],
+            &["--host", "0.0.0.0:7700", "--key="],
+            &[
+                "--host",
+                "0.0.0.0:7700",
+                "--code",
+                "7KQ2-9XMB-4TZD-P0WH-3RNA",
+            ],
+            &[
+                "--serve",
+                "0.0.0.0:7700",
+                "--code",
+                "7KQ2-9XMB-4TZD-P0WH-3RNA",
+            ],
+            &["--join", "127.0.0.1:7700", "--code"],
+            &["--join", "127.0.0.1:7700", "--code", "7KQ2-9XMB-4TZD-P0WH"],
+            &[
+                "--join",
+                "127.0.0.1:7700",
+                "--code",
+                "7KQ2-9XMB-4TZD-P0WH-3RNU",
+            ],
+            &[
+                "--connect",
+                "127.0.0.1:7700",
+                "--code",
+                "7KQ2-9XMB-4TZD-P0WH-3RNA",
+                "--key",
+                "server.key",
+            ],
         ] {
             let error = parse_strs(args).unwrap_err();
             assert_eq!(error.code(), "engine.args", "{args:?}: {error}");
