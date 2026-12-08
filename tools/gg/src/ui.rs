@@ -845,7 +845,11 @@ fn distance(a: &str, b: &str) -> usize {
 
 /// `path` as whoever runs gg can open it: from the working directory `here` if that's within a few
 /// folders, or else whole.
+///
+/// Its separators are the OS's, whichever it was joined by. So a file is called one thing on
+/// Windows, also where a `use` names it, and its faults are told once.
 fn shown(path: &Path, here: &Path) -> String {
+    let path = &path.components().collect::<PathBuf>();
     let above = here.ancestors().take(4);
     let above = above.filter(|above| above.parent().is_some());
     let near = above.enumerate().find_map(|(up, above)| {
