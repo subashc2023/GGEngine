@@ -846,10 +846,9 @@ fn distance(a: &str, b: &str) -> usize {
 /// `path` as whoever runs gg can open it: from the working directory `here` if that's within a few
 /// folders, or else whole.
 ///
-/// Its separators are the OS's, whichever it was joined by. So a file is called one thing on
-/// Windows, also where a `use` names it, and its faults are told once.
+/// From the working directory it has `/` between its parts on Windows too, as a `use` and a
+/// manifest write it. So a file is called one thing, and its faults are told once.
 fn shown(path: &Path, here: &Path) -> String {
-    let path = &path.components().collect::<PathBuf>();
     let above = here.ancestors().take(4);
     let above = above.filter(|above| above.parent().is_some());
     let near = above.enumerate().find_map(|(up, above)| {
@@ -857,11 +856,15 @@ fn shown(path: &Path, here: &Path) -> String {
         let ups = std::iter::repeat_n(Path::new(".."), up);
         // Joining an empty path would add a `/`.
         let under = Some(under).filter(|under| !under.as_os_str().is_empty());
-        Some(ups.chain(under).collect::<PathBuf>())
+        let near: PathBuf = ups.chain(under).collect();
+        let parts = near.iter().map(|part| part.to_string_lossy());
+        Some(parts.collect::<Vec<_>>().join("/"))
     });
     match near {
-        Some(near) if near.as_os_str().is_empty() => ".".to_owned(),
-        near => near.as_deref().unwrap_or(path).display().to_string(),
+        Some(near) if near.is_empty() => ".".to_owned(),
+        Some(near) => near,
+        // Whole, it's as the OS writes it, because Windows takes no `/` in some paths.
+        None => path.components().collect::<PathBuf>().display().to_string(),
     }
 }
 

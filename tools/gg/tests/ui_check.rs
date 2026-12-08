@@ -57,8 +57,7 @@ impl Checked {
         let place = |fault: &Value| {
             let word = |name: &str| fault[name].as_str().unwrap_or_default().to_owned();
             let number = |name: &str| fault[name].as_u64().unwrap_or_default();
-            let file = word("file").replace('\\', "/");
-            let at = format!("{file}:{}:{}", number("line"), number("column"));
+            let at = format!("{}:{}:{}", word("file"), number("line"), number("column"));
             format!("{at} {}", word("code"))
         };
         self.faults.iter().map(place).collect()

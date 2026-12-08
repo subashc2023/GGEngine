@@ -149,12 +149,12 @@ jobs:
       # tests load its cores beside them. `--workspace --lib` reruns the binary the step before
       # built, where `-p gg-engine` would build it again without the workspace's features, and
       # leaves out the doctests and other binaries, which hold none. Quoted, as YAML reads a plain
-      # value that ends in a colon as a key. A binary that fails doesn't stop the ones after it, so a
-      # run tells everything that a platform breaks.
+      # value that ends in a colon as a key. A binary that fails doesn't stop the ones after it, nor
+      # `net::`, so a run tells everything that a platform breaks.
       - run: 'cargo test --workspace --locked --no-fail-fast -- --skip net::'
         if: ${{ !matrix.part }}
       - run: 'cargo test --workspace --lib --locked -- net::'
-        if: ${{ !matrix.part }}
+        if: ${{ !cancelled() && !matrix.part }}
       # Whether the engine runs: rendering offscreen on lavapipe, under validation, it exits 0.
       - name: Run the sandbox headless
         if: matrix.part == 'runs'
