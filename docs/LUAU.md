@@ -720,6 +720,9 @@ save: a table under a name.
 - The saves are written whole, as the file `scripts.saves` in the app's per-user data folder
   (Rust's `Context::read_state`). Headless runs and tests write and read none. A run reads the file
   as it starts. A file that can't be read or written warns `script.bad_saves`, and the run goes on.
+  - One that can't be read is never written over. The run starts with its backup, the saves as the
+    last run that saved found them, and the next `gg.save` moves the file aside, as
+    `scripts.saves.unread`. The front end's main menu tells the player.
 - A recording holds the saves its run started with, so a replay starts from them.
 - A lockstep joiner's world takes its host's saves, and a server's client's its server's, so each
   run's scripts load alike. Such a run writes no saves file for the rest of the run: the player's

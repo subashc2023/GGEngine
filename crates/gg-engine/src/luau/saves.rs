@@ -597,36 +597,25 @@ impl<'s> Reader<'s> {
     }
 }
 
-/// Puts the saves in `read`, what [`Context::read_state`](crate::Context::read_state) read of
-/// [`FILE`], into `world`, as a run starts.
-///
-/// A file that can't be read or doesn't read as saves warns `script.bad_saves`, and the run starts
-/// without saves.
-pub(crate) fn read(world: &mut World, read: Result<Option<Vec<u8>>>) {
-    let bytes = match read {
-        Ok(Some(bytes)) => bytes,
-        Ok(None) => return,
-        Err(error) => {
-            warn!(
-                code = "script.bad_saves",
-                "{error:#}; the scripts start without their saves"
-            );
-            return;
-        }
+/// The saves that `bytes` hold, what an earlier run wrote as [`FILE`]. Fails with why, if they
+/// don't read.
+pub(crate) fn read(bytes: &[u8], world: &World) -> Result<Saves, String> {
+    let line = str::from_utf8(bytes).map_err(|_| "it isn't UTF-8".to_owned())?;
+    Saves::load(line.trim_end(), world).map_err(|error| format!("{error:#}"))
+}
+
+/// Warns `script.bad_saves` that [`FILE`] can't be read, and `why`. The scripts start with its
+/// `backup`, if there is one, or else without saves.
+pub(crate) fn unread(why: &str, backup: bool) {
+    let instead = match backup {
+        true => "their backup",
+        false => "none",
     };
-    let saves = std::str::from_utf8(&bytes)
-        .map_err(|_| Error::new("snapshot.bad", "it isn't UTF-8"))
-        .and_then(|line| Saves::load(line.trim_end(), world));
-    match saves {
-        Ok(saves) => {
-            world.insert_resource(saves);
-        }
-        Err(error) => warn!(
-            code = "script.bad_saves",
-            file = FILE,
-            "The scripts' saves don't read: {error:#}; the scripts start without them"
-        ),
-    }
+    warn!(
+        code = "script.bad_saves",
+        file = FILE,
+        "can't read the scripts' saves: {why}; the scripts start with {instead}"
+    );
 }
 
 /// Warns `script.bad_saves` that `error` kept the saves from the disk.

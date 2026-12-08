@@ -111,8 +111,8 @@ Each phase's milestones, and what each deferred, are in git history.
   mouse, a display kept awake, menus in every new game; glyph fields, KTX2, HDR and message boxes of
   the engine's own, egui out of shipped games, packages compressed, a start 110 ms shorter
   (2026-12-08)
-- **What a player comes back to**: the main menu's Continue, and levels locked until they're reached
-  (2026-12-08)
+- **What a player comes back to**: the main menu's Continue, levels locked until they're reached,
+  and files that can't be read moved aside, never written over, with backups (2026-12-08)
 
 ## Open
 

@@ -520,9 +520,11 @@ impl Context {
     /// If they can't be read, it warns `engine.state`, and the game's hold.
     pub(crate) fn read_bindings(&mut self) {
         let named = ["the player's bindings", "the game's bindings hold"];
-        let kept = self.kept(KEPT, named, |text| match text.len() {
-            ..=MOST => options().from_str(text).map_err(|error| error.to_string()),
-            _ => Err("it's over 1 MiB".to_owned()),
+        let kept = self.kept(KEPT, named, Some("Your controls"), |text| {
+            match text.len() {
+                ..=MOST => options().from_str(text).map_err(|error| error.to_string()),
+                _ => Err("it's over 1 MiB".to_owned()),
+            }
         });
         if let Some(kept) = kept {
             self.bindings.take(kept);

@@ -80,7 +80,7 @@ fn kept_text(scale: Option<f32>) -> String {
 /// `None` if none is kept. Also `None`, with an `engine.state` warning, if it can't be read.
 pub(crate) fn kept(cx: &Context) -> Option<Option<f32>> {
     let named = ["the render scale", "the game's own scale applies"];
-    cx.kept(KEPT, named, read_kept)
+    cx.kept(KEPT, named, None, read_kept)
 }
 
 fn read_kept(text: &str) -> Result<Option<f32>, String> {

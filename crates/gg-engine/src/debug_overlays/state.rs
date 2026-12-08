@@ -424,7 +424,7 @@ pub(crate) fn start(cx: &mut Context, flag: Option<&[String]>) {
         None => {
             let named = ["the debug overlays", "no overlay is on"];
             let read = |text: &str| ron::from_str(text).map_err(|error| error.to_string());
-            cx.kept(KEPT, named, read).unwrap_or_default()
+            cx.kept(KEPT, named, None, read).unwrap_or_default()
         }
     };
     let state = &mut cx.dev.overlays;

@@ -483,8 +483,12 @@ impl Context {
     /// Puts the scripts' saves that the player's data folder holds into the world, as a run
     /// starts. A run that keeps no state (headless, tests) has none.
     pub(crate) fn read_script_saves(&mut self) {
-        let read = self.read_state(saves::FILE);
-        saves::read(&mut self.world, read);
+        let read = |bytes: &[u8]| saves::read(bytes, &self.world);
+        let loaded = self.load_file(saves::FILE, read).expect("a file's name");
+        let saves = self.taken(loaded, Some("Your saves"), saves::unread);
+        if let Some(saves) = saves {
+            self.world.insert_resource(saves);
+        }
     }
 }
 

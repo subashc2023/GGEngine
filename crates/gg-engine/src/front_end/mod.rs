@@ -46,6 +46,7 @@ mod settings;
 mod testing;
 mod tune;
 
+use std::cell::RefCell;
 use std::ops::ControlFlow;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -94,6 +95,9 @@ pub(crate) struct Front {
     /// How many seconds until the settings are kept, if they changed since.
     pub(crate) unkept: Option<f32>,
     progress: Progress,
+    /// What couldn't be read of what earlier runs kept, as the player knows it, and whether its
+    /// backup could. The main menu tells them.
+    pub(crate) unread: RefCell<Vec<(String, bool)>>,
     /// Whether another window has the focus.
     pub(crate) away: bool,
     /// The window of a test's run, which has none.

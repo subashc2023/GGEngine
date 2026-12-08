@@ -223,7 +223,7 @@ impl PlayerSettings {
     pub(crate) fn read(cx: &Context) -> Self {
         let named = ["the player's settings", "the defaults apply"];
         let read = |text: &str| ron::from_str(text).map_err(|error| error.to_string());
-        let settings: Option<Self> = cx.kept(FILE, named, read);
+        let settings: Option<Self> = cx.kept(FILE, named, Some("Your settings"), read);
         settings.unwrap_or_default().sanitized()
     }
 

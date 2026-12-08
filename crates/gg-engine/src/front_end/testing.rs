@@ -6,6 +6,7 @@
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::ops::ControlFlow;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -83,7 +84,7 @@ pub(super) struct Bench {
     view: [u32; 2],
     heard: Rc<RefCell<Vec<String>>>,
     does: Rc<Cell<Option<Does>>>,
-    _scratch: Scratch,
+    scratch: Scratch,
 }
 
 /// A front end with the levels `caves`, `forest` and `harbor` in two groups, the first played by
@@ -124,7 +125,7 @@ impl Bench {
 
     /// The player's next run of the game, with what this one kept, past the boot and the title.
     pub(super) fn next_run(self, front_end: FrontEnd) -> Self {
-        Self::opening_in(self._scratch, front_end, Opens::OnMenus).past_the_title()
+        Self::opening_in(self.scratch, front_end, Opens::OnMenus).past_the_title()
     }
 
     fn past_the_title(mut self) -> Self {
@@ -132,8 +133,13 @@ impl Bench {
         self.seconds(1.5);
         self.press(Key::Enter);
         self.seconds(1.0);
-        assert_eq!(self.page(), Some(Page::Menu));
+        assert_eq!(self.stage(), Stage::Menu);
         self
+    }
+
+    /// Where the run keeps its file `name`.
+    pub(super) fn kept(&self, name: &str) -> PathBuf {
+        self.scratch.0.join(name)
     }
 
     /// Like [`new`](Self::new), playing.
@@ -197,7 +203,7 @@ impl Bench {
             view: [1920, 1080],
             heard,
             does,
-            _scratch: scratch,
+            scratch,
         };
         bench.frames(2);
         bench

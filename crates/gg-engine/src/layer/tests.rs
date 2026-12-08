@@ -1232,13 +1232,13 @@ fn lifecycle_goes_up_the_stack_and_detach_comes_back_down() {
 fn the_apps_state_reads_back_as_it_was_kept() {
     let scratch = crate::dirs::tests::Scratch::new("app-state");
     let mut cx = Context::new(None);
-    cx.state = Some(scratch.0.clone());
+    cx.keep_state_in(scratch.0.clone());
     assert_eq!(cx.read_state("projects.json").expect("read"), None);
     cx.save_state("projects.json", b"first").expect("kept");
     cx.save_state("projects.json", b"second")
         .expect("kept again");
     let mut next = Context::new(None);
-    next.state = Some(scratch.0.clone());
+    next.keep_state_in(scratch.0.clone());
     let read = next.read_state("projects.json").expect("read");
     assert_eq!(read.as_deref(), Some(&b"second"[..]));
     for name in ["", "..", "nested/projects.json", "../projects.json"] {
@@ -1256,6 +1256,39 @@ fn the_apps_state_reads_back_as_it_was_kept() {
     assert_eq!(headless.read_state("projects.json").expect("read"), None);
     let kept = std::fs::read_dir(&scratch.0).expect("listed").count();
     assert_eq!(kept, 1, "projects.json alone");
+}
+
+/// A game's own file that its reader refuses gives its backup, and warns.
+#[test]
+fn the_apps_state_loads_its_backup_if_its_damaged() {
+    let scratch = crate::dirs::tests::Scratch::new("app-state-loads");
+    let run = || {
+        let mut cx = Context::new(None);
+        cx.keep_state_in(scratch.0.clone());
+        cx
+    };
+    let gold = |cx: &Context| {
+        let read = |bytes: &[u8]| match str::from_utf8(bytes).map(str::parse::<u32>) {
+            Ok(Ok(gold)) => Ok(gold),
+            _ => Err("it isn't a number".to_owned()),
+        };
+        cx.load_state("gold", read).expect("a file's name")
+    };
+    let cx = run();
+    assert_eq!(gold(&cx), None);
+    cx.save_state("gold", b"5").expect("kept");
+    let cx = run();
+    assert_eq!(gold(&cx), Some(5));
+    cx.save_state("gold", b"6").expect("kept");
+    std::fs::write(scratch.0.join("gold"), "torn").expect("written");
+    let logged = crate::testing::logged();
+    let cx = run();
+    assert_eq!(gold(&cx), Some(5));
+    assert_eq!(*cx.front.unread.borrow(), [("gold".to_owned(), true)]);
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    assert_eq!(codes, ["engine.state"]);
+    let refused = cx.load_state("../gold", |_| Ok(()));
+    assert_eq!(refused.expect_err("a path").code(), "engine.state");
 }
 
 /// Steps physics and navigation at its ticks, or doesn't.

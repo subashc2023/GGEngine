@@ -290,7 +290,7 @@ fn line(ui: &mut egui::Ui, label: &str, tip: &str, shown: Limit) -> Option<Limit
 #[cfg(feature = "dev")]
 fn kept(cx: &Context, file: &str) -> Option<Limit> {
     let named = ["the frame rate limit", "the default limit applies"];
-    cx.kept(file, named, read_kept)
+    cx.kept(file, named, None, read_kept)
 }
 
 #[cfg(feature = "dev")]

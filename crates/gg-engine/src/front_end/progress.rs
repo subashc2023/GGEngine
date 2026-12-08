@@ -32,7 +32,9 @@ impl Context {
     pub(crate) fn read_progress(&mut self) {
         let named = ["how far the player came", "the game starts over"];
         let read = |text: &str| ron::from_str(text).map_err(|error| error.to_string());
-        self.front.progress = self.kept(FILE, named, read).unwrap_or_default();
+        self.front.progress = self
+            .kept(FILE, named, Some("Your progress"), read)
+            .unwrap_or_default();
     }
 
     /// Whether the player may not play `level` yet.
@@ -259,6 +261,43 @@ mod tests {
         assert_eq!(unlocked(&bench), both);
         let next = bench.next_run(locked());
         assert_eq!(unlocked(&next), both);
+    }
+
+    /// Progress that doesn't read is told once, on the main menu, where its answer only goes on.
+    /// Its backup is in its place, and the file is moved aside as the run next keeps it.
+    #[test]
+    fn progress_that_doesnt_read_is_told_and_its_backup_used() {
+        let menus = || with_levels().continues();
+        let keep = |bench: &mut Bench, scene: &str| {
+            let last = Some(format!("scenes/{scene}.ron"));
+            (bench.cx).change_progress(|progress| progress.last = last);
+        };
+        let mut bench = Bench::new("progress-unread", menus());
+        keep(&mut bench, "caves");
+        let mut bench = bench.next_run(menus());
+        keep(&mut bench, "forest");
+        let file = bench.kept(super::FILE);
+        std::fs::write(&file, "torn").expect("written");
+
+        let mut bench = bench.next_run(menus());
+        assert_eq!(bench.page(), Some(Page::Ask));
+        let says = "Your progress: an older copy is used.";
+        let texts = bench.texts().join(" ");
+        assert!(texts.contains(says), "{texts}");
+        assert_eq!(bench.cx.continues(), Some("scenes/caves.ron"));
+        bench.press(Key::Enter);
+        bench.seconds(1.0);
+        assert_eq!(
+            (bench.page(), bench.stage()),
+            (Some(Page::Menu), Stage::Menu)
+        );
+        let aside = bench.kept("progress.ron.unread");
+        assert!(!aside.exists(), "left as it is until it's written");
+        keep(&mut bench, "harbor");
+        assert_eq!(std::fs::read_to_string(aside).expect("kept"), "torn");
+        let next = bench.next_run(menus());
+        assert_eq!(next.page(), Some(Page::Menu), "nothing to tell");
+        assert_eq!(next.cx.continues(), Some("scenes/harbor.ron"));
     }
 
     /// A run whose menus sleep, such as a tool's, leaves the player's progress alone.

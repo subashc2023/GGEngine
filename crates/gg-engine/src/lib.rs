@@ -290,6 +290,7 @@ mod skins;
 mod sky;
 mod sleep;
 mod snapshot;
+mod state;
 mod sync_test;
 mod terrain;
 #[cfg(test)]
@@ -808,8 +809,8 @@ impl App {
     ///
     /// `hotspot` is what it points with, in the image's pixels from its top left. The image's
     /// longer side shows 32 logical pixels long, times the player's size
-    /// ([`PlayerSettings::pointer_size`]). It's made at the size it shows at, so a large image, such
-    /// as 256 pixels square, stays sharp at every size and on every display.
+    /// ([`PlayerSettings::pointer_size`]). It's made at the size it shows at, so a large image,
+    /// such as 256 pixels square, stays sharp at every size and on every display.
     ///
     /// A PNG that doesn't decode, or a hotspot outside it, warns `engine.pointer`, and the engine's
     /// white arrow shows. Without this, the OS's cursor shows until the player's settings apply

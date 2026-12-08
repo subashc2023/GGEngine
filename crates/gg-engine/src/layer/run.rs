@@ -44,6 +44,7 @@ use crate::physics::{
 use crate::placed::Placed;
 use crate::scene_files::SceneFiles;
 use crate::skins::Skins;
+use crate::state::{Kept, Store};
 use crate::{
     AnimationPlayer, AnimationStates, App, BoxCollider2D, Flipbook, Input, MeshDraw, ModelNode,
     ModelRoot, Name, Owner, ParticleEmitter, PrefabRoot, RigidBody2D, Transform, Tweens, World,
@@ -69,7 +70,7 @@ impl Context {
         cx.mods.game = app.name.to_owned();
         cx.mods.dir = (app.mods.clone()).or_else(|| Some(state.as_ref()?.join("mods")));
         cx.mods.record.clone_from(&app.mods_in_play);
-        cx.state = state;
+        cx.state = state.map(Store::new);
         cx.read_script_saves();
         cx.read_bindings();
         cx.pointers.give(app.pointer);
@@ -594,34 +595,102 @@ impl Context {
     /// directory is `%LOCALAPPDATA%\GGEngine\<app>`; on Linux, `~/.local/share/ggengine/<app>`.
     /// The file `scripts.saves` holds the scripts' saves (docs/LUAU.md).
     ///
+    /// [`load_state`](Self::load_state) also has the file's backup, if the file is damaged.
+    ///
     /// Fails with `engine.state`, naming the file, if `name` isn't only a file name, or the file
     /// exists but can't be read or isn't a regular file.
     pub fn read_state(&self, name: &str) -> Result<Option<Vec<u8>>> {
-        let Some(path) = self.state_path(name)? else {
+        let Some(store) = self.store(name)? else {
             return Ok(None);
         };
-        match dirs::read_file(&path, u64::MAX) {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => {
-                let message = format!("can't read what the app kept in {}", path.display());
-                Err(Error::new("engine.state", message).with_source(e))
+        store.read(name).map_err(|e| {
+            let path = store.path(name);
+            let message = format!("can't read what the app kept in {}", path.display());
+            Error::new("engine.state", message).with_source(e)
+        })
+    }
+
+    /// What [`save_state`](Self::save_state) last saved as file `name`, as `read` reads its bytes,
+    /// such as a game's saves.
+    ///
+    /// A file that can't be read, or that `read` fails for with why, loses nothing:
+    ///
+    /// - What its backup holds comes in its place: the file as the last run that changed it found
+    ///   it. `None` if that doesn't read either, or nothing was saved.
+    /// - It warns `engine.state`, and the [front end](crate::FrontEnd)'s main menu tells the
+    ///   player.
+    /// - The next save moves the file aside, as `<name>.unread`, and never writes over it.
+    ///
+    /// Fails with `engine.state` if `name` isn't only a file name.
+    pub fn load_state<T>(
+        &self,
+        name: &str,
+        read: impl Fn(&[u8]) -> std::result::Result<T, String>,
+    ) -> Result<Option<T>> {
+        let loaded = self.load_file(name, read)?;
+        Ok(self.taken(loaded, Some(name), |why, backup| {
+            let instead = match backup {
+                true => "its backup holds",
+                false => "the app goes on without it",
+            };
+            warn!(
+                code = "engine.state",
+                file = name,
+                "can't read what the app kept in {name}: {why}; {instead}"
+            );
+        }))
+    }
+
+    /// State file `name` as `read` reads its bytes ([`Store::load`]).
+    ///
+    /// Fails with `engine.state` if `name` isn't only a file name.
+    pub(crate) fn load_file<T>(
+        &self,
+        name: &str,
+        read: impl Fn(&[u8]) -> std::result::Result<T, String>,
+    ) -> Result<Kept<T>> {
+        let store = self.store(name)?;
+        Ok(store.map_or(Kept::None, |store| store.load(name, read)))
+    }
+
+    /// What `loaded` has. If its file was bad, calls `warns` with why and whether there's a backup,
+    /// and notes it for the player as `called`, if they'd miss it ([`Front::unread`]).
+    ///
+    /// [`Front::unread`]: crate::front_end::Front::unread
+    pub(crate) fn taken<T>(
+        &self,
+        loaded: Kept<T>,
+        called: Option<&str>,
+        warns: impl FnOnce(&str, bool),
+    ) -> Option<T> {
+        match loaded {
+            Kept::None => None,
+            Kept::Read(value) => Some(value),
+            Kept::Bad(why, backup) => {
+                warns(&why, backup.is_some());
+                if let Some(called) = called {
+                    let unread = (called.to_owned(), backup.is_some());
+                    self.front.unread.borrow_mut().push(unread);
+                }
+                backup
             }
         }
     }
 
     /// Keeps `data` as file `name` for [`read_state`](Self::read_state) in later runs.
     ///
-    /// The file is written whole or not at all, so a crash leaves what the file held. Headless
-    /// runs keep nothing.
+    /// The file is written whole or not at all, so a crash leaves what the file held. The run's
+    /// first save of a file it read keeps that one beside it, as `<name>.backup`. Headless runs
+    /// keep nothing.
     ///
     /// Fails with `engine.state`, naming the file, if `name` isn't only a file name, or the file
-    /// can't be written.
+    /// can't be written. One that couldn't be read is moved aside, or this fails.
     pub fn save_state(&self, name: &str, data: &[u8]) -> Result<()> {
-        let Some(path) = self.state_path(name)? else {
+        let Some(store) = self.store(name)? else {
             return Ok(());
         };
-        dirs::write(&path, data).map_err(|e| {
+        store.write(name, data).map_err(|e| {
+            let path = store.path(name);
             let message = format!("can't keep what the app keeps in {}", path.display());
             Error::new("engine.state", message).with_source(e)
         })
@@ -629,27 +698,32 @@ impl Context {
 
     /// What an earlier run [kept](Self::keep_text) as file `name`, as `read` reads its text.
     ///
-    /// `None` if none did. Also `None` if it can't be read, warning `engine.state` that `what`
-    /// can't be, and that `instead` holds.
+    /// `None` if none did. If it can't be read, it warns `engine.state` that `what` can't be, and
+    /// gives its backup, or `None`, where `instead` holds. `yours` is what the player is told that
+    /// they miss, such as `Your settings`, if it's theirs.
     pub(crate) fn kept<T>(
         &self,
         name: &str,
         [what, instead]: [&str; 2],
-        read: impl FnOnce(&str) -> std::result::Result<T, String>,
+        yours: Option<&str>,
+        read: impl Fn(&str) -> std::result::Result<T, String>,
     ) -> Option<T> {
-        let kept = self.read_state(name).and_then(|bytes| {
-            let Some(bytes) = bytes else {
-                return Ok(None);
+        let text = |bytes: &[u8]| {
+            let text = str::from_utf8(bytes).map_err(|error| error.to_string());
+            text.and_then(&read)
+        };
+        let loaded = self.load_file(name, text).expect("the engine's file names");
+        self.taken(loaded, yours, |why, backup| {
+            let instead = if backup {
+                "their backup holds"
+            } else {
+                instead
             };
-            let text = str::from_utf8(&bytes).map_err(|error| error.to_string());
-            text.and_then(read).map(Some).map_err(|why| {
-                let message = format!("can't read {what} kept in {name}: {why}");
-                Error::new("engine.state", message)
-            })
-        });
-        kept.unwrap_or_else(|error| {
-            warn!(code = error.code(), "{error:#}; {instead}");
-            None
+            warn!(
+                code = "engine.state",
+                file = name,
+                "can't read {what} kept in {name}: {why}; {instead}"
+            );
         })
     }
 
@@ -663,19 +737,19 @@ impl Context {
     /// Keeps the user's state in `dir` instead of the OS's directory, for a test's context.
     #[cfg(test)]
     pub(crate) fn keep_state_in(&mut self, dir: PathBuf) {
-        self.state = Some(dir);
+        self.state = Some(Store::new(dir));
     }
 
-    /// The path of state file `name` ([`read_state`](Self::read_state)). `None` in a run that
-    /// keeps no state.
-    fn state_path(&self, name: &str) -> Result<Option<PathBuf>> {
+    /// The state files, for the one called `name` ([`read_state`](Self::read_state)). `None` in a
+    /// run that keeps no state.
+    fn store(&self, name: &str) -> Result<Option<&Store>> {
         let alone = Path::new(name).file_name() == Some(std::ffi::OsStr::new(name));
         if !alone {
             let message =
                 format!("{name:?} isn't a file's name alone, which the app's state takes");
             return Err(Error::new("engine.state", message));
         }
-        Ok(self.state.as_ref().map(|dir| dir.join(name)))
+        Ok(self.state.as_ref())
     }
 
     /// What's held down and where the cursor is, for layers that poll rather than follow events.

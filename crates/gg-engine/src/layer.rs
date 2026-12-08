@@ -89,6 +89,7 @@ use crate::scene_files::SceneFiles;
 #[cfg(feature = "dev")]
 use crate::scene_files::{self, SceneFile};
 use crate::skins::Skins;
+use crate::state::Store;
 use crate::{Controls, Entity, EntityId, Event, Input, World};
 
 /// A part of an app that the main loop drives.
@@ -582,7 +583,7 @@ pub struct Context {
     /// [`App::project`]: crate::App::project
     pub(crate) theme: Option<String>,
     /// See [`read_state`](Self::read_state). Only a windowed run has one.
-    state: Option<PathBuf>,
+    state: Option<Store>,
     /// The assets the layers added: the world's assets.
     ///
     /// A world a layer puts in the world's place takes them again

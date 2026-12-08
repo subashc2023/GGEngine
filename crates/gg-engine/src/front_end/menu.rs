@@ -12,8 +12,17 @@ use crate::game_ui::{UiEvent, key_of};
 
 #[derive(Default)]
 pub(super) struct Menu {
-    /// Whether the question asked is about a new game, not about quitting.
-    starts_over: bool,
+    asked: Asked,
+}
+
+/// What the question asked is about.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Asked {
+    #[default]
+    Quit,
+    NewGame,
+    /// Nothing: it tells of files that couldn't be read.
+    Unread,
 }
 
 impl Screen for Menu {
@@ -68,7 +77,7 @@ impl Screen for Menu {
         match key_of(name) {
             Some("continue") => continued(here).map_or(Go::Stay, Go::Play),
             Some("play") if continued(here).is_some() => {
-                self.starts_over = true;
+                self.asked = Asked::NewGame;
                 Go::Ask(starts_over())
             }
             Some("play") => play(here),
@@ -88,13 +97,22 @@ impl Screen for Menu {
             _ => "menu",
         };
         here.set("stage", stage);
-        Go::Stay
+        if stage != "menu" {
+            return Go::Stay;
+        }
+        match here.cx.front.unread.take() {
+            unread if unread.is_empty() => Go::Stay,
+            unread => {
+                self.asked = Asked::Unread;
+                Go::Ask(tells(&unread))
+            }
+        }
     }
 
     fn answered(&mut self, here: &mut Here<'_>, answer: usize) -> Go {
-        match (std::mem::take(&mut self.starts_over), answer) {
-            (true, 0) => play(here),
-            (false, 0) => Go::Quit,
+        match (std::mem::take(&mut self.asked), answer) {
+            (Asked::NewGame, 0) => play(here),
+            (Asked::Quit, 0) => Go::Quit,
             _ => Go::Stay,
         }
     }
@@ -112,6 +130,29 @@ fn play(here: &Here<'_>) -> Go {
 fn continued(here: &Here<'_>) -> Option<Arc<str>> {
     let last = here.cx.continues().filter(|_| here.shared.game.continues)?;
     there(here.cx)(last).then(|| last.into())
+}
+
+/// Tells what couldn't be `unread` of what earlier runs kept, and whether a backup is used
+/// ([`Front::unread`](super::Front::unread)).
+fn tells(unread: &[(String, bool)]) -> Question {
+    let tell = |(what, backup): &(String, bool)| {
+        let instead = match backup {
+            true => "an older copy is used",
+            false => "there's no older copy",
+        };
+        format!("{what}: {instead}.")
+    };
+    let mut text: Vec<String> = unread.iter().map(tell).collect();
+    text.push("The files that couldn't be read aren't deleted.".to_owned());
+    Question {
+        title: "Some files couldn't be read".to_owned(),
+        text: text.join("\n"),
+        answers: vec!["OK".to_owned()],
+        first: 0,
+        back: 0,
+        wait: None,
+        quits: false,
+    }
 }
 
 /// Asks whether to play from the start, where Continue would go on. Its first answer does.

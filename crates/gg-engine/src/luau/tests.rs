@@ -5145,7 +5145,7 @@ fn a_script_s_saves_reach_the_next_run_and_its_quit_ends_this_one() {
         assert_eq!(code_of(&ran), Some("mod.ungranted"), "{text}");
     }
 
-    // A file that doesn't read warns, and the run starts without saves.
+    // A file that doesn't read warns, and the run starts without saves. It isn't written over.
     fs::write(&file, "not saves").expect("written");
     let logged = crate::testing::logged();
     let mut broken = Context::seeded(3);
@@ -5160,6 +5160,29 @@ fn a_script_s_saves_reach_the_next_run_and_its_quit_ends_this_one() {
         (),
     );
     assert!(none.expect("loaded").is_nil());
+    let saves = |cx: &mut Context, host: &mut Host, score: u32| {
+        let text = format!("gg.save(\"best\", {{ score = {score} }})");
+        called::<()>(host, cx.world_mut(), &text, ()).expect("saved");
+        cx.play_queued();
+    };
+    saves(&mut broken, &mut host, 7);
+    let aside = dir.0.join("scripts.saves.unread");
+    assert_eq!(fs::read_to_string(aside).expect("kept"), "not saves");
+
+    // Once a run saved over saves it had read, those are there if the file is damaged.
+    let mut run = |seed| {
+        let mut cx = Context::seeded(seed);
+        cx.keep_state_in(dir.0.clone());
+        cx.read_script_saves();
+        let score = "local best = gg.load(\"best\") return best and best.score";
+        let score = called::<Option<f64>>(&mut host, cx.world_mut(), score, ());
+        saves(&mut cx, &mut host, 8);
+        score.expect("loaded")
+    };
+    assert_eq!(run(4), Some(7.0));
+    fs::write(&file, "torn").expect("written");
+    assert_eq!(run(5), Some(7.0), "the backup's");
+    assert_eq!(run(6), Some(8.0));
 }
 
 /// A script asks the front end for a level, its restart, the menu and the credits, and says what's
