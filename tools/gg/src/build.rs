@@ -804,7 +804,7 @@ mod tests {
         for dir in [
             here.join("../.."),
             here.join("src"),
-            here.join("../../games/shards"),
+            here.join("../../apps/sandbox"),
         ] {
             let found = target_in(&dir, &|name| std::env::var_os(name)).expect("found");
             let said = target_of(&metadata(false, Some(&dir)).expect("cargo said")).expect("said");
@@ -813,8 +813,8 @@ mod tests {
         }
     }
 
-    /// A game whose binary depends on an engine (with a build script, macros and subsecond) and whose tests
-    /// depend on a tool; and a game with two binaries and a library.
+    /// A game whose binary depends on an engine (with a build script, macros and subsecond) and
+    /// whose tests depend on a tool; and a game with two binaries and a library.
     fn workspace() -> Value {
         fn target(kind: &str, name: &str, src: &str) -> Value {
             json!({"kind": [kind], "name": name, "src_path": src})

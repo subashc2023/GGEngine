@@ -15,7 +15,8 @@ use gg_ui::{AssetKind, Diagnostic, Library, Source};
 
 const LIBRARY: &str = include_str!("../assets/gg.ui");
 const DEFAULT: &str = include_str!("../assets/default.theme");
-const BRUTAL: &str = include_str!("../../../games/showcase/ui/brutal.theme");
+/// The showcase's brutalist theme. A test of the showcase's holds this copy to it.
+const BRUTAL: &str = include_str!("files/poster.theme");
 
 /// The plan's screens and its sketch of a brutalist theme, as they were written before the library.
 const MENU: &str = include_str!("files/menu.ui");
@@ -263,10 +264,11 @@ fn the_brutalist_theme_is_flat_square_heavy_and_quick() {
     }
 }
 
-/// The host finds every font and sound the themes name: the engine's own, or the showcase's files.
+/// The host finds every font and sound the themes name: the engine's own, and the showcase's two
+/// sounds, which its package couldn't be cooked without.
 #[test]
 fn every_asset_a_theme_names_is_there() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let sounds = Path::new(env!("CARGO_MANIFEST_DIR")).join("../gg-engine/assets/front_end");
     for theme in [None, Some(("brutal.theme", BRUTAL))] {
         let mut library = Library::new();
         library.set_theme(theme).expect("the theme");
@@ -275,11 +277,11 @@ fn every_asset_a_theme_names_is_there() {
         for (kind, name) in library.assets(file).chain(library.assets(menu)) {
             let there = match (kind, name.strip_prefix("gg:")) {
                 (AssetKind::Font, _) => ["inter", "inter-bold"].contains(&name),
-                (AssetKind::Sound, Some(own)) => {
-                    let sounds = root.join("crates/gg-engine/assets/front_end");
-                    sounds.join(format!("{own}.sound")).exists()
+                (AssetKind::Sound, Some(own)) => sounds.join(format!("{own}.sound")).exists(),
+                (AssetKind::Sound, None) => {
+                    theme.is_some() && ["sounds/tick.wav", "sounds/click.wav"].contains(&name)
                 }
-                _ => root.join("games/showcase").join(name).exists(),
+                _ => false,
             };
             assert!(there, "{kind:?} {name}");
         }

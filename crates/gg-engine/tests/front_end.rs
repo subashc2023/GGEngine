@@ -42,8 +42,8 @@ const RESTS: Duration = Duration::from_secs(4);
 /// The view's size: half a pixel to each of the canvas's units.
 const SIZE: [u32; 2] = [960, 540];
 
-/// The theme that the showcase swaps the engine's look for.
-const BRUTAL: &str = include_str!("../../../games/showcase/ui/brutal.theme");
+/// The theme that the showcase swaps the engine's look for, as gg-ui's tests have it.
+const BRUTAL: &str = include_str!("../../gg-ui/tests/files/poster.theme");
 
 /// What's behind the menus: bright at the right, where the shade ends.
 const BACKDROP: &str = "stack { width: fill; height: fill; fill: across #244a6b #b5703f }";

@@ -1008,6 +1008,18 @@ fn a_jukebox_plays_the_music_while_its_there() {
     assert_eq!(cx.music_playing(), None);
 }
 
+/// The engine's tests check this game's brutalist theme by a copy, because they read no game's
+/// folder. After a change to the theme, copy it there.
+#[test]
+fn the_engine_s_tests_have_the_brutalist_theme_as_it_is() {
+    let copy = "../../crates/gg-ui/tests/files/poster.theme";
+    let [theme, copy] = ["ui/brutal.theme", copy].map(|file| {
+        let read = fs::read_to_string(dir().join(file));
+        read.unwrap_or_else(|error| panic!("{file}: {error}"))
+    });
+    assert_eq!(theme, copy);
+}
+
 /// The title's music decodes whole, 16 bars at 50 beats a minute, and its loop has no jump.
 ///
 /// It plays from its last sample into its first. That step is no greater than its steps are, most

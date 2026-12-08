@@ -467,8 +467,12 @@ jobs:
             fi
           done
       # Games depend on the engine, never the other way round: no crate, app or tool reads a game's
-      # folder, its tests included, which keep what they read in their own `tests`.
+      # folder, its tests included, which keep what they read in their own `tests`. grep answers 1 if
+      # it finds nothing, and more if it fails. It isn't git's, which refuses the container's checkout
+      # as another user's.
       - name: Check that nothing of the engine reads a game's folder
         if: ${{ !cancelled() && matrix.lint == 'all' }}
         run: |
-          ! git grep -n '\.\./games/' -- crates apps tools
+          found=0
+          grep -rnI '\.\./games/' crates apps tools || found=$?
+          [ "$found" = 1 ]

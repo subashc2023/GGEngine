@@ -13,10 +13,7 @@ use gg_ui::{
 pub const DT: f32 = 1.0 / 60.0;
 
 /// The showcase's theme, which changes every token a theme is for.
-pub const BRUTAL: (&str, &str) = (
-    "ui/brutal.theme",
-    include_str!("../../../../games/showcase/ui/brutal.theme"),
-);
+pub const BRUTAL: (&str, &str) = ("ui/brutal.theme", include_str!("../files/poster.theme"));
 
 /// Text whose letters are all half an em wide and 1.2 ems tall.
 #[derive(Debug, Default)]

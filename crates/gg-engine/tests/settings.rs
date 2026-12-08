@@ -56,12 +56,13 @@ fn the_display_tab_draws_as_its_reference_in_both_themes() {
         return;
     }
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("settings");
-    let showcase = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/showcase");
-    for file in ["ui/brutal.theme", "sounds/tick.wav", "sounds/click.wav"] {
-        let to = dir.join(file);
-        fs::create_dir_all(to.parent().expect("a folder")).expect("made");
-        fs::copy(showcase.join(file), to).expect("copied");
-    }
+    // The theme's sounds are the showcase's own.
+    let brutal: String = (include_str!("../../gg-ui/tests/files/poster.theme").lines())
+        .filter(|line| !line.starts_with("sound."))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    fs::create_dir_all(dir.join("ui")).expect("made");
+    fs::write(dir.join("ui/brutal.theme"), brutal).expect("written");
     fs::write(dir.join("ui/plain.theme"), "// The engine's own\n").expect("written");
     let client = thread::spawn(|| {
         let session = session::session("Settings Test", DEADLINE);

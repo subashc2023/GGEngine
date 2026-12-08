@@ -329,10 +329,18 @@ const SCENE: &str = r#"(
 "#;
 
 /// Luau's settings for luau-lsp: scripts are checked strictly, so a misspelt field is an error.
-const LUAURC: &str = include_str!("../../../games/showcase/.luaurc");
+const LUAURC: &str = r#"{
+    "languageMode": "strict"
+}
+"#;
 
 /// VS Code's settings for luau-lsp: standard Luau, typed by the game's definitions.
-const VSCODE: &str = include_str!("../../../games/showcase/.vscode/settings.json");
+const VSCODE: &str = r#"{
+    "luau-lsp.platform.type": "standard",
+    "luau-lsp.sourcemap.enabled": false,
+    "luau-lsp.types.definitionFiles": { "gg": "gg.d.luau" }
+}
+"#;
 
 /// The AGENTS.md of a game outside the engine's workspace; `{engine}`, `{docs}` and `{install}`
 /// come from [`Source`].
