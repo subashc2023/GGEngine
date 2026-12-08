@@ -29,8 +29,45 @@ pub(crate) const CASCADES: usize = 4;
 /// The most sides of the view's outline seen from the light. A hexahedron's outline has at most 6.
 pub(crate) const OUTLINE: usize = 6;
 
-/// Each map's texels across and down: 16 MiB of 32-bit depth.
-pub(crate) const MAP_SIZE: u32 = 2048;
+/// How finely the light that casts shadows casts them.
+///
+/// Most of shadows' cost is drawing what casts them, once for each of the four maps that it's in.
+/// So `Low` leaves out what's too small to see cast, and the maps' size matters mostly to their
+/// memory. Every quality reaches as far as the light says ([`Light::shadow_distance`]), because a
+/// camera far from what it shows would lose all its shadows with the reach.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ShadowQuality {
+    /// In maps of 1,024 texels a side, which take 16 MiB. What reaches fewer than 4 of a map's
+    /// texels from its middle casts no shadow there, such as a bottle far off.
+    Low,
+    /// In maps of 2,048 texels a side, which take 64 MiB.
+    #[default]
+    High,
+    /// In maps of 4,096 texels a side, so edges are twice as sharp. They take 256 MiB.
+    VeryHigh,
+}
+
+impl ShadowQuality {
+    /// Each map's texels across and down.
+    fn map_size(self) -> u32 {
+        match self {
+            Self::Low => 1024,
+            Self::High => 2048,
+            Self::VeryHigh => 4096,
+        }
+    }
+
+    /// The least radius of what casts, in a map's texels. 0 for all.
+    fn least(self) -> f32 {
+        match self {
+            Self::Low => LEAST,
+            Self::High | Self::VeryHigh => 0.0,
+        }
+    }
+}
+
+/// [`ShadowQuality::least`] of `Low`. The filter, 3 texels each way, already fades what's smaller.
+const LEAST: f32 = 4.0;
 
 /// How far a map's depths sit behind their casters, in multiples of the caster's depth slope per
 /// texel, as [`GraphicsDesc::depth_bias`] says. A texel of slope beyond the receivers' normal
@@ -98,6 +135,10 @@ pub(crate) struct Cascades {
     /// Distances ahead of the view where the shadows start to fade, and end.
     fade_from: f32,
     reach: f32,
+    /// Each map's texels across and down.
+    map_size: u32,
+    /// The least radius of what casts, in texels.
+    least: f32,
 }
 
 impl Cascades {
@@ -110,7 +151,9 @@ impl Cascades {
         (light, direction, distance): (u32, Vec3, f32),
         viewpoint: &Viewpoint,
         aspect: f32,
+        quality: ShadowQuality,
     ) -> Option<Self> {
+        let map_size = quality.map_size();
         // Any up but one along the light.
         let up = if direction.y.abs() > 0.99 {
             Vec3::Z
@@ -158,10 +201,10 @@ impl Cascades {
             let (from, to) = (splits[i], splits[i + 1]);
             let (center, radius) = across.sphere(from, to);
             // Grown so the slice keeps MARGIN texels inside its map's edges.
-            let radius = radius / (1.0 - 2.0 * MARGIN / MAP_SIZE as f32);
+            let radius = radius / (1.0 - 2.0 * MARGIN / map_size as f32);
             let center =
                 light_from_world.transform_point3(viewpoint.position.as_vec3() + forward * center);
-            let texel = 2.0 * radius / MAP_SIZE as f32;
+            let texel = 2.0 * radius / map_size as f32;
             let snapped = (center.truncate() / texel).round() * texel;
             snapped.extend(center.z).extend(radius)
         });
@@ -173,7 +216,19 @@ impl Cascades {
             view_depth: forward.extend(-forward.dot(eye)),
             fade_from: far - (far - near) * (1.0 - FADE_FROM),
             reach: far,
+            map_size,
+            least: quality.least(),
         })
+    }
+
+    /// Each map's size in texels.
+    pub(crate) fn map_size(&self) -> [u32; 2] {
+        [self.map_size; 2]
+    }
+
+    /// The least radius of what casts, in a map's texels: what's smaller is left out of it.
+    pub(crate) fn least(&self) -> f32 {
+        self.least
     }
 
     /// The world to Vulkan clip space matrix cascade `i` is drawn with.
@@ -206,7 +261,7 @@ impl Cascades {
     /// cascade's texels. A point is inside where its dot product with XYZ, plus W, is at least 0.
     /// [`Vec4::W`] holds all points.
     pub(crate) fn casters(&self, i: usize) -> [Vec4; OUTLINE] {
-        let grow = MARGIN * 2.0 * self.spheres[i].w / MAP_SIZE as f32;
+        let grow = MARGIN * 2.0 * self.spheres[i].w / self.map_size as f32;
         let (x, y) = (self.light_from_world.row(0), self.light_from_world.row(1));
         self.outline.map(|side| {
             if side == Vec3::Z {
@@ -229,7 +284,7 @@ impl Cascades {
             light: self.light,
             fade_from: self.fade_from,
             reach: self.reach,
-            map_size: MAP_SIZE as f32,
+            map_size: self.map_size as f32,
         }
     }
 }
@@ -337,7 +392,7 @@ pub(crate) struct ShadowData {
     light: u32,
     fade_from: f32,
     reach: f32,
-    /// [`MAP_SIZE`], as a float.
+    /// Each map's texels across and down.
     map_size: f32,
 }
 
@@ -383,7 +438,36 @@ mod tests {
     fn fitted(lights: &[Light], viewpoint: &Viewpoint, aspect: f32) -> Option<Cascades> {
         let (i, direction, distance) = caster(lights)?;
         let light = crate::light::shader_index(lights, i);
-        Cascades::fit((light, direction, distance), viewpoint, aspect)
+        let caster = (light, direction, distance);
+        Cascades::fit(caster, viewpoint, aspect, ShadowQuality::High)
+    }
+
+    /// Every quality reaches as far. Low ones' texels are twice as wide, and very high ones' half.
+    #[test]
+    fn qualities_trade_sharpness_for_cost() {
+        let viewpoint = looking(Vec3::ZERO, Quat::IDENTITY);
+        let fit = |quality| {
+            let caster = (0, Vec3::NEG_Y, 80.0);
+            Cascades::fit(caster, &viewpoint, 16.0 / 9.0, quality).expect("it sees them")
+        };
+        let [low, high, highest] = [
+            ShadowQuality::Low,
+            ShadowQuality::High,
+            ShadowQuality::VeryHigh,
+        ]
+        .map(fit);
+        let reaches = [&low, &high, &highest].map(|cascades| cascades.reach);
+        assert_eq!(reaches, [80.0; 3]);
+        let sizes = [&low, &high, &highest].map(|cascades| cascades.map_size());
+        assert_eq!(sizes, [[1024; 2], [2048; 2], [4096; 2]]);
+        let texel =
+            |cascades: &Cascades, i: usize| 2.0 * cascades.spheres[i].w / cascades.map_size as f32;
+        for i in 0..CASCADES {
+            for (coarse, fine) in [(&low, &high), (&high, &highest)] {
+                let finer = texel(coarse, i) / texel(fine, i);
+                assert!((finer - 2.0).abs() < 0.04, "{finer}");
+            }
+        }
     }
 
     /// With perspective, seeing a third of a turn from bottom to top, from 0.1 ahead.
@@ -436,7 +520,7 @@ mod tests {
         let aspect = 16.0 / 9.0;
         let tan = libm::tanf(FRAC_PI_3 / 2.0);
         let splits = splits(0.1, 80.0, LOGARITHMIC);
-        let inside = 1.0 - 2.0 * (MARGIN - 0.5) / MAP_SIZE as f32;
+        let inside = 1.0 - 2.0 * (MARGIN - 0.5) / 2048.0;
         let mut sizes = None;
         let turns = [
             Quat::IDENTITY,
@@ -458,7 +542,7 @@ mod tests {
                     "{rotation} at {position}"
                 );
                 for (i, sphere) in cascades.spheres.iter().enumerate() {
-                    let texel = 2.0 * sphere.w / MAP_SIZE as f32;
+                    let texel = 2.0 * sphere.w / 2048.0;
                     let texels = sphere.truncate().truncate() / texel;
                     let off = (texels - texels.round()).abs().max_element();
                     assert!(off < 1e-3, "cascade {i}'s center is {off} off its texels");
@@ -552,7 +636,7 @@ mod tests {
             let lights = [sun(direction.normalize(), Some(50.0), 1.0)];
             let cascades = fitted(&lights, &view, aspect).expect("a light casts");
             for i in 0..CASCADES {
-                let texel = 2.0 * cascades.spheres[i].w / MAP_SIZE as f32;
+                let texel = 2.0 * cascades.spheres[i].w / 2048.0;
                 let casters = cascades.casters(i);
                 for ahead in [0.1, 20.0, 50.0] {
                     for [x, y] in [

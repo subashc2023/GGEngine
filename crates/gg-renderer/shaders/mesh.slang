@@ -175,7 +175,6 @@ struct Reflected {
     // The roughness past which a surface takes the sky's specular light alone. The pass that finds
     // the normals reads it too, before there are `colors`.
     float max_roughness;
-    uint unused;
 };
 
 // What every draw's shader may read of the frame.
@@ -220,6 +219,10 @@ struct Frame {
     Fog fog;
     Aerial aerial;
     Reflected reflections;
+    // What textures' levels are biased by, for a view rendered below its size: its pixels' log2
+    // share, 0 at its size and -1 at half. So they keep the detail that the size it's shown at has.
+    // 0 on the canvas.
+    float mip_bias;
 };
 
 // What the view shows in place of its light, `Frame::view_mode`, numbered as `Channel` in

@@ -119,6 +119,8 @@ Each phase's milestones, and what each deferred, are in git history.
 - **A fuller mix**: sounds that loop from their entities, sound files that loop without a seam, a
   limiter over the mix, volume sliders that follow the ear, and a folder's sounds decoded at once
   (2026-12-08)
+- **Better low settings**: textures as sharp below full resolution as at it, and a shadow quality
+  that trades fineness for speed and memory (2026-12-08)
 
 ## Open
 
@@ -416,7 +418,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Bloom's radius and threshold, lens dirt and flares, `.cube` LUTs, curves, lens distortion, moving dither | A look needs them |
 | Depth of field: bokeh shapes, autofocus, a camera's sensor and focal length, faster gathers for 4K | A look or its cost needs it |
 | Motion blur: inner edges and tile neighbors as later filters do, a shutter in time, objects kept sharp | Edges look wrong, or high refresh rates |
-| Shadows from point and spot lights and several suns, for models and sprites alike; blended cascades, size and count settings, soft and contact shadows | A game needs them |
+| Shadows from point and spot lights and several suns, for models and sprites alike; blended cascades, a setting for their count, soft and contact shadows | A game needs them |
 | Shadow cascades cached or staggered: four 2048x2048 maps take 2.2 ms of an M3 Pro's Retina frame, redrawn every frame. Caster culling ties each map to the view, so caching helps mainly still cameras | A still or slow 3D camera's frame needs the time |
 | A model's lights left out where a scene places it: the 16 Bistros shine 16 suns | A scene places a sun-holding model more than once |
 | Skies: clouds, night, space, sunlight dimmed at each point, haze on unlit draws; image skies turned, mipped, prefiltered over frames | A sky needs it |

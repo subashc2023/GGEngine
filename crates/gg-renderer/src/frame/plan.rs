@@ -19,7 +19,7 @@ use crate::mesh::{CullPlan, MeshPass};
 use crate::motion_blur::MotionBlurPass;
 use crate::particles::{ParticlePass, ParticlePlan};
 use crate::reflections::ReflectionPass;
-use crate::shadow::{CASCADES, Cascades, MAP_SIZE};
+use crate::shadow::{CASCADES, Cascades};
 use crate::skin::{SkinPlan, Skinning};
 use crate::smaa::SmaaPass;
 use crate::taa::TaaPass;
@@ -272,7 +272,8 @@ fn plan_before(
     let aspect = data.viewport.aspect();
     // Without anything that casts, as in a world of sprites that blend, maps would hold no shadow.
     let caster = lighting.caster().filter(|_| meshes.casts(data.draws));
-    let cascades = caster.and_then(|caster| Cascades::fit(caster, &data.viewpoint, aspect));
+    let cascades = caster
+        .and_then(|caster| Cascades::fit(caster, &data.viewpoint, aspect, data.shadow_quality));
     let cull = (meshes.cull_bounds(data.draws))
         .map(|bounds| CullPlan::new(graph, bounds, cascades.is_some()));
     let shadows = cascades.map(|cascades| {
@@ -288,7 +289,7 @@ fn plan_before(
             label!("shadow cascade 2"),
             label!("shadow cascade 3"),
         ];
-        let maps = names.map(|name| graph.depth(name, [MAP_SIZE; 2]));
+        let maps = names.map(|name| graph.depth(name, cascades.map_size()));
         let passes = std::array::from_fn(|i| {
             let pass = skinned(skin.as_ref(), graph.render(labels[i]).depth(maps[i]));
             culled(cull.as_ref(), pass).add()

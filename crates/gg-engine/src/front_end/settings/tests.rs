@@ -169,7 +169,7 @@ fn every_setting_has_its_row() {
             seen += 1;
         }
     }
-    assert_eq!(seen, 38);
+    assert_eq!(seen, 39);
     for (name, kind) in [
         ("row:own0", Kind::Toggle),
         ("row:own1", Kind::Stepper),
@@ -254,6 +254,7 @@ fn acted_on(bench: &mut Bench, setting: Setting) -> String {
             frame.motion_blur.is_some(),
             frame.lens == gg_renderer::Lens::NONE,
             frame.antialiasing,
+            frame.shadow_quality,
         )
     };
     match setting {
@@ -270,6 +271,7 @@ fn acted_on(bench: &mut Bench, setting: Setting) -> String {
         Setting::Preset
         | Setting::RenderScale
         | Setting::Antialiasing
+        | Setting::Shadows
         | Setting::AmbientOcclusion
         | Setting::Reflections
         | Setting::Bloom

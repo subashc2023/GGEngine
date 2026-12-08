@@ -145,11 +145,15 @@ static const float NORMAL_OFFSET = 3.0;
 // 0, and the rasterizer's and shader's depths differ by rounding alone, which would self-shadow.
 static const float LIGHT_OFFSET = 1.0;
 
+// `material`'s texture `which` at `uv`, its level biased by `bias` (`Frame::mip_bias`).
 // Non-uniform: one draw's instances can carry different materials.
-float4 sampled(Material material, uint which, float2 uv) {
+//
+// Apple's GPUs ignore the bias under the materials' anisotropic samplers. Scaling the derivatives
+// instead would take 1.5% of a view at its own size, where nothing is biased.
+float4 sampled(Material material, uint which, float2 uv, float bias) {
     uint2 at = material.textures[which];
     Texture2D texture = textures[NonUniformResourceIndex(at.x)];
-    return texture.Sample(samplers[NonUniformResourceIndex(at.y)], uv);
+    return texture.SampleBias(samplers[NonUniformResourceIndex(at.y)], uv, bias);
 }
 
 // `sampled`, its level picked by `uv`'s change a pixel `across` and `down`, where nothing finds

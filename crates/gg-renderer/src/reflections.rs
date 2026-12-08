@@ -112,7 +112,6 @@ pub(crate) struct ReflectionData {
     colors: u32,
     surfaces: u32,
     max_roughness: f32,
-    unused: u32,
 }
 
 impl ReflectionData {
@@ -352,7 +351,6 @@ impl Plan {
             colors: sampled(self.reflected),
             surfaces: sampled(self.surfaces),
             max_roughness: settings.max_roughness,
-            unused: 0,
         }
     }
 }

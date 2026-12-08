@@ -42,7 +42,9 @@ struct Shading {
     uint2 slots;
     uint2 meshlets;
     uint2 previous;
-    uint2 unused;
+    // What the textures' derivatives are scaled by, as `Frame::mip_bias` biases levels: 2 to it.
+    float mip_scale;
+    uint unused;
 };
 
 struct ShadePush {
@@ -180,8 +182,10 @@ Shown shown_at(Shading shading, Material* materials, uint2 pixel, uint2 seen) {
     out.uv = weight.x * a.vertex.uv + weight.y * b.vertex.uv + weight.z * c.vertex.uv;
     out.uv_across = weight_across.x * a.vertex.uv + weight_across.y * b.vertex.uv
         + weight_across.z * c.vertex.uv;
+    out.uv_across *= shading.mip_scale;
     out.uv_down = weight_down.x * a.vertex.uv + weight_down.y * b.vertex.uv
         + weight_down.z * c.vertex.uv;
+    out.uv_down *= shading.mip_scale;
     out.vertex_color =
         weight.x * a.vertex.color + weight.y * b.vertex.color + weight.z * c.vertex.color;
     out.normal =

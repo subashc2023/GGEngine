@@ -2320,6 +2320,7 @@ way ([`Context::set_render_scale`](crates/gg-engine/src/layer/frame.rs), `--rend
 
 - A pass then upscales to the view's size. Colors use a Catmull-Rom filter clamped to the nearest
   texels. IDs use the nearest texel.
+- Textures are sampled at the levels that the view's own size takes, so they blur once, not twice.
 - The canvas, tonemap, outline, picks and captures keep the view's own pixels.
 - Retina screens make it worth having. An M3 Pro renders Bistro full screen in 26 ms, and in 12 ms
   at 0.5.
@@ -2689,6 +2690,8 @@ nothing.
     than the sky.
 - One directional light casts shadows: the brightest one that casts. It uses four cascades, kept
   steady in the world as the view moves.
+  - The player's shadow quality sets how fine their maps are. The lowest also leaves out casters
+    too small to show, because drawing the casters is most of shadows' cost.
 - A sky is an image or an atmosphere, prefiltered on the GPU only when it changes.
   - A sky and its sun are one.
   - The atmosphere is made from the brightest shining directional light.

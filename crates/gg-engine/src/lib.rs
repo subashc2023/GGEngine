@@ -461,7 +461,7 @@ pub use physics::{
 };
 pub use physics::{MotorEvent, PlatformerMotor};
 pub use player_input::{ActionState, UiChange};
-pub use player_settings::{AntialiasingChoice, ColorFilter, PlayerSettings};
+pub use player_settings::{AntialiasingChoice, ColorFilter, PlayerSettings, ShadowChoice};
 pub use pointer::{Pointer, PointerKind};
 pub use prefab::{Prefab, PrefabRoot};
 use recording::Recorder;

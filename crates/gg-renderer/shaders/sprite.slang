@@ -192,9 +192,10 @@ MarkedTargets shown(Varyings input) {
     SamplerState sampler = samplers[NonUniformResourceIndex(sprite.sampler)];
     float2 uv = clamp(input.uv, input.inside.xy, input.inside.zw);
     // Before any branch, for a lit sprite's maps to sample at the texture's level.
-    float2 across = ddx(uv);
-    float2 down = ddy(uv);
-    float4 color = texture.Sample(sampler, uv) * sprite.color;
+    float bias = push.frame.mip_bias;
+    float2 across = ddx(uv) * exp2(bias);
+    float2 down = ddy(uv) * exp2(bias);
+    float4 color = texture.SampleBias(sampler, uv, bias) * sprite.color;
 #if defined(CUT)
     // Writing depth, it loses early depth tests by discarding, as a masked model does.
     if (color.a < cutoff_of(sprite)) {
@@ -291,7 +292,9 @@ void shadow_main(Varyings input) {
     Texture2D texture = textures[NonUniformResourceIndex(sprite.texture)];
     SamplerState sampler = samplers[NonUniformResourceIndex(sprite.sampler)];
     float2 uv = clamp(input.uv, input.inside.xy, input.inside.zw);
-    if (texture.Sample(sampler, uv).a * sprite.color.a < cutoff_of(sprite)) {
+    // Biased as `shown` is, for the depth drawn before it shades to have its holes.
+    float alpha = texture.SampleBias(sampler, uv, push.frame.mip_bias).a * sprite.color.a;
+    if (alpha < cutoff_of(sprite)) {
         discard;
     }
 }

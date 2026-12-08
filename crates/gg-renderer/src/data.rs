@@ -9,8 +9,8 @@ use gg_core::math::DVec3;
 use crate::{
     AmbientOcclusion, Antialiasing, Atmosphere, AutoExposure, ColorGrading, DepthOfField,
     DisplayOutput, Draws, Fog, Lens, Light, Materials, Meshes, MotionBlur, Outline, Pick, Placed,
-    Reflections, Scene, Shaders, Sky, Textures, Tonemapper, UploadPath, ViewMode, Viewpoint, mesh,
-    model, shader, texture,
+    Reflections, Scene, Shaders, ShadowQuality, Sky, Textures, Tonemapper, UploadPath, ViewMode,
+    Viewpoint, mesh, model, shader, texture,
 };
 #[cfg(doc)]
 use crate::{MAX_PICKS, MIN_RENDER_SCALE, Renderer};
@@ -321,6 +321,8 @@ pub struct RenderData<'a> {
     /// The view's motion blur ([`MotionBlur`]): blurred by how far what it shows moved since the
     /// frame before.
     pub motion_blur: Option<MotionBlur>,
+    /// How finely the light that casts shadows casts them ([`ShadowQuality`]).
+    pub shadow_quality: ShadowQuality,
     /// What a camera's lens and film do to the view ([`Lens`]). [`Lens::NONE`] costs nothing.
     pub lens: Lens,
     /// How far the whole view is out of focus under its canvas, as behind a menu: 0 for none to 1.

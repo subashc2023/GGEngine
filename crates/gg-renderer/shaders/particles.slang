@@ -133,7 +133,8 @@ Drawn fragment_main(Varyings input) {
         // Decoded from sRGB to linear as sampled, as the view's colors are.
         Texture2D texture = textures[NonUniformResourceIndex(input.texture)];
         SamplerState sampler = samplers[NonUniformResourceIndex(input.sampler)];
-        color *= texture.Sample(sampler, clamp(input.uv, input.inside.xy, input.inside.zw));
+        float2 uv = clamp(input.uv, input.inside.xy, input.inside.zw);
+        color *= texture.SampleBias(sampler, uv, push.frame.mip_bias);
     }
     float alpha = saturate(color.a);
     float3 premultiplied = max(color.rgb, float3(0.0)) * alpha;

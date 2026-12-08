@@ -30,7 +30,8 @@ struct Shading {
     slots: [u32; 2],
     meshlets: [u32; 2],
     previous: [u32; 2],
-    unused: [u32; 2],
+    mip_scale: f32,
+    unused: u32,
 }
 
 /// What the shading pushes: `ShadePush` in `shaders/visibility.slang`, field for field.
@@ -57,6 +58,8 @@ pub(crate) struct Shaded {
     pub(crate) clear: [f32; 4],
     /// In pixels.
     pub(crate) size: [u32; 2],
+    /// What its textures' derivatives are scaled by ([`mip_scale`](crate::upscale::mip_scale)).
+    pub(crate) mip_scale: f32,
     /// Its visibility buffer, which the pass samples. The next fields are its HDR colors and
     /// motion, which the pass overwrites.
     pub(crate) visibility: ImageId,
@@ -71,6 +74,7 @@ struct Seen {
     clip_from_world: Mat4,
     clear: [f32; 4],
     size: [u32; 2],
+    mip_scale: f32,
     visibility: ImageId,
     frame: u64,
 }
@@ -82,6 +86,8 @@ pub(crate) struct Normals {
     pub(crate) clip_from_world: Mat4,
     /// In pixels.
     pub(crate) size: [u32; 2],
+    /// What its textures' derivatives are scaled by ([`mip_scale`](crate::upscale::mip_scale)).
+    pub(crate) mip_scale: f32,
     /// Its visibility buffer, which the pass samples. The next field is its normals, which the pass
     /// overwrites.
     pub(crate) visibility: ImageId,
@@ -107,6 +113,7 @@ impl MeshPass {
             clip_from_world: view.clip_from_world,
             clear: view.clear,
             size: view.size,
+            mip_scale: view.mip_scale,
             visibility: view.visibility,
             frame: view.frame,
         };
@@ -129,6 +136,7 @@ impl MeshPass {
             clip_from_world: view.clip_from_world,
             clear: [0.0; 4],
             size: view.size,
+            mip_scale: view.mip_scale,
             visibility: view.visibility,
             frame: view.frame,
         };
@@ -158,7 +166,8 @@ impl MeshPass {
             slots: kept.slots,
             meshlets: kept.meshlets,
             previous: kept.previous,
-            unused: [0; 2],
+            mip_scale: seen.mip_scale,
+            unused: 0,
         };
         let push = ShadePush {
             shading: pass.upload(bytemuck::bytes_of(&shading))?.address(),

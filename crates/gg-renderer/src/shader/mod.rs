@@ -302,9 +302,9 @@ impl Shaders {
     ///   light_count; Light* lights; Material* materials; float4 eye; uint sky; uint irradiance;
     ///   uint specular; uint specular_levels; uint brdf; float sky_luminance; Shadows shadows;
     ///   Clusters clusters; uint ambient_occlusion; uint show; Fog fog; Aerial aerial; Reflected
-    ///   reflections; }`. A shader may instead declare a struct of only its first fields, because
-    ///   the engine adds fields at its end. `shaders/mesh.slang` declares it and its structs, and
-    ///   says what each field holds and when it's 0. Beyond that:
+    ///   reflections; float mip_bias; }`. A shader may instead declare a struct of only its first
+    ///   fields, because the engine adds fields at its end. `shaders/mesh.slang` declares it and
+    ///   its structs, and says what each field holds and when it's 0. Beyond that:
     ///   - `lights` are [`RenderData`](crate::RenderData)'s: those lighting everywhere (directional
     ///     lights and those without a range) first, then the rest, each in given order.
     ///   - `ambient_occlusion` is the view's [`AmbientOcclusion`](crate::AmbientOcclusion). Opaque
@@ -315,6 +315,8 @@ impl Shaders {
     ///   - `aerial`'s `luminance` is 0 in the canvas's pass too.
     ///   - `reflections` are the view's [`Reflections`](crate::Reflections), which opaque fragments
     ///     sample at their pixel in place of the sky's specular light.
+    ///   - `mip_bias` is below 0 in a view rendered below its size. A shader that samples with
+    ///     `SampleBias` by it keeps its textures as sharp as the engine's.
     /// - It reads only the vertex at `SV_VulkanVertexID` and the instance at `SV_VulkanInstanceID`:
     ///   no vertex attributes, and not `SV_VertexID` or `SV_InstanceID`, which need a feature the
     ///   engine doesn't enable. A fragment shader reading its instance's parameters gets the

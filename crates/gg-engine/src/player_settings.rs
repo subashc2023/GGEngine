@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use gg_renderer::{Antialiasing, MIN_RENDER_SCALE};
+use gg_renderer::{Antialiasing, MIN_RENDER_SCALE, ShadowQuality};
 use serde::{Deserialize, Serialize};
 
 use crate::render_thread::Extracted;
@@ -38,6 +38,17 @@ pub enum AntialiasingChoice {
     Off,
     Smaa,
     Temporal,
+}
+
+/// How finely shadows are drawn ([`ShadowQuality`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ShadowChoice {
+    /// Coarser, without those of small things far off.
+    Low,
+    #[default]
+    High,
+    /// Twice as fine, for a GPU with memory to spare.
+    VeryHigh,
 }
 
 /// Colors shifted for a kind of color blindness.
@@ -79,6 +90,7 @@ pub struct PlayerSettings {
     /// The share of the view's pixels rendered across and down ([`Context::set_render_scale`]).
     pub render_scale: f32,
     pub antialiasing: AntialiasingChoice,
+    pub shadows: ShadowChoice,
     /// Whether each of the scenes' effects shows. Off leaves it out wherever a scene has it.
     pub bloom: bool,
     pub ambient_occlusion: bool,
@@ -148,6 +160,7 @@ impl Default for PlayerSettings {
             show_fps: false,
             render_scale: 1.0,
             antialiasing: AntialiasingChoice::Game,
+            shadows: ShadowChoice::High,
             bloom: true,
             ambient_occlusion: true,
             reflections: true,
@@ -234,8 +247,8 @@ impl PlayerSettings {
         settings.unwrap_or_default().sanitized()
     }
 
-    /// Leaves out of `frame` the effects that are off, and antialiases as chosen where the scene
-    /// antialiases.
+    /// Leaves out of `frame` the effects that are off, draws shadows as chosen, and antialiases as
+    /// chosen where the scene antialiases.
     ///
     /// Pixel art and a world without an environment aren't antialiased under any choice, because
     /// their pixels are meant as drawn.
@@ -258,6 +271,11 @@ impl PlayerSettings {
         if !self.lens_effects {
             frame.lens = gg_renderer::Lens::NONE;
         }
+        frame.shadow_quality = match self.shadows {
+            ShadowChoice::Low => ShadowQuality::Low,
+            ShadowChoice::High => ShadowQuality::High,
+            ShadowChoice::VeryHigh => ShadowQuality::VeryHigh,
+        };
         if frame.antialiasing != Antialiasing::None {
             frame.antialiasing = match self.antialiasing {
                 AntialiasingChoice::Game => frame.antialiasing,

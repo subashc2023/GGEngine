@@ -1024,6 +1024,7 @@ impl Drawing {
             reflections: None,
             depth_of_field: None,
             motion_blur: None,
+            shadow_quality: gg_renderer::ShadowQuality::default(),
             lens: Lens::NONE,
             view_blur: 0.0,
             viewport: Viewport {

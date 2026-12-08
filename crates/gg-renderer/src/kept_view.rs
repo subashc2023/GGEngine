@@ -17,7 +17,8 @@ use gg_core::math::DVec3;
 
 use crate::{
     AmbientOcclusion, Antialiasing, Atmosphere, AutoExposure, ColorGrading, DepthOfField, Draws,
-    Fog, Lens, Light, MotionBlur, Reflections, RenderData, Sky, Tonemapper, Viewpoint,
+    Fog, Lens, Light, MotionBlur, Reflections, RenderData, ShadowQuality, Sky, Tonemapper,
+    Viewpoint,
 };
 
 /// How many frames in a row draw the view from the same inputs before it's kept.
@@ -49,6 +50,7 @@ struct Inputs {
     atmosphere: Option<Atmosphere>,
     depth_of_field: Option<DepthOfField>,
     motion_blur: Option<MotionBlur>,
+    shadow_quality: ShadowQuality,
     lens: Lens,
     view_blur: f32,
     size: [u32; 2],
@@ -78,6 +80,7 @@ impl Inputs {
             atmosphere,
             depth_of_field,
             motion_blur,
+            shadow_quality,
             lens,
             view_blur,
             viewport,
@@ -122,6 +125,7 @@ impl Inputs {
             atmosphere,
             depth_of_field,
             motion_blur,
+            shadow_quality,
             lens,
             view_blur,
             size: viewport.size,
@@ -230,6 +234,7 @@ mod tests {
             reflections: None,
             depth_of_field: None,
             motion_blur: None,
+            shadow_quality: ShadowQuality::default(),
             lens: Lens::NONE,
             view_blur: 1.0,
             viewport: Viewport {

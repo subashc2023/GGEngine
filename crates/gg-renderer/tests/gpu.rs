@@ -30,9 +30,9 @@ use gg_renderer::{
     MAX_MESHLET_VERTICES, Map, Material, Materials, Mesh, MeshDraw, Meshes, Meshlet, Meshlets,
     Mipmaps, ModelMesh, ModelVertex, MotionBlur, Outline, PackedVertex, Panel, Particles, Pick,
     Pixels, Projection, Reflections, RenderData, Renderer, Sampled, Sampler, Scene, Settings,
-    Shader, Shaders, SkinVertex, Sky, Sprite, SpriteSheet, Texels, Texture, Textures, TiltShift,
-    Tonemapper, Ui, UploadPath, Uploads, ViewCallback, ViewMode, Viewpoint, Viewport, Vulkan,
-    Workflow, Wrap,
+    Shader, Shaders, ShadowQuality, SkinVertex, Sky, Sprite, SpriteSheet, Texels, Texture,
+    Textures, TiltShift, Tonemapper, Ui, UploadPath, Uploads, ViewCallback, ViewMode, Viewpoint,
+    Viewport, Vulkan, Workflow, Wrap,
 };
 
 /// Runs each test by name. With `uploading by`, it passes the upload path to each test and names
@@ -177,6 +177,8 @@ fn main() -> ExitCode {
         shadowed_models_match_their_reference,
         sprites_cast_and_take_shadows,
         shadow_maps_wait_for_a_caster,
+        low_shadows_leave_out_what_is_too_small_to_show,
+        a_cut_sprites_shadow_is_the_same_at_any_render_scale,
         lines_match_their_reference,
         lines_show_whole_over_faces_they_lie_on,
         grids_match_their_reference,
@@ -200,6 +202,7 @@ fn main() -> ExitCode {
         picks_wait_through_frames_that_read_none,
         picks_see_through_the_grid,
         a_scaled_view_upscales_under_its_canvas,
+        a_scaled_view_samples_textures_as_at_its_own_size,
         removed_assets_draw_nothing_or_their_stand_in,
         frame_draws_that_dont_fit_draw_nothing,
         scene_instances_that_dont_fit_draw_nothing,
@@ -297,6 +300,7 @@ fn main() -> ExitCode {
         mixed_textures_match_their_reference,
         picks_answer_what_their_frame_drew,
         the_scene_draws_as_draws_do,
+        a_scaled_view_samples_textures_as_at_its_own_size,
     );
     CUT_MESHLETS.store(false, Ordering::Relaxed);
     // Through mesh shaders where the GPU has them, and through vertex shaders.
@@ -470,6 +474,7 @@ impl Stores {
             reflections: *reflections,
             depth_of_field: None,
             motion_blur: None,
+            shadow_quality: ShadowQuality::default(),
             lens: Lens::NONE,
             view_blur: 0.0,
             viewport,
@@ -4807,6 +4812,90 @@ fn picks_answer_what_their_frame_drew() {
     ];
     for (frame, (answered, expected)) in (1..).zip(answered.iter().zip(&expected)) {
         assert_eq!(answered, expected, "frame {frame}'s answers");
+    }
+    shut_down(renderer);
+}
+
+/// A view rendered at half its size samples textures at the level its own size would, on sprites
+/// and models. Its canvas samples as ever.
+///
+/// The texture is a checkerboard of single texels, black and white, a texel a pixel. Its next level
+/// is gray all over. At half size, each pixel's middle is a white texel's, so the finest level
+/// shows white where the next would show gray.
+///
+/// Apple's GPUs show models drawn directly at the next level (docs/DEFECTS.md), and those drawn by
+/// meshlets as the others do.
+fn a_scaled_view_samples_textures_as_at_its_own_size() {
+    const WIDTH: u32 = 112;
+    const HEIGHT: u32 = 48;
+    let mut renderer = renderer(WIDTH, HEIGHT);
+    let mut stores = Stores::default();
+    let viewport = filling([WIDTH, HEIGHT]);
+    // A unit a pixel.
+    let viewpoint = Viewpoint {
+        projection: Projection::Orthographic {
+            height: HEIGHT as f32,
+            near: -1.0,
+            far: 1.0,
+        },
+        ..Viewpoint::default()
+    };
+    let checker: Vec<u8> = (0..32 * 32)
+        .flat_map(|i| {
+            let shade = if (i % 32 + i / 32) % 2 == 0 { 255 } else { 0 };
+            [shade, shade, shade, 255]
+        })
+        .collect();
+    let checker = (stores.textures)
+        .add("fine checker", [32, 32], &checker, Mipmaps::Averaged)
+        .expect("a texture");
+    let sprite = Sprite {
+        texture: Some(checker),
+        ..Sprite::default()
+    };
+    let square = model_square(&mut stores.meshes);
+    let material = stores.materials.add(&Material {
+        base_color_texture: Sampled::of(checker),
+        ..Material::default()
+    });
+    let model = MeshDraw::with_material(square, material, &stores.materials, &mut stores.shaders);
+    // 32 pixels a side, its top left `x` and 8.5 pixels from the view's.
+    let placed = |x: f32| {
+        let center = Vec3::new(
+            x + 16.0 - WIDTH as f32 / 2.0,
+            HEIGHT as f32 / 2.0 - 24.5,
+            0.0,
+        );
+        Mat4::from_translation(center) * Mat4::from_scale(Vec3::new(32.0, 32.0, 1.0))
+    };
+    let mut draws = Draws::default();
+    draws.push_sprite(placed(8.5), sprite);
+    draws.push_draw(placed(72.5), &model, 0);
+    // Two texels a pixel, between them.
+    let mut canvas = Draws::default();
+    let at = Mat4::from_translation(Vec3::new(56.0, 24.0, 0.0));
+    canvas.push_sprite(at * Mat4::from_scale(Vec3::new(16.0, 16.0, 1.0)), sprite);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    for (render_scale, drawn) in [(1.0, [188, 188, 188, 255]), (0.5, [255; 4])] {
+        for _ in 0..2 {
+            let data = RenderData {
+                render_scale,
+                canvas: &canvas,
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+        }
+        let shown = frame_pixels(&mut renderer);
+        let on_canvas = [188, 188, 188, 255];
+        let direct = cfg!(target_os = "macos") && !CUT_MESHLETS.load(Ordering::Relaxed);
+        let model = if direct { on_canvas } else { drawn };
+        for (pixel, expected) in [([24, 24], drawn), ([88, 24], model), ([56, 24], on_canvas)] {
+            let shown = pixel_at(&shown, WIDTH, pixel);
+            assert!(
+                close(shown, expected),
+                "{pixel:?} at {render_scale}: {shown:?}, not {expected:?}"
+            );
+        }
     }
     shut_down(renderer);
 }
@@ -15331,9 +15420,9 @@ fn floor_and_plates(stores: &mut Stores, plates: usize) -> Draws {
 
 /// [`floor_and_plates`] under a light down 2 for each 1 along +X.
 ///
-/// The opaque plates shadow the floor a unit along +X, and the transparent one shadows none. Shadow
-/// maps take memory only when cast. Synchronization validation sees each shadow map drawn before
-/// and after the view samples it.
+/// The opaque plates shadow the floor a unit along +X, and the transparent one shadows none, at
+/// each quality. Shadow maps take memory only when cast, and more at each quality. Synchronization
+/// validation sees each shadow map drawn before and after the view samples it.
 fn shadows_fall_where_their_casters_put_them() {
     const SIZE: u32 = 128;
     let mut renderer = renderer(SIZE, SIZE);
@@ -15347,15 +15436,26 @@ fn shadows_fall_where_their_casters_put_them() {
     let unshadowed = renderer.transient_bytes();
     let lit = frame_pixels(&mut renderer);
     stores.lights = vec![sun(direction, Some(100.0))];
-    for _ in 0..3 {
-        render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
-    }
-    let shadowed = renderer.transient_bytes();
-    let frame = frame_pixels(&mut renderer);
-    assert!(
-        unshadowed < SHADOW_MAP_BYTES && shadowed >= 4 * SHADOW_MAP_BYTES,
-        "{unshadowed} bytes without the shadows, {shadowed} with"
-    );
+    let qualities = [
+        (ShadowQuality::Low, SHADOW_MAP_BYTES / 4),
+        (ShadowQuality::High, SHADOW_MAP_BYTES),
+        (ShadowQuality::VeryHigh, SHADOW_MAP_BYTES * 4),
+    ];
+    let frames = qualities.map(|(shadow_quality, map)| {
+        for _ in 0..3 {
+            let data = RenderData {
+                shadow_quality,
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+        }
+        let shadowed = renderer.transient_bytes();
+        assert!(
+            (4 * map..8 * map).contains(&(shadowed - unshadowed)),
+            "{shadow_quality:?}: {unshadowed} bytes without the shadows, {shadowed} with"
+        );
+        (shadow_quality, frame_pixels(&mut renderer))
+    });
     // The floor's pixel at `x`, `z` from the origin, the view's center.
     let at = |x: f32, z: f32| [(64.0 + 16.0 * x) as u32, (64.0 + 16.0 * z) as u32];
     let floor = pixel_at(&lit, SIZE, at(2.5, 0.0));
@@ -15379,12 +15479,103 @@ fn shadows_fall_where_their_casters_put_them() {
             checks.push((in_shadow, if casts { dark } else { floor }));
         }
         for ((x, z), expected) in checks {
-            let found = pixel_at(&frame, SIZE, at(x, z));
-            assert!(
-                close(found, expected),
-                "plate {plate}: the floor at ({x}, {z}) is {found:?}, not {expected:?}"
-            );
+            for (quality, frame) in &frames {
+                let found = pixel_at(frame, SIZE, at(x, z));
+                assert!(
+                    close(found, expected),
+                    "{quality:?}, plate {plate}: the floor at ({x}, {z}) is {found:?}, not \
+                     {expected:?}"
+                );
+            }
         }
+    }
+    shut_down(renderer);
+}
+
+/// Low shadows leave out a caster of a few of their maps' texels, and keep a larger one beside it.
+/// High ones keep both.
+///
+/// The view sees far below the floor, so its maps' texels are a tenth of a unit wide.
+fn low_shadows_leave_out_what_is_too_small_to_show() {
+    const SIZE: u32 = 128;
+    let mut renderer = renderer(SIZE, SIZE);
+    let mut stores = Stores::default();
+    let mut draws = floor_and_plates(&mut stores, 1);
+    let square = model_square(&mut stores.meshes);
+    let material = stores.materials.add(&Material::default());
+    let small = MeshDraw::with_material(square, material, &stores.materials, &mut stores.shaders);
+    // Scaled alike each way, because its sphere is bounded by its longest axis.
+    let turned = Quat::from_rotation_x(-FRAC_PI_2);
+    let at = Vec3::new(-2.0, 2.0, 0.0);
+    let placed = Mat4::from_scale_rotation_translation(Vec3::splat(0.4), turned, at);
+    draws.push_draw(placed, &small, 0);
+    let viewpoint = looking_down(Vec3::new(0.0, 5.0, 0.0), 8.0, 401.0);
+    let viewport = filling([SIZE, SIZE]);
+    stores.lights = vec![sun(Vec3::new(1.0, -2.0, 0.0), Some(400.0))];
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let at = |x: f32, z: f32| [(64.0 + 16.0 * x) as u32, (64.0 + 16.0 * z) as u32];
+    for (shadow_quality, cast) in [(ShadowQuality::Low, false), (ShadowQuality::High, true)] {
+        for _ in 0..3 {
+            let data = RenderData {
+                shadow_quality,
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+        }
+        let frame = frame_pixels(&mut renderer);
+        let [floor, plate, small] = [(2.5, 0.0), (-1.0, -2.5), (-1.0, 0.0)]
+            .map(|(x, z)| i32::from(pixel_at(&frame, SIZE, at(x, z))[0]));
+        assert!(floor > 100, "{shadow_quality:?}: a floor of {floor}");
+        assert!(plate < floor / 2, "{shadow_quality:?}: the plate's {plate}");
+        let shaded = small < floor - 30;
+        assert_eq!(shaded, cast, "{shadow_quality:?}: the small one's {small}");
+    }
+    shut_down(renderer);
+}
+
+/// A cut sprite's shadow is as it is at the view's own size at any render scale, because the maps'
+/// pixels are the maps' own.
+///
+/// The sprite's alpha is a checkerboard of single texels. Its map shows it at a coarser level,
+/// where it's whole. At a level biased as the view's, it would have holes.
+fn a_cut_sprites_shadow_is_the_same_at_any_render_scale() {
+    const SIZE: u32 = 128;
+    const TEXELS: u32 = 1024;
+    let mut renderer = renderer(SIZE, SIZE);
+    let mut stores = Stores::default();
+    let mut draws = floor_and_plates(&mut stores, 0);
+    let alphas: Vec<u8> = (0..TEXELS * TEXELS)
+        .flat_map(|i| {
+            let held = (i % TEXELS + i / TEXELS).is_multiple_of(2);
+            [255, 255, 255, if held { 255 } else { 0 }]
+        })
+        .collect();
+    let alphas = (stores.textures)
+        .add("fine alphas", [TEXELS; 2], &alphas, Mipmaps::Averaged)
+        .expect("a texture");
+    let sprite = Sprite {
+        texture: Some(alphas),
+        cutoff: Some(0.45),
+        ..Sprite::default()
+    };
+    let caster = (facing_up(2.0, Vec3::new(-2.0, 2.0, 0.0)), sprite, 0);
+    draws.extend_cut_sprites(&mut stores.shaders, [caster].into_iter());
+    let viewpoint = looking_down(Vec3::new(0.0, 5.0, 0.0), 8.0, 21.0);
+    let viewport = filling([SIZE, SIZE]);
+    stores.lights = vec![sun(Vec3::new(1.0, -2.0, 0.0), Some(100.0))];
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    // The floor right of the sprite, in its shadow, which is a unit along +X.
+    let [x, z] = [64 - 8, 64];
+    for render_scale in [1.0, 0.5, 0.25] {
+        for _ in 0..3 {
+            let data = RenderData {
+                render_scale,
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+        }
+        let shown = pixel_at(&frame_pixels(&mut renderer), SIZE, [x, z]);
+        assert!(shown[0] < 12, "in the shadow at {render_scale}: {shown:?}");
     }
     shut_down(renderer);
 }

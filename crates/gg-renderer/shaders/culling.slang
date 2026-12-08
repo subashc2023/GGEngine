@@ -78,7 +78,9 @@ struct View {
     // For the game's view's passes: the index, past every view's, of its kept instances'
     // last-frame transforms in the kept transforms. `NO_PREVIOUS` for a cascade.
     uint previous;
-    uint unused[3];
+    // The least radius of the spheres it keeps, in the world; 0 for all.
+    float least;
+    uint unused[2];
 };
 
 // `View::previous` of a view keeping no last-frame transforms.

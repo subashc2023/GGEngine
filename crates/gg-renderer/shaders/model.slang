@@ -185,13 +185,14 @@ Shaded fragment_main(Varyings input, bool front: SV_IsFrontFace) {
     // specular colors decode from sRGB as sampled; other maps, and glossiness in alpha, read as
     // stored.
     float4 color =
-        sampled(material, 0, input.uv) * material.base_color * input.color
+        sampled(material, 0, input.uv, whole.mip_bias) * material.base_color * input.color
         * tint_of(input.instance);
-    float4 surface = sampled(material, 1, input.uv);
-    float2 mapped = sampled(material, 2, input.uv).xy * 2.0 - 1.0;
-    float occlusion = 1.0 + material.occlusion_strength * (sampled(material, 3, input.uv).r - 1.0);
-    float3 emission =
-        sampled(material, 4, input.uv).rgb * material.emissive + emissive_of(input.instance);
+    float4 surface = sampled(material, 1, input.uv, whole.mip_bias);
+    float2 mapped = sampled(material, 2, input.uv, whole.mip_bias).xy * 2.0 - 1.0;
+    float occluded = sampled(material, 3, input.uv, whole.mip_bias).r;
+    float occlusion = 1.0 + material.occlusion_strength * (occluded - 1.0);
+    float3 emission = sampled(material, 4, input.uv, whole.mip_bias).rgb * material.emissive
+        + emissive_of(input.instance);
     // Widened by the normal's change a pixel across and down.
     float3 unit = normalize(input.normal);
     float roughness = filtered_roughness(roughness_of(material, surface), ddx(unit), ddy(unit));
@@ -239,8 +240,9 @@ void shadow_main(Varyings input) {
     // the device.
     Frame frame = loadAligned<8>(push.frame);
     Material material = frame.materials[push.params[input.instance].material];
-    float alpha = sampled(material, 0, input.uv).a * material.base_color.a * input.color.a
-        * tint_of(input.instance).a;
+    // Biased as `fragment_main` is, for the depth drawn before it shades to have its holes.
+    float alpha = sampled(material, 0, input.uv, frame.mip_bias).a * material.base_color.a
+        * input.color.a * tint_of(input.instance).a;
     if (alpha < material.cutoff) {
         discard;
     }
@@ -257,11 +259,11 @@ float4 normal_main(Varyings input, bool front: SV_IsFrontFace) : SV_Target0 {
     Frame frame = loadAligned<8>(push.frame);
     Material material = frame.materials[push.params[input.instance].material];
     // Sampled before the discard, as `fragment_main` says why.
-    float2 mapped = sampled(material, 2, input.uv).xy * 2.0 - 1.0;
-    float4 surface = sampled(material, 1, input.uv);
+    float2 mapped = sampled(material, 2, input.uv, frame.mip_bias).xy * 2.0 - 1.0;
+    float4 surface = sampled(material, 1, input.uv, frame.mip_bias);
 #if defined(MASKED)
-    float alpha = sampled(material, 0, input.uv).a * material.base_color.a * input.color.a
-        * tint_of(input.instance).a;
+    float alpha = sampled(material, 0, input.uv, frame.mip_bias).a * material.base_color.a
+        * input.color.a * tint_of(input.instance).a;
     if (alpha < material.cutoff) {
         discard;
     }
@@ -365,7 +367,8 @@ Seen seen(Visible input, uint triangle) {
     // Loaded whole, as `shadow_main` says why.
     Frame frame = loadAligned<8>(push.frame);
     Material material = frame.materials[push.params[input.instance].material];
-    float alpha = sampled(material, 0, input.uv).a * material.base_color.a * input.alpha
+    // Unbiased, because nothing cuts it again: a finer level's edges would alias more.
+    float alpha = sampled(material, 0, input.uv, 0.0).a * material.base_color.a * input.alpha
         * tint_of(input.instance).a;
     if (alpha < material.cutoff) {
         discard;

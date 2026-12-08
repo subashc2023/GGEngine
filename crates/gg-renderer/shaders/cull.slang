@@ -80,7 +80,7 @@ uint choose(Run run, View view, float4x4 transform, uint gathered) {
     if (!isinf(run.sphere.w)) {
         // Grown by the transform's most stretch.
         float radius = run.sphere.w * stretch(x, y, z);
-        inside = reaches(view, center, radius);
+        inside = radius >= view.least && reaches(view, center, radius);
         if (inside && view.keep == KEEP_UNHIDDEN) {
             hidden = hides(view, center, radius);
         }

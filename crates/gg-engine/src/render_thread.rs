@@ -58,6 +58,8 @@ pub(crate) struct Extracted {
     pub(crate) depth_of_field: Option<gg_renderer::DepthOfField>,
     pub(crate) motion_blur: Option<gg_renderer::MotionBlur>,
     pub(crate) lens: gg_renderer::Lens,
+    /// See [`RenderData::shadow_quality`].
+    pub(crate) shadow_quality: gg_renderer::ShadowQuality,
     /// The simulation's time in seconds as drawn.
     pub(crate) time: f32,
     pub(crate) viewport: Viewport,
@@ -176,6 +178,7 @@ impl Default for Extracted {
             depth_of_field: None,
             motion_blur: None,
             lens: gg_renderer::Lens::NONE,
+            shadow_quality: gg_renderer::ShadowQuality::default(),
             time: 0.0,
             viewport: Viewport {
                 origin: [0, 0],
@@ -336,6 +339,7 @@ impl Render for Renderer {
             atmosphere: frame.atmosphere,
             depth_of_field: frame.depth_of_field,
             motion_blur: frame.motion_blur,
+            shadow_quality: frame.shadow_quality,
             lens: frame.lens,
             viewport: frame.viewport,
             viewpoint: frame.viewpoint,

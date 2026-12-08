@@ -1,6 +1,6 @@
 //! Records the game's view's passes into a frame, a stage at a time, as they were planned.
 
-use gg_core::math::{Mat4, Vec3, Vec4};
+use gg_core::math::{Mat4, Vec3, Vec4, libm};
 use gg_core::{Error, Result};
 use gg_gpu::{Frame, ImageId, Pass};
 
@@ -14,8 +14,9 @@ use crate::mesh::{
 };
 use crate::particles::{Emitted, ParticleDraws};
 use crate::reflections::ReflectionData;
-use crate::shadow::{CASCADES, MAP_SIZE, OUTLINE, ShadowData};
+use crate::shadow::{CASCADES, OUTLINE, ShadowData};
 use crate::sky::{SkyData, Source};
+use crate::upscale;
 use crate::{
     Channel, DrawCounts, RenderData, ViewMode, ao, atmosphere, exposure, reflections, taa,
     view_mode,
@@ -176,6 +177,7 @@ impl Recorder<'_> {
             fog: FogData::default(),
             aerial: AerialData::default(),
             reflections: ReflectionData::default(),
+            mip_bias: 0.0,
         }
     }
 
@@ -205,6 +207,7 @@ impl Recorder<'_> {
                     size: viewing.size,
                     clamped: false,
                     casters: [Vec4::W; OUTLINE],
+                    least: 0.0,
                 };
                 let mut cascades = [seen; CASCADES];
                 let count = match &before.shadows {
@@ -212,9 +215,10 @@ impl Recorder<'_> {
                         for (i, cascade) in cascades.iter_mut().enumerate() {
                             *cascade = CullView {
                                 clip_from_world: shadows.cascades.clip_from_world(i),
-                                size: [MAP_SIZE; 2],
+                                size: shadows.cascades.map_size(),
                                 clamped: true,
                                 casters: shadows.cascades.casters(i),
+                                least: shadows.cascades.least(),
                             };
                         }
                         CASCADES
@@ -232,7 +236,10 @@ impl Recorder<'_> {
         } else {
             frame.upload(bytemuck::cast_slice(gpu_lights))?.address()
         };
-        let shared = self.frame_data(data, exposure, lights, gpu_lights.len() as u32);
+        let shared = FrameData {
+            mip_bias: libm::log2f(upscale::mip_scale(viewing.size, viewing.view_size)),
+            ..self.frame_data(data, exposure, lights, gpu_lights.len() as u32)
+        };
         // The part of the frame's data that the casters, the visibility buffer's draws and the
         // passes that find normals read: all except what only the view samples.
         let rays_shown = matches!(
@@ -247,20 +254,31 @@ impl Recorder<'_> {
                 .unwrap_or_default(),
             ..shared
         };
+        // The maps have their own pixels, whatever the view's are.
+        let unbiased = FrameData {
+            mip_bias: 0.0,
+            ..partial
+        };
+        let biased = partial.mip_bias != 0.0;
         let partial = frame.upload(bytemuck::bytes_of(&partial))?.address();
         // The casters, each cascade's from the light.
         if let Some(shadows) = &before.shadows {
+            let casting = if biased {
+                frame.upload(bytemuck::bytes_of(&unbiased))?.address()
+            } else {
+                partial
+            };
             for (i, &cascade) in shadows.passes.iter().enumerate() {
                 let mut pass =
                     (frame.render(cascade)).expect("the graph's own images are always there");
                 let clip = shadows.cascades.clip_from_world(i);
-                let map = [MAP_SIZE; 2];
+                let map = shadows.cascades.map_size();
                 let draws = data.draws;
                 // Each cascade's slot is 1 past its index.
                 let cascade = runs(before.cull.as_ref(), 1 + i);
                 let way = Way::Shadows;
                 (self.meshes).draw(
-                    &mut pass, clip, partial, map, draws, uploaded, cascade, way, None,
+                    &mut pass, clip, casting, map, draws, uploaded, cascade, way, None,
                 )?;
             }
         }
@@ -426,6 +444,7 @@ impl Recorder<'_> {
                 }
                 Ok::<_, Error>(())
             };
+        let mip_scale = upscale::mip_scale(viewing.size, viewing.view_size);
         let shades = drawn.shaded.as_ref().zip(cull);
         // With a visibility buffer, the passes run as ShadedPasses says. Otherwise, with ambient
         // occlusion or reflections, they run as EarlyPasses says. Otherwise only the view's first
@@ -461,6 +480,7 @@ impl Recorder<'_> {
                     let view = Normals {
                         clip_from_world: view_projection,
                         size,
+                        mip_scale,
                         visibility: shaded.visibility,
                         normals,
                         frame: partial,
@@ -477,6 +497,7 @@ impl Recorder<'_> {
                 clip_from_world: view_projection,
                 clear: data.clear_color,
                 size,
+                mip_scale,
                 visibility: shaded.visibility,
                 colors: drawn.hdr,
                 motion: drawn.motion,
@@ -597,6 +618,7 @@ impl Recorder<'_> {
             && frame_data.aerial == AerialData::default()
             && frame_data.reflections == ReflectionData::default()
             && frame_data.view_mode == 0
+            && frame_data.mip_bias == 0.0
         {
             shared
         } else {
@@ -606,6 +628,7 @@ impl Recorder<'_> {
                 aerial: AerialData::default(),
                 reflections: ReflectionData::default(),
                 view_mode: 0,
+                mip_bias: 0.0,
                 ..frame_data
             };
             pass.upload(bytemuck::bytes_of(&unoccluded))?.address()

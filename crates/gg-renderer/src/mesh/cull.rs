@@ -694,6 +694,9 @@ pub(crate) struct CullView {
     ///
     /// They are a cascade's [`casters`](crate::shadow::Cascades::casters). [`Vec4::W`] holds all.
     pub(crate) casters: [Vec4; OUTLINE],
+    /// The least radius in pixels of the bounding spheres it keeps, for a view without perspective.
+    /// 0 keeps all.
+    pub(crate) least: f32,
 }
 
 /// The buffer the game's view's drawn counts go in. Frames read it back.
@@ -802,7 +805,9 @@ struct GpuView {
     /// For the view's passes, where last frame's kept transforms go ([`previous_of`]).
     /// [`NO_PREVIOUS`] for a cascade.
     previous: u32,
-    unused: [u32; 3],
+    /// [`CullView::least`], in world units.
+    least: f32,
+    unused: [u32; 2],
 }
 
 /// A view's planes: `PLANES` in `shaders/culling.slang`.
@@ -841,7 +846,8 @@ impl GpuView {
                 Keep::All => NO_PREVIOUS,
                 Keep::Shown | Keep::Unhidden => previous_of(slot, plan.views),
             },
-            unused: [0; 3],
+            least: view.least / lod.pixels_per_unit,
+            unused: [0; 2],
         }
     }
 }

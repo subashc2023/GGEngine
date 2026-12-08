@@ -11,7 +11,7 @@ use gg_renderer::MIN_RENDER_SCALE;
 use crate::player_settings::{BRIGHTNESS, LOOK, PAPER_WHITE, PEAK, POINTER, TEXT};
 use crate::{
     AntialiasingChoice, ColorFilter, Context, GameSetting, GameSettingKind, Monitor,
-    PlayerSettings, WindowMode,
+    PlayerSettings, ShadowChoice, WindowMode,
 };
 
 /// The settings screen's pages.
@@ -79,7 +79,10 @@ impl Tab {
                 ("Frame rate", &[S::Vsync, S::MaxFps, S::ShowFps]),
             ],
             Self::Graphics => &[
-                ("Quality", &[S::Preset, S::RenderScale, S::Antialiasing]),
+                (
+                    "Quality",
+                    &[S::Preset, S::RenderScale, S::Antialiasing, S::Shadows],
+                ),
                 ("Light", &[S::AmbientOcclusion, S::Reflections, S::Bloom]),
                 ("Camera", &[S::DepthOfField, S::MotionBlur, S::LensEffects]),
             ],
@@ -150,6 +153,7 @@ pub(super) enum Setting {
     Preset,
     RenderScale,
     Antialiasing,
+    Shadows,
     AmbientOcclusion,
     Reflections,
     Bloom,
@@ -366,6 +370,7 @@ const PRESETS: [(&str, Preset); 4] = [
         Preset {
             render_scale: 0.65,
             antialiasing: AntialiasingChoice::Smaa,
+            shadows: ShadowChoice::Low,
             effects: [false, false, true, false, false, false],
         },
     ),
@@ -374,6 +379,7 @@ const PRESETS: [(&str, Preset); 4] = [
         Preset {
             render_scale: 0.8,
             antialiasing: AntialiasingChoice::Game,
+            shadows: ShadowChoice::High,
             effects: [true, false, true, true, false, true],
         },
     ),
@@ -382,6 +388,7 @@ const PRESETS: [(&str, Preset); 4] = [
         Preset {
             render_scale: 1.0,
             antialiasing: AntialiasingChoice::Game,
+            shadows: ShadowChoice::High,
             effects: [true, true, true, true, false, true],
         },
     ),
@@ -390,6 +397,7 @@ const PRESETS: [(&str, Preset); 4] = [
         Preset {
             render_scale: 1.0,
             antialiasing: AntialiasingChoice::Game,
+            shadows: ShadowChoice::High,
             effects: [true; 6],
         },
     ),
@@ -399,6 +407,7 @@ const PRESETS: [(&str, Preset); 4] = [
 pub(super) struct Preset {
     render_scale: f32,
     antialiasing: AntialiasingChoice,
+    shadows: ShadowChoice,
     /// Ambient occlusion, reflections, bloom, depth of field, motion blur and lens effects.
     effects: [bool; 6],
 }
@@ -408,6 +417,7 @@ impl Preset {
         Self {
             render_scale: settings.render_scale,
             antialiasing: settings.antialiasing,
+            shadows: settings.shadows,
             effects: [
                 settings.ambient_occlusion,
                 settings.reflections,
@@ -443,6 +453,7 @@ impl Preset {
     fn apply(self, settings: &mut PlayerSettings) {
         settings.render_scale = self.render_scale;
         settings.antialiasing = self.antialiasing;
+        settings.shadows = self.shadows;
         [
             settings.ambient_occlusion,
             settings.reflections,
@@ -459,6 +470,12 @@ const ANTIALIASING: [(AntialiasingChoice, &str); 4] = [
     (AntialiasingChoice::Off, "Off"),
     (AntialiasingChoice::Smaa, "SMAA"),
     (AntialiasingChoice::Temporal, "Temporal"),
+];
+
+const SHADOWS: [(ShadowChoice, &str); 3] = [
+    (ShadowChoice::Low, "Low"),
+    (ShadowChoice::High, "High"),
+    (ShadowChoice::VeryHigh, "Very high"),
 ];
 
 const FILTERS: [(ColorFilter, &str); 4] = [
@@ -485,6 +502,7 @@ impl Setting {
             Self::Preset => "preset",
             Self::RenderScale => "render_scale",
             Self::Antialiasing => "antialiasing",
+            Self::Shadows => "shadows",
             Self::AmbientOcclusion => "ambient_occlusion",
             Self::Reflections => "reflections",
             Self::Bloom => "bloom",
@@ -534,6 +552,7 @@ impl Setting {
             Self::Preset => "Quality preset",
             Self::RenderScale => "Render resolution",
             Self::Antialiasing => "Antialiasing",
+            Self::Shadows => "Shadows",
             Self::AmbientOcclusion => "Ambient occlusion",
             Self::Reflections => "Screen-space reflections",
             Self::Bloom => "Bloom",
@@ -606,6 +625,10 @@ impl Setting {
             Self::Antialiasing => {
                 "Smooths jagged edges. Temporal is smoothest. SMAA is sharper, without trails \
                  behind what moves. Automatic lets each scene choose."
+            }
+            Self::Shadows => {
+                "How sharp the sun's shadows are. Low leaves out those of small things far off. \
+                 Very high takes a quarter of a gigabyte of video memory."
             }
             Self::AmbientOcclusion => "Soft shade where surfaces meet, in corners and folds.",
             Self::Reflections => {
@@ -798,6 +821,11 @@ impl Setting {
                 let at = ANTIALIASING.iter().position(|&(choice, _)| choice == now);
                 place(at, ANTIALIASING.len())
             }
+            Self::Shadows => {
+                let now = settings.shadows;
+                let at = SHADOWS.iter().position(|&(choice, _)| choice == now);
+                place(at, SHADOWS.len())
+            }
             Self::SoftwarePointer => (usize::from(settings.software_pointer), 2),
             Self::ColorFilter => {
                 let now = settings.color_filter;
@@ -831,6 +859,7 @@ impl Setting {
             Self::MaxFps => settings.max_fps = RATES.get(at).copied().and_then(NonZeroU32::new),
             Self::Preset => PRESETS[at].1.apply(settings),
             Self::Antialiasing => settings.antialiasing = ANTIALIASING[at].0,
+            Self::Shadows => settings.shadows = SHADOWS[at].0,
             Self::SoftwarePointer => settings.software_pointer = at == 1,
             Self::ColorFilter => settings.color_filter = FILTERS[at].0,
             _ => {}
@@ -886,6 +915,7 @@ impl Setting {
                 Self::MaxFps => settings.max_fps = default.max_fps,
                 Self::Preset => Preset::of(&default).apply(settings),
                 Self::Antialiasing => settings.antialiasing = default.antialiasing,
+                Self::Shadows => settings.shadows = default.shadows,
                 Self::ColorFilter => settings.color_filter = default.color_filter,
                 _ => {}
             }
@@ -938,6 +968,7 @@ impl Setting {
             },
             Self::Preset => into.write_str(PRESETS.get(at).map_or("Custom", |(name, _)| name)),
             Self::Antialiasing => into.write_str(ANTIALIASING[at].1),
+            Self::Shadows => into.write_str(SHADOWS[at].1),
             Self::SoftwarePointer => into.write_str(["Hardware", "Software"][at.min(1)]),
             Self::ColorFilter => into.write_str(FILTERS[at].1),
             _ => Ok(()),
@@ -1133,7 +1164,7 @@ mod tests {
             setting.write(&settings, &windowed, &mut value);
             assert!(!value.is_empty(), "{setting:?} shows no value");
         }
-        assert_eq!(labels.len(), 38);
+        assert_eq!(labels.len(), 39);
         // Without a window there's none to change, nor HDR.
         let none = Screens::default();
         let hidden = all().filter(|setting| !setting.shows(&settings, &none));

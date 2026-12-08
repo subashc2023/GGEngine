@@ -570,4 +570,7 @@ pub(crate) struct FrameData {
     /// The game's view's reflections ([`ReflectionData`](crate::reflections::ReflectionData)). None
     /// except in the passes shading the view.
     pub(crate) reflections: crate::reflections::ReflectionData,
+    /// What textures' levels are biased by: the log2 of
+    /// [`mip_scale`](crate::upscale::mip_scale). 0 on the canvas.
+    pub(crate) mip_bias: f32,
 }

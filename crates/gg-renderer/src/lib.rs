@@ -132,6 +132,7 @@ pub use particles::{Births, Bursts, Emission, EmitterShape, MAX_PARTICLES, Parti
 pub use pick::{MAX_PICKS, Pick};
 pub use reflections::Reflections;
 pub use shader::{Compiled, Shader, ShaderSource, Shaders, compile_shader, files_slangc_named};
+pub use shadow::ShadowQuality;
 pub use sky::Sky;
 pub use sprite::{Sprite, SpriteSheet};
 pub use taa::Antialiasing;
