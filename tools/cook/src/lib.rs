@@ -35,7 +35,7 @@ pub struct Cooked {
     pub kind: Kind,
     /// Its asset ID, if it has one.
     pub id: Option<u64>,
-    /// Its size in the package.
+    /// Its size as a run reads it, which the package may hold compressed.
     pub bytes: usize,
 }
 
@@ -51,6 +51,8 @@ enum Take {
     Shader,
     /// As it is, once it reads as a UI.
     Ui,
+    /// As it is, once it reads as a theme.
+    Theme,
     /// A baked sheet's description, as the cells a run draws by.
     Sheet,
 }
@@ -69,6 +71,7 @@ impl Take {
             "ttf" | "otf" => Self::Font,
             "slang" => Self::Shader,
             "ui" => Self::Ui,
+            "theme" => Self::Theme,
             "sheet" => Self::Sheet,
             _ => return None,
         })
@@ -93,20 +96,25 @@ impl Take {
 ///
 /// Textures go to one level of BC7, or of BC6H for a Radiance HDR, like a layer's texture. Models
 /// are optimized and their images compressed, as `model` says. Fonts are baked into their fields.
-/// Shaders are compiled, except a file that doesn't compile alone and that another includes. A baked
-/// sheet's description, `.sheet`, goes as the cells a run draws by. The rest go as they are. Each texture, model, font, prefab and UI keeps the ID its ID file holds.
+/// Shaders are compiled, except a file that doesn't compile alone and that another includes. A
+/// baked sheet's description, `.sheet`, goes as the cells a run draws by. The rest go as they are.
+/// Each texture, model, font, prefab and UI keeps the ID its ID file holds.
 ///
-/// Fails, writing nothing, when reading the manifest fails or adding a texture, model, font, UI or
-/// shader fails. Also fails with:
+/// Each UI is checked with the files it uses and the theme that the manifest names, as a run starts
+/// with it, and each theme by itself.
+///
+/// Fails, writing nothing, when reading the manifest fails or adding a texture, model, font, UI,
+/// theme or shader fails. Also fails with:
 ///
 /// - `cook.unread` for a folder or file it can't read;
 /// - `asset.bad_meta` or `asset.meta_case` for an ID file that doesn't read, as gg-api's scan finds
 ///   it, and `asset.duplicate_id` for an ID two assets' ID files hold;
-/// - `asset.no_font` or `asset.no_texture` for a font or texture a UI names that a run from the
-///   package wouldn't find there;
+/// - `asset.no_font`, `asset.no_texture` or `asset.no_sound` for a font, texture or sound that a UI
+///   or a theme names and a run from the package wouldn't find there;
 /// - `cook.uncompressed` for a texture that doesn't compress;
 /// - `asset.bad_sheet` for a sheet's description that doesn't read;
-/// - `cook.no_start` if the start scene isn't among what it holds, as in a folder the scan skips;
+/// - `cook.no_start` if the start scene isn't among what it holds, as in a folder the scan skips,
+///   and `cook.no_theme` if the theme the manifest names isn't;
 /// - `package.unwritten` if the package can't be written.
 pub fn cook(dir: &Path, out: &Path) -> Result<Cook> {
     let project = Project::read(dir).map_err(|failure| {
@@ -150,7 +158,8 @@ pub fn cook(dir: &Path, out: &Path) -> Result<Cook> {
             &project.assets,
             Some(&project.start),
             project.relay.as_deref(),
-        ),
+        )
+        .theme(project.theme.as_deref()),
         cooked: BTreeMap::new(),
     };
     // An image only models name is left out before anything is made, so it's never compressed.
@@ -165,8 +174,10 @@ pub fn cook(dir: &Path, out: &Path) -> Result<Cook> {
     // Files are made on the job system's threads, then added as a cook of one file at a time would
     // add them. Shaders go last, and each kind goes in the scan's order, so the cook fails where
     // that cook would fail first.
+    let theme = project.theme.as_deref();
     let made = cook::in_order(taken, &|(found, take)| {
-        (found, make(found, take, exact.contains(&found.path)))
+        let exact = exact.contains(&found.path);
+        (found, make(found, take, exact, &root, theme))
     });
     let mut shaders = Vec::new();
     let mut uis = Vec::new();
@@ -216,6 +227,13 @@ pub fn cook(dir: &Path, out: &Path) -> Result<Cook> {
             root.display()
         );
         return Err(Error::new("cook.no_start", message));
+    }
+    if let Some(theme) = theme.filter(|&theme| !package.cooked.contains_key(theme)) {
+        let message = format!(
+            "the UIs' theme, {theme}, isn't under the asset root, {}, where the cook looks",
+            root.display()
+        );
+        return Err(Error::new("cook.no_theme", message));
     }
     package.writer.write(out)?;
     let cooked = package.cooked.into_values().collect();
@@ -288,14 +306,17 @@ impl Named {
     }
 }
 
-/// Whether a file at `path` is text that may name assets: a scene, prefab, UI, script or other
-/// `.ron` file.
+/// Whether a file at `path` is text that may name assets: a scene, prefab, UI, theme, script or
+/// other `.ron` file.
 fn names_assets(path: &str) -> bool {
     let extension = Path::new(path)
         .extension()
         .and_then(|extension| extension.to_str());
     let extension = extension.map(str::to_ascii_lowercase);
-    matches!(extension.as_deref(), Some("ron" | "prefab" | "ui" | "luau"))
+    matches!(
+        extension.as_deref(),
+        Some("ron" | "prefab" | "ui" | "theme" | "luau")
+    )
 }
 
 /// `file`'s path from `root`, with `/` between its parts, and `.` and `..` resolved as written.
@@ -321,8 +342,9 @@ enum Made {
     Shader(Result<(Vec<u8>, Vec<PathBuf>)>),
 }
 
-/// What [`cook()`] makes of `found`, taken as `take`, a texture kept `exact` if its ID file says so.
-fn make(found: &Found, take: Take, exact: bool) -> Made {
+/// What [`cook()`] makes of `found`, under asset root `root`, taken as `take`. A texture is kept
+/// `exact` if its ID file says so, and a UI is checked with `theme`, the project's.
+fn make(found: &Found, take: Take, exact: bool, root: &Path, theme: Option<&str>) -> Made {
     let Found { path, file } = found;
     match take {
         Take::File => Made::Entry(Kind::File, read(file)),
@@ -348,7 +370,8 @@ fn make(found: &Found, take: Take, exact: bool) -> Made {
         Take::Model => Made::Entry(Kind::Model, model(path, file)),
         Take::Font => Made::Entry(Kind::Font, cook::bake_font(path, file)),
         Take::Shader => Made::Shader(cook::compile_shader(path, file)),
-        Take::Ui => Made::Ui(cook::read_ui(path, file)),
+        Take::Ui => Made::Ui(cook::read_ui(path, root, theme)),
+        Take::Theme => Made::Ui(cook::read_theme(path, root)),
         Take::Sheet => Made::Entry(Kind::Sheet, sheet(path, file)),
     }
 }
@@ -373,12 +396,13 @@ fn sheet(path: &str, file: &Path) -> Result<Vec<u8>> {
     Ok(cells.cooked())
 }
 
-/// Finds the font or texture, as `kind` says, that UI `ui` names `name`.
+/// Finds the font, texture or sound, as `kind` says, that UI or theme `ui` names `name`.
 ///
 /// It looks in `package` as a run from the package would. A name is an ID, which `ids` maps paths
 /// to, or a path from `root`. A model's image is named by its model and index.
 ///
-/// Fails with `asset.no_font` or `asset.no_texture`, as the run's add of the UI would, for:
+/// Fails with `asset.no_font`, `asset.no_texture` or `asset.no_sound`, as the run's add of the UI
+/// would warn, for:
 ///
 /// - an ID no asset has;
 /// - an absolute path or one outside the root;
@@ -395,6 +419,7 @@ fn find(
     let (code, what, held) = match kind {
         UiAsset::Font => ("asset.no_font", "font", Kind::Font),
         UiAsset::Texture => ("asset.no_texture", "texture", Kind::Texture),
+        UiAsset::Sound => ("asset.no_sound", "sound", Kind::File),
     };
     let refused = |why: String| {
         let message = format!("UI {ui} names the {what} `{name}`, which a run can't load: {why}");
@@ -596,8 +621,11 @@ mod tests {
     const SCENE: &str = "(\n    entities: {},\n)\n";
 
     /// A UI of a button, and of the stone texture by its ID and by its path.
-    const MENU: &str = "(nodes: [Button(name: \"play\"), Image(texture: \"5f3c9a1e07b2d846\"), \
-                        Panel(texture: \"textures/./stone.png\")])";
+    const MENU: &str = r#"
+button play "Play"
+image { source: "5f3c9a1e07b2d846" }
+stack { fill: image "textures/./stone.png" slice 0.3 24 }
+"#;
 
     /// A module that a shader includes, which doesn't compile alone.
     const COMMON: &str = "float4 red() { return float4(1.0, 0.0, 0.0, 1.0); }\n";
@@ -798,9 +826,13 @@ Targets fragment_main(Varyings input) {
                 file: fixture.0.join(&path),
                 path: path.clone(),
             };
-            let Made::Entry(Kind::Texture, Ok(ktx2)) =
-                make(&found, Take::Texture, kept.contains(&path))
-            else {
+            let Made::Entry(Kind::Texture, Ok(ktx2)) = make(
+                &found,
+                Take::Texture,
+                kept.contains(&path),
+                &fixture.0,
+                None,
+            ) else {
                 panic!("{path} cooks as a texture");
             };
             let image = gg_engine::cook::decode_ktx2(&ktx2).expect("reads");
@@ -841,9 +873,13 @@ Targets fragment_main(Varyings input) {
             file: fixture.0.join(path),
             path: path.to_owned(),
         };
-        let Made::Entry(Kind::Sheet, Ok(cooked)) =
-            make(&found("art/cliffs.sheet"), Take::Sheet, false)
-        else {
+        let Made::Entry(Kind::Sheet, Ok(cooked)) = make(
+            &found("art/cliffs.sheet"),
+            Take::Sheet,
+            false,
+            &fixture.0,
+            None,
+        ) else {
             panic!("the sheet cooks");
         };
         let expected = cook::SheetCells::from_parts(
@@ -854,9 +890,13 @@ Targets fragment_main(Varyings input) {
             &sheet.maps,
         );
         assert_eq!(cooked, expected.cooked());
-        let Made::Entry(Kind::Sheet, Err(error)) =
-            make(&found("art/bad.sheet"), Take::Sheet, false)
-        else {
+        let Made::Entry(Kind::Sheet, Err(error)) = make(
+            &found("art/bad.sheet"),
+            Take::Sheet,
+            false,
+            &fixture.0,
+            None,
+        ) else {
             panic!("the bad sheet fails");
         };
         assert_eq!(error.code(), "asset.bad_sheet");
@@ -909,20 +949,14 @@ Targets fragment_main(Varyings input) {
             ("alone", &[], false),
             (
                 "by_model",
-                &[(
-                    "ui/hud.ui",
-                    "(nodes: [Image(texture: \"models/fox/Fox.gltf#0\")])",
-                )],
+                &[("ui/hud.ui", "image { source: \"models/fox/Fox.gltf#0\" }")],
                 false,
             ),
             ("scene_id", &[("scenes/main.ron", &sprite)], true),
             ("prefab_path", &[("prefabs/fox.prefab", &prefab)], true),
             (
                 "ui_path",
-                &[(
-                    "ui/hud.ui",
-                    "(nodes: [Image(texture: \"models/fox/Texture.png\")])",
-                )],
+                &[("ui/hud.ui", "image { source: models/fox/Texture.png }")],
                 true,
             ),
             (
@@ -1156,39 +1190,103 @@ Targets fragment_main(Varyings input) {
         );
         refused("undecoded", &[("a.png", "not a PNG")], "engine.bad_texture");
         refused("unread_model", &[("a.gltf", "{}")], "engine.bad_model");
-        let button = "(nodes: [Button(text: \"PLAY\")])";
-        refused("unnamed", &[("menu.ui", button)], "ui.unnamed_button");
+        refused("unnamed", &[("menu.ui", "button \"Play\"")], "ui.bad_name");
+        refused("old_ui", &[("menu.ui", "(nodes: [])")], "ui.old_format");
         // A UI naming what a run from the package couldn't load: a texture it doesn't hold, one
         // outside the root, a scene for a texture, and a font by an ID no asset has.
         for (name, ui, code) in [
             (
                 "no_texture",
-                "Image(texture: \"ui/none.png\")",
+                "image { source: \"ui/none.png\" }",
                 "asset.no_texture",
             ),
             (
                 "outside",
-                "Image(texture: \"../stone.png\")",
+                "image { source: \"../stone.png\" }",
                 "asset.no_texture",
             ),
             (
                 "not_texture",
-                "Image(texture: \"scenes/main.ron\")",
+                "image { source: \"scenes/main.ron\" }",
                 "asset.no_texture",
             ),
             (
                 "no_font",
-                "Text(font: \"0123456789abcdef\")",
+                "text \"A\" { text.font: \"0123456789abcdef\" }",
                 "asset.no_font",
             ),
         ] {
-            let ui = format!("(nodes: [{ui}])");
-            refused(name, &[("menu.ui", &ui)], code);
+            refused(name, &[("menu.ui", ui)], code);
         }
         // A start scene where the scan doesn't look, as in `tests` at the root.
         let project = PROJECT.replace("\"scenes", "\"tests");
         let files = [("project.ron", &*project), ("tests/main.ron", SCENE)];
         refused("nostart", &files, "cook.no_start");
+    }
+
+    /// A package holds the theme that the manifest names, and its UIs may read its tokens. A theme
+    /// with a fault is refused, and so is one that isn't there, a UI the theme doesn't go with, and
+    /// a font, texture or sound that isn't there, wherever it's named.
+    #[test]
+    fn a_package_holds_its_project_s_theme() {
+        let project = PROJECT.replace(")\n", "    theme: Some(\"ui/night.theme\"),\n)\n");
+        let (theme, hud) = (
+            "color.warm: #ff0000",
+            "text \"HOT\" { text.color: $color.warm }",
+        );
+        let files = [
+            ("project.ron", &*project),
+            ("scenes/main.ron", SCENE),
+            ("ui/night.theme", theme),
+            ("ui/hud.ui", hud),
+        ];
+        let fixture = Fixture::new("themed", &files);
+        let out = fixture.0.join("target/game.ggpk");
+        let cooked = cook(&fixture.0, &out).unwrap_or_else(|error| panic!("{error:#}"));
+        let held: Vec<&str> = (cooked.cooked.iter()).map(|cooked| &*cooked.path).collect();
+        assert_eq!(held, ["scenes/main.ron", "ui/hud.ui", "ui/night.theme"]);
+        for (name, theme, code) in [
+            ("bad_theme", "color.warm: $color.gone", "ui.no_token"),
+            ("other_theme", "color.hot: #ff0000", "ui.no_token"),
+            (
+                "no_sound",
+                "color.warm: #ff0000\nsound.move: ui/gone.sound",
+                "asset.no_sound",
+            ),
+        ] {
+            let files = [
+                ("project.ron", &*project),
+                ("ui/night.theme", theme),
+                ("ui/hud.ui", hud),
+            ];
+            refused(name, &files, code);
+        }
+        let files = [("project.ron", &*project)];
+        refused("no_theme", &files, "cook.no_theme");
+        for (name, ui, code) in [
+            (
+                "no_image",
+                "image { source: ui/gone.png }",
+                "asset.no_texture",
+            ),
+            (
+                "no_fill",
+                "stack { fill: image ui/gone.png slice 0.3 8 }",
+                "asset.no_texture",
+            ),
+            (
+                "no_data",
+                "data { icon: image ui/gone.png }",
+                "asset.no_texture",
+            ),
+            (
+                "no_font",
+                "text \"A\" { text.font: ui/gone.ttf }",
+                "asset.no_font",
+            ),
+        ] {
+            refused(name, &[("ui/hud.ui", ui)], code);
+        }
     }
 
     /// A model a run refuses is refused as a run refuses it, naming its mesh, and no package is

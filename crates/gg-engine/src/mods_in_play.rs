@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 use tracing::{info, warn};
 
 use crate::dirs;
+use crate::message_box;
 use crate::reflect::shown;
 
 /// The record's file: a RON list of mods' names.
@@ -223,21 +224,10 @@ pub(crate) enum Answer {
 /// It blocks until the player answers. It runs on the main thread before the window's event loop is
 /// made, as [`fatal`](crate::fatal)'s box does for a run that fails as early.
 pub(crate) fn ask(app: &str, names: &BTreeSet<String>) -> Answer {
-    // `zenity` gives a closed box as No where No is its last button, so there it has a Cancel.
-    let buttons = match cfg!(any(target_os = "windows", target_os = "macos")) {
-        true => rfd::MessageButtons::YesNo,
-        false => rfd::MessageButtons::YesNoCancel,
-    };
-    let answer = rfd::MessageDialog::new()
-        .set_level(rfd::MessageLevel::Warning)
-        .set_title(app)
-        .set_description(question(app, names))
-        .set_buttons(buttons)
-        .show();
-    match answer {
-        rfd::MessageDialogResult::Yes => Answer::Without,
-        rfd::MessageDialogResult::No => Answer::With,
-        _ => {
+    match message_box::ask(app, &question(app, names)) {
+        Some(true) => Answer::Without,
+        Some(false) => Answer::With,
+        None => {
             info!("Nobody said whether to start without the last run's mods, so this run does");
             Answer::None
         }
@@ -415,7 +405,8 @@ mod tests {
         );
     }
 
-    /// As many names as the record keeps, each as long as a mod's may be and all escapes, read back.
+    /// As many names as the record keeps, each as long as a mod's may be and all escapes, read
+    /// back.
     #[test]
     fn the_longest_record_reads() {
         let dir = Scratch::new("record-longest");

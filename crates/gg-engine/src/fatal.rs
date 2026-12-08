@@ -10,6 +10,7 @@ use std::time::Duration;
 use tracing::Level;
 
 use crate::args::{Args, Net};
+use crate::message_box;
 
 /// Whether a run that ends in an error shows it in a message box.
 ///
@@ -35,12 +36,7 @@ pub(crate) fn show(app: &str, log: Option<&Path>) {
     let Some(text) = message(app, error.as_ref(), log) else {
         return;
     };
-    rfd::MessageDialog::new()
-        .set_level(rfd::MessageLevel::Error)
-        .set_title(app)
-        .set_description(text)
-        .set_buttons(rfd::MessageButtons::Ok)
-        .show();
+    message_box::error(app, &text);
 }
 
 /// The code and message of `line`, an error event of the JSON log. `None` if it isn't one.

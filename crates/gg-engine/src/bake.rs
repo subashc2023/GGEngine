@@ -15,8 +15,8 @@ use gg_core::{Error, Result};
 use gg_renderer::Sprite;
 use gg_renderer::{
     Antialiasing, Channel, ColorGrading, DEFAULT_UPLOAD_BUDGET, Draws, Lens, Materials, Meshes,
-    Projection, RenderData, Renderer, Sampled, Scene, Settings, Shaders, Textures, Tonemapper, Ui,
-    Uploads, ViewMode, Viewpoint, Viewport,
+    Projection, RenderData, Renderer, Sampled, Scene, Settings, Shaders, Textures, Tonemapper,
+    Uploads, ViewMode, Viewpoint, Viewport, Vulkan,
 };
 
 use crate::gltf::Imported;
@@ -467,8 +467,6 @@ impl Baker {
     /// Starts a renderer for cells `cell` pixels square, as app `app_name`.
     pub(crate) fn new(app_name: &'static str, cell: u32) -> Result<Self> {
         let settings = Settings {
-            app_name,
-            validation: false,
             gpu: None,
             vsync: false,
             uploads: None,
@@ -477,14 +475,16 @@ impl Baker {
             visibility_buffer: true,
             half_size_occlusion: None,
             upload_budget: DEFAULT_UPLOAD_BUDGET,
+            shaders: &[],
             pipeline_cache: None,
             pipeline_cache_file: None,
             capture: None,
             most_skipped: None,
         };
         let side = cell.max(1) * SAMPLES;
+        let vulkan = Vulkan::load(app_name, false, false);
         Ok(Self {
-            renderer: Renderer::headless(&settings, side, side)?,
+            renderer: Renderer::headless(vulkan, &settings, side, side)?,
             drawing: Drawing::default(),
             #[cfg(feature = "dev")]
             cell,
@@ -1007,6 +1007,7 @@ impl Drawing {
         let data = RenderData {
             clear_color: [0.0, 0.0, 0.0, 1.0],
             tonemapper: Tonemapper::None,
+            display: Default::default(),
             antialiasing: Antialiasing::None,
             render_scale: 1.0,
             exposure: 1.0,
@@ -1024,6 +1025,7 @@ impl Drawing {
             depth_of_field: None,
             motion_blur: None,
             lens: Lens::NONE,
+            view_blur: 0.0,
             viewport: Viewport {
                 origin: [0, 0],
                 size,
@@ -1042,15 +1044,9 @@ impl Drawing {
             pixels: None,
             view_mode: Some(ViewMode::Shading(channel)),
         };
-        let mut delta = egui::TexturesDelta::default();
-        let ui = Ui {
-            primitives: &[],
-            textures: &mut delta,
-            pixels_per_point: 1.0,
-        };
         // A headless renderer renders every frame but one that GPU memory has no room for, which
         // would leave the last frame's image to read back.
-        if !renderer.render(data, ui, &mut [])? {
+        if !renderer.render(data)? {
             let message = "GPU memory has no room for a frame of the bake";
             return Err(Error::new("gpu.out_of_memory", message));
         }

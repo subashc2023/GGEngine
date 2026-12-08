@@ -51,7 +51,7 @@ pub struct Primitive {
     ///
     /// Its vertices are packed. A run from a package reads it instead of the vertices and indices
     /// above, which are then empty. None as read from glTF. A run packs it when it adds the
-    /// primitive.
+    /// primitive, or on the thread that read it.
     pub mesh: Option<ModelMesh>,
     pub(crate) material: Material,
 }

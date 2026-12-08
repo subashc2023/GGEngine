@@ -12,42 +12,59 @@
 //! The format, every number little-endian:
 //!
 //! ```text
-//! header   40 bytes: "GGPK", the version (7), the number of entries, the string table's length,
+//! header   48 bytes: "GGPK", the version (9), the number of entries, the string table's length,
 //!          then the asset root's path and the start scene's, each from the project's directory,
-//!          and the project's relay, as its manifest gives them, each its start and length in the
-//!          string table, the start's and the relay's 0 long for none
-//! entries  32 bytes each, in the order of their paths' bytes: an ID (0 for none), the offset and
-//!          length of its data, its path's start in the string table, its path's length (16 bits),
-//!          its kind and its codec (8 bits each, the codec 0, stored as it is)
+//!          the project's relay, and its UIs' theme's path from the asset root, as its manifest
+//!          gives them, each its start and length in the string table, all but the asset root's 0
+//!          long for none
+//! entries  40 bytes each, in the order of their paths' bytes: an ID (0 for none), the offset and
+//!          length of its data, its length once read, its path's start in the string table, its
+//!          path's length (16 bits), its kind and its codec (8 bits each)
 //! strings  the paths, UTF-8, `/` between their parts
 //! data     each entry's, at an offset that's a multiple of 16
 //! ```
 //!
+//! Codec 0 is data as it is, whose two lengths are one. Codec 1 is data compressed by zstd. The
+//! writer compresses an entry that gets an eighth smaller or more. Fonts, meshes and text do.
+//! Textures, music and models made mostly of textures don't. Each entry is compressed by itself, so
+//! a run reads one without the others.
+//!
 //! Offsets are from the file's start and point nowhere else, so the file could be mapped into
-//! memory and read in place. A run reads the file at those offsets instead. Mapping a file is
-//! unsafe where another process may change it, and an error reading a mapped page ends the process.
+//! memory. A run reads the file at those offsets instead. Mapping a file is unsafe where another
+//! process may change it, and an error reading a mapped page ends the process.
+//!
+//! A package can be a stranger's. So a run checks the table whole as it opens one, and an entry
+//! decompresses to the length the table gives or fails.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io;
+use std::io::{self, Read as _};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use gg_core::{Error, Result};
 
-use crate::dirs;
+use crate::{dirs, jobs};
 
 const MAGIC: &[u8; 4] = b"GGPK";
 /// The format's version.
 ///
 /// It changes whenever the format changes, or what an entry of some kind holds (a baked font's
-/// layout, a cooked model's). It is 7 since packages hold baked sheets' cooked descriptions.
-const VERSION: u32 = 7;
-const HEADER: usize = 40;
-const ENTRY: usize = 32;
+/// layout, a cooked model's). It is 9 since entries may be compressed and gg-msdf makes fonts'
+/// fields.
+const VERSION: u32 = 9;
+const HEADER: usize = 48;
+const ENTRY: usize = 40;
 /// Each entry's data starts at a multiple of this, so mapped data is aligned for any of the GPU's
 /// types.
 const ALIGN: u64 = 16;
+/// The zstd level of compressed entries: the highest short of the ultra levels, which take far more
+/// memory. Only the cooker waits for it.
+const LEVEL: i32 = 19;
+/// The most bytes a compressed entry may decompress to, so that a small package can't have a run
+/// take all its memory. A larger entry is stored as it is.
+const MOST_DECOMPRESSED: u64 = 1 << 30;
 
 /// What an entry holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,8 +133,12 @@ struct Entry {
     path: Box<str>,
     id: u64,
     offset: u64,
+    /// The length of its data in the file.
+    stored: u64,
+    /// Its length once read, which is `stored` unless it's compressed.
     len: u64,
     kind: Kind,
+    zstd: bool,
 }
 
 /// A game's package, opened: its table, read whole, and its file, with data read on request.
@@ -136,6 +157,8 @@ pub(crate) struct Package {
     start: Option<Box<str>>,
     /// `host:port`.
     relay: Option<Box<str>>,
+    /// The path of the UIs' theme from the asset root.
+    theme: Option<Box<str>>,
 }
 
 impl Package {
@@ -147,7 +170,8 @@ impl Package {
     /// - `package.bad`: the file isn't a package of this version, or its table doesn't hold
     ///   together. That covers an entry past the file's end, and a path that isn't UTF-8 or isn't
     ///   inside the asset root on every OS (like [`Writer::add`] refuses). It also covers paths out
-    ///   of order or twice, an ID twice, and a kind or codec this engine doesn't know.
+    ///   of order or twice, an ID twice, a kind or codec this engine doesn't know, and lengths its
+    ///   codec can't have.
     pub(crate) fn open(path: &Path) -> Result<Self> {
         let unreadable = |error: io::Error| {
             let message = format!("can't read the package {}", path.display());
@@ -185,12 +209,7 @@ impl Package {
         if HEADER as u64 + table_len > size {
             return Err(bad("its table runs past its end".to_owned()));
         }
-        let mut table = Vec::new();
-        table
-            .try_reserve_exact(table_len as usize)
-            .map_err(|error| unreadable(io::Error::other(error)))?;
-        table.resize(table_len as usize, 0);
-        read_at(&file, HEADER as u64, &mut table).map_err(unreadable)?;
+        let table = read_len(&file, HEADER as u64, table_len).map_err(unreadable)?;
         let (rows, strings) = table.split_at(count as usize * ENTRY);
         let string = |start: u32, len: u64| -> std::result::Result<Box<str>, String> {
             let start = start as usize;
@@ -206,6 +225,12 @@ impl Package {
         };
         let start = optional(24).map_err(bad)?;
         let relay = optional(32).map_err(bad)?;
+        let theme = optional(40).map_err(bad)?;
+        if theme.as_deref().is_some_and(|theme| !inside(theme)) {
+            return Err(bad(
+                "its theme isn't a path inside the asset root".to_owned()
+            ));
+        }
         if !(&*assets == "." || inside(&assets))
             || start.as_deref().is_some_and(|start| !inside(start))
         {
@@ -216,22 +241,38 @@ impl Package {
         }
         let mut entries: Vec<Entry> = Vec::new();
         let mut by_id = BTreeMap::new();
+        // Each entry keeps a copy of its path. Paths that shared bytes would come to far more than
+        // the table, and the writer makes none.
+        let mut unread = strings.len();
         for row in rows.as_chunks::<ENTRY>().0 {
             let id = u64_at(row, 0);
             let offset = u64_at(row, 8);
-            let len = u64_at(row, 16);
-            let path = string(u32_at(row, 24), u64::from(u16_at(row, 28))).map_err(bad)?;
+            let stored = u64_at(row, 16);
+            let len = u64_at(row, 24);
+            let path = string(u32_at(row, 32), u64::from(u16_at(row, 36))).map_err(bad)?;
+            unread = (unread.checked_sub(path.len()))
+                .ok_or_else(|| bad("its paths share their bytes".to_owned()))?;
             if !inside(&path) {
                 return Err(bad(format!("`{path}` isn't a path inside the asset root")));
             }
-            let kind = Kind::of(row[30])
+            let kind = Kind::of(row[38])
                 .ok_or_else(|| bad(format!("`{path}` is of a kind it doesn't know")))?;
-            if row[31] != 0 {
+            let (zstd, fits) = match row[39] {
+                0 => (false, len == stored),
+                1 => (true, len <= MOST_DECOMPRESSED),
+                _ => {
+                    return Err(bad(format!(
+                        "`{path}` is compressed in a way it doesn't know"
+                    )));
+                }
+            };
+            if !fits {
                 return Err(bad(format!(
-                    "`{path}` is compressed in a way it doesn't know"
+                    "`{path}` can't come to {len} bytes from {stored}"
                 )));
             }
-            if !offset.is_multiple_of(ALIGN) || offset.checked_add(len).is_none_or(|end| end > size)
+            if !offset.is_multiple_of(ALIGN)
+                || offset.checked_add(stored).is_none_or(|end| end > size)
             {
                 return Err(bad(format!("`{path}`'s data isn't within it, aligned")));
             }
@@ -245,8 +286,10 @@ impl Package {
                 path,
                 id,
                 offset,
+                stored,
                 len,
                 kind,
+                zstd,
             });
         }
         Ok(Self {
@@ -257,6 +300,7 @@ impl Package {
             assets,
             start,
             relay,
+            theme,
         })
     }
 
@@ -273,6 +317,16 @@ impl Package {
     /// The relay the game's own sessions meet through, as the manifest names it, if any.
     pub(crate) fn relay(&self) -> Option<&str> {
         self.relay.as_deref()
+    }
+
+    /// The path of the UIs' theme from the asset root, as the manifest gives it, if any.
+    pub(crate) fn theme(&self) -> Option<&str> {
+        self.theme.as_deref()
+    }
+
+    /// Whether it holds any model.
+    pub(crate) fn holds_models(&self) -> bool {
+        self.entries.iter().any(|entry| entry.kind == Kind::Model)
     }
 
     fn entry(&self, path: &str) -> Option<&Entry> {
@@ -298,7 +352,7 @@ impl Package {
     /// # Errors
     ///
     /// - `NotFound`: the package hasn't `path`.
-    /// - `InvalidData`: the entry is of another kind.
+    /// - `InvalidData`: the entry is of another kind, or doesn't decompress to its length.
     pub(crate) fn read(&self, path: &str, kind: Kind, most: u64) -> io::Result<Vec<u8>> {
         let Some(entry) = self.entry(path) else {
             let message = format!("the package {} hasn't `{path}`", self.path.display());
@@ -314,11 +368,29 @@ impl Package {
             return Err(io::Error::new(io::ErrorKind::InvalidData, message));
         }
         let len = entry.len.min(most);
-        let mut bytes = Vec::new();
-        // An error, not an abort, if there's no memory for it, like `dirs::read_file`.
-        bytes.try_reserve_exact(usize::try_from(len).map_err(io::Error::other)?)?;
-        bytes.resize(len as usize, 0);
-        read_at(&self.file, entry.offset, &mut bytes)?;
+        if !entry.zstd {
+            return read_len(&self.file, entry.offset, len);
+        }
+        let stored = read_len(&self.file, entry.offset, entry.stored)?;
+        let mut bytes = zeros(len)?;
+        let mut decompress = || {
+            let mut from = zstd::stream::read::Decoder::with_buffer(&stored[..])?;
+            // zstd fills a buffer of the whole entry's length in one pass.
+            from.read_exact(&mut bytes)?;
+            // Past the whole entry there's nothing more.
+            if len == entry.len && from.read(&mut [0])? != 0 {
+                return Err(io::Error::other("it goes on past them"));
+            }
+            Ok(())
+        };
+        decompress().map_err(|error: io::Error| {
+            let message = format!(
+                "`{path}` in the package {} doesn't decompress to its {} bytes: {error}",
+                self.path.display(),
+                entry.len
+            );
+            io::Error::new(io::ErrorKind::InvalidData, message)
+        })?;
         Ok(bytes)
     }
 
@@ -339,17 +411,7 @@ impl Package {
             Error::new("package.unreadable", message).with_source(error)
         };
         let len = self.file.metadata().map_err(unreadable)?.len();
-        let mut bytes = Vec::new();
-        // An error, not an abort, if there's no memory for it, like `read`.
-        let len = usize::try_from(len)
-            .map_err(io::Error::other)
-            .map_err(unreadable)?;
-        bytes
-            .try_reserve_exact(len)
-            .map_err(io::Error::from)
-            .map_err(unreadable)?;
-        bytes.resize(len, 0);
-        read_at(&self.file, 0, &mut bytes).map_err(unreadable)?;
+        let bytes = read_len(&self.file, 0, len).map_err(unreadable)?;
         Ok(crate::ecs::bytes_digest(&bytes))
     }
 }
@@ -509,6 +571,23 @@ fn lexical(path: &Path) -> Option<PathBuf> {
     Some(lexical)
 }
 
+/// `len` zeros to read into. An error, not an abort, if there's no memory for them, like
+/// [`dirs::read_file`].
+fn zeros(len: u64) -> io::Result<Vec<u8>> {
+    let len = usize::try_from(len).map_err(io::Error::other)?;
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(len)?;
+    bytes.resize(len, 0);
+    Ok(bytes)
+}
+
+/// Reads `len` bytes of `file` from `offset`.
+fn read_len(file: &File, offset: u64, len: u64) -> io::Result<Vec<u8>> {
+    let mut bytes = zeros(len)?;
+    read_at(file, offset, &mut bytes)?;
+    Ok(bytes)
+}
+
 /// Reads `buf.len()` bytes of `file` from `offset`, without moving a cursor another read shares.
 fn read_at(file: &File, offset: u64, buf: &mut [u8]) -> io::Result<()> {
     #[cfg(unix)]
@@ -545,12 +624,29 @@ fn u64_at(bytes: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(bytes[at..at + 8].try_into().expect("8 bytes"))
 }
 
+/// `data` compressed by zstd, if that makes it an eighth smaller or more.
+///
+/// A quick level tells first, so data compressed already, which can be most of a package, doesn't
+/// wait for the slow one.
+fn compressed(data: &[u8]) -> Option<Vec<u8>> {
+    if data.len() as u64 > MOST_DECOMPRESSED {
+        return None;
+    }
+    let at = |level| {
+        let compressed = zstd::bulk::compress(data, level).ok()?;
+        (compressed.len() <= data.len() / 8 * 7).then_some(compressed)
+    };
+    at(1)?;
+    at(LEVEL)
+}
+
 /// A package like `tools/cook` makes it: built entry by entry, written whole.
 #[derive(Debug, Default)]
 pub struct Writer {
     assets: String,
     start: Option<String>,
     relay: Option<String>,
+    theme: Option<String>,
     /// Each entry's ID (0 for none), kind and data, by path.
     entries: BTreeMap<String, (u64, Kind, Vec<u8>)>,
 }
@@ -565,8 +661,16 @@ impl Writer {
             assets: assets.to_owned(),
             start: start.map(str::to_owned),
             relay: relay.map(str::to_owned),
+            theme: None,
             entries: BTreeMap::new(),
         }
+    }
+
+    /// Names the UIs' theme, by its path from the asset root, if the project's manifest does.
+    #[must_use]
+    pub fn theme(mut self, theme: Option<&str>) -> Self {
+        self.theme = theme.map(str::to_owned);
+        self
     }
 
     /// Adds the entry of `kind` at `path` from the asset root, `/` between parts, holding `data`.
@@ -608,6 +712,7 @@ impl Writer {
     /// The package as its file holds it.
     ///
     /// Entries are in the order of their paths' bytes, so the same entries make the same bytes.
+    /// They compress on the job system's threads if the caller is one of them.
     ///
     /// # Errors
     ///
@@ -630,6 +735,7 @@ impl Writer {
         };
         let start = optional(&self.start)?;
         let relay = optional(&self.relay)?;
+        let theme = optional(&self.theme)?;
         let mut paths = Vec::with_capacity(self.entries.len());
         for path in self.entries.keys() {
             paths.push(string(path)?);
@@ -648,24 +754,34 @@ impl Writer {
             start.1,
             relay.0,
             relay.1,
+            theme.0,
+            theme.1,
         ] {
             bytes.extend_from_slice(&number.to_le_bytes());
         }
         let table_end = (HEADER + self.entries.len() * ENTRY + strings.len()) as u64;
         let mut offset = table_end.next_multiple_of(ALIGN);
-        for ((_, (id, kind, data)), (start, len)) in self.entries.iter().zip(&paths) {
+        let entries: Vec<_> = self.entries.values().collect();
+        let stored = jobs::in_order(entries, &|(_, _, data)| match compressed(data) {
+            Some(compressed) => (1, Cow::Owned(compressed)),
+            None => (0, Cow::Borrowed(&data[..])),
+        });
+        for (((id, kind, data), (codec, stored)), (start, len)) in
+            self.entries.values().zip(&stored).zip(&paths)
+        {
             bytes.extend_from_slice(&id.to_le_bytes());
             bytes.extend_from_slice(&offset.to_le_bytes());
+            bytes.extend_from_slice(&(stored.len() as u64).to_le_bytes());
             bytes.extend_from_slice(&(data.len() as u64).to_le_bytes());
             bytes.extend_from_slice(&start.to_le_bytes());
             bytes.extend_from_slice(&(*len as u16).to_le_bytes());
-            bytes.extend_from_slice(&[kind.byte(), 0]);
-            offset = (offset + data.len() as u64).next_multiple_of(ALIGN);
+            bytes.extend_from_slice(&[kind.byte(), *codec]);
+            offset = (offset + stored.len() as u64).next_multiple_of(ALIGN);
         }
         bytes.extend_from_slice(&strings);
-        for (_, _, data) in self.entries.values() {
+        for (_, stored) in &stored {
             bytes.resize(bytes.len().next_multiple_of(ALIGN as usize), 0);
-            bytes.extend_from_slice(data);
+            bytes.extend_from_slice(stored);
         }
         Ok(bytes)
     }
@@ -698,12 +814,12 @@ mod tests {
 
     /// What's written reads back.
     ///
-    /// That covers each entry by path and kind, its ID both ways, the asset root, the start scene
-    /// and the relay. The same entries, added in any order, make the same bytes.
+    /// That covers each entry by path and kind, its ID both ways, the asset root, the start scene,
+    /// the relay and the theme. The same entries, added in any order, make the same bytes.
     #[test]
     fn a_package_reads_back_what_was_written() {
-        let relay = Some("relay.example.com:7800");
-        let mut writer = Writer::new(".", Some("scenes/arena.ron"), relay);
+        let (relay, theme) = (Some("relay.example.com:7800"), Some("ui/night.theme"));
+        let mut writer = Writer::new(".", Some("scenes/arena.ron"), relay).theme(theme);
         let id = 0x5f3c_9a1e_07b2_d846;
         writer
             .add("textures/stone.png", Some(id), Kind::File, vec![1, 2, 3])
@@ -718,7 +834,7 @@ mod tests {
         let package = Package::open(&path).unwrap();
         assert_eq!(package.assets(), ".");
         assert_eq!(package.start(), Some("scenes/arena.ron"));
-        assert_eq!(package.relay(), relay);
+        assert_eq!((package.relay(), package.theme()), (relay, theme));
         let stone = package
             .read("textures/stone.png", Kind::File, u64::MAX)
             .unwrap();
@@ -743,7 +859,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(wrong.kind(), io::ErrorKind::InvalidData);
 
-        let mut reversed = Writer::new(".", Some("scenes/arena.ron"), relay);
+        let mut reversed = Writer::new(".", Some("scenes/arena.ron"), relay).theme(theme);
         reversed
             .add("scenes/arena.ron", None, Kind::File, b"()".to_vec())
             .unwrap();
@@ -784,8 +900,8 @@ mod tests {
     ///
     /// - A file that isn't a package.
     /// - A table that doesn't hold together.
-    /// - An asset root or start scene a manifest couldn't have.
-    /// - An entry's path outside the root.
+    /// - An asset root, start scene or theme a manifest couldn't have.
+    /// - An entry's path outside the root, or one that shares its bytes with another's.
     ///
     /// A file that isn't there is `package.unreadable`.
     #[test]
@@ -801,6 +917,7 @@ mod tests {
         let good = std::fs::read(&path).unwrap();
         let package = Package::open(&path).unwrap();
         assert_eq!((package.start(), package.relay()), (None, None));
+        assert_eq!(package.theme(), None);
         let mut cases: Vec<(&str, Vec<u8>)> = Vec::new();
         let mut magic = good.clone();
         magic[0] = b'X';
@@ -821,11 +938,19 @@ mod tests {
         past[HEADER + ENTRY + 8..HEADER + ENTRY + 16].copy_from_slice(&u64::MAX.to_le_bytes());
         cases.push(("past the end", past));
         let mut kind = good.clone();
-        kind[HEADER + 30] = 9;
+        kind[HEADER + 38] = 9;
         cases.push(("kind", kind));
         let mut codec = good.clone();
-        codec[HEADER + 31] = 1;
+        codec[HEADER + 39] = 2;
         cases.push(("codec", codec));
+        // The first entry's length once read: another than its data's, and compressed, too long.
+        let mut longer = good.clone();
+        longer[HEADER + 24] += 1;
+        cases.push(("longer than its data", longer));
+        let mut vast = good.clone();
+        vast[HEADER + 24..HEADER + 32].copy_from_slice(&(MOST_DECOMPRESSED + 1).to_le_bytes());
+        vast[HEADER + 39] = 1;
+        cases.push(("too long compressed", vast));
         // The first entry's path in the string table, made to go up a folder, through Windows'
         // separator, or to a drive. Each still sorts before the second entry's path.
         let at = (good.windows(5).position(|bytes| bytes == b"a.png")).unwrap();
@@ -834,25 +959,117 @@ mod tests {
             outside[at..at + 5].copy_from_slice(path);
             cases.push(("an entry outside the root", outside));
         }
+        // Paths `a`, `aa`, `aaa` and on, all from the same bytes. Copied, they'd come to gigabytes.
+        let count = 2_000_u32;
+        let mut shared = Vec::from(&good[..HEADER]);
+        shared[8..12].copy_from_slice(&count.to_le_bytes());
+        shared[12..16].copy_from_slice(&count.to_le_bytes());
+        shared[16..20].copy_from_slice(&0_u32.to_le_bytes());
+        shared[20..24].copy_from_slice(&1_u32.to_le_bytes());
+        for len in 1..=count as u16 {
+            let mut row = [0; ENTRY];
+            row[36..38].copy_from_slice(&len.to_le_bytes());
+            shared.extend(row);
+        }
+        shared.resize(shared.len() + count as usize, b'a');
+        cases.push(("paths that share their bytes", shared));
         for (case, bytes) in cases {
             std::fs::write(&path, bytes).unwrap();
             let error = Package::open(&path).unwrap_err();
             assert_eq!(error.code(), "package.bad", "{case}: {error:#}");
+            let shares = error.to_string().contains("share their bytes");
+            assert_eq!(shares, case == "paths that share their bytes", "{error:#}");
         }
-        // An asset root or a start scene outside the project's directory, which no manifest has.
+        // An asset root or a start scene outside the project's directory, or a theme outside the
+        // asset root, which no manifest has.
         let outside = [
-            ("..", None),
-            ("assets", Some("../main.ron")),
-            ("C:/assets", None),
+            ("..", None, None),
+            ("assets", Some("../main.ron"), None),
+            ("C:/assets", None, None),
+            ("assets", None, Some("../night.theme")),
         ];
-        for (assets, start) in outside {
-            let path = written(&Writer::new(assets, start, None), "outside");
+        for (assets, start, theme) in outside {
+            let path = written(&Writer::new(assets, start, None).theme(theme), "outside");
             let error = Package::open(&path).unwrap_err();
             assert_eq!(error.code(), "package.bad", "{assets}: {error:#}");
             let _ = std::fs::remove_dir_all(path.parent().unwrap());
         }
         let gone = Package::open(&path.with_file_name("gone.ggpk")).unwrap_err();
         assert_eq!(gone.code(), "package.unreadable");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// Text compresses and reads back, whole or its first bytes. What gets less than an eighth
+    /// smaller is stored as it is.
+    #[test]
+    fn an_entry_that_gets_smaller_is_compressed() {
+        let text = "(name: \"crate\", at: (1.0, 2.0))\n"
+            .repeat(3000)
+            .into_bytes();
+        let mut state = 1;
+        let noise: Vec<u8> = std::iter::repeat_with(|| {
+            state = gg_core::math::lowbias32(state);
+            state as u8
+        })
+        .take(9000)
+        .collect();
+        let mut writer = Writer::new(".", None, None);
+        let entries = [("a.ron", &text), ("b.ogg", &noise), ("c.ron", &Vec::new())];
+        for (path, data) in entries {
+            writer.add(path, None, Kind::File, data.clone()).unwrap();
+        }
+        let path = written(&writer, "compressed");
+        let package = Package::open(&path).unwrap();
+        let compressed: Vec<bool> = package.entries.iter().map(|entry| entry.zstd).collect();
+        assert_eq!(compressed, [true, false, false]);
+        assert!(package.entries[0].stored < 500, "{:?}", package.entries[0]);
+        for (path, data) in entries {
+            for most in [0, 1, 7000, data.len() as u64, u64::MAX] {
+                let read = package.read(path, Kind::File, most).unwrap();
+                assert!(
+                    read == data[..data.len().min(most as usize)],
+                    "{path} to {most}"
+                );
+            }
+        }
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// A compressed entry that comes to another length than the table's doesn't read. Nor does one
+    /// whose data is damaged, unless it comes to its length. Nothing panics.
+    #[test]
+    fn a_damaged_entry_comes_to_its_length_or_doesnt_read() {
+        let mut writer = Writer::new(".", None, None);
+        let text: Vec<u8> = (0..80)
+            .flat_map(|i| format!("entity {i}\n").into_bytes())
+            .collect();
+        writer.add("a.ron", None, Kind::File, text.clone()).unwrap();
+        let path = written(&writer, "damaged");
+        let good = std::fs::read(&path).unwrap();
+        let read = |bytes: &[u8]| {
+            std::fs::write(&path, bytes).unwrap();
+            (Package::open(&path).ok()).map(|package| package.read("a.ron", Kind::File, u64::MAX))
+        };
+        assert_eq!(read(&good).unwrap().unwrap(), text);
+        for len in [0, 1, text.len() - 1, text.len() + 1, 1 << 20] {
+            let mut other = good.clone();
+            other[HEADER + 24..HEADER + 32].copy_from_slice(&(len as u64).to_le_bytes());
+            let error = read(&other)
+                .expect("a whole table")
+                .expect_err("another length");
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{len}: {error}");
+            assert!(error.to_string().contains("a.ron"), "{error}");
+        }
+        for len in 0..good.len() {
+            assert!(read(&good[..len]).is_none(), "cut to {len} bytes");
+        }
+        for (at, flipped) in (0..good.len()).flat_map(|at| [1, 64, 255].map(|by| (at, by))) {
+            let mut damaged = good.clone();
+            damaged[at] ^= flipped;
+            if let Some(Ok(bytes)) = read(&damaged) {
+                assert_eq!(bytes.len(), text.len(), "byte {at} changed");
+            }
+        }
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

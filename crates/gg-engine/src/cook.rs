@@ -15,6 +15,7 @@ pub use gg_renderer::{
 };
 
 pub use crate::bake::{Bake, Baked, Frame, bake, png};
+use crate::game_ui;
 pub use crate::gltf::{Imported, Primitive};
 pub use crate::image::{Compressed, Format, Image, decode_ktx2};
 pub use crate::jobs::in_order;
@@ -27,52 +28,62 @@ pub use crate::sheet::SheetCells;
 ///
 /// Fails as `add_font` does.
 pub fn bake_font(name: &str, path: &Path) -> Result<Vec<u8>> {
-    Ok(crate::font::bake(name, path)?.bytes())
+    crate::font::cook(name, path)
 }
 
-/// What a UI's node names. A run loads it with the UI.
+/// What a UI file or a theme names, which a run loads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UiAsset {
     Font,
     Texture,
+    Sound,
 }
 
-/// UI `name`'s file at `path`, read and checked as [`Context::add_ui`](crate::Context::add_ui)
-/// reads it.
+/// The UI file at `path` from asset root `root`, read and checked as
+/// [`Context::add_ui`](crate::Context::add_ui) reads it, with the files it uses.
 ///
-/// That is the file as is, and each font and texture its nodes name, once each, as named. A name
-/// is an asset ID or a path from the asset root. A model's image is named by model name and index,
-/// like `5f3c9a1e07b2d846#0`. The cooker finds them in the package as a run would, so the package
-/// holds no UI a run refuses.
+/// `theme` is the project's theme, by its path from the root, whose tokens the file reads over the
+/// engine's. The package holds the file as is. The cooker finds what it names there as a run would,
+/// so the package holds no UI a run refuses or draws with something missing.
 ///
-/// Fails as `add_ui` does for a file that doesn't read or isn't a UI's.
-pub fn read_ui(name: &str, path: &Path) -> Result<ReadUi> {
-    let document = crate::game_ui::read(name, path, &Files::default())?;
-    let mut named: Vec<(UiAsset, String)> = Vec::new();
-    for node in &document.nodes {
-        let fonts = node.font.iter().map(|font| (UiAsset::Font, &font.name));
-        let textures = node.looks.iter().filter_map(|look| look.texture.as_ref());
-        let textures = textures.map(|texture| (UiAsset::Texture, &texture.name));
-        for (kind, asset) in fonts.chain(textures) {
-            if !named
-                .iter()
-                .any(|(was, at)| *was == kind && **at == **asset)
-            {
-                named.push((kind, asset.to_string()));
-            }
-        }
-    }
-    let bytes = std::fs::read(path).map_err(|error| {
-        let message = format!("can't read UI {name:?} from {}", path.display());
-        gg_core::Error::new("engine.bad_ui", message).with_source(error)
-    })?;
-    Ok(ReadUi { bytes, named })
+/// Fails as `add_ui` does, and as [`read_theme`] does for the theme.
+pub fn read_ui(path: &str, root: &Path, theme: Option<&str>) -> Result<ReadUi> {
+    Ok(game_ui::check(root, path, theme, false)?.into())
 }
 
-/// A UI's file as [`read_ui`] reads it: bytes and the names in its nodes.
+/// The theme at `path` from asset root `root`, read and checked as
+/// [`Context::set_ui_theme`](crate::Context::set_ui_theme) reads it, like [`read_ui`].
+///
+/// Fails as `set_ui_theme` does.
+pub fn read_theme(path: &str, root: &Path) -> Result<ReadUi> {
+    Ok(game_ui::check(root, path, None, true)?.into())
+}
+
+/// A UI's file or a theme as [`read_ui`] and [`read_theme`] read it: its bytes, and the fonts,
+/// textures and sounds that it names, or a file it uses or its theme does, once each.
+///
+/// A name is an asset ID or a path from the asset root. A model's image is named by model name and
+/// index, like `5f3c9a1e07b2d846#0`. The engine's own, such as `inter` or `gg:move`, are left out.
 pub struct ReadUi {
     pub bytes: Vec<u8>,
     pub named: Vec<(UiAsset, String)>,
+}
+
+impl From<game_ui::Checked> for ReadUi {
+    fn from(checked: game_ui::Checked) -> Self {
+        let named = checked.named.into_iter().map(|(kind, name)| {
+            let kind = match kind {
+                gg_ui::AssetKind::Font => UiAsset::Font,
+                gg_ui::AssetKind::Image => UiAsset::Texture,
+                gg_ui::AssetKind::Sound => UiAsset::Sound,
+            };
+            (kind, name)
+        });
+        Self {
+            bytes: checked.text.into_bytes(),
+            named: named.collect(),
+        }
+    }
 }
 
 /// Whether `name` is an asset's ID, 16 lowercase hex digits. It tells an ID from a path like a run.
@@ -155,7 +166,8 @@ pub fn pack(name: &str, primitive: &Primitive, levels: Vec<Lod>) -> Result<Model
     crate::model::pack(name, primitive, levels)
 }
 
-/// Image `image` of `model`'s RGBA8 then the rest of its mip chain, smallest last, as a run makes it.
+/// Image `image` of `model`'s RGBA8 then the rest of its mip chain, smallest last, as a run makes
+/// it.
 ///
 /// They're made as [`texels`] says. A metallic-roughness map's roughness is widened by its normal
 /// map's spread, where it has a normal map of a size that pairs.

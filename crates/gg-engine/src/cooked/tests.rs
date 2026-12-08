@@ -1,7 +1,7 @@
 use gg_core::math::DVec3;
 
 use super::*;
-use crate::image::tests::ktx2;
+use crate::image::{Compressed, tests::ktx2};
 use gg_renderer::ModelVertex;
 
 /// Builds a model of two parts and the KTX2 of its images.
@@ -10,8 +10,8 @@ use gg_renderer::ModelVertex;
 /// material. The material samples two images: colors and a normal map. Each image's KTX2 is a block
 /// 4 texels square, BC7 of sRGB and BC5.
 fn model() -> (Imported, Vec<Vec<u8>>) {
-    let colors = ktx2(ktx2::Format::BC7_SRGB_BLOCK, [4, 4], &[vec![7; 16]], true);
-    let normals = ktx2(ktx2::Format::BC5_UNORM_BLOCK, [4, 4], &[vec![9; 16]], true);
+    let colors = ktx2(Compressed::Bc7Srgb.vulkan(), [4, 4], &[vec![7; 16]], true);
+    let normals = ktx2(Compressed::Bc5.vulkan(), [4, 4], &[vec![9; 16]], true);
     let sampled = |image, wrap| {
         Some(Sampling {
             image,
@@ -176,7 +176,7 @@ fn a_cooked_model_reads_back_as_it_was_written() {
     let read = decode("m", Path::new("m.glb"), &bytes).expect("a cooked model");
     assert_eq!(read, imported);
     // Its normal map as BC7 of values: the cooker keeps a DDS image's blocks.
-    let bc7 = ktx2(ktx2::Format::BC7_UNORM_BLOCK, [4, 4], &[vec![9; 16]], true);
+    let bc7 = ktx2(Compressed::Bc7Unorm.vulkan(), [4, 4], &[vec![9; 16]], true);
     let mut kept = imported.clone();
     kept.images[1] = crate::image::read_ktx2(bc7.clone()).expect("a texture");
     let bytes = encode(&kept, &[images[0].clone(), bc7]);

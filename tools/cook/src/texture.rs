@@ -259,6 +259,7 @@ pub(crate) fn keep(
 #[cfg(test)]
 mod tests {
     use gg_engine::cook::{Format as ImageFormat, decode_ktx2};
+    use gg_engine::math::to_half;
 
     use super::*;
 
@@ -333,8 +334,6 @@ mod tests {
         }
     }
 
-    /// Colors of high dynamic range compress to BC6H a run reads back.
-    /// Each block decodes to its color within compression's loss, far past 1 and below it.
     /// A block of 4 by 4 texels of four colors, which BC7 moves, comes back exact.
     #[test]
     fn a_texture_kept_exact_reads_back_as_it_was() {
@@ -355,6 +354,34 @@ mod tests {
         assert_ne!(moved.pixels, pixels, "BC7 moves four colors in a block");
     }
 
+    /// A texture cut short, as a damaged download's may be, is refused. One with a byte changed is
+    /// refused, or reads to no more than before. Neither panics.
+    #[test]
+    fn a_damaged_texture_is_refused_or_reads_no_more() {
+        let pixels: Vec<u8> = (0..6 * 5 * 4).map(|at| at as u8).collect();
+        let (size, bc7) = ([6, 5], Compressed::Bc7Srgb);
+        let compressed = compress("t.png", size, &pixels, false, bc7).expect("compressed");
+        for ktx2 in [compressed, exact("t.png", size, &pixels).expect("written")] {
+            let whole = decode_ktx2(&ktx2).expect("reads");
+            for len in 0..ktx2.len() {
+                assert!(
+                    decode_ktx2(&ktx2[..len]).is_err(),
+                    "{len} of {} bytes",
+                    ktx2.len()
+                );
+            }
+            for (at, flipped) in (0..ktx2.len()).flat_map(|at| [1, 2, 64, 255].map(|by| (at, by))) {
+                let mut damaged = ktx2.clone();
+                damaged[at] ^= flipped;
+                if let Ok(image) = decode_ktx2(&damaged) {
+                    assert!(image.pixels.len() <= whole.pixels.len(), "byte {at}");
+                }
+            }
+        }
+    }
+
+    /// Colors of high dynamic range compress to BC6H a run reads back.
+    /// Each block decodes to its color within compression's loss, far past 1 and below it.
     #[test]
     fn colors_of_high_dynamic_range_compress_to_bc6h() {
         // 8x4 texels, a block of each color.
@@ -363,7 +390,7 @@ mod tests {
         let pixels: Vec<u8> = (0..32)
             .flat_map(|i| {
                 let [r, g, b] = texel(i);
-                [r, g, b, 1.0].map(|value: f32| half::f16::from_f32(value).to_ne_bytes())
+                [r, g, b, 1.0].map(|value: f32| to_half(value).to_ne_bytes())
             })
             .flatten()
             .collect();

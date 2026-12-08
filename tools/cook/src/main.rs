@@ -21,8 +21,9 @@ textures compressed to BC7, models' meshes optimized with levels of detail and t
 compressed, fonts baked into their fields, shaders compiled to SPIR-V, the rest as they are, and
 each asset's ID. It leaves out an image that only models name, unless the manifest's `textures`
 names it for code or mods that load it. Prints a line of JSON for each file the package holds,
-its path, kind, ID and size; one, `cook.model_images`, for the images it left out; then one for
-the package; and an error as a line of JSON on stderr.
+its path, kind, ID and size once read; one, `cook.model_images`, for the images it left out; then
+one for the package, whose own size is smaller, as it compresses what it can; and an error as a line
+of JSON on stderr.
 
 `bake` draws the glTF models on the GPU into sprite sheets, every cell framed alike: SHEETS.png of
 their colors, SHEETS.normal.png of their normals and SHEETS.surface.png of their occlusion,
@@ -75,9 +76,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let mut bytes = 0;
     for cooked in &cooked {
-        bytes += cooked.bytes;
         let kind = match cooked.kind {
             Kind::File => "file",
             Kind::Font => "font",
@@ -103,6 +102,7 @@ fn main() -> ExitCode {
             json!({"info": {"code": "cook.model_images", "message": message, "paths": left_out}});
         print(&info.to_string());
     }
+    let bytes = std::fs::metadata(&package).map_or(0, |file| file.len());
     let ms = start.elapsed().as_millis() as u64;
     let line = json!({"package": package, "files": cooked.len(), "bytes": bytes, "ms": ms});
     print(&line.to_string());
