@@ -1,0 +1,367 @@
+//! A [`TileFields`](super::TileFields)' values by chunk touched, and what its step keeps beside
+//! them: which chunks are awake, and what it last saw of the tiles.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use gg_core::{Error, Result};
+
+use crate::Entity;
+use crate::codes;
+use crate::reflect::{Digest, Reflect, Type, Types, Value};
+use crate::tile_gen::mix;
+use crate::tile_world::{AREA, ChunkKey, TileEdits};
+
+/// How many fields a chunk holds: temperature, then gas.
+pub(crate) const FIELDS: usize = 2;
+
+/// Bytes a chunk measures: its values, its place among the chunks and its digest.
+pub(crate) const CHUNK_BYTES: u64 = (FIELDS * AREA * 4) as u64 + 64;
+
+/// A chunk's values, as scenes and snapshot files write them.
+///
+/// Each field is runs over the chunk's 1,024 places, row by row: a count, then the value its places
+/// hold. A field that is 0 everywhere in the chunk holds no runs.
+#[derive(Clone, Debug, Default, PartialEq, Reflect)]
+pub struct FieldChunk {
+    /// The chunk's column of chunks: it holds the columns from 32 times it.
+    pub x: i32,
+    /// The chunk's row of chunks, down: it holds the rows from 32 times it.
+    pub y: i32,
+    /// Its tiles' heat past the ambient temperature's, in 256ths of a degree of open ground.
+    pub temperature: Vec<i32>,
+    /// Its tiles' gas, in 256ths.
+    pub gas: Vec<i32>,
+}
+
+/// A chunk's values: each field's, place by place, a place being its row in the chunk times 32,
+/// plus its column.
+#[derive(Clone)]
+pub(crate) struct Values {
+    pub(crate) fields: [[i32; AREA]; FIELDS],
+    /// Of its key and values ([`digest`]): 0 while every value is 0.
+    digest: u64,
+}
+
+impl Values {
+    const ZERO: Self = Self {
+        fields: [[0; AREA]; FIELDS],
+        digest: 0,
+    };
+}
+
+/// A chunk's key, ordered by row of chunks, then column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Ordered {
+    y: i32,
+    x: i32,
+}
+
+impl Ordered {
+    fn of([x, y]: ChunkKey) -> Self {
+        Self { y, x }
+    }
+
+    fn key(self) -> ChunkKey {
+        [self.x, self.y]
+    }
+}
+
+/// Orders chunk keys as [`FieldCells`] keeps them: by row of chunks, then column.
+pub(crate) fn order(key: &ChunkKey) -> (i32, i32) {
+    (key[1], key[0])
+}
+
+/// The digest of chunk `key`'s `fields`: 0 while each is 0, otherwise odd.
+fn digest(key: ChunkKey, fields: &[[i32; AREA]; FIELDS]) -> u64 {
+    if fields.iter().flatten().all(|&value| value == 0) {
+        return 0;
+    }
+    let [x, y] = key.map(|it| u64::from(it as u32));
+    let mut state = mix(0x243f_6a88_85a3_08d3 ^ mix(x << 32 | y));
+    for field in fields {
+        let folded = field.iter().fold(state, |state, &value| {
+            (state.rotate_left(5) ^ u64::from(value as u32)).wrapping_mul(0x517c_c1b7_2722_0a95)
+        });
+        state = mix(state ^ folded);
+    }
+    state | 1
+}
+
+/// What a step last saw of its tile world, which tells it what changed since.
+#[derive(Clone, Default)]
+pub(crate) struct Seen {
+    /// The tiles changed from the generator's.
+    pub(crate) edits: TileEdits,
+    /// What reads the tiles as matter: the legend, the doors, the generator, the matter and rules.
+    pub(crate) shape: u64,
+    /// What rooms are flooded from: every tile, the footprints and the decks.
+    pub(crate) rooms: u64,
+    /// The doors walkers passed, in order of rows, then columns.
+    pub(crate) doors: Vec<[i64; 2]>,
+}
+
+/// A [`TileFields`](super::TileFields)' values, by chunk touched.
+///
+/// - **Touched.** A chunk is here while one of its values isn't 0, or while it's awake. A chunk
+///   every value of which is 0 hashes, writes and measures as if it weren't. So two worlds of the
+///   same values hold the same chunks, as text and the hash see them.
+/// - **Text.** It reads and writes as a list of [`FieldChunk`]s, in order of their rows of chunks,
+///   then their columns.
+/// - **Hash.** Each chunk keeps a digest of its key and values, and the cells keep their sum. The
+///   world's hash reads the count of chunks held and the sum, so a step costs the chunks it changes.
+/// - **Copies.** Chunks are shared until changed, so a snapshot copies pointers. A change after a
+///   copy copies the list of chunks once, and each chunk changed.
+/// - **Kept beside them.** Which chunks the next step steps, and what the last step saw of the
+///   tiles. Neither is the simulation's: a chunk asleep would change nothing if stepped. So cells
+///   read from text, every chunk awake, step exactly as the cells they were written from.
+#[derive(Clone, Default)]
+pub struct FieldCells {
+    chunks: Arc<BTreeMap<Ordered, Arc<Values>>>,
+    /// The wrapping sum of the chunks' digests.
+    sum: u64,
+    /// The chunks holding a value other than 0.
+    held: usize,
+    /// The chunks the next step steps, held or not, in order of rows of chunks, then columns.
+    pub(crate) awake: Vec<ChunkKey>,
+    /// What the last step saw. `None` wakes every chunk, and the chunks beside them.
+    pub(crate) seen: Option<Seen>,
+}
+
+impl FieldCells {
+    /// How many chunks hold a value other than 0.
+    pub fn len(&self) -> usize {
+        self.held
+    }
+
+    /// Whether every value is 0.
+    pub fn is_empty(&self) -> bool {
+        self.held == 0
+    }
+
+    /// How many chunks the next step steps.
+    pub fn awake(&self) -> usize {
+        self.awake.len()
+    }
+
+    /// The value of field `field` at place `place` of chunk `key`: 0 where it's untouched.
+    pub(crate) fn value(&self, field: usize, key: ChunkKey, place: u16) -> i32 {
+        self.get(key)
+            .map_or(0, |values| values.fields[field][usize::from(place)])
+    }
+
+    /// Chunk `key`'s values, if it's held.
+    pub(crate) fn get(&self, key: ChunkKey) -> Option<&Values> {
+        self.chunks.get(&Ordered::of(key)).map(|values| &**values)
+    }
+
+    /// Whether chunk `key` is held.
+    pub(crate) fn has(&self, key: ChunkKey) -> bool {
+        self.chunks.contains_key(&Ordered::of(key))
+    }
+
+    /// Whether chunk `key` holds a value other than 0, as the world's measure counts it.
+    pub(crate) fn is_held(&self, key: ChunkKey) -> bool {
+        self.get(key).is_some_and(|values| values.digest != 0)
+    }
+
+    /// Each chunk held, in order of rows of chunks, then columns.
+    pub(crate) fn keys(&self) -> impl Iterator<Item = ChunkKey> + '_ {
+        self.chunks.keys().map(|key| key.key())
+    }
+
+    /// Changes chunk `key`'s fields by `change`, holding it if it isn't, and keeps its digest.
+    /// Returns what `change` returned.
+    pub(crate) fn change<R>(
+        &mut self,
+        key: ChunkKey,
+        change: impl FnOnce(&mut [[i32; AREA]; FIELDS]) -> R,
+    ) -> R {
+        let chunks = Arc::make_mut(&mut self.chunks);
+        let values = chunks
+            .entry(Ordered::of(key))
+            .or_insert_with(|| Arc::new(Values::ZERO));
+        let values = Arc::make_mut(values);
+        let changed = change(&mut values.fields);
+        let digest = digest(key, &values.fields);
+        if digest != values.digest {
+            self.sum = self.sum.wrapping_sub(values.digest).wrapping_add(digest);
+            self.held = self.held + usize::from(digest != 0) - usize::from(values.digest != 0);
+            values.digest = digest;
+        }
+        changed
+    }
+
+    /// Lets chunk `key` go if each of its values is 0: none is touched.
+    pub(crate) fn let_go_if_zero(&mut self, key: ChunkKey) {
+        if self.get(key).is_some_and(|values| values.digest == 0) {
+            Arc::make_mut(&mut self.chunks).remove(&Ordered::of(key));
+        }
+    }
+
+    /// Wakes chunk `key` for the next step, held or not.
+    pub(crate) fn wake(&mut self, key: ChunkKey) {
+        if let Err(at) = self.awake.binary_search_by_key(&order(&key), order) {
+            self.awake.insert(at, key);
+        }
+    }
+
+    /// The bytes its chunks hold on the heap, for [`World::memory`](crate::World::memory).
+    pub(crate) fn heap_bytes(&self) -> usize {
+        // A B-tree's node holds up to 11 entries; count each entry's share of one.
+        let entry = size_of::<(Ordered, Arc<Values>)>() + size_of::<Values>() + 32;
+        let seen = self
+            .seen
+            .as_ref()
+            .map_or(0, |seen| seen.doors.capacity() * 16);
+        self.chunks.len() * entry + self.awake.capacity() * 8 + seen
+    }
+
+    /// Its chunks as text writes them: those holding a value other than 0, as runs.
+    fn written(&self) -> Vec<FieldChunk> {
+        let runs = |values: &[i32; AREA]| {
+            let mut runs = Vec::new();
+            if values.iter().all(|&value| value == 0) {
+                return runs;
+            }
+            let mut at = 0;
+            while at < AREA {
+                let value = values[at];
+                let count = values[at..].iter().take_while(|&&it| it == value).count();
+                runs.extend([count as i32, value]);
+                at += count;
+            }
+            runs
+        };
+        let held = self.chunks.iter().filter(|(_, values)| values.digest != 0);
+        held.map(|(key, values)| FieldChunk {
+            x: key.x,
+            y: key.y,
+            temperature: runs(&values.fields[0]),
+            gas: runs(&values.fields[1]),
+        })
+        .collect()
+    }
+
+    /// The cells `written` holds, every chunk awake.
+    ///
+    /// Fails with `tile_fields.cells` for a chunk given twice, or a field's runs of an odd count,
+    /// a count below 1, or counts that don't add up to the chunk's 1,024 places.
+    pub(crate) fn read(written: &[FieldChunk]) -> Result<Self> {
+        let refused = |chunk: &FieldChunk, why: &str| {
+            let message = format!("chunk {}, {}'s fields {why}", chunk.x, chunk.y);
+            Error::new(codes::TILE_FIELDS_CELLS, message)
+        };
+        let mut cells = Self::default();
+        let mut chunks = BTreeMap::new();
+        for chunk in written {
+            let mut values = Values::ZERO;
+            for (runs, field) in [&chunk.temperature, &chunk.gas]
+                .into_iter()
+                .zip(&mut values.fields)
+            {
+                if runs.is_empty() {
+                    continue;
+                }
+                if !runs.len().is_multiple_of(2) {
+                    return Err(refused(chunk, "have a run without its value"));
+                }
+                let mut at = 0usize;
+                for &[count, value] in runs.as_chunks::<2>().0 {
+                    let count = usize::try_from(count).unwrap_or(0);
+                    if count == 0 || at + count > AREA {
+                        return Err(refused(chunk, "have a run below 1 or past the chunk"));
+                    }
+                    field[at..at + count].fill(value);
+                    at += count;
+                }
+                if at != AREA {
+                    return Err(refused(chunk, "have runs short of the chunk"));
+                }
+            }
+            let key = [chunk.x, chunk.y];
+            values.digest = digest(key, &values.fields);
+            if values.digest == 0 {
+                continue;
+            }
+            cells.sum = cells.sum.wrapping_add(values.digest);
+            cells.held += 1;
+            if chunks.insert(Ordered::of(key), Arc::new(values)).is_some() {
+                return Err(refused(chunk, "are given twice"));
+            }
+        }
+        cells.chunks = Arc::new(chunks);
+        Ok(cells)
+    }
+}
+
+/// Equal when their values are: what's kept beside them doesn't count.
+impl PartialEq for FieldCells {
+    fn eq(&self, other: &Self) -> bool {
+        if Arc::ptr_eq(&self.chunks, &other.chunks) {
+            return true;
+        }
+        if self.sum != other.sum || self.held != other.held {
+            return false;
+        }
+        held(self)
+            .zip(held(other))
+            .all(|((a, x), (b, y))| a == b && x.fields == y.fields)
+    }
+}
+
+/// The chunks of `cells` holding a value other than 0, in order.
+fn held(cells: &FieldCells) -> impl Iterator<Item = (Ordered, &Values)> + '_ {
+    let chunks = cells.chunks.iter();
+    chunks
+        .filter(|(_, values)| values.digest != 0)
+        .map(|(key, values)| (*key, &**values))
+}
+
+impl std::fmt::Debug for FieldCells {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "FieldCells({} chunks)", self.held)
+    }
+}
+
+/// Reflected as a list of [`FieldChunk`], set whole.
+impl Reflect for FieldCells {
+    fn describe(types: &mut Types) -> Result<Type> {
+        <Vec<FieldChunk>>::describe(types)
+    }
+
+    fn to_value(&self) -> Value {
+        self.written().to_value()
+    }
+
+    fn from_value(value: &Value) -> Result<Self> {
+        Self::read(&<Vec<FieldChunk>>::from_value(value)?)
+    }
+
+    fn with_value(&self, value: &Value) -> Result<Self> {
+        Self::from_value(value)
+    }
+
+    fn set_value(&mut self, value: &Value) -> Result<()> {
+        *self = Self::from_value(value)?;
+        Ok(())
+    }
+
+    fn part(&self, _: u32) -> Option<&dyn Reflect> {
+        None
+    }
+
+    fn part_mut(&mut self, _: u32) -> Option<&mut dyn Reflect> {
+        None
+    }
+
+    /// The count of chunks held, then the sum of their digests: a step costs the chunks it
+    /// changes. The world's measure counts each chunk held too.
+    fn digest(&self, to: &mut Digest<'_>) {
+        to.word(self.held as u64);
+        to.word(self.sum);
+        to.count((self.held as u64).saturating_mul(CHUNK_BYTES));
+    }
+
+    fn entities_mut(&mut self, _: &mut dyn FnMut(&mut Entity)) {}
+}

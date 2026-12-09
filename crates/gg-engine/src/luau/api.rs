@@ -23,8 +23,8 @@ use crate::grant::Capability;
 use crate::reflect::{Reflect, Value};
 use crate::{
     AnimationPlayer, CastShape, Curve, Ease, Hit3D, ParamValue, Place, Playback, Ray, Rumble,
-    Tween, TweenValue, World, WorldAnimation, WorldAudio, WorldColony, WorldNavigation,
-    WorldPhysics, WorldRumble,
+    Tween, TweenValue, World, WorldAnimation, WorldAudio, WorldColony, WorldFields,
+    WorldNavigation, WorldPhysics, WorldRumble,
 };
 
 /// The most bytes of a printed line. A longer line is cut, saying so.
@@ -546,6 +546,143 @@ pub(super) fn room_at(lua: &Lua, at: Vector) -> mlua::Result<(Option<String>, Op
             }
             _ => (None, None),
         })
+    })
+}
+
+/// The field `name` names, else `script.bad_argument` naming `call`, and `name` by its first
+/// bytes.
+fn field_named(call: &str, name: &str) -> mlua::Result<crate::FieldKind> {
+    crate::FieldKind::named(name).ok_or_else(|| {
+        let name = shown(name.as_bytes());
+        let message = format!("`{call}`'s field is \"temperature\" or \"gas\", not {name:?}");
+        fail(codes::SCRIPT_BAD_ARGUMENT, message)
+    })
+}
+
+/// `gg.field_at(name, at)`: field `name`, `"temperature"` or `"gas"`, at the tile holding `at`'s x
+/// and y, on the tile world with fields of lowest entity ID
+/// ([`World::tile_field`](crate::WorldFields::tile_field)): degrees, or gas. Nil where no tile
+/// world has fields.
+///
+/// Fails with `script.bad_argument` for another name.
+///
+/// It pays first for each tile world it looks among ([`tiles_placed`]), then for a temperature's
+/// legend and matter it reads and its generator's digest
+/// ([`fields_looked`](crate::fields::fields_looked)).
+pub(super) fn field_at(lua: &Lua, (name, at): (String, Vector)) -> mlua::Result<Option<f64>> {
+    let field = field_named("gg.field_at", &name)?;
+    shared(|shared| {
+        shared.needs(
+            || Capability::Read(Some("TileFields".to_owned())),
+            || "reading a field, which reads `TileFields`,".to_owned(),
+        )?;
+        needs_tile_worlds(shared, false, "reading a field")?;
+        let at = DVec2::new(f64::from(at.x()), f64::from(at.y()));
+        let world = shared.world.borrow();
+        tiles_placed(lua, &world, false, 1)?;
+        let Some((grid, tile)) = crate::fields_at(&world, at) else {
+            return Ok(None);
+        };
+        if field == crate::FieldKind::Temperature {
+            let (entries, digested) = crate::fields::fields_looked(&world, grid, 1);
+            let read = hooks::looked_up(entries).saturating_add(hooks::digested(digested));
+            super::charge(lua, read)?;
+        }
+        Ok(world.tile_field(grid, field, tile))
+    })
+}
+
+/// `gg.add_field(name, at, amount)`: adds `amount` to field `name` at the tile holding `at`'s x and
+/// y, on the tile world `gg.field_at` reads
+/// ([`World::add_tile_field`](crate::WorldFields::add_tile_field)): heat that warms open ground
+/// by `amount` degrees, or gas. Returns whether it changed the field.
+///
+/// Fails with `script.bad_argument` for another name. It pays first for each tile world it looks
+/// among, as it counts the bytes a chunk adds and as it adds ([`tiles_placed`]).
+pub(super) fn add_field(
+    lua: &Lua,
+    (name, at, amount): (String, Vector, f64),
+) -> mlua::Result<bool> {
+    let field = field_named("gg.add_field", &name)?;
+    shared(|shared| {
+        entities::ticking(shared, "adds to fields")?;
+        shared.needs(
+            || Capability::Write(Some("TileFields".to_owned())),
+            || "adding to a field, which changes `TileFields`,".to_owned(),
+        )?;
+        needs_tile_worlds(shared, false, "adding to a field")?;
+        let at = DVec2::new(f64::from(at.x()), f64::from(at.y()));
+        let mut world = shared.world.borrow_mut();
+        tiles_placed(lua, &world, false, 2)?;
+        let Some((grid, tile)) = crate::fields_at(&world, at) else {
+            return Ok(false);
+        };
+        // A value added where its chunk holds none adds the chunk.
+        room::adds(shared, &world, |world, _| {
+            crate::fields::add_tile_field_bytes(world, grid, tile)
+        })?;
+        Ok(world.add_tile_field(grid, field, tile, amount))
+    })
+}
+
+/// `gg.room_field(name, at)`: the mean of field `name` over the room of the tile holding `at`'s x
+/// and y, on the tile world `gg.field_at` reads, and how many tiles it holds
+/// ([`World::room_field`](crate::WorldFields::room_field)). Two nils for a wall, a door, outdoors,
+/// or a tile world without a path grid.
+///
+/// Fails with `script.bad_argument` for another name. It pays first for each tile world it looks
+/// among ([`tiles_placed`]), then for its flood and its tiles' reads as `gg.room_at` pays, and for
+/// the legend, matter and generator a temperature reads.
+pub(super) fn room_field(
+    lua: &Lua,
+    (name, at): (String, Vector),
+) -> mlua::Result<(Option<f64>, Option<u32>)> {
+    let field = field_named("gg.room_field", &name)?;
+    shared(|shared| {
+        for (component, what) in [
+            (
+                "TileFields",
+                "reading a room's field, which reads `TileFields`,",
+            ),
+            (
+                "PathGrid",
+                "reading a room's field, which reads a `PathGrid`,",
+            ),
+        ] {
+            shared.needs(
+                || Capability::Read(Some(component.to_owned())),
+                || what.to_owned(),
+            )?;
+        }
+        needs_tile_worlds(shared, false, "reading a room's field")?;
+        let at = DVec2::new(f64::from(at.x()), f64::from(at.y()));
+        let mut world = shared.world.borrow_mut();
+        tiles_placed(lua, &world, false, 1)?;
+        let Some((grid, tile)) = crate::fields_at(&world, at) else {
+            return Ok((None, None));
+        };
+        let Some(most) = world
+            .get::<crate::PathGrid>(grid)
+            .map(|grid| grid.room_most)
+        else {
+            return Ok((None, None));
+        };
+        let room = world.room_at(grid, tile);
+        let flooded = match room {
+            Some(crate::RoomAt::Room { tiles, .. }) => tiles,
+            Some(crate::RoomAt::Outdoors) => most,
+            _ => 1,
+        };
+        // Flooded, then each tile read.
+        super::charge(lua, hooks::flooded(u64::from(flooded).saturating_mul(2)))?;
+        if field == crate::FieldKind::Temperature {
+            let characters = 128 + u64::from(flooded);
+            let (entries, digested) = crate::fields::fields_looked(&world, grid, characters);
+            let read = hooks::looked_up(entries).saturating_add(hooks::digested(digested));
+            super::charge(lua, read)?;
+        }
+        let mean = world.room_field(grid, field, tile);
+        Ok(mean.map_or((None, None), |(mean, tiles)| (Some(mean), Some(tiles))))
     })
 }
 

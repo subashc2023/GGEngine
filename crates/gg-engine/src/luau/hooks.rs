@@ -543,8 +543,8 @@ const FIELD: Rate = Rate {
 
 /// Entities a call looks at among all those of their kind, each placed through its parents and
 /// the call's point taken into its space: the maps, tile worlds and grids of `gg.tile`,
-/// `gg.set_tile`, `gg.fits`, `gg.floor`, `gg.set_floor`, `gg.sand`, `gg.carve` and
-/// `gg.paint_sand` ([`placed`]). A budget of `gg.carve` among 1,000 empty maps lasted 1 to 1.1
+/// `gg.set_tile`, `gg.fits`, `gg.floor`, `gg.set_floor`, `gg.field_at`, `gg.add_field`,
+/// `gg.room_field`, `gg.sand`, `gg.carve` and `gg.paint_sand` ([`placed`]). A budget of `gg.carve` among 1,000 empty maps lasted 1 to 1.1
 /// times a loop's, of `gg.tile` 0.7 to 0.9, and of `gg.paint_sand` far from 1,000 grids 0.8 to 1.
 const PLACED: Rate = Rate {
     units: 1,
@@ -927,6 +927,9 @@ static CALLS: &[(&str, Pays)] = &[
     ("set_floor", Pays::Texts(&[2])),
     ("fits", Pays::Area(2, 3)),
     ("room_at", Pays::Nothing),
+    ("field_at", Pays::Texts(&[1])),
+    ("add_field", Pays::Texts(&[1])),
+    ("room_field", Pays::Texts(&[1])),
     ("sand", Pays::Nothing),
     ("paint_sand", Pays::Texts(&[3, 4])),
     (
@@ -1088,6 +1091,7 @@ static NUMBERS: &[(&str, &[c_int])] = &[
     ("cast_capsule", &[1, 2, 6]),
     ("carve", &[2]),
     ("fits", &[2, 3]),
+    ("add_field", &[3]),
     ("paint_sand", &[2]),
     ("play", &[3]),
     ("strike", &[2, 3, 4]),

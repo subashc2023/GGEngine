@@ -1057,7 +1057,8 @@ pub trait WorldColony: Sealed {
     /// isn't a path grid.
     ///
     /// A door is open while one passes. Open isn't the world's state: it follows from the walkers,
-    /// so every peer, replay and restored world finds it alike. Paths walk doors open or shut.
+    /// so every peer, replay and restored world finds it alike. Paths walk doors open or shut, and
+    /// [`TileFields`](crate::TileFields) pass heat and gas through an open one as open ground does.
     fn doors_passed(&self, grid: Entity, out: &mut Vec<[i64; 2]>);
 }
 
@@ -1130,6 +1131,59 @@ impl WorldColony for World {
         out.sort_unstable_by_key(|&[column, row]| (row, column));
         out.dedup();
     }
+}
+
+/// Fills the mask beside each chunk of `chunks` with which of its tiles of `grid`'s path grid are
+/// outdoors, as [`World::room_at`](WorldColony::room_at) says: a bit a tile, row by row from the
+/// least bit. Leaves every mask clear if `grid` isn't a path grid.
+///
+/// It asks a room of one tile of each region, so a chunk costs its regions' lookups once rooms
+/// are kept.
+pub(crate) fn outdoors(world: &mut World, grid: Entity, chunks: &mut [(ChunkKey, [u64; 16])]) {
+    for (_, mask) in chunks.iter_mut() {
+        *mask = [0; 16];
+    }
+    if world.get::<PathGrid>(grid).is_none() {
+        return;
+    }
+    added(world);
+    world.resource_scope(|world, colony: &mut Colony| {
+        let Some(at) = colony.state(world, grid) else {
+            return;
+        };
+        let most = world.get::<PathGrid>(grid).map_or(0, |grid| grid.room_most);
+        let state = &mut colony.grids[at];
+        let Some(source) = Source::of(world, grid, Some(state.width), state.footprints.clone())
+        else {
+            return;
+        };
+        let side = SIDE as usize;
+        // By region of a chunk: 0 not yet asked, 1 outdoors, 2 not.
+        let mut found = [0u8; crate::tile_world::AREA];
+        for (key, mask) in chunks.iter_mut() {
+            if source.outside(*key) {
+                continue;
+            }
+            let slot = state.regions.made(*key, &source);
+            let cells = *state.regions.chunk(slot).cells;
+            let [left, top] = chunk_corner(*key);
+            found.fill(0);
+            for (place, &local) in cells.iter().enumerate() {
+                if local == self::regions::NONE {
+                    continue;
+                }
+                let asked = &mut found[usize::from(local)];
+                if *asked == 0 {
+                    let tile = [left + (place % side) as i64, top + (place / side) as i64];
+                    let room = (state.rooms).room_at(&mut state.regions, &source, tile, most);
+                    *asked = if room == RoomAt::Outdoors { 1 } else { 2 };
+                }
+                if *asked == 1 {
+                    mask[place / 64] |= 1 << (place % 64);
+                }
+            }
+        }
+    });
 }
 
 /// A tile world's regions and rooms, kept apart from the world's [`Colony`]: drawing's, which

@@ -463,6 +463,9 @@ These calls need 2D or 3D physics to have stepped. They read the world as the la
 | `gg.set_floor(at, symbol?)` | boolean | Lays `symbol`, one character, as the floor at `at` on the tile world `gg.floor` reads, or takes the floor up for nil, and returns whether it changed. Drawing reads floors; collision and paths don't. Needs no step. |
 | `gg.fits(at, columns, rows)` | boolean | Whether a `Footprint` `columns` across and `rows` up fits from the tile at `at`, its front left, on the map or tile world `gg.tile` reads: every tile open, on the map, flat and on one level, and under no other footprint. False where there's no map or tile world. |
 | `gg.room_at(at)` | string, number or nil | The room of the tile at `at`, on the map or tile world `gg.tile` reads, as its `PathGrid` floods it (Rust's `World::room_at`): its name and how many tiles it holds. A room is open tiles that walls and doors enclose, at most the grid's `room_most`. Its name is alike for each of its tiles and on every peer; a change to its walls may change it. Two nils for a wall, a door, outdoors, or a map or tile world without a path grid. |
+| `gg.field_at(name, at)` | number or nil | Field `name`, `"temperature"` in degrees or `"gas"`, at the tile at `at`'s x and y on the `TileWorld` with `TileFields` of the lowest entity ID. Nil where no tile world has fields. Another name is `script.bad_argument`. Fields flow as Rust's `step_fields` steps them: `TileFields`' docs. |
+| `gg.add_field(name, at, amount)` | boolean | Adds `amount` to field `name` at the tile at `at` on the tile world `gg.field_at` reads: heat that warms open ground by `amount` degrees, or gas. Returns whether it changed. Gas stops at none. It wakes the tile's chunk, so the next step spreads it. Needs no step. |
+| `gg.room_field(name, at)` | number, number or nil | The mean of field `name` over the room of the tile at `at`, on the tile world `gg.field_at` reads, and how many tiles it holds: the room `gg.room_at` answers. Two nils for a wall, a door, outdoors, or a tile world without a path grid. |
 | `gg.sand(at)` | string or nil | The name of the material at `at`'s x and y on the `Sand` grid whose cells reach it: of several, the one of the lowest entity ID. Nil where no grid's cells reach. Reads the grid as it is now. |
 | `gg.paint_sand(at, radius, material, over?)` | integer | Pours, digs and builds: puts `material`, a name, in each cell of every `Sand` grid whose middle is within `radius` world units of `at`'s x and y, and returns how many cells changed. With `over`, only cells of that material change, so `"air"` pours without burying. A grid without materials of those names is left as it is, and `"air"` names its first material only if that is its name. The next step moves what it painted, and physics rebuilds only the colliders of the 64-cell chunks it changed. Needs no step. |
 | `gg.strike(at, radius, damage, knockback?, by?)` | integer | Hits each `Swarmer2D` whose circle touches the circle of `radius` round `at`'s x and y: takes `damage` from its health and pushes it away from `at` at `knockback` units a second. `by` is the attacker its events name. Returns how many it hit. A swarmer left without health dies at the step's end. A radius, damage or knockback that isn't a finite number of at least 0 is `script.bad_argument`. Needs no step. |
@@ -1106,7 +1109,7 @@ once its chunk has run.
     | a string given where a call reads a number, as `gg.fits`' sides, `gg.quat`'s angles, a cast's distance, and `math.random` and the `math` functions the engine gives in place of Luau's (`sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh`, `exp`, `log`, `log10`, `pow`) do: its bytes, which it converts once | an interrupt for 2 bytes |
     | each value `print` is given | 32 interrupts, and its string's bytes, a printed line's at most |
     | each tile of `gg.fits`' footprint, at most 64 a side | 2 interrupts |
-    | each tile of the room `gg.room_at` answers, or its grid's `room_most` for outdoors | 2 interrupts |
+    | each tile of the room `gg.room_at` answers, or its grid's `room_most` for outdoors; twice for `gg.room_field`, which reads each | 2 interrupts |
     | the names a table of handles' error lists or counts, for a key it lacks: its type's and fields'; and the world's types', for a name `gg.component` lacks | an interrupt for 8 bytes |
     | the error for a type the world lacks, of `gg.each`, `gg.has`, `gg.add`, `gg.remove` and `gg.spawn`: the world's types it lists, and every type's fields it looks among for one of that name | an interrupt for 3 fields, and for 8 bytes: of the types' names, 4 more a type, and of the name for each field whose name is as long |
     | each table of handles `gg.component` and `gg.declare` make | 384 interrupts, and 96 a handle, a field's, and its name's bytes as names |
@@ -1122,13 +1125,13 @@ once its chunk has run.
     | the bytes of names a sort by name may compare, at most every name's ⌈log2 n⌉ times for n names: `gg.find`'s sort of the named entities, and the sort of a type's fields a `removed` hook's table makes after a reload; and those a search may compare, the name sought once for each halving and once more | an interrupt for 64 bytes |
     | each step of `gg.find_path`'s search: a navmesh's column and cell looked at for an end, a polygon closed, a portal tried, a gate passed | 4 interrupts |
     | each swarmer `gg.nearest_swarmer` walks, and `gg.strike` three times; each `SwarmHit` a strike sends | an interrupt; 32 interrupts |
-    | each map, tile world and grid the tile and sand calls look among, for each walk of them: one walk for `gg.tile`, `gg.set_tile`, `gg.fits`, `gg.room_at`, `gg.floor` and `gg.sand`; two for `gg.set_floor`; three for `gg.paint_sand` and `gg.carve` | 6 interrupts |
+    | each map, tile world and grid the tile and sand calls look among, for each walk of them: one walk for `gg.tile`, `gg.set_tile`, `gg.fits`, `gg.room_at`, `gg.floor`, `gg.field_at`, `gg.room_field` and `gg.sand`; two for `gg.set_floor` and `gg.add_field`; three for `gg.paint_sand` and `gg.carve` | 6 interrupts |
     | the bytes of a map's row `gg.tile`, `gg.set_tile` and `gg.fits` step over to a tile's column, up to 4 a character: once for `gg.tile`, three times for `gg.set_tile`, and for each tile of `gg.fits`' footprint | an interrupt for 4 bytes |
     | past a row's end, the map's every row, twice, which `gg.set_tile` reads for the widest; and its bytes, twice | an interrupt a row; an interrupt for 64 bytes |
     | each child of the map or tile world `gg.fits` fits a footprint on, which it reads for a footprint that stands there, counted no further than its budget pays for | 6 interrupts |
     | `gg.carve`: each map's rows in reach; the bytes of those rows it steps over, from each row's start; the bytes it may move, a row's for each tile in reach; each tile world's tiles in reach | an interrupt; an interrupt for 4 bytes; for 64 bytes; 2 interrupts a tile |
-    | each entry of a legend or of a grid's materials a call reads: each legend `gg.carve` looks its tiles up in, a map's whose rows it reaches and every tile world's, once and 128 more, and whole for each tile it looks at; the legend `gg.fits` looks its footprint's tiles up in, once and 128 more, and whole for each tile of its footprint; each grid's materials `gg.paint_sand` looks its names up in, three times, and for each cell it changes, an entry for each 16 materials, which it looks at to wake the cells round it | an interrupt for 2 |
-    | each word of a `TerrainGen`'s digest, which a call on a tile world reads to find its generator's maker: each of its numbers, its lists' and strings' lengths, and each byte of its strings; the tile world's for `gg.tile`, `gg.set_tile` and `gg.fits`, and every tile world's for `gg.carve` | 2 interrupts |
+    | each entry of a legend or of a grid's materials a call reads: each legend `gg.carve` looks its tiles up in, a map's whose rows it reaches and every tile world's, once and 128 more, and whole for each tile it looks at; the legend `gg.fits` looks its footprint's tiles up in, once and 128 more, and whole for each tile of its footprint; the legend a temperature of `gg.field_at` or `gg.room_field` reads, once and 128 more, and each character of its fields' matter, plus one a matter, for the tile, or for 128 and each tile of the room; each grid's materials `gg.paint_sand` looks its names up in, three times, and for each cell it changes, an entry for each 16 materials, which it looks at to wake the cells round it | an interrupt for 2 |
+    | each word of a `TerrainGen`'s digest, which a call on a tile world reads to find its generator's maker: each of its numbers, its lists' and strings' lengths, and each byte of its strings; the tile world's for `gg.tile`, `gg.set_tile`, `gg.fits` and a temperature of `gg.field_at` and `gg.room_field`, and every tile world's for `gg.carve` | 2 interrupts |
     | `gg.paint_sand`: each grid's shapes; the bytes of its names its grids' materials may compare, in each of its three lookups, of the shapes of the grids it paints, which it digests twice, and of the names a grid's making compares | an interrupt; an interrupt for 8 bytes |
     | each cell of `gg.paint_sand`'s grids in reach; where the paint makes a grid's cells, each cell, and each cell of each shape's bounds, a polygon's once for each of its points | 2 interrupts |
     | each prototype `data.extend` puts in `data.raw` | 160 interrupts |
@@ -1211,8 +1214,8 @@ once its chunk has run.
   `script.world_full`, the way a call past the budget fails. A game's own scripts put in what they
   like, as Rust code does.
   - A mod's run measures the world from its content as it first adds to it: entities, components,
-    events, saves, tile edits, the types scripts declared, and the sounds, music and scene change
-    the tick asked for.
+    events, saves, tile edits, fields' chunks touched (8 KiB each), the types scripts declared, and
+    the sounds, music and scene change the tick asked for.
     - Each table of the world counts 256 bytes and 128 a column, empty or not. A table keeps room
       for the most rows it held lately. Once the tables' room passes 64 MiB together, every 8
       ticks a table that held at most a quarter of its room keeps room for twice its rows.
@@ -1498,6 +1501,9 @@ What a mod's scripts need:
 | `gg.set_floor` | `write:TileWorld` in a world with a `TileWorld` |
 | `gg.fits` | `read:TileMap`, and `read:TileWorld` in a world with a `TileWorld` |
 | `gg.room_at` | `read:TileMap` and `read:PathGrid`, and `read:TileWorld` in a world with a `TileWorld` |
+| `gg.field_at` | `read:TileFields`, and `read:TileWorld` in a world with a `TileWorld` |
+| `gg.add_field` | `write:TileFields`, and `read:TileWorld` in a world with a `TileWorld` |
+| `gg.room_field` | `read:TileFields` and `read:PathGrid`, and `read:TileWorld` in a world with a `TileWorld` |
 | `gg.sand` | `read:Sand` |
 | `gg.paint_sand` | `write:Sand` |
 | `gg.clock` | `read:Clock` |

@@ -233,8 +233,8 @@ mod tests {
     use crate::reflect::{Ident, Value};
     use crate::{
         Asleep, Belt, Bullet2D, BulletEmitter2D, Component, Context, Entity, Job, Name, PrefabRoot,
-        Rewind, Sand, SwarmSpawner2D, Swarmer2D, TerrainGen, TileGen, TileMap, TileWorld,
-        Transform, Tweens, World,
+        Rewind, Sand, SwarmSpawner2D, Swarmer2D, TerrainGen, TileFields, TileGen, TileMap,
+        TileWorld, Transform, Tweens, World,
     };
 
     /// What the scripts ride on.
@@ -553,7 +553,11 @@ mod tests {
         let bare = world.spawn(());
         let gone = world.spawn(());
         let line = world.spawn(Belt::default());
-        world.spawn((Transform::IDENTITY, TileWorld::default()));
+        world.spawn((
+            Transform::IDENTITY,
+            TileWorld::default(),
+            TileFields::default(),
+        ));
         host.shared.room.limit(0);
         let held = |entity: Entity| handle(entity.to_bits());
         let args = || (held(grown), held(bare), held(gone), held(line));
@@ -575,6 +579,7 @@ mod tests {
             "gg.unlock_level(\"scenes/next.scene\")",
             "gg.set_tile(vector.create(0, 0, 0), \"#\")",
             "gg.set_floor(vector.create(0, 0, 0), \"#\")",
+            "gg.add_field(\"gas\", vector.create(0, 0, 0), 1)",
             "gg.carve(vector.create(0, 0, 0), 2)",
             "gg.post_job(0, 0, 1)",
             "gg.belt_insert(line, 0, 1)",

@@ -117,8 +117,8 @@ sandbox  editor   player       apps/: executables          gg  tools/: tools
   - Its `testing` feature exposes what `gg-engine`'s tests share with its own, such as the
     counting allocator and reflection's fixtures. Only development and test builds turn it on.
 - **`gg-sim`:** the simulations that run on the world: physics through rapier, animation,
-  navigation, tile maps and their generators, falling sand, hordes, factories, colonies, the clock,
-  and the players' input that ticks read ([its root](crates/gg-sim/src/lib.rs)).
+  navigation, tile maps and their generators, falling sand, hordes, factories, colonies, fields on
+  tiles, the clock, and the players' input that ticks read ([its root](crates/gg-sim/src/lib.rs)).
   - It names nothing above it: no layer, window, sound or scripts. Its tests that need those, or
     a context, are `gg-engine`'s ([sim_tests](crates/gg-engine/src/sim_tests/mod.rs)).
   - Games use it through `gg-engine`'s re-exports, at the same paths. It names `gg-world` as
@@ -1093,10 +1093,11 @@ lines.
   - What `Stands` under a roof no viewer lifts doesn't draw. On a room's door or eaves it does.
   - Roofs are never the world's state: collision, paths, the hash and snapshots don't read them.
     Who views is drawing's question, and each peer draws its own.
-- **Doors open as walkers pass, in drawing alone.** A door draws as its `open_doors` look while a
-  `Walker` stands on it or steps onto it, or a `Stands` sprite stands on it. Open isn't state: it
-  follows from walkers' tiles and steps (`World::doors_passed`), so peers, replays and restored
-  worlds draw it alike. Paths walk doors open or shut.
+- **Doors open as walkers pass.** A door draws as its `open_doors` look while a `Walker` stands on
+  it or steps onto it, or a `Stands` sprite stands on it. Open isn't state: it follows from
+  walkers' tiles and steps (`World::doors_passed`), so peers, replays and restored worlds draw it
+  alike, and [fields](#fields-on-tiles) pass heat and gas through it alike. Paths walk doors open
+  or shut.
 - **Decks are a tile world above another.** A grid's first child with a `TileWorld` and no
   generator is its decks, as bridges: where a deck has a tile, the path grid reads the deck's
   class, not the ground's. What crosses or passes under it is drawing order: a boat's lower `z`
@@ -2202,8 +2203,8 @@ Animation is gg-sim's `animation` module.
     as it goes, bottom row up, so a column falls together.
   - Rolls hash the step count, the tile's place and the rule's index. So runs roll alike on every
     platform, and rules draw nothing from the world's random numbers.
-  - It's a grid of characters, so its scale is a map's, not millions of tiles: the flagship's
-    per-tile fields are [Fields on tiles](docs/PLAN.md#roadmap)'s.
+  - It's a grid of characters, so its scale is a map's, not millions of tiles: a tile world's
+    per-tile values are [Fields on tiles](#fields-on-tiles)'.
 - **Sand grids simulate a material per pixel.** A `Sand` is a grid of cells, each a byte naming
   one of its materials, and the materials as data: motion (static, powder, liquid or gas),
   density, flow, decay, reactions and color. `step_animation` steps each grid once a tick, after
@@ -2448,6 +2449,72 @@ Colonists walk tile grids, claim jobs, tend needs and haul items, as RimWorld's 
 - **What it costs.** On 2,048 by 2,048 tiles of rooms, 10,000 colonists take about 4 ms a tick on
   one thread and 3 ms on 18 cores, at most 15 and 8 ms. A chunk's regions take 7 µs to make. The
   colony probe ([probe.rs](crates/gg-sim/src/colony/probe.rs)) measures it.
+
+## Fields on tiles
+
+Temperature and gas live on a tile world's tiles, flowing by the matter its characters are made of
+and venting outdoors. It's gg-sim's `fields` module, and `step_fields` steps it, a system a layer's
+tick runs after the colony's.
+
+| Type | On | Holds |
+|---|---|---|
+| `TileFields` | A `TileWorld`'s entity | The ambient temperature, each field's rule, matter by character, and the values by chunk touched |
+| `FieldSource` | A child of the tile world | Heat and gas it adds a second at its tile; on a `Machine`, only while it crafts |
+| `Fields` | The world, as a resource | Each chunk's matter and outdoors, made from the tiles. Its copy is empty |
+
+- **Values are integers: 256ths of a degree, and of a unit of gas.** A step does no float
+  arithmetic, so every platform, peer and replay steps alike.
+  - Heat is kept past the ambient temperature, so an untouched tile is ambient and holds no gas. A
+    world holds a chunk only where a field reached, and lets go of a chunk of zeros once it sleeps.
+  - A tile's temperature is its heat over its matter's capacity, from 1 for open ground to 64. So
+    stone warms slowly and holds heat.
+- **Each side passes a share of the difference across it, rounded toward 0.** The share is the
+  field's `rate` times the lesser of the two tiles' matter: `conducts` for heat, `breathes` for
+  gas.
+  - What leaves one tile enters the other, so a sealed room keeps its heat and gas to the unit.
+  - Every flow reads the values the tick began with, and a tile adds its flows. Sums of integers
+    don't hang on order, so neither the order chunks step in nor threads change a value.
+  - `rate` is at most 0.15 and `vents` 0.25, so a tile's four sides and its vent take less than it
+    holds: gas never goes below none, and no tile passes its neighbors. Each step that moves
+    anything lowers the sum of the values' squares, so a field without sources settles.
+  - Neighbors that differ by less than a unit over their share stop flowing. At the default rate
+    of 0.1, a settled room keeps differences under 10 256ths a side, a few tenths of a degree
+    across a room.
+- **Matter is data by character, never pairs.** `TileFields`' `matter` names characters with their
+  `conducts`, `breathes` and `capacity`, as a tile world's `roofs` and `open_doors` name theirs. A
+  character none names is a wall if the legend makes it solid, a door if the path grid's `doors`
+  name it, and open ground otherwise.
+  - Matter is on `TileFields`, not the legend's `Tile`. A field added to `Tile` would change the
+    hash of every tile map and the text of every scene with a legend, for worlds without fields.
+- **A door a walker passes is open: its sides pass heat and gas as open ground's do.** Open follows
+  from walkers' tiles and steps (`World::doors_passed`), which are state. So every peer, replay
+  and copy opens the same doors at the same tick.
+- **Outdoors vents.** A tile `World::room_at` finds outdoors loses `vents` of its difference from
+  its outdoor value each tick: the ambient temperature, or no gas. Walls and doors are no room's,
+  so they don't vent. Without a path grid, no tile is outdoors.
+  - A tile whose loss rounds to nothing, and that nothing crossed into or out of, takes its
+    outdoor value. So the outdoors goes back to untouched, while a tile beside an open door keeps
+    what keeps arriving.
+- **A chunk sleeps once a step changes none of its values, and a chunk asleep would change nothing
+  if stepped.** So sleeping is no state: the hash, snapshots and joiners carry only the values.
+  Cells read from text or bytes wake every chunk, and step exactly as their source did.
+  - A value changed on a chunk's edge wakes the chunk across it. A tile changed wakes its chunk
+    and the chunks beside it, and so does a door passed or no longer passed. A chunk whose outdoors
+    changed wakes, and so does a source's, every tick. A value set from outside the step wakes its
+    chunk.
+  - A sleep that wasn't exact would part a joiner from its host where one slept and the other
+    stepped.
+- **What's kept beside the values follows from the world.** `FieldCells` keeps the chunks awake
+  and what the last step saw of the tiles and doors, which copies carry and text drops. The `Fields`
+  resource keeps each chunk's matter and outdoors, made again from the tiles where they changed.
+- **Values are hashed, saved by chunk touched and sent to joiners.** They're a component. The hash
+  reads the count of chunks held and the sum of their digests, so a step rehashes the chunks it
+  changed. Text and snapshot files write each chunk's runs of values.
+- **What a tick costs.** Each chunk awake: its 1,024 tiles' sides, for two fields. Each chunk
+  beside one awake, for the sides along their edge. A chunk's matter, made once from its tiles until
+  they change: a generator's chunk is made again, about 0.23 ms. A look at the doors walkers pass
+  and at the sources. A settled world pays those looks and nothing a chunk. A tile changed finds
+  outdoors again in every chunk held, a room's lookup for each region.
 
 ## Rendering
 

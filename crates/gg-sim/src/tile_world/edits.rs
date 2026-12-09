@@ -38,13 +38,27 @@ pub struct ChunkEdits {
 ///   however many chunks are changed.
 /// - **Copies.** The chunks are shared until changed, so a copy, as a snapshot takes, costs no more
 ///   than its pointer. A change after a copy copies the chunks' list once, and the chunk changed.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct TileEdits {
     chunks: Arc<BTreeMap<Ordered, Arc<Delta>>>,
     /// The wrapping sum of the chunks' digests.
     sum: u64,
     /// How many tiles the chunks hold, for the world's measure.
     tiles: usize,
+}
+
+/// No edits, shared, so a default allocates nothing.
+static NONE: std::sync::LazyLock<Arc<BTreeMap<Ordered, Arc<Delta>>>> =
+    std::sync::LazyLock::new(Arc::default);
+
+impl Default for TileEdits {
+    fn default() -> Self {
+        Self {
+            chunks: Arc::clone(&NONE),
+            sum: 0,
+            tiles: 0,
+        }
+    }
 }
 
 /// Bytes a changed chunk measures beside its tiles: its place among the chunks and its digest.
@@ -116,6 +130,12 @@ impl TileEdits {
         self.chunks
             .get(&Ordered::of(key))
             .map_or(0, |delta| delta.digest)
+    }
+
+    /// A digest of every changed tile: of the chunks' count and their digests' sum. It changes as
+    /// any tile does.
+    pub(crate) fn whole_digest(&self) -> u64 {
+        mix(self.sum ^ mix(self.chunks.len() as u64 ^ 0x7e57))
     }
 
     /// Each changed chunk's key and changed tiles, in order of rows of chunks, then columns.

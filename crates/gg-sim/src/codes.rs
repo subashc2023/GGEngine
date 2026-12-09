@@ -58,6 +58,8 @@ gg_diag::codes! {
     SCHEDULE_NO_PLACE = "schedule.no_place";
     /// An entity's schedule sends it where no path reaches.
     SCHEDULE_UNREACHABLE = "schedule.unreachable";
+    /// A tile world's fields' chunk whose values don't read.
+    TILE_FIELDS_CELLS = "tile_fields.cells";
     /// A tile world's chunk's edits that don't read.
     TILE_WORLD_EDITS = "tile_world.edits";
 }

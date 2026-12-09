@@ -3047,6 +3047,64 @@ fn a_script_reads_rooms() {
     assert_eq!(field("outdoors"), Some(Value::Bool(true)));
 }
 
+/// Warms tile (1, 1) and reads it, reads the room's mean and the gas, and is refused another field.
+const WARM: &str = r#"
+local Warm = gg.declare("Warm", {
+    put = false, warm = 0, mean = 0, tiles = 0, gas = -1, outdoors = false, refused = false,
+})
+
+function Warm.tick(entity, dt)
+    local at = gg.tile_middle(1, 1)
+    entity[Warm.put] = gg.add_field("temperature", at, 8)
+    entity[Warm.warm] = gg.field_at("temperature", at)
+    local mean, tiles = gg.room_field("temperature", gg.tile_middle(2, 2))
+    entity[Warm.mean], entity[Warm.tiles] = mean or 0, tiles or 0
+    entity[Warm.gas] = gg.field_at("gas", at)
+    entity[Warm.outdoors] = gg.room_field("gas", gg.tile_middle(5, 5)) == nil
+    entity[Warm.refused] = not pcall(gg.field_at, "heat", at)
+end
+
+return Warm
+"#;
+
+/// A script warms a tile of a room and reads it, the room's mean, and the gas, and is refused a
+/// field the fields haven't.
+#[test]
+fn a_script_reads_and_adds_to_fields() {
+    use crate::{PathGrid, Tile, TileFields, TileGen, TileWorld, Transform};
+
+    let dir = Scratch::new("luau-fields");
+    let (mut cx, mut host) = loaded(&dir, &[("scripts/warm.luau", WARM)]);
+    let world = cx.world_mut();
+    let mut tiles = TileWorld {
+        legend: vec![Tile::new('#', 0).solid()],
+        ..TileWorld::default()
+    };
+    // A room of 2 by 2 at columns and rows 1 and 2.
+    for (x, y) in (0..=3).flat_map(|x| (0..=3).map(move |y| (x, y))) {
+        if x == 0 || x == 3 || y == 0 || y == 3 {
+            tiles.set(None::<&TileGen>, [x, y], '#');
+        }
+    }
+    let grid = (PathGrid::default(), TileFields::default());
+    let tiles = world.spawn((Transform::IDENTITY, tiles, grid.0, grid.1));
+    world.add_default(tiles, "Warm").expect("added");
+    host.run(cx.world_mut());
+    let world = cx.world();
+    let field = |name| world.get_field(tiles, "Warm", name).ok();
+    assert_eq!(field("put"), Some(Value::Bool(true)));
+    assert_eq!(field("warm"), Some(Value::F64(28.0)));
+    assert_eq!(
+        field("mean"),
+        Some(Value::F64(22.0)),
+        "8 degrees over 4 tiles"
+    );
+    assert_eq!(field("tiles"), Some(Value::F64(4.0)));
+    assert_eq!(field("gas"), Some(Value::F64(0.0)));
+    assert_eq!(field("outdoors"), Some(Value::Bool(true)));
+    assert_eq!(field("refused"), Some(Value::Bool(true)));
+}
+
 /// Starts its entity's tweens at its first tick, and counts the tweens refused.
 ///
 /// The tweens are scale, eased in; its own size, looping after a wait; and rotation. The refused

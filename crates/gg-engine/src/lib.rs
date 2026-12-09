@@ -67,6 +67,9 @@
 //!   that fill them; a [`Haul`] has its worker carry items from one [`Stock`] to another; and rooms
 //!   are flooded up to doors ([`World::room_at`](crate::WorldColony::room_at)). A tile world draws
 //!   a roof over each room ([`RoomRoof`]) and doors open as walkers pass ([`OpenDoor`]).
+//! - Fields on tiles: temperature and gas on a tile world's tiles ([`TileFields`]), flowing by the
+//!   [`Matter`] its characters are made of, venting outdoors, warmed and filled by
+//!   [`FieldSource`]s, in chunks that sleep once settled ([`step_fields`]).
 //!
 //! Development builds (`dev`) add:
 //!
@@ -300,7 +303,7 @@ use gg_world::{cut, cut_had};
 pub use gg_world::{ecs, jobs, reflect};
 // gg-sim's modules keep their paths at the root too.
 use gg_sim::{
-    animation, belts, camera_rig, chunk_index, clock, colony, data, fog_of_war, footprint,
+    animation, belts, camera_rig, chunk_index, clock, colony, data, fields, fog_of_war, footprint,
     happenings, hitboxes, horde, look, machines, motor_juice, navigation, networks, parallax,
     particles, physics, player_input, sand, schedule, sleep, terrain, tile_gen, tile_joins,
     tile_light, tile_map, tile_rules, tile_world,
@@ -367,6 +370,10 @@ pub use ecs::{Bundle, Component, Entity, EntityId, Parent, Query, Resource, Worl
 pub use egui;
 pub use environment::Environment;
 pub use event::{Event, Key, MouseButton, Pad, PadButton, Scroll, Stick, Trigger};
+pub use fields::{
+    FieldCells, FieldChunk, FieldKind, FieldRule, FieldSource, Fields, Matter, TileFields,
+    WorldFields, fields_at, step_fields,
+};
 pub use fog_of_war::{EXPLORED, FogOfWar, HideInFog, Sight};
 pub use font::{Align, Text, TextEffects, TextStyle};
 pub use footprint::{Footprint, MOST_ACROSS, fits, footprints_on};
@@ -541,8 +548,8 @@ pub mod prelude {
     // What the engine adds to `World`, in scope for its methods: `world.cast_ray(..)` and the like.
     pub use crate::{
         WorldAnimation as _, WorldAudio as _, WorldCells as _, WorldChunks as _, WorldClock as _,
-        WorldColony as _, WorldInput as _, WorldNavigation as _, WorldPhysics as _,
-        WorldRumble as _, WorldSleep as _,
+        WorldColony as _, WorldFields as _, WorldInput as _, WorldNavigation as _,
+        WorldPhysics as _, WorldRumble as _, WorldSleep as _,
     };
     // What the engine adds to `Deferred`: `deferred.sleep(..)` and `deferred.wake(..)`.
     pub use crate::DeferredSleep as _;

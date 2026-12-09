@@ -14,10 +14,10 @@ use mlua::{
 use tracing::{debug, info, warn};
 
 use super::api::{
-    carve, cast_box, cast_capsule, cast_ray, cast_sphere, change_scene, find_path, fits, floor,
-    hex, nearest_swarmer, paint_sand, play, play_music, play_sound, print, room_at, rumble, sand,
-    set_floor, set_param, set_tile, set_time_scale, set_volume, srgb, strike, tile, tile_at,
-    tile_middle, time_scale, tween, unit_axis, written,
+    add_field, carve, cast_box, cast_capsule, cast_ray, cast_sphere, change_scene, field_at,
+    find_path, fits, floor, hex, nearest_swarmer, paint_sand, play, play_music, play_sound, print,
+    room_at, room_field, rumble, sand, set_floor, set_param, set_tile, set_time_scale, set_volume,
+    srgb, strike, tile, tile_at, tile_middle, time_scale, tween, unit_axis, written,
 };
 use super::bytecode::Assigned;
 use super::clock;
@@ -253,6 +253,9 @@ impl Host {
         gg.raw_set("set_floor", hooks::function(&lua, set_floor)?)?;
         gg.raw_set("fits", hooks::function(&lua, fits)?)?;
         gg.raw_set("room_at", hooks::function(&lua, room_at)?)?;
+        gg.raw_set("field_at", hooks::function(&lua, field_at)?)?;
+        gg.raw_set("add_field", hooks::function(&lua, add_field)?)?;
+        gg.raw_set("room_field", hooks::function(&lua, room_field)?)?;
         gg.raw_set("sand", hooks::function(&lua, sand)?)?;
         gg.raw_set("paint_sand", hooks::function(&lua, paint_sand)?)?;
         gg.raw_set("tween", hooks::function(&lua, tween)?)?;

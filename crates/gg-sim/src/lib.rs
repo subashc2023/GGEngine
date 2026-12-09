@@ -1,5 +1,6 @@
 //! The simulations that run on the world: physics, animation, navigation, tile maps, falling sand,
-//! hordes, factories, colonies and the clock, and the players' input that ticks read.
+//! hordes, factories, colonies, fields on tiles and the clock, and the players' input that ticks
+//! read.
 //!
 //! - Each is components and resources in the world, stepped by a call in a layer's tick, such as
 //!   [`step_physics`] or [`step_animation`]. Their state is the world's, so snapshots, hashes,
@@ -25,6 +26,7 @@ pub mod clock;
 pub mod codes;
 pub mod colony;
 pub mod data;
+pub mod fields;
 pub mod fog_of_war;
 pub mod footprint;
 pub mod happenings;
@@ -84,6 +86,10 @@ pub use colony::{
     WorldColony, step_colony,
 };
 pub use data::{Data, DataValue, Prototype};
+pub use fields::{
+    FieldCells, FieldChunk, FieldKind, FieldRule, FieldSource, Fields, Matter, TileFields,
+    WorldFields, add_tile_field_bytes, fields_at, fields_looked, step_fields,
+};
 pub use fog_of_war::{EXPLORED, FogOfWar, HideInFog, Sight};
 pub use footprint::{Footprint, MOST_ACROSS, fits, footprints_on};
 pub use hitboxes::{Hit, Hitbox, HitboxKind, Hitboxes};

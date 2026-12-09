@@ -274,6 +274,8 @@ impl Context {
             world.register::<crate::Stands>()?;
             world.register::<crate::Peeks>()?;
             world.register::<crate::Footprint>()?;
+            world.register::<crate::TileFields>()?;
+            world.register::<crate::FieldSource>()?;
             world.register::<crate::Fired>()?;
             world.register_saved::<Physics2D>()?;
             world.register_saved::<Physics3D>()?;

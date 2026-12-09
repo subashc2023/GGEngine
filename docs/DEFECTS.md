@@ -355,6 +355,17 @@ Deferred. [AGENTS.md](../AGENTS.md) says how to keep this file, under Workflow.
 | The showcase's piles and blueprints are plain sprites over the tile world, so a pile in a roofed room, or a blueprint's delivered stock, draws over the roof | Draw piles as `Stands` sprites, which a roof hides, and keep blueprints over it as plans | The showcase keeps stock indoors |
 | A path grid finds the tiles its footprints block at its first tick after its world comes from another run, uncharged (`footprint::blocked`). A load charges them only where physics is made again: a tile world's with a body. A footprint of 64 tiles each way is about 300 bytes of text and makes about 85 KB of blocked tiles. So a server's 64 MiB state of them can make about 19 GB, and a host's 1 GiB world about 300 GB, in the time the Physics row on footprints gives | Charge the footprints' tiles in the load wherever a grid finds them, as physics does | With the Physics row on footprints, or once players meet hosts or servers that end their runs so |
 
+## Fields
+
+| Defect | Fix | Worth it when |
+|---|---|---|
+| Heat is kept past `ambient`, so a changed ambient moves every tile's temperature at once, a sealed room's too | Keep temperatures whole, and untouched chunks at the ambient as it was when they were let go | A game's ambient changes with the day or the season |
+| A tile changed anywhere finds outdoors again in every chunk held: a room lookup for each region of each. A colony building in a world with thousands of chunks touched pays that each tick it builds | Find outdoors again only in the chunks of the rooms the change reached, as the colony lists them by chunk | Building shows in a profile of a world with many chunks touched |
+| A server's states send `TileFields` whole each tick a value changes, every chunk touched | Send a field's chunks changed since the client's state, as `TileEdits` could | A server's game has fields |
+| A copy each tick, as rollback, `--sync-test` and `Rewind` take, makes the next step copy the list of chunks touched, a pointer each, and each chunk it changes, 8 KB | Keep chunks in a structure that shares its unchanged parts | Rollback runs in a world of thousands of chunks touched |
+| Only walkers open doors to fields. A `Stands` sprite on a door draws it open, as the explorer does, but the door stays shut to heat and gas | Read `Stands` sprites on doors as drawing does, as state | A game's player character opens doors |
+| Outdoors is the colony's rooms, which flood round solid footprints: a bed's tiles outdoors don't vent | Flood fields' rooms round walls and doors alone, as drawing's do | A game puts footprints outdoors that should breathe |
+
 ## A game's UI
 
 | Defect | Fix | Worth it when |
