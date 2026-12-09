@@ -137,7 +137,7 @@ impl Saved for Saves {
     fn load(line: &str, world: &World) -> Result<Self> {
         let bad = |what: &str| {
             let message = format!("`{line}` isn't the scripts' saves: {what}");
-            Error::new(codes::SNAPSHOT_BAD, message)
+            Error::new(gg_world::codes::SNAPSHOT_BAD, message)
         };
         let value = Text::parse(line, 1)
             .map_err(|error| bad(&format!("{error:#}")))?

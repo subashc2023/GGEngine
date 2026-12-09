@@ -96,10 +96,10 @@ impl Context {
         // This is seldom: a scene that names only what's loaded is read once.
         if loaded.as_ref().is_err_and(|error| {
             let missing = [
-                codes::ASSET_NO_TEXTURE,
-                codes::ASSET_NO_MODEL,
-                codes::ASSET_NO_FONT,
-                codes::ASSET_NO_PREFAB,
+                gg_world::codes::ASSET_NO_TEXTURE,
+                gg_world::codes::ASSET_NO_MODEL,
+                gg_world::codes::ASSET_NO_FONT,
+                gg_world::codes::ASSET_NO_PREFAB,
             ];
             missing.iter().any(|&code| error.code() == code)
         }) {
@@ -329,8 +329,8 @@ impl Context {
                 .find(|asset| !self.project.assets.has(asset))
             {
                 let (code, kind) = match asset {
-                    Asset::Model(_) => (codes::ASSET_NO_MODEL, "model"),
-                    _ => (codes::ASSET_NO_PREFAB, "prefab"),
+                    Asset::Model(_) => (gg_world::codes::ASSET_NO_MODEL, "model"),
+                    _ => (gg_world::codes::ASSET_NO_PREFAB, "prefab"),
                 };
                 let message = format!(
                     "{}; a scene change stands in for no model or prefab, which would leave the \
@@ -437,7 +437,7 @@ impl Context {
             Err(error) => {
                 let message = format!("can't read the scene {scene}");
                 let about = About::default().path(scene);
-                return Err(Error::new(codes::SCENE_FILE, message)
+                return Err(Error::new(gg_world::codes::SCENE_FILE, message)
                     .with_about(about)
                     .with_source(error));
             }
@@ -445,12 +445,12 @@ impl Context {
         if bytes.len() as u64 > MOST {
             let message = format!("the scene {scene} is more than 16 MiB, which no change reads");
             let about = About::default().path(scene);
-            return Err(Error::new(codes::SCENE_FILE, message).with_about(about));
+            return Err(Error::new(gg_world::codes::SCENE_FILE, message).with_about(about));
         }
         String::from_utf8(bytes).map_err(|error| {
             let message = format!("the scene {scene} isn't UTF-8 text");
             let about = About::default().path(scene);
-            Error::new(codes::SCENE_FILE, message)
+            Error::new(gg_world::codes::SCENE_FILE, message)
                 .with_about(about)
                 .with_source(error)
         })

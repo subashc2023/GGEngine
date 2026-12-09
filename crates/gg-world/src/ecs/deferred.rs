@@ -9,6 +9,7 @@ use gg_core::Result;
 
 use super::query::{Query, QueryIterMut};
 use super::{Bundle, Entity, World, Writable};
+use crate::codes;
 
 /// Spawns, despawns, inserts and removes queued for the world, applied in the order queued.
 ///
@@ -223,7 +224,7 @@ impl Deferred {
             };
             if let Err(error) = applied {
                 tracing::debug!(
-                    code = "ecs.deferred_gone",
+                    code = codes::ECS_DEFERRED_GONE.as_str(),
                     entity = entity.map(tracing::field::display),
                     edit = what,
                     "{error:#}; the deferred edit is skipped"

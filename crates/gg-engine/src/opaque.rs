@@ -259,7 +259,7 @@ pub(crate) fn checked(
         let error = bad.error();
         let id = world.id(entity).expect("a row's entity is alive");
         warn!(
-            code = error.code(),
+            code = error.code().as_str(),
             entity = %id,
             "Entity {id}'s MeshDraw draws nothing: {error:#}. Later draws like it aren't warned of"
         );

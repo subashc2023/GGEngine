@@ -1159,7 +1159,7 @@ impl Scripts {
             return Err(failed);
         };
         warn!(
-            code = failed.code(),
+            code = failed.code().as_str(),
             script = name,
             "{failed:#}; the script and its modules load as the snapshot held them"
         );
@@ -1400,7 +1400,11 @@ impl Hosts {
                 true => "the module, and the scripts that require it, run as they did",
                 false => "the script runs as it did",
             };
-            warn!(code = error.code(), script = path, "{error:#}; {then}");
+            warn!(
+                code = error.code().as_str(),
+                script = path,
+                "{error:#}; {then}"
+            );
         }
         reloaded
     }

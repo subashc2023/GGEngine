@@ -386,7 +386,7 @@ fn make(found: &Found, take: Take, exact: bool, root: &Path, theme: Option<&str>
 fn sheet(path: &str, file: &Path) -> Result<Vec<u8>> {
     let sheet = gg_api::Sheet::read(file).map_err(|failure| {
         Error::new(
-            gg_engine::codes::ASSET_BAD_SHEET,
+            gg_engine::world_codes::ASSET_BAD_SHEET,
             format!("sheet `{path}`: {}", failure.message),
         )
     })?;
@@ -421,8 +421,12 @@ fn find(
     package: &Package,
 ) -> Result<()> {
     let (code, what, held) = match kind {
-        UiAsset::Font => (gg_engine::codes::ASSET_NO_FONT, "font", Kind::Font),
-        UiAsset::Texture => (gg_engine::codes::ASSET_NO_TEXTURE, "texture", Kind::Texture),
+        UiAsset::Font => (gg_engine::world_codes::ASSET_NO_FONT, "font", Kind::Font),
+        UiAsset::Texture => (
+            gg_engine::world_codes::ASSET_NO_TEXTURE,
+            "texture",
+            Kind::Texture,
+        ),
         UiAsset::Sound => (gg_engine::codes::ASSET_NO_SOUND, "sound", Kind::File),
     };
     let refused = |why: String| {
@@ -915,7 +919,7 @@ Targets fragment_main(Varyings input) {
         ) else {
             panic!("the bad sheet fails");
         };
-        assert_eq!(error.code(), gg_engine::codes::ASSET_BAD_SHEET);
+        assert_eq!(error.code(), gg_engine::world_codes::ASSET_BAD_SHEET);
     }
 
     /// A scene naming a built-in shape cooks as it is.

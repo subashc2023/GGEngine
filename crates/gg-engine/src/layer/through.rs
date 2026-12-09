@@ -160,7 +160,8 @@ impl Through {
                 // refused the step. It drops the edit if anything else refused it.
                 let kept = done.as_ref().is_err_and(|error| {
                     let code = error.code();
-                    code == codes::OPS_SCENE_CHANGED || code == codes::OPS_OVERWRITES
+                    code == gg_world::codes::OPS_SCENE_CHANGED
+                        || code == gg_world::codes::OPS_OVERWRITES
                 });
                 let next = self.next.filter(|_| !kept)?;
                 if !steps(cx, &author, undo, &next) {
@@ -189,7 +190,7 @@ impl Through {
         let refused = cx.in_edited(|cx| scene_files::client_edit(cx, edit, applied).err());
         let error = refused.flatten()?;
         // Entities code spawned as the copy played, such as a round's, belong only to the copy.
-        let why = if error.code() == codes::ECS_NO_ENTITY {
+        let why = if error.code() == gg_world::codes::ECS_NO_ENTITY {
             ", as the entity is the playing copy's alone, such as one its code spawned"
         } else {
             ""
@@ -201,7 +202,7 @@ impl Through {
         warn!(
             code = codes::PLAY_NOT_KEPT.as_str(),
             author,
-            refused = error.code(),
+            refused = error.code().as_str(),
             "{message}"
         );
         Some(Error::new(codes::PLAY_NOT_KEPT, message))

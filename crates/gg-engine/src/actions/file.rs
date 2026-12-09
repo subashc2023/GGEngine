@@ -187,7 +187,7 @@ impl ActionFile {
             Ok(actions) => actions,
             Err(error) => {
                 warn!(
-                    code = error.code(),
+                    code = error.code().as_str(),
                     path = %watch.path.display(),
                     "{error:#}; the actions stay as they were"
                 );

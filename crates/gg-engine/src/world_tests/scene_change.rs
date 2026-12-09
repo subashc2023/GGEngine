@@ -298,7 +298,7 @@ fn a_kept_scene_text_is_refused_a_name_outside_the_asset_root() {
         let refused = cx
             .apply_edit(crate::edits::Edit::Scene { path, text })
             .err();
-        let code = refused.map(|error| error.code());
+        let code = refused.map(|error| error.code().as_str());
         assert_eq!(code, Some("scene.bad_path"), "{name:?}");
     }
     assert_eq!(cx.scene.scenes.cached, kept, "nothing kept");

@@ -10,6 +10,7 @@ use std::mem;
 use gg_core::{Error, Result};
 
 use super::{Expanding, MAX_DEPTH, NO_HINTS};
+use crate::codes;
 use crate::ecs::by_name::about;
 use crate::ecs::diff::same;
 use crate::ecs::id::Named;
@@ -134,14 +135,15 @@ fn instances(world: &World, saved: &mut Vec<(EntityId, Entity)>) -> Result<Claim
             .iter()
             .find(|&&id| world.entity(id).is_none())
         {
-            return Err(Error::new(
-                "scene.prefab_missing",
+            let error = Error::new(
+                codes::SCENE_PREFAB_MISSING,
                 format!(
                     "entity {gone}, which the prefab of the instance whose root is entity {id} \
                      gives, isn't in the world, but a scene saves an instance with every entity \
                      its prefab gives"
                 ),
-            ));
+            );
+            return Err(error.with_about(Named::Id(id).about()));
         }
         claims.claim(root, instance);
     }
@@ -168,14 +170,15 @@ fn only_nodes(world: &World, node: Entity) -> Result<()> {
         {
             if world.get::<ModelNode>(child).is_none() {
                 let (child, entity) = (world.name_of(child), world.name_of(entity));
-                return Err(Error::new(
-                    "scene.model_node",
+                let error = Error::new(
+                    codes::SCENE_MODEL_NODE,
                     format!(
                         "entity {child} is a child of entity {entity}, a node of a model, which \
                          the world spawns under the model's root and scenes don't save: make it a \
                          child of the root, or of another entity"
                     ),
-                ));
+                );
+                return Err(error.with_about(child.about()));
             }
             next.push(child);
         }
@@ -246,21 +249,22 @@ impl<'w> Writer<'w> {
                     None => "has no parent".to_owned(),
                     Some(up) => format!("is under entity {}, which isn't saved", world.name_of(up)),
                 };
-                return Err(Error::new(
-                    "scene.prefab_parent",
+                let error = Error::new(
+                    codes::SCENE_PREFAB_PARENT,
                     format!(
                         "entity {id}, which the prefab of the instance whose root is entity {root} \
                          gives, {place}, but a scene loads it under its prefab's parent where it \
                          saves none: give it a parent the scene saves"
                     ),
-                ));
+                );
+                return Err(error.with_about(Named::Id(id).about()));
             }
         }
         let given = instance.map_or_else(Vec::new, |(of, part)| of.components(world, part));
         if let Some(&gone) = given.iter().find(|&&component| !table.has(component)) {
             let name = world.components.name(gone);
             let error = Error::new(
-                "scene.prefab_missing",
+                codes::SCENE_PREFAB_MISSING,
                 format!(
                     "its prefab gives it a `{name}`, which it hasn't, but a scene saves an \
                      instance's entities with every component their prefab gives them"
@@ -410,7 +414,7 @@ impl<'w> Writer<'w> {
     fn value(&mut self, ty: &Type, value: &Value, indent: usize, depth: u32) -> Result<()> {
         if depth > MAX_DEPTH {
             return Err(Error::new(
-                "scene.too_deep",
+                codes::SCENE_TOO_DEEP,
                 format!("it's more than {MAX_DEPTH} levels deep, the most a scene nests"),
             ));
         }
@@ -433,7 +437,7 @@ impl<'w> Writer<'w> {
             (_, &Value::Texture(texture)) => {
                 let Some(name) = self.world.assets().name(texture) else {
                     return Err(Error::new(
-                        "asset.unnamed",
+                        codes::ASSET_UNNAMED,
                         "it's a texture that wasn't loaded from a file, so it has no name to save",
                     ));
                 };
@@ -536,7 +540,7 @@ impl<'w> Writer<'w> {
             let found = given.iter().find(|(name, _)| *name == field.name);
             let missing = || {
                 Error::new(
-                    "reflect.missing_field",
+                    codes::REFLECT_MISSING_FIELD,
                     format!("field `{}` isn't given, but each field is", field.name),
                 )
             };
@@ -596,7 +600,7 @@ impl<'w> Writer<'w> {
         let Some(id) = self.world.id(entity) else {
             self.bare = Some(entity);
             return Err(Error::new(
-                "ecs.no_entity",
+                codes::ECS_NO_ENTITY,
                 format!(
                     "it refers to entity {entity}, which isn't in the world: it was despawned, or \
                      is another world's"
@@ -605,7 +609,7 @@ impl<'w> Writer<'w> {
         };
         if !self.is_saved(entity) {
             return Err(Error::new(
-                "scene.outside",
+                codes::SCENE_OUTSIDE,
                 format!(
                     "it refers to entity {id}, which isn't saved with it: a scene's entities refer \
                      only to each other"
@@ -764,7 +768,7 @@ fn push_name(out: &mut String, name: &str) -> Result<()> {
         && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_');
     if !identifier {
         return Err(Error::new(
-            "scene.bad_name",
+            codes::SCENE_BAD_NAME,
             format!("`{name}` isn't a name a scene writes: those are ASCII identifiers"),
         ));
     }
@@ -777,7 +781,7 @@ fn push_name(out: &mut String, name: &str) -> Result<()> {
 
 fn opaque_part() -> Error {
     Error::new(
-        "reflect.opaque",
+        codes::REFLECT_OPAQUE,
         "it's opaque, which a scene leaves out, but can't in a list or an option",
     )
 }
@@ -785,7 +789,7 @@ fn opaque_part() -> Error {
 /// `value` isn't of its type, which can happen with a hand-written description.
 fn mismatch(value: &Value) -> Error {
     Error::new(
-        "reflect.wrong_kind",
+        codes::REFLECT_WRONG_KIND,
         format!("it's {}, which isn't of its type", reflect::kind(value)),
     )
 }

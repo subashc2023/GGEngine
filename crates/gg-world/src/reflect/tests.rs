@@ -1122,12 +1122,18 @@ fn a_list_shows_its_first_names_by_their_first_bytes() {
     assert!(list(&many[..32]).ends_with(&format!("`{}` and `{}`", many[30], many[31])));
 }
 
+// A game's own code.
+gg_diag::codes! {
+    /// A game's save that isn't written.
+    GAME_UNSAVED = "game.unsaved";
+}
+
 #[test]
 fn an_error_keeps_its_cause_as_it_says_where() {
     let cause = std::io::Error::other("the disk is full");
-    let error = Error::new("game.unsaved", "it isn't saved").with_source(cause);
+    let error = Error::new(GAME_UNSAVED, "it isn't saved").with_source(cause);
     let error = within(within(error, "slot"), "saves[2]");
-    assert_eq!(error.code(), "game.unsaved");
+    assert_eq!(error.code(), GAME_UNSAVED);
     assert_eq!(
         format!("{error:#}"),
         "at `saves[2].slot`: it isn't saved: the disk is full"

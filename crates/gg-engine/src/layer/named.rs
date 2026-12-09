@@ -560,7 +560,7 @@ impl Context {
             Ok(texture) => texture,
             Err(error) => {
                 warn!(
-                    code = error.code(),
+                    code = error.code().as_str(),
                     name, "Can't stand in for texture `{name}`: {error:#}"
                 );
                 return;
@@ -595,7 +595,7 @@ impl Context {
             code = codes::ASSET_STAND_IN.as_str(),
             name,
             path = &*path,
-            cause = why.code(),
+            cause = why.code().as_str(),
             "Texture `{name}` can't be loaded, so a stand-in of magenta and black squares takes \
              its place, as the run follows another, which names it: {why:#}"
         );
@@ -625,7 +625,7 @@ impl Context {
             code = codes::ASSET_STAND_IN.as_str(),
             name,
             path = &*path,
-            cause = why.code(),
+            cause = why.code().as_str(),
             "Model `{name}` can't be loaded, so a stand-in of no nodes takes its place, as the run \
              follows another, which names it: {why:#}"
         );
@@ -647,7 +647,7 @@ impl Context {
             Ok(field) => field,
             Err(error) => {
                 warn!(
-                    code = error.code(),
+                    code = error.code().as_str(),
                     name, "Can't stand in for font `{name}`: {error:#}"
                 );
                 return;
@@ -681,7 +681,7 @@ impl Context {
             code = codes::ASSET_STAND_IN.as_str(),
             name,
             path = &*path,
-            cause = why.code(),
+            cause = why.code().as_str(),
             "Font `{name}` can't be loaded, so text in it draws in the engine's own font, Inter, \
              as the run follows another, which names it: {why:#}"
         );
@@ -710,7 +710,7 @@ impl Context {
             code = codes::ASSET_STAND_IN.as_str(),
             name,
             path = &*path,
-            cause = why.code(),
+            cause = why.code().as_str(),
             "Prefab `{name}` can't be loaded, so a stand-in whose instances are their roots alone \
              takes its place, as the run follows another, which names it: {why:#}"
         );

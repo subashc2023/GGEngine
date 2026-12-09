@@ -12,6 +12,7 @@ use gg_core::{Error, Result};
 
 use super::read;
 use crate::Prefab;
+use crate::codes;
 use crate::ecs::id::{self, EntityId};
 use crate::ecs::table::{ComponentId, Row};
 use crate::ecs::{Entity, Parent, World};
@@ -132,7 +133,7 @@ impl Template {
         };
         let Some(id) = id::linked(from, local) else {
             return Err(Error::new(
-                "ecs.bad_id",
+                codes::ECS_BAD_ID,
                 format!(
                     "entity {local} of its prefab mixes to no ID under entity {from}: give it \
                      another ID in the prefab"
@@ -208,7 +209,7 @@ impl Expanding {
                     crate::reflect::list(through)
                 ),
             };
-            return Err(Error::new("scene.prefab_cycle", message));
+            return Err(Error::new(codes::SCENE_PREFAB_CYCLE, message));
         }
         let text = (self.texts.get(&prefab)).or_else(|| assets.prefab_text(prefab));
         let template = match text.cloned() {

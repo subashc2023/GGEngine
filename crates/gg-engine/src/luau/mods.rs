@@ -344,7 +344,10 @@ impl Set {
             let manifest = match manifest(&text.manifest) {
                 Ok(manifest) => manifest,
                 Err(error) => {
-                    warn!(code = error.code(), "{error:#}; the game runs without it");
+                    warn!(
+                        code = error.code().as_str(),
+                        "{error:#}; the game runs without it"
+                    );
                     continue;
                 }
             };
@@ -646,7 +649,7 @@ impl Set {
 /// may refuse it for its length.
 fn refuse(name: &str, error: &Error) {
     warn!(
-        code = error.code(),
+        code = error.code().as_str(),
         "mod" = shown(name),
         "{error:#}; the game runs without the mod"
     );
@@ -1075,7 +1078,10 @@ fn installed(dir: &Path, most: usize, mut left: u64, record: Option<&Record>) ->
         }
         match read(folder, &mut left) {
             Ok(text) => mods.push(text),
-            Err(error) => warn!(code = error.code(), "{error:#}; the game runs without it"),
+            Err(error) => warn!(
+                code = error.code().as_str(),
+                "{error:#}; the game runs without it"
+            ),
         }
     }
     mods
@@ -2071,10 +2077,13 @@ mod tests {
             let _mods = Mods::load(&mut cx, Grant::all());
             assert_eq!(names(&cx).len(), usize::from(installed));
             let world = cx.world_mut();
-            let late = |world: &mut World| world.register::<Late>().map_err(|e| e.code());
+            let late = |world: &mut World| world.register::<Late>().map_err(|e| e.code().as_str());
             assert_eq!(late(world), Err("ecs.registered_late"), "{installed}");
             let inserted = world.insert(counters[0], Late { at: 2 });
-            assert_eq!(inserted.map_err(|e| e.code()), Err("ecs.registered_late"));
+            assert_eq!(
+                inserted.map_err(|e| e.code().as_str()),
+                Err("ecs.registered_late")
+            );
             let counter = Counter { count: 5, mark: 0 };
             world
                 .insert(counters[0], counter)
@@ -2489,7 +2498,9 @@ mod tests {
         };
         assert!(listing("s/x.luau", "s/y.luau").is_ok());
         for alias in ["s/x.luau", "s//x.luau", "s/./x.luau", "s/x.luau/"] {
-            let refused = listing("s/x.luau", alias).err().map(|error| error.code());
+            let refused = listing("s/x.luau", alias)
+                .err()
+                .map(|error| error.code().as_str());
             assert_eq!(refused, Some("mod.bad"), "{alias}");
         }
     }

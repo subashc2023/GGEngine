@@ -80,7 +80,10 @@ fn a_scan_writes_missing_id_files_where_the_run_may_and_each_problem_warns_once(
         let (_, cataloged) = found.unwrap_or_else(|| panic!("{path} listed"));
         (
             cataloged.id,
-            cataloged.problem.as_ref().map(|problem| problem.code),
+            cataloged
+                .problem
+                .as_ref()
+                .map(|problem| problem.code.as_str()),
         )
     };
     let mut catalog = Catalog::default();
@@ -262,7 +265,10 @@ fn an_id_file_read_part_written_is_read_again_before_it_warns() {
     write(part);
     let state = |catalog: &Catalog| {
         let (_, cataloged) = catalog.listed().next().expect("a.png listed");
-        let problem = cataloged.problem.as_ref().map(|problem| problem.code);
+        let problem = cataloged
+            .problem
+            .as_ref()
+            .map(|problem| problem.code.as_str());
         (cataloged.id, problem)
     };
     let catalog = Catalog::default();
@@ -293,7 +299,10 @@ fn an_id_file_from_a_newer_engine_keeps_its_id_and_its_bytes() {
     let state = |catalog: &Catalog, path: &str| {
         let found = catalog.listed().find(|&(listed, _)| listed == path);
         let (_, cataloged) = found.unwrap_or_else(|| panic!("{path} listed"));
-        let problem = cataloged.problem.as_ref().map(|problem| problem.code);
+        let problem = cataloged
+            .problem
+            .as_ref()
+            .map(|problem| problem.code.as_str());
         (cataloged.id, problem)
     };
     // A look at the root, the same way the thread that watches it takes one.
@@ -473,7 +482,10 @@ fn a_duplicate_is_told_which_asset_keeps_the_id_from_the_next_run() {
     let catalog = rescan(&catalog).expect("changed");
     let (_, copy) = (catalog.listed().find(|&(path, _)| path == "a.png")).expect("listed");
     let problem = copy.problem.as_ref().expect("a problem");
-    assert_eq!((copy.id, problem.code), (None, "asset.duplicate_id"));
+    assert_eq!(
+        (copy.id, problem.code.as_str()),
+        (None, "asset.duplicate_id")
+    );
     let told = "from the next run, a.png takes it";
     assert!(problem.message.contains(told), "{problem:?}");
     let next = rescan(&Catalog::default()).expect("found");

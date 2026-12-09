@@ -18,6 +18,7 @@ use gg_core::{Error, Result};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
+use crate::codes;
 use crate::ecs::Saved;
 use crate::ecs::{MOST_SCENE, Parsed, text_digest};
 use crate::sealed::Sealed;
@@ -287,13 +288,14 @@ impl Saved for CellState {
                 .collect(),
             refused: cells(&self.refused),
         };
-        serde_json::to_string(&saved).map_err(|error| Error::new("snapshot.bad", error.to_string()))
+        serde_json::to_string(&saved)
+            .map_err(|error| Error::new(codes::SNAPSHOT_BAD, error.to_string()))
     }
 
     fn load(text: &str, _: &World) -> Result<Self> {
         let saved: SavedCells = serde_json::from_str(text).map_err(|error| {
             let message = format!("the cells' state isn't one: {error}");
-            Error::new("snapshot.bad", message)
+            Error::new(codes::SNAPSHOT_BAD, message)
         })?;
         let cell = |at: [i32; 3]| Cell(IVec3::from_array(at));
         let kept = saved.kept.into_iter().map(|kept| {
@@ -328,7 +330,7 @@ impl Saved for CellState {
                 "a cell keeps a scene text of {long} bytes, past the {MOST_SCENE} a run reads of a \
                  scene file"
             );
-            return Err(Error::new("snapshot.too_large", message));
+            return Err(Error::new(codes::SNAPSHOT_TOO_LARGE, message));
         }
         Ok(state)
     }
@@ -864,7 +866,7 @@ impl WorldCellsInternal for World {
                 for gone in gone {
                     let (entity, component, to) = (gone.entity, &gone.component, gone.to);
                     warn!(
-                        code = "scene.gone_reference",
+                        code = codes::SCENE_GONE_REFERENCE.as_str(),
                         %cell,
                         %entity,
                         component,

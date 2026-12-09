@@ -211,7 +211,7 @@ impl Context {
             Err(error) => {
                 let consequence = "its colors draw as a plain texture";
                 warn!(
-                    code = error.code(),
+                    code = error.code().as_str(),
                     sheet = &*named,
                     "{error:#}; {consequence}"
                 );
@@ -228,7 +228,7 @@ impl Context {
                 Err(error) => {
                     let consequence = format!("it draws without its {map} map");
                     warn!(
-                        code = codes::ASSET_BAD_SHEET.as_str(),
+                        code = gg_world::codes::ASSET_BAD_SHEET.as_str(),
                         sheet = &*named,
                         "{error:#}; {consequence}"
                     );
@@ -257,7 +257,7 @@ impl Context {
                 Ok(bytes) => SheetCells::from_cooked(named, &bytes).map(Some),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
                 Err(error) => Err(Error::new(
-                    codes::ASSET_BAD_SHEET,
+                    gg_world::codes::ASSET_BAD_SHEET,
                     format!("can't read sheet {named}"),
                 )
                 .with_source(error)),
@@ -269,8 +269,8 @@ impl Context {
                 return Ok(None);
             }
             let read = gg_api::Sheet::read(&file);
-            let sheet =
-                read.map_err(|failure| Error::new(codes::ASSET_BAD_SHEET, failure.message))?;
+            let sheet = read
+                .map_err(|failure| Error::new(gg_world::codes::ASSET_BAD_SHEET, failure.message))?;
             Ok(Some(SheetCells::from_parts(
                 [sheet.size, sheet.cell],
                 (sheet.gutter, sheet.columns),

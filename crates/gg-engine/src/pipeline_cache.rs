@@ -68,7 +68,7 @@ pub(crate) fn save(path: &Path, renderer: &Renderer) {
     });
     if let Err(error) = saved {
         warn!(
-            code = error.code(),
+            code = error.code().as_str(),
             path = %path.display(),
             "{error:#}; the next run loads what was saved before"
         );

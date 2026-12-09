@@ -467,7 +467,7 @@ impl Host {
             let (script, text) = (self.scripts[at].path.clone(), self.scripts[at].text.clone());
             if let Err(error) = self.reload_at(world, at, text) {
                 warn!(
-                    code = error.code(),
+                    code = error.code().as_str(),
                     script,
                     module = path,
                     "{error:#}; the script runs as it did"
@@ -846,7 +846,7 @@ impl Host {
             let Some(id) = world.component_named(&script.component) else {
                 let (path, fields) = (&script.path, script.fields.clone());
                 if let Err(error) = world.declare(&script.component, &doc(held, path), fields) {
-                    warn!(code = error.code(), script = path, "{error:#}");
+                    warn!(code = error.code().as_str(), script = path, "{error:#}");
                 }
                 continue;
             };
@@ -860,7 +860,7 @@ impl Host {
             let (path, component) = (&script.path, &script.component);
             let fields = script.fields.clone();
             if let Err(error) = redeclare(world, held, path, id, component, fields, false) {
-                warn!(code = error.code(), script = path, "{error:#}");
+                warn!(code = error.code().as_str(), script = path, "{error:#}");
             }
         }
         self.resolve(world);
@@ -930,7 +930,7 @@ impl Host {
             .find(|loaded| loaded.component == component && loaded.path != path);
         if let Some(other) = taken {
             return Err(Error::new(
-                codes::REFLECT_NAME_TAKEN,
+                gg_world::codes::REFLECT_NAME_TAKEN,
                 format!(
                     "{path} declares `{component}`, which {} declares",
                     other.path

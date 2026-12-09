@@ -950,7 +950,7 @@ fn skip_lost(acquired: Result<Option<u32>>, target: usize) -> Result<Option<u32>
     match acquired {
         Err(error) if target > 0 && failure(&error) != Failure::Device => {
             warn!(
-                code = error.code(),
+                code = error.code().as_str(),
                 target, "{error:#}; the frame goes on without the swapchain"
             );
             Ok(None)
@@ -2078,7 +2078,7 @@ impl<'a> Frame<'a> {
                     Heard::Device => drop(device_lost.get_or_insert(error)),
                     Heard::Returned => drop(first.get_or_insert(error)),
                     Heard::Logged => warn!(
-                        code = error.code(),
+                        code = error.code().as_str(),
                         target = i,
                         "{error:#}; the frames go on without the swapchain until it's made again"
                     ),
@@ -2121,7 +2121,7 @@ fn outcome(device_lost: Option<Error>, first: Option<Error>) -> Result<()> {
     match (device_lost, first) {
         (Some(device_lost), first) => {
             if let Some(error) = first {
-                warn!(code = error.code(), "{error:#}");
+                warn!(code = error.code().as_str(), "{error:#}");
             }
             Err(device_lost)
         }
@@ -2146,7 +2146,7 @@ impl Drop for Frame<'_> {
         if !self.submitted
             && let Err(error) = self.finish()
         {
-            error!(code = error.code(), "{error:#}");
+            error!(code = error.code().as_str(), "{error:#}");
         }
         self.frames.spare_targets = emptied(std::mem::take(&mut self.targets));
     }
@@ -2316,13 +2316,13 @@ mod tests {
         let presented = outcome(Some(device), Some(surface));
         assert_eq!(
             presented.as_ref().err().map(Error::code),
-            Some(codes::GPU_DEVICE_LOST.as_str())
+            Some(codes::GPU_DEVICE_LOST)
         );
         assert!(fails_frames(&presented));
         let first = outcome(None, Some(failed(vk::Result::ERROR_SURFACE_LOST_KHR)));
         assert_eq!(
             first.as_ref().err().map(Error::code),
-            Some(codes::GPU_SURFACE_LOST.as_str())
+            Some(codes::GPU_SURFACE_LOST)
         );
         assert!(!fails_frames(&first));
         assert!(outcome(None, None).is_ok());

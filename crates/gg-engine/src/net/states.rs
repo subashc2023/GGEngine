@@ -649,6 +649,12 @@ mod tests {
     use crate::reflect::fixtures::everything;
     use crate::{Owner, Transform};
 
+    // A game's own code, as `Count` stands in for a game's resource.
+    gg_diag::codes! {
+        /// A saved count that doesn't read.
+        TEST_COUNT = "test.count";
+    }
+
     /// A resource that saves itself.
     #[derive(Clone)]
     struct Count(u32);
@@ -663,7 +669,7 @@ mod tests {
         fn load(text: &str, _: &World) -> Result<Self> {
             text.parse()
                 .map(Self)
-                .map_err(|_| Error::new("count", "not a count"))
+                .map_err(|_| Error::new(TEST_COUNT, "not a count"))
         }
     }
 

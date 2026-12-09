@@ -228,7 +228,7 @@ mod tests {
         for reference in [0, u64::MAX] {
             let refused = apply(table(&none, reference), 0, false)
                 .err()
-                .map(|error| error.code());
+                .map(|error| error.code().as_str());
             assert_eq!(refused, Some("api.patch"), "{reference:#x}");
         }
         // SAFETY: the table is read at once, and only a patch, which no test applies, changes it.

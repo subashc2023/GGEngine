@@ -187,7 +187,7 @@ impl Library {
             _ => {
                 let message = format!("the engine embeds `{LIBRARY}` and `{DEFAULT_THEME}`");
                 Err(vec![Diagnostic {
-                    code: codes::UI_NO_FILE.as_str(),
+                    code: codes::UI_NO_FILE,
                     file: path.into(),
                     line: 0,
                     column: 0,

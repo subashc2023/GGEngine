@@ -173,7 +173,7 @@ impl Loader {
                 },
                 Err(error) => {
                     warn!(
-                        code = error.code(),
+                        code = error.code().as_str(),
                         "{error:#}; images decode on the main thread as they're added"
                     );
                     Kind::Inline
@@ -371,7 +371,7 @@ fn fill(textures: &mut Textures, done: Done) {
     } = done;
     if let Err(error) = pixels.and_then(|pixels| textures.fill(texture, pixels)) {
         warn!(
-            code = error.code(),
+            code = error.code().as_str(),
             texture = &*name,
             path = %path.display(),
             "{error:#}; it samples as its stand-in, a pixel of white, until its file decodes, as a \

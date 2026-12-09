@@ -211,7 +211,7 @@ pub(crate) fn checked<S: Display + PartialEq + Copy>(
     let instead = projected.good.unwrap_or(Viewpoint::default().projection);
     if !mem::replace(&mut projected.warned, true) {
         warn!(
-            code = codes::CAMERA_BAD_PROJECTION.as_str(),
+            code = gg_world::codes::CAMERA_BAD_PROJECTION.as_str(),
             source = %source,
             "{source} has a projection that can't project, {:?}: the view draws through \
              {instead:?} instead",
@@ -1107,7 +1107,7 @@ mod tests {
 
     /// The error code of `result`, if it failed.
     fn code<T>(result: Result<T>) -> Option<String> {
-        result.err().map(|error| error.code().to_owned())
+        result.err().map(|error| error.code().to_string())
     }
 
     /// A projection that can't project is refused however reflection would make it.

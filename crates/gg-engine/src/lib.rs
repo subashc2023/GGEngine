@@ -326,6 +326,10 @@ use gg_world::{cut, cut_had};
 #[doc(inline)]
 pub use gg_world::{ecs, jobs, reflect};
 
+/// The codes of the world's errors and log events, which gg-world declares. [`codes`](mod@codes)
+/// holds the rest of the engine's.
+pub use gg_world::codes as world_codes;
+
 use std::ffi::OsString;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -399,6 +403,11 @@ pub use gg_core::{Error, Result};
 /// Tracy zones, plots and frame marks. They compile to nothing without the `tracy` feature. Apps
 /// use them from here: `let _zone = gg_engine::zone!();`.
 pub use gg_core::{plot, profile, zone};
+/// Declares a game's codes in its `codes.rs`, as each engine crate declares its own: a constant
+/// for each code, whose one doc line says what it means.
+///
+/// A game's codes are its own, outside the engine's registry. [`tracing`] shows one logged.
+pub use gg_diag::codes;
 /// A mesh with its shader and parameters, their types erased so an entity can have one.
 ///
 /// The engine draws it with the world.
@@ -497,8 +506,20 @@ pub use tint::{Emissive, Tint};
 /// Logging, the way the engine logs: to the run's JSON log, which `gg logs` reads, and to its
 /// console.
 ///
-/// Log with fields. A warning or error has a stable code: `warn!(code = "game.no_spawn", %name,
-/// "no spawn point")`. Info and above reach the log without `RUST_LOG`.
+/// Log with fields. A warning or error has a stable code, which the game declares
+/// ([`codes!`]). Info and above reach the log without `RUST_LOG`.
+///
+/// ```
+/// use gg_engine::prelude::*;
+///
+/// gg_engine::codes! {
+///     /// A scene names no spawn point, so the player starts at the origin.
+///     GAME_NO_SPAWN = "game.no_spawn";
+/// }
+///
+/// let name = "arena";
+/// warn!(code = GAME_NO_SPAWN.as_str(), %name, "no spawn point");
+/// ```
 pub use tracing;
 pub use transform::Transform;
 
@@ -1383,7 +1404,7 @@ fn run_args(
             // A build without `dev` has no console, so the log keeps the refusal.
             if !cfg!(feature = "dev") {
                 let _log = gg_core::log::init(app.name, Some(&log_dir(app.name)), true);
-                error!(code = error.code(), "{error:#}");
+                error!(code = error.code().as_str(), "{error:#}");
             }
             return ExitCode::from(2);
         }
@@ -1462,13 +1483,13 @@ fn run_logged(mut app: App, started: Instant, args: &Args, log: Option<&Path>) -
     );
 
     if let Some(Err(error)) = &app.project {
-        error!(code = error.code(), "{error:#}");
+        error!(code = error.code().as_str(), "{error:#}");
         return ExitCode::FAILURE;
     }
     // The package opens before the replay too, because the replay's layers load what they add
     // from it.
     if let Err(error) = app.open_package(args.package.as_deref()) {
-        error!(code = error.code(), "{error:#}");
+        error!(code = error.code().as_str(), "{error:#}");
         return ExitCode::FAILURE;
     }
     app.mods.clone_from(&args.mods);
@@ -1481,7 +1502,7 @@ fn run_logged(mut app: App, started: Instant, args: &Args, log: Option<&Path>) -
     let vulkan = (args.replay.is_none() && !serves).then(|| main_loop::load_vulkan(&app, args));
     // Jobs start before the replay too, because the replay ticks on them like a run does.
     if let Err(error) = jobs::start(args.threads) {
-        error!(code = error.code(), "{error:#}");
+        error!(code = error.code().as_str(), "{error:#}");
         return ExitCode::FAILURE;
     }
     // SyncTest is set before the replay too, because the replay's ticks run again like a run's.
@@ -1553,7 +1574,7 @@ fn run_logged(mut app: App, started: Instant, args: &Args, log: Option<&Path>) -
             Err(error) if args.embedded || args.stopped => return Err(error),
             Err(error) => {
                 let consequence = "tools can't reach this run";
-                warn!(code = error.code(), "{error:#}; {consequence}");
+                warn!(code = error.code().as_str(), "{error:#}; {consequence}");
                 None
             }
         };
@@ -1574,7 +1595,7 @@ fn run_logged(mut app: App, started: Instant, args: &Args, log: Option<&Path>) -
     match ran {
         Ok(ran) => ran.report(started, args, app.stack.failed()),
         Err(error) => {
-            error!(code = error.code(), "{error:#}");
+            error!(code = error.code().as_str(), "{error:#}");
             ExitCode::FAILURE
         }
     }

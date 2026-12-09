@@ -13,6 +13,7 @@ use gg_core::{Error, Result};
 
 use super::table::AnyColumn;
 use super::{Entity, World, hash, hashed};
+use crate::codes;
 use crate::reflect::{self, Ident, Reflect, Type, Value};
 
 /// What a field of a declared type holds.
@@ -245,7 +246,7 @@ impl AnyColumn for Column {
 
     fn push_opaque(&mut self, _text: &str) -> Result<()> {
         Err(Error::new(
-            "reflect.opaque",
+            codes::REFLECT_OPAQUE,
             format!(
                 "`{}` is a type a script declared, which holds nothing opaque",
                 self.declared.name
@@ -436,7 +437,7 @@ mod tests {
         let mut world = World::default();
         let mut refused = |name: &str, fields: Vec<(Ident, Kind, Value)>| {
             let error = world.declare(name, "", fields).expect_err("refused");
-            error.code().to_owned()
+            error.code().to_string()
         };
         assert_eq!(refused("Parent", vec![]), "reflect.name_taken");
         assert_eq!(refused("Not a name", vec![]), "reflect.bad_name");

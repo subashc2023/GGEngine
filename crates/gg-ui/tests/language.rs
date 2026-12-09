@@ -75,7 +75,7 @@ fn refused(marked: &str, code: Code, says: &str) {
         .collect();
     let wanted: Vec<_> = places
         .iter()
-        .map(|&(line, column)| (code.as_str(), line, column))
+        .map(|&(line, column)| (code, line, column))
         .collect();
     assert_eq!(at, wanted, "\n{text}\n{}", said(&found));
     assert!(
@@ -557,7 +557,7 @@ fn a_theme_s_misspelled_token_is_warned_of() {
             .collect();
         let wanted = places
             .iter()
-            .map(|place| (codes::UI_NO_TOKEN.as_str(), place.0, place.1));
+            .map(|place| (codes::UI_NO_TOKEN, place.0, place.1));
         assert_eq!(at, wanted.collect::<Vec<_>>(), "{}", said(&found));
         said(&found)
     };
@@ -1148,7 +1148,7 @@ fn a_theme_lies_over_the_default() {
     let found = library.set_theme(None).expect_err("a token missed");
     assert_eq!(
         (found[0].code, &*found[0].file),
-        (codes::UI_NO_TOKEN.as_str(), "a.ui")
+        (codes::UI_NO_TOKEN, "a.ui")
     );
     assert_eq!(library.theme(), Some("a.theme"));
 }
@@ -1218,7 +1218,7 @@ fn a_theme_s_faults_are_told_where_they_are() {
             .collect();
         let wanted: Vec<_> = places
             .iter()
-            .map(|place| (code.as_str(), place.0, place.1))
+            .map(|place| (code, place.0, place.1))
             .collect();
         assert_eq!(at, wanted, "{}", said(&found));
         assert!(found[0].message.contains(says), "{}", said(&found));
@@ -1291,7 +1291,7 @@ fn a_load_is_all_or_nothing() {
     let found = found.expect_err("its user breaks");
     assert_eq!(
         (&*found[0].file, found[0].code, found[0].line),
-        ("a.ui", codes::UI_NO_STYLE.as_str(), 2)
+        ("a.ui", codes::UI_NO_STYLE, 2)
     );
     assert_eq!(library.revision(), before);
     let again = library.load("ui/common.ui", "style card { gap: 8 }", &mut none());
@@ -1310,7 +1310,7 @@ fn the_engine_s_own_files_can_be_replaced() {
         .expect_err("its user");
     assert_eq!(
         (&*found[0].file, found[0].code),
-        ("a.ui", codes::UI_NO_STYLE.as_str())
+        ("a.ui", codes::UI_NO_STYLE)
     );
     library
         .set_embedded(LIBRARY, "style title { text.size: 8 }")

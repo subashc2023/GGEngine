@@ -1138,7 +1138,7 @@ impl Snapshot {
                 let what = format!(
                     "line {number}: a snapshot from another run holds at most {MOST_LINES} lines"
                 );
-                return Err(refused(codes::SNAPSHOT_TOO_LARGE, what));
+                return Err(refused(gg_world::codes::SNAPSHOT_TOO_LARGE, what));
             }
             let word = line.split_once(' ').map_or(line, |(word, _)| word);
             if matches!(word, "queued" | "stopped" | "edited" | "paused") {
@@ -1150,7 +1150,7 @@ impl Snapshot {
         let mut texts = snapshot.scenes.iter().chain(&snapshot.cached);
         if let Some(scene) = texts.find(|scene| scene.text.len() > MOST_SCENE) {
             return Err(Error::new(
-                codes::SNAPSHOT_TOO_LARGE,
+                gg_world::codes::SNAPSHOT_TOO_LARGE,
                 format!(
                     "{}: the scene file {}'s text is {} bytes, past the {MOST_SCENE} a run reads \
                      of its own",
@@ -1371,7 +1371,7 @@ impl Snapshot {
             }
             shown += 1;
             warn!(
-                code = codes::SNAPSHOT_CHANGED.as_str(),
+                code = gg_world::codes::SNAPSHOT_CHANGED.as_str(),
                 path = %path,
                 count,
                 "The {what} is restored otherwise than it was saved, to match its types as they \
@@ -1380,7 +1380,7 @@ impl Snapshot {
         }
         if rest > 0 {
             warn!(
-                code = codes::SNAPSHOT_CHANGED.as_str(),
+                code = gg_world::codes::SNAPSHOT_CHANGED.as_str(),
                 path = %path,
                 changes = rest,
                 count = values,
@@ -1710,7 +1710,7 @@ mod tests {
         assert_eq!(restored.world().hash(), saved.world().hash());
         let refused = Snapshot::read(&path, "Other")
             .err()
-            .map(|error| error.code().to_owned());
+            .map(|error| error.code().to_string());
         assert_eq!(refused.as_deref(), Some("snapshot.format"));
         for broken in [
             text.replace(TEXT_FORMAT, "gg-snapshot 0"),
@@ -1727,14 +1727,14 @@ mod tests {
             save(&path, broken.as_bytes()).expect("saved");
             let refused = Snapshot::read(&path, "Tested")
                 .err()
-                .map(|error| error.code().to_owned());
+                .map(|error| error.code().to_string());
             assert_eq!(refused.as_deref(), Some("snapshot.format"), "{broken}");
         }
         let missing = Snapshot::read(&dir.0.join("none.snapshot"), "Tested");
         assert_eq!(
             missing
                 .err()
-                .map(|error| error.code().to_owned())
+                .map(|error| error.code().to_string())
                 .as_deref(),
             Some("snapshot.file")
         );
@@ -1917,7 +1917,7 @@ mod tests {
             held_text.replace("edited 40 ", "edited forty "),
         ] {
             let refused = Snapshot::parse(broken.clone(), "broken".to_owned(), "Tested");
-            let refused = refused.err().map(|error| error.code().to_owned());
+            let refused = refused.err().map(|error| error.code().to_string());
             assert_eq!(refused.as_deref(), Some("snapshot.format"), "{broken}");
         }
     }
@@ -1976,7 +1976,7 @@ mod tests {
             write_paused(&of, &Run::Stopped, true, &[], "Tested", &[], 5).expect("written");
         let broken = stopped.replace("stopped\npaused\n", "paused\nstopped\n");
         let refused = Snapshot::parse(broken, "broken".to_owned(), "Tested");
-        let refused = refused.err().map(|error| error.code().to_owned());
+        let refused = refused.err().map(|error| error.code().to_string());
         assert_eq!(refused.as_deref(), Some("snapshot.format"));
     }
 
@@ -2028,7 +2028,7 @@ mod tests {
             assert_eq!(restored.world().hash(), world.hash());
             let broken = text.replace(&line, "queued Keeper UInt(7)\n");
             let refused = Snapshot::parse(broken, "broken".to_owned(), "Tested");
-            let refused = refused.err().map(|error| error.code().to_owned());
+            let refused = refused.err().map(|error| error.code().to_string());
             assert_eq!(refused.as_deref(), Some("snapshot.format"));
         }
     }
@@ -2075,7 +2075,7 @@ mod tests {
         ] {
             let text = String::from_utf8_lossy(&file).into_owned();
             Snapshot::parse(file.clone(), "a file".to_owned(), "Tested").expect("read");
-            let refused = sent(file).err().map(|error| error.code().to_owned());
+            let refused = sent(file).err().map(|error| error.code().to_string());
             assert_eq!(refused.as_deref(), Some("snapshot.format"), "{text}");
         }
         // Lines past the most are refused before they're indexed, 32 bytes a line.
@@ -2098,7 +2098,7 @@ mod tests {
                 ..of
             };
             let file = super::write(&of, &Run::Playing, "Tested", &[], 5).expect("written");
-            let refused = sent(file).err().map(|error| error.code().to_owned());
+            let refused = sent(file).err().map(|error| error.code().to_string());
             assert_eq!(refused.as_deref(), Some("snapshot.too_large"));
         }
     }
@@ -2173,7 +2173,7 @@ mod tests {
             let error = snapshot.and_then(|snapshot| snapshot.restore(restored.world_mut(), &[]));
             let after = (restored.world().serial(), restored.world().hash());
             assert!(after == before, "unchanged");
-            error.err().map(|error| error.code().to_owned())
+            error.err().map(|error| error.code().to_string())
         };
         // Each row is charged 1.5 MiB: its room, its chunk's, and room to double. So 3,000 rows
         // pass 4 GiB, and 2,000 don't.
@@ -2366,7 +2366,7 @@ mod tests {
             let (allocated, refused) = crate::allocations::bytes(|| {
                 Snapshot::parse(broken.into_bytes(), "broken".to_owned(), "Tested")
             });
-            let refused = refused.err().map(|error| error.code().to_owned());
+            let refused = refused.err().map(|error| error.code().to_string());
             assert_eq!(refused.as_deref(), Some("snapshot.format"), "{kind}");
             assert!(allocated < 1 << 20, "{kind}: {allocated} bytes");
         }

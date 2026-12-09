@@ -478,7 +478,7 @@ fn types_are_narrowed_to_those_named_and_what_they_hold() {
     };
     let refused = json::describe(world, &unknown)
         .err()
-        .map(|error| error.code().to_owned());
+        .map(|error| error.code().to_string());
     assert_eq!(refused.as_deref(), Some("reflect.unknown_type"));
 }
 

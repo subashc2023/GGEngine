@@ -1725,11 +1725,14 @@ Diagnostics are data, so agents and tools can act on them as reliably as people 
     log finds its constant.
   - gg-diag's registry test compiles every crate's `codes.rs`. It refuses a code two crates
     declare, and a `codes.rs` it doesn't include. Another crate emits a code by its declarer's
-    constant.
-  - A log event gives its code as text (`code = codes::RELAY_START.as_str()`), which the log's
+    constant. Crates above gg-engine name gg-world's as `gg_engine::world_codes`.
+  - gg-core's `Error` takes only a `Code`, so every error's code is one that a `codes!` declares.
+    A log event gives its code as text (`code = codes::RELAY_START.as_str()`), which the log's
     readers match.
-  - Every crate declares its codes so. gg-engine's world module still writes its codes as text,
-    which gg-core's `Error` takes, until its conversion.
+  - A game declares its own codes the same way, in its `src/codes.rs`, through gg-engine's
+    re-export `gg_engine::codes!`. They are the game's own: the registry reads only the engine's
+    `crates`, `apps` and `tools`, so it neither includes nor checks them.
+  - A test that stands in for a game declares its codes in a `codes!` block of its own.
 - **What a diagnostic is about is data**, gg-diag's `About`: an entity's ID, an asset's ID, a file's
   path, line and column, and a component and its field, each known or not.
   - gg-core's `Error` carries one (`Error::with_about`). The message still names the subject, for

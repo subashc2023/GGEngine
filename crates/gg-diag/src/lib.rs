@@ -45,16 +45,6 @@ impl Code {
     }
 }
 
-/// Text taken as a code, unchecked, while call sites still write their codes' text.
-///
-/// It goes once every crate's call sites name the constants their `codes.rs` declares. Then each
-/// code is one a `codes.rs` declares.
-impl From<&'static str> for Code {
-    fn from(text: &'static str) -> Self {
-        Self(text)
-    }
-}
-
 impl From<Code> for String {
     fn from(code: Code) -> Self {
         code.0.to_owned()
@@ -391,7 +381,6 @@ mod tests {
         const LOST: Code = Code::declare("GPU_LOST", "gpu.lost");
         assert_eq!(LOST, "gpu.lost");
         assert_eq!("gpu.lost", LOST);
-        assert_eq!(LOST, Code::from("gpu.lost"));
         assert_eq!(format!("{LOST} {LOST:?}"), "gpu.lost \"gpu.lost\"");
         assert_eq!(String::from(LOST), "gpu.lost");
         let owned = "gpu.lost".to_owned();

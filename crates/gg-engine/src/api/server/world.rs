@@ -56,7 +56,7 @@ impl Subject {
         match ids[..] {
             [] => {
                 let message = format!("no living entity is named `{name}`, and it isn't an ID");
-                Err(Error::new(codes::ECS_NO_ENTITY, message))
+                Err(Error::new(gg_world::codes::ECS_NO_ENTITY, message))
             }
             [id] => Ok(id),
             _ => {
@@ -138,7 +138,9 @@ pub(super) fn list(
         for (component, path) in fields {
             let value = match world.get_field_listing_every(entity, component, path) {
                 Ok(value) => value,
-                Err(error) if error.code() == codes::REFLECT_MISSING_COMPONENT => continue,
+                Err(error) if error.code() == gg_world::codes::REFLECT_MISSING_COMPONENT => {
+                    continue;
+                }
                 Err(error) => return Err(about(error)),
             };
             let mut out = String::new();
@@ -359,6 +361,7 @@ pub(super) fn field(
 fn found(world: &World, id: EntityId) -> Result<Entity, Failure> {
     world.entity(id).ok_or_else(|| {
         let message = format!("no living entity has ID {id}");
-        Failure::new(codes::ECS_NO_ENTITY, message).with_about(About::default().entity(id.get()))
+        Failure::new(gg_world::codes::ECS_NO_ENTITY, message)
+            .with_about(About::default().entity(id.get()))
     })
 }

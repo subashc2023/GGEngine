@@ -31,7 +31,6 @@ use gg_core::math::Vec2;
 use gg_core::{Error, Result};
 use gg_ui::{key_of, number_of};
 
-use crate::codes;
 use crate::ecs::Saved;
 use crate::happenings::WorldHappenings;
 use crate::recording::text::{self, Text};
@@ -208,7 +207,7 @@ impl Saved for Acting {
         let read = Text::parse(line, 1).and_then(|text| Self::from_value(&text.value(world)));
         read.map_err(|error| {
             let message = format!("`{line}` isn't the players' actions: {error}");
-            Error::new(codes::SNAPSHOT_BAD, message)
+            Error::new(gg_world::codes::SNAPSHOT_BAD, message)
         })
     }
 }

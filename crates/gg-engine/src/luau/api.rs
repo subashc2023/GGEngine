@@ -866,7 +866,7 @@ pub(super) fn play(
                 shown_clip(),
                 named(&world, entity)
             );
-            fail(error.code().into(), message)
+            fail(error.code(), message)
         })?;
         shared.animating.set(Some("a clip"));
         Ok(())
@@ -912,7 +912,7 @@ pub(super) fn set_param(
                 shown(name.as_bytes()),
                 named(&world, entity)
             );
-            fail(error.code().into(), message)
+            fail(error.code(), message)
         })?;
         shared
             .animating

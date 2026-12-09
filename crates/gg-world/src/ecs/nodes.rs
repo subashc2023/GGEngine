@@ -9,6 +9,7 @@ use gg_core::{Error, Result};
 
 use super::id::{self, EntityId};
 use super::{Entity, World};
+use crate::codes;
 use crate::models::Nodes;
 use crate::{Light, Model, ModelNode, ModelRoot, Name, Transform};
 use gg_renderer::MeshDraw;
@@ -28,7 +29,7 @@ impl World {
                 break id;
             }
             tracing::debug!(
-                code = "ecs.reseed",
+                code = codes::ECS_RESEED.as_str(),
                 id = %id,
                 "Drew an ID that's taken, or that a node of the model would take"
             );
@@ -159,15 +160,21 @@ impl World {
         let name = |entity| self.name_of(entity);
         let model = self.get::<ModelRoot>(root).map(|&ModelRoot(model)| model);
         let path = model.map_or("", |model| self.assets.model_path(model));
-        Err(Error::new(
-            "ecs.model_node",
+        let error = Error::new(
+            codes::ECS_MODEL_NODE,
             format!(
                 "entity {} is part {part} of model `{path}`, which the world spawns under its root, \
                  entity {}: change the model's file, or the root",
                 name(entity),
                 name(root)
             ),
-        ))
+        );
+        let about = name(entity).about();
+        Err(error.with_about(if path.is_empty() {
+            about
+        } else {
+            about.path(path)
+        }))
     }
 
     /// What the Entities panel and tool API call `entity`.
@@ -211,7 +218,7 @@ impl World {
             let (true, Some(node_id)) = (parent != Entity::DEAD, free) else {
                 if parent != Entity::DEAD {
                     tracing::warn!(
-                        code = "ecs.id_taken",
+                        code = codes::ECS_ID_TAKEN.as_str(),
                         root = %id,
                         part = i,
                         "Part {i} of the model that entity {id} is the root of isn't spawned, nor \

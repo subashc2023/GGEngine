@@ -171,7 +171,10 @@ fn the_start_scene_loads_as_a_scene_file_of_its_project() {
     let open = cx.scene.scenes.open.author.as_deref();
     assert_eq!(open, Some("scenes/main.ron"));
     let none = Context::seeded(3).load_start_scene().err();
-    assert_eq!(none.map(|error| error.code()), Some("engine.no_project"));
+    assert_eq!(
+        none.map(|error| error.code().as_str()),
+        Some("engine.no_project")
+    );
 }
 
 /// A saved scene file applies as an edit of its own, which an undo of its author takes back.
@@ -508,7 +511,7 @@ fn an_edit_of_the_copy_alone_stays_out_of_the_world_as_edited() {
 /// Refuses `edit` in the copy, as `stack` offers it. Returns the code.
 fn refused(cx: &mut Context, stack: &mut Stack, edit: Edit) -> String {
     match stack.offer(cx, edit, false) {
-        Offered::Now(Err(error)) => error.code().to_owned(),
+        Offered::Now(Err(error)) => error.code().to_string(),
         Offered::Now(Ok(done)) => panic!("refused, not {done:?}"),
         Offered::Later(_) => panic!("applied now, outside a lockstep session"),
     }
@@ -1335,7 +1338,11 @@ fn open_puts_a_files_entities_in_place_of_the_open_scenes() {
     ] {
         let file = resolve(&cx, path).expect("in the scenes folder");
         let refused = open_scene::check_open(&mut cx, file, 0, discard).err();
-        assert_eq!(refused.map(|error| error.code()), Some(code), "{path}");
+        assert_eq!(
+            refused.map(|error| error.code().as_str()),
+            Some(code),
+            "{path}"
+        );
         assert_eq!(cx.world().hash(), hash, "{path}");
         assert_eq!(cx.scene.authors.logs(cx.world()).count(), edits, "{path}");
     }
@@ -1489,10 +1496,17 @@ fn a_path_names_a_scene_file_in_the_projects_scenes_folders() {
         ("scenes/none/new.ron", false, "scene.file"),
     ] {
         let refused = resolve(Path::new(path), existing).err();
-        assert_eq!(refused.map(|error| error.code()), Some(code), "{path}");
+        assert_eq!(
+            refused.map(|error| error.code().as_str()),
+            Some(code),
+            "{path}"
+        );
     }
     let none = open_scene::resolve(&Context::seeded(3), &main, true).err();
-    assert_eq!(none.map(|error| error.code()), Some("engine.no_project"));
+    assert_eq!(
+        none.map(|error| error.code().as_str()),
+        Some("engine.no_project")
+    );
 }
 
 /// The open scene keeps a gone entity's ID while a log keeps it for an undo, and lets it go with
@@ -1733,7 +1747,10 @@ fn a_save_writes_only_into_the_project_s_scenes_folders() {
     let mut cx = restored_from(&dir.0, &sent, &Run::Stopped);
     let refused = open_scene::save(&mut cx, None, false).err();
     assert_eq!(fs::read_to_string(&source).expect("the source"), code);
-    assert_eq!(refused.map(|error| error.code()), Some("scene.bad_path"));
+    assert_eq!(
+        refused.map(|error| error.code().as_str()),
+        Some("scene.bad_path")
+    );
 }
 
 /// A scene file outside the asset root applies its saves, though no scene change can name it.
@@ -2127,7 +2144,7 @@ fn a_world_s_save_is_refused_while_its_cells_folder_reaches_outside_the_root() {
     };
     let operations = vec![set_x(id_of(1), 16.0), folder];
     apply(&mut cx, &mut stack, "agent", operations);
-    let refused = open_scene::save(&mut cx, None, false).map_err(|error| error.code());
+    let refused = open_scene::save(&mut cx, None, false).map_err(|error| error.code().as_str());
     let written: Vec<_> = (fs::read_dir(&outside.0).expect("listed").flatten())
         .map(|entry| entry.file_name())
         .collect();
@@ -2168,7 +2185,7 @@ fn a_world_s_save_writes_no_cell_outside_the_scenes_folders() {
         "agent",
         vec![set_x(id_of(1), 16.0), folder],
     );
-    let refused = open_scene::save(&mut cx, None, false).map_err(|error| error.code());
+    let refused = open_scene::save(&mut cx, None, false).map_err(|error| error.code().as_str());
     let written: Vec<_> = (fs::read_dir(&src).expect("listed").flatten())
         .map(|entry| entry.file_name())
         .collect();

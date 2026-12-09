@@ -7,6 +7,7 @@ use super::{
     COMPONENTS, Error, LIST_SHOWN, Meta, Reflect, Result, Shape, Show, Type, Types, Value, list,
     listed, what_is,
 };
+use crate::codes;
 
 /// Where a path leads: the parts to take, outside in, the type reached, and the hints of the
 /// field it's in. The type's components and elements inherit that field's bounds.
@@ -43,8 +44,12 @@ fn resolving(types: &Types, root: &Type, path: &str, room: usize) -> Result<Reso
         ty: root.clone(),
         meta: Meta::default(),
     };
-    let bad =
-        |what: String| Error::new("reflect.bad_path", format!("`{path}` isn't a path: {what}"));
+    let bad = |what: String| {
+        Error::new(
+            codes::REFLECT_BAD_PATH,
+            format!("`{path}` isn't a path: {what}"),
+        )
+    };
     let mut rest = path;
     while !rest.is_empty() {
         let walked = &path[..path.len() - rest.len()];
@@ -112,7 +117,7 @@ impl Resolved {
     /// Takes `step`, with `walked` the path so far. An error lists the fields that fit in `room`
     /// bytes.
     fn take(&mut self, types: &Types, step: Step<'_>, walked: &str, room: usize) -> Result<()> {
-        let none = |what: String| Err(Error::new("reflect.no_field", what));
+        let none = |what: String| Err(Error::new(codes::REFLECT_NO_FIELD, what));
         let here = |types: &Types, ty: &Type| match walked {
             "" => what_is(types, ty),
             walked => format!("`{walked}` is {}", what_is(types, ty)),
@@ -212,7 +217,7 @@ fn past_end(list: &dyn Reflect, index: u32) -> Error {
         _ => 0,
     };
     Error::new(
-        "reflect.no_field",
+        codes::REFLECT_NO_FIELD,
         format!("the list has no element [{index}]: it has {len}"),
     )
 }

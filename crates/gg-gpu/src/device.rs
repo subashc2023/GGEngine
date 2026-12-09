@@ -1591,7 +1591,7 @@ impl Drop for Device {
             return;
         }
         if let Err(error) = waited {
-            debug!(code = error.code(), "{error:#}");
+            debug!(code = error.code().as_str(), "{error:#}");
         }
         // SAFETY: everything made from the device holds an Arc to it. So only the device, its
         // allocator, its pipeline cache, its bindless set, the queues' idle timelines and retired

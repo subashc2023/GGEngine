@@ -519,7 +519,7 @@ mod tests {
                 let text =
                     format!("return gg.declare(\"T{n}\", {{ s = string.rep(\"x\", 1048576) }})\n");
                 let loaded = host.load(&mut world, &format!("adder/t{n}.luau"), text);
-                loaded.map(|_| ()).map_err(|error| error.code().to_owned())
+                loaded.map(|_| ()).map_err(|error| error.code().to_string())
             })
             .collect();
         let full = Err("script.world_full".to_owned());

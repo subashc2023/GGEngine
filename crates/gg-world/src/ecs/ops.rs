@@ -16,6 +16,7 @@ use std::rc::Rc;
 use std::{fmt, mem};
 
 use gg_core::{Error, Result};
+use gg_diag::About;
 
 use super::authored::{Field, Reach};
 use super::nodes;
@@ -23,6 +24,7 @@ use super::prefab::Instance;
 use super::scene::{Expanding, NO_HINTS, Template};
 use super::table::{AnyColumn, ComponentId, Row};
 use super::{Entity, EntityId, Parent, World};
+use crate::codes;
 use crate::reflect::{self, Ident, Reflect, Value};
 use crate::{ModelNode, ModelRoot, Prefab, PrefabRoot};
 
@@ -627,7 +629,7 @@ impl World {
     fn check_world(&self, inverse: &Inverse) -> Result<()> {
         if inverse.world != self.serial {
             return Err(Error::new(
-                "ops.other_world",
+                codes::OPS_OTHER_WORLD,
                 "it's another world's, or from before the world was restored: what undoes an \
                  operation undoes it in the world it was applied to",
             ));
@@ -710,7 +712,7 @@ impl World {
             }
             Undo::Apply(operation) => self.applied(operation)?,
             Undo::Set { set, before, .. } => match self.applied(set) {
-                Err(error) if error.code() == "reflect.opaque" => match before {
+                Err(error) if error.code() == codes::REFLECT_OPAQUE => match before {
                     Some(before) => self.set_back_from(set, &**before)?,
                     None => return Err(error),
                 },
@@ -1044,7 +1046,9 @@ impl World {
         let refused = |error: Error| {
             let at = reflect::join(component, field);
             let message = format!("can't set `{at}` of {entity} to {to} again: {error}");
-            error.with_message(message)
+            let about = About::default().entity(entity.get());
+            let about = about.component(&**component).field(*field);
+            crate::about_too(error.with_message(message), about)
         };
         let handle = self.living(*entity).map_err(refused)?;
         let at = self.location(handle).expect("alive");
@@ -1054,9 +1058,15 @@ impl World {
     }
 
     fn applied(&mut self, operation: &Operation) -> Result<Undo> {
+        // A duplicate is about the entity it copies, not its copies, which aren't yet.
+        let subject = match operation {
+            Operation::Duplicate { entity, .. } => Some(*entity),
+            _ => operation.entity(),
+        };
         let refused = |error: Error| {
             let message = format!("can't {operation}: {error}");
-            error.with_message(message)
+            let about = subject.map_or_else(About::default, |id| About::default().entity(id.get()));
+            crate::about_too(error.with_message(message), about)
         };
         // A model's nodes belong to the model. They change with their root and take no children.
         let touched = match operation {
@@ -1124,7 +1134,7 @@ impl World {
                 let id = self.writable_type(component).map_err(refused)?;
                 if self.tables[at.table as usize].has(id) {
                     return Err(refused(Error::new(
-                        "reflect.has_component",
+                        codes::REFLECT_HAS_COMPONENT,
                         format!(
                             "it has a `{component}` already, which a set of the whole of it \
                              changes"
@@ -1213,7 +1223,7 @@ impl World {
                 let id = linked.filter(|&id| self.tables[at.table as usize].has(id));
                 let Some(id) = id else {
                     return Err(refused(Error::new(
-                        "ecs.no_prefab",
+                        codes::ECS_NO_PREFAB,
                         "it has no `PrefabRoot`: it's no instance's root",
                     )));
                 };
@@ -1319,7 +1329,7 @@ impl World {
         if self.tables[at.table as usize].has(id) {
             // A script may have declared the type's name long: it shows by its first bytes.
             return Err(Error::new(
-                "reflect.has_component",
+                codes::REFLECT_HAS_COMPONENT,
                 format!("it has a `{}` already", reflect::shown(component)),
             ));
         }
@@ -1352,20 +1362,20 @@ impl World {
         let id = self.writable_type(name)?;
         if Some(id) == self.component::<PrefabRoot>() {
             return Err(Error::new(
-                "reflect.read_only",
+                codes::REFLECT_READ_ONLY,
                 "the world keeps `PrefabRoot`, spawning its prefab's entities under the instance's \
                  root: a spawn of the prefab gives it",
             ));
         }
         if Some(id) == self.component::<ModelRoot>() {
             return Err(Error::new(
-                "reflect.read_only",
+                codes::REFLECT_READ_ONLY,
                 "the world spawns a `ModelRoot`'s model's nodes under it, and despawns them with \
                  it: a script gives and takes away none",
             ));
         }
         if let Some(kept) = self.components.read_only(id) {
-            return Err(Error::new("reflect.read_only", kept.given));
+            return Err(Error::new(codes::REFLECT_READ_ONLY, kept.given));
         }
         Ok(id)
     }
@@ -1465,7 +1475,7 @@ impl World {
             let taken = ids.find(|&id| self.by_id.contains_key(id) && !leaving.contains(id));
             if let Some(taken) = taken {
                 return Err(Error::new(
-                    "ecs.id_taken",
+                    codes::ECS_ID_TAKEN,
                     format!(
                         "entity {taken}, which its prefab gives it, is in the world already, as \
                          an entity of its own under it"
@@ -1521,12 +1531,13 @@ impl World {
         let leaving = self.subtree_ids(&tops);
         let refused = |error: Error| {
             let message = format!("can't put entity {entity}'s prefab back: {error}");
-            error.with_message(message)
+            let about = About::default().entity(entity.get());
+            crate::about_too(error.with_message(message), about)
         };
         let mut back = put.taken.iter().map(|taken| taken.id);
         if let Some(taken) = back.find(|id| self.by_id.contains_key(id) && !leaving.contains(id)) {
             return Err(refused(Error::new(
-                "ecs.id_taken",
+                codes::ECS_ID_TAKEN,
                 format!("entity {taken} is in the world again"),
             )));
         }
@@ -1535,7 +1546,7 @@ impl World {
             if self.tables[at.table as usize].has(component) && !given.contains(&component) {
                 let name = self.components.name(component);
                 return Err(refused(Error::new(
-                    "reflect.has_component",
+                    codes::REFLECT_HAS_COMPONENT,
                     format!("it has a `{name}` again"),
                 )));
             }
@@ -1676,7 +1687,7 @@ impl World {
             && self.by_id.contains_key(&id)
         {
             return Err(Error::new(
-                "ecs.id_taken",
+                codes::ECS_ID_TAKEN,
                 format!("entity {id} is in the world already"),
             ));
         }
@@ -1686,7 +1697,7 @@ impl World {
                 .find(|id| self.by_id.contains_key(id))
         {
             return Err(Error::new(
-                "ecs.id_taken",
+                codes::ECS_ID_TAKEN,
                 format!(
                     "entity {taken}, which its prefab gives it, is in the world already: give it \
                      another ID"
@@ -1699,7 +1710,7 @@ impl World {
             let component = self.writable_type(name)?;
             if row.iter().any(|&(other, _)| other == component) {
                 return Err(Error::new(
-                    "reflect.duplicate_component",
+                    codes::REFLECT_DUPLICATE_COMPONENT,
                     format!("it's given `{name}` twice, but an entity has one of each component"),
                 ));
             }
@@ -1782,7 +1793,7 @@ impl World {
                 "under it"
             };
             return Err(Error::new(
-                "ecs.has_children",
+                codes::ECS_HAS_CHILDREN,
                 format!(
                     "entity {other} is {place}, which wasn't made with it: an undo takes only what \
                      was made"
@@ -1795,7 +1806,7 @@ impl World {
             let gone = ours.iter().find(|id| found.binary_search(id).is_err());
             let gone = gone.expect("fewer under it, all of them made");
             return Err(Error::new(
-                "ecs.no_entity",
+                codes::ECS_NO_ENTITY,
                 format!("entity {gone}, which it made, isn't under it any more"),
             ));
         }
@@ -1834,7 +1845,7 @@ impl World {
         if !ids.is_empty() {
             if ids.len() != named {
                 return Err(Error::new(
-                    "ops.bad_copies",
+                    codes::OPS_BAD_COPIES,
                     format!(
                         "it's given {} IDs for {named} copies, one for each of the entity and its \
                          descendants but its models' nodes and the entities its instances' \
@@ -1847,13 +1858,13 @@ impl World {
             for id in ids {
                 if self.reserved(*id) {
                     return Err(Error::new(
-                        "ecs.id_taken",
+                        codes::ECS_ID_TAKEN,
                         format!("entity {id} is in the world already, or a delete keeps its ID"),
                     ));
                 }
                 if !seen.insert(*id) {
                     return Err(Error::new(
-                        "ops.bad_copies",
+                        codes::OPS_BAD_COPIES,
                         format!("it's given ID {id} twice, but each copy has its own"),
                     ));
                 }
@@ -1872,7 +1883,7 @@ impl World {
                 for &id in &template.ids(copy_root)?[1..] {
                     if given_ids.contains(&id) {
                         return Err(Error::new(
-                            "ops.bad_copies",
+                            codes::OPS_BAD_COPIES,
                             format!(
                                 "it's given ID {id}, which the copy of the instance whose root is \
                                  entity {} gives an entity of its prefab, as its ID {copy_root} \
@@ -1883,7 +1894,7 @@ impl World {
                     }
                     if self.reserved(id) {
                         return Err(Error::new(
-                            "ecs.id_taken",
+                            codes::ECS_ID_TAKEN,
                             format!(
                                 "entity {id}, which the copy of the instance whose root is entity \
                                  {} gives an entity of its prefab, as its ID {copy_root} mixes, is \
@@ -2017,13 +2028,14 @@ impl World {
         let name = self.components.name(component);
         let refused = |error: Error| {
             let message = format!("can't give {entity} its `{name}` back: {error}");
-            error.with_message(message)
+            let about = About::default().entity(entity.get()).component(name);
+            crate::about_too(error.with_message(message), about)
         };
         let handle = self.living(entity).map_err(refused)?;
         let at = self.location(handle).expect("alive");
         if self.tables[at.table as usize].has(component) {
             return Err(refused(Error::new(
-                "reflect.has_component",
+                codes::REFLECT_HAS_COMPONENT,
                 format!("it has a `{name}` again"),
             )));
         }
@@ -2035,7 +2047,8 @@ impl World {
         let root = taken.last().expect("a delete takes its entity");
         let refused = |error: Error| {
             let message = format!("can't put entity {} back: {error}", root.id);
-            error.with_message(message)
+            let about = About::default().entity(root.id.get());
+            crate::about_too(error.with_message(message), about)
         };
         for taken in taken {
             let meta = &self.meta[taken.entity.index as usize];
@@ -2047,7 +2060,7 @@ impl World {
             );
             if self.by_id.contains_key(&taken.id) {
                 return Err(refused(Error::new(
-                    "ecs.id_taken",
+                    codes::ECS_ID_TAKEN,
                     format!("entity {} is in the world again", taken.id),
                 )));
             }
@@ -2056,7 +2069,7 @@ impl World {
             && !self.contains(parent)
         {
             return Err(refused(Error::new(
-                "ecs.no_entity",
+                codes::ECS_NO_ENTITY,
                 format!("its parent {parent} isn't in the world"),
             )));
         }
@@ -2097,8 +2110,10 @@ impl World {
 
     /// The living entity whose ID is `id`.
     fn living(&self, id: EntityId) -> Result<Entity> {
-        self.entity(id)
-            .ok_or_else(|| Error::new("ecs.no_entity", format!("no entity has ID {id}")))
+        self.entity(id).ok_or_else(|| {
+            let message = format!("no entity has ID {id}");
+            Error::new(codes::ECS_NO_ENTITY, message).with_about(About::default().entity(id.get()))
+        })
     }
 
     /// The id of the component type named `name`, which isn't [`Parent`] or [`ModelNode`].
@@ -2106,14 +2121,14 @@ impl World {
         let id = self.named(name)?;
         if Some(id) == self.component::<Parent>() {
             return Err(Error::new(
-                "reflect.read_only",
+                codes::REFLECT_READ_ONLY,
                 "the world keeps `Parent`, so that the hierarchy stays whole: a create's parent \
                  and a reparent give it",
             ));
         }
         if Some(id) == self.component::<ModelNode>() {
             return Err(Error::new(
-                "reflect.read_only",
+                codes::REFLECT_READ_ONLY,
                 "the world keeps `ModelNode`, which a model's nodes have as it spawns them under \
                  the model's root: a `ModelRoot` gives them",
             ));

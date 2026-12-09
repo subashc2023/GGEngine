@@ -200,7 +200,7 @@ impl Swapchain {
         }
         match formats(&self.device, &self.surface) {
             Ok(formats) => self.formats = formats,
-            Err(error) => debug!(code = error.code(), "{error:#}"),
+            Err(error) => debug!(code = error.code().as_str(), "{error:#}"),
         }
         self.choose_format();
     }
@@ -495,7 +495,7 @@ impl Swapchain {
                 // wait to the next paced acquire, and the image is still given, to present.
                 if pace && let Err(error) = self.wait_available() {
                     warn!(
-                        code = error.code(),
+                        code = error.code().as_str(),
                         swapchain = self.surface.name(),
                         "{error:#}; the frame goes unpaced"
                     );
@@ -542,7 +542,7 @@ impl Swapchain {
                 "vkCreateFence",
                 format_args!("fence \"{name} swapchain present {i}\""),
             )))
-            .inspect_err(|error| debug!(code = error.code(), "{error:#}"))
+            .inspect_err(|error| debug!(code = error.code().as_str(), "{error:#}"))
             .ok()?;
             // SAFETY: the fence is live.
             unsafe { (self.device).set_name(fence, &format!("{name} swapchain present {i}")) };
@@ -555,7 +555,7 @@ impl Swapchain {
             if let Err(e) = done {
                 let subject = format_args!("fence \"{name} swapchain present {image}\"");
                 let error = vk_error("vkWaitForFences", subject, e);
-                debug!(code = error.code(), "{error:#}");
+                debug!(code = error.code().as_str(), "{error:#}");
                 return None;
             }
         }

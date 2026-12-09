@@ -10,12 +10,17 @@ use gg_engine::{App, Context, Error, Layer};
 #[path = "support/logs.rs"]
 mod run_log;
 
+gg_engine::codes! {
+    /// A layer that can't load.
+    TEST_UNLOADABLE = "test.unloadable";
+}
+
 /// Fails to load, so it never attaches.
 struct Unloadable;
 
 impl Layer for Unloadable {
     fn load(&mut self, _: &mut Context) -> Result<(), Error> {
-        Err(Error::new("test.unloadable", "the layer can't load"))
+        Err(Error::new(TEST_UNLOADABLE, "the layer can't load"))
     }
 
     fn attach(&mut self, _: &mut Context) {

@@ -156,7 +156,7 @@ fn read_grid() -> Option<String> {
     match gg_engine::ecs::read_scene(&path) {
         Ok(text) => Some(text),
         Err(error) => {
-            error!(code = error.code(), path = %path.display(), "{error:#}");
+            error!(code = error.code().as_str(), path = %path.display(), "{error:#}");
             None
         }
     }
@@ -170,7 +170,8 @@ fn reload_grid(world: &mut World, text: &str, colors: [[f32; 3]; 2]) {
         Err(refused) => {
             let path = scene("grid.ron");
             let path = path.display();
-            error!(code = refused.code(), %path, "{path}:{refused}; the grid stays as it was");
+            let code = refused.code().as_str();
+            error!(code, %path, "{path}:{refused}; the grid stays as it was");
         }
     }
 }
@@ -429,7 +430,7 @@ impl Layer for Sandbox {
         });
         // Once the menu has closed.
         if save && let Err(error) = save_grid(cx.world()) {
-            error!(code = error.code(), "{error:#}");
+            error!(code = error.code().as_str(), "{error:#}");
         }
         // Read now, so the tick goes only by its commands. The grid is colored as the panel says.
         if reload && let Some(text) = read_grid() {

@@ -14,6 +14,7 @@ use ron::extensions::Extensions;
 use serde::Deserialize;
 use serde::de::{self, Deserializer};
 
+use crate::codes;
 use crate::ecs::{MAX_DEPTH, float, quote};
 use crate::reflect::{Ident, Value};
 use crate::registry::Asset;
@@ -383,7 +384,7 @@ impl Text {
     pub fn parse(text: &str, from: usize) -> Result<Self> {
         let syntax = |column: usize, what: &dyn std::fmt::Display| {
             let column = from + column - 1;
-            Error::new("replay.syntax", format!("column {column}: {what}"))
+            Error::new(codes::REPLAY_SYNTAX, format!("column {column}: {what}"))
         };
         // A level of a value takes `ron` up to 7 levels of recursion (a variant's). 64 levels, the
         // depth of a scene's values, fit the 1 MB stack of Windows' main thread in a debug build.
@@ -599,7 +600,7 @@ mod tests {
             .expect("a thread")
             .join()
             .expect("read without overflowing");
-        assert_eq!(deeper, Err("replay.syntax"));
+        assert_eq!(deeper, Err(codes::REPLAY_SYNTAX));
     }
 
     /// Lists of strings, a mod's and a texture's name read back by their shapes, every escape

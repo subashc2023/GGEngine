@@ -80,8 +80,6 @@ gg_diag::codes! {
     API_VIEW = "api.view";
 
     // Assets: their files, IDs and loading.
-    /// A texture's sprite sheet description, or one of its maps, can't be read.
-    ASSET_BAD_SHEET = "asset.bad_sheet";
     /// A sprite sheet's cells are 0 pixels on a side, or larger than its image.
     ASSET_BAD_SHEET_CELLS = "asset.bad_sheet_cells";
     /// A font's file can't be read, or doesn't bake.
@@ -122,18 +120,10 @@ gg_diag::codes! {
     ASSET_MUSIC_LOADED = "asset.music_loaded";
     /// The assets' prints can't be kept, so an asset renamed while no run watches gets a fresh ID.
     ASSET_NO_CACHE = "asset.no_cache";
-    /// A name or path that names no font.
-    ASSET_NO_FONT = "asset.no_font";
     /// An asset has no ID file, and this run writes none.
     ASSET_NO_ID = "asset.no_id";
-    /// A name or path that names no model.
-    ASSET_NO_MODEL = "asset.no_model";
-    /// A name or path that names no prefab.
-    ASSET_NO_PREFAB = "asset.no_prefab";
     /// A name or path that names no sound.
     ASSET_NO_SOUND = "asset.no_sound";
-    /// A name or path that names no texture.
-    ASSET_NO_TEXTURE = "asset.no_texture";
     /// A lockstep joiner loads an asset that its host hasn't given it.
     ASSET_NOT_GIVEN = "asset.not_given";
     /// An ID file whose asset is gone.
@@ -206,8 +196,6 @@ gg_diag::codes! {
     THUMBNAIL_UNREAD = "thumbnail.unread";
 
     // Cameras, the view and the window.
-    /// A camera's projection can't project: a size or an angle out of range.
-    CAMERA_BAD_PROJECTION = "camera.bad_projection";
     /// No layer steps the camera rigs, so cameras don't follow or shake.
     CAMERA_UNSTEPPED = "camera.unstepped";
     /// Several cameras are primary, so the view sees through the lowest ID's.
@@ -256,36 +244,12 @@ gg_diag::codes! {
     ECS_AMBIGUOUS_NAME = "ecs.ambiguous_name";
     /// A layer queued deferred edits outside its tick, so they're dropped.
     ECS_DEFERRED_NOT_IN_TICK = "ecs.deferred_not_in_tick";
-    /// An entity's ID that another entity has.
-    ECS_ID_TAKEN = "ecs.id_taken";
-    /// An entity's ID that no living entity has.
-    ECS_NO_ENTITY = "ecs.no_entity";
     /// The edits that the authors could undo or redo were dropped.
     EDITS_HISTORY_CLEARED = "edits.history_cleared";
-    /// An undo or redo would overwrite what a later edit changed.
-    OPS_OVERWRITES = "ops.overwrites";
-    /// An undo or redo of an edit made before the scene changed.
-    OPS_SCENE_CHANGED = "ops.scene_changed";
     /// What the playing copy took isn't kept in the world as edited.
     PLAY_NOT_KEPT = "play.not_kept";
 
     // Reflection: components and their fields by name.
-    /// A component that the entity hasn't.
-    REFLECT_MISSING_COMPONENT = "reflect.missing_component";
-    /// A component type's name that another type has.
-    REFLECT_NAME_TAKEN = "reflect.name_taken";
-    /// A component or field that has no default, where one is needed.
-    REFLECT_NO_DEFAULT = "reflect.no_default";
-    /// A field that the component or value hasn't.
-    REFLECT_NO_FIELD = "reflect.no_field";
-    /// A variant that the enum hasn't.
-    REFLECT_NO_VARIANT = "reflect.no_variant";
-    /// A number out of its field's range, or not finite.
-    REFLECT_OUT_OF_RANGE = "reflect.out_of_range";
-    /// A component type's name that no type has.
-    REFLECT_UNKNOWN_TYPE = "reflect.unknown_type";
-    /// A value of another kind than its field holds.
-    REFLECT_WRONG_KIND = "reflect.wrong_kind";
 
     // The engine's run: its arguments, threads, files and supervision.
     /// An argument the run doesn't take, or a value it refuses.
@@ -516,8 +480,6 @@ gg_diag::codes! {
     REPLAY_PATCHED = "replay.patched";
     /// The world can't be written to stdout.
     REPLAY_STDOUT = "replay.stdout";
-    /// A recording's line that doesn't read.
-    REPLAY_SYNTAX = "replay.syntax";
     /// A sync test's command that it can't give its layer.
     SYNC_TEST_BAD_COMMAND = "sync_test.bad_command";
     /// A tick run again on a copy of the world left it otherwise.
@@ -538,10 +500,6 @@ gg_diag::codes! {
     SCENE_CHANGED = "scene.changed";
     /// A scene's entities were put in place of the world's.
     SCENE_ENTERED = "scene.entered";
-    /// A scene's file can't be read or written.
-    SCENE_FILE = "scene.file";
-    /// A saved component refers to an entity that was despawned.
-    SCENE_GONE_REFERENCE = "scene.gone_reference";
     /// A scene's file loaded.
     SCENE_LOADED = "scene.loaded";
     /// The open scene was emptied, and is untitled now.
@@ -562,8 +520,6 @@ gg_diag::codes! {
     SCENE_REPLACED = "scene.replaced";
     /// The open scene was saved to its file.
     SCENE_SAVED = "scene.saved";
-    /// A scene's text that doesn't read.
-    SCENE_SYNTAX = "scene.syntax";
     /// The open scene is untitled, so it's saved to a path given.
     SCENE_UNTITLED = "scene.untitled";
     /// A save or open would part a scene file the game loaded, or a host's own, from its world.
@@ -616,10 +572,6 @@ gg_diag::codes! {
     SCRIPT_WORLD_FULL = "script.world_full";
 
     // Snapshots and saved state.
-    /// A saved part of the world that doesn't read.
-    SNAPSHOT_BAD = "snapshot.bad";
-    /// A snapshot is restored otherwise than it was saved, to match its types as they are.
-    SNAPSHOT_CHANGED = "snapshot.changed";
     /// A snapshot's file can't be read or written.
     SNAPSHOT_FILE = "snapshot.file";
     /// A snapshot isn't one this engine reads.
@@ -632,8 +584,6 @@ gg_diag::codes! {
     SNAPSHOT_PLAYS = "snapshot.plays";
     /// A snapshot holds commands queued for a layer the app hasn't, so they're dropped.
     SNAPSHOT_QUEUE_REFUSED = "snapshot.queue_refused";
-    /// A snapshot's part past its most bytes.
-    SNAPSHOT_TOO_LARGE = "snapshot.too_large";
 
     // The simulation's modules.
     /// No layer steps navigation, so agents don't move.

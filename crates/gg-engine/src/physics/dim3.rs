@@ -2081,7 +2081,7 @@ mod tests {
             let changed = ron::to_string(&saved).expect("written");
             let refused = Physics3D::load(&changed, &world)
                 .err()
-                .map(|error| error.code());
+                .map(|error| error.code().as_str());
             assert_eq!(refused, Some("physics.load"), "change {i}");
         }
     }

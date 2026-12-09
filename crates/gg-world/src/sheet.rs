@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::codes;
 use gg_core::math::{Mat4, Vec2, Vec3};
 use gg_core::{Error, Result};
 use gg_renderer::Texture;
@@ -138,17 +139,19 @@ impl SheetCells {
     pub fn from_cooked(name: &str, bytes: &[u8]) -> Result<Self> {
         let text = std::str::from_utf8(bytes).map_err(|error| {
             Error::new(
-                "asset.bad_sheet",
+                codes::ASSET_BAD_SHEET,
                 format!("sheet {name}'s cooking isn't UTF-8"),
             )
             .with_source(error)
+            .with_about(crate::registry::about_asset(name))
         })?;
         ron::from_str(text).map_err(|error| {
             Error::new(
-                "asset.bad_sheet",
+                codes::ASSET_BAD_SHEET,
                 format!("sheet {name}'s cooking doesn't read"),
             )
             .with_source(error)
+            .with_about(crate::registry::about_asset(name))
         })
     }
 }

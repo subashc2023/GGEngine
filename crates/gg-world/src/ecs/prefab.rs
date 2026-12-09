@@ -10,10 +10,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gg_core::{Error, Result};
+use gg_diag::About;
 
 use super::scene::{Expanding, Template};
 use super::table::{AnyColumn, ComponentId};
 use super::{Entity, EntityId, Parent, World};
+use crate::codes;
 use crate::reflect::{Shape, Type, Value};
 use crate::{ModelRoot, Prefab, PrefabRoot, Transform};
 
@@ -153,7 +155,7 @@ impl World {
                 break (id, ids);
             }
             tracing::debug!(
-                code = "ecs.reseed",
+                code = codes::ECS_RESEED.as_str(),
                 id = %id,
                 "Drew an ID that's taken, or that an entity of the prefab would take"
             );
@@ -271,15 +273,21 @@ impl World {
             .map(|&PrefabRoot(prefab)| prefab);
         let prefab = prefab.filter(|&prefab| self.assets.has_prefab(prefab));
         let path = prefab.map_or("", |prefab| self.assets.prefab_path(prefab));
-        Error::new(
-            "ecs.prefab_entity",
+        let error = Error::new(
+            codes::ECS_PREFAB_ENTITY,
             format!(
                 "{what} is prefab `{path}`'s, of entity {}, which the instance whose root is \
                  entity {} gives: change it, or the prefab's file, or unlink the instance first",
                 self.name_of(entity),
                 self.name_of(root)
             ),
-        )
+        );
+        let about = self.name_of(entity).about();
+        error.with_about(if path.is_empty() {
+            about
+        } else {
+            about.path(path)
+        })
     }
 
     /// `entity`'s `component` at `path` as its prefab has it.
@@ -308,14 +316,15 @@ impl World {
             None => match self.instance(entity, &mut expanding)? {
                 Some(instance) => (instance, 0),
                 None => {
-                    return Err(Error::new(
-                        "ecs.no_prefab",
+                    let error = Error::new(
+                        codes::ECS_NO_PREFAB,
                         format!(
                             "entity {} is neither an instance's root nor an entity an instance's \
                              prefab gives",
                             self.name_of(entity)
                         ),
-                    ));
+                    );
+                    return Err(error.with_about(self.name_of(entity).about()));
                 }
             },
         };
@@ -323,13 +332,15 @@ impl World {
         let given = instance.components(self, part).contains(&id);
         let column = given.then(|| instance.column(self, part, id)).flatten();
         let Some(column) = column else {
-            return Err(Error::new(
-                "ecs.no_prefab",
+            let error = Error::new(
+                codes::ECS_NO_PREFAB,
                 format!(
                     "entity {}'s prefab gives it no `{component}`, which is its own",
                     self.name_of(entity)
                 ),
-            ));
+            );
+            let about = self.name_of(entity).about().component(component);
+            return Err(error.with_about(about));
         };
         // Read through a world of one entity of it, as a path reads a component.
         let mut scratch = self.scratch();
@@ -431,14 +442,14 @@ impl World {
     pub(super) fn link(&mut self, root: Entity, prefab: Prefab) -> Result<()> {
         if self.get::<PrefabRoot>(root).is_some() {
             return Err(Error::new(
-                "reflect.has_component",
+                codes::REFLECT_HAS_COMPONENT,
                 "it has a `PrefabRoot` already: it's an instance's root, which an unlink makes an \
                  entity of its own",
             ));
         }
         if !self.assets.has_prefab(prefab) {
             let message = "it names a prefab the world's assets haven't, as another context's";
-            return Err(Error::new("asset.no_prefab", message));
+            return Err(Error::new(codes::ASSET_NO_PREFAB, message));
         }
         let template = Expanding::default().template(self, prefab)?;
         let named = format!("prefab `{}`", self.assets.prefab_path(prefab));
@@ -473,7 +484,8 @@ impl World {
                      entities and components a prefab gives, under the IDs it mixes for them, to \
                      link"
                 );
-                Error::new("ecs.prefab_missing", message)
+                let about = About::default().entity(id.get());
+                Error::new(codes::ECS_PREFAB_MISSING, message).with_about(about)
             };
             let Some(entity) = self.entity(id) else {
                 return Err(missing(format!("entity {id}")));
@@ -483,7 +495,8 @@ impl World {
                     "{prefab} gives entity {id} under another parent than it has: a prefab's \
                      entities are linked under the parents it gives them"
                 );
-                return Err(Error::new("ecs.prefab_parent", message));
+                let about = About::default().entity(id.get());
+                return Err(Error::new(codes::ECS_PREFAB_PARENT, message).with_about(about));
             }
             let at = self.location(entity).expect("alive");
             let table = &self.tables[at.table as usize];
@@ -503,7 +516,8 @@ impl World {
                      instance's entities link the prefabs its prefab links them to, so take its \
                      `PrefabRoot` away or unlink it first"
                 );
-                return Err(Error::new("ecs.prefab_entity", message));
+                let about = About::default().entity(id.get());
+                return Err(Error::new(codes::ECS_PREFAB_ENTITY, message).with_about(about));
             }
         }
         Ok(())

@@ -434,7 +434,7 @@ impl Shell {
         }
         let music = game.music.as_ref().and_then(|path| {
             let added = cx.add_music("the menus' music", path);
-            (added.inspect_err(|error| warn!(code = error.code(), "{error:#}"))).ok()
+            (added.inspect_err(|error| warn!(code = error.code().as_str(), "{error:#}"))).ok()
         });
         let opened: Option<Arc<str>> = super::opened(cx).map(Arc::from);
         let scene = |named: &Option<String>| match named {

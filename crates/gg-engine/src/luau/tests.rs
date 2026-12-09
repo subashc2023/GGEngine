@@ -381,7 +381,7 @@ fn a_reload_runs_from_the_next_tick_its_components_keeping_the_fields_it_keeps()
     assert_eq!(speed, 5.0);
     // Refused: a script that doesn't compile, one renaming its component, and one no layer
     // loaded. The script runs as before.
-    let refused = |result: Result<Done>| result.expect_err("refused").code().to_owned();
+    let refused = |result: Result<Done>| result.expect_err("refused").code().to_string();
     assert_eq!(refused(reload(&mut cx, "local = ")), "script.bad");
     let renamed = stepper(1, "by = 1").replace("\"Step\"", "\"Stride\"");
     assert_eq!(refused(reload(&mut cx, renamed)), "script.renamed");
@@ -4349,7 +4349,7 @@ fn scripts_share_modules_and_a_module_s_save_reloads_those_that_require_it() {
     host.run(cx.world_mut());
     assert_eq!(steps(&cx), 1011);
 
-    let refused = |result: Result<Done>| result.expect_err("refused").code().to_owned();
+    let refused = |result: Result<Done>| result.expect_err("refused").code().to_string();
     assert_eq!(
         refused(save(&mut cx, "scripts/tuning.luau", "return {")),
         "script.bad"
@@ -4550,7 +4550,10 @@ fn a_restore_loads_a_script_that_fails_as_its_snapshot_held_it() {
     let failed = Scripts::new()
         .expect("Luau starts")
         .load(&mut cx, scripts.join("tuned.luau"));
-    assert_eq!(failed.map_err(|error| error.code()), Err("script.bad"));
+    assert_eq!(
+        failed.map_err(|error| error.code().as_str()),
+        Err("script.bad")
+    );
 
     let (mut cx, _) = loaded(&dir, &[]);
     let logged = crate::testing::logged();

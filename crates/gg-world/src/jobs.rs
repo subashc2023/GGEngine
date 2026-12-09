@@ -8,13 +8,14 @@ use std::num::NonZeroUsize;
 use std::thread;
 use std::time::Duration;
 
+use crate::codes;
 use gg_core::{Error, Result};
 
 /// Starts a pool of `threads` threads.
 ///
 /// The calling thread runs the ticks and is the pool's first thread. With one thread, it starts
-/// none. Fails with `engine.threads` if the threads can't start, or if a pool was started before in
-/// the process.
+/// none. Fails with `jobs.no_threads` if the threads can't start, or if a pool was started before
+/// in the process.
 ///
 /// Returns with every thread warm, so steady frames allocate nothing. Each thread allocates at two
 /// first times. Both happen here, before it returns:
@@ -35,7 +36,7 @@ pub fn start(threads: NonZeroUsize) -> Result<()> {
         .build_global()
         .map_err(|error| {
             Error::new(
-                "engine.threads",
+                codes::JOBS_NO_THREADS,
                 format!("can't start {threads} threads for the jobs: {error}"),
             )
         })?;

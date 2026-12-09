@@ -28,6 +28,7 @@ use std::sync::Mutex;
 
 use gg_core::math::Quat;
 use gg_core::{Error, Result};
+use gg_diag::About;
 
 use super::MAX_DEPTH;
 use super::budget::{Budget, OPAQUE_LOAD, Tally, most_inline};
@@ -38,6 +39,7 @@ use super::scene::NO_HINTS;
 use super::table::ComponentId;
 use super::{Component, Deferred, Entity, EntityId, Meta, Parent, World, next_serial};
 use crate::cell_state::Seen;
+use crate::codes;
 use crate::reflect::text::Text;
 use crate::reflect::{Field, Ident, Meta as Hints, Shape, Type, Value};
 
@@ -772,15 +774,19 @@ impl World {
                 .collect();
             let name = |at: usize| self.components.name(table.components()[at]);
             if let Some(at) = values.iter().position(|value| depth(value) > MAX_DEPTH) {
-                return Err(Error::new(
-                    "snapshot.too_deep",
+                let error = Error::new(
+                    codes::SNAPSHOT_TOO_DEEP,
                     format!(
                         "entity {}'s `{}` is more than {MAX_DEPTH} levels deep, the most a \
                          snapshot nests, as a scene does",
                         id(entity),
                         name(at)
                     ),
-                ));
+                );
+                let about = About::default()
+                    .entity(id(entity).get())
+                    .component(name(at));
+                return Err(error.with_about(about));
             }
             text::write(out, &Value::List(values), self);
             out.push('\n');
@@ -887,10 +893,12 @@ impl World {
         budget: &Budget,
     ) -> Result<Changes> {
         let _zone = gg_core::zone!();
-        let bad =
-            |line: usize, what: String| Error::new("snapshot.bad", format!("line {line}: {what}"));
-        let syntax =
-            |line: usize, what: &str| Error::new("snapshot.syntax", format!("line {line}: {what}"));
+        let bad = |line: usize, what: String| {
+            Error::new(codes::SNAPSHOT_BAD, format!("line {line}: {what}"))
+        };
+        let syntax = |line: usize, what: &str| {
+            Error::new(codes::SNAPSHOT_SYNTAX, format!("line {line}: {what}"))
+        };
         let (mut stream, mut slots) = (None, None);
         let mut generations = Vec::new();
         let mut free = Vec::new();
@@ -998,7 +1006,7 @@ impl World {
         }
         let (Some(stream), Some(slots)) = (stream, slots) else {
             return Err(Error::new(
-                "snapshot.bad",
+                codes::SNAPSHOT_BAD,
                 "it has no `stream` or no `slots`",
             ));
         };
@@ -1055,14 +1063,14 @@ impl World {
             schema,
         } = read;
         let bad = |line: usize, what: String| {
-            Error::new("snapshot.bad", format!("{unit} {line}: {what}"))
+            Error::new(codes::SNAPSHOT_BAD, format!("{unit} {line}: {what}"))
         };
         // Checks that the slots are as many as the lines name, before any slot is made.
         let rows: usize = tables.iter().map(ReadTable::len).sum();
         let named = free.len() + vacant.len() + rows;
         if named != slots {
             return Err(Error::new(
-                "snapshot.bad",
+                codes::SNAPSHOT_BAD,
                 format!("it has {slots} slots, but names {named}: each is free, vacant or a row's"),
             ));
         }
@@ -1230,7 +1238,7 @@ impl World {
                 if parent.is_some() && world.parent(entity)? != parent {
                     let id = world.id(entity).expect("alive");
                     let says = format!("entity {id} has a parent, but no line gives it as a child");
-                    return Err(Error::new("snapshot.bad", says));
+                    return Err(Error::new(codes::SNAPSHOT_BAD, says));
                 }
             }
         }
@@ -1246,7 +1254,7 @@ impl World {
                 if walked[up.slot()] == 1 {
                     let id = world.id(up).expect("alive");
                     let says = format!("entity {id} is among its own ancestors");
-                    return Err(Error::new("snapshot.bad", says));
+                    return Err(Error::new(codes::SNAPSHOT_BAD, says));
                 }
                 walked[up.slot()] = 1;
                 walk.push(up);
@@ -1408,9 +1416,9 @@ impl World {
     /// Fails with `snapshot.syntax` for text that isn't a value, and `snapshot.changed` if it no
     /// longer makes a `T` or `T` isn't registered.
     pub fn component_from_text<T: Component>(&self, text: &str) -> Result<T> {
-        let changed = |why: String| Error::new("snapshot.changed", why);
+        let changed = |why: String| Error::new(codes::SNAPSHOT_CHANGED, why);
         let parsed = Text::parse(text, 1)
-            .map_err(|error| Error::new("snapshot.syntax", format!("{error:#}")))?;
+            .map_err(|error| Error::new(codes::SNAPSHOT_SYNTAX, format!("{error:#}")))?;
         let id = self.components.get(TypeId::of::<T>());
         let id = id.ok_or_else(|| changed(format!("`{}` isn't registered", type_name::<T>())))?;
         let name = self.components.name(id);
@@ -1725,7 +1733,7 @@ fn heap(value: &Value) -> usize {
 /// another length.
 fn row_values(row: &ReadRow<'_>, types: usize) -> Result<Vec<Text>> {
     let line = row.line;
-    let syntax = |what: &str| Error::new("snapshot.syntax", format!("line {line}: {what}"));
+    let syntax = |what: &str| Error::new(codes::SNAPSHOT_SYNTAX, format!("line {line}: {what}"));
     let values = Text::parse(row.values, row.from);
     let values = values.map_err(|error| syntax(&format!("{error:#}")))?;
     let Text::List(values) = values else {
@@ -1733,7 +1741,7 @@ fn row_values(row: &ReadRow<'_>, types: usize) -> Result<Vec<Text>> {
     };
     if values.len() != types {
         let what = format!("line {line}: {} values for {types} types", values.len());
-        return Err(Error::new("snapshot.bad", what));
+        return Err(Error::new(codes::SNAPSHOT_BAD, what));
     }
     Ok(values)
 }
@@ -1762,7 +1770,7 @@ pub(super) fn one_word(name: &str) -> Result<()> {
         return Ok(());
     }
     Err(Error::new(
-        "snapshot.bad_name",
+        codes::SNAPSHOT_BAD_NAME,
         format!("`{name}` isn't a name a snapshot writes, which is a word, without whitespace"),
     ))
 }
@@ -1773,7 +1781,7 @@ pub(super) fn one_line(text: &str, what: &str) -> Result<()> {
         return Ok(());
     }
     Err(Error::new(
-        "snapshot.line_break",
+        codes::SNAPSHOT_LINE_BREAK,
         format!("{what} writes a line break, which would end its line of the snapshot"),
     ))
 }
@@ -1806,6 +1814,16 @@ mod tests {
     use crate::reflect::fixtures::{Everything, same_snapshots, snapshot};
     use crate::{Component, Reflect, Transform};
     use gg_renderer::Sprite;
+
+    // A game's own codes, as the tests' saved types stand in for a game's.
+    gg_diag::codes! {
+        /// A saved count that doesn't read.
+        TEST_COUNT = "test.count";
+        /// A kept number that doesn't read.
+        TEST_KEPT = "test.kept";
+        /// Saved values that don't read.
+        TEST_VALUES = "test.values";
+    }
 
     fn lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
         (1..).zip(text.lines())
@@ -1897,7 +1915,7 @@ mod tests {
         fn load(text: &str, _: &World) -> Result<Self> {
             let count = text
                 .parse()
-                .map_err(|_| Error::new("test.count", "not a count"));
+                .map_err(|_| Error::new(TEST_COUNT, "not a count"));
             count.map(Self)
         }
     }
@@ -2405,7 +2423,7 @@ mod tests {
         fn load_opaque(text: &str) -> Result<Self> {
             let kept = text
                 .parse()
-                .map_err(|_| Error::new("test.kept", "not a number"));
+                .map_err(|_| Error::new(TEST_KEPT, "not a number"));
             kept.map(Self)
         }
     }
@@ -2684,7 +2702,7 @@ mod tests {
 
         fn load(text: &str, world: &World) -> Result<Self> {
             let read = Text::parse(text, 1);
-            let read = read.map_err(|error| Error::new("test.values", format!("{error:#}")));
+            let read = read.map_err(|error| Error::new(TEST_VALUES, format!("{error:#}")));
             Ok(Self(read?.value(world)))
         }
     }
@@ -3207,13 +3225,13 @@ mod tests {
             let mut world = World::seeded(10);
             spawn(&mut world);
             let saved = world.save_whole(&mut String::new());
-            saved.err().map(|error| error.code().to_owned())
+            saved.err().map(|error| error.code())
         });
         let want = [
-            "snapshot.bad_name",
-            "snapshot.line_break",
-            "snapshot.too_deep",
+            codes::SNAPSHOT_BAD_NAME,
+            codes::SNAPSHOT_LINE_BREAK,
+            codes::SNAPSHOT_TOO_DEEP,
         ];
-        assert_eq!(codes, want.map(|code| Some(code.to_owned())));
+        assert_eq!(codes, want.map(Some));
     }
 }

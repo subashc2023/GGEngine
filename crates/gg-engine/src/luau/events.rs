@@ -64,7 +64,7 @@ fn send(_: &Lua, (entity, name, event, options): (Lua_, Lua_, Lua_, Lua_)) -> ml
                 shown(name.as_bytes()),
                 named(&world, entity)
             );
-            fail(error.code().into(), message)
+            fail(error.code(), message)
         })
     })
 }

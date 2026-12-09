@@ -231,7 +231,10 @@ impl Pointers {
         if self.drawn.as_ref().is_none_or(|made| longer(made) != side) {
             let made = self.make(side);
             if let Err(error) = self.upload(textures, &made) {
-                warn!(code = error.code(), "{error:#}; the OS draws the pointer");
+                warn!(
+                    code = error.code().as_str(),
+                    "{error:#}; the OS draws the pointer"
+                );
                 self.broken = true;
                 return;
             }
@@ -288,7 +291,7 @@ impl Pointers {
             let given = self.given.map(|(png, hotspot)| decode(png, hotspot));
             let given = given.and_then(|image| {
                 image
-                    .inspect_err(|error| warn!(code = error.code(), "{error:#}"))
+                    .inspect_err(|error| warn!(code = error.code().as_str(), "{error:#}"))
                     .ok()
             });
             given.unwrap_or_else(|| {

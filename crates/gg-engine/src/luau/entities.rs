@@ -148,7 +148,7 @@ fn spawn(lua: &Lua, (components, options): (Lua_, Lua_)) -> mlua::Result<Lua_> {
             let about = |error: Error| {
                 let name = shown(name.as_bytes());
                 let message = format!("can't spawn an entity with `{name}`: {error:#}");
-                fail(error.code().into(), message)
+                fail(error.code(), message)
             };
             row.push((
                 name.clone().into(),
@@ -160,7 +160,7 @@ fn spawn(lua: &Lua, (components, options): (Lua_, Lua_)) -> mlua::Result<Lua_> {
             let Some(found) = assets.prefab(&prefab) else {
                 let message = assets.not_found("prefab", &prefab);
                 return Err(fail(
-                    codes::ASSET_NO_PREFAB,
+                    gg_world::codes::ASSET_NO_PREFAB,
                     format!("can't spawn it: {message}"),
                 ));
             };
@@ -175,7 +175,7 @@ fn spawn(lua: &Lua, (components, options): (Lua_, Lua_)) -> mlua::Result<Lua_> {
                 format!(" under entity {}", named(&world, parent))
             });
             let message = format!("can't spawn an entity{under}: {error:#}");
-            fail(error.code().into(), message)
+            fail(error.code(), message)
         })?;
         // What the spawn made past its count: a prefab's instance, whose entities are found only as
         // it spawns, the room its numbers call for, as a sand grid's size does, and the tables its
@@ -210,7 +210,7 @@ fn despawn(_: &Lua, entity: Lua_) -> mlua::Result<()> {
         let mut world = shared.world.borrow_mut();
         world.despawn(entity).map_err(|error| {
             let message = format!("can't despawn entity {}: {error:#}", named(&world, entity));
-            fail(error.code().into(), message)
+            fail(error.code(), message)
         })
     })
 }
@@ -243,7 +243,7 @@ fn add(lua: &Lua, (entity, component, fields): (Lua_, Lua_, Lua_)) -> mlua::Resu
             let entity = named(world, entity);
             let component = shown(component.as_bytes());
             let message = format!("can't give entity {entity} a `{component}`: {error:#}");
-            fail(error.code().into(), message)
+            fail(error.code(), message)
         };
         let value = made(&world, &component, &fields).map_err(|error| about(&world, error))?;
         let added = world.add_named(entity, &component, &value);
@@ -309,7 +309,7 @@ fn remove(lua: &Lua, (entity, component): (Lua_, Lua_)) -> mlua::Result<()> {
             let entity = named(&world, entity);
             let component = shown(component.as_bytes());
             let message = format!("can't take `{component}` away from entity {entity}: {error:#}");
-            fail(error.code().into(), message)
+            fail(error.code(), message)
         })
     })
 }
@@ -417,11 +417,11 @@ fn writes(shared: &Shared, component: &str, what: &str) -> mlua::Result<()> {
 fn target(data: LightUserData) -> mlua::Result<Entity> {
     if bits(data) == 0 {
         let message = "`gg.entity` is no entity, but a field's default of none";
-        return Err(fail(codes::ECS_NO_ENTITY, message));
+        return Err(fail(gg_world::codes::ECS_NO_ENTITY, message));
     }
     Entity::from_bits(bits(data)).ok_or_else(|| {
         let message = "that's a field's handle, not an entity";
-        fail(codes::REFLECT_WRONG_KIND, message)
+        fail(gg_world::codes::REFLECT_WRONG_KIND, message)
     })
 }
 
@@ -437,7 +437,7 @@ fn components_in(world: &World, components: Option<Table>) -> mlua::Result<Vec<(
                 "a spawn's components are named by their types' names, not by a {}",
                 name.type_name()
             );
-            return Err(fail(codes::REFLECT_UNKNOWN_TYPE, message));
+            return Err(fail(gg_world::codes::REFLECT_UNKNOWN_TYPE, message));
         };
         let name = name.to_str()?.to_owned();
         let fields = match fields {
@@ -449,7 +449,7 @@ fn components_in(world: &World, components: Option<Table>) -> mlua::Result<Vec<(
                     shown(name.as_bytes()),
                     other.type_name()
                 );
-                return Err(fail(codes::REFLECT_WRONG_KIND, message));
+                return Err(fail(gg_world::codes::REFLECT_WRONG_KIND, message));
             }
         };
         given.push((name, fields));
@@ -484,7 +484,7 @@ fn fields_in(component: &str, fields: Option<Table>) -> mlua::Result<Fields> {
                 shown(component.as_bytes()),
                 name.type_name()
             );
-            return Err(fail(codes::REFLECT_NO_FIELD, message));
+            return Err(fail(gg_world::codes::REFLECT_NO_FIELD, message));
         };
         given.push((name.to_str()?.to_owned(), value));
     }
@@ -525,7 +525,7 @@ fn made(world: &World, component: &str, fields: &[(String, Lua_)]) -> Result<Val
         let Some(at) = found.place(name) else {
             let about = About::default().component(shown_type).field(shown_field);
             return Err(Error::new(
-                codes::REFLECT_NO_FIELD,
+                gg_world::codes::REFLECT_NO_FIELD,
                 format!(
                     "`{shown_type}` has no field `{shown_field}`; its fields are {}",
                     names()
@@ -545,7 +545,7 @@ fn made(world: &World, component: &str, fields: &[(String, Lua_)]) -> Result<Val
             let Some(ty) = Field::of_in(&field.ty, world.types()) else {
                 let about = About::default().component(shown_type).field(shown_field);
                 return Err(Error::new(
-                    codes::REFLECT_WRONG_KIND,
+                    gg_world::codes::REFLECT_WRONG_KIND,
                     format!(
                         "`{shown_type}.{shown_field}` holds what scripts don't reach, which takes \
                          its default"
@@ -563,7 +563,9 @@ fn made(world: &World, component: &str, fields: &[(String, Lua_)]) -> Result<Val
     let mut value = match world.default_of(component) {
         Ok(value) => value,
         // A field has no default. The fields given may give it.
-        Err(error) if error.code() == codes::REFLECT_NO_DEFAULT && !described.is_empty() => {
+        Err(error)
+            if error.code() == gg_world::codes::REFLECT_NO_DEFAULT && !described.is_empty() =>
+        {
             let mut own = Vec::with_capacity(described.len());
             let mut given = given
                 .into_iter()
@@ -578,7 +580,7 @@ fn made(world: &World, component: &str, fields: &[(String, Lua_)]) -> Result<Val
                              {error:#}"
                         );
                         let about = About::default().component(shown_type).field(shown_field);
-                        Error::new(codes::REFLECT_NO_DEFAULT, message).with_about(about)
+                        Error::new(gg_world::codes::REFLECT_NO_DEFAULT, message).with_about(about)
                     })?,
                 };
                 own.push((field.name.clone(), value));

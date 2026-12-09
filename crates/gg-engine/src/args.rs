@@ -1131,16 +1131,16 @@ mod tests {
         } else {
             Err("engine.args")
         };
-        assert_eq!(embedded.map_err(|error| error.code()), expected);
+        assert_eq!(embedded.map_err(|error| error.code().as_str()), expected);
         // A stopped start needs the API too, because only the API plays. That holds with the
         // snapshot `gg run` gives as well.
         let stopped = parse_strs(&["--stopped", "--restore", "a.snapshot"]);
         let stopped = stopped.map(|args| args.unwrap().stopped);
-        assert_eq!(stopped.map_err(|error| error.code()), expected);
+        assert_eq!(stopped.map_err(|error| error.code().as_str()), expected);
         // A paused start needs the API too, recorded or not, because only the API resumes.
         let paused = parse_strs(&["--paused", "--record", "run.recording"]);
         let paused = paused.map(|args| args.unwrap().paused);
-        assert_eq!(paused.map_err(|error| error.code()), expected);
+        assert_eq!(paused.map_err(|error| error.code().as_str()), expected);
         // The last snapshot wins.
         let args = parse_strs(&["--restore", "a.snapshot", "--restore=b.snapshot"]);
         let restore = args.unwrap().unwrap().restore;

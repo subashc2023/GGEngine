@@ -498,7 +498,7 @@ impl Stack {
                     let text = text.map(|file| crate::snapshot::follow_file(file, cx.catalog()));
                     let unsent = |error: Error| {
                         error!(
-                            code = error.code(),
+                            code = error.code().as_str(),
                             "Can't send the joiner or a client the world: {error:#}"
                         );
                     };
@@ -548,11 +548,11 @@ impl Stack {
                 match ticks {
                     Ok(ticks) => restored = Some(net.restored(ticks, &cx.world)),
                     Err(error) if error.code() == codes::NET_SCRIPTS_DIFFER => {
-                        error!(code = error.code(), "{error:#}");
+                        error!(code = error.code().as_str(), "{error:#}");
                         net.refuse(&error.to_string());
                     }
                     Err(error) => {
-                        error!(code = error.code(), "{error:#}");
+                        error!(code = error.code().as_str(), "{error:#}");
                         net.lose("its world can't be restored");
                     }
                 }
@@ -735,7 +735,7 @@ impl Stack {
                     && let Err(error) = cx.world().scene_loads(&text)
                 {
                     warn!(
-                        code = error.code(),
+                        code = error.code().as_str(),
                         path = author,
                         "{author}: {error:#}; the world stays as it was, and the file's next save \
                          is compared with it as last applied"
@@ -1554,7 +1554,11 @@ impl Stack {
         if let Some(again) = sync_test.as_mut()
             && let Err(error) = Self::run_again(layers, again, cx, tick)
         {
-            error!(code = error.code(), tick = tick.number, "{error:#}");
+            error!(
+                code = error.code().as_str(),
+                tick = tick.number,
+                "{error:#}"
+            );
             // End the run like `Context::fail` does, with the error logged.
             cx.run.exiting = true;
             cx.run.failed = true;
@@ -1986,7 +1990,7 @@ fn requeue(queue: &mut dyn Commands, commands: &[Value], layer: &str) {
             warn!(
                 code = codes::ENGINE_QUEUE_REFUSED.as_str(),
                 layer,
-                refused = error.code(),
+                refused = error.code().as_str(),
                 "Layer {layer} refuses a command it queued for the world as edited's next tick, \
                  which is dropped: {error:#}"
             );

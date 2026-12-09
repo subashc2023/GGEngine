@@ -463,7 +463,7 @@ pub(super) fn pay_unknown(lua: &Lua, world: &World, component: &str) -> mlua::Re
 fn unknown(component: &str, error: &Error) -> mlua::Error {
     let component = shown(component.as_bytes());
     let message = format!("can't find the entities with `{component}`: {error:#}");
-    fail(error.code().into(), message)
+    fail(error.code(), message)
 }
 
 #[cfg(test)]

@@ -17,6 +17,7 @@ use gg_core::{Error, Result};
 
 use super::{Component, Entity, EntityId, Operation, World, hash};
 use crate::Transform;
+use crate::codes;
 use crate::reflect::Reflect;
 
 /// The entity this one is a child of; its [`Transform`] is relative to its parent's.
@@ -169,7 +170,7 @@ impl World {
         let name = self.name_of(child);
         let refused = |error: Error| {
             let message = format!("can't set entity {name}'s parent: {error}");
-            error.with_message(message)
+            crate::about_too(error.with_message(message), name.about())
         };
         self.locate(child).map_err(refused)?;
         if let Some(parent) = parent {
@@ -189,13 +190,14 @@ impl World {
                         "one of its descendants"
                     };
                     let parent = self.name_of(parent);
-                    return Err(Error::new(
-                        "ecs.parent_cycle",
+                    let error = Error::new(
+                        codes::ECS_PARENT_CYCLE,
                         format!(
                             "can't make entity {name} a child of {parent}, which is {what}: \
                              an entity is never its own ancestor"
                         ),
-                    ));
+                    );
+                    return Err(error.with_about(name.about()));
                 }
                 at = self.meta[up as usize].links.parent;
             }

@@ -72,7 +72,7 @@ pub(crate) fn drive_themes(cx: &mut Context, ui: GameUi, brutal: &mut bool) {
         if !wanted {
             cx.clear_ui_theme();
         } else if let Err(error) = cx.set_ui_theme("ui/brutal.theme") {
-            warn!(code = error.code(), "{error:#}");
+            warn!(code = error.code().as_str(), "{error:#}");
         }
     }
     ui.show(cx, themes.is_some());

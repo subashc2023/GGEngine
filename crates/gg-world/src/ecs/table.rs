@@ -13,11 +13,13 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::{iter, mem, slice};
 
 use gg_core::{Error, Result};
+use gg_diag::About;
 
 use super::declared::{self, Declared, Kind, Slot, is_identifier};
 use super::hashed::{self, Hashed};
 use super::hasher::{Keyed, Mixed};
 use super::{Component, Entity, Hooks, ReadOnly, Spawns, World, hash};
+use crate::codes;
 use crate::reflect::{self, Ident, Meta, Reflect, Shape, Type, TypeIndex, TypeInfo, Types, Value};
 
 /// A component type's index among the types a world has seen, in the order first seen.
@@ -117,7 +119,7 @@ impl Components {
         // when a player installs a mod that takes the name.
         if self.mods_loaded {
             return Err(Error::new(
-                "ecs.registered_late",
+                codes::ECS_REGISTERED_LATE,
                 format!(
                     "`{}` registers after the world loaded mods, whose scripts may declare any \
                      name: a game registers its component types (`World::register`) before it \
@@ -175,7 +177,7 @@ impl Components {
             Type::Named(index) => index,
             other => {
                 return Err(Error::new(
-                    "reflect.unnamed",
+                    codes::REFLECT_UNNAMED,
                     format!(
                         "`{}` describes itself as {other:?}, but a component is a struct or an \
                          enum, which reflection names",
@@ -190,13 +192,14 @@ impl Components {
         let (owner, rust) = types.rust_type(index);
         if owner != TypeId::of::<T>() {
             return Err(Error::new(
-                "reflect.name_taken",
+                codes::REFLECT_NAME_TAKEN,
                 format!(
                     "`{}` describes itself as `{name}`, which is `{rust}`'s description, but each \
                      component type describes itself, under a name of its own",
                     type_name::<T>()
                 ),
-            ));
+            )
+            .with_about(About::default().component(&**name)));
         }
         if let Some(field) = T::exclusive() {
             let fields = match &types.info(index).shape {
@@ -209,7 +212,7 @@ impl Components {
             let named = fields.iter().find(|of| of.name == field);
             if named.is_none_or(|of| of.ty != Type::Bool) {
                 return Err(Error::new(
-                    "ecs.bad_exclusive",
+                    codes::ECS_BAD_EXCLUSIVE,
                     format!(
                         "`{name}` names `{field}` its exclusive field, but it has no `bool` field \
                          `{field}`: a component's exclusive field is a `bool` of its own, of a \
@@ -230,7 +233,7 @@ impl Components {
             let named = fields.iter().find(|of| of.name == field);
             if named.is_none_or(|of| of.ty != entity) {
                 return Err(Error::new(
-                    "ecs.bad_cleared",
+                    codes::ECS_BAD_CLEARED,
                     format!(
                         "`{name}` names `{field}` a field a delete clears, but it has no \
                          `Option<Entity>` field `{field}`: a field a delete clears is an \
@@ -266,9 +269,10 @@ impl Components {
             };
             let (_, rust) = self.registry.types.rust_type(index);
             return Err(Error::new(
-                "reflect.name_taken",
+                codes::REFLECT_NAME_TAKEN,
                 format!("`{name}` names {what} already, {rust}, but each type's name is its own"),
-            ));
+            )
+            .with_about(About::default().component(name)));
         }
         let (declared, info) = described(name, doc, fields)?;
         let name = declared.name.clone();
@@ -307,9 +311,10 @@ impl Components {
         if let NewColumn::Rust(..) = info.new_column {
             let (_, rust) = self.registry.types.rust_type(info.index);
             return Err(Error::new(
-                "reflect.name_taken",
+                codes::REFLECT_NAME_TAKEN,
                 format!("`{}` names {rust}, which no script declares", info.name),
-            ));
+            )
+            .with_about(About::default().component(&*info.name)));
         }
         let (declared, described) = described(&info.name, doc, fields)?;
         let registry = Arc::make_mut(&mut self.registry);
@@ -524,7 +529,7 @@ fn described(
     // A script declares types, and its names show by their first bytes.
     if let Some(bad) = names.find(|name| !is_identifier(name)) {
         return Err(Error::new(
-            "reflect.bad_name",
+            codes::REFLECT_BAD_NAME,
             format!(
                 "`{}` isn't an identifier: a letter or `_`, then letters, digits or `_`",
                 reflect::shown(bad)
@@ -546,7 +551,7 @@ fn described(
     });
     if let Some(i) = repeated.map(|pair| pair[1].1).min() {
         return Err(Error::new(
-            "reflect.bad_name",
+            codes::REFLECT_BAD_NAME,
             format!(
                 "`{}` has two fields named `{}`, but each field's is its own",
                 reflect::shown(name),
@@ -559,7 +564,7 @@ fn described(
         let refused = |what: &dyn std::fmt::Display| {
             let (name, field) = (reflect::shown(name), reflect::shown(field));
             Error::new(
-                "reflect.bad_default",
+                codes::REFLECT_BAD_DEFAULT,
                 format!("`{name}`'s field `{field}` defaults to a value it refuses: {what}"),
             )
         };

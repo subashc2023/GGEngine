@@ -7,11 +7,13 @@ use std::any::TypeId;
 use std::slice;
 
 use gg_core::{Error, Result};
+use gg_diag::About;
 
 use super::declared::{self, Declared, Kind};
 use super::id::Named;
 use super::table::{AnyColumn, ComponentId, Table};
 use super::{Bundle, Component, Entity, Location, Parent, World};
+use crate::codes;
 use crate::reflect::{self, Ident, Reflect, Resolved, Shape, Type, Types, Value};
 use crate::{ModelNode, ModelRoot, PrefabRoot};
 
@@ -268,26 +270,26 @@ impl World {
     fn settable(&self, id: ComponentId) -> Result<()> {
         if Some(id) == self.components.get(TypeId::of::<Parent>()) {
             return Err(Error::new(
-                "reflect.read_only",
+                codes::REFLECT_READ_ONLY,
                 "the world keeps it, so that the hierarchy stays whole; `World::set_parent` \
                  changes it",
             ));
         }
         if Some(id) == self.components.get(TypeId::of::<ModelNode>()) {
             return Err(Error::new(
-                "reflect.read_only",
+                codes::REFLECT_READ_ONLY,
                 "the world keeps it, as it spawns a model's nodes under the model's root",
             ));
         }
         if Some(id) == self.components.get(TypeId::of::<PrefabRoot>()) {
             return Err(Error::new(
-                "reflect.read_only",
+                codes::REFLECT_READ_ONLY,
                 "the world keeps it, as it spawns the prefab's entities under the instance's root; \
                  the tool API's operations change it",
             ));
         }
         if let Some(kept) = self.components.read_only(id) {
-            return Err(Error::new("reflect.read_only", kept.set));
+            return Err(Error::new(codes::REFLECT_READ_ONLY, kept.set));
         }
         Ok(())
     }
@@ -342,10 +344,9 @@ impl World {
                 reflect::listed(holders.map(|component| Dotted(component, shown)), room)
             ),
         };
-        Error::new(
-            "reflect.unknown_type",
-            format!("{what}; the component types are {names}"),
-        )
+        let message = format!("{what}; the component types are {names}");
+        Error::new(codes::REFLECT_UNKNOWN_TYPE, message)
+            .with_about(About::default().component(name))
     }
 
     /// The type of the field at `path` of component type `component`, as
@@ -373,7 +374,10 @@ impl World {
         path: &str,
     ) -> Result<Value> {
         self.get_field(entity, component, path).map_err(|error| {
-            if !matches!(error.code(), "reflect.unknown_type" | "reflect.no_field") {
+            if !matches!(
+                error.code(),
+                codes::REFLECT_UNKNOWN_TYPE | codes::REFLECT_NO_FIELD
+            ) {
                 return error;
             }
             // The same check again, which lists every name where it fails. A `reflect.no_field`
@@ -401,7 +405,7 @@ impl World {
         let at = self.locate(entity)?;
         if self.tables[at.table as usize].has(id) {
             return Err(Error::new(
-                "reflect.has_component",
+                codes::REFLECT_HAS_COMPONENT,
                 format!(
                     "entity {} has a `{component}` already",
                     self.name_of(entity)
@@ -536,7 +540,7 @@ impl World {
     fn row_of(&self, entity: Entity, id: ComponentId) -> Result<(usize, usize)> {
         let at = self.location(entity).ok_or_else(|| {
             Error::new(
-                "ecs.no_entity",
+                codes::ECS_NO_ENTITY,
                 "the entity isn't in the world: it was despawned, or is another world's",
             )
         })?;
@@ -544,7 +548,7 @@ impl World {
             // A script may have declared the type's name long: it shows by its first bytes.
             let name = reflect::shown(self.components.name(id));
             return Err(Error::new(
-                "reflect.missing_component",
+                codes::REFLECT_MISSING_COMPONENT,
                 format!("the entity has no `{name}`"),
             ));
         }
@@ -568,7 +572,7 @@ impl World {
     fn find(&self, entity: Entity, component: &str) -> Result<(ComponentId, Location)> {
         let at = self.location(entity).ok_or_else(|| {
             Error::new(
-                "ecs.no_entity",
+                codes::ECS_NO_ENTITY,
                 "the entity isn't in the world: it was despawned, or is another world's",
             )
         })?;
@@ -585,7 +589,7 @@ impl World {
             // Scripts may declare types as long as they make them: their names show by their first
             // bytes.
             return Err(Error::new(
-                "reflect.missing_component",
+                codes::REFLECT_MISSING_COMPONENT,
                 format!(
                     "the entity has no `{}`; it has {}",
                     reflect::shown(component),
@@ -620,7 +624,8 @@ impl World {
 
 /// `error` from `doing` (getting, setting) the field at `path` of `entity`'s `component`.
 ///
-/// The message names them and the whole path down to where the error happened.
+/// The message names them and the whole path down to where the error happened, and so does what
+/// the error is about: the entity while it has an ID, the component and the field.
 pub(super) fn about(
     error: Error,
     doing: &str,
@@ -629,9 +634,14 @@ pub(super) fn about(
     path: &str,
 ) -> Error {
     let (inner, what) = reflect::located(&error);
-    let at = reflect::join(&reflect::join(component, path), &inner);
+    let field = reflect::join(path, &inner);
+    let at = reflect::join(component, &field);
     let message = format!("can't {doing} `{at}` of entity {entity}: {what}");
-    error.with_message(message)
+    let mut about = entity.about().component(component);
+    if !field.is_empty() {
+        about = about.field(field);
+    }
+    crate::about_too(error.with_message(message), about)
 }
 
 /// A component type's name and a field's, `Type.field`, as [`reflect::list`] shows them: made

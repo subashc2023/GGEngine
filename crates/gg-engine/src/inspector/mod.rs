@@ -45,7 +45,6 @@ use remote::Remote;
 
 use gg_core::Result;
 
-use crate::codes;
 use crate::ecs::{Log, Operation};
 use crate::edits::{self, Authored, Done};
 use crate::math::DVec3;
@@ -1014,7 +1013,7 @@ impl Inspector {
                     component, path, ..
                 } = edit;
                 warn!(
-                    code = error.code(),
+                    code = error.code().as_str(),
                     entity = %id,
                     component = component.as_str(),
                     path = path.as_str(),
@@ -1027,12 +1026,13 @@ impl Inspector {
             (Sending::Set { .. }, Ok(_)) => {}
             (Sending::Step(step), done) => {
                 let refused = done.err();
-                self.forcible = (refused.as_ref()).and_then(|error| forcing(step, error.code()));
+                self.forcible =
+                    (refused.as_ref()).and_then(|error| forcing(step, error.code().as_str()));
                 self.not_done = refused.map(|error| error.to_string());
             }
             (Sending::Operations { entity, said, .. }, Err(error)) => {
                 let entity = entity.map(display);
-                warn!(code = error.code(), entity, operation = %said, "{error}");
+                warn!(code = error.code().as_str(), entity, operation = %said, "{error}");
                 self.not_done = Some(error.to_string());
             }
             (Sending::Operations { .. }, Ok(done)) => {
@@ -1472,7 +1472,7 @@ impl Inspector {
 ///
 /// Only a refusal for another author's later set offers one.
 fn forcing(step: Step, code: &str) -> Option<Step> {
-    if code != codes::OPS_OVERWRITES {
+    if code != gg_world::codes::OPS_OVERWRITES {
         return None;
     }
     match step {

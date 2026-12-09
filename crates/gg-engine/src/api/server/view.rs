@@ -253,7 +253,7 @@ impl Api {
                 && !mem::replace(&mut self.view_warned, true)
             {
                 let consequence = "frames go unpublished while that lasts";
-                warn!(code = error.code(), "{error:#}; {consequence}");
+                warn!(code = error.code().as_str(), "{error:#}; {consequence}");
             }
             publish.skip = self.apart();
             publish.ticks = ticks;
@@ -681,7 +681,7 @@ pub(super) fn world_to_screen(
             let id = subject.resolve(world).map_err(|error| failure(&error))?;
             let entity = world.entity(id).ok_or_else(|| {
                 Failure::new(
-                    codes::ECS_NO_ENTITY,
+                    gg_world::codes::ECS_NO_ENTITY,
                     format!("no living entity has ID {id}"),
                 )
                 .with_about(About::default().entity(id.get()))

@@ -46,7 +46,6 @@ mod imp {
     use super::super::link::{Linking, Picking, Play};
     use super::super::{Edit, Gesture, Inspector, Pass, Placement, Step, forcing};
     use crate::api::json::{self, Remote as Names};
-    use crate::codes;
     use crate::ecs::GlobalTransform;
     use crate::reflect::{Reflect, Type, Types, Value};
     use crate::{EntityId, Name, Transform};
@@ -467,7 +466,7 @@ mod imp {
                         }
                         Err(error) => {
                             let message = format!("Can't read the game's types: {error}");
-                            self.trouble(Of::Types, error.code(), message);
+                            self.trouble(Of::Types, error.code().as_str(), message);
                         }
                     },
                     Err(failure) => {
@@ -715,7 +714,7 @@ mod imp {
             let answered = match answer.and_then(|json| read::<Answered>(&json)) {
                 Ok(answered) => answered,
                 // Despawned.
-                Err(failure) if failure.code == codes::ECS_NO_ENTITY => {
+                Err(failure) if failure.code == gg_world::codes::ECS_NO_ENTITY => {
                     self.troubles[Of::Entity as usize] = None;
                     match other {
                         Some(at) => self.others[at].read = Some(None),
@@ -1713,7 +1712,7 @@ mod imp {
                 set(4, c, true),
                 set(5, c, false),
             ];
-            let other = Err(Failure::new(codes::ECS_NO_ENTITY, "gone"));
+            let other = Err(Failure::new(gg_world::codes::ECS_NO_ENTITY, "gone"));
             remote.entity(b, other, Some(a));
             let numbers = |remote: &Remote| -> Vec<u64> {
                 remote.waiting.iter().map(|set| set.number).collect()
@@ -1728,7 +1727,11 @@ mod imp {
                 1,
                 "the picked entity's alone"
             );
-            remote.entity(a, Err(Failure::new(codes::ECS_NO_ENTITY, "gone")), Some(a));
+            remote.entity(
+                a,
+                Err(Failure::new(gg_world::codes::ECS_NO_ENTITY, "gone")),
+                Some(a),
+            );
             assert_eq!(remote.alive(a), Some(false), "despawned");
         }
 
@@ -1757,7 +1760,7 @@ mod imp {
             inspector.expanded.clear();
             remote.answer(Ask::Entity(id(2)), Ok(child), &mut inspector);
             assert!(inspector.expanded.is_empty(), "closed, and left so");
-            let gone = Err(Failure::new(codes::ECS_NO_ENTITY, "gone"));
+            let gone = Err(Failure::new(gg_world::codes::ECS_NO_ENTITY, "gone"));
             remote.entity(id(2), gone, Some(id(2)));
             link.pick(Some(id(2)));
             remote.update(&mut inspector);
@@ -2026,7 +2029,7 @@ mod imp {
             );
             remote.entity(b, answer(None), Some(a));
             assert!(remote.waiting.is_empty(), "shown by b's read");
-            let gone = Err(Failure::new(codes::ECS_NO_ENTITY, "gone"));
+            let gone = Err(Failure::new(gg_world::codes::ECS_NO_ENTITY, "gone"));
             remote.entity(b, gone, Some(a));
             assert_eq!(
                 ids(remote.along(&picks)),

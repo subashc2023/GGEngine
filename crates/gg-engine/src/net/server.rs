@@ -743,7 +743,7 @@ impl Server {
             Err(error) => {
                 if !mem::replace(&mut self.unsaved, true) {
                     warn!(
-                        code = error.code(),
+                        code = error.code().as_str(),
                         "Can't send the clients the world, which they don't correct to: {error:#}"
                     );
                 }
@@ -1103,6 +1103,12 @@ mod tests {
         step_navigation, step_physics,
     };
     use crate::{Context, WorldCells};
+
+    // A game's own code, as `Gate` stands in for a game's resource.
+    gg_diag::codes! {
+        /// A gate held shut past its wait.
+        TEST_GATE = "test.gate";
+    }
 
     /// A run of a [`Game`] over [`SLOW`], stepping ticks in real time.
     struct Node {
@@ -2737,7 +2743,7 @@ mod tests {
             let start = Instant::now();
             while self.0.try_lock().is_err() {
                 if start.elapsed() > Duration::from_secs(5) {
-                    return Err(gg_core::Error::new("test.gate", "held for 5 s"));
+                    return Err(gg_core::Error::new(TEST_GATE, "held for 5 s"));
                 }
                 thread::sleep(Duration::from_millis(1));
             }

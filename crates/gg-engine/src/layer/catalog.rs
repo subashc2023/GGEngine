@@ -96,7 +96,7 @@ impl Context {
             match HotReload::start() {
                 Ok(hot_reload) => self.dev.hot_reload = Some(hot_reload),
                 Err(error) => warn!(
-                    code = error.code(),
+                    code = error.code().as_str(),
                     "{error:#}; assets don't reload as their files change"
                 ),
             }
@@ -117,7 +117,7 @@ impl Context {
         match AssetWatch::start(root, catalog, prints, writes, cache) {
             Ok(watch) => self.dev.asset_watch = Some(watch),
             Err(error) => warn!(
-                code = error.code(),
+                code = error.code().as_str(),
                 "{error:#}; the tool API's `assets` scans the asset root itself"
             ),
         }

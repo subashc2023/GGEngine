@@ -189,10 +189,8 @@ pub(super) fn load(lua: &Lua, shared: &Shared, path: &str) -> mlua::Result<Lua_>
         reached(shared, path, requires);
         return Ok(value);
     }
-    let Compiled { bytecode, held } = compiled(path, &text).map_err(|error| {
-        let code = error.code();
-        refuse(shared, code.into(), format!("{error:#}"))
-    })?;
+    let Compiled { bytecode, held } = compiled(path, &text)
+        .map_err(|error| refuse(shared, error.code(), format!("{error:#}")))?;
     let env = environment(lua)?;
     let started = {
         let mut loading = shared.loading.borrow_mut();
@@ -219,10 +217,8 @@ pub(super) fn load(lua: &Lua, shared: &Shared, path: &str) -> mlua::Result<Lua_>
     };
     let (function, value) = ran?;
     let kept = [Lua_::Table(env), value.clone()];
-    settle(lua, shared, path, &held, kept).map_err(|error| {
-        let code = error.code();
-        refuse(shared, code.into(), format!("{error:#}"))
-    })?;
+    settle(lua, shared, path, &held, kept)
+        .map_err(|error| refuse(shared, error.code(), format!("{error:#}")))?;
     #[cfg(feature = "dev")]
     shared.hooked.loaded(path, function.clone());
     let mut modules = shared.modules.borrow_mut();

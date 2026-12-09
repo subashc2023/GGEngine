@@ -16,11 +16,26 @@ use std::sync::Arc;
 #[cfg(feature = "dev")]
 use gg_api::asset::{AssetId, AssetKind};
 use gg_core::Result;
+use gg_diag::Code;
 use gg_renderer::Texture;
 
 use crate::models::{Model, Nodes};
 use crate::sheet::Described;
 use crate::{Component, Entity, Reflect, Transform, World};
+
+/// What a diagnostic about the asset that `name` names is about: its ID where `name` is one, 16
+/// lowercase hex digits not all zero, else its path.
+pub(crate) fn about_asset(name: &str) -> gg_diag::About {
+    let hex = |byte: u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
+    let id = (name.len() == 16 && name.bytes().all(hex))
+        .then(|| u64::from_str_radix(name, 16).ok())
+        .flatten()
+        .filter(|&id| id != 0);
+    match id {
+        Some(id) => gg_diag::About::default().asset(id),
+        None => gg_diag::About::default().path(name),
+    }
+}
 
 /// A font that `Context::add_font` or named text loaded.
 ///
@@ -161,7 +176,7 @@ pub struct Assets {
     /// Each holds the error's code and message, for refusing text that names the texture. Only the
     /// last try's failures are kept: that text is refused just after, so names that never load
     /// don't pile up.
-    failed: HashMap<Arc<str>, (&'static str, Arc<str>)>,
+    failed: HashMap<Arc<str>, (Code, Arc<str>)>,
     /// The asset database, as `Context::scan_assets` last left it.
     #[cfg(feature = "dev")]
     catalog: Catalog,
@@ -749,7 +764,7 @@ pub struct Catalog {
     /// Why the root couldn't be listed at the last scan, if it couldn't.
     pub unlisted: Option<Arc<str>>,
     /// The problems warned of, by code and path. Each warns once a run.
-    pub warned: HashSet<(&'static str, Arc<str>)>,
+    pub warned: HashSet<(Code, Arc<str>)>,
 }
 
 /// An asset in the [`Catalog`]: its kind, its ID if its ID file has one, and whether its file
@@ -769,14 +784,14 @@ pub struct Cataloged {
 #[cfg(feature = "dev")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Problem {
-    pub code: &'static str,
+    pub code: Code,
     pub message: Arc<str>,
 }
 
 #[cfg(feature = "dev")]
 impl Problem {
     /// The problem of `code`, warned of with `message`.
-    pub fn new(code: &'static str, message: String) -> Self {
+    pub fn new(code: Code, message: String) -> Self {
         let message = message.into();
         Self { code, message }
     }

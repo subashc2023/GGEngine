@@ -18,6 +18,8 @@ pub mod allocations;
 pub mod asks;
 pub mod billboard;
 pub mod cell_state;
+/// The codes of gg-world's errors and log events.
+pub mod codes;
 pub mod ecs;
 pub mod environment;
 pub mod files;
@@ -90,4 +92,22 @@ pub fn cut_had(text: &str, most: usize, had: usize) -> String {
         end -= 1;
     }
     format!("{} [cut at {most} bytes of {had}]", &text[..end])
+}
+
+/// `error`, about what `more` names too. A part the error knows already stays, as the site that
+/// made it knew best.
+pub(crate) fn about_too(error: gg_core::Error, more: gg_diag::About) -> gg_core::Error {
+    let Some(had) = error.about().cloned() else {
+        return error.with_about(more);
+    };
+    let about = gg_diag::About {
+        entity: had.entity.or(more.entity),
+        asset: had.asset.or(more.asset),
+        path: had.path.or(more.path),
+        line: had.line.or(more.line),
+        column: had.column.or(more.column),
+        component: had.component.or(more.component),
+        field: had.field.or(more.field),
+    };
+    error.with_about(about)
 }

@@ -95,6 +95,7 @@ pub use scene::{MAX_DEPTH, MOST_SCENE, Parsed, float, quote, read_scene, scene_t
 use table::{AnyColumn, Components, Row};
 pub use table::{ComponentId, RUN, Table, marked_since};
 
+use crate::codes;
 use crate::reflect::Reflect;
 use crate::registry::Assets;
 
@@ -173,7 +174,7 @@ pub trait Component: Reflect + Clone {
     /// the type says for text it doesn't take.
     fn load_opaque(_text: &str) -> Result<Self> {
         Err(Error::new(
-            "snapshot.opaque",
+            codes::SNAPSHOT_OPAQUE,
             "its type keeps nothing opaque in snapshots",
         ))
     }
@@ -647,7 +648,8 @@ impl World {
         loop {
             let id = self.stream.draw();
             if self.reserved(id) || given.contains(&id) {
-                tracing::debug!(code = "ecs.reseed", id = %id, "Drew an ID that's taken");
+                let code = codes::ECS_RESEED.as_str();
+                tracing::debug!(code, id = %id, "Drew an ID that's taken");
                 self.stream.reseed();
                 continue;
             }
@@ -1079,7 +1081,7 @@ impl World {
     fn locate(&self, entity: Entity) -> Result<Location> {
         self.location(entity).ok_or_else(|| {
             Error::new(
-                "ecs.no_entity",
+                codes::ECS_NO_ENTITY,
                 format!(
                     "entity {entity} isn't in the world: it was despawned, or is another world's"
                 ),
@@ -1936,21 +1938,21 @@ mod tests {
                 }
                 3 if !dead.is_empty() => {
                     let entity = dead[rng.below(dead.len())].0;
-                    let code = |error: Error| error.code().to_owned();
+                    let code = |error: Error| error.code();
                     assert_eq!(
                         world.despawn(entity).map_err(code),
-                        Err("ecs.no_entity".into())
+                        Err(codes::ECS_NO_ENTITY)
                     );
                     let inserted = world.insert(entity, A(n)).map_err(code);
-                    assert_eq!(inserted, Err("ecs.no_entity".into()));
+                    assert_eq!(inserted, Err(codes::ECS_NO_ENTITY));
                     let removed = world.remove::<A>(entity).map_err(code);
-                    assert_eq!(removed, Err("ecs.no_entity".into()));
+                    assert_eq!(removed, Err(codes::ECS_NO_ENTITY));
                     assert_eq!(world.get_mut::<A>(entity), None);
                     let orphaned = world.set_parent(entity, None).map_err(code);
-                    assert_eq!(orphaned, Err("ecs.no_entity".into()));
+                    assert_eq!(orphaned, Err(codes::ECS_NO_ENTITY));
                     if let Some(&(child, _)) = live.first() {
                         let adopted = world.set_parent(child, Some(entity)).map_err(code);
-                        assert_eq!(adopted, Err("ecs.no_entity".into()));
+                        assert_eq!(adopted, Err(codes::ECS_NO_ENTITY));
                     }
                 }
                 4 if !live.is_empty() => {
@@ -2062,7 +2064,7 @@ mod tests {
                         }
                     };
                     let set = world.set_field(*entity, component, "0", &value);
-                    let expected = old.ok_or("reflect.missing_component");
+                    let expected = old.ok_or(codes::REFLECT_MISSING_COMPONENT);
                     assert_eq!(set.map_err(|error| error.code()), expected, "step {step}");
                     let got = world.get_field(*entity, component, "0").ok();
                     assert_eq!(got, expected.is_ok().then_some(value), "step {step}");
@@ -2084,7 +2086,7 @@ mod tests {
                     let set = world.set_parent(child, parent);
                     if cycle {
                         let code = set.map_err(|error| error.code());
-                        assert_eq!(code, Err("ecs.parent_cycle"), "step {step}");
+                        assert_eq!(code, Err(codes::ECS_PARENT_CYCLE), "step {step}");
                     } else {
                         assert_eq!(set.expect("no cycle"), old, "step {step}");
                         if parent != old {
@@ -2096,7 +2098,7 @@ mod tests {
                     let by_name = Value::Entity(child);
                     let set = world.set_field(child, "Parent", "0", &by_name);
                     let code = set.map_err(|error| error.code());
-                    assert_eq!(code, Err("reflect.read_only"), "step {step}");
+                    assert_eq!(code, Err(codes::REFLECT_READ_ONLY), "step {step}");
                 }
                 8 => {
                     // A query of one term, in a `for` loop, through `for_each` or through

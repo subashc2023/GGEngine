@@ -25,6 +25,7 @@ pub use gg_core::{Error, Result};
 /// Describes a struct or enum to reflection.
 pub use gg_macros::Reflect;
 
+use crate::codes;
 pub use crate::ecs::Digest;
 use crate::{Entity, Font, Model, Prefab};
 use gg_renderer::Texture;
@@ -296,7 +297,7 @@ impl Types {
         if let Some(&taken) = self.by_name.get(&name) {
             let other = self.entries[taken.0 as usize].rust;
             return Err(Error::new(
-                "reflect.name_taken",
+                codes::REFLECT_NAME_TAKEN,
                 format!(
                     "`{}` and `{other}` are both named `{name}`, but each type's name is its own; \
                      give one another with `#[reflect(name = \"...\")]`",
@@ -360,7 +361,7 @@ impl Types {
                         owner(),
                         field.name
                     );
-                    return Err(Error::new("reflect.bad_default", message));
+                    return Err(Error::new(codes::REFLECT_BAD_DEFAULT, message));
                 }
                 check(self, &field.ty, &field.meta, default).map_err(|error| {
                     let (path, what) = located(&error);
@@ -369,7 +370,7 @@ impl Types {
                         owner(),
                         join(&field.name, &path)
                     );
-                    Error::new("reflect.bad_default", message)
+                    Error::new(codes::REFLECT_BAD_DEFAULT, message)
                 })?;
             }
             Ok(())
@@ -465,14 +466,14 @@ impl Types {
             Type::Quat => Value::Quat(Quat::IDENTITY),
             Type::Entity => {
                 return Err(Error::new(
-                    "reflect.no_default",
+                    codes::REFLECT_NO_DEFAULT,
                     "an entity has no default, since a handle to none can't be saved or set; a \
                      field that may hold none is an `Option<Entity>`, whose default is `None`",
                 ));
             }
             Type::Texture => {
                 return Err(Error::new(
-                    "reflect.no_default",
+                    codes::REFLECT_NO_DEFAULT,
                     "a texture has no default, since only a texture loaded from a file has a path \
                      to save; a field that may show none is an `Option<Texture>`, whose default is \
                      `None`",
@@ -480,14 +481,14 @@ impl Types {
             }
             Type::Model => {
                 return Err(Error::new(
-                    "reflect.no_default",
+                    codes::REFLECT_NO_DEFAULT,
                     "a model has no default, since only a model loaded from a file has a name to \
                      save",
                 ));
             }
             Type::Font => {
                 return Err(Error::new(
-                    "reflect.no_default",
+                    codes::REFLECT_NO_DEFAULT,
                     "a font has no default, since only a font loaded from a file has a name to \
                      save; a field that may name none is an `Option<Font>`, whose default is \
                      `None`",
@@ -495,7 +496,7 @@ impl Types {
             }
             Type::Prefab => {
                 return Err(Error::new(
-                    "reflect.no_default",
+                    codes::REFLECT_NO_DEFAULT,
                     "a prefab has no default, since only a prefab loaded from a file has a name to \
                      save",
                 ));
@@ -514,7 +515,7 @@ impl Types {
                 let info = self.info(*index);
                 if named.contains(index) {
                     return Err(Error::new(
-                        "reflect.no_default",
+                        codes::REFLECT_NO_DEFAULT,
                         format!("`{0}`'s default holds a `{0}`, without end", info.name),
                     ));
                 }
@@ -526,7 +527,7 @@ impl Types {
                     Shape::Enum(variants) => match variants.first() {
                         Some(first) => self.variant_inside(first, named),
                         None => Err(Error::new(
-                            "reflect.no_default",
+                            codes::REFLECT_NO_DEFAULT,
                             format!("`{}` has no variants, so it has no default", info.name),
                         )),
                     },
@@ -1019,20 +1020,20 @@ pub(crate) fn pick_into<'v, N: AsRef<str>>(
         let Some(i) = place.or_else(|| names.iter().position(named)) else {
             let names = names.iter().map(AsRef::as_ref);
             return Err(Error::new(
-                "reflect.no_field",
+                codes::REFLECT_NO_FIELD,
                 format!("there's no field `{name}`; the fields are {}", list(names)),
             ));
         };
         if found[i].replace(value).is_some() {
             return Err(Error::new(
-                "reflect.duplicate_field",
+                codes::REFLECT_DUPLICATE_FIELD,
                 format!("field `{name}` is given twice, but each field is given once"),
             ));
         }
     }
     if let Some(i) = found.iter().position(Option::is_none) {
         return Err(Error::new(
-            "reflect.missing_field",
+            codes::REFLECT_MISSING_FIELD,
             format!(
                 "field `{}` isn't given, but each field is",
                 names[i].as_ref()
@@ -1055,7 +1056,7 @@ pub fn variant(value: &Value) -> Result<(&str, &[(Ident, Value)])> {
 #[doc(hidden)]
 pub fn no_variant(name: &str, names: &[&str]) -> Error {
     Error::new(
-        "reflect.no_variant",
+        codes::REFLECT_NO_VARIANT,
         format!(
             "there's no variant `{}`; the variants are {}",
             shown(name),
@@ -1069,7 +1070,7 @@ pub fn no_variant(name: &str, names: &[&str]) -> Error {
 pub fn make_opaque<T>(value: &Value) -> Result<T> {
     let _ = value;
     Err(Error::new(
-        "reflect.opaque",
+        codes::REFLECT_OPAQUE,
         "it's opaque: reflection keeps one, but doesn't make one",
     ))
 }
@@ -1086,7 +1087,7 @@ pub fn keep<T: Clone>(current: &T, value: &Value) -> Result<T> {
 
 pub(crate) fn not_opaque(value: &Value) -> Error {
     Error::new(
-        "reflect.opaque",
+        codes::REFLECT_OPAQUE,
         format!(
             "it's opaque, so only `Opaque` sets it, which keeps it as it is; got {}",
             kind(value)
@@ -1128,7 +1129,7 @@ pub fn join(outer: &str, inner: &str) -> String {
 /// The error that `value` isn't the kind `expected`, named as [`Value`]'s variants are.
 pub fn wrong_kind(expected: &str, value: &Value) -> Error {
     Error::new(
-        "reflect.wrong_kind",
+        codes::REFLECT_WRONG_KIND,
         format!("expected {expected}, got {}", kind(value)),
     )
 }
@@ -1347,7 +1348,7 @@ fn above(number: Number, bound: Bound) -> bool {
 
 /// Checks `number` against `meta`, which has bounds.
 fn in_range(meta: &Meta, number: Number) -> Result<()> {
-    let out = |what: String| Err(Error::new("reflect.out_of_range", what));
+    let out = |what: String| Err(Error::new(codes::REFLECT_OUT_OF_RANGE, what));
     let finite = match number {
         Number::Int(_) => true,
         Number::F32(x) => x.is_finite(),
@@ -1417,7 +1418,7 @@ fn floored(bound: Bound) -> i128 {
 
 fn no_number(types: &Types, ty: &Type, meta: &Meta) -> Error {
     Error::new(
-        "reflect.no_default",
+        codes::REFLECT_NO_DEFAULT,
         format!(
             "{} has no value in the field's range, {}, to be its default",
             what_is(types, ty),

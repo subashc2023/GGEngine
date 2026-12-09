@@ -400,7 +400,7 @@ impl Uis {
             let name = &*state.name;
             for found in state.ui.warnings() {
                 let Diagnostic { code, message, .. } = found;
-                warn!(code, ui = name, "{message}");
+                warn!(code = code.as_str(), ui = name, "{message}");
             }
         }
         #[cfg(any(feature = "dev", test))]
@@ -960,7 +960,7 @@ fn warn_at(found: &Diagnostic, so: &str) {
     } = found;
     let file = &**file;
     warn!(
-        code,
+        code = code.as_str(),
         ui = file,
         line,
         column,

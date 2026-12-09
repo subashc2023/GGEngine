@@ -465,7 +465,7 @@ fn an_unlinked_instance_links_again_as_it_was() {
         .expect("unlinked");
     let mut refused = |world: &mut World| {
         let error = log.apply(world, link.clone()).expect_err("refused");
-        error.code().to_owned()
+        error.code().to_string()
     };
     world.remove::<Name>(bulb).expect("code may");
     assert_eq!(refused(world), "ecs.prefab_missing", "a component gone");
@@ -632,7 +632,7 @@ fn a_subtree_saved_as_a_prefab_links_under_its_ids() {
 
     let refused = |world: &World, held: Entity| {
         let error = world.save_prefab(held).expect_err("refused");
-        error.code().to_owned()
+        error.code().to_string()
     };
     assert_eq!(refused(world, root), "scene.prefab_variant");
     let given = world.entity(id(0x20)).expect("alive");

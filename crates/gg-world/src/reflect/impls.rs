@@ -12,6 +12,7 @@ use gg_core::math::{DVec3, Quat, Vec2, Vec3, Vec4};
 use super::{
     Angle, Color, Digest, Error, Ranged, Reflect, Result, Type, Types, Value, within, wrong_kind,
 };
+use crate::codes;
 use crate::{Entity, Font, Model, Prefab};
 use gg_renderer::Texture;
 
@@ -52,7 +53,7 @@ macro_rules! integers {
                 };
                 fits.map_err(|n| {
                     Error::new(
-                        "reflect.out_of_range",
+                        codes::REFLECT_OUT_OF_RANGE,
                         format!(
                             "{n} doesn't fit {}, from {} to {}",
                             stringify!($T),
@@ -245,7 +246,7 @@ impl Reflect for Quat {
         match value {
             Value::Quat(q) if q.is_normalized() => Ok(*q),
             Value::Quat(q) => Err(Error::new(
-                "reflect.not_normalized",
+                codes::REFLECT_NOT_NORMALIZED,
                 format!(
                     "a rotation is a unit quaternion, but {q} is {} long",
                     q.length()
@@ -500,7 +501,7 @@ fn sized<const N: usize>(value: &Value) -> Result<&[Value]> {
     let items = elements(value)?;
     if items.len() != N {
         return Err(Error::new(
-            "reflect.wrong_length",
+            codes::REFLECT_WRONG_LENGTH,
             format!("an array of {N} is given {} elements", items.len()),
         ));
     }
@@ -511,7 +512,7 @@ fn array<T, const N: usize>(items: Vec<T>) -> Result<[T; N]> {
     let len = items.len();
     items.try_into().map_err(|_| {
         Error::new(
-            "reflect.wrong_length",
+            codes::REFLECT_WRONG_LENGTH,
             format!("an array of {N} is given {len} elements"),
         )
     })

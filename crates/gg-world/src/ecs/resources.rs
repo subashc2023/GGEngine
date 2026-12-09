@@ -10,6 +10,7 @@ use gg_core::{Error, Result};
 
 use super::{Entity, Hooks, World};
 use crate::cell_state::{CellState, Seen};
+use crate::codes;
 
 /// What a world holds beside its entities, one of each type.
 ///
@@ -378,7 +379,7 @@ impl World {
                 return Ok(());
             }
             return Err(Error::new(
-                "ecs.name_taken",
+                codes::ECS_NAME_TAKEN,
                 format!(
                     "`{}` saves under the name `{}`, which another resource's type has",
                     std::any::type_name::<T>(),

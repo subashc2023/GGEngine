@@ -10,7 +10,6 @@ use gg_core::math::{self, DVec3, EulerRot, Quat, Vec2, Vec3, Vec4};
 
 use super::entities::{Tree, row_label};
 use super::*;
-use crate::codes;
 use crate::edits::Authors;
 use crate::reflect::Ident;
 use crate::reflect::fixtures::{Everything, Form, Inner, everything, same_snapshots, snapshot};
@@ -1881,7 +1880,7 @@ fn another_world_unpicks_and_drops_what_was_sent_to_the_one_before() {
         // Their refusals, as of a cleared world, come to nothing.
         RUN.with_borrow_mut(|(_, authored)| {
             for (tag, _) in unanswered {
-                let refused = gg_core::Error::new(codes::ECS_NO_ENTITY, "gone");
+                let refused = gg_core::Error::new(gg_world::codes::ECS_NO_ENTITY, "gone");
                 authored.done.push((tag, Err(refused)));
             }
         });

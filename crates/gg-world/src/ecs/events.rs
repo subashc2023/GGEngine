@@ -11,6 +11,7 @@ use gg_core::{Error, Result};
 use super::measure::value_bytes;
 use super::{Entity, Saved, World};
 use crate::Tick;
+use crate::codes;
 use crate::reflect::text::{self, Text};
 use crate::reflect::{Ident, Reflect, Value};
 
@@ -127,7 +128,7 @@ impl World {
                 "can't send `{}` to an entity that isn't in the world",
                 crate::reflect::shown(name)
             );
-            return Err(Error::new("ecs.no_entity", message));
+            return Err(Error::new(codes::ECS_NO_ENTITY, message));
         }
         if self.resource::<Events>().is_none() {
             self.insert_resource(Events::default());
@@ -248,7 +249,7 @@ impl Saved for Events {
     fn load(line: &str, world: &World) -> Result<Self> {
         let bad = |what: &str| {
             let message = format!("`{line}` isn't the events sent: {what}");
-            Error::new("snapshot.bad", message)
+            Error::new(codes::SNAPSHOT_BAD, message)
         };
         let value = Text::parse(line, 1)
             .map_err(|error| bad(&format!("{error:#}")))?

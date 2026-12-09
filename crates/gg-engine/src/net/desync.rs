@@ -153,7 +153,7 @@ impl Lockstep {
                 self.send(text);
             }
             Err(error) => warn!(
-                code = error.code(),
+                code = error.code().as_str(),
                 "Can't send the joiner the world where theirs parted from it: {error:#}"
             ),
         }
@@ -198,7 +198,7 @@ impl Lockstep {
                 }
             }
             Err(error) => warn!(
-                code = error.code(),
+                code = error.code().as_str(),
                 tick,
                 "Can't read the host's world after tick {tick}, where the peers parted: {error:#}"
             ),

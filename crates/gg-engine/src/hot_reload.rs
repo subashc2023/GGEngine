@@ -677,7 +677,7 @@ fn read(source: &Source, files: &mut Files, back: &Sender<Reloaded>) {
                 }));
             }
             let news = files.failed(dirs, &why);
-            let (code, path) = (error.code(), source.path().display());
+            let (code, path) = (error.code().as_str(), source.path().display());
             match source {
                 Source::Shader(_) if news => warn!(
                     code,

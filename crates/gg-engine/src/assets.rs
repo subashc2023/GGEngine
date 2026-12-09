@@ -29,6 +29,8 @@ use gg_api::Failure;
 #[cfg(feature = "dev")]
 use gg_api::asset::{self as asset_files, AssetId, Meta, Orphan, Scan, Scanned, Stamp};
 use gg_diag::About;
+#[cfg(feature = "dev")]
+use gg_diag::Code;
 use gg_renderer::Texture;
 #[cfg(feature = "dev")]
 use serde::{Deserialize, Serialize};
@@ -277,11 +279,11 @@ pub(crate) fn scanned<'f>(
     for orphan in found.orphans.iter().filter(left) {
         let path: Arc<str> = orphan.path.as_str().into();
         let asset = path.rsplit_once('.').map_or(&*path, |(asset, _)| asset);
-        let code = codes::ASSET_ORPHANED.as_str();
+        let code = codes::ASSET_ORPHANED;
         if once(&mut next.warned, code, &path) {
             match &orphan.meta {
                 Ok(Meta { id, .. }) => warn!(
-                    code,
+                    code = code.as_str(),
                     path = &*path,
                     id = %id,
                     "{path} holds the ID {id}, but its asset, {asset}, isn't there: if it was \
@@ -290,7 +292,7 @@ pub(crate) fn scanned<'f>(
                      this file"
                 ),
                 Err(failure) => warn!(
-                    code,
+                    code = code.as_str(),
                     path = &*path,
                     "{path} is the ID file of {asset}, which isn't there, and doesn't read: \
                      {failure}; delete it, or fix it and move it beside its asset, named for it, if \
@@ -304,10 +306,10 @@ pub(crate) fn scanned<'f>(
     next.orphans = orphans;
     for unread in &found.unread {
         let (path, error) = (&*unread.path, &*unread.error);
-        let code = codes::ASSET_UNLISTED.as_str();
+        let code = codes::ASSET_UNLISTED;
         if once(&mut next.warned, code, path) {
             warn!(
-                code,
+                code = code.as_str(),
                 path, error, "Can't scan {path}: {error}; no asset in it or of it has an ID"
             );
         }
@@ -342,14 +344,14 @@ fn identify(
     let meta = match meta {
         Some(meta) => meta,
         None if !writes => {
-            let code = codes::ASSET_NO_ID.as_str();
+            let code = codes::ASSET_NO_ID;
             let message = format!(
                 "{path} has no ID file, and this run writes none, serving no tool API or joining \
                  a lockstep session: `gg run` writes one, to commit beside {path}. Until then, \
                  scenes name it by its path"
             );
             if once(&mut next.warned, code, path) {
-                warn!(code, path, "{message}");
+                warn!(code = code.as_str(), path, "{message}");
             }
             return (had, Some(Problem::new(code, message)));
         }
@@ -358,13 +360,13 @@ fn identify(
             if let Some(id) = had
                 && let Some(holder) = held.get(&id)
             {
-                let code = codes::ASSET_DUPLICATE_ID.as_str();
+                let code = codes::ASSET_DUPLICATE_ID;
                 let message = format!(
                     "{path} has no ID file, and its ID this run, {id}, is in {holder} now: none is \
                      written for {path}, and the next run that writes ID files gives it a fresh one"
                 );
                 if once(&mut next.warned, code, path) {
-                    warn!(code, path, holder = &**holder, id = %id, "{message}");
+                    warn!(code = code.as_str(), path, holder = &**holder, id = %id, "{message}");
                 }
                 return (had, Some(Problem::new(code, message)));
             }
@@ -392,7 +394,7 @@ fn identify(
                     rewritten(&file, pause).unwrap_or_else(|| Meta::read(&file))
                 }
                 Err(error) => {
-                    let code = codes::ASSET_UNWRITTEN.as_str();
+                    let code = codes::ASSET_UNWRITTEN;
                     let kept = match had {
                         Some(id) => {
                             format!("{path} keeps the ID {id} this run, which no file holds")
@@ -401,7 +403,7 @@ fn identify(
                     };
                     let message = format!("Can't write {path}.meta: {error}; {kept}");
                     if once(&mut next.warned, code, path) {
-                        warn!(code, path, error = %error, "{message}");
+                        warn!(code = code.as_str(), path, error = %error, "{message}");
                     }
                     return (had, Some(Problem::new(code, message)));
                 }
@@ -413,14 +415,14 @@ fn identify(
         Ok(meta) => match had {
             Some(had) if had == meta.id => (Some(had), None),
             Some(had) => {
-                let code = codes::ASSET_ID_CHANGED.as_str();
+                let code = codes::ASSET_ID_CHANGED;
                 let held = meta.id;
                 let message = format!(
                     "{path}.meta now holds {held}, but {path} keeps the ID {had} until the next \
                      run, so that nothing this run names changes"
                 );
                 if once(&mut next.warned, code, path) {
-                    warn!(code, path, id = %had, %held, "{message}");
+                    warn!(code = code.as_str(), path, id = %had, %held, "{message}");
                 }
                 (Some(had), Some(Problem::new(code, message)))
             }
@@ -453,7 +455,7 @@ fn identify(
                     }
                     return (Some(id), None);
                 }
-                let code = codes::ASSET_DUPLICATE_ID.as_str();
+                let code = codes::ASSET_DUPLICATE_ID;
                 let message = if takes {
                     format!(
                         "{path}.meta holds {id}, {holder}'s ID this run: from the next run, {path} \
@@ -468,14 +470,14 @@ fn identify(
                     )
                 };
                 if once(&mut next.warned, code, path) {
-                    warn!(code, path, holder = &*holder, id = %id, "{message}");
+                    warn!(code = code.as_str(), path, holder = &*holder, id = %id, "{message}");
                 }
                 (None, Some(Problem::new(code, message)))
             }
         },
         Err(failure) => {
             if failure.code == gg_api::codes::ASSET_META_CASE {
-                let code = gg_api::codes::ASSET_META_CASE.as_str();
+                let code = gg_api::codes::ASSET_META_CASE;
                 let name = path.rsplit('/').next().unwrap_or(path);
                 let kept = match had {
                     Some(id) => format!("{path} keeps the ID {id} until the next run"),
@@ -487,11 +489,11 @@ fn identify(
                 );
                 if once(&mut next.warned, code, path) {
                     let file = scanned.misnamed.as_deref();
-                    warn!(code, path, file, "{message}");
+                    warn!(code = code.as_str(), path, file, "{message}");
                 }
                 (had, Some(Problem::new(code, message)))
             } else {
-                let code = gg_api::codes::ASSET_BAD_META.as_str();
+                let code = gg_api::codes::ASSET_BAD_META;
                 let file = format!("{path}.{}", Meta::EXTENSION);
                 let kept = match had {
                     Some(id) => format!("its asset keeps the ID {id} until the next run"),
@@ -504,7 +506,7 @@ fn identify(
                 );
                 if once(&mut next.warned, code, &file) {
                     let id = had.map(|id| id.to_string());
-                    warn!(code, path = &*file, id, "{message}");
+                    warn!(code = code.as_str(), path = &*file, id, "{message}");
                 }
                 (had, Some(Problem::new(code, message)))
             }
@@ -519,12 +521,12 @@ fn identify(
 /// [`Problem`], because the ID reads.
 #[cfg(feature = "dev")]
 fn unknown_settings(next: &mut Catalog, path: &str, meta: &Meta) {
-    let code = codes::ASSET_META_UNKNOWN.as_str();
+    let code = codes::ASSET_META_UNKNOWN;
     let file = format!("{path}.{}", Meta::EXTENSION);
     if once(&mut next.warned, code, &file) {
         let (names, id) = (meta.unknown_names(), meta.id);
         warn!(
-            code,
+            code = code.as_str(),
             path = &*file,
             id = %id,
             settings = &*names,
@@ -914,7 +916,7 @@ pub(crate) fn cache(app: &str, root: &Path) -> Option<PathBuf> {
 
 /// Whether the problem `code` with what's at `about` is new to `warned`, which then holds it.
 #[cfg(feature = "dev")]
-fn once(warned: &mut HashSet<(&'static str, Arc<str>)>, code: &'static str, about: &str) -> bool {
+fn once(warned: &mut HashSet<(Code, Arc<str>)>, code: Code, about: &str) -> bool {
     warned.insert((code, about.into()))
 }
 

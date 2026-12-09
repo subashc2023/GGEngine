@@ -334,7 +334,7 @@ fn a_rewind_past_a_refused_scene_change_logs_nothing_again() {
     cx.world_mut().spawn((Rewind::default(),));
     let mover = cx.world_mut().spawn((Transform::IDENTITY,));
     tick(cx.world_mut(), mover, None);
-    let refused = gg_core::Error::new("scene.missing", "no such scene");
+    let refused = gg_core::Error::new(codes::SCENE_NOT_FOUND, "no such scene");
     cx.world_mut().refuse_scene("scenes/gone.ron", &refused);
     let logged = crate::testing::logged();
     cx.confirm_scene();
@@ -342,11 +342,11 @@ fn a_rewind_past_a_refused_scene_change_logs_nothing_again() {
     assert_eq!(cx.world().scenes_refused(), 0, "taken back with the world");
     cx.confirm_scene();
     let codes: Vec<String> = logged.codes.try_iter().collect();
-    assert_eq!(codes, ["scene.missing"], "logged once, as refused");
+    assert_eq!(codes, ["scene.not_found"], "logged once, as refused");
     cx.world_mut().refuse_scene("scenes/gone.ron", &refused);
     cx.confirm_scene();
     let codes: Vec<String> = logged.codes.try_iter().collect();
-    assert_eq!(codes, ["scene.missing"], "refused again, logged again");
+    assert_eq!(codes, ["scene.not_found"], "refused again, logged again");
 }
 
 /// A joiner's copies count as its host's, so the two keep and drop the same ticks. The joiner

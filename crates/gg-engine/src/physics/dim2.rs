@@ -2124,7 +2124,7 @@ mod tests {
         let other = ron::to_string(&saved).expect("written");
         let refused = Physics2D::load(&other, &world)
             .err()
-            .map(|error| error.code());
+            .map(|error| error.code().as_str());
         assert_eq!(refused, Some("physics.load"));
     }
 
@@ -2152,7 +2152,7 @@ mod tests {
             let changed = ron::to_string(&saved).expect("written");
             let refused = Physics2D::load(&changed, &world)
                 .err()
-                .map(|error| error.code());
+                .map(|error| error.code().as_str());
             assert_eq!(refused, Some("physics.load"), "change {i}");
         }
     }

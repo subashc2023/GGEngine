@@ -10,12 +10,13 @@ use gg_renderer::{
 };
 use tracing::warn;
 
+use crate::codes;
 use crate::{Component, Entity, EntityId, Reflect, Sky, World};
 
 /// How the game's view shows its world's light, from any viewpoint.
 ///
 /// The editor's and the tool API's viewports use it too. A world has one, on an entity of its own.
-/// If a world has several, the view uses the lowest ID and warns (`engine.environment_tie`).
+/// If a world has several, the view uses the lowest ID and warns (`environment.tie`).
 ///
 /// Without one, a world isn't tonemapped, antialiased, bloomed or graded. So in-range content like
 /// 2D sprites shows as drawn, each pixel what's at its center. Lit shading then exposes like the
@@ -213,7 +214,7 @@ pub type Tie = (EntityId, usize);
 
 /// The environment the view renders `world` with: the lowest ID's [`Environment`], if any.
 ///
-/// Several environments warn (`engine.environment_tie`) when they arise and when they change, not
+/// Several environments warn (`environment.tie`) when they arise and when they change, not
 /// every frame. `warned` tracks the tie.
 pub fn seen(world: &World, warned: &mut Option<Tie>) -> Option<Environment> {
     let mut lowest: Option<(EntityId, Environment)> = None;
@@ -230,7 +231,7 @@ pub fn seen(world: &World, warned: &mut Option<Tie>) -> Option<Environment> {
         && tie != *warned
     {
         warn!(
-            code = "engine.environment_tie",
+            code = codes::ENVIRONMENT_TIE.as_str(),
             seen = %seen,
             count,
             "{count} entities have an Environment: the view renders with the one of the lowest \

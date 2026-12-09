@@ -488,7 +488,7 @@ impl Context {
                         warn!(
                             code = codes::CELLS_REFUSED.as_str(),
                             cell = %cell,
-                            refused = error.code(),
+                            refused = error.code().as_str(),
                             "{error:#}; the cell stays out until every streaming source has gone"
                         );
                     }
@@ -757,7 +757,7 @@ impl Context {
                     debug!(
                         code = codes::CELLS_PREPARED.as_str(),
                         cell = %cell,
-                        refused = prepared.as_ref().err().map(Error::code),
+                        refused = prepared.as_ref().err().map(|error| error.code().as_str()),
                         ms = perf::millis(prep.started.elapsed()),
                         main_ms = perf::millis(prep.main),
                         "A cell was prepared to come in"
@@ -928,7 +928,7 @@ impl Context {
             warn!(
                 code = codes::CELLS_HELD.as_str(),
                 cell = %cell,
-                held = error.code(),
+                held = error.code().as_str(),
                 "{error:#}; the cell's streamed roots stay in the world"
             );
         }

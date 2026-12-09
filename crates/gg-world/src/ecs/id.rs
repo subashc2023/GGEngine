@@ -6,8 +6,10 @@ use std::num::NonZeroU64;
 use std::str::FromStr;
 
 use gg_core::{Error, Result};
+use gg_diag::About;
 
 use super::{Entity, World};
+use crate::codes;
 
 /// An entity's persistent ID, which files, operations, diagnostics and the tool API name it by.
 ///
@@ -62,7 +64,7 @@ impl FromStr for EntityId {
             .and_then(NonZeroU64::new);
         n.map(Self).ok_or_else(|| {
             Error::new(
-                "ecs.bad_id",
+                codes::ECS_BAD_ID,
                 format!(
                     "`{text}` isn't an entity's ID: an ID is 16 lowercase hex digits, not all \
                      zero, such as `5f3a9c0e12b47d68`"
@@ -282,6 +284,16 @@ impl World {
 pub(super) enum Named {
     Id(EntityId),
     Handle(Entity),
+}
+
+impl Named {
+    /// What a diagnostic about the entity is about: its ID, while it has one.
+    pub(super) fn about(self) -> About {
+        match self {
+            Self::Id(id) => About::default().entity(id.get()),
+            Self::Handle(_) => About::default(),
+        }
+    }
 }
 
 impl fmt::Display for Named {

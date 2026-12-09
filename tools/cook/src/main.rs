@@ -71,7 +71,8 @@ fn main() -> ExitCode {
     let cook::Cook { cooked, left_out } = match cooked {
         Ok(cook) => cook,
         Err(error) => {
-            let error = json!({"error": {"code": error.code(), "message": format!("{error:#}")}});
+            let error =
+                json!({"error": {"code": error.code().as_str(), "message": format!("{error:#}")}});
             let _ = writeln!(std::io::stderr().lock(), "{error}");
             return ExitCode::FAILURE;
         }
@@ -206,7 +207,7 @@ fn bake(args: &[std::ffi::OsString]) -> ExitCode {
     let models: Vec<&std::path::Path> = paths.iter().map(PathBuf::as_path).collect();
     let baked = match gg_engine::cook::bake(&models, &options) {
         Ok(baked) => baked,
-        Err(error) => return failed(error.code(), format!("{error:#}")),
+        Err(error) => return failed(error.code().as_str(), format!("{error:#}")),
     };
     let name = sheets
         .file_name()

@@ -476,7 +476,9 @@ impl Bench {
     fn told(&self, found: Vec<Diagnostic>) -> Vec<Fault> {
         let told = found.into_iter().map(|one| {
             let place = (one.line, one.column);
-            let mut fault = self.files.fault(&one.file, place, one.code, one.message);
+            let mut fault = self
+                .files
+                .fault(&one.file, place, one.code.as_str(), one.message);
             let text = self.files.read.get(&*one.file).map(|(_, text)| &**text);
             let name = text.and_then(|text| name_at(text, place)).unwrap_or("");
             let in_ui = is_ui(&one.file);
@@ -493,7 +495,7 @@ impl Bench {
                 code if code == gg_ui::codes::UI_NO_STYLE
                     || code == gg_ui::codes::UI_NO_COMPONENT =>
                 {
-                    let what = &one.code["ui.no_".len()..];
+                    let what = &one.code.as_str()["ui.no_".len()..];
                     let file = self.files.holder(&format!("{what} {name}"), is_ui);
                     file.map(|file| format!("`{file}` has one: `use \"{file}\"`"))
                 }

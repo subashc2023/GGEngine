@@ -25,6 +25,13 @@ use gg_engine::math::libm::powf;
 use gg_engine::prelude::*;
 use tracing::info;
 
+gg_engine::codes! {
+    /// `GG_SCALE` isn't a whole number.
+    SCALE_COUNT = "scale.count";
+    /// `GG_SCALE_MAP` isn't a number.
+    SCALE_MAP = "scale.map";
+}
+
 /// A machine: it makes one of its product each time its progress reaches 1.
 #[derive(Clone, Copy, Component)]
 struct Machine {
@@ -76,10 +83,10 @@ impl Layer for Scale {
     fn try_attach(&mut self, cx: &mut Context) -> Result<(), Error> {
         let count: u32 = std::env::var("GG_SCALE")
             .map_or(Ok(1_000_000), |n| n.parse())
-            .map_err(|_| Error::new("scale.count", "`GG_SCALE` takes a whole number"))?;
+            .map_err(|_| Error::new(SCALE_COUNT, "`GG_SCALE` takes a whole number"))?;
         let map: f32 = std::env::var("GG_SCALE_MAP")
             .map_or(Ok(3.0), |pixels| pixels.parse())
-            .map_err(|_| Error::new("scale.map", "`GG_SCALE_MAP` takes a number"))?;
+            .map_err(|_| Error::new(SCALE_MAP, "`GG_SCALE_MAP` takes a number"))?;
         cx.set_map_view((map > 0.0).then_some(map));
         let play = std::env::var("GG_SCALE_VIEW").is_ok_and(|view| view == "play");
         let rows = f64::from(count.div_ceil(1_000));

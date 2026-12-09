@@ -125,7 +125,7 @@ impl Context {
         if !was_loaded && let Err(error) = self.within_root(&named, path) {
             let consequence = "the stand-in keeps its place";
             warn!(
-                code = error.code(),
+                code = error.code().as_str(),
                 font = &*named,
                 "{error:#}; {consequence}"
             );
@@ -141,7 +141,7 @@ impl Context {
         if let Err(error) = replaced {
             let consequence = "the font keeps drawing as it did";
             warn!(
-                code = error.code(),
+                code = error.code().as_str(),
                 font = &*named,
                 "{error:#}; {consequence}"
             );
@@ -191,7 +191,7 @@ impl Context {
         {
             let consequence = "the stand-in keeps its place";
             warn!(
-                code = error.code(),
+                code = error.code().as_str(),
                 texture = &*named,
                 "{error:#}; {consequence}"
             );
@@ -213,7 +213,7 @@ impl Context {
         if let Err(error) = (self.gpu.textures).replace(&named, texture, size, pixels, texels) {
             let consequence = "the texture keeps drawing as it did";
             warn!(
-                code = error.code(),
+                code = error.code().as_str(),
                 texture = &*named,
                 "{error:#}; {consequence}"
             );
@@ -281,7 +281,7 @@ impl Context {
             Ok(reloaded) => reloaded,
             Err(error) => {
                 warn!(
-                    code = error.code(),
+                    code = error.code().as_str(),
                     model = &*named,
                     "{error:#}; the model keeps drawing as it did"
                 );
@@ -381,7 +381,7 @@ impl Context {
             Ok(refits) => refits,
             Err(error) => {
                 warn!(
-                    code = error.code(),
+                    code = error.code().as_str(),
                     prefab = &*named,
                     "{error:#}; the prefab and its instances stay as they were"
                 );

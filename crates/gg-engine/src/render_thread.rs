@@ -721,6 +721,12 @@ mod tests {
     use crate::main_loop::{hand_off, take_back};
     use crate::{Context, EntityId};
 
+    // A failure of the renderer's own, as the tests' renderer stands in for one.
+    gg_diag::codes! {
+        /// A frame that fails.
+        TEST_FAILED = "test.failed";
+    }
+
     /// How long the stand-in waits to go on, and a test waits for it to start.
     ///
     /// Past it, the test fails rather than hangs.
@@ -765,7 +771,7 @@ mod tests {
             });
             frame.picked.extend(answers);
             let presented = match tag {
-                2 if self.failing => Err(Error::new("test.failed", "frame 2 fails")),
+                2 if self.failing => Err(Error::new(TEST_FAILED, "frame 2 fails")),
                 3 if self.failing => panic!("frame 3 panics"),
                 _ => Ok(true),
             };

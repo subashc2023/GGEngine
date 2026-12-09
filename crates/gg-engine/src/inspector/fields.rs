@@ -716,7 +716,7 @@ impl Fields<'_> {
             Ok(default) => Some(Cow::Owned(default)),
             Err(error) => {
                 warn!(
-                    code = error.code(),
+                    code = error.code().as_str(),
                     entity = %self.entity,
                     component = self.component,
                     path,

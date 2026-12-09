@@ -947,7 +947,11 @@ mod tests {
         for (script, says) in cases {
             let (at, error) = staged(&[item, script]).expect_err(script);
             let message = error.to_string();
-            assert_eq!((at, error.code()), (1, "data.bad"), "{script}: {message}");
+            assert_eq!(
+                (at, error.code().as_str()),
+                (1, "data.bad"),
+                "{script}: {message}"
+            );
             assert!(message.contains(says), "{script}: {message}");
         }
         assert_eq!(staged(&[item]).expect("data").items(), 1);
@@ -991,7 +995,11 @@ mod tests {
             let script = format!("{script}{extend}");
             let (at, error) = staged(&[script.as_str()]).expect_err(&script);
             let message = error.to_string();
-            assert_eq!((at, error.code()), (0, "data.bad"), "{script}: {message}");
+            assert_eq!(
+                (at, error.code().as_str()),
+                (0, "data.bad"),
+                "{script}: {message}"
+            );
             assert!(message.contains(says), "{script}: {message}");
         }
         // The prototype, its `type`, `name` and `v`, and `v`'s numbers, with each table's room: a
@@ -1105,7 +1113,7 @@ mod tests {
         assert!(staging(&["data.luau"]).is_ok());
         let (at, error) = staging(&["data.luau", "DATA.luau"]).expect_err("past the budget");
         let message = error.to_string();
-        assert_eq!((at, error.code()), (0, "data.bad"), "{message}");
+        assert_eq!((at, error.code().as_str()), (0, "data.bad"), "{message}");
         assert!(
             message.contains("a/DATA.luau:2: the mod's load ran past its budget"),
             "{message}"
@@ -1156,7 +1164,7 @@ mod tests {
         let looped = format!("{list}for i = 1, 64 do data.extend(list) end");
         let (at, error) = staged(&[&looped]).expect_err("past the budget");
         let message = error.to_string();
-        assert_eq!((at, error.code()), (0, "data.bad"), "{message}");
+        assert_eq!((at, error.code().as_str()), (0, "data.bad"), "{message}");
         assert!(
             message.contains("a/data.luau:3: the mod's load ran past its budget"),
             "{message}"

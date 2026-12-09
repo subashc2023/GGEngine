@@ -379,7 +379,7 @@ impl MeshPass {
                     old.writes_depth = writes_depth;
                 }
                 Err(error) => warn!(
-                    code = error.code(),
+                    code = error.code().as_str(),
                     shader = added.name,
                     "{error:#}; the shader keeps drawing as it did"
                 ),

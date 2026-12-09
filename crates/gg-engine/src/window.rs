@@ -316,7 +316,7 @@ impl Handler<'_> {
         let size = placement::fit(self.windowed, monitor.as_ref());
         let icon = self.app.icon.and_then(|png| {
             window_icon(png)
-                .inspect_err(|error| warn!(code = error.code(), "{error:#}"))
+                .inspect_err(|error| warn!(code = error.code().as_str(), "{error:#}"))
                 .ok()
         });
         // Hidden until the layers have loaded, so the player doesn't watch an empty window that
@@ -1510,7 +1510,9 @@ mod tests {
         assert!(window_icon(&png(256, 256)).is_ok());
         assert!(window_icon(&png(3, 5)).is_ok());
         for refused in [&b"not a png"[..], &png(4, 4)[..20]] {
-            let code = window_icon(refused).err().map(|error| error.code());
+            let code = window_icon(refused)
+                .err()
+                .map(|error| error.code().as_str());
             assert_eq!(code, Some("engine.icon"));
         }
     }

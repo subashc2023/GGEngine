@@ -52,6 +52,7 @@ use super::id::{self, EntityId};
 use super::table::AnyColumn;
 use super::{Entity, Parent, World};
 use crate::ModelRoot;
+use crate::codes;
 use crate::reflect::{Meta, Show};
 use crate::registry::Asset;
 use read::Loaded;
@@ -89,7 +90,7 @@ pub fn write_scene(path: &Path, text: &str) -> Result<()> {
     let _zone = gg_core::zone!();
     crate::files::write_whole(path, text.as_bytes()).map_err(|e| {
         let message = format!("can't save the scene to {}", path.display());
-        Error::new("scene.file", message).with_source(e)
+        Error::new(codes::SCENE_FILE, message).with_source(e)
     })
 }
 
@@ -107,7 +108,7 @@ pub fn read_scene(path: &Path) -> Result<String> {
 pub fn scene_text(path: &Path, read: io::Result<Vec<u8>>) -> Result<String> {
     let error = || {
         let message = format!("can't read the scene from {}", path.display());
-        Error::new("scene.file", message)
+        Error::new(codes::SCENE_FILE, message)
     };
     let bytes = read.map_err(|e| error().with_source(e))?;
     String::from_utf8(bytes).map_err(|e| error().with_source(e))
@@ -217,7 +218,7 @@ impl World {
         self.not_a_prefabs(root)?;
         if self.get::<crate::PrefabRoot>(root).is_some() {
             return Err(Error::new(
-                "scene.prefab_variant",
+                codes::SCENE_PREFAB_VARIANT,
                 format!(
                     "entity {} is an instance's root, and a prefab whose root links another is \
                      refused: unlink it first",
@@ -234,7 +235,7 @@ impl World {
                 "entity {id} has the one ID that no local ID mixes to under entity {held}: give it \
                  another ID first"
             );
-            Error::new("ecs.bad_id", message)
+            Error::new(codes::ECS_BAD_ID, message)
         };
         let ids = (0..entities.len())
             .map(|at| local_id(&entities, held, at).ok_or_else(|| unmixable(entities[at].id)));
@@ -245,7 +246,7 @@ impl World {
                 "two entities under entity {held} would have the same ID in the prefab, by chance \
                  of about one in 2^64: give one another ID first"
             );
-            return Err(Error::new("ecs.bad_id", message));
+            return Err(Error::new(codes::ECS_BAD_ID, message));
         }
         let roots = scratch.commit(entities, ids, None);
         if scratch.get::<crate::Transform>(roots[0]).is_some() {
@@ -349,7 +350,7 @@ impl World {
                  the IDs it gives",
                 taken.id
             );
-            return Err(Error::new("ecs.id_taken", message));
+            return Err(Error::new(codes::ECS_ID_TAKEN, message));
         }
         // In the order the parse predicted the handles in. `commit` spawns them in that order.
         let handles: HashMap<Entity, Entity> = {
@@ -430,7 +431,7 @@ impl World {
                 Some(ids) => break ids,
                 None => {
                     tracing::debug!(
-                        code = "ecs.reseed",
+                        code = codes::ECS_RESEED.as_str(),
                         instance = %instance,
                         "A prefab's copy would have an ID that's taken"
                     );

@@ -52,6 +52,7 @@ use super::scene::NO_HINTS;
 use super::table::{AnyColumn, ComponentId};
 use super::{Entity, EntityId, Location, MAX_DEPTH, World};
 use crate::cell_state::Seen;
+use crate::codes;
 use crate::jobs;
 use crate::reflect::text::{Id, Text};
 use crate::reflect::{Field, Reflect, Shape, Type, TypeIndex, Types, Value};
@@ -696,7 +697,7 @@ fn read<'b>(bytes: &'b [u8], budget: &Budget) -> Result<Read<'b>> {
     let id = |r: &Reader<'_>, number: u64| {
         EntityId::new(number).ok_or_else(|| {
             Error::new(
-                "snapshot.bad",
+                codes::SNAPSHOT_BAD,
                 format!("byte {}: {number:016x} isn't an entity's ID", r.at),
             )
         })
@@ -1330,15 +1331,17 @@ impl Writer<'_> {
             let row = row as usize;
             if self.row(&mut out, &ty, column, row).is_err() {
                 let entity = table.entities()[row];
-                return Err(Error::new(
-                    "snapshot.too_deep",
+                let id = self.world.id(entity).expect("a row's entity is alive");
+                let name = self.world.components.name(component);
+                let error = Error::new(
+                    codes::SNAPSHOT_TOO_DEEP,
                     format!(
-                        "entity {}'s `{}` is more than {MAX_DEPTH} levels deep, the most a \
-                         snapshot nests, as a scene does",
-                        self.world.id(entity).expect("a row's entity is alive"),
-                        self.world.components.name(component)
+                        "entity {id}'s `{name}` is more than {MAX_DEPTH} levels deep, the most a \
+                         snapshot nests, as a scene does"
                     ),
-                ));
+                );
+                let about = gg_diag::About::default().entity(id.get()).component(name);
+                return Err(error.with_about(about));
             }
             if let Some(state) = column.opaque(row) {
                 opaque.push((place as u32, state));
@@ -1728,7 +1731,7 @@ impl<'b> Reader<'b> {
     /// A `snapshot.syntax` error, at the place reached.
     fn fail(&self, what: impl std::fmt::Display) -> Error {
         Error::new(
-            "snapshot.syntax",
+            codes::SNAPSHOT_SYNTAX,
             format!("byte {}: {what}", self.base + self.at),
         )
     }

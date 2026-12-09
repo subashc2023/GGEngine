@@ -386,7 +386,7 @@ impl Context {
                         **of == *ui && node.as_deref() == Some(what)
                     };
                     if !uis.warned.iter().any(known) {
-                        warn!(code = error.code(), ui, node = what, "{error:#}");
+                        warn!(code = error.code().as_str(), ui, node = what, "{error:#}");
                         uis.warned.push((ui.into(), Some(what.into())));
                     }
                 }

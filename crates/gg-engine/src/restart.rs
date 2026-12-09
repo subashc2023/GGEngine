@@ -146,7 +146,7 @@ pub(crate) fn fail(api: &mut Option<Api>, error: Error, ticks: u64) -> ! {
     } else {
         Error::new(gg_api::codes::API_RESTART_FAILED, ENDED).with_source(error)
     };
-    error!(code = error.code(), "{error:#}");
+    error!(code = error.code().as_str(), "{error:#}");
     api::restarted(api, Err(error), ticks);
     drop(api.take());
     process::exit(1)

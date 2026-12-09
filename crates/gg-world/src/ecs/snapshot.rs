@@ -189,6 +189,7 @@ impl World {
 #[cfg(test)]
 mod tests {
     use gg_core::Result;
+    use gg_diag::Code;
 
     use super::*;
     use crate::ecs::Log;
@@ -290,8 +291,8 @@ mod tests {
     }
 
     /// What refused a step, if anything did.
-    fn refused<T>(result: Result<T>) -> Option<String> {
-        result.err().map(|error| error.code().to_owned())
+    fn refused<T>(result: Result<T>) -> Option<Code> {
+        result.err().map(|error| error.code())
     }
 
     /// Takes a random step in `world`.
@@ -299,7 +300,7 @@ mod tests {
     /// The step is mostly an operation through `log`. Sometimes it is an undo, a redo, a spawn, a
     /// despawn (frees slots to the free list's top), or a root saved and reloaded or placed as a
     /// prefab. Equal worlds and `rng`s step alike and are refused alike.
-    fn wander(world: &mut World, log: &mut Log, rng: &mut Rng, step: usize) -> Option<String> {
+    fn wander(world: &mut World, log: &mut Log, rng: &mut Rng, step: usize) -> Option<Code> {
         let living: Vec<Entity> = world.entities(None).expect("every entity").collect();
         match rng.below(16) {
             0 => refused(log.undo(world)),
@@ -320,7 +321,7 @@ mod tests {
                 let root = roots[rng.below(roots.len())];
                 let text = match world.save_scene(&[root]) {
                     Ok(text) => text,
-                    Err(error) => return Some(error.code().to_owned()),
+                    Err(error) => return Some(error.code()),
                 };
                 if rng.below(2) == 0 {
                     world.despawn(root).expect("alive");

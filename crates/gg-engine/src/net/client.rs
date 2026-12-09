@@ -957,7 +957,7 @@ impl Client {
             Err(error) => {
                 if !mem::replace(&mut self.unread, true) {
                     warn!(
-                        code = error.code(),
+                        code = error.code().as_str(),
                         tick,
                         "Can't read the server's world after tick {tick}, which the client \
                          doesn't correct to, nor to those after until one reads: {error:#}"

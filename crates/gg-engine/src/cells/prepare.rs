@@ -212,7 +212,7 @@ impl Preparing {
                 Ok(threads) => self.workers = Workers::Threads(Some(threads)),
                 Err(error) => {
                     warn!(
-                        code = error.code(),
+                        code = error.code().as_str(),
                         "{error:#}; cells are prepared on the main thread as they're asked for"
                     );
                     self.workers = Workers::default();

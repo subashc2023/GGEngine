@@ -48,7 +48,7 @@ pub(crate) fn read(path: &Path, files: &Files) -> Result<String> {
 pub(crate) fn refused(what: &str, found: &[Diagnostic]) -> Error {
     let code = found
         .first()
-        .map_or(gg_ui::codes::UI_SYNTAX.as_str(), |first| first.code);
+        .map_or(gg_ui::codes::UI_SYNTAX, |first| first.code);
     let mut message = format!("{what} can't be read");
     for one in found.iter().take(MOST_TOLD) {
         message += &format!("\n  {one}");

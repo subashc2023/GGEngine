@@ -13,6 +13,7 @@ use std::mem;
 
 use gg_core::math::{DVec3, Quat, Vec2, Vec3, Vec4};
 use gg_core::{Error, Result};
+use gg_diag::About;
 use ron::Options;
 use ron::de::SpannedError;
 use ron::extensions::Extensions;
@@ -22,6 +23,7 @@ use serde::de::{
 
 use super::template::Expanding;
 use super::{MAX_DEPTH, NO_HINTS};
+use crate::codes;
 use crate::ecs::by_name::about;
 use crate::ecs::id::Named;
 use crate::ecs::table::{AnyColumn, ComponentId, Row};
@@ -174,7 +176,7 @@ fn resolve(
         let of = *of;
         if prefab && entity.parent.is_none() {
             let error = Error::new(
-                "scene.prefab_variant",
+                codes::SCENE_PREFAB_VARIANT,
                 "a prefab's root links no prefab: link it from an entity under the root, or place \
                  the other prefab's entities in this one",
             );
@@ -198,22 +200,24 @@ fn resolve(
         for (part, &id) in ids.iter().enumerate().skip(1) {
             if claims.insert(id, (r, part)).is_some() {
                 let error = Error::new(
-                    "scene.duplicate_id",
+                    codes::SCENE_DUPLICATE_ID,
                     format!(
                         "two instances' prefabs give entity {id}, but a scene gives each entity \
                          once"
                     ),
-                );
+                )
+                .with_about(About::default().entity(id.get()));
                 return refuse(item, error);
             }
             if !prefab && world.entity(id).is_some() {
                 let error = Error::new(
-                    "ecs.id_taken",
+                    codes::ECS_ID_TAKEN,
                     format!(
                         "its prefab gives entity {id}, which is in the world already, but a \
                          scene's entities are new"
                     ),
-                );
+                )
+                .with_about(About::default().entity(id.get()));
                 return refuse(item, error);
             }
         }
@@ -222,13 +226,14 @@ fn resolve(
     for &(i, _, item) in &roots {
         if claims.contains_key(&entities[i].id) {
             let error = Error::new(
-                "scene.prefab_entity",
+                codes::SCENE_PREFAB_ENTITY,
                 format!(
                     "entity {} is an entity of another instance's prefab, whose `PrefabRoot` is \
                      the prefab's",
                     entities[i].id
                 ),
-            );
+            )
+            .with_about(About::default().entity(entities[i].id.get()));
             return refuse(item, error);
         }
     }
@@ -237,13 +242,14 @@ fn resolve(
         .find(|entity| entity.key.is_none() && !claims.contains_key(&entity.id));
     if let Some(unknown) = unknown {
         let error = Error::new(
-            "scene.unknown_id",
+            codes::SCENE_UNKNOWN_ID,
             format!(
                 "the scene has no entity {}: a scene's entities refer only to each other and to \
                  those its instances' prefabs give",
                 unknown.id
             ),
-        );
+        )
+        .with_about(About::default().entity(unknown.id.get()));
         return refuse(unknown.first, error);
     }
     // The instances' entities the text names nowhere take the handles after its own.
@@ -360,7 +366,7 @@ fn resolve(
     }
     if let Some(item) = cycle(&entities) {
         let error = Error::new(
-            "ecs.parent_cycle",
+            codes::ECS_PARENT_CYCLE,
             "it makes the entity its own ancestor, but an entity is never its own ancestor",
         );
         return refuse(item, error);
@@ -372,14 +378,14 @@ fn resolve(
             [_] => {}
             [] => {
                 let error = Error::new(
-                    "scene.prefab_roots",
+                    codes::SCENE_PREFAB_ROOTS,
                     "a prefab is an entity and its descendants, but this one has no entities",
                 );
                 return refuse(map, error);
             }
             [first, second, ..] => {
                 let error = Error::new(
-                    "scene.prefab_roots",
+                    codes::SCENE_PREFAB_ROOTS,
                     format!(
                         "a prefab has one root, but entities {} and {} have no parent",
                         first.id, second.id
@@ -517,7 +523,7 @@ fn deserializer(text: &str) -> Result<ron::Deserializer<'_>> {
         let line = 1 + before.matches('\n').count();
         let col = 1 + before.chars().rev().take_while(|&c| c != '\n').count();
         return Err(Error::new(
-            "scene.syntax",
+            codes::SCENE_SYNTAX,
             format!(
                 "{line}:{col}: a scene enables none of RON's extensions, but this one's \
                  `#![enable(..)]` does"
@@ -537,9 +543,19 @@ fn run(load: &mut Load<'_>, deserializer: &mut ron::Deserializer<'_>) -> Result<
 fn syntax(error: &SpannedError) -> Error {
     let at = &error.span.end;
     Error::new(
-        "scene.syntax",
+        codes::SCENE_SYNTAX,
         format!("{}:{}: {}", at.line, at.col, error.code),
     )
+    .with_about(placed(at))
+}
+
+/// What a scene's diagnostic at `at` is about: its line and column.
+fn placed(at: &ron::error::Position) -> About {
+    About {
+        line: u32::try_from(at.line).ok(),
+        column: u32::try_from(at.col).ok(),
+        ..About::default()
+    }
 }
 
 /// `refusal` at item `item`, with its location.
@@ -563,7 +579,7 @@ fn locate(
         .expect("the parse reaches the item again");
     let at = stopped.span.end;
     let message = format!("{}:{}: {refusal}", at.line, at.col);
-    refusal.with_message(message)
+    crate::about_too(refusal.with_message(message), placed(&at))
 }
 
 struct Load<'w> {
@@ -665,18 +681,20 @@ impl<'w> Load<'w> {
         let index = self.named(id, item);
         if self.entities[index].key.is_some() {
             return Err(Error::new(
-                "scene.duplicate_id",
+                codes::SCENE_DUPLICATE_ID,
                 format!("entity {id} is given twice, but a scene gives each entity once"),
-            ));
+            )
+            .with_about(About::default().entity(id.get())));
         }
         if !self.prefab && self.world.entity(id).is_some() {
             return Err(Error::new(
-                "ecs.id_taken",
+                codes::ECS_ID_TAKEN,
                 format!(
                     "entity {id} is in the world already, but a scene's entities are new: a load \
                      keeps the IDs it gives"
                 ),
-            ));
+            )
+            .with_about(About::default().entity(id.get())));
         }
         self.entities[index].key = Some(item);
         Ok(index)
@@ -754,7 +772,7 @@ impl<'de> Visitor<'de> for SceneFields<'_, '_> {
         while let Some(key) = map.next_key_seed(SceneKey(&mut *self.load))? {
             if given {
                 let error = Error::new(
-                    "reflect.duplicate_field",
+                    codes::REFLECT_DUPLICATE_FIELD,
                     "field `entities` is given twice, but each field is given once",
                 );
                 return Err(self.load.refuse(key, error));
@@ -764,7 +782,7 @@ impl<'de> Visitor<'de> for SceneFields<'_, '_> {
         }
         if !given {
             let error = Error::new(
-                "reflect.missing_field",
+                codes::REFLECT_MISSING_FIELD,
                 "field `entities` isn't given, but a scene gives it",
             );
             return Err(self.load.refuse(self.item, error));
@@ -786,7 +804,7 @@ impl<'de> DeserializeSeed<'de> for SceneKey<'_, '_> {
                 return Ok(());
             }
             Err(Error::new(
-                "reflect.no_field",
+                codes::REFLECT_NO_FIELD,
                 format!("there's no field `{name}`; a scene's one field is `entities`"),
             ))
         }))?;
@@ -879,7 +897,7 @@ impl<'de> Visitor<'de> for Components<'_, '_> {
             let about = |error| about(error, "load", Named::Id(id), name, "");
             if given.iter().any(|given| given.component == component) {
                 let error = Error::new(
-                    "reflect.duplicate_component",
+                    codes::REFLECT_DUPLICATE_COMPONENT,
                     "it's given twice, but an entity has one of each component",
                 );
                 return Err(self.load.refuse(item, about(error)));
@@ -930,14 +948,14 @@ impl<'de, 'w> DeserializeSeed<'de> for ComponentKey<'_, 'w> {
             })?;
             if world.components.ty(component).is_opaque(types) {
                 let error = Error::new(
-                    "reflect.opaque",
+                    codes::REFLECT_OPAQUE,
                     "it's opaque, so scenes leave it out, and code gives it",
                 );
                 return Err(about(error));
             }
             if Some(component) == world.component::<ModelNode>() {
                 let error = Error::new(
-                    "reflect.read_only",
+                    codes::REFLECT_READ_ONLY,
                     "the world keeps it, as it spawns a model's nodes under the model's root, \
                      which a scene names alone",
                 );
@@ -1038,7 +1056,7 @@ impl<'de> DeserializeSeed<'de> for Read<'_, '_> {
         let item = load.enter()?;
         if depth > MAX_DEPTH {
             let error = Error::new(
-                "scene.too_deep",
+                codes::SCENE_TOO_DEEP,
                 format!("it's more than {MAX_DEPTH} levels deep, the most a scene nests"),
             );
             return Err(load.refuse(item, error));
@@ -1146,7 +1164,7 @@ impl<'de> DeserializeSeed<'de> for Read<'_, '_> {
 
 fn opaque() -> Error {
     Error::new(
-        "reflect.opaque",
+        codes::REFLECT_OPAQUE,
         "it's opaque, so scenes leave it out, and it's made as its type's base has it",
     )
 }
@@ -1195,7 +1213,7 @@ fn fill(
                 Some(value) => value,
                 None => types.field_default(field).map_err(|error| {
                     Error::new(
-                        "reflect.missing_field",
+                        codes::REFLECT_MISSING_FIELD,
                         format!(
                             "field `{}` isn't given, and has no default to start from: {error}",
                             field.name
@@ -1235,7 +1253,7 @@ impl Leaf<'_, '_> {
         };
         if !(min..=max).contains(&n) {
             let error = Error::new(
-                "reflect.out_of_range",
+                codes::REFLECT_OUT_OF_RANGE,
                 format!("{n} doesn't fit {sign}{bits}, from {min} to {max}"),
             );
             return Err(self.load.refuse(self.item, error));
@@ -1283,19 +1301,19 @@ impl Visitor<'_> for Leaf<'_, '_> {
                 let (found, asset, code) = match self.ty {
                     Type::Texture => {
                         let found = assets.texture(text).map(Value::Texture);
-                        (found, Asset::Texture(text), "asset.no_texture")
+                        (found, Asset::Texture(text), codes::ASSET_NO_TEXTURE)
                     }
                     Type::Model => {
                         let found = assets.model(text).map(Value::Model);
-                        (found, Asset::Model(text), "asset.no_model")
+                        (found, Asset::Model(text), codes::ASSET_NO_MODEL)
                     }
                     Type::Prefab => {
                         let found = assets.prefab(text).map(Value::Prefab);
-                        (found, Asset::Prefab(text), "asset.no_prefab")
+                        (found, Asset::Prefab(text), codes::ASSET_NO_PREFAB)
                     }
                     _ => {
                         let found = assets.font(text).map(Value::Font);
-                        (found, Asset::Font(text), "asset.no_font")
+                        (found, Asset::Font(text), codes::ASSET_NO_FONT)
                     }
                 };
                 match (found, &mut self.load.missing) {
@@ -1329,7 +1347,8 @@ impl Visitor<'_> for Leaf<'_, '_> {
                                  into a world itself finds only those loaded already"
                             );
                         }
-                        let error = Error::new(code, message);
+                        let about = crate::registry::about_asset(text);
+                        let error = Error::new(code, message).with_about(about);
                         Err(self.load.refuse(self.item, error))
                     }
                 }
@@ -1402,7 +1421,7 @@ impl<'de> Visitor<'de> for Vector<'_, '_> {
                 Some(_) => unreachable!("a float is read as one"),
                 None => {
                     let error = Error::new(
-                        "reflect.wrong_length",
+                        codes::REFLECT_WRONG_LENGTH,
                         format!("{what} has {len} components, but it's given {i}"),
                     );
                     return Err(self.load.refuse(self.item, error));
@@ -1411,7 +1430,7 @@ impl<'de> Visitor<'de> for Vector<'_, '_> {
         }
         seq.next_element_seed(Extra(&mut *self.load, || {
             Error::new(
-                "reflect.wrong_length",
+                codes::REFLECT_WRONG_LENGTH,
                 format!("{what} has {len} components, but it's given more"),
             )
         }))?;
@@ -1502,7 +1521,7 @@ impl<'de> Visitor<'de> for List<'_, '_> {
             && items.len() != len as usize
         {
             let error = Error::new(
-                "reflect.wrong_length",
+                codes::REFLECT_WRONG_LENGTH,
                 format!("an array of {len} is given {} elements", items.len()),
             );
             return Err(self.load.refuse(self.item, error));
@@ -1543,7 +1562,7 @@ impl<'de> Visitor<'de> for Fields<'_, '_> {
                     aliases => format!(" by its name or an alias, {}", reflect::list(aliases)),
                 };
                 let error = Error::new(
-                    "reflect.duplicate_field",
+                    codes::REFLECT_DUPLICATE_FIELD,
                     format!(
                         "field `{}` is given twice{by}, but each field is given once",
                         field.name
@@ -1586,13 +1605,13 @@ impl<'de> DeserializeSeed<'de> for FieldKey<'_, '_> {
             let Some(i) = named.or_else(aliased) else {
                 let names = reflect::list(saved(types, fields).map(|(_, field)| &field.name));
                 return Err(Error::new(
-                    "reflect.no_field",
+                    codes::REFLECT_NO_FIELD,
                     format!("there's no field `{name}`; the fields are {names}"),
                 ));
             };
             if fields[i].ty.is_opaque(types) {
                 return Err(Error::new(
-                    "reflect.opaque",
+                    codes::REFLECT_OPAQUE,
                     format!(
                         "field `{name}` is opaque, so scenes leave it out, and it's made as its \
                          type's base has it"
@@ -1644,7 +1663,7 @@ impl<'de> Visitor<'de> for Parts<'_, '_> {
         seq.next_element_seed(Extra(&mut *self.load, || {
             let names = reflect::list(saved(types, fields).map(|(_, field)| &field.name));
             Error::new(
-                "reflect.no_field",
+                codes::REFLECT_NO_FIELD,
                 format!("it's given more than its fields, {names}"),
             )
         }))?;

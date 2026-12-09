@@ -522,7 +522,7 @@ mod watch {
             Some(error) if took && error.code() != codes::SCENE_NOT_WATCHED => warn!(
                 code = codes::PLAY_NOT_KEPT.as_str(),
                 author,
-                refused = error.code(),
+                refused = error.code().as_str(),
                 "the world as edited refuses the save of {author} the playing copy took, so a stop \
                  brings that world back without it, and a scene save is refused until the file \
                  applies there: {error:#}"
@@ -663,7 +663,7 @@ mod watch {
             }
             Err(error) => {
                 warn!(
-                    code = error.code(),
+                    code = error.code().as_str(),
                     path = %path,
                     "{path}: {error:#}; the world stays as it was, and the file's next save is \
                      compared with it as last applied"
@@ -748,7 +748,7 @@ mod open_scene {
         let found = if existing {
             fs::canonicalize(&given).map_err(|error| {
                 let message = format!("can't read the scene from {}", given.display());
-                Error::new(codes::SCENE_FILE, message).with_source(error)
+                Error::new(gg_world::codes::SCENE_FILE, message).with_source(error)
             })
         } else {
             let (dir, name) = (given.parent(), given.file_name());
@@ -761,7 +761,7 @@ mod open_scene {
                          none",
                         given.display()
                     );
-                    let error = Error::new(codes::SCENE_FILE, message);
+                    let error = Error::new(gg_world::codes::SCENE_FILE, message);
                     Err(match dir {
                         Err(source) => error.with_source(source),
                         Ok(_) => error,
@@ -1165,7 +1165,7 @@ mod open_scene {
         for gone in gone {
             let (entity, component, to) = (gone.entity, &gone.component, gone.to);
             warn!(
-                code = codes::SCENE_GONE_REFERENCE.as_str(),
+                code = gg_world::codes::SCENE_GONE_REFERENCE.as_str(),
                 path = %path.display(),
                 %entity,
                 component,
@@ -1358,7 +1358,7 @@ mod open_scene {
                  the game's own entity would give way to the file's",
                 path.display()
             );
-            return Err(Error::new(codes::ECS_ID_TAKEN, message));
+            return Err(Error::new(gg_world::codes::ECS_ID_TAKEN, message));
         }
         Ok(Opening {
             path,

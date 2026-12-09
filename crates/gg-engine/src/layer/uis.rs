@@ -110,7 +110,7 @@ impl Context {
                     && theirs != text
                 {
                     warn!(
-                        code = error.code(),
+                        code = error.code().as_str(),
                         ui = path,
                         "{error:#}; the one built in is drawn"
                     );
@@ -180,7 +180,7 @@ impl Context {
                 .map_err(|found| game_ui::refused("the engine's own theme", &found)),
         };
         if let Err(error) = cleared {
-            warn!(code = error.code(), "{error:#}; the theme stays");
+            warn!(code = error.code().as_str(), "{error:#}; the theme stays");
         }
     }
 
@@ -228,7 +228,7 @@ impl Context {
             && let Err(error) = self.take_theme(Path::new(&theme), true)
         {
             warn!(
-                code = error.code(),
+                code = error.code().as_str(),
                 "{error:#}; the engine's own theme stays"
             );
         }
@@ -273,7 +273,7 @@ impl Context {
                 AssetKind::Image => "nothing is drawn for it",
                 AssetKind::Sound => "nothing is heard for it",
             };
-            let code = error.code();
+            let code = error.code().as_str();
             warn!(
                 code,
                 asset = name,
@@ -314,7 +314,7 @@ impl Context {
                 self.load_named([Asset::Font(name)], self.session.follows);
                 if self.project.assets.font(name).is_none() {
                     let why = self.project.assets.not_found("font", name);
-                    return Err(Error::new(codes::ASSET_NO_FONT, why));
+                    return Err(Error::new(gg_world::codes::ASSET_NO_FONT, why));
                 }
             }
             AssetKind::Image if name.starts_with("gg:") => self.load_own_image(name)?,
@@ -322,7 +322,7 @@ impl Context {
                 self.load_named([Asset::Texture(name)], self.session.follows);
                 let Some(texture) = self.project.assets.live_texture(name) else {
                     let why = self.project.assets.not_found("texture", name);
-                    return Err(Error::new(codes::ASSET_NO_TEXTURE, why));
+                    return Err(Error::new(gg_world::codes::ASSET_NO_TEXTURE, why));
                 };
                 let mut loaded = self.project.loaded.textures.values();
                 let size = loaded.find(|(loaded, _)| *loaded == texture);
@@ -346,7 +346,7 @@ impl Context {
                 "the engine has no image `{name}`: it has {}",
                 names.join(", ")
             );
-            return Err(Error::new(codes::ASSET_NO_TEXTURE, message));
+            return Err(Error::new(gg_world::codes::ASSET_NO_TEXTURE, message));
         };
         if self.ui.uis.names.own_image(own).is_none() {
             let (texture, [x, y]) = self.add_embedded(name, png)?;

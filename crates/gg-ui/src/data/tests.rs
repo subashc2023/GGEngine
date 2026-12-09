@@ -1,5 +1,7 @@
 //! What code sets, what moves by it, and what it's told of.
 
+use gg_diag::Code;
+
 use super::*;
 use crate::allocations::counted;
 use crate::codes;
@@ -83,7 +85,7 @@ impl Bench {
     }
 
     /// What's warned of now, each its code and message.
-    fn told(&mut self) -> Vec<(&'static str, String)> {
+    fn told(&mut self) -> Vec<(Code, String)> {
         self.model.tell(&mut self.warnings);
         let told = self.warnings.take();
         told.map(|one| (one.code, one.message)).collect()

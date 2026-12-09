@@ -14,6 +14,7 @@ use gg_core::{Error, Result};
 use tracing::warn;
 
 use crate::World;
+use crate::codes;
 use crate::ecs::Saved;
 
 /// The least time scale: a tick a real second.
@@ -41,7 +42,7 @@ impl Saved for TimeScale {
         let scale = scale.filter(|scale| (MIN_TIME_SCALE..=MAX_TIME_SCALE).contains(scale));
         scale.map(Self).ok_or_else(|| {
             let message = format!("`{text}` isn't a time scale's bits, 8 hex digits");
-            Error::new("snapshot.bad", message)
+            Error::new(codes::SNAPSHOT_BAD, message)
         })
     }
 }
@@ -62,14 +63,14 @@ impl World {
     /// - Hit-stop: a low scale for a tick or two, set back by a later tick. At 1/8, a tick lasts
     ///   125 ms of real time.
     /// - It is clamped to [`MIN_TIME_SCALE`] to [`MAX_TIME_SCALE`]. A NaN changes nothing and warns
-    ///   (`engine.bad_time_scale`).
+    ///   (`clock.nan_time_scale`).
     /// - Headless runs that step a tick a frame, and a paused simulation's steps, ignore it.
     /// - Sounds play at the scale, so lower too: 0.25 is two octaves down. Music plays at its own
     ///   rate.
     pub fn set_time_scale(&mut self, scale: f32) {
         if scale.is_nan() {
             warn!(
-                code = "engine.bad_time_scale",
+                code = codes::CLOCK_NAN_TIME_SCALE.as_str(),
                 "A time scale of NaN changes nothing: the time scale stays {}",
                 self.time_scale()
             );
@@ -98,7 +99,7 @@ mod tests {
         world.set_time_scale(f32::NAN);
         assert_eq!(world.time_scale(), 0.3);
         let codes: Vec<String> = logged.codes.try_iter().collect();
-        assert_eq!(codes, ["engine.bad_time_scale"]);
+        assert_eq!(codes, ["clock.nan_time_scale"]);
         world.set_time_scale(0.0);
         assert_eq!(world.time_scale(), MIN_TIME_SCALE);
         world.set_time_scale(f32::INFINITY);

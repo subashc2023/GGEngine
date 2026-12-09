@@ -357,7 +357,7 @@ fn blend(clips: &[Clip], plays: &[(u32, f32, f32)], part: u32, path: Path) -> Ve
 pub(super) fn play(world: &mut World, entity: Entity, clip: &str, fade: f32) -> Result<()> {
     if fade.is_nan() || fade < 0.0 {
         return Err(Error::new(
-            codes::REFLECT_OUT_OF_RANGE,
+            gg_world::codes::REFLECT_OUT_OF_RANGE,
             format!("a fade of {fade} seconds, where a fade is 0 or more"),
         ));
     }

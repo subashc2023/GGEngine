@@ -13,7 +13,7 @@ use gg_diag::Code;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostic {
     /// A stable code, such as `ui.no_token`. The crate's root lists them.
-    pub code: &'static str,
+    pub code: Code,
     /// The file's path from the asset root.
     pub file: Arc<str>,
     /// From 1. 0 for what has no place in a file.
@@ -99,13 +99,12 @@ impl Text {
 pub(crate) struct Diags {
     list: Vec<Diagnostic>,
     /// What's been said where. A component's fault is found again at each use.
-    said: HashSet<(Arc<str>, Span, &'static str)>,
+    said: HashSet<(Arc<str>, Span, Code)>,
 }
 
 impl Diags {
     /// Adds one at `span` of `file`, unless one of `code` is there or there are enough.
     pub(crate) fn add(&mut self, file: &Text, span: Span, code: Code, message: impl Into<String>) {
-        let code = code.as_str();
         if self.list.len() >= MOST_DIAGNOSTICS || !self.said.insert((file.path.clone(), span, code))
         {
             return;
@@ -137,7 +136,7 @@ impl Diags {
         let mut at = 0;
         self.list.retain(|found| {
             at += 1;
-            at <= from || !codes.iter().any(|&code| code == found.code)
+            at <= from || !codes.contains(&found.code)
         });
     }
 
@@ -163,7 +162,7 @@ pub(crate) struct Warnings {
     /// Its file's path.
     file: Arc<str>,
     list: Vec<Diagnostic>,
-    said: Vec<(&'static str, Box<str>)>,
+    said: Vec<(Code, Box<str>)>,
 }
 
 impl Warnings {
@@ -181,7 +180,6 @@ impl Warnings {
     /// Later times it allocates nothing, so code that sets a wrong name each frame costs a search
     /// of what was warned of.
     pub(crate) fn once(&mut self, code: Code, about: &str, message: impl FnOnce(&str) -> String) {
-        let code = code.as_str();
         if (self.said.iter()).any(|(said, name)| *said == code && **name == *about) {
             return;
         }

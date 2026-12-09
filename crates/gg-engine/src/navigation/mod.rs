@@ -850,7 +850,7 @@ fn bake_from(world: &World, volume: Entity, flat: bool) -> Option<NavMesh> {
         }
         Err(error) => {
             warn!(
-                code = error.code(),
+                code = error.code().as_str(),
                 entity = %id,
                 "Entity {id}'s navmesh volume bakes no navmesh: {error}"
             );

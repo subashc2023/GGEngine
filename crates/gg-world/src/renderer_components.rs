@@ -14,6 +14,7 @@ use gg_renderer::{
     Reflections, Sampler, Sprite, Texture, Tonemapper,
 };
 
+use crate::codes;
 use crate::ecs::Writable;
 use crate::reflect::{
     self, Bound, Digest, Field, Meta, Reflect, Result, Shape, Show, Type, Types, Value,
@@ -1322,7 +1323,7 @@ impl Component for MeshDraw {
     fn load_opaque(text: &str) -> Result<Self> {
         let bad = || {
             let message = format!("`{text}` isn't a mesh draw's parts");
-            Error::new("snapshot.opaque", message)
+            Error::new(codes::SNAPSHOT_OPAQUE, message)
         };
         // Five parts, taken in place: text of more parts makes nothing of them.
         let mut parts = text.split(' ');
@@ -1518,7 +1519,7 @@ impl Reflect for Projection {
                 }
             };
             return Err(Error::new(
-                "camera.bad_projection",
+                codes::CAMERA_BAD_PROJECTION,
                 format!("{needs}; got {projection:?}"),
             ));
         }

@@ -38,7 +38,7 @@ pub(super) fn bits(data: LightUserData) -> u64 {
 pub(super) fn entity_of(data: LightUserData) -> mlua::Result<Entity> {
     Entity::from_bits(bits(data)).ok_or_else(|| {
         let message = "that's a field's handle, not an entity, whose fields it reaches";
-        fail(codes::REFLECT_WRONG_KIND, message)
+        fail(gg_world::codes::REFLECT_WRONG_KIND, message)
     })
 }
 
@@ -318,7 +318,7 @@ pub(super) fn component(lua: &Lua, name: LuaString) -> mlua::Result<Table> {
             super::charge(lua, super::hooks::naming(listed))?;
             let names = crate::reflect::list(world.component_types());
             return Err(fail(
-                codes::REFLECT_UNKNOWN_TYPE,
+                gg_world::codes::REFLECT_UNKNOWN_TYPE,
                 format!(
                     "there's no component type `{}`; the component types are {names}. A Rust \
                      type registers before a script that names it loads (`World::register`)",
@@ -410,7 +410,7 @@ fn handles<'f>(
                 "`{component}`'s handles are by field name, a string, not a {}",
                 key.type_name()
             );
-            return Err(fail(codes::REFLECT_NO_FIELD, message));
+            return Err(fail(gg_world::codes::REFLECT_NO_FIELD, message));
         };
         let key = key.as_bytes();
         if hooks && super::HOOKS.iter().any(|hook| hook.as_bytes() == &*key) {
@@ -431,7 +431,7 @@ fn handles<'f>(
         } else {
             format!("`{component}` has no field `{key}`; its fields are {fields}")
         };
-        Err(fail(codes::REFLECT_NO_FIELD, message))
+        Err(fail(gg_world::codes::REFLECT_NO_FIELD, message))
     };
     let meta = lua.create_table()?;
     meta.raw_set("__index", super::hooks::function(lua, no_field)?)?;
@@ -564,7 +564,7 @@ pub(super) fn declare(
             // Another script's type. A mod's script would take it as its own.
             Some(id) if shared.held.is_some() && world.doc_of(id) != own_doc => {
                 let what = format!("`{named}` is another script's component type");
-                return refuse(loading, codes::REFLECT_NAME_TAKEN, what);
+                return refuse(loading, gg_world::codes::REFLECT_NAME_TAKEN, what);
             }
             None => match world.declare(&name, &own_doc, declared.clone()) {
                 Ok(id) => (id, false),
@@ -580,7 +580,7 @@ pub(super) fn declare(
                 Some(known) => (id, !known.declares(&declared)),
                 None => {
                     let what = format!("`{named}` is a Rust component type's name");
-                    return refuse(loading, codes::REFLECT_NAME_TAKEN, what);
+                    return refuse(loading, gg_world::codes::REFLECT_NAME_TAKEN, what);
                 }
             },
         };
@@ -629,7 +629,7 @@ pub(super) fn read(lua: &Lua, (entity, key): (LightUserData, Lua_)) -> mlua::Res
                 }
                 false => "it holds text that isn't a string, which scripts write but don't read",
             };
-            let error = Error::new(codes::REFLECT_WRONG_KIND, message);
+            let error = Error::new(gg_world::codes::REFLECT_WRONG_KIND, message);
             return Err(reaching(&world, entity, field, &error));
         }
         to_lua(lua, reached, field.ty)
@@ -724,7 +724,7 @@ pub(super) fn missing(field: &FieldRef) -> mlua::Result<ComponentId> {
             crate::reflect::shown(&field.component),
             crate::reflect::shown(&field.name)
         );
-        fail(codes::REFLECT_UNKNOWN_TYPE, message)
+        fail(gg_world::codes::REFLECT_UNKNOWN_TYPE, message)
     })
 }
 
@@ -738,7 +738,7 @@ pub(super) fn reaching(
 ) -> mlua::Error {
     let (field, entity) = (shown_field(field), named(world, entity));
     let message = format!("can't reach `{field}` of entity {entity}: {error:#}");
-    fail(error.code().into(), message)
+    fail(error.code(), message)
 }
 
 /// `field` as errors name it, `Component.field`, each name by its first bytes, because a script
@@ -874,7 +874,7 @@ pub(super) fn value_of(ty: Field, value: &Lua_) -> Result<Value> {
             let n = number()?;
             if n.fract() != 0.0 || !n.is_finite() {
                 return Err(Error::new(
-                    codes::REFLECT_OUT_OF_RANGE,
+                    gg_world::codes::REFLECT_OUT_OF_RANGE,
                     format!("{n} isn't an integer, which the field holds"),
                 ));
             }
@@ -884,7 +884,7 @@ pub(super) fn value_of(ty: Field, value: &Lua_) -> Result<Value> {
                 Value::UInt(n as u64)
             } else {
                 return Err(Error::new(
-                    codes::REFLECT_OUT_OF_RANGE,
+                    gg_world::codes::REFLECT_OUT_OF_RANGE,
                     format!("{n} is negative, where the field holds no sign"),
                 ));
             }
@@ -913,7 +913,7 @@ pub(super) fn text_in(value: &Lua_, expected: &str) -> Result<String> {
     match text.to_str() {
         Ok(text) => Ok(text.to_owned()),
         Err(_) => Err(Error::new(
-            codes::REFLECT_WRONG_KIND,
+            gg_world::codes::REFLECT_WRONG_KIND,
             format!("expected {expected}, got a string that isn't UTF-8"),
         )),
     }
@@ -922,7 +922,7 @@ pub(super) fn text_in(value: &Lua_, expected: &str) -> Result<String> {
 /// `reflect.wrong_kind`: `value` isn't `expected`.
 fn wrong(expected: &str, value: &Lua_) -> Error {
     Error::new(
-        codes::REFLECT_WRONG_KIND,
+        gg_world::codes::REFLECT_WRONG_KIND,
         format!("expected {expected}, got a {}", value.type_name()),
     )
 }

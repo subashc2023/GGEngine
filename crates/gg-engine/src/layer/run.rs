@@ -924,7 +924,7 @@ impl Context {
     /// `Exited cleanly`, and its status is 1. A replay logs the error too. A replay's status says
     /// whether its hashes matched.
     pub fn fail(&mut self, error: Error) {
-        error!(code = error.code(), "{error:#}");
+        error!(code = error.code().as_str(), "{error:#}");
         self.run.exiting = true;
         self.run.failed = true;
     }

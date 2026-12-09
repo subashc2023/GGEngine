@@ -687,25 +687,26 @@ struct Warnings<'w> {
 /// machines' mistakes, so they are searched in turn. Snapshots copy it, so a restored world warns
 /// like the original would.
 #[derive(Clone, Debug, Default)]
-struct Warned(Vec<(EntityId, &'static str, String)>);
+struct Warned(Vec<(EntityId, Code, String)>);
 
 impl Warnings<'_> {
     /// Warns with `code` that the machine `what`, about `name`, unless it has before.
     fn once(&mut self, code: Code, name: &str, what: fmt::Arguments<'_>) {
-        let (id, code) = (self.id, code.as_str());
+        let id = self.id;
         if self.world.resource::<Warned>().is_none() {
             self.world.insert_resource(Warned::default());
         }
         let Some(Warned(warned)) = self.world.resource_mut::<Warned>() else {
             return;
         };
-        let before = |&(of, warned, ref about): &(EntityId, &str, String)| {
+        let before = |&(of, warned, ref about): &(EntityId, Code, String)| {
             of == id && warned == code && about == name
         };
         if warned.iter().any(before) {
             return;
         }
         warned.push((id, code, name.to_owned()));
+        let code = code.as_str();
         tracing::warn!(code, entity = %id, name, "Entity {id}'s state machine {what}");
     }
 }
@@ -763,7 +764,7 @@ pub(super) fn set_param(
 ) -> Result<()> {
     let Some(id) = world.id(entity) else {
         return Err(Error::new(
-            codes::ECS_NO_ENTITY,
+            gg_world::codes::ECS_NO_ENTITY,
             "the entity isn't in the world: it was despawned, or is another world's",
         ));
     };
@@ -772,7 +773,7 @@ pub(super) fn set_param(
             .entity(id.get())
             .component("AnimationStates");
         return Err(Error::new(
-            codes::REFLECT_MISSING_COMPONENT,
+            gg_world::codes::REFLECT_MISSING_COMPONENT,
             format!("entity {id} has no `AnimationStates`, whose parameters it would set"),
         )
         .with_about(about));

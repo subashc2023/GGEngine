@@ -1,4 +1,5 @@
-//! The workspace's codes, every crate's `codes.rs` together: no code is declared twice.
+//! The engine's codes, every crate's `codes.rs` together: no code is declared twice. Games' codes
+//! are their own, outside it.
 //!
 //! The test lives in gg-diag because no crate sees all the others.
 //!
@@ -7,8 +8,8 @@
 //! - No crate above depends on all of them: `gg` builds without gg-engine, and the tools' and the
 //!   editor's codes are in executables no crate links.
 //!
-//! So the test compiles each `codes.rs` itself, through `include!`, and walks the workspace for any
-//! it doesn't include.
+//! So the test compiles each `codes.rs` itself, through `include!`, and walks the engine's members
+//! for any it doesn't include.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -60,6 +61,10 @@ mod gg_ui {
     include!("../../gg-ui/src/codes.rs");
 }
 
+mod gg_world {
+    include!("../../gg-world/src/codes.rs");
+}
+
 /// Each crate that declares codes, by its folder from the workspace's root, with its codes.
 const CRATES: &[(&str, &[(Code, &str)])] = &[
     ("apps/editor", editor::ALL),
@@ -70,13 +75,16 @@ const CRATES: &[(&str, &[(Code, &str)])] = &[
     ("crates/gg-relay", gg_relay::ALL),
     ("crates/gg-renderer", gg_renderer::ALL),
     ("crates/gg-ui", gg_ui::ALL),
+    ("crates/gg-world", gg_world::ALL),
     ("tools/art", gg_art::ALL),
     ("tools/cook", cook::ALL),
     ("tools/gg", gg::ALL),
 ];
 
-/// The folders that hold the workspace's members.
-const MEMBERS: [&str; 4] = ["crates", "apps", "tools", "games"];
+/// The folders that hold the engine's members.
+///
+/// `games` isn't one: a game's codes are its own, which the engine's registry doesn't hold.
+const MEMBERS: [&str; 3] = ["crates", "apps", "tools"];
 
 #[test]
 fn every_crate_s_codes_are_here() {

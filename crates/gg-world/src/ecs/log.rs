@@ -10,6 +10,7 @@ use tracing::{debug, warn};
 use super::World;
 use super::authored::{self, Field, Mark, Reach};
 use super::ops::{self, Inverse, Operation};
+use crate::codes;
 use crate::reflect::Value;
 
 /// The most entries done a log keeps.
@@ -237,7 +238,7 @@ impl Log {
         let operations = applied;
         for operation in &operations {
             debug!(
-                code = "ops.applied",
+                code = codes::OPS_APPLIED.as_str(),
                 entity = operation.entity().map(display),
                 operation = %operation,
                 "Applied an operation"
@@ -288,7 +289,7 @@ impl Log {
                  it applied: an append comes just after its edit, with no tick or other edit \
                  between"
             );
-            return Err(Error::new("ops.late_append", message));
+            return Err(Error::new(codes::OPS_LATE_APPEND, message));
         }
         let mut last = self.done.pop().expect("an entry, as above");
         let mut rest = self.sibling();
@@ -317,8 +318,8 @@ impl Log {
                     Err((i, refused)) => {
                         let operation = &last.operations[last.of[i]];
                         warn!(
-                            code = "ops.kept",
-                            refused = refused.code(),
+                            code = codes::OPS_KEPT.as_str(),
+                            refused = refused.code().as_str(),
                             entity = operation.entity().map(display),
                             operation = %operation,
                             "can't roll back {operation} as an append to its edit is refused: \
@@ -574,8 +575,8 @@ impl Log {
             Step::Redo => &mut self.undone,
         };
         let (doing, code, done) = match step {
-            Step::Undo => ("undo", "ops.undone", "Undid an operation"),
-            Step::Redo => ("redo", "ops.redone", "Redid an operation"),
+            Step::Undo => ("undo", codes::OPS_UNDONE, "Undid an operation"),
+            Step::Redo => ("redo", codes::OPS_REDONE, "Redid an operation"),
         };
         let scenes = world.scene_changes();
         if let Some(entry) = from.last()
@@ -586,7 +587,7 @@ impl Log {
                 "can't {doing} {operation}, applied before the world's scene changed, which may \
                  have put another entity under its ID: the edit stays in the log, refused"
             );
-            return Err(Error::new("ops.scene_changed", message));
+            return Err(Error::new(codes::OPS_SCENE_CHANGED, message));
         }
         let Some(entry) = from.last() else {
             return Ok(false);
@@ -605,8 +606,8 @@ impl Log {
             let operation = &entry.operations[entry.of[i]];
             let message = format!("can't {doing} {operation}: {error}");
             warn!(
-                code = "ops.dropped",
-                refused = error.code(),
+                code = codes::OPS_DROPPED.as_str(),
+                refused = error.code().as_str(),
                 entity = operation.entity().map(display),
                 operation = %operation,
                 "{message}; dropped its edit from the log"
@@ -642,7 +643,7 @@ impl Log {
             .collect();
         for operation in &entry.operations {
             let entity = operation.entity().map(display);
-            debug!(code, entity, operation = %operation, "{done}");
+            debug!(code = code.as_str(), entity, operation = %operation, "{done}");
         }
         let at = world.author_step();
         let mark = Mark {
@@ -838,7 +839,7 @@ fn overwrites(
         "can't {doing} {operation}: {who} has set {field} since, which this would change. Undo \
          that first, or force this {doing}: the edit stays in the log"
     );
-    Error::new("ops.overwrites", message)
+    Error::new(codes::OPS_OVERWRITES, message)
 }
 
 /// Gives `fields` the marks they had, last first. `fields` are an entry's, dropped as rolled back.
@@ -1280,7 +1281,7 @@ pub(super) mod tests {
         log.apply(&mut x.world, delete).expect("deleted");
         x.world.despawn(x.a).expect("alive");
         let undone = log.undo(&mut x.world).map_err(|error| error.code());
-        assert_eq!(undone, Err("ecs.no_entity"));
+        assert_eq!(undone, Err(codes::ECS_NO_ENTITY));
         assert_eq!((log.kept(), vacated(&x.world)), (0, 0));
         check_ids(&x.world);
     }
@@ -1781,7 +1782,10 @@ pub(super) mod tests {
                     }
                     Err(error) => {
                         let code = error.code();
-                        assert!(REFUSED.contains(&code), "step {step}, {said}: {error}");
+                        assert!(
+                            REFUSED.contains(&code.as_str()),
+                            "step {step}, {said}: {error}"
+                        );
                         assert_eq!(saved(world), text, "step {step}, {said}");
                         assert_eq!(world.version(), version, "step {step}, {said}");
                     }
@@ -1852,7 +1856,7 @@ pub(super) mod tests {
                     )
                 }
             };
-            let code = |done: Result<bool>| done.map_err(|error| error.code().to_owned());
+            let code = |done: Result<bool>| done.map_err(|error| error.code().to_string());
             let (ours, theirs) = (code(ours), code(theirs));
             assert_eq!(ours, theirs, "step {step}");
             stepped += usize::from(ours == Ok(true));
@@ -1864,7 +1868,7 @@ pub(super) mod tests {
         assert!(log.kept() > 0, "slots kept, which the copy keeps too");
         let hash = copy.hash();
         let refused = unbound.undo(&mut copy).map_err(|error| error.code());
-        assert_eq!(refused, Err("ops.other_world"));
+        assert_eq!(refused, Err(codes::OPS_OTHER_WORLD));
         assert_eq!(copy.hash(), hash);
         log.clear(world);
         copied.clear(&mut copy);
@@ -1881,8 +1885,8 @@ pub(super) mod tests {
     }
 
     /// What `stepped` did, or its refusal's code.
-    fn code(stepped: Result<bool>) -> std::result::Result<bool, String> {
-        stepped.map_err(|error| error.code().to_owned())
+    fn code(stepped: Result<bool>) -> std::result::Result<bool, gg_diag::Code> {
+        stepped.map_err(|error| error.code())
     }
 
     /// An author's undo that would put its value back over another's later set is refused and
@@ -1946,7 +1950,7 @@ pub(super) mod tests {
             let refused = code(ours.undo(&mut x.world));
             assert_eq!(
                 refused,
-                Err("ops.overwrites".to_owned()),
+                Err(codes::OPS_OVERWRITES),
                 "{ours_at} under {theirs_at}"
             );
             assert_eq!(code(theirs.undo(&mut x.world)), Ok(true));
@@ -1985,10 +1989,7 @@ pub(super) mod tests {
         ours.apply(&mut x.world, count(f, 1)).expect("applied");
         assert_eq!(code(ours.undo(&mut x.world)), Ok(true));
         theirs.apply(&mut x.world, count(f, 2)).expect("applied");
-        assert_eq!(
-            code(ours.redo(&mut x.world)),
-            Err("ops.overwrites".to_owned())
-        );
+        assert_eq!(code(ours.redo(&mut x.world)), Err(codes::OPS_OVERWRITES));
         assert_eq!(ours.redoable(), Some(&[count(f, 1)][..]), "kept");
         assert_eq!(count_of(&x.world, x.f), Value::UInt(2));
         assert_eq!(code(theirs.undo(&mut x.world)), Ok(true));
@@ -2010,10 +2011,7 @@ pub(super) mod tests {
         };
         ours.apply(&mut x.world, add).expect("applied");
         theirs.apply(&mut x.world, count(r, 3)).expect("applied");
-        assert_eq!(
-            code(ours.undo(&mut x.world)),
-            Err("ops.overwrites".to_owned())
-        );
+        assert_eq!(code(ours.undo(&mut x.world)), Err(codes::OPS_OVERWRITES));
         assert_eq!(code(theirs.undo(&mut x.world)), Ok(true));
         assert_eq!(code(ours.undo(&mut x.world)), Ok(true));
         let create = Operation::Create {
@@ -2028,10 +2026,7 @@ pub(super) mod tests {
             .expect("an ID");
         let scale = scale_x(made, 2.0);
         theirs.apply(&mut x.world, scale).expect("applied");
-        assert_eq!(
-            code(ours.undo(&mut x.world)),
-            Err("ops.overwrites".to_owned())
-        );
+        assert_eq!(code(ours.undo(&mut x.world)), Err(codes::OPS_OVERWRITES));
     }
 
     /// A gesture's set after another author's set of its field is an edit of its own. Its undo
@@ -2079,10 +2074,7 @@ pub(super) mod tests {
         assert_eq!(count_of(&x.world, x.f), start);
         assert_eq!(code(ours.redo(&mut x.world)), Ok(true));
         assert_eq!(count_of(&x.world, x.f), Value::UInt(2));
-        assert_eq!(
-            code(theirs.redo(&mut x.world)),
-            Err("ops.overwrites".to_owned())
-        );
+        assert_eq!(code(theirs.redo(&mut x.world)), Err(codes::OPS_OVERWRITES));
     }
 
     /// A set of lamp `entity`'s `lit`, an exclusive field.
@@ -2153,10 +2145,7 @@ pub(super) mod tests {
         let delete = Operation::Delete { entity: a };
         ours.apply(&mut world, delete).expect("deleted");
         theirs.apply(&mut world, light(c, true)).expect("lit");
-        assert_eq!(
-            code(ours.undo(&mut world)),
-            Err("ops.overwrites".to_owned())
-        );
+        assert_eq!(code(ours.undo(&mut world)), Err(codes::OPS_OVERWRITES));
         assert!(!world.contains(lamps[0]), "still deleted");
         assert_eq!(code(ours.undo_forced(&mut world)), Ok(true));
         assert_eq!(lit(&world, lamps), [true, false, false]);

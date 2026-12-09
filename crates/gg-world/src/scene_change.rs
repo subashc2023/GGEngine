@@ -10,6 +10,7 @@
 use gg_core::{Error, Result};
 
 use crate::cell_state::WorldCellsInternal;
+use crate::codes;
 use crate::ecs::Saved;
 use crate::{Entity, World};
 
@@ -80,7 +81,7 @@ impl Saved for SceneIn {
         });
         read.ok_or_else(|| {
             let message = format!("`{text}` isn't a scene's changes and its path");
-            Error::new("snapshot.bad", message)
+            Error::new(codes::SNAPSHOT_BAD, message)
         })
     }
 }
@@ -182,7 +183,7 @@ impl World {
             message = message.replace(scene, &path);
         }
         let last = (
-            crate::cut(error.code(), CODE_KEPT).into_owned(),
+            crate::cut(error.code().as_str(), CODE_KEPT).into_owned(),
             path.into_owned(),
             crate::cut(&message, MESSAGE_KEPT).into_owned(),
         );

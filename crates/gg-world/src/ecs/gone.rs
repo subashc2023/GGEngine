@@ -13,6 +13,7 @@ use gg_core::{Error, Result};
 use super::declared::{Declared, Slot};
 use super::{ComponentId, Entity, EntityId, Saved, World};
 use crate::Transform;
+use crate::codes;
 use crate::reflect::Reflect;
 use crate::reflect::text::{self, Text};
 
@@ -360,5 +361,8 @@ impl Saved for Gone {
 
 /// The `snapshot.bad` error of `line`, which isn't `what`.
 fn bad(line: &str, what: &str, error: &Error) -> Error {
-    Error::new("snapshot.bad", format!("`{line}` isn't {what}: {error}"))
+    Error::new(
+        codes::SNAPSHOT_BAD,
+        format!("`{line}` isn't {what}: {error}"),
+    )
 }

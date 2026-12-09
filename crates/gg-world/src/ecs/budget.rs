@@ -16,6 +16,7 @@ use std::sync::{Arc, OnceLock};
 
 use gg_core::{Error, Result};
 
+use crate::codes;
 use crate::reflect::{Field, Shape, Type, TypeIndex, Types};
 
 /// The bytes a load may build and drop on the way to its values for each byte it reads, beside its
@@ -198,7 +199,7 @@ impl Budget {
         };
         match spent.over.get() {
             None => Ok(()),
-            Some(why) => Err(Error::new("snapshot.too_large", why.clone())),
+            Some(why) => Err(Error::new(codes::SNAPSHOT_TOO_LARGE, why.clone())),
         }
     }
 }

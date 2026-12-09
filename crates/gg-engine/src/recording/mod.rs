@@ -426,7 +426,11 @@ fn whole_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
 fn syntax(line: usize, what: impl fmt::Display) -> Error {
     let about =
         u32::try_from(line).map_or_else(|_| About::default(), |line| About::default().line(line));
-    Error::new(codes::REPLAY_SYNTAX, format!("line {line}: {what}")).with_about(about)
+    Error::new(
+        gg_world::codes::REPLAY_SYNTAX,
+        format!("line {line}: {what}"),
+    )
+    .with_about(about)
 }
 
 /// The recording isn't one the app replays.
@@ -969,7 +973,7 @@ pub(crate) fn replay(app: App, path: &Path, dump: Option<Dump>) -> ExitCode {
     let started = Instant::now();
     let failed = |error: Error, hint: &str| {
         let shown = path.display();
-        error!(code = error.code(), path = %shown, "{shown}: {error:#}{hint}");
+        error!(code = error.code().as_str(), path = %shown, "{shown}: {error:#}{hint}");
         ExitCode::FAILURE
     };
     // `fs::read`, not `dirs::read_file`: a recording may come through a pipe.
@@ -1369,7 +1373,11 @@ mod tests {
         let before = before.lines().filter(|line| !line.starts_with("refused "));
         let before: String = before.map(|line| format!("{line}\n")).collect();
         let (ran, error) = replay_all(app(), &before).expect_err("stood in");
-        assert_eq!((ran, error.code()), (0, "replay.diverged"), "{error}");
+        assert_eq!(
+            (ran, error.code().as_str()),
+            (0, "replay.diverged"),
+            "{error}"
+        );
     }
 
     /// A replay names textures as its recording says, reading no ID file.
@@ -1544,7 +1552,11 @@ mod tests {
             .map(|(_, line)| format!("{line}\n"))
             .collect();
         let (ran, error) = replay_all(app(), &without).expect_err("another way");
-        assert_eq!((ran, error.code()), (1, "replay.diverged"), "{error}");
+        assert_eq!(
+            (ran, error.code().as_str()),
+            (1, "replay.diverged"),
+            "{error}"
+        );
     }
 
     /// How far [`Walker`] walked, a step a tick at `Walk`'s value, and how often it jumped.
@@ -1616,7 +1628,11 @@ mod tests {
             .map(|(_, line)| format!("{line}\n"))
             .collect();
         let (ran, error) = replay_all(app(), &without).expect_err("another way");
-        assert_eq!((ran, error.code()), (5, "replay.diverged"), "{error}");
+        assert_eq!(
+            (ran, error.code().as_str()),
+            (5, "replay.diverged"),
+            "{error}"
+        );
     }
 
     /// A run recorded at its own frame rate replays to its hashes and final world, without frames.
@@ -1656,11 +1672,19 @@ mod tests {
         let tick = tick_of(lines[hash]).expect("a tick");
         let (ran, error) = replayed(&changed(command, "> 0 Struct([(\"0\", F32(9.0))])"))
             .expect_err("another way");
-        assert_eq!((ran, error.code()), (tick, "replay.diverged"), "{error}");
+        assert_eq!(
+            (ran, error.code().as_str()),
+            (tick, "replay.diverged"),
+            "{error}"
+        );
         let layout = lines[hash].rsplit(' ').next().expect("a layout");
         let rehashed = format!("{tick} 0000000000000000 {layout}");
         let (ran, error) = replayed(&changed(hash, &rehashed)).expect_err("another way");
-        assert_eq!((ran, error.code()), (tick, "replay.diverged"), "{error}");
+        assert_eq!(
+            (ran, error.code().as_str()),
+            (tick, "replay.diverged"),
+            "{error}"
+        );
         let says = format!("the world's content goes another way after tick {tick}");
         assert!(error.to_string().contains(&says), "{error}");
         let rewritten = Replay::rewrite(app(), &changed(hash, &rehashed)).expect("rewritten");
@@ -1844,7 +1868,11 @@ mod tests {
         let patch = r#"patch String("lib\"patch\".dylib")"#;
         let patched = changed(&text, first, &format!("{}\n{patch}", lines[first]));
         let (ran, error) = replay_all(two_layers(), &patched).expect_err("stopped");
-        assert_eq!((ran, error.code()), (2, "replay.patched"), "{error}");
+        assert_eq!(
+            (ran, error.code().as_str()),
+            (2, "replay.patched"),
+            "{error}"
+        );
         let says = format!(
             "line {}: the run's code was patched before tick 2, with lib\"patch\".dylib, ",
             first + 2
@@ -2112,7 +2140,11 @@ mod tests {
         assert_eq!(x, Some(2.0 * tick as f64), "off from that tick on");
 
         let (ran, error) = replay_all(app(), &text).expect_err("stopped");
-        assert_eq!((ran, error.code()), (tick, "replay.deadline"), "{error}");
+        assert_eq!(
+            (ran, error.code().as_str()),
+            (tick, "replay.deadline"),
+            "{error}"
+        );
         let message = error.to_string();
         let says = format!("line {}: mod `mover`'s calls in tick {tick}", at + 1);
         assert!(message.starts_with(&says), "{message}");
@@ -2439,7 +2471,9 @@ mod tests {
         let run = |text: &str, dump| {
             let mut replay = Replay::new(two_layers(), text).expect("attached");
             let mut out = Vec::new();
-            let ran = replay.run(dump, &mut out).map_err(|error| error.code());
+            let ran = replay
+                .run(dump, &mut out)
+                .map_err(|error| error.code().as_str());
             let dumped = out == replay.world().dump().as_bytes();
             assert!(
                 dumped || out.is_empty(),

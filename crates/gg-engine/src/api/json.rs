@@ -73,7 +73,7 @@ impl Names for World {
     fn entity(&self, id: EntityId) -> Result<Value> {
         let entity = World::entity(self, id).ok_or_else(|| {
             Error::new(
-                codes::ECS_NO_ENTITY,
+                gg_world::codes::ECS_NO_ENTITY,
                 format!("no living entity has ID {id}"),
             )
             .with_about(About::default().entity(id.get()))
@@ -385,7 +385,7 @@ fn read_at(json: &JsonValue, ty: &Type, names: &dyn Names, depth: u32) -> Result
                         reflect::shown(name),
                         reflect::list_every(variant_names())
                     );
-                    return Err(Error::new(codes::REFLECT_NO_VARIANT, message));
+                    return Err(Error::new(gg_world::codes::REFLECT_NO_VARIANT, message));
                 };
                 let fields = match (given, newtype(&variant.fields)) {
                     (None, _) => object_fields(&Map::new(), &variant.fields, names, depth)?,
@@ -420,7 +420,7 @@ fn wrong_kind(expected: &str, json: &JsonValue) -> Error {
         JsonValue::Object(_) => "an object",
     };
     Error::new(
-        codes::REFLECT_WRONG_KIND,
+        gg_world::codes::REFLECT_WRONG_KIND,
         format!("expected {expected}, got {found}"),
     )
 }
@@ -478,7 +478,7 @@ fn object_fields(
             "no field `{name}`; its fields are {}",
             reflect::list_every(names)
         );
-        return Err(Error::new(codes::REFLECT_NO_FIELD, message));
+        return Err(Error::new(gg_world::codes::REFLECT_NO_FIELD, message));
     }
     let types = names.types();
     let fields = fields.iter().map(|field| {
@@ -603,7 +603,7 @@ pub(super) fn describe(world: &World, asked: &gg_api::Describe) -> Result<gg_api
             "no component or named type is named `{unknown}`; `types` without names lists them"
         );
         let about = About::default().component(unknown);
-        return Err(Error::new(codes::REFLECT_UNKNOWN_TYPE, message).with_about(about));
+        return Err(Error::new(gg_world::codes::REFLECT_UNKNOWN_TYPE, message).with_about(about));
     }
     // The named types the names reach, the names among them.
     let mut reached: Vec<&str> = asked.names.iter().map(String::as_str).collect();

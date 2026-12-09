@@ -25,12 +25,9 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 impl Error {
     /// Creates an error of `code` that says `message`.
-    ///
-    /// `code` is a [`Code`], or its text while call sites still write codes' text (`Code`'s
-    /// `From<&'static str>`).
-    pub fn new(code: impl Into<Code>, message: impl Into<String>) -> Self {
+    pub fn new(code: Code, message: impl Into<String>) -> Self {
         Self {
-            code: code.into(),
+            code,
             message: Cow::Owned(message.into()),
             about: None,
             source: None,
@@ -73,8 +70,8 @@ impl Error {
     }
 
     /// The error's code.
-    pub fn code(&self) -> &'static str {
-        self.code.as_str()
+    pub fn code(&self) -> Code {
+        self.code
     }
 
     /// What the error is about, if anything is known.
@@ -119,12 +116,17 @@ impl std::error::Error for Error {
 mod tests {
     use super::*;
 
+    gg_diag::codes! {
+        /// A component that the entity hasn't, standing in for any code.
+        ECS_NO_COMPONENT = "ecs.no_component";
+    }
+
     #[test]
     fn an_error_keeps_what_it_s_about_as_it_s_passed_up() {
         let about = About::default()
             .entity(0x5f3a_9c0e_12b4_7d68)
             .component("Spin");
-        let error = Error::new("ecs.no_component", "no `Spin`").with_about(about.clone());
+        let error = Error::new(ECS_NO_COMPONENT, "no `Spin`").with_about(about.clone());
         let error = error.with_message("can't spin it: no `Spin`");
         assert_eq!(error.code(), "ecs.no_component");
         assert_eq!(error.about(), Some(&about));

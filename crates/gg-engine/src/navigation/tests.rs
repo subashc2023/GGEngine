@@ -1077,7 +1077,7 @@ fn volumes_too_large_are_refused_without_overflowing() {
     let code = |settings: bake::Settings, shapes: &[bake::Shape]| {
         bake::bake(&settings, shapes)
             .err()
-            .map(|error| error.code())
+            .map(|error| error.code().as_str())
     };
     let huge = settings(Vec3::new(1e8, 8.0, 1e8), 0.01);
     assert_eq!(code(huge, &[]), Some("navigation.too_large"));

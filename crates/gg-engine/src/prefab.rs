@@ -94,7 +94,7 @@ impl crate::Context {
         let world = world.unwrap_or(self.world());
         let entity = world.entity(id).ok_or_else(|| {
             Error::new(
-                codes::ECS_NO_ENTITY,
+                gg_world::codes::ECS_NO_ENTITY,
                 format!("no living entity has ID {id}"),
             )
             .with_about(About::default().entity(id.get()))
@@ -376,7 +376,7 @@ mod tests {
     }
 
     fn refused(saved: Result<Saved>) -> String {
-        saved.err().expect("refused").code().to_owned()
+        saved.err().expect("refused").code().to_string()
     }
 
     /// A prefab saved where an earlier one was (file and ID file since deleted) is a new prefab

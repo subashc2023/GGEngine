@@ -123,7 +123,7 @@ fn added(files: &mut Files, saves: &mut Vec<(String, String)>, appeared: &mut Ve
             });
             if let Err(error) = compiles {
                 warn!(
-                    code = error.code(),
+                    code = error.code().as_str(),
                     script = name,
                     "{error:#}; the script loads once it's saved and compiles"
                 );
@@ -182,7 +182,7 @@ fn modules(
         }
         if let Err(error) = super::compiles(&module, &text) {
             warn!(
-                code = error.code(),
+                code = error.code().as_str(),
                 script = module,
                 "{error:#}; the module loads once it's saved and compiles"
             );
@@ -254,7 +254,7 @@ pub(crate) fn look(cx: &mut Context, stack: &mut Stack) {
         file.text.clone_from(&text);
         if let Err(error) = super::compiles(&file.name, &text) {
             warn!(
-                code = error.code(),
+                code = error.code().as_str(),
                 script = file.name,
                 "{error:#}; the game keeps the text it last loaded"
             );

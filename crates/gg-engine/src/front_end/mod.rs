@@ -254,7 +254,10 @@ pub(crate) fn update(cx: &mut Context, dt: Duration) {
             cx.ui.front.shell = Some(shell);
         }
         Err(error) => {
-            error!(code = error.code(), "The menus can't open: {error:#}");
+            error!(
+                code = error.code().as_str(),
+                "The menus can't open: {error:#}"
+            );
             cx.ui.front.opens = Opens::Asleep;
         }
     }

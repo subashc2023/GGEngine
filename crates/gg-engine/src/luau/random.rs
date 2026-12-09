@@ -40,7 +40,7 @@ impl Saved for Random {
             .filter(|_| text.len() == 16);
         state.map(|state| Self(Rng::new(state))).ok_or_else(|| {
             let message = format!("`{text}` isn't a random stream's state, 16 hex digits");
-            Error::new(codes::SNAPSHOT_BAD, message)
+            Error::new(gg_world::codes::SNAPSHOT_BAD, message)
         })
     }
 }

@@ -41,6 +41,14 @@ use crate::render_thread::Extracted;
 use crate::{Fog, Key, Projection, Transform, WorldAudio, render_thread};
 use crate::{MeshDraw, Model, ModelNode, gltf};
 
+// A game's own codes, as the tests' layers stand in for a game's.
+gg_diag::codes! {
+    /// A layer that can't go on.
+    TEST_FAILED = "test.failed";
+    /// A game that has no start scene.
+    GAME_NO_START = "game.no_start";
+}
+
 fn handed_off(cx: &mut Context) -> Extracted {
     cx.draw_world(1.0, 0.0, 0);
     let mut frame = Extracted::default();
@@ -1302,7 +1310,7 @@ fn the_apps_state_reads_back_as_it_was_kept() {
         let refused = cx.save_state(name, b"x").expect_err(name);
         assert_eq!(refused.code(), "engine.state", "{name:?}");
         assert_eq!(
-            cx.read_state(name).err().map(|e| e.code()),
+            cx.read_state(name).err().map(|e| e.code().as_str()),
             Some("engine.state")
         );
     }
@@ -1465,7 +1473,7 @@ struct Failer;
 
 impl Layer for Failer {
     fn attach(&mut self, cx: &mut Context) {
-        cx.fail(Error::new("test.failed", "it can't go on"));
+        cx.fail(Error::new(TEST_FAILED, "it can't go on"));
     }
 }
 
@@ -4233,7 +4241,7 @@ fn a_failed_try_attach_fails_the_run_and_the_layers_above_still_attach() {
     impl Layer for Failing {
         fn try_attach(&mut self, cx: &mut Context) -> Result<()> {
             cx.world_mut().spawn(crate::Transform::IDENTITY);
-            Err(Error::new("game.no_start", "no start scene"))
+            Err(Error::new(GAME_NO_START, "no start scene"))
         }
     }
 

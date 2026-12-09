@@ -3001,7 +3001,7 @@ fn runs_alone_host_and_join_by_the_code(rollback: bool) {
     assert_eq!(host.cx.player(), Some(0));
     assert_eq!(host.phase(), Some(SessionPhase::Waiting));
     assert_eq!(host.next, 6);
-    let code = host.cx.session().expect("a session").code().to_owned();
+    let code = host.cx.session().expect("a session").code().to_string();
     // A code no run hosts, until the joiner leaves it.
     joiner.cx.join("0000 0000 0000 0000 0000").expect("a code");
     until_phase(&mut joiner, |phase| phase == Some(SessionPhase::Unhosted));
@@ -4964,7 +4964,7 @@ fn a_joiner_s_host_only_edits_and_saves_are_refused_on_both_peers() {
     for &ticket in &tickets {
         let (_, done) = joiner.net().done(ticket).expect("done");
         assert_eq!(
-            done.err().map(|error| error.code()),
+            done.err().map(|error| error.code().as_str()),
             Some("net.bad_command")
         );
     }
@@ -5217,7 +5217,10 @@ fn a_lockstep_peer_past_a_mod_s_deadline_plays_on_alone() {
         {
             assert!(late.stack.offered_is_done(ticket));
             let (_, done) = late.stack.offered(ticket).expect("an answer");
-            assert_eq!(done.map_err(|error| error.code()).err(), Some("net.ended"));
+            assert_eq!(
+                done.map_err(|error| error.code().as_str()).err(),
+                Some("net.ended")
+            );
         }
     }
 }
@@ -5614,7 +5617,7 @@ fn patches_apply_before_the_ticks_the_host_chooses(rollback: bool) {
         ifunc_count: 0,
     };
     let refused = |done: Result<Done>| {
-        let code = done.err().map(|error| error.code());
+        let code = done.err().map(|error| error.code().as_str());
         assert_eq!(code, Some("api.patch"));
     };
     let game = Game {

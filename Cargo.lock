@@ -1392,6 +1392,7 @@ version = "0.1.0"
 dependencies = [
  "gg-api",
  "gg-core",
+ "gg-diag",
  "gg-macros",
  "gg-renderer",
  "rayon-core",
