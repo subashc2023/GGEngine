@@ -1318,6 +1318,10 @@ pub(crate) mod tests {
     use super::*;
     use crate::assets::tests::{Scratch, texts};
 
+    /// How long a test waits for the window's threads before failing instead of hanging. A debug
+    /// build's decoding, drawing and painting take seconds on a loaded machine.
+    const DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
+
     /// Ears that play nothing, but keep what they were asked, and say they're playing where a
     /// test says.
     #[derive(Debug, Default)]
@@ -1448,7 +1452,7 @@ pub(crate) mod tests {
         }
 
         /// Runs frames until `done` holds of the text drawn and no image is drawing, or panics
-        /// after 10 s.
+        /// after [`DEADLINE`].
         fn until(&mut self, done: impl Fn(&[(String, Rect)]) -> bool) -> Vec<(String, Rect)> {
             let started = std::time::Instant::now();
             loop {
@@ -1459,7 +1463,7 @@ pub(crate) mod tests {
                 if done(&drawn) && !drawing {
                     return drawn;
                 }
-                assert!(started.elapsed().as_secs() < 10, "never done: {drawn:?}");
+                assert!(started.elapsed() < DEADLINE, "never done: {drawn:?}");
                 thread::sleep(std::time::Duration::from_millis(5));
             }
         }
@@ -1653,7 +1657,7 @@ Sound(seconds: 0.1, layers: [
                 if drawn && done(run) {
                     return;
                 }
-                assert!(started.elapsed().as_secs() < 10, "never settled");
+                assert!(started.elapsed() < DEADLINE, "never settled");
                 thread::sleep(std::time::Duration::from_millis(5));
             }
         };
@@ -1694,7 +1698,7 @@ Sound(seconds: 0.1, layers: [
             if !looked.brush.busy() && !looked.stale && looked.redrawing.is_none() {
                 return;
             }
-            assert!(started.elapsed().as_secs() < 20, "never painted");
+            assert!(started.elapsed() < DEADLINE, "never painted");
             thread::sleep(std::time::Duration::from_millis(5));
         }
     }

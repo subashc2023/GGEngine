@@ -92,7 +92,10 @@ fn the_newest_captures_alone_are_kept() {
 }
 
 /// How long a test waits before failing instead of hanging.
-const DEADLINE: Duration = Duration::from_secs(20);
+///
+/// It bounds a hang, not work: a debug build's `fit_sound` and `refine_sound` take seconds on an
+/// idle machine, and several times that on a loaded one.
+const DEADLINE: Duration = Duration::from_secs(60);
 
 /// Manifest of the project [`started`]'s game belongs to.
 const PROJECT: &str = "games/tested/project.ron";

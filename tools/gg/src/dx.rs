@@ -1025,15 +1025,23 @@ mod tests {
         };
         let (rts, fps) = (dx("rts"), dx("fps"));
         let (held, free) = rts.hold().expect("the lock");
+        let (asking, asked) = std::sync::mpsc::channel();
         let (sent, got) = std::sync::mpsc::channel();
         let waiting = thread::spawn(move || {
+            let _ = asking.send(());
             let held = fps.hold();
             let _ = sent.send(());
             held.ok().map(|(_, queued)| queued)
         });
-        let blocked = got.recv_timeout(Duration::from_millis(300)).is_err();
+        // The first holds the lock for 500 ms from the second's ask, not from its thread's spawn,
+        // which a loaded machine can delay. The 250 ms beyond the 250 ms the wait must reach cover
+        // the second's steps before it queues.
+        asked
+            .recv_timeout(Duration::from_secs(60))
+            .expect("the second asks");
+        let blocked = got.recv_timeout(Duration::from_millis(500)).is_err();
         drop(held);
-        let took = got.recv_timeout(Duration::from_secs(5)).is_ok();
+        let took = got.recv_timeout(Duration::from_secs(60)).is_ok();
         let queued = waiting.join().expect("no panic");
         let _ = fs::remove_dir_all(&target);
         assert!(blocked, "the second waits while the first holds it");

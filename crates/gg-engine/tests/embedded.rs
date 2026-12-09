@@ -136,9 +136,20 @@ fn check(client: &mut Client) {
     assert!(frame.started <= frame.published);
     // Frames carry the game's times for a frame before them, a wait for the client among them.
     // They don't carry the first wait's times, because a run's first frame measured is kept apart.
-    thread::sleep(Duration::from_millis(50));
-    let waited = |frame: &Frame, _: &[u8]| frame.times.is_some_and(|t| t.limit >= 30_000_000);
-    take_until(&mut reader, waited);
+    // The run makes its next frame as the client stalls, so it waits the stall less that frame's
+    // time. A loaded machine's slow frame can leave too short a wait, so each stall doubles the
+    // last, up to the deadline.
+    let waited = |frame: &Frame| frame.times.is_some_and(|t| t.limit >= 30_000_000);
+    let mut stall = Duration::from_millis(50);
+    loop {
+        thread::sleep(stall);
+        // The wait shows within a few frames. The client takes those at once, so they wait little.
+        if (0..8).any(|_| waited(&take_until(&mut reader, |_, _| true).0)) {
+            break;
+        }
+        stall *= 2;
+        assert!(stall < DEADLINE, "no frame carried a wait for the client");
+    }
 
     // Frames drawn with a viewport carry its viewpoint and revision. A capture of the game's own
     // view still comes, though that view's frame isn't published.
@@ -181,10 +192,12 @@ fn check(client: &mut Client) {
         frame.viewport_revision >= capping.revision
     });
     take_until(&mut reader, |_, _| true);
-    let capped = shortest_apart(&mut reader);
+    // The cap holds the rate, not each gap: a frame that wakes late is followed by one due sooner
+    // (gg-engine's `frame_rate::next_due`). So the frames are a tenth of a second apart on average.
+    let capped = mean_apart(&mut reader);
     assert!(
         capped >= Duration::from_millis(90),
-        "{capped:?} apart capped"
+        "{capped:?} apart capped, on average"
     );
     client
         .call("viewport", json!({"max_fps": null}))
@@ -227,4 +240,16 @@ fn shortest_apart(reader: &mut Reader) -> Duration {
         last = frame;
     }
     shortest
+}
+
+/// The mean time between the starts of the next 17 frames, by the run's clock, per frame the run
+/// made between them.
+fn mean_apart(reader: &mut Reader) -> Duration {
+    let (first, _) = take_until(reader, |_, _| true);
+    let mut last = first;
+    for _ in 0..16 {
+        (last, _) = take_until(reader, |_, _| true);
+    }
+    let apart = Duration::from_nanos(last.started.saturating_sub(first.started));
+    apart / u32::try_from(last.number - first.number).expect("16 frames or so")
 }
