@@ -53,6 +53,7 @@ pub struct Written {
 impl Difference {
     /// The difference as a diagnostic writes it. `ours` is the world [`World::difference`] was
     /// called on.
+    #[doc(hidden)]
     pub fn written(&self, ours: &World, theirs: &World) -> Written {
         let entity = self.entity;
         let Some(component) = &self.component else {
@@ -140,6 +141,7 @@ impl World {
     ///
     /// Fails like [`load_scene`](Self::load_scene) for `new` and `old`.
     #[cfg(feature = "dev")]
+    #[doc(hidden)]
     pub fn scene_edit(&self, old: Option<&str>, new: &str) -> Result<SceneEdit> {
         let _zone = gg_core::zone!();
         let mut before = self.emptied();
@@ -404,6 +406,7 @@ impl World {
     ///
     /// Fails like [`load_scene`](Self::load_scene) for `new` and `old`.
     #[cfg(feature = "dev")]
+    #[doc(hidden)]
     pub fn scene_left_out(&self, old: &str, new: &str) -> Result<Vec<(EntityId, Option<String>)>> {
         let _zone = gg_core::zone!();
         let mut before = self.emptied();
@@ -430,6 +433,7 @@ impl World {
     /// without its entities.
     ///
     /// Fails like `load_scene`, except for IDs the world has.
+    #[doc(hidden)]
     pub fn scene_loads(&self, text: &str) -> gg_core::Result<()> {
         self.emptied().load_scene(text).map(drop)
     }
@@ -441,6 +445,7 @@ impl World {
     ///
     /// Fails like `scene_loads` and `save_scene`.
     #[cfg(feature = "dev")]
+    #[doc(hidden)]
     pub fn scene_canonical(&self, text: &str) -> Result<String> {
         let mut loaded = self.emptied();
         let roots = loaded.load_scene(text)?;
@@ -454,6 +459,7 @@ impl World {
     /// (`Sprite.color.x`), then the value as a recording writes it, every NaN as one. An entity
     /// without components gets only its ID. Diffing two machines' dumps of worlds that should
     /// match gives where they part.
+    #[doc(hidden)]
     pub fn dump(&self) -> String {
         let _zone = gg_core::zone!();
         let mut ids: Vec<EntityId> = ids(self).collect();
@@ -479,6 +485,7 @@ impl World {
 /// What [`World::scene_edit`] finds: entities to create first, then the rest.
 #[cfg(feature = "dev")]
 #[derive(Debug, PartialEq)]
+#[doc(hidden)]
 pub enum SceneEdit {
     /// Bare creates, under their parents, of entities the scene holds and the world lacks. Each
     /// parent comes before its children.

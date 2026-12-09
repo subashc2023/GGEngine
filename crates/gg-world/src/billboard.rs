@@ -31,6 +31,7 @@ impl Billboard {
     ///
     /// The matrix keeps its translation and its axes' lengths. A mirroring matrix (its
     /// determinant below 0) mirrors along X.
+    #[doc(hidden)]
     pub fn turn(&self, matrix: Mat4, view: Quat) -> Mat4 {
         let mut scale = Vec3::new(
             matrix.x_axis.truncate().length(),

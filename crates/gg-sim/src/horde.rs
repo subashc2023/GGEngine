@@ -469,6 +469,7 @@ pub struct Horde2D {
     mosts: Vec<(Prefab, u32)>,
     /// A test's cap in place of `MOST_DROPS`.
     #[cfg(any(test, feature = "testing"))]
+    #[doc(hidden)]
     pub most_drops: Option<u32>,
 }
 

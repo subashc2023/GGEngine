@@ -27,6 +27,7 @@ pub const MAX_TIME_SCALE: f32 = 4.0;
 
 /// The world's time scale, a resource. A world without it runs at 1.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[doc(hidden)]
 pub struct TimeScale(f32);
 
 impl Saved for TimeScale {

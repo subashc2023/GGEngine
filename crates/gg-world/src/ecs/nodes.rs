@@ -100,6 +100,7 @@ impl World {
     /// Runs `fit_nodes` on each root of `model`. `was` is the model's nodes before its file was
     /// reread.
     #[cfg(feature = "dev")]
+    #[doc(hidden)]
     pub fn fit_model(&mut self, model: Model, was: &Nodes) {
         let roots = self.query::<(Entity, &ModelRoot)>();
         let roots = roots.filter(|&(_, &ModelRoot(of))| of == model);
@@ -113,6 +114,7 @@ impl World {
     ///
     /// A world restored from a run with other assets needs this, because a snapshot leaves out
     /// opaque data, draws included.
+    #[doc(hidden)]
     pub fn redraw_nodes(&mut self) {
         let roots = self.query::<(Entity, &ModelRoot)>();
         let roots: Vec<(Entity, Model)> = roots
@@ -193,6 +195,7 @@ impl World {
 
     /// The root of `entity`'s model, or `entity` if it's no node. Tools change the root in place
     /// of a node.
+    #[doc(hidden)]
     pub fn node_root(&self, entity: Entity) -> Entity {
         let mut at = entity;
         while self.get::<ModelNode>(at).is_some() {
@@ -247,6 +250,7 @@ impl World {
     }
 
     /// `root`'s nodes with their parts, in part order.
+    #[doc(hidden)]
     pub fn nodes_of(&self, root: Entity) -> Vec<(u32, Entity)> {
         let mut found = Vec::new();
         let mut next = vec![root];
@@ -265,6 +269,7 @@ impl World {
 
 /// The ID of node `part` under `root`, mixed from `root` like a prefab copy's ID. `None` for the
 /// one part that mixes to zero.
+#[doc(hidden)]
 pub fn node_id(root: EntityId, part: usize) -> Option<EntityId> {
     id::placed(root, EntityId::new(part as u64 + 1)?)
 }

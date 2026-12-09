@@ -640,6 +640,7 @@ fn pad(out: &mut String, indent: usize) {
 /// It writes the shortest text that reads back to the same bits, never an exponent, and `.0` if it
 /// has no point. Infinities are `inf` and `-inf`. NaNs are `NaN` and `-NaN`, which keep a NaN's
 /// sign but not its payload.
+#[doc(hidden)]
 pub fn float(out: &mut String, x: impl fmt::Display, nan: bool, negative: bool, finite: bool) {
     if nan {
         out.push_str(if negative { "-NaN" } else { "NaN" });
@@ -693,6 +694,7 @@ floats!(f32, f64);
 ///
 /// The escapes are `\\`, `\"`, `\n`, `\r` and `\t`, and `\u{..}` for other `hidden` characters.
 /// Everything else is written as it is.
+#[doc(hidden)]
 pub fn quote(out: &mut String, text: &str) {
     out.push('"');
     for c in text.chars() {

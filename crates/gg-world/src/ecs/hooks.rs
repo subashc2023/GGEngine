@@ -23,20 +23,24 @@ use crate::reflect::Value;
 ///   whose types registered in other orders run them alike.
 pub struct Hooks {
     /// The module's name, which no other module's hooks have.
+    #[doc(hidden)]
     pub name: &'static str,
     /// `value`, the value of `entity`'s component of type `component`, as a scene saves it.
     ///
     /// It leaves out what the module makes again as the scene loads. So a scene saves alike before
     /// and after the module makes it. It changes only its own module's types' values, so the order
     /// hooks run in never shows in a scene.
+    #[doc(hidden)]
     pub saved: Option<SavedForm>,
     /// Makes again what the world holds beside its entities, after a load of another run's world:
     /// what nothing could check, such as physics' state. It's given the world the load replaces.
     ///
     /// Fails with `snapshot.too_large` past the load's budget, and the load fails.
+    #[doc(hidden)]
     pub rebuild: Option<Rebuild>,
     /// Forgets what the module keeps of the world's entities beside them, as a clear despawns them
     /// all ([`World::clear`]).
+    #[doc(hidden)]
     pub cleared: Option<fn(&mut World)>,
 }
 
@@ -83,6 +87,7 @@ impl World {
     ///
     /// It's for hooks no type brings, such as those of a resource a script's first run inserts.
     /// The world's copies, and the worlds it loads, keep them.
+    #[doc(hidden)]
     pub fn add_hooks(&mut self, hooks: &'static Hooks) {
         self.components.add_hooks(hooks);
     }

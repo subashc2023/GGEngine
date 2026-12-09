@@ -78,6 +78,7 @@ impl World {
     ///
     /// Fails like `save_seen`, with `snapshot.too_deep` for a value nested deeper than a scene's
     /// limit, and like a resource's save.
+    #[doc(hidden)]
     pub fn save_packed(&self, out: &mut Vec<u8>, seen: Option<&Seen>, sent: bool) -> Result<()> {
         let _zone = gg_core::zone!();
         let hidden = seen.map_or(&[][..], |seen| &seen.hidden[..]);
@@ -230,6 +231,7 @@ impl World {
     /// Fails, changing nothing, like `load_whole_within`, places named by byte: `snapshot.syntax`
     /// for bytes that aren't a world's, `snapshot.bad` for a world that doesn't hold together, and
     /// `snapshot.too_large` past the budget.
+    #[doc(hidden)]
     pub fn load_packed_within(
         &mut self,
         bytes: &[u8],
@@ -244,6 +246,7 @@ impl World {
 
     /// [`load_packed_within`](Self::load_packed_within) unbounded, as tests and probes load.
     #[cfg(any(test, feature = "testing"))]
+    #[doc(hidden)]
     pub fn load_packed(&mut self, bytes: &[u8], opaque: bool) -> Result<Changes> {
         self.load_packed_within(bytes, opaque, &Budget::default())
     }

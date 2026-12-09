@@ -121,6 +121,7 @@ impl TableMemory {
 
 /// The bytes `map`'s table holds, estimated from its capacity: a power of two of buckets, at most
 /// 7/8 full, each an entry and a control byte, plus a group of control bytes.
+#[doc(hidden)]
 pub fn map_bytes<K, V, S>(map: &HashMap<K, V, S>) -> usize {
     let capacity = map.capacity();
     if capacity == 0 {
@@ -139,6 +140,7 @@ impl World {
     ///
     /// It reads capacities, which differ between peers, so it may steer memory, never what peers
     /// compare.
+    #[doc(hidden)]
     pub fn room_bytes(&self) -> u64 {
         let tables = self.tables.iter();
         let tables: usize = tables.map(|table| table.room_bytes(&self.components)).sum();
@@ -185,6 +187,7 @@ impl World {
     ///
     /// It reads only capacities, so it walks nothing. A copy holds them as the world does, though
     /// the world's measure counts only the living entities.
+    #[doc(hidden)]
     pub fn index_bytes(&self) -> [usize; 2] {
         let slots = self.meta.capacity() * size_of::<Meta>()
             + self.entity_ids.capacity() * size_of::<Option<EntityId>>()
@@ -200,6 +203,7 @@ impl World {
     /// So a copy's measure, the world's measure and this, counts each table once, at the larger
     /// cost. A mod's k own types can make up to 2^k tables. It walks the tables, not their rows,
     /// and reads no capacity.
+    #[doc(hidden)]
     pub fn tables_unmeasured(&self) -> u64 {
         let columns: usize = (self.tables.iter())
             .map(|table| table.components().len())

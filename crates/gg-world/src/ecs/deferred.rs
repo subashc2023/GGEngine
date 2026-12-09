@@ -160,6 +160,7 @@ impl Deferred {
     }
 
     /// Queues taking a component named `name` away from `entity` by `remove`.
+    #[doc(hidden)]
     pub fn remove_by(
         &mut self,
         entity: Entity,
@@ -269,6 +270,7 @@ impl World {
     }
 
     /// Drops the edits queued, and returns how many there were.
+    #[doc(hidden)]
     pub fn drop_deferred(&mut self) -> usize {
         let count = self.deferred.len();
         self.deferred.clear();

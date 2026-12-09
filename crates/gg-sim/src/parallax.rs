@@ -54,6 +54,7 @@ impl Parallax {
     /// How far an entity of this parallax at `at` draws from it, seen from `view`.
     ///
     /// `at`, `view` and `anchor` are from `origin`, as a frame's matrices are. Only x and y shift.
+    #[doc(hidden)]
     pub fn shift(&self, at: Vec3, view: Vec3, origin: DVec3) -> Vec3 {
         let anchor = (self.anchor.as_dvec2() - origin.truncate()).as_vec2();
         let mut shift = (view.truncate() - anchor) * (Vec2::ONE - self.scroll);

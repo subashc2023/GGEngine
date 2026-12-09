@@ -46,6 +46,7 @@ impl Happening {
 /// Both are one list, the tick before's first, so the list's room serves both: a tick's room grows
 /// only past the most two ticks have held.
 #[derive(Clone, Default)]
+#[doc(hidden)]
 pub struct Happenings {
     list: Vec<Happening>,
     /// How many of `list`'s first happenings are the tick before's.
@@ -68,6 +69,7 @@ impl Happenings {
 ///
 /// It's implemented only for `World`. It's public because scripts and the start of a tick, above
 /// the simulation, read and turn the happenings.
+#[doc(hidden)]
 pub trait WorldHappenings: Sealed {
     /// Records `happening`, if a script that hears such has run in this world. Allocates nothing
     /// once the world has held as many.

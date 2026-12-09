@@ -681,6 +681,7 @@ impl World {
     ///   wouldn't read back.
     /// - `snapshot.too_deep`: a value nests deeper than a scene's limit, so no load would read it.
     /// - `snapshot.line_break`: opaque state or a resource's text breaks its line.
+    #[doc(hidden)]
     pub fn save_whole(&self, out: &mut String) -> Result<()> {
         self.save_seen(out, None, false)
     }
@@ -694,6 +695,7 @@ impl World {
     /// ([`Saved::save_sent`](super::Saved::save_sent)).
     ///
     /// Fails like `save_whole`.
+    #[doc(hidden)]
     pub fn save_seen(&self, out: &mut String, seen: Option<&Seen>, sent: bool) -> Result<()> {
         use std::fmt::Write as _;
 
@@ -714,6 +716,7 @@ impl World {
     ///
     /// They are the stream, slots, generations, and free and vacant slots. The entities `hidden`
     /// marks are hidden like [`Seen`]'s.
+    #[doc(hidden)]
     pub fn save_head(&self, out: &mut String, hidden: &[bool]) {
         use std::fmt::Write as _;
 
@@ -749,6 +752,7 @@ impl World {
     /// skipping entities `hidden` marks.
     ///
     /// Fails like `save_seen` for names and values.
+    #[doc(hidden)]
     pub fn save_table(&self, out: &mut String, table: usize, hidden: &[bool]) -> Result<()> {
         use std::fmt::Write as _;
 
@@ -803,6 +807,7 @@ impl World {
 
     /// Writes [`save_seen`](Self::save_seen)'s `children` lines: each parent's, in table and row
     /// order, skipping entities `hidden` marks.
+    #[doc(hidden)]
     pub fn save_children(&self, out: &mut String, hidden: &[bool]) {
         use std::fmt::Write as _;
 
@@ -837,6 +842,7 @@ impl World {
     ///
     /// - `snapshot.bad_name` for a name that isn't a word;
     /// - `snapshot.line_break` for text with a line break.
+    #[doc(hidden)]
     pub fn save_resources(
         &self,
         seen: Option<&Seen>,
@@ -886,6 +892,7 @@ impl World {
     ///   or an entity among its own ancestors;
     /// - `snapshot.too_large` past the budget, or past what it may build and drop on the way,
     ///   naming the line where the load passed it.
+    #[doc(hidden)]
     pub fn load_whole_within<'t>(
         &mut self,
         lines: impl IntoIterator<Item = (usize, &'t str)>,
@@ -1029,6 +1036,7 @@ impl World {
 
     /// [`load_whole_within`](Self::load_whole_within) unbounded, as tests and probes load.
     #[cfg(any(test, feature = "testing"))]
+    #[doc(hidden)]
     pub fn load_whole<'t>(
         &mut self,
         lines: impl IntoIterator<Item = (usize, &'t str)>,
@@ -1415,6 +1423,7 @@ impl World {
     ///
     /// Fails with `snapshot.syntax` for text that isn't a value, and `snapshot.changed` if it no
     /// longer makes a `T` or `T` isn't registered.
+    #[doc(hidden)]
     pub fn component_from_text<T: Component>(&self, text: &str) -> Result<T> {
         let changed = |why: String| Error::new(codes::SNAPSHOT_CHANGED, why);
         let parsed = Text::parse(text, 1)

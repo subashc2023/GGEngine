@@ -107,6 +107,7 @@ pub(super) struct Resources {
 }
 
 /// A resource whose bytes [`World::memory`] counts, such as a `ChunkIndex`.
+#[doc(hidden)]
 pub trait Measure: Resource {
     /// The bytes it holds, itself and on the heap.
     fn bytes(&self) -> usize;
@@ -361,6 +362,7 @@ impl Resources {
 
 impl World {
     /// Has [`World::memory`] count the world's `T`, and its copies'.
+    #[doc(hidden)]
     pub fn measure_resource<T: Measure>(&mut self) {
         self.resources.measure::<T>();
     }

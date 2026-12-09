@@ -37,6 +37,7 @@ struct Kept {
 ///
 /// A copy of the world makes them anew: they follow from the prefabs' text.
 #[derive(Default)]
+#[doc(hidden)]
 pub struct PrefabCopies {
     kept: Vec<Kept>,
 }
@@ -57,6 +58,7 @@ impl World {
     /// field, spawns as [`Prefab::spawn`] spawns it.
     ///
     /// Fails like [`Prefab::spawn`].
+    #[doc(hidden)]
     pub fn spawn_copy(
         &mut self,
         copies: &mut PrefabCopies,

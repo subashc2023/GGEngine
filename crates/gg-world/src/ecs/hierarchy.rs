@@ -234,6 +234,7 @@ impl World {
     ///
     /// An ID no entity has gives none. `pending` is the walk's scratch, left empty. Neither `ids`
     /// nor `pending` allocates once it has held as many entities.
+    #[doc(hidden)]
     pub fn fill_subtree_ids(
         &self,
         roots: &[EntityId],

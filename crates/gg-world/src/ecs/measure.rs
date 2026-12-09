@@ -32,6 +32,7 @@ use crate::registry::Assets;
 use crate::{Prefab, PrefabRoot, Transform};
 
 /// Bytes an entity measures beside its components: its slot, ID, place in its table and hash state.
+#[doc(hidden)]
 pub const ENTITY_BYTES: u64 = 128;
 
 /// Bytes a slot no entity holds measures in a copy of the world: its generation, place and links,
@@ -54,9 +55,11 @@ pub(crate) const TABLE_BYTES: u64 = 256;
 pub(crate) const COLUMN_BYTES: u64 = 128;
 
 /// Bytes a reflection value measures beside its text and the values it holds: a [`Value`].
+#[doc(hidden)]
 pub const VALUE_BYTES: u64 = 48;
 
 /// Bytes a struct's field measures, as reflection holds it, beside its name's text and its value.
+#[doc(hidden)]
 pub const FIELD_BYTES: u64 = 24;
 
 /// How deep a component's type is followed for its size. Past it, the type is measured value by
@@ -76,6 +79,7 @@ const _: () = assert!(
 /// What [`World::measure`] keeps between measures of one world, so a measure walks only the rows
 /// changed since.
 #[derive(Default)]
+#[doc(hidden)]
 pub struct Measured {
     /// Whether it measures content alone, leaving out what the engine may make of a row
     /// ([`Component::made_bytes`]): what a copy of the world holds ([`content`](Self::content)).
@@ -298,6 +302,7 @@ impl World {
     /// point, as a lockstep peer measures at each tick: each reader of marks asks which came after
     /// a tick it took, a cache kept by the tick only finds its values again, and no hash reads the
     /// tick itself.
+    #[doc(hidden)]
     pub fn measure(&self, kept: &mut Measured) -> u64 {
         let _zone = gg_core::zone!();
         #[cfg(any(test, feature = "testing"))]
@@ -358,6 +363,7 @@ impl World {
     /// What the table `entity` would move to as it gains a component of type `id` adds to the
     /// measure: a table's bytes where no table holds those types yet, else 0. `None` is a type not
     /// yet registered, which no table holds. 0 for an entity that's dead or has the type.
+    #[doc(hidden)]
     pub fn table_bytes_gaining(&self, entity: Entity, id: Option<ComponentId>) -> u64 {
         let Some(at) = self.location(entity) else {
             return 0;
@@ -379,6 +385,7 @@ impl World {
     /// What the table `entity` would move to as it loses its component of type `id` adds to the
     /// measure, as [`table_bytes_gaining`](Self::table_bytes_gaining) counts it. 0 for an entity
     /// that's dead or hasn't the type.
+    #[doc(hidden)]
     pub fn table_bytes_losing(&self, entity: Entity, id: ComponentId) -> u64 {
         let Some(at) = self.location(entity) else {
             return 0;
@@ -400,6 +407,7 @@ impl World {
     }
 
     /// What the tables made from the `from`th on measure, empty: those a spawn just made.
+    #[doc(hidden)]
     pub fn tables_bytes_from(&self, from: usize) -> u64 {
         let made = self.tables.get(from..).unwrap_or_default().iter();
         let made = made.map(|table| table_bytes(table.components().len()));
@@ -408,6 +416,7 @@ impl World {
 
     /// What a component of type `id` at its default adds to the world's measure: a row's bytes,
     /// its type's size, and its default's walk if the type walks.
+    #[doc(hidden)]
     pub fn component_bytes(&self, kept: &mut Measured, id: ComponentId) -> u64 {
         kept.fit(self);
         let cost = kept.cost(self, id);
@@ -434,6 +443,7 @@ impl World {
     /// What field `index` of a component of type `id` measures holding `text`, as [`text_bytes`]
     /// counts it. A component at the type's default shows which fields read text as more than it
     /// holds.
+    #[doc(hidden)]
     pub fn given_text_bytes(
         &self,
         kept: &mut Measured,
@@ -481,6 +491,7 @@ impl World {
 
     /// What `root` and the entities under it measure, as [`measure`](Self::measure) counts them:
     /// an entity a spawn just made, with a prefab's instance if it has one.
+    #[doc(hidden)]
     pub fn measure_tree(&self, kept: &mut Measured, root: Entity) -> u64 {
         kept.fit(self);
         let mut total = 0u64;
@@ -500,6 +511,7 @@ impl World {
 
     /// What `entity`'s component of type `id` measures, as [`measure`](Self::measure) counts it; 0
     /// if it has none.
+    #[doc(hidden)]
     pub fn row_bytes(&self, kept: &mut Measured, entity: Entity, id: ComponentId) -> u64 {
         kept.fit(self);
         let Some(at) = self.location(entity) else {
@@ -519,12 +531,14 @@ impl World {
 
     /// Whether the engine may make more of a component of type `id` than its fields hold
     /// ([`Component::makes`]).
+    #[doc(hidden)]
     pub fn makes(&self, id: ComponentId) -> bool {
         self.components.makes(id)
     }
 
     /// What the engine makes of `entity`'s component of type `id` beside its fields
     /// ([`Component::made_bytes`]); 0 if it has none.
+    #[doc(hidden)]
     pub fn made_bytes(&self, entity: Entity, id: ComponentId) -> u64 {
         let Some(at) = self.location(entity) else {
             return 0;
@@ -536,6 +550,7 @@ impl World {
 
     /// What field `index` of `entity`'s component of type `id` measures by its walk
     /// ([`hash::measure`]); 0 if it can't be reached.
+    #[doc(hidden)]
     pub fn field_bytes(&self, entity: Entity, id: ComponentId, index: u32) -> u64 {
         let field = self.field_at(entity, id, index);
         field.map_or(0, |field| hash::measure(self, field))
@@ -543,6 +558,7 @@ impl World {
 
     /// What type `id` measures in the world's types if a script declared it, as the measure
     /// counts it (`declared_bytes`); 0 for a Rust type.
+    #[doc(hidden)]
     pub fn type_bytes(&self, id: ComponentId) -> u64 {
         let declared = self.components.declared(id);
         declared.map_or(0, |declared| declared_type_bytes(declared))
@@ -564,6 +580,7 @@ impl World {
     ///   instance counts again what its prefab reaches.
     /// - It loads each prefab's text once while the world's assets and types stay as they are
     ///   (`Instances`). So a spawner's writes and walks cost a lookup.
+    #[doc(hidden)]
     pub fn spawned_bytes(&self, prefab: Prefab, most: u32) -> u64 {
         if most == 0 {
             return 0;
@@ -639,6 +656,7 @@ impl World {
     /// counts the entities it spawns, the root's `Transform` and `PrefabRoot` included, except
     /// what its spawners make. 0 for a prefab that doesn't load, of which nothing spawns.
     #[cfg(any(test, feature = "testing"))]
+    #[doc(hidden)]
     pub fn instance_bytes(&self, prefab: Prefab) -> u64 {
         self.prefab_instance(prefab).bytes
     }
@@ -785,6 +803,7 @@ impl Instances {
 
 /// How many prefabs' texts [`World::spawned_bytes`] has counted on this thread.
 #[cfg(any(test, feature = "testing"))]
+#[doc(hidden)]
 pub fn instances_loaded() -> u64 {
     INSTANCES.with_borrow(|instances| instances.loaded)
 }
@@ -792,6 +811,7 @@ pub fn instances_loaded() -> u64 {
 /// What `field`, which holds text, measures holding `text`: its bytes as a string's walk counts
 /// them, or what its type reads of the text where it reads more than the text holds
 /// ([`Reflect::text_measure`]).
+#[doc(hidden)]
 pub fn text_bytes(field: &dyn Reflect, text: &[u8]) -> u64 {
     text_measure(field.text_measure(), text)
 }
@@ -835,6 +855,7 @@ fn declared_type_bytes(declared: &Declared) -> u64 {
 
 /// What a type named `name` declared with `fields` (name, kind, default) would measure, as
 /// `declared_bytes` counts it.
+#[doc(hidden)]
 pub fn declaring_bytes(name: &str, fields: &[(Ident, Kind, Value)]) -> u64 {
     let fields = fields.iter().map(|(field, _, default)| match default {
         Value::String(text) => declared_field(field, text.len()),
@@ -853,6 +874,7 @@ fn declared_field(name: &str, text: usize) -> u64 {
 /// Whether values of component type `id` make more than their fields hold, and whether a measure
 /// walks their rows, for tests of the types that do.
 #[cfg(any(test, feature = "testing"))]
+#[doc(hidden)]
 pub fn makes_and_walks(world: &World, id: ComponentId) -> (bool, bool) {
     (world.components.makes(id), cost_of(world, id).walks)
 }

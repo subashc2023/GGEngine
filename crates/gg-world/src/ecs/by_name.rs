@@ -44,12 +44,14 @@ impl World {
     }
 
     /// From now on, refuses a Rust type that hasn't registered, because mods load in the world.
+    #[doc(hidden)]
     pub fn mods_loaded(&mut self) {
         self.components.mods_loaded = true;
     }
 
     /// Forgets the types scripts declared since the world had `len` component types, such as a
     /// refused mod's. No entity has had one, because a chunk changes no entity as it loads.
+    #[doc(hidden)]
     pub fn forget_types(&mut self, len: usize) {
         self.components.forget(len);
         debug_assert!(
@@ -307,6 +309,7 @@ impl World {
     /// What the error of `named` walks, for a name no component type has: the
     /// component types, their names' bytes, and their fields, which it seeks a field of the name
     /// among. A script pays for the walk before it's made.
+    #[doc(hidden)]
     pub fn unknown_walk(&self) -> (u64, u64, u64) {
         (self.components.shapes()).fold((0, 0, 0), |(types, bytes, held), (name, fields)| {
             (
@@ -319,6 +322,7 @@ impl World {
 
     /// How many of the component types' fields have names `len` bytes long, each of which the
     /// error of `named` compares with a name that long.
+    #[doc(hidden)]
     pub fn fields_as_long(&self, len: usize) -> u64 {
         let fields = self.components.shapes().flat_map(|(_, fields)| fields);
         fields.filter(|field| field.name.len() == len).count() as u64
@@ -356,6 +360,7 @@ impl World {
     /// or `reflect.no_field`. Each error lists every name there is, where theirs list those that
     /// fit in `reflect::LIST_SHOWN` bytes, because an agent picks from them.
     #[cfg(feature = "dev")]
+    #[doc(hidden)]
     pub fn field_type(&self, component: &str, path: &str) -> Result<Type> {
         let id = self.components.named(component);
         let id = id.ok_or_else(|| self.unknown(component, usize::MAX))?;
@@ -367,6 +372,7 @@ impl World {
     /// [`get_field`](Self::get_field), whose errors on the type and the path list every name
     /// there is, as [`field_type`](Self::field_type)'s do. For the tool API.
     #[cfg(feature = "dev")]
+    #[doc(hidden)]
     pub fn get_field_listing_every(
         &self,
         entity: Entity,
@@ -418,6 +424,7 @@ impl World {
     }
 
     /// Declares a script's component type; see `Components::declare`.
+    #[doc(hidden)]
     pub fn declare(
         &mut self,
         name: &str,
@@ -431,6 +438,7 @@ impl World {
     /// to the new fields (`declared::migrate`).
     ///
     /// Fails like `redeclare`, changing nothing.
+    #[doc(hidden)]
     pub fn redeclare(
         &mut self,
         id: ComponentId,
@@ -448,16 +456,19 @@ impl World {
     }
 
     /// See `Components::revision`.
+    #[doc(hidden)]
     pub fn types_revision(&self) -> u64 {
         self.components.revision()
     }
 
     /// The ID of the component type named `name`, a Rust type's or a declared one's.
+    #[doc(hidden)]
     pub fn component_named(&self, name: &str) -> Option<ComponentId> {
         self.components.named(name)
     }
 
     /// The names and kinds of declared type `id`'s fields; `None` if it's a Rust type.
+    #[doc(hidden)]
     pub fn declared(&self, id: ComponentId) -> Option<&Declared> {
         self.components.declared(id).map(|declared| &**declared)
     }
@@ -466,6 +477,7 @@ impl World {
     ///
     /// It's content, alike in every world that holds the same entities, as a script's charge must
     /// be: unlike the tables, which a world may keep empty.
+    #[doc(hidden)]
     pub fn rows_of(&self, id: ComponentId) -> u64 {
         let tables = self.tables().iter().filter(|table| table.has(id));
         tables.map(|table| table.entities().len() as u64).sum()
@@ -473,6 +485,7 @@ impl World {
 
     /// The fields of component type `id`; none if it isn't a struct. A tuple struct's fields are
     /// named `0`, `1`, and so on.
+    #[doc(hidden)]
     pub fn fields_of(&self, id: ComponentId) -> &[reflect::Field] {
         let Type::Named(index) = self.components.ty(id) else {
             return &[];
@@ -484,6 +497,7 @@ impl World {
     }
 
     /// The doc of component type `id`. A declared type's doc names its script.
+    #[doc(hidden)]
     pub fn doc_of(&self, id: ComponentId) -> &str {
         match self.components.ty(id) {
             Type::Named(index) => &self.types().info(index).doc,
@@ -496,6 +510,7 @@ impl World {
     ///
     /// Fails with `ecs.no_entity` if `entity` isn't alive, and `reflect.missing_component` if it
     /// lacks the component.
+    #[doc(hidden)]
     pub fn field_at(&self, entity: Entity, id: ComponentId, index: u32) -> Result<&dyn Reflect> {
         let (table, row) = self.row_of(entity, id)?;
         let table = &self.tables[table];
@@ -514,6 +529,7 @@ impl World {
     ///
     /// - `reflect.read_only` for `Parent`, `ModelNode` and `PrefabRoot`;
     /// - `reflect.out_of_range` for a number outside its field's bounds (non-finite is outside).
+    #[doc(hidden)]
     pub fn field_to_set(
         &mut self,
         entity: Entity,
@@ -556,6 +572,7 @@ impl World {
     }
 
     /// Whether `entity` is alive and has a component of type `id`.
+    #[doc(hidden)]
     pub fn has(&self, entity: Entity, id: ComponentId) -> bool {
         self.location(entity)
             .is_some_and(|at| self.tables[at.table as usize].has(id))
@@ -563,6 +580,7 @@ impl World {
 
     /// Fills `list` (the world's [kept list](World::take_list)) with the entities with component
     /// `id`, in query order. Doesn't allocate once the list has grown.
+    #[doc(hidden)]
     pub fn list_with(&self, id: ComponentId, list: &mut Vec<Entity>) {
         list.clear();
         let tables = self.tables.iter().filter(|table| table.has(id));

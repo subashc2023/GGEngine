@@ -26,6 +26,7 @@ use crate::reflect::{self, Ident, Meta, Reflect, Shape, Type, TypeIndex, TypeInf
 ///
 /// It is local to one world.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[doc(hidden)]
 pub struct ComponentId(u32);
 
 /// An entity's components taken out of their table.
@@ -619,6 +620,7 @@ fn described(
 ///
 /// Its fields are private so every change to a column's values goes through the table, which
 /// marks what it reaches.
+#[doc(hidden)]
 pub struct Table {
     /// Sorted.
     components: Box<[ComponentId]>,
@@ -774,6 +776,7 @@ impl Changed {
 }
 
 /// Rows a `Changed` run covers.
+#[doc(hidden)]
 pub const RUN: usize = 64;
 
 /// A column's rows' change marks, handed out a row at a time, each to mark as its row is written.
@@ -866,6 +869,7 @@ impl RowMark<'_> {
 ///
 /// It skips each run of [`RUN`] rows that none marked since, so it costs the runs and the rows of
 /// marked runs, not every row.
+#[doc(hidden)]
 pub fn marked_since<'m>(
     marks: &'m [&'m Changed],
     len: usize,

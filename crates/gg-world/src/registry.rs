@@ -46,11 +46,13 @@ pub struct Font(u32);
 
 impl Font {
     /// The font at `index` among its context's.
+    #[doc(hidden)]
     pub fn new(index: usize) -> Self {
         Self(u32::try_from(index).expect("fewer than 2^32 fonts"))
     }
 
     /// Its index among its context's fonts.
+    #[doc(hidden)]
     pub fn index(self) -> usize {
         self.0 as usize
     }
@@ -66,6 +68,7 @@ pub struct Prefab(u32);
 
 impl Prefab {
     /// The prefab at `index` among its context's.
+    #[doc(hidden)]
     pub fn new(index: usize) -> Self {
         Self(u32::try_from(index).expect("fewer than 2^32 prefabs"))
     }

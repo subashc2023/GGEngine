@@ -27,6 +27,7 @@ pub(crate) struct Asked(Option<String>);
 /// It's a resource, so rollback takes it back with the world. It's a saved resource, so a
 /// snapshot, lockstep joiner and client have it. No hash, recording or scene reads it.
 #[derive(Clone, Debug, Default, PartialEq)]
+#[doc(hidden)]
 pub struct SceneIn {
     /// How many times a scene changed.
     pub changes: u64,
@@ -162,12 +163,14 @@ impl World {
     }
 
     /// Takes the scene a tick asked for, by path from the asset root.
+    #[doc(hidden)]
     pub fn take_asked_scene(&mut self) -> Option<String> {
         self.resource_mut::<Asked>()
             .and_then(|Asked(asked)| asked.take())
     }
 
     /// How many scene changes the world refused ([`Refused`]).
+    #[doc(hidden)]
     pub fn scenes_refused(&self) -> u64 {
         self.resource::<Refused>()
             .map_or(0, |refused| refused.count)
@@ -175,6 +178,7 @@ impl World {
 
     /// Notes that the world refused a change to `scene` with `error`, and returns the code, scene
     /// and message it keeps of it, cut short ([`Refused`]).
+    #[doc(hidden)]
     pub fn refuse_scene(&mut self, scene: &str, error: &Error) -> &(String, String, String) {
         let path = crate::cut(scene, PATH_KEPT);
         let mut message = format!("{error:#}");
@@ -197,6 +201,7 @@ impl World {
 
     /// The bytes of text the world keeps of its last refused scene change.
     #[cfg(any(test, feature = "testing"))]
+    #[doc(hidden)]
     pub fn refused_bytes(&self) -> u64 {
         let last = self
             .resource::<Refused>()
@@ -207,6 +212,7 @@ impl World {
     }
 
     /// How many times a scene changed ([`SceneIn`]).
+    #[doc(hidden)]
     pub fn scene_changes(&self) -> u64 {
         self.resource::<SceneIn>().map_or(0, |scene| scene.changes)
     }
@@ -220,6 +226,7 @@ impl World {
     /// [`load_scene`](Self::load_scene) loads it. All of it happens or, if refused, none.
     ///
     /// Fails, changing nothing, when `load_scene` would fail into the world without its entities.
+    #[doc(hidden)]
     pub fn change_entities(&mut self, path: &str, text: &str) -> Result<Vec<Entity>> {
         let _zone = gg_core::zone!();
         self.scene_loads(text)?;

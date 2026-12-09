@@ -304,11 +304,11 @@ fn nodes_fit_their_model_as_it_changes_keeping_what_code_gave_them() {
         [now.draws[0], now.draws[1], now.draws[1]].map(Some)
     );
 
-    let hidden = world.take::<MeshDraw>(nodes[2].1).expect("alive");
+    let hidden = world.remove::<MeshDraw>(nodes[2].1).expect("alive");
     assert!(hidden.is_some(), "code may take a node's draw away");
     world.despawn(mirror).expect("code may");
     // Left out, like a restore leaves the draws out.
-    world.take::<MeshDraw>(nodes[1].1).expect("alive");
+    world.remove::<MeshDraw>(nodes[1].1).expect("alive");
     world.redraw_nodes();
     let draw = |node: usize| world.get::<MeshDraw>(nodes[node].1).copied();
     assert_eq!([draw(1), draw(2)], [now.draws[0], now.draws[1]].map(Some));

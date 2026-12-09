@@ -133,6 +133,7 @@ impl Environment {
     }
 
     /// The image sky the view shows, as the renderer takes it, if it has one.
+    #[doc(hidden)]
     pub fn sky(&self) -> Option<gg_renderer::SkyImage> {
         match self.sky {
             Sky::Image(texture) => Some(gg_renderer::SkyImage {
@@ -145,6 +146,7 @@ impl Environment {
     }
 
     /// The atmosphere the view shows, if it has one.
+    #[doc(hidden)]
     pub fn atmosphere(&self) -> Option<Atmosphere> {
         match self.sky {
             Sky::Atmosphere(atmosphere) => Some(atmosphere),

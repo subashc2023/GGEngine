@@ -18,6 +18,7 @@ use crate::reflect::{self, Ident, Reflect, Type, Value};
 
 /// What a field of a declared type holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[doc(hidden)]
 pub enum Kind {
     Bool,
     /// An `f64`, as Luau's numbers are.
@@ -56,6 +57,7 @@ impl Kind {
 
 /// A declared type: its name, and its fields' names, kinds and defaults, in order.
 #[derive(Debug, PartialEq)]
+#[doc(hidden)]
 pub struct Declared {
     pub name: Ident,
     pub fields: Box<[(Ident, Kind)]>,
@@ -90,6 +92,7 @@ impl Declared {
 /// Only `Text` holds memory of its own. Copies go slot into slot (`clone_from`), so a copy of the
 /// world reuses a string's memory where it can, like a Rust type's `String` field.
 #[derive(Clone, Debug, PartialEq)]
+#[doc(hidden)]
 pub enum Slot {
     Bool(bool),
     Number(f64),

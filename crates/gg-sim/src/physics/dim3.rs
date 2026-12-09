@@ -645,15 +645,18 @@ impl Link for Linked {
 
 /// What gg-engine's tests of mesh colliders read and set, whose models only a context adds.
 #[cfg(feature = "testing")]
+#[doc(hidden)]
 impl Physics3D {
     /// Whether `entity`'s body has its mesh collider in rapier, and its model's surfaces. `None`
     /// for an entity without a body.
+    #[doc(hidden)]
     pub fn meshed(&self, entity: Entity) -> Option<(bool, bool)> {
         let linked = self.links.get(entity)?;
         Some((linked.colliders[3].is_some(), linked.surfaces.is_some()))
     }
 
     /// Forgets `entity`'s model's surfaces, as a load finds them while the model loads.
+    #[doc(hidden)]
     pub fn forget_surfaces(&mut self, entity: Entity) {
         if let Some(linked) = self.links.get_mut(entity) {
             linked.surfaces = None;

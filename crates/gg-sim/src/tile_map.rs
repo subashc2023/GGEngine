@@ -830,6 +830,7 @@ impl TileMap {
     /// It allocates nothing, except a `Lookup` of more characters than it holds in place. It
     /// looks each tile up twice: once to count them, because the renderer makes room for them all
     /// at once.
+    #[doc(hidden)]
     pub fn sprites<'m>(
         &'m self,
         matrix: Mat4,

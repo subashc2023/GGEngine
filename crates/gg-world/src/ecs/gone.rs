@@ -22,6 +22,7 @@ use crate::reflect::text::{self, Text};
 /// Each script starts the entities with its component as its pass comes to them. An entry goes as
 /// its component leaves ([`Gone`]). Looked up, never iterated but to save, which sorts.
 #[derive(Clone, Default)]
+#[doc(hidden)]
 pub struct Started(HashSet<(Entity, ComponentId)>);
 
 /// The started script components that left entities, in the order they went, until their scripts'
@@ -33,6 +34,7 @@ pub struct Started(HashSet<(Entity, ComponentId)>);
 ///
 /// The fields are kept flat and cleared in place, so steady-state ticks allocate nothing for them.
 #[derive(Clone, Default)]
+#[doc(hidden)]
 pub struct Gone {
     went: Vec<Went>,
     slots: Vec<Slot>,
@@ -183,6 +185,7 @@ impl World {
     }
 
     /// Marks `entity`'s component `id` started by its script. Returns whether it wasn't already.
+    #[doc(hidden)]
     pub fn start(&mut self, entity: Entity, id: ComponentId) -> bool {
         if self.resource::<Started>().is_none() {
             self.insert_resource(Started::default());
@@ -203,6 +206,7 @@ impl World {
     }
 
     /// Moves what left of component `id` into `out` (`Gone::take`).
+    #[doc(hidden)]
     pub fn take_gone(&mut self, id: ComponentId, out: &mut Gone) {
         match self.resource_mut::<Gone>() {
             Some(gone) => gone.take(id, out),

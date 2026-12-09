@@ -40,11 +40,13 @@ impl fmt::Debug for EntityId {
 
 impl EntityId {
     /// The ID with this [`get`](Self::get) number; `None` for 0.
+    #[doc(hidden)]
     pub fn new(number: u64) -> Option<Self> {
         NonZeroU64::new(number).map(Self)
     }
 
     /// The ID's number, never 0.
+    #[doc(hidden)]
     pub fn get(self) -> u64 {
         self.0.get()
     }
@@ -83,6 +85,7 @@ const GAMMA: u64 = 0x9e37_79b9_7f4a_7c15;
 /// The state steps by an odd constant, so it visits all 2^64 values before repeating. The mix is a
 /// bijection, so a stream gives 2^64 different numbers before repeating. The mix can be undone, so
 /// one number gives away the rest of its stream: the numbers are not secrets.
+#[doc(hidden)]
 pub fn splitmix64(state: &mut u64) -> u64 {
     *state = state.wrapping_add(GAMMA);
     mix64(*state)
@@ -91,6 +94,7 @@ pub fn splitmix64(state: &mut u64) -> u64 {
 /// SplitMix64's mix: xorshifts and odd multiplications.
 ///
 /// The mix is a bijection of the 64-bit numbers. It spreads each bit of `z` over all the bits.
+#[doc(hidden)]
 pub fn mix64(mut z: u64) -> u64 {
     z = (z ^ (z >> 30)).wrapping_mul(MIX[0]);
     z = (z ^ (z >> 27)).wrapping_mul(MIX[1]);
@@ -163,6 +167,7 @@ pub(super) fn placed(instance: EntityId, local: EntityId) -> Option<EntityId> {
 ///
 /// It is mixed like `placed` but by its own constant. So an instance's IDs meet neither a copy's
 /// IDs nor its root model's nodes' IDs. `placed` also mixes the nodes' IDs from the root's ID.
+#[doc(hidden)]
 pub fn linked(root: EntityId, local: EntityId) -> Option<EntityId> {
     let key = mix64(root.0.get() ^ LINK);
     NonZeroU64::new(mix64(local.0.get() ^ key)).map(EntityId)
@@ -174,6 +179,7 @@ pub fn linked(root: EntityId, local: EntityId) -> Option<EntityId> {
 /// local IDs gives each entity its ID again in the instance rooted at `root`. `None` for the one ID
 /// that would need 0.
 #[cfg(feature = "dev")]
+#[doc(hidden)]
 pub fn unlinked(root: EntityId, id: EntityId) -> Option<EntityId> {
     let key = mix64(root.0.get() ^ LINK);
     NonZeroU64::new(unmix64(id.0.get()) ^ key).map(EntityId)
@@ -266,6 +272,7 @@ impl World {
 
     /// The ID stream's position. A world seeded with it goes on from there. Before the first draw,
     /// it is the seed.
+    #[doc(hidden)]
     pub fn stream_state(&self) -> u64 {
         self.stream.state()
     }
@@ -326,6 +333,7 @@ pub fn vacated(world: &World) -> usize {
 /// - No more entities are found by ID than are alive.
 /// - As many IDs are kept as there are vacant slots.
 #[cfg(any(test, feature = "testing"))]
+#[doc(hidden)]
 pub fn check_ids(world: &World) {
     assert_eq!(
         world.entity_ids.len(),

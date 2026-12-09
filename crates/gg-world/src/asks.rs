@@ -42,6 +42,7 @@ pub enum Goes {
 
 impl World {
     /// What the latest ticks asked of the run, held empty if they asked nothing.
+    #[doc(hidden)]
     pub fn asks(&mut self) -> &mut Asks {
         if self.resource::<Asks>().is_none() {
             self.insert_resource(Asks::default());
@@ -50,6 +51,7 @@ impl World {
     }
 
     /// Takes what the ticks asked since the last time.
+    #[doc(hidden)]
     pub fn take_asks(&mut self) -> Asks {
         self.resource_mut::<Asks>()
             .map_or_else(Asks::default, std::mem::take)

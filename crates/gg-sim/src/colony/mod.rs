@@ -350,9 +350,11 @@ pub struct Colony {
     picking: Vec<(u64, EntityId, Entity)>,
     placed: Vec<(Entity, DAffine3)>,
     rerouting: Vec<(Entity, bool)>,
+    #[doc(hidden)]
     pub counts: Counts,
     /// The last step's phases, in seconds, for probes: sync, paths, work, walk, search.
     #[cfg(any(test, feature = "testing"))]
+    #[doc(hidden)]
     pub phases: [f64; 5],
 }
 

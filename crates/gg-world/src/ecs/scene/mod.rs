@@ -64,10 +64,12 @@ pub use write::{float, quote};
 ///
 /// A component's value is the first level. Each value inside a struct, variant, option, list or
 /// array is one level deeper.
+#[doc(hidden)]
 pub const MAX_DEPTH: u32 = 64;
 
 /// The most bytes of a scene file's text that a snapshot from a host or server may hold: the most
 /// a run reads of its own (`Context::read_scene_text`).
+#[doc(hidden)]
 pub const MOST_SCENE: usize = 16 << 20;
 
 /// The hints of a component's value, because a component's value has no field's hints.
@@ -105,6 +107,7 @@ pub fn read_scene(path: &Path) -> Result<String> {
 
 /// The text of the scene file at `path` from what reading its bytes gave, failing like
 /// [`read_scene`]. The engine reads a game's package through it.
+#[doc(hidden)]
 pub fn scene_text(path: &Path, read: io::Result<Vec<u8>>) -> Result<String> {
     let error = || {
         let message = format!("can't read the scene from {}", path.display());
@@ -164,6 +167,7 @@ impl World {
     /// saved as `None` or left out.
     ///
     /// Fails like `save_scene`.
+    #[doc(hidden)]
     pub fn save_scene_noting(&self, roots: &[Entity]) -> Result<(String, Vec<Gone>)> {
         let _zone = gg_core::zone!();
         write::save(self, roots, true)
@@ -176,6 +180,7 @@ impl World {
     ///
     /// Fails like `save_scene`.
     #[cfg(feature = "dev")]
+    #[doc(hidden)]
     pub fn save_entities(&self, entities: &[Entity]) -> Result<String> {
         self.save_entities_noting(entities).map(|(text, _)| text)
     }
@@ -185,6 +190,7 @@ impl World {
     ///
     /// Fails like `save_scene`.
     #[cfg(feature = "dev")]
+    #[doc(hidden)]
     pub fn save_entities_noting(&self, entities: &[Entity]) -> Result<(String, Vec<Gone>)> {
         let _zone = gg_core::zone!();
         write::save(self, entities, false)
@@ -211,6 +217,7 @@ impl World {
     /// - The error of linking `root` to the text (`linkable`), so a save that
     ///   couldn't link writes nothing.
     #[cfg(feature = "dev")]
+    #[doc(hidden)]
     pub fn save_prefab(&self, root: Entity) -> Result<String> {
         let _zone = gg_core::zone!();
         self.locate(root)?;
@@ -266,6 +273,7 @@ impl World {
     ///
     /// Fails with `scene.syntax` for text that isn't a scene's RON, and `ecs.bad_id` for a key that
     /// isn't an ID.
+    #[doc(hidden)]
     pub fn scene_ids(text: &str) -> Result<Vec<EntityId>> {
         let _zone = gg_core::zone!();
         read::ids(text)
@@ -325,6 +333,7 @@ impl World {
     /// world that will `commit_scene`.
     ///
     /// Fails like `load_scene`, except for taken IDs, which `commit_scene` checks.
+    #[doc(hidden)]
     pub fn parse_scene(&self, text: &str) -> Result<Parsed> {
         let _zone = gg_core::zone!();
         let entities = read::parse(self, text, false, &mut Expanding::default())?;
@@ -382,6 +391,7 @@ impl World {
     /// `Context::load_scene_file` loads first.
     ///
     /// Fails like `load_scene` into the world without its entities, except for those.
+    #[doc(hidden)]
     pub fn scene_assets(&self, text: &str) -> Result<Vec<Asset<String>>> {
         let _zone = gg_core::zone!();
         read::assets(&self.emptied(), text)
@@ -505,6 +515,7 @@ impl World {
 /// `World::commit_scene`.
 ///
 /// The entities are under the handles of the world that parsed them.
+#[doc(hidden)]
 pub struct Parsed {
     entities: Vec<Loaded>,
 }

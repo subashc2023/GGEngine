@@ -126,11 +126,11 @@ fn a_save_refuses_a_component_naming_a_gone_entity_that_a_prefab_gives() {
     let dead = world.spawn(());
     world.despawn(dead).expect("alive");
     let [given, own] = [(); 2].map(|()| pole.spawn(world, Transform::IDENTITY).expect("spawned"));
-    world.put(given, Tether(dead)).expect("alive");
+    world.insert(given, Tether(dead)).expect("alive");
     let error = world.save_scene(&[given]).expect_err("its prefab's");
     assert_eq!(error.code(), "ecs.no_entity", "{error}");
     let top = of(world, own, 0xb2);
-    world.put(top, Tether(dead)).expect("alive");
+    world.insert(top, Tether(dead)).expect("alive");
     let (text, gone) = world.save_scene_noting(&[own]).expect("saved");
     let top = world.id(top).expect("alive");
     assert!(!text.contains(&top.to_string()), "{text}");

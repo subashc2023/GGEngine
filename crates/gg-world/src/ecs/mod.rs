@@ -24,6 +24,7 @@ mod file;
 mod gone;
 mod hash;
 mod hashed;
+#[doc(hidden)]
 pub mod hasher;
 mod hierarchy;
 mod hooks;
@@ -280,22 +281,26 @@ pub struct Entity {
 impl Entity {
     /// Names no entity in any world, for one dead where it's read. Its slot is the hierarchy's
     /// "none", which no entity takes.
+    #[doc(hidden)]
     pub const DEAD: Self = Self {
         index: u32::MAX,
         generation: NonZeroU32::MIN,
     };
 
     /// Its slot as an index. No other living entity has it.
+    #[doc(hidden)]
     pub fn slot(self) -> usize {
         self.index as usize
     }
 
     /// As a script holds it: slot in the low 32 bits, generation (never 0) in the high 32.
+    #[doc(hidden)]
     pub fn to_bits(self) -> u64 {
         u64::from(self.generation.get()) << 32 | u64::from(self.index)
     }
 
     /// The entity whose [`to_bits`](Self::to_bits) are `bits`; `None` if no entity's are.
+    #[doc(hidden)]
     pub fn from_bits(bits: u64) -> Option<Self> {
         Some(Self {
             index: bits as u32,
@@ -500,6 +505,7 @@ pub(crate) fn next_serial() -> u64 {
 
 /// A slot of the world's entities: its generation, its entity's row and its links.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[doc(hidden)]
 pub struct Meta {
     generation: NonZeroU32,
     /// `None` while the slot is free, vacant or retired. A vacant slot is kept for an entity a
@@ -511,6 +517,7 @@ pub struct Meta {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 /// Where an entity's row is: its table's index in [`World::tables`], and the row in it.
+#[doc(hidden)]
 pub struct Location {
     pub table: u32,
     pub row: u32,
@@ -528,6 +535,7 @@ const TRIM_ROOM: usize = 64 << 20;
 
 impl World {
     /// An empty world like [`World::default`], with IDs drawn from `seed`.
+    #[doc(hidden)]
     pub fn seeded(seed: u64) -> Self {
         let mut components = Components::default();
         components
@@ -561,17 +569,20 @@ impl World {
     }
 
     /// The assets that the world's handles name.
+    #[doc(hidden)]
     pub fn assets(&self) -> &Assets {
         &self.assets
     }
 
     /// [`assets`](Self::assets), as the context's worlds and copies share them.
+    #[doc(hidden)]
     pub fn shared_assets(&self) -> &Arc<Assets> {
         &self.assets
     }
 
     /// Copies from before don't see the change.
     #[cfg(any(test, feature = "testing"))]
+    #[doc(hidden)]
     pub fn assets_mut(&mut self) -> &mut Assets {
         Arc::make_mut(&mut self.assets)
     }
@@ -581,6 +592,7 @@ impl World {
     /// The world may be a replacement that names other assets, a new one that names none, or a
     /// copy from before an asset was added. The context's assets hold all the layers added, and
     /// they only grow.
+    #[doc(hidden)]
     pub fn share_assets(&mut self, assets: &Arc<Assets>) {
         if !Arc::ptr_eq(&self.assets, assets) {
             self.assets.clone_from(assets);
@@ -659,11 +671,13 @@ impl World {
     }
 
     /// Whether a log keeps `id` vacant, for an undo or redo that gives it back.
+    #[doc(hidden)]
     pub fn keeps_id(&self, id: EntityId) -> bool {
         self.kept.contains_key(&id)
     }
 
     /// Whether a log keeps any ID vacant ([`keeps_id`](Self::keeps_id)).
+    #[doc(hidden)]
     pub fn keeps_ids(&self) -> bool {
         !self.kept.is_empty()
     }
@@ -694,6 +708,7 @@ impl World {
     /// It's for what lists entities while changing the world, such as
     /// [`Model::spawn`](crate::Model::spawn) and `run_scripts`. It allocates nothing once the world
     /// has listed as many entities, in as many lists at once.
+    #[doc(hidden)]
     pub fn take_list(&mut self) -> Vec<Entity> {
         let mut list = self.lists.pop().unwrap_or_default();
         list.clear();
@@ -701,6 +716,7 @@ impl World {
     }
 
     /// Keeps `list`'s memory for the next [`take_list`](Self::take_list).
+    #[doc(hidden)]
     pub fn keep_list(&mut self, list: Vec<Entity>) {
         self.lists.push(list);
     }
@@ -736,7 +752,7 @@ impl World {
     }
 
     /// [`insert`](Self::insert) for any component, such as [`Parent`].
-    pub fn put<T: Component>(&mut self, entity: Entity, component: T) -> Result<()> {
+    pub(crate) fn put<T: Component>(&mut self, entity: Entity, component: T) -> Result<()> {
         let at = self.locate(entity)?;
         let id = self.components.register::<T>()?;
         let (row, tick) = (at.row as usize, self.change_tick.now());
@@ -758,7 +774,7 @@ impl World {
     }
 
     /// [`remove`](Self::remove) for any component, such as [`Parent`].
-    pub fn take<T: Component>(&mut self, entity: Entity) -> Result<Option<T>> {
+    pub(crate) fn take<T: Component>(&mut self, entity: Entity) -> Result<Option<T>> {
         let at = self.locate(entity)?;
         let Some(id) = self.components.get(TypeId::of::<T>()) else {
             return Ok(None);
@@ -930,6 +946,7 @@ impl World {
     /// Slots are freed in slot order, after the free ones, like a load of the world's text frees
     /// those it names vacant. So a host and its joiner give the same slots to later spawns, which
     /// code ordering by [`Entity`] needs. A retired slot stays retired.
+    #[doc(hidden)]
     pub fn renew(&mut self) {
         let mut free = vec![false; self.meta.len()];
         for &index in &self.free {
@@ -982,11 +999,13 @@ impl World {
     }
 
     /// The world's tables: one for each set of component types.
+    #[doc(hidden)]
     pub fn tables(&self) -> &[Table] {
         &self.tables
     }
 
     /// `T`'s id, if registered ([`Parent`] is in every world).
+    #[doc(hidden)]
     pub fn component<T: Component>(&self) -> Option<ComponentId> {
         self.components.get(TypeId::of::<T>())
     }
@@ -1002,6 +1021,7 @@ impl World {
 
     /// The serial, and how many times entities' rows have changed. Drawing keeps its sorted order
     /// while both stay. A pass of scripts ends once the world isn't the one it listed.
+    #[doc(hidden)]
     pub fn version(&self) -> (u64, u64) {
         (self.serial, self.version)
     }
@@ -1009,6 +1029,7 @@ impl World {
     /// The change tick, from 1 on. Tables mark changed rows with it (see
     /// `Changed`). Only [`advance`](Self::advance) moves it, so later marks are
     /// past earlier ones.
+    #[doc(hidden)]
     pub fn change_tick(&self) -> u64 {
         self.change_tick.now()
     }
@@ -1018,6 +1039,7 @@ impl World {
     /// It moves on as each tick starts and each frame has drawn the world, so drawing sees what
     /// changed since it last looked. A server's world draws nothing, so it advances as each tick
     /// ends. So each client's state sees what changed since its tick.
+    #[doc(hidden)]
     pub fn advance(&mut self) {
         self.change_tick.advance();
     }
@@ -1028,6 +1050,7 @@ impl World {
     /// table gives back room its rows left (`Table::trim`). So room a mod's
     /// rows left lasts at most twice that, and a world of less room trims nothing, so its tables
     /// allocate nothing as their rows come and go.
+    #[doc(hidden)]
     pub fn begin_tick(&mut self) {
         self.ticks_begun += 1;
         if self.ticks_begun.is_multiple_of(TRIMMED) {
@@ -1057,21 +1080,25 @@ impl World {
     }
 
     /// Component type `id`'s name, as scenes name it.
+    #[doc(hidden)]
     pub fn component_name(&self, id: ComponentId) -> &str {
         self.components.name(id)
     }
 
     /// How many slots, free or not. Every entity's [`slot`](Entity::slot) is below it.
+    #[doc(hidden)]
     pub fn slots(&self) -> usize {
         self.meta.len()
     }
 
     /// `entity`'s table and row, as [`location`](Self::location) gives them.
+    #[doc(hidden)]
     pub fn table_row(&self, entity: Entity) -> Option<(u32, u32)> {
         self.location(entity).map(|at| (at.table, at.row))
     }
 
     /// Where `entity`'s row is; `None` unless it's alive.
+    #[doc(hidden)]
     pub fn location(&self, entity: Entity) -> Option<Location> {
         let meta = self.meta.get(entity.index as usize)?;
         meta.location
@@ -1216,6 +1243,7 @@ impl World {
     /// It keeps the component types, ID stream (so none is drawn twice) and reset count. It has no
     /// tables, like a new world, so it costs the slots, not the components. It has no resources
     /// either: the caller moves them over, because copying would allocate.
+    #[doc(hidden)]
     pub fn emptied(&self) -> World {
         let slots = self.meta.len();
         let mut was_free = vec![false; slots];
@@ -1266,6 +1294,7 @@ impl World {
     ///
     /// It's for a prefab's text to load its template into, and for a scene to parse in (see
     /// [parse_scene](Self::parse_scene)). It costs neither this world's slots nor tables.
+    #[doc(hidden)]
     pub fn scratch(&self) -> World {
         let mut world = World::seeded(0);
         world.components = self.components.clone();

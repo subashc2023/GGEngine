@@ -42,6 +42,7 @@ pub(crate) const OPAQUE_LOAD: usize = 64;
 /// It holds a lockstep joiner's load of its host's world, a client's of its server's first world
 /// and states, and a joiner's of its host's parted world ([`Budget::another_run`]). Past it the
 /// load fails (`snapshot.too_large`), as for any world refused.
+#[doc(hidden)]
 pub const MOST_LOADED: u64 = 4 << 30;
 
 /// What a load may allocate past what it reads, shared by the threads that build the world.
@@ -49,6 +50,7 @@ pub const MOST_LOADED: u64 = 4 << 30;
 /// A charge past the bound fails, and so does every charge after it, so the load's other threads
 /// stop too. The default bounds nothing.
 #[derive(Clone, Debug, Default)]
+#[doc(hidden)]
 pub struct Budget(Option<Arc<Spent>>);
 
 #[derive(Debug)]

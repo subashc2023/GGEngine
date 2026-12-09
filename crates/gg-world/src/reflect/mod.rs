@@ -6,11 +6,13 @@
 //! [`Reflect`], or `#[derive(Clone, Component)]` for components.
 
 #[cfg(any(test, feature = "testing"))]
+#[doc(hidden)]
 pub mod fixtures;
 mod impls;
 mod path;
 #[cfg(test)]
 pub(crate) mod tests;
+#[doc(hidden)]
 pub mod text;
 
 use std::any::{TypeId, type_name};
@@ -215,6 +217,7 @@ pub enum Bound {
 
 impl Bound {
     /// The nearest `f32`.
+    #[doc(hidden)]
     pub fn as_f32(self) -> f32 {
         match self {
             Self::Int(n) => n as f32,
@@ -223,6 +226,7 @@ impl Bound {
     }
 
     /// The bound as an `f64`.
+    #[doc(hidden)]
     pub fn as_f64(self) -> f64 {
         match self {
             Self::Int(n) => n as f64,
@@ -575,6 +579,7 @@ impl Types {
     /// Each is opaque until [`info_mut`](Self::info_mut) gives it its shape. [`find`](Self::find)
     /// finds the shape's [`Type::Named`]s among them. Values are read, drawn and written by these
     /// types, though no Rust type is any of them. A repeated name is skipped.
+    #[doc(hidden)]
     pub fn described(names: impl IntoIterator<Item = (Ident, Cow<'static, str>)>) -> Self {
         /// Stands in for each one's Rust type, because none of them has one.
         struct Described;
@@ -601,6 +606,7 @@ impl Types {
 
     #[cfg(feature = "dev")]
     /// To describe a type of [`described`](Self::described)'s.
+    #[doc(hidden)]
     pub fn info_mut(&mut self, index: TypeIndex) -> &mut TypeInfo {
         &mut self.entries[index.0 as usize].info
     }
@@ -995,6 +1001,7 @@ pub fn pick<'v, const N: usize>(
 #[cfg(any(test, feature = "testing"))]
 thread_local! {
     /// The names [`pick_into`] compared, for tests of what a build costs.
+    #[doc(hidden)]
     pub static PICKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
@@ -1116,6 +1123,7 @@ pub(crate) fn located(error: &Error) -> (String, String) {
 }
 
 /// Path `inner` from where `outer` leads: `rect` and `[1].y`, or `translation` and `x`.
+#[doc(hidden)]
 pub fn join(outer: &str, inner: &str) -> String {
     if outer.is_empty() {
         inner.to_owned()
@@ -1127,6 +1135,7 @@ pub fn join(outer: &str, inner: &str) -> String {
 }
 
 /// The error that `value` isn't the kind `expected`, named as [`Value`]'s variants are.
+#[doc(hidden)]
 pub fn wrong_kind(expected: &str, value: &Value) -> Error {
     Error::new(
         codes::REFLECT_WRONG_KIND,
@@ -1135,6 +1144,7 @@ pub fn wrong_kind(expected: &str, value: &Value) -> Error {
 }
 
 /// The name of `value`'s variant, for errors: `F32`, `Struct` and the like.
+#[doc(hidden)]
 pub fn kind(value: &Value) -> &'static str {
     match value {
         Value::Bool(_) => "Bool",
@@ -1165,6 +1175,7 @@ pub fn kind(value: &Value) -> &'static str {
 ///
 /// A script gives names, and declares types' and fields', which could be as long as its VM's
 /// memory. An error a script gets keeps its message outside that memory until the VM collects it.
+#[doc(hidden)]
 pub const NAME_SHOWN: usize = 64;
 
 /// The most bytes of names a list in an error shows, past which it counts the rest.
@@ -1178,6 +1189,7 @@ pub(crate) const LIST_SHOWN: usize = 2048;
 
 /// The first [`NAME_SHOWN`] bytes of `name`, cut at a character's start, as an error shows a name
 /// it's given.
+#[doc(hidden)]
 pub fn shown(name: &str) -> &str {
     &name[..name.floor_char_boundary(NAME_SHOWN)]
 }
@@ -1187,6 +1199,7 @@ pub fn shown(name: &str) -> &str {
 /// It shows each name by its first [`NAME_SHOWN`] bytes, and the names that fit in `LIST_SHOWN`
 /// bytes, then how many more there are: `` `a`, `b` and 7 more ``. So a list stays short however
 /// many names scripts declared, and however long, and its work past them is a count.
+#[doc(hidden)]
 pub fn list<T: fmt::Display>(names: impl IntoIterator<Item = T>) -> String {
     listed(names, LIST_SHOWN)
 }
@@ -1195,6 +1208,7 @@ pub fn list<T: fmt::Display>(names: impl IntoIterator<Item = T>) -> String {
 ///
 /// It's for the tool API's errors: an agent picks a name from the list.
 #[cfg(feature = "dev")]
+#[doc(hidden)]
 pub fn list_every<T: fmt::Display>(names: impl IntoIterator<Item = T>) -> String {
     listed(names, usize::MAX)
 }
@@ -1429,6 +1443,7 @@ fn no_number(types: &Types, ty: &Type, meta: &Meta) -> Error {
 
 /// A vector's component names, in order. Paths, dumps, differences and scenes' errors name a
 /// vector's components this way, and scenes' errors name a quaternion's too.
+#[doc(hidden)]
 pub const COMPONENTS: [&str; 4] = ["x", "y", "z", "w"];
 
 /// What a value of `ty` is, as a phrase, such as `an f32` or `a struct, Transform`.

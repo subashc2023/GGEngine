@@ -147,6 +147,7 @@ impl Cell {
     /// The cell `point` is in: each axis's `floor(point / size)`.
     ///
     /// It's computed in `f64` like positions, and clamped to `i32`. A NaN lands at 0.
+    #[doc(hidden)]
     pub fn at(point: DVec3, size: f32) -> Self {
         let size = f64::from(size);
         let axis = |x: f64| (x / size).floor() as i32;
@@ -157,6 +158,7 @@ impl Cell {
     ///
     /// The name is three integers with `_` between, written as Rust writes them, so each cell has
     /// one name.
+    #[doc(hidden)]
     pub fn of_file(name: &str) -> Option<Self> {
         let stem = name.strip_suffix(".ron")?;
         let mut axes = stem.split('_').map(|axis| {
@@ -195,6 +197,7 @@ impl Cell {
 /// Saved, so snapshots, joiners and server clients have it. A world without [`Cells`] holds
 /// nothing, so its hash reads none.
 #[derive(Clone, Debug, Default, PartialEq)]
+#[doc(hidden)]
 pub struct CellState {
     pub cells_in: BTreeSet<Cell>,
     pub coming: BTreeSet<Cell>,
@@ -462,6 +465,7 @@ impl WorldCells for World {
 
 /// The engine's own part of cells in [`World`]: planning the cells' step, bringing cells in and
 /// out, and what their files hold.
+#[doc(hidden)]
 pub trait WorldCellsInternal {
     /// Cells in, and cells out that keep something, for the tool API's `status`. `None` if no cell
     /// ever came in.

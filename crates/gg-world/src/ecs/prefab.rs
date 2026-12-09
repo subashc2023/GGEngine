@@ -121,6 +121,7 @@ impl Claims {
 ///   which scenes don't save.
 #[cfg(feature = "dev")]
 #[derive(Clone, Debug, PartialEq)]
+#[doc(hidden)]
 pub struct Overrides {
     pub root: EntityId,
     pub prefab: Prefab,
@@ -247,6 +248,7 @@ impl World {
     /// That is the root of its model or of its outermost instance, in turn, or `entity` itself if
     /// it has neither. An instance whose template doesn't load gives none.
     #[cfg(feature = "dev")]
+    #[doc(hidden)]
     pub fn owner(&self, entity: Entity) -> Entity {
         let mut at = self.node_root(entity);
         let mut expanding = Expanding::default();
@@ -361,6 +363,7 @@ impl World {
     ///
     /// Fails like `claimer`, as for a prefab whose text no longer loads.
     #[cfg(feature = "dev")]
+    #[doc(hidden)]
     pub fn overrides(&self, entity: Entity) -> Result<Option<Overrides>> {
         let mut expanding = Expanding::default();
         let (root, instance, part) = match self.claimer(entity, &mut expanding)? {
@@ -612,6 +615,7 @@ impl World {
     /// Fails like `Expanding::template` for the prefab as it was or as `text` holds it. An
     /// example is `scene.prefab_cycle` for a text that links the prefab itself.
     #[cfg(feature = "dev")]
+    #[doc(hidden)]
     pub fn refits(&self, prefab: Prefab, text: &Arc<str>) -> Result<Refits> {
         let _zone = gg_core::zone!();
         let mut roots: Vec<Entity> = self
@@ -658,6 +662,7 @@ impl World {
     ///
     /// If `refits` is another world's.
     #[cfg(feature = "dev")]
+    #[doc(hidden)]
     pub fn refit_prefab(&mut self, refits: Refits) {
         let _zone = gg_core::zone!();
         assert_eq!(

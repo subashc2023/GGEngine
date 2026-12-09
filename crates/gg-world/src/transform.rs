@@ -120,6 +120,7 @@ impl Transform {
 
     /// [`matrix`](Self::matrix) in `f32`, with its translation relative to `origin`, as frames
     /// draw.
+    #[doc(hidden)]
     pub fn matrix_from(&self, origin: DVec3) -> Mat4 {
         let translation = (self.translation - origin).as_vec3();
         Mat4::from_scale_rotation_translation(self.scale, self.rotation, translation)

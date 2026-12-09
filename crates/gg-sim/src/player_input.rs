@@ -45,6 +45,7 @@ use crate::{World, WorldSleep};
 /// It's a command, so its fields are its wire format and a recording's text. `player` is 0
 /// outside a session.
 #[derive(Clone, Debug, PartialEq, Reflect)]
+#[doc(hidden)]
 pub enum PlayerInput {
     /// Pressed a button, or a text field by Enter.
     Pressed {
@@ -174,6 +175,7 @@ pub struct TickInput(Vec<PlayerInput>);
 /// An action is here from its first change. `pressed` and `released` say what this tick's input
 /// did to it, and are false between ticks.
 #[derive(Clone, Debug, Default, PartialEq, Reflect)]
+#[doc(hidden)]
 pub struct Acting {
     acted: Vec<Acted>,
 }
@@ -324,6 +326,7 @@ impl WorldInput for World {
 
 /// The engine's own part of players' input in [`World`]: a tick's input coming and going, and
 /// actions read by name, as scripts and the layer stack read them.
+#[doc(hidden)]
 pub trait WorldInputInternal {
     /// Takes `inputs` as the tick's input, after any it holds, and empties `inputs`.
     ///

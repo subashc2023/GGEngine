@@ -172,6 +172,7 @@ pub fn at(x: f32) -> Transform {
 
 /// A component that takes 512 KiB in place.
 #[derive(Clone, crate::Component)]
+#[doc(hidden)]
 pub struct Huge {
     data: [u64; 1 << 16],
 }

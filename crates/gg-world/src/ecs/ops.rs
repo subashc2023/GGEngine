@@ -156,6 +156,7 @@ impl Operation {
     /// The entity it changes or creates, for a duplicate the copy.
     ///
     /// `None` for a create or duplicate without IDs, until applied.
+    #[doc(hidden)]
     pub fn entity(&self) -> Option<EntityId> {
         match self {
             Self::Create { entity, .. } => *entity,
@@ -366,6 +367,7 @@ impl World {
     ///
     /// A create without an ID gets the one it drew. A refused operation changes nothing
     /// ([`Operation`]).
+    #[doc(hidden)]
     pub fn apply(&mut self, operation: &mut Operation) -> Result<Inverse> {
         let _zone = gg_core::zone!();
         // A prefab's entities may come with exclusive fields true.
@@ -579,6 +581,7 @@ impl World {
     ///   `ecs.id_taken` for an ID a living entity has since (a scene load, say).
     /// - Resetting another entity's exclusive field: `ecs.no_entity` for the entity gone since;
     ///   `reflect.missing_component` for the component removed since.
+    #[doc(hidden)]
     pub fn undo(&mut self, inverse: &mut Inverse) -> Result<()> {
         let _zone = gg_core::zone!();
         self.check_world(inverse)?;
@@ -596,6 +599,7 @@ impl World {
     /// back since. It restores exactly what was there, even what a set refuses (a rotation no
     /// longer a unit). It is refused only where the world has changed since. A
     /// settled set inverse sets its field back, checked, like `undo`.
+    #[doc(hidden)]
     pub fn roll_back(&mut self, inverse: &mut Inverse) -> Result<()> {
         let _zone = gg_core::zone!();
         self.check_world(inverse)?;
@@ -907,6 +911,7 @@ impl World {
     ///
     /// If it is this world's, the slots it keeps are freed and their IDs let go, so its entities
     /// are gone for good.
+    #[doc(hidden)]
     pub fn release(&mut self, inverse: Inverse) {
         self.let_go_of(inverse.world, inverse.undo);
     }
@@ -1294,6 +1299,7 @@ impl World {
     ///
     /// Fails, changing nothing, like a create: `ecs.no_entity` for a dead parent,
     /// `ecs.model_node` for a model's node parent.
+    #[doc(hidden)]
     pub fn spawn_named(
         &mut self,
         parent: Option<Entity>,
@@ -1323,6 +1329,7 @@ impl World {
     ///
     /// Fails, changing nothing, with `ecs.no_entity` for a dead `entity`, like an add, and like
     /// [`unlinked_type`](Self::unlinked_type) for its type.
+    #[doc(hidden)]
     pub fn add_named(&mut self, entity: Entity, component: &str, value: &Value) -> Result<()> {
         let at = self.locate(entity)?;
         let id = self.unlinked_type(component)?;
@@ -1342,6 +1349,7 @@ impl World {
     ///
     /// Fails, changing nothing, with `ecs.no_entity` for a dead `entity`, like a remove (such as
     /// `reflect.missing_component`), and like [`unlinked_type`](Self::unlinked_type) for its type.
+    #[doc(hidden)]
     pub fn remove_named(&mut self, entity: Entity, component: &str) -> Result<()> {
         let at = self.locate(entity)?;
         let id = self.unlinked_type(component)?;
@@ -1358,6 +1366,7 @@ impl World {
     /// ([`Component::read_only`](super::Component::read_only)).
     ///
     /// Fails with `reflect.unknown_type` for an unknown type and `reflect.read_only` for those.
+    #[doc(hidden)]
     pub fn unlinked_type(&self, name: &str) -> Result<ComponentId> {
         let id = self.writable_type(name)?;
         if Some(id) == self.component::<PrefabRoot>() {

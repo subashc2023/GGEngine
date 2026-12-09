@@ -85,6 +85,7 @@ impl SheetCells {
 
     /// The part of the sheet cell `cell` shows, inside its gutters, in texture coordinates. Past
     /// the sheet's last cell, its last.
+    #[doc(hidden)]
     pub fn rect(&self, cell: u32) -> [Vec2; 2] {
         let [columns, rows] = self.grid();
         let cell = cell.min(columns * rows - 1);
@@ -104,6 +105,7 @@ impl SheetCells {
     /// piece behind leaves it out as its sprite's own edge: a line of the clear color between
     /// rows, as a view zoomed out shows. Cropped, pieces meet at their sprites' edges, which
     /// rasterization shares out exactly.
+    #[doc(hidden)]
     pub fn floor(&self, cell: u32) -> [Vec2; 2] {
         let [least, most] = self.rect(cell);
         let [across, down] = self.tiles.map(|tiles| tiles.max(f32::EPSILON));
@@ -120,6 +122,7 @@ impl SheetCells {
 
     /// The matrix that takes a sprite's unit square to its cell's place round its origin, in
     /// tiles: so the models' origin lands on the origin.
+    #[doc(hidden)]
     pub fn standing(&self) -> Mat4 {
         let [across, down] = self.tiles;
         let middle = Vec3::new(-self.pivot[0] * across, -self.pivot[1] * down, 0.0);
@@ -136,6 +139,7 @@ impl SheetCells {
     /// A description a package holds, as [`cooked`](Self::cooked) wrote it.
     ///
     /// Fails with `asset.bad_sheet` for bytes that aren't one.
+    #[doc(hidden)]
     pub fn from_cooked(name: &str, bytes: &[u8]) -> Result<Self> {
         let text = std::str::from_utf8(bytes).map_err(|error| {
             Error::new(

@@ -21,11 +21,13 @@ pub struct Model(u32);
 
 impl Model {
     /// The model that's `index`th among its context's.
+    #[doc(hidden)]
     pub fn new(index: usize) -> Self {
         Self(u32::try_from(index).expect("fewer than 2^32 models"))
     }
 
     /// Its index among its context's models.
+    #[doc(hidden)]
     pub fn index(self) -> usize {
         self.0 as usize
     }

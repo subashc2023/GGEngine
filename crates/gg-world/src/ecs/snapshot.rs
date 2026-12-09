@@ -169,6 +169,7 @@ impl World {
     ///   kept by ticks (drawing's copies) refreshes. The hash's terms are the values' already, so
     ///   the next hash computes only what changes after: `snapshot`'s kept hash is brought up to
     ///   date first, and the marks are taken as hashed.
+    #[doc(hidden)]
     pub fn rewind(&mut self, snapshot: &World) {
         let (serial, version) = (self.serial, self.version.max(snapshot.version));
         snapshot.hash();

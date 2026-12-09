@@ -66,6 +66,7 @@ fn warm_up() {
 ///
 /// On a pool thread, `b` is offered to the other threads while this one runs `a`. If none took
 /// `b`, it runs here after `a`. On any other thread, `a` then `b` run on it, in that order.
+#[doc(hidden)]
 pub fn join<A, B, RA, RB>(a: A, b: B) -> (RA, RB)
 where
     A: FnOnce() -> RA + Send,

@@ -338,6 +338,7 @@ impl TileWorld {
     }
 
     /// [`set`](Self::set), the tiles made by `maker`.
+    #[doc(hidden)]
     pub fn set_made(&mut self, maker: Option<&Maker>, at: [i64; 2], symbol: char) -> bool {
         let Some((key, place)) = chunk_of(at) else {
             return false;

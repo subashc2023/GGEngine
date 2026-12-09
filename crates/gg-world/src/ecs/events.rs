@@ -24,6 +24,7 @@ use crate::reflect::{Ident, Reflect, Value};
 /// An event sent with a delay waits in `waiting`, with the turns left until it's received. The
 /// turn it's due puts it after that tick's other events, in the order the waiting ones were sent.
 #[derive(Clone, Default)]
+#[doc(hidden)]
 pub struct Events {
     sending: Vec<Sent>,
     received: Vec<Sent>,
@@ -35,6 +36,7 @@ pub struct Events {
 
 /// Bytes an event measures beside its name's text and its values: where it's sent, and its place
 /// in its list.
+#[doc(hidden)]
 pub const SENT_BYTES: u64 = 96;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -110,12 +112,14 @@ impl World {
     }
 
     /// Sends `entity` the event `name` with `event`, a struct's value. Fails like [`Self::send`].
+    #[doc(hidden)]
     pub fn send_value(&mut self, entity: Entity, name: &str, event: Value) -> Result<()> {
         self.send_value_after(entity, name, event, 0.0)
     }
 
     /// Like [`send_value`](Self::send_value), received `after` seconds from now, rounded like
     /// [`send_after`](Self::send_after) rounds it.
+    #[doc(hidden)]
     pub fn send_value_after(
         &mut self,
         entity: Entity,
@@ -147,12 +151,14 @@ impl World {
     /// name and values. None past the last.
     ///
     /// Events sent in this tick don't change them, so a pass reads them by place.
+    #[doc(hidden)]
     pub fn received_event(&self, at: usize) -> Option<(Entity, &str, &Value)> {
         let sent = self.resource::<Events>()?.received.get(at)?;
         Some((sent.to, &sent.name, &sent.event))
     }
 
     /// How many events scripts receive in this tick ([`received_event`](Self::received_event)).
+    #[doc(hidden)]
     pub fn received_events(&self) -> usize {
         self.resource::<Events>()
             .map_or(0, |events| events.received.len())
@@ -160,6 +166,7 @@ impl World {
 
     /// Turns the events sent since the last tick began into the ones scripts receive, as a tick
     /// begins. Allocates nothing once the world has held as many.
+    #[doc(hidden)]
     pub fn turn_events(&mut self) {
         if let Some(events) = self.resource_mut::<Events>() {
             let received: u64 = events.received.iter().map(|sent| sent.bytes).sum();
@@ -300,6 +307,7 @@ impl Saved for Events {
 }
 
 /// Field `name` of `value`, a struct's.
+#[doc(hidden)]
 pub fn field<'v>(value: &'v Value, name: &str) -> Option<&'v Value> {
     let Value::Struct(fields) = value else {
         return None;

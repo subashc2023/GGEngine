@@ -148,6 +148,7 @@ impl SandCells {
     }
 
     /// Its text: the size and runs of materials.
+    #[doc(hidden)]
     pub fn text(&self) -> String {
         let mut text = String::new();
         if self.cells.is_empty() {
@@ -230,6 +231,7 @@ impl SandCells {
     /// What cells read from `text` would measure in the world, as [`Reflect::digest`] counts
     /// them, read from the size the text starts with. So a script's short text counts the grid it
     /// makes before it's made. Text that isn't cells counts as none, since it makes none.
+    #[doc(hidden)]
     pub fn text_bytes(text: &[u8]) -> u64 {
         // The size is what comes before the first `:`, as `from_text` splits the text.
         let size = text.iter().position(|&byte| byte == b':').and_then(|end| {

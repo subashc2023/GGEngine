@@ -97,6 +97,7 @@ impl DataValue {
 
 impl Data {
     /// Freezes `kinds`, digesting it.
+    #[doc(hidden)]
     pub fn freeze(kinds: BTreeMap<String, BTreeMap<String, Prototype>>) -> Self {
         let mut bytes = Vec::new();
         for (kind, prototypes) in &kinds {

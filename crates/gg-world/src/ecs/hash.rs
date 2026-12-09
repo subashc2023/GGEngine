@@ -165,6 +165,7 @@ impl Held {
 
 impl Digest<'_> {
     /// Takes in `word`, or counts its 8 bytes while measuring.
+    #[doc(hidden)]
     pub fn word(&mut self, word: u64) {
         match &mut self.measured {
             Some(bytes) => *bytes = bytes.saturating_add(8),
@@ -174,12 +175,14 @@ impl Digest<'_> {
 
     /// Whether it [`measure`]s in place of hashing. A value whose digest reads many words, such as
     /// sand's cells, may then [`count`](Self::count) them at once.
+    #[doc(hidden)]
     pub fn measuring(&self) -> bool {
         self.measured.is_some()
     }
 
     /// Counts `bytes` toward the value's [`measure`] without writing them; nothing while it hashes.
     /// A value whose digest is a sum, such as a belt's items, counts what the sum stands for.
+    #[doc(hidden)]
     pub fn count(&mut self, bytes: u64) {
         if let Some(measured) = &mut self.measured {
             *measured = measured.saturating_add(bytes);
@@ -308,12 +311,14 @@ pub(super) fn type_key(name: &str) -> u64 {
 
 /// The digest of a cell's kept scene text; platform-independent. The hash reads the digest in the
 /// text's place (see [`WorldHash::layout`]).
+#[doc(hidden)]
 pub fn text_digest(text: &str) -> u64 {
     bytes_digest(text.as_bytes())
 }
 
 /// The digest of `bytes`, like [`text_digest`]. A session's hello carries the executable's or
 /// package's digest, so peers of other builds don't join.
+#[doc(hidden)]
 pub fn bytes_digest(bytes: &[u8]) -> u64 {
     absorb_bytes(TEXT, bytes)
 }
@@ -418,6 +423,7 @@ pub(super) fn term(
 /// - It mixes nothing and reads no string's bytes, so a string costs its length alone.
 /// - An entity or an asset counts a word, never its ID or name.
 /// - A value whose digest sums what it holds counts that too ([`Digest::count`]).
+#[doc(hidden)]
 pub fn measure(world: &World, value: &dyn Reflect) -> u64 {
     let mut to = Digest {
         state: 0,
@@ -608,6 +614,7 @@ impl World {
     ///
     /// `None` sees everything. A view computes every term afresh, keeping none
     /// ([`hash_afresh`](Self::hash_afresh)).
+    #[doc(hidden)]
     pub fn hash_seen(&self, seen: Option<&Seen>) -> WorldHash {
         match seen {
             Some(seen) => self.hash_afresh(Some(seen)),
@@ -617,6 +624,7 @@ impl World {
 
     /// The hash of what `seen` sees, every term computed afresh and none kept. With `None`, it's
     /// what [`hash`](Self::hash) gives. Doesn't allocate.
+    #[doc(hidden)]
     pub fn hash_afresh(&self, seen: Option<&Seen>) -> WorldHash {
         let _zone = gg_core::zone!();
         let hidden = seen.map_or(&[][..], |seen| &seen.hidden[..]);

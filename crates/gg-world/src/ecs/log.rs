@@ -278,6 +278,7 @@ impl Log {
     /// nothing, because its roll back would take back what came between.
     ///
     /// Fails like [`apply_all`](Self::apply_all).
+    #[doc(hidden)]
     pub fn append(&mut self, world: &mut World, operations: Vec<Operation>) -> Result<()> {
         let Some(last) = self.done.last() else {
             return self.apply_all(world, operations);
@@ -522,6 +523,7 @@ impl Log {
     /// copy taken then. Never use it in the world itself, because it and the log would each give
     /// back what they keep.
     #[cfg(any(feature = "dev", test))]
+    #[doc(hidden)]
     pub fn copied(&self) -> Log {
         let copied = |entries: &[Entry]| -> Vec<Entry> {
             let entry = |entry: &Entry| Entry {
@@ -548,6 +550,7 @@ impl Log {
     /// Rebinds entries of the world with serial `from` to `to`, its
     /// [copy](Self::copied). Another world's entries stay its own, refused in both.
     #[cfg(any(feature = "dev", test))]
+    #[doc(hidden)]
     pub fn rebind(&mut self, from: u64, to: u64) {
         for entry in self.done.iter_mut().chain(&mut self.undone) {
             for inverse in &mut entry.inverses {

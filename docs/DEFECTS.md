@@ -147,6 +147,12 @@ Deferred. [AGENTS.md](../AGENTS.md) says how to keep this file, under Workflow.
 |---|---|---|
 | Editing a list of `#[reflect(opaque)]` state can silently give one element's state to another (`kept_from`). The state is kept by the list's ends when its length changes, and by place otherwise. So swaps trade state, and `[a, b, c]` to `[a, c2]` gives b's state to c2 | Callers that edit by element pass its index | Tools reorder or edit lists of opaque state |
 
+## The world
+
+| Defect | Fix | Worth it when |
+|---|---|---|
+| A game can call what only the engine should of `World`, hidden from its docs but public since gg-world became a crate: `advance`, `begin_tick`, `turn_events`, `drop_deferred`, `renew`, `release`, `share_assets`, `mods_loaded`, `forget_types`, `take_asks` and `take_asked_scene`. Each breaks what ticks, logs, events or asks rely on. In development builds, so can `assets_mut`, `Horde2D::most_drops` and `Physics3D::forget_surfaces` | Take a token only gg-engine can make, or move them to a trait games can't import, as `WorldInputInternal` is | A game or an agent writing one calls one of them |
+
 ## Snapshots
 
 | Defect | Fix | Worth it when |
