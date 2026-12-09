@@ -67,9 +67,10 @@
 //!   that fill them; a [`Haul`] has its worker carry items from one [`Stock`] to another; and rooms
 //!   are flooded up to doors ([`World::room_at`](crate::WorldColony::room_at)). A tile world draws
 //!   a roof over each room ([`RoomRoof`]) and doors open as walkers pass ([`OpenDoor`]).
-//! - Fields on tiles: temperature and gas on a tile world's tiles ([`TileFields`]), flowing by the
-//!   [`Matter`] its characters are made of, venting outdoors, warmed and filled by
-//!   [`FieldSource`]s, in chunks that sleep once settled ([`step_fields`]).
+//! - Fields on tiles: temperature, gas, liquid and fire on a tile world's tiles ([`TileFields`]),
+//!   flowing and burning by the [`Matter`] its characters are made of, liquid down its levels,
+//!   venting outdoors, traded with [`FieldSource`]s and machines, in chunks that sleep once settled
+//!   ([`step_fields`]).
 //!
 //! Development builds (`dev`) add:
 //!
@@ -371,8 +372,8 @@ pub use egui;
 pub use environment::Environment;
 pub use event::{Event, Key, MouseButton, Pad, PadButton, Scroll, Stick, Trigger};
 pub use fields::{
-    FieldCells, FieldChunk, FieldKind, FieldRule, FieldSource, Fields, Matter, TileFields,
-    WorldFields, fields_at, step_fields,
+    FieldCells, FieldChunk, FieldKind, FieldRule, FieldSource, FieldTrade, Fields, FireRule,
+    Matter, TileFields, WorldFields, fields_at, step_fields,
 };
 pub use fog_of_war::{EXPLORED, FogOfWar, HideInFog, Sight};
 pub use font::{Align, Text, TextEffects, TextStyle};

@@ -1058,7 +1058,8 @@ pub trait WorldColony: Sealed {
     ///
     /// A door is open while one passes. Open isn't the world's state: it follows from the walkers,
     /// so every peer, replay and restored world finds it alike. Paths walk doors open or shut, and
-    /// [`TileFields`](crate::TileFields) pass heat and gas through an open one as open ground does.
+    /// [`TileFields`](crate::TileFields) pass heat, gas and liquid through an open one as open ground
+    /// does.
     fn doors_passed(&self, grid: Entity, out: &mut Vec<[i64; 2]>);
 }
 

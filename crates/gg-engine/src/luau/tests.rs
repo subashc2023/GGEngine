@@ -3051,6 +3051,7 @@ fn a_script_reads_rooms() {
 const WARM: &str = r#"
 local Warm = gg.declare("Warm", {
     put = false, warm = 0, mean = 0, tiles = 0, gas = -1, outdoors = false, refused = false,
+    wet = 0, fire = -1, unlit = false,
 })
 
 function Warm.tick(entity, dt)
@@ -3062,13 +3063,17 @@ function Warm.tick(entity, dt)
     entity[Warm.gas] = gg.field_at("gas", at)
     entity[Warm.outdoors] = gg.room_field("gas", gg.tile_middle(5, 5)) == nil
     entity[Warm.refused] = not pcall(gg.field_at, "heat", at)
+    gg.add_field("liquid", gg.tile_middle(2, 2), 0.5)
+    entity[Warm.wet] = gg.room_field("liquid", at)
+    entity[Warm.fire] = gg.field_at("fire", at)
+    entity[Warm.unlit] = not pcall(gg.add_field, "fire", at, 1)
 end
 
 return Warm
 "#;
 
-/// A script warms a tile of a room and reads it, the room's mean, and the gas, and is refused a
-/// field the fields haven't.
+/// A script warms a tile of a room and reads it, the room's mean, and the gas, pours liquid and
+/// reads the room's, reads a fire, and is refused a field the fields haven't and fire's adding.
 #[test]
 fn a_script_reads_and_adds_to_fields() {
     use crate::{PathGrid, Tile, TileFields, TileGen, TileWorld, Transform};
@@ -3103,6 +3108,13 @@ fn a_script_reads_and_adds_to_fields() {
     assert_eq!(field("gas"), Some(Value::F64(0.0)));
     assert_eq!(field("outdoors"), Some(Value::Bool(true)));
     assert_eq!(field("refused"), Some(Value::Bool(true)));
+    assert_eq!(
+        field("wet"),
+        Some(Value::F64(0.125)),
+        "half a level over 4 tiles"
+    );
+    assert_eq!(field("fire"), Some(Value::F64(0.0)));
+    assert_eq!(field("unlit"), Some(Value::Bool(true)));
 }
 
 /// Starts its entity's tweens at its first tick, and counts the tweens refused.

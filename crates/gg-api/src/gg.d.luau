@@ -221,12 +221,12 @@ declare gg: {
     fits: (at: vector, columns: number, rows: number) -> boolean,
     --- The room of the tile at `at`, on the map or tile world `gg.tile` reads, as its path grid floods it: its name, alike for each of its tiles, and how many tiles it holds. Nils for a wall, a door, outdoors, or no path grid.
     room_at: (at: vector) -> (string?, number?),
-    --- Field `name`, "temperature" in degrees or "gas", at the tile at `at` on the tile world with fields of the lowest entity ID; nil where none has fields.
-    field_at: (name: "temperature" | "gas", at: vector) -> number?,
-    --- Adds `amount` to field `name` at the tile at `at`, on the tile world `gg.field_at` reads: heat that warms open ground by `amount` degrees, or gas. Returns whether it changed.
-    add_field: (name: "temperature" | "gas", at: vector, amount: number) -> boolean,
+    --- Field `name` at the tile at `at` on the tile world with fields of the lowest entity ID: "temperature" in degrees, "gas", "liquid" in levels deep, or "fire", the fuel a burning tile has left, 0 where none burns. Nil where none has fields.
+    field_at: (name: "temperature" | "gas" | "liquid" | "fire", at: vector) -> number?,
+    --- Adds `amount` to field `name` at the tile at `at`, on the tile world `gg.field_at` reads: heat that warms open ground by `amount` degrees, gas, or liquid `amount` levels deep. Fire is lit by heat. Returns whether it changed.
+    add_field: (name: "temperature" | "gas" | "liquid", at: vector, amount: number) -> boolean,
     --- The mean of field `name` over the room of the tile at `at`, on the tile world `gg.field_at` reads, and how many tiles it holds. Nils for a wall, a door, outdoors, or no path grid.
-    room_field: (name: "temperature" | "gas", at: vector) -> (number?, number?),
+    room_field: (name: "temperature" | "gas" | "liquid" | "fire", at: vector) -> (number?, number?),
     --- The name of the material at `at` on the sand grid whose cells reach it, of the lowest entity ID; nil off every grid.
     sand: (at: vector) -> string?,
     --- Puts `material` in each cell of every sand grid within `radius` of `at`, only over `over` if given, and returns how many changed.

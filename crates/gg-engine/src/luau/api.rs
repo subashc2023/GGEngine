@@ -554,20 +554,22 @@ pub(super) fn room_at(lua: &Lua, at: Vector) -> mlua::Result<(Option<String>, Op
 fn field_named(call: &str, name: &str) -> mlua::Result<crate::FieldKind> {
     crate::FieldKind::named(name).ok_or_else(|| {
         let name = shown(name.as_bytes());
-        let message = format!("`{call}`'s field is \"temperature\" or \"gas\", not {name:?}");
+        let message = format!(
+            "`{call}`'s field is \"temperature\", \"gas\", \"liquid\" or \"fire\", not {name:?}"
+        );
         fail(codes::SCRIPT_BAD_ARGUMENT, message)
     })
 }
 
-/// `gg.field_at(name, at)`: field `name`, `"temperature"` or `"gas"`, at the tile holding `at`'s x
-/// and y, on the tile world with fields of lowest entity ID
-/// ([`World::tile_field`](crate::WorldFields::tile_field)): degrees, or gas. Nil where no tile
-/// world has fields.
+/// `gg.field_at(name, at)`: field `name`, `"temperature"`, `"gas"`, `"liquid"` or `"fire"`, at the
+/// tile holding `at`'s x and y, on the tile world with fields of lowest entity ID
+/// ([`World::tile_field`](crate::WorldFields::tile_field)): degrees, gas, levels deep, or the fuel
+/// a fire has left. Nil where no tile world has fields.
 ///
 /// Fails with `script.bad_argument` for another name.
 ///
-/// It pays first for each tile world it looks among ([`tiles_placed`]), then for a temperature's
-/// legend and matter it reads and its generator's digest
+/// It pays first for each tile world it looks among ([`tiles_placed`]), then for the legend and
+/// matter a temperature or fire reads and its generator's digest
 /// ([`fields_looked`](crate::fields::fields_looked)).
 pub(super) fn field_at(lua: &Lua, (name, at): (String, Vector)) -> mlua::Result<Option<f64>> {
     let field = field_named("gg.field_at", &name)?;
@@ -583,7 +585,7 @@ pub(super) fn field_at(lua: &Lua, (name, at): (String, Vector)) -> mlua::Result<
         let Some((grid, tile)) = crate::fields_at(&world, at) else {
             return Ok(None);
         };
-        if field == crate::FieldKind::Temperature {
+        if field.reads_matter() {
             let (entries, digested) = crate::fields::fields_looked(&world, grid, 1);
             let read = hooks::looked_up(entries).saturating_add(hooks::digested(digested));
             super::charge(lua, read)?;
@@ -595,15 +597,21 @@ pub(super) fn field_at(lua: &Lua, (name, at): (String, Vector)) -> mlua::Result<
 /// `gg.add_field(name, at, amount)`: adds `amount` to field `name` at the tile holding `at`'s x and
 /// y, on the tile world `gg.field_at` reads
 /// ([`World::add_tile_field`](crate::WorldFields::add_tile_field)): heat that warms open ground
-/// by `amount` degrees, or gas. Returns whether it changed the field.
+/// by `amount` degrees, gas, or liquid `amount` levels deep. Returns whether it changed the field.
 ///
-/// Fails with `script.bad_argument` for another name. It pays first for each tile world it looks
-/// among, as it counts the bytes a chunk adds and as it adds ([`tiles_placed`]).
+/// Fails with `script.bad_argument` for another name, and for `"fire"`, which heat lights. It pays
+/// first for each tile world it looks among, as it counts the bytes a chunk adds and as it adds
+/// ([`tiles_placed`]).
 pub(super) fn add_field(
     lua: &Lua,
     (name, at, amount): (String, Vector, f64),
 ) -> mlua::Result<bool> {
     let field = field_named("gg.add_field", &name)?;
+    if field == crate::FieldKind::Fire {
+        let message = "`gg.add_field` adds \"temperature\", \"gas\" or \"liquid\": fire is lit \
+                       by heat, as adding temperature does";
+        return Err(fail(codes::SCRIPT_BAD_ARGUMENT, message.to_owned()));
+    }
     shared(|shared| {
         entities::ticking(shared, "adds to fields")?;
         shared.needs(
@@ -632,7 +640,7 @@ pub(super) fn add_field(
 ///
 /// Fails with `script.bad_argument` for another name. It pays first for each tile world it looks
 /// among ([`tiles_placed`]), then for its flood and its tiles' reads as `gg.room_at` pays, and for
-/// the legend, matter and generator a temperature reads.
+/// the legend, matter and generator a temperature or fire reads.
 pub(super) fn room_field(
     lua: &Lua,
     (name, at): (String, Vector),
@@ -675,7 +683,7 @@ pub(super) fn room_field(
         };
         // Flooded, then each tile read.
         super::charge(lua, hooks::flooded(u64::from(flooded).saturating_mul(2)))?;
-        if field == crate::FieldKind::Temperature {
+        if field.reads_matter() {
             let characters = 128 + u64::from(flooded);
             let (entries, digested) = crate::fields::fields_looked(&world, grid, characters);
             let read = hooks::looked_up(entries).saturating_add(hooks::digested(digested));

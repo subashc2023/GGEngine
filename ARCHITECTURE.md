@@ -1096,8 +1096,8 @@ lines.
 - **Doors open as walkers pass.** A door draws as its `open_doors` look while a `Walker` stands on
   it or steps onto it, or a `Stands` sprite stands on it. Open isn't state: it follows from
   walkers' tiles and steps (`World::doors_passed`), so peers, replays and restored worlds draw it
-  alike, and [fields](#fields-on-tiles) pass heat and gas through it alike. Paths walk doors open
-  or shut.
+  alike, and [fields](#fields-on-tiles) pass heat, gas and liquid through it alike. Paths walk
+  doors open or shut.
 - **Decks are a tile world above another.** A grid's first child with a `TileWorld` and no
   generator is its decks, as bridges: where a deck has a tile, the path grid reads the deck's
   class, not the ground's. What crosses or passes under it is drawing order: a boat's lower `z`
@@ -2452,26 +2452,32 @@ Colonists walk tile grids, claim jobs, tend needs and haul items, as RimWorld's 
 
 ## Fields on tiles
 
-Temperature and gas live on a tile world's tiles, flowing by the matter its characters are made of
-and venting outdoors. It's gg-sim's `fields` module, and `step_fields` steps it, a system a layer's
-tick runs after the colony's.
+Temperature, gas, liquid and fire live on a tile world's tiles, flowing and burning by the matter
+its characters are made of. It's gg-sim's `fields` module, and `step_fields` steps it, a system a
+layer's tick runs after the colony's and the machines'.
 
 | Type | On | Holds |
 |---|---|---|
 | `TileFields` | A `TileWorld`'s entity | The ambient temperature, each field's rule, matter by character, and the values by chunk touched |
-| `FieldSource` | A child of the tile world | Heat and gas it adds a second at its tile; on a `Machine`, only while it crafts |
-| `Fields` | The world, as a resource | Each chunk's matter and outdoors, made from the tiles. Its copy is empty |
+| `FieldSource` | A child of the tile world | What it adds to or takes from temperature, gas and liquid a second at its tile, and the floor taking leaves; on a `Machine`, only while it crafts, by its prototype's `fields` where they're given |
+| `Fields` | The world, as a resource | Each chunk's matter, levels and outdoors, made from the tiles. Its copy is empty |
 
-- **Values are integers: 256ths of a degree, and of a unit of gas.** A step does no float
-  arithmetic, so every platform, peer and replay steps alike.
-  - Heat is kept past the ambient temperature, so an untouched tile is ambient and holds no gas. A
-    world holds a chunk only where a field reached, and lets go of a chunk of zeros once it sleeps.
+- **Values are integers.** A step does no float arithmetic, so every platform, peer and replay
+  steps alike.
+  - Heat, gas and fuel are 256ths. Liquid is 65,536ths of a level's depth, so a pool levels to
+    within a few of them.
+  - Heat is kept past the ambient temperature, so an untouched tile is ambient and holds no gas or
+    liquid. A world holds a chunk only where a field reached, and lets go of a chunk of zeros once
+    it sleeps.
   - A tile's temperature is its heat over its matter's capacity, from 1 for open ground to 64. So
     stone warms slowly and holds heat.
+  - Fire's value is the fuel spent of the tile's matter: above 0 while it burns, below 0 once it
+    doesn't. Matter without fuel holds none, so a tile built over a fire's puts it out.
 - **Each side passes a share of the difference across it, rounded toward 0.** The share is the
   field's `rate` times the lesser of the two tiles' matter: `conducts` for heat, `breathes` for
-  gas.
-  - What leaves one tile enters the other, so a sealed room keeps its heat and gas to the unit.
+  gas, `floods` for liquid.
+  - What leaves one tile enters the other, so a sealed room keeps its heat, gas and liquid to the
+    unit.
   - Every flow reads the values the tick began with, and a tile adds its flows. Sums of integers
     don't hang on order, so neither the order chunks step in nor threads change a value.
   - `rate` is at most 0.15 and `vents` 0.25, so a tile's four sides and its vent take less than it
@@ -2480,41 +2486,72 @@ tick runs after the colony's.
   - Neighbors that differ by less than a unit over their share stop flowing. At the default rate
     of 0.1, a settled room keeps differences under 10 256ths a side, a few tenths of a degree
     across a room.
+- **Liquid flows by its surface seen from above: the ground's level, plus its depth.**
+  - Levels are the generator's, as `TileWorld::level` gives them: a level of ground holds back a
+    level's depth of liquid, and a ramp is half a level up. An edit changes a tile's character,
+    never its level, so levels cost a chunk's matter nothing more to make. Without a generator,
+    the ground is flat.
+  - A side passes at most a quarter of what its tile holds past a film of a 256th of a level. So
+    four sides never pass more than a tile holds, and a spill stops spreading once its edge is
+    that thin, as surface tension holds a puddle's. Films stay on high ground a spill crossed.
+  - A wall's `floods` of 0 holds liquid out, and in. A shut door's passes a twentieth.
+- **Fire burns by heat what matter says burns.** Matter's `fuel` is what a tile of it burns, and
+  `ignites` the temperature it catches at.
+  - A dry tile with fuel left burns if it burned, or once it's at its `ignites`. Liquid on a tile
+    puts its fire out and keeps it out.
+  - A burning tile spends the fire rule's `rate` of fuel a second. Each unit gives the rule's heat
+    to its tile and the four beside it, a fifth each, and its gas to its tile. So what burns beside
+    it reaches near its temperature and catches, and fire spreads only through what burns: a path
+    of ground that doesn't burn stops it.
+  - Heat given by the flames alone wouldn't do: a tile beside one hot tile reaches at most a
+    quarter of its warmth, so fire would need thousands of degrees to cross a line of wood.
+  - Its fuel spent, a tile becomes its matter's `burns_to`, which changes the tile world as an edit
+    does. Without one, it stays, spent, and heat no longer lights it.
 - **Matter is data by character, never pairs.** `TileFields`' `matter` names characters with their
-  `conducts`, `breathes` and `capacity`, as a tile world's `roofs` and `open_doors` name theirs. A
-  character none names is a wall if the legend makes it solid, a door if the path grid's `doors`
-  name it, and open ground otherwise.
+  `conducts`, `breathes`, `floods`, `capacity`, `fuel`, `ignites` and `burns_to`, as a tile
+  world's `roofs` and `open_doors` name theirs. A character none names is a wall if the legend
+  makes it solid, a door if the path grid's `doors` name it, and open ground otherwise.
   - Matter is on `TileFields`, not the legend's `Tile`. A field added to `Tile` would change the
     hash of every tile map and the text of every scene with a legend, for worlds without fields.
-- **A door a walker passes is open: its sides pass heat and gas as open ground's do.** Open follows
+- **Machines trade by their prototypes.** A `Machine` with a `FieldSource` trades only while it
+  crafts. Its prototype's `fields`, in the mods' data, say its trades in place of the component's,
+  so a mod changes what a stove or pump does. The source marks the machines that trade, so a step
+  looks at sources, never at every machine.
+  - Taking leaves the tile at least its floor, of what it holds after the tick's flows. So a
+    scrubber in a sealed room takes gas down to its floor, and the room evens out above it.
+- **A door a walker passes is open: its sides pass every field as open ground's do.** Open follows
   from walkers' tiles and steps (`World::doors_passed`), which are state. So every peer, replay
   and copy opens the same doors at the same tick.
 - **Outdoors vents.** A tile `World::room_at` finds outdoors loses `vents` of its difference from
-  its outdoor value each tick: the ambient temperature, or no gas. Walls and doors are no room's,
-  so they don't vent. Without a path grid, no tile is outdoors.
+  its outdoor value each tick: the ambient temperature, or none. Walls and doors are no room's, so
+  they don't vent. Without a path grid, no tile is outdoors. Liquid's `vents` is 0 by default: it
+  doesn't dry.
   - A tile whose loss rounds to nothing, and that nothing crossed into or out of, takes its
     outdoor value. So the outdoors goes back to untouched, while a tile beside an open door keeps
     what keeps arriving.
 - **A chunk sleeps once a step changes none of its values, and a chunk asleep would change nothing
   if stepped.** So sleeping is no state: the hash, snapshots and joiners carry only the values.
   Cells read from text or bytes wake every chunk, and step exactly as their source did.
-  - A value changed on a chunk's edge wakes the chunk across it. A tile changed wakes its chunk
-    and the chunks beside it, and so does a door passed or no longer passed. A chunk whose outdoors
-    changed wakes, and so does a source's, every tick. A value set from outside the step wakes its
-    chunk.
+  - A value changed on a chunk's edge wakes the chunk across it, a fire's too, since its flames
+    reach the tile across. A tile changed wakes its chunk and the chunks beside it, and so does a
+    door passed or no longer passed. A chunk whose outdoors changed wakes, and so does a source's,
+    every tick. A value set from outside the step wakes its chunk.
+  - A change to the matter, the rules or the ambient wakes every chunk.
   - A sleep that wasn't exact would part a joiner from its host where one slept and the other
     stepped.
 - **What's kept beside the values follows from the world.** `FieldCells` keeps the chunks awake
   and what the last step saw of the tiles and doors, which copies carry and text drops. The `Fields`
-  resource keeps each chunk's matter and outdoors, made again from the tiles where they changed.
+  resource keeps each chunk's matter, levels and outdoors, made again from the tiles where they
+  changed.
 - **Values are hashed, saved by chunk touched and sent to joiners.** They're a component. The hash
   reads the count of chunks held and the sum of their digests, so a step rehashes the chunks it
-  changed. Text and snapshot files write each chunk's runs of values.
-- **What a tick costs.** Each chunk awake: its 1,024 tiles' sides, for two fields. Each chunk
-  beside one awake, for the sides along their edge. A chunk's matter, made once from its tiles until
-  they change: a generator's chunk is made again, about 0.23 ms. A look at the doors walkers pass
-  and at the sources. A settled world pays those looks and nothing a chunk. A tile changed finds
-  outdoors again in every chunk held, a room's lookup for each region.
+  changed. Text and snapshot files write each chunk's runs of values, a field at a time.
+- **What a tick costs.** Each chunk awake: its 1,024 tiles' fires, and their sides for three
+  fields. Each chunk beside one awake, for the sides and flames along their edge. A chunk's
+  matter, made once from its tiles until they change: a generator's chunk is made again, about
+  0.23 ms. A look at the doors walkers pass and at the sources. A settled world pays those looks
+  and nothing a chunk. A tile changed finds outdoors again in every chunk held, a room's lookup
+  for each region.
 
 ## Rendering
 

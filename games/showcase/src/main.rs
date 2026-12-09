@@ -846,7 +846,7 @@ impl Layer for Showcase {
         }
         Self::launch(world);
         systems::craft(world, tick, &self.data);
-        systems::colony(world, tick, &mut self.tiles);
+        systems::colony(world, tick, &self.data, &mut self.tiles);
         step_animation(world);
         step_navigation(world);
         step_physics(world);

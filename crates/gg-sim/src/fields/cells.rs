@@ -12,8 +12,8 @@ use crate::reflect::{Digest, Reflect, Type, Types, Value};
 use crate::tile_gen::mix;
 use crate::tile_world::{AREA, ChunkKey, TileEdits};
 
-/// How many fields a chunk holds: temperature, then gas.
-pub(crate) const FIELDS: usize = 2;
+/// How many fields a chunk holds: temperature, gas, liquid, then fire.
+pub(crate) const FIELDS: usize = 4;
 
 /// Bytes a chunk measures: its values, its place among the chunks and its digest.
 pub(crate) const CHUNK_BYTES: u64 = (FIELDS * AREA * 4) as u64 + 64;
@@ -32,6 +32,11 @@ pub struct FieldChunk {
     pub temperature: Vec<i32>,
     /// Its tiles' gas, in 256ths.
     pub gas: Vec<i32>,
+    /// Its tiles' liquid's depth, in 65,536ths of a level.
+    pub liquid: Vec<i32>,
+    /// The fuel fire has spent of each of its tiles, in 256ths: above 0 while the tile burns, and
+    /// below 0 once it no longer does.
+    pub fire: Vec<i32>,
 }
 
 /// A chunk's values: each field's, place by place, a place being its row in the chunk times 32,
@@ -239,6 +244,8 @@ impl FieldCells {
             y: key.y,
             temperature: runs(&values.fields[0]),
             gas: runs(&values.fields[1]),
+            liquid: runs(&values.fields[2]),
+            fire: runs(&values.fields[3]),
         })
         .collect()
     }
@@ -256,10 +263,8 @@ impl FieldCells {
         let mut chunks = BTreeMap::new();
         for chunk in written {
             let mut values = Values::ZERO;
-            for (runs, field) in [&chunk.temperature, &chunk.gas]
-                .into_iter()
-                .zip(&mut values.fields)
-            {
+            let written = [&chunk.temperature, &chunk.gas, &chunk.liquid, &chunk.fire];
+            for (runs, field) in written.into_iter().zip(&mut values.fields) {
                 if runs.is_empty() {
                     continue;
                 }

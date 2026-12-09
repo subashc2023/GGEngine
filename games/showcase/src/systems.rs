@@ -210,15 +210,17 @@ const DOING: [Vec4; 5] = [
     Vec4::new(0.4, 0.6, 1.0, 1.0),
 ];
 
-/// Runs `world`'s colonies: steps them and the fields on their tiles, then has each [`Quarry`]
-/// dig what was mined, grow back what's due and post a job on each ore tile without one. Where
-/// there's a quarry, as in `colony.ron`, it tints colonists by what they do.
+/// Runs `world`'s colonies: steps them and the fields on their tiles, machines trading with the
+/// fields by `data`, then has each [`Quarry`] dig what was mined, grow back what's due and post a
+/// job on each ore tile without one. Where there's a quarry, as in `colony.ron`, it tints
+/// colonists by what they do.
 ///
 /// `tiles` is scratch.
-pub(crate) fn colony(world: &mut World, tick: Tick, tiles: &mut Vec<[i64; 2]>) {
+pub(crate) fn colony(world: &mut World, tick: Tick, data: &Data, tiles: &mut Vec<[i64; 2]>) {
     step_colony(world, tick);
-    // After the colony, so the doors its walkers pass and the rooms are this tick's.
-    step_fields(world, tick);
+    // After the colony and the machines, so the doors its walkers pass, the rooms and the crafts
+    // are this tick's.
+    step_fields(world, tick, data);
     let quarries = world.query::<(Entity, &Quarry, &TileMap)>();
     let quarries: Vec<Entity> = quarries.map(|(entity, ..)| entity).collect();
     if quarries.is_empty() {

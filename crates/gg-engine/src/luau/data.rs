@@ -771,6 +771,40 @@ fn check(name: &str, kinds: &BTreeMap<String, BTreeMap<String, Prototype>>) -> R
                 }
             }
         }
+        if let Some(fields) = values.get("fields")
+            && let Err(why) = trades(fields)
+        {
+            return bad(format!("machine `{machine}`'s `fields` {why}"));
+        }
+    }
+    Ok(())
+}
+
+/// Checks a machine's `fields`: each of `temperature`, `gas` and `liquid` to a number, or to a
+/// table of numbers `rate` and `floor`, as [`FieldSource::of_machine`](crate::FieldSource) reads
+/// them. Says why not.
+fn trades(fields: &DataValue) -> std::result::Result<(), String> {
+    let Some(fields) = fields.table() else {
+        return Err("isn't a table of fields' trades".to_owned());
+    };
+    for (field, trade) in fields {
+        if !matches!(field.as_str(), "temperature" | "gas" | "liquid") {
+            return Err(format!(
+                "names `{field}`, which isn't \"temperature\", \"gas\" or \"liquid\""
+            ));
+        }
+        let numbers = match trade {
+            DataValue::Number(_) => true,
+            DataValue::Table(trade) => trade.iter().all(|(key, value)| {
+                matches!(key.as_str(), "rate" | "floor") && value.number().is_some()
+            }),
+            _ => false,
+        };
+        if !numbers {
+            return Err(format!(
+                "`{field}` isn't a second's rate, or a table of numbers `rate` and `floor`"
+            ));
+        }
     }
     Ok(())
 }
@@ -932,6 +966,15 @@ mod tests {
             (
                 "data.extend({{type = \"machine\", name = \"m\", recipes = {\"none\"}}})",
                 "machine `m`'s `recipes`",
+            ),
+            (
+                "data.extend({{type = \"machine\", name = \"m\", fields = {fire = 1}}})",
+                "machine `m`'s `fields` names `fire`",
+            ),
+            (
+                "data.extend({{type = \"machine\", name = \"m\",\n\
+                    fields = {gas = {rate = -1, least = 0}}}})",
+                "machine `m`'s `fields` `gas` isn't",
             ),
             (
                 "data.extend({{type = \"recipe\", name = \"r\", time = 1,\n\
