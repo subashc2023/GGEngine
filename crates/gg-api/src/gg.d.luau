@@ -98,7 +98,7 @@ type Clock = {
     daylight: vector,
 }
 
---- `gg.post_job`'s options.
+--- `gg.post_job`'s and `gg.post_haul`'s options.
 type JobOptions = { priority: number?, work: number?, touch: boolean?, ["repeat"]: boolean?, grid: Entity? }
 
 --- A prototype of mods' data, read-only: a table of booleans, numbers, strings, vectors and tables.
@@ -288,6 +288,8 @@ declare gg: {
     wake: (entity: Entity) -> boolean,
     --- Spawns a job of `kind` at a tile. `options`: `priority`, `work`, `touch`, `repeat`, `grid`.
     post_job: (column: number, row: number, kind: number, options: JobOptions?) -> Entity,
+    --- Spawns a haul of `kind`: up to `count` items carried from `from`'s stock to `into`'s.
+    post_haul: (from: Entity, into: Entity, count: number, kind: number, options: JobOptions?) -> Entity,
     --- Despawns `job`, so its worker lets it go; whether it had a job.
     cancel_job: (job: Entity) -> boolean,
     --- The column and row of `job`'s tile, or nil.

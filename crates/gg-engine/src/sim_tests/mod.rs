@@ -7,6 +7,7 @@
 mod animation_player;
 mod animation_states;
 mod clock;
+mod colony;
 mod horde;
 mod navigation;
 mod parallax;

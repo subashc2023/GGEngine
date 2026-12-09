@@ -269,6 +269,8 @@ impl Context {
             world.register::<crate::Job>()?;
             world.register::<crate::Worker>()?;
             world.register::<crate::Needs>()?;
+            world.register::<crate::Stock>()?;
+            world.register::<crate::Haul>()?;
             world.register::<crate::Stands>()?;
             world.register::<crate::Peeks>()?;
             world.register::<crate::Footprint>()?;

@@ -27,7 +27,9 @@ const DIAGONAL_STEPS: u32 = 362;
 ///   tile to tile. Its [`Transform`]'s X and Y follow, in its grid's space, between the tile it's
 ///   on and the next. Its Z stays.
 /// - **A changing grid.** A walker whose path a tile change blocks asks again from where it is. One
-///   on a tile that became blocked walks off along a path from the regions beside it.
+///   on a tile that became blocked walks off along a path from the regions beside it. One standing
+///   still there, as a builder on the wall it built, steps to the first walkable tile beside it
+///   along an edge: east, south, west, then north.
 /// - **State.** It's a component, so the hash, snapshots, rewinds, peers and scene files carry its
 ///   path. A tile of a grid is a column and row, as a [`TileWorld`](crate::TileWorld)'s.
 #[derive(Clone, Debug, PartialEq, Reflect)]

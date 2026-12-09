@@ -363,8 +363,8 @@ const ENTRY: Rate = Rate {
 };
 
 /// Slots of a table's room that a walk of it passes, empty or not, paid for once a call before it
-/// walks: [`walked`]'s tables for each of [`WALKS`], a save's tables, and `gg.post_job`'s options
-/// ([`roomed`]). The data stage's read counts it in values ([`super::data`]). A budget of `gg.send`
+/// walks: [`walked`]'s tables for each of [`WALKS`], a save's tables, and `gg.post_job`'s and
+/// `gg.post_haul`'s options ([`roomed`]). The data stage's read counts it in values ([`super::data`]). A budget of `gg.send`
 /// of an empty table lasted 0.8 to 0.9 times a loop's, and of `gg.save` of one, which walks it
 /// once, 1.2 to 1.8.
 const ROOM: Rate = Rate {
@@ -376,8 +376,9 @@ const ROOM: Rate = Rate {
 /// counts its bytes, and as it copies it (events.rs).
 const WALKS: u64 = 3;
 
-/// The interrupts a walk of `table`'s room costs, at [`ROOM`]'s rate: a save's and `gg.post_job`'s
-/// of its options, which pay for it before they walk, and the data stage's read, which counts it.
+/// The interrupts a walk of `table`'s room costs, at [`ROOM`]'s rate: a save's, and `gg.post_job`'s
+/// and `gg.post_haul`'s of their options, which pay for it before they walk, and the data stage's
+/// read, which counts it.
 ///
 /// It allocates nothing: `lua_tableroom` raises no error, so it needs no protected call, which
 /// `exec_raw` would make of two new closures. mlua hides `exec_raw_lua`, which the root manifest's
@@ -1036,9 +1037,10 @@ static CALLS: &[(&str, Pays)] = &[
     ("belt_take", Pays::Nothing),
     ("sleep", Pays::Nothing),
     ("wake", Pays::Nothing),
-    // Its options stop at the first it doesn't know, and it reads their names in place. It pays for
-    // their room before it walks them ([`roomed`]).
+    // Their options stop at the first they don't know, and they read their names in place. They
+    // pay for their room before they walk them ([`roomed`]).
     ("post_job", Pays::Nothing),
+    ("post_haul", Pays::Nothing),
     ("cancel_job", Pays::Nothing),
     ("job_at", Pays::Nothing),
     ("need", Pays::Texts(&[2])),

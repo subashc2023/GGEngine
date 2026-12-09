@@ -48,10 +48,10 @@ use gg_engine::reflect::Value;
 use gg_engine::{
     AnimationParam, AnimationPlayer, AnimationState, AnimationStates, Asleep, Belt, BlendPoint,
     BodyType, BoxCollider3D, Component, Context, Curve, Data, DeferredSleep, Entity, Flipbook,
-    GameMod, Grant, Job, Layer, Machine, Model, Mods, NavAgent, NavMeshVolume, Need, Needs,
+    GameMod, Grant, Haul, Job, Layer, Machine, Model, Mods, NavAgent, NavMeshVolume, Need, Needs,
     Neighbors, ParamCondition, ParamTest, ParamValue, PathGrid, Pipe, Playback, Power, RigidBody3D,
-    Script, Scripts, Sprite, StateMotion, StateTransition, StreamingSource, Tick, Tile, TileGen,
-    TileMap, TileRule, TileRules, TileWorld, Transform, Tween, Walker, Worker, World,
+    Script, Scripts, Sprite, StateMotion, StateTransition, Stock, StreamingSource, Tick, Tile,
+    TileGen, TileMap, TileRule, TileRules, TileWorld, Transform, Tween, Walker, Worker, World,
     WorldAnimation, WorldChunks, WorldInput, run_scripts, step_animation, step_belts, step_colony,
     step_machines, step_navigation, step_networks, wake_due,
 };
@@ -357,6 +357,8 @@ const POSTED: usize = 30;
 #[derive(Default)]
 struct Colonists {
     grid: Option<Entity>,
+    /// Two hauls that repeat, each carrying items back the way the other brought them.
+    hauls: Vec<Entity>,
     /// Jobs done this tick, scratch.
     done: Vec<Entity>,
     /// Jobs done and posted again, and the next spot's number.
@@ -413,7 +415,7 @@ impl Colonists {
             let needs = Needs {
                 needs: vec![hunger],
             };
-            world.spawn((Transform::default(), walker, Worker::of(0b11), needs));
+            world.spawn((Transform::default(), walker, Worker::of(0b1011), needs));
         }
         self.next = 1_000;
         for n in 0..POSTED {
@@ -439,7 +441,38 @@ impl Colonists {
             };
             world.spawn(eat);
         }
+        let ends = [7, 400].map(|n| {
+            let stock = Stock { kind: 5, count: 40 };
+            (world.spawn((Transform::default(), stock)), Self::spot(n))
+        });
+        for [(from, at), (into, to)] in [ends, [ends[1], ends[0]]] {
+            let job = Job {
+                grid: Some(grid),
+                kind: 3,
+                at,
+                touch: true,
+                work: 4,
+                repeat: true,
+                ..Job::default()
+            };
+            let haul = Haul {
+                from: Some(from),
+                into: Some(into),
+                to,
+                count: 5,
+            };
+            self.hauls.push(world.spawn((job, haul)));
+        }
         self.done.reserve(POSTED);
+    }
+
+    /// How many loads its hauls have brought.
+    fn hauled(&self, world: &World) -> u32 {
+        let times = self
+            .hauls
+            .iter()
+            .map(|&haul| world.get::<Job>(haul).expect("alive").times);
+        times.sum()
     }
 
     /// The colony's tick, then the game's: done jobs posted again elsewhere, and a door that
@@ -1103,7 +1136,7 @@ fn main() {
         movers.corners = 0;
         movers.faded = 0;
         let (woken, near) = (movers.factory.woken, movers.factory.near);
-        let reposted = movers.colony.reposted;
+        let (reposted, hauled) = (movers.colony.reposted, movers.colony.hauled(cx.world()));
         let smelted_before: u32 = (movers.factory.smelters.iter())
             .map(|&smelter| cx.world().get::<Machine>(smelter).expect("alive").made)
             .sum();
@@ -1140,6 +1173,9 @@ fn main() {
             "colonists did {} jobs on {on}",
             movers.colony.reposted - reposted
         );
+        // And loads carried both ways between two stocks.
+        let hauled = movers.colony.hauled(cx.world()) - hauled;
+        assert!(hauled >= 2, "colonists brought {hauled} loads on {on}");
         let smelted = |world: &World| {
             let smelters = movers.factory.smelters.iter();
             let made = smelters.map(|&smelter| world.get::<Machine>(smelter).expect("alive").made);

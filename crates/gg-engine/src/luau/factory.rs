@@ -1,9 +1,9 @@
 //! Scripts' side of factories and colonies (docs/LUAU.md's Factories and colonies): lines' items,
-//! sleeping, jobs and needs.
+//! sleeping, jobs, hauls and needs.
 //!
 //! Networks' sums and jobs' and machines' fields are fields, which handles reach. These calls reach
-//! what fields don't: a line's items, sleep, a job's tile, posting and cancelling jobs, and needs
-//! by name. Each needs `read` or `write` of the type it reaches, as a field would, and none
+//! what fields don't: a line's items, sleep, a job's tile, posting and cancelling jobs and hauls,
+//! and needs by name. Each needs `read` or `write` of the type it reaches, as a field would, and none
 //! allocates unless it spawns or fails. A mod's item, sleep and job count against the world's room
 //! before they're made ([`room`]).
 
@@ -13,8 +13,10 @@ use super::entities::{argument, entity_arg, ticking};
 use super::fields::handle;
 use super::{Shared, fail, hooks, room, shared, ungranted};
 use crate::codes;
-use crate::ecs::ENTITY_BYTES;
-use crate::{Asleep, Belt, Entity, Job, Needs, World, WorldSleep};
+use crate::ecs::{ENTITY_BYTES, Measured};
+use crate::{
+    Asleep, Belt, Entity, Haul, Job, Needs, Stock, TileWorld, Transform, World, WorldSleep,
+};
 
 /// Adds this module's functions to `gg`.
 pub(super) fn install(lua: &Lua, gg: &Table) -> mlua::Result<()> {
@@ -25,6 +27,7 @@ pub(super) fn install(lua: &Lua, gg: &Table) -> mlua::Result<()> {
     gg.raw_set("sleep", super::hooks::function(lua, sleep)?)?;
     gg.raw_set("wake", super::hooks::function(lua, wake)?)?;
     gg.raw_set("post_job", super::hooks::function(lua, post_job)?)?;
+    gg.raw_set("post_haul", super::hooks::function(lua, post_haul)?)?;
     gg.raw_set("cancel_job", super::hooks::function(lua, cancel_job)?)?;
     gg.raw_set("job_at", super::hooks::function(lua, job_at)?)?;
     gg.raw_set("need", super::hooks::function(lua, need)?)?;
@@ -158,6 +161,80 @@ fn wake(_: &Lua, entity: Lua_) -> mlua::Result<bool> {
     })
 }
 
+/// Sets `job`'s `options`, a table or nil, which may hold `priority`, `work`, `touch`, `repeat` and
+/// `grid`, for call `call`, as `gg.post_job`.
+fn job_options(
+    lua: &Lua,
+    shared: &Shared,
+    call: &str,
+    options: Lua_,
+    job: &mut Job,
+) -> mlua::Result<()> {
+    let options = match options {
+        Lua_::Nil => return Ok(()),
+        Lua_::Table(options) => options,
+        other => {
+            let what = format!("{call}'s options");
+            return Err(argument(&what, "a table or nil", &other));
+        }
+    };
+    // The walk passes each slot of the table's room, though it stops at the first option it
+    // doesn't know.
+    let room = usize::try_from(hooks::roomed(lua, &options)?).unwrap_or(usize::MAX);
+    shared.spend(room, || format!("{call} walks its options' room"))?;
+    let named = |name: &str| format!("{call}'s {name}");
+    for pair in options.pairs::<LuaString, Lua_>() {
+        let (key, value) = pair?;
+        match (&*key.as_bytes(), value) {
+            (b"priority", Lua_::Integer(n)) => {
+                job.priority = i32::try_from(n).map_err(|_| {
+                    let what = named("priority");
+                    argument(&what, "a 32-bit whole number", &Lua_::Integer(n))
+                })?;
+            }
+            (b"priority", value) => {
+                let n = whole(&named("priority"), &value, f64::from(i32::MAX))?;
+                job.priority = n as i32;
+            }
+            (b"work", value) => {
+                job.work = whole(&named("work"), &value, f64::from(u32::MAX))? as u32;
+            }
+            (b"touch", Lua_::Boolean(touch)) => job.touch = touch,
+            (b"repeat", Lua_::Boolean(again)) => job.repeat = again,
+            (b"grid", value) => job.grid = Some(entity_arg(&named("grid"), value)?),
+            _ => {
+                return Err(fail(
+                    codes::SCRIPT_BAD_OPTION,
+                    "a job's options are `priority` and `work`, whole numbers, `touch` and \
+                     `repeat`, booleans, and `grid`, an entity",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Spawns `components`, a job's, as a script's call does: refused past the world's room for a mod,
+/// and noted fresh. Returns the entity.
+fn spawn_job<B: crate::Bundle>(
+    shared: &Shared,
+    components: B,
+    bytes: impl FnOnce(&World, &mut Measured) -> u64,
+) -> mlua::Result<Lua_> {
+    room::adds(shared, &shared.world.borrow(), |world, kept| {
+        ENTITY_BYTES.saturating_add(bytes(world, kept))
+    })?;
+    let spawned = shared.world.borrow_mut().spawn(components);
+    shared.fresh.borrow_mut().insert((spawned, None));
+    Ok(Lua_::LightUserData(handle(spawned.to_bits())))
+}
+
+/// The bytes a `T` takes in `kept`'s tables of `world`, 0 for a type not yet registered.
+fn bytes_of<T: crate::Component>(world: &World, kept: &mut Measured) -> u64 {
+    let id = world.component::<T>();
+    id.map_or(0, |id| world.component_bytes(kept, id))
+}
+
 /// `gg.post_job(column, row, kind, options)`: spawns a [`Job`] at tile `column`, `row` of `kind`,
 /// and returns it. `options` may hold `priority`, `work`, `touch`, `repeat` and `grid`. Needs
 /// `write:Job`.
@@ -182,64 +259,72 @@ fn post_job(
             at,
             ..Job::default()
         };
-        match options {
-            Lua_::Nil => {}
-            Lua_::Table(options) => {
-                // The walk passes each slot of the table's room, though it stops at the first
-                // option it doesn't know.
-                let room = usize::try_from(hooks::roomed(lua, &options)?).unwrap_or(usize::MAX);
-                shared.spend(room, || "`gg.post_job` walks its options' room".to_owned())?;
-                for pair in options.pairs::<LuaString, Lua_>() {
-                    let (key, value) = pair?;
-                    match (&*key.as_bytes(), value) {
-                        (b"priority", Lua_::Integer(n)) => {
-                            job.priority = i32::try_from(n).map_err(|_| {
-                                argument(
-                                    "`gg.post_job`'s priority",
-                                    "a 32-bit whole number",
-                                    &Lua_::Integer(n),
-                                )
-                            })?;
-                        }
-                        (b"priority", value) => {
-                            let n = whole("`gg.post_job`'s priority", &value, f64::from(i32::MAX))?;
-                            job.priority = n as i32;
-                        }
-                        (b"work", value) => {
-                            job.work =
-                                whole("`gg.post_job`'s work", &value, f64::from(u32::MAX))? as u32;
-                        }
-                        (b"touch", Lua_::Boolean(touch)) => job.touch = touch,
-                        (b"repeat", Lua_::Boolean(again)) => job.repeat = again,
-                        (b"grid", value) => {
-                            job.grid = Some(entity_arg("`gg.post_job`'s grid", value)?)
-                        }
-                        _ => {
-                            return Err(fail(
-                                codes::SCRIPT_BAD_OPTION,
-                                "a job's options are `priority` and `work`, whole numbers, \
-                                 `touch` and `repeat`, booleans, and `grid`, an entity",
-                            ));
-                        }
-                    }
-                }
-            }
-            other => {
-                return Err(argument(
-                    "`gg.post_job`'s options",
-                    "a table or nil",
-                    &other,
-                ));
-            }
-        }
+        job_options(lua, shared, "`gg.post_job`", options, &mut job)?;
         may(shared, "Job", true, "posting a job")?;
-        room::adds(shared, &shared.world.borrow(), |world, kept| {
-            let id = world.component::<Job>();
-            ENTITY_BYTES.saturating_add(id.map_or(0, |id| world.component_bytes(kept, id)))
-        })?;
-        let spawned = shared.world.borrow_mut().spawn(job);
-        shared.fresh.borrow_mut().insert((spawned, None));
-        Ok(Lua_::LightUserData(handle(spawned.to_bits())))
+        spawn_job(shared, job, bytes_of::<Job>)
+    })
+}
+
+/// The tile `end`'s [`Transform`] stands on, in its parent's space, as a footprint's: `what`'s, an
+/// argument of `gg.post_haul`. Fails for an entity without a [`Stock`] or a transform.
+fn haul_end(world: &World, what: &str, end: Entity) -> mlua::Result<[i64; 2]> {
+    let refused = |lacks: &str| {
+        let message =
+            format!("{what} is an entity with a `Stock` and a `Transform`: it lacks {lacks}");
+        fail(codes::SCRIPT_BAD_ARGUMENT, message)
+    };
+    if world.get::<Stock>(end).is_none() {
+        return Err(refused("a `Stock`"));
+    }
+    let at = world
+        .get::<Transform>(end)
+        .ok_or_else(|| refused("a `Transform`"))?;
+    TileWorld::tile_at(at.translation.truncate()).ok_or_else(|| refused("a tile, being so far"))
+}
+
+/// `gg.post_haul(from, into, count, kind, options)`: spawns a [`Job`] of `kind` with a [`Haul`] of
+/// up to `count` items from `from`'s [`Stock`] into `into`'s, at the tiles their transforms stand
+/// on, and returns it. `options` are [`post_job`]'s. Needs `write:Job`, `write:Haul`,
+/// `read:Stock` and `read:Transform`.
+fn post_haul(
+    lua: &Lua,
+    (from, into, count, kind, options): (Lua_, Lua_, Lua_, Lua_, Lua_),
+) -> mlua::Result<Lua_> {
+    shared(|shared| {
+        ticking(shared, "posts a haul")?;
+        let from = entity_arg("`gg.post_haul`'s from", from)?;
+        let into = entity_arg("`gg.post_haul`'s into", into)?;
+        let count = whole("`gg.post_haul`'s count", &count, f64::from(u32::MAX))? as u32;
+        let kind = whole("`gg.post_haul`'s kind", &kind, 63.0)? as u32;
+        let mut job = Job {
+            kind,
+            ..Job::default()
+        };
+        job_options(lua, shared, "`gg.post_haul`", options, &mut job)?;
+        may(shared, "Job", true, "posting a haul")?;
+        may(shared, "Haul", true, "posting a haul")?;
+        may(shared, "Stock", false, "reading a haul's ends")?;
+        may(
+            shared,
+            "Transform",
+            false,
+            "reading where a haul's ends stand",
+        )?;
+        let (at, to) = {
+            let world = shared.world.borrow();
+            let at = haul_end(&world, "`gg.post_haul`'s from", from)?;
+            (at, haul_end(&world, "`gg.post_haul`'s into", into)?)
+        };
+        job.at = at;
+        let haul = Haul {
+            from: Some(from),
+            into: Some(into),
+            to,
+            count,
+        };
+        spawn_job(shared, (job, haul), |world, kept| {
+            bytes_of::<Job>(world, kept).saturating_add(bytes_of::<Haul>(world, kept))
+        })
     })
 }
 
@@ -580,5 +665,99 @@ mod tests {
         assert_eq!((need.level, need.since), (900, 11));
         let peeked = world.get_field(line, "Peek", "refused").expect("a field");
         assert_eq!(peeked, Value::F64(6.0), "each call refused, both ticks");
+    }
+
+    /// `gg.post_haul` posts a haul between the tiles its ends' transforms stand on, and refuses an
+    /// end without a stock, a count that isn't whole and an option it doesn't know. A mod needs
+    /// its grants.
+    #[test]
+    fn scripts_post_hauls_between_stocks() {
+        use crate::{Haul, Name, Stock, Transform};
+        use gg_core::math::DVec3;
+
+        let mut cx = Context::seeded(1);
+        cx.script.mods.game = "Modded".to_owned();
+        let world = cx.world_mut();
+        let registered = world.register_all::<(Job, Haul, Stock, Transform, Name)>();
+        registered.expect("described");
+        let placed = |x: f64, y: f64| Transform::from_translation(DVec3::new(x, y, 0.0));
+        let pile = world.spawn((
+            placed(3.5, -4.5),
+            Stock { kind: 1, count: 9 },
+            Name("Pile".to_owned()),
+        ));
+        let site = world.spawn((placed(6.5, -2.5), Stock::default(), Name("Site".to_owned())));
+        world.spawn((placed(0.5, -0.5), Name("Bare".to_owned())));
+        let posting = "local Post = gg.declare(\"Post\", { job = gg.entity, refused = 0 },\n\
+                { on = \"Stock\" })\n\
+            function Post.tick(entity)\n\
+                if entity ~= gg.find(\"Pile\") or gg.alive(entity[Post.job]) then return end\n\
+                local site = gg.find(\"Site\")\n\
+                local options = { work = 2, touch = true, priority = 2 }\n\
+                entity[Post.job] = gg.post_haul(entity, site, 4, 3, options)\n\
+                for _, call in { function() gg.post_haul(entity, gg.find(\"Bare\"), 1, 0) end,\n\
+                    function() gg.post_haul(entity, site, 1.5, 0) end,\n\
+                    function() gg.post_haul(entity, site, 1, 0, { far = true }) end } do\n\
+                    if not pcall(call) then entity[Post.refused] += 1 end\n\
+                end\n\
+            end\n\
+            return Post\n";
+        let grants = "\"write:Job\", \"write:Haul\", \"read:Stock\", \"read:Transform\", \
+            \"read:Name\"";
+        let granted = manifest("posting", grants, false);
+        let blind = manifest("blind", "\"read:Stock\", \"read:Transform\"", false);
+        let peeking = "local Peek = gg.declare(\"Peek\", { refused = false }, { on = \"Stock\" })\n\
+            function Peek.tick(entity)\n\
+                entity[Peek.refused] = not pcall(gg.post_haul, entity, entity, 1, 0)\n\
+            end\n\
+            return Peek\n";
+        let own = [
+            GameMod {
+                manifest: &granted,
+                files: &[("control.luau", posting)],
+            },
+            GameMod {
+                manifest: &blind,
+                files: &[("control.luau", peeking)],
+            },
+        ];
+        let mut mods = Mods::load_with(&mut cx, Grant::all(), &own);
+        let world = cx.world_mut();
+        world.take_player_input(&mut Vec::new());
+        world.set_now(1);
+        mods.run(world);
+        let world = cx.world();
+        use crate::reflect::Value;
+        let posted = world.get_field(pile, "Post", "job").expect("a field");
+        let Value::Option(Some(posted)) = posted else {
+            panic!("a job: {posted:?}");
+        };
+        let Value::Entity(job) = *posted else {
+            panic!("a job: {posted:?}");
+        };
+        let found = world.get::<Job>(job).expect("a job");
+        assert_eq!(
+            (
+                found.kind,
+                found.at,
+                found.touch,
+                found.work,
+                found.priority
+            ),
+            (3, [3, 4], true, 2, 2)
+        );
+        let haul = world.get::<Haul>(job).expect("a haul");
+        let wanted = Haul {
+            from: Some(pile),
+            into: Some(site),
+            to: [6, 2],
+            count: 4,
+        };
+        assert_eq!(*haul, wanted);
+        let refused = world.get_field(pile, "Post", "refused").expect("a field");
+        assert_eq!(refused, Value::F64(3.0));
+        let peeked = world.get_field(pile, "Peek", "refused").expect("a field");
+        assert_eq!(peeked, Value::Bool(true), "refused without `write:Job`");
+        assert_eq!(world.query::<&Haul>().count(), 1);
     }
 }

@@ -1095,7 +1095,9 @@ lines.
   Across a diagonal river, that takes a tile more on the downstream bank.
 - **Building is RimWorld's grid with Stardew's buildings placed whole.** Decided 2026-12-04:
   colonists build from blueprints, a creative mode places at once, and what's built is the grid's,
-  so today's sheets and the later 3D view draw the same data.
+  so today's sheets and the later 3D view draw the same data. A blueprint is the game's: an entity
+  whose `Stock` hauls fill, then whose `Job` a colonist works over time
+  ([Colonies](#colonies)).
   - **A tile is a character and a floor.** A `TileWorld`'s `floors` lay ground over its tiles,
     so F floors and W walls need F + W legend tiles, not F × W. A floor draws as its tile's
     ground under the tile's object. Walls and doors stay characters, joined by `Joins::Sides`. A
@@ -2360,16 +2362,18 @@ system a layer's tick runs: [chunk_index.rs](crates/gg-sim/src/chunk_index.rs),
 
 ## Colonies
 
-Colonists walk tile grids, claim jobs and tend needs, as RimWorld's do. It's gg-sim's `colony`
-module, and `step_colony` steps it, a system a layer's tick runs.
+Colonists walk tile grids, claim jobs, tend needs and haul items, as RimWorld's do. It's gg-sim's
+`colony` module, and `step_colony` steps it, a system a layer's tick runs.
 
 | Component | On | Holds |
 |---|---|---|
 | `PathGrid` | A `TileMap`'s or `TileWorld`'s entity | Its doors' characters, and its budgets |
 | `Walker` | A colonist | Its tile, goal, step under way and path, as runs of steps |
-| `Worker` | A colonist | The job kinds it does, and the job it holds |
+| `Worker` | A colonist | The job kinds it does, the job it holds, and the load it carries |
 | `Needs` | A colonist | Levels that fall by the tick, and the job kinds that fill them |
 | `Job` | An entity of its own | Its tile, kind, priority, work and claimant |
+| `Haul` | A job's entity | The stocks it carries from and to, the tile it's brought to, and how many at once |
+| `Stock` | A pile, a building, a blueprint | A count of items of one kind |
 
 - **Grids sit beside the navmesh, not on it.** A navmesh is a float mesh baked whole from a
   bounded world's colliders. A colony's grid is tiles, unbounded in a tile world, dug and built a
@@ -2387,7 +2391,8 @@ module, and `step_colony` steps it, a system a layer's tick runs.
 - **Changes reach only what they touch.** A tick compares a tile map's rows, or a tile world's
   edits, with the last tick's, when the change ticks say they changed. It makes again only the
   changed chunks' regions, and forgets only the rooms beside them. Only walkers whose paths cross
-  them look at their steps there. A walker whose step is blocked asks again.
+  them look at their steps there. A walker whose step is blocked asks again, and one standing on a
+  tile that became blocked, as a builder on its wall, steps off it.
 - **Searches are budgeted.** A grid serves at most `searches` a tick, in the order walkers asked,
   then by ID; the rest wait. Corridors are found one at a time, since they make chunks; paths are
   found on the job system's threads, each with its own memory.
@@ -2405,6 +2410,16 @@ module, and `step_colony` steps it, a system a layer's tick runs.
 - **Workers pick by priority, then distance, then ID.** A board indexes the jobs by grid, priority
   and chunk, and searches rings of chunks outward until no farther chunk could hold a nearer job.
   Distance is the octile distance, not the path's: the path search finds what's out of reach.
+- **A haul is a job with two ends, and items are never doubled.**
+  - One claim holds both ends: the worker picks up at the job's tile and puts down at the haul's.
+    Pick-ups and drops apply in the workers' order with the other claims.
+  - Items are always in a stock or a worker's load. A worker that lets a haul go while it carries,
+    because its destination went or it was cancelled, puts the load down where it stands as a new
+    stock, a child of its grid. Only a worker despawned with a load takes it away.
+  - A haul is open while its source holds items and its destination is a stock of their kind. One
+    that can't go on is left alone until the game cancels it, as a done job is.
+  - What a blueprint costs, where items come from and what a frame becomes are the game's rules, in
+    data and scripts: the engine has no blueprints, only stocks, hauls and jobs that take work.
 - **Needs are worked out when read.** A level falls `decay` a tick from where it was set, so a need
   costs nothing a tick. A low need sends its worker to the jobs that fill it first. A worker with
   nothing to do sleeps (`Asleep`) until a need falls low, or 64 ticks.

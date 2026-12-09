@@ -64,8 +64,8 @@
 //!   [`Machine`]s craft the recipes mods declare in their [`Data`] ([`step_machines`]).
 //! - Colonies run on tile grids ([`step_colony`]). [`Walker`]s find paths over a [`PathGrid`]'s
 //!   regions, then its tiles; [`Worker`]s claim [`Job`]s one each; [`Needs`] send them to the jobs
-//!   that fill them; and rooms are flooded up to doors
-//!   ([`World::room_at`](crate::WorldColony::room_at)).
+//!   that fill them; a [`Haul`] has its worker carry items from one [`Stock`] to another; and rooms
+//!   are flooded up to doors ([`World::room_at`](crate::WorldColony::room_at)).
 //!
 //! Development builds (`dev`) add:
 //!
@@ -349,8 +349,8 @@ pub use cell_state::{Cell, Cells, Streamed, StreamingSource, WorldCells};
 pub use chunk_index::{CHUNK, ChunkIndex, WorldChunks};
 pub use clock::{Clock, Daylight, WorldClock};
 pub use colony::{
-    Colony, Job, Need, Needs, PathGrid, RoomAt, RoomId, TILE_STEPS, Walker, Worker, WorldColony,
-    step_colony,
+    Colony, Haul, Job, Need, Needs, PathGrid, RoomAt, RoomId, Stock, TILE_STEPS, Walker, Worker,
+    WorldColony, step_colony,
 };
 pub use data::{Data, DataValue, Prototype};
 pub use debug_overlays::DebugOverlays;

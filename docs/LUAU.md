@@ -547,9 +547,9 @@ end
 
 ## Factories and colonies
 
-gg-engine's factories and colonies run in Rust: machines, lines, networks, workers and needs
-(ARCHITECTURE.md's Simulation at scale and Colonies). Scripts hear what they did, and reach them
-through these calls and fields.
+gg-engine's factories and colonies run in Rust: machines, lines, networks, workers, hauls and
+needs (ARCHITECTURE.md's Simulation at scale and Colonies). Scripts hear what they did, and reach
+them through these calls and fields.
 
 | Hook | Hears |
 | :- | :- |
@@ -573,15 +573,23 @@ through these calls and fields.
 | `gg.sleep(entity, ticks?)` | | Puts `entity` to sleep (`Asleep`) for `ticks` ticks, at least 1, or until woken for nil. Machines and colonists asleep skip their ticks; scripts still tick it. |
 | `gg.wake(entity)` | boolean | Wakes `entity`, and ends a machine's rest. Returns whether it slept or rested. |
 | `gg.post_job(column, row, kind, options?)` | entity | Spawns a `Job` of `kind`, 0 to 63, at that tile. `options` may hold `priority` and `work`, whole numbers, `touch` and `repeat`, booleans, and `grid`, an entity. Another option is `script.bad_option`. |
-| `gg.cancel_job(job)` | boolean | Despawns `job`, so its worker lets it go. Returns whether it had a `Job`. An entity with children is `script.bad_argument`. |
+| `gg.post_haul(from, into, count, kind, options?)` | entity | Spawns a `Job` of `kind` with a `Haul`: its worker carries up to `count` items from `from`'s `Stock` to `into`'s. Each end is an entity with a `Stock` and a `Transform`, at the tile its translation is on, in its parent's space; another is `script.bad_argument`. `options` are `gg.post_job`'s; its `work` is the ticks the load takes to put down. |
+| `gg.cancel_job(job)` | boolean | Despawns `job`, so its worker lets it go and puts down what it carries. Returns whether it had a `Job`. An entity with children is `script.bad_argument`. |
 | `gg.job_at(job)` | number, number or nil | The column and row of `job`'s tile. |
 | `gg.need(entity, name)` | number or nil | The level of `entity`'s need `name` this tick. |
 | `gg.set_need(entity, name, level)` | boolean | Sets the need to `level`, a whole number, at most its `full`, from this tick. Returns whether `entity` has it. |
 
-- Places, reaches, kinds, ticks and levels are whole numbers; another is `script.bad_argument`.
+- Places, reaches, kinds, counts, ticks and levels are whole numbers; another is
+  `script.bad_argument`.
 - Calls that change the world are refused in a chunk (`script.loading`); the reads aren't.
 - A machine's, a line's, a job's and a network's other values are fields: `entity[Machine.made]`,
   `entity[Belt.wakes]`, `entity[Job.claimant]`, `network[PowerNetwork.satisfied]`.
+- Items are fields too: a stock's `entity[Stock.count]` and `entity[Stock.kind]`, a haul's
+  `job[Haul.from]` and `job[Haul.count]`, and what a worker carries, `entity[Worker.load]` of
+  `entity[Worker.load_kind]`. A worker that lets a haul go while it carries puts its load down
+  where it stands, as a new entity with a `Stock`, a child of its grid, which the game draws.
+- A haul is open while its source holds items and its destination is a stock of their kind. A
+  haul that can't go on is left for the game to cancel, as a done job is.
 - Item kinds are the mods' data's ([Reading data](#reading-data)): `gg.item_kind("plate")`.
 
 ```lua
@@ -1092,7 +1100,7 @@ once its chunk has run.
     | a string an entity's field is set to, which the world copies | an interrupt for 32 bytes |
     | each key and value of the tables `gg.send`, `gg.spawn`, `gg.add` and `gg.declare` read, and of `gg.tween`'s and `gg.play_sound`'s options, with their strings' bytes | 32 interrupts |
     | the room of those tables, their slots empty or not, paid before they're walked | 3 interrupts for 16 slots |
-    | the room of a save's tables and `gg.post_job`'s options | an interrupt for 16 slots |
+    | the room of a save's tables and `gg.post_job`'s and `gg.post_haul`'s options | an interrupt for 16 slots |
     | a newtype's value `gg.add` is given bare: its bytes, as names | an interrupt for 8 bytes |
     | a string given where a call reads a number, as `gg.fits`' sides, `gg.quat`'s angles, a cast's distance, and `math.random` and the `math` functions the engine gives in place of Luau's (`sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh`, `exp`, `log`, `log10`, `pow`) do: its bytes, which it converts once | an interrupt for 2 bytes |
     | each value `print` is given | 32 interrupts, and its string's bytes, a printed line's at most |
@@ -1462,6 +1470,7 @@ What a mod's scripts need:
 | `gg.belt_insert`, `gg.belt_take` | `write:Belt` |
 | `gg.sleep`, `gg.wake` | `write:Asleep` |
 | `gg.post_job` | `write:Job` |
+| `gg.post_haul` | `write:Job`, `write:Haul`, `read:Stock` and `read:Transform` |
 | `gg.cancel_job` | `write:Job`, and `write` of each other type its entity has, because it despawns it |
 | `gg.job_at` | `read:Job` |
 | `gg.need` | `read:Needs` |
@@ -1541,7 +1550,7 @@ Each has a stable `code` and names its subject. The scripts' own:
 | `script.module_cycle` | modules require each other |
 | `script.loading` | in a chunk, a call that changes the world (field writes included) or the scene, plays a sound or music, sets a volume, shakes a gamepad, sets or reads the time scale, sets or reads a UI, reads an action, draws a random number, saves, loads or quits, or reads or sets the clock |
 | `script.bad_argument` | an argument of the wrong kind to `gg.spawn`, `gg.despawn`, `gg.send`, `gg.add`, `gg.remove`, `gg.alive`, `gg.each`, `gg.has`, `gg.find`, `gg.tween`, `gg.play_sound`, `gg.play_music`, `gg.set_volume`, `gg.rumble`, `gg.change_scene`, `gg.open_level`, `gg.unlock_level`, `gg.set_unsaved`, `gg.set_time_scale`, `gg.srgb`, `gg.hex`, `gg.save`, `gg.load`, `gg.strike`, `gg.paint_sand`, `gg.ui`'s or `gg.action`'s calls, `gg.set_tile`, `gg.tile_middle`, `gg.set_floor`, `gg.set_clock`, the [factory and colony calls](#factories-and-colonies); a key of `entity[...]` that isn't a field's handle; bounds `math.random` refuses; or an axis or angle `gg.quat.from_axis_angle` refuses |
-| `script.bad_option` | an unknown option of `gg.spawn`, or an unknown option or one of another kind of `gg.tween`, `gg.send`, `gg.play_sound` or `gg.post_job` |
+| `script.bad_option` | an unknown option of `gg.spawn`, or an unknown option or one of another kind of `gg.tween`, `gg.send`, `gg.play_sound`, `gg.post_job` or `gg.post_haul` |
 | `script.bad_saves` | warn: the saves' file can't be read, or doesn't read as saves |
 | `script.unsaved` | info, once a run and again after a restart in place: the scripts saved, but the run writes no saves file, because its world came from a lockstep host or a server |
 | `script.names` | warn, once until a script loads: the scripts gave more names than their VM keeps, so calls naming more allocate |

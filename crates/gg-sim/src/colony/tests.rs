@@ -887,3 +887,396 @@ fn footprints_fit_open_tiles_alone() {
     assert!(fits(&world, [3, 2], [2, 2]), "beside it");
     assert!(!fits(&world, [3, 2], [2, 3]), "but too tall");
 }
+
+/// A stock of `count` items of `kind` standing at `at`, a child of `grid`.
+fn stock(world: &mut World, grid: Entity, at: [i64; 2], kind: u32, count: u32) -> Entity {
+    let middle = crate::TileWorld::middle(at).extend(0.0);
+    let entity = world.spawn((Transform::from_translation(middle), Stock { kind, count }));
+    world.set_parent(entity, Some(grid)).expect("parented");
+    entity
+}
+
+/// A haul of `count` from `from`, at tile `at`, into `into`, at tile `to`: kind 0, worked from
+/// beside both ends, 4 ticks to put down.
+fn haul(world: &mut World, ends: [(Entity, [i64; 2]); 2], count: u32) -> Entity {
+    let [(from, at), (into, to)] = ends;
+    let job = Job {
+        at,
+        touch: true,
+        work: 4,
+        ..Job::default()
+    };
+    let haul = Haul {
+        from: Some(from),
+        into: Some(into),
+        to,
+        count,
+    };
+    world.spawn((job, haul))
+}
+
+/// Items of `kind` in the world: in stocks and carried.
+fn items(world: &World, kind: u32) -> u64 {
+    let stocks = world.query::<&Stock>().filter(|stock| stock.kind == kind);
+    let stocked: u64 = stocks.map(|stock| u64::from(stock.count)).sum();
+    let loads = world
+        .query::<&Worker>()
+        .filter(|worker| worker.load_kind == kind);
+    stocked + loads.map(|worker| u64::from(worker.load)).sum::<u64>()
+}
+
+/// The open field of rooms [`crowd`] works on, with 10 workers of kind 0, 4 stocks of 40 items of
+/// kind 1 and 6 empty ones, and 24 hauls of 5, each source's 6 hauls into 6 destinations. A 25th
+/// haul goes into a stock of kind 2, which its items never go into.
+struct Yard {
+    world: World,
+    workers: Vec<Entity>,
+    sources: Vec<Entity>,
+    destinations: Vec<Entity>,
+    hauls: Vec<Entity>,
+    mismatched: Entity,
+}
+
+fn yard(seed: u64) -> Yard {
+    let (built, _, _) = crowd(0, 0);
+    let mut world = World::seeded(seed);
+    let map = built.query::<&TileMap>().next().expect("a map").clone();
+    let grid = world.spawn((Transform::IDENTITY, map, PathGrid::default()));
+    world.get_mut::<PathGrid>(grid).expect("a grid").picks = 8;
+    world.get_mut::<PathGrid>(grid).expect("a grid").doors = "+".into();
+    let workers = (0..10)
+        .map(|n| {
+            let walker = Walker {
+                speed: 96,
+                ..Walker::on(Some(grid), [1 + n * 9, 3 + n * 4 % 40])
+            };
+            world.spawn((Transform::IDENTITY, walker, Worker::of(1)))
+        })
+        .collect();
+    let at = |n: i64, row: i64| [2 + n * 15, row];
+    let sources: Vec<Entity> = (0..4)
+        .map(|n| stock(&mut world, grid, at(n, 9), 1, 40))
+        .collect();
+    let destinations: Vec<Entity> = (0..6)
+        .map(|n| stock(&mut world, grid, at(n, 40), 1, 0))
+        .collect();
+    let hauls = (0..24)
+        .map(|n| {
+            let (s, d) = (n % 4, n % 6);
+            let ends = [
+                (sources[s], at(s as i64, 9)),
+                (destinations[d], at(d as i64, 40)),
+            ];
+            haul(&mut world, ends, 5)
+        })
+        .collect();
+    let other = stock(&mut world, grid, [50, 20], 2, 0);
+    let mismatched = haul(&mut world, [(sources[0], at(0, 9)), (other, [50, 20])], 5);
+    Yard {
+        world,
+        workers,
+        sources,
+        destinations,
+        hauls,
+        mismatched,
+    }
+}
+
+/// Workers carry items between stocks, one worker a haul, and no item is lost or doubled on the
+/// way. Each haul done is heard once. A haul between stocks of two kinds is never claimed.
+#[test]
+fn workers_haul_between_stocks_one_each_and_lose_nothing() {
+    let Yard {
+        mut world,
+        workers,
+        sources,
+        destinations,
+        hauls,
+        mismatched,
+        ..
+    } = yard(1);
+    world.listen();
+    let stocks = world.query::<&Stock>().count();
+    let mut heard = 0;
+    let mut number = 0;
+    let mut carried = false;
+    for _ in 0..1500 {
+        tick(&mut world, &mut number, 1);
+        claims_hold(&world, &workers);
+        assert_eq!(items(&world, 1), 160, "tick {number}");
+        carried |= workers
+            .iter()
+            .any(|&w| world.get::<Worker>(w).expect("a worker").load > 0);
+        world.turn_happenings();
+        heard += (0..).map_while(|at| world.happening(at)).count();
+    }
+    assert!(carried, "loads were carried");
+    assert_eq!(heard, hauls.len(), "each haul heard done once");
+    for &job in &hauls {
+        let found = world.get::<Job>(job).expect("a haul");
+        assert!(found.done && found.times == 1, "{found:?}");
+    }
+    let count = |stock| world.get::<Stock>(stock).expect("a stock").count;
+    assert!(sources.iter().all(|&s| count(s) == 10));
+    assert!(destinations.iter().all(|&d| count(d) == 20));
+    let left = world.get::<Job>(mismatched).expect("a haul");
+    assert_eq!((left.done, left.times, left.claimant), (false, 0, None));
+    assert_eq!(world.query::<&Stock>().count(), stocks, "nothing put down");
+    assert!(
+        workers
+            .iter()
+            .all(|&w| world.get::<Worker>(w).expect("a worker").load == 0)
+    );
+}
+
+/// Ticks `world` from `number` until `until` holds, at most `most` ticks. Returns whether it held.
+fn tick_until(
+    world: &mut World,
+    number: &mut u64,
+    most: u64,
+    until: impl Fn(&World) -> bool,
+) -> bool {
+    for _ in 0..most {
+        tick(world, number, 1);
+        if until(world) {
+            return true;
+        }
+    }
+    false
+}
+
+/// A haul whose end goes frees its worker. Its load isn't lost: the worker puts it down where it
+/// stands, as a stock on its grid. A worker that finds its source empty lets the haul go, and the
+/// haul isn't picked again until the source holds items.
+#[test]
+fn a_haul_whose_end_goes_frees_its_worker_and_puts_its_load_down() {
+    let (mut world, grid) = grid(&ROOMS);
+    let worker = |world: &mut World, at| {
+        let walker = Walker {
+            speed: 128,
+            ..Walker::on(Some(grid), at)
+        };
+        world.spawn((Transform::IDENTITY, walker, Worker::of(1)))
+    };
+    let first = worker(&mut world, [1, 1]);
+    let source = stock(&mut world, grid, [2, 1], 1, 10);
+    let into = stock(&mut world, grid, [7, 3], 1, 0);
+    let carrying = |world: &World, w: Entity| world.get::<Worker>(w).expect("a worker").load;
+    let mut number = 0;
+    // Its destination goes while it carries: the load is put down where it stands.
+    let job = haul(&mut world, [(source, [2, 1]), (into, [7, 3])], 4);
+    assert!(tick_until(&mut world, &mut number, 40, |w| carrying(
+        w, first
+    ) > 0));
+    world.despawn(into).expect("alive");
+    tick(&mut world, &mut number, 1);
+    let held = world.get::<Worker>(first).expect("a worker");
+    assert_eq!((held.job, held.load), (None, 0), "freed, its hands empty");
+    let put: Vec<(Entity, Stock)> = (world.query::<(Entity, &Stock)>())
+        .filter(|&(entity, _)| entity != source)
+        .map(|(entity, stock)| (entity, *stock))
+        .collect();
+    let [(pile, Stock { kind: 1, count: 4 })] = put[..] else {
+        panic!("{put:?}");
+    };
+    assert_eq!(world.parent(pile).expect("alive"), Some(grid));
+    let tile = world.get::<Walker>(first).expect("a walker").tile;
+    let placed = world.get::<Transform>(pile).expect("placed").translation;
+    assert_eq!(TileWorld::tile_at(placed.truncate()), Some(tile));
+    assert_eq!(items(&world, 1), 10, "6 left and 4 put down");
+    let left = world.get::<Job>(job).expect("a haul");
+    assert_eq!((left.claimant, left.done), (None, false));
+    tick(&mut world, &mut number, 80);
+    assert_eq!(
+        world.get::<Worker>(first).expect("a worker").job,
+        None,
+        "never picked again"
+    );
+    world.despawn(job).expect("alive");
+    // Its source goes before it's reached: the worker lets go, carrying nothing.
+    let far = stock(&mut world, grid, [8, 2], 1, 5);
+    let near = stock(&mut world, grid, [1, 3], 1, 0);
+    let job = haul(&mut world, [(far, [8, 2]), (near, [1, 3])], 5);
+    let holds =
+        |world: &World, w: Entity, job| world.get::<Worker>(w).expect("a worker").job == Some(job);
+    assert!(tick_until(&mut world, &mut number, 80, |w| holds(
+        w, first, job
+    )));
+    world.despawn(far).expect("alive");
+    tick(&mut world, &mut number, 1);
+    assert_eq!(world.get::<Worker>(first).expect("a worker").job, None);
+    assert_eq!(items(&world, 1), 10, "the source's 5 went with it");
+    world.despawn(job).expect("alive");
+    // Its job is cancelled while it carries: the load is put down.
+    let job = haul(&mut world, [(source, [2, 1]), (near, [1, 3])], 2);
+    assert!(tick_until(&mut world, &mut number, 120, |w| carrying(
+        w, first
+    ) > 0));
+    world.despawn(job).expect("cancelled");
+    tick(&mut world, &mut number, 1);
+    assert_eq!(carrying(&world, first), 0);
+    assert_eq!(world.query::<&Stock>().count(), 4, "a second pile");
+    assert_eq!(items(&world, 1), 10);
+    // Two hauls of 3 from a stock of 3: the second worker there finds none, and lets go.
+    let second = worker(&mut world, [6, 2]);
+    let three = stock(&mut world, grid, [3, 2], 1, 3);
+    let jobs = [[5, 1], [6, 3]].map(|to| {
+        let into = stock(&mut world, grid, to, 1, 0);
+        haul(&mut world, [(three, [3, 2]), (into, to)], 3)
+    });
+    let done = |world: &World| {
+        world.get::<Job>(jobs[0]).expect("a haul").done
+            || world.get::<Job>(jobs[1]).expect("a haul").done
+    };
+    assert!(tick_until(&mut world, &mut number, 200, done));
+    tick(&mut world, &mut number, 40);
+    let found = jobs.map(|job| world.get::<Job>(job).expect("a haul").clone());
+    assert_eq!(found.iter().filter(|job| job.done).count(), 1, "{found:?}");
+    assert!(found.iter().all(|job| job.claimant.is_none()));
+    for w in [first, second] {
+        let held = world.get::<Worker>(w).expect("a worker");
+        assert_eq!((held.job, held.load), (None, 0));
+    }
+    assert_eq!(items(&world, 1), 13);
+    // Once its source holds items again, the haul left open is done.
+    world.get_mut::<Stock>(three).expect("a stock").count = 3;
+    tick(&mut world, &mut number, 200);
+    assert!(
+        jobs.iter()
+            .all(|&job| world.get::<Job>(job).expect("a haul").done)
+    );
+}
+
+/// A world built from one seed hauls alike, each tick's hash the same, and a copy goes on as its
+/// source does, on 4 threads against one. Loads put down where a destination went are alike too.
+#[test]
+fn hauls_go_alike_from_one_seed_and_on_copies() {
+    // The third destination goes as a load is first carried to it.
+    let carried_to = |world: &World, into: Entity| {
+        world.query::<&Worker>().any(|worker| {
+            let haul = worker.job.and_then(|job| world.get::<Haul>(job));
+            worker.load > 0 && haul.is_some_and(|haul| haul.into == Some(into))
+        })
+    };
+    let run = |world: &mut World,
+               destinations: &[Entity],
+               number: &mut u64,
+               hashes: &mut Vec<_>| {
+        for _ in 0..900 {
+            if world.get::<Stock>(destinations[2]).is_some() && carried_to(world, destinations[2]) {
+                world.despawn(destinations[2]).expect("alive");
+            }
+            tick(world, number, 1);
+            hashes.push(world.hash());
+        }
+    };
+    let Yard {
+        mut world,
+        destinations,
+        ..
+    } = yard(7);
+    let mut again = yard(7);
+    let (mut number, mut hashes) = (0, Vec::new());
+    let (mut again_number, mut again_hashes) = (0, Vec::new());
+    run(&mut world, &destinations, &mut number, &mut hashes);
+    run(
+        &mut again.world,
+        &again.destinations,
+        &mut again_number,
+        &mut again_hashes,
+    );
+    assert_eq!(hashes, again_hashes, "one seed, one run");
+    assert!(world.get::<Stock>(destinations[2]).is_none());
+    assert_eq!(
+        world.query::<&Stock>().count(),
+        11,
+        "a load put down in its place"
+    );
+    // A copy, its colony empty, goes on as its source does.
+    let mut copy = world.clone();
+    let mut copy_number = number;
+    let (mut copied, mut kept) = (Vec::new(), Vec::new());
+    jobs::on_threads(4, || {
+        for _ in 0..300 {
+            tick(&mut copy, &mut copy_number, 1);
+            copied.push(copy.hash());
+        }
+    });
+    for _ in 0..300 {
+        tick(&mut world, &mut number, 1);
+        kept.push(world.hash());
+    }
+    assert_eq!(copied, kept);
+    assert_eq!(
+        items(&copy, 1),
+        items(&world, 1),
+        "nothing lost on the copy"
+    );
+}
+
+/// A walker standing still on a tile a wall is built on steps off it, to the first walkable tile
+/// beside it along an edge: east, south, west, then north. One standing beside the wall stays.
+#[test]
+fn a_walker_on_a_tile_walled_over_steps_off() {
+    let (mut world, grid) = grid(&ROOMS);
+    let walker = |world: &mut World, at| {
+        let walker = Walker {
+            speed: 64,
+            ..Walker::on(Some(grid), at)
+        };
+        world.spawn((Transform::IDENTITY, walker))
+    };
+    // East of [3, 3] is a wall and south the corridor's: it steps west. [2, 2] stays.
+    let on = walker(&mut world, [3, 3]);
+    let beside = walker(&mut world, [2, 2]);
+    let mut number = 0;
+    tick(&mut world, &mut number, 2);
+    world
+        .get_mut::<TileMap>(grid)
+        .expect("a map")
+        .set(3, 3, '#');
+    tick(&mut world, &mut number, 8);
+    let stepped = world.get::<Walker>(on).expect("alive");
+    assert_eq!(
+        (stepped.tile, stepped.moving),
+        ([2, 3], None),
+        "{stepped:?}"
+    );
+    assert_eq!(world.get::<Walker>(beside).expect("alive").tile, [2, 2]);
+    // A worker on its job's tile steps off as it's walled over, and works on from beside it.
+    let worker = world.spawn((
+        Transform::IDENTITY,
+        Walker::on(Some(grid), [6, 2]),
+        Worker::of(1),
+    ));
+    let job = world.spawn(Job {
+        at: [6, 2],
+        touch: true,
+        work: 40,
+        ..Job::default()
+    });
+    tick(&mut world, &mut number, 4);
+    assert!(world.get::<Walker>(worker).expect("alive").arrived);
+    world
+        .get_mut::<TileMap>(grid)
+        .expect("a map")
+        .set(6, 2, '#');
+    tick(&mut world, &mut number, 60);
+    assert_ne!(world.get::<Walker>(worker).expect("alive").tile, [6, 2]);
+    assert!(
+        world.get::<Job>(job).expect("a job").done,
+        "worked from beside"
+    );
+    // An idle worker, asleep, wakes to step off, and sleeps again beside the wall.
+    let idle = world.get::<Walker>(worker).expect("alive").tile;
+    tick(&mut world, &mut number, 2);
+    assert!(world.get::<Asleep>(worker).is_some());
+    world
+        .get_mut::<TileMap>(grid)
+        .expect("a map")
+        .set(idle[0] as u32, idle[1] as u32, '#');
+    // A tile's step at 16 steps a tick.
+    tick(&mut world, &mut number, 17);
+    assert_ne!(world.get::<Walker>(worker).expect("alive").tile, idle);
+    assert_eq!(world.get::<Walker>(worker).expect("alive").moving, None);
+}

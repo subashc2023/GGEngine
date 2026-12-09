@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use super::haul::{Ends, ready};
 use super::search::octile;
 use crate::ecs::Writable;
 use crate::tile_world::{ChunkKey, SIDE, chunk_of};
@@ -16,6 +17,9 @@ pub(crate) const IDLE_TICKS: u64 = 64;
 
 /// A job posted on a [`PathGrid`](crate::PathGrid): work of kind `kind` at tile `at`, which a
 /// [`Worker`] claims, walks to and works for `work` ticks.
+///
+/// A [`Haul`](crate::Haul) on its entity makes it a haul, whose worker carries items from `at` to
+/// another tile, and works its `work` there.
 ///
 /// - **Picking.** An idle worker picks, of the jobs it can do and no one holds, the one of highest
 ///   `priority`, then of least octile distance from its tile, then of least entity ID. A worker
@@ -86,11 +90,15 @@ impl Writable for Job {}
 /// - **Idle.** A worker with no job picks one, at most its grid's `picks` a tick, those waiting
 ///   longest first, then by entity ID. One that finds none sleeps
 ///   ([`Asleep`](crate::Asleep)) until its first need falls low, or 64 ticks, so idle workers cost
-///   ticks nothing. Then it waits behind those that asked before it.
+///   ticks nothing. It first finishes a step it's taking. Then it waits behind those that asked
+///   before it.
 /// - **Working.** It sets its walker's goal to its job, and once there, works it a tick at a time.
 ///   Its work is its own: a job dropped and picked again starts over.
 /// - **Needs.** With [`Needs`](crate::Needs) on its entity, a low need has it pick among the jobs
 ///   that fill it first, whatever its `kinds`.
+/// - **Carrying.** A haul's worker carries `load` items of kind `load_kind` from its pick-up to its
+///   drop. One that lets a job go while it carries puts the load down where it stands, as a
+///   [`Stock`](crate::Stock).
 #[derive(Clone, Debug, Default, PartialEq, Reflect)]
 pub struct Worker {
     /// The kinds of job it does, a bit each: bit `k` for kind `k`.
@@ -108,6 +116,10 @@ pub struct Worker {
     pub skip_until: u64,
     /// How many jobs it has done.
     pub done: u32,
+    /// How many items it carries: 0 for none.
+    pub load: u32,
+    /// The kind of the items it carries.
+    pub load_kind: u32,
 }
 
 impl Component for Worker {
@@ -144,7 +156,12 @@ pub(crate) struct Info {
     pub(crate) work: u32,
     pub(crate) done: bool,
     pub(crate) claimant: Option<Entity>,
+    /// Its haul's place in `Board::hauls`, or [`NO_HAUL`] for a job that isn't one.
+    pub(crate) haul: u32,
 }
+
+/// No haul: a job that isn't one.
+const NO_HAUL: u32 = u32::MAX;
 
 /// A job in a cell of the board's index, linked to the cell's others.
 #[derive(Clone, Copy)]
@@ -214,6 +231,8 @@ pub(crate) struct Board {
     /// Each job's place in `infos`, by its entity's slot, or `u32::MAX`.
     slots: Vec<u32>,
     pub(crate) infos: Vec<Info>,
+    /// The hauls' ends, as scanned, in no order.
+    hauls: Vec<Ends>,
     /// Each slot's job as indexed, and the slots that hold one.
     indexed: Vec<Indexed>,
     held: Vec<u32>,
@@ -236,6 +255,11 @@ impl Board {
         let at = *self.slots.get(entity.slot())?;
         let info = self.infos.get(at as usize)?;
         (info.entity == entity).then_some(info)
+    }
+
+    /// The ends of `info`'s haul, as scanned, if it's a haul.
+    pub(crate) fn haul(&self, info: &Info) -> Option<&Ends> {
+        self.hauls.get(info.haul as usize)
     }
 
     /// Scans `world`'s jobs, a job without a grid on `default`'s, and moves in the index those
@@ -265,6 +289,7 @@ impl Board {
                 work: job.work,
                 done: job.done,
                 claimant: job.claimant,
+                haul: NO_HAUL,
             });
             let cell = chunk_of(job.at).map(|(chunk, _)| (grid, job.priority, chunk));
             let kept = &mut self.indexed[slot];
@@ -312,6 +337,20 @@ impl Board {
             self.take_out(slot);
             self.indexed[slot] = Indexed::NONE;
             self.held.swap_remove(at);
+        }
+        self.scan_hauls(world);
+    }
+
+    /// Notes each haul's ends on its job's info.
+    fn scan_hauls(&mut self, world: &World) {
+        self.hauls.clear();
+        if world.component::<super::Haul>().is_none() {
+            return;
+        }
+        for (entity, _, haul) in world.query::<(Entity, &Job, &super::Haul)>() {
+            let at = self.slots[entity.slot()] as usize;
+            self.infos[at].haul = u32::try_from(self.hauls.len()).expect("fewer than 2^32 jobs");
+            self.hauls.push(Ends::of(world, haul));
         }
     }
 
@@ -463,6 +502,7 @@ impl Board {
     pub(crate) fn bytes(&self) -> usize {
         self.slots.capacity() * 4
             + self.infos.capacity() * size_of::<Info>()
+            + self.hauls.capacity() * size_of::<Ends>()
             + self.indexed.capacity() * size_of::<Indexed>()
             + self.held.capacity() * 4
             + self.entries.capacity() * size_of::<Entry>()
@@ -473,12 +513,12 @@ impl Board {
 }
 
 /// Whether `job` is open to a new claim: a job not done whose claimant, if any, is gone or holds
-/// another job.
+/// another job, and that is no haul or a haul that may be claimed.
 pub(crate) fn open(world: &World, job: Entity) -> bool {
     let Some(found) = world.get::<Job>(job) else {
         return false;
     };
-    !found.done && !held(world, job, found.claimant)
+    !found.done && !held(world, job, found.claimant) && ready(world, job)
 }
 
 /// Whether `claimant` holds `job`: it's a worker naming it back.

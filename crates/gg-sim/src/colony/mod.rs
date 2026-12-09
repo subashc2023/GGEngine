@@ -1,13 +1,14 @@
 //! Colonies on grids of tiles, as colony simulations such as RimWorld have them.
 //!
 //! Walkers find paths over tile maps and tile worlds in two tiers, rooms and reach go over
-//! regions, workers claim jobs one each, and needs send them to jobs.
+//! regions, workers claim jobs one each, needs send them to jobs, and hauls have them carry items
+//! between stocks.
 //!
 //! [`step_colony`] steps them, as a system a layer's tick runs. Its state is components:
 //! [`PathGrid`] on a tile map's or tile world's entity, [`Walker`], [`Worker`] and [`Needs`] on a
-//! colonist's, and [`Job`] on a job's. What it keeps about them, regions, rooms, the jobs' index
-//! and searches' memory, is the world's [`Colony`], a resource whose copy is empty and that makes
-//! again what it needs from the components.
+//! colonist's, [`Job`] and [`Haul`] on a job's, and [`Stock`] on what holds items. What it keeps
+//! about them, regions, rooms, the jobs' index and searches' memory, is the world's [`Colony`], a
+//! resource whose copy is empty and that makes again what it needs from the components.
 //!
 //! - **Tiers.** A grid's chunks of 32 by 32 tiles are cut into regions: walkable tiles of one
 //!   class, open or door, that touch along edges. A search finds the regions a path crosses by A*
@@ -21,9 +22,10 @@
 //!   Regions, rooms and paths follow from the tiles alone, whatever was kept, so a restored world, a
 //!   joiner and a replay find the same paths. A world copied, or a grid changed beyond its tiles,
 //!   looks at every walker's path once. Searches run on the job system's threads, each on its own,
-//!   and claims are made one at a time in a fixed order.
+//!   and claims, pick-ups, drops and loads put down are made one at a time in a fixed order.
 
 pub(crate) mod grid;
+mod haul;
 mod needs;
 #[cfg(test)]
 mod probe;
@@ -41,12 +43,13 @@ use std::sync::{Mutex, PoisonError};
 use gg_core::math::DAffine3;
 
 pub use grid::PathGrid;
+pub use haul::{Haul, Stock};
 pub use needs::{Need, Needs};
 pub use rooms::{RoomAt, RoomId};
 pub use walk::{TILE_STEPS, Walker};
 pub use work::{Job, Worker};
 
-use self::grid::{Source, changed_since, decks_of, width};
+use self::grid::{BLOCKED, Source, changed_since, decks_of, width};
 use self::regions::{RegionKey, Regions};
 use self::rooms::Rooms;
 use self::search::{High, Low, STEPS, steps};
@@ -54,7 +57,7 @@ use self::work::{Board, IDLE_TICKS, SKIP_TICKS, held, open};
 use crate::ecs::{Measure, Mut, Without};
 use crate::happenings::{Happening, WorldHappenings};
 use crate::sealed::Sealed;
-use crate::tile_world::{ChunkKey, SIDE, TileEdits, chunk_corner};
+use crate::tile_world::{ChunkKey, SIDE, TileEdits, chunk_corner, chunk_of};
 use crate::{
     Asleep, Entity, EntityId, Tick, TileMap, TileWorld, Transform, World, WorldSleep, jobs,
     wake_due,
@@ -304,8 +307,10 @@ impl Default for Request {
 /// order of the workers' IDs.
 #[derive(Clone, Copy)]
 enum Ask {
-    /// It has no job: it picks one, if the budget reaches it.
-    Pick { since: u64 },
+    /// It has no job: it picks one, if the budget reaches it, first putting down what it carries.
+    Pick { since: u64, carrying: bool },
+    /// It came to its haul's pick-up.
+    PickUp(Entity),
     /// It worked its job through.
     Done(Entity),
     /// Its job names another claimant.
@@ -350,6 +355,8 @@ pub struct Colony {
     picking: Vec<(u64, EntityId, Entity)>,
     placed: Vec<(Entity, DAffine3)>,
     rerouting: Vec<(Entity, bool)>,
+    /// Walkers standing on a tile that became blocked, and the way each steps off.
+    stepping: Vec<(Entity, u8)>,
     #[doc(hidden)]
     pub counts: Counts,
     /// The last step's phases, in seconds, for probes: sync, paths, work, walk, search.
@@ -497,7 +504,8 @@ impl Colony {
     }
 
     /// Has each walker whose path reaches a changed chunk look at it, and ask again if a tile on
-    /// it is now blocked.
+    /// it is now blocked. A walker standing still on a tile now blocked, as a wall it built, steps
+    /// off to the first walkable tile beside it along an edge: east, south, west, then north.
     ///
     /// What a walker finds follows from its path and the tiles alone. So looking at more paths
     /// than changed, as a copied world does, finds what looking at fewer would.
@@ -508,6 +516,7 @@ impl Colony {
                 continue;
             }
             self.rerouting.clear();
+            self.stepping.clear();
             if let Some(source) = Source::of(
                 world,
                 state.entity,
@@ -517,10 +526,22 @@ impl Colony {
                 let regions = &state.regions;
                 let class = |tile: [i64; 2]| regions.class(tile, &source);
                 for (entity, walker) in world.query::<(Entity, &Walker)>() {
-                    if walker.grid.unwrap_or(default) != state.entity
-                        || (walker.path.is_empty() && walker.moving.is_none())
-                        || !(state.all || state.reaches_change(walker.reach))
-                    {
+                    if walker.grid.unwrap_or(default) != state.entity {
+                        continue;
+                    }
+                    if walker.path.is_empty() && walker.moving.is_none() {
+                        let changed = chunk_of(walker.tile)
+                            .is_some_and(|(key, _)| state.changed.contains(&key));
+                        if (state.all || changed) && class(walker.tile) == BLOCKED {
+                            let off = [0, 2, 4, 6].into_iter().find(|&dir| {
+                                let [dx, dy] = STEPS[usize::from(dir)];
+                                class([walker.tile[0] + dx, walker.tile[1] + dy]) != BLOCKED
+                            });
+                            self.stepping.extend(off.map(|dir| (entity, dir)));
+                        }
+                        continue;
+                    }
+                    if !(state.all || state.reaches_change(walker.reach)) {
                         continue;
                     }
                     self.counts.checked += 1;
@@ -558,6 +579,11 @@ impl Colony {
                 walker.ask_again(now, step_blocked);
                 self.counts.rerouted += 1;
             }
+            for &(entity, dir) in &self.stepping {
+                let walker = world.get_mut::<Walker>(entity).expect("found");
+                (walker.moving, walker.progress, walker.arrived) = (Some(dir), 0, false);
+                world.wake(entity).expect("found");
+            }
             state.changed.clear();
             state.all = false;
         }
@@ -592,20 +618,26 @@ impl Colony {
         }
         self.sorted.sort_unstable_by_key(|&(id, ..)| id);
         self.picking.clear();
-        for &(_, entity, ask) in &self.sorted {
+        for &(id, entity, ask) in &self.sorted {
             match ask {
-                Ask::Pick { since } => {
-                    let id = world.id(entity).expect("a worker found this tick");
+                Ask::Pick { since, carrying } => {
+                    if carrying {
+                        haul::put_down(world, entity, default);
+                    }
                     self.picking.push((since, id, entity));
                 }
-                Ask::Done(job) => self.counts.done += u64::from(done(world, entity, job, now)),
-                Ask::Contest(job) => contest(world, entity, job, now),
+                Ask::PickUp(job) => pick_up(world, entity, job, now, default),
+                Ask::Done(job) => {
+                    self.counts.done += u64::from(done(world, entity, job, now, default));
+                }
+                Ask::Contest(job) => contest(world, entity, job, now, default),
                 Ask::LetGo(job) => {
                     if let Some(found) = world.get_mut::<Job>(job)
                         && found.claimant == Some(entity)
                     {
                         found.claimant = None;
                     }
+                    haul::put_down(world, entity, default);
                 }
             }
         }
@@ -613,7 +645,7 @@ impl Colony {
     }
 
     /// Lets idle workers pick jobs, those waiting longest first, then by ID, at most each grid's
-    /// `picks`. Those that find none sleep, and wait from now.
+    /// `picks`. Those that find none wait from now, and sleep unless they're taking a step.
     fn pick(&mut self, world: &mut World, now: u64, default: Entity) {
         self.picking.sort_unstable();
         for state in &self.grids {
@@ -662,9 +694,11 @@ impl Colony {
                         if walker.goal.is_some() {
                             walker.goal = None;
                         }
-                        world
-                            .sleep(entity, Some(until))
-                            .expect("a worker found this tick");
+                        if walker.moving.is_none() {
+                            world
+                                .sleep(entity, Some(until))
+                                .expect("a worker found this tick");
+                        }
                     }
                 }
             }
@@ -827,6 +861,7 @@ fn tend(
     let Some(job) = worker.job else {
         return Some(Ask::Pick {
             since: worker.idle_since,
+            carrying: worker.load > 0,
         });
     };
     let grid = walker.grid.unwrap_or(default);
@@ -841,8 +876,20 @@ fn tend(
     if info.claimant != Some(entity) {
         return Some(Ask::Contest(job));
     }
-    if walker.goal != Some(info.at) || walker.touch != info.touch {
-        (walker.goal, walker.touch) = (Some(info.at), info.touch);
+    // A haul's worker goes to its pick-up, then, carrying, to its drop.
+    let haul = board.haul(info);
+    let carrying = haul.is_some() && worker.load > 0;
+    if haul.is_some_and(|ends| !ends.hold(carrying, worker.load_kind)) {
+        worker.let_go(now);
+        walker.goal = None;
+        return Some(Ask::LetGo(job));
+    }
+    let goal = match haul {
+        Some(ends) if carrying => ends.to,
+        _ => info.at,
+    };
+    if walker.goal != Some(goal) || walker.touch != info.touch {
+        (walker.goal, walker.touch) = (Some(goal), info.touch);
         return None;
     }
     if walker.stuck {
@@ -852,6 +899,9 @@ fn tend(
         return Some(Ask::LetGo(job));
     }
     if walker.arrived {
+        if haul.is_some() && !carrying {
+            return Some(Ask::PickUp(job));
+        }
         worker.worked = worker.worked.saturating_add(1);
         if worker.worked >= info.work {
             return Some(Ask::Done(job));
@@ -871,32 +921,65 @@ fn claim(world: &mut World, worker: Entity, job: Entity) {
     (walker.goal, walker.touch) = (Some(at), touch);
 }
 
-/// Has `worker` let its job go at tick `now`, and stand.
-fn let_go(world: &mut World, worker: Entity, now: u64) {
+/// Has `worker` let its job go at tick `now`, and stand, putting down what it carries on a tile of
+/// its grid, `default`'s for a walker without one.
+fn let_go(world: &mut World, worker: Entity, now: u64, default: Entity) {
     if let Some(held) = world.get_mut::<Worker>(worker) {
         held.let_go(now);
     }
     if let Some(walker) = world.get_mut::<Walker>(worker) {
         walker.goal = None;
     }
+    haul::put_down(world, worker, default);
 }
 
-/// Finishes `job` for `worker` at tick `now`, if it still holds it. Returns whether it did.
-fn done(world: &mut World, worker: Entity, job: Entity, now: u64) -> bool {
+/// Has `worker` let `job` go at tick `now`, as [`let_go`] does, and `job` forget it.
+fn release(world: &mut World, worker: Entity, job: Entity, now: u64, default: Entity) {
+    if let Some(found) = world.get_mut::<Job>(job)
+        && found.claimant == Some(worker)
+    {
+        found.claimant = None;
+    }
+    let_go(world, worker, now, default);
+}
+
+/// Has `worker` take its haul `job`'s load at tick `now`, if it still holds the job. It lets the job
+/// go if it finds nothing to take.
+fn pick_up(world: &mut World, worker: Entity, job: Entity, now: u64, default: Entity) {
+    if !world
+        .get::<Worker>(worker)
+        .is_some_and(|w| w.job == Some(job))
+    {
+        return;
+    }
+    match haul::take(world, job).filter(|load| load.count > 0) {
+        Some(load) => {
+            let held = world.get_mut::<Worker>(worker).expect("a worker");
+            (held.load, held.load_kind, held.worked) = (load.count, load.kind, 0);
+        }
+        None => release(world, worker, job, now, default),
+    }
+}
+
+/// Finishes `job` for `worker` at tick `now`, if it still holds it: a haul's load goes into its
+/// destination first. Returns whether it did.
+fn done(world: &mut World, worker: Entity, job: Entity, now: u64, default: Entity) -> bool {
     let held = world
         .get::<Worker>(worker)
         .is_some_and(|w| w.job == Some(job));
-    let Some(found) = world
-        .get_mut::<Job>(job)
-        .filter(|found| held && !found.done)
-    else {
+    if !held || world.get::<Job>(job).is_none_or(|found| found.done) {
         return false;
-    };
+    }
+    if !haul::deliver(world, worker, job) {
+        release(world, worker, job, now, default);
+        return false;
+    }
+    let found = world.get_mut::<Job>(job).expect("a job found");
     found.times = found.times.saturating_add(1);
     found.done = !found.repeat;
     found.claimant = None;
     let kind = found.kind;
-    let_go(world, worker, now);
+    let_go(world, worker, now, default);
     let held = world.get_mut::<Worker>(worker).expect("a worker");
     held.done = held.done.saturating_add(1);
     if let Some(needs) = world.get_mut::<Needs>(worker) {
@@ -908,7 +991,7 @@ fn done(world: &mut World, worker: Entity, job: Entity, now: u64) -> bool {
 
 /// Settles whose `job` is when `worker` names it and its claimant isn't `worker`: a claimant that
 /// holds it and has the lesser ID keeps it, else `worker` takes it and the claimant lets go.
-fn contest(world: &mut World, worker: Entity, job: Entity, now: u64) {
+fn contest(world: &mut World, worker: Entity, job: Entity, now: u64, default: Entity) {
     if world
         .get::<Worker>(worker)
         .is_none_or(|w| w.job != Some(job))
@@ -916,15 +999,15 @@ fn contest(world: &mut World, worker: Entity, job: Entity, now: u64) {
         return;
     }
     let Some(found) = world.get::<Job>(job) else {
-        return let_go(world, worker, now);
+        return let_go(world, worker, now, default);
     };
     let holder = found.claimant.filter(|&holder| holder != worker);
     let holder = holder.filter(|&holder| held(world, job, Some(holder)));
     if let Some(holder) = holder {
         if world.id(holder) < world.id(worker) {
-            return let_go(world, worker, now);
+            return let_go(world, worker, now, default);
         }
-        let_go(world, holder, now);
+        let_go(world, holder, now, default);
     }
     world.get_mut::<Job>(job).expect("alive").claimant = Some(worker);
 }

@@ -80,8 +80,8 @@ pub use camera_rig::{CameraFollow, CameraShake, step_cameras};
 pub use chunk_index::{CHUNK, ChunkIndex, WorldChunks};
 pub use clock::{Clock, Daylight, WorldClock};
 pub use colony::{
-    Colony, Job, Need, Needs, PathGrid, RoomAt, RoomId, TILE_STEPS, Walker, Worker, WorldColony,
-    step_colony,
+    Colony, Haul, Job, Need, Needs, PathGrid, RoomAt, RoomId, Stock, TILE_STEPS, Walker, Worker,
+    WorldColony, step_colony,
 };
 pub use data::{Data, DataValue, Prototype};
 pub use fog_of_war::{EXPLORED, FogOfWar, HideInFog, Sight};
