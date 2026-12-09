@@ -205,6 +205,13 @@
 //!   storehouse (`Stock`, `Haul`, `scripts/pile.luau`), then build its frame over time (`Job`).
 //!   What's taken down comes back as its materials, piled on its tile (`scripts/construction.luau`).
 //!   `Walk` moves (`scripts/explorer.luau`).
+//! - `fields.ron`: temperature and smoke on a tile world's tiles (`TileFields`). A stove
+//!   (`FieldSource`) warms a stone room and fills it with smoke on a day of 5°. Its walls pass
+//!   little heat and no smoke, and its wooden door little of either, as the scene's `matter` says.
+//!   A colonist's errands (`scripts/errand.luau`) open the door, which lets both out, and the
+//!   outdoors takes them. `Dig` takes down a wall where the pointer is (`Point`), which opens the
+//!   room to the outdoors and vents it, or builds one back (`scripts/mason.luau`). The hint shows
+//!   the room's mean temperature and smoke (`scripts/thermometer.luau`).
 //! - `colony.ron`: five colonists in a bedroom, a dining hall and a quarry, parted by doors
 //!   (`PathGrid`). They mine the quarry's ore from beside it (`Quarry`, `Job`), and it grows back.
 //!   Hunger and rest fall (`Needs`), and send them to the table's seats and the beds. Each walks
@@ -297,8 +304,8 @@ fn front_end() -> FrontEnd {
 
 /// What the keys, the pointer and a pad do: walk the walkers of `walk.luau`, have them jump, talk
 /// in `talk.ron`, rewind in `rewind.ron`, dig and place tiles in `caves.ron`, build in
-/// `building.ron`, paint in `sand.ron`, change the time scale in `village.ron`, and dash and roll
-/// in `climb.ron`.
+/// `building.ron` and `fields.ron`, paint in `sand.ron`, change the time scale in `village.ron`,
+/// and dash and roll in `climb.ron`.
 /// The layer shares them, so the scripts and motors read them by name (`gg.action`,
 /// `PlatformerMotor`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -335,9 +342,9 @@ enum Command {
 }
 
 /// The scripts' types that read the pointer (`Point`): `scripts/digger.luau`'s,
-/// `scripts/painter.luau`'s and `scripts/builder.luau`'s. While the world has one, a pad's right
-/// stick moves the pointer.
-const POINTED: [&str; 3] = ["Digger", "Painter", "Builder"];
+/// `scripts/painter.luau`'s, `scripts/builder.luau`'s and `scripts/mason.luau`'s. While the world
+/// has one, a pad's right stick moves the pointer.
+const POINTED: [&str; 4] = ["Digger", "Painter", "Builder", "Mason"];
 
 /// A corner of the plasma's square, laid out as `shaders/plasma.slang` reads it.
 #[repr(C)]
@@ -686,7 +693,8 @@ impl Showcase {
                    In `building.ron`, plans the tool for colonists to build: a door or a building \
                    where the pointer is as it's pressed; walls along a line and floors over a \
                    rectangle, from the tile where it was pressed to the pointer's, as it's \
-                   released";
+                   released. In `fields.ron`, takes down the wall where the pointer is, or builds \
+                   one on ground";
         actions.describe(Act::Dig, dig);
         let place = "In `caves.ron`, places a torch where the pointer is, in open air within the \
                      digger's reach. In `sand.ron`, takes the next brush. In `building.ron`, takes \
@@ -698,8 +706,8 @@ impl Showcase {
                     and rows swapped";
         actions.describe(Act::Turn, turn);
         let point = "Where the pointer points in the world, on the plane z 0, which the mouse and, \
-                     in `caves.ron`, `sand.ron` and `building.ron`, a pad's right stick move: \
-                     where the scripts dig, paint and build";
+                     in `caves.ron`, `sand.ron`, `building.ron` and `fields.ron`, a pad's right \
+                     stick move: where the scripts dig, paint and build";
         actions.describe(Act::Point, point);
         let time = "In `village.ron`, a press halves the time scale (negative) or doubles it \
                     (positive), from a quarter to 4, so the clock and villagers run slower or \

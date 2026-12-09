@@ -184,6 +184,12 @@ const GROUPS: [Group; 7] = [
                 ],
             ),
             (
+                "fields",
+                "Heat and smoke",
+                "A stove warms a room; an open door or a wall taken down lets the warmth out.",
+                &[("Dig", "Take down, build")],
+            ),
+            (
                 "village",
                 "Village",
                 "Five villagers keep their schedules through a three-minute day.",

@@ -6,7 +6,7 @@ use gg_engine::prelude::*;
 use gg_engine::{
     AnimationStates, Curve, Data, Ease, EntityId, Job, Joint3D, MeshDraw, ParamValue,
     ParticleEmitter, Pipe, PipeNetwork, Text, TileMap, Tween, Walker, Worker, step_belts,
-    step_colony, step_machines, step_networks, turn_looks,
+    step_colony, step_fields, step_machines, step_networks, turn_looks,
 };
 
 use crate::components::{
@@ -210,13 +210,15 @@ const DOING: [Vec4; 5] = [
     Vec4::new(0.4, 0.6, 1.0, 1.0),
 ];
 
-/// Runs `world`'s colonies: steps them, then has each [`Quarry`] dig what was mined, grow back
-/// what's due and post a job on each ore tile without one. Where there's a quarry, as in
-/// `colony.ron`, it tints colonists by what they do.
+/// Runs `world`'s colonies: steps them and the fields on their tiles, then has each [`Quarry`]
+/// dig what was mined, grow back what's due and post a job on each ore tile without one. Where
+/// there's a quarry, as in `colony.ron`, it tints colonists by what they do.
 ///
 /// `tiles` is scratch.
 pub(crate) fn colony(world: &mut World, tick: Tick, tiles: &mut Vec<[i64; 2]>) {
     step_colony(world, tick);
+    // After the colony, so the doors its walkers pass and the rooms are this tick's.
+    step_fields(world, tick);
     let quarries = world.query::<(Entity, &Quarry, &TileMap)>();
     let quarries: Vec<Entity> = quarries.map(|(entity, ..)| entity).collect();
     if quarries.is_empty() {

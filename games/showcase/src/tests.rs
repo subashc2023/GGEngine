@@ -99,7 +99,7 @@ fn fetched_files_stay_out_of_the_repository() {
 #[test]
 fn every_scene_loads_and_saves_as_it_is() {
     let scenes = scenes();
-    assert_eq!(scenes.len(), 68, "{scenes:?}");
+    assert_eq!(scenes.len(), 69, "{scenes:?}");
     let unfetched = unfetched();
     // One context serves every scene, and each scene loads into an empty world. A scene finds what
     // it names, by ID or path, whether or not an earlier scene loaded it. The prefabs' own tests
@@ -2785,6 +2785,80 @@ fn the_building_scenes_walls_enclose_a_roofed_room_whose_door_colonists_pass() {
         passed.is_empty() || standing.contains(&[12, 16]),
         "shut unless one stands in it: {passed:?}"
     );
+}
+
+/// The fields scene: the stove warms the stone room and fills it with smoke, the colonist's
+/// errands open the door, which lets the warmth out, and a wall taken down vents the room.
+#[test]
+fn the_fields_scenes_stove_warms_its_room_and_an_opening_lets_it_out() {
+    use gg_engine::{FieldKind, Name, RoomAt, Text, WorldColony, WorldFields};
+
+    let (mut cx, mut showcase) = loaded();
+    let scene = dir().join("scenes").join("fields.ron");
+    cx.load_scene_file(&scene).expect("the scene loads");
+    let named = |cx: &Context, name: &str| {
+        let mut named = cx.world().query::<(gg_engine::Entity, &Name)>();
+        named.find(|(_, named)| named.0 == name).expect("named").0
+    };
+    let (ground, hint) = (named(&cx, "Ground"), named(&cx, "Hint"));
+    let mut ticks = (0..).map(|number| Tick { number });
+    let mut run = |showcase: &mut Showcase, cx: &mut Context| {
+        cx.tick_layer(showcase, ticks.next().expect("ticks without end"));
+    };
+    let field = |cx: &Context, field, at| cx.world().tile_field(ground, field, at).expect("fields");
+    let room = [9, 6];
+    let (door, outside) = ([14, 7], [15, 7]);
+    let mut passed = Vec::new();
+    let (mut opened, mut leaked) = (0, 0.0f64);
+    for _ in 0..2560 {
+        run(&mut showcase, &mut cx);
+        cx.world().doors_passed(ground, &mut passed);
+        if passed.contains(&door) {
+            opened += 1;
+            leaked = leaked.max(field(&cx, FieldKind::Temperature, outside) - 5.0);
+        }
+    }
+    let world = cx.world_mut();
+    let (warm, tiles) = (world.room_field(ground, FieldKind::Temperature, room)).expect("a room");
+    let (smoke, _) = (world.room_field(ground, FieldKind::Gas, room)).expect("a room");
+    assert_eq!(tiles, 66, "the room's 70 tiles but the stove's 4");
+    assert!(warm > 12.0, "warmed from 5°: {warm}");
+    assert!(smoke > 0.3, "smoky: {smoke}");
+    assert!(opened > 0, "the colonist passed the door");
+    assert!(leaked > 0.5, "warmth out of the open door: {leaked}");
+    let text = &world.get::<Text>(hint).expect("a hint").text;
+    assert!(text.starts_with("Room "), "{text}");
+    // The left button takes the top wall's tile at (9, 3) down: the room is outdoors, and vents.
+    let middle = Vec2::new(9.5, -3.5);
+    let _ = showcase.event(&mut cx, &Event::Pointed { at: middle });
+    for pressed in [true, false] {
+        let click = Event::MouseButton {
+            button: MouseButton::Left,
+            pressed,
+        };
+        let _ = showcase.event(&mut cx, &click);
+        run(&mut showcase, &mut cx);
+    }
+    assert_eq!(gg_engine::world_tile(cx.world(), middle), Some(' '));
+    for _ in 0..1280 {
+        run(&mut showcase, &mut cx);
+    }
+    let world = cx.world_mut();
+    assert_eq!(world.room_at(ground, room), Some(RoomAt::Outdoors));
+    let inside = (4..14).flat_map(|column| (4..11).map(move |row| [column, row]));
+    let inside: Vec<[i64; 2]> = inside.collect();
+    let mean = |field| {
+        let sum: f64 = inside
+            .iter()
+            .map(|&at| world.tile_field(ground, field, at).expect("fields"))
+            .sum();
+        sum / inside.len() as f64
+    };
+    let (vented, cleared) = (mean(FieldKind::Temperature), mean(FieldKind::Gas));
+    assert!(vented - 5.0 < (warm - 5.0) / 2.0, "{vented}° of {warm}°");
+    assert!(cleared < smoke / 4.0, "{cleared} of {smoke}");
+    let text = &world.get::<Text>(hint).expect("a hint").text;
+    assert!(text.starts_with("The room is open"), "{text}");
 }
 
 /// The sand scene: sand pours through the hourglass, oil rises through the water to float on it,

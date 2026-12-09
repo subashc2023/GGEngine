@@ -180,10 +180,11 @@ Its hooks, chosen 2026-12-03: a physical world, where heat, gas, liquid and fire
 tile and act on materials, and mods written by players' own coding agents. What the engine still
 needs for them, each built as the game reaches it:
 
-15. **Fields on tiles**: temperature, gas, liquid depth and fire per tile, flowing by data's rules
-    seen from above, in chunks that sleep once settled. They act on the properties of the
-    materials data declares, never on named pairs, and machines trade with them. They are hashed,
-    saved by chunk touched and sent to joiners.
+15. **Fields on tiles**, beside temperature and gas
+    ([Fields on tiles](../ARCHITECTURE.md#fields-on-tiles)):
+    - liquid depth, flowing by its surface's height seen from above;
+    - fire, burning by heat what matter says burns;
+    - machines that take from fields as well as add, by what their prototypes' data says.
 16. **The fields drawn in 2D**: water, smoke, heat shimmer and firelight over the tile world's lit
     sprites.
 17. **Mods made by players' agents**:
@@ -290,7 +291,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Tile light: back walls that stop the sky down a dug shaft, light brighter than 1 at corners, maps past 262,144 tiles in views that aren't straight down | A game's caves look wrong, or its light blooms |
 | Roofs: a fade as one lifts, tile light and `tile_seen` that read roofs, and a `Stands` sprite that is a body itself, so a walker needs no stand-in; pitched roofs with a ridge and an edge's face, where rooms' are flat slabs; the terrain's ruins roofed by their rooms, which needs a path grid there; doors that swing over frames, where they now draw open or shut | A game's roofs look flat or pop, or colonists walk the terrain's ruins |
 | 2D light by Radiance Cascades: soft light and shadows from any shape, beyond tiles. Until then lit sprites off a tile map take the 3D lights | A game's light needs shapes that aren't tiles |
-| Tile rules: several neighbors in one rule, counters such as heat or wetness per tile, rules from Luau, stepping only what changed | A game's materials need temperature, or a map past a million tiles steps every tick |
+| Tile rules: several neighbors in one rule, counters such as wetness per tile of a tile map (a tile world's are `TileFields`), rules from Luau, stepping only what changed | A tile map's materials need counters, or a map past a million tiles steps every tick |
 | Rewinding: entities that don't rewind, playing back faster than a tick a tick, copies kept as differences, each player's own rewind in a session | A puzzle needs what stays put in time, or ten seconds of a large world don't fit in memory |
 | Lines with joins, circles by screen size; outlines of hidden parts, of hovers, of several entities, by jump flooding | Each with its first user |
 | Games' shaders: the view's size without parameters, GPU-table parameters past 64 bytes, data textures, wave ops, a fog module | A shader needs one |
@@ -409,6 +410,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | The world's state at scale: tile maps and sand hashed by chunk; a failed row loading alone, not its whole table; snapshots written without copying the world's bytes; an ID index of our own (45 to 71 bytes an entity) and narrower change ticks; heap bytes for names, texts and tile maps; memory in `gg status` | A profile of a large world's tick, save or memory asks |
 | Worlds made as explored: the map view, minimaps, fog of war and navigation bakes on tile worlds; `f64` points for `world_tile`, `set_world_tile`, `carve_tiles` and their Luau calls, exact only within 2^24 units today; a smaller scene form for many edits (5.7 MB for 10,000 chunks); culling them in tilted and perspective views | A game lights, maps or navigates a tile world, digs far from its origin from a script, or saves a much-dug world as a scene |
 | Colonies: paths in Luau; hauls the engine finds a source for, nearest of a kind; stockpile zones; stocks of several kinds | A mod or script moves colonists, or a game's hauls outgrow its scripts |
+| Fields: chunks stepped on the job system's threads, each tile's sum alike whatever the order; a tool call reading a field by tile, where `gg get` reads `TileFields`' chunks whole | Awake chunks show in a profile, or an agent debugs a field |
 | Reflection: aliases for renames, undo across reloads that changed fields, field flags, opaque values inside lists and fields | A rename must keep values |
 | Scene files: a version, comments, names past ASCII, saved child order, partial loads, entities kept across levels | A format change, or a game needs it |
 | IDs traced to the session that drew them, a load refusing IDs no session drew | The API should refuse made-up IDs |
