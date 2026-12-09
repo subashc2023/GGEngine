@@ -1354,7 +1354,10 @@ fn input() -> Value {
                             "maximum": 1,
                             "description": "A button's 1 (the default) or 0; an axis's -1 to 1",
                         },
-                        numbers(2, "A pair of axes' [x, y], each -1 to 1"),
+                        numbers(
+                            2,
+                            "A pair of axes' [x, y], each -1 to 1; a point's [x, y] in the world",
+                        ),
                     ]},
                 },
                 "required": ["name"],

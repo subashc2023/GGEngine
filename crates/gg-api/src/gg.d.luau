@@ -209,6 +209,10 @@ declare gg: {
     tile: (at: vector) -> string?,
     --- Puts one character at `at` on the map `gg.tile` reads, and returns whether the map changed.
     set_tile: (at: vector, symbol: string) -> boolean,
+    --- The column and row of the tile holding `at`, as a tile world counts them: rows down from y 0. Nils past 2^53 tiles.
+    tile_at: (at: vector) -> (number?, number?),
+    --- The middle of the tile at a whole `column` and `row`, as a tile world counts them.
+    tile_middle: (column: number, row: number) -> vector,
     --- The floor laid at `at` on the tile world of the lowest entity ID; nil where none is laid.
     floor: (at: vector) -> string?,
     --- Lays one character's floor at `at` on the tile world `gg.floor` reads, or takes it up for nil, and returns whether it changed.
@@ -246,6 +250,9 @@ declare gg: {
         axis: (action: string, player: number?) -> number,
         --- A pair of axes' value: across in `x`, up in `y`.
         axis2: (action: string, player: number?) -> vector,
+        --- Where a point's action has the pointer in the world, on the plane z = 0; nil before it
+        --- first moved.
+        point: (action: string, player: number?) -> vector?,
         --- The player who moved the action from rest since the last tick, or nil; given one, that
         --- player if it did.
         pressed: (action: string, player: number?) -> number?,

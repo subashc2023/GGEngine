@@ -780,8 +780,9 @@ EVENTS is a JSON array of the API's input events, handed over in order as a fram
 - an action, by name as `actions` lists it: {\"action\":{\"name\":\"Jump\"}} presses a button, and
   a `value` of 0 lets go; an axis takes -1 to 1, as {\"action\":{\"name\":\"Run\",\"value\":-1}},
   and a pair of axes [X,Y]. It's handed as the first binding that gives the value, the others let
-  go of: keys and buttons give -1, 0 and 1; sticks and triggers, values between. `api.no_action`
-  names the actions for a name no layer binds, and nothing is handed.
+  go of: keys and buttons give -1, 0 and 1; sticks and triggers, values between. A point takes
+  [X,Y] in the world, and is handed as an `aim` there. `api.no_action` names the actions for a
+  name no layer binds, and nothing is handed.
 
 A key or button stays down, and a stick or trigger away from rest, until an event lets go of it.
 A press of what's down already changes nothing: a layer sees a press only after a release. Without
@@ -821,11 +822,12 @@ A `.ui` button is pressed by name with `gg press`.
                 summary: "Its actions, what each control does, and the keys and pads bound to each",
                 details: "\
 Prints each action its layers bind, from the top layer down: `name`, `layer`, `kind`, `does` and
-`bindings`. `kind` is `button`, `axis` (-1 to 1) or `axis2` ([x, y]). `does` is what the game says
-it does: what its value moves, in what units, and when. Each binding lists what it reads: a
-button's source; an axis's negative, then positive; a pair of axes' left, right, down, up. Sources
-are named as `input` hands them: {\"key\":\"Space\"}, {\"button\":\"left\"},
-{\"pad_button\":\"south\"}, {\"pad_stick\":[\"left\",\"up\"]} or {\"pad_trigger\":\"right\"}.
+`bindings`. `kind` is `button`, `axis` (-1 to 1), `axis2` ([x, y]) or `point` ([x, y] in the
+world, where the pointer meets z 0). `does` is what the game says it does: what its value moves,
+in what units, and when. Each binding lists what it reads: a button's source; an axis's negative,
+then positive; a pair of axes' left, right, down, up; a point's \"pointer\". Sources are named as
+`input` hands them: {\"key\":\"Space\"}, {\"button\":\"left\"}, {\"pad_button\":\"south\"},
+{\"pad_stick\":[\"left\",\"up\"]} or {\"pad_trigger\":\"right\"}.
 They're as bound now, with the player's own bindings over the game's. \"unbound\" is one whose
 source the player gave to another action.
 `input` sets an action by name: {\"action\":{\"name\":\"Jump\"}}.

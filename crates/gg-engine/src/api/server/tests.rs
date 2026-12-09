@@ -4159,6 +4159,33 @@ fn actions_are_listed_and_set_by_name_through_their_bindings() {
     );
 }
 
+/// A point lists the pointer as its source, and `input` sets it by aiming the cursor at it. A value
+/// that isn't a point is refused.
+#[test]
+fn a_point_is_listed_and_set_by_aiming_at_it() {
+    use gg_api::{ActionKind, ActionValue, Aimed, InputEvent};
+
+    let cx = Context::seeded(5);
+    let mut stack = Stack::default();
+    let mut actions = crate::Actions::default();
+    actions
+        .bind(Act::Move, crate::Binding::Pointer)
+        .expect("bound");
+    stack.push_layer(Controlled {
+        actions,
+        changes: Rc::default(),
+    });
+    let listed = super::actions::list(&cx, &stack);
+    assert_eq!(listed.actions[0].kind, ActionKind::Point);
+    assert_eq!(listed.actions[0].bindings, [[gg_api::Source::Pointer]]);
+    let at = Some(ActionValue::Axis2([3.5, -4.5]));
+    let handed = super::actions::events(&cx, &stack, "Move", at).expect("handed");
+    assert_eq!(handed, [InputEvent::Aim(Aimed::Point([3.5, -4.5, 0.0]))]);
+    let one = Some(ActionValue::Axis(1.0));
+    let refused = super::actions::events(&cx, &stack, "Move", one).expect_err("not a point");
+    assert_eq!(refused.code, "api.bad_params");
+}
+
 /// Hands its UI each event and keeps the buttons it pressed, like a game's menu.
 struct Menu {
     ui: crate::GameUi,

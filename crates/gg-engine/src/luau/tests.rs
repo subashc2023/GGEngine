@@ -5096,6 +5096,42 @@ fn a_script_makes_linear_colors_from_srgb_and_hex() {
         .expect("a chunk makes colors");
 }
 
+/// `gg.tile_at` and `gg.tile_middle` go between a point and its tile as a tile world counts them,
+/// rows down from y 0, in a chunk and a mod with no grant too. A tile that isn't whole is refused.
+#[test]
+fn a_script_goes_between_points_and_tiles() {
+    use crate::grant::Grant;
+    use mlua::Vector;
+
+    let mut world = World::default();
+    let mut host = Host::new(None).expect("Luau starts");
+    let text = "local c, r = gg.tile_at(vector.create(3.25, -4.75, 9))\n\
+                local e, f = gg.tile_at(vector.create(-0.5, 0.5, 0))\n\
+                return c, r, e, f, gg.tile_middle(c, r), gg.tile_at(vector.create(0/0, 0, 0))";
+    type Read = (f64, f64, f64, f64, Vector, Option<f64>);
+    let (c, r, e, f, middle, nan) = called::<Read>(&mut host, &mut world, text, ()).expect("read");
+    assert_eq!((c, r, e, f, nan), (3.0, 4.0, -1.0, -1.0, None));
+    assert_eq!([middle.x(), middle.y(), middle.z()], [3.5, -4.5, 0.0]);
+    for text in [
+        "gg.tile_middle(1.5, 0)",
+        "gg.tile_middle(0, \"2\")",
+        "gg.tile_middle(0)",
+        "gg.tile_middle(2^60, 0)",
+    ] {
+        let ran = called::<()>(&mut host, &mut world, text, ());
+        assert_eq!(code_of(&ran), Some("script.bad_argument"), "{text}");
+    }
+    let chunk = "local MIDDLE = gg.tile_middle(gg.tile_at(vector.create(1, 1, 0)))\n\
+                 local C = gg.declare(\"C\", {})\nfunction C.tick(entity)\n    print(MIDDLE)\nend\n\
+                 return C\n";
+    host.load(&mut world, "scripts/c.luau", chunk.to_owned())
+        .expect("a chunk goes between them");
+    let held = Held::new("grantless".to_owned(), Grant::default());
+    let mut modded = Host::new(Some((held, 1 << 24))).expect("Luau starts");
+    let text = "return gg.tile_middle(gg.tile_at(vector.create(1, 1, 0)))";
+    called::<Vector>(&mut modded, &mut world, text, ()).expect("no grant needed");
+}
+
 /// A script's saves outlive the run: the run writes them once the tick has run, and the next run
 /// reads them back. `gg.quit` ends the run. A mod needs a grant for both.
 #[cfg(feature = "dev")]

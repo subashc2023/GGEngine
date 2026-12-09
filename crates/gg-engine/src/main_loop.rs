@@ -515,8 +515,8 @@ pub(crate) type Passed = std::convert::Infallible;
 ///
 /// 1. Starts the frame, for Tracy and the frame's measure. Hands the layers the scene the front
 ///    end asked for ([`Event::OpenScene`]), the keys and pads still held as its menus gave the
-///    input back, what a stick does in the mouse's place, and the ways held on UIs that are due
-///    again ([`Event::UiRepeat`]).
+///    input back, what a stick does in the mouse's place, where the pointer points in the world
+///    ([`Event::Pointed`]), and the ways held on UIs that are due again ([`Event::UiRepeat`]).
 /// 2. Takes what the session sent ([`Stack::net_turn`]).
 /// 3. Runs the ticks the time owes, as `stepper` steps them. A peer runs a little fewer, and a
 ///    client a little more or fewer ([`Stack::paced`]). The world's time scale stretches the time
@@ -558,6 +558,7 @@ pub(crate) fn run_frame(
         let _ = stack.event(cx, &event);
     }
     stack.steer(cx, dt);
+    stack.point(cx);
     stack.repeat_ui(cx, dt);
     if let Some(ticks) = stack.net_turn(cx, stepper.ticks) {
         stepper.jump_to(ticks);

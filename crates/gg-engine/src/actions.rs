@@ -54,8 +54,8 @@ pub enum Direction {
     Up,
 }
 
-/// How an action reads its sources: as a button, an axis or a pair of axes. An action has one
-/// kind, and all its bindings are of that kind.
+/// How an action reads its sources: as a button, an axis, a pair of axes or a point. An action has
+/// one kind, and all its bindings are of that kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Binding {
     /// Held while its source is held. A stick or trigger's travel can't be a button, because it
@@ -68,6 +68,17 @@ pub enum Binding {
     /// An axis across and an axis up, each given as its negative then its positive source. The
     /// arrows are `x: [ArrowLeft, ArrowRight], y: [ArrowDown, ArrowUp]`.
     Axis2 { x: [Source; 2], y: [Source; 2] },
+    /// Where the pointer points in the world, on the plane z = 0: its x and y, from
+    /// [`Event::Pointed`].
+    ///
+    /// - It's a player's input like any action's change, so scripts read it
+    ///   (`gg.action.point`) and every peer reads each player's own. A stick standing in for the
+    ///   mouse moves it ([`Context::set_stick_as_mouse`]).
+    /// - It stays where it last was while the cursor is grabbed or off the view. Losing focus and a
+    ///   change of the player's bindings leave it too.
+    /// - [`Actions::axis2`] reads it in the run. A controls screen doesn't list it, because no
+    ///   player rebinds it.
+    Pointer,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,6 +86,7 @@ enum Kind {
     Button,
     Axis,
     Axis2,
+    Point,
 }
 
 impl Kind {
@@ -83,6 +95,7 @@ impl Kind {
             Self::Button => "a button",
             Self::Axis => "an axis",
             Self::Axis2 => "a pair of axes",
+            Self::Point => "a point",
         }
     }
 }
@@ -119,27 +132,24 @@ impl Binding {
             Self::Button(_) => Kind::Button,
             Self::Axis { .. } => Kind::Axis,
             Self::Axis2 { .. } => Kind::Axis2,
+            Self::Pointer => Kind::Point,
         }
     }
 
     /// The binding's sources, in order: a button's one, an axis's negative then positive, and a
-    /// pair of axes' left, right, down and up.
+    /// pair of axes' left, right, down and up. The pointer is none of them.
     pub(crate) fn sources(self) -> impl Iterator<Item = Source> {
-        let (sources, count) = match self {
-            Self::Button(source) => ([source; 4], 1),
-            Self::Axis { negative, positive } => ([negative, positive, negative, positive], 2),
-            Self::Axis2 { x, y } => ([x[0], x[1], y[0], y[1]], 4),
-        };
-        sources.into_iter().take(count)
+        self.slots().into_iter().flatten()
     }
 
     /// The binding's [`sources`](Self::sources), each in its slot.
     fn slots(self) -> Slots {
-        let mut slots = [None; 4];
-        for (slot, source) in slots.iter_mut().zip(self.sources()) {
-            *slot = Some(source);
+        match self {
+            Self::Button(source) => [Some(source), None, None, None],
+            Self::Axis { negative, positive } => [Some(negative), Some(positive), None, None],
+            Self::Axis2 { x, y } => [x[0], x[1], y[0], y[1]].map(Some),
+            Self::Pointer => [None; 4],
         }
-        slots
     }
 }
 
@@ -178,6 +188,7 @@ impl<A> Bound<A> {
             Binding::Button(_) => Vec2::new(down(0), 0.0),
             Binding::Axis { .. } => Vec2::new(down(1) - down(0), 0.0),
             Binding::Axis2 { .. } => Vec2::new(down(1) - down(0), down(3) - down(2)),
+            Binding::Pointer => Vec2::ZERO,
         }
     }
 }
@@ -222,6 +233,9 @@ pub enum Change<A> {
     Axis(A, f32),
     /// A pair of axes' new value, of length at most 1.
     Axis2(A, Vec2),
+    /// The pointer's new point in the world, of an action bound to [`Binding::Pointer`]. It comes
+    /// at each [`Event::Pointed`], so it may be the point it was.
+    Point(A, Vec2),
 }
 
 /// A source away from rest.
@@ -332,7 +346,7 @@ impl<A: Copy + Eq + Debug> Actions<A> {
             ));
         }
         let pairs = match binding {
-            Binding::Button(_) => [None, None],
+            Binding::Button(_) | Binding::Pointer => [None, None],
             Binding::Axis { negative, positive } => [Some([negative, positive]), None],
             Binding::Axis2 { x, y } => [Some(x), Some(y)],
         };
@@ -454,10 +468,24 @@ impl<A: Copy + Eq + Debug> Actions<A> {
                 self.held.clear();
                 true
             }
+            Event::Pointed { at } => {
+                self.point(at, changed);
+                return;
+            }
             _ => false,
         };
         if moved {
             self.changes(changed);
+        }
+    }
+
+    /// Puts each action bound to the pointer at `at`, giving `changed` each.
+    fn point(&mut self, at: Vec2, mut changed: impl FnMut(Change<A>)) {
+        for (action, kind, value) in &mut self.actions {
+            if *kind == Kind::Point {
+                *value = at;
+                changed(Change::Point(*action, at));
+            }
         }
     }
 
@@ -468,6 +496,10 @@ impl<A: Copy + Eq + Debug> Actions<A> {
     /// action as `Debug` writes it and the run's player. Recordings and peers carry it, and
     /// scripts read it through `gg.action` (docs/LUAU.md's Actions). Use it for what the game's
     /// simulation does, and [`event`](Self::event) for what stays in the run, such as a camera.
+    ///
+    /// A point's change takes the place of one queued since the last tick, so a tick has at most
+    /// one of each point's, however many frames moved it. It allocates the action's name only for
+    /// the tick's first.
     ///
     /// It follows the player's own bindings like `event` does.
     ///
@@ -496,6 +528,11 @@ impl<A: Copy + Eq + Debug> Actions<A> {
                 Change::Released(action) => (action, Vec2::ZERO),
                 Change::Axis(action, x) => (action, Vec2::new(x, 0.0)),
                 Change::Axis2(action, value) => (action, value),
+                Change::Point(action, at) => {
+                    cx.queue_point(player, &action, at);
+                    changed(change);
+                    return;
+                }
             };
             let action = format!("{action:?}");
             cx.queue_input(PlayerInput::Action {
@@ -546,7 +583,8 @@ impl<A: Copy + Eq + Debug> Actions<A> {
         self.value(action).x
     }
 
-    /// A pair of axes' value, of length at most 1. Another kind's value is its `x`.
+    /// A pair of axes' value, of length at most 1, or a point's x and y. Another kind's value is
+    /// its `x`.
     pub fn axis2(&self, action: A) -> Vec2 {
         self.value(action)
     }
@@ -649,6 +687,10 @@ impl<A: Copy + Eq + Debug> Actions<A> {
             ..
         } = self;
         for (action, kind, value) in actions {
+            // A point follows only the pointer's events.
+            if *kind == Kind::Point {
+                continue;
+            }
             let bound = bindings.iter().filter(|bound| bound.action == *action);
             let sum: Vec2 = bound.map(|bound| bound.value(held)).sum();
             let now = sum.clamp(Vec2::NEG_ONE, Vec2::ONE).clamp_length_max(1.0);
@@ -661,6 +703,7 @@ impl<A: Copy + Eq + Debug> Actions<A> {
                 Kind::Button => Change::Released(*action),
                 Kind::Axis => Change::Axis(*action, now.x),
                 Kind::Axis2 => Change::Axis2(*action, now),
+                Kind::Point => unreachable!("skipped"),
             });
         }
     }
@@ -1107,5 +1150,30 @@ mod tests {
         for action in [Act::Walk, Act::Move] {
             actions.bind(action, Binding::Button(w)).expect("bound");
         }
+    }
+
+    /// An action bound to the pointer takes each point the engine sends, the one it was included.
+    /// Losing focus leaves it, and no other kind may bind it.
+    #[test]
+    fn a_pointer_s_action_takes_each_point_and_keeps_it() {
+        let mut actions = Actions::default();
+        let space = Binding::Button(Source::Key(Key::Space));
+        let bound = [(Act::Move, Binding::Pointer), (Act::Jump, space)];
+        actions.bind_all(bound).expect("bound");
+        let at = Vec2::new(3.5, -4.5);
+        let pointed = [Event::Pointed { at }, Event::Pointed { at }];
+        let point = Change::Point(Act::Move, at);
+        assert_eq!(feed(&mut actions, &pointed), [point, point]);
+        assert_eq!(actions.axis2(Act::Move), at);
+        let lost = [Event::Focused(false), Event::key(Key::Space, true, false)];
+        assert_eq!(feed(&mut actions, &lost), [Change::Pressed(Act::Jump)]);
+        assert_eq!(actions.axis2(Act::Move), at, "kept");
+        let refused = actions.bind(Act::Move, space).expect_err("a point");
+        assert_eq!(refused.code(), "action.bad_binding", "{refused}");
+        let refused = actions
+            .bind(Act::Jump, Binding::Pointer)
+            .expect_err("a button");
+        assert!(format!("{refused}").contains("a point"), "{refused}");
+        assert_eq!(Binding::Pointer.sources().count(), 0);
     }
 }

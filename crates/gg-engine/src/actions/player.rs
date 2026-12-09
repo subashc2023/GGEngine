@@ -209,7 +209,8 @@ impl PlayerBindings {
         for (_, controls) in layers {
             let above = bound.len();
             for (name, binding) in controls.bindings {
-                if bound[..above].iter().any(|action| action.name == name) {
+                // No player rebinds the pointer.
+                if binding == Binding::Pointer || bound[..above].iter().any(|a| a.name == name) {
                     continue;
                 }
                 let slots = self.slots_of(&name, binding);
@@ -435,7 +436,7 @@ fn fits(made: Source, button: bool, source: Source) -> std::result::Result<Sourc
 fn ways(binding: Binding) -> [SlotWay; 4] {
     use SlotWay::{Down, Left, Negative, Positive, Press, Right, Up};
     match binding {
-        Binding::Button(_) => [Press; 4],
+        Binding::Button(_) | Binding::Pointer => [Press; 4],
         Binding::Axis { positive, .. } => match positive {
             Source::Key(Key::KeyD | Key::ArrowRight)
             | Source::PadButton(PadButton::DPadRight)

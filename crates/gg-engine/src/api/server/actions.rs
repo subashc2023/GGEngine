@@ -3,7 +3,7 @@
 //! An `input` action is handed as the events of a binding that gives its value, like a player's
 //! keys or stick would hand it.
 
-use gg_api::{ActionKind, ActionList, ActionValue, Failure, InputEvent, Pointer, Reads};
+use gg_api::{ActionKind, ActionList, ActionValue, Aimed, Failure, InputEvent, Pointer, Reads};
 use gg_core::math::Vec2;
 
 use crate::actions::Slots;
@@ -49,9 +49,11 @@ pub(super) fn list(cx: &Context, stack: &Stack) -> ActionList {
         for (name, binding) in bindings {
             let slots = cx.player.bindings.slots(&name, binding).into_iter();
             let slots = slots.take(binding.sources().count());
-            let sources = slots
-                .map(|source| source.map_or(gg_api::Source::Unbound, api_source))
-                .collect();
+            let sources = match binding {
+                Binding::Pointer => vec![gg_api::Source::Pointer],
+                _ => (slots.map(|source| source.map_or(gg_api::Source::Unbound, api_source)))
+                    .collect(),
+            };
             match actions[first..]
                 .iter_mut()
                 .find(|action| action.name == name)
@@ -111,6 +113,8 @@ fn bound(cx: &Context, stack: &Stack) -> Vec<(&'static str, String, Bound)> {
 /// - `api.no_action`: no layer binds an action so named;
 /// - `api.bad_params`: a value of another kind than the action's, or a value that none of its
 ///   bindings gives, such as a value between -1 and 1 for an action bound only to keys.
+///
+/// A point's value is handed as the cursor aimed at it ([`InputEvent::Aim`]).
 pub(super) fn events(
     cx: &Context,
     stack: &Stack,
@@ -137,6 +141,18 @@ pub(super) fn events(
         .map(|&(.., binding)| binding);
     let bindings: Vec<Bound> = bindings.collect();
     let kind = kind(bindings[0].0);
+    if kind == ActionKind::Point {
+        return match value {
+            Some(ActionValue::Axis2([x, y])) if x.is_finite() && y.is_finite() => {
+                let at = [f64::from(x), f64::from(y), 0.0];
+                Ok(vec![InputEvent::Aim(Aimed::Point(at))])
+            }
+            _ => {
+                let message = format!("`{name}` is a point: its `value` is `[x, y]` in the world");
+                Err(Failure::new(gg_api::codes::API_BAD_PARAMS, message))
+            }
+        };
+    }
     let in_range = |x: f32| (-1.0..=1.0).contains(&x);
     let wanted = match (kind, value) {
         (ActionKind::Button, None) => Some(Vec2::X),
@@ -154,6 +170,7 @@ pub(super) fn events(
             ActionKind::Button => "a button: its `value` is 1, pressed, the default, or 0",
             ActionKind::Axis => "an axis: its `value` is a number from -1 to 1",
             ActionKind::Axis2 => "a pair of axes: its `value` is `[x, y]`, each from -1 to 1",
+            ActionKind::Point => unreachable!("handed above"),
         };
         let message = format!("`{name}` is {what}");
         return Err(Failure::new(gg_api::codes::API_BAD_PARAMS, message));
@@ -210,6 +227,7 @@ fn levels((binding, slots): Bound, value: Vec2) -> Option<Vec<(Source, f32)>> {
         Binding::Button(_) => [value.x, 0.0, 0.0, 0.0],
         Binding::Axis { .. } => [left, right, 0.0, 0.0],
         Binding::Axis2 { .. } => [left, right, down, up],
+        Binding::Pointer => return None,
     };
     let mut given = Vec::new();
     for (source, level) in slots.into_iter().zip(levels) {
@@ -295,6 +313,7 @@ fn kind(binding: Binding) -> ActionKind {
         Binding::Button(_) => ActionKind::Button,
         Binding::Axis { .. } => ActionKind::Axis,
         Binding::Axis2 { .. } => ActionKind::Axis2,
+        Binding::Pointer => ActionKind::Point,
     }
 }
 

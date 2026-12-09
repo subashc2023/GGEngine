@@ -1862,6 +1862,12 @@ Input enters the simulation only as commands.
   player's keys or stick would send, nothing more.
 - Mouse look adds up the mouse's raw motion into a command of its own. Motion is a distance moved,
   not a value like an action holds.
+- Where the pointer points in the world is an action's value (`Binding::Pointer`), so scripts build
+  and dig where a player points with no layer of the game's passing it.
+  - The point depends on the peer's camera, so the engine reads it where input is read: as each
+    frame starts, where the cursor meets the plane z = 0 through the view as drawn.
+  - It's shared like any action's change, so peers, rollback and recordings carry each player's
+    own. A tick takes one point an action, the last its frames read.
 - A gamepad's stick can stand in for the mouse (`Context::set_stick_as_mouse`). It moves the pointer,
   or looks about while the cursor is grabbed. So a game that aims, builds or looks with the mouse
   plays by gamepad with no second way to aim, and recordings hold the same commands.

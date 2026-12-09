@@ -457,6 +457,8 @@ These calls need 2D or 3D physics to have stepped. They read the world as the la
 | `gg.carve(at, radius, with?)` | integer | Destroys terrain: puts `with`, one character and a space by default, in place of each solid tile of every `TileMap` and `TileWorld` whose middle is within `radius` of `at`'s x and y. Returns how many tiles it replaced. Physics rebuilds a carved map's or world's colliders at its next step. Needs no step. |
 | `gg.tile(at)` | string or nil | The character at `at`'s x and y on the `TileMap` whose rows reach it or the `TileWorld`, which reaches everywhere: of several, the one of the lowest entity ID. A space past a map's row's end, and nil where no map's rows reach and there's no tile world. Reads the tiles as they are now. `at` is 32-bit, so it names a tile exactly only within 16,777,216 units of the origin. |
 | `gg.set_tile(at, symbol)` | boolean | Digs or builds: puts `symbol`, one character, at `at` on the map or tile world `gg.tile` reads, and returns whether it changed. A short row fills out with spaces as far as the map's widest. Physics takes the change in at its next step, rebuilding only the colliders of the 32-tile chunks it changed. Needs no step. |
+| `gg.tile_at(at)` | number, number | The column and row of the tile holding `at`'s x and y, as a tile world counts them: columns right from x 0, rows down from y 0, so the tile at column 3 and row 4 runs from x 3 to 4 and y -4 to -5. Two nils past 2^53 tiles or for a point that isn't a number. Reads nothing of the world. |
+| `gg.tile_middle(column, row)` | vector | The middle of the tile at `column` and `row`, as `gg.tile_at` counts them, at z 0: where `gg.tile`, `gg.set_tile` and the others read that tile. A column or row that isn't a whole number within 2^53 is `script.bad_argument`. Reads nothing of the world. |
 | `gg.floor(at)` | string or nil | The floor laid at `at`'s x and y on the `TileWorld` of the lowest entity ID, or nil where none is laid. Floors are ground laid over a tile world's tiles, under its walls and furniture: `TileWorld`'s docs. |
 | `gg.set_floor(at, symbol?)` | boolean | Lays `symbol`, one character, as the floor at `at` on the tile world `gg.floor` reads, or takes the floor up for nil, and returns whether it changed. Drawing reads floors; collision and paths don't. Needs no step. |
 | `gg.fits(at, columns, rows)` | boolean | Whether a `Footprint` `columns` across and `rows` up fits from the tile at `at`, its front left, on the map or tile world `gg.tile` reads: every tile open, on the map, flat and on one level, and under no other footprint. False where there's no map or tile world. |
@@ -914,6 +916,7 @@ the `actions.ron` of a game `gg new` made, and names each action by the file's s
 | `gg.action.held(action, player?)` | boolean | Whether the player's action is away from rest: a button held, an axis not 0. |
 | `gg.action.axis(action, player?)` | number | An axis's value from -1 to 1, a button's 1 or 0, or a pair of axes' across. |
 | `gg.action.axis2(action, player?)` | vector | A pair of axes' value, of length at most 1: across in `x`, up in `y`. |
+| `gg.action.point(action, player?)` | vector or nil | Where a point's action has the player's pointer in the world, on the plane z = 0, at z 0. Nil before it first moved. |
 | `gg.action.pressed(action, player?)` | number or nil | The player who moved the action from rest since the last tick, or nil. If several did, the lowest. Given `player`, that player if it did. |
 | `gg.action.released(action, player?)` | number or nil | The player who brought the action back to rest since the last tick, or nil. If several did, the lowest. Given `player`, that player if it did. |
 
@@ -924,6 +927,17 @@ the `actions.ron` of a game `gg new` made, and names each action by the file's s
   - The value holds from change to change, so a tick reads it every time. The world keeps it, so a
     snapshot, a rollback and a lockstep joiner have it.
   - A press and its release between two ticks give both `pressed` and `released` in the next.
+- A point's action is bound to the pointer (Rust's `Binding::Pointer`, an actions file's
+  `kind: point, bindings: [[pointer]]`). It's where the cursor meets the plane z = 0 through the
+  view: `gg.tile_at` gives its tile.
+  - The engine reads it as each frame starts, before the frame's ticks, so a camera moving under a
+    still cursor moves it too. A stick standing in for the mouse moves it (Rust's
+    `Context::set_stick_as_mouse`).
+  - It's each player's own, read through their own camera, and carried like any action's change.
+  - It stays where it last was while the cursor is grabbed or off the view. A headless run, which
+    has no cursor, has none.
+  - `gg.action.held`, `axis` and `axis2` read it as a pair of axes, and its `pressed` and
+    `released` mean nothing.
 - An action that never changed is at rest, as is a misspelled one.
 - A development build checks each action a VM's scripts read, once, against the actions the layers
   share. A name none has warns `action.unknown` once, listing them. It checks once a layer has
@@ -942,6 +956,11 @@ function Walk.tick(entity, dt)
     entity[Player.heading] = gg.action.axis2("Steer")
     if gg.action.pressed("Jump") then
         entity[Player.jumps] += 1
+    end
+    -- Builds a wall on the tile under the pointer.
+    local at = gg.action.point("Point")
+    if at and gg.action.pressed("Build") then
+        gg.set_tile(gg.tile_middle(gg.tile_at(at)), "#")
     end
 end
 
@@ -1455,7 +1474,7 @@ What a mod's scripts need:
 | `gg.save`, `gg.quit` | `write` of the whole world, because the game's scripts load the saves, and the run ends for every script |
 | `gg.load` | `read` of the whole world, because the game's scripts save |
 | `gg.ui.set`, `gg.ui.list`, `gg.ui.focus`, `gg.ui.show`, `gg.ui.of`'s setters, `gg.ui.pressed`, `gg.ui.pressed_item`, `gg.ui.changed` | refused: no grant reaches the game's UIs |
-| `gg.action.held`, `gg.action.axis`, `gg.action.axis2`, `gg.action.pressed`, `gg.action.released` | refused: no grant reaches the game's input |
+| `gg.action.held`, `gg.action.axis`, `gg.action.axis2`, `gg.action.point`, `gg.action.pressed`, `gg.action.released` | refused: no grant reaches the game's input |
 | `math.random` | nothing |
 | `gg.tween` | `write:T` of the field's type, and `write:Tweens` |
 | `gg.play` | `write:AnimationPlayer` |
@@ -1463,6 +1482,7 @@ What a mod's scripts need:
 | `gg.set_param` | `write:AnimationStates` |
 | `gg.tile` | `read:TileMap`, and `read:TileWorld` in a world with a `TileWorld` |
 | `gg.set_tile` | `write:TileMap`, and `write:TileWorld` in a world with a `TileWorld` |
+| `gg.tile_at`, `gg.tile_middle` | nothing: they read nothing of the world |
 | `gg.floor` | `read:TileWorld` in a world with a `TileWorld` |
 | `gg.set_floor` | `write:TileWorld` in a world with a `TileWorld` |
 | `gg.fits` | `read:TileMap`, and `read:TileWorld` in a world with a `TileWorld` |
@@ -1520,7 +1540,7 @@ Each has a stable `code` and names its subject. The scripts' own:
 | `script.no_module` | `require` names a module not there, or by a path not starting `./` or `../` |
 | `script.module_cycle` | modules require each other |
 | `script.loading` | in a chunk, a call that changes the world (field writes included) or the scene, plays a sound or music, sets a volume, shakes a gamepad, sets or reads the time scale, sets or reads a UI, reads an action, draws a random number, saves, loads or quits, or reads or sets the clock |
-| `script.bad_argument` | an argument of the wrong kind to `gg.spawn`, `gg.despawn`, `gg.send`, `gg.add`, `gg.remove`, `gg.alive`, `gg.each`, `gg.has`, `gg.find`, `gg.tween`, `gg.play_sound`, `gg.play_music`, `gg.set_volume`, `gg.rumble`, `gg.change_scene`, `gg.open_level`, `gg.unlock_level`, `gg.set_unsaved`, `gg.set_time_scale`, `gg.srgb`, `gg.hex`, `gg.save`, `gg.load`, `gg.strike`, `gg.paint_sand`, `gg.ui`'s or `gg.action`'s calls, `gg.set_tile`, `gg.set_floor`, `gg.set_clock`, the [factory and colony calls](#factories-and-colonies); a key of `entity[...]` that isn't a field's handle; bounds `math.random` refuses; or an axis or angle `gg.quat.from_axis_angle` refuses |
+| `script.bad_argument` | an argument of the wrong kind to `gg.spawn`, `gg.despawn`, `gg.send`, `gg.add`, `gg.remove`, `gg.alive`, `gg.each`, `gg.has`, `gg.find`, `gg.tween`, `gg.play_sound`, `gg.play_music`, `gg.set_volume`, `gg.rumble`, `gg.change_scene`, `gg.open_level`, `gg.unlock_level`, `gg.set_unsaved`, `gg.set_time_scale`, `gg.srgb`, `gg.hex`, `gg.save`, `gg.load`, `gg.strike`, `gg.paint_sand`, `gg.ui`'s or `gg.action`'s calls, `gg.set_tile`, `gg.tile_middle`, `gg.set_floor`, `gg.set_clock`, the [factory and colony calls](#factories-and-colonies); a key of `entity[...]` that isn't a field's handle; bounds `math.random` refuses; or an axis or angle `gg.quat.from_axis_angle` refuses |
 | `script.bad_option` | an unknown option of `gg.spawn`, or an unknown option or one of another kind of `gg.tween`, `gg.send`, `gg.play_sound` or `gg.post_job` |
 | `script.bad_saves` | warn: the saves' file can't be read, or doesn't read as saves |
 | `script.unsaved` | info, once a run and again after a restart in place: the scripts saved, but the run writes no saves file, because its world came from a lockstep host or a server |

@@ -386,6 +386,39 @@ pub(super) fn tile(lua: &Lua, at: Vector) -> mlua::Result<Option<String>> {
     })
 }
 
+/// `gg.tile_at(at)`: the column and row of the tile holding `at`'s x and y, as a tile world counts
+/// them ([`TileWorld::tile_at`](crate::TileWorld::tile_at)), or two nils past 2^53 tiles.
+///
+/// It reads nothing of the world, so a mod needs no grant and a chunk may call it.
+pub(super) fn tile_at(_: &Lua, at: Vector) -> mlua::Result<(Option<f64>, Option<f64>)> {
+    let tile = crate::TileWorld::tile_at(DVec2::new(f64::from(at.x()), f64::from(at.y())));
+    Ok(tile.map_or((None, None), |[column, row]| {
+        (Some(column as f64), Some(row as f64))
+    }))
+}
+
+/// `gg.tile_middle(column, row)`: the middle of the tile at `column` and `row`, as a tile world
+/// counts them ([`TileWorld::middle`](crate::TileWorld::middle)), as a vector of z 0.
+///
+/// Fails with `script.bad_argument` for a column or row that isn't a whole number within 2^53. It
+/// reads nothing of the world, like [`tile_at`].
+pub(super) fn tile_middle(_: &Lua, (column, row): (Lua_, Lua_)) -> mlua::Result<Vector> {
+    const FAR: f64 = 9_007_199_254_740_992.0;
+    let whole = |value: &Lua_, what: &str| {
+        let what = format!("`gg.tile_middle`'s {what}");
+        let expected = "a whole number within 2^53";
+        let at = entities::number_arg(&what, expected, value)?;
+        if at.fract() == 0.0 && (-FAR..FAR).contains(&at) {
+            Ok(at as i64)
+        } else {
+            let message = format!("{what} is {expected}, not {at}");
+            Err(fail(codes::SCRIPT_BAD_ARGUMENT, message))
+        }
+    };
+    let middle = crate::TileWorld::middle([whole(&column, "column")?, whole(&row, "row")?]);
+    Ok(Vector::new(middle.x as f32, middle.y as f32, 0.0, 0.0))
+}
+
 /// `gg.floor(at)`: [`world_floor`](crate::world_floor) at `at`'s x and y, as a one-character
 /// string, or nil where none is laid.
 ///

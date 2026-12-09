@@ -4,6 +4,7 @@
 //! - A layer shares its actions' changes through [`Actions::event_shared`]. They're the tick's
 //!   input (the crate's `player_input` module), which every run of the tick reads alike.
 //! - Values last from change to change. Presses and releases are the tick's.
+//! - A point's action holds where the pointer points in the world ([`Binding::Pointer`]).
 //! - A mod reads no action, because no grant reaches its game's input.
 
 use std::sync::Arc;
@@ -16,10 +17,10 @@ use tracing::warn;
 use super::api::text_of;
 use super::entities::{self, argument};
 use super::{Shared, fail, shared};
-#[cfg(doc)]
-use crate::Actions;
 use crate::codes;
 use crate::player_input::WorldInputInternal;
+#[cfg(doc)]
+use crate::{Actions, Binding};
 
 /// Adds `gg.action` and its functions to `gg`.
 pub(super) fn install(lua: &Lua, gg: &Table) -> mlua::Result<()> {
@@ -27,6 +28,7 @@ pub(super) fn install(lua: &Lua, gg: &Table) -> mlua::Result<()> {
     action.raw_set("held", super::hooks::function(lua, held)?)?;
     action.raw_set("axis", super::hooks::function(lua, axis)?)?;
     action.raw_set("axis2", super::hooks::function(lua, axis2)?)?;
+    action.raw_set("point", super::hooks::function(lua, point)?)?;
     action.raw_set("pressed", super::hooks::function(lua, pressed)?)?;
     action.raw_set("released", super::hooks::function(lua, released)?)?;
     action.set_readonly(true);
@@ -49,6 +51,20 @@ fn axis(_: &Lua, (action, player): (Lua_, Lua_)) -> mlua::Result<f32> {
 fn axis2(_: &Lua, (action, player): (Lua_, Lua_)) -> mlua::Result<Vector> {
     let value = value(action, player, "axis2")?;
     Ok(Vector::new(value.x, value.y, 0.0, 0.0))
+}
+
+/// `gg.action.point(action, player?)`: a point's x and y in the world as a vector, z 0, or nil
+/// before its action first moved.
+fn point(_: &Lua, (action, player): (Lua_, Lua_)) -> mlua::Result<Option<Vector>> {
+    shared(|shared| {
+        let action = name(shared, "point", &action)?;
+        let player = match player {
+            Lua_::Nil => 0,
+            player => player_of(&player, "`gg.action.point`'s player")?,
+        };
+        let at = shared.world.borrow().action_point(player, &action);
+        Ok(at.map(|at| Vector::new(at.x, at.y, 0.0, 0.0)))
+    })
 }
 
 /// `gg.action.pressed(action, player?)`: the player who moved the action from rest this tick, or
@@ -252,6 +268,28 @@ mod tests {
         let read: (bool, Option<u8>, Option<u8>, f32) =
             called(&mut host, &mut world, read, ()).expect("read");
         assert_eq!(read, (false, None, Some(0), -0.5), "Walk is still held");
+    }
+
+    /// A point reads nil until its action first moves, then each player's own point, the origin
+    /// included.
+    #[test]
+    fn a_script_reads_each_players_point() {
+        let mut host = Host::new(None).expect("Luau starts");
+        let mut world = World::default();
+        let read = "return gg.action.point(\"Point\")";
+        let read_none: Option<Vector> = called(&mut host, &mut world, read, ()).expect("read");
+        assert_eq!(read_none, None);
+        world.take_player_input(&mut vec![
+            act(0, "Point", Vec2::ZERO),
+            act(1, "Point", Vec2::new(3.5, -4.25)),
+        ]);
+        let read = "local a, b = gg.action.point(\"Point\"), gg.action.point(\"Point\", 1)\n\
+                    return a.x, a.y, b.x, b.y, b.z, gg.action.point(\"Point\", 2)";
+        type Read = (f32, f32, f32, f32, f32, Option<Vector>);
+        let read: Read = called(&mut host, &mut world, read, ()).expect("read");
+        assert_eq!(read, (0.0, 0.0, 3.5, -4.25, 0.0, None));
+        let bad = called::<()>(&mut host, &mut world, "gg.action.point(\"Point\", -1)", ());
+        assert_eq!(code_of(&bad), Some("script.bad_argument"));
     }
 
     /// Given a player, `pressed` and `released` say whether that player did, so a press of a

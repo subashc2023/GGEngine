@@ -1793,6 +1793,14 @@ impl Stack {
         }
     }
 
+    /// Sends down where the pointer points in the world, if that changed since the last
+    /// ([`Event::Pointed`]).
+    pub(crate) fn point(&mut self, cx: &mut Context) {
+        if let Some(event) = cx.pointed() {
+            let _ = self.event(cx, &event);
+        }
+    }
+
     /// Starts a frame `dt` after the last for the UIs, and sends down the ways held on them that
     /// are due again ([`Event::UiRepeat`]).
     ///

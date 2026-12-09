@@ -16,8 +16,8 @@ use tracing::{debug, info, warn};
 use super::api::{
     carve, cast_box, cast_capsule, cast_ray, cast_sphere, change_scene, find_path, fits, floor,
     hex, nearest_swarmer, paint_sand, play, play_music, play_sound, print, rumble, sand, set_floor,
-    set_param, set_tile, set_time_scale, set_volume, srgb, strike, tile, time_scale, tween,
-    unit_axis, written,
+    set_param, set_tile, set_time_scale, set_volume, srgb, strike, tile, tile_at, tile_middle,
+    time_scale, tween, unit_axis, written,
 };
 use super::bytecode::Assigned;
 use super::clock;
@@ -247,6 +247,8 @@ impl Host {
         gg.raw_set("carve", hooks::function(&lua, carve)?)?;
         gg.raw_set("tile", hooks::function(&lua, tile)?)?;
         gg.raw_set("set_tile", hooks::function(&lua, set_tile)?)?;
+        gg.raw_set("tile_at", hooks::function(&lua, tile_at)?)?;
+        gg.raw_set("tile_middle", hooks::function(&lua, tile_middle)?)?;
         gg.raw_set("floor", hooks::function(&lua, floor)?)?;
         gg.raw_set("set_floor", hooks::function(&lua, set_floor)?)?;
         gg.raw_set("fits", hooks::function(&lua, fits)?)?;

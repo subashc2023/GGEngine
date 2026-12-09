@@ -110,11 +110,24 @@ pub enum Event<'a> {
     /// [`GameUi::event`](crate::GameUi::event) like any other event, and needs no code of its own
     /// for it.
     UiRepeat { way: UiWay },
+    /// The pointer points at `at` in the world, on the plane z = 0, since the cursor or the camera
+    /// moved: what an action bound to [`Binding::Pointer`](crate::Binding::Pointer) reads.
+    ///
+    /// - The engine sends it down the stack as a frame starts, before the frame's ticks, when the
+    ///   point differs from the last it sent. A layer passes it to its `Actions` like any other
+    ///   event, and needs no code of its own for it.
+    /// - It's where the cursor ([`Input::cursor`](crate::Input::cursor)) meets the plane through
+    ///   the view as last drawn ([`Context::ray`](crate::Context::ray)). A stick standing in for
+    ///   the mouse moves the cursor too.
+    /// - None comes while the cursor is grabbed, off the view or level with the plane, before a
+    ///   frame has drawn, or in replays. The point stays where it last was.
+    Pointed { at: Vec2 },
 }
 
 impl Event<'_> {
     /// What goes on past whatever handled the event, so that nothing below is left holding a press:
-    /// a release as it is, a stick or a trigger as at rest, and the focus's loss.
+    /// a release as it is, a stick or a trigger as at rest, the focus's loss, and the pointer's
+    /// point as it is.
     pub(crate) fn let_go(&self) -> Option<Self> {
         match *self {
             Self::Key { pressed, .. }
@@ -131,6 +144,7 @@ impl Event<'_> {
                 value: 0.0,
             }),
             Self::Focused(focused) => (!focused).then_some(*self),
+            Self::Pointed { .. } => Some(*self),
             _ => None,
         }
     }

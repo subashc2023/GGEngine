@@ -111,6 +111,12 @@ impl PartialEq<&str> for ActionName {
 /// `button(other(9))`; a pad's button, `pad_button(south)`; a stick's way, `pad_stick(left, up)`;
 /// or a trigger's travel, `pad_trigger(right)`.
 ///
+/// A point's one binding is the pointer ([`Binding::Pointer`]):
+///
+/// ```ron
+/// [(name: "Point", kind: point, bindings: [[pointer]])]
+/// ```
+///
 /// Its default binds none and watches no file.
 #[derive(Debug, Default)]
 pub struct ActionFile {
@@ -198,6 +204,8 @@ impl ActionFile {
             .event_shared(cx, &crate::Event::Focused(false), changed);
         actions.others = std::mem::take(&mut self.actions.others);
         self.actions = actions;
+        // A point bound again hears where the pointer is at the next frame.
+        cx.player.pointed = None;
         info!(
             code = gg_api::events::ACTIONS_BOUND,
             path = %watch.path.display(),
@@ -298,6 +306,11 @@ fn parse(path: &Path, text: &str) -> Result<Actions<ActionName>> {
 
 /// The binding of `kind` that reads `sources`, or why there's none.
 fn binding(kind: Kind, sources: &[ListedSource]) -> std::result::Result<Binding, String> {
+    match (kind, sources) {
+        (Kind::Point, [ListedSource::Pointer]) => return Ok(Binding::Pointer),
+        (Kind::Point, _) => return Err("a point's binding is `[pointer]`".to_owned()),
+        _ => {}
+    }
     let sources: Vec<Source> = sources
         .iter()
         .map(ListedSource::source)
@@ -314,6 +327,7 @@ fn binding(kind: Kind, sources: &[ListedSource]) -> std::result::Result<Binding,
                 Kind::Button => "a button's binding has 1 source",
                 Kind::Axis => "an axis's binding has 2 sources, its negative then its positive",
                 Kind::Axis2 => "a pair of axes' binding has 4 sources: left, right, down and up",
+                Kind::Point => unreachable!("bound above"),
             };
             return Err(format!("{wants}, not {}", sources.len()));
         }
@@ -338,6 +352,7 @@ enum Kind {
     Button,
     Axis,
     Axis2,
+    Point,
 }
 
 /// A source, as the tool API names it.
@@ -349,10 +364,11 @@ pub(super) enum ListedSource {
     PadButton(ListedPadButton),
     PadStick(ListedSide, ListedDirection),
     PadTrigger(ListedSide),
+    Pointer,
 }
 
 impl ListedSource {
-    /// Fails, saying why, if it's a key no key is named.
+    /// Fails, saying why, if it's a key no key is named, or the pointer, which binds only a point.
     pub(super) fn source(&self) -> std::result::Result<Source, String> {
         let side = |side: &ListedSide| match side {
             ListedSide::Left => (Stick::Left, Trigger::Left),
@@ -381,6 +397,7 @@ impl ListedSource {
                 },
             ),
             Self::PadTrigger(trigger) => Source::PadTrigger(side(trigger).1),
+            Self::Pointer => return Err("the pointer binds only a point's action".to_owned()),
         })
     }
 }
@@ -564,6 +581,15 @@ mod tests {
         );
     }
 
+    /// A point is bound to the pointer, which the tool API lists as its source.
+    #[test]
+    fn a_file_binds_a_point_to_the_pointer() {
+        let text = "[(name: \"Point\", kind: point, bindings: [[pointer]])]";
+        let actions = parsed(text).expect("bound");
+        let point = ("Point".to_owned(), Binding::Pointer);
+        assert_eq!(actions.controls().bindings, [point]);
+    }
+
     /// A file that doesn't bind is refused whole, saying why.
     #[test]
     fn a_file_that_doesn_t_bind_is_refused() {
@@ -608,6 +634,9 @@ mod tests {
                 "[(name: \"\", kind: button, bindings: [[key(\"Space\")]])]",
                 "no name",
             ),
+            (&*jump("point", "[key(\"Space\")]"), "`[pointer]`"),
+            (&*jump("point", "[pointer, pointer]"), "`[pointer]`"),
+            (&*jump("button", "[pointer]"), "binds only a point"),
         ] {
             let error = parsed(text).expect_err(why);
             assert_eq!(error.code(), "actions.bad_file", "{why}");

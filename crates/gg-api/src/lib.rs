@@ -1775,10 +1775,12 @@ pub enum InputEvent {
     ///
     /// It's handed as the events of the first binding that gives the value, on pad 0, like a
     /// player's keys or stick would be. It's also handed as the events of the other bindings let go
-    /// of. Keys and buttons give only -1, 0 and 1. Sticks and triggers give values between.
+    /// of. Keys and buttons give only -1, 0 and 1. Sticks and triggers give values between. A point
+    /// is handed as [`InputEvent::Aim`] at it, so it's where the cursor then meets the plane.
     Action {
         name: String,
-        /// A button's 1, pressed, the default, or 0; an axis's -1 to 1; a pair of axes' `[x, y]`.
+        /// A button's 1, pressed, the default, or 0; an axis's -1 to 1; a pair of axes' `[x, y]`; a
+        /// point's `[x, y]` in the world.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         value: Option<ActionValue>,
     },
@@ -1799,11 +1801,13 @@ pub enum Aimed {
 /// An action's value, as [`InputEvent::Action`] sets it.
 ///
 /// A number for a button or an axis, `[x, y]` for a pair of axes, each from -1 to 1. A pair longer
-/// than 1 is treated as length 1, like the game's `Actions` makes keys held diagonally.
+/// than 1 is treated as length 1, like the game's `Actions` makes keys held diagonally. A point's
+/// is `[x, y]` in the world, on the plane z = 0, which the cursor is aimed at as
+/// [`InputEvent::Aim`] aims.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(
     untagged,
-    expecting = "an action's `value`: a number for a button or an axis, `[x, y]` for a pair of axes"
+    expecting = "an action's `value`: a number, or `[x, y]` for a pair of axes or a point"
 )]
 pub enum ActionValue {
     Axis(f32),
@@ -1889,8 +1893,8 @@ pub struct Action {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub does: Option<String>,
     /// Each binding's sources, in the order bound: a button's one; an axis's negative then
-    /// positive; a pair of axes' left, right, down and up. They're as bound now, with the player's
-    /// own bindings over the game's.
+    /// positive; a pair of axes' left, right, down and up; a point's [`Source::Pointer`]. They're as
+    /// bound now, with the player's own bindings over the game's.
     pub bindings: Vec<Vec<Source>>,
 }
 
@@ -1927,21 +1931,23 @@ pub enum Pointer {
     Cursor,
 }
 
-/// How an action reads its bindings: as a button, held or not; an axis, -1 to 1; or a pair of
-/// axes, across and up.
+/// How an action reads its bindings: as a button, held or not; an axis, -1 to 1; a pair of axes,
+/// across and up; or a point, where the pointer points in the world.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActionKind {
     Button,
     Axis,
     Axis2,
+    Point,
 }
 
 /// What a binding reads, named as `input` hands it: `{"key":"KeyW"}`, `{"button":"left"}`,
 /// `{"pad_button":"south"}`, a stick's way `{"pad_stick":["left","up"]}`, or
 /// `{"pad_trigger":"right"}`'s travel.
 ///
-/// `"unbound"` is nothing: the player gave the source there to another action.
+/// `"pointer"` is where the pointer points in the world, on the plane z = 0, which only a point
+/// reads. `"unbound"` is nothing: the player gave the source there to another action.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Source {
@@ -1950,6 +1956,7 @@ pub enum Source {
     PadButton(PadButton),
     PadStick(Stick, Direction),
     PadTrigger(Trigger),
+    Pointer,
     Unbound,
 }
 

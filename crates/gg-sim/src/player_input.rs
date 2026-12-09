@@ -82,7 +82,7 @@ pub enum PlayerInput {
         value: String,
     },
     /// Moved an action, named as `Debug` writes it, to `value`: a button's 1 or 0 in `x`, an
-    /// axis's value in `x`, or a pair of axes' value.
+    /// axis's value in `x`, a pair of axes' value, or a point's x and y in the world.
     Action {
         player: u8,
         action: String,
@@ -314,7 +314,7 @@ impl WorldInput for World {
 
     fn action_state(&self, player: u8, action: impl Debug) -> ActionState {
         let acted = acted(self, |acted| {
-            acted.player == player && writes(&action, &acted.action)
+            acted.player == player && named(&action, &acted.action)
         });
         acted.map_or_else(ActionState::default, |acted| ActionState {
             value: acted.value,
@@ -344,6 +344,11 @@ pub trait WorldInputInternal {
 
     /// Player `player`'s action `action`, named as `Debug` writes it: at rest if it never moved.
     fn action(&self, player: u8, action: &str) -> Vec2;
+
+    /// Player `player`'s action `action`, named as `Debug` writes it: `None` if it never moved.
+    ///
+    /// A point's action reads this, because the origin is a point it may be at.
+    fn action_point(&self, player: u8, action: &str) -> Option<Vec2>;
 
     /// Whether any player holds action `action` away from rest.
     fn action_held_by_any(&self, action: &str) -> bool;
@@ -418,6 +423,13 @@ impl WorldInputInternal for World {
         acted.map_or(Vec2::ZERO, |acted| acted.value)
     }
 
+    fn action_point(&self, player: u8, action: &str) -> Option<Vec2> {
+        let acted = acted(self, |acted| {
+            acted.player == player && acted.action == action
+        });
+        acted.map(|acted| acted.value)
+    }
+
     fn action_held_by_any(&self, action: &str) -> bool {
         let held = |acted: &Acted| acted.action == action && acted.value != Vec2::ZERO;
         acted(self, held).is_some()
@@ -463,7 +475,8 @@ fn acted(world: &World, which: impl Fn(&Acted) -> bool) -> Option<&Acted> {
 }
 
 /// Whether `action`'s `Debug` writes `name`, compared as it writes, so nothing is allocated.
-fn writes(action: &impl Debug, name: &str) -> bool {
+#[doc(hidden)]
+pub fn named(action: &impl Debug, name: &str) -> bool {
     /// What's left of the name to compare, or `None` once a part differs.
     struct Rest<'a>(Option<&'a str>);
 
@@ -637,6 +650,21 @@ mod tests {
             (world.action_pressed("Walk"), world.action_released("Walk")),
             (None, None)
         );
+    }
+
+    /// A point's action tells the origin from no point yet, for each player.
+    #[test]
+    fn a_point_is_none_until_its_action_moves() {
+        let mut world = World::default();
+        assert_eq!(world.action_point(0, "Point"), None);
+        world.take_player_input(&mut vec![
+            action(0, "Point", Vec2::ZERO),
+            action(1, "Point", Vec2::new(3.5, -4.5)),
+        ]);
+        assert_eq!(world.action_point(0, "Point"), Some(Vec2::ZERO));
+        assert_eq!(world.action_point(1, "Point"), Some(Vec2::new(3.5, -4.5)));
+        assert_eq!(world.action_point(2, "Point"), None, "another player's");
+        assert!(named(&"Point", "\"Point\"") && !named(&"Point", "Point"));
     }
 
     /// The players' actions save and load through one line, with no tick's presses.

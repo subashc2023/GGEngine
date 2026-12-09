@@ -533,6 +533,9 @@ pub(crate) struct PlayerPart {
     ///
     /// The layer stack carries it like a layer's queue.
     pub(crate) queued: Vec<crate::player_input::PlayerInput>,
+    /// The pointer's point in the world that the layers last heard ([`Event::Pointed`]), so it's
+    /// sent only as it changes. `None` sends the next.
+    pub(crate) pointed: Option<gg_core::math::Vec2>,
 }
 
 /// A [`Context`]'s part: the game's UIs, and the front end's menus with the player's settings.
