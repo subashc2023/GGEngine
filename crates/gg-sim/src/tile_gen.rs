@@ -325,14 +325,6 @@ impl Maker {
         }
     }
 
-    /// `column`'s highest tile under the sky: none, `i64::MAX`, seen from above.
-    pub(crate) fn surface(&self, column: i64) -> i64 {
-        match self {
-            Self::Side(maker) => maker.column(column).0,
-            Self::Terrain(_) => i64::MAX,
-        }
-    }
-
     /// The sky's character: a space, seen from above.
     pub(crate) fn air(&self) -> char {
         match self {
@@ -402,6 +394,11 @@ impl SideMaker {
     /// `layer`'s character.
     pub(crate) fn symbol(&self, layer: Layer) -> char {
         self.symbols[layer as usize]
+    }
+
+    /// The first row whose caves are lava.
+    pub(crate) fn lava_from(&self) -> i64 {
+        self.lava_from
     }
 
     /// The character of the layer whose byte is `byte`, as [`square`](Self::square) writes it.

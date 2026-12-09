@@ -6,8 +6,9 @@ use gg_core::math::{DAffine3, DVec2, DVec3, Mat4, Vec2, Vec3};
 #[cfg(feature = "testing")]
 use crate::World;
 use crate::interpolation::DrawnTransforms;
+use crate::tile_gen::{Layer, Maker, SideMaker};
 use crate::tile_map::{Lookup, Spot, Window, row_chars};
-use crate::tile_world::{ChunkKey, Made, SIDE, WorldsDrawn, chunk_corner, chunk_of, local_tile};
+use crate::tile_world::{ChunkKey, Made, SIDE, WorldsDrawn, chunk_corner, local_tile};
 use crate::transform::from_origin;
 use crate::{
     Component, Entity, EntityId, Reflect, Tile, TileMap, TileWorld, Transform, WorldClock,
@@ -134,6 +135,11 @@ const MOST_UNSEEN: u64 = 1 << 18;
 /// The most tiles of a tile world a frame lights: past it, the world draws unlit.
 const MOST_OF_WORLD: f64 = (1u64 << 19) as f64;
 
+/// The most unedited cave rows a column probes for sky light per layer band, and the most probes
+/// across a frame.
+const MOST_SKY_ROWS: u32 = 1024;
+const MOST_SKY_PROBES: u32 = MOST_OF_WORLD as u32;
+
 /// The tiles round the frame's origin a view not seen straight down lights in a tile world, each
 /// way, before light's reach: as many as it draws.
 const UNCULLED: f64 = 96.0;
@@ -185,9 +191,6 @@ pub struct TileLights {
     buckets: Vec<Vec<u32>>,
     /// By column of a map's tiles lit: whether the sky still comes down it.
     open: Vec<bool>,
-    /// By column of a tile world's tiles lit: the highest row that may take light, its surface or
-    /// an edit above it.
-    tops: Vec<i64>,
     /// The chunks of a tile world's tiles lit.
     keys: Vec<ChunkKey>,
     /// By legend index: emission levels and opacity, or `None` for the map's defaults.
@@ -491,63 +494,67 @@ impl TileLights {
     /// row lit: into `open`. `made` makes its tiles.
     ///
     /// A world has no top, so the sky comes from above every tile that may take light: the
-    /// generator's surface and every edit. It costs the rows from there down to the first tile
-    /// that takes light, and the edits above the tiles lit.
+    /// generator's surface and every edit. Opaque edits above `lit` close their columns directly;
+    /// unedited rows above the surface are air, and columns still open check from the surface down.
     fn seed_world(&mut self, light: &TileLight, tiles: &TileWorld, lit: &LitMap, made: &Made) {
         self.prepare(&tiles.legend, light, lit.across * lit.down);
-        let Self {
-            shines, open, tops, ..
-        } = self;
+        let Self { shines, open, .. } = self;
         let solid = level(light.solid);
         let lookup = Lookup::new(&tiles.legend);
         let shine = |symbol| shine_of((&lookup, &tiles.legend), shines, solid, symbol);
         let maker = made.maker();
         let [first, top] = lit.corner;
+        let sky = (light.sky * self.daylight).to_array().map(level);
         open.clear();
-        tops.clear();
-        // Air that takes light keeps the sky out everywhere.
+        // No sky light, or air that takes light, keeps the sky out everywhere.
         let air = maker.map_or(' ', |maker| maker.air());
-        if shine(air).1 > 0 {
+        if sky == [0; 3] || shine(air).1 > 0 {
             open.resize(lit.across, false);
             return;
         }
-        let surface = |column| maker.map_or(i64::MAX, |maker| maker.surface(column));
-        tops.extend((first..first + lit.across as i64).map(surface));
+        open.resize(lit.across, true);
         let side = i64::from(SIDE);
-        let last_row = i32::try_from(top.div_euclid(side)).unwrap_or(i32::MAX);
-        for (key, edits) in tiles.edits.rows_to(last_row) {
-            let [x, y] = chunk_corner(key);
-            for &(place, _) in edits {
-                let place = i64::from(place);
-                let [column, row] = [x + place % side, y + place / side];
-                let Ok(index) = usize::try_from(column - first) else {
+        let end = first + lit.across as i64;
+        if let Ok(last_row) = i32::try_from((top - 1).div_euclid(side).min(i64::from(i32::MAX))) {
+            for (key, edits) in tiles.edits.rows_to(last_row) {
+                let [x, y] = chunk_corner(key);
+                if x + side <= first || x >= end {
                     continue;
-                };
-                if row < top && index < lit.across {
-                    tops[index] = tops[index].min(row);
+                }
+                for &(place, symbol) in edits {
+                    let place = i64::from(place);
+                    let [column, row] = [x + place % side, y + place / side];
+                    let Ok(index) = usize::try_from(column - first) else {
+                        continue;
+                    };
+                    if row < top && index < lit.across && shine(symbol).1 > 0 {
+                        open[index] = false;
+                    }
                 }
             }
         }
-        for (index, &highest) in tops.iter().enumerate() {
-            let column = first + index as i64;
-            let profile = maker.map(|maker| maker.profile(column));
-            let mut row = highest;
-            let closed = loop {
-                if row >= top {
-                    break false;
-                }
-                let edited =
-                    chunk_of([column, row]).and_then(|(key, place)| tiles.edits.get(key, place));
-                let symbol = edited.unwrap_or_else(|| match (maker, profile) {
-                    (Some(maker), Some(profile)) => maker.symbol_in(column, row, profile),
-                    _ => ' ',
-                });
-                if shine(symbol).1 > 0 {
-                    break true;
-                }
-                row += 1;
-            };
-            open.push(!closed);
+        let Some(Maker::Side(maker)) = maker else {
+            return;
+        };
+        let takes = [
+            Layer::Air,
+            Layer::Grass,
+            Layer::Dirt,
+            Layer::Stone,
+            Layer::Ore,
+            Layer::Lava,
+            Layer::Cave,
+        ]
+        .map(|layer| shine(maker.symbol(layer)).1 > 0);
+        if !takes[1..].iter().any(|&it| it) {
+            return;
+        }
+        let mut probes = 0u32;
+        for (index, open) in open.iter_mut().enumerate() {
+            if *open {
+                let column = first + index as i64;
+                *open = !column_closed(maker, tiles, takes, column, top, &mut probes);
+            }
         }
     }
 
@@ -769,6 +776,86 @@ impl TileLights {
             Some(upper.lerp(lower, fy))
         })
     }
+}
+
+/// Whether any unedited tile of `maker` in `column` above `top` takes light (`takes` by [`Layer`]).
+///
+/// Every edited tile above `top` in a column that reaches here already takes no light, so edited
+/// rows are skipped without re-checking their symbols.
+fn column_closed(
+    maker: &SideMaker,
+    tiles: &TileWorld,
+    takes: [bool; 7],
+    column: i64,
+    top: i64,
+    probes: &mut u32,
+) -> bool {
+    let profile @ (surface, dirt_to) = maker.column(column);
+    if surface >= top {
+        return false;
+    }
+    let [_, grass, dirt, stone, ore, lava, cave] = takes;
+    let lava_from = maker.lava_from();
+    let side = i64::from(SIDE);
+    let cx = i32::try_from(column.div_euclid(side)).ok();
+    let local_x = column.rem_euclid(side) as u16;
+    let mut cached_y: Option<i64> = None;
+    let mut chunk_edits: &[(u16, char)] = &[];
+    let mut row = if grass { surface } else { surface + 1 };
+    let mut unedited = 0u32;
+    while row < top && *probes < MOST_SKY_PROBES {
+        if row > surface + 2 {
+            if row <= dirt_to {
+                if !dirt && !cave && (!lava || dirt_to < lava_from) {
+                    row = dirt_to + 1;
+                    continue;
+                }
+                if !dirt && !cave && row < lava_from {
+                    row = lava_from;
+                    continue;
+                }
+            } else if row < lava_from {
+                if !cave && !ore && !stone {
+                    row = lava_from;
+                    continue;
+                }
+            } else if !lava && !ore && !stone {
+                break;
+            }
+        }
+        let cy = row.div_euclid(side);
+        if cached_y != Some(cy) {
+            cached_y = Some(cy);
+            chunk_edits = match (cx, i32::try_from(cy).ok()) {
+                (Some(cx), Some(cy)) => tiles.edits.chunk([cx, cy]),
+                _ => &[],
+            };
+        }
+        let place = (row.rem_euclid(side) as u16) * (SIDE as u16) + local_x;
+        let is_edited = !chunk_edits.is_empty()
+            && chunk_edits
+                .binary_search_by_key(&place, |&(at, _)| at)
+                .is_ok();
+        if !is_edited {
+            if takes[maker.layer(column, row, profile) as usize] {
+                return true;
+            }
+            if row > surface + 2 {
+                *probes += 1;
+                unedited += 1;
+                if unedited >= MOST_SKY_ROWS {
+                    if lava && row < lava_from {
+                        row = lava_from;
+                        unedited = 0;
+                        continue;
+                    }
+                    break;
+                }
+            }
+        }
+        row += 1;
+    }
+    false
 }
 
 /// `light`'s share of full light as levels, up to the brightest.

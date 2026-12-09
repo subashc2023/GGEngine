@@ -164,14 +164,29 @@ impl Cascades {
         // How far the view sees, and how far it reaches off its axis at a distance. The reach is in
         // proportion to the distance under perspective, and the same everywhere without.
         let diagonal = (1.0 + aspect * aspect).sqrt();
+        if !(aspect > 0.0 && diagonal.is_finite()) {
+            return None;
+        }
         let (near, far, across, logarithmic) = match viewpoint.projection {
             Projection::Perspective { fov, near } => {
+                if !(near > 0.0 && near.is_finite() && fov > 0.0 && fov < std::f32::consts::PI) {
+                    return None;
+                }
                 let tan = libm::tanf(fov / 2.0) * diagonal;
+                if !(tan > 0.0 && tan.is_finite()) {
+                    return None;
+                }
                 (near, distance, Across::Perspective(tan), LOGARITHMIC)
             }
             Projection::Orthographic { height, near, far } => {
+                if !(near.is_finite() && far.is_finite()) {
+                    return None;
+                }
                 let (near, far) = (near.min(far), near.max(far));
                 let half = height / 2.0 * diagonal;
+                if !(half > 0.0 && half.is_finite()) {
+                    return None;
+                }
                 // Without perspective, every split gives each slice the same texels per pixel.
                 (
                     near,
@@ -181,7 +196,7 @@ impl Cascades {
                 )
             }
         };
-        if far <= near {
+        if !(far > near && far.is_finite()) {
             return None;
         }
         let splits = splits(near, far, logarithmic);
@@ -197,24 +212,41 @@ impl Cascades {
             let corner = eye + forward * ahead + (right * x + up * y) * high;
             light_from_world.transform_point3(corner).truncate()
         });
-        let spheres = std::array::from_fn(|i| {
+        if !corners.iter().all(|corner| corner.is_finite()) {
+            return None;
+        }
+        let mut spheres = [Vec4::ZERO; CASCADES];
+        for (i, out) in spheres.iter_mut().enumerate() {
             let (from, to) = (splits[i], splits[i + 1]);
             let (center, radius) = across.sphere(from, to);
             // Grown so the slice keeps MARGIN texels inside its map's edges.
             let radius = radius / (1.0 - 2.0 * MARGIN / map_size as f32);
-            let center =
-                light_from_world.transform_point3(viewpoint.position.as_vec3() + forward * center);
+            let center = light_from_world.transform_point3(eye + forward * center);
             let texel = 2.0 * radius / map_size as f32;
+            if !(texel > 0.0 && texel.is_finite()) {
+                return None;
+            }
             let snapped = (center.truncate() / texel).round() * texel;
-            snapped.extend(center.z).extend(radius)
-        });
+            let scale = 1.0 / radius;
+            let sphere = snapped.extend(center.z).extend(radius);
+            if !(sphere.is_finite() && scale.is_finite() && (sphere.truncate() * scale).is_finite())
+            {
+                return None;
+            }
+            *out = sphere;
+        }
+        let view_depth = forward.extend(-forward.dot(eye));
+        let fade_from = far - (far - near) * (1.0 - FADE_FROM);
+        if !(view_depth.is_finite() && fade_from.is_finite() && light_from_world.is_finite()) {
+            return None;
+        }
         Some(Self {
             light,
             light_from_world,
             spheres,
             outline: outline(corners),
-            view_depth: forward.extend(-forward.dot(eye)),
-            fade_from: far - (far - near) * (1.0 - FADE_FROM),
+            view_depth,
+            fade_from,
             reach: far,
             map_size,
             least: quality.least(),
@@ -368,7 +400,14 @@ impl Across {
     /// far corners reach it.
     fn sphere(self, from: f32, to: f32) -> (f32, f32) {
         let (a, b) = (self.off_axis(from), self.off_axis(to));
-        let center = ((from + to) / 2.0 + (b * b - a * a) / (2.0 * (to - from))).clamp(from, to);
+        if to <= from {
+            return (from, a.max(b));
+        }
+        let center = (from + to) / 2.0 + (b * b - a * a) / (2.0 * (to - from));
+        if center.is_nan() {
+            return (from, f32::INFINITY);
+        }
+        let center = center.clamp(from, to);
         let (ahead, behind) = (center - from, to - center);
         let near = ahead * ahead + a * a;
         let far = behind * behind + b * b;
@@ -690,5 +729,87 @@ mod tests {
             );
         }
         assert_eq!(splits(-10.0, 30.0, 0.0), [-10.0, 0.0, 10.0, 20.0, 30.0]);
+    }
+
+    /// Equal rounded splits (a shadow distance one ULP wide) and degenerate or subnormal views
+    /// never put `NaN` or infinity into a cascade's matrices or GPU data.
+    #[test]
+    fn degenerate_or_single_ulp_views_never_produce_non_finite_cascades() {
+        let finite = |cascades: &Cascades| {
+            let data = cascades.data([0, 1, 2, 3]);
+            data.light_from_world.is_finite()
+                && data.cascades.iter().all(|c| c.is_finite())
+                && data.view_depth.is_finite()
+                && data.fade_from.is_finite()
+                && data.reach.is_finite()
+                && (0..CASCADES).all(|i| {
+                    cascades.clip_from_world(i).is_finite()
+                        && cascades.casters(i).iter().all(|plane| plane.is_finite())
+                })
+        };
+        let tiny = [sun(Vec3::NEG_Y, Some(1.0e-6), 1.0)];
+        let ortho = Viewpoint {
+            projection: Projection::Orthographic {
+                height: 8.0,
+                near: 10.0,
+                far: 100.0,
+            },
+            ..looking(Vec3::ZERO, Quat::IDENTITY)
+        };
+        let cascades = fitted(&tiny, &ortho, 1.0).expect("orthographic 1-ULP slice fits");
+        assert!(finite(&cascades), "{cascades:?}");
+
+        let persp_ulp = [sun(Vec3::NEG_Y, Some(10.000_001), 1.0)];
+        let persp = Viewpoint {
+            projection: Projection::Perspective {
+                fov: FRAC_PI_3,
+                near: 10.0,
+            },
+            ..looking(Vec3::ZERO, Quat::IDENTITY)
+        };
+        let cascades = fitted(&persp_ulp, &persp, 16.0 / 9.0).expect("perspective 1-ULP fits");
+        assert!(finite(&cascades), "{cascades:?}");
+
+        for (distance, projection) in [
+            (
+                2.0e-45,
+                Projection::Perspective {
+                    fov: FRAC_PI_3,
+                    near: 1.0e-45,
+                },
+            ),
+            (
+                50.0,
+                Projection::Perspective {
+                    fov: FRAC_PI_3,
+                    near: 0.0,
+                },
+            ),
+            (
+                50.0,
+                Projection::Perspective {
+                    fov: FRAC_PI_3,
+                    near: -1.0,
+                },
+            ),
+            (
+                50.0,
+                Projection::Orthographic {
+                    height: 0.0,
+                    near: 0.1,
+                    far: 100.0,
+                },
+            ),
+        ] {
+            let lights = [sun(Vec3::NEG_Y, Some(distance), 1.0)];
+            let view = Viewpoint {
+                projection,
+                ..looking(Vec3::ZERO, Quat::IDENTITY)
+            };
+            assert!(
+                fitted(&lights, &view, 1.0).is_none_or(|c| finite(&c)),
+                "{projection:?} at {distance}"
+            );
+        }
     }
 }

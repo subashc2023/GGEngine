@@ -10,7 +10,6 @@
 //! [`step_physics`](crate::step_physics) steps them. Everything goes in the order of entity IDs,
 //! and the arithmetic is plain `f32`, square roots and libm's, so peers and replays step alike.
 
-use std::cmp::Ordering;
 use std::time::{Duration, Instant};
 
 use gg_core::math::{Vec2, libm};
@@ -596,21 +595,27 @@ impl Horde2D {
         for at in 0..self.listed.len() {
             let entity = self.listed[at].1;
             let spawner = *world.get::<SwarmSpawner2D>(entity).expect("listed");
-            let mut due = spawner.due + spawner.rate * Tick::SECONDS;
+            let rate = non_negative(spawner.rate);
+            let mut due = non_negative(spawner.due) + rate * Tick::SECONDS;
             let mut seed = spawner.seed;
+            let edge = Vec2::new(non_negative(spawner.edge.x), non_negative(spawner.edge.y));
             let center = spawner
                 .around
                 .or(Some(entity))
-                .and_then(|of| place(world, of));
+                .and_then(|of| place(world, of))
+                .filter(|at| at.is_finite());
             let own = world
                 .global_transform(entity)
                 .map(|placed| placed.matrix.translation);
-            let z = own.map_or(0.0, |own| own.z);
+            let z = own.map_or(0.0, |own| if own.z.is_finite() { own.z } else { 0.0 });
             if let (Some(prefab), Some(center)) = (spawner.prefab, center) {
                 while due >= 1.0 && count < spawner.most {
                     due -= 1.0;
-                    let edge = on_edge(spawner.edge, &mut seed);
-                    let at = (center + edge).as_dvec2().extend(z);
+                    let on_rim = on_edge(edge, &mut seed);
+                    let at = (center + on_rim).as_dvec2().extend(z);
+                    if !at.is_finite() {
+                        break;
+                    }
                     match world.spawn_copy(&mut self.copies, prefab, at) {
                         Ok(spawned) => {
                             count += 1;
@@ -653,22 +658,35 @@ impl Horde2D {
                 target.seekers += 1;
             }
             let at = transform.translation;
-            self.widest = most(self.widest, swarmer.radius);
+            let radius = non_negative(swarmer.radius);
+            let speed = non_negative(swarmer.speed);
+            let reach = non_negative(swarmer.reach);
+            let push = if swarmer.push.is_finite() {
+                swarmer.push
+            } else {
+                Vec2::ZERO
+            };
+            let knockback = if swarmer.knockback.is_finite() {
+                swarmer.knockback
+            } else {
+                0.0
+            };
+            self.widest = most(self.widest, radius);
             let id = world.id(entity).expect("found alive");
             self.keys.push((id, self.taken.len() as u32));
             self.taken.push(Body {
                 entity,
                 at: Vec2::new(at.x as f32, at.y as f32),
                 z: at.z,
-                radius: swarmer.radius,
-                speed: swarmer.speed,
-                reach: swarmer.reach,
+                radius,
+                speed,
+                reach,
                 target,
                 along: f32::INFINITY,
                 seek: Vec2::ZERO,
                 velocity: Vec2::ZERO,
-                push: swarmer.push,
-                knockback: swarmer.knockback,
+                push,
+                knockback,
                 health: swarmer.health,
                 membership: swarmer.membership,
                 filter: swarmer.filter,
@@ -720,7 +738,7 @@ impl Horde2D {
             let toward = goal - body.at;
             let distance = toward.length();
             body.along = distance;
-            if distance.partial_cmp(&0.0) != Some(Ordering::Greater) {
+            if !(distance > 0.0 && distance.is_finite()) {
                 continue;
             }
             body.seek = toward / distance;
@@ -821,11 +839,13 @@ impl Horde2D {
             };
             let body = &mut bodies[index as usize];
             let way = (body.velocity + body.push) * dt;
-            transform.translation.x += f64::from(way.x);
-            transform.translation.y += f64::from(way.y);
-            body.at += way;
+            if way.is_finite() {
+                transform.translation.x += f64::from(way.x);
+                transform.translation.y += f64::from(way.y);
+                body.at += way;
+            }
             body.push *= KEEP;
-            if body.push.length_squared() < 1.0e-6 {
+            if !body.push.is_finite() || body.push.length_squared() < 1.0e-6 {
                 body.push = Vec2::ZERO;
             }
             swarmer.velocity = body.velocity;
@@ -848,8 +868,16 @@ impl Horde2D {
             }
             strike.wait = strike.every.max(1);
             let strike = *strike;
-            let Some(middle) = place(world, entity) else {
+            if !(strike.radius.is_finite() && strike.radius >= 0.0) {
                 continue;
+            }
+            let Some(middle) = place(world, entity).filter(|at| at.is_finite()) else {
+                continue;
+            };
+            let knockback = if strike.knockback.is_finite() {
+                strike.knockback
+            } else {
+                0.0
             };
             let Self {
                 bodies,
@@ -874,17 +902,14 @@ impl Horde2D {
                 let body = &mut bodies[index as usize];
                 let away = body.at - middle;
                 let distance = away.length();
-                let way = if distance > 0.0 {
+                let way = if distance > 0.0 && distance.is_finite() {
                     away / distance
                 } else {
                     Vec2::ZERO
                 };
-                hits.push(hit(
-                    body,
-                    Some(entity),
-                    strike.damage,
-                    way * strike.knockback,
-                ));
+                let push = way * knockback;
+                let push = if push.is_finite() { push } else { Vec2::ZERO };
+                hits.push(hit(body, Some(entity), strike.damage, push));
             }
         }
     }
@@ -900,7 +925,9 @@ impl Horde2D {
         (membership, filter): (u32, u32),
         owner: Option<Entity>,
     ) -> Option<(usize, f32)> {
-        if self.bodies.is_empty() {
+        if self.bodies.is_empty()
+            || !(from.is_finite() && way.is_finite() && radius.is_finite() && radius >= 0.0)
+        {
             return None;
         }
         let middle = from + way * 0.5;
@@ -938,12 +965,13 @@ impl Horde2D {
     ) {
         let body = &mut self.bodies[index];
         let length = velocity.length();
-        let way = if length > 0.0 {
+        let way = if length > 0.0 && length.is_finite() {
             velocity / length
         } else {
             Vec2::ZERO
         };
         let push = way * body.knockback;
+        let push = if push.is_finite() { push } else { Vec2::ZERO };
         self.hits.push(hit(body, owner, damage, push));
     }
 
@@ -993,14 +1021,20 @@ impl Horde2D {
                 }
             }
             let of = world.get::<PrefabRoot>(body.entity).map(|root| root.0);
+            let drop_at = if body.at.is_finite() && body.z.is_finite() {
+                Some(body.at.as_dvec2().extend(body.z))
+            } else {
+                world
+                    .get::<Transform>(body.entity)
+                    .map(|transform| transform.translation)
+                    .filter(|at| at.is_finite())
+            };
             let _ = world.despawn(body.entity);
-            if let Some(prefab) = swarmer.drop
+            if let (Some(prefab), Some(at)) = (swarmer.drop, drop_at)
                 && self.drops(world, of, prefab)
+                && let Err(error) = world.spawn_copy(&mut self.copies, prefab, at)
             {
-                let at = body.at.as_dvec2().extend(body.z);
-                if let Err(error) = world.spawn_copy(&mut self.copies, prefab, at) {
-                    refuse(&mut self.refused, world, body.entity, prefab, &error);
-                }
+                refuse(&mut self.refused, world, body.entity, prefab, &error);
             }
         }
         self.dropped.clear();
@@ -1063,8 +1097,13 @@ impl Horde2D {
         collectors.clear();
         for &(_, entity) in &self.listed {
             let collector = world.get::<Collector2D>(entity).expect("listed");
-            if let Some(at) = place(world, entity) {
-                collectors.push((entity, at, collector.pull, collector.reach));
+            if let Some(at) = place(world, entity).filter(|at| at.is_finite()) {
+                collectors.push((
+                    entity,
+                    at,
+                    non_negative(collector.pull),
+                    non_negative(collector.reach),
+                ));
             }
         }
         let children = &mut self.found;
@@ -1111,14 +1150,18 @@ impl Horde2D {
             let (_, middle, _, reach) = collectors[index];
             let way = middle - at;
             let distance = way.length();
-            let step = pickup.speed * dt;
+            let step = non_negative(pickup.speed) * dt;
             if distance <= reach + step {
                 gone.push((None, entity, index as u32, pickup.value));
                 continue;
             }
-            let moved = way * (step / distance);
-            transform.translation.x += f64::from(moved.x);
-            transform.translation.y += f64::from(moved.y);
+            if distance > 0.0 && distance.is_finite() {
+                let moved = way * (step / distance);
+                if moved.is_finite() {
+                    transform.translation.x += f64::from(moved.x);
+                    transform.translation.y += f64::from(moved.y);
+                }
+            }
         }
         for (id, entity, ..) in gone.iter_mut() {
             *id = world.id(*entity);
@@ -1157,6 +1200,11 @@ pub fn strike_swarm(
         children.push(entity);
     }
     children.sort_unstable();
+    let knockback = if knockback.is_finite() {
+        knockback
+    } else {
+        0.0
+    };
     let mut count = 0;
     // A strike reaches a few of the swarm, so only those are written.
     let swarm = world.query_mut::<(Entity, Mut<Swarmer2D>, &Transform)>();
@@ -1164,11 +1212,20 @@ pub fn strike_swarm(
         if !struck(&swarmer, transform, at, radius) || children.binary_search(&entity).is_ok() {
             continue;
         }
+        if !swarmer.push.is_finite() {
+            swarmer.push = Vec2::ZERO;
+        }
         let middle = transform.translation.truncate().as_vec2();
         let away = middle - at;
         let distance = away.length();
-        if distance > 0.0 {
-            swarmer.push += away * (knockback / distance);
+        if distance > 0.0 && distance.is_finite() {
+            let push = away * (knockback / distance);
+            if push.is_finite() {
+                swarmer.push += push;
+                if !swarmer.push.is_finite() {
+                    swarmer.push = Vec2::ZERO;
+                }
+            }
         }
         swarmer.health = swarmer.health.saturating_sub(damage);
         count += 1;
@@ -1181,10 +1238,14 @@ pub fn strike_swarm(
             continue;
         };
         let point = placed.matrix.translation.truncate().as_vec2();
+        if !point.is_finite() {
+            continue;
+        }
         let away = point - at;
         let distance = away.length();
-        let push = if distance > 0.0 {
-            away * (knockback / distance)
+        let push = if distance > 0.0 && distance.is_finite() {
+            let push = away * (knockback / distance);
+            if push.is_finite() { push } else { Vec2::ZERO }
         } else {
             Vec2::ZERO
         };
@@ -1205,9 +1266,12 @@ pub fn strike_swarm(
 /// Whether a strike at `at` within `radius` reaches `swarmer`, at `transform`'s place, with health
 /// to take ([`strike_swarm`]). The strike checks apart that it isn't under a parent.
 fn struck(swarmer: &Swarmer2D, transform: &Transform, at: Vec2, radius: f32) -> bool {
+    if swarmer.health == 0 || !(at.is_finite() && radius >= 0.0 && radius.is_finite()) {
+        return false;
+    }
     let middle = transform.translation.truncate().as_vec2();
-    let within = radius + swarmer.radius;
-    !(swarmer.health == 0 || middle.distance_squared(at) > within * within)
+    let within = radius + non_negative(swarmer.radius);
+    middle.is_finite() && middle.distance_squared(at) <= within * within
 }
 
 /// Bytes a `SwarmHit` event measures at most among the world's events: the event, its name and
@@ -1233,12 +1297,15 @@ pub fn strike_events(world: &World, at: Vec2, radius: f32) -> u64 {
 /// the lower ID.
 pub fn nearest_swarmer(world: &World, at: Vec2, within: f32) -> Option<Entity> {
     let _zone = gg_core::zone!();
+    if !(at.is_finite() && within >= 0.0) {
+        return None;
+    }
     let mut nearest: Option<(f32, Entity)> = None;
     let farthest = within * within;
     for (entity, swarmer, transform) in world.query::<(Entity, &Swarmer2D, &Transform)>() {
         let middle = transform.translation.truncate().as_vec2();
         let apart = middle.distance_squared(at);
-        if swarmer.health == 0 || apart > farthest {
+        if swarmer.health == 0 || !middle.is_finite() || apart > farthest {
             continue;
         }
         let nearer = match nearest {
@@ -1302,7 +1369,7 @@ fn steer_one(near: &[Near], grid: &Grid, place: usize) -> (Vec2, bool) {
                     continue;
                 }
                 let distance = squared.sqrt();
-                let way = if distance > 0.0 {
+                let way = if distance > 0.0 && distance.is_finite() {
                     between / distance
                 } else {
                     // Two at one place part along a way their indices give.
@@ -1317,7 +1384,9 @@ fn steer_one(near: &[Near], grid: &Grid, place: usize) -> (Vec2, bool) {
     let mut velocity = seek + apart * (SEPARATE / Tick::SECONDS);
     let fastest = body.speed * FASTEST;
     let speed = velocity.length();
-    if speed > fastest && speed > 0.0 {
+    if !speed.is_finite() {
+        velocity = Vec2::ZERO;
+    } else if speed > fastest && speed > 0.0 {
         velocity *= fastest / speed;
     }
     (velocity, heaped)
@@ -1355,6 +1424,9 @@ fn target_index(targets: &mut Vec<Target>, world: &World, target: Entity) -> u32
 fn hit(body: &mut Body, by: Option<Entity>, damage: u32, push: Vec2) -> SwarmHit {
     body.health = body.health.saturating_sub(damage);
     body.push += push;
+    if !body.push.is_finite() {
+        body.push = Vec2::ZERO;
+    }
     body.hit = true;
     SwarmHit {
         swarmer: body.entity,
@@ -1368,6 +1440,9 @@ fn hit(body: &mut Body, by: Option<Entity>, damage: u32, push: Vec2) -> SwarmHit
 /// The share of `way` at which a point moving from `from` along it first comes within `within` of
 /// `at`: 0 if it starts within, none if it never comes within.
 fn meets_at(from: Vec2, way: Vec2, at: Vec2, within: f32) -> Option<f32> {
+    if !(within >= 0.0 && within.is_finite()) {
+        return None;
+    }
     let start = from - at;
     let c = start.dot(start) - within * within;
     if c <= 0.0 {
@@ -1395,7 +1470,11 @@ fn on_edge(edge: Vec2, seed: &mut u64) -> Vec2 {
     // The top 24 bits, as a fraction in [0, 1).
     let pick = (splitmix64(seed) >> 40) as f32 / (1u32 << 24) as f32;
     let (width, height) = (2.0 * edge.x, 2.0 * edge.y);
-    let mut along = pick * 2.0 * (width + height);
+    let perimeter = 2.0 * (width + height);
+    if !perimeter.is_finite() {
+        return Vec2::ZERO;
+    }
+    let mut along = pick * perimeter;
     if along < width {
         return Vec2::new(-edge.x + along, edge.y);
     }
@@ -1414,6 +1493,15 @@ fn on_edge(edge: Vec2, seed: &mut u64) -> Vec2 {
 /// The greater of `a` and `b`, compared, because `f32::max`'s zeros' signs are the platform's.
 fn most(a: f32, b: f32) -> f32 {
     if b > a { b } else { a }
+}
+
+/// `value` if it's finite and at least 0, else 0.
+fn non_negative(value: f32) -> f32 {
+    if value.is_finite() && value >= 0.0 {
+        value
+    } else {
+        0.0
+    }
 }
 
 /// Warns once of `prefab`, which `entity` failed to spawn.

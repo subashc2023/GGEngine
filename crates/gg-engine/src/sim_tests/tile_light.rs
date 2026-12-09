@@ -256,6 +256,53 @@ fn a_tile_world_lights_as_its_map_does() {
     assert!(bottom.x > 0.9, "the sky down the shaft: {bottom}");
 }
 
+/// Edits billions of rows above the surface and views billions of rows below a hollow or
+/// transparent world finish without walking the unedited gap, while opaque edits far up still
+/// block the sky.
+#[test]
+fn extreme_sky_edits_and_deep_hollow_worlds_light_in_bounded_steps() {
+    let baseline = large_world(0.0);
+    let mut high_edits = large_world(0.0);
+    let made = generator();
+    let sky_top = i64::from(i32::MIN) * 32;
+    for tiles in high_edits.query_mut::<&mut TileWorld>() {
+        tiles.legend.push(Tile::new('.', 0));
+        tiles.set(Some(&made), [2005, sky_top], '.');
+        tiles.set(Some(&made), [2006, sky_top], '#');
+    }
+    let open_at = TileMap::middle(2005, 275);
+    let blocked_at = TileMap::middle(2006, 275);
+    assert_eq!(
+        light_at(&high_edits, open_at, 20.0),
+        light_at(&baseline, open_at, 20.0),
+        "a transparent edit 68 billion rows up changes nothing"
+    );
+    let under_block = light_at(&high_edits, blocked_at, 20.0).expect("lit");
+    let unblocked = light_at(&baseline, blocked_at, 20.0).expect("lit");
+    assert!(
+        under_block.x < unblocked.x,
+        "an opaque edit far up blocks the column's sky: {under_block} vs {unblocked}"
+    );
+
+    let mut hollow = World::seeded(1);
+    let hollow_gen = crate::TileGen {
+        caves: 1.0,
+        lava: 0,
+        ..generator()
+    };
+    let mut tiles = TileWorld {
+        legend: legend(),
+        ..TileWorld::default()
+    };
+    for row in 270..320 {
+        tiles.set(Some(&hollow_gen), [0, row], ' ');
+    }
+    hollow.spawn((Transform::IDENTITY, tiles, hollow_gen, lit()));
+    let deep = DVec3::new(0.0, -1.0e9, 0.0);
+    let deep_lit = light_from(&hollow, deep, Vec2::new(0.5, -0.5), 20.0).expect("deep view lit");
+    assert!(deep_lit.is_finite(), "{deep_lit}");
+}
+
 /// A tile world a billion tiles out, seen from a frame there, lights as one at the origin: the
 /// tiles lit are placed in `f64`, from the frame's origin.
 #[test]

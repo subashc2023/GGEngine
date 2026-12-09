@@ -153,6 +153,13 @@ pub(crate) fn gates(asked: Gates) -> Result<bool, Failure> {
     let (root, logs) = (Path::new(root), Path::new(target).join("gg").join("gates"));
     let _ = fs::remove_dir_all(&logs);
     fs::create_dir_all(&logs).map_err(|error| failed(format!("can't make {logs:?}: {error}")))?;
+    let _aside = if cfg!(windows) {
+        std::env::current_exe()
+            .ok()
+            .and_then(|exe| step_aside_in(&exe, Path::new(target), &logs, std::process::id()))
+    } else {
+        None
+    };
 
     let mut passed = true;
     if !asked.tests {
@@ -225,6 +232,47 @@ pub(crate) fn gates(asked: Gates) -> Result<bool, Failure> {
 
 fn failed(message: String) -> Failure {
     Failure::new(codes::GG_GATES, message)
+}
+
+/// `gg`'s executable moved aside while cargo runs, restored on drop if cargo didn't replace it.
+///
+/// Windows forbids replacing a running `.exe`, but permits renaming it on the same volume.
+struct Aside {
+    exe: PathBuf,
+    aside: PathBuf,
+}
+
+impl Drop for Aside {
+    fn drop(&mut self) {
+        if !self.exe.exists() {
+            let _ = fs::rename(&self.aside, &self.exe);
+        }
+    }
+}
+
+/// Moves `exe` into `logs` when `exe` is under `target`, freeing `exe`'s path for cargo.
+fn step_aside_in(exe: &Path, target: &Path, logs: &Path, pid: u32) -> Option<Aside> {
+    let (Ok(real_exe), Ok(real_target), Ok(real_logs)) = (
+        exe.canonicalize(),
+        target.canonicalize(),
+        logs.canonicalize(),
+    ) else {
+        return None;
+    };
+    if !real_exe.starts_with(&real_target) || real_exe.starts_with(&real_logs) {
+        return None;
+    }
+    let extension = real_exe
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| format!(".{ext}"))
+        .unwrap_or_default();
+    let aside = real_logs.join(format!("gg-running-{pid}{extension}"));
+    fs::rename(&real_exe, &aside).ok()?;
+    Some(Aside {
+        exe: real_exe,
+        aside,
+    })
 }
 
 /// `args` with `--locked` before any `--`, except for `fmt`, which takes none.
@@ -827,5 +875,36 @@ test result: 36 passed; 0 failed
         );
         let solo_names: Vec<&str> = solo.iter().map(|b| b.name.as_str()).collect();
         assert_eq!(solo_names, ["gg-engine lib net"]);
+    }
+
+    #[test]
+    fn step_aside_moves_a_target_binary_only_and_restores_it_unless_replaced() {
+        let dir = std::env::temp_dir().join(format!("gg-gates-aside-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (target, installed) = (dir.join("target"), dir.join("bin"));
+        let (debug, logs) = (target.join("debug"), target.join("gg").join("gates"));
+        for folder in [&debug, &logs, &installed] {
+            fs::create_dir_all(folder).expect("a directory");
+        }
+        let outside = installed.join("gg.exe");
+        fs::write(&outside, b"installed").expect("written");
+        assert!(step_aside_in(&outside, &target, &logs, 42).is_none());
+        assert!(outside.exists());
+
+        let exe = debug.join("gg.exe");
+        fs::write(&exe, b"old").expect("written");
+        let moved = logs.join("gg-running-42.exe");
+        {
+            let _aside = step_aside_in(&exe, &target, &logs, 42).expect("moved aside");
+            assert!(!exe.exists() && moved.exists());
+        }
+        assert_eq!(fs::read(&exe).expect("restored"), b"old");
+
+        {
+            let _aside = step_aside_in(&exe, &target, &logs, 42).expect("moved aside");
+            fs::write(&exe, b"rebuilt").expect("written");
+        }
+        assert_eq!(fs::read(&exe).expect("kept rebuilt"), b"rebuilt");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

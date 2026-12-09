@@ -638,6 +638,111 @@ fn a_seeded_horde_steps_alike_twice_and_through_a_snapshot() {
     assert_eq!(first, hashes(true));
 }
 
+#[test]
+fn non_finite_pushes_strikes_and_far_translations_keep_transforms_finite() {
+    let mut cx = context();
+    let world = cx.world_mut();
+    let target = world.spawn((
+        at(0.0, 0.0),
+        Strike2D {
+            radius: 5.0,
+            damage: 0,
+            every: 1,
+            knockback: f32::INFINITY,
+            ..Strike2D::default()
+        },
+        Collector2D {
+            pull: 10.0,
+            reach: 0.5,
+            ..Collector2D::default()
+        },
+    ));
+    let poisoned = world.spawn((
+        at(1.0, 0.0),
+        Swarmer2D {
+            target: Some(target),
+            push: Vec2::NAN,
+            radius: f32::INFINITY,
+            speed: f32::NAN,
+            knockback: f32::NAN,
+            health: 10,
+            ..Swarmer2D::default()
+        },
+    ));
+    let struck_foe = world.spawn((
+        at(2.0, 0.0),
+        Swarmer2D {
+            target: Some(target),
+            health: 10,
+            events: true,
+            ..Swarmer2D::default()
+        },
+    ));
+    let far_gem = prefab(world, "far_gem.prefab", (at(0.0, 0.0), Pickup2D::default()));
+    let far_foe = world.spawn((
+        Transform::from_translation(DVec3::new(1.0e100, 0.0, 0.0)),
+        Swarmer2D {
+            target: Some(target),
+            health: 1,
+            drop: Some(far_gem),
+            ..Swarmer2D::default()
+        },
+    ));
+    let spawner_foe = foes(world, 5, 0);
+    world.spawn((
+        at(0.0, 0.0),
+        SwarmSpawner2D {
+            prefab: Some(spawner_foe),
+            rate: 120.0,
+            most: 2,
+            edge: Vec2::new(f32::NAN, f32::INFINITY),
+            ..SwarmSpawner2D::default()
+        },
+    ));
+    world.spawn((
+        at(3.0, 0.0),
+        Pickup2D {
+            speed: f32::NAN,
+            ticks: 10,
+            ..Pickup2D::default()
+        },
+    ));
+    assert_eq!(strike_swarm(world, Vec2::NAN, 5.0, 1, 1.0, Some(target)), 0);
+    assert_eq!(
+        strike_swarm(world, Vec2::ZERO, -5.0, 1, 1.0, Some(target)),
+        0
+    );
+    assert_eq!(nearest_swarmer(world, Vec2::NAN, 10.0), None);
+    assert_eq!(nearest_swarmer(world, Vec2::ZERO, -10.0), None);
+    assert_eq!(nearest_swarmer(world, Vec2::ZERO, f32::NAN), None);
+    assert_eq!(
+        nearest_swarmer(world, Vec2::ZERO, f32::INFINITY),
+        Some(poisoned)
+    );
+    assert_eq!(
+        strike_swarm(world, Vec2::ZERO, 5.0, 0, f32::NAN, Some(target)),
+        2
+    );
+    world.get_mut::<Swarmer2D>(far_foe).expect("alive").health = 0;
+    tick(world, 2);
+    for transform in world.query::<&Transform>() {
+        assert!(transform.translation.is_finite(), "{transform:?}");
+    }
+    for entity in [poisoned, struck_foe] {
+        let swarmer = world.get::<Swarmer2D>(entity).expect("alive");
+        assert!(
+            swarmer.push.is_finite() && swarmer.velocity.is_finite(),
+            "{entity:?}: push={}, velocity={}",
+            swarmer.push,
+            swarmer.velocity
+        );
+    }
+    assert_eq!(
+        world.get::<Swarmer2D>(poisoned).expect("alive").push,
+        Vec2::ZERO
+    );
+}
+
 /// What a horde costs at 10,000 and 30,000 swarmers round a circling hero, beside the world's
 /// hash and snapshots.
 ///
