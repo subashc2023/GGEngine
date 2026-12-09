@@ -122,8 +122,8 @@ pub use tile_light::{TileLamp, TileLight, TileShine};
 pub use tile_map::{Tile, TileMap, carve_tiles, set_world_tile, world_fits, world_tile};
 pub use tile_rules::{Neighbors, TileRule, TileRules};
 pub use tile_world::{
-    ChunkEdits, ChunkKey, Peeks, Roof, Stands, TileChunks, TileEdits, TileWorld, chunk_corner,
-    chunk_of, set_world_floor, world_floor,
+    ChunkEdits, ChunkKey, OpenDoor, Peeks, Roof, RoomRoof, Stands, TileChunks, TileEdits,
+    TileWorld, chunk_corner, chunk_of, set_world_floor, world_floor,
 };
 
 // Counting a unit test's allocations takes the test binary's own global allocator.

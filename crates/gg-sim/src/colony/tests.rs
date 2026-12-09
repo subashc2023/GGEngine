@@ -146,6 +146,158 @@ fn a_wall_parts_floods_that_met_outdoors() {
     );
 }
 
+/// A tile world without a generator, open but where `rows` put walls `#` and doors `+`, from tile
+/// (0, 0), with a path grid on its entity.
+fn tile_world(rows: &[&str]) -> (World, Entity) {
+    let mut world = World::default();
+    let mut tiles = TileWorld {
+        legend: vec![Tile::new('#', 0).solid(), Tile::new('+', 1)],
+        ..TileWorld::default()
+    };
+    for (row, text) in (0..).zip(rows) {
+        for (column, symbol) in (0..).zip(text.chars()) {
+            if symbol != '.' {
+                tiles.set(None::<&TileGen>, [column, row], symbol);
+            }
+        }
+    }
+    let grid = PathGrid {
+        doors: "+".into(),
+        ..PathGrid::default()
+    };
+    let entity = world.spawn((Transform::IDENTITY, tiles, grid));
+    (world, entity)
+}
+
+/// Sets the tile at `at` of `grid`'s tile world to `symbol`.
+fn set_tile(world: &mut World, grid: Entity, at: [i64; 2], symbol: char) {
+    let tiles = world.get_mut::<TileWorld>(grid).expect("a tile world");
+    tiles.set(None::<&TileGen>, at, symbol);
+}
+
+/// Two houses of 3 by 3 tiles with a door between, and a door out of the left one's front.
+const HOUSES: [&str; 6] = [
+    "#########",
+    "#...#...#",
+    "#...+...#",
+    "#...#...#",
+    "##+######",
+    ".........",
+];
+
+/// The tiles of the room `tile` is in, and what `tile` is in.
+fn tiles_of(world: &mut World, grid: Entity, tile: [i64; 2]) -> (Option<RoomAt>, Vec<[i64; 2]>) {
+    let mut out = Vec::new();
+    let at = world.room_tiles(grid, tile, &mut out);
+    (at, out)
+}
+
+/// A tile world's rooms are its tiles that walls and doors enclose: its open space, which has no
+/// edge, floods past `room_most` and is outdoors. A wall taken down joins two rooms, one opened to
+/// the outside is outdoors, and a wall built splits one.
+#[test]
+fn a_tile_world_s_rooms_are_what_its_walls_enclose() {
+    let (mut world, grid) = tile_world(&HOUSES);
+    let (left, tiles) = tiles_of(&mut world, grid, [2, 2]);
+    assert!(
+        matches!(left, Some(RoomAt::Room { tiles: 9, .. })),
+        "{left:?}"
+    );
+    let rows = [1, 2, 3].map(|row| [1, 2, 3].map(|column| [column, row]));
+    assert_eq!(tiles, rows.concat(), "row by row");
+    let (right, _) = tiles_of(&mut world, grid, [6, 3]);
+    assert!(matches!(right, Some(RoomAt::Room { tiles: 9, .. })));
+    assert_ne!(left, right);
+    assert_eq!(world.room_at(grid, [4, 2]), Some(RoomAt::Door));
+    assert_eq!(world.room_at(grid, [2, 4]), Some(RoomAt::Door));
+    assert_eq!(world.room_at(grid, [0, 0]), Some(RoomAt::Wall));
+    assert_eq!(world.room_at(grid, [4, 5]), Some(RoomAt::Outdoors));
+    assert_eq!(world.room_at(grid, [-300, 900]), Some(RoomAt::Outdoors));
+    assert!(
+        tiles_of(&mut world, grid, [4, 5]).1.is_empty(),
+        "no room's tiles"
+    );
+    // The wall between them down: one room, the two and the tile opened.
+    set_tile(&mut world, grid, [4, 1], ' ');
+    let joined = world.room_at(grid, [2, 2]);
+    assert!(
+        matches!(joined, Some(RoomAt::Room { tiles: 19, .. })),
+        "{joined:?}"
+    );
+    assert_eq!(world.room_at(grid, [6, 3]), joined);
+    // Built again, and a wall down column 2 of the left: two rooms of 3.
+    set_tile(&mut world, grid, [4, 1], '#');
+    for row in 1..=3 {
+        set_tile(&mut world, grid, [2, row], '#');
+    }
+    let (west, tiles) = tiles_of(&mut world, grid, [1, 2]);
+    assert!(
+        matches!(west, Some(RoomAt::Room { tiles: 3, .. })),
+        "{west:?}"
+    );
+    assert_eq!(tiles, [[1, 1], [1, 2], [1, 3]]);
+    let east = world.room_at(grid, [3, 2]);
+    assert!(matches!(east, Some(RoomAt::Room { tiles: 3, .. })));
+    assert_ne!(east, west);
+    // The right house's back wall down: outdoors.
+    set_tile(&mut world, grid, [6, 0], ' ');
+    assert_eq!(world.room_at(grid, [6, 2]), Some(RoomAt::Outdoors));
+    assert_eq!(world.room_at(grid, [6, 0]), Some(RoomAt::Outdoors));
+}
+
+/// Rooms and the doors walkers pass follow from the tiles and the walkers alone: a copy, whose
+/// colony is empty, and a world restored from a snapshot answer as the world does.
+///
+/// A door is passed from when a walker steps onto it until it has stepped off.
+#[test]
+fn rooms_and_passed_doors_hold_in_copies_and_restores() {
+    let (mut world, grid) = tile_world(&HOUSES);
+    let walker = Walker {
+        goal: Some([6, 2]),
+        speed: 64,
+        ..Walker::on(Some(grid), [2, 2])
+    };
+    let walker = world.spawn((Transform::IDENTITY, walker));
+    let rooms =
+        |world: &mut World| [[2, 2], [6, 2], [4, 2], [2, 5]].map(|at| tiles_of(world, grid, at));
+    let before = rooms(&mut world);
+    let mut passed = Vec::new();
+    let mut opened = None;
+    let mut number = 0;
+    let mut snapshot = None;
+    for _ in 0..60 {
+        tick(&mut world, &mut number, 1);
+        world.doors_passed(grid, &mut passed);
+        let found = world.get::<Walker>(walker).expect("alive").clone();
+        let on = [found.tile, found.next_tile()].contains(&[4, 2]);
+        assert_eq!(
+            passed == [[4, 2]],
+            on,
+            "passed while on or onto it: {found:?}"
+        );
+        if on && opened.is_none() {
+            assert_ne!(found.tile, [4, 2], "opened a step ahead");
+            opened = Some(number);
+            snapshot = Some(world.clone());
+        }
+        let mut copied = Vec::new();
+        world.clone().doors_passed(grid, &mut copied);
+        assert_eq!(copied, passed, "a copy's walkers pass alike");
+    }
+    let arrived = world.get::<Walker>(walker).expect("alive");
+    assert!(arrived.arrived && arrived.tile == [6, 2], "{arrived:?}");
+    assert!(passed.is_empty(), "shut once passed");
+    assert!(opened.is_some());
+    assert_eq!(rooms(&mut world.clone()), before, "a copy floods alike");
+    // A wall down, then the snapshot taken as the door opened restored.
+    set_tile(&mut world, grid, [4, 1], ' ');
+    assert_ne!(rooms(&mut world), before);
+    world.clone_from(&snapshot.expect("taken"));
+    assert_eq!(rooms(&mut world), before, "restored");
+    world.doors_passed(grid, &mut passed);
+    assert_eq!(passed, [[4, 2]], "its walker passing again");
+}
+
 /// Each tile's cost from `from`, by Dijkstra over every tile, 8 ways with no corner cut: the
 /// truth the tiered search is held to.
 fn costs(rows: &[&str], from: [i64; 2]) -> Vec<Vec<u32>> {

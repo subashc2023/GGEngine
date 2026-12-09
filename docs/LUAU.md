@@ -462,6 +462,7 @@ These calls need 2D or 3D physics to have stepped. They read the world as the la
 | `gg.floor(at)` | string or nil | The floor laid at `at`'s x and y on the `TileWorld` of the lowest entity ID, or nil where none is laid. Floors are ground laid over a tile world's tiles, under its walls and furniture: `TileWorld`'s docs. |
 | `gg.set_floor(at, symbol?)` | boolean | Lays `symbol`, one character, as the floor at `at` on the tile world `gg.floor` reads, or takes the floor up for nil, and returns whether it changed. Drawing reads floors; collision and paths don't. Needs no step. |
 | `gg.fits(at, columns, rows)` | boolean | Whether a `Footprint` `columns` across and `rows` up fits from the tile at `at`, its front left, on the map or tile world `gg.tile` reads: every tile open, on the map, flat and on one level, and under no other footprint. False where there's no map or tile world. |
+| `gg.room_at(at)` | string, number or nil | The room of the tile at `at`, on the map or tile world `gg.tile` reads, as its `PathGrid` floods it (Rust's `World::room_at`): its name and how many tiles it holds. A room is open tiles that walls and doors enclose, at most the grid's `room_most`. Its name is alike for each of its tiles and on every peer; a change to its walls may change it. Two nils for a wall, a door, outdoors, or a map or tile world without a path grid. |
 | `gg.sand(at)` | string or nil | The name of the material at `at`'s x and y on the `Sand` grid whose cells reach it: of several, the one of the lowest entity ID. Nil where no grid's cells reach. Reads the grid as it is now. |
 | `gg.paint_sand(at, radius, material, over?)` | integer | Pours, digs and builds: puts `material`, a name, in each cell of every `Sand` grid whose middle is within `radius` world units of `at`'s x and y, and returns how many cells changed. With `over`, only cells of that material change, so `"air"` pours without burying. A grid without materials of those names is left as it is, and `"air"` names its first material only if that is its name. The next step moves what it painted, and physics rebuilds only the colliders of the 64-cell chunks it changed. Needs no step. |
 | `gg.strike(at, radius, damage, knockback?, by?)` | integer | Hits each `Swarmer2D` whose circle touches the circle of `radius` round `at`'s x and y: takes `damage` from its health and pushes it away from `at` at `knockback` units a second. `by` is the attacker its events name. Returns how many it hit. A swarmer left without health dies at the step's end. A radius, damage or knockback that isn't a finite number of at least 0 is `script.bad_argument`. Needs no step. |
@@ -1105,6 +1106,7 @@ once its chunk has run.
     | a string given where a call reads a number, as `gg.fits`' sides, `gg.quat`'s angles, a cast's distance, and `math.random` and the `math` functions the engine gives in place of Luau's (`sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh`, `exp`, `log`, `log10`, `pow`) do: its bytes, which it converts once | an interrupt for 2 bytes |
     | each value `print` is given | 32 interrupts, and its string's bytes, a printed line's at most |
     | each tile of `gg.fits`' footprint, at most 64 a side | 2 interrupts |
+    | each tile of the room `gg.room_at` answers, or its grid's `room_most` for outdoors | 2 interrupts |
     | the names a table of handles' error lists or counts, for a key it lacks: its type's and fields'; and the world's types', for a name `gg.component` lacks | an interrupt for 8 bytes |
     | the error for a type the world lacks, of `gg.each`, `gg.has`, `gg.add`, `gg.remove` and `gg.spawn`: the world's types it lists, and every type's fields it looks among for one of that name | an interrupt for 3 fields, and for 8 bytes: of the types' names, 4 more a type, and of the name for each field whose name is as long |
     | each table of handles `gg.component` and `gg.declare` make | 384 interrupts, and 96 a handle, a field's, and its name's bytes as names |
@@ -1120,7 +1122,7 @@ once its chunk has run.
     | the bytes of names a sort by name may compare, at most every name's ⌈log2 n⌉ times for n names: `gg.find`'s sort of the named entities, and the sort of a type's fields a `removed` hook's table makes after a reload; and those a search may compare, the name sought once for each halving and once more | an interrupt for 64 bytes |
     | each step of `gg.find_path`'s search: a navmesh's column and cell looked at for an end, a polygon closed, a portal tried, a gate passed | 4 interrupts |
     | each swarmer `gg.nearest_swarmer` walks, and `gg.strike` three times; each `SwarmHit` a strike sends | an interrupt; 32 interrupts |
-    | each map, tile world and grid the tile and sand calls look among, for each walk of them: one walk for `gg.tile`, `gg.set_tile`, `gg.fits`, `gg.floor` and `gg.sand`; two for `gg.set_floor`; three for `gg.paint_sand` and `gg.carve` | 6 interrupts |
+    | each map, tile world and grid the tile and sand calls look among, for each walk of them: one walk for `gg.tile`, `gg.set_tile`, `gg.fits`, `gg.room_at`, `gg.floor` and `gg.sand`; two for `gg.set_floor`; three for `gg.paint_sand` and `gg.carve` | 6 interrupts |
     | the bytes of a map's row `gg.tile`, `gg.set_tile` and `gg.fits` step over to a tile's column, up to 4 a character: once for `gg.tile`, three times for `gg.set_tile`, and for each tile of `gg.fits`' footprint | an interrupt for 4 bytes |
     | past a row's end, the map's every row, twice, which `gg.set_tile` reads for the widest; and its bytes, twice | an interrupt a row; an interrupt for 64 bytes |
     | each child of the map or tile world `gg.fits` fits a footprint on, which it reads for a footprint that stands there, counted no further than its budget pays for | 6 interrupts |
@@ -1495,6 +1497,7 @@ What a mod's scripts need:
 | `gg.floor` | `read:TileWorld` in a world with a `TileWorld` |
 | `gg.set_floor` | `write:TileWorld` in a world with a `TileWorld` |
 | `gg.fits` | `read:TileMap`, and `read:TileWorld` in a world with a `TileWorld` |
+| `gg.room_at` | `read:TileMap` and `read:PathGrid`, and `read:TileWorld` in a world with a `TileWorld` |
 | `gg.sand` | `read:Sand` |
 | `gg.paint_sand` | `write:Sand` |
 | `gg.clock` | `read:Clock` |

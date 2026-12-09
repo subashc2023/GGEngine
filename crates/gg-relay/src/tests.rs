@@ -837,6 +837,11 @@ fn a_relay_at_both_families_pairs_an_ipv4_end_with_an_ipv6_end() {
     assert_eq!(came_within(&theirs), (b"\x80 to IPv6".to_vec(), v6));
     theirs.send_to(b"\x81 to IPv4", v6).expect("sent");
     assert_eq!(came_within(&ours), (b"\x81 to IPv4".to_vec(), v4));
+    // The relay counts a datagram after it sends it, so the second may come before its count.
+    let start = Instant::now();
+    while relay.forwarded() < 2 && start.elapsed() < Duration::from_secs(5) {
+        thread::sleep(Duration::from_millis(1));
+    }
     assert_eq!(relay.forwarded(), 2);
     relay.stop();
 }

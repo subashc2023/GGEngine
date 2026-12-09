@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::grid::Source;
-use super::regions::{RegionKey, Regions};
+use super::regions::{NONE, RegionKey, Regions};
 use crate::tile_world::ChunkKey;
 
 /// A room's name: its least region, by row of chunks, then column, then number.
@@ -205,6 +205,45 @@ impl Rooms {
         (group.live, group.at) = (true, at);
         self.list(slot, &members);
         self.groups[slot as usize].regions = members;
+        at
+    }
+
+    /// Puts into `out` the tiles of the room `tile` is in, flooded as [`room_at`](Self::room_at)
+    /// floods it: chunk by chunk, rows of chunks first, and row by row in each. `out` is left empty
+    /// for a wall, a door or outdoors. Returns what `tile` is in.
+    pub(crate) fn tiles(
+        &mut self,
+        regions: &mut Regions,
+        source: &Source<'_>,
+        (tile, most): ([i64; 2], u32),
+        out: &mut Vec<[i64; 2]>,
+    ) -> RoomAt {
+        out.clear();
+        let at = self.room_at(regions, source, tile, most);
+        if !matches!(at, RoomAt::Room { .. }) {
+            return at;
+        }
+        let start = regions
+            .region_of(tile, source)
+            .expect("a room's tile is open");
+        let slot = self.of[&start];
+        self.queue.clear();
+        (self.queue).extend_from_slice(&self.groups[slot as usize].regions);
+        self.queue.sort_unstable();
+        let mut next = 0;
+        while next < self.queue.len() {
+            let key = self.queue[next].chunk;
+            let run = self.queue[next..].partition_point(|region| region.chunk == key);
+            let locals = &self.queue[next..next + run];
+            let slot = regions.made(key, source);
+            let chunk = regions.chunk(slot);
+            for (place, &local) in (0..).zip(chunk.cells.iter()) {
+                if local != NONE && locals.iter().any(|region| region.local == local) {
+                    out.push(chunk.tile(place));
+                }
+            }
+            next += run;
+        }
         at
     }
 

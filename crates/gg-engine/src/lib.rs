@@ -65,7 +65,8 @@
 //! - Colonies run on tile grids ([`step_colony`]). [`Walker`]s find paths over a [`PathGrid`]'s
 //!   regions, then its tiles; [`Worker`]s claim [`Job`]s one each; [`Needs`] send them to the jobs
 //!   that fill them; a [`Haul`] has its worker carry items from one [`Stock`] to another; and rooms
-//!   are flooded up to doors ([`World::room_at`](crate::WorldColony::room_at)).
+//!   are flooded up to doors ([`World::room_at`](crate::WorldColony::room_at)). A tile world draws
+//!   a roof over each room ([`RoomRoof`]) and doors open as walkers pass ([`OpenDoor`]).
 //!
 //! Development builds (`dev`) add:
 //!
@@ -478,8 +479,8 @@ pub use tile_light::{TileLamp, TileLight, TileShine};
 pub use tile_map::{Tile, TileMap, carve_tiles, set_world_tile, world_fits, world_tile};
 pub use tile_rules::{Neighbors, TileRule, TileRules};
 pub use tile_world::{
-    ChunkEdits, ChunkKey, Peeks, Roof, Stands, TileChunks, TileEdits, TileWorld, chunk_corner,
-    chunk_of, set_world_floor, world_floor,
+    ChunkEdits, ChunkKey, OpenDoor, Peeks, Roof, RoomRoof, Stands, TileChunks, TileEdits,
+    TileWorld, chunk_corner, chunk_of, set_world_floor, world_floor,
 };
 pub use time_scale::{MAX_TIME_SCALE, MIN_TIME_SCALE};
 pub use tint::{Emissive, Tint};

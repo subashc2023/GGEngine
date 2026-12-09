@@ -1072,16 +1072,31 @@ lines.
   tile and digging needs no new rules. A `TerrainGen` winds caves where a fourth field crosses its
   middle, so a tunnel is joined by sides and 2 tiles wide at least. A cave's tile with a side
   outside its mountain is its mouth, unroofed, where walkers come in.
-- **Roofs are drawing: a roofed tile draws as another until a viewer stands under it.** A
-  `TileWorld`'s `roofs` name the characters each covers and the tile it draws as: a cave as the
-  mountain round it, a house's floors and walls as shingles. Roofs come from the legend, so they
-  need no path grid, and edits move them with the tiles.
-  - A `Peeks` sprite lifts the roof over the roofed tiles joined to its own by sides through open
-    ones, and over the walls beside them or at their corners: its cave or room, bounded by rock or
-    walls. A flood each frame, up to 4096 tiles a viewer.
-  - What `Stands` under a roof no viewer lifts doesn't draw.
+- **Roofs are drawing: a roof draws over what it covers until a viewer stands under it.** A
+  tile world has two kinds, and edits move both with the tiles.
+  - The legend's: `roofs` name the characters each covers and the tile it draws as, in its place.
+    A cave draws as the mountain round it, and a generated ruin as shingles. They need no path
+    grid, so terrain roofs what its generator makes.
+  - Rooms': with a `PathGrid`, `room_roof` covers each room, the walls and doors at its sides and
+    corners, and `eaves` tiles beyond them. It draws as a ground on the dual grid, `height` tiles
+    up, each piece after what stands on the nearer row. So past its eaves' depth, the front walls'
+    faces show below it.
+  - Decided 2026-12-09: built houses are roofed by their rooms, so a room built is roofed and a
+    floor outdoors isn't. The legend's roofs stay for caves and ruins, which have no path grid.
+  - Drawing keeps its own regions and rooms of a roofed world, as it keeps its own chunks. So the
+    world as edited is roofed, and none of it is the colony's. Only walls and doors bound them: a
+    bed or a storehouse is under the roof. A tile changed forgets every chunk's roof, made again as
+    it's drawn.
+  - A `Peeks` sprite lifts the legend's roof over the roofed tiles joined to its own by sides
+    through open ones, and the walls beside them: a flood each frame, up to 4096 tiles a viewer.
+    It lifts a room's roof whole, walls and eaves, from inside the room or from its door.
+  - What `Stands` under a roof no viewer lifts doesn't draw. On a room's door or eaves it does.
   - Roofs are never the world's state: collision, paths, the hash and snapshots don't read them.
     Who views is drawing's question, and each peer draws its own.
+- **Doors open as walkers pass, in drawing alone.** A door draws as its `open_doors` look while a
+  `Walker` stands on it or steps onto it, or a `Stands` sprite stands on it. Open isn't state: it
+  follows from walkers' tiles and steps (`World::doors_passed`), so peers, replays and restored
+  worlds draw it alike. Paths walk doors open or shut.
 - **Decks are a tile world above another.** A grid's first child with a `TileWorld` and no
   generator is its decks, as bridges: where a deck has a tile, the path grid reads the deck's
   class, not the ground's. What crosses or passes under it is drawing order: a boat's lower `z`
@@ -1101,7 +1116,7 @@ lines.
   - **A tile is a character and a floor.** A `TileWorld`'s `floors` lay ground over its tiles,
     so F floors and W walls need F + W legend tiles, not F × W. A floor draws as its tile's
     ground under the tile's object. Walls and doors stay characters, joined by `Joins::Sides`. A
-    roof over a floor's character roofs its tile, wall and all. Floors are state: hashed, saved
+    room's roof covers its floors and walls, whatever they are. Floors are state: hashed, saved
     and sent to joiners. Paths and collision don't read them.
   - **A building of several tiles is an entity with a `Footprint`,** a child of its tile world:
     a bed, a furnace, a barn. Buildings hold state, such as an inventory or a recipe, and are
@@ -2399,6 +2414,10 @@ Colonists walk tile grids, claim jobs, tend needs and haul items, as RimWorld's 
 - **Rooms are flooded over regions** (`World::room_at`), stopping at doors and walls, and kept
   until a change reaches them. A flood of more than `room_most` tiles is outdoors.
   `World::connected` floods through doors.
+  - `World::room_tiles` lists a room's tiles chunk by chunk, then row by row, so the order follows
+    from the tiles. Scripts read rooms through `gg.room_at`.
+  - A tile map's edge bounds its rooms, as a wall does. A tile world has no edge, so only
+    `room_most` makes an area outdoors.
 - **A claim is the worker's.** `Worker::job` is the truth and `Job::claimant` mirrors it.
   - Workers tend their jobs on the job system's threads. What touches a job or another worker
     applies after, one at a time by worker ID: done, let go, or contested.

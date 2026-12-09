@@ -219,6 +219,8 @@ declare gg: {
     set_floor: (at: vector, symbol: string?) -> boolean,
     --- Whether a footprint `columns` across and `rows` up fits from the tile at `at`, its front left, on the map or tile world `gg.tile` reads.
     fits: (at: vector, columns: number, rows: number) -> boolean,
+    --- The room of the tile at `at`, on the map or tile world `gg.tile` reads, as its path grid floods it: its name, alike for each of its tiles, and how many tiles it holds. Nils for a wall, a door, outdoors, or no path grid.
+    room_at: (at: vector) -> (string?, number?),
     --- The name of the material at `at` on the sand grid whose cells reach it, of the lowest entity ID; nil off every grid.
     sand: (at: vector) -> string?,
     --- Puts `material` in each cell of every sand grid within `radius` of `at`, only over `over` if given, and returns how many changed.

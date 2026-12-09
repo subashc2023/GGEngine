@@ -2,7 +2,8 @@
 //!
 //! Walkers find paths over tile maps and tile worlds in two tiers, rooms and reach go over
 //! regions, workers claim jobs one each, needs send them to jobs, and hauls have them carry items
-//! between stocks.
+//! between stocks. The doors walkers pass follow from their tiles and steps
+//! ([`World::doors_passed`](WorldColony::doors_passed)).
 //!
 //! [`step_colony`] steps them, as a system a layer's tick runs. Its state is components:
 //! [`PathGrid`] on a tile map's or tile world's entity, [`Walker`], [`Worker`] and [`Needs`] on a
@@ -49,7 +50,7 @@ pub use rooms::{RoomAt, RoomId};
 pub use walk::{TILE_STEPS, Walker};
 pub use work::{Job, Worker};
 
-use self::grid::{BLOCKED, Source, changed_since, decks_of, width};
+use self::grid::{BLOCKED, DOOR, Source, changed_since, decks_of, width};
 use self::regions::{RegionKey, Regions};
 use self::rooms::Rooms;
 use self::search::{High, Low, STEPS, steps};
@@ -89,9 +90,13 @@ struct GridState {
     edits: TileEdits,
     /// Its decks' edits, as last looked.
     deck_edits: TileEdits,
-    /// The tiles its footprints block, and their digest, as last looked.
+    /// The tiles its footprints block, and their digest, as last looked. Empty unless it
+    /// `reads_footprints`.
     footprints: TileEdits,
     footprint_digest: u64,
+    /// Whether solid footprints block its tiles: the colony's do; drawing's rooms, which only walls
+    /// and doors bound, don't.
+    reads_footprints: bool,
     regions: Regions,
     rooms: Rooms,
     /// Chunks whose tiles changed since walkers last looked at their paths, in order, each once.
@@ -116,6 +121,7 @@ impl GridState {
             deck_edits: TileEdits::default(),
             footprints: TileEdits::default(),
             footprint_digest: 0,
+            reads_footprints: true,
             regions: Regions::default(),
             rooms: Rooms::default(),
             changed: Vec::new(),
@@ -134,7 +140,9 @@ impl GridState {
             .global_transform(grid)
             .map_or(DAffine3::IDENTITY, |placed| placed.matrix);
         let start = self.changed.len();
-        self.sync_footprints(world, fresh);
+        if self.reads_footprints {
+            self.sync_footprints(world, fresh);
+        }
         if let Some(map) = world.get::<TileMap>(grid) {
             let id = world.component::<TileMap>().expect("a map's component");
             let looked = fresh || changed_since(world, grid, id, self.seen);
@@ -1012,7 +1020,8 @@ fn contest(world: &mut World, worker: Entity, job: Entity, now: u64, default: En
     world.get_mut::<Job>(job).expect("alive").claimant = Some(worker);
 }
 
-/// What colonies add to [`World`]: the rooms of a [`PathGrid`], and whether its tiles connect.
+/// What colonies add to [`World`]: the rooms of a [`PathGrid`], whether its tiles connect, and the
+/// doors its walkers pass.
 ///
 /// It's implemented only for `World`. The prelude brings it in scope.
 pub trait WorldColony: Sealed {
@@ -1025,10 +1034,31 @@ pub trait WorldColony: Sealed {
     /// does one that meets an outdoors flood: the answer doesn't hang on what was asked first.
     fn room_at(&mut self, grid: Entity, tile: [i64; 2]) -> Option<RoomAt>;
 
+    /// Puts into `out` the tiles of the room that `tile` of `grid`'s [`PathGrid`] is in, and
+    /// returns what `tile` is in, as [`room_at`](Self::room_at) says. `None` if `grid` isn't a
+    /// path grid.
+    ///
+    /// The tiles go chunk by chunk, rows of chunks first, and row by row in each. So they follow
+    /// from the tiles alone, as the room does. `out` is left empty for a wall, a door or outdoors.
+    fn room_tiles(
+        &mut self,
+        grid: Entity,
+        tile: [i64; 2],
+        out: &mut Vec<[i64; 2]>,
+    ) -> Option<RoomAt>;
+
     /// Whether a walker on tile `a` of `grid`'s [`PathGrid`] reaches tile `b`, through doors:
     /// flooded over regions from `a`'s. `None` if `grid` isn't a path grid, either tile is
     /// blocked, or the flood passes 65,536 regions without finding `b`'s.
     fn connected(&mut self, grid: Entity, a: [i64; 2], b: [i64; 2]) -> Option<bool>;
+
+    /// Puts into `out` the doors of `grid`'s [`PathGrid`] that its [`Walker`]s pass: each that a
+    /// walker stands on or steps onto, in order of rows, then columns, once each. Empty if `grid`
+    /// isn't a path grid.
+    ///
+    /// A door is open while one passes. Open isn't the world's state: it follows from the walkers,
+    /// so every peer, replay and restored world finds it alike. Paths walk doors open or shut.
+    fn doors_passed(&self, grid: Entity, out: &mut Vec<[i64; 2]>);
 }
 
 impl WorldColony for World {
@@ -1044,6 +1074,25 @@ impl WorldColony for World {
         .flatten()
     }
 
+    fn room_tiles(
+        &mut self,
+        grid: Entity,
+        tile: [i64; 2],
+        out: &mut Vec<[i64; 2]>,
+    ) -> Option<RoomAt> {
+        out.clear();
+        added(self);
+        self.resource_scope(|world, colony: &mut Colony| {
+            let at = colony.state(world, grid)?;
+            let most = world.get::<PathGrid>(grid)?.room_most;
+            let state = &mut colony.grids[at];
+            let source = Source::of(world, grid, Some(state.width), state.footprints.clone())?;
+            let regions = &mut state.regions;
+            Some(state.rooms.tiles(regions, &source, (tile, most), out))
+        })
+        .flatten()
+    }
+
     fn connected(&mut self, grid: Entity, a: [i64; 2], b: [i64; 2]) -> Option<bool> {
         added(self);
         self.resource_scope(|world, colony: &mut Colony| {
@@ -1054,5 +1103,122 @@ impl WorldColony for World {
             state.rooms.connected(regions, &source, [a, b], REACH_MOST)
         })
         .flatten()
+    }
+
+    fn doors_passed(&self, grid: Entity, out: &mut Vec<[i64; 2]>) {
+        out.clear();
+        if self.component::<Walker>().is_none() {
+            return;
+        }
+        let Some(default) = first_grid(self) else {
+            return;
+        };
+        // A door's class is its character's: a footprint over a door blocks paths, not opening.
+        let Some(source) = Source::of(self, grid, None, TileEdits::default()) else {
+            return;
+        };
+        for walker in self.query::<&Walker>() {
+            if walker.grid.unwrap_or(default) != grid {
+                continue;
+            }
+            for tile in [walker.tile, walker.from()] {
+                if source.class(tile) == DOOR {
+                    out.push(tile);
+                }
+            }
+        }
+        out.sort_unstable_by_key(|&[column, row]| (row, column));
+        out.dedup();
+    }
+}
+
+/// A tile world's regions and rooms, kept apart from the world's [`Colony`]: drawing's, which
+/// reads a world it doesn't change, as edited or as it ticks.
+///
+/// They're made from the tiles as the colony's are, but footprints don't block them. So they're
+/// the rooms walls and doors enclose, furniture and all, where
+/// [`World::room_at`](WorldColony::room_at)'s flood round solid footprints. Only a tile world's: a
+/// tile map's changes are found by change ticks, which drawing doesn't move on.
+pub(crate) struct GridRooms {
+    state: GridState,
+}
+
+/// A grid's rooms as [`GridRooms::asking`] lends them: what's kept, and the tiles they're made from.
+pub(crate) struct RoomsAsked<'a, 'w> {
+    rooms: &'a mut Rooms,
+    regions: &'a mut Regions,
+    source: Source<'w>,
+    most: u32,
+    /// Scratch for a room's tiles.
+    tiles: &'a mut Vec<[i64; 2]>,
+}
+
+impl RoomsAsked<'_, '_> {
+    /// What `tile` is in, as [`World::room_at`](WorldColony::room_at) says.
+    pub(crate) fn room_at(&mut self, tile: [i64; 2]) -> RoomAt {
+        (self.rooms).room_at(self.regions, &self.source, tile, self.most)
+    }
+
+    /// The tiles of the room `tile` is in, as [`World::room_tiles`](WorldColony::room_tiles)
+    /// gives them, and what `tile` is in.
+    pub(crate) fn room_tiles(&mut self, tile: [i64; 2]) -> (RoomAt, &[[i64; 2]]) {
+        let at = self.rooms.tiles(
+            self.regions,
+            &self.source,
+            (tile, self.most),
+            &mut *self.tiles,
+        );
+        (at, &self.tiles[..])
+    }
+}
+
+impl GridRooms {
+    /// The rooms of `grid`'s tile world, none made yet.
+    pub(crate) fn new(grid: Entity) -> Self {
+        Self {
+            state: GridState {
+                reads_footprints: false,
+                ..GridState::new(grid)
+            },
+        }
+    }
+
+    /// Brings its regions up to date with `world`'s tiles, forgetting the rooms a change reaches.
+    /// Returns whether any room may have changed since it last did: tiles changed, or they're read
+    /// another way, as by another world or legend.
+    pub(crate) fn sync(&mut self, world: &World) -> bool {
+        self.state.regions.next_pass();
+        // A tile world's sync never looks at a tile map, so the change tick needn't move on.
+        let _ = self.state.sync(world);
+        let changed = self.state.all || !self.state.changed.is_empty();
+        self.state.changed.clear();
+        self.state.all = false;
+        changed
+    }
+
+    /// Lends its rooms, made from `world`'s tiles, with `tiles` as scratch for a room's: `None`
+    /// unless its grid is a path grid on a tile world.
+    pub(crate) fn asking<'a, 'w>(
+        &'a mut self,
+        world: &'w World,
+        tiles: &'a mut Vec<[i64; 2]>,
+    ) -> Option<RoomsAsked<'a, 'w>> {
+        let grid = self.state.entity;
+        world.get::<TileWorld>(grid)?;
+        let most = world.get::<PathGrid>(grid)?.room_most;
+        let state = &mut self.state;
+        let source = Source::of(world, grid, None, state.footprints.clone())?;
+        Some(RoomsAsked {
+            rooms: &mut state.rooms,
+            regions: &mut state.regions,
+            source,
+            most,
+            tiles,
+        })
+    }
+
+    /// Drops the chunks of regions least lately used past `most`, but those this pass used.
+    pub(crate) fn trim(&mut self, most: usize) {
+        self.state.regions.trim(most);
     }
 }

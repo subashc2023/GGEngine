@@ -4,6 +4,7 @@
 mod drawn;
 mod edits;
 mod made;
+mod roofed;
 #[cfg(test)]
 mod tests;
 
@@ -70,8 +71,10 @@ const MOST_CARVED: f64 = 256.0;
 ///   its object, in place of the ground its character has. So a wall or a bed stands on any
 ///   floor without a character for each pair. Drawing and roofs read floors; collision and paths
 ///   don't.
-/// - **Roofs.** `roofs` draw over a building's floors and walls, or a mountain's caves, until a
-///   [`Peeks`] sprite stands under them ([`Roof`]).
+/// - **Roofs.** `roofs` draw over the characters they name, as a mountain over its caves, until a
+///   [`Peeks`] sprite stands under them ([`Roof`]). With a [`PathGrid`](crate::PathGrid),
+///   `room_roof` draws over its rooms, raised over their walls with eaves ([`RoomRoof`]).
+/// - **Doors.** `open_doors` draw doors open while walkers pass ([`OpenDoor`]).
 #[derive(Clone, Debug, PartialEq, Reflect)]
 pub struct TileWorld {
     /// The sheet the tiles are cells of. `None` is the engine's white texture, so each tile is a
@@ -119,6 +122,11 @@ pub struct TileWorld {
     /// Roofs over some of its characters, each drawn as another until a [`Peeks`] sprite stands
     /// under it. The first that roofs a character counts.
     pub roofs: Vec<Roof>,
+    /// The roof over the rooms of its entity's [`PathGrid`](crate::PathGrid), if any. `None`, or a
+    /// world without a path grid, roofs no rooms.
+    pub room_roof: Option<RoomRoof>,
+    /// How its doors draw while walkers pass. The first that names a character counts.
+    pub open_doors: Vec<OpenDoor>,
     /// The tiles changed from the generator's, by chunk.
     pub edits: TileEdits,
     /// The floors laid over its tiles, by chunk: each a ground character of the legend. A tile
@@ -142,6 +150,8 @@ impl Default for TileWorld {
             ramps: None,
             level_shade: 0.0,
             roofs: Vec::new(),
+            room_roof: None,
+            open_doors: Vec::new(),
             edits: TileEdits::default(),
             floors: TileEdits::default(),
         }
@@ -215,10 +225,87 @@ impl Roof {
     }
 }
 
-/// Lifts the [`Roof`]s of its parent's [`TileWorld`] over where its [`Stands`] sprite stands: the
-/// cave or room it's in draws as itself.
+/// A roof over the rooms of a [`TileWorld`]'s [`PathGrid`](crate::PathGrid), raised over their
+/// walls, with eaves.
 ///
-/// Drawing only, as [`Stands`]. Each viewer lifts the roof over its own place.
+/// - **Over.** Each room ([`World::room_at`](crate::WorldColony::room_at)), the blocked tiles and
+///   doors beside its tiles or at their corners, as its walls, and the tiles up to `eaves` beyond
+///   those. Rooms follow the tiles, so a room built is roofed, and one opened isn't. Only walls and
+///   doors bound a roof's room: a solid [`Footprint`](crate::Footprint) in it, as a bed, is under
+///   the roof as the room's tiles are.
+/// - **Drawn.** As `symbol`'s tile, a ground drawn on the dual grid, `height` tiles up, as
+///   `oblique` sees a metre of height. What's under it draws as itself, and the roof over it: its
+///   pieces between two rows draw after what stands on the nearer row. So at a `height` past
+///   `eaves`, the faces of its front walls show below its eaves.
+/// - **Lifted.** A [`Peeks`] sprite in a room lifts that room's roof, its walls' and its eaves'.
+///   One on a door lifts the roofs of the rooms beside it.
+/// - **What stands under it** ([`Stands`]) on a room's tile or its walls doesn't draw while it's
+///   roofed. What stands on a door or under the eaves does.
+/// - **Drawing only.** Collision, paths, the hash and snapshot files are as without it.
+#[derive(Clone, Debug, PartialEq, Reflect)]
+pub struct RoomRoof {
+    /// The character whose tile it draws as: a ground's.
+    pub symbol: String,
+    /// How many tiles up it draws.
+    #[reflect(min = 0.0, default = 2.0)]
+    pub height: f32,
+    /// How many tiles it reaches beyond the walls.
+    #[reflect(max = 4, default = 1)]
+    pub eaves: u32,
+}
+
+impl Default for RoomRoof {
+    fn default() -> Self {
+        Self {
+            symbol: String::new(),
+            height: 2.0,
+            eaves: 1,
+        }
+    }
+}
+
+impl RoomRoof {
+    /// A roof over rooms drawn as `symbol`'s tile, 2 tiles up, with eaves a tile beyond the walls.
+    pub fn new(symbol: char) -> Self {
+        Self {
+            symbol: symbol.into(),
+            ..Self::default()
+        }
+    }
+}
+
+/// How some of a [`TileWorld`]'s doors draw open: a tile of a character in `over` draws as
+/// `symbol`'s tile while a walker passes.
+///
+/// - **Passing.** A [`Walker`](crate::Walker) of the world's [`PathGrid`](crate::PathGrid) passes
+///   a door it stands on or steps onto ([`World::doors_passed`](crate::WorldColony::doors_passed)),
+///   and so does a [`Stands`] sprite standing on it. So a door opens a step ahead of a walker and
+///   shuts once it has stepped off.
+/// - **Drawing only.** Paths walk doors open or shut, and collision, the hash and snapshot files
+///   are as without it. A walker's tile and step are state, so every peer draws a door alike.
+#[derive(Clone, Debug, Default, PartialEq, Reflect)]
+pub struct OpenDoor {
+    /// The door characters it opens.
+    pub over: String,
+    /// The character whose tile an open door draws as.
+    pub symbol: String,
+}
+
+impl OpenDoor {
+    /// Doors of the characters of `over`, drawn open as `symbol`'s tile.
+    pub fn new(over: &str, symbol: char) -> Self {
+        Self {
+            over: over.into(),
+            symbol: symbol.into(),
+        }
+    }
+}
+
+/// Lifts the roofs of its parent's [`TileWorld`] over where its [`Stands`] sprite stands: the cave
+/// or room it's in draws as itself.
+///
+/// Drawing only, as [`Stands`]. Each viewer lifts the roof over its own place: a [`Roof`]'s over
+/// the roofed tiles joined to its own, and a [`RoomRoof`] over its room.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
 pub struct Peeks;
 

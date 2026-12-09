@@ -23,8 +23,8 @@ use crate::grant::Capability;
 use crate::reflect::{Reflect, Value};
 use crate::{
     AnimationPlayer, CastShape, Curve, Ease, Hit3D, ParamValue, Place, Playback, Ray, Rumble,
-    Tween, TweenValue, World, WorldAnimation, WorldAudio, WorldNavigation, WorldPhysics,
-    WorldRumble,
+    Tween, TweenValue, World, WorldAnimation, WorldAudio, WorldColony, WorldNavigation,
+    WorldPhysics, WorldRumble,
 };
 
 /// The most bytes of a printed line. A longer line is cut, saying so.
@@ -491,6 +491,61 @@ pub(super) fn fits(lua: &Lua, (at, columns, rows): (Vector, u32, u32)) -> mlua::
         let digested = crate::tile_map::maker_digested(&world, found);
         super::charge(lua, read.saturating_add(hooks::digested(digested)))?;
         Ok(crate::tile_map::fits_in(&world, found, size))
+    })
+}
+
+/// `gg.room_at(at)`: the room of the tile at `at`'s x and y, on the map or tile world `gg.tile`
+/// reads, as its [`PathGrid`](crate::PathGrid) floods it
+/// ([`World::room_at`](crate::WorldColony::room_at)): its name and how many tiles it holds. Two nils
+/// for a wall, a door, outdoors, or a map or tile world without a path grid.
+///
+/// A room's name is alike for each of its tiles, and on every peer. A change to its walls may
+/// change it.
+///
+/// It pays first for each map and tile world it looks among ([`tiles_placed`]). Then it pays for
+/// the tiles its answer holds, as if it flooded them ([`hooks::flooded`]): a room's, or its grid's
+/// `room_most` for outdoors. So it pays alike on every peer, whatever each kept of its rooms.
+pub(super) fn room_at(lua: &Lua, at: Vector) -> mlua::Result<(Option<String>, Option<u32>)> {
+    shared(|shared| {
+        for (component, what) in [
+            ("TileMap", "reading a room, which reads `TileMap`s,"),
+            ("PathGrid", "reading a room, which reads a `PathGrid`,"),
+        ] {
+            shared.needs(
+                || Capability::Read(Some(component.to_owned())),
+                || what.to_owned(),
+            )?;
+        }
+        needs_tile_worlds(shared, false, "reading a room")?;
+        let at = Vec2::new(at.x(), at.y());
+        let mut world = shared.world.borrow_mut();
+        tiles_placed(lua, &world, true, 1)?;
+        let found = crate::tile_map::tile_found(&world, at);
+        let (grid, tile) = match found {
+            Some(crate::tile_map::Found::Map(map, tile)) => (map, tile.as_i64vec2().to_array()),
+            Some(crate::tile_map::Found::World(tiles, tile)) => (tiles, tile),
+            None => return Ok((None, None)),
+        };
+        let Some(most) = world
+            .get::<crate::PathGrid>(grid)
+            .map(|grid| grid.room_most)
+        else {
+            return Ok((None, None));
+        };
+        let room = world.room_at(grid, tile);
+        let flooded = match room {
+            Some(crate::RoomAt::Room { tiles, .. }) => tiles,
+            Some(crate::RoomAt::Outdoors) => most,
+            _ => 1,
+        };
+        super::charge(lua, hooks::flooded(u64::from(flooded)))?;
+        Ok(match room {
+            Some(crate::RoomAt::Room { id, tiles }) => {
+                let [row, column] = id.chunk;
+                (Some(format!("{column}:{row}:{}", id.region)), Some(tiles))
+            }
+            _ => (None, None),
+        })
     })
 }
 

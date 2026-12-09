@@ -2994,6 +2994,59 @@ fn a_script_lays_floors_and_fits_footprints() {
     assert_eq!(laid.floors.len(), 1);
 }
 
+/// Reads the rooms of tiles (1, 1) and (2, 2), the door at (3, 1) and the open tile (5, 5).
+const ROOMS: &str = r#"
+local Rooms = gg.declare("Rooms", {
+    name = "", tiles = 0, same = false, door = false, outdoors = false,
+})
+
+function Rooms.tick(entity, dt)
+    local name, tiles = gg.room_at(gg.tile_middle(1, 1))
+    entity[Rooms.name], entity[Rooms.tiles] = name or "", tiles or 0
+    entity[Rooms.same] = gg.room_at(gg.tile_middle(2, 2)) == name
+    entity[Rooms.door] = gg.room_at(gg.tile_middle(3, 1)) == nil
+    entity[Rooms.outdoors] = gg.room_at(gg.tile_middle(5, 5)) == nil
+end
+
+return Rooms
+"#;
+
+/// A script reads which room a tile is in, alike for each of its tiles, and no room on a door or
+/// outdoors.
+#[test]
+fn a_script_reads_rooms() {
+    use crate::{PathGrid, Tile, TileGen, TileWorld, Transform};
+
+    let dir = Scratch::new("luau-rooms");
+    let (mut cx, mut host) = loaded(&dir, &[("scripts/rooms.luau", ROOMS)]);
+    let world = cx.world_mut();
+    let mut tiles = TileWorld {
+        legend: vec![Tile::new('#', 0).solid(), Tile::new('+', 1)],
+        ..TileWorld::default()
+    };
+    // A room of 2 by 2 at columns and rows 1 and 2, its door at (3, 1).
+    for (x, y) in (0..=3).flat_map(|x| (0..=3).map(move |y| (x, y))) {
+        if x == 0 || x == 3 || y == 0 || y == 3 {
+            let wall = if [x, y] == [3, 1] { '+' } else { '#' };
+            tiles.set(None::<&TileGen>, [x, y], wall);
+        }
+    }
+    let grid = PathGrid {
+        doors: "+".into(),
+        ..PathGrid::default()
+    };
+    let tiles = world.spawn((Transform::IDENTITY, tiles, grid));
+    world.add_default(tiles, "Rooms").expect("added");
+    host.run(cx.world_mut());
+    let world = cx.world();
+    let field = |name| world.get_field(tiles, "Rooms", name).ok();
+    assert!(matches!(field("name"), Some(Value::String(name)) if !name.is_empty()));
+    assert_eq!(field("tiles"), Some(Value::F64(4.0)));
+    assert_eq!(field("same"), Some(Value::Bool(true)));
+    assert_eq!(field("door"), Some(Value::Bool(true)));
+    assert_eq!(field("outdoors"), Some(Value::Bool(true)));
+}
+
 /// Starts its entity's tweens at its first tick, and counts the tweens refused.
 ///
 /// The tweens are scale, eased in; its own size, looping after a wait; and rotation. The refused

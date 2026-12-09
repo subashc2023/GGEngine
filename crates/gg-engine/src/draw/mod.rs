@@ -2469,6 +2469,72 @@ mod tests {
         assert_eq!(draw(true), 1024 + 1, "its tiles and the sprite");
     }
 
+    /// A sprite standing in a room under its roof doesn't draw, and the roof's pieces do. One that
+    /// [`Peeks`] lifts the room's roof, its walls' and its eaves', and draws.
+    #[test]
+    fn a_sprite_in_a_roofed_room_draws_only_if_it_peeks() {
+        let draw = |peeks: bool| {
+            let mut world = World::seeded(1);
+            // Every tile an object: spaces, and walls round columns 2 to 6 of rows 2 to 6.
+            let mut tiles = crate::TileWorld {
+                legend: vec![
+                    crate::Tile::new(' ', 0),
+                    crate::Tile::new('#', 1).solid(),
+                    crate::Tile::new('R', 2).joined(crate::Joins::Dual, "", ""),
+                ],
+                room_roof: Some(crate::RoomRoof::new('R')),
+                ..crate::TileWorld::default()
+            };
+            for (x, y) in (2..=6).flat_map(|x| (2..=6).map(move |y| (x, y))) {
+                if x == 2 || x == 6 || y == 2 || y == 6 {
+                    tiles.set(None::<&crate::TileGen>, [x, y], '#');
+                }
+            }
+            world.register::<Sprite>().expect("registered");
+            world.register::<Stands>().expect("registered");
+            world.register::<Peeks>().expect("registered");
+            let grid = crate::PathGrid::default();
+            let ground = world.spawn((Transform::default(), tiles, grid));
+            let at = Transform::from_translation(DVec3::new(4.5, -4.5, 0.0));
+            let walker = world.spawn((at, Sprite::default(), Stands));
+            world.set_parent(walker, Some(ground)).expect("parented");
+            if peeks {
+                world.insert(walker, Peeks).expect("alive");
+            }
+            // Rows 1 to 29, and the 2 below that the roof raises into view: one chunk.
+            let mut scratch = Scratch {
+                view: Some([Vec2::new(1.0, -29.0), Vec2::new(31.0, -1.0)]),
+                ..Scratch::default()
+            };
+            let mut draws = Draws::default();
+            for _ in 0..2 {
+                draws.clear();
+                draw_world(
+                    &world,
+                    &Past::default(),
+                    &Placements::of(&world, &Past::default(), 1.0),
+                    (1.0, DVec3::ZERO),
+                    None,
+                    Quat::IDENTITY,
+                    0,
+                    &mut draws,
+                    &mut Shaders::default(),
+                    &mut Fonts::new(&mut Textures::default()),
+                    &mut scratch,
+                );
+            }
+            draws.len()
+        };
+        // The roof covers columns and rows 1 to 7, its eaves a tile past the walls: a piece at
+        // each of the 8 by 8 corners round them.
+        assert_eq!(
+            draw(false),
+            1024 + 64,
+            "a chunk's tiles and the roof's pieces"
+        );
+        assert_eq!(draw(true), 1024 + 1, "its tiles and the sprite");
+    }
+
     /// Text draws among the rest back to front by z. At one z it draws over circles and under
     /// blending meshes.
     ///

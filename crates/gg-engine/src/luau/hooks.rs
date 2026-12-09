@@ -926,6 +926,7 @@ static CALLS: &[(&str, Pays)] = &[
     ("floor", Pays::Nothing),
     ("set_floor", Pays::Texts(&[2])),
     ("fits", Pays::Area(2, 3)),
+    ("room_at", Pays::Nothing),
     ("sand", Pays::Nothing),
     ("paint_sand", Pays::Texts(&[3, 4])),
     (
@@ -1231,6 +1232,13 @@ pub(super) fn carved(stepped: u64, shifted: u64, tiles: u64) -> u64 {
         .cost(stepped)
         .saturating_add(COPIED.cost(shifted));
     stepped.saturating_add(TILE.cost(tiles))
+}
+
+/// The interrupts `gg.room_at` pays for `tiles` its answer holds, at [`TILE`]'s rate: a room's, or
+/// its grid's `room_most` for outdoors. Its flood goes over regions, many tiles each, so this bounds
+/// it from above; unmeasured.
+pub(super) fn flooded(tiles: u64) -> u64 {
+    TILE.cost(tiles)
 }
 
 /// The interrupts a call pays for `entities` it places and looks at, at [`PLACED`]'s rate: every
