@@ -147,13 +147,13 @@
 //!   from a seed (`TileGen`) a chunk at a time round the miner (`StreamingSource`) and where the
 //!   view looks: hills, dirt, stone, caves, ore and lava. Light floods it by tile (`TileLight`):
 //!   the sky down open columns, ore and lava glowing deep, and the miner's lamp. `Walk` runs and
-//!   `Jump` jumps; `Dig` digs where the pointer is and `Place` places a torch, within reach
-//!   (`scripts/digger.luau`). Chunks far behind are dropped, and what was dug in them stays dug.
+//!   `Jump` jumps; `Dig` digs where the pointer is (`Point`) and `Place` places a torch, within
+//!   reach (`scripts/digger.luau`). Chunks far behind are dropped, and what was dug in them stays dug.
 //! - `sand.ron`: a cave of 384 by 216 cells of falling sand (`Sand`), each a material that falls,
 //!   flows, rises, burns or eats. Sand pours through an hourglass onto crates, oil rises through
 //!   water in a basin and floats on it, a torch sets a wooden frame burning to smoke, and acid eats
 //!   through a shelf of rock. Solid cells collide with the crates. `Dig` paints a brush where the
-//!   mouse points and `Place` takes the next (`scripts/painter.luau`).
+//!   pointer is (`Point`) and `Place` takes the next (`scripts/painter.luau`).
 //! - `village.ron`: a village of houses, a shop, a square and a field under a `Clock` whose day
 //!   lasts three minutes. Five villagers keep `Schedule`s, walking round walls to work, meals and
 //!   bed, some otherwise on weekends or in winter (`scripts/villager.luau`). The daylight tints the
@@ -192,12 +192,14 @@
 //!   its roof lifted (`Peeks`); walking out through its mouth, the mountain closes over it, and
 //!   walking into another cave or a ruin lifts that roof instead. Rock and cliffs' feet stop it.
 //!   `Walk` moves (`scripts/explorer.luau`).
-//! - `building.ron`: walls, doors and floors built a tile at a time, and buildings of several
-//!   tiles placed whole. A cabin and a workshop stand on floors laid under their walls (a
+//! - `building.ron`: walls dragged as lines, floors as rectangles, doors, and buildings of several
+//!   tiles placed whole and turned. A cabin and a workshop stand on floors laid under their walls (a
 //!   `TileWorld`'s `floors`), roofed until the explorer walks in; a bed, a furnace and a
-//!   storehouse are `Footprint`s it walks round. The mouse builds the tool `Talk` picks, a ghost
-//!   showing where it fits (`gg.fits`): `Dig` builds, `Place` takes down
-//!   (`scripts/builder.luau`). `Walk` moves (`scripts/explorer.luau`).
+//!   storehouse are `Footprint`s it walks round. The pointer (`Point`) builds the tool `Talk`
+//!   picks, ghosts showing where it fits (`gg.fits`): `Dig` drags walls along a line and floors
+//!   over a rectangle, and places a door or a building, which `Turn` turns a quarter; `Place`
+//!   drags a rectangle to take down (`scripts/builder.luau`). `Walk` moves
+//!   (`scripts/explorer.luau`).
 //! - `colony.ron`: five colonists in a bedroom, a dining hall and a quarry, parted by doors
 //!   (`PathGrid`). They mine the quarry's ore from beside it (`Quarry`, `Job`), and it grows back.
 //!   Hunger and rest fall (`Needs`), and send them to the table's seats and the beds. Each walks
@@ -288,8 +290,8 @@ fn front_end() -> FrontEnd {
         .credit("Sky", ["Kloofendal 48d Partly Cloudy by Poly Haven"])
 }
 
-/// What the keys and a pad do: walk the walkers of `walk.luau`, have them jump, talk in
-/// `talk.ron`, rewind in `rewind.ron`, dig and place tiles in `caves.ron`, build in
+/// What the keys, the pointer and a pad do: walk the walkers of `walk.luau`, have them jump, talk
+/// in `talk.ron`, rewind in `rewind.ron`, dig and place tiles in `caves.ron`, build in
 /// `building.ron`, paint in `sand.ron`, change the time scale in `village.ron`, and dash and roll
 /// in `climb.ron`.
 /// The layer shares them, so the scripts and motors read them by name (`gg.action`,
@@ -305,6 +307,8 @@ enum Act {
     Time,
     Dash,
     Roll,
+    Turn,
+    Point,
 }
 
 /// What the mouse, the menus and the page keys do, queued for the next tick. Recordings keep them.
@@ -323,14 +327,12 @@ enum Command {
     SwapTheme,
     /// Replaces the world's entities with the scene at `path`, from the game's directory.
     Scene { path: String },
-    /// Sets the `aim` of each entity of [`AIMED`]'s types to `at`, where the pointer is in the
-    /// world.
-    Aim { at: Vec2 },
 }
 
-/// The scripts' types whose `aim` follows the pointer: `scripts/digger.luau`'s,
-/// `scripts/painter.luau`'s and `scripts/builder.luau`'s.
-const AIMED: [&str; 3] = ["Digger", "Painter", "Builder"];
+/// The scripts' types that read the pointer (`Point`): `scripts/digger.luau`'s,
+/// `scripts/painter.luau`'s and `scripts/builder.luau`'s. While the world has one, a pad's right
+/// stick moves the pointer.
+const POINTED: [&str; 3] = ["Digger", "Painter", "Builder"];
 
 /// A corner of the plasma's square, laid out as `shaders/plasma.slang` reads it.
 #[repr(C)]
@@ -577,8 +579,6 @@ struct Showcase {
     grab: CursorGrab,
     /// The scenes, in name order, for Page Up and Page Down.
     scenes: Vec<String>,
-    /// Where the mouse last pointed in the world, as queued for the diggers.
-    aimed: Option<Vec2>,
     /// Tiles a quarry looks at in a tick, kept for its memory.
     tiles: Vec<[i64; 2]>,
 }
@@ -651,6 +651,12 @@ impl Showcase {
                 Act::Roll,
                 Binding::Button(Source::PadButton(PadButton::North)),
             ),
+            (Act::Turn, Binding::Button(Source::Key(Key::KeyQ))),
+            (
+                Act::Turn,
+                Binding::Button(Source::PadButton(PadButton::RightShoulder)),
+            ),
+            (Act::Point, Binding::Pointer),
         ]);
         bound.expect("the game's bindings are each of one kind, of other sources");
         // What `gg actions` says each control does.
@@ -670,14 +676,24 @@ impl Showcase {
         let rewind = "In `rewind.ron`, held, plays the last 10 seconds back a tick at a time \
                       (`Rewind`)";
         actions.describe(Act::Rewind, rewind);
-        let dig = "In `caves.ron`, held, digs out the tile where the pointer is, within the \
-                   digger's reach. In `sand.ron`, held, paints the brush where the pointer is. In \
-                   `building.ron`, builds the tool where the pointer is";
+        let dig = "In `caves.ron`, held, digs out the tile where the pointer is (`Point`), within \
+                   the digger's reach. In `sand.ron`, held, paints the brush where the pointer is. \
+                   In `building.ron`, builds the tool: a door or a building where the pointer is \
+                   as it's pressed; walls along a line and floors over a rectangle, from the tile \
+                   where it was pressed to the pointer's, as it's released";
         actions.describe(Act::Dig, dig);
         let place = "In `caves.ron`, places a torch where the pointer is, in open air within the \
-                     digger's reach. In `sand.ron`, takes the next brush. In `building.ron`, \
-                     held, takes down what stands where the pointer is";
+                     digger's reach. In `sand.ron`, takes the next brush. In `building.ron`, takes \
+                     down a layer on each tile of the rectangle from where it was pressed to the \
+                     pointer's, as it's released: a building, else a wall or door, else a floor";
         actions.describe(Act::Place, place);
+        let turn = "In `building.ron`, turns the building held a quarter clockwise, its columns \
+                    and rows swapped";
+        actions.describe(Act::Turn, turn);
+        let point = "Where the pointer points in the world, on the plane z 0, which the mouse and, \
+                     in `caves.ron`, `sand.ron` and `building.ron`, a pad's right stick move: \
+                     where the scripts dig, paint and build";
+        actions.describe(Act::Point, point);
         let time = "In `village.ron`, a press halves the time scale (negative) or doubles it \
                     (positive), from a quarter to 4, so the clock and villagers run slower or \
                     faster";
@@ -729,7 +745,6 @@ impl Showcase {
             label: String::new(),
             grab: CursorGrab::default(),
             scenes: Vec::new(),
-            aimed: None,
             tiles: Vec::new(),
         }
     }
@@ -754,34 +769,16 @@ impl Showcase {
         }
     }
 
-    /// Queues where the pointer is in the world, on the plane z 0, while the world has an entity of
-    /// [`AIMED`]'s types. A pad's right stick moves it. Each frame looks again, because the camera
-    /// moves under a still pointer.
-    fn aim(&mut self, cx: &mut Context) {
+    /// Has a pad's right stick stand in for the mouse while the world has an entity of
+    /// [`POINTED`]'s types, which reads the pointer, or a [`Look`], which the stick turns.
+    fn share_stick(cx: &mut Context) {
         let world = cx.world();
-        let aimed = AIMED.iter().any(|&kind| {
+        let pointed = POINTED.iter().any(|&kind| {
             let found = world.entities(Some(kind));
             found.is_ok_and(|mut found| found.next().is_some())
         });
-        let looks = cx.world().query::<&Look>().next().is_some();
-        cx.set_stick_as_mouse((aimed || looks).then_some(Stick::Right));
-        if !aimed {
-            self.aimed = None;
-            return;
-        }
-        let ray = cx.input().cursor().and_then(|at| cx.ray(at));
-        let Some(hit) = ray.and_then(|ray| ray.meets_plane(DVec3::ZERO, Vec3::Z)) else {
-            return;
-        };
-        let at = hit.truncate().as_vec2();
-        if self.aimed == Some(at) {
-            return;
-        }
-        self.aimed = Some(at);
-        match self.commands.last_mut() {
-            Some(Command::Aim { at: queued }) => *queued = at,
-            _ => self.commands.push(Command::Aim { at }),
-        }
+        let looks = world.query::<&Look>().next().is_some();
+        cx.set_stick_as_mouse((pointed || looks).then_some(Stick::Right));
     }
 }
 
@@ -797,6 +794,8 @@ impl Layer for Showcase {
         let [from, to] = WORLD_CELLS.map(|cell| Cell(IVec3::from_array(cell)));
         cx.make_cells(WORLD_FOLDER, from, to, world_cell);
         self.scenes = scenes(cx);
+        // The builder spawns buildings turned, which no scene names.
+        cx.add_prefabs("prefabs")?;
         // Only a scene with hitboxes, `hitboxes.ron`, has boxes to show.
         cx.set_hitboxes_shown(true);
         self.assets = Some(Assets::load(cx)?);
@@ -862,7 +861,7 @@ impl Layer for Showcase {
         // by a clock, whose daylight it would cover.
         let fogged = cx.world().query::<&FogOfWar>().next().is_some();
         cx.set_navmesh_shown(!fogged && cx.world().clock().is_none());
-        self.aim(cx);
+        Self::share_stick(cx);
         let Some(assets) = &self.assets else {
             return;
         };

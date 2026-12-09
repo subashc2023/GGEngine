@@ -1,11 +1,10 @@
--- A painter of sand: while `Dig` is held, paints a circle of `radius` units of its brush where
--- `aim` points, on every sand grid; as `Place` is pressed, takes the next of `brushes`, names
--- separated by commas. A brush other than air pours only over air, and air digs out anything. It
--- shows its brush on its own Text. The showcase's layer sets `aim` to where the pointer is.
+-- A painter of sand: while `Dig` is held, paints a circle of `radius` units of its brush where the
+-- pointer is (`Point`), on every sand grid; as `Place` is pressed, takes the next of `brushes`,
+-- names separated by commas. A brush other than air pours only over air, and air digs out anything.
+-- It shows its brush on its own Text.
 local Text = gg.component("Text")
 
 local Painter = gg.declare("Painter", {
-    aim = vector.create(0, 0, 0),
     brushes = "sand,water,oil,wood,fire,acid,air",
     brush = 1,
     radius = 0.6,
@@ -30,9 +29,10 @@ function Painter.tick(entity)
         entity[Painter.brush] = entity[Painter.brush] % #brushes + 1
     end
     local brush = brushes[(entity[Painter.brush] - 1) % #brushes + 1]
-    if gg.action.held("Dig") then
+    local at = gg.action.point("Point")
+    if at and gg.action.held("Dig") then
         local over = if brush == "air" then nil else "air"
-        entity[Painter.painted] += gg.paint_sand(entity[Painter.aim], entity[Painter.radius], brush, over)
+        entity[Painter.painted] += gg.paint_sand(at, entity[Painter.radius], brush, over)
     end
     local text = `BRUSH  {string.upper(brush)}`
     if entity[Text.text] ~= text then

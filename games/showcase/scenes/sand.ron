@@ -687,7 +687,6 @@
         "5a4d0000000000d1": (
             Name: ("Painter"),
             Painter: (
-                aim: (0.0, 0.0, 0.0),
                 brush: 1.0,
                 brushes: "sand,water,oil,wood,fire,acid,air",
                 painted: 0.0,

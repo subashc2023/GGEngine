@@ -1,16 +1,33 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The building scene's furniture and buildings, as models in `building.art`'s order, a cell each.
 
-| Cell | What | Tiles across × back |
-|---|---|---|
-| 0 | A bed, its pillow at the back | 1 × 2 |
-| 1 | A stone furnace, its firebox glowing in front and its chimney at the back | 2 × 2 |
-| 2 | A storehouse: plank walls, a door in front, a shingled roof ridged along x | 3 × 3 |
+Cells 0 to 2 are the buildings as made. Cells 3 to 11 are the same three turned clockwise, seen
+from above, for a player who turns one before placing it.
 
-Each model's origin is the middle of its front-left tile, on the ground: it reaches +X across its
-columns and +Y back over its rows, its front to -Y. The bake frames cells round that origin, and
-draws a sprite's row 0 turned a quarter counter-clockwise, to face +X. So each model is exported
-turned a quarter clockwise first, and its sprite shows it as made: front down the screen.
+| Cell | Model | Tiles across × back | What |
+|---|---|---|---|
+| 0 | `bed` | 1 × 2 | A bed, its pillow at the back |
+| 1 | `furnace` | 2 × 2 | A stone furnace, its firebox glowing in front, its chimney at the back |
+| 2 | `storehouse` | 3 × 3 | Plank walls, a door in front, a shingled roof ridged along x |
+| 3 | `bed_1` | 2 × 1 | Turned a quarter: pillow at the right |
+| 4 | `furnace_1` | 2 × 2 | Turned a quarter: firebox to the left, chimney at the right |
+| 5 | `storehouse_1` | 3 × 3 | Turned a quarter: door to the left, ridge along y |
+| 6 | `bed_2` | 1 × 2 | Turned a half: pillow in front |
+| 7 | `furnace_2` | 2 × 2 | Turned a half: firebox to the back, chimney in front |
+| 8 | `storehouse_2` | 3 × 3 | Turned a half: door to the back |
+| 9 | `bed_3` | 2 × 1 | Turned three quarters: pillow at the left |
+| 10 | `furnace_3` | 2 × 2 | Turned three quarters: firebox to the right, chimney at the left |
+| 11 | `storehouse_3` | 3 × 3 | Turned three quarters: door to the right, ridge along y |
+
+Each model's origin is the middle of its front-left tile, the one of least x and y, on the ground.
+It reaches +X across its columns and +Y back over its rows. A model as made faces -Y. A turned one
+is the model as made turned about its origin, then moved to put its new front-left tile's middle
+there: by (0, C - 1) metres turned a quarter, (C - 1, R - 1) a half and (R - 1, 0) three quarters,
+for C columns and R rows as made. Turned an odd number of quarters, it has R columns and C rows.
+
+The bake frames cells round that origin, and draws a sprite's row 0 turned a quarter
+counter-clockwise, to face +X. So each model is exported turned a quarter clockwise more, and its
+sprite shows it turned as the table says: as made, its front faces down the screen.
 """
 
 import math
@@ -344,4 +361,24 @@ materials = [siding, door_wood, trim, base, front_roof, back_roof, glass]
 store = solid("storehouse", store_parts, materials, 1024, prisms=[gable])
 save([store], "storehouse")
 
-result = [os.path.relpath(path, args["assets"]) for path in models]
+
+def placed(parts, quarters, columns, rows):
+    """Copies of `parts` turned `quarters` quarter turns clockwise about the origin, then moved so
+    the middle of their new front-left tile is the origin: `columns` and `rows` are as made."""
+    shift = [(0, 0), (0, columns - 1), (columns - 1, rows - 1), (rows - 1, 0)][quarters]
+    copies = []
+    for part in parts:
+        copy = gg.turned(part, quarters, f"{part.name}_{quarters}")
+        copy.data.transform(Matrix.Translation((*shift, 0.0)))
+        copies.append(copy)
+    return copies
+
+
+# Cells 3 to 11: every model turned a quarter, then a half, then three quarters. The copies share
+# the baked materials, so turning bakes nothing.
+made = [([bed], "bed", 1, 2), ([furnace, glow], "furnace", 2, 2), ([store], "storehouse", 3, 3)]
+for quarters in (1, 2, 3):
+    for parts, stem, columns, rows in made:
+        save(placed(parts, quarters, columns, rows), f"{stem}_{quarters}")
+
+result =[os.path.relpath(path, args["assets"]) for path in models]

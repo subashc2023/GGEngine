@@ -1,11 +1,9 @@
--- A digger: while `Dig` is held, digs out the tile at `aim`, leaving a `hole`, one every `every`
--- ticks; as `Place` is pressed, places a `torch` there in the open. Either reaches only `reach`
--- units from its middle, and neither touches lava. The showcase's layer sets `aim` to where the
--- mouse points.
+-- A digger: while `Dig` is held, digs out the tile where the pointer is (`Point`), leaving a
+-- `hole`, one every `every` ticks; as `Place` is pressed, places a `torch` there in the open.
+-- Either reaches only `reach` units from its middle, and neither touches lava.
 local Transform = gg.component("Transform")
 
 local Digger = gg.declare("Digger", {
-    aim = vector.create(0, 0, 0),
     reach = 5,
     every = 6,
     hole = ".",
@@ -19,10 +17,13 @@ local Digger = gg.declare("Digger", {
 local open = { [" "] = true, ["."] = true }
 
 function Digger.tick(entity)
-    local at = entity[Digger.aim]
-    local from = entity[Transform.translation]
-    local off = vector.create(at.x - from.x, at.y - from.y, 0)
-    local near = vector.magnitude(off) <= entity[Digger.reach]
+    local at = gg.action.point("Point")
+    local near = false
+    if at then
+        local from = entity[Transform.translation]
+        local off = vector.create(at.x - from.x, at.y - from.y, 0)
+        near = vector.magnitude(off) <= entity[Digger.reach]
+    end
     if entity[Digger.wait] > 0 then
         entity[Digger.wait] -= 1
     elseif near and gg.action.held("Dig") then

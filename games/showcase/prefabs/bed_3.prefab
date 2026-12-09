@@ -1,0 +1,32 @@
+(
+    entities: {
+        "26d6b39230e3ebb5": (
+            Footprint: (
+                columns: 2,
+                rows: 1,
+                solid: true,
+            ),
+            Name: ("Bed"),
+            Sprite: (
+                color: (1.0, 1.0, 1.0, 1.0),
+                texture: Some("f2af6fc80bdbdad6"),
+                rect: [
+                    (0.0012674271, 0.7512407),
+                    (0.3320659, 0.9987593),
+                ],
+                sampler: NearestClamp,
+                lit: true,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Stands: (),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+    },
+)

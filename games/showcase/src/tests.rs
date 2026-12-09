@@ -253,15 +253,12 @@ fn the_crossing_replays_to_its_hashes() {
 /// A prefab loads as the scene of one subtree that it is.
 #[test]
 fn every_prefab_loads_and_saves_as_it_is() {
-    for name in [
-        "lantern",
-        "lamppost",
-        "gem",
-        "foe",
-        "bed",
-        "furnace",
-        "storehouse",
-    ] {
+    let buildings = ["bed", "furnace", "storehouse"];
+    let turned = buildings.map(|stem| [1, 2, 3].map(|turn| format!("{stem}_{turn}")));
+    let names = ["lantern", "lamppost", "gem", "foe"].map(str::to_owned);
+    let names = names.into_iter().chain(buildings.map(str::to_owned));
+    for name in names.chain(turned.into_iter().flatten()) {
+        let name = name.as_str();
         let path = dir().join("prefabs").join(format!("{name}.prefab"));
         let text = fs::read_to_string(&path).expect("the prefab");
         let (mut cx, _showcase) = loaded();
@@ -2270,7 +2267,7 @@ fn the_caves_scenes_holes_stay_dug_as_their_chunks_go_and_come() {
         assert!(!below.iter().any(|&tile| open(tile)));
         button(&mut showcase, &mut cx, MouseButton::Left, true);
         for tile in below {
-            showcase.commands.push(Command::Aim { at: tile });
+            let _ = showcase.event(&mut cx, &Event::Pointed { at: tile });
             run(&mut showcase, &mut cx, 20);
         }
         button(&mut showcase, &mut cx, MouseButton::Left, false);
@@ -2284,7 +2281,7 @@ fn the_caves_scenes_holes_stay_dug_as_their_chunks_go_and_come() {
         assert!((fell - 2.0).abs() < 0.1, "fell {fell} into the hole");
         // A torch in the hole, where the miner stands.
         let torch = at(&cx);
-        showcase.commands.push(Command::Aim { at: torch });
+        let _ = showcase.event(&mut cx, &Event::Pointed { at: torch });
         button(&mut showcase, &mut cx, MouseButton::Right, true);
         run(&mut showcase, &mut cx, 2);
         button(&mut showcase, &mut cx, MouseButton::Right, false);
@@ -2320,14 +2317,17 @@ fn the_caves_scenes_holes_stay_dug_as_their_chunks_go_and_come() {
     assert_eq!(run(), run(), "the same in every run");
 }
 
-/// The building scene's builder builds the tool `Talk` picks where the mouse points, and `Place`
-/// takes down what stands there.
+/// The building scene's builder builds the tool `Talk` picks where the pointer is, and `Place`
+/// takes down what a drag covers.
 ///
-/// - A wall goes up on each tile `Dig` is held over, and a door between two walls turns to them.
-/// - A floor goes under a wall.
-/// - A bed goes up whole on open ground, a footprint of the ground's. Its ghost shows green where
-///   it fits and red where it doesn't, as on the cabin's bed, and the other ghosts hide.
-/// - Held, `Place` takes down the bed, the door, the wall, then the wall's floor.
+/// - Walls go up along a line as `Dig` is released, the way the pointer went farther. Ghosts show
+///   the line: green where a wall fits and red over one already there.
+/// - A door goes between two walls, and turns to them, as it's pressed.
+/// - Floors go down over a rectangle, under the walls too.
+/// - A bed turned a quarter goes up whole, two tiles across, on open ground. Its ghost is red over
+///   the cabin's bed and green where it fits, and the other ghosts hide.
+/// - A dragged `Place` takes down a layer of each tile: the bed once, the door and walls, and the
+///   floors with no wall over them.
 #[test]
 fn the_building_scenes_builder_builds_and_takes_down() {
     use gg_engine::{Name, Sprite, Text, footprints_on, world_floor, world_tile};
@@ -2339,8 +2339,9 @@ fn the_building_scenes_builder_builds_and_takes_down() {
         let mut found = world.query::<(gg_engine::Entity, &Name)>();
         found.find(|(_, named)| named.0 == name).expect("named").0
     };
-    let [ground, ghost, bed_ghost, builder, hint] =
-        ["Ground", "Ghost", "Ghost bed", "Builder", "Hint"].map(|name| named(cx.world(), name));
+    let [ground, bed_ghost, turned_ghost, builder, hint] =
+        ["Ground", "Ghost bed", "Ghost bed_1", "Builder", "Hint"]
+            .map(|name| named(cx.world(), name));
     let mut ticks = (0..).map(|number| Tick { number });
     let mut run = |showcase: &mut Showcase, cx: &mut Context| {
         let tick = ticks.next().expect("ticks without end");
@@ -2357,58 +2358,116 @@ fn the_building_scenes_builder_builds_and_takes_down() {
         button: MouseButton::Right,
         pressed,
     };
-    let talk = |pressed| Event::Key {
-        key: Key::KeyE,
+    let key = |key, pressed| Event::Key {
+        key,
         pressed,
         repeat: false,
     };
     let middle = |[column, row]: [i32; 2]| Vec2::new(column as f32 + 0.5, -row as f32 - 0.5);
-    let aim = |showcase: &mut Showcase, at| showcase.commands.push(Command::Aim { at: middle(at) });
+    let point = |showcase: &mut Showcase, cx: &mut Context, at| {
+        let _ = showcase.event(cx, &Event::Pointed { at: middle(at) });
+    };
     let tile = |cx: &Context, at| world_tile(cx.world(), middle(at));
     let floor = |cx: &Context, at| world_floor(cx.world(), middle(at).as_dvec2());
     let color = |cx: &Context, ghost| cx.world().get::<Sprite>(ghost).expect("a sprite").color;
     let field = |cx: &Context, name| cx.world().get_field(builder, "Builder", name).ok();
     let [fits, misfits] = [[0.55, 1.0, 0.55, 0.6], [1.0, 0.35, 0.3, 0.6]].map(Vec4::from_array);
+    // The run's ghosts shown, by tile, and their colors.
+    let ghosts = |cx: &Context| -> Vec<([i32; 2], Vec4)> {
+        let world = cx.world();
+        let mut shown: Vec<([i32; 2], Vec4)> = (world.entities(Some("BuildGhost")))
+            .expect("a type")
+            .filter_map(|ghost| {
+                let color = world.get::<Sprite>(ghost)?.color;
+                let at = world.get::<Transform>(ghost)?.translation;
+                let tile = [at.x.floor() as i32, (-at.y).floor() as i32];
+                (color.w > 0.0).then_some((tile, color))
+            })
+            .collect();
+        shown.sort_by_key(|&(tile, _)| tile);
+        shown
+    };
+    let next_tool = |showcase: &mut Showcase,
+                     cx: &mut Context,
+                     run: &mut dyn FnMut(&mut Showcase, &mut Context)| {
+        hand(showcase, cx, key(Key::KeyE, true));
+        run(showcase, cx);
+        hand(showcase, cx, key(Key::KeyE, false));
+    };
+    // A drag of `button` from tile `from` to tile `to`, held a tick at each.
+    let drag = |showcase: &mut Showcase,
+                cx: &mut Context,
+                run: &mut dyn FnMut(&mut Showcase, &mut Context),
+                button: fn(bool) -> Event<'static>,
+                from,
+                to| {
+        point(showcase, cx, from);
+        hand(showcase, cx, button(true));
+        run(showcase, cx);
+        point(showcase, cx, to);
+        run(showcase, cx);
+        let shown = ghosts(cx);
+        hand(showcase, cx, button(false));
+        run(showcase, cx);
+        shown
+    };
 
     run(&mut showcase, &mut cx);
     let said = &cx.world().get::<Text>(hint).expect("a text").text;
     assert!(said.starts_with("Building: stone wall."), "{said}");
-    // Walls two tiles apart, `Dig` held as the mouse moves.
-    hand(&mut showcase, &mut cx, left(true));
-    for at in [[10, 14], [12, 14]] {
-        aim(&mut showcase, at);
-        run(&mut showcase, &mut cx);
-    }
-    hand(&mut showcase, &mut cx, left(false));
+    // A line of walls, across because the pointer went farther across than down.
+    let line = drag(&mut showcase, &mut cx, &mut run, left, [10, 14], [12, 15]);
     let row = |cx: &Context| [10, 11, 12].map(|column| tile(cx, [column, 14]));
-    assert_eq!(row(&cx), [Some('#'), Some(' '), Some('#')]);
-    // The next tool, a door, between them; then a plank floor under the left wall.
-    for (at, built) in [([11, 14], 'D'), ([10, 14], 'p')] {
-        hand(&mut showcase, &mut cx, talk(true));
-        run(&mut showcase, &mut cx);
-        hand(&mut showcase, &mut cx, talk(false));
-        aim(&mut showcase, at);
-        hand(&mut showcase, &mut cx, left(true));
-        run(&mut showcase, &mut cx);
-        hand(&mut showcase, &mut cx, left(false));
-        run(&mut showcase, &mut cx);
-        let there = [tile(&cx, at), floor(&cx, at)];
-        assert!(there.contains(&Some(built)), "{built} at {at:?}: {there:?}");
-    }
+    assert_eq!(line, [([10, 14], fits), ([11, 14], fits), ([12, 14], fits)]);
+    assert_eq!(row(&cx), [Some('#'); 3]);
+    // Down column 14, and over the line's first two walls, which stay as they are.
+    let down = drag(&mut showcase, &mut cx, &mut run, left, [14, 14], [15, 16]);
+    assert_eq!(down.len(), 3);
+    assert!(
+        down.iter()
+            .all(|&([column, _], color)| column == 14 && color == fits)
+    );
+    let over = drag(&mut showcase, &mut cx, &mut run, left, [9, 14], [11, 14]);
+    assert_eq!(
+        over,
+        [([9, 14], fits), ([10, 14], misfits), ([11, 14], misfits)]
+    );
+    assert_eq!(field(&cx, "built"), Some(Value::F64(7.0)));
+    // A door in place of the middle wall, turned to the walls either side.
+    next_tool(&mut showcase, &mut cx, &mut run);
+    point(&mut showcase, &mut cx, [11, 14]);
+    hand(&mut showcase, &mut cx, left(true));
+    run(&mut showcase, &mut cx);
+    hand(&mut showcase, &mut cx, left(false));
+    run(&mut showcase, &mut cx);
     assert_eq!(row(&cx), [Some('#'), Some('D'), Some('#')]);
-    // Paving, then the bed.
+    // Plank floors over a rectangle, under the walls too.
+    next_tool(&mut showcase, &mut cx, &mut run);
+    let rectangle = drag(&mut showcase, &mut cx, &mut run, left, [12, 16], [10, 14]);
+    assert_eq!(rectangle.len(), 9);
+    let floors = [10, 11, 12].map(|column| [14, 15, 16].map(|row| floor(&cx, [column, row])));
+    assert_eq!(floors, [[Some('p'); 3]; 3]);
+    assert_eq!(field(&cx, "built"), Some(Value::F64(17.0)));
+    // Paving, then the bed, turned a quarter.
     for _ in 0..2 {
-        hand(&mut showcase, &mut cx, talk(true));
-        run(&mut showcase, &mut cx);
-        hand(&mut showcase, &mut cx, talk(false));
+        next_tool(&mut showcase, &mut cx, &mut run);
     }
-    aim(&mut showcase, [3, 4]);
+    hand(&mut showcase, &mut cx, key(Key::KeyQ, true));
     run(&mut showcase, &mut cx);
-    assert_eq!(color(&cx, bed_ghost), misfits, "on the cabin's bed");
-    assert_eq!(color(&cx, ghost).w, 0.0, "the others hide");
-    aim(&mut showcase, [15, 15]);
+    hand(&mut showcase, &mut cx, key(Key::KeyQ, false));
+    let said = &cx.world().get::<Text>(hint).expect("a text").text;
+    assert!(
+        said.starts_with("Building: bed, turned a quarter."),
+        "{said}"
+    );
+    point(&mut showcase, &mut cx, [3, 4]);
     run(&mut showcase, &mut cx);
-    assert_eq!(color(&cx, bed_ghost), fits);
+    assert_eq!(color(&cx, turned_ghost), misfits, "on the cabin's bed");
+    assert_eq!(color(&cx, bed_ghost).w, 0.0, "the others hide");
+    assert!(ghosts(&cx).is_empty());
+    point(&mut showcase, &mut cx, [15, 15]);
+    run(&mut showcase, &mut cx);
+    assert_eq!(color(&cx, turned_ghost), fits);
     hand(&mut showcase, &mut cx, left(true));
     run(&mut showcase, &mut cx);
     hand(&mut showcase, &mut cx, left(false));
@@ -2418,20 +2477,28 @@ fn the_building_scenes_builder_builds_and_takes_down() {
         (standing.map(|(_, at, footprint)| (at, [footprint.columns, footprint.rows]))).collect()
     };
     assert_eq!(standing(&cx).len(), 4, "the scene's three and the bed");
-    assert!(standing(&cx).contains(&([15, 15], [1, 2])));
-    assert_eq!(color(&cx, bed_ghost), misfits, "on the bed it built");
-    // Down again, a tick a tile: the bed, the door, the wall, then its floor.
-    hand(&mut showcase, &mut cx, right(true));
-    for at in [[15, 15], [11, 14], [10, 14], [10, 14]] {
-        aim(&mut showcase, at);
-        run(&mut showcase, &mut cx);
-    }
-    hand(&mut showcase, &mut cx, right(false));
+    assert!(
+        standing(&cx).contains(&([15, 15], [2, 1])),
+        "two tiles across"
+    );
+    assert_eq!(color(&cx, turned_ghost), misfits, "on the bed it built");
+    // A drag takes down a layer of each tile: the bed once, the door, five walls and the floors
+    // under no wall. The wall left of the drag stays, and so do the floors under the walls.
+    let taken = drag(&mut showcase, &mut cx, &mut run, right, [10, 14], [16, 16]);
+    assert_eq!(taken.len(), 14, "{taken:?}");
+    assert!(taken.iter().all(|&(_, color)| color == misfits));
     assert_eq!(standing(&cx).len(), 3);
-    assert_eq!(row(&cx), [Some(' '), Some(' '), Some('#')]);
-    assert_eq!(floor(&cx, [10, 14]), None);
-    assert_eq!(field(&cx, "built"), Some(Value::F64(5.0)));
-    assert_eq!(field(&cx, "taken"), Some(Value::F64(4.0)));
+    assert_eq!(row(&cx), [Some(' '); 3]);
+    assert_eq!(
+        [floor(&cx, [10, 14]), floor(&cx, [10, 15])],
+        [Some('p'), None]
+    );
+    assert_eq!(tile(&cx, [14, 16]), Some(' '));
+    assert_eq!(tile(&cx, [9, 14]), Some('#'), "left of the drag");
+    assert_eq!(field(&cx, "built"), Some(Value::F64(18.0)));
+    assert_eq!(field(&cx, "taken"), Some(Value::F64(13.0)));
+    run(&mut showcase, &mut cx);
+    assert!(ghosts(&cx).is_empty(), "the ghosts hide");
 }
 
 /// The sand scene: sand pours through the hourglass, oil rises through the water to float on it,
@@ -2508,7 +2575,7 @@ fn the_sand_scenes_cells_pour_float_burn_and_eat() {
         // Paints sand in the open air, then takes the next brush, water.
         let at = Vec2::new(0.0, 8.0);
         assert_eq!(world_sand(cx.world(), at), Some("air"));
-        showcase.commands.push(Command::Aim { at });
+        let _ = showcase.event(&mut cx, &Event::Pointed { at });
         let button = |showcase: &mut Showcase, cx: &mut Context, button, pressed| {
             let _ = showcase.event(cx, &Event::MouseButton { button, pressed });
         };

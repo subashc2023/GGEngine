@@ -1,0 +1,32 @@
+(
+    entities: {
+        "617b480bcf30093e": (
+            Footprint: (
+                columns: 2,
+                rows: 2,
+                solid: true,
+            ),
+            Name: ("Furnace"),
+            Sprite: (
+                color: (1.0, 1.0, 1.0, 1.0),
+                texture: Some("f2af6fc80bdbdad6"),
+                rect: [
+                    (0.33460075, 0.2512407),
+                    (0.66539925, 0.4987593),
+                ],
+                sampler: NearestClamp,
+                lit: true,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Stands: (),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+    },
+)

@@ -1,0 +1,32 @@
+(
+    entities: {
+        "2c8265cf3f53536d": (
+            Footprint: (
+                columns: 3,
+                rows: 3,
+                solid: true,
+            ),
+            Name: ("Storehouse"),
+            Sprite: (
+                color: (1.0, 1.0, 1.0, 1.0),
+                texture: Some("f2af6fc80bdbdad6"),
+                rect: [
+                    (0.6679341, 0.7512407),
+                    (0.99873257, 0.9987593),
+                ],
+                sampler: NearestClamp,
+                lit: true,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Stands: (),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+    },
+)

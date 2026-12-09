@@ -3,7 +3,6 @@
 use std::fmt::Write as _;
 
 use gg_engine::prelude::*;
-use gg_engine::reflect::Value;
 use gg_engine::{
     AnimationStates, Curve, Data, Ease, EntityId, Job, Joint3D, MeshDraw, ParamValue,
     ParticleEmitter, Pipe, PipeNetwork, Text, TileMap, Tween, Walker, Worker, step_belts,
@@ -55,20 +54,6 @@ pub(crate) fn apply(world: &mut World, command: &Command) {
             world.change_scene(path);
         }
         Command::Look { by } => turn_looks(world, by),
-        Command::Aim { at } => {
-            let at = Value::Vec3(at.extend(0.0));
-            for kind in crate::AIMED {
-                // A world without the script's type has none to aim.
-                let Ok(aimed) = world.entities(Some(kind)) else {
-                    continue;
-                };
-                let aimed: Vec<Entity> = aimed.collect();
-                for entity in aimed {
-                    // A script edited to drop `aim`, or to make it another kind, leaves it unaimed.
-                    let _ = world.set_field(entity, kind, "aim", &at);
-                }
-            }
-        }
     }
 }
 

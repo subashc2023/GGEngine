@@ -219,7 +219,6 @@
                 drop_through: false,
             ),
             Digger: (
-                aim: (3.5, -56.0, 0.0),
                 dug: 0.0,
                 every: 6.0,
                 hole: ".",

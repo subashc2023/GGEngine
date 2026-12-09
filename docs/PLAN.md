@@ -108,7 +108,8 @@ Each phase's milestones, and what each deferred, are in git history.
 - **Phase 23 so far, for Colony**: a million items and 100,000 machines ticking within 8 ms, drawn,
   hashed, saved and joined at scale, in worlds made as explored, with colonists and mods
   (2026-12-03); terrain, `gg art`, roofs and caves (2026-12-04); floors and footprints (2026-12-05),
-  built in the showcase's `building.ron` (2026-12-08)
+  built in the showcase's `building.ron`: walls dragged as lines, floors as rectangles, buildings
+  turned, and the pointer as each player's input in Luau (2026-12-08)
 - **A game's UI as files, and the front end**: gg-ui's language of nodes, styles, states, motion and
   themes; from launch to exit, the engine's mark, a title over a live scene, menus, settings that all
   work, rebinding, a pause, credits; HDR output; sound output, window surfaces and gamepads of the
@@ -170,7 +171,7 @@ and machines, belts, pipes and power, in a world made chunk by chunk.
 - "Billions" is tiles and per-tile fields, never entities: a billion entities at 32 bytes is 32 GB.
   Items on a belt are gaps along its line, and pipes and power are networks, as in Factorio.
 
-Milestones 1 to 13, and 14's floors and footprints, are under Done.
+Milestones 1 to 13, and 14's floors, footprints and placing, are under Done.
 
 Its hooks, chosen 2026-12-03: a physical world, where heat, gas, liquid and fire live on every
 tile and act on materials, and mods written by players' own coding agents. What the engine still
@@ -178,8 +179,6 @@ needs for them, each built as the game reaches it:
 
 14. **Building**, as RimWorld builds, with Stardew's buildings placed whole: what players build is
     the grid's, so paths, rooms, roofs and later fields read it.
-    - Placing: walls dragged as lines and floors as rectangles, quarter turns, and the pointer's
-      tile in Luau, not through a game's layer as the showcase passes it.
     - Construction: blueprints colonists haul materials to and build, as frames that finish over
       time; deconstruction refunds them; hauling.
     - Rooms roofed: roofs over the rooms the path grid floods, raised over their walls with eaves;
