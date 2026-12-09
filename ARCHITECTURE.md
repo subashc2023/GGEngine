@@ -77,6 +77,8 @@ sandbox  editor   player       apps/: executables          gg  tools/: tools
             |   \  \______________________________________ gg-ui
             |    \  \_________ gg-relay - relay
             |     \___________ gg-msdf
+          gg-sim
+            |
         gg-world - gg-macros
             |
        gg-renderer
@@ -114,6 +116,17 @@ sandbox  editor   player       apps/: executables          gg  tools/: tools
     `::gg_engine`, so `gg-world` gives itself that name too.
   - Its `testing` feature exposes what `gg-engine`'s tests share with its own, such as the
     counting allocator and reflection's fixtures. Only development and test builds turn it on.
+- **`gg-sim`:** the simulations that run on the world: physics through rapier, animation,
+  navigation, tile maps and their generators, falling sand, hordes, factories, colonies, the clock,
+  and the players' input that ticks read ([its root](crates/gg-sim/src/lib.rs)).
+  - It names nothing above it: no layer, window, sound or scripts. Its tests that need those, or
+    a context, are `gg-engine`'s ([sim_tests](crates/gg-engine/src/sim_tests/mod.rs)).
+  - Games use it through `gg-engine`'s re-exports, at the same paths. It names `gg-world` as
+    `gg_engine`, so the derives' code resolves.
+  - Making a whole map marks the run's watchdog's region of content through a hook the run sets
+    (`tile_gen::mark_making`), as a map can take longer than a tick may.
+  - Its `testing` feature exposes what `gg-engine`'s tests read of the simulations' internals.
+    Only development and test builds turn it on.
 - **`gg-engine`:** what apps and games build on ([its root](crates/gg-engine/src/lib.rs)). It adds
   hot reload and the tool API in development builds.
   - It runs `gg-renderer` on the render thread, handing it the world's render data.
@@ -202,8 +215,8 @@ Checks enforce some rules, and review checks the rest:
   `gg-macros`, `gg-api` and `gg-sha256` for `gg-core`, and `gg-macros` and `gg-sha256` for
   `gg-diag`.
 - Cargo's cycle check doesn't see skip-level edges, such as `gg-engine` → `gg-gpu`.
-- [deny.toml](deny.toml) bans skip-level edges, `gg-world` outside `gg-engine`, `gg-macros`
-  outside `gg-world`, and a library's use outside the crate that owns it.
+- [deny.toml](deny.toml) bans skip-level edges, `gg-sim` outside `gg-engine`, `gg-world` outside
+  those two, `gg-macros` outside `gg-world`, and a library's use outside the crate that owns it.
 - Review checks rule 4, that the base crates don't use those crates, and how a crate uses its
   dependencies.
 
@@ -233,8 +246,8 @@ Two gates build without `dev` ([AGENTS.md](AGENTS.md#gates)):
 
 - The shipping gate builds `gg-engine` like the player and games do. It also builds the games'
   tests, which run with `dev` because they read their projects.
-- `gg-world`'s and `gg-engine`'s own tests get a separate gate. Their dev-dependencies' features
-  would otherwise merge into the player's build.
+- `gg-world`'s, `gg-sim`'s and `gg-engine`'s own tests get a separate gate. Their
+  dev-dependencies' features would otherwise merge into the player's build.
 
 Shipping builds use the `shipping` profile of [.cargo/config.toml](.cargo/config.toml). The profile
 holds every setting a game's build takes from the engine.
@@ -994,7 +1007,7 @@ lines.
     a settled grid of 512 by 512 cells is about 3 KB.
 - **Worlds without edges are their generator and their edits.** A `TileWorld` beside a `TileGen`
   or a `TerrainGen` is a world of tiles 2^37 across each way, made a chunk of 32 by 32 tiles at a
-  time ([tile_world.rs](crates/gg-engine/src/tile_world.rs)).
+  time ([tile_world.rs](crates/gg-sim/src/tile_world.rs)).
   - A tile depends on the seed, the generator's numbers and its own column and row alone. So
     chunks made in any order, on any thread or peer, are alike. Columns and rows are `i64`, chunk
     keys `i32`, and the noise reads a place's fraction by `rem_euclid`, so a chunk a billion tiles
@@ -1014,7 +1027,7 @@ lines.
   - 10,000 dug chunks are 0.5 MB of a snapshot file's world and 0.1 MB packed for a joiner. A
     scene's text holds them in 5.7 MB, so scenes should hold a world's start and few edits.
 - **Terrain from above is noise read as shares, and sites solved by wave function collapse.** A
-  `TerrainGen` ([terrain.rs](crates/gg-engine/src/terrain.rs)) makes biomes, rivers, ore
+  `TerrainGen` ([terrain.rs](crates/gg-sim/src/terrain.rs)) makes biomes, rivers, ore
   deposits and sites, each tile from its place alone, so it streams as a `TileGen` does.
   - Height and moisture are gradient noise, read through the noise's measured quantiles as the
     share of places below. So a biome's range says how much of the world it takes, whatever the
@@ -1985,7 +1998,7 @@ those edges, `f32` steps 6 cm.
 
 ## Physics
 
-Physics is rapier's, in gg-engine's `physics` module.
+Physics is rapier's, in gg-sim's `physics` module.
 
 - rapier2d handles bodies in the XY plane, and rapier3d handles bodies in space.
 - Both are `f64` builds with `enhanced-determinism`, so a step gives the same bits on every
@@ -2005,7 +2018,7 @@ Physics is rapier's, in gg-engine's `physics` module.
   and a parted world hold only gravity, the speed cap and contacts, because nothing could check
   rapier's.
   - The run that loads one makes physics again from its components, as a step makes bodies
-    ([physics/mod.rs](crates/gg-engine/src/physics/mod.rs)'s `rebuild`). Bodies, characters and
+    ([physics/mod.rs](crates/gg-sim/src/physics/mod.rs)'s `rebuild`). Bodies, characters and
     joints each come in query order, which lockstep's layout hash keeps alike on both peers. Each
     collider goes into the broad phase at once, so characters, motors and casts find their floors
     at the first tick.
@@ -2047,7 +2060,7 @@ Physics is rapier's, in gg-engine's `physics` module.
     load builds the shapes again from the map as the last step took it. So a world of 4,000 by
     1,200 tiles saves whole in 13 MB, not 46. rapier marks a collider whose shape is set as
     changed, which a step would take as new, so the swap goes through rapier's text with the mark
-    taken out ([world_tiles.rs](crates/gg-engine/src/physics/dim2/world_tiles.rs)). A file saved
+    taken out ([world_tiles.rs](crates/gg-sim/src/physics/dim2/world_tiles.rs)). A file saved
     before this keeps its shapes, and loads as it did.
 - **A tile world's solid tiles are a collider per chunk near what moves.** Each step, before
   characters move, the chunks within a chunk of each body that isn't fixed, each bullet and each
@@ -2143,7 +2156,7 @@ Physics is rapier's, in gg-engine's `physics` module.
 
 ## Animation
 
-Animation is gg-engine's `animation` module.
+Animation is gg-sim's `animation` module.
 
 - Its state is in components: `Flipbook`, `Tweens`, `AnimationPlayer` and `AnimationStates`. So
   snapshots, replays and peers see it alike.
@@ -2171,7 +2184,7 @@ Animation is gg-engine's `animation` module.
 - **Sand grids simulate a material per pixel.** A `Sand` is a grid of cells, each a byte naming
   one of its materials, and the materials as data: motion (static, powder, liquid or gas),
   density, flow, decay, reactions and color. `step_animation` steps each grid once a tick, after
-  tile rules and before physics ([sand/step.rs](crates/gg-engine/src/sand/step.rs)).
+  tile rules and before physics ([sand/step.rs](crates/gg-sim/src/sand/step.rs)).
   - It's a component of its own, not a `TileMap` with `TileRules`. A tile map is rows of
     characters drawn as a sprite a tile, which a grid of a quarter of a million cells changing
     each tick can't afford. A grid is bytes, drawn as one texture.
@@ -2193,7 +2206,7 @@ Animation is gg-engine's `animation` module.
 
 ## Navigation
 
-Navigation is gg-engine's `navigation` module. It is our own rather than a crate's, because no crate
+Navigation is gg-sim's `navigation` module. It is our own rather than a crate's, because no crate
 promises the same bits on every platform.
 
 - It bakes a navmesh from the world's static 3D colliders.
@@ -2214,7 +2227,7 @@ promises the same bits on every platform.
 - **The bake follows Recast's pipeline as far as the erosion.**
   - It then cuts the walkable cells into rectangles.
   - The rectangles stay correct across slopes, steps and floors over floors, as
-    [bake.rs](crates/gg-engine/src/navigation/bake.rs) says.
+    [bake.rs](crates/gg-sim/src/navigation/bake.rs) says.
 - **The navmesh follows the world.**
   - It bakes again when a fingerprint of what it's baked from changes.
   - Every step and search brings it up to date first.
@@ -2233,7 +2246,7 @@ promises the same bits on every platform.
   - Fields aren't state: they follow from the navmesh and the destinations, so copies and
     snapshots make them anew.
   - A flowing crowd settles in a heap round its destination, each agent stopping on touching one
-    stopped, as [`NavAgent::flow`](crates/gg-engine/src/navigation/mod.rs) says.
+    stopped, as [`NavAgent::flow`](crates/gg-sim/src/navigation/mod.rs) says.
 - **Fog of war is a tile map's explored tiles, written in the tick.** A `FogOfWar` on a tile map
   marks the tiles its `Sight`s see as explored, after agents step.
   - What's explored is rows of text in the component, like the map's own, so snapshots, hashes,
@@ -2246,7 +2259,7 @@ promises the same bits on every platform.
   - A stopped game draws no fog and hides nothing, so the editor shows the map whole.
 - **Determinism.**
   - Navigation uses plain `f32` arithmetic, libm's trigonometry and order by entities' IDs, as
-    [navigation's root](crates/gg-engine/src/navigation/mod.rs) says.
+    [navigation's root](crates/gg-sim/src/navigation/mod.rs) says.
   - A reference hash in `navigation/` checks every bit on every platform.
 - **Schedules walk entities by the game's clock**, as farming and village games' folk keep their
   days.
@@ -2267,9 +2280,9 @@ promises the same bits on every platform.
 ## Simulation at scale
 
 A factory's tick costs what's busy, not what exists. Five pieces of gg-engine make that so, each a
-system a layer's tick runs: [chunk_index.rs](crates/gg-engine/src/chunk_index.rs),
-[sleep.rs](crates/gg-engine/src/sleep.rs), [belts.rs](crates/gg-engine/src/belts.rs),
-[networks.rs](crates/gg-engine/src/networks.rs) and [machines.rs](crates/gg-engine/src/machines.rs).
+system a layer's tick runs: [chunk_index.rs](crates/gg-sim/src/chunk_index.rs),
+[sleep.rs](crates/gg-sim/src/sleep.rs), [belts.rs](crates/gg-sim/src/belts.rs),
+[networks.rs](crates/gg-sim/src/networks.rs) and [machines.rs](crates/gg-sim/src/machines.rs).
 
 | Piece | What it keeps | A tick costs |
 |---|---|---|
@@ -2341,7 +2354,7 @@ system a layer's tick runs: [chunk_index.rs](crates/gg-engine/src/chunk_index.rs
 
 ## Colonies
 
-Colonists walk tile grids, claim jobs and tend needs, as RimWorld's do. It's gg-engine's `colony`
+Colonists walk tile grids, claim jobs and tend needs, as RimWorld's do. It's gg-sim's `colony`
 module, and `step_colony` steps it, a system a layer's tick runs.
 
 | Component | On | Holds |
@@ -2394,7 +2407,7 @@ module, and `step_colony` steps it, a system a layer's tick runs.
   looks at every walker's path once. What it finds follows from the tiles and components alone.
 - **What it costs.** On 2,048 by 2,048 tiles of rooms, 10,000 colonists take about 4 ms a tick on
   one thread and 3 ms on 18 cores, at most 15 and 8 ms. A chunk's regions take 7 µs to make. The
-  colony probe ([probe.rs](crates/gg-engine/src/colony/probe.rs)) measures it.
+  colony probe ([probe.rs](crates/gg-sim/src/colony/probe.rs)) measures it.
 
 ## Rendering
 
@@ -2759,7 +2772,7 @@ nothing.
 - **Sand grids draw as a texture, written where cells changed.** Each grid has a texture of a pixel
   a cell, sampled nearest, drawn as one sprite. A frame compares each chunk's cells with those the
   texture shows and writes only the chunks that differ
-  ([sand/drawn.rs](crates/gg-engine/src/sand/drawn.rs)).
+  ([sand/drawn.rs](crates/gg-sim/src/sand/drawn.rs)).
   - It's drawing's alone, like tile light, so a texture follows whatever world a frame draws,
     rewound or restored.
   - gg-renderer's written textures (`Textures::add_written`, `Textures::write`) take the regions.
@@ -2966,7 +2979,7 @@ lockstep peers and replays agree no matter what each draws or chooses.
   - Headless frames, a tick each, draw each tick as it ends.
 - **Viewpoints.** The viewpoint moves every frame, while the world changes only at ticks.
   - The viewpoint is the primary camera between ticks, or a layer's `Context::set_viewpoint`.
-  - Camera rigs are components ([camera_rig.rs](crates/gg-engine/src/camera_rig.rs)).
+  - Camera rigs are components ([camera_rig.rs](crates/gg-sim/src/camera_rig.rs)).
     `CameraFollow` moves its camera at ticks, so it interpolates with its target. `CameraShake`
     steps its trauma at ticks and moves only the drawn view, by noise of the world's time.
     `step_cameras` steps both in a layer's tick. A world holding rigs that no layer steps warns

@@ -36,7 +36,7 @@ use crate::{
 /// What drawing sorts and computes, kept between frames.
 ///
 /// Keeping it means drawing allocates nothing once its buffers have grown, except for a tile
-/// legend too long for its [`Lookup`](crate::tile_map::Lookup) to hold in place. A frame that
+/// legend too long for its lookup (gg-sim's `tile_map::Lookup`) to hold in place. A frame that
 /// changes no entity's row and no z reuses the last frame's ID order.
 #[derive(Default)]
 pub(crate) struct Scratch {
@@ -2348,7 +2348,7 @@ mod tests {
                 );
             }
             assert_eq!(
-                scratch.tile_worlds.len(),
+                scratch.tile_worlds.kept(),
                 draws.len() / 1024,
                 "made where seen"
             );

@@ -57,6 +57,10 @@ mod gg_renderer {
     include!("../../gg-renderer/src/codes.rs");
 }
 
+mod gg_sim {
+    include!("../../gg-sim/src/codes.rs");
+}
+
 mod gg_ui {
     include!("../../gg-ui/src/codes.rs");
 }
@@ -74,6 +78,7 @@ const CRATES: &[(&str, &[(Code, &str)])] = &[
     ("crates/gg-gpu", gg_gpu::ALL),
     ("crates/gg-relay", gg_relay::ALL),
     ("crates/gg-renderer", gg_renderer::ALL),
+    ("crates/gg-sim", gg_sim::ALL),
     ("crates/gg-ui", gg_ui::ALL),
     ("crates/gg-world", gg_world::ALL),
     ("tools/art", gg_art::ALL),

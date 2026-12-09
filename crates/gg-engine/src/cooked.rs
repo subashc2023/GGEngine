@@ -64,12 +64,12 @@ use gg_renderer::{
     Workflow, Wrap,
 };
 
-use crate::animation::{Channel, Clip, Interpolation, Path as Moved, Skin};
 use crate::codes;
 use crate::gltf::{self, Imported, Material, Part, Primitive, Sampling};
 use crate::image::read_ktx2;
 use crate::model;
 use crate::package::{Files, Kind};
+use crate::skeleton::{Channel, Clip, Interpolation, Path as Moved, Skin};
 use crate::{Light, LightKind, Transform};
 
 /// The sentinel for none where the format holds an index.

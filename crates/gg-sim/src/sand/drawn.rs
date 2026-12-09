@@ -1,0 +1,225 @@
+//! Grids' textures: a pixel a cell, written where cells changed since the last frame.
+//!
+//! It's drawing's alone, outside the world: a texture follows whatever world a frame draws,
+//! rewound, restored or another, by comparing its cells with those it last wrote.
+
+use gg_core::math::libm::powf;
+use gg_renderer::{Texture, Textures};
+
+use super::{CHUNK, Sand, SandMaterial};
+use crate::codes;
+use crate::{Entity, EntityId, World};
+
+/// The textures the frames draw grids with, kept from frame to frame.
+///
+/// A frame writes each chunk whose cells differ from what its texture shows. So a settled grid
+/// costs a comparison of its cells, and a frame allocates nothing once its buffers have grown. A
+/// grid gone leaves its texture for the next grid of its size, because a renderer never reuses a
+/// texture's slot.
+#[derive(Default)]
+pub struct SandTextures {
+    shown: Vec<Shown>,
+    /// Textures no grid shows, with their sizes.
+    spare: Vec<(Texture, [u32; 2])>,
+    /// A chunk's pixels, as written.
+    pixels: Vec<u8>,
+    /// Frames prepared, which tell a grid seen this frame.
+    frame: u64,
+}
+
+/// A grid's texture.
+struct Shown {
+    id: EntityId,
+    texture: Texture,
+    size: [u32; 2],
+    /// The cells the texture shows.
+    cells: Vec<u16>,
+    /// RGBA8 by material and shade's top 3 bits: `material * 8 + shade`.
+    palette: Vec<[u8; 4]>,
+    /// A digest of the colors the palette was made of.
+    colors: u64,
+    /// The frame that last saw it.
+    seen: u64,
+}
+
+/// Shades a palette tells apart: a shade's top 3 bits.
+const SHADES: usize = 8;
+
+impl SandTextures {
+    /// Writes into `textures` what changed of each of `world`'s grids since the last frame, making
+    /// a texture for a grid that has none.
+    pub fn prepare(&mut self, world: &World, textures: &mut Textures) {
+        if world.component::<Sand>().is_none() && self.shown.is_empty() {
+            return;
+        }
+        let _zone = gg_core::zone!();
+        self.frame += 1;
+        for (entity, sand) in world.query::<(Entity, &Sand)>() {
+            let Some(id) = world.id(entity) else {
+                continue;
+            };
+            let size = [sand.cells.width, sand.cells.height];
+            if size.contains(&0) {
+                continue;
+            }
+            let at = self.shown.iter().position(|shown| shown.id == id);
+            let at = match at {
+                Some(at) if self.shown[at].size == size => at,
+                found => {
+                    if let Some(at) = found {
+                        let gone = self.shown.swap_remove(at);
+                        self.spare.push((gone.texture, gone.size));
+                    }
+                    match self.show(id, sand, textures) {
+                        Some(at) => at,
+                        None => continue,
+                    }
+                }
+            };
+            let shown = &mut self.shown[at];
+            shown.seen = self.frame;
+            shown.write(sand, textures, &mut self.pixels);
+        }
+        let frame = self.frame;
+        let mut i = 0;
+        while i < self.shown.len() {
+            if self.shown[i].seen == frame {
+                i += 1;
+                continue;
+            }
+            let gone = self.shown.swap_remove(i);
+            self.spare.push((gone.texture, gone.size));
+        }
+    }
+
+    /// The texture grid `id` draws with, and its size in cells.
+    pub fn texture(&self, id: EntityId) -> Option<(Texture, [u32; 2])> {
+        let shown = self.shown.iter().find(|shown| shown.id == id)?;
+        Some((shown.texture, shown.size))
+    }
+
+    /// Shows grid `id` of `sand`, in a spare texture of its size or a new one, and returns where
+    /// it is among those shown. `None` if the renderer has no room.
+    fn show(&mut self, id: EntityId, sand: &Sand, textures: &mut Textures) -> Option<usize> {
+        let size = [sand.cells.width, sand.cells.height];
+        let mut shown = Shown {
+            id,
+            texture: Texture::WHITE,
+            size,
+            cells: sand.cells.cells.clone(),
+            palette: Vec::new(),
+            colors: 0,
+            seen: self.frame,
+        };
+        shown.paint(&sand.materials);
+        let mut pixels = Vec::with_capacity(size[0] as usize * size[1] as usize * 4);
+        for &cell in &shown.cells {
+            pixels.extend_from_slice(&shown.color(cell));
+        }
+        match self.spare.iter().position(|&(_, spare)| spare == size) {
+            Some(spare) => {
+                shown.texture = self.spare.swap_remove(spare).0;
+                textures.write(shown.texture, [0, 0], size, &pixels);
+            }
+            None => {
+                let name = format!("sand {id}");
+                match textures.add_written(&name, size, &pixels) {
+                    Ok(texture) => shown.texture = texture,
+                    Err(error) => {
+                        tracing::warn!(
+                            code = codes::SAND_NO_TEXTURE.as_str(),
+                            entity = %id,
+                            "sand grid {id} draws nothing: {error:#}"
+                        );
+                        return None;
+                    }
+                }
+            }
+        }
+        self.shown.push(shown);
+        Some(self.shown.len() - 1)
+    }
+}
+
+impl Shown {
+    /// Writes each chunk of `sand` whose cells differ from what the texture shows, with `pixels`
+    /// to hold a chunk's.
+    fn write(&mut self, sand: &Sand, textures: &mut Textures, pixels: &mut Vec<u8>) {
+        let repainted = self.paint(&sand.materials);
+        let [width, height] = self.size;
+        let cells = &sand.cells.cells;
+        let (across, down) = (width.div_ceil(CHUNK), height.div_ceil(CHUNK));
+        for cy in 0..down {
+            for cx in 0..across {
+                let (x0, y0) = (cx * CHUNK, cy * CHUNK);
+                let (x1, y1) = ((x0 + CHUNK).min(width), (y0 + CHUNK).min(height));
+                let rows = |y: u32| {
+                    let start = (y * width + x0) as usize;
+                    start..start + (x1 - x0) as usize
+                };
+                let changed = repainted || (y0..y1).any(|y| cells[rows(y)] != self.cells[rows(y)]);
+                if !changed {
+                    continue;
+                }
+                pixels.clear();
+                for y in y0..y1 {
+                    let row = rows(y);
+                    self.cells[row.clone()].copy_from_slice(&cells[row.clone()]);
+                    for &cell in &cells[row] {
+                        pixels.extend_from_slice(&self.color(cell));
+                    }
+                }
+                textures.write(self.texture, [x0, y0], [x1 - x0, y1 - y0], pixels);
+            }
+        }
+    }
+
+    /// Makes the palette of `materials`' colors if they changed. Returns whether they did.
+    fn paint(&mut self, materials: &[SandMaterial]) -> bool {
+        let mut digest = 0x6a09_e667_f3bc_c909u64;
+        for material in materials.iter().take(256) {
+            for word in material.color.to_array().map(f32::to_bits) {
+                digest = super::mix(digest ^ u64::from(word));
+            }
+            digest = super::mix(digest ^ u64::from(material.shade.to_bits()));
+        }
+        if digest == self.colors && !self.palette.is_empty() {
+            return false;
+        }
+        self.colors = digest;
+        self.palette.clear();
+        self.palette.resize(256 * SHADES, [0; 4]);
+        for (index, material) in materials.iter().enumerate().take(256) {
+            for level in 0..SHADES {
+                let darker =
+                    1.0 - material.shade.clamp(0.0, 1.0) * level as f32 / (SHADES - 1) as f32;
+                let color = material.color;
+                let channel = |linear: f32| {
+                    (encoded((linear * darker).clamp(0.0, 1.0)) * 255.0).round() as u8
+                };
+                self.palette[index * SHADES + level] = [
+                    channel(color.x),
+                    channel(color.y),
+                    channel(color.z),
+                    (color.w.clamp(0.0, 1.0) * 255.0).round() as u8,
+                ];
+            }
+        }
+        true
+    }
+
+    /// The RGBA8 that `cell` shows.
+    fn color(&self, cell: u16) -> [u8; 4] {
+        let (material, shade) = (usize::from(cell & 0xff), usize::from(cell >> 13));
+        self.palette[material * SHADES + shade]
+    }
+}
+
+/// A linear channel, 0 to 1, sRGB-encoded.
+fn encoded(linear: f32) -> f32 {
+    if linear <= 0.003_130_8 {
+        linear * 12.92
+    } else {
+        1.055 * powf(linear, 1.0 / 2.4) - 0.055
+    }
+}

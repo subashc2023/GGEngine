@@ -31,13 +31,13 @@ use gg_core::{Error, Result};
 use gg_diag::Code;
 use gg_renderer::Map;
 
-use crate::animation::{Clip, Skin};
 use crate::codes;
 #[cfg(doc)]
 use crate::image;
 use crate::image::Image;
 pub(crate) use crate::models::Part;
 use crate::package::Files;
+use crate::skeleton::{Clip, Skin};
 
 /// What `read` gives: the default scene's parts, the primitives they draw and the images those
 /// primitives sample. The cooker reads it through [`cook`](crate::cook).

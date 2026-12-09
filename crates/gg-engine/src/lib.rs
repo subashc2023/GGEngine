@@ -8,8 +8,9 @@
 //!   to `gg-renderer` on its own thread, a frame behind. The job system splits a query's rows
 //!   across threads.
 //! - Reflection describes component types so tools reach them by name. The Inspector edits them.
-//! - The world, its ECS, reflection and jobs are `gg-world`'s. This crate re-exports them at the
-//!   same paths ([`World`], [`ecs`], [`reflect`]), so games depend on gg-engine alone.
+//! - The world, its ECS, reflection and jobs are `gg-world`'s, and the simulations on it
+//!   `gg-sim`'s. This crate re-exports both at the same paths ([`World`], [`ecs`], [`reflect`],
+//!   [`step_physics`]), so games depend on gg-engine alone.
 //! - Scripts are components that act at ticks.
 //! - Physics, 2D and 3D, runs through rapier, and its state is a world resource.
 //!   [`World::cast_ray`](crate::WorldPhysics::cast_ray) and
@@ -129,7 +130,6 @@
 extern crate self as gg_engine;
 
 mod actions;
-mod animation;
 // The tool API's viewpoints, for tools that show the game's view, like the editor.
 #[doc(hidden)]
 pub mod api;
@@ -142,28 +142,22 @@ mod audio;
 #[allow(unsafe_code)]
 mod awake;
 mod bake;
-mod belts;
 #[cfg(feature = "dev")]
 mod bounds;
 // Setting an environment variable needs unsafe code, allowed only in this module.
 #[allow(unsafe_code)]
 mod bundle;
 mod camera;
-mod camera_rig;
 mod canvas;
 mod cells;
 // Only `dev` has the UI.
 #[cfg(feature = "dev")]
 mod chrome;
-mod chunk_index;
-mod clock;
 /// The codes of gg-engine's errors and log events.
 pub mod codes;
-mod colony;
 #[doc(hidden)]
 pub mod cook;
 mod cooked;
-mod data;
 // Without `dev`'s UI, `none.rs` holds a layer that does nothing.
 #[cfg(feature = "dev")]
 mod debug_overlays;
@@ -186,9 +180,7 @@ mod fatal;
 // The flagship's whole world, for its probe and tests.
 #[cfg(test)]
 mod flagship;
-mod fog_of_war;
 mod font;
-mod footprint;
 mod frame_rate;
 mod front_end;
 #[cfg(feature = "dev")]
@@ -198,14 +190,11 @@ mod gltf;
 pub mod grant;
 pub mod grid;
 mod hang;
-mod hitboxes;
-mod horde;
 #[cfg(feature = "dev")]
 mod hot_reload;
 mod image;
 mod input;
 mod input_device;
-mod player_input;
 mod player_settings;
 // Installing the OS's Ctrl+C handler needs unsafe code, allowed only in this module.
 #[allow(unsafe_code)]
@@ -216,8 +205,6 @@ pub mod inspector;
 #[cfg(not(feature = "dev"))]
 #[path = "inspector/none.rs"]
 pub mod inspector;
-// For tests and the cooker.
-mod happenings;
 mod layer;
 mod loader;
 mod luau;
@@ -226,7 +213,6 @@ mod luau;
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 mod mac_quit;
-mod machines;
 mod main_loop;
 // The process's memory counts come from C functions on Windows and macOS. Calling them is unsafe
 // code, allowed only in this module.
@@ -239,24 +225,18 @@ mod message_box;
 mod minimap;
 mod model;
 mod mods_in_play;
-mod motor_juice;
 mod mouse_look;
 #[cfg(test)]
 mod mutation;
-mod navigation;
 mod net;
-mod networks;
 mod opaque;
 mod package;
 mod pads;
-mod parallax;
-mod particles;
 // subsecond patches the game's code only through unsafe code, allowed only in this module.
 #[cfg(feature = "dev")]
 #[allow(unsafe_code)]
 mod patch;
 mod perf;
-mod physics;
 mod pipeline_cache;
 mod placement;
 mod pointer;
@@ -269,27 +249,17 @@ mod render_thread;
 mod restart;
 mod rewind;
 mod rumble;
-mod sand;
 mod scene_files;
-mod schedule;
 mod script;
 mod shape;
 mod skins;
-mod sleep;
 mod snapshot;
 mod state;
 mod sync_test;
-mod terrain;
 #[cfg(test)]
 mod testing;
 #[cfg(feature = "dev")]
 mod thumbnail;
-mod tile_gen;
-mod tile_joins;
-mod tile_light;
-mod tile_map;
-mod tile_rules;
-mod tile_world;
 // Only `dev` has the UI.
 #[cfg(feature = "dev")]
 mod view_input;
@@ -309,6 +279,8 @@ mod windows_frame;
 mod windows_private;
 // The main thread's wait for the render thread answers its windows' messages meanwhile.
 // Answering them is unsafe, allowed only in this module.
+#[cfg(test)]
+mod sim_tests;
 #[cfg(target_os = "windows")]
 #[allow(unsafe_code)]
 mod windows_wait;
@@ -325,6 +297,13 @@ use gg_world::{
 use gg_world::{cut, cut_had};
 #[doc(inline)]
 pub use gg_world::{ecs, jobs, reflect};
+// gg-sim's modules keep their paths at the root too.
+use gg_sim::{
+    animation, belts, camera_rig, chunk_index, clock, colony, data, fog_of_war, footprint,
+    happenings, hitboxes, horde, look, machines, motor_juice, navigation, networks, parallax,
+    particles, physics, player_input, sand, schedule, sleep, terrain, tile_gen, tile_joins,
+    tile_light, tile_map, tile_rules, tile_world,
+};
 
 /// The codes of the world's errors and log events, which gg-world declares. [`codes`](mod@codes)
 /// holds the rest of the engine's.
@@ -443,13 +422,14 @@ pub use inspector::Inspector;
 use layer::Stack;
 pub use layer::{Commands, Context, Layer, Loading, Monitor, Pick, UiFolder, Window, WindowMode};
 pub use light::{Light, LightKind};
+pub use look::{Look, LookTurns, turn_looks};
 pub use luau::{GameMod, Mods, Scripts};
 pub use machines::{MACHINE_SLOTS, Machine, step_machines};
 use main_loop::run_headless;
 pub use minimap::{MapMarker, Minimap};
 pub use models::{Model, ModelNode, ModelRoot};
 pub use motor_juice::MotorJuice;
-pub use mouse_look::{CursorGrab, Grab, Look, LookTurns, turn_looks};
+pub use mouse_look::{CursorGrab, Grab};
 pub use name::Name;
 pub use navigation::{
     NavAgent, NavMeshVolume, NavMeshVolume2D, Navigation, WorldNavigation, step_navigation,

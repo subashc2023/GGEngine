@@ -9,7 +9,7 @@ use gg_core::math::{Mat4, Quat, Vec3};
 use super::scene::unit;
 use super::{Imported, Reader};
 use crate::Transform;
-use crate::animation::{Channel, Clip, Influences, Interpolation, Path as Moved, Skin, place};
+use crate::skeleton::{Channel, Clip, Influences, Interpolation, Path as Moved, Skin, place};
 
 /// The most steps finding skinned meshes' reach may take, so a small file can't take minutes.
 ///

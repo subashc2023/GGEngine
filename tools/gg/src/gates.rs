@@ -68,6 +68,8 @@ const CHECKS: &[&[&str]] = &[
         "-p",
         "gg-world",
         "-p",
+        "gg-sim",
+        "-p",
         "gg-engine",
         "--all-targets",
         "--",

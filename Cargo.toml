@@ -41,6 +41,7 @@ gg-macros = { path = "crates/gg-macros" }
 gg-msdf = { path = "crates/gg-msdf" }
 gg-relay = { path = "crates/gg-relay" }
 gg-sha256 = { path = "crates/gg-sha256" }
+gg-sim = { path = "crates/gg-sim" }
 gg-ui = { path = "crates/gg-ui" }
 gg-world = { path = "crates/gg-world" }
 gg-art = { path = "tools/art" }
@@ -62,9 +63,9 @@ bytemuck = "1.25.2"
 # macOS. The versions objc2's framework crates build there already.
 block2 = "0.6.2"
 dispatch2 = { version = "0.3.1", default-features = false, features = ["alloc", "objc2"] }
-# Unused: gg-engine, which every build of parry has, names it so that parry's byteorder, beneath
+# Unused: gg-sim, which every build of parry has, names it so that parry's byteorder, beneath
 # rstar, has std, as the cooker's ddsfile asks, in builds without the cooker too. Otherwise those,
-# such as `gg run`'s, build parry, and so gg-engine, apart from the workspace's.
+# such as `gg run`'s, build parry, and so gg-sim and gg-engine, apart from the workspace's.
 byteorder = "1.5.0"
 cc = "1.9.0"
 # The cooker's compression of games' textures, into KTX2 supercompressed with zstd: bc7enc_rdo's
@@ -82,9 +83,9 @@ egui = { version = "0.37.0", features = ["default_fonts"] }
 # its `clipboard`, whose arboard asks for `image-data`: egui copies and pastes through the engine's
 # arboard (gg-engine's viewports.rs).
 egui-winit = { version = "0.37.0", default-features = false, features = ["wayland", "x11"] }
-# Unused: gg-engine names either, smallvec and thiserror so that they have the features egui and the
+# Unused: gg-sim names either, smallvec and thiserror so that they have the features egui and the
 # crates beneath it ask for in builds without egui too. Otherwise those build parry, rapier and mlua
-# apart from development builds.
+# apart from development builds. Every build of gg-engine, which runs mlua, has gg-sim.
 either = { version = "1.19.0", features = ["use_std"] }
 epaint = { version = "0.37.0", features = ["bytemuck"] }
 # The OS's secure random numbers, for a relay's tickets and tokens, the key `gg run --peers 2`
@@ -221,7 +222,7 @@ quote = "1.0.47"
 # Determinism says.
 rapier2d = { package = "rapier2d-f64", version = "=0.36.1", features = ["enhanced-determinism", "serde-serialize"] }
 rapier3d = { package = "rapier3d-f64", version = "=0.36.1", default-features = false, features = ["dim3", "f64", "std", "enhanced-determinism", "serde-serialize"] }
-# Pinned beneath rapier, as ARCHITECTURE.md's Determinism says, gg-engine naming them for that
+# Pinned beneath rapier, as ARCHITECTURE.md's Determinism says, gg-sim naming them for that
 # alone: what its arithmetic goes through. parry's collision detection, in each dimension;
 # nalgebra's vectors and glamx's, which are its glam's, named rapier-glam here, as the engine's glam
 # has the name; simba's scalars, and its four lanes, wide's, on safe_arch's intrinsics. Without

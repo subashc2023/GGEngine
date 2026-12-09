@@ -151,7 +151,8 @@ use crate::assets::Asset;
 use crate::cells::Seen;
 use crate::edits::{Done, Edit};
 use crate::layer::Commands;
-use crate::player_input::{PLAYER_INPUT, SCENE};
+use crate::layer::PLAYER_INPUT;
+use crate::player_input::SCENE;
 #[cfg(doc)]
 use crate::recording::text;
 use crate::recording::text::Text;

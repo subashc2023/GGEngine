@@ -12,6 +12,7 @@ use tracing::{error, info, warn};
 
 #[cfg(feature = "dev")]
 use super::Edited;
+use super::queued::PLAYER_INPUT;
 use super::{Asked, Commands, Context, Layer, Tick};
 #[cfg(feature = "dev")]
 use crate::DevUi;
@@ -25,7 +26,7 @@ use crate::hang::{self, Region};
 #[cfg(feature = "dev")]
 use crate::net::Ticket;
 use crate::net::{Outside, Session, SessionStatus, Turn};
-use crate::player_input::{PLAYER_INPUT, PlayerInput, WorldInputInternal};
+use crate::player_input::{PlayerInput, WorldInputInternal};
 use crate::recording::Recorder;
 use crate::reflect::Value;
 use crate::snapshot::{Run, Snapshot};

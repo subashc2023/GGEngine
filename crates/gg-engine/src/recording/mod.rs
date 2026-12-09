@@ -74,8 +74,8 @@ use crate::codes;
 use crate::ecs::{MAX_DEPTH, WorldHash};
 use crate::edits::Edit;
 use crate::layer::Commands;
+use crate::layer::PLAYER_INPUT;
 use crate::luau::ModText;
-use crate::player_input::PLAYER_INPUT;
 use crate::{App, BUILD, Context, Tick, World, perf};
 use text::Text;
 

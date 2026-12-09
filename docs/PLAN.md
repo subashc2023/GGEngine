@@ -127,6 +127,9 @@ Each phase's milestones, and what each deferred, are in git history.
   (2026-12-08)
 - **Better low settings**: textures as sharp below full resolution as at it, and a shadow quality
   that trades fineness for speed and memory (2026-12-08)
+- **gg-engine split in three**: gg-world (the ECS, reflection, the world's state) and gg-sim (the
+  simulations) under gg-engine, every code declared in a `codes.rs`, games' own included, and
+  `Context` in parts by concern (2026-12-08)
 
 ## Open
 
@@ -144,19 +147,6 @@ game's shipped builds through the rented relay.
 - a torn-off window moved by its tab bar (X11 moves windows asynchronously);
 - swapchains rebuilt as windows resize;
 - on Wayland, whether the frame in flight after a maximize presents at its old size.
-
-**gg-engine's split** into gg-world (the ECS, reflection, the world's state) and gg-sim (physics,
-animation, navigation and the other simulations) is prepared: the world's modules are under
-`crates/gg-engine/src/world/`, and a test fails when one names anything above them. What remains:
-
-- gg-world cut as a crate: a crate path for the derives, `pub` for the 220 or more items named
-  from outside, a `dev` feature, and test helpers behind a feature;
-- player input's world half moved down, which needs a hook at a tick's start;
-- gg-sim cut the same way, with four references up left in its code;
-- `Context` slimmed into parts by concern;
-- gg-engine's codes declared in a `codes.rs`, `About` filled where a diagnostic has a subject, and
-  `From<&'static str> for Code` deleted;
-- gate 5 and deny.toml naming the new crates.
 
 What grows and what is frozen meanwhile is in [ARCHITECTURE.md's Goals](../ARCHITECTURE.md#goals).
 
@@ -414,6 +404,9 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 
 | Deferred | Add when |
 |---|---|
+| gg-sim's drawing halves (`Fogs`, `Emitters`, `TileLights`, `draw_colliders` and about 45 more public items) moved up into gg-engine's `draw` | gg-sim's public surface is trimmed |
+| `About` at the 350 or so error sites with no subject at hand, mostly asset decoders that hold an absolute path without the project's root | An agent needs the asset a decode error is about |
+| `Serialize` for `Code`, and the inner error's `About` kept where `snapshot.rs` rebuilds an error | The next change to either |
 | Deferred edits queued from `par_for_each`, applied in row order | A system spawns from a parallel loop |
 | The time scale in `gg status` | An agent debugs slow motion |
 | Query filters (`With`, `Option`, `Changed`), an `EntityId` term, ordered reductions, generic derives | Each with its first user |

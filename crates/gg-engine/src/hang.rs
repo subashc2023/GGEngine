@@ -34,7 +34,7 @@ use std::{io, thread};
 use tracing::{error, info, warn};
 
 use crate::codes;
-use crate::{api, args, interrupt, reflect};
+use crate::{api, args, interrupt, reflect, tile_gen};
 
 /// How long the thread sleeps between two looks.
 const WAKE: Duration = Duration::from_secs(1);
@@ -312,7 +312,7 @@ thread_local! {
 /// Has the regions of the run this thread starts watched until the result drops.
 ///
 /// Each region has the limit `limit` in seconds, if given. The game starts again as `again` says,
-/// if given.
+/// if given. Maps that generators make on this thread are content ([`tile_gen::mark_making`]).
 pub(crate) fn watch(limit: Option<u32>, again: Option<Again>) -> Watching {
     let shared = Arc::new(Shared {
         state: Mutex::default(),
@@ -320,6 +320,10 @@ pub(crate) fn watch(limit: Option<u32>, again: Option<Again>) -> Watching {
         again,
     });
     WATCH.set(Some(Arc::clone(&shared)));
+    tile_gen::mark_making(|make| {
+        let _region = region(Region::Content);
+        make();
+    });
     Watching(shared)
 }
 

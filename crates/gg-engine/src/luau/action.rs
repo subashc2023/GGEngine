@@ -211,7 +211,16 @@ mod tests {
     use super::*;
     use crate::World;
     use crate::grant::Grant;
-    use crate::player_input::tests::action as act;
+    use crate::player_input::PlayerInput;
+
+    /// Player `player`'s `action`, at `value`.
+    fn act(player: u8, action: &str, value: Vec2) -> PlayerInput {
+        PlayerInput::Action {
+            player,
+            action: action.to_owned(),
+            value,
+        }
+    }
 
     /// A script reads each player's actions by name, player 0's if it names none, and the tick's
     /// presses and releases.

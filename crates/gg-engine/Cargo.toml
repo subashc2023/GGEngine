@@ -18,14 +18,13 @@ gg-diag.workspace = true
 gg-msdf.workspace = true
 gg-relay.workspace = true
 gg-renderer.workspace = true
+gg-sim.workspace = true
 gg-ui.workspace = true
 gg-world.workspace = true
 harfrust.workspace = true
 kira.workspace = true
 mlua.workspace = true
 png.workspace = true
-rapier2d.workspace = true
-rapier3d.workspace = true
 rfd = { workspace = true, optional = true }
 ron.workspace = true
 scoped-tls.workspace = true
@@ -39,22 +38,9 @@ tracing.workspace = true
 winit.workspace = true
 zstd.workspace = true
 zune-jpeg.workspace = true
-# Unused: named so that the root Cargo.toml's pins of the crates beneath mlua and rapier hold.
-# byteorder, either, smallvec, thiserror and zerocopy are for their features: see the root
-# Cargo.toml.
-byteorder.workspace = true
-either.workspace = true
-glamx.workspace = true
+# Unused: named so that the root Cargo.toml's pin of the bindings beneath mlua holds. zerocopy is
+# for its features: see the root Cargo.toml. gg-sim names those beneath rapier.
 mlua-sys.workspace = true
-nalgebra.workspace = true
-parry2d-f64.workspace = true
-parry3d-f64.workspace = true
-rapier-glam.workspace = true
-safe_arch.workspace = true
-simba.workspace = true
-smallvec.workspace = true
-thiserror.workspace = true
-wide.workspace = true
 zerocopy = { workspace = true, optional = true }
 
 # Refuses C++ flags that would let Luau's scripts give other bits on one platform than on another,
@@ -68,6 +54,7 @@ luau0-src.workspace = true
 # Hot reload's tests wait for the warnings its thread logs. The tests share the world's helpers,
 # which `testing` exposes.
 [dev-dependencies]
+gg-sim = { workspace = true, features = ["testing"] }
 gg-world = { workspace = true, features = ["testing"] }
 tracing-subscriber.workspace = true
 
@@ -91,6 +78,8 @@ dev = [
     "dep:subsecond",
     "dep:zerocopy",
     "gg-renderer/egui",
+    "gg-sim/dev",
+    "gg-sim/testing",
     "gg-world/dev",
     "gg-world/testing",
     "zstd/default",

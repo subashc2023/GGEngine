@@ -8,6 +8,7 @@ mod display;
 mod folders;
 mod frame;
 mod named;
+mod queued;
 mod ray;
 #[cfg(feature = "dev")]
 mod reload;
@@ -23,6 +24,7 @@ mod world;
 #[cfg(all(test, feature = "dev"))]
 pub(crate) use adds::model_types;
 pub use folders::UiFolder;
+pub(crate) use queued::PLAYER_INPUT;
 #[cfg(feature = "dev")]
 pub(crate) use stack::Offered;
 #[cfg(feature = "dev")]
@@ -527,7 +529,7 @@ pub(crate) struct PlayerPart {
     /// What the player's gamepad is to do. It doesn't reach the world either.
     pub(crate) rumbles: crate::rumble::Rumbles,
     pub(crate) pointers: crate::pointer::Pointers,
-    /// What players did since the last tick, for the next (the crate's `player_input` module).
+    /// What players did since the last tick, for the next (queued.rs).
     ///
     /// The layer stack carries it like a layer's queue.
     pub(crate) queued: Vec<crate::player_input::PlayerInput>,

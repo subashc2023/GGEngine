@@ -779,10 +779,10 @@ mod tests {
     use gg_renderer::Sprite;
 
     use super::*;
-    use crate::animation::Skin;
     use crate::gltf::Part;
     use crate::model::Nodes;
     use crate::render_thread::Extracted;
+    use crate::skeleton::Skin;
     use crate::{
         BoxCollider2D, BoxCollider3D, CapsuleCollider3D, Context, Name, Shape, WorldPhysics,
         step_physics,

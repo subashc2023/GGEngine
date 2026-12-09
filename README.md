@@ -91,8 +91,9 @@ skills, once you trust the project in it. Elsewhere, register the same command, 
 ```text
 crates/   gg-core (math, logging, profiling), gg-diag (diagnostics' codes),
           gg-gpu (Vulkan, render graph), gg-renderer (passes, materials),
-          gg-world (the ECS, reflection, the world's state), gg-ui (the language of games' UIs),
-          gg-engine (what games use), gg-macros (derives),
+          gg-world (the ECS, reflection, the world's state), gg-sim (physics, animation and the
+          other simulations), gg-ui (the language of games' UIs), gg-engine (what games use),
+          gg-macros (derives),
           gg-msdf (glyphs' distance fields), gg-api (the tool API's protocol),
           gg-sha256 (SHA-256 and HMAC), gg-relay (the relay sessions meet through)
 apps/     sandbox, editor, player, relay
@@ -102,7 +103,7 @@ tools/    gg (`cargo gg`), cook (the asset cooker), art (`gg art`'s Blenders), b
 docs/     PLAN.md (roadmap), DEFECTS.md (known defects), LUAU.md (the scripting API)
 ```
 
-Dependencies point down: apps → gg-engine → gg-world → gg-renderer → gg-gpu → gg-core.
+Dependencies point down: apps → gg-engine → gg-sim → gg-world → gg-renderer → gg-gpu → gg-core.
 [deny.toml](deny.toml) enforces the layering.
 
 ## Docs
