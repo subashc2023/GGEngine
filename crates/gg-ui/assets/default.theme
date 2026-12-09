@@ -1,4 +1,4 @@
-// The engine's default look: white type on true black, space, sharp edges, an accent for the focus.
+// The engine's default look: white type on true black, space, sharp edges, and the focus in white.
 // A game's theme gives only the tokens it changes.
 //
 // Alphas blend in linear light: black at 0.92 dims like 0.69 in CSS, and white at 0.06 shows like
@@ -11,8 +11,9 @@ color.text.dim:    #ffffff@0.5
 color.text.faint:  #ffffff@0.2
 color.danger:      #ff5a4d
 
-// The accent says where the focus is, and little else. `on_accent` is text on a fill of it.
-color.accent:      #f2b23a
+// The accent says where the focus is, and little else. `on_accent` is text on a fill of it. White
+// here, like the type; a game's theme may give it a color.
+color.accent:      #ffffff
 color.on_accent:   #000000
 
 // The highlight behind a focused row, from its left end to its right, and what's drawn on it.

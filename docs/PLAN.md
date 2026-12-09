@@ -134,9 +134,10 @@ Each phase's milestones, and what each deferred, are in git history.
   (2026-12-08)
 - **Better low settings**: textures as sharp below full resolution as at it, and a shadow quality
   that trades fineness for speed and memory (2026-12-08)
-- **HDR set by pictures**: a first run on an HDR display sets HDR, the peak, the paper white and
-  brightness a step at a time, each by a picture drawn through what it changes; UI files draw in
-  nits (`light`); a Mac's peak follows the screen's brightness (2026-12-09)
+- **HDR set by pictures**: a first run on an HDR display, and Settings' Calibrate display, set HDR,
+  the peak, the paper white and brightness a step at a time, each by a picture drawn through what
+  it changes; UI files draw in nits (`light`); a Mac's peak follows the screen's brightness
+  (2026-12-09)
 - **gg-engine split in three**: gg-world (the ECS, reflection, the world's state) and gg-sim (the
   simulations) under gg-engine, every code declared in a `codes.rs`, games' own included, and
   `Context` in parts by concern (2026-12-08)

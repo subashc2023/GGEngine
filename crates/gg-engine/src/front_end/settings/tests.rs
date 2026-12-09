@@ -444,8 +444,9 @@ fn the_mouse_drags_a_slider() {
     );
 }
 
-/// Q and E, the shoulders and a click each turn the tab, going round. A tab comes back to the row
-/// it was left on, and so does the page.
+/// Q and E, the shoulders and a click each turn the tab, going round. A key or a button takes the
+/// focus to the row the tab was left on, and a click leaves it under the pointer. The page comes
+/// back to the row it was left on.
 #[test]
 fn tabs_turn_by_every_device() {
     let mut bench = Bench::at_settings("settings-tabs");
@@ -473,9 +474,15 @@ fn tabs_turn_by_every_device() {
     assert_eq!(bench.tab(), "display");
     bench.click("tab:audio");
     assert_eq!(bench.tab(), "audio");
-    assert_eq!(bench.focused().as_deref(), Some("row:main_volume"));
+    bench.frames(3);
+    assert_eq!(bench.focused().as_deref(), Some("tab:audio"));
+    assert!(
+        bench.shows(Setting::MainVolume.help()),
+        "the panel is about the tab's first row"
+    );
     bench.click("next");
     assert_eq!(bench.tab(), "controls");
+    assert_eq!(bench.focused().as_deref(), Some("next"));
     bench.click("tab:audio");
     bench.focus_down_to("row:music_volume");
     bench.press(Key::Escape);
@@ -484,6 +491,44 @@ fn tabs_turn_by_every_device() {
     bench.frames(2);
     assert_eq!(bench.tab(), "audio");
     assert_eq!(bench.focused().as_deref(), Some("row:music_volume"));
+}
+
+/// On a display that takes HDR, Calibrate display opens the steps a first run sets the picture by.
+/// Back from their first step comes back, and Continue on their last keeps what they set.
+#[test]
+fn calibrate_display_sets_the_picture_again() {
+    let mut bench = Bench::at_settings("settings-calibrate");
+    bench.cx.set_hdr_supported(true);
+    bench.focus_down_to("row:calibrate");
+    bench.frames(1);
+    assert!(bench.shows("Adjusts HDR and brightness one step at a time."));
+    let open = |bench: &mut Bench| {
+        bench.press(Key::Enter);
+        bench.frames(1);
+        assert_eq!(bench.page(), Some(Page::Calibrate));
+        assert_eq!(bench.focused().as_deref(), Some("row"));
+    };
+    open(&mut bench);
+    assert!(bench.shows("Back"), "its first step has one");
+    bench.press(Key::Escape);
+    bench.frames(1);
+    assert_eq!(bench.page(), Some(Page::Settings));
+    assert_eq!(bench.focused().as_deref(), Some("row:calibrate"));
+    // With HDR left off, brightness is the next step and the last.
+    open(&mut bench);
+    for _ in 0..2 {
+        bench.focus_down_to("continue");
+        bench.press(Key::Enter);
+        bench.frames(1);
+        if bench.page() == Some(Page::Calibrate) {
+            assert!(bench.shows("Brightness"));
+            bench.press(Key::ArrowLeft);
+        }
+    }
+    assert_eq!(bench.page(), Some(Page::Settings));
+    assert_eq!(bench.settings().brightness, 0.95);
+    let kept = std::fs::read_to_string(bench.kept("settings.ron")).expect("kept");
+    assert!(kept.contains("brightness: 0.95"), "{kept}");
 }
 
 /// A changed window asks to be kept, once the player stops stepping it, and goes back by itself

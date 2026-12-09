@@ -1991,8 +1991,8 @@ The player's settings work in every game without its code
   ([tune.rs](crates/gg-engine/src/front_end/tune.rs)). A reset of the graphics goes back to that
   preset.
 - Each setting of the picture is judged by a picture drawn through what the setting changes
-  ([gg.ui](crates/gg-ui/assets/gg.ui)). Settings shows it beside the row, and a first run on an HDR
-  display goes through them a step at a time
+  ([gg.ui](crates/gg-ui/assets/gg.ui)). Settings shows it beside the row. A first run on an HDR
+  display goes through them a step at a time, and so does Settings' Calibrate display
   ([calibrate.rs](crates/gg-engine/src/front_end/calibrate.rs)).
 
   | Setting | Its picture | Why it's exact |

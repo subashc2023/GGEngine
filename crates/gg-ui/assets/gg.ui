@@ -201,7 +201,7 @@ style tab {
     disabled { text.color: $color.text.faint }
 }
 
-// What slides between tabs, under the chosen one. White, because the accent is the focus's.
+// What slides to the chosen tab. The text's color, so that a theme's accent stays the focus's.
 style tab.underline {
     fill: $color.selected
     transition.place: $motion.slide

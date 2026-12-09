@@ -1,16 +1,19 @@
 //! What a first run on an HDR display sets its picture by, before the rest of what it asks
 //! ([`first`](super::first)): HDR, then the peak, the paper white and brightness, a step each.
+//! Settings opens it too, as Calibrate display.
 //!
 //! - Each step shows the picture its setting is judged by, which its file draws through what the
 //!   setting changes.
-//! - Continue takes a step as it is. Back goes to the step before.
+//! - Continue takes a step as it is. Back goes to the step before, and from Settings' first step
+//!   back to Settings.
 //! - HDR left off skips the peak and the paper white, which change nothing then. So does a display
 //!   whose peak the OS says ([`Context::display_peak`](crate::Context::display_peak)), for the
 //!   peak.
-//! - Nothing is kept until the first run's own Continue, like the rest of what it asks.
+//! - A first run keeps nothing until its own Continue, like the rest of what it asks. From
+//!   Settings, the steps are kept as the page closes.
 
 use super::rows::{Lights, Screens, Setting};
-use super::screen::{Go, Here, Screen};
+use super::screen::{Go, Here, Page, Screen};
 use super::settings::keeps;
 use crate::PlayerSettings;
 use crate::game_ui::{UiEvent, UiValue};
@@ -27,6 +30,8 @@ const STEPS: [Setting; 4] = [
 pub(super) struct Calibrate {
     /// The step that shows, among [`STEPS`].
     step: usize,
+    /// Whether a first run opened it, not Settings.
+    first: bool,
     screens: Screens,
     /// The settings and the pictures' lights that the step was last written by.
     written: Option<(PlayerSettings, Lights)>,
@@ -61,6 +66,14 @@ impl Calibrate {
         self.write(here);
     }
 
+    /// Closes the page. From Settings it keeps what the steps set.
+    fn close(&self, here: &mut Here<'_>) -> Go {
+        if !self.first {
+            here.cx.keep_settings();
+        }
+        Go::Back
+    }
+
     /// Shows step `step`, with the focus on its row.
     fn go(&mut self, here: &mut Here<'_>, step: usize) {
         self.step = step;
@@ -92,7 +105,7 @@ impl Calibrate {
         here.set("text", &*self.value);
         here.set("fraction", setting.fraction(&settings));
         here.set("on", setting.on(&settings));
-        let back = self.next(here, self.step, false).is_some();
+        let back = !self.first || self.next(here, self.step, false).is_some();
         here.set("back", if back { "Back" } else { "" });
         let lights = Lights::read(here.cx);
         lights.set(here);
@@ -131,6 +144,7 @@ impl Screen for Calibrate {
     }
 
     fn open(&mut self, here: &mut Here<'_>) {
+        self.first = here.shared.opener == Some(Page::First);
         self.step = 0;
         self.look(here);
         here.focus("row");
@@ -141,16 +155,18 @@ impl Screen for Calibrate {
             UiEvent::Pressed(name) if &**name == "continue" => {
                 match self.next(here, self.step, true) {
                     Some(step) => self.go(here, step),
-                    None => return Go::Back,
+                    None => return self.close(here),
                 }
                 Go::Stay
             }
-            UiEvent::Back => {
-                if let Some(step) = self.next(here, self.step, false) {
+            UiEvent::Back => match self.next(here, self.step, false) {
+                Some(step) => {
                     self.go(here, step);
+                    Go::Stay
                 }
-                Go::Stay
-            }
+                None if self.first => Go::Stay,
+                None => self.close(here),
+            },
             UiEvent::Stepped { name, by, repeat } => self.change(here, name, |setting, to, on| {
                 setting.step(*by, !repeat, to, on).0
             }),
@@ -165,13 +181,12 @@ impl Screen for Calibrate {
     }
 
     fn update(&mut self, here: &mut Here<'_>, _dt: f32) -> Go {
-        let cx = &*here.cx;
         // The window may have gone to a display that takes no HDR, which has only brightness to
-        // set. The first run's page shows that itself.
-        if !cx.hdr_supported() {
-            return Go::Back;
+        // set. The first run's page shows that itself, and so does Settings.
+        if !here.cx.hdr_supported() {
+            return self.close(here);
         }
-        if cx.display_peak().is_some() != self.screens.peak.is_some() {
+        if here.cx.display_peak().is_some() != self.screens.peak.is_some() {
             self.look(here);
             if !self
                 .setting()

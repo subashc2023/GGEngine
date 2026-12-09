@@ -8,7 +8,7 @@ data {
     // The step's row, as a `SettingRow` takes it.
     label: "HDR"; shape: "toggle"; text: "Off"; fraction: 0; on: false
     peak: 1000; light_a: 345; light_b: 588; light_c: 1000   // the pictures' lights, in nits
-    back: ""                            // what Back does, on every step but the first
+    back: ""                            // what Back does, on every step a first run has one before
 }
 focus: row
 wasd: true

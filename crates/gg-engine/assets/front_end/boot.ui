@@ -14,14 +14,16 @@ style boot.push {
     leave { opacity: 0; motion: ease 0.4 }
 }
 
-// Drawn from its left, dark, by a band of light. At the accent it lights up, and a glint crosses
-// it.
+// The mark's light, which comes up from black in one smooth rise, halfway at the accent.
+style boot.rise {
+    enter { opacity: 0; motion: ease 1.8 }
+}
+
+// Drawn from its left by a band of light as its light comes up. At the accent a glint crosses it.
 style boot.mark {
     width: 420
-    tint: #6e6e6e
+    tint: #e6e6e6
     shine: 1.25 0.14 #ffffff
-    transition.tint: ease 0.2 arrive
-    lit   { tint: #e6e6e6 }
     enter { reveal: 0; shine: -0.42 0.14 #ffffff; motion: ease 1 linear }
     pulse change { sweep: 0.7; shine: 0 0.16 #ffffff; motion: ease 0.7 }
 }
@@ -61,7 +63,9 @@ if shows == "mark" {
         stack { style: boot.glow; watch: {lit} }
         stack { style: boot.glow.near; watch: {lit} }
         column { gap: 56; align: center start
-            image { style: boot.mark; source: "gg:mark"; mask: true; watch: {lit}; flag lit: {lit} }
+            stack { style: boot.rise
+                image { style: boot.mark; source: "gg:mark"; mask: true; watch: {lit} }
+            }
             text "GGENGINE" { style: boot.name; show: {lit}; keep_room: true }
         }
     }

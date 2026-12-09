@@ -138,7 +138,7 @@ const LOOKS: [Look; 2] = [
         title: 112.0,
         head: 48.0,
         danger: "#ff5a4d",
-        accent: "#f2b23a",
+        accent: "#ffffff",
         move_sound: "gg:move",
     },
     Look {

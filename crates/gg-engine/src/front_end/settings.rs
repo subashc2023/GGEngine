@@ -1,8 +1,9 @@
 //! The settings: every one applied as it changes, and kept.
 //!
-//! Its rows are [`rows`](super::rows)' and the game's own, and one that opens the player's bindings
-//! ([`bindings`]). The page's file draws a list of them, and this writes it whole as anything in
-//! it changes.
+//! Its rows are [`rows`](super::rows)' and the game's own, one that opens the player's bindings
+//! ([`bindings`]), and on an HDR display one that walks through its picture again
+//! ([`calibrate`](super::calibrate)). The page's file draws a list of them, and this writes it
+//! whole as anything in it changes.
 //!
 //! - What changes the window waits until the player stops stepping, so that going from one size to
 //!   another doesn't show those between.
@@ -51,6 +52,8 @@ enum Row {
     Own(usize),
     /// The one that opens the player's bindings.
     Bindings,
+    /// The one that sets the picture a step at a time, as a first run does.
+    Calibrate,
     /// The one that resets the tab.
     Reset,
 }
@@ -65,6 +68,9 @@ impl Row {
         if key == BINDINGS {
             return Some(Self::Bindings);
         }
+        if key == CALIBRATE {
+            return Some(Self::Calibrate);
+        }
         if let Some(own) = key.strip_prefix("own") {
             return Some(Self::Own(own.parse().ok()?));
         }
@@ -78,6 +84,10 @@ const RESET: &str = "reset-";
 /// The key of [`Row::Bindings`], and what it's called.
 const BINDINGS: &str = "bindings";
 const BINDINGS_LABEL: &str = "Key bindings";
+
+/// The key of [`Row::Calibrate`], and what it's called.
+const CALIBRATE: &str = "calibrate";
+const CALIBRATE_LABEL: &str = "Calibrate display";
 
 /// What the question that shows is about.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -143,7 +153,7 @@ impl Screen for Settings {
         self.leave(here);
         (self.stepped, self.moved, self.asked) = (None, None, None);
         self.look(here.cx);
-        self.show(here, self.tab);
+        self.show(here, self.tab, true);
     }
 
     fn on(&mut self, here: &mut Here<'_>, event: &UiEvent) -> Go {
@@ -267,9 +277,9 @@ impl Settings {
         }
     }
 
-    /// Shows `tab`, with the focus on the control it was left on, else on the first row that can be
-    /// changed.
-    fn show(&mut self, here: &mut Here<'_>, tab: Tab) {
+    /// Shows `tab`. With `focus`, the focus goes to the control the tab was left on, else to its
+    /// first row that can be changed. The panel is about that row either way.
+    fn show(&mut self, here: &mut Here<'_>, tab: Tab, focus: bool) {
         self.tab = tab;
         let to = self.left[tab as usize].clone().unwrap_or_else(|| {
             let mut settings = tab.settings();
@@ -283,7 +293,9 @@ impl Settings {
         self.focused = here.ui.focused(here.cx);
         self.row = Row::named(&to);
         self.write(here);
-        here.focus(&to);
+        if focus {
+            here.focus(&to);
+        }
     }
 
     /// Leaves the tab that shows, noting where the focus was.
@@ -308,7 +320,10 @@ impl Settings {
         }
         if tab != self.tab {
             self.leave(here);
-            self.show(here, tab);
+            // A click leaves the focus on the tab, or the arrow, under the pointer. Moving it
+            // would show the highlight away from the pointer until the pointer next moves.
+            let pointed = here.cx.player.devices.pointing();
+            self.show(here, tab, !pointed);
         }
         Go::Stay
     }
@@ -331,6 +346,7 @@ impl Settings {
                 Go::Ask(resets(reset_note(self.tab, self.binds)))
             }
             Some(Row::Bindings) => Go::To(Page::Bindings),
+            Some(Row::Calibrate) => Go::To(Page::Calibrate),
             _ => Go::Stay,
         }
     }
@@ -361,7 +377,7 @@ impl Settings {
                 let slides = own.shape() == Shape::Slider;
                 (own.step(by, fresh, &mut settings), None, slides)
             }
-            Row::Bindings | Row::Reset => return Go::Stay,
+            Row::Bindings | Row::Calibrate | Row::Reset => return Go::Stay,
         };
         if let Some(asks) = asks {
             // Back at what the window is, there's nothing to ask of it.
@@ -394,7 +410,7 @@ impl Settings {
         let steps = match row {
             Row::Setting(setting) => setting.steps(),
             Row::Own(at) => Self::own(here, at).map_or(0.0, |own| own.steps()),
-            Row::Bindings | Row::Reset => 0.0,
+            Row::Bindings | Row::Calibrate | Row::Reset => 0.0,
         };
         let held = (self.repeats as f32 / QUICKENS).min(1.0);
         let most = (steps / STEPS).max(1.0);
@@ -409,7 +425,7 @@ impl Settings {
             Row::Own(at) => {
                 Self::own(here, at).is_some_and(|own| own.slide(fraction, &mut settings))
             }
-            Row::Bindings | Row::Reset => false,
+            Row::Bindings | Row::Calibrate | Row::Reset => false,
         };
         if changed {
             self.change(here, settings);
@@ -443,7 +459,7 @@ impl Settings {
         let changed = match self.row {
             Some(Row::Setting(setting)) => setting.reset(&mut settings),
             Some(Row::Own(at)) => Self::own(here, at).is_some_and(|own| own.reset(&mut settings)),
-            Some(Row::Bindings | Row::Reset) | None => false,
+            Some(Row::Bindings | Row::Calibrate | Row::Reset) | None => false,
         };
         if let (true, Some(row)) = (changed, self.row) {
             self.change(here, settings);
@@ -494,6 +510,13 @@ impl Settings {
                     .set("fraction", setting.fraction(&settings))
                     .set("on", setting.on(&settings))
                     .set("enabled", setting.locked(&screens).is_none());
+            }
+            // After the settings it walks through.
+            if group.contains(&Setting::Hdr) && screens.hdr {
+                rows.item(CALIBRATE)
+                    .set("label", CALIBRATE_LABEL)
+                    .set("shape", "button")
+                    .set("text", "");
             }
         }
         if tab == Tab::Game {
@@ -559,6 +582,11 @@ impl Settings {
             Some(Row::Bindings) => {
                 says.title = BINDINGS_LABEL.into();
                 says.help = "Changes the keys and buttons for each action.".into();
+                says.confirm = "Select";
+            }
+            Some(Row::Calibrate) => {
+                says.title = CALIBRATE_LABEL.into();
+                says.help = "Adjusts HDR and brightness one step at a time.".into();
                 says.confirm = "Select";
             }
             Some(Row::Reset) => {

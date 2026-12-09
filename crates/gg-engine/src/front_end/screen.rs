@@ -247,9 +247,10 @@ pub(super) struct Shared {
     /// in a run without a start scene whose game names none.
     pub(super) home: Option<Arc<str>>,
     pub(super) start: Option<Arc<str>>,
-    /// What [`Page::Ask`] asks, and the page that has it ask.
+    /// What [`Page::Ask`] asks.
     pub(super) question: Question,
-    pub(super) asker: Option<Page>,
+    /// The page that opened the last one to open, as it opened. `None` under a stage's first.
+    pub(super) opener: Option<Page>,
     pub(super) cues: Cues,
     flow: Flow,
     /// The scene the run started in.
@@ -458,7 +459,7 @@ impl Shell {
             home: scene(&game.backdrop),
             start: scene(&game.start),
             question: Question::default(),
-            asker: None,
+            opener: None,
             cues: Cues::add(cx),
             flow: Flow::default(),
             lost_pad: false,
@@ -801,7 +802,6 @@ impl Shell {
             }
             Go::Ask(question) => {
                 self.shared.question = question;
-                self.shared.asker = self.stack.last().copied();
                 self.push(cx, Page::Ask);
             }
             Go::Answer(answer) => {
@@ -857,6 +857,7 @@ impl Shell {
 
     fn push(&mut self, cx: &mut Context, page: Page) {
         self.show_top(cx, false);
+        self.shared.opener = self.stack.last().copied();
         self.stack.push(page);
         self.show_top(cx, true);
         (self.alone, self.resting) = (0.0, false);
