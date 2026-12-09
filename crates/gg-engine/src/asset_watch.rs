@@ -52,9 +52,7 @@ pub(crate) struct AssetWatch {
     answered: u64,
 }
 
-/// What a look sends: the looks asked before its scan began, and the database if it changed.
-///
-/// The look answers those looks.
+/// What the thread sends: the looks answered so far, and the database if it changed.
 struct Looked {
     asked: u64,
     catalog: Option<Catalog>,
@@ -162,8 +160,10 @@ struct Watched {
 /// The thread's body: scans `watched`'s root every [`LOOK`] or when woken.
 ///
 /// It runs until the main thread's side drops. It takes findings once they hold ([`settled`]). It
-/// sends `back` the database when the database changes, or when looks were `asked` for since the
-/// last send. It sends before reading prints ([`printed`]).
+/// sends `back` the database when the database changes, before reading prints ([`printed`]).
+///
+/// It answers the looks `asked` for only after reading prints. A rename pairs by the print read
+/// before it, so an asset renamed once its look is answered keeps its ID.
 fn watch(watched: &mut Watched, asked: &AtomicU64, woken: &Receiver<()>, back: &Sender<Looked>) {
     // The last scan, and how many in a row found a change.
     let mut last: Option<Scan> = None;
@@ -192,18 +192,27 @@ fn watch(watched: &mut Watched, asked: &AtomicU64, woken: &Receiver<()>, back: &
             continue;
         }
         settling = 0;
-        let catalog = settled(watched, &found);
-        if catalog.is_some() || asking > answered {
-            answered = asking;
+        // The database goes first, so reading prints doesn't delay it. It answers no look.
+        if let Some(catalog) = settled(watched, &found) {
             let looked = Looked {
-                asked: asking,
-                catalog,
+                asked: answered,
+                catalog: Some(catalog),
             };
             if back.send(looked).is_err() {
                 return;
             }
         }
         printed(watched, &found);
+        if asking > answered {
+            answered = asking;
+            let looked = Looked {
+                asked: asking,
+                catalog: None,
+            };
+            if back.send(looked).is_err() {
+                return;
+            }
+        }
         last = Some(found);
     }
 }
