@@ -207,6 +207,9 @@ impl GameUi {
     ///   layer passes on like any event. The OS's key repeats move and press nothing.
     /// - While a text field has the focus, the keys that type or edit do only that. The text of the
     ///   key that opened a field isn't typed in it.
+    /// - Escape, a pad's East or a click on no control takes the focus from a text field. The UI
+    ///   then has none, so the next Escape reaches the layers below, until a move or a click gives
+    ///   it one again.
     /// - A hidden UI ([`show`](Self::show)), or one told to take no input
     ///   ([`set_input`](Self::set_input)), hears nothing.
     ///

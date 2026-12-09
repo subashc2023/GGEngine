@@ -214,7 +214,7 @@ mod tests {
         bench.press(Key::Enter);
         bench.seconds(1.0);
         assert_eq!(bench.cx.world().scene(), Some("scenes/caves.ron"));
-        let says = "You haven't reached it yet.";
+        let says = "Locked";
         assert!(!bench.says(says) && bench.says("Play"));
         bench.press(Key::ArrowDown);
         bench.seconds(2.0);
@@ -283,7 +283,7 @@ mod tests {
 
         let mut bench = bench.next_run(menus());
         assert_eq!(bench.page(), Some(Page::Ask));
-        let says = "Your progress: an older copy is used.";
+        let says = "Your progress: loaded a backup";
         let texts = bench.texts().join(" ");
         assert!(texts.contains(says), "{texts}");
         assert_eq!(bench.cx.continues(), Some("scenes/caves.ron"));

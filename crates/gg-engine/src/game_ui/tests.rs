@@ -566,6 +566,14 @@ fn a_field_takes_the_keys_while_it_has_the_focus() {
     assert_eq!(taken, ControlFlow::Break(()));
     let goes_on = game.stack.event(&mut game.cx, &pad(PadButton::West, true));
     assert_eq!(goes_on, ControlFlow::Continue(()));
+    // Escape takes the focus from it, so the next Escape reaches the layers below, as a pause
+    // menu needs.
+    let escape = game.stack.event(&mut game.cx, &down(Key::Escape));
+    assert_eq!(escape, ControlFlow::Break(()));
+    game.frames(1);
+    assert_eq!(ui.focused(&mut game.cx), None);
+    let escape = game.stack.event(&mut game.cx, &down(Key::Escape));
+    assert_eq!(escape, ControlFlow::Continue(()));
 }
 
 /// The key that opens a chat isn't typed in it: its text comes after the layer gave the field the

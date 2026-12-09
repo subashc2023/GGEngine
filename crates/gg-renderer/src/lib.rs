@@ -141,7 +141,7 @@ pub use reflections::Reflections;
 pub use shader::{Compiled, Shader, ShaderSource, Shaders, compile_shader, files_slangc_named};
 pub use shadow::ShadowQuality;
 pub use sky::SkyImage;
-pub use sprite::{Sprite, SpriteSheet};
+pub use sprite::{CutBefore, Sprite, SpriteSheet};
 pub use taa::Antialiasing;
 pub use text::Glyph;
 pub use texture::{Map, Mipmaps, Texels, Texture, Textures};
@@ -612,6 +612,31 @@ impl Renderer {
     pub fn check_display(&mut self) {
         if let Output::Window(swapchain) = &mut self.output {
             swapchain.check_display();
+        }
+    }
+
+    /// Reads what the main window's display shows now, where the OS says and it changes as the
+    /// player sets the screen ([`display_peak`](Self::display_peak)). It asks all of
+    /// [`check_display`](Self::check_display) once the display begins or stops showing HDR.
+    ///
+    /// Call it every frame, on macOS on the main thread. It allocates nothing. Headless, and where
+    /// the OS says nothing, it does nothing.
+    pub fn watch_display(&mut self) {
+        if let Output::Window(swapchain) = &mut self.output {
+            swapchain.watch_display();
+        }
+    }
+
+    /// The brightest light the main window's display shows now, in nits as [`Hdr`] counts them,
+    /// as of the last [`watch_display`](Self::watch_display). `None` where the OS doesn't say, and
+    /// headless.
+    ///
+    /// Only macOS says. HDR frames there roll off to it, whatever [`Hdr::peak`] is. It changes
+    /// with the screen's brightness.
+    pub fn display_peak(&self) -> Option<f32> {
+        match &self.output {
+            Output::Window(swapchain) => Some(swapchain.headroom()? * ColorSpace::SCRGB_ONE),
+            Output::Offscreen(..) => None,
         }
     }
 

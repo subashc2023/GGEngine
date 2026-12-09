@@ -1048,6 +1048,7 @@ fn mix(a: &Look, b: &Look, share: f32) -> Look {
     look.offset = pair(a.offset, b.offset);
     look.shine = pair(a.shine, b.shine);
     look.reveal = number(a.reveal, b.reveal);
+    look.light = number(a.light, b.light);
     look.text_size = number(a.text_size, b.text_size);
     look.text.tracking = number(a.text.tracking, b.text.tracking);
     look.text.outline = number(a.text.outline, b.text.outline);

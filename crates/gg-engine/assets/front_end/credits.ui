@@ -1,7 +1,10 @@
 // The credits, as a film has them: headings on the left of the middle, names on its right. Code
-// scrolls them up, from under the view until the last lines stand in its middle.
+// scrolls them up, from under the view until the last lines stand in its middle. Where motion is
+// reduced, they're pages instead: the game's, the engine's, then the licenses', each in the middle.
 data {
     at: 0
+    paged: false
+    page: 0                             // 0 the game's, 1 the engine's, 2 the licenses'
     title: "GAME"
     game: [
         { key: 0, first: true, heading: "Made by", name: "One" }
@@ -25,6 +28,7 @@ style credits.notice { text.align: center; text.color: $color.text.dim }
 
 // Code says where it is in each frame, so it has no motion of its own.
 style credits.view: fade { transition: none }
+style credits.page: fade { width: fill; height: fill; align: center center; padding: $margin.x 0 }
 
 component Line(first, heading, name) {
     column { width: fill
@@ -36,23 +40,39 @@ component Line(first, heading, name) {
     }
 }
 
-stack { style: shade.page }
-scroll view { style: credits.view; anchor: start start; margin: 0 0 0 110     // clear of the footer
-    width: fill; height: fill; fade: 150; at: {at}
-    column all { width: fill; align: center start; padding: $margin.x 0
-        spacer 980
-        text "{title}" { style: credits.title }
-        spacer $space.xl
-        for line in game { Line { ..line } }
-        spacer 260
-        for line in engine { Line { ..line } }
-        spacer 560
+component Licenses() {
+    column { width: fill; align: center start
         text "Made with open-source software." { style: credits.notice; text.color: $color.text }
         spacer $space.s
-        text "Its licenses are in NOTICES.txt, beside the game." {
-            style: credits.notice; wrap: true
+        text "Licenses are in NOTICES.txt in the game folder." { style: credits.notice; wrap: true }
+    }
+}
+
+stack { style: shade.page }
+if paged {
+    if page == 0 {
+        column { style: credits.page
+            text "{title}" { style: credits.title }
+            spacer $space.xl
+            for line in game { Line { ..line } }
         }
-        spacer 400
+    }
+    if page == 1 { column { style: credits.page; for line in engine { Line { ..line } } } }
+    if page == 2 { column { style: credits.page; Licenses } }
+} else {
+    scroll view { style: credits.view; anchor: start start; margin: 0 0 0 110     // clear of the footer
+        width: fill; height: fill; fade: 150; at: {at}
+        column all { width: fill; align: center start; padding: $margin.x 0
+            spacer 980
+            text "{title}" { style: credits.title }
+            spacer $space.xl
+            for line in game { Line { ..line } }
+            spacer 260
+            for line in engine { Line { ..line } }
+            spacer 560
+            Licenses
+            spacer 400
+        }
     }
 }
 Footer { back: "Back" }

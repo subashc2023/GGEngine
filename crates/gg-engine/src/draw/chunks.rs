@@ -613,6 +613,9 @@ mod tests {
         scratch: &mut Scratch,
     ) -> Draws {
         scratch.view = view;
+        // Cut sprites draw with their frame before, which a fresh scratch hasn't drawn. Forgotten,
+        // a kept scratch's frames compare with a fresh one's.
+        scratch.cut_history = Default::default();
         let mut draws = Draws::default();
         draw_world(
             world,

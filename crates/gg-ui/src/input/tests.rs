@@ -821,6 +821,33 @@ fn keys_and_text_are_taken_while_a_text_field_has_the_focus() {
     assert!(!super::takes(&bench.ui, &pad));
 }
 
+/// Back in a text field lets go of the focus, and so does a click on no control. Then keys and Back
+/// reach what's below, until a move or a click gives the UI a focus again.
+#[test]
+fn back_or_a_click_on_nothing_takes_the_focus_from_a_text_field() {
+    let mut bench = widgets();
+    let field = bench.on("player", 0.5);
+    let nothing = Vec2::new(200.0, 900.0);
+    for leave in [0, 1] {
+        bench.click(field);
+        assert!(super::typing(&bench.ui).is_some());
+        match leave {
+            0 => assert_eq!(bench.send(Input::Back), None, "it only lets go"),
+            _ => assert_eq!(bench.click(nothing), [None, None, None]),
+        }
+        bench.frame(0.0);
+        assert_eq!(super::typing(&bench.ui), None, "it stays let go");
+        assert_eq!(bench.focused(), None);
+        assert!(!super::takes(&bench.ui, &Input::Back));
+        assert_eq!(bench.send(Input::Back), Some(UiEvent::Back));
+    }
+    assert_eq!(bench.send(down(Way::Down)), focused("volume"));
+    let done = bench.on("done", 0.5);
+    bench.click(nothing);
+    assert_eq!(bench.focused(), Some("volume"), "a button keeps it");
+    assert!(bench.click(done).contains(&focused("done")));
+}
+
 /// The mouse is kept from what's below over a button, a widget or a scroll, disabled or not, and
 /// while it holds one. Not over a panel.
 #[test]
@@ -1860,7 +1887,8 @@ fn nothing_the_player_or_the_data_does_breaks_a_ui() {
             }
             had |= ui.focus.is_some();
             let takes = (0..count).any(|node| super::takes_focus(&ui.tree, node));
-            assert_eq!(super::focused(ui).is_some(), had && takes, "file {nth}");
+            let kept = had && takes && !ui.input.loose;
+            assert_eq!(super::focused(ui).is_some(), kept, "file {nth}");
         }
         assert!(had || nth == 3, "file {nth} has controls");
     }

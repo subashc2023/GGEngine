@@ -49,16 +49,25 @@ impl Default for DisplayOutput {
 ///
 /// Up to about three quarters of white, the view shows as in SDR, with SDR's white at
 /// `paper_white`. Brighter light rolls off to `peak` rather than to white
-/// ([`Tonemapper`](crate::Tonemapper)). The canvas shows as in SDR.
+/// ([`Tonemapper`](crate::Tonemapper)).
+///
+/// The canvas's white is the paper white too. What it draws past white shows brighter, up to
+/// 10,000 nits and whatever the peak, as a picture to set the peak by needs. The display clips it.
 ///
 /// Both are from 1 to 10,000 nits, and the peak no less than the paper white. Out of range clamps,
 /// and one that isn't finite is the default's.
+///
+/// # Nits on macOS
+///
+/// macOS has no absolute light. Its white is as bright as the player's brightness keys set it, and
+/// a display shows up to a multiple of that white, which changes with the brightness. So there:
+///
+/// - 203 nits stand for the desktop's white, and other light in proportion.
+/// - The peak is what the display shows now, as the OS says
+///   ([`Renderer::display_peak`](crate::Renderer::display_peak)), and `peak` is unused.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hdr {
-    /// What SDR's white and the canvas show at, in nits. 203 by default (ITU-R BT.2408).
-    ///
-    /// macOS has no absolute light: 203 shows as bright as the desktop's white, and others in
-    /// proportion.
+    /// What SDR's white and the canvas's show at, in nits. 203 by default (ITU-R BT.2408).
     pub paper_white: f32,
     /// The display's peak, in nits. 1,000 by default.
     pub peak: f32,
@@ -74,6 +83,11 @@ impl Default for Hdr {
 }
 
 impl Hdr {
+    /// It with another peak.
+    pub(crate) fn with_peak(self, peak: f32) -> Self {
+        Self { peak, ..self }
+    }
+
     /// Its light, within range.
     pub(crate) fn light(self) -> HdrLight {
         let default = Self::default();

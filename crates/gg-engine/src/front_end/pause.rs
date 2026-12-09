@@ -123,8 +123,8 @@ fn next_called(game: &FrontEnd) -> String {
 /// first answer does it.
 fn question(here: &Here<'_>, asked: Asked) -> Option<Question> {
     let loses = match (here.cx.networked(), here.cx.unsaved()) {
-        (true, _) => Some("You'd leave the session. The others play on without you."),
-        (false, true) => Some("What you did since the last save would be lost."),
+        (true, _) => Some("You'll leave the session."),
+        (false, true) => Some("Unsaved progress will be lost."),
         (false, false) => None,
     };
     if asked == Asked::Quit {
@@ -135,18 +135,19 @@ fn question(here: &Here<'_>, asked: Asked) -> Option<Question> {
     let game = &here.shared.game;
     let (title, does) = match asked {
         Asked::Restart => ("Restart".to_owned(), "Restart"),
-        Asked::Next => (next_called(game), "Go on"),
+        Asked::Next => (next_called(game), "Continue"),
         Asked::Levels => (game.called[1].clone(), "Leave"),
         Asked::Home | Asked::Quit => ("Main menu".to_owned(), "Leave"),
     };
     Some(Question {
         title,
         text: loses?.to_owned(),
-        answers: vec![does.to_owned(), "Stay".to_owned()],
+        answers: vec![does.to_owned(), "Cancel".to_owned()],
         first: 1,
         back: 1,
         wait: None,
         quits: false,
+        picture: "",
     })
 }
 
@@ -171,7 +172,7 @@ mod tests {
     use crate::front_end::testing::{Bench, with_levels};
     use crate::{Event, Key, PadButton};
 
-    const SAVED: &str = "What you did since the last save would be lost.";
+    const SAVED: &str = "Unsaved progress will be lost.";
 
     /// A run paused in its level `caves`.
     fn paused(name: &str) -> Bench {
@@ -301,7 +302,7 @@ mod tests {
     /// isn't there, and what leaves them asks.
     #[test]
     fn a_sessions_pause_says_that_it_goes_on() {
-        let goes_on = "The game goes on while you're here.";
+        let goes_on = "The game is still running.";
         assert!(!paused("pause-alone").says(goes_on));
         let mut bench = Bench::in_play("pause-session", with_levels());
         bench.cx.set_networked(true);
@@ -311,6 +312,6 @@ mod tests {
         assert!(!bench.says("RESTART") && !bench.says("NEXT LEVEL"));
         choose(&mut bench, "home");
         bench.seconds(1.0);
-        assert!(bench.says("You'd leave the session. The others play on without you."));
+        assert!(bench.says("You'll leave the session."));
     }
 }

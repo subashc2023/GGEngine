@@ -9,8 +9,8 @@ use gg_gpu::Faces;
 use tracing::warn;
 
 use crate::{
-    Circle, Glyph, Grid, Line, Mesh, MeshDraw, Meshes, Panel, Particles, Shader, Shaders, Sprite,
-    codes, halves, sprite,
+    Circle, CutBefore, Glyph, Grid, Line, Mesh, MeshDraw, Meshes, Panel, Particles, Shader,
+    Shaders, Sprite, codes, halves, sprite,
 };
 
 /// The most draws a [`Draws`] keeps. Draws past it are dropped, and counted
@@ -375,29 +375,28 @@ impl Draws {
         (self.dropped, self.dropped_params) = mark.dropped;
     }
 
-    /// Draws each of `sprites`, a transform, a sprite and an ID, opaque, cut out below each
-    /// sprite's [cutoff](Sprite::cutoff), or drawn whole without one.
+    /// Draws each of `sprites`, a transform, a sprite, an ID and its frame before, opaque, cut out
+    /// below each sprite's [cutoff](Sprite::cutoff), or drawn whole without one.
     ///
-    /// They draw among the opaque, by the engine's cut sprite shader, which `shaders` adds when
-    /// first asked. They write depth, so each shows where it's nearest, whatever the order. They
-    /// cast the shadow-casting light's shadows, cut out alike, from where they're drawn: a
-    /// billboard casts as it faces the view. The view's culling keeps every one. It makes room and
-    /// joins a run once for all.
+    /// - They draw among the opaque, by the engine's cut sprite shader, which `shaders` adds when
+    ///   first asked. They write depth, so each shows where it's nearest, whatever the order.
+    /// - They cast the shadow-casting light's shadows, cut out alike, from where they're drawn: a
+    ///   billboard casts as it faces the view.
+    /// - Each moves under TAA from where its frame before drew it ([`CutBefore`]). Without one, it
+    ///   moves only with the view, and all its pixels take each frame fast, as what blends does:
+    ///   they shimmer at the view's offsets.
+    /// - The view's culling keeps every one. It makes room and joins a run once for all.
     pub fn extend_cut_sprites(
         &mut self,
         shaders: &mut Shaders,
-        sprites: impl ExactSizeIterator<Item = (Mat4, Sprite, u64)>,
+        sprites: impl ExactSizeIterator<Item = (Mat4, Sprite, u64, Option<CutBefore>)>,
     ) {
         // No sprites, no shader: asking for it would have a renderer make its pipeline.
         if sprites.len() == 0 {
             return;
         }
-        let sprites = sprites.map(|(transform, sprite, id)| {
-            let cut = Sprite {
-                cutoff: Some(sprite.cutoff.unwrap_or(0.0)),
-                ..sprite
-            };
-            (transform, cut.params(), id)
+        let sprites = sprites.map(|(transform, sprite, id, before)| {
+            (transform, sprite.cut_params(transform, before), id)
         });
         self.extend_quads(shaders.sprite_cut(), sprites);
     }
@@ -1301,7 +1300,8 @@ mod tests {
         draws.push_circle(&mut shaders, at(3.0), Circle::default());
         let circles = iter::repeat_n((at(4.0), Circle::default(), 0), 2);
         draws.extend_circles(&mut shaders, circles);
-        draws.extend_cut_sprites(&mut shaders, sprites(2));
+        let cut = sprites(2).map(|(at, sprite, id)| (at, sprite, id, None));
+        draws.extend_cut_sprites(&mut shaders, cut);
         assert!(draws.sprite_slots(4).is_empty());
         let mut over = Draws::default();
         over.extend_sprites(sprites(5));

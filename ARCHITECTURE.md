@@ -1987,9 +1987,22 @@ The player's settings work in every game without its code
 - They're written 0.4 s after the last change. A display mode being tried is written only once the
   player keeps it, and a first run's answers once the player continues.
 - A first run picks its graphics preset by timing the scene behind the title on the GPU, from the top
-  down, while the mark and the first page hide it
+  down, while the mark and the first run's pages are up
   ([tune.rs](crates/gg-engine/src/front_end/tune.rs)). A reset of the graphics goes back to that
   preset.
+- Each setting of the picture is judged by a picture drawn through what the setting changes
+  ([gg.ui](crates/gg-ui/assets/gg.ui)). Settings shows it beside the row, and a first run on an HDR
+  display goes through them a step at a time
+  ([calibrate.rs](crates/gg-engine/src/front_end/calibrate.rs)).
+
+  | Setting | Its picture | Why it's exact |
+  |---|---|---|
+  | HDR | The mark at the paper white, then at three lights up to the peak | In SDR all four are one white |
+  | Peak brightness | The mark at the peak, on a field of 10,000 nits | Both are absolute, and the display clips them to one once the peak reaches its own |
+  | Paper white | The interface's white, beside the mark at the peak | The paper white moves the first and not the second |
+  | Brightness | A dark mark on black | Brightness bends every color below white, the canvas's too |
+
+  The paper white scales the view's shadows too, so it's set before brightness.
 - With V-sync off, frames don't wait for the display. They tear only on drivers that can't replace a
   frame that waits, such as macOS's. Where a driver always waits, the setting says so.
 - They lie over what the game asks for and don't replace it. A bus is heard at the game's volume
@@ -2634,7 +2647,13 @@ those after it. Sponza at 3840×2160 goes from 11.5 ms a frame to 0.2 on an M5 M
 - Tonemapping maps the colors into what the display shows and lays the canvas over them: 8-bit sRGB,
   or on an HDR display that the player turned on, scRGB, else HDR10.
   - Under HDR, mid-tones match SDR's at the player's paper white, and highlights roll off to their
-    display's peak. The canvas's white is the paper white.
+    display's peak. The paper white scales the view and the canvas alike.
+  - The peak is the player's, except where the OS says what the display shows now. macOS does, and
+    it changes with the screen's brightness, so the frame reads it every frame and the player sets
+    none. macOS has no absolute light either: 203 nits stand for the desktop's white.
+  - The canvas's white is the paper white. Its light past white shows in HDR as bright as it's
+    drawn, past the peak too, up to 10,000 nits. So a UI file can draw in absolute light (gg-ui's
+    `light`), which the pictures that HDR is set by need.
   - The player's brightness and color filter apply to the view and the canvas together, in the last
     pass. They keep black at 0, for OLED displays.
   - The canvas's colors keep the share of the view that shows through them, not how much they cover.
@@ -2828,6 +2847,10 @@ nothing.
   - A sprite with a `cutoff` draws opaque through its own engine shader, `sprite cut`. Below the
     cutoff it shows nothing; at it, it shows whole. It writes depth and motion like a model. So
     depth orders it against everything, AO darkens round it, and TAA keeps it.
+  - TAA follows a cut sprite from where the frame before drew it, found by its entity's ID. Only
+    its texels unlike those it showed in the last 6 frames, such as a flipbook's new cell's, take
+    each frame fast, as what blends does. So the rest of its pixel art settles as a model does,
+    instead of shimmering at TAA's offsets.
   - Cut sprites draw into the shadow cascades through the shader's cut-out depth pass, as masked
     models do. A billboard casts as it faces the view, so a sun from the side casts it thin.
   - What blends casts no shadow, so a sprite must be cut to cast one. Lit sprites, cut or blended,

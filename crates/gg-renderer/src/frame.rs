@@ -685,9 +685,12 @@ impl Renderer {
             }
             (Vec2::ZERO, unjittered)
         };
+        // Where the OS says what the display shows now, highlights roll off to that.
+        let peak = self.display_peak();
+        let hdr = (data.display.hdr).map(|hdr| hdr.with_peak(peak.unwrap_or(hdr.peak)));
         match &mut self.output {
             // What the swapchain presents from here on is what the frame's pipelines are made for.
-            Output::Window(swapchain) => swapchain.set_hdr(data.display.hdr.map(Hdr::light)),
+            Output::Window(swapchain) => swapchain.set_hdr(hdr.map(Hdr::light)),
             Output::Offscreen(image, size, space) => {
                 if image.size() != *size || image.color_space() != *space {
                     let [width, height] = *size;
@@ -696,7 +699,7 @@ impl Renderer {
                 }
             }
         }
-        let light = OutputLight::new(self.output.color_space(), data.display.hdr);
+        let light = OutputLight::new(self.output.color_space(), hdr);
         // The view's tonemapped image is kept only for what reads it after the tonemapping: the
         // outline, a read back, and a UI painting the view among its shapes. Otherwise the frame
         // pass tonemaps the view as it draws it. An HDR output shows the image in floats. A read

@@ -45,9 +45,9 @@ pub enum AntialiasingChoice {
 pub enum ShadowChoice {
     /// Coarser, without those of small things far off.
     Low,
-    #[default]
     High,
-    /// Twice as fine, for a GPU with memory to spare.
+    /// Twice as fine, for a GPU with memory to spare. The first run lowers it on a slow machine.
+    #[default]
     VeryHigh,
 }
 
@@ -78,11 +78,14 @@ pub struct PlayerSettings {
     pub max_fps: Option<NonZeroU32>,
     /// High dynamic range, where the display takes it.
     pub hdr: bool,
-    /// The brightness of SDR white and of the interface under HDR, in nits.
+    /// The brightness of SDR white under HDR, the view's and the interface's alike, in nits. On
+    /// macOS, 203 is the desktop's white ([`Hdr`]).
     pub paper_white: f32,
-    /// The display's brightest highlight under HDR, in nits.
+    /// The display's brightest highlight under HDR, in nits. Unused where the OS says the
+    /// display's ([`Context::display_peak`]).
     pub peak: f32,
-    /// The picture's mid-tones, from 0.5 darker to 1.5 brighter. Black stays black.
+    /// The picture's mid-tones, the view's and the interface's alike, from 0.5 darker to 1.5
+    /// brighter. Black and white stay, and so does HDR's light past white.
     pub brightness: f32,
     /// Shows the frame rate in a corner.
     pub show_fps: bool,
@@ -160,7 +163,7 @@ impl Default for PlayerSettings {
             show_fps: false,
             render_scale: 1.0,
             antialiasing: AntialiasingChoice::Game,
-            shadows: ShadowChoice::High,
+            shadows: ShadowChoice::VeryHigh,
             bloom: true,
             ambient_occlusion: true,
             reflections: true,

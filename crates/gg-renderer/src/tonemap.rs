@@ -3,7 +3,8 @@
 //!
 //! It then applies what the player set to see by ([`DisplayOutput`]), and dithers against banding
 //! in the target's bits. The canvas isn't tonemapped, so a game's UI shows its colors as given,
-//! under any tonemapper.
+//! under any tonemapper. Its light past white shows in HDR as it's drawn, past the peak too
+//! ([`Hdr`](crate::Hdr)).
 
 use std::sync::Arc;
 

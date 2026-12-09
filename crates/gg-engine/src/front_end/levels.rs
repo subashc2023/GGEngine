@@ -324,7 +324,7 @@ mod tests {
         let menus = with_levels().levels([level("none", "None", "ABOVE")]);
         let mut bench = listed("levels-fails", menus);
         bench.press(Key::ArrowUp);
-        let fails = "It can't be opened.";
+        let fails = "Unavailable";
         assert!(bench.says("None") && !bench.says(fails));
         for _ in 0..2 {
             bench.seconds(2.0);

@@ -227,7 +227,7 @@ fn a_game_nobody_can_play_pauses() {
     let _ = bench.send(&unplugged);
     bench.frames(2);
     assert_eq!(bench.stage(), Stage::Pause, "a stick is use too");
-    let lost = "Your controller disconnected. Connect it again, or use another device.";
+    let lost = "Controller disconnected. Reconnect it or use another device.";
     assert!(bench.says(lost));
     let _ = bench.send(&Event::PadConnected { pad: Pad(0) });
     bench.frames(2);
@@ -502,7 +502,7 @@ fn a_window_closed_on_unsaved_progress_asks() {
         (bench.stage(), bench.page()),
         (Stage::Pause, Some(Page::Ask))
     );
-    assert!(bench.says("What you did since the last save would be lost."));
+    assert!(bench.says("Unsaved progress will be lost."));
     bench.press(Key::Escape);
     assert_eq!(bench.page(), Some(Page::Pause));
     // From a page over the pause too.
@@ -579,10 +579,7 @@ fn a_first_run_s_answers_take_effect_at_once() {
     assert!(says(&mut bench, "105%"));
     bench.focus_down_to("row:4");
     bench.frames(1);
-    assert!(says(
-        &mut bench,
-        "The size of text in menus and in the game's own interface."
-    ));
+    assert!(says(&mut bench, "Sets the size of menu and game text."));
     bench.press(Key::ArrowRight);
     assert_eq!(bench.cx.player_settings().text_size, 1.1);
     bench.focus_down_to("row:5");
@@ -594,30 +591,160 @@ fn a_first_run_s_answers_take_effect_at_once() {
     assert!(says(&mut bench, "On"));
 }
 
-/// On a display that takes HDR, turning it on asks whether it stays. The answer counts down, and no
-/// answer turns it off.
+/// A bench on the first step of a first run whose display takes HDR.
+fn calibrating(name: &str) -> Bench {
+    let mut bench = first_run(name);
+    bench.cx.set_hdr_supported(true);
+    bench.frames(2);
+    assert_eq!(bench.page(), Some(Page::Calibrate));
+    assert_eq!(bench.focused().as_deref(), Some("row"));
+    bench
+}
+
+/// The red of each panel that the page's picture draws, in order: 1 is the paper white, and light
+/// past it is past 1. The picture's panels are the ones with a mask, and the peak's field.
+fn lights(bench: &mut Bench) -> Vec<f32> {
+    let ui = bench.shell().top_ui().expect("a page");
+    ui.draw(&mut bench.cx);
+    let paint = &bench.cx.uis().paint;
+    let light = |piece: &gg_ui::Piece| match piece {
+        gg_ui::Piece::Panel { colors, mask, .. } if mask.is_some() || colors[0].x > 1.0 => {
+            Some(colors[0].x)
+        }
+        _ => None,
+    };
+    paint.pieces.iter().filter_map(light).collect()
+}
+
+/// Goes on from the step that shows.
+fn go_on(bench: &mut Bench) {
+    bench.focus_down_to("continue");
+    bench.press(Key::Enter);
+    bench.frames(1);
+}
+
+/// On a display that takes HDR, turning it on asks whether it stays, beside the picture it's judged
+/// by. The answer counts down, and no answer turns it off.
 #[test]
 fn hdr_stays_only_if_the_player_says_so() {
-    let mut bench = first_run("front-first-hdr");
-    bench.cx.set_hdr_supported(true);
-    bench.frames(1);
+    let mut bench = calibrating("front-first-hdr");
     for keeps in [false, true] {
-        bench.focus_down_to("row:1");
         bench.press(Key::Enter);
         assert_eq!(bench.page(), Some(Page::Ask));
         assert!(bench.cx.player_settings().hdr);
+        assert_eq!(bench.shell().shared.question.picture, "hdr");
         bench.seconds(5.5);
-        assert!(bench.texts().iter().any(|text| text == "10"), "seconds");
+        assert!(bench.says("Keep these settings?") && bench.says("Reverting in 10"));
         if keeps {
             bench.press(Key::ArrowUp);
             bench.press(Key::Enter);
         } else {
             bench.seconds(10.0);
         }
-        assert_eq!(bench.page(), Some(Page::First));
+        assert_eq!(bench.page(), Some(Page::Calibrate));
         assert_eq!(bench.cx.player_settings().hdr, keeps);
-        assert_eq!(bench.focused().as_deref(), Some("row:1"));
+        assert_eq!(bench.focused().as_deref(), Some("row"));
     }
+}
+
+/// A first run on a display that takes HDR sets its picture a step at a time: HDR, the peak, the
+/// paper white and brightness. Continue takes a step as it is, and Back goes to the one before.
+/// The page after has no row for what the steps set.
+#[test]
+fn an_hdr_display_s_first_run_sets_its_picture_in_steps() {
+    let mut bench = calibrating("front-first-steps");
+    assert!(bench.says("HDR") && bench.says("Shows brighter highlights on an HDR display."));
+    assert_eq!(
+        lights(&mut bench),
+        [1.0; 4],
+        "in SDR, the picture's marks are one white"
+    );
+    // With HDR left off, only brightness is left to set.
+    go_on(&mut bench);
+    assert!(bench.says("Brightness") && !bench.says("HDR"));
+    assert_eq!(bench.focused().as_deref(), Some("row"));
+    bench.press(Key::Escape);
+    bench.frames(1);
+    assert!(bench.says("HDR"));
+    bench.press(Key::Escape);
+    assert_eq!(bench.page(), Some(Page::Calibrate), "nothing is before it");
+    // With HDR on, every step shows.
+    bench.press(Key::Enter);
+    bench.press(Key::ArrowUp);
+    bench.press(Key::Enter);
+    assert!(bench.cx.player_settings().hdr);
+    bench.frames(2);
+    // Each mark is as many times brighter than the last, from the paper white to the peak.
+    let marks = lights(&mut bench);
+    let third = crate::math::libm::cbrtf(1000.0 / 203.0);
+    for (&mark, want) in marks
+        .iter()
+        .zip([1.0, third, third * third, 1000.0 / 203.0])
+    {
+        assert!((mark - want).abs() < 1e-3, "{marks:?}");
+    }
+    go_on(&mut bench);
+    assert!(bench.says("Peak brightness") && bench.says("1000 nits"));
+    assert!(bench.says("Adjust until the logo is barely visible."));
+    bench.press(Key::ArrowRight);
+    assert_eq!(bench.cx.player_settings().peak, 1050.0);
+    bench.frames(1);
+    // The mark at the peak, on a field of 10,000 nits, whatever the paper white.
+    let [field, mark] = lights(&mut bench)[..] else {
+        panic!("a field and a mark");
+    };
+    assert!((field - 10_000.0 / 203.0).abs() < 1e-3 && (mark - 1050.0 / 203.0).abs() < 1e-3);
+    go_on(&mut bench);
+    bench.press(Key::ArrowRight);
+    bench.frames(1);
+    assert_eq!(bench.cx.player_settings().paper_white, 204.0);
+    assert!(bench.says("Paper white") && bench.says("204 nits"));
+    // The interface's white is 1 at any paper white, and the mark beside it keeps its nits.
+    let [on_white, mark] = lights(&mut bench)[..] else {
+        panic!("the mark on white and the mark at the peak");
+    };
+    assert!(on_white == 0.0 && (mark - 1050.0 / 204.0).abs() < 1e-3);
+    go_on(&mut bench);
+    assert!(bench.says("Brightness"));
+    bench.press(Key::ArrowLeft);
+    assert_eq!(bench.cx.player_settings().brightness, 0.95);
+    go_on(&mut bench);
+    assert_eq!(bench.page(), Some(Page::First));
+    bench.seconds(1.0);
+    assert!(!bench.says("Brightness") && !bench.says("HDR"));
+    assert!(bench.says("Master volume"));
+    // Nothing was kept until this page's Continue.
+    assert!(!bench.kept("settings.ron").exists());
+    go_on(&mut bench);
+    assert_eq!(bench.page(), Some(Page::Menu));
+    assert!(bench.kept("settings.ron").exists());
+}
+
+/// Where the OS says the display's peak, the steps have none for it, and the pictures' lights
+/// follow what it says.
+#[test]
+fn a_display_whose_peak_the_os_says_has_no_step_for_it() {
+    let mut bench = first_run("front-first-told");
+    bench.cx.set_hdr_supported(true);
+    bench.cx.set_display_peak(Some(812.0));
+    bench.frames(2);
+    bench.press(Key::Enter);
+    bench.press(Key::ArrowUp);
+    bench.press(Key::Enter);
+    go_on(&mut bench);
+    assert!(
+        bench.says("Paper white") && bench.says("100%"),
+        "of the desktop's white"
+    );
+    assert!((lights(&mut bench)[1] - 4.0).abs() < 1e-3);
+    bench.cx.set_display_peak(Some(406.0));
+    bench.frames(2);
+    assert!((lights(&mut bench)[1] - 2.0).abs() < 1e-3);
+    // The window goes to a display without HDR, where the first run's page sets brightness.
+    bench.cx.set_hdr_supported(false);
+    bench.seconds(1.0);
+    assert_eq!(bench.page(), Some(Page::First));
+    assert!(bench.says("Brightness"));
 }
 
 /// Behind a question, the world stays as the page that asks has it, and so does its sound.
@@ -669,13 +796,19 @@ fn a_page_at_rest_allocates_nothing() {
     };
     rests(&mut bench, "the first run's page");
     bench.cx.set_hdr_supported(true);
-    bench.frames(1);
-    bench.focus_down_to("row:1");
+    bench.frames(2);
+    rests(&mut bench, "the picture's first step");
     bench.press(Key::Enter);
     rests(&mut bench, "a question that waits");
+    bench.press(Key::ArrowUp);
     bench.press(Key::Enter);
-    bench.focus_down_to("continue");
-    bench.press(Key::Enter);
+    for step in ["the peak", "the paper white", "brightness"] {
+        go_on(&mut bench);
+        rests(&mut bench, step);
+    }
+    go_on(&mut bench);
+    assert_eq!(bench.page(), Some(Page::First));
+    go_on(&mut bench);
     rests(&mut bench, "the title");
     bench.press(Key::Enter);
     rests(&mut bench, "the menu");

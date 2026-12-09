@@ -11,31 +11,25 @@ data {
     tab: "display"
     clear: false                        // the live scene shows sharp beside the rows
 
-    // A row's `shape` is a `SettingRow`'s, "heading", "columns" over the bindings, "binding" or
-    // "reset". A binding's `text` is its key, `pad` its button, and `hears` which of the two takes
-    // the next press.
+    // A row's `shape` is a `SettingRow`'s, "heading" or "reset".
     rows: [
         { key: picture, label: "Picture", shape: "heading", text: "", fraction: 0, on: false
-          enabled: true, again: false, hears: "", pad: "", keys_there: false, pad_there: false
-          keys_fixed: false, pad_fixed: false }
+          enabled: true }
         { key: brightness, label: "Brightness", shape: "slider", text: "100%", fraction: 0.5 }
-        { key: vsync, label: "V-sync", shape: "toggle", text: "On", on: true }
-        { key: line0, label: "Jump", shape: "binding", text: "Space", pad: "A"
-          keys_there: true, pad_there: true }
-        { key: reset-display, label: "Reset display settings", shape: "reset" }
+        { key: vsync, label: "V-Sync", shape: "toggle", text: "On", on: true }
+        { key: reset-display, label: "Reset to defaults", shape: "reset" }
     ]
 
     // The panel: the row's name, what it does, why it can't be changed or what came of a change,
     // and what it comes to on this machine.
     title: "Brightness"
-    help: "Raise it until the middle mark can just be seen and the left one can't."
+    help: "Adjust until the logo is barely visible."
     why: ""
     note: ""
     preview: "brightness"
-    shake_x: 0; shake_y: 0              // how far the camera shake's preview is moved
+    peak: 1000; light_a: 345; light_b: 588; light_c: 1000   // the pictures' lights, in nits
 
     confirm: "Change"; alt: "Reset"
-    listens: false                      // a binding takes the next press, whatever it is
 }
 focus: rows
 wasd: true
@@ -57,56 +51,6 @@ style turn.previous: turn { anchor: start center; width: 3em; align: end center;
 
 // What scrolls only at large text in a narrow view, where what's cut says so.
 style unbarred { part bar { width: 0 } }
-
-// --- The rows ---
-
-style columns { width: fill; margin: 0 0 $space.s 0; align: start center; gap: $space.s }
-style columns.name: group.heading {
-    width: fill 3; max_width: 9em
-    padding: 0 $space.l 0 $space.s
-    text.align: center
-}
-
-// A line of an action: its name, its key and its pad's button.
-style binding: fade {
-    width: fill
-    margin: 0 0 $space.s 0
-    align: start center
-    gap: $space.s
-    transition.place: $motion.slide
-}
-
-style binding.name {
-    width: fill 4
-    padding: $space.m $space.s
-    text.color: $color.text.dim
-    again { text.color: $color.text.faint }
-}
-
-// A key or a button, framed by the highlight alone.
-style binding.cell: setting.button {
-    width: fill 3; max_width: 9em       // the rest is the name's
-    margin: 0
-    padding: 0 $space.s
-    text.size: $type.small
-    align: center center
-    fixed { sound.press: $sound.deny }
-}
-
-style binding.source: setting.label {
-    text.size: $type.small
-    text.align: center
-    fixed { text.color: $color.text.faint }
-}
-
-// The cell that takes the next press.
-style binding.hears {
-    width: fill
-    text.size: $type.small
-    text.align: center
-    text.color: $color.focus.text
-    loop { opacity: 0.35; period: 1.2 }
-}
 
 // --- The panel ---
 
@@ -139,14 +83,6 @@ style preview: fade {
     fill: $color.black
     border: $line.w $color.line
     clip: true
-}
-
-// What slides from end to end, or only fades for a player who wants less motion.
-style slides {
-    width: 72; height: 72
-    fill: $color.accent
-    offset: -130 0
-    loop { offset: 130 0; opacity: 0.5; period: 2.4 }
 }
 
 // --- The page ---
@@ -194,31 +130,6 @@ column page {
             for row in rows {
                 if row.shape == "heading" {
                     text "{row.label}" { style: group.heading }
-                } else if row.shape == "columns" {
-                    row { style: columns
-                        text "{row.label}" { style: group.heading; width: fill 4 }
-                        text "Keyboard" { style: columns.name }
-                        text "Controller" { style: columns.name }
-                    }
-                } else if row.shape == "binding" {
-                    row { style: binding
-                        text "{row.label}" { style: binding.name; wrap: true
-                                             flag again: {row.again} }
-                        button keys { style: binding.cell; show: {row.keys_there}; keep_room: true
-                                      flag fixed: {row.keys_fixed}
-                            if row.hears == "keys" { text "Press a key" { style: binding.hears } }
-                            else if row.text == "" { text "None" { style: binding.source } }
-                            else { text "{row.text}" { style: binding.source; wrap: true
-                                                       flag fixed: {row.keys_fixed} } }
-                        }
-                        button pad { style: binding.cell; show: {row.pad_there}; keep_room: true
-                                     flag fixed: {row.pad_fixed}
-                            if row.hears == "pad" { text "Press a button" { style: binding.hears } }
-                            else if row.pad == "" { text "None" { style: binding.source } }
-                            else { text "{row.pad}" { style: binding.source; wrap: true
-                                                      flag fixed: {row.pad_fixed} } }
-                        }
-                    }
                 } else if row.shape == "reset" {
                     button row { style: setting.button; margin: 0 $space.l $space.s 0
                         text "{row.label}" { style: setting.label; wrap: true }
@@ -239,44 +150,25 @@ column page {
                 if note != "" { text "{note}" { style: small; wrap: true; width: fill } }
 
                 if preview == "brightness" {
-                    stack { style: preview; padding: 0 $space.l; BrightnessMarks { align: center } }
+                    stack { style: preview; padding: 0 $space.l; BrightnessMark }
+                }
+                if preview == "hdr" {
+                    stack { style: preview; padding: 0 $space.l
+                        HdrPicture { a: {light_a}; b: {light_b}; c: {light_c} }
+                    }
+                }
+                if preview == "peak" {
+                    stack { style: preview; padding: $space.m; PeakTest { peak: {peak} } }
                 }
                 if preview == "white" {
-                    stack { style: preview
-                        stack { width: 62%; height: 76%; fill: #ffffff
-                            text "Text on white paper" { text.color: #000000 }
-                        }
-                    }
+                    stack { style: preview; padding: $space.m; WhitePicture { peak: {peak} } }
                 }
                 if preview == "colors" {
                     stack { style: preview; ColorSwatches }
-                }
-                if preview == "motion" {
-                    stack { style: preview
-                        stack { style: slides }
-                    }
-                }
-                // A skyline, shaken as a hit shakes the game's own view. It's larger than its
-                // frame, so no edge shows.
-                if preview == "shake" {
-                    stack { style: preview
-                        stack { width: fill; height: fill; scale: 1.2; offset: {shake_x} {shake_y}
-                            stack { width: fill; height: fill; fill: down #16202e #8a6a58 }
-                            row { width: fill; height: fill; align: center end; gap: 14
-                                stack { width: 60; height: 34%; fill: #0b0f15 }
-                                stack { width: 44; height: 58%; fill: #0b0f15 }
-                                stack { width: 92; height: 42%; fill: #0b0f15 }
-                                stack { width: 36; height: 72%; fill: #0b0f15 }
-                                stack { width: 74; height: 50%; fill: #0b0f15 }
-                                stack { width: 52; height: 30%; fill: #0b0f15 }
-                            }
-                            stack { anchor: center end; width: fill; height: 16%; fill: #05070a }
-                        }
-                    }
                 }
             }
         }
     }
 }
 
-if !listens { Footer { confirm: {confirm}; back: "Back"; alt: {alt} } }
+Footer { confirm: {confirm}; back: "Back"; alt: {alt} }

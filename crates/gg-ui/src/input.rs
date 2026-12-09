@@ -46,8 +46,11 @@ pub(crate) struct InputState {
     repeating: Option<Repeating>,
     /// What each group last had focused: its identity, then its control's.
     remembered: Vec<(u64, u64)>,
-    /// What last had the focus. The UI gets a focus again whenever it can.
+    /// What last had the focus. The UI gets a focus again whenever it can, unless `loose`.
     had: Option<Had>,
+    /// Whether a text field let go of the focus, by Back or by a click on no control. The UI then
+    /// has none until a key, a pad, a click or code gives it one, so Back reaches what's below.
+    loose: bool,
     /// The groups that trap the focus and have shown, the last on top, by identity, each with the
     /// control that had the focus before it.
     traps: Vec<(u64, Option<u64>)>,
@@ -148,6 +151,11 @@ pub(crate) fn apply(ui: &mut UiState, frame: &mut Frame<'_>, input: Input<'_>) -
         Input::Confirm { down: true, by } => widgets::confirm(ui, by),
         Input::Confirm { down: false, by } => {
             release(ui, by);
+            None
+        }
+        Input::Back if typing(ui).is_some() => {
+            focus::let_go(ui);
+            sound_back(ui);
             None
         }
         Input::Back => match focus::shortcut(ui, Control::Back) {

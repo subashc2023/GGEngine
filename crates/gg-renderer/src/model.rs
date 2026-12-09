@@ -767,9 +767,10 @@ mod tests {
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/shaders/flat_color.slang");
         let flat = shaders.add::<[f32; 3], Vec4>("flat", &fixture, Blend::Opaque);
         let flat = flat.expect("the shader compiles");
-        // Each as wide as its shader takes, of bytes that index past every table.
+        // Each as wide as its shader takes, or as a draw holds, of bytes that index past every
+        // table.
         fn through<V, P>(shader: Shader<V, P>) -> MeshDraw {
-            let params = vec![0xff; size_of::<P>()];
+            let params = vec![0xff; size_of::<P>().min(MeshDraw::MAX_PARAMS)];
             MeshDraw::from_parts(0, shader.index, false, false, &params).expect("64 bytes at most")
         }
         let engine = [

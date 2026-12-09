@@ -1,0 +1,73 @@
+// What a first run on an HDR display sets its picture by, a step at a time: HDR, the peak, the
+// paper white and brightness. Each step shows the picture its setting is judged by, drawn through
+// what the setting changes.
+data {
+    step: "hdr"                         // "hdr", "peak", "white" or "brightness"
+    scene: true                         // the live scene shows behind, else black
+    help: "Shows brighter highlights on an HDR display."
+    // The step's row, as a `SettingRow` takes it.
+    label: "HDR"; shape: "toggle"; text: "Off"; fraction: 0; on: false
+    peak: 1000; light_a: 345; light_b: 588; light_c: 1000   // the pictures' lights, in nits
+    back: ""                            // what Back does, on every step but the first
+}
+focus: row
+wasd: true
+
+// True black, which the peak and brightness are set against.
+style calibrate.ground {
+    width: fill; height: fill
+    fill: $color.black
+    enter { opacity: 0; motion: $motion.enter }
+    leave { opacity: 0; motion: ease 0.7 }
+}
+
+// Where a picture stands on black: the view's right, clear of the text.
+style calibrate.picture {
+    anchor: end center
+    margin: $margin.x $margin.y
+    width: 55%; height: fill
+    align: center center
+}
+
+// What a picture stands on over the scene: a black card at the lower right, clear of the scene's
+// middle, which is judged too. A question's picture is in the same place (`ask.ui`).
+style calibrate.card: fade {
+    anchor: end end
+    margin: 0 0 $margin.x 150
+    width: 40%
+    padding: $space.xl $space.l
+    align: center center
+    fill: $color.black
+    border: $line.w $color.line
+}
+
+if scene { Shade } else { stack { style: calibrate.ground } }
+if step == "hdr" {
+    stack { style: calibrate.card; HdrPicture { a: {light_a}; b: {light_b}; c: {light_c} } }
+} else if step == "white" {
+    stack { style: calibrate.card; height: 26%; WhitePicture { peak: {peak} } }
+} else if step == "peak" {
+    stack { style: calibrate.picture
+        stack { width: fill; height: 30%; scale: 1.5; PeakTest { peak: {peak} } }
+    }
+} else {
+    stack { style: calibrate.picture
+        stack { width: 60%; BrightnessMark }
+    }
+}
+column {
+    anchor: start end
+    margin: $margin.x $margin.y
+    width: 760
+    gap: $space.l
+    column { width: fill; gap: $space.s
+        text "Display calibration" { style: title.page; wrap: true }
+        text "{help}" { style: body; padding: $space.m 0; wrap: true; text.shadow: $text.shadow.scene }
+    }
+    column { width: 560; focus: group wrap; highlight: MenuHighlight
+        SettingRow { label: {label}; shape: {shape}; text: {text}; fraction: {fraction}; on: {on} }
+        spacer $space.l
+        button continue "Continue" { style: menu.item }
+    }
+}
+Footer { confirm: "Select"; back: {back} }

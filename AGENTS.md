@@ -262,3 +262,16 @@ CI ([ci.yml](.github/workflows/ci.yml)) runs on every push that changes more tha
 - Private items and fields get docs only for an invariant or a why.
 - Never cut SAFETY notes, invariants, drop order, diagnostic codes, wire formats or determinism
   notes.
+
+### Player-facing text
+
+Menus, settings, questions and other text a player reads follow games' conventions, not the style
+above.
+
+- Labels are the names players know from other games, in sentence case and 1 to 3 words:
+  "Colorblind mode", "Master volume", "Invert mouse Y-axis", "V-Sync".
+- Help is one sentence of about 12 words at most, opening with a verb. A second short sentence
+  states a trade-off only: "Syncs frames to the display to prevent tearing. Off lowers input lag."
+- Questions and answers use the standard formulas: "Keep these settings?" with Keep and Revert,
+  "Reset to defaults?" with Reset and Cancel.
+- No metaphors, no explaining how a feature works, no narration.

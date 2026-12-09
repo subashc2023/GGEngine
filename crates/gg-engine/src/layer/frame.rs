@@ -464,6 +464,10 @@ impl Context {
             reduce_motion: self.ui.front.settings.reduce_motion,
             device: game_ui::device(self.input_device()),
             bindings: self.player.bindings.prompts(),
+            paper_white: match self.display_output().hdr {
+                Some(hdr) if self.shows_hdr() => hdr.paper_white,
+                _ => 0.0,
+            },
         };
         let lent = game_ui::Lent {
             fonts: &mut self.gpu.fonts,

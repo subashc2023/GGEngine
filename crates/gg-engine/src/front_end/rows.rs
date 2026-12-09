@@ -10,7 +10,7 @@ use gg_renderer::MIN_RENDER_SCALE;
 
 use crate::player_settings::{BRIGHTNESS, LOOK, PAPER_WHITE, PEAK, POINTER, TEXT};
 use crate::{
-    AntialiasingChoice, ColorFilter, Context, GameSetting, GameSettingKind, Monitor,
+    AntialiasingChoice, ColorFilter, Context, GameSetting, GameSettingKind, Hdr, Monitor,
     PlayerSettings, ShadowChoice, WindowMode,
 };
 
@@ -83,8 +83,8 @@ impl Tab {
                     "Quality",
                     &[S::Preset, S::RenderScale, S::Antialiasing, S::Shadows],
                 ),
-                ("Light", &[S::AmbientOcclusion, S::Reflections, S::Bloom]),
-                ("Camera", &[S::DepthOfField, S::MotionBlur, S::LensEffects]),
+                ("Lighting", &[S::AmbientOcclusion, S::Reflections, S::Bloom]),
+                ("Effects", &[S::DepthOfField, S::MotionBlur, S::LensEffects]),
             ],
             Self::Audio => &[(
                 "Volume",
@@ -97,9 +97,9 @@ impl Tab {
                 ],
             )],
             Self::Controls => &[
-                ("Mouse look", &[S::LookSensitivity, S::InvertLook]),
+                ("Mouse", &[S::LookSensitivity, S::InvertLook]),
                 (
-                    "Pointer",
+                    "Cursor",
                     &[S::SoftwarePointer, S::PointerSize, S::ConfinePointer],
                 ),
                 (
@@ -108,9 +108,9 @@ impl Tab {
                 ),
             ],
             Self::Accessibility => &[
-                ("Reading", &[S::TextSize, S::ColorFilter]),
+                ("Visual", &[S::TextSize, S::ColorFilter]),
                 ("Motion", &[S::ReduceMotion, S::CameraShake]),
-                ("Hearing", &[S::Mono]),
+                ("Audio", &[S::Mono]),
             ],
             Self::Game => &[],
         }
@@ -136,6 +136,43 @@ pub(super) const FIRST: [Setting; 7] = [
     Setting::ColorFilter,
     Setting::ReduceMotion,
 ];
+
+/// The lights that the pictures HDR is set by show, in nits.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Lights {
+    /// The display's peak: what the OS says of it, else the player's.
+    pub(super) peak: f32,
+    /// Three lights from the paper white up to the peak, each as many times the one before.
+    pub(super) steps: [f32; 3],
+}
+
+impl Lights {
+    pub(super) fn read(cx: &Context) -> Self {
+        let settings = cx.player_settings();
+        Self::of(
+            settings.paper_white,
+            cx.display_peak().unwrap_or(settings.peak),
+        )
+    }
+
+    fn of(white: f32, peak: f32) -> Self {
+        let peak = peak.max(white);
+        let third = crate::math::libm::cbrtf(peak / white);
+        Self {
+            peak,
+            steps: [white * third, white * third * third, peak],
+        }
+    }
+
+    /// Sets them in a page's data: `peak`, and `light_a`, `light_b` and `light_c`.
+    pub(super) fn set(self, here: &mut super::screen::Here<'_>) {
+        let [a, b, c] = self.steps;
+        here.set("peak", self.peak);
+        here.set("light_a", a);
+        here.set("light_b", b);
+        here.set("light_c", c);
+    }
+}
 
 /// A setting of the engine's, a row of the settings screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -193,6 +230,9 @@ pub(super) struct Screens {
     pub(super) size: [u32; 2],
     /// Whether the display takes HDR.
     pub(super) hdr: bool,
+    /// The display's peak now, where the OS says ([`Context::display_peak`]). HDR follows it there,
+    /// so the player sets none.
+    pub(super) peak: Option<f32>,
     /// Whether frames wait for the display whatever's asked ([`Context::vsync_forced`]).
     pub(super) vsync_forced: bool,
 }
@@ -216,6 +256,7 @@ impl Screens {
             monitor: window.monitor().unwrap_or(0),
             size: window.size(),
             hdr: cx.hdr_supported(),
+            peak: cx.display_peak(),
             vsync_forced: cx.vsync_forced(),
         }
     }
@@ -364,6 +405,8 @@ macro_rules! flag {
 }
 
 /// A graphics preset: what it's called, and what it sets.
+///
+/// The last is the highest of every setting, and the defaults are it.
 const PRESETS: [(&str, Preset); 4] = [
     (
         "Performance",
@@ -397,7 +440,7 @@ const PRESETS: [(&str, Preset); 4] = [
         Preset {
             render_scale: 1.0,
             antialiasing: AntialiasingChoice::Game,
-            shadows: ShadowChoice::High,
+            shadows: ShadowChoice::VeryHigh,
             effects: [true; 6],
         },
     ),
@@ -466,16 +509,16 @@ impl Preset {
 }
 
 const ANTIALIASING: [(AntialiasingChoice, &str); 4] = [
-    (AntialiasingChoice::Game, "Automatic"),
+    (AntialiasingChoice::Game, "Auto"),
     (AntialiasingChoice::Off, "Off"),
     (AntialiasingChoice::Smaa, "SMAA"),
-    (AntialiasingChoice::Temporal, "Temporal"),
+    (AntialiasingChoice::Temporal, "TAA"),
 ];
 
 const SHADOWS: [(ShadowChoice, &str); 3] = [
     (ShadowChoice::Low, "Low"),
     (ShadowChoice::High, "High"),
-    (ShadowChoice::VeryHigh, "Very high"),
+    (ShadowChoice::VeryHigh, "Ultra"),
 ];
 
 const FILTERS: [(ColorFilter, &str); 4] = [
@@ -540,146 +583,90 @@ impl Setting {
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::WindowMode => "Window mode",
-            Self::Display => "Display",
-            Self::WindowSize => "Window size",
-            Self::Vsync => "V-sync",
+            Self::Display => "Monitor",
+            Self::WindowSize => "Resolution",
+            Self::Vsync => "V-Sync",
             Self::MaxFps => "Frame rate limit",
             Self::Hdr => "HDR",
-            Self::PaperWhite => "HDR interface brightness",
-            Self::Peak => "HDR peak brightness",
+            Self::PaperWhite => "Paper white",
+            Self::Peak => "Peak brightness",
             Self::Brightness => "Brightness",
-            Self::ShowFps => "Show frame rate",
+            Self::ShowFps => "Show FPS",
             Self::Preset => "Quality preset",
             Self::RenderScale => "Render resolution",
-            Self::Antialiasing => "Antialiasing",
-            Self::Shadows => "Shadows",
+            Self::Antialiasing => "Anti-aliasing",
+            Self::Shadows => "Shadow quality",
             Self::AmbientOcclusion => "Ambient occlusion",
             Self::Reflections => "Screen-space reflections",
             Self::Bloom => "Bloom",
             Self::DepthOfField => "Depth of field",
             Self::MotionBlur => "Motion blur",
-            Self::LensEffects => "Film grain and lens effects",
-            Self::MainVolume => "Main volume",
-            Self::MusicVolume => "Music",
+            Self::LensEffects => "Lens effects",
+            Self::MainVolume => "Master volume",
+            Self::MusicVolume => "Music volume",
             Self::SoundsVolume => "Sound effects",
-            Self::InterfaceVolume => "Interface",
+            Self::InterfaceVolume => "UI sounds",
             Self::MuteInBackground => "Mute in background",
-            Self::LookSensitivity => "Mouse look sensitivity",
-            Self::InvertLook => "Invert vertical look",
-            Self::StickSensitivity => "Stick sensitivity",
-            Self::InvertStick => "Invert vertical stick",
-            Self::Vibration => "Controller vibration",
-            Self::SoftwarePointer => "Pointer",
-            Self::PointerSize => "Pointer size",
-            Self::ConfinePointer => "Keep pointer in window",
+            Self::LookSensitivity => "Mouse sensitivity",
+            Self::InvertLook => "Invert mouse Y-axis",
+            Self::StickSensitivity => "Controller sensitivity",
+            Self::InvertStick => "Invert controller Y-axis",
+            Self::Vibration => "Vibration",
+            Self::SoftwarePointer => "Cursor",
+            Self::PointerSize => "Cursor size",
+            Self::ConfinePointer => "Lock cursor to window",
             Self::PauseInBackground => "Pause in background",
             Self::TextSize => "Text size",
-            Self::ColorFilter => "Color vision filter",
-            Self::ReduceMotion => "Reduce menu motion",
+            Self::ColorFilter => "Colorblind mode",
+            Self::ReduceMotion => "Reduce motion",
             Self::CameraShake => "Camera shake",
-            Self::Mono => "Mono sound",
+            Self::Mono => "Mono audio",
         }
     }
 
     /// What it does, and when to change it, for the panel beside the rows.
     pub(super) fn help(self) -> &'static str {
         match self {
-            Self::WindowMode => {
-                "Fullscreen fills the display without a frame, so switching to other windows is \
-                 instant."
-            }
-            Self::Display => "The display the game fills in fullscreen.",
-            Self::WindowSize => "The window's size in pixels. Drag its edges for any other size.",
-            Self::Vsync => {
-                "Shows each frame as the display refreshes, for an even picture without tearing. \
-                 Off renders as fast as it can, for a slightly quicker response, and may tear."
-            }
-            Self::MaxFps => {
-                "The most frames rendered each second. A limit the machine can hold looks smoother \
-                 than a higher rate that varies, and runs cooler and quieter."
-            }
-            Self::Hdr => {
-                "Brighter highlights and deeper color, on a display that has HDR turned on. Black \
-                 is true black either way."
-            }
-            Self::PaperWhite => {
-                "How bright menus, text and ordinary white are under HDR, in nits. 203 suits a dim \
-                 room. Raise it in a bright one."
-            }
-            Self::Peak => {
-                "The brightest your display can show, in nits. Its specifications call it peak \
-                 brightness."
-            }
-            Self::Brightness => {
-                "Raise it until the middle mark can just be seen and the left one can't. Black \
-                 stays black at any brightness."
-            }
-            Self::ShowFps => "Shows frames a second in the top right corner.",
-            Self::Preset => {
-                "Sets everything on this page at once. Changing a line afterwards makes it Custom."
-            }
-            Self::RenderScale => {
-                "How much of the display's resolution the world renders at, across and down. The \
-                 interface stays sharp. It's the strongest lever on speed."
-            }
-            Self::Antialiasing => {
-                "Smooths jagged edges. Temporal is smoothest. SMAA is sharper, without trails \
-                 behind what moves. Automatic lets each scene choose."
-            }
-            Self::Shadows => {
-                "How sharp the sun's shadows are. Low leaves out those of small things far off. \
-                 Very high takes a quarter of a gigabyte of video memory."
-            }
-            Self::AmbientOcclusion => "Soft shade where surfaces meet, in corners and folds.",
-            Self::Reflections => {
-                "Wet floors, metal and glass reflect what's on the screen. One of the costlier \
-                 effects."
-            }
-            Self::Bloom => "Very bright light spreads a soft glow, as it does in an eye or a lens.",
-            Self::DepthOfField => "Blurs what's nearer or further than the camera's focus.",
-            Self::MotionBlur => {
-                "Blurs fast movement, as a film camera does. Turn it off if it's uncomfortable."
-            }
-            Self::LensEffects => {
-                "Grain, darkened corners and color fringes, where a scene has them."
-            }
-            Self::MainVolume => "Everything the game plays.",
-            Self::MusicVolume => "The score, in menus and in play.",
-            Self::SoundsVolume => "The world's sounds.",
-            Self::InterfaceVolume => "Menu and button sounds.",
-            Self::MuteInBackground => "Goes silent while another window is in front.",
-            Self::LookSensitivity => "How far the view turns as the mouse moves.",
-            Self::InvertLook => "Pushing the mouse forward looks down.",
-            Self::StickSensitivity => {
-                "How fast a controller's stick turns the view or moves the pointer."
-            }
-            Self::InvertStick => "Pushing the stick up looks down.",
-            Self::Vibration => {
-                "How strongly a controller shakes in your hands. At 0% it never does."
-            }
+            Self::WindowMode => "Switches between borderless fullscreen and a window.",
+            Self::Display => "Selects the monitor used in fullscreen.",
+            Self::WindowSize => "Sets the window size. Drag its edges for other sizes.",
+            Self::Vsync => "Syncs frames to the display to prevent tearing. Off lowers input lag.",
+            Self::MaxFps => "Caps frames per second. A steady cap looks smoother.",
+            Self::Hdr => "Shows brighter highlights on an HDR display.",
+            Self::PaperWhite => "Adjust until the white panel is comfortable to look at.",
+            Self::Peak | Self::Brightness => "Adjust until the logo is barely visible.",
+            Self::ShowFps => "Shows the frame rate in the top-right corner.",
+            Self::Preset => "Sets all graphics options at once.",
+            Self::RenderScale => "Scales the 3D resolution. Lower values improve performance.",
+            Self::Antialiasing => "Smooths jagged edges. TAA is smoothest; SMAA is sharpest.",
+            Self::Shadows => "Sets shadow detail. Ultra uses 256 MB of video memory.",
+            Self::AmbientOcclusion => "Adds soft shadows where surfaces meet.",
+            Self::Reflections => "Adds reflections to shiny surfaces. High performance cost.",
+            Self::Bloom => "Adds a glow around bright lights.",
+            Self::DepthOfField => "Blurs objects outside the camera's focus.",
+            Self::MotionBlur => "Blurs fast movement.",
+            Self::LensEffects => "Adds film grain, vignetting and chromatic aberration.",
+            Self::MainVolume => "Sets the overall volume.",
+            Self::MusicVolume => "Sets the music volume.",
+            Self::SoundsVolume => "Sets the volume of game sounds.",
+            Self::InterfaceVolume => "Sets the volume of menu sounds.",
+            Self::MuteInBackground => "Mutes the game when it isn't in focus.",
+            Self::LookSensitivity => "Sets how fast the mouse turns the camera.",
+            Self::InvertLook => "Inverts vertical mouse look.",
+            Self::StickSensitivity => "Sets how fast the stick turns the camera.",
+            Self::InvertStick => "Inverts vertical stick look.",
+            Self::Vibration => "Sets controller vibration strength.",
             Self::SoftwarePointer => {
-                "Hardware is drawn by the system, and never lags. Software is drawn with the game's \
-                 own picture, for captures and displays that show the other wrongly."
+                "System has the least lag. In-game shows in screen recordings."
             }
-            Self::PointerSize => {
-                "A larger pointer is easier to find on a large or distant display."
-            }
-            Self::ConfinePointer => {
-                "Stops the pointer at the edges in fullscreen, so it can't wander to another \
-                 display."
-            }
-            Self::PauseInBackground => "Pauses when another window comes to the front.",
-            Self::TextSize => "The size of text in menus and in the game's own interface.",
-            Self::ColorFilter => {
-                "Moves colors that look alike apart. Protanopia and deuteranopia are for reds and \
-                 greens, tritanopia for blues and yellows."
-            }
-            Self::ReduceMotion => "Menus fade in place instead of sliding and sweeping.",
-            Self::CameraShake => "How hard impacts and explosions shake the view.",
-            Self::Mono => {
-                "Plays the same on both sides, so that one ear misses nothing. Sounds no longer tell \
-                 where they come from."
-            }
+            Self::PointerSize => "Sets the cursor size.",
+            Self::ConfinePointer => "Keeps the cursor on the game's monitor in fullscreen.",
+            Self::PauseInBackground => "Pauses the game when it isn't in focus.",
+            Self::TextSize => "Sets the size of menu and game text.",
+            Self::ColorFilter => "Adjusts colors for red-green or blue-yellow colorblindness.",
+            Self::ReduceMotion => "Replaces menu animations with fades.",
+            Self::CameraShake => "Sets the strength of camera shake.",
+            Self::Mono => "Plays the same sound in both ears.",
         }
     }
 
@@ -687,7 +674,8 @@ impl Setting {
     pub(super) fn shows(self, settings: &PlayerSettings, screens: &Screens) -> bool {
         match self {
             Self::Hdr => screens.hdr,
-            Self::PaperWhite | Self::Peak => screens.hdr && settings.hdr,
+            Self::PaperWhite => screens.hdr && settings.hdr,
+            Self::Peak => screens.hdr && settings.hdr && screens.peak.is_none(),
             _ => true,
         }
     }
@@ -696,25 +684,17 @@ impl Setting {
     pub(super) fn locked(self, screens: &Screens) -> Option<&'static str> {
         let windowed = screens.mode == Some(WindowMode::Windowed);
         match self {
-            Self::ConfinePointer if cfg!(target_os = "macos") => {
-                Some("macOS doesn't let a game keep the pointer.")
-            }
+            Self::ConfinePointer if cfg!(target_os = "macos") => Some("Not available on macOS."),
             Self::WindowMode | Self::Display | Self::WindowSize | Self::ConfinePointer
                 if screens.mode.is_none() =>
             {
-                Some("This run has no window.")
+                Some("Not available without a window.")
             }
-            Self::Display if screens.monitors.len() < 2 => Some("There's only one display."),
-            Self::Display if windowed => {
-                Some("A window is on the display it's dragged to. Fullscreen fills the one chosen.")
-            }
-            Self::WindowSize if !windowed => {
-                Some("Fullscreen has the display's own size. Window mode changes that.")
-            }
-            Self::ConfinePointer if windowed => Some("It works only in fullscreen."),
-            Self::Vsync if screens.vsync_forced => {
-                Some("This display driver always waits for the display.")
-            }
+            Self::Display if screens.monitors.len() < 2 => Some("Only one monitor is connected."),
+            Self::Display if windowed => Some("Available in fullscreen only."),
+            Self::WindowSize if !windowed => Some("Available in windowed mode only."),
+            Self::ConfinePointer if windowed => Some("Available in fullscreen only."),
+            Self::Vsync if screens.vsync_forced => Some("Your graphics driver forces V-Sync on."),
             _ => None,
         }
     }
@@ -931,6 +911,12 @@ impl Setting {
     /// Writes its value onto `into`, as the row shows it.
     pub(super) fn write(self, settings: &PlayerSettings, screens: &Screens, into: &mut String) {
         let written = match self {
+            // Where the OS says the display's peak, no light is absolute: the paper white is a
+            // share of the desktop's white.
+            Self::PaperWhite if screens.peak.is_some() => {
+                let share = settings.paper_white / Hdr::default().paper_white;
+                write!(into, "{:.0}%", share * 100.0)
+            }
             Self::PaperWhite | Self::Peak => {
                 let nits = number!(self, settings).copied().unwrap_or(0.0);
                 write!(into, "{nits:.0} nits")
@@ -960,16 +946,16 @@ impl Setting {
         match self {
             Self::WindowMode => into.write_str(["Windowed", "Fullscreen"][at.min(1)]),
             // Systems give displays names of any length, so the panel beside the rows has those.
-            Self::Display => write!(into, "Display {}", at + 1),
+            Self::Display => write!(into, "Monitor {}", at + 1),
             Self::WindowSize => write!(into, "{} × {}", screens.size[0], screens.size[1]),
             Self::MaxFps => match settings.max_fps {
-                Some(rate) => write!(into, "{rate} fps"),
+                Some(rate) => write!(into, "{rate} FPS"),
                 None => into.write_str("Unlimited"),
             },
             Self::Preset => into.write_str(PRESETS.get(at).map_or("Custom", |(name, _)| name)),
             Self::Antialiasing => into.write_str(ANTIALIASING[at].1),
             Self::Shadows => into.write_str(SHADOWS[at].1),
-            Self::SoftwarePointer => into.write_str(["Hardware", "Software"][at.min(1)]),
+            Self::SoftwarePointer => into.write_str(["System", "In-game"][at.min(1)]),
             Self::ColorFilter => into.write_str(FILTERS[at].1),
             _ => Ok(()),
         }
@@ -1132,6 +1118,7 @@ mod tests {
             monitor: 0,
             size: [1280, 720],
             hdr: true,
+            peak: None,
             vsync_forced: false,
         }
     }
@@ -1187,6 +1174,33 @@ mod tests {
         // White and peak show only while HDR is on.
         let off = PlayerSettings::default();
         assert!(Setting::Hdr.shows(&off, &windowed) && !Setting::Peak.shows(&off, &windowed));
+        // Where the OS says the display's peak, the player sets none, and white is a share of the
+        // desktop's.
+        let told = Screens {
+            peak: Some(812.0),
+            ..windowed.clone()
+        };
+        assert!(!Setting::Peak.shows(&settings, &told));
+        assert!(Setting::PaperWhite.shows(&settings, &told));
+        let written = |screens: &Screens| {
+            let mut value = String::new();
+            Setting::PaperWhite.write(&settings, screens, &mut value);
+            value
+        };
+        assert_eq!(
+            (&*written(&windowed), &*written(&told)),
+            ("203 nits", "100%")
+        );
+    }
+
+    /// The pictures' lights go from the paper white to the peak in even steps, and a peak below
+    /// the paper white is the paper white.
+    #[test]
+    fn the_pictures_lights_step_evenly_to_the_peak() {
+        let lights = Lights::of(100.0, 800.0);
+        assert_eq!((lights.peak, lights.steps), (800.0, [200.0, 400.0, 800.0]));
+        let low = Lights::of(300.0, 100.0);
+        assert_eq!((low.peak, low.steps), (300.0, [300.0; 3]));
     }
 
     /// What asks the window to go back leaves it as it was, from any change.
@@ -1319,6 +1333,17 @@ mod tests {
         assert_eq!(asks, Some(WindowAsk::Size([1280, 720])));
         // Only sizes its display has room for are offered.
         assert!(dragged.sizes().all(|[width, _]| width <= 2560));
+    }
+
+    /// The highest preset sets every graphics setting to its highest.
+    #[test]
+    fn the_highest_preset_is_the_highest_of_each() {
+        let (_, highest) = PRESETS[PRESETS.len() - 1];
+        let shadows = SHADOWS.last().map(|(choice, _)| *choice);
+        assert_eq!(Some(highest.shadows), shadows);
+        assert_eq!(highest.render_scale, 1.0);
+        assert_eq!(highest.effects, [true; 6]);
+        assert_eq!(Preset::of(&PlayerSettings::default()), highest);
     }
 
     /// A preset sets its whole page, and a change after it is Custom.

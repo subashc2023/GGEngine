@@ -1,8 +1,8 @@
 //! The settings: every one applied as it changes, and kept.
 //!
-//! Its rows are [`rows`](super::rows)', the game's own and the player's bindings
-//! ([`controls`](super::controls)). The page's file draws a list of them, and this writes it whole
-//! as anything in it changes.
+//! Its rows are [`rows`](super::rows)' and the game's own, and one that opens the player's bindings
+//! ([`bindings`]). The page's file draws a list of them, and this writes it whole as anything in
+//! it changes.
 //!
 //! - What changes the window waits until the player stops stepping, so that going from one size to
 //!   another doesn't show those between.
@@ -15,11 +15,11 @@ use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use super::controls::{Bound, Cell, Controls};
-use super::rows::{Screens, Setting, Shape, Tab, WindowAsk};
-use super::screen::{Go, Here, Question, Screen, is_press};
+use super::bindings;
+use super::rows::{Lights, Screens, Setting, Shape, Tab, WindowAsk};
+use super::screen::{Go, Here, Page, Question, Screen};
 use crate::game_ui::{UiEvent, UiValue, key_of};
-use crate::{Bus, CameraShake, Context, Event, GameSetting, PlayerSettings, Viewpoint};
+use crate::{Bus, Context, GameSetting, PlayerSettings};
 
 /// How long a slider rests before it's heard or felt at its new place, in seconds.
 ///
@@ -43,16 +43,14 @@ const STEPS: f32 = 40.0;
 /// How many repeats a held direction takes to go that fast.
 const QUICKENS: f32 = 12.0;
 
-/// How many canvas units of the camera shake's preview are one of the world's.
-const SHAKE_UNITS: f32 = 60.0;
-
 /// A row of the page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Row {
     Setting(Setting),
     /// The game's own, by its place among them.
     Own(usize),
-    Binding(Cell),
+    /// The one that opens the player's bindings.
+    Bindings,
     /// The one that resets the tab.
     Reset,
 }
@@ -60,12 +58,12 @@ enum Row {
 impl Row {
     /// The row whose control the page's file names `name`.
     fn named(name: &str) -> Option<Self> {
-        if let Some(cell) = Cell::named(name) {
-            return Some(Self::Binding(cell));
-        }
         let key = name.strip_prefix("row:")?;
         if key.starts_with(RESET) {
             return Some(Self::Reset);
+        }
+        if key == BINDINGS {
+            return Some(Self::Bindings);
         }
         if let Some(own) = key.strip_prefix("own") {
             return Some(Self::Own(own.parse().ok()?));
@@ -76,6 +74,10 @@ impl Row {
 
 /// What the key of [`Row::Reset`] starts with, before its tab's. So a tab's leaves with its rows.
 const RESET: &str = "reset-";
+
+/// The key of [`Row::Bindings`], and what it's called.
+const BINDINGS: &str = "bindings";
+const BINDINGS_LABEL: &str = "Key bindings";
 
 /// What the question that shows is about.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -112,12 +114,12 @@ pub(super) struct Settings {
     moved: Option<(Row, f32)>,
     /// How often the direction that's held has repeated.
     repeats: u32,
-    controls: Controls,
-    /// The camera shake's preview, and how many seconds it has shaken.
-    shake: CameraShake,
-    shaken: f32,
+    /// Whether the game has bindings, as the rows were written ([`bindings::any`]).
+    binds: bool,
     /// The frame rate that the panel was last written by.
     rate: f32,
+    /// The lights that the panel's pictures were last written by.
+    lights: Option<Lights>,
     /// Room for what's written.
     text: String,
 }
@@ -142,14 +144,6 @@ impl Screen for Settings {
         (self.stepped, self.moved, self.asked) = (None, None, None);
         self.look(here.cx);
         self.show(here, self.tab);
-    }
-
-    fn raw(&mut self, here: &mut Here<'_>, event: &Event<'_>) -> Option<Go> {
-        let go = self.controls.hear(here, event)?;
-        if is_press(event) {
-            self.write(here);
-        }
-        Some(go)
     }
 
     fn on(&mut self, here: &mut Here<'_>, event: &UiEvent) -> Go {
@@ -191,27 +185,24 @@ impl Screen for Settings {
             let row = self.focused.as_deref().and_then(Row::named);
             if row.is_some() && row != self.row {
                 self.row = row;
-                self.controls.said.clear();
-                self.jolt(here.cx, false);
             }
         }
-        let stopped = self.controls.update(dt);
-        let relisted = self.tab == Tab::Controls && self.controls.read(here.cx);
         let late = self.follows.take().map(|left| left - dt);
         let seen = seen(here.cx) != self.seen || late.is_some_and(|left| left <= 0.0);
         self.follows = late.filter(|&left| left > 0.0);
         if seen {
             self.look(here.cx);
         }
-        let changed = self.written.as_ref() != Some(here.cx.player_settings());
-        if changed || seen || relisted || stopped {
+        let changed = self.written.as_ref() != Some(here.cx.player_settings())
+            || bindings::any(here.cx) != self.binds;
+        if changed || seen {
             self.write(here);
         } else if moves {
             self.explain(here);
         }
         self.settle(here, dt);
+        self.show_lights(here);
         self.show_rate(here);
-        self.show_shake(here, dt);
         match &mut self.stepped {
             Some((_, left)) if *left <= dt => self.ask_window(here),
             Some((_, left)) => {
@@ -297,7 +288,6 @@ impl Settings {
 
     /// Leaves the tab that shows, noting where the focus was.
     fn leave(&mut self, here: &mut Here<'_>) {
-        self.controls.stop();
         let focused = here.ui.focused(here.cx);
         if let Some(focused) = focused.filter(|name| Row::named(name).is_some()) {
             self.left[self.tab as usize] = Some(focused);
@@ -338,13 +328,9 @@ impl Settings {
         match Row::named(name) {
             Some(Row::Reset) => {
                 self.asked = Some(Asked::Reset);
-                Go::Ask(resets(self.tab))
+                Go::Ask(resets(reset_note(self.tab, self.binds)))
             }
-            Some(Row::Binding(cell)) => {
-                self.controls.listen(cell);
-                self.write(here);
-                Go::Stay
-            }
+            Some(Row::Bindings) => Go::To(Page::Bindings),
             _ => Go::Stay,
         }
     }
@@ -375,7 +361,7 @@ impl Settings {
                 let slides = own.shape() == Shape::Slider;
                 (own.step(by, fresh, &mut settings), None, slides)
             }
-            Row::Binding(_) | Row::Reset => return Go::Stay,
+            Row::Bindings | Row::Reset => return Go::Stay,
         };
         if let Some(asks) = asks {
             // Back at what the window is, there's nothing to ask of it.
@@ -394,7 +380,7 @@ impl Settings {
             here.cx.try_settings(settings);
             self.write(here);
             self.asked = Some(Asked::Hdr);
-            return Go::Ask(keeps("HDR is on"));
+            return Go::Ask(keeps("hdr"));
         }
         self.change(here, settings);
         if slides {
@@ -408,7 +394,7 @@ impl Settings {
         let steps = match row {
             Row::Setting(setting) => setting.steps(),
             Row::Own(at) => Self::own(here, at).map_or(0.0, |own| own.steps()),
-            Row::Binding(_) | Row::Reset => 0.0,
+            Row::Bindings | Row::Reset => 0.0,
         };
         let held = (self.repeats as f32 / QUICKENS).min(1.0);
         let most = (steps / STEPS).max(1.0);
@@ -423,7 +409,7 @@ impl Settings {
             Row::Own(at) => {
                 Self::own(here, at).is_some_and(|own| own.slide(fraction, &mut settings))
             }
-            Row::Binding(_) | Row::Reset => false,
+            Row::Bindings | Row::Reset => false,
         };
         if changed {
             self.change(here, settings);
@@ -448,7 +434,7 @@ impl Settings {
         self.asked = Some(Asked::Window(self.screens.back(asks)));
         here.cx.ui.front.tries_window = true;
         asks.ask(here.cx);
-        Go::Ask(keeps("The display changed"))
+        Go::Ask(keeps(""))
     }
 
     /// Puts the focused row back as it is by default, if that changes it.
@@ -457,8 +443,7 @@ impl Settings {
         let changed = match self.row {
             Some(Row::Setting(setting)) => setting.reset(&mut settings),
             Some(Row::Own(at)) => Self::own(here, at).is_some_and(|own| own.reset(&mut settings)),
-            Some(Row::Binding(cell)) => self.controls.reset(here.cx, cell),
-            Some(Row::Reset) | None => false,
+            Some(Row::Bindings | Row::Reset) | None => false,
         };
         if let (true, Some(row)) = (changed, self.row) {
             self.change(here, settings);
@@ -489,7 +474,7 @@ impl Settings {
     fn write(&mut self, here: &mut Here<'_>) {
         let settings = here.cx.player_settings().clone();
         let screens = self.window();
-        self.controls.read(here.cx);
+        self.binds = bindings::any(here.cx);
         let game = here.shared.game.clone();
         here.set("tab", self.tab.id());
         here.set("clear", self.tab == Tab::Graphics);
@@ -523,37 +508,17 @@ impl Settings {
                     .set("on", own.value(&settings) > 0.0);
             }
         }
-        if tab == Tab::Controls && !self.controls.lines.is_empty() {
+        if tab == Tab::Controls && self.binds {
             rows.item("actions")
                 .set("label", "Actions")
-                .set("shape", "columns");
-            let listens = self.controls.listening();
-            for (at, line) in self.controls.lines.iter().enumerate() {
-                let hears = match listens {
-                    Some(cell) if cell.line == at && cell.pad => "pad",
-                    Some(cell) if cell.line == at => "keys",
-                    _ => "",
-                };
-                let [keys, pad] = line.bound.each_ref().map(Option::as_ref);
-                let source = |bound: Option<&Bound>| {
-                    let source = bound.and_then(|bound| bound.source.clone());
-                    source.unwrap_or_default()
-                };
-                rows.item(&format!("line{at}"))
-                    .set("label", &*line.label)
-                    .set("shape", "binding")
-                    .set("again", line.again)
-                    .set("hears", hears)
-                    .set("text", &*source(keys))
-                    .set("pad", &*source(pad))
-                    .set("keys_there", keys.is_some())
-                    .set("pad_there", pad.is_some())
-                    .set("keys_fixed", keys.is_some_and(|bound| bound.fixed))
-                    .set("pad_fixed", pad.is_some_and(|bound| bound.fixed));
-            }
+                .set("shape", "heading");
+            rows.item(BINDINGS)
+                .set("label", BINDINGS_LABEL)
+                .set("shape", "button")
+                .set("text", "");
         }
         rows.item(&format!("{RESET}{}", tab.id()))
-            .set("label", reset_label(tab))
+            .set("label", RESET_LABEL)
             .set("shape", "reset");
         drop(rows);
         self.written = Some(settings);
@@ -591,10 +556,14 @@ impl Settings {
                     };
                 }
             }
-            Some(Row::Binding(cell)) => self.explain_binding(cell, &mut says),
+            Some(Row::Bindings) => {
+                says.title = BINDINGS_LABEL.into();
+                says.help = "Changes the keys and buttons for each action.".into();
+                says.confirm = "Select";
+            }
             Some(Row::Reset) => {
-                says.title = reset_label(self.tab).into();
-                says.help = reset_help(self.tab).into();
+                says.title = RESET_LABEL.into();
+                says.help = reset_help(self.tab, self.binds).into();
                 says.confirm = "Select";
             }
             None => {}
@@ -603,37 +572,10 @@ impl Settings {
         here.set("help", &*says.help);
         here.set("why", &*says.why);
         here.set("preview", says.preview);
-        here.set("listens", self.controls.listening().is_some());
+        self.show_lights(here);
         here.set("confirm", says.confirm);
         here.set("alt", if says.resets { "Reset" } else { "" });
         here.ui.set(here.cx, "note", &*self.text);
-    }
-
-    fn explain_binding(&self, cell: Cell, says: &mut Says) {
-        let Some((line, bound)) = self.controls.bound(cell) else {
-            return;
-        };
-        says.title = line.label.clone().into();
-        says.why = self.controls.said.clone().into();
-        says.resets = bound.changed;
-        if bound.fixed {
-            says.help = "It stays as the game has it.".into();
-        } else if self.controls.listening() == Some(cell) {
-            let takes = match cell.pad {
-                true => "Press a button of the controller.",
-                false => "Press a key or a mouse button.",
-            };
-            let [escape, start] = [false, true].map(|pad| self.controls.stops(pad));
-            says.help = format!("{takes} {escape} or {start} leaves it as it is.").into();
-            says.resets = false;
-        } else {
-            says.help = match cell.pad {
-                true => "Choose it, then press the controller's button to use.",
-                false => "Choose it, then press the key or the mouse button to use.",
-            }
-            .into();
-            says.confirm = "Rebind";
-        }
     }
 
     /// Writes what `setting` comes to on this machine, where its value doesn't say.
@@ -648,7 +590,7 @@ impl Settings {
             }
             Setting::Display => match screens.monitors.get(screens.monitor) {
                 Some(monitor) => {
-                    let name = monitor.name.as_deref().unwrap_or("Display");
+                    let name = monitor.name.as_deref().unwrap_or("Monitor");
                     let [width, height] = monitor.size;
                     let rate = monitor.refresh_rate;
                     let rate = rate.map_or(String::new(), |rate| format!(", {rate} Hz"));
@@ -657,7 +599,7 @@ impl Settings {
                 None => Ok(()),
             },
             _ if rates(Row::Setting(setting)) && self.rate > 0.0 => {
-                write!(text, "{:.0} frames a second now.", self.rate)
+                write!(text, "Current: {:.0} FPS", self.rate)
             }
             _ => Ok(()),
         };
@@ -683,39 +625,24 @@ impl Settings {
             Row::Setting(Setting::SoundsVolume) => sample(here, Bus::Sounds),
             Row::Setting(Setting::InterfaceVolume) => sample(here, Bus::Interface),
             Row::Setting(Setting::Vibration) => here.cx.sample_rumble(),
-            _ => self.jolt(here.cx, true),
+            _ => {}
         }
     }
 
-    /// Shakes the camera shake's preview: as its row is focused, unless the player wants less
-    /// motion, and as it `changed`.
-    fn jolt(&mut self, cx: &Context, changed: bool) {
-        let focused = self.row == Some(Row::Setting(Setting::CameraShake));
-        if focused && (changed || !cx.player_settings().reduce_motion) {
-            self.shake.add(1.0);
+    /// Writes the lights of the pictures HDR is set by, as they change: with the settings, and with
+    /// the screen's brightness where the OS says the display's peak.
+    fn show_lights(&mut self, here: &mut Here<'_>) {
+        let lights = Lights::read(here.cx);
+        if self.lights.replace(lights) != Some(lights) {
+            lights.set(here);
         }
-    }
-
-    /// Moves the preview as a hit moves the game's view, at the player's strength.
-    fn show_shake(&mut self, here: &mut Here<'_>, dt: f32) {
-        if self.shake.trauma == 0.0 {
-            return;
-        }
-        self.shaken += dt;
-        self.shake.trauma = (self.shake.trauma - self.shake.decay * dt).max(0.0);
-        let still = Viewpoint::default();
-        let seen = self.shake.shake(still, 0, f64::from(self.shaken));
-        let strength = here.cx.player_settings().camera_shake;
-        let by = (seen.position - still.position).as_vec3() * strength * SHAKE_UNITS;
-        here.set("shake_x", by.x);
-        here.set("shake_y", by.y);
     }
 
     /// Writes the frame rate beside the rows that change it, as it's read again.
     fn show_rate(&mut self, here: &mut Here<'_>) {
         let rate = here.shared.rate.now;
         if std::mem::replace(&mut self.rate, rate) != rate && self.row.is_some_and(rates) {
-            let note = format_args!("{:.0} frames a second now.", self.rate);
+            let note = format_args!("Current: {:.0} FPS", self.rate);
             here.ui.set_fmt(here.cx, "note", note);
         }
     }
@@ -745,60 +672,60 @@ struct Says {
 fn preview_of(setting: Setting) -> &'static str {
     match setting {
         Setting::Brightness => "brightness",
+        Setting::Hdr => "hdr",
+        Setting::Peak => "peak",
         Setting::PaperWhite => "white",
         Setting::ColorFilter => "colors",
-        Setting::ReduceMotion => "motion",
-        Setting::CameraShake => "shake",
         _ => "",
     }
 }
 
-fn reset_label(tab: Tab) -> &'static str {
+/// What [`Row::Reset`] is called, on every tab.
+const RESET_LABEL: &str = "Reset to defaults";
+
+/// What resetting `tab` does, in a game that has `bindings` or not, for the panel.
+fn reset_help(tab: Tab, bindings: bool) -> &'static str {
     match tab {
-        Tab::Display => "Reset display settings",
-        Tab::Graphics => "Reset graphics settings",
-        Tab::Audio => "Reset audio settings",
-        Tab::Controls => "Reset all controls",
-        Tab::Accessibility => "Reset accessibility settings",
-        Tab::Game => "Reset game settings",
+        Tab::Display => "Resets this page. Window settings stay as they are.",
+        Tab::Controls if bindings => "Resets this page and all key bindings.",
+        _ => "Resets all settings on this page.",
     }
 }
 
-fn reset_help(tab: Tab) -> &'static str {
+/// What the question to reset `tab` adds, if anything: what's reset beyond the page, or kept on it.
+fn reset_note(tab: Tab, bindings: bool) -> &'static str {
     match tab {
-        Tab::Display => {
-            "Puts everything on this page back as it was at first. The window stays as it is."
-        }
-        Tab::Controls => {
-            "Puts everything on this page back as it was at first, and every key and button."
-        }
-        _ => "Puts everything on this page back as it was at first.",
+        Tab::Display => "Window settings stay as they are.",
+        Tab::Controls if bindings => "Resets this page and all key bindings.",
+        _ => "",
     }
 }
 
-/// Asks whether to reset `tab`. Its first answer does.
-fn resets(tab: Tab) -> Question {
+/// Asks whether to reset to defaults, with `text` under the question. Its first answer does.
+pub(super) fn resets(text: &str) -> Question {
     Question {
-        title: reset_label(tab).to_owned(),
-        text: reset_help(tab).to_owned(),
+        title: "Reset to defaults?".to_owned(),
+        text: text.to_owned(),
         answers: vec!["Reset".to_owned(), "Cancel".to_owned()],
         first: 1,
         back: 1,
         wait: None,
         quits: false,
+        picture: "",
     }
 }
 
-/// Asks whether to keep a display that `changed`. Its first answer does, and silence takes it back,
-/// as from a player who can't see it.
-pub(super) fn keeps(changed: &str) -> Question {
+/// Asks whether to keep a display that changed, beside `picture` ([`Question::picture`]). Its first
+/// answer does, and silence takes it back, as from a player who can't see it.
+pub(super) fn keeps(picture: &'static str) -> Question {
     Question {
-        title: changed.to_owned(),
-        text: "Keep it like this? It goes back by itself.".to_owned(),
-        answers: vec!["Keep".to_owned(), "Go back".to_owned()],
+        title: "Keep these settings?".to_owned(),
+        text: String::new(),
+        answers: vec!["Keep".to_owned(), "Revert".to_owned()],
         first: 1,
         back: 1,
         wait: Some((KEEPS, 1)),
         quits: false,
+        picture,
     }
 }

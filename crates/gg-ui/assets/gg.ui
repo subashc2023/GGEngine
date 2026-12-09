@@ -403,13 +403,53 @@ component SettingRow(label, shape, text = "", fraction = 0, on = false, enabled 
     }
 }
 
-// What brightness is set by, on black: the first should be lost in it, and the second almost. They
-// shrink to the room there is.
-component BrightnessMarks(align = start) {
-    row { style: fade; width: fill; gap: $space.l; align: {align} center
-        image { width: fill; max_width: 4.5em; source: "gg:mark"; mask: true; tint: #020202 }
-        image { width: fill; max_width: 4.5em; source: "gg:mark"; mask: true; tint: #0e0e0e }
-        image { width: fill; max_width: 4.5em; source: "gg:mark"; mask: true; tint: #2a2a2a }
+// --- What the picture is set by ---
+//
+// Each is drawn through what its setting changes. `light` is absolute, so the paper white moves
+// none of what has it.
+
+// What brightness is set by, on black: a mark that should be almost lost in it. Brightness changes
+// every color below white, so the mark is a plain dark color. It shrinks to the room there is.
+component BrightnessMark() {
+    row { style: fade; width: fill; align: center center
+        image { width: fill; max_width: 9em; source: "gg:mark"; mask: true; tint: #0e0e0e }
+    }
+}
+
+// What HDR is judged by, on black: the mark at the paper white, then at lights `a`, `b` and `c`, in
+// nits, up to the display's peak. In SDR all four are one white.
+component HdrPicture(a, b, c) {
+    row { style: fade; width: fill; gap: $space.l; align: center center
+        image { width: fill; max_width: 4.5em; source: "gg:mark"; mask: true; tint: #ffffff }
+        image { width: fill; max_width: 4.5em; source: "gg:mark"; mask: true; tint: #ffffff; light: {a} }
+        image { width: fill; max_width: 4.5em; source: "gg:mark"; mask: true; tint: #ffffff; light: {b} }
+        image { width: fill; max_width: 4.5em; source: "gg:mark"; mask: true; tint: #ffffff; light: {c} }
+    }
+}
+
+// What the peak is set by: the mark at `peak` nits, on a field of 10,000, brighter than any display
+// shows. The display clips both to its own peak once `peak` reaches it, and the mark is lost. The
+// field is small, because many displays dim a large one. It's in the middle of what it's in.
+component PeakTest(peak) {
+    stack { style: fade; width: fill; height: fill; align: center center
+        stack { width: fill; max_width: 8em; height: fill; max_height: 8em; align: center center
+            fill: #ffffff; light: 10000
+            image { width: fill; max_width: 4.5em; source: "gg:mark"; mask: true; tint: #ffffff; light: {peak} }
+        }
+    }
+}
+
+// What the paper white is set by: the interface's white, which it moves, beside the mark at `peak`
+// nits, which it doesn't. It's in the middle of what it's in.
+component WhitePicture(peak) {
+    row { style: fade; width: fill; height: fill; gap: $space.l; align: center center
+        stack { width: fill; max_width: 8em; height: fill; max_height: 8em; align: center center
+            fill: #ffffff
+            image { width: fill; max_width: 4.5em; source: "gg:mark"; mask: true; tint: #000000 }
+        }
+        stack { width: fill; max_width: 8em; height: fill; max_height: 8em; align: center center
+            image { width: fill; max_width: 4.5em; source: "gg:mark"; mask: true; tint: #ffffff; light: {peak} }
+        }
     }
 }
 

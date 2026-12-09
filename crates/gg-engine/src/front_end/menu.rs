@@ -137,21 +137,21 @@ fn continued(here: &Here<'_>) -> Option<Arc<str>> {
 fn tells(unread: &[(String, bool)]) -> Question {
     let tell = |(what, backup): &(String, bool)| {
         let instead = match backup {
-            true => "an older copy is used",
-            false => "there's no older copy",
+            true => "loaded a backup",
+            false => "no backup found",
         };
-        format!("{what}: {instead}.")
+        format!("{what}: {instead}")
     };
-    let mut text: Vec<String> = unread.iter().map(tell).collect();
-    text.push("The files that couldn't be read aren't deleted.".to_owned());
+    let text: Vec<String> = unread.iter().map(tell).collect();
     Question {
-        title: "Some files couldn't be read".to_owned(),
+        title: "Some save files couldn't be loaded".to_owned(),
         text: text.join("\n"),
         answers: vec!["OK".to_owned()],
         first: 0,
         back: 0,
         wait: None,
         quits: false,
+        picture: "",
     }
 }
 
@@ -159,24 +159,26 @@ fn tells(unread: &[(String, bool)]) -> Question {
 fn starts_over() -> Question {
     Question {
         title: "Start a new game?".to_owned(),
-        text: "You'd lose your place in the one you're playing.".to_owned(),
-        answers: vec!["New game".to_owned(), "Stay".to_owned()],
+        text: "Your current progress will be lost.".to_owned(),
+        answers: vec!["New game".to_owned(), "Cancel".to_owned()],
         first: 1,
         back: 1,
         wait: None,
         quits: false,
+        picture: "",
     }
 }
 
 /// Asks whether to end the run. Its first answer does.
 pub(super) fn quits() -> Question {
     Question {
-        title: "Quit to the desktop?".to_owned(),
+        title: "Quit to desktop?".to_owned(),
         text: String::new(),
-        answers: vec!["Quit".to_owned(), "Stay".to_owned()],
+        answers: vec!["Quit".to_owned(), "Cancel".to_owned()],
         first: 1,
         back: 1,
         wait: None,
         quits: true,
+        picture: "",
     }
 }

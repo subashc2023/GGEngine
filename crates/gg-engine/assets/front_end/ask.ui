@@ -1,17 +1,28 @@
 // A question, in the menu's own place and over the scene it was asked in.
 data {
-    title: "Quit to the desktop?"
+    title: "Quit to desktop?"
     text: ""
-    answers: [ { key: 0, label: "Quit", waits: false }, { key: 1, label: "Stay", waits: false } ]
-    back: "Stay"                        // the answer that Back gives
+    answers: [ { key: 0, label: "Quit", waits: false }, { key: 1, label: "Cancel", waits: false } ]
+    back: "Cancel"                      // the answer that Back gives
     waits: false                        // whether silence is an answer too, the one that `waits`
     left: 15; most: 15; seconds: 15     // the time there is, and the whole seconds of it
-    dark: false                         // asked before the scene was seen
+    picture: ""                         // "hdr" shows what HDR is judged by
+    light_a: 345; light_b: 588; light_c: 1000; peak: 1000   // the picture's lights, in nits
 }
 focus: answers
 wasd: true
 
-style ask.dark: fade { width: fill; height: fill; fill: $color.black }
+// What a picture stands on: a black card at the lower right, where the page that asks has its own
+// (`calibrate.ui`).
+style ask.picture: fade {
+    anchor: end end
+    margin: 0 0 $margin.x 150
+    width: 40%
+    padding: $space.xl $space.l
+    align: center center
+    fill: $color.black
+    border: $line.w $color.line
+}
 style ask.text: body { padding: $space.m 0; text.shadow: $text.shadow.scene }
 style ask.time: bar {
     margin: $space.m 0
@@ -20,14 +31,10 @@ style ask.time: bar {
     leave { opacity: 0; motion: $motion.page }
     part trail { opacity: 0 }           // it's only ever on its way down
 }
-style ask.left {
-    text.size: $type.item
-    text.shadow: $text.shadow.scene
-    text.color: $color.text.dim
-    focus { text.color: $color.focus.text }
+Shade
+if picture == "hdr" {
+    stack { style: ask.picture; HdrPicture { a: {light_a}; b: {light_b}; c: {light_c} } }
 }
-
-if dark { stack { style: ask.dark } } else { Shade }
 column {
     anchor: start end
     margin: $margin.x $margin.y
@@ -37,13 +44,16 @@ column {
         text "{title}" { style: title.page; wrap: true }
         if text != "" { text "{text}" { style: ask.text; wrap: true } }
     }
-    if waits { bar { style: ask.time; value: {left}; max: {most} } }
+    if waits {
+        column { width: fill
+            text "Reverting in {seconds}" { style: ask.text }
+            bar { style: ask.time; value: {left}; max: {most} }
+        }
+    }
     column { width: 560
         Menu answers {
             for answer in answers {
-                button answer "{answer.label}" { style: menu.item; gap: $space.m
-                    if answer.waits { text "{seconds}" { style: ask.left } }
-                }
+                button answer "{answer.label}" { style: menu.item }
             }
         }
     }

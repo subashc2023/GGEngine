@@ -792,3 +792,56 @@ fn hostile_looks_paint_finite_rectangles() {
         }
     }
 }
+
+/// `light` shows a node's own colors in nits, whatever the paper white: white past 1 where it's
+/// brighter than the paper white. Its children, its shadow and an SDR display's colors stay.
+#[test]
+fn light_is_in_nits_whatever_the_paper_white() {
+    let mut ui = laid(
+        "stack lit { width: 100; height: 100; fill: #ffffff; light: 1000
+            border: 2 #ffffff@0.5; shadow: 0 0 8 #ffffff
+            stack child { width: 10; height: 10; fill: #ffffff }
+            text says \"lit\" { light: 500 }
+         }",
+    );
+    let whites = |ui: &UiState| {
+        let mut whites = Vec::new();
+        for piece in &painted(ui).pieces {
+            match piece {
+                Piece::Panel {
+                    colors,
+                    border_color,
+                    ..
+                } => whites.push((colors[0].x, colors[0].w, border_color.x)),
+                Piece::Text { color, .. } => whites.push((color.x, color.w, 0.0)),
+                _ => {}
+            }
+        }
+        whites
+    };
+    // On an SDR display, every white is 1.
+    let sdr = whites(&ui);
+    assert_eq!(sdr.len(), 4, "the shadow, the fill, the child and the text");
+    assert!(
+        sdr.iter()
+            .all(|&(white, alpha, _)| (white, alpha) == (1.0, 1.0))
+    );
+    for paper_white in [100.0, 250.0] {
+        ui.ambient.paper_white = paper_white;
+        let [shadow, fill, child, text] = whites(&ui)[..] else {
+            panic!("four pieces");
+        };
+        assert_eq!(shadow, (1.0, 1.0, 0.0), "a shadow stays");
+        let by = 1000.0 / paper_white;
+        assert_eq!(
+            fill,
+            (by, 1.0, by),
+            "the fill and the border, alphas as they were"
+        );
+        assert_eq!(child, (1.0, 1.0, 0.0), "a child has its own");
+        assert_eq!(text, (500.0 / paper_white, 1.0, 0.0));
+    }
+    // The most is 10,000 nits, and a light that data gives is held to it.
+    let ui = laid("stack { width: 10; height: 10; fill: #ffffff; light: 10000 }");
+    assert_eq!(ui.tree.shown[0].light, 10_000.0);
+}

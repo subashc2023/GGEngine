@@ -1,6 +1,7 @@
 //! The engine's own system, drawing the world's entities.
 
 mod chunks;
+mod cut;
 mod map;
 
 use std::mem;
@@ -83,6 +84,8 @@ pub(crate) struct Scratch {
     pub(crate) lights: TileLights,
     /// This frame's sprites with cutoffs, which draw opaque after the rest, in any order.
     cut: Vec<(Mat4, Sprite, u64)>,
+    /// What the last frame drew of each cut sprite, for its motion and TAA.
+    cut_history: cut::History,
     /// The textures sand grids draw with.
     pub(crate) sand: SandTextures,
     /// Whether the world's texts don't draw
@@ -187,7 +190,8 @@ struct Group {
 ///   entities keep their stacking as others come and go.
 /// - A [`Billboard`]'s sprite, circle or text turns to face the view `facing` turns.
 /// - A sprite with a [cutoff](Sprite::cutoff) draws opaque, writing depth and casting shadows,
-///   after the rest: depth orders it.
+///   after the rest: depth orders it. It draws with what `scratch`'s last frame drew of its ID, so
+///   TAA follows it ([`cut::History`]).
 /// - Particles come from `scratch`'s emitters, `alpha` of the way through the latest of `ticks`
 ///   ticks. See [`Emitters::emit`]. Emitters gone since an earlier frame draw their particles
 ///   last, until they die ([`Emitters::finish`]).
@@ -266,7 +270,10 @@ pub(crate) fn draw_world(
             .find(&drawn_transforms, scratch.view, &mut scratch.tile_worlds);
         scratch.order(world);
         scratch.draw(&drawn_transforms, columns, clock, draws, shaders, fonts);
-        draws.extend_cut_sprites(shaders, scratch.cut.drain(..));
+        let befores = (scratch.cut_history).find(&scratch.cut, origin, world.serial());
+        let cut = scratch.cut.drain(..).zip(befores.drain(..));
+        let cut = cut.map(|((at, sprite, id), before)| (at, sprite, id, before));
+        draws.extend_cut_sprites(shaders, cut);
         motor_juice::draw_afterimages(&drawn_transforms, draws);
     } else {
         scratch.fogs.reset();
@@ -1391,7 +1398,7 @@ mod tests {
     use std::path::Path;
 
     use gg_core::math::{Quat, Vec2, Vec3, Vec4};
-    use gg_renderer::{AlphaMode, Blend, Mesh, Meshes, Shader, Shaders, Textures};
+    use gg_renderer::{AlphaMode, Blend, CutBefore, Mesh, Meshes, Shader, Shaders, Textures};
 
     use super::*;
     use crate::testing::model_draw;
@@ -1405,7 +1412,7 @@ mod tests {
     }
 
     /// Where a scratch's buffers are and how big.
-    fn held(scratch: &Scratch) -> [(usize, usize); 10] {
+    fn held(scratch: &Scratch) -> [(usize, usize); 13] {
         let Scratch {
             segments,
             last,
@@ -1427,6 +1434,7 @@ mod tests {
             lights: _,
             squashes: _,
             cut,
+            cut_history,
             sand: _,
             chunks: _,
             map: _,
@@ -1437,6 +1445,7 @@ mod tests {
             mapped: _,
             hides_texts: _,
         } = scratch;
+        let [history_last, history_now, befores] = cut_history.held();
         [
             (segments.as_ptr().addr(), segments.capacity()),
             (last.as_ptr().addr(), last.capacity()),
@@ -1446,6 +1455,9 @@ mod tests {
             (groups.as_ptr().addr(), groups.capacity()),
             (blending.as_ptr().addr(), blending.capacity()),
             (cut.as_ptr().addr(), cut.capacity()),
+            history_last,
+            history_now,
+            befores,
             (listed.as_ptr().addr(), listed.capacity()),
             (last_listed.as_ptr().addr(), last_listed.capacity()),
         ]
@@ -2668,6 +2680,43 @@ mod tests {
             scratch,
         );
         draws
+    }
+
+    /// A cut sprite moving between ticks draws with where the frame before drew it, so TAA follows
+    /// it. The first frame it's drawn in has no frame before.
+    #[test]
+    fn a_cut_sprite_draws_with_its_frame_before() {
+        let mut world = World::default();
+        let sprite = Sprite {
+            cutoff: Some(0.5),
+            ..Sprite::default()
+        };
+        let walker = world.spawn((at_x(0.0, 0.0), sprite));
+        let id = world.id(walker).expect("alive").get();
+        let mut past = Past::default();
+        past.capture(&mut world);
+        world
+            .get_mut::<Transform>(walker)
+            .expect("alive")
+            .translation
+            .x = 2.0;
+        let (scratch, shaders) = (&mut Scratch::default(), &mut Shaders::default());
+        let drawn = |x: f32| Mat4::from_translation(Vec3::new(x, 0.0, 0.0));
+        let want = |before: Option<CutBefore>, x: f32| {
+            let mut want = Draws::default();
+            want.draw_scene();
+            let cut = iter::once((drawn(x), sprite, id, before));
+            want.extend_cut_sprites(&mut Shaders::default(), cut);
+            want
+        };
+        let first = between_ticks(&world, &mut past, 0.25, scratch, shaders);
+        assert_eq!(first, want(None, 0.5));
+        let second = between_ticks(&world, &mut past, 0.75, scratch, shaders);
+        let before = CutBefore {
+            transform: drawn(0.5),
+            shown: (None, sprite.rect),
+        };
+        assert_eq!(second, want(Some(before), 1.5));
     }
 
     /// Roots blended in runs on the job system's threads draw bit for bit like each row's own

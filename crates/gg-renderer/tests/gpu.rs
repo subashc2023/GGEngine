@@ -25,15 +25,15 @@ use gg_gpu::ColorSpace;
 use gg_gpu::harness::{self, Tests};
 use gg_renderer::{
     AlphaMode, AmbientOcclusion, Antialiasing, Atmosphere, AutoExposure, Births, Blend, Bursts,
-    Channel, Circle, ColorGrading, ColorVision, DEFAULT_UPLOAD_BUDGET, DepthOfField, DisplayOutput,
-    DrawCounts, Draws, EguiFrame, Emission, EmitterShape, Fog, FrameImage, Glyph, Grid, GridLines,
-    Hdr, ImageKind, Lens, Line, Lod, Lods, MAX_MESHLET_TRIANGLES, MAX_MESHLET_VERTICES, Map,
-    Material, Materials, Mesh, MeshDraw, Meshes, Meshlet, Meshlets, Mipmaps, ModelMesh,
-    ModelVertex, MotionBlur, Outline, PackedVertex, Panel, Particles, PixelPick, Pixels,
-    Projection, Reflections, RenderData, RenderLight, RenderLightKind, Renderer, Sampled, Sampler,
-    Scene, Settings, Shader, Shaders, ShadowQuality, SkinVertex, SkyImage, Sprite, SpriteSheet,
-    Texels, Texture, Textures, TiltShift, Tonemapper, UploadPath, Uploads, ViewCallback, ViewMode,
-    Viewpoint, Viewport, Vulkan, Workflow, Wrap, codes,
+    Channel, Circle, ColorGrading, ColorVision, CutBefore, DEFAULT_UPLOAD_BUDGET, DepthOfField,
+    DisplayOutput, DrawCounts, Draws, EguiFrame, Emission, EmitterShape, Fog, FrameImage, Glyph,
+    Grid, GridLines, Hdr, ImageKind, Lens, Line, Lod, Lods, MAX_MESHLET_TRIANGLES,
+    MAX_MESHLET_VERTICES, Map, Material, Materials, Mesh, MeshDraw, Meshes, Meshlet, Meshlets,
+    Mipmaps, ModelMesh, ModelVertex, MotionBlur, Outline, PackedVertex, Panel, Particles,
+    PixelPick, Pixels, Projection, Reflections, RenderData, RenderLight, RenderLightKind, Renderer,
+    Sampled, Sampler, Scene, Settings, Shader, Shaders, ShadowQuality, SkinVertex, SkyImage,
+    Sprite, SpriteSheet, Texels, Texture, Textures, TiltShift, Tonemapper, UploadPath, Uploads,
+    ViewCallback, ViewMode, Viewpoint, Viewport, Vulkan, Workflow, Wrap, codes,
 };
 
 /// Runs each test by name. With `uploading by`, it passes the upload path to each test and names
@@ -94,6 +94,9 @@ fn main() -> ExitCode {
         a_viewports_exposure_adapts_apart_from_the_games_own,
         an_exposure_jump_under_antialiasing_leaves_no_ghost,
         a_sprites_new_frame_under_antialiasing_leaves_no_ghost,
+        a_still_cut_sprite_settles_under_antialiasing,
+        a_hopping_cut_sprite_lands_without_a_ghost,
+        a_cut_sprites_new_cell_under_antialiasing_leaves_no_ghost,
         auto_exposed_frames_match_their_reference,
         depth_of_field_blurs_what_is_off_its_focus,
         tilt_shift_blurs_the_rows_past_its_band,
@@ -1163,6 +1166,7 @@ fn cut_sprites_write_depth_and_cut_out() {
     for (first, second) in [(red, green), (green, red)] {
         let mut draws = Draws::default();
         let sprites = [first, second, (strip, cut_out, 0)];
+        let sprites = sprites.map(|(at, sprite, id)| (at, sprite, id, None));
         draws.extend_cut_sprites(&mut stores.shaders, sprites.into_iter());
         draws.push_sprite(checkered(2.15), snapped);
         frames.push(drawn(&mut stores, &draws));
@@ -6158,9 +6162,11 @@ fn black_stays_0_whatever_the_display_is_set_to() {
 ///
 /// - Up to each tonemapper's knee, gray shows as its SDR formula says, AgX's as its SDR frame.
 /// - Past the knee, it brightens with the light, over SDR's. The brightest light reaches the peak,
-///   and nothing passes it.
+///   and nothing of the view passes it.
 /// - Without a tonemapper, light shows as drawn, up to the peak.
-/// - The canvas's white shows at the paper white, and so does what's brighter on it.
+/// - The canvas's white shows at the paper white. What's brighter on it shows as bright as it's
+///   drawn, past the peak too: a picture to set the peak by is brighter than the peak. SDR clamps
+///   it at white.
 fn hdr_keeps_sdrs_mid_tones_and_rolls_highlights_off_to_its_peak() {
     const GRAYS: [f32; 12] = [
         0.02, 0.05, 0.18, 0.5, 0.75, 1.0, 2.0, 4.0, 8.0, 16.0, 64.0, 65_504.0,
@@ -6211,7 +6217,8 @@ fn hdr_keeps_sdrs_mid_tones_and_rolls_highlights_off_to_its_peak() {
     for hdr in [Hdr::default(), dim] {
         let headroom = hdr.peak / hdr.paper_white;
         for tonemapper in Tonemapper::ALL {
-            let (sdr, _) = shown(ColorSpace::Srgb, tonemapper, hdr);
+            let (sdr, clamped) = shown(ColorSpace::Srgb, tonemapper, hdr);
+            assert_eq!(clamped, [1.0, 1.0], "SDR's canvas ends at white");
             for (space, tolerance) in [(ColorSpace::ScRgb, 0.002), (ColorSpace::Hdr10, 0.02)] {
                 let what = format!("{space:?} through {tonemapper:?} with {hdr:?}");
                 let (got, canvas) = shown(space, tonemapper, hdr);
@@ -6265,10 +6272,10 @@ fn hdr_keeps_sdrs_mid_tones_and_rolls_highlights_off_to_its_peak() {
                     (0.99 * headroom..=over * headroom).contains(&most),
                     "{what}: the brightest light shows at {most} times white, not {headroom}"
                 );
-                for white in canvas {
+                for (light, want) in canvas.into_iter().zip([1.0, 5.0]) {
                     assert!(
-                        (white - 1.0).abs() <= tolerance,
-                        "{what}: the canvas's white shows at {white} times the paper white"
+                        (light - want).abs() <= tolerance * want,
+                        "{what}: the canvas's {want} shows at {light} times the paper white"
                     );
                 }
             }
@@ -7767,6 +7774,245 @@ fn a_sprites_new_frame_under_antialiasing_leaves_no_ghost() {
         "6 frames on, the row shows {shown:?}; settled, {settled:?}"
     );
     shut_down(renderer);
+}
+
+/// A 4 by 4 checker of a face's skin and outline, cut, sampled nearest, for the cut sprite tests
+/// under TAA.
+fn face_checker(stores: &mut Stores) -> Texture {
+    let texels: Vec<u8> = (0..16)
+        .flat_map(|i| match (i % 4 + i / 4) % 2 {
+            0 => [240, 192, 150, 255],
+            _ => [30, 24, 34, 255],
+        })
+        .collect();
+    let texture = stores
+        .textures
+        .add("face checker", [4, 4], &texels, Mipmaps::None);
+    texture.expect("a texture")
+}
+
+/// The most any channel of any pixel changes from frame to frame over `frames` frames.
+fn most_change(frames: usize, mut frame: impl FnMut() -> Vec<u8>) -> u8 {
+    let mut last = frame();
+    let mut most = 0;
+    for _ in 1..frames {
+        let next = frame();
+        let change = last.iter().zip(&next).map(|(a, b)| a.abs_diff(*b)).max();
+        most = most.max(change.unwrap_or(0));
+        last = next;
+    }
+    most
+}
+
+/// A still cut sprite of crisp pixel art settles under TAA, as a model does: its frames stop
+/// changing.
+///
+/// Its texels are 5.4 pixels across, so their edges fall within pixels and the view's offsets move
+/// them. Drawn with its frame before, TAA keeps it. Drawn without, it takes half of each frame, and
+/// its edges shimmer at the offsets: the walking traveler's face in the showcase's diorama.
+fn a_still_cut_sprite_settles_under_antialiasing() {
+    const SIZE: u32 = 48;
+    let mut renderer = renderer(SIZE, SIZE);
+    let mut stores = Stores::default();
+    // 24 pixels a unit.
+    let viewpoint = Viewpoint::default();
+    let viewport = filling([SIZE, SIZE]);
+    let texture = face_checker(&mut stores);
+    let sprite = Sprite {
+        texture: Some(texture),
+        sampler: Sampler::NearestClamp,
+        cutoff: Some(0.5),
+        ..Sprite::default()
+    };
+    let place = Mat4::from_scale_rotation_translation(
+        Vec3::new(0.9, 0.9, 1.0),
+        Quat::IDENTITY,
+        Vec3::new(0.013, -0.021, 0.0),
+    );
+    let before = CutBefore {
+        transform: place,
+        shown: (sprite.texture, sprite.rect),
+    };
+    let mut changes = Vec::new();
+    for tracked in [Some(before), None] {
+        let mut draws = Draws::default();
+        let drawn = [(place, sprite, 1, tracked)];
+        draws.extend_cut_sprites(&mut stores.shaders, drawn.into_iter());
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        let mut frame = || {
+            let data = RenderData {
+                antialiasing: Antialiasing::Taa,
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+            frame_pixels(&mut renderer)
+        };
+        for _ in 0..40 {
+            frame();
+        }
+        changes.push(most_change(16, frame));
+    }
+    shut_down(renderer);
+    let [tracked, untracked] = [changes[0], changes[1]];
+    assert!(
+        tracked <= 2,
+        "settled, a channel still changes by {tracked} from frame to frame"
+    );
+    assert!(
+        untracked > 20,
+        "without its frame before, it changes by only {untracked}: the test can't see shimmer"
+    );
+}
+
+/// A cut sprite that hops a texel lands whole under TAA, from where its frame before drew it: the
+/// frame it lands in is as it settles there, with no ghost of where it was.
+fn a_hopping_cut_sprite_lands_without_a_ghost() {
+    const SIZE: u32 = 48;
+    let mut renderer = renderer(SIZE, SIZE);
+    let mut stores = Stores::default();
+    // 24 pixels a unit: 16 pixels across, 4 a texel, on pixels' edges.
+    let viewpoint = Viewpoint::default();
+    let viewport = filling([SIZE, SIZE]);
+    let texture = face_checker(&mut stores);
+    let sprite = Sprite {
+        texture: Some(texture),
+        sampler: Sampler::NearestClamp,
+        cutoff: Some(0.5),
+        ..Sprite::default()
+    };
+    let at = |pixels: f32| {
+        Mat4::from_scale_rotation_translation(
+            Vec3::new(16.0 / 24.0, 16.0 / 24.0, 1.0),
+            Quat::IDENTITY,
+            Vec3::new(pixels / 24.0, 0.0, 0.0),
+        )
+    };
+    let draws = |shaders: &mut Shaders, now: Mat4, was: Mat4| {
+        let mut draws = Draws::default();
+        let before = CutBefore {
+            transform: was,
+            shown: (sprite.texture, sprite.rect),
+        };
+        let drawn = [(now, sprite, 1, Some(before))];
+        draws.extend_cut_sprites(shaders, drawn.into_iter());
+        draws
+    };
+    // 2 texels to the right.
+    let [from, to] = [at(-4.0), at(4.0)];
+    let shaders = &mut stores.shaders;
+    let still = draws(shaders, from, from);
+    let (landing, landed) = (draws(shaders, to, from), draws(shaders, to, to));
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &still);
+    let mut frame = |stores: &mut Stores, draws: &Draws| {
+        let data = RenderData {
+            antialiasing: Antialiasing::Taa,
+            ..stores.data(viewport, viewpoint, draws)
+        };
+        render_without_ui(&mut renderer, data);
+        frame_pixels(&mut renderer)
+    };
+    for _ in 0..40 {
+        frame(&mut stores, &still);
+    }
+    let first = frame(&mut stores, &landing);
+    let mut settled = Vec::new();
+    for _ in 0..40 {
+        settled = frame(&mut stores, &landed);
+    }
+    shut_down(renderer);
+    // Pixels a channel of which is off by more than a tenth. A pixel's width of the hop's trailing
+    // edge may blend, where the clip keeps both sides.
+    let off = (first.chunks(4).zip(settled.chunks(4)))
+        .filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 25))
+        .count();
+    assert!(
+        off <= 16,
+        "{off} pixels of the frame it lands in are off from where it settles"
+    );
+}
+
+/// A cut sprite's new cell under TAA shows within a few frames, against the old cell its frame
+/// before shows, as a blended sprite's new frame does.
+///
+/// As [`a_sprites_new_frame_under_antialiasing_leaves_no_ghost`], with the stripes two cells of a
+/// sheet. The texels that changed take half of each frame for the 6 frames the old cell is shown;
+/// a still pixel's share, 0.04, would leave most of the old.
+fn a_cut_sprites_new_cell_under_antialiasing_leaves_no_ghost() {
+    const SIZE: u32 = 48;
+    let mut renderer = renderer(SIZE, SIZE);
+    let mut stores = Stores::default();
+    // 24 pixels a unit.
+    let viewpoint = Viewpoint::default();
+    // Two cells of 8 by 1 texels: stripes, then the stripes between.
+    let texel = |i: u8, first: u8| if i % 2 == first { 255 } else { 0 };
+    let cells: Vec<u8> = (0..16)
+        .flat_map(|i| {
+            let shade = texel(i % 8, i / 8);
+            [shade, shade, shade, 255]
+        })
+        .collect();
+    let sheet = stores.textures.add("cells", [16, 1], &cells, Mipmaps::None);
+    let sheet = sheet.expect("a texture");
+    let cell = |at: f32| [Vec2::new(at / 2.0, 0.0), Vec2::new((at + 1.0) / 2.0, 1.0)];
+    let sprite = Sprite {
+        texture: Some(sheet),
+        sampler: Sampler::NearestClamp,
+        cutoff: Some(0.5),
+        ..Sprite::default()
+    };
+    // 16 pixels across and down, its edges on pixels' edges: 2 pixels a texel.
+    let place = Mat4::from_scale(Vec3::new(16.0 / 24.0, 16.0 / 24.0, 1.0));
+    let drawn = |shaders: &mut Shaders, now: f32, was: f32| {
+        let mut draws = Draws::default();
+        let before = CutBefore {
+            transform: place,
+            shown: (Some(sheet), cell(was)),
+        };
+        let shown = Sprite {
+            rect: cell(now),
+            ..sprite
+        };
+        let drawn = [(place, shown, 1, Some(before))];
+        draws.extend_cut_sprites(shaders, drawn.into_iter());
+        draws
+    };
+    let shaders = &mut stores.shaders;
+    let before = drawn(shaders, 0.0, 0.0);
+    let (changing, after) = (drawn(shaders, 1.0, 0.0), drawn(shaders, 1.0, 1.0));
+    let viewport = filling([SIZE, SIZE]);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &before);
+    let mut frame = |stores: &mut Stores, draws: &Draws| {
+        let data = RenderData {
+            antialiasing: Antialiasing::Taa,
+            ..stores.data(viewport, viewpoint, draws)
+        };
+        render_without_ui(&mut renderer, data);
+        frame_pixels(&mut renderer)
+    };
+    for _ in 0..40 {
+        frame(&mut stores, &before);
+    }
+    let mut shown = Vec::new();
+    for _ in 0..6 {
+        shown = frame(&mut stores, &changing);
+    }
+    let mut settled = Vec::new();
+    for _ in 0..40 {
+        settled = frame(&mut stores, &after);
+    }
+    shut_down(renderer);
+    // The stripes' pixels on the sprite's middle row, against the new stripes settled.
+    let row = |frame: &[u8]| -> Vec<u8> {
+        (16..32)
+            .map(|column| pixel_at(frame, SIZE, [column, 24])[0])
+            .collect()
+    };
+    let (shown, settled) = (row(&shown), row(&settled));
+    let off = shown.iter().zip(&settled).map(|(a, b)| a.abs_diff(*b));
+    assert!(
+        off.max() < Some(24),
+        "6 frames on, the row shows {shown:?}; settled, {settled:?}"
+    );
 }
 
 /// A lit scene and an unlit square adapt as the lights drop 8 stops, against a reference.
@@ -15566,7 +15812,7 @@ fn a_cut_sprites_shadow_is_the_same_at_any_render_scale() {
         cutoff: Some(0.45),
         ..Sprite::default()
     };
-    let caster = (facing_up(2.0, Vec3::new(-2.0, 2.0, 0.0)), sprite, 0);
+    let caster = (facing_up(2.0, Vec3::new(-2.0, 2.0, 0.0)), sprite, 0, None);
     draws.extend_cut_sprites(&mut stores.shaders, [caster].into_iter());
     let viewpoint = looking_down(Vec3::new(0.0, 5.0, 0.0), 8.0, 21.0);
     let viewport = filling([SIZE, SIZE]);
@@ -15670,8 +15916,8 @@ fn sprites_cast_and_take_shadows() {
         ..cut
     };
     let sprites = [
-        (standing(-2.0, 0.0), cut, 0),
-        (standing(1.0, 2.0), whole, 0),
+        (standing(-2.0, 0.0), cut, 0, None),
+        (standing(1.0, 2.0), whole, 0, None),
     ];
     draws.extend_cut_sprites(&mut stores.shaders, sprites.into_iter());
     // Blending, it casts nothing.

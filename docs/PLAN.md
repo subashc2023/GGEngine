@@ -134,6 +134,9 @@ Each phase's milestones, and what each deferred, are in git history.
   (2026-12-08)
 - **Better low settings**: textures as sharp below full resolution as at it, and a shadow quality
   that trades fineness for speed and memory (2026-12-08)
+- **HDR set by pictures**: a first run on an HDR display sets HDR, the peak, the paper white and
+  brightness a step at a time, each by a picture drawn through what it changes; UI files draw in
+  nits (`light`); a Mac's peak follows the screen's brightness (2026-12-09)
 - **gg-engine split in three**: gg-world (the ECS, reflection, the world's state) and gg-sim (the
   simulations) under gg-engine, every code declared in a `codes.rs`, games' own included, and
   `Context` in parts by concern (2026-12-08)
@@ -270,6 +273,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 |---|---|
 | The graph ordering passes by use and dropping unused ones; image passes on the compute queue; one submit a queue | Games add passes, or a profile shows them |
 | `*IndirectCount` draws, one a pipeline, none recorded a run; visibility kept per slot and meshlet across frames | The render thread outlasts the GPU |
+| HDR from the OS: the peak's default from Windows' `DXGI_OUTPUT_DESC1` and Wayland's color management, the paper white's from Windows' SDR white level, and HDR offered on Windows only with the display's HDR mode on (DEFECTS' Windows and the dock) | Someone can test on a Windows HDR display |
 | Culling shadow casters by what's hidden, spots by their cones, blended draws, the canvas, layers' own meshes | A profile shows them |
 | Less work a frame: lights that changed, rows that left tables, culling in place, IDs only when picked, a one-pass depth pyramid | A profile shows it |
 | The render scale in Luau; sharpening after its upscale | A script sets it, or a scale below 1 looks soft |

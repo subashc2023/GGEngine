@@ -3,12 +3,12 @@
 data {
     rows: [
         { key: 0, label: "Brightness", shape: "slider", text: "100%", fraction: 0.5, on: false }
-        { key: 2, label: "Main volume", shape: "slider", text: "100%", fraction: 1 }
-        { key: 4, label: "Color vision filter", shape: "choice", text: "Off" }
-        { key: 5, label: "Reduce menu motion", shape: "toggle", text: "Off" }
+        { key: 2, label: "Master volume", shape: "slider", text: "100%", fraction: 1 }
+        { key: 4, label: "Colorblind mode", shape: "choice", text: "Off" }
+        { key: 5, label: "Reduce motion", shape: "toggle", text: "Off" }
     ]
     about: "Brightness"                 // what the panel is about, and what it says
-    help: "Raise it until the middle mark can just be seen and the left one can't."
+    help: "Adjust until the logo is barely visible."
     shows: "marks"                      // "marks", "colors" or "none"
 }
 focus: continue
@@ -30,7 +30,9 @@ row {
     column { width: fill 4; gap: $space.l
         column { width: fill; gap: $space.s
             text "BEFORE YOU BEGIN" { style: title.page; wrap: true }
-            text "All of this is in Settings too." { style: body; padding: $space.m 0; wrap: true }
+            text "You can change these later in Settings." {
+                style: body; padding: $space.m 0; wrap: true
+            }
         }
         column { width: fill; focus: group wrap; highlight: MenuHighlight; stagger: $motion.stagger
             for row in rows { SettingRow { ..row } }
@@ -39,7 +41,7 @@ row {
         }
     }
     column { width: fill 3; gap: $space.l
-        if shows == "marks" { BrightnessMarks }
+        if shows == "marks" { BrightnessMark }
         if shows == "colors" { stack { width: fill; height: 260; ColorSwatches } }
         column { width: fill; gap: $space.s; min_height: 10em
             text "{about}" { style: head; wrap: true }

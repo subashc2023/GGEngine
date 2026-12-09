@@ -298,7 +298,6 @@ fn front_end() -> FrontEnd {
         "Made glTF by AsoboStudio and scurest, CC BY 4.0",
     ];
     FrontEnd::new("SHOWCASE")
-        .card("Every scene plays live")
         .levels(gallery::levels())
         .levels_called("Scene", "Scenes")
         .music("music/title.ogg")

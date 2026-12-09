@@ -659,7 +659,7 @@ impl Shaders {
 
     /// The sprite shader for sprites drawn opaque, cut out below their cutoffs, with their shadows
     /// cut out alike. Added when first asked for, as the model shaders are.
-    pub(crate) fn sprite_cut(&mut self) -> Shader<Corner, Params> {
+    pub(crate) fn sprite_cut(&mut self) -> Shader<Corner, sprite::CutParams> {
         let modules = Modules {
             shadow: Some(sprite::CUT_SHADOW_SPIRV),
             ..Modules::of(sprite::CUT_SPIRV)

@@ -32,6 +32,7 @@ pub(crate) fn paint(ui: &UiState, into: &mut Paint) {
         },
         pixel: pixels(ui.pixel),
         clip: None,
+        paper_white: ui.ambient.paper_white,
     };
     let count = ui.tree.nodes.len();
     let mut departures = Departures::new(&ui.departures, count);
@@ -110,6 +111,29 @@ struct Painter<'a> {
     view: Rect,
     pixel: f32,
     clip: Option<Rect>,
+    /// [`Ambient::paper_white`](crate::Ambient::paper_white).
+    paper_white: f32,
+}
+
+/// `look` with its own colors as bright as its `light` says, where white shows at `paper_white`
+/// nits: its fill, border, tint and text. `None` if they stay as they are.
+///
+/// White is then `light / paper_white`, past 1 for light past the paper white. Shadows, glows and
+/// outlines stay, because they're the dark and the soft round it.
+fn lit(look: &Look, paper_white: f32) -> Option<Look> {
+    let lights = look.light > 0.0 && paper_white > 0.0;
+    let by = look.light / paper_white;
+    if !lights || !by.is_finite() {
+        return None;
+    }
+    let brighter = |color: Vec4| (color.truncate() * by).extend(color.w);
+    Some(Look {
+        fill: look.fill.map(brighter),
+        border_color: brighter(look.border_color),
+        tint: brighter(look.tint),
+        text_color: brighter(look.text_color),
+        ..*look
+    })
 }
 
 /// A node as it's drawn: what each of its pieces needs.
@@ -260,10 +284,11 @@ impl Painter<'_> {
         if opacity.is_nan() || opacity <= 0.0 || widgets::hides(tree, i) {
             return;
         }
+        let lit = lit(&tree.shown[i], self.paper_white);
         let drawn = Drawn {
             tree,
             i,
-            look: &tree.shown[i],
+            look: lit.as_ref().unwrap_or(&tree.shown[i]),
             rect: tree.rects[i],
             scale: tree.scales[i],
             rest: tree.laid.rest(i),

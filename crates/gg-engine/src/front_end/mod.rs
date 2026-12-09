@@ -15,20 +15,22 @@
 //!
 //! - [`flow`]: its stages, and the changes of scene between them.
 //! - [`screen`]: the shell that its pages stand in, and what a page is.
-//! - A page each: [`boot`], [`first`], [`menu`], [`levels`], [`settings`], [`credits`], [`pause`]
-//!   and [`ask`]. Their UI files are in `assets/front_end`.
+//! - A page each: [`boot`], [`first`], [`calibrate`], [`menu`], [`levels`], [`settings`] and the
+//!   [`bindings`] it opens, [`credits`], [`pause`] and [`ask`]. Their UI files are in
+//!   `assets/front_end`.
 //! - [`held_input`]: what the player still holds as the menus give the input back.
 //! - [`progress`]: how far the player has come, kept for the runs after.
 //! - [`tune`]: the graphics a first run picks by timing them.
 //! - [`over_play`]: what shows over the game as it plays, and over the pages.
-//! - [`rows`]: the settings, and [`controls`] the player's bindings on their page.
+//! - [`rows`]: the settings.
 //!
 //! A game's file at a page's path, such as `ui/front_end/menu.ui` under its asset root, replaces
 //! the engine's. Its theme restyles them all ([`Context::set_ui_theme`]).
 
 mod ask;
+mod bindings;
 mod boot;
-mod controls;
+mod calibrate;
 mod credits;
 mod first;
 mod flow;

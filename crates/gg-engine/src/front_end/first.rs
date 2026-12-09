@@ -1,14 +1,15 @@
 //! What a first run asks before the title: what decides whether the rest can be seen and heard
 //! ([`FIRST`]). One press of Continue, which has the focus, takes it all as it is.
+//!
+//! On a display that takes HDR, the picture is set first, a step at a time
+//! ([`calibrate`](super::calibrate)). This page then has no row for it.
 
 use super::rows::{FIRST, Screens, Setting};
-use super::screen::{Go, Here, Screen};
-use super::settings::keeps;
+use super::screen::{Go, Here, Page, Screen};
 use crate::game_ui::{UiEvent, UiValue, number_of};
 
 /// What the panel says of the preset, which nobody has chosen yet.
-const PICKED: &str = "How much the picture shows, and how fast it runs. This one was picked by timing \
-                      your machine.";
+const PICKED: &str = "Sets all graphics options at once. Recommended for your hardware.";
 
 #[derive(Default)]
 pub(super) struct First {
@@ -19,6 +20,8 @@ pub(super) struct First {
     written: Option<crate::PlayerSettings>,
     /// Room for a row's value in words.
     value: String,
+    /// Whether the picture's steps have opened, which they do once.
+    calibrated: bool,
 }
 
 impl First {
@@ -34,7 +37,7 @@ impl First {
         let settings = here.cx.player_settings().clone();
         let mut rows = here.list("rows");
         for (key, setting) in (0_u32..).zip(FIRST) {
-            if !setting.shows(&settings, &self.screens) {
+            if !self.asks(setting, &settings) {
                 continue;
             }
             self.value.clear();
@@ -47,6 +50,16 @@ impl First {
                 .set("on", setting.on(&settings));
         }
         self.written = Some(settings);
+    }
+
+    /// Whether the page has a row for `setting`. HDR is set in the picture's steps alone, and so is
+    /// brightness on a display that takes HDR.
+    fn asks(&self, setting: Setting, settings: &crate::PlayerSettings) -> bool {
+        match setting {
+            Setting::Hdr => false,
+            Setting::Brightness => !self.screens.hdr,
+            setting => setting.shows(settings, &self.screens),
+        }
     }
 
     /// Changes the setting of row `name` by `does`, which says whether it changed anything.
@@ -66,13 +79,9 @@ impl First {
         if !does(setting, &mut settings, &self.screens) {
             return Go::Stay;
         }
-        let asks = setting == Setting::Hdr && settings.hdr;
         here.cx.try_settings(settings);
         self.fill(here);
-        match asks {
-            true => Go::Ask(keeps("HDR is on")),
-            false => Go::Stay,
-        }
+        Go::Stay
     }
 }
 
@@ -88,6 +97,7 @@ impl Screen for First {
     }
 
     fn open(&mut self, here: &mut Here<'_>) {
+        self.calibrated = false;
         self.look(here);
     }
 
@@ -115,14 +125,21 @@ impl Screen for First {
         if here.cx.hdr_supported() != self.screens.hdr {
             self.look(here);
         }
+        if self.screens.hdr && !std::mem::replace(&mut self.calibrated, true) {
+            return Go::To(Page::Calibrate);
+        }
         // The graphics may still be picked.
         if self.written.as_ref() != Some(here.cx.player_settings()) {
             self.fill(here);
         }
-        // Continue is the last look at the picture, so it shows what brightness is set by.
+        // Continue is the last look at the picture, so it shows what brightness is set by, where
+        // this page sets it.
         let focused = here.ui.focused(here.cx);
         let about = focused.and_then(|name| setting_of(&name));
-        let about = about.unwrap_or(Setting::Brightness);
+        let about = about.unwrap_or(match self.screens.hdr {
+            true => Setting::Preset,
+            false => Setting::Brightness,
+        });
         if self.about.replace(about) != Some(about) {
             here.set("about", about.label());
             here.set(
@@ -133,21 +150,11 @@ impl Screen for First {
                 },
             );
             let shows = match about {
-                Setting::Brightness | Setting::Hdr => "marks",
+                Setting::Brightness => "marks",
                 Setting::ColorFilter => "colors",
                 _ => "none",
             };
             here.set("shows", shows);
-        }
-        Go::Stay
-    }
-
-    fn answered(&mut self, here: &mut Here<'_>, answer: usize) -> Go {
-        if answer != 0 {
-            let mut settings = here.cx.player_settings().clone();
-            settings.hdr = false;
-            here.cx.try_settings(settings);
-            self.fill(here);
         }
         Go::Stay
     }

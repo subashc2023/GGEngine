@@ -1,6 +1,7 @@
 //! A question and its answers, in the menu's own layout ([`Question`](super::screen::Question)).
 
-use super::screen::{Go, Here, Page, Screen};
+use super::rows::Lights;
+use super::screen::{Go, Here, Screen};
 use crate::game_ui::{UiEvent, number_of};
 
 #[derive(Default)]
@@ -20,8 +21,8 @@ impl Screen for Ask {
         let question = here.shared.question.clone();
         here.set("title", &*question.title);
         here.set("text", &*question.text);
-        // What a first run asks is on black, with the scene still to be seen.
-        here.set("dark", here.shared.asker == Some(Page::First));
+        here.set("picture", question.picture);
+        Lights::read(here.cx).set(here);
         let back = question.answers.get(question.back);
         here.set("back", back.map_or("Back", String::as_str));
         let silence = question.wait.map(|(_, answer)| answer);
@@ -46,6 +47,10 @@ impl Screen for Ask {
     }
 
     fn update(&mut self, here: &mut Here<'_>, dt: f32) -> Go {
+        // The display's peak rises as HDR comes on, where the OS says it.
+        if !here.shared.question.picture.is_empty() {
+            Lights::read(here.cx).set(here);
+        }
         let Some((seconds, answer)) = here.shared.question.wait else {
             return Go::Stay;
         };

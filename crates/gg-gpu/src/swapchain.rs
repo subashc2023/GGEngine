@@ -10,6 +10,7 @@ use tracing::{debug, info, trace, warn};
 use crate::codes;
 use crate::color_space::{self, hdr_format, sdr_format};
 use crate::image::image_view;
+use crate::surface::Headroom;
 use crate::wait::{self, Watch};
 use crate::{COLOR_RANGE, ColorSpace, Device, HdrLight, Surface, vk_error, vk_failed};
 
@@ -24,8 +25,10 @@ pub struct Swapchain {
     /// The surface's formats as last asked, which `format` is chosen from.
     formats: Vec<vk::SurfaceFormatKHR>,
     /// Whether the window's display shows light past white, where the formats don't tell
-    /// ([`Surface::shows_past_white`]).
+    /// ([`Surface::headroom`]).
     shows_past_white: bool,
+    /// How far past SDR's white the display shows now, where the OS says ([`Headroom::shown`]).
+    headroom: Option<f32>,
     /// What the frames hold while HDR is asked for, whether or not the display takes it.
     hdr: Option<HdrLight>,
     /// As last asked ([`Swapchain::set_vsync`]).
@@ -105,10 +108,13 @@ impl Swapchain {
             )
         })?;
         debug!(modes = ?present_modes, "Present modes");
-        let shows_past_white = surface.shows_past_white().unwrap_or(true);
+        let headroom = surface.headroom();
+        let shows_past_white = headroom.is_none_or(|headroom| headroom.most > 1.0);
+        let headroom = headroom.map(Headroom::shown);
         debug!(
             hdr = ?hdr_format(&formats),
             shows_past_white,
+            ?headroom,
             offered = formats.len(),
             "Surface formats"
         );
@@ -137,6 +143,7 @@ impl Swapchain {
             reformatted: false,
             formats,
             shows_past_white,
+            headroom,
             hdr: None,
             vsync,
             present_mode,
@@ -195,14 +202,39 @@ impl Swapchain {
     /// On macOS, only the main thread can ask, so call it there. A failure to ask changes nothing:
     /// the next acquire finds what's wrong.
     pub fn check_display(&mut self) {
-        if let Some(shows) = self.surface.shows_past_white() {
-            self.shows_past_white = shows;
+        if let Some(headroom) = self.surface.headroom() {
+            self.shows_past_white = headroom.most > 1.0;
+            self.headroom = Some(headroom.shown());
         }
         match formats(&self.device, &self.surface) {
             Ok(formats) => self.formats = formats,
             Err(error) => debug!(code = error.code().as_str(), "{error:#}"),
         }
         self.choose_format();
+    }
+
+    /// Reads how far past SDR's white the display shows now, where the OS says
+    /// ([`headroom`](Self::headroom)). It asks all of [`check_display`](Self::check_display) once
+    /// that says the display began or stopped showing HDR.
+    ///
+    /// It's for every frame: it allocates nothing, and asks nothing where the OS says nothing. On
+    /// macOS, only the main thread can ask, so call it there.
+    pub fn watch_display(&mut self) {
+        let Some(headroom) = self.surface.headroom() else {
+            return;
+        };
+        self.headroom = Some(headroom.shown());
+        if (headroom.most > 1.0) != self.shows_past_white {
+            self.check_display();
+        }
+    }
+
+    /// The brightest light the window's display shows now, as multiples of SDR's white, as of the
+    /// last [`watch_display`](Self::watch_display). `None` where the OS doesn't say.
+    ///
+    /// Only macOS says. It changes with the screen's brightness, and brighter frames clip.
+    pub fn headroom(&self) -> Option<f32> {
+        self.headroom
     }
 
     /// Chooses the format again from what the surface offers. Returns whether it changed, which

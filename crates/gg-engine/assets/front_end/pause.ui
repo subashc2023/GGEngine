@@ -27,12 +27,12 @@ column { anchor: start end; margin: $margin.x $margin.y; width: 560; gap: $space
             text "PAUSED" { style: title.page }
         }
         if lost_pad {
-            text "Your controller disconnected. Connect it again, or use another device." {
+            text "Controller disconnected. Reconnect it or use another device." {
                 style: prompt.label; padding: $space.m 0; width: fill; wrap: true
             }
         }
         if session {
-            text "The game goes on while you're here." {
+            text "The game is still running." {
                 style: prompt.label; padding: $space.m 0; width: fill; wrap: true
             }
         }

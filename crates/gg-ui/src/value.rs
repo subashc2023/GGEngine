@@ -17,6 +17,9 @@ use crate::template::{ExprId, Type};
 /// The most canvas units a length may be. It's far past any view, so sums of thousands are finite.
 pub(crate) const MOST_UNITS: f32 = 1e6;
 
+/// The most nits a `light` may be: the most an HDR display's signal holds.
+const MOST_LIGHT: f32 = 10_000.0;
+
 /// How far a font's field reaches past its letters, in ems: the most of an outline or a blur.
 pub(crate) const MOST_REACH: f32 = 0.08;
 
@@ -79,6 +82,7 @@ props! {
     Tint "tint" "a color, such as `#ff0000` or `$color.accent`",
     Shine "shine" "where its middle is and its half width, in shares of the width, and a color",
     Reveal "reveal" "a number from 0 to 1",
+    Light "light" "a number of nits up to 10000, such as `1000`, or 0 for the paper white",
     TextSize "text.size" "a length in canvas units, such as `$type.body`",
     TextColor "text.color" "a color, such as `#ff0000` or `$color.accent`",
     TextTracking "text.tracking" "a number of ems, such as `0.14`",
@@ -114,6 +118,7 @@ impl Prop {
             | Self::Scale
             | Self::Shine
             | Self::Reveal
+            | Self::Light
             | Self::TextTracking
             | Self::TextOutline
             | Self::TextShadow
@@ -131,6 +136,7 @@ impl Prop {
             Self::Shadow if lane < 2 => (-MOST_UNITS, MOST_UNITS),
             Self::Opacity | Self::Reveal => (0.0, 1.0),
             Self::Scale => (0.0, 100.0),
+            Self::Light => (0.0, MOST_LIGHT),
             Self::Shine if lane == 0 => (-10.0, 10.0),
             Self::Shine | Self::TextLine => (0.0, 10.0),
             Self::TextSize => (1.0, 4096.0),
@@ -307,6 +313,7 @@ pub(crate) fn put(set: &Set, em: f32, handles: &Handles, look: &mut Look, boxed:
                 Prop::Scale => look.scale = n[0],
                 Prop::Offset => look.offset = Vec2::new(n[0], n[1]),
                 Prop::Reveal => look.reveal = n[0],
+                Prop::Light => look.light = n[0],
                 Prop::TextTracking => look.text.tracking = n[0],
                 Prop::TextLine => look.text.line = n[0],
                 _ => {}
@@ -430,6 +437,7 @@ impl Look {
                 color(&mut self.shine_color, visit);
             }
             Prop::Reveal => visit(&mut self.reveal),
+            Prop::Light => visit(&mut self.light),
             Prop::TextSize => visit(&mut self.text_size),
             Prop::TextColor => color(&mut self.text_color, visit),
             Prop::TextTracking => visit(&mut self.text.tracking),

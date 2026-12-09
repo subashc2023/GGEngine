@@ -3,7 +3,7 @@
 //! A sprite is a tinted rectangle of a texture, drawn on the engine's quad by its own shader.
 
 use bytemuck::NoUninit;
-use gg_core::math::{Vec2, Vec3, Vec4};
+use gg_core::math::{Mat4, Vec2, Vec3, Vec4};
 
 use crate::{Mesh, Sampler, Shader, Texture};
 
@@ -114,6 +114,20 @@ impl Default for Sprite {
     }
 }
 
+/// What a cut sprite's frame before drew, for its motion and TAA, as
+/// [`Draws::extend_cut_sprites`](crate::Draws::extend_cut_sprites) takes it.
+///
+/// TAA follows the sprite by its motion and settles its pixels as a model's. Only its pixels whose
+/// texel differs from `shown`'s take each frame fast, as what blends does. So a flipbook's new cell
+/// leaves no trail, and pixel art that doesn't change stops shimmering at the view's offsets.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CutBefore {
+    /// The transform the frame before drew it by, from this frame's origin.
+    pub transform: Mat4,
+    /// A texture and rectangle it showed lately, else its own `texture` and `rect`.
+    pub shown: (Option<Texture>, [Vec2; 2]),
+}
+
 /// A texture cut into `cell`-pixel cells packed edge to edge from its top left.
 ///
 /// Tile sets and animation frames come as sprite sheets. Cells a pixel across allow any rectangle
@@ -198,6 +212,31 @@ impl Sprite {
         }
     }
 
+    /// Its parameters for the cut sprite shader, drawn by `transform` with `before` its frame
+    /// before, if drawn then. Without a cutoff, it's cut at 0.
+    pub(crate) fn cut_params(&self, transform: Mat4, before: Option<CutBefore>) -> CutParams {
+        let cut = Sprite {
+            cutoff: Some(self.cutoff.unwrap_or(0.0)),
+            ..*self
+        };
+        let mut params = cut.params();
+        let own = (self.texture, self.rect);
+        let (before, (texture, rect)) = match before {
+            Some(before) => (before.transform, before.shown),
+            None => {
+                params.flags |= UNTRACKED;
+                (transform, own)
+            }
+        };
+        CutParams {
+            params,
+            before_texture: texture.unwrap_or(Texture::WHITE),
+            unused: [0; 2],
+            before: before.to_cols_array(),
+            before_rect: rect,
+        }
+    }
+
     /// Its parameters, its colors times a light that blends smoothly between `corners`' values:
     /// linear RGB at its bottom left, bottom right, top right and top left, each 0 to 1.
     ///
@@ -271,10 +310,26 @@ pub(crate) struct Params {
     sampler: u32,
     normal_map: Texture,
     surface_map: Texture,
-    /// [`LIT`], [`NORMAL_MAPPED`], [`SURFACE_MAPPED`], [`CORNER_LIGHT`], [`CUT_OUT`] and [`SNAP`]
-    /// in its low 16 bits, as `shaders/sprite.slang` has them; the cutoff, 0 to 1 as 0 to 65,535,
-    /// in its high 16.
+    /// [`LIT`], [`NORMAL_MAPPED`], [`SURFACE_MAPPED`], [`CORNER_LIGHT`], [`CUT_OUT`], [`SNAP`]
+    /// and [`UNTRACKED`] in its low 16 bits, as `shaders/sprite.slang` has them; the cutoff, 0 to
+    /// 1 as 0 to 65,535, in its high 16.
     flags: u32,
+}
+
+/// What `shaders/sprite_cut.slang` takes per sprite: `Sprite` with `CUT` defined, byte for byte.
+///
+/// `before` and `before_rect` start 16-byte aligned, as a matrix and vectors in any layout.
+#[repr(C)]
+#[derive(Clone, Copy, NoUninit)]
+pub(crate) struct CutParams {
+    params: Params,
+    /// [`CutBefore::shown`]'s texture, the engine's white for none.
+    before_texture: Texture,
+    unused: [u32; 2],
+    /// [`CutBefore::transform`], column by column; the sprite's own transform if [`UNTRACKED`].
+    before: [f32; 16],
+    /// [`CutBefore::shown`]'s rectangle.
+    before_rect: [Vec2; 2],
 }
 
 /// Whether any of the sprites whose [`Params`] are `params`, one after another, is lit.
@@ -297,6 +352,9 @@ const CORNER_LIGHT: u32 = 8;
 const CUT_OUT: u32 = 16;
 /// `Params::flags`: the sprite's origin snaps to its texels.
 const SNAP: u32 = 32;
+/// `Params::flags`: a cut sprite has no frame before ([`CutBefore`]). It moves only with the view,
+/// and its pixels take each frame fast under TAA.
+const UNTRACKED: u32 = 64;
 
 /// The quad, every `Meshes`' first mesh.
 pub(crate) const QUAD: Mesh<Corner> = Mesh::new(0);

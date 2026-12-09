@@ -4,6 +4,8 @@
 //
 // - Light: 1 is SDR's white. An SDR target ends there. An HDR one ends at `headroom`, which the
 //   tonemappers roll highlights off to instead. Below that roll-off, both show the same light.
+// - The canvas's light past 1 shows in an HDR target, past `headroom` too: up to 10,000 nits, where
+//   the display clips it. A picture to set the peak by needs light brighter than the peak.
 // - Then what the player set, for view and canvas alike: colors shifted for color blindness, and
 //   brightness. Each keeps black at 0 exactly, and changes nothing unset.
 // - Then dithering against banding in the target's bits. Any tonemapper but none dithers the whole
@@ -255,10 +257,15 @@ float4 fragment_main(float4 position: SV_Position) : SV_Target {
     float alpha = saturate(drawn.a);
     float through = 1.0;
     if (push.canvas != NO_CANVAS) {
-        // What's past 1 clamps, so in HDR the canvas shows up to SDR's white.
+        // In SDR, what's past 1 clamps. In HDR, the canvas's own light past 1 shows, whatever the
+        // headroom: scRGB holds it, and PQ ends at 10,000 nits.
         float4 over = textures[push.canvas].Load(int3(pixel, 0));
         through = saturate(over.a);
-        color = min(color * through + saturate(finite(over.rgb)), push.headroom);
+        float3 laid = max(finite(over.rgb), 0.0);
+        color = color * through + laid;
+        if (push.space == OUTPUT_SRGB) {
+            color = min(color, 1.0);
+        }
         alpha = 1.0 - (1.0 - alpha) * through;
     }
     if (push.color_vision != VISION_OFF) {

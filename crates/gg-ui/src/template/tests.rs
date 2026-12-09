@@ -332,7 +332,7 @@ fn data_fills_parts_of_properties() {
     let ((look, _), _) = own(Given(f64::NAN, red));
     assert_eq!(look.offset, Vec2::new(0.0, 4.0));
     assert_eq!(template.own_reads(nodes[0]).count(), 6);
-    assert!(nodes[0].bound.len() == 6 && Prop::ALL.len() == 33);
+    assert!(nodes[0].bound.len() == 6 && Prop::ALL.len() == 34);
 }
 
 /// What a container's own properties say, for input and motion.

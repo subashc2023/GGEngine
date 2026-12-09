@@ -699,6 +699,8 @@ pub(crate) struct Look {
     pub(crate) shine: Vec2,
     /// How much shows from the left, from 0 to 1.
     pub(crate) reveal: f32,
+    /// `light`: what its white shows at on an HDR display, in nits. 0 is the paper white.
+    pub(crate) light: f32,
     /// The em in canvas units, the player's text size multiplied in.
     pub(crate) text_size: f32,
     /// Tracking, outline and shadow. `line` doesn't animate.
@@ -727,6 +729,7 @@ impl Default for Look {
             offset: Vec2::ZERO,
             shine: Vec2::ZERO,
             reveal: 1.0,
+            light: 0.0,
             text_size: 28.0,
             text: TextLook::default(),
             glow: 0.0,

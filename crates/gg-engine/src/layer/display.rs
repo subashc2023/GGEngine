@@ -11,6 +11,8 @@ pub(super) struct Display {
     output: DisplayOutput,
     view_blur: f32,
     hdr_supported: bool,
+    /// [`Context::display_peak`].
+    peak: Option<f32>,
     vsync_forced: bool,
 }
 
@@ -54,6 +56,24 @@ impl Context {
 
     pub(crate) fn set_hdr_supported(&mut self, supported: bool) {
         self.view.display.hdr_supported = supported;
+    }
+
+    /// Whether the window shows HDR now: the player turned it on, and the display takes it.
+    pub fn shows_hdr(&self) -> bool {
+        self.view.display.output.hdr.is_some() && self.view.display.hdr_supported
+    }
+
+    /// The brightest light the window's display shows now, in nits as [`Hdr`](crate::Hdr) counts
+    /// them, where the OS says. `None` elsewhere, and headless.
+    ///
+    /// Only macOS says. HDR's highlights there roll off to it, whatever the player's peak is, and
+    /// it changes as the player sets the screen's brightness.
+    pub fn display_peak(&self) -> Option<f32> {
+        self.view.display.peak
+    }
+
+    pub(crate) fn set_display_peak(&mut self, peak: Option<f32>) {
+        self.view.display.peak = peak;
     }
 
     /// Whether the window presents at the display's refresh rate whatever

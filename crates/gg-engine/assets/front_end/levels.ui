@@ -9,7 +9,7 @@ data {
     ]
     name: "Caves"
     group: "Below"
-    about: "An endless world of tiles from a seed."
+    about: "Endless generated caves. Dig for ore."
     controls: empty [ { key: 0, action: "Walk", label: "Walk" } ]
     state: ""               // "loading" on its way, "failed" if it can't be opened, or "locked"
     confirm: "Play"         // Empty for a locked level, which can't be played
@@ -103,12 +103,12 @@ stack { style: fade; anchor: end end
         }
         text "{name}" { style: title.page; padding: 0; width: fill; wrap: true }
         if state == "locked" {
-            text "You haven't reached it yet." { style: levels.prose; wrap: true }
+            text "Locked" { style: levels.prose; wrap: true }
         } else {
             text "{about}" { style: levels.prose; wrap: true }
         }
         if state == "failed" {
-            text "It can't be opened." { style: levels.prose; text.color: $color.danger }
+            text "Unavailable" { style: levels.prose; text.color: $color.danger }
         }
         if controls.count > 0 {
             spacer $space.s

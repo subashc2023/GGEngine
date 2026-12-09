@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use gg_core::math::Vec2;
 use gg_renderer::Viewport;
-use gg_ui::Piece;
+use gg_ui::{Kind, Piece};
 
 use super::flow::Stage;
 use super::screen::{Page, Shell};
@@ -87,6 +87,28 @@ pub(super) struct Bench {
     scratch: Scratch,
 }
 
+/// What a bench's player does, bound as its game binds it.
+fn played() -> Actions<Act> {
+    let mut actions = Actions::default();
+    let bound = actions.bind_all([
+        (Act::Walk, Binding::WASD),
+        (Act::Walk, Binding::stick(Stick::Left)),
+        (Act::Jump, Binding::Button(Source::Key(Key::Space))),
+        (
+            Act::Jump,
+            Binding::Button(Source::PadButton(PadButton::South)),
+        ),
+        (Act::Talk, Binding::Button(Source::Key(Key::KeyE))),
+        (
+            Act::Talk,
+            Binding::Button(Source::PadButton(PadButton::West)),
+        ),
+        (Act::Dig, Binding::Button(Source::Key(Key::KeyF))),
+    ]);
+    bound.expect("bindings of one kind each");
+    actions
+}
+
 /// A front end with the levels `caves`, `forest` and `harbor` in two groups, the first played by
 /// both actions, and credits.
 pub(super) fn with_levels() -> FrontEnd {
@@ -125,7 +147,14 @@ impl Bench {
 
     /// The player's next run of the game, with what this one kept, past the boot and the title.
     pub(super) fn next_run(self, front_end: FrontEnd) -> Self {
-        Self::opening_in(self.scratch, front_end, Opens::OnMenus).past_the_title()
+        Self::opening_in(self.scratch, front_end, Opens::OnMenus, played()).past_the_title()
+    }
+
+    /// Like [`at_menu`](Self::at_menu), of a game that binds no actions.
+    pub(super) fn unbound(name: &str, front_end: FrontEnd) -> Self {
+        let scratch = Scratch::new(name);
+        let actions = Actions::default();
+        Self::opening_in(scratch, front_end, Opens::OnMenus, actions).past_the_title()
     }
 
     fn past_the_title(mut self) -> Self {
@@ -153,11 +182,16 @@ impl Bench {
     }
 
     fn opening(name: &str, front_end: FrontEnd, opens: Opens) -> Self {
-        Self::opening_in(Scratch::new(name), front_end, opens)
+        Self::opening_in(Scratch::new(name), front_end, opens, played())
     }
 
-    /// A run whose game and kept files are in `scratch`.
-    fn opening_in(scratch: Scratch, front_end: FrontEnd, opens: Opens) -> Self {
+    /// A run whose game and kept files are in `scratch`, and whose player does `actions`.
+    fn opening_in(
+        scratch: Scratch,
+        front_end: FrontEnd,
+        opens: Opens,
+        actions: Actions<Act>,
+    ) -> Self {
         let root = &scratch.0;
         fs::create_dir_all(root.join("scenes")).expect("a folder");
         for scene in SCENES {
@@ -171,23 +205,6 @@ impl Bench {
         cx.keep_state_in(root.clone());
         cx.read_progress();
         let (heard, does) = (Rc::default(), Rc::default());
-        let mut actions = Actions::default();
-        let bound = actions.bind_all([
-            (Act::Walk, Binding::WASD),
-            (Act::Walk, Binding::stick(Stick::Left)),
-            (Act::Jump, Binding::Button(Source::Key(Key::Space))),
-            (
-                Act::Jump,
-                Binding::Button(Source::PadButton(PadButton::South)),
-            ),
-            (Act::Talk, Binding::Button(Source::Key(Key::KeyE))),
-            (
-                Act::Talk,
-                Binding::Button(Source::PadButton(PadButton::West)),
-            ),
-            (Act::Dig, Binding::Button(Source::Key(Key::KeyF))),
-        ]);
-        bound.expect("bindings of one kind each");
         let mut stack = Stack::default();
         stack.push_layer(Plays {
             actions,
@@ -317,6 +334,26 @@ impl Bench {
     /// The page that shows, if any does.
     pub(super) fn page(&self) -> Option<Page> {
         self.shell().page()
+    }
+
+    /// The kind, the states and the texts of the control `name` of the page that shows, if it
+    /// shows.
+    pub(super) fn control(&mut self, name: &str) -> Option<(Kind, Vec<String>, Vec<String>)> {
+        let page = self.ui().ui(&mut self.cx).inspect();
+        let at = (page.nodes.iter()).position(|node| node.name == Some(name) && node.visible)?;
+        let texts = page.nodes.iter().filter(|node| {
+            let mut above = node.parent;
+            while let Some(parent) = above.filter(|&parent| parent != at) {
+                above = page.nodes[parent].parent;
+            }
+            above == Some(at)
+        });
+        // A stepper's value is its own.
+        let node = &page.nodes[at];
+        let texts = texts.chain([node]);
+        let texts = texts.filter_map(|node| Some(node.text?.to_owned()));
+        let states = node.states.iter().map(|&state| state.to_owned());
+        Some((node.kind, states.collect(), texts.collect()))
     }
 
     /// The name of the focused node of the page that shows.

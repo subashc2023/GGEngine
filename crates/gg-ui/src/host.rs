@@ -247,6 +247,9 @@ pub struct Ambient {
     /// A number the host changes when [`Assets::prompt`] may answer otherwise, as after the player
     /// rebinds a key.
     pub bindings: u64,
+    /// What an HDR display shows the UI's white at, in nits, which `light` is measured against. 0
+    /// on an SDR display, where `light` does nothing.
+    pub paper_white: f32,
 }
 
 impl Default for Ambient {
@@ -256,6 +259,7 @@ impl Default for Ambient {
             reduce_motion: false,
             device: Device::Keys,
             bindings: 0,
+            paper_white: 0.0,
         }
     }
 }

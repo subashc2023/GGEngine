@@ -466,6 +466,7 @@ impl Handler<'_> {
         if let Some(render) = &mut self.render {
             let renderer = render.renderer();
             self.cx.set_hdr_supported(renderer.hdr_supported());
+            self.cx.set_display_peak(renderer.display_peak());
             self.cx.set_vsync_forced(renderer.vsync_forced());
         }
         api::debug(&self.api, &mut self.cx);
@@ -749,7 +750,9 @@ impl Handler<'_> {
             if mem::take(&mut self.display_moved) {
                 renderer.check_display();
             }
+            renderer.watch_display();
             self.cx.set_hdr_supported(renderer.hdr_supported());
+            self.cx.set_display_peak(renderer.display_peak());
             self.cx.set_vsync_forced(renderer.vsync_forced());
             // The game's view, which is the whole window without egui.
             let size = window.inner_size();

@@ -1,0 +1,160 @@
+// The player's bindings, over the settings: each action's key and controller button on the left,
+// and on the right what the focused one does.
+data {
+    // A line is one way of an action. `text` is its key, `pad` its button, and `hears` which of the
+    // two takes the next press. A cell that isn't `there` has no slot, and a `fixed` one stays.
+    rows: [
+        { key: line0, label: "Walk Left", again: false, hears: "", text: "A", pad: "Left Stick"
+          keys_there: true, pad_there: true, keys_fixed: false, pad_fixed: true }
+        { key: line1, label: "Jump", text: "Space", pad: "A", keys_there: true, pad_there: true }
+    ]
+
+    // The panel: the focused line's name, what to do, and what came of the last press.
+    title: "Jump"
+    help: "Changes the key or mouse button for this action."
+    why: ""
+
+    confirm: "Rebind"; alt: "Reset"
+    listens: false                      // a cell takes the next press, whatever it is
+}
+focus: rows
+wasd: true
+
+// --- The lines ---
+
+style columns { width: fill; margin: 0 0 $space.s 0; align: start center; gap: $space.s }
+style columns.name: group.heading {
+    width: fill 3; max_width: 9em
+    padding: 0 $space.l 0 $space.s
+    text.align: center
+}
+
+// A line of an action: its name, its key and its pad's button.
+style binding: fade {
+    width: fill
+    margin: 0 0 $space.s 0
+    align: start center
+    gap: $space.s
+    transition.place: $motion.slide
+}
+
+style binding.name {
+    width: fill 4
+    padding: $space.m $space.s
+    text.color: $color.text.dim
+    again { text.color: $color.text.faint }
+}
+
+// A key or a button, framed by the highlight alone.
+style binding.cell: setting.button {
+    width: fill 3; max_width: 9em       // the rest is the name's
+    margin: 0
+    padding: 0 $space.s
+    text.size: $type.small
+    align: center center
+    fixed { sound.press: $sound.deny }
+}
+
+style binding.source: setting.label {
+    text.size: $type.small
+    text.align: center
+    fixed { text.color: $color.text.faint }
+}
+
+// The cell that takes the next press.
+style binding.hears {
+    width: fill
+    text.size: $type.small
+    text.align: center
+    text.color: $color.focus.text
+    loop { opacity: 0.35; period: 1.2 }
+}
+
+// --- The panel ---
+
+style panel { width: fill 2; height: fill; padding: 0 $space.l 0 0 }
+
+style panel.card {
+    width: fill
+    gap: $space.m
+    pulse change { opacity: 0; motion: $motion.quick }
+    part bar { width: 0 }               // it scrolls only at large text in a narrow view
+}
+
+style panel.title: head { width: fill }
+
+style why: body { text.color: $color.text }
+
+// --- The page ---
+
+// Dark behind the lines as behind the settings' rows, so that going between them never flashes.
+row { style: fade; width: fill; height: fill
+    stack { width: fill 57; height: fill; fill: $color.shade
+        stack { width: fill; height: fill; fill: $color.shade }
+    }
+    stack { width: fill 12; height: fill; fill: across $color.shade $color.shade.end
+        stack { width: fill; height: fill; fill: across $color.shade $color.shade.end }
+    }
+    stack { width: fill 31 }
+}
+stack { style: shade.page }
+
+column page {
+    width: fill; height: fill
+    padding: $margin.x $margin.y
+    gap: $space.l
+
+    text "Key bindings" { style: title.page; text.case: upper; padding: 0 $space.s
+                          margin: 0 0 0 $space.l; wrap: true }
+
+    row { width: fill; height: fill; gap: $space.xl; margin: 0 0 0 $space.l
+        // The columns' names stay as the lines scroll. The scroll's bar takes no room from them.
+        column { width: fill 3; max_width: 1100; height: fill
+            row { style: columns
+                text "Action" { style: group.heading; width: fill 4 }
+                text "Keyboard" { style: columns.name }
+                text "Controller" { style: columns.name }
+            }
+            scroll rows { width: fill; height: fill; fade: 72
+                focus: group wrap
+                highlight: MenuHighlight
+                stagger: 0.015          // many lines, soon all there
+                for row in rows {
+                    row { style: binding
+                        text "{row.label}" { style: binding.name; wrap: true
+                                             flag again: {row.again} }
+                        button keys { style: binding.cell; show: {row.keys_there}; keep_room: true
+                                      flag fixed: {row.keys_fixed}
+                            if row.hears == "keys" { text "Press a key" { style: binding.hears } }
+                            else if row.text == "" { text "None" { style: binding.source } }
+                            else { text "{row.text}" { style: binding.source; wrap: true
+                                                       flag fixed: {row.keys_fixed} } }
+                        }
+                        button pad { style: binding.cell; show: {row.pad_there}; keep_room: true
+                                     flag fixed: {row.pad_fixed}
+                            if row.hears == "pad" { text "Press a button" { style: binding.hears } }
+                            else if row.pad == "" { text "None" { style: binding.source } }
+                            else { text "{row.pad}" { style: binding.source; wrap: true
+                                                      flag fixed: {row.pad_fixed} } }
+                        }
+                    }
+                }
+                button reset { style: setting.button; margin: $space.m $space.l $space.s 0
+                    text "Reset to defaults" { style: setting.label; wrap: true }
+                }
+            }
+        }
+
+        column { style: panel
+            // It scrolls, so that at large text it never pushes the page past the view.
+            scroll about { style: panel.card; watch: {title}
+                // With `lines`, a long word is cut where it would push the lines aside.
+                text "{title}" { style: panel.title; wrap: true; lines: 4 }
+                text "{help}" { style: body; wrap: true; lines: 16; width: fill }
+                if why != "" { text "{why}" { style: why; wrap: true; width: fill } }
+            }
+        }
+    }
+}
+
+if !listens { Footer { confirm: {confirm}; back: "Back"; alt: {alt} } }

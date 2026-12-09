@@ -1,0 +1,210 @@
+//! What a first run on an HDR display sets its picture by, before the rest of what it asks
+//! ([`first`](super::first)): HDR, then the peak, the paper white and brightness, a step each.
+//!
+//! - Each step shows the picture its setting is judged by, which its file draws through what the
+//!   setting changes.
+//! - Continue takes a step as it is. Back goes to the step before.
+//! - HDR left off skips the peak and the paper white, which change nothing then. So does a display
+//!   whose peak the OS says ([`Context::display_peak`](crate::Context::display_peak)), for the
+//!   peak.
+//! - Nothing is kept until the first run's own Continue, like the rest of what it asks.
+
+use super::rows::{Lights, Screens, Setting};
+use super::screen::{Go, Here, Screen};
+use super::settings::keeps;
+use crate::PlayerSettings;
+use crate::game_ui::{UiEvent, UiValue};
+
+/// The steps, in order.
+const STEPS: [Setting; 4] = [
+    Setting::Hdr,
+    Setting::Peak,
+    Setting::PaperWhite,
+    Setting::Brightness,
+];
+
+#[derive(Default)]
+pub(super) struct Calibrate {
+    /// The step that shows, among [`STEPS`].
+    step: usize,
+    screens: Screens,
+    /// The settings and the pictures' lights that the step was last written by.
+    written: Option<(PlayerSettings, Lights)>,
+    /// Room for the row's value in words.
+    value: String,
+}
+
+impl Calibrate {
+    fn setting(&self) -> Setting {
+        STEPS[self.step]
+    }
+
+    /// The step after `from` that has something to set, or the one before it. `None` past either
+    /// end.
+    fn next(&self, here: &Here<'_>, from: usize, forward: bool) -> Option<usize> {
+        let settings = here.cx.player_settings();
+        let shows = |&step: &usize| {
+            let setting = STEPS[step];
+            setting == Setting::Brightness || setting.shows(settings, &self.screens)
+        };
+        match forward {
+            true => (from + 1..STEPS.len()).find(shows),
+            false => (0..from).rev().find(shows),
+        }
+    }
+
+    /// Reads the display, and shows the step by it.
+    fn look(&mut self, here: &mut Here<'_>) {
+        self.screens = Screens::read(here.cx);
+        self.screens.hdr = here.cx.hdr_supported();
+        self.screens.peak = here.cx.display_peak();
+        self.write(here);
+    }
+
+    /// Shows step `step`, with the focus on its row.
+    fn go(&mut self, here: &mut Here<'_>, step: usize) {
+        self.step = step;
+        self.write(here);
+        here.focus("row");
+    }
+
+    /// Writes the step as the settings are.
+    fn write(&mut self, here: &mut Here<'_>) {
+        let settings = here.cx.player_settings().clone();
+        let setting = self.setting();
+        let step = match setting {
+            Setting::Hdr => "hdr",
+            Setting::Peak => "peak",
+            Setting::PaperWhite => "white",
+            _ => "brightness",
+        };
+        self.value.clear();
+        setting.write(&settings, &self.screens, &mut self.value);
+        here.set("step", step);
+        // The peak and brightness are set against black. The others are judged over the scene.
+        here.set(
+            "scene",
+            matches!(setting, Setting::Hdr | Setting::PaperWhite),
+        );
+        here.set("help", setting.help());
+        here.set("label", setting.label());
+        here.set("shape", setting.shape().id());
+        here.set("text", &*self.value);
+        here.set("fraction", setting.fraction(&settings));
+        here.set("on", setting.on(&settings));
+        let back = self.next(here, self.step, false).is_some();
+        here.set("back", if back { "Back" } else { "" });
+        let lights = Lights::read(here.cx);
+        lights.set(here);
+        self.written = Some((settings, lights));
+    }
+
+    /// Changes the step's setting by `does`, which says whether it changed anything.
+    fn change(
+        &mut self,
+        here: &mut Here<'_>,
+        name: &str,
+        does: impl FnOnce(Setting, &mut PlayerSettings, &Screens) -> bool,
+    ) -> Go {
+        if name != "row" {
+            return Go::Stay;
+        }
+        let setting = self.setting();
+        let mut settings = here.cx.player_settings().clone();
+        if !does(setting, &mut settings, &self.screens) {
+            return Go::Stay;
+        }
+        let asks = setting == Setting::Hdr && settings.hdr;
+        here.cx.try_settings(settings);
+        self.write(here);
+        match asks {
+            true => Go::Ask(keeps("hdr")),
+            false => Go::Stay,
+        }
+    }
+}
+
+impl Screen for Calibrate {
+    fn file(&self) -> (&'static str, &'static str) {
+        let text = include_str!("../../assets/front_end/calibrate.ui");
+        ("ui/front_end/calibrate.ui", text)
+    }
+
+    fn open(&mut self, here: &mut Here<'_>) {
+        self.step = 0;
+        self.look(here);
+        here.focus("row");
+    }
+
+    fn on(&mut self, here: &mut Here<'_>, event: &UiEvent) -> Go {
+        match event {
+            UiEvent::Pressed(name) if &**name == "continue" => {
+                match self.next(here, self.step, true) {
+                    Some(step) => self.go(here, step),
+                    None => return Go::Back,
+                }
+                Go::Stay
+            }
+            UiEvent::Back => {
+                if let Some(step) = self.next(here, self.step, false) {
+                    self.go(here, step);
+                }
+                Go::Stay
+            }
+            UiEvent::Stepped { name, by, repeat } => self.change(here, name, |setting, to, on| {
+                setting.step(*by, !repeat, to, on).0
+            }),
+            UiEvent::Changed(name, UiValue::On(_)) => self.change(here, name, |setting, to, on| {
+                setting.step(1, true, to, on).0
+            }),
+            UiEvent::Changed(name, UiValue::Number(along)) => {
+                self.change(here, name, |setting, to, _| setting.slide(*along, to))
+            }
+            _ => Go::Stay,
+        }
+    }
+
+    fn update(&mut self, here: &mut Here<'_>, _dt: f32) -> Go {
+        let cx = &*here.cx;
+        // The window may have gone to a display that takes no HDR, which has only brightness to
+        // set. The first run's page shows that itself.
+        if !cx.hdr_supported() {
+            return Go::Back;
+        }
+        if cx.display_peak().is_some() != self.screens.peak.is_some() {
+            self.look(here);
+            if !self
+                .setting()
+                .shows(here.cx.player_settings(), &self.screens)
+            {
+                self.go(here, 0);
+            }
+        }
+        // The graphics may still be picked. The peak follows the screen's brightness where the OS
+        // says it, frame by frame as the OS eases it, so that writes the lights alone.
+        let lights = Lights::read(here.cx);
+        match &mut self.written {
+            Some((settings, written)) if settings == here.cx.player_settings() => {
+                if std::mem::replace(written, lights) != lights {
+                    lights.set(here);
+                }
+            }
+            _ => self.write(here),
+        }
+        Go::Stay
+    }
+
+    fn answered(&mut self, here: &mut Here<'_>, answer: usize) -> Go {
+        if answer != 0 {
+            let mut settings = here.cx.player_settings().clone();
+            settings.hdr = false;
+            here.cx.try_settings(settings);
+        }
+        self.write(here);
+        Go::Stay
+    }
+
+    fn rests(&self) -> bool {
+        false
+    }
+}

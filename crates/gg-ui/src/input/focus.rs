@@ -38,6 +38,7 @@ pub(crate) fn focus(ui: &mut UiState, node: u32, afresh: bool) {
 /// its end.
 fn give(ui: &mut UiState, node: u32) {
     ui.focus = Some(node);
+    ui.input.loose = false;
     let ident = ui.tree.nodes[node as usize].ident;
     ui.input.had = Some(Had { ident, gone: None });
     let typed = super::field::text(&ui.tree, node).map(|text| text.len() as u32);
@@ -316,6 +317,15 @@ fn first(ui: &UiState) -> Option<u32> {
     Some(enter(ui, first, |_| false))
 }
 
+/// Leaves the UI without a focus until something gives it one
+/// ([`InputState::loose`](super::InputState::loose)).
+/// The player's letting go wins over a focus code asked for before the next update.
+pub(super) fn let_go(ui: &mut UiState) {
+    ui.focus = None;
+    ui.input.loose = true;
+    ui.input.wished = None;
+}
+
 /// Gives the focus to the [`first`] control, for a move or a press with no focus.
 pub(super) fn begin(ui: &mut UiState) -> Option<UiEvent> {
     let first = first(ui)?;
@@ -444,6 +454,10 @@ pub(super) fn keep(ui: &mut UiState) {
         if ui.input.had.is_none_or(|had| had.ident != ident) {
             ui.input.had = Some(Had { ident, gone: None });
         }
+        return;
+    }
+    if ui.input.loose {
+        ui.focus = None;
         return;
     }
     // Better one that's covered, or clipped as layout last had it, than none.

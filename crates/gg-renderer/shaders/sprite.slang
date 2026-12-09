@@ -23,9 +23,15 @@
 // alpha is below the cutoff and draws the rest at alpha 1. Drawn by this shader, it still blends
 // and writes no depth. sprite_cut.slang includes this file with CUT defined, for the cut sprite
 // shader: opaque, writing depth and its motion, shadowed by `shadow_main`, and fogged by the fog's
-// pass as what's opaque is. It marks the pixels it shows as what blends does, so a flipbook's new
-// cell leaves TAA no trail. Lit, it takes the view's ambient occlusion; no sprite takes
+// pass as what's opaque is. Lit, it takes the view's ambient occlusion; no sprite takes
 // reflections, because no pass draws a sprite's normals.
+//
+// A cut sprite moves from where its frame before drew it, `before`, so TAA follows it and settles
+// its pixels as a model's. It marks as what blends does (mesh.slang's `MarkedTargets`) only the
+// pixels whose texel differs from the one `before_texture` and `before_rect` show there: a
+// flipbook's new cell takes each frame fast and leaves no trail. Marking every pixel would have
+// TAA take half of each frame's offset there, and pixel art's crisp texels shimmer. A sprite of
+// `UNTRACKED` has no frame before: it moves only with the view, and marks every pixel.
 //
 // A sprite of `SNAP` moves its origin to whole texels of its texture along its own X and Y, at its
 // size: the texture's texels its rectangle spans across its transform's axes. So pixel art moving
@@ -45,9 +51,20 @@ struct Sprite {
     uint sampler;
     uint normal_map;
     uint surface_map;
-    // `LIT`, `NORMAL_MAP`, `SURFACE_MAP`, `CORNER_LIGHT`, `CUT_OUT` and `SNAP` in the low 16
-    // bits; the cutoff, 0 to 1 as 0 to 65,535, in the high 16.
+    // `LIT`, `NORMAL_MAP`, `SURFACE_MAP`, `CORNER_LIGHT`, `CUT_OUT`, `SNAP` and `UNTRACKED` in
+    // the low 16 bits; the cutoff, 0 to 1 as 0 to 65,535, in the high 16.
     uint flags;
+#if defined(CUT)
+    // `CutParams` in src/sprite.rs adds what the frame before drew: a texture and rectangle it
+    // showed lately, and the transform it drew by. Each uint apart, so `before` starts at byte 64
+    // in any layout.
+    uint before_texture;
+    uint unused0;
+    uint unused1;
+    float4x4 before;
+    float2 before_top_left;
+    float2 before_bottom_right;
+#endif
 };
 
 // `Params::flags` in src/sprite.rs.
@@ -57,6 +74,7 @@ static const uint SURFACE_MAP = 4;
 static const uint CORNER_LIGHT = 8;
 static const uint CUT_OUT = 16;
 static const uint SNAP = 32;
+static const uint UNTRACKED = 64;
 
 // The alpha below which `sprite` is cut out.
 float cutoff_of(Sprite sprite) {
@@ -84,6 +102,10 @@ struct Varyings {
 #if defined(CUT)
     // How far it moved in the world since the frame before.
     float3 moved;
+    // Where `before_rect` is at this point of the quad, and where its texture may be sampled, as
+    // `uv` and `inside` are.
+    float2 before_uv;
+    nointerpolation float4 before_inside;
 #endif
 };
 
@@ -135,6 +157,18 @@ float3 snapped(float4x4 transform, Sprite sprite, float2 size) {
     return shift;
 }
 
+// Where a rectangle from `top_left` to `bottom_right` of a texture `size` texels may be sampled, in
+// texture coordinates: least corner, then greatest. They're the centers of the outermost texels the
+// rectangle touches: between them neither a linear sampler (2 by 2 texels) nor a nearest one
+// reaches past its edges. A rectangle within a texel samples its center. The max keeps the bounds
+// ordered, as clamp needs, for one of no width on a texel's edge; the nudge stops halfway.
+float4 inside_of(float2 top_left, float2 bottom_right, float2 size) {
+    float2 least = floor(min(top_left, bottom_right) * size + ROUNDING) + 0.5;
+    float2 most = ceil(max(top_left, bottom_right) * size - ROUNDING) - 0.5;
+    float2 nudge = clamp((most - least) / 2.0, 0.0, ROUNDING);
+    return float4(least + nudge, max(least, most) - nudge) / float4(size, size);
+}
+
 [shader("vertex")]
 Varyings vertex_main(uint index: SV_VulkanVertexID, uint instance: SV_VulkanInstanceID) {
     Corner corner = push.vertices[index];
@@ -151,25 +185,26 @@ Varyings vertex_main(uint index: SV_VulkanVertexID, uint instance: SV_VulkanInst
     Varyings out;
     out.position = mul(push.clip_from_world, world);
 #if defined(CUT)
-    float4x4 before = push.transforms[instance + push.previous];
+    // Its own transform for an untracked sprite, so it moves only with the view. Each draw of the
+    // frame's has no other: `push.previous` reads its own.
+    float4x4 before = (sprite.flags & UNTRACKED) != 0 ? transform : sprite.before;
     float3 was = mul(before, float4(corner.position, 1.0)).xyz;
     if ((sprite.flags & SNAP) != 0) {
         was += snapped(before, sprite, size);
     }
     out.moved = world.xyz - was;
+    uint shown_width, shown_height;
+    textures[NonUniformResourceIndex(sprite.before_texture)].GetDimensions(shown_width,
+                                                                           shown_height);
+    out.before_uv = lerp(sprite.before_top_left, sprite.before_bottom_right, corner.uv);
+    out.before_inside = inside_of(sprite.before_top_left, sprite.before_bottom_right,
+                                  float2(shown_width, shown_height));
 #endif
     Frame frame = *push.frame;
     out.fog = fog_at(frame, world.xyz);
     out.uv = lerp(sprite.top_left, sprite.bottom_right, corner.uv);
     out.quad = corner.uv;
-    // The centers of the outermost texels the rectangle touches: between them neither a linear
-    // sampler (2 by 2 texels) nor a nearest one reaches past its edges. A rectangle within a texel
-    // samples its center. The max keeps the bounds ordered, as clamp needs, for one of no width on
-    // a texel's edge; the nudge stops halfway.
-    float2 least = floor(min(sprite.top_left, sprite.bottom_right) * size + ROUNDING) + 0.5;
-    float2 most = ceil(max(sprite.top_left, sprite.bottom_right) * size - ROUNDING) - 0.5;
-    float2 nudge = clamp((most - least) / 2.0, 0.0, ROUNDING);
-    out.inside = float4(least + nudge, max(least, most) - nudge) / float4(size, size);
+    out.inside = inside_of(sprite.top_left, sprite.bottom_right, size);
     out.instance = instance;
     out.id = push.ids[instance];
     out.world = world.xyz;
@@ -183,6 +218,29 @@ Varyings vertex_main(uint index: SV_VulkanVertexID, uint instance: SV_VulkanInst
     out.tangent = float4(across, mirrored);
     return out;
 }
+
+#if defined(CUT)
+// How much TAA takes of this frame at the pixel, from 0 to 1, as what blends marks it: 1 where the
+// texel `sprite` shows there differs from the one `before_texture` and `before_rect` show, or
+// everywhere if it's `UNTRACKED`; else 0. `shown` is the pixel's color, not cut out, and `across`
+// and `down` its texture coordinates' gradients. Colors within a 1,024th are the same, as a linear
+// sampler's at the same place in the same texels.
+float changed(Sprite sprite, Varyings input, SamplerState sampler, float4 shown, float2 across,
+              float2 down) {
+    if ((sprite.flags & UNTRACKED) != 0) {
+        return 1.0;
+    }
+    if (sprite.before_texture == sprite.texture && all(sprite.before_top_left == sprite.top_left)
+        && all(sprite.before_bottom_right == sprite.bottom_right)) {
+        return 0.0;
+    }
+    Texture2D texture = textures[NonUniformResourceIndex(sprite.before_texture)];
+    float2 uv = clamp(input.before_uv, input.before_inside.xy, input.before_inside.zw);
+    float4 was = texture.SampleGrad(sampler, uv, across, down) * sprite.color;
+    bool same = was.a >= cutoff_of(sprite) && all(abs(was.rgb - shown.rgb) <= 1.0 / 1024.0);
+    return same ? 0.0 : 1.0;
+}
+#endif
 
 MarkedTargets shown(Varyings input) {
     Sprite sprite = push.params[input.instance];
@@ -201,11 +259,10 @@ MarkedTargets shown(Varyings input) {
     if (color.a < cutoff_of(sprite)) {
         discard;
     }
-    color.a = 1.0;
     MarkedTargets out;
     out.id = input.id;
-    // Covering what it shows, as `marked` marks what blends.
-    out.motion = float4(input.moved, 1.0);
+    out.motion = float4(input.moved, changed(sprite, input, sampler, color, across, down));
+    color.a = 1.0;
 #else
     // Its ID would hide what's behind from picks. With no depth written, discarding keeps early
     // depth tests.

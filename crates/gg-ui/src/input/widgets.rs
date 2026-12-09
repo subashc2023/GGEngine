@@ -188,7 +188,13 @@ pub(super) fn pressed(ui: &mut UiState, frame: &mut Frame<'_>) -> Option<UiEvent
         });
         return None;
     }
-    let over = ui.hover?;
+    // A click on no control takes the focus from a text field, as it would from a page's.
+    let Some(over) = ui.hover else {
+        if super::typing(ui).is_some() {
+            focus::let_go(ui);
+        }
+        return None;
+    };
     if !works(&ui.tree, over) {
         refuse(ui, over);
         return None;

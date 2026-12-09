@@ -1,5 +1,5 @@
 //! The credits, which scroll by themselves like a film's: the game's, then the engine's and where
-//! the licenses of what it's made with are.
+//! the licenses of what it's made with are. Where motion is reduced, they're three pages instead.
 
 use super::Credit;
 use super::screen::{Go, Here, Screen};
@@ -13,8 +13,11 @@ const HELD: f32 = 700.0;
 /// How long they rest at their end before the page closes, in seconds.
 const END: f32 = 4.0;
 
-/// How far they go at once where motion is reduced, in canvas units: a view, less its fading edges.
-const PAGE: f32 = 780.0;
+/// How long each page shows where motion is reduced, in seconds. A press turns it sooner.
+const PAGE: f32 = 5.0;
+
+/// The pages: the game's, the engine's and the licenses'.
+const PAGES: usize = 3;
 
 /// What's the engine's of the credits, under the game's.
 const ENGINE: [(&str, &str); 5] = [
@@ -33,6 +36,12 @@ pub(super) struct Credits {
     held: bool,
     /// Seconds at the end.
     ended: f32,
+    /// Where motion is reduced: the page shown, and its seconds.
+    paged: bool,
+    page: usize,
+    shown: f32,
+    /// Whether a press is to turn the page.
+    turns: bool,
 }
 
 impl Screen for Credits {
@@ -42,12 +51,13 @@ impl Screen for Credits {
     }
 
     fn open(&mut self, here: &mut Here<'_>) {
-        *self = Self::default();
-        // By pages, the first would be the empty one they scroll in from.
-        if here.cx.player_settings().reduce_motion {
-            self.at = PAGE;
-        }
+        *self = Self {
+            paged: here.cx.player_settings().reduce_motion,
+            ..Self::default()
+        };
         here.set("at", self.at);
+        here.set("paged", self.paged);
+        here.set("page", 0.0);
         let game = here.shared.game.clone();
         here.set("title", &*game.title);
         write(here, "game", &game.credits);
@@ -74,7 +84,10 @@ impl Screen for Credits {
                 ..
             }
             | Event::PadButton { pressed, .. }
-            | Event::MouseButton { pressed, .. } => self.held = pressed,
+            | Event::MouseButton { pressed, .. } => {
+                self.turns |= pressed && !self.held;
+                self.held = pressed;
+            }
             _ => {}
         }
         None
@@ -88,6 +101,9 @@ impl Screen for Credits {
     }
 
     fn update(&mut self, here: &mut Here<'_>, dt: f32) -> Go {
+        if self.paged {
+            return self.turn(here, dt);
+        }
         let tall = |here: &mut Here<'_>, name| here.ui.rect(here.cx, name).map(|rect| rect.size.y);
         // Nothing is placed before the first draw.
         let (Some(all), Some(view)) = (tall(here, "all"), tall(here, "view")) else {
@@ -95,11 +111,7 @@ impl Screen for Credits {
         };
         let end = (all - view).max(0.0);
         self.at = (self.at + dt * if self.held { HELD } else { SPEED }).min(end);
-        let shown = match here.cx.player_settings().reduce_motion && self.at < end {
-            true => (self.at / PAGE).floor() * PAGE,
-            false => self.at,
-        };
-        here.set("at", shown);
+        here.set("at", self.at);
         if self.at < end {
             return Go::Stay;
         }
@@ -117,6 +129,23 @@ impl Screen for Credits {
     /// They're read without a press, and close by themselves.
     fn rests(&self) -> bool {
         false
+    }
+}
+
+impl Credits {
+    /// Shows each page for [`PAGE`] seconds, or until a press, and closes after the last.
+    fn turn(&mut self, here: &mut Here<'_>, dt: f32) -> Go {
+        self.shown += dt;
+        if !std::mem::take(&mut self.turns) && self.shown < PAGE {
+            return Go::Stay;
+        }
+        self.shown = 0.0;
+        self.page += 1;
+        if self.page == PAGES {
+            return Go::Back;
+        }
+        here.set("page", self.page as f32);
+        Go::Stay
     }
 }
 
@@ -237,13 +266,40 @@ mod tests {
         assert_eq!(bench.page(), Some(Page::Menu));
     }
 
-    /// With motion reduced they stand still, a page at a time, and the first isn't the empty one.
+    /// With motion reduced they're pages that stand still: the game's, the engine's, then the
+    /// licenses'. Each shows once, a press turns it, and the last closes the credits.
     #[test]
     fn with_motion_reduced_they_turn_by_pages() {
         let mut bench = rolling("credits-pages", true);
-        let at = after(&mut bench, 1.0);
-        assert!(bench.says("GAME"), "{:?}", bench.texts());
-        assert_eq!(after(&mut bench, 4.0), at);
-        assert!(after(&mut bench, PAGE / SPEED) > at + PAGE / 2.0);
+        let shows = |bench: &mut Bench| {
+            let texts = bench.texts();
+            let has = |text: &str| texts.iter().any(|seen| seen.contains(text));
+            [has("GAME"), has("GGEngine"), has("NOTICES.txt")]
+        };
+        bench.seconds(1.0);
+        assert_eq!(
+            shows(&mut bench),
+            [true, false, false],
+            "{:?}",
+            bench.texts()
+        );
+        bench.seconds(PAGE);
+        assert_eq!(
+            shows(&mut bench),
+            [false, true, false],
+            "{:?}",
+            bench.texts()
+        );
+        let _ = bench.send(&Event::key(Key::Space, true, false));
+        let _ = bench.send(&Event::key(Key::Space, false, false));
+        bench.seconds(1.0);
+        assert_eq!(
+            shows(&mut bench),
+            [false, false, true],
+            "{:?}",
+            bench.texts()
+        );
+        bench.seconds(PAGE);
+        assert_eq!(bench.page(), Some(Page::Menu));
     }
 }

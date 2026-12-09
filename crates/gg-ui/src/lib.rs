@@ -223,9 +223,23 @@
 //! | `tint` | the color that an image, or a fill's, is multiplied by |
 //! | `shine` | a band of light: its middle and half width in shares of the width, and a color |
 //! | `reveal` | how much shows from the left, 0 to 1 |
+//! | `light` | what the node's white shows at on an HDR display, in nits up to 10,000 |
 //!
 //! - `opacity`, `scale` and `offset` act on everything in the node, and move no other.
 //! - A slice is how far in the corners reach, as a share of the texture, then how wide they draw.
+//!
+//! ### Light past white
+//!
+//! A color's white is the display's paper white: the player's setting on an HDR display. `light`
+//! gives a node's own colors an absolute light instead, so the paper white doesn't move them.
+//!
+//! - `light: 1000` shows the node's white at 1,000 nits, and its other colors in proportion. It
+//!   acts on the node's fill, border, tint and text, and on no child.
+//! - It may be brighter than the display's peak. The display then clips it, which is how a picture
+//!   to set the peak by works ([the library's `PeakTest`](#the-library)).
+//! - 0, the default, leaves the colors at the paper white. So does an SDR display, whatever it is
+//!   ([`Ambient::paper_white`]).
+//! - Data may give it, and motion may move it: `light: {peak}`.
 //!
 //! ## Text
 //!
@@ -607,7 +621,10 @@
 //! | `MenuHighlight()` | A highlight for menus, lists and settings. |
 //! | `TabUnderline()` | One for tabs: `highlight: TabUnderline follows selected`. |
 //! | `SettingRow(label, shape, text, fraction, on, enabled)` | A row of settings. |
-//! | `BrightnessMarks()`, `ColorSwatches()` | What brightness and a color filter are set by. |
+//! | `BrightnessMark()`, `ColorSwatches()` | What brightness and a color filter are set by. |
+//! | `HdrPicture(a, b, c)` | What HDR is judged by: the mark at four lights, in nits. |
+//! | `PeakTest(peak)` | What the peak is set by: the mark on a field no display shows. |
+//! | `WhitePicture(peak)` | What the paper white is set by: white beside the peak. |
 //! | `Prompt(label, control, action)` | A key or a button for either, and what it does. |
 //! | `ActionRow(action, label)` | What an action does, then its key, for a list of controls. |
 //! | `PromptButton(label, control)` | A control's prompt that a click presses. |
@@ -706,8 +723,8 @@
 //! if asks {
 //!     stack { style: shade.page }
 //!     column { gap: $space.l; focus: group trap first no
-//!         text "Quit to the desktop?" { style: head }
-//!         row { gap: $space.m; button yes "Quit"; button no "Stay" }
+//!         text "Quit to desktop?" { style: head }
+//!         row { gap: $space.m; button yes "Quit"; button no "Cancel" }
 //!     }
 //! }
 //! ```

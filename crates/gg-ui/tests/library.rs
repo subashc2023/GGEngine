@@ -136,7 +136,10 @@ fn every_component_is_there_by_name() {
          SettingRow b { label: \"Volume\"; shape: \"slider\"; text: \"80%\"; fraction: 0.8 }
          SettingRow c { label: \"Quality\"; shape: \"choice\"; text: \"High\"; enabled: false }
          SettingRow d { label: \"Jump\"; shape: \"button\"; text: \"Space\" }",
-        "stack { BrightnessMarks }
+        "stack { BrightnessMark }
+         stack { HdrPicture { a: 400; b: 700; c: 1000 } }
+         stack { PeakTest { peak: 1000 } }
+         stack { WhitePicture { peak: 1000 } }
          stack { width: 12em; height: 9em; ColorSwatches }",
         "Prompt { control: confirm; label: \"Select\" }
          Prompt { action: \"jump\"; label: \"Jump\" }",

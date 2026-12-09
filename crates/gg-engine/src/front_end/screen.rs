@@ -38,7 +38,9 @@ use super::motion::Fade;
 use super::over_play::OverPlay;
 use super::rows::Preset;
 use super::tune::{Timed, Tune};
-use super::{FrontEnd, Level, ask, boot, credits, first, levels, menu, pause, settings};
+use super::{
+    FrontEnd, Level, ask, bindings, boot, calibrate, credits, first, levels, menu, pause, settings,
+};
 use crate::asks::Goes;
 use crate::audio::own;
 use crate::canvas::CANVAS_HEIGHT;
@@ -54,10 +56,14 @@ pub(super) enum Page {
     Boot,
     /// What a first run asks before the title.
     First,
+    /// What a first run on an HDR display sets its picture by, over [`First`](Self::First).
+    Calibrate,
     /// The title, and the main menu it turns into.
     Menu,
     Levels,
     Settings,
+    /// The player's bindings, from the settings.
+    Bindings,
     Credits,
     Pause,
     /// The question in [`Shared::question`].
@@ -65,12 +71,14 @@ pub(super) enum Page {
 }
 
 impl Page {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 10] = [
         Self::Boot,
         Self::First,
+        Self::Calibrate,
         Self::Menu,
         Self::Levels,
         Self::Settings,
+        Self::Bindings,
         Self::Credits,
         Self::Pause,
         Self::Ask,
@@ -80,9 +88,11 @@ impl Page {
         match self {
             Self::Boot => Box::new(boot::Boot::default()),
             Self::First => Box::new(first::First::default()),
+            Self::Calibrate => Box::new(calibrate::Calibrate::default()),
             Self::Menu => Box::new(menu::Menu::default()),
             Self::Levels => Box::new(levels::Levels::default()),
             Self::Settings => Box::new(settings::Settings::default()),
+            Self::Bindings => Box::new(bindings::Bindings::default()),
             Self::Credits => Box::new(credits::Credits::default()),
             Self::Pause => Box::new(pause::Pause::default()),
             Self::Ask => Box::new(ask::Ask::default()),
@@ -147,6 +157,8 @@ pub(super) struct Question {
     pub(super) wait: Option<(f32, usize)>,
     /// Whether it asks about ending the run.
     pub(super) quits: bool,
+    /// What its page shows to answer by: `"hdr"` for the picture HDR is judged by, or none.
+    pub(super) picture: &'static str,
 }
 
 /// What a page's code works with: the context, the page's UI and what pages share.
@@ -960,7 +972,8 @@ impl Shell {
         let Some(tune) = &mut self.tune else {
             return;
         };
-        let unseen = self.stage == Stage::Boot || self.stack.last() == Some(&Page::First);
+        // A first run's pages, whatever they ask on top.
+        let unseen = self.stage == Stage::Boot || self.stack.contains(&Page::First);
         let now = Preset::of(cx.player_settings());
         let players = *tune.preset.get_or_insert(now) != now;
         if !unseen || players {

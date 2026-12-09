@@ -7,7 +7,7 @@ use crate::front_end::flow::Stage;
 use crate::front_end::screen::Page;
 use crate::front_end::testing::Bench;
 use crate::render_thread::Extracted;
-use crate::{GameSettingKind, Key, Monitor, MouseButton, PadButton, WindowMode};
+use crate::{CameraShake, Event, GameSettingKind, Key, Monitor, PadButton, Viewpoint, WindowMode};
 
 /// A game with a setting of each kind of its own.
 fn game() -> FrontEnd {
@@ -50,6 +50,7 @@ fn window() -> Screens {
         monitor: 0,
         size: [1280, 720],
         hdr: true,
+        peak: None,
         vsync_forced: false,
     }
 }
@@ -95,25 +96,6 @@ impl Bench {
         self.turn_to(tabs.next().expect("its tab").id());
         self.frames(2);
         self.focus_down_to(&format!("row:{}", setting.id()));
-    }
-
-    /// The kind, the states and the texts of the control `name`, if it shows.
-    fn control(&mut self, name: &str) -> Option<(Kind, Vec<String>, Vec<String>)> {
-        let page = self.ui().ui(&mut self.cx).inspect();
-        let at = (page.nodes.iter()).position(|node| node.name == Some(name) && node.visible)?;
-        let texts = page.nodes.iter().filter(|node| {
-            let mut above = node.parent;
-            while let Some(parent) = above.filter(|&parent| parent != at) {
-                above = page.nodes[parent].parent;
-            }
-            above == Some(at)
-        });
-        // A stepper's value is its own.
-        let node = &page.nodes[at];
-        let texts = texts.chain([node]);
-        let texts = texts.filter_map(|node| Some(node.text?.to_owned()));
-        let states = node.states.iter().map(|&state| state.to_owned());
-        Some((node.kind, states.collect(), texts.collect()))
     }
 
     fn shows(&mut self, text: &str) -> bool {
@@ -376,7 +358,7 @@ fn hdr_s_rows_come_and_go() {
     assert_eq!(there(&mut bench), [false; 3]);
     let focused = bench.focused().expect("a focus");
     assert!(Row::named(&focused).is_some(), "{focused}");
-    assert!(bench.shows("V-sync"), "the rest are there");
+    assert!(bench.shows("V-Sync"), "the rest are there");
 }
 
 /// A held direction steps a slider faster and faster, and stops at its end. Back and forth lands on
@@ -477,7 +459,7 @@ fn tabs_turn_by_every_device() {
     );
     bench.seconds(0.6);
     assert!(bench.shows("Bloom"));
-    assert!(!bench.shows("V-sync"), "the other's rows left");
+    assert!(!bench.shows("V-Sync"), "the other's rows left");
     bench.focus_down_to("row:bloom");
     bench.press(Key::KeyQ);
     bench.press(Key::KeyQ);
@@ -609,104 +591,6 @@ fn start_doesnt_leave_a_display_unanswered() {
     bench.seconds(1.0);
     assert_eq!(bench.page(), Some(Page::Settings));
     assert_eq!(bench.window().mode, Some(WindowMode::Windowed));
-}
-
-/// Confirm on a binding listens, and the next press takes it, whatever the page would do with that
-/// key. The panel says who lost it.
-#[test]
-fn a_binding_takes_the_next_press() {
-    let mut bench = Bench::at_settings("settings-binds");
-    bench.turn_to("controls");
-    bench.frames(2);
-    let says = |bench: &mut Bench, name: &str| bench.control(name).expect("a cell").2.concat();
-    // Walk's four ways, then Jump and Talk.
-    let [jump, talk] = ["keys:line4", "keys:line5"];
-    assert_eq!(says(&mut bench, jump), "Space");
-    assert_eq!(says(&mut bench, "pad:line4"), "A");
-    bench.focus_down_to(jump);
-    bench.press(Key::Enter);
-    assert_eq!(says(&mut bench, jump), "Press a key");
-    // E turns tabs otherwise, and it's Talk's.
-    bench.press(Key::KeyE);
-    assert_eq!(bench.tab(), "controls");
-    assert_eq!(says(&mut bench, jump), "E");
-    assert_eq!(says(&mut bench, talk), "None");
-    assert!(bench.shows("Taken from Talk, which has no key now."));
-    assert_eq!(bench.focused().as_deref(), Some(jump));
-    bench.press(Key::ArrowUp);
-    assert!(!bench.shows("Taken from Talk, which has no key now."));
-    bench.press(Key::ArrowDown);
-
-    // Escape leaves it, and so does Start. What can't be bound says so, and it goes on listening.
-    bench.press(Key::Enter);
-    bench.press(Key::Escape);
-    assert_eq!(bench.page(), Some(Page::Settings));
-    assert_eq!(says(&mut bench, jump), "E");
-    bench.press(Key::Enter);
-    bench.press(Key::Backquote);
-    assert!(bench.shows("` can't be used. Press another."));
-    bench.press_pad(PadButton::West);
-    assert!(bench.shows("X can't go there."));
-    bench.press_pad(PadButton::Start);
-    assert_eq!(says(&mut bench, jump), "E");
-    // Nothing pressed, it stops by itself.
-    bench.press(Key::Enter);
-    bench.seconds(11.0);
-    assert_eq!(says(&mut bench, jump), "E");
-
-    // A mouse button is bound by a click, wherever the pointer is.
-    bench.press(Key::Enter);
-    let button = MouseButton::Right;
-    for pressed in [true, false] {
-        let _ = bench.send(&Event::MouseButton { button, pressed });
-        bench.frames(1);
-    }
-    assert_eq!(says(&mut bench, jump), "Right Mouse");
-
-    // A pad's button, by the pad. East is back otherwise.
-    bench.press_pad(PadButton::DPadRight);
-    assert_eq!(bench.focused().as_deref(), Some("pad:line4"));
-    bench.press_pad(PadButton::South);
-    assert_eq!(says(&mut bench, "pad:line4"), "Press a button");
-    bench.press_pad(PadButton::East);
-    assert_eq!(bench.page(), Some(Page::Settings));
-    assert_eq!(says(&mut bench, "pad:line4"), "B");
-
-    // North puts the focused one back, and the row at the end all of them, once it's asked.
-    bench.press_pad(PadButton::North);
-    assert_eq!(says(&mut bench, "pad:line4"), "A");
-    bench.focus_down_to("row:reset-controls");
-    bench.press(Key::Enter);
-    assert_eq!(bench.page(), Some(Page::Ask));
-    bench.press(Key::ArrowUp);
-    bench.press(Key::Enter);
-    bench.frames(2);
-    assert_eq!(says(&mut bench, jump), "Space");
-    assert_eq!(says(&mut bench, talk), "E");
-    assert!(bench.cx.bound_actions().iter().all(|action| {
-        let mut slots = action.slots.iter();
-        slots.all(|slot| !slot.changed())
-    }));
-}
-
-/// A stick's way is listed and takes the focus, and can't be bound.
-#[test]
-fn a_stick_s_way_stays() {
-    let mut bench = Bench::at_settings("settings-sticks");
-    bench.turn_to("controls");
-    bench.frames(2);
-    bench.focus_down_to("keys:line0");
-    bench.press(Key::ArrowRight);
-    assert_eq!(bench.focused().as_deref(), Some("pad:line0"));
-    assert!(bench.shows("It stays as the game has it."));
-    bench.press(Key::Enter);
-    assert!(!bench.shows("Press a button"));
-    bench.press(Key::ArrowLeft);
-    assert_eq!(
-        bench.focused().as_deref(),
-        Some("keys:line0"),
-        "it heard that"
-    );
 }
 
 /// A row resets by R. The row at a tab's end resets the tab and no other, once it's asked.
