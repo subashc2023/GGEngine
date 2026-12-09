@@ -665,7 +665,7 @@
                         rate: 4.0,
                         solid: true,
                         joins: Sides,
-                        joins_with: "DE",
+                        joins_with: "DEde",
                         under: " ",
                     ),
                     (
@@ -690,6 +690,28 @@
                         joins_with: "",
                         under: " ",
                     ),
+                    (
+                        symbol: "d",
+                        cell: 290,
+                        variants: 1,
+                        frames: 1,
+                        rate: 4.0,
+                        solid: false,
+                        joins: Alone,
+                        joins_with: "",
+                        under: " ",
+                    ),
+                    (
+                        symbol: "e",
+                        cell: 291,
+                        variants: 1,
+                        frames: 1,
+                        rate: 4.0,
+                        solid: false,
+                        joins: Alone,
+                        joins_with: "",
+                        under: " ",
+                    ),
                 ],
                 color: (1.0, 1.0, 1.0, 1.0),
                 sampler: NearestClamp,
@@ -699,10 +721,20 @@
                 cliffs: None,
                 ramps: None,
                 level_shade: 0.0,
-                roofs: [
+                roofs: [],
+                room_roof: Some((
+                    symbol: "R",
+                    height: 2.0,
+                    eaves: 1,
+                )),
+                open_doors: [
                     (
-                        over: "p=",
-                        symbol: "R",
+                        over: "D",
+                        symbol: "d",
+                    ),
+                    (
+                        over: "E",
+                        symbol: "e",
                     ),
                 ],
                 edits: [

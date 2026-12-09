@@ -398,6 +398,8 @@
                         symbol: "R",
                     ),
                 ],
+                room_roof: None,
+                open_doors: [],
                 edits: [],
                 floors: [],
             ),

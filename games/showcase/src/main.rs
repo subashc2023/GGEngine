@@ -194,8 +194,10 @@
 //!   `Walk` moves (`scripts/explorer.luau`).
 //! - `building.ron`: walls dragged as lines, floors as rectangles, doors, and buildings of several
 //!   tiles placed whole and turned, which colonists build. A cabin and a workshop stand on floors
-//!   laid under their walls (a `TileWorld`'s `floors`), roofed until the explorer walks in; a bed,
-//!   a furnace and a storehouse are `Footprint`s it walks round. The pointer (`Point`) plans the
+//!   laid under their walls (a `TileWorld`'s `floors`). Every room walls and doors enclose is
+//!   roofed, raised over its walls with eaves, until the explorer walks in (`RoomRoof`), and a
+//!   door opens as a colonist or the explorer passes (`OpenDoor`). A bed, a furnace and a
+//!   storehouse are `Footprint`s it walks round. The pointer (`Point`) plans the
 //!   tool `Talk` picks, ghosts showing where it fits (`gg.fits`): `Dig` drags walls along a line
 //!   and floors over a rectangle, and places a door or a building, which `Turn` turns a quarter;
 //!   `Place` drags a rectangle to take down (`scripts/builder.luau`). Each plan is a blueprint

@@ -12,7 +12,7 @@
 | 224-239 | The deck's fronts: what of its rails stands in front of a walker on it |
 | 240-271 | Grounds, dual-grid sets: a cave's floor, then a roof's shingles |
 | 272-287 | A ground, a dual-grid set: a floor of wooden planks |
-| 288-289 | A shut wooden door in a wall that runs left and right, then up and down |
+| 288-291 | Wooden doors, shut then open, each in a wall that runs left and right, then up and down |
 
 Cells left over are clear. Grounds and cliffs cut their edges from one seed and edge, so a cliff's
 walls meet the ground above them.
@@ -123,36 +123,60 @@ def iron(name):
     return material
 
 
-def door(name, stone, height=0.8, thick=0.35, jamb=0.12, size=128):
-    """A shut door in a wall along x: stone jambs `jamb` wide at the tile's sides, of the walls'
+def door(name, stone, swung=False, height=0.8, thick=0.35, jamb=0.12, size=128):
+    """A wooden door in a wall along x: stone jambs `jamb` wide at the tile's sides, of the walls'
     `height` and `thick`ness, so the walls' arms meet them, and a leaf of upright boards between.
 
     The leaf stands 4 cm under the walls' top and is 13 cm thick, with a batten across each face
-    near its top and bottom and a handle in front. Baked at `size` with occlusion, as walls are.
+    near its top and bottom and a handle in front, -y. Shut, it fills the way between the jambs.
+    Baked at `size` with occlusion, as walls are.
+
+    `swung` opens it: the leaf splits at its middle seam into two halves, each turned a quarter
+    back to +y about the leaf's back corner at its jamb. A half lies against its jamb's inner face
+    and reaches 0.445 m back, inside the tile. Its front, battens and handle face the way, which
+    is 0.46 m clear between their battens; its back battens start behind the wall, clear of the
+    jamb.
     """
     half, leaf, inner = thick / 2.0, 0.065, 0.5 - jamb
     wood = gg.materials.boards(
         f"{name}_wood", (0.2, 0.1, 0.042), width=2.0 * inner / 4.0, length=8.0, along="Z",
-        across="X", repeat=4, seed=13,
+        across="Y" if swung else "X", repeat=4, seed=13,
     )
     trim = gg.materials.wood(f"{name}_trim", color=(0.06, 0.03, 0.012), seed=14)
     boxes = [
         ((-0.5, -half, 0.0), (-inner, half, height)),
         ((inner, -half, 0.0), (0.5, half, height)),
-        ((-inner, -leaf, 0.0), (inner, leaf, height - 0.04), 1),
     ]
-    for side in (-1.0, 1.0):
-        y = sorted((side * leaf, side * (leaf + 0.02)))
-        for low in (0.12, 0.54):
-            boxes.append(((-inner + 0.05, y[0], low), (inner - 0.05, y[1], low + 0.08), 2))
-    boxes.append(((0.22, -leaf - 0.03, 0.35), (0.28, -leaf, 0.41), 3))
+    if swung:
+        # Each half spans y from its hinge, at y = leaf, to `back`. The handle keeps its place on
+        # the right half: 0.10-0.16 m from the jamb shut, so as far back from the hinge open.
+        back, front = leaf + inner, inner - 2.0 * leaf
+        for side in (-1.0, 1.0):
+            x = sorted((side * inner, side * front))
+            boxes.append(((x[0], leaf, 0.0), (x[1], back, height - 0.04), 1))
+            ahead = sorted((side * front, side * (front - 0.02)))
+            behind = sorted((side * inner, side * (inner + 0.02)))
+            for low in (0.12, 0.54):
+                boxes.append(((ahead[0], leaf + 0.05, low), (ahead[1], back, low + 0.08), 2))
+                boxes.append(((behind[0], half, low), (behind[1], back, low + 0.08), 2))
+        boxes.append(((front - 0.03, leaf + 0.10, 0.35), (front, leaf + 0.16, 0.41), 3))
+    else:
+        boxes.append(((-inner, -leaf, 0.0), (inner, leaf, height - 0.04), 1))
+        for side in (-1.0, 1.0):
+            y = sorted((side * leaf, side * (leaf + 0.02)))
+            for low in (0.12, 0.54):
+                boxes.append(((-inner + 0.05, y[0], low), (inner - 0.05, y[1], low + 0.08), 2))
+        boxes.append(((0.22, -leaf - 0.03, 0.35), (0.28, -leaf, 0.41), 3))
     return gg.kit._baked(name, boxes, [stone, wood, trim, iron(f"{name}_iron")], size, 16)
 
 
-# Row 18: doors, baked once and turned, as the ramps are.
+# Row 18: doors, shut then open, each baked once and turned, as the ramps are.
 shut = door("door_x", wall_stone)
 one(shut, "door_x")
 one(gg.turned(shut, 1, "door_y"), "door_y")
+swung = door("door_x_open", wall_stone, swung=True)
+one(swung, "door_x_open")
+one(gg.turned(swung, 1, "door_y_open"), "door_y_open")
 pad()
 
 result = [os.path.relpath(path, args["assets"]) for path in models]

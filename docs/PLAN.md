@@ -111,7 +111,8 @@ Each phase's milestones, and what each deferred, are in git history.
   built in the showcase's `building.ron`: walls dragged as lines, floors as rectangles, buildings
   turned, and the pointer as each player's input in Luau (2026-12-08); construction, hauls between
   stocks (`Haul`, `Stock`, `gg.post_haul`), as blueprints colonists supply and build and take-downs
-  that refund (2026-12-08)
+  that refund (2026-12-08); rooms roofed, raised over their walls with eaves, and doors that open
+  as walkers pass, rooms read by `gg.room_at` (2026-12-09)
 - **A game's UI as files, and the front end**: gg-ui's language of nodes, styles, states, motion and
   themes; from launch to exit, the engine's mark, a title over a live scene, menus, settings that all
   work, rebinding, a pause, credits; HDR output; sound output, window surfaces and gamepads of the
@@ -173,16 +174,12 @@ and machines, belts, pipes and power, in a world made chunk by chunk.
 - "Billions" is tiles and per-tile fields, never entities: a billion entities at 32 bytes is 32 GB.
   Items on a belt are gaps along its line, and pipes and power are networks, as in Factorio.
 
-Milestones 1 to 13, and 14's floors, footprints, placing and construction, are under Done.
+Milestones 1 to 14 are under Done.
 
 Its hooks, chosen 2026-12-03: a physical world, where heat, gas, liquid and fire live on every
 tile and act on materials, and mods written by players' own coding agents. What the engine still
 needs for them, each built as the game reaches it:
 
-14. **Building**, as RimWorld builds, with Stardew's buildings placed whole: what players build is
-    the grid's, so paths, rooms, roofs and later fields read it.
-    - Rooms roofed: roofs over the rooms the path grid floods, raised over their walls with eaves;
-      doors that open as walkers pass.
 15. **Fields on tiles**: temperature, gas, liquid depth and fire per tile, flowing by data's rules
     seen from above, in chunks that sleep once settled. They act on the properties of the
     materials data declares, never on named pairs, and machines trade with them. They are hashed,
@@ -291,7 +288,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Destructible terrain: pieces cut loose falling as bodies, carving 3D meshes | A game drops what it undercuts |
 | Dug worlds: changed tiles marked as set, in place of each step comparing the whole map with its last copy (4.8 MB); culling for tilted and perspective views; minimaps, collider outlines and navigation bakes by chunk | Saves of large worlds take too long, a large map's step shows in a profile, or a dug world is seen at an angle |
 | Tile light: back walls that stop the sky down a dug shaft, light brighter than 1 at corners, maps past 262,144 tiles in views that aren't straight down | A game's caves look wrong, or its light blooms |
-| Roofs: a fade as one lifts, roofs raised a level over their walls with eaves, rooms' roofs from the path grid, tile light and `tile_seen` that read roofs, and a `Stands` sprite that is a body itself, so a walker needs no stand-in | A game's roofs look flat or pop, or its houses are built by players |
+| Roofs: a fade as one lifts, tile light and `tile_seen` that read roofs, and a `Stands` sprite that is a body itself, so a walker needs no stand-in; pitched roofs with a ridge and an edge's face, where rooms' are flat slabs; the terrain's ruins roofed by their rooms, which needs a path grid there; doors that swing over frames, where they now draw open or shut | A game's roofs look flat or pop, or colonists walk the terrain's ruins |
 | 2D light by Radiance Cascades: soft light and shadows from any shape, beyond tiles. Until then lit sprites off a tile map take the 3D lights | A game's light needs shapes that aren't tiles |
 | Tile rules: several neighbors in one rule, counters such as heat or wetness per tile, rules from Luau, stepping only what changed | A game's materials need temperature, or a map past a million tiles steps every tick |
 | Rewinding: entities that don't rewind, playing back faster than a tick a tick, copies kept as differences, each player's own rewind in a session | A puzzle needs what stays put in time, or ten seconds of a large world don't fit in memory |
@@ -411,7 +408,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Simulation at scale: lines, sleep, networks and machines in `apps/player`'s tick; belts' items drawn between ticks; a copied line's reserved room kept | A mod or packaged game uses them, items stutter at high frame rates, or a profile asks |
 | The world's state at scale: tile maps and sand hashed by chunk; a failed row loading alone, not its whole table; snapshots written without copying the world's bytes; an ID index of our own (45 to 71 bytes an entity) and narrower change ticks; heap bytes for names, texts and tile maps; memory in `gg status` | A profile of a large world's tick, save or memory asks |
 | Worlds made as explored: the map view, minimaps, fog of war and navigation bakes on tile worlds; `f64` points for `world_tile`, `set_world_tile`, `carve_tiles` and their Luau calls, exact only within 2^24 units today; a smaller scene form for many edits (5.7 MB for 10,000 chunks); culling them in tilted and perspective views | A game lights, maps or navigates a tile world, digs far from its origin from a script, or saves a much-dug world as a scene |
-| Colonies: paths and rooms in Luau; hauls the engine finds a source for, nearest of a kind; stockpile zones; stocks of several kinds | A mod or script moves colonists, or a game's hauls outgrow its scripts |
+| Colonies: paths in Luau; hauls the engine finds a source for, nearest of a kind; stockpile zones; stocks of several kinds | A mod or script moves colonists, or a game's hauls outgrow its scripts |
 | Reflection: aliases for renames, undo across reloads that changed fields, field flags, opaque values inside lists and fields | A rename must keep values |
 | Scene files: a version, comments, names past ASCII, saved child order, partial loads, entities kept across levels | A format change, or a game needs it |
 | IDs traced to the session that drew them, a load refusing IDs no session drew | The API should refuse made-up IDs |

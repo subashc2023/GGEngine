@@ -2653,6 +2653,140 @@ fn the_building_scenes_blueprints_are_built_and_take_downs_refund() {
     });
 }
 
+/// In the building scene, four walls and a door the builder plans and colonists build enclose a
+/// room, which the tile world roofs. A colonist bringing planks in for a floor passes the door, so
+/// it draws open, and once all is built the door is shut.
+#[test]
+fn the_building_scenes_walls_enclose_a_roofed_room_whose_door_colonists_pass() {
+    use gg_engine::{Name, RoomAt, TileWorld, Worker, WorldColony, world_tile};
+
+    let (mut cx, mut showcase) = loaded();
+    let scene = dir().join("scenes").join("building.ron");
+    cx.load_scene_file(&scene).expect("the scene loads");
+    let ground = {
+        let mut named = cx.world().query::<(gg_engine::Entity, &Name)>();
+        named.find(|(_, name)| name.0 == "Ground").expect("named").0
+    };
+    let roof = cx.world().get::<TileWorld>(ground).expect("tiles");
+    assert!(
+        roof.room_roof.is_some() && roof.roofs.is_empty(),
+        "rooms roofed, not floors"
+    );
+    let mut ticks = (0..).map(|number| Tick { number });
+    let mut run = |showcase: &mut Showcase, cx: &mut Context| {
+        cx.tick_layer(showcase, ticks.next().expect("ticks without end"));
+    };
+    let middle = |[column, row]: [i32; 2]| Vec2::new(column as f32 + 0.5, -row as f32 - 0.5);
+    let point = |showcase: &mut Showcase, cx: &mut Context, at| {
+        let _ = showcase.event(cx, &Event::Pointed { at: middle(at) });
+    };
+    let left = |pressed| Event::MouseButton {
+        button: MouseButton::Left,
+        pressed,
+    };
+    let press = |showcase: &mut Showcase,
+                 cx: &mut Context,
+                 run: &mut dyn FnMut(&mut Showcase, &mut Context),
+                 event| {
+        let _ = showcase.event(cx, &event);
+        run(showcase, cx);
+    };
+    // A drag with the left button from tile `from` to tile `to`.
+    let drag = |showcase: &mut Showcase,
+                cx: &mut Context,
+                run: &mut dyn FnMut(&mut Showcase, &mut Context),
+                from,
+                to| {
+        point(showcase, cx, from);
+        press(showcase, cx, run, left(true));
+        point(showcase, cx, to);
+        run(showcase, cx);
+        press(showcase, cx, run, left(false));
+    };
+    let next_tool = |showcase: &mut Showcase,
+                     cx: &mut Context,
+                     run: &mut dyn FnMut(&mut Showcase, &mut Context)| {
+        let key = |pressed| Event::Key {
+            key: Key::KeyE,
+            pressed,
+            repeat: false,
+        };
+        press(showcase, cx, run, key(true));
+        press(showcase, cx, run, key(false));
+    };
+    let planned = |cx: &Context| {
+        cx.world()
+            .entities(Some("Blueprint"))
+            .expect("a type")
+            .count()
+    };
+    run(&mut showcase, &mut cx);
+    // Stone walls round columns 10 to 14 of rows 12 to 16, then a door in the front wall.
+    for (from, to) in [
+        ([10, 12], [14, 12]),
+        ([10, 16], [14, 16]),
+        ([10, 13], [10, 15]),
+        ([14, 13], [14, 15]),
+    ] {
+        drag(&mut showcase, &mut cx, &mut run, from, to);
+    }
+    next_tool(&mut showcase, &mut cx, &mut run);
+    point(&mut showcase, &mut cx, [12, 16]);
+    press(&mut showcase, &mut cx, &mut run, left(true));
+    press(&mut showcase, &mut cx, &mut run, left(false));
+    assert_eq!(planned(&cx), 16, "15 walls and the door");
+    let inside: [i32; 2] = [12, 14];
+    let tile = inside.map(i64::from);
+    for _ in 0..20_000 {
+        run(&mut showcase, &mut cx);
+        if planned(&cx) == 0 {
+            break;
+        }
+    }
+    assert_eq!(planned(&cx), 0, "all built");
+    assert_eq!(world_tile(cx.world(), middle([12, 16])), Some('D'));
+    let room = cx.world_mut().room_at(ground, tile);
+    assert!(
+        matches!(room, Some(RoomAt::Room { tiles: 9, .. })),
+        "{room:?}"
+    );
+    // A plank floor inside: a colonist brings its wood in through the door.
+    next_tool(&mut showcase, &mut cx, &mut run);
+    drag(&mut showcase, &mut cx, &mut run, inside, inside);
+    assert_eq!(planned(&cx), 1);
+    let mut passed = Vec::new();
+    let mut opened = false;
+    for _ in 0..6_000 {
+        run(&mut showcase, &mut cx);
+        cx.world().doors_passed(ground, &mut passed);
+        opened |= passed == [[12, 16]];
+        if planned(&cx) == 0 {
+            break;
+        }
+    }
+    assert_eq!(planned(&cx), 0, "the floor built");
+    assert!(opened, "a colonist passed the door");
+    let world = cx.world_mut();
+    assert_eq!(
+        world.room_at(ground, tile),
+        room,
+        "the floor leaves the room as it was"
+    );
+    let busy = world
+        .query::<&Worker>()
+        .filter(|worker| worker.job.is_some());
+    assert_eq!(busy.count(), 0);
+    world.doors_passed(ground, &mut passed);
+    let standing: Vec<_> = world
+        .query::<&gg_engine::Walker>()
+        .map(|walker| walker.tile)
+        .collect();
+    assert!(
+        passed.is_empty() || standing.contains(&[12, 16]),
+        "shut unless one stands in it: {passed:?}"
+    );
+}
+
 /// The sand scene: sand pours through the hourglass, oil rises through the water to float on it,
 /// the torch sets the wood burning to smoke, acid eats the shelf, and the crates rest on the cells.
 /// The mouse paints the brush and changes it. Two runs end alike.

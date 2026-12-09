@@ -175,7 +175,7 @@ const GROUPS: [Group; 7] = [
             (
                 "building",
                 "Building",
-                "Walls, doors and floors go up a tile at a time, and buildings whole.",
+                "Walls, doors and floors go up a tile at a time; rooms built get roofs.",
                 &[
                     ("Walk", "Walk"),
                     ("Talk", "Next tool"),

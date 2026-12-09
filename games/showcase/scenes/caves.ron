@@ -187,6 +187,8 @@
                 ramps: None,
                 level_shade: 0.0,
                 roofs: [],
+                room_roof: None,
+                open_doors: [],
                 edits: [],
                 floors: [],
             ),
