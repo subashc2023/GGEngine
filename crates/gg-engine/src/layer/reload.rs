@@ -50,7 +50,7 @@ impl Context {
         let Some(hot_reload) = &mut self.dev.hot_reload else {
             return;
         };
-        hot_reload.watch_shaders(&self.shaders);
+        hot_reload.watch_shaders(&self.gpu.shaders);
         // Read this before taking, so everything that look sent back is taken.
         let seen = hot_reload.seen();
         while let Some(reloaded) = self.dev.hot_reload.as_ref().and_then(HotReload::take) {
@@ -60,7 +60,7 @@ impl Context {
                     let (shader, path) = (source.name(), source.path().display());
                     let code = gg_api::events::SHADER_RELOADED;
                     info!(code, shader, path = %path, "Shader reloaded");
-                    self.shaders.replace(compiled);
+                    self.gpu.shaders.replace(compiled);
                 }
                 Reloaded::Texture {
                     texture,
@@ -78,9 +78,9 @@ impl Context {
                 }
                 Reloaded::Ui { ui, text } => self.reload_ui(ui, &text),
                 Reloaded::Sound { sound, path, data } => {
-                    let named = assets::name_of(self.root.as_deref(), &path);
+                    let named = assets::name_of(self.project.root.as_deref(), &path);
                     let frames = data.data.num_frames();
-                    self.audio.replace(sound, data.data, data.takes);
+                    self.output.audio.replace(sound, data.data, data.takes);
                     info!(
                         code = gg_api::events::SOUND_RELOADED,
                         sound = &*named,
@@ -93,9 +93,9 @@ impl Context {
                     path,
                     encoded,
                 } => {
-                    let named = assets::name_of(self.root.as_deref(), &path);
+                    let named = assets::name_of(self.project.root.as_deref(), &path);
                     let frames = encoded.frames;
-                    self.audio.replace_music(music, encoded);
+                    self.output.audio.replace_music(music, encoded);
                     info!(
                         code = gg_api::events::MUSIC_RELOADED,
                         music = &*named,
@@ -119,8 +119,8 @@ impl Context {
     /// frame.
     #[cfg(feature = "dev")]
     pub(super) fn reload_font(&mut self, font: Font, path: &Path, bake: font::Bake) {
-        let named = assets::name_of(self.root.as_deref(), path);
-        let was_loaded = self.loaded.fonts.values().any(|&loaded| loaded == font);
+        let named = assets::name_of(self.project.root.as_deref(), path);
+        let was_loaded = (self.project.loaded.fonts.values()).any(|&loaded| loaded == font);
         if !was_loaded && let Err(error) = self.within_root(&named, path) {
             let consequence = "the stand-in keeps its place";
             warn!(
@@ -135,8 +135,8 @@ impl Context {
             pixels,
             baked,
         } = bake;
-        let field = self.fonts.field(font);
-        let replaced = (self.textures).replace(&named, field, size, pixels, Texels::Data);
+        let field = self.gpu.fonts.field(font);
+        let replaced = (self.gpu.textures).replace(&named, field, size, pixels, Texels::Data);
         if let Err(error) = replaced {
             let consequence = "the font keeps drawing as it did";
             warn!(
@@ -146,10 +146,10 @@ impl Context {
             );
             return;
         }
-        self.fonts.set(font, baked);
-        self.uis.refresh();
+        self.gpu.fonts.set(font, baked);
+        self.ui.uis.refresh();
         if let Some(file) = assets::file_of(path) {
-            self.loaded.fonts.entry(file).or_insert(font);
+            self.project.loaded.fonts.entry(file).or_insert(font);
         }
         info!(
             code = gg_api::events::FONT_RELOADED,
@@ -176,13 +176,13 @@ impl Context {
     /// The image replaces any its loader was still decoding.
     #[cfg(feature = "dev")]
     pub(super) fn reload_texture(&mut self, texture: Texture, path: &Path, image: Image) {
-        if self.assets.removed(texture) {
+        if self.project.assets.removed(texture) {
             return;
         }
-        let named = assets::name_of(self.root.as_deref(), path);
+        let named = assets::name_of(self.project.root.as_deref(), path);
         let texels = image.texels(Texels::Color(Mipmaps::None));
         let Image { size, pixels, .. } = image;
-        let loaded = self.loaded.textures.values();
+        let loaded = self.project.loaded.textures.values();
         let was = loaded.copied().find(|&(loaded, _)| loaded == texture);
         // Only a stand-in was loaded from no file.
         if was.is_none()
@@ -198,7 +198,7 @@ impl Context {
         }
         if let Some((_, was)) = was
             && was != size
-            && self.loaded.sheets.contains(&texture)
+            && self.project.loaded.sheets.contains(&texture)
         {
             warn!(
                 code = "asset.sheet_resized",
@@ -209,7 +209,7 @@ impl Context {
             );
             return;
         }
-        if let Err(error) = self.textures.replace(&named, texture, size, pixels, texels) {
+        if let Err(error) = (self.gpu.textures).replace(&named, texture, size, pixels, texels) {
             let consequence = "the texture keeps drawing as it did";
             warn!(
                 code = error.code(),
@@ -219,20 +219,21 @@ impl Context {
             return;
         }
         // The replacement fills the texture, so drop its pixels if they're still decoding.
-        self.loader.forget(texture);
+        self.gpu.loader.forget(texture);
         #[expect(
             clippy::iter_over_hash_type,
             reason = "each entry is set apart from the others"
         )]
-        for (loaded, was) in self.loaded.textures.values_mut() {
+        for (loaded, was) in self.project.loaded.textures.values_mut() {
             if *loaded == texture {
                 *was = size;
             }
         }
-        self.uis
-            .texture_resized(texture, Vec2::new(size[0] as f32, size[1] as f32));
+        (self.ui.uis).texture_resized(texture, Vec2::new(size[0] as f32, size[1] as f32));
         if let Some(file) = assets::file_of(path) {
-            self.loaded.textures.entry(file).or_insert((texture, size));
+            (self.project.loaded.textures)
+                .entry(file)
+                .or_insert((texture, size));
         }
         // A bake writes a sheet's colors and its description together.
         self.describe_sheet(texture, path);
@@ -258,18 +259,20 @@ impl Context {
     /// other counts).
     #[cfg(feature = "dev")]
     fn reload_model(&mut self, file: &Path, path: &Path, imported: gltf::Imported, recorded: bool) {
-        let Some(&model) = self.loaded.models.get(file) else {
+        let Some(&model) = self.project.loaded.models.get(file) else {
             return;
         };
-        let named = assets::name_of(self.root.as_deref(), path);
-        let whole = !recorded && self.player.is_none() && !self.follows;
-        let was = self.assets.nodes(model).expect("a model loaded").clone();
-        let made = &mut self.loaded.made[model.index()];
+        let named = assets::name_of(self.project.root.as_deref(), path);
+        let whole = !recorded && self.session.player.is_none() && !self.session.follows;
+        let was = (self.project.assets.nodes(model))
+            .expect("a model loaded")
+            .clone();
+        let made = &mut self.project.loaded.made[model.index()];
         let stores = model::Stores {
-            meshes: &mut self.meshes,
-            shaders: &mut self.shaders,
-            textures: &mut self.textures,
-            materials: &mut self.materials,
+            meshes: &mut self.gpu.meshes,
+            shaders: &mut self.gpu.shaders,
+            textures: &mut self.gpu.textures,
+            materials: &mut self.gpu.materials,
         };
         let replaced = imported.images.len().min(made.images.len());
         let reloaded = model::reload(&named, imported, made, &was, whole, stores);
@@ -285,8 +288,8 @@ impl Context {
             }
         };
         // The replaced images fill these textures, so drop their pixels if they're still decoding.
-        for &(image, _) in &self.loaded.made[model.index()].images[..replaced] {
-            self.loader.forget(image);
+        for &(image, _) in &self.project.loaded.made[model.index()].images[..replaced] {
+            self.gpu.loader.forget(image);
         }
         self.add_assets(|assets| {
             let (name, at) = (assets.model_name(model), assets.model_path(model));
@@ -347,8 +350,8 @@ impl Context {
         text: String,
         recorded: bool,
     ) {
-        let named = assets::name_of(self.root.as_deref(), path);
-        if recorded || self.player.is_some() || self.follows {
+        let named = assets::name_of(self.project.root.as_deref(), path);
+        if recorded || self.session.player.is_some() || self.session.follows {
             warn!(
                 code = "asset.prefab_changed",
                 prefab = &*named,
@@ -358,6 +361,7 @@ impl Context {
             return;
         }
         if self
+            .project
             .assets
             .prefab_text(prefab)
             .is_some_and(|was| **was == *text)
@@ -607,10 +611,10 @@ impl Context {
     #[cfg(feature = "dev")]
     fn followed(&self, id: Option<AssetId>, path: &Path) -> (Option<AssetId>, Option<Arc<str>>) {
         let by_id = id
-            .and_then(|id| self.assets.catalog().path(id))
+            .and_then(|id| self.project.assets.catalog().path(id))
             .map(Arc::from);
         let at = by_id.or_else(|| {
-            let root = self.root.as_deref()?;
+            let root = self.project.root.as_deref()?;
             let spelled = path
                 .strip_prefix(root)
                 .ok()

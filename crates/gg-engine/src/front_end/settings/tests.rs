@@ -58,7 +58,7 @@ impl Bench {
     /// A run on the settings from its main menu, with a [`window`].
     fn at_settings(name: &str) -> Self {
         let mut bench = Self::at_menu(name, game());
-        bench.cx.front.window = Some(window());
+        bench.cx.ui.front.window = Some(window());
         bench.focus_down_to("entry:settings");
         bench.press(Key::Enter);
         bench.seconds(0.5);
@@ -125,7 +125,7 @@ impl Bench {
     }
 
     fn window(&self) -> Screens {
-        self.cx.front.window.clone().expect("a window")
+        self.cx.ui.front.window.clone().expect("a window")
     }
 }
 
@@ -298,10 +298,10 @@ fn acted_on(bench: &mut Bench, setting: Setting) -> String {
             let pressed = true;
             grab.event(cx, &Event::MouseButton { button, pressed });
             let moves = [false, true].map(|by_stick| {
-                cx.pointers.by_stick = by_stick;
+                cx.player.pointers.by_stick = by_stick;
                 grab.event(cx, &Event::MouseMotion { x: 1.0, y: 1.0 })
             });
-            cx.pointers.by_stick = false;
+            cx.player.pointers.by_stick = false;
             format!("{moves:?}")
         }
         Setting::Vibration => {
@@ -370,7 +370,7 @@ fn hdr_s_rows_come_and_go() {
     assert_eq!(there(&mut bench), [true, false, false]);
     // A focused row that goes, as the window is dragged to a display without HDR, gives the focus
     // to one near it.
-    bench.cx.front.window.as_mut().expect("a window").hdr = false;
+    bench.cx.ui.front.window.as_mut().expect("a window").hdr = false;
     bench.cx.set_hdr_supported(true);
     bench.frames(3);
     assert_eq!(there(&mut bench), [false; 3]);
@@ -547,7 +547,7 @@ fn a_display_is_kept_only_if_the_player_says() {
     assert_eq!(bench.page(), Some(Page::Settings));
 
     // Several steps of a size are one change. Leaving before it's made makes it at once.
-    bench.cx.front.window = Some(window());
+    bench.cx.ui.front.window = Some(window());
     bench.press(Key::Escape);
     bench.press(Key::Enter);
     bench.frames(2);
@@ -587,7 +587,7 @@ fn a_display_is_kept_only_if_the_player_says() {
 #[test]
 fn start_doesnt_leave_a_display_unanswered() {
     let mut bench = Bench::in_play("settings-start", game());
-    bench.cx.front.window = Some(window());
+    bench.cx.ui.front.window = Some(window());
     bench.press_pad(PadButton::Start);
     bench.focus_down_to("entry:settings");
     bench.press_pad(PadButton::South);

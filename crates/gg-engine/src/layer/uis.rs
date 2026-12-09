@@ -59,22 +59,22 @@ impl Context {
             }
             None => self.resolve_path(path),
         };
-        let file = self.files.file_of(&path);
-        let named = assets::name_of(self.root.as_deref(), &path);
+        let file = self.project.files.file_of(&path);
+        let named = assets::name_of(self.project.root.as_deref(), &path);
         let asset = self.texture_name(&named, &path, file.as_deref(), None);
-        let found = match self.uis.file_of(&asset, file.as_deref()) {
+        let found = match self.ui.uis.file_of(&asset, file.as_deref()) {
             Some(found) => found,
             None => {
                 let started = Instant::now();
-                let text = game_ui::read(&path, &self.files)?;
+                let text = game_ui::read(&path, &self.project.files)?;
                 let loaded = self.load_ui(name, &named, &text, started);
-                let added = loaded.map(|id| self.uis.add_file(asset, named, id, file));
+                let added = loaded.map(|id| self.ui.uis.add_file(asset, named, id, file));
                 #[cfg(feature = "dev")]
                 self.watch_uis(started);
                 added?
             }
         };
-        Ok(self.uis.add(found, name))
+        Ok(self.ui.uis.add(found, name))
     }
 
     /// Adds a UI of `text`, a `.ui` file built into the executable, as with `include_str!`.
@@ -98,9 +98,9 @@ impl Context {
     ) -> Result<GameUi> {
         self.start_uis();
         let started = Instant::now();
-        let (files, root) = (&self.files, self.root.as_deref());
-        let theirs = self.uis.embed(path, text, files, root);
-        let found = match self.uis.file_at(path) {
+        let (files, root) = (&self.project.files, self.project.root.as_deref());
+        let theirs = self.ui.uis.embed(path, text, files, root);
+        let found = match self.ui.uis.file_at(path) {
             Some(found) => found,
             None => {
                 let mut loaded = self.load_ui(name, path, &theirs, started);
@@ -113,16 +113,16 @@ impl Context {
                         "{error:#}; the one built in is drawn"
                     );
                     loaded = self.load_ui(name, path, text, started);
-                    self.uis.refuse_file(path, &theirs);
+                    self.ui.uis.refuse_file(path, &theirs);
                 }
                 let path: Arc<str> = path.into();
-                let added = loaded.map(|id| self.uis.add_file(path.clone(), path, id, None));
+                let added = loaded.map(|id| self.ui.uis.add_file(path.clone(), path, id, None));
                 #[cfg(feature = "dev")]
                 self.watch_uis(started);
                 added?
             }
         };
-        Ok(self.uis.add(found, name))
+        Ok(self.ui.uis.add(found, name))
     }
 
     /// Restyles every UI by the `.theme` file at `path`, from the asset root, over the engine's
@@ -162,7 +162,7 @@ impl Context {
     /// A theme that was refused isn't the run's. The one before it is.
     pub fn ui_theme(&mut self) -> Option<&str> {
         self.start_uis();
-        self.uis.theme()
+        self.ui.uis.theme()
     }
 
     /// Goes back from the theme that [`set_ui_theme`](Self::set_ui_theme) set to the project's, or
@@ -172,9 +172,9 @@ impl Context {
     /// lacks.
     pub fn clear_ui_theme(&mut self) {
         self.start_uis();
-        let cleared = match self.theme.clone() {
+        let cleared = match self.project.theme.clone() {
             Some(theme) => self.take_theme(Path::new(&theme), false),
-            None => (self.uis.set_theme(None))
+            None => (self.ui.uis.set_theme(None))
                 .map_err(|found| game_ui::refused("the engine's own theme", &found)),
         };
         if let Err(error) = cleared {
@@ -187,10 +187,10 @@ impl Context {
     /// With `retry`, one that's refused is tried again after the next save.
     fn take_theme(&mut self, path: &Path, retry: bool) -> Result<()> {
         let path = self.resolve_path(path);
-        let named = assets::name_of(self.root.as_deref(), &path);
-        let (text, set) = match game_ui::read(&path, &self.files) {
+        let named = assets::name_of(self.project.root.as_deref(), &path);
+        let (text, set) = match game_ui::read(&path, &self.project.files) {
             Ok(text) => {
-                let set = self.uis.set_theme(Some((&named, &text)));
+                let set = self.ui.uis.set_theme(Some((&named, &text)));
                 let what = || format!("the theme at {named}");
                 (
                     text,
@@ -201,7 +201,7 @@ impl Context {
         };
         let set = set.map_err(|(error, found)| {
             if retry {
-                self.uis.refuse_theme(&named, &text, found);
+                self.ui.uis.refuse_theme(&named, &text, found);
             }
             error
         });
@@ -216,13 +216,13 @@ impl Context {
     /// Every way to a UI or a theme comes by here first. So the theme is there before any file that
     /// reads its tokens.
     fn start_uis(&mut self) {
-        if self.uis.started() {
+        if self.ui.uis.started() {
             return;
         }
         #[cfg(feature = "dev")]
         let started = Instant::now();
-        self.uis.start(&self.files, self.root.as_deref());
-        if let Some(theme) = self.theme.clone()
+        (self.ui.uis).start(&self.project.files, self.project.root.as_deref());
+        if let Some(theme) = self.project.theme.clone()
             && let Err(error) = self.take_theme(Path::new(&theme), true)
         {
             warn!(
@@ -238,13 +238,13 @@ impl Context {
     /// uses and what they name. Its load began at `started`.
     fn load_ui(&mut self, name: &str, path: &str, text: &str, started: Instant) -> Result<FileId> {
         self.start_uis();
-        let (files, root) = (&self.files, self.root.as_deref());
-        let loaded = self.uis.load(path, text, files, root);
+        let (files, root) = (&self.project.files, self.project.root.as_deref());
+        let loaded = self.ui.uis.load(path, text, files, root);
         let id = loaded.map_err(|found| {
             let what = format!("UI {name:?} at {path}");
             game_ui::refused(&what, &found)
         })?;
-        for (kind, asset) in self.uis.assets_of(id) {
+        for (kind, asset) in self.ui.uis.assets_of(id) {
             let loaded = match kind {
                 AssetKind::Sound => self.check_ui_sound(&asset),
                 kind => self.load_ui_asset(kind, &asset),
@@ -264,7 +264,7 @@ impl Context {
     /// warns once, until it's tried again.
     fn tell_unloaded(&mut self, kind: AssetKind, name: &str, loaded: Result<()>) {
         if let Err(error) = loaded
-            && self.uis.names.fail(kind, name)
+            && self.ui.uis.names.fail(kind, name)
         {
             let what = match kind {
                 AssetKind::Font => "the engine's font is drawn instead",
@@ -283,7 +283,7 @@ impl Context {
     /// Loads what UIs asked for since the last time. Returns whether they're to ask again, as
     /// something of it loaded.
     pub(super) fn load_wanted(&mut self) -> bool {
-        let wanted = self.uis.names.take_wanted();
+        let wanted = self.ui.uis.names.take_wanted();
         let mut any = false;
         for (kind, name) in wanted {
             let loaded = self.load_ui_asset(kind, &name);
@@ -291,7 +291,7 @@ impl Context {
             self.tell_unloaded(kind, &name, loaded);
         }
         if any {
-            self.uis.refresh();
+            self.ui.uis.refresh();
         }
         any
     }
@@ -309,23 +309,23 @@ impl Context {
                 self.add_bold()?;
             }
             AssetKind::Font => {
-                self.load_named([Asset::Font(name)], self.follows);
-                if self.assets.font(name).is_none() {
-                    let why = self.assets.not_found("font", name);
+                self.load_named([Asset::Font(name)], self.session.follows);
+                if self.project.assets.font(name).is_none() {
+                    let why = self.project.assets.not_found("font", name);
                     return Err(Error::new("asset.no_font", why));
                 }
             }
             AssetKind::Image if name.starts_with("gg:") => self.load_own_image(name)?,
             AssetKind::Image => {
-                self.load_named([Asset::Texture(name)], self.follows);
-                let Some(texture) = self.assets.live_texture(name) else {
-                    let why = self.assets.not_found("texture", name);
+                self.load_named([Asset::Texture(name)], self.session.follows);
+                let Some(texture) = self.project.assets.live_texture(name) else {
+                    let why = self.project.assets.not_found("texture", name);
                     return Err(Error::new("asset.no_texture", why));
                 };
-                let mut loaded = self.loaded.textures.values();
+                let mut loaded = self.project.loaded.textures.values();
                 let size = loaded.find(|(loaded, _)| *loaded == texture);
                 let size = size.map_or(Vec2::ZERO, |(_, [x, y])| Vec2::new(*x as f32, *y as f32));
-                self.uis.names.sized(texture, size);
+                self.ui.uis.names.sized(texture, size);
             }
             AssetKind::Sound => {}
         }
@@ -346,10 +346,10 @@ impl Context {
             );
             return Err(Error::new("asset.no_texture", message));
         };
-        if self.uis.names.own_image(own).is_none() {
+        if self.ui.uis.names.own_image(own).is_none() {
             let (texture, [x, y]) = self.add_embedded(name, png)?;
             let size = Vec2::new(x as f32, y as f32);
-            self.uis.names.own(own, texture, size);
+            self.ui.uis.names.own(own, texture, size);
         }
         Ok(())
     }
@@ -359,7 +359,7 @@ impl Context {
         let path = self.resolve_path(name);
         let there = self
             .within_root(name, &path)
-            .map(|()| self.files.file_of(&path));
+            .map(|()| self.project.files.file_of(&path));
         match there {
             Ok(Some(_)) => Ok(path),
             Ok(None) => {
@@ -390,16 +390,16 @@ impl Context {
             return own_sound(own).map(|own| self.add_own_sound(own));
         }
         let path = self.ui_sound_path(name)?;
-        let file = self.files.file_of(&path);
-        if let Some(&sound) = file.and_then(|file| self.loaded.sounds.get(&file)) {
+        let file = self.project.files.file_of(&path);
+        if let Some(&sound) = file.and_then(|file| self.project.loaded.sounds.get(&file)) {
             return Ok(sound);
         }
         #[cfg(feature = "dev")]
         let read_at = SystemTime::now();
-        let decoded =
-            audio::decode(name, &path, &self.files).map_err(|error| unheard(name, error))?;
-        self.audio.open();
-        let sound = (self.audio).add_engines(name, decoded.data, decoded.takes);
+        let decoded = audio::decode(name, &path, &self.project.files)
+            .map_err(|error| unheard(name, error))?;
+        self.output.audio.open();
+        let sound = (self.output.audio).add_engines(name, decoded.data, decoded.takes);
         #[cfg(feature = "dev")]
         self.watch_sound(sound, name, &path, decoded.files, read_at);
         Ok(sound)
@@ -408,19 +408,19 @@ impl Context {
     /// Plays the sounds that input asked the UIs for since the last time. Each loads the first
     /// time.
     pub(crate) fn play_ui_sounds(&mut self) {
-        if self.uis.sounds.is_empty() {
+        if self.ui.uis.sounds.is_empty() {
             return;
         }
-        let mut heard = std::mem::take(&mut self.uis.sounds);
+        let mut heard = std::mem::take(&mut self.ui.uis.sounds);
         for id in heard.drain(..) {
-            let sound = match self.uis.names.sound(id) {
+            let sound = match self.ui.uis.names.sound(id) {
                 None => continue,
                 Some(Ok(sound)) => sound,
                 Some(Err(name)) => {
                     let name = name.to_owned();
                     let loaded = self.load_ui_sound(&name);
                     let sound = loaded.as_ref().ok().copied();
-                    self.uis.names.loaded(id, sound);
+                    self.ui.uis.names.loaded(id, sound);
                     self.tell_unloaded(AssetKind::Sound, &name, loaded.map(|_| ()));
                     let Some(sound) = sound else { continue };
                     sound
@@ -429,7 +429,7 @@ impl Context {
             self.play_interface_sound(sound, SoundOptions::default());
         }
         // Kept for its room.
-        self.uis.sounds = heard;
+        self.ui.uis.sounds = heard;
     }
 
     /// Has the reload thread watch each UI file and theme read or looked for since the last time,
@@ -437,8 +437,8 @@ impl Context {
     #[cfg(feature = "dev")]
     fn watch_uis(&mut self, started: Instant) {
         let read_at = SystemTime::now() - started.elapsed();
-        for (watch, key, path) in self.uis.take_unwatched(self.root.as_deref()) {
-            let file = self.files.file_of(&path);
+        for (watch, key, path) in self.ui.uis.take_unwatched(self.project.root.as_deref()) {
+            let file = self.project.files.file_of(&path);
             let named = self.texture_name(&key, &path, file.as_deref(), None);
             self.watch_ui(watch, &key, &path, read_at, &named);
         }
@@ -451,8 +451,8 @@ impl Context {
     /// [`Uis::reload`]: game_ui::Uis::reload
     #[cfg(feature = "dev")]
     pub(super) fn reload_ui(&mut self, watch: usize, text: &str) {
-        let (files, root) = (&self.files, self.root.as_deref());
-        self.uis.reload(watch, text, files, root);
+        let (files, root) = (&self.project.files, self.project.root.as_deref());
+        self.ui.uis.reload(watch, text, files, root);
         self.watch_uis(Instant::now());
     }
 }

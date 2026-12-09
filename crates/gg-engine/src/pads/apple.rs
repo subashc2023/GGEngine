@@ -649,7 +649,7 @@ mod tests {
         let mut cx = Context::seeded(1);
         set(&pad, "Button A", 1.0);
         for event in poll(&mut gamepads) {
-            cx.devices.record(&event, 1.0);
+            cx.player.devices.record(&event, 1.0);
         }
         (gamepads, cx, did)
     }
@@ -724,10 +724,10 @@ mod tests {
         cx.hold_sounds();
         // The run pauses.
         hit(&mut gamepads, &mut cx, &did);
-        cx.rumbles.pause(true);
+        cx.player.rumbles.pause(true);
         gamepads.rumble(&mut cx);
         assert_eq!(next_did(&did), Did::Stopped(LOW));
-        cx.rumbles.pause(false);
+        cx.player.rumbles.pause(false);
         // The player turns it off.
         hit(&mut gamepads, &mut cx, &did);
         let settings = cx.player_settings().clone();
@@ -736,7 +736,7 @@ mod tests {
         cx.set_player_settings(off);
         gamepads.rumble(&mut cx);
         assert_eq!(next_did(&did), Did::Stopped(LOW));
-        cx.rumbles.stop();
+        cx.player.rumbles.stop();
         cx.set_player_settings(settings);
         // The window loses focus, or is minimized, with no frame to follow.
         hit(&mut gamepads, &mut cx, &did);
@@ -747,14 +747,14 @@ mod tests {
         gamepads.focus(false, |_| {});
         gamepads.rumble(&mut cx);
         assert_eq!(next_did(&did), Did::Stopped(LOW));
-        assert!(cx.rumbles.is_idle());
+        assert!(cx.player.rumbles.is_idle());
         gamepads.focus(true, |_| {});
         // The player takes to the keyboard, and back.
         hit(&mut gamepads, &mut cx, &did);
-        cx.devices.record(&Event::key(Key::KeyW, true, false), 1.0);
+        (cx.player.devices).record(&Event::key(Key::KeyW, true, false), 1.0);
         gamepads.rumble(&mut cx);
         assert_eq!(next_did(&did), Did::Stopped(LOW));
-        cx.devices.record(&button(PadButton::South, true), 1.0);
+        (cx.player.devices).record(&button(PadButton::South, true), 1.0);
         // The run ends.
         hit(&mut gamepads, &mut cx, &did);
         drop(gamepads);
@@ -795,7 +795,7 @@ mod tests {
         gamepads.rumble(&mut cx);
         assert_eq!(next_did(&did), Did::Closed(LOW));
         assert_eq!(next_did(&did), Did::Closed(HIGH));
-        assert!(cx.rumbles.is_idle() && !gamepads.told.any());
+        assert!(cx.player.rumbles.is_idle() && !gamepads.told.any());
         let (fake, again) = Fake::new(true);
         connect(&mut gamepads, &made(), Some(fake));
         gamepads.rumble(&mut cx);

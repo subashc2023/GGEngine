@@ -456,7 +456,7 @@ fn a_script_added_to_a_loaded_folder_loads_as_it_s_saved() {
     let mut stack = crate::layer::Stack::default();
     look(&mut cx, &mut stack);
     assert!(cx.world().component_named("Copy").is_some());
-    let applied = cx.hosts.applied();
+    let applied = cx.script.hosts.applied();
     let paths: Vec<&str> = applied.iter().map(|(path, _)| path.as_str()).collect();
     assert_eq!(paths, ["scripts/sub/copy.luau", "scripts/step.luau"]);
 }
@@ -557,7 +557,7 @@ const COUNTED: &str = "local Mover = gg.component(\"Mover\")\n\
 #[cfg(feature = "dev")]
 fn debugged(dir: &Scratch, debugger: &Arc<Debugger>) -> (Context, Scripts, [Entity; 2]) {
     let (mut cx, host) = loaded(dir, &[("scripts/step.luau", COUNTED)]);
-    cx.hosts.debug(debugger.clone());
+    cx.script.hosts.debug(debugger.clone());
     let world = cx.world_mut();
     let movers = [(); 2].map(|()| world.spawn(Mover::new()));
     for mover in movers {
@@ -591,7 +591,7 @@ fn a_script_stops_at_a_breakpoint_and_steps_over_and_out_until_it_goes_on() {
     let (mut cx, mut host, movers) = debugged(&dir, &debugger);
     let ids = movers.map(|mover| cx.world().id(mover).expect("alive").to_string());
     debugger.set("scripts/step.luau".to_owned(), vec![7]);
-    cx.hosts.place();
+    cx.script.hosts.place();
     let client = debugger.clone();
     let client = std::thread::spawn(move || {
         let mut stops = Vec::new();
@@ -647,7 +647,10 @@ fn a_script_stops_at_a_breakpoint_and_steps_over_and_out_until_it_goes_on() {
     let after = debugger.answer(std::time::Duration::ZERO);
     assert_eq!((after.stopped, after.asked, after.stops), (None, None, 4));
     assert!(after.breakpoints.is_empty());
-    assert!(cx.hosts.took_stop(), "the main loop learns of the stop");
+    assert!(
+        cx.script.hosts.took_stop(),
+        "the main loop learns of the stop"
+    );
     let refused = debugger
         .act(DebugAction::Continue)
         .expect_err("nothing stopped");
@@ -697,7 +700,7 @@ fn a_breakpoint_takes_the_next_line_with_code_and_follows_its_script_as_it_reloa
     let mut cx = Context::seeded(1).root(&dir.0);
     cx.world_mut().register::<Mover>().expect("described");
     let debugger = Arc::new(Debugger::default());
-    cx.hosts.debug(debugger.clone());
+    cx.script.hosts.debug(debugger.clone());
     debugger.set("scripts/step.luau".to_owned(), vec![12, 3, 9, 13]);
     let placed = |debugger: &Debugger| -> Vec<(u32, Option<u32>)> {
         let answer = debugger.answer(std::time::Duration::ZERO);
@@ -3907,7 +3910,7 @@ struct Ruled(Option<Scripts>);
 
 impl crate::Layer for Ruled {
     fn attach(&mut self, cx: &mut Context) {
-        let root = cx.root.clone().expect("a root");
+        let root = cx.project.root.clone().expect("a root");
         let mut scripts = Scripts::new().expect("Luau starts");
         scripts
             .load(cx, root.join("scripts/rules.luau"))
@@ -4378,7 +4381,7 @@ fn scripts_share_modules_and_a_module_s_save_reloads_those_that_require_it() {
     host.run(cx.world_mut());
     assert_eq!(steps(&cx), 2011, "the tick failed");
 
-    let applied = cx.hosts.applied();
+    let applied = cx.script.hosts.applied();
     let paths: Vec<&str> = applied.iter().map(|(path, _)| path.as_str()).collect();
     let modules = ["scripts/lib/add.luau", "scripts/tuning.luau"];
     assert_eq!(paths, [modules[0], modules[1], "scripts/tuned.luau"]);
@@ -4539,7 +4542,7 @@ fn a_restore_loads_a_script_that_fails_as_its_snapshot_held_it() {
     fs::write(scripts.join("tuning.luau"), tuning(3)).expect("written");
     fs::write(scripts.join("lib/add.luau"), ADD).expect("written");
     let (cx, _host) = loaded(&dir, &[("scripts/tuned.luau", TUNED)]);
-    let applied = cx.hosts.applied();
+    let applied = cx.script.hosts.applied();
     fs::write(scripts.join("tuning.luau"), "error(\"broken\")\n").expect("written");
 
     // Without a snapshot's texts, the load fails.
@@ -4551,11 +4554,11 @@ fn a_restore_loads_a_script_that_fails_as_its_snapshot_held_it() {
 
     let (mut cx, _) = loaded(&dir, &[]);
     let logged = crate::testing::logged();
-    cx.hosts.keep(&applied);
+    cx.script.hosts.keep(&applied);
     let mut host = Scripts::new().expect("Luau starts");
     host.load(&mut cx, scripts.join("tuned.luau"))
         .expect("loaded as the snapshot held it");
-    cx.hosts.keep(&[]);
+    cx.script.hosts.keep(&[]);
     let codes: Vec<String> = logged.codes.try_iter().collect();
     assert!(codes.iter().any(|code| code == "script.bad"), "{codes:?}");
     let mover = cx.world_mut().spawn(Mover::new());
@@ -4610,10 +4613,10 @@ fn a_restore_runs_again_what_required_a_module_it_takes_from_the_snapshot() {
     let (mut cx, _) = loaded(&dir, &[]);
     let applied = [("b", snapshot), ("stepped", stepped)];
     let applied = applied.map(|(name, text)| (format!("scripts/{name}.luau"), text.to_owned()));
-    cx.hosts.keep(&applied);
+    cx.script.hosts.keep(&applied);
     let mut host = Scripts::new().expect("Luau starts");
     let loaded = host.load(&mut cx, scripts.join("stepped.luau"));
-    cx.hosts.keep(&[]);
+    cx.script.hosts.keep(&[]);
     loaded.expect("loaded as the snapshot held it");
     let mover = cx.world_mut().spawn(Mover::new());
     cx.world_mut().add_default(mover, "Stepped").expect("added");
@@ -4656,10 +4659,10 @@ fn a_restore_keeps_no_closure_of_a_module_s_replaced_text() {
     let (mut cx, _) = loaded(&dir, &[]);
     let applied = [("b", snapshot), ("counted", counted)];
     let applied = applied.map(|(name, text)| (format!("scripts/{name}.luau"), text.to_owned()));
-    cx.hosts.keep(&applied);
+    cx.script.hosts.keep(&applied);
     let mut host = Scripts::new().expect("Luau starts");
     let restored = host.load(&mut cx, scripts.join("counted.luau"));
-    cx.hosts.keep(&[]);
+    cx.script.hosts.keep(&[]);
     restored.expect("loaded as the snapshot held it");
     let mover = cx.world_mut().spawn(Mover::new());
     cx.world_mut().add_default(mover, "Counted").expect("added");

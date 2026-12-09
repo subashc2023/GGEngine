@@ -47,7 +47,7 @@ impl Context {
     /// directory.
     pub fn resolve_path(&self, path: impl AsRef<Path>) -> PathBuf {
         let path = path.as_ref();
-        match &self.root {
+        match &self.project.root {
             Some(root) if path.is_relative() => root.join(path),
             _ => path.to_owned(),
         }
@@ -87,17 +87,17 @@ impl Context {
     ) -> Result<Shader<V, P>> {
         let path = self.resolve_path(path.as_ref());
         let path = path.as_path();
-        let named = assets::name_of(self.root.as_deref(), path);
-        let file = self.files.file_of(path);
-        let added = &self.loaded.shaders;
+        let named = assets::name_of(self.project.root.as_deref(), path);
+        let file = self.project.files.file_of(path);
+        let added = &self.project.loaded.shaders;
         let same = |by: &Path| {
             file.as_ref()
                 .is_some_and(|file| added.get(by) == Some(file))
         };
-        let shader = match self.shaders.find::<V, P>(blend, same) {
+        let shader = match self.gpu.shaders.find::<V, P>(blend, same) {
             Some(shader) => shader,
             None if self.reads_package() => {
-                let spirv = (self.files)
+                let spirv = (self.project.files)
                     .read_as(path, package::Kind::Shader, u64::MAX)
                     .map_err(|error| {
                         let message = format!(
@@ -106,12 +106,12 @@ impl Context {
                         );
                         Error::new("renderer.bad_shader", message).with_source(error)
                     })?;
-                self.shaders.add_compiled(name, path, spirv, blend)?
+                self.gpu.shaders.add_compiled(name, path, spirv, blend)?
             }
-            None => self.shaders.add(name, path, blend)?,
+            None => self.gpu.shaders.add(name, path, blend)?,
         };
         if let Some(file) = file {
-            self.loaded.shaders.insert(path.to_owned(), file);
+            self.project.loaded.shaders.insert(path.to_owned(), file);
         }
         let types = format!("{} {} {blend:?}", layout::<V>(), layout::<P>());
         self.added("shader", &format!("{named} {types}"));
@@ -161,8 +161,8 @@ impl Context {
         let _loading = crate::api::loading();
         let path = self.resolve_path(path.as_ref());
         let path = path.as_path();
-        let named = assets::name_of(self.root.as_deref(), path);
-        let file = self.files.file_of(path);
+        let named = assets::name_of(self.project.root.as_deref(), path);
+        let file = self.project.files.file_of(path);
         let texture = match self.loaded_texture(&named, path, file.as_deref()) {
             Some((texture, _)) => {
                 self.alias(texture, &named);
@@ -172,16 +172,16 @@ impl Context {
                 let started = Instant::now();
                 #[cfg(feature = "dev")]
                 let read_at = SystemTime::now();
-                let image = image::load_image(name, path, &self.files)?;
+                let image = image::load_image(name, path, &self.project.files)?;
                 let size = image.size;
-                let (loader, textures) = (&mut self.loader, &mut self.textures);
+                let (loader, textures) = (&mut self.gpu.loader, &mut self.gpu.textures);
                 let texture = loader.load(textures, name, path, image, Mipmaps::None)?;
                 let id = self.texture_name(&named, path, file.as_deref(), None);
                 #[cfg(feature = "dev")]
                 self.watch_texture(texture, name, path, read_at, &id);
                 self.add_assets(|assets| assets.add_texture(texture, named.clone(), id));
                 if let Some(file) = file {
-                    self.loaded.textures.insert(file, (texture, size));
+                    self.project.loaded.textures.insert(file, (texture, size));
                 }
                 texture_loaded(&named, size, started);
                 self.added("texture", &named);
@@ -202,7 +202,7 @@ impl Context {
     /// texture a plain one, and a map that doesn't load leaves the sheet without it, each warning
     /// `asset.bad_sheet`.
     pub(super) fn describe_sheet(&mut self, texture: Texture, path: &Path) {
-        let named = assets::name_of(self.root.as_deref(), &sheet::beside(path));
+        let named = assets::name_of(self.project.root.as_deref(), &sheet::beside(path));
         let cells = match self.sheet_cells(&named, path) {
             Ok(Some(cells)) => cells,
             Ok(None) => return self.add_assets(|assets| assets.set_sheet(texture, None)),
@@ -251,7 +251,7 @@ impl Context {
     fn sheet_cells(&self, named: &str, path: &Path) -> Result<Option<SheetCells>> {
         let file = sheet::beside(path);
         if self.reads_package() {
-            return match self.files.read_as(&file, package::Kind::Sheet, MOST_SHEET) {
+            return match (self.project.files).read_as(&file, package::Kind::Sheet, MOST_SHEET) {
                 Ok(bytes) => SheetCells::from_cooked(named, &bytes).map(Some),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
                 Err(error) => Err(Error::new(
@@ -298,8 +298,8 @@ impl Context {
     ) -> Result<SpriteSheet> {
         let path = self.resolve_path(path.as_ref());
         let path = path.as_path();
-        let named = assets::name_of(self.root.as_deref(), path);
-        let file = self.files.file_of(path);
+        let named = assets::name_of(self.project.root.as_deref(), path);
+        let file = self.project.files.file_of(path);
         let sheet = match self.loaded_texture(&named, path, file.as_deref()) {
             Some((texture, size)) => {
                 fits(name, path, size, cell)?;
@@ -314,8 +314,8 @@ impl Context {
                 let started = Instant::now();
                 #[cfg(feature = "dev")]
                 let read_at = SystemTime::now();
-                let image = image::load_image(name, path, &self.files)?;
-                let (loader, textures) = (&mut self.loader, &mut self.textures);
+                let image = image::load_image(name, path, &self.project.files)?;
+                let (loader, textures) = (&mut self.gpu.loader, &mut self.gpu.textures);
                 let sheet = add_sheet(loader, textures, name, path, image, cell)?;
                 let (texture, size) = (sheet.texture, sheet.size);
                 let id = self.texture_name(&named, path, file.as_deref(), None);
@@ -323,15 +323,15 @@ impl Context {
                 self.watch_texture(texture, name, path, read_at, &id);
                 self.add_assets(|assets| assets.add_texture(texture, named.clone(), id));
                 if let Some(file) = file {
-                    self.loaded.textures.insert(file, (texture, size));
+                    self.project.loaded.textures.insert(file, (texture, size));
                 }
                 texture_loaded(&named, size, started);
                 sheet
             }
         };
         #[cfg(feature = "dev")]
-        if !self.loaded.sheets.contains(&sheet.texture) {
-            self.loaded.sheets.push(sheet.texture);
+        if !self.project.loaded.sheets.contains(&sheet.texture) {
+            self.project.loaded.sheets.push(sheet.texture);
         }
         self.added("texture", &named);
         Ok(sheet)
@@ -342,8 +342,8 @@ impl Context {
     /// A loading screen shows until it's empty, like a test runs frames until it's empty.
     pub fn loading(&self) -> Loading {
         Loading {
-            decoding: self.loader.pending(),
-            streaming: self.streamed,
+            decoding: self.gpu.loader.pending(),
+            streaming: self.gpu.streamed,
         }
     }
 
@@ -353,10 +353,10 @@ impl Context {
     /// The run then logs `engine.loaded`. Returns `None` before and after, and in a test's or
     /// replay's context.
     pub(crate) fn take_loaded(&mut self) -> Option<Instant> {
-        if self.load_started.is_none() || !self.attached || !self.loading().is_empty() {
+        if self.run.load_started.is_none() || !self.run.attached || !self.loading().is_empty() {
             return None;
         }
-        self.load_started.take()
+        self.run.load_started.take()
     }
 
     /// Adds a mesh for layers to draw: triangles, three of `indices` each, indexing `vertices`.
@@ -373,7 +373,7 @@ impl Context {
         vertices: &[V],
         indices: &[u32],
     ) -> Result<Mesh<V>> {
-        let mesh = self.meshes.add(name, vertices, indices)?;
+        let mesh = self.gpu.meshes.add(name, vertices, indices)?;
         self.added("mesh", &format!("{name} {}", layout::<V>()));
         Ok(mesh)
     }
@@ -473,11 +473,11 @@ impl Context {
         let path = self.resolve_path(path.as_ref());
         let path = path.as_path();
         zone.text(path.display());
-        let named = assets::name_of(self.root.as_deref(), path);
-        let file = self.files.file_of(path);
+        let named = assets::name_of(self.project.root.as_deref(), path);
+        let file = self.project.files.file_of(path);
         let model = match self.loaded_model(&named, path, file.as_deref()) {
             Some(model) => {
-                if self.assets.live_model(&named).is_none() {
+                if self.project.assets.live_model(&named).is_none() {
                     self.add_assets(|assets| assets.alias_model(model, named.clone()));
                 }
                 model
@@ -485,8 +485,8 @@ impl Context {
             None => {
                 let started = Instant::now();
                 // The read a cell's preparing did on a thread, if it did one.
-                let read = self.cells.preparing.models.remove(path);
-                let read = read.unwrap_or_else(|| ModelRead::now(name, path, &self.files));
+                let read = self.scene.cells.preparing.models.remove(path);
+                let read = read.unwrap_or_else(|| ModelRead::now(name, path, &self.project.files));
                 #[cfg(feature = "dev")]
                 let read_at = read.at;
                 let (imported, files) = read.read?;
@@ -500,12 +500,12 @@ impl Context {
                     );
                 }
                 let stores = model::Stores {
-                    meshes: &mut self.meshes,
-                    shaders: &mut self.shaders,
-                    textures: &mut self.textures,
-                    materials: &mut self.materials,
+                    meshes: &mut self.gpu.meshes,
+                    shaders: &mut self.gpu.shaders,
+                    textures: &mut self.gpu.textures,
+                    materials: &mut self.gpu.materials,
                 };
-                let added = model::add(name, path, imported, stores, &mut self.loader);
+                let added = model::add(name, path, imported, stores, &mut self.gpu.loader);
                 let (nodes, made) = added?;
                 let id = self.texture_name(&named, path, file.as_deref(), None);
                 // Each image is named by the model's ID, or path, and its order in the model.
@@ -531,11 +531,11 @@ impl Context {
                     ms = perf::millis(started.elapsed()),
                     "Model loaded"
                 );
-                self.loaded.made.push(made);
+                self.project.loaded.made.push(made);
                 if let Some(file) = file {
                     #[cfg(feature = "dev")]
                     self.watch_model(&file, name, path, files, read_at);
-                    self.loaded.models.insert(file, model);
+                    self.project.loaded.models.insert(file, model);
                 }
                 #[cfg(not(feature = "dev"))]
                 let _ = files;
@@ -554,24 +554,24 @@ impl Context {
     /// added anew.
     pub fn shape(&mut self, shape: Shape) -> Model {
         let name = shape.name();
-        let model = match self.assets.live_model(name) {
+        let model = match self.project.assets.live_model(name) {
             Some(model) => model,
             None => {
                 let _zone = gg_core::zone!();
                 let stores = model::Stores {
-                    meshes: &mut self.meshes,
-                    shaders: &mut self.shaders,
-                    textures: &mut self.textures,
-                    materials: &mut self.materials,
+                    meshes: &mut self.gpu.meshes,
+                    shaders: &mut self.gpu.shaders,
+                    textures: &mut self.gpu.textures,
+                    materials: &mut self.gpu.materials,
                 };
                 let (path, imported) = (Path::new(name), shape.imported());
-                let added = model::add(name, path, imported, stores, &mut self.loader);
+                let added = model::add(name, path, imported, stores, &mut self.gpu.loader);
                 // It has no image to find room for, and its mesh packs.
                 let (nodes, made) = added.expect("a shape adds");
                 // A shape has no file, so no ID: its name is its path.
                 let model =
                     self.add_assets(|assets| assets.add_model(name.into(), name.into(), nodes));
-                self.loaded.made.push(made);
+                self.project.loaded.made.push(made);
                 model
             }
         };
@@ -642,26 +642,26 @@ impl Context {
     ///
     /// - If `model` is another context's.
     pub fn remove_model(&mut self, model: Model) {
-        let Some(made) = self.loaded.made.get(model.index()) else {
+        let Some(made) = self.project.loaded.made.get(model.index()) else {
             panic!("model {} is another context's", model.index());
         };
-        if self.assets.model_removed(model) {
+        if self.project.assets.model_removed(model) {
             return;
         }
         let (meshes, images) = (made.meshes.clone(), made.images.clone());
         for mesh in meshes {
-            self.meshes.remove(mesh);
+            self.gpu.meshes.remove(mesh);
         }
         for (image, _) in images {
             self.drop_texture(image, false);
         }
-        let files = self.loaded.models.iter();
+        let files = self.project.loaded.models.iter();
         let files: Vec<PathBuf> = files
             .filter(|&(_, &loaded)| loaded == model)
             .map(|(file, _)| file.clone())
             .collect();
         for file in files {
-            self.loaded.models.remove(&file);
+            self.project.loaded.models.remove(&file);
             #[cfg(feature = "dev")]
             if let Some(hot_reload) = &mut self.dev.hot_reload {
                 hot_reload.unwatch(HotAsset::Model(file));
@@ -670,7 +670,7 @@ impl Context {
         let note = format!(
             "removed model {} {}",
             model.index(),
-            self.assets.model_path(model)
+            self.project.assets.model_path(model)
         );
         self.add_assets(|assets| assets.remove_model(model));
         self.note(note);
@@ -679,13 +679,13 @@ impl Context {
     /// Why `texture` isn't removable (see [`remove_texture`](Self::remove_texture)); `None` if it
     /// is.
     pub(super) fn unremovable(&self, texture: Texture) -> Option<&'static str> {
-        if self.assets.name(texture).is_none() {
+        if self.project.assets.name(texture).is_none() {
             return Some(
                 "is the engine's white texture, a font's field or another context's texture, none \
                  of which is removed",
             );
         }
-        let mut images = self.loaded.made.iter().flat_map(|made| &made.images);
+        let mut images = (self.project.loaded.made.iter()).flat_map(|made| &made.images);
         let of_model = images.any(|&(image, _)| image == texture);
         of_model.then_some("is a model's image, which goes with its model, through `remove_model`")
     }
@@ -697,7 +697,7 @@ impl Context {
                 "is the engine's quad, which sprites, circles, lines and text are drawn on",
             );
         }
-        let mut meshes = self.loaded.made.iter().flat_map(|made| &made.meshes);
+        let mut meshes = (self.project.loaded.made.iter()).flat_map(|made| &made.meshes);
         let of_model = meshes.any(|mesh| mesh.index() == index);
         of_model.then_some("is a model's, which goes with its model, through `remove_model`")
     }
@@ -708,20 +708,21 @@ impl Context {
     /// If `noted`, notes the removal among what the layers added, by index and path. A model's
     /// image goes with its model's note.
     pub(super) fn drop_texture(&mut self, texture: Texture, noted: bool) {
-        if self.assets.removed(texture) {
+        if self.project.assets.removed(texture) {
             return;
         }
-        self.textures.remove(texture);
-        self.loader.forget(texture);
-        (self.loaded.textures).retain(|_, &mut (loaded, _)| loaded != texture);
+        self.gpu.textures.remove(texture);
+        self.gpu.loader.forget(texture);
+        (self.project.loaded.textures).retain(|_, &mut (loaded, _)| loaded != texture);
         #[cfg(feature = "dev")]
         {
-            self.loaded.sheets.retain(|&sheet| sheet != texture);
+            self.project.loaded.sheets.retain(|&sheet| sheet != texture);
             if let Some(hot_reload) = &mut self.dev.hot_reload {
                 hot_reload.unwatch(HotAsset::Texture(texture));
             }
         }
         let path = self
+            .project
             .assets
             .path(texture)
             .expect("a texture removed is named");
@@ -735,7 +736,7 @@ impl Context {
     /// Removes the mesh of index `index` unless it's removed already (see
     /// [`remove_mesh`](Self::remove_mesh)), noting it by index among what the layers added.
     pub(super) fn drop_mesh(&mut self, index: u32) {
-        if self.meshes.remove_index(index) {
+        if self.gpu.meshes.remove_index(index) {
             self.note(format!("removed mesh {index}"));
         }
     }
@@ -771,11 +772,11 @@ impl Context {
         let _loading = crate::api::loading();
         let path = self.resolve_path(path.as_ref());
         let path = path.as_path();
-        let named = assets::name_of(self.root.as_deref(), path);
-        let file = self.files.file_of(path);
+        let named = assets::name_of(self.project.root.as_deref(), path);
+        let file = self.project.files.file_of(path);
         let font = match self.loaded_font(&named, path, file.as_deref()) {
             Some(font) => {
-                if self.assets.font(&named).is_none() {
+                if self.project.assets.font(&named).is_none() {
                     self.add_assets(|assets| assets.alias_font(font, named.clone()));
                 }
                 font
@@ -788,12 +789,12 @@ impl Context {
                     size,
                     pixels,
                     baked,
-                } = font::load(name, path, &self.files)?;
+                } = font::load(name, path, &self.project.files)?;
                 let field =
-                    (self.textures).add(&format!("{name} field"), size, pixels, Texels::Data);
+                    (self.gpu.textures).add(&format!("{name} field"), size, pixels, Texels::Data);
                 let field = field?;
                 let id = self.texture_name(&named, path, file.as_deref(), None);
-                let font = self.fonts.push(field, Some(baked));
+                let font = self.gpu.fonts.push(field, Some(baked));
                 #[cfg(feature = "dev")]
                 self.watch_font(font, name, path, read_at, &id);
                 self.add_assets(|assets| {
@@ -801,7 +802,7 @@ impl Context {
                     assets.add_font(font, named.clone(), id);
                 });
                 if let Some(file) = file {
-                    self.loaded.fonts.insert(file, font);
+                    self.project.loaded.fonts.insert(file, font);
                 }
                 info!(
                     code = "asset.font_loaded",
@@ -823,7 +824,7 @@ impl Context {
     pub(crate) fn add_bold(&mut self) -> Result<Font> {
         use crate::game_ui::BOLD as NAME;
 
-        if let Some(font) = self.assets.font(NAME) {
+        if let Some(font) = self.project.assets.font(NAME) {
             return Ok(font);
         }
         let font::Bake {
@@ -831,8 +832,8 @@ impl Context {
             pixels,
             baked,
         } = font::INTER_BOLD.load();
-        let field = (self.textures).add("Inter Bold field", size, pixels, Texels::Data)?;
-        let font = self.fonts.push(field, Some(baked));
+        let field = (self.gpu.textures).add("Inter Bold field", size, pixels, Texels::Data)?;
+        let font = self.gpu.fonts.push(field, Some(baked));
         self.add_assets(|assets| {
             assets.add_unnamed(field);
             assets.add_font(font, NAME.into(), NAME.into());
@@ -852,7 +853,7 @@ impl Context {
         let decoded = crate::image::decode_rgba8(png.to_vec());
         let (size, pixels) = decoded.expect("the engine's own images decode");
         let texels = Texels::Color(Mipmaps::AlphaWeighted);
-        let texture = self.textures.add(name, size, pixels, texels)?;
+        let texture = self.gpu.textures.add(name, size, pixels, texels)?;
         self.add_assets(|assets| assets.add_unnamed(texture));
         Ok((texture, size))
     }
@@ -881,11 +882,11 @@ impl Context {
         let _loading = crate::api::loading();
         let path = self.resolve_path(path.as_ref());
         let path = path.as_path();
-        let named = assets::name_of(self.root.as_deref(), path);
-        let file = self.files.file_of(path);
+        let named = assets::name_of(self.project.root.as_deref(), path);
+        let file = self.project.files.file_of(path);
         let prefab = match self.loaded_prefab(&named, path, file.as_deref()) {
             Some(prefab) => {
-                if self.assets.prefab(&named).is_none() {
+                if self.project.assets.prefab(&named).is_none() {
                     self.add_assets(|assets| assets.alias_prefab(prefab, named.clone()));
                 }
                 prefab
@@ -894,7 +895,7 @@ impl Context {
                 let started = Instant::now();
                 #[cfg(feature = "dev")]
                 let read_at = SystemTime::now();
-                let text: Arc<str> = prefab::read(name, path, &self.files)?.into();
+                let text: Arc<str> = prefab::read(name, path, &self.project.files)?.into();
                 let id = self.texture_name(&named, path, file.as_deref(), None);
                 let held = Some(Arc::clone(&text));
                 let prefab =
@@ -902,7 +903,7 @@ impl Context {
                 #[cfg(feature = "dev")]
                 self.watch_prefab(prefab, name, path, read_at, &id);
                 if let Some(file) = file {
-                    self.loaded.prefabs.insert(file, prefab);
+                    self.project.loaded.prefabs.insert(file, prefab);
                 }
                 self.added("prefab", &named);
                 // Loads what its text names after it, like a scene's load, so that a restored
@@ -927,8 +928,11 @@ impl Context {
     /// `what` is the asset's name, and for a mesh, shader or model, the types its draws hold the
     /// bytes of. [`Assets`] keeps the record.
     pub(super) fn added(&mut self, kind: &str, what: &str) {
-        let (meshes, shaders) = (self.meshes.count(), self.shaders.count());
-        let added = format!("{kind} {meshes} {shaders} {} {what}", self.textures.count());
+        let (meshes, shaders) = (self.gpu.meshes.count(), self.gpu.shaders.count());
+        let added = format!(
+            "{kind} {meshes} {shaders} {} {what}",
+            self.gpu.textures.count()
+        );
         self.note(added);
     }
 
@@ -949,17 +953,17 @@ impl Context {
     /// don't shift them, so that run adds each one again at its note
     /// ([`load_restored`](Self::load_restored)).
     fn note_engine(&mut self) {
-        let added = self.assets.added();
+        let added = self.project.assets.added();
         // Only this and `load_restored` note the engine's assets, once each and at its index, so a
         // count tells whether any is new. Scanning the notes for each note is quadratic in them
         // over a run. That's fine for hundreds; count them in `Assets` if runs note many thousands.
         let noted = added.iter().filter(|line| line.starts_with("engine "));
-        if noted.count() == self.shaders.engine().count() + self.meshes.engine().count() {
+        if noted.count() == self.gpu.shaders.engine().count() + self.gpu.meshes.engine().count() {
             return;
         }
-        let shaders = self.shaders.engine();
+        let shaders = self.gpu.shaders.engine();
         let shaders = shaders.map(|(name, at)| format!("engine shader {at} {name}"));
-        let meshes = self.meshes.engine();
+        let meshes = self.gpu.meshes.engine();
         let meshes = meshes.map(|(name, at)| format!("engine mesh {at} {name}"));
         let new: Vec<String> = (shaders.chain(meshes))
             .filter(|line| !added.iter().any(|noted| **noted == **line))
@@ -974,7 +978,7 @@ impl Context {
     /// Has `path` name `texture`, which another path to its file added before (see
     /// [`Assets::alias`]), unless it already names a texture that isn't removed.
     pub(super) fn alias(&mut self, texture: Texture, path: &Arc<str>) {
-        if self.assets.live_texture(path).is_none() {
+        if self.project.assets.live_texture(path).is_none() {
             self.add_assets(|assets| assets.alias(texture, path.clone()));
         }
     }
@@ -991,11 +995,11 @@ impl Context {
         if let Some(edited) = &mut self.dev.edited {
             edited.world.share_assets(&Arc::default());
         }
-        let added = add(Arc::make_mut(&mut self.assets));
-        self.world.share_assets(&self.assets);
+        let added = add(Arc::make_mut(&mut self.project.assets));
+        self.world.share_assets(&self.project.assets);
         #[cfg(feature = "dev")]
         if let Some(edited) = &mut self.dev.edited {
-            edited.world.share_assets(&self.assets);
+            edited.world.share_assets(&self.project.assets);
         }
         added
     }
@@ -1003,13 +1007,13 @@ impl Context {
     /// Has the world share the assets again, if a layer put another world in its place (see
     /// [`World::share_assets`]).
     pub(crate) fn share_assets(&mut self) {
-        self.world.share_assets(&self.assets);
+        self.world.share_assets(&self.project.assets);
     }
 
     /// The meshes the layers added, which the tool API reads extents from.
     #[cfg(feature = "dev")]
     pub(crate) fn meshes(&self) -> &Meshes {
-        &self.meshes
+        &self.gpu.meshes
     }
 }
 

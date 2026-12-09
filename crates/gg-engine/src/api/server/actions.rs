@@ -46,7 +46,7 @@ pub(super) fn list(cx: &Context, stack: &Stack) -> ActionList {
         } = listed;
         let first = actions.len();
         for (name, binding) in bindings {
-            let slots = cx.bindings.slots(&name, binding).into_iter();
+            let slots = cx.player.bindings.slots(&name, binding).into_iter();
             let slots = slots.take(binding.sources().count());
             let sources = slots
                 .map(|source| source.map_or(gg_api::Source::Unbound, api_source))
@@ -91,7 +91,7 @@ fn bound(cx: &Context, stack: &Stack) -> Vec<(&'static str, String, Bound)> {
     let mut bound = Vec::new();
     for (layer, listed) in stack.actions() {
         for (action, binding) in listed.bindings {
-            let slots = cx.bindings.slots(&action, binding);
+            let slots = cx.player.bindings.slots(&action, binding);
             bound.push((layer, action, (binding, slots)));
         }
     }

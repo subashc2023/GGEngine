@@ -436,7 +436,7 @@ fn the_display_stays_on_for_a_game_thats_played() {
     bench.press(Key::Escape);
     bench.frames(1);
     assert!(awake(&bench));
-    bench.cx.front.shell.as_mut().expect("it's open").idle = UNPLAYED;
+    bench.cx.ui.front.shell.as_mut().expect("it's open").idle = UNPLAYED;
     assert!(!awake(&bench));
     bench.press(Key::KeyW);
     assert!(awake(&bench));
@@ -529,8 +529,8 @@ fn a_run_ends_though_a_scene_is_on_its_way() {
 /// A bench on the page of a run with no settings kept.
 fn first_run(name: &str) -> Bench {
     let mut bench = Bench::new(name, with_levels());
-    bench.cx.front.first_run = true;
-    bench.cx.front.shell = None;
+    bench.cx.ui.front.first_run = true;
+    bench.cx.ui.front.shell = None;
     bench.frames(2);
     bench.press(Key::Enter);
     assert_eq!(
@@ -626,9 +626,9 @@ fn a_question_leaves_the_world_as_it_is() {
     let mut bench = Bench::in_play("front-asks", with_levels());
     bench.press(Key::Escape);
     bench.seconds(0.5);
-    let mut shell = bench.cx.front.shell.take().expect("it's open");
+    let mut shell = bench.cx.ui.front.shell.take().expect("it's open");
     shell.go(&mut bench.cx, Go::Ask(menu::quits()));
-    bench.cx.front.shell = Some(shell);
+    bench.cx.ui.front.shell = Some(shell);
     for _ in 0..30 {
         bench.frames(1);
         assert_eq!((bench.page(), bench.cx.view_blur()), (Some(Page::Ask), 1.0));
@@ -741,7 +741,7 @@ fn a_first_run_picks_graphics_the_machine_runs() {
             let names = ["Performance", "Balanced", "Quality", "Cinematic"];
             let now = preset(bench);
             let at = names.iter().position(|name| *name == now);
-            (bench.cx.perf).took(Duration::from_secs_f32(times[at.unwrap_or(0)] / 1_000.0));
+            (bench.cx.frame.perf).took(Duration::from_secs_f32(times[at.unwrap_or(0)] / 1_000.0));
             bench.frames(1);
         }
     };
@@ -768,9 +768,9 @@ fn a_first_run_picks_graphics_the_machine_runs() {
     assert_eq!(picked(&fast), None);
     // A window that's still to fill its monitor isn't timed, quick as it is at its first size.
     let mut fills = first_run("front-tunes-fills");
-    fills.cx.front.fills = true;
+    fills.cx.ui.front.fills = true;
     runs(&mut fills, [8.0; 4], 200);
-    fills.cx.front.fills = false;
+    fills.cx.ui.front.fills = false;
     runs(&mut fills, [6.0, 11.0, 18.0, 25.0], 200);
     assert_eq!(preset(&fills), "Balanced");
 }
@@ -793,7 +793,7 @@ fn what_a_tick_asks_isnt_lost() {
     assert!(there(&new) && new.stage() == Stage::Play, "a new level");
 
     let mut guest = Bench::in_play("front-asks-guest", with_levels());
-    guest.cx.took_world = true;
+    guest.cx.session.took_world = true;
     guest.in_tick(forest);
     guest.seconds(2.0);
     assert!(there(&guest), "once a guest");

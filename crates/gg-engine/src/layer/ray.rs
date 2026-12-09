@@ -25,7 +25,7 @@ impl Context {
     /// `None` outside the view (including a `pixel` that isn't a number), before a frame has
     /// drawn, and in replays.
     pub fn ray(&self, pixel: [f64; 2]) -> Option<Ray> {
-        through(&self.drawn?, self.view?, pixel)
+        through(&self.view.drawn?, self.view.area?, pixel)
     }
 
     /// The window pixel where the view shows `point`: where a marker over an entity goes.
@@ -36,7 +36,7 @@ impl Context {
     /// `None` for a point nearer than the near plane, behind the camera, or outside an
     /// orthographic view's depth. Also `None` wherever `ray` has none.
     pub fn world_to_screen(&self, point: DVec3) -> Option<[f64; 2]> {
-        onto(&self.drawn?, self.view?, point)
+        onto(&self.view.drawn?, self.view.area?, point)
     }
 
     /// Where the view shows `point`, as the tool API's `world_to_screen` answers it.
@@ -44,7 +44,7 @@ impl Context {
     /// `None` wherever [`ray`](Self::ray) has none.
     #[cfg(feature = "dev")]
     pub(crate) fn sighting(&self, point: DVec3) -> Option<Sighting> {
-        let (viewpoint, view) = (self.drawn?, self.view?);
+        let (viewpoint, view) = (self.view.drawn?, self.view.area?);
         let [left, top] = view.origin.map(f64::from);
         let [width, height] = view.size.map(f64::from);
         let at = onto(&viewpoint, view, point).map(|[x, y]| [x - left, y - top]);
@@ -359,16 +359,16 @@ mod tests {
     fn a_context_rays_through_the_last_frame_drawn() {
         let mut cx = Context::seeded(1);
         assert_eq!(cx.ray([5.0, 5.0]), None);
-        cx.view = Some(view([0, 0], [10, 10]));
+        cx.view.area = Some(view([0, 0], [10, 10]));
         assert_eq!(cx.ray([5.0, 5.0]), None);
-        cx.drawn = Some(perspective(DVec3::new(0.0, 5.0, 0.0), Quat::IDENTITY));
+        cx.view.drawn = Some(perspective(DVec3::new(0.0, 5.0, 0.0), Quat::IDENTITY));
         let ray = cx.ray([5.0, 5.0]).expect("the middle");
         assert_eq!(ray.origin, DVec3::new(0.0, 5.0, 0.0));
         let ahead = DVec3::new(0.0, 5.0, -2.0);
         assert_eq!(cx.world_to_screen(ahead), Some([5.0, 5.0]));
-        cx.view = Some(view([100, 20], [10, 10]));
+        cx.view.area = Some(view([100, 20], [10, 10]));
         assert_eq!(cx.world_to_screen(ahead), Some([105.0, 25.0]));
-        cx.view = None;
+        cx.view.area = None;
         assert_eq!(cx.ray([5.0, 5.0]), None);
         assert_eq!(cx.world_to_screen(ahead), None);
     }
@@ -383,8 +383,8 @@ mod tests {
         let mut cx = Context::seeded(1);
         let ahead = DVec3::new(0.0, 5.0, -2.0);
         assert_eq!(cx.sighting(ahead), None);
-        cx.drawn = Some(perspective(DVec3::new(0.0, 5.0, 0.0), Quat::IDENTITY));
-        cx.view = Some(view([100, 20], [10, 10]));
+        cx.view.drawn = Some(perspective(DVec3::new(0.0, 5.0, 0.0), Quat::IDENTITY));
+        cx.view.area = Some(view([100, 20], [10, 10]));
         let sighting = Sighting {
             at: Some([5.0, 5.0]),
             turn: Some([0.0, 0.0]),
@@ -395,7 +395,7 @@ mod tests {
         assert_eq!(aside.at, None);
         let left = aside.turn.is_some_and(|[right, _]| right < 0.0);
         assert!(left, "{aside:?}");
-        cx.view = None;
+        cx.view.area = None;
         assert_eq!(cx.sighting(ahead), None);
     }
 }

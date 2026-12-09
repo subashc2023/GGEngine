@@ -102,10 +102,10 @@ impl Stats {
                     numbers(ui);
                     for overlay in CORNER.into_iter().filter(|&o| state.on(o)) {
                         match overlay {
-                            Overlay::Fps => fps(&cx.perf, ui),
-                            Overlay::Frame => frame(&cx.perf, ui),
+                            Overlay::Fps => fps(&cx.frame.perf, ui),
+                            Overlay::Frame => frame(&cx.frame.perf, ui),
                             Overlay::Memory => lines(ui, &memory_lines(self.memory.resident)),
-                            Overlay::Rendering => rendering(&cx.perf, ui),
+                            Overlay::Rendering => rendering(&cx.frame.perf, ui),
                             Overlay::Simulation => {
                                 let entities = cx.world().entities(None).map_or(0, |e| e.len());
                                 lines(ui, &[simulation(cx.dev.sim, entities)]);

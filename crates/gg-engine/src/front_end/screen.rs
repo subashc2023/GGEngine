@@ -453,7 +453,7 @@ impl Shell {
             opened,
             game,
         };
-        shared.flow.open(cx.front.opens, cx.world().scene());
+        shared.flow.open(cx.ui.front.opens, cx.world().scene());
         // The scene behind the menus loads behind the mark.
         if shared.stage() == Stage::Boot
             && let Some(home) = shared
@@ -465,8 +465,8 @@ impl Shell {
         }
         Ok(Self {
             over_play: OverPlay::open(cx)?,
-            first_run: cx.front.first_run,
-            tune: cx.front.first_run.then(Tune::default),
+            first_run: cx.ui.front.first_run,
+            tune: cx.ui.front.first_run.then(Tune::default),
             shared,
             pages,
             stack: Vec::new(),
@@ -522,7 +522,7 @@ impl Shell {
             Event::Minimized => self.minimized = true,
             Event::Restored => self.minimized = false,
             Event::Focused(false) if cx.player_settings().pause_in_background => self.pause(cx),
-            Event::PadDisconnected { pad } if cx.devices.pad() == Some(pad) => {
+            Event::PadDisconnected { pad } if cx.player.devices.pad() == Some(pad) => {
                 self.shared.lost_pad = true;
                 self.pause(cx);
             }
@@ -592,14 +592,14 @@ impl Shell {
 
     /// Takes the player where a tick asked to, unless they're on the way elsewhere or in the menus.
     fn take_player(&mut self, cx: &mut Context) {
-        let Some((from, _)) = cx.front.goes else {
+        let Some((from, _)) = cx.ui.front.goes else {
             return;
         };
         let stale = from != flow::changes(cx).0;
         let leaves = self.shared.flow.leaves();
         match self.shared.stage() {
             _ if stale || leaves => {
-                cx.front.goes = None;
+                cx.ui.front.goes = None;
                 return;
             }
             Stage::Play => {}
@@ -608,11 +608,11 @@ impl Shell {
             Stage::Pause if cx.networked() => {}
             Stage::Pause => return,
             _ => {
-                cx.front.goes = None;
+                cx.ui.front.goes = None;
                 return;
             }
         }
-        let Some((_, goes)) = cx.front.goes.take() else {
+        let Some((_, goes)) = cx.ui.front.goes.take() else {
             return;
         };
         let scene = match goes {
@@ -929,7 +929,7 @@ impl Shell {
                 }
                 self.over_play.happened(cx, &self.shared, &happened);
                 // Nobody was there to pause as it loaded.
-                let away = cx.front.away && cx.player_settings().pause_in_background;
+                let away = cx.ui.front.away && cx.player_settings().pause_in_background;
                 if away || self.shared.lost_pad {
                     self.pause(cx);
                 }
@@ -970,11 +970,11 @@ impl Shell {
         // changed its size, has other pixels to draw.
         let size = cx.view().map_or([0; 2], |view| view.size);
         let sized = std::mem::replace(&mut tune.size, size) == size;
-        if !self.shared.loaded(cx) || cx.front.fills || !sized {
+        if !self.shared.loaded(cx) || cx.ui.front.fills || !sized {
             tune.again();
             return;
         }
-        let Some(gpu) = cx.perf.last_gpu() else {
+        let Some(gpu) = cx.frame.perf.last_gpu() else {
             return;
         };
         let timed = tune.frame(gpu.as_secs_f32() * 1_000.0);
@@ -1019,12 +1019,12 @@ impl Shell {
 
     /// Sees to what's around the pages.
     fn surround(&mut self, cx: &mut Context, dt: f32) {
-        cx.front.takes_input = self.takes_input();
-        let points = cx.devices.pointing()
+        cx.ui.front.takes_input = self.takes_input();
+        let points = cx.player.devices.pointing()
             && !self.resting
             && self.shared.flow.curtain() < 1.0
             && !matches!(self.stage, Stage::Boot | Stage::Leaving);
-        cx.front.hides_pointer = self.takes_input() && !points;
+        cx.ui.front.hides_pointer = self.takes_input() && !points;
         // Behind a question, all is as the page that asks has it.
         let mut pages = self.stack.iter().rev();
         let top = pages.find(|&&page| page != Page::Ask);

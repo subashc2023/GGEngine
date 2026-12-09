@@ -185,7 +185,7 @@ pub(crate) fn start(
 pub(crate) fn debug(api: &Option<Api>, cx: &mut Context) {
     #[cfg(feature = "dev")]
     if let Some(api) = api {
-        cx.hosts.debug(api.debugger());
+        cx.script.hosts.debug(api.debugger());
         api.hand_viewport(cx);
     }
     let _ = (api, cx);
@@ -223,7 +223,7 @@ pub(crate) fn serve(
         // Before the scripts, so a script saved with a UI, sound or prefab it names finds it.
         cx.look_folders(stack.records());
         crate::luau::look(cx, stack);
-        cx.hosts.place();
+        cx.script.hosts.place();
     }
     #[cfg(feature = "dev")]
     if let Some(api) = api {
@@ -300,7 +300,7 @@ pub(crate) fn serve_paused(
         // Before the scripts, so a script saved with a UI, sound or prefab it names finds it.
         cx.look_folders(stack.records());
         crate::luau::look(cx, stack);
-        cx.hosts.place();
+        cx.script.hosts.place();
     }
     #[cfg(feature = "dev")]
     if let Some(api) = api {

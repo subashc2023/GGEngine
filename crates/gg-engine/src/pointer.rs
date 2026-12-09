@@ -393,7 +393,7 @@ impl Context {
     /// The development UI keeps its own cursors over its panels. Headless and embedded runs have no
     /// pointer.
     pub fn pointer(&self) -> Pointer {
-        self.pointers.set.unwrap_or_default()
+        self.player.pointers.set.unwrap_or_default()
     }
 
     /// Shows the game's pointer as `pointer` says, from the next frame. Only the player's settings
@@ -408,7 +408,7 @@ impl Context {
             "a pointer's size is from 1 to 3, not {}",
             pointer.size
         );
-        self.pointers.set = Some(pointer);
+        self.player.pointers.set = Some(pointer);
     }
 
     /// Has a gamepad's `stick` stand in for the mouse, so that a game made for the mouse plays by
@@ -429,22 +429,22 @@ impl Context {
     ///
     /// [`Input::cursor`]: crate::Input::cursor
     pub fn set_stick_as_mouse(&mut self, stick: Option<Stick>) {
-        if self.pointers.stick != stick {
-            (self.pointers.stick, self.pointers.tilt) = (stick, Vec2::ZERO);
+        if self.player.pointers.stick != stick {
+            (self.player.pointers.stick, self.player.pointers.tilt) = (stick, Vec2::ZERO);
         }
     }
 
     /// Goes on with the stick that stands in for the mouse, for a frame `dt` after the last.
     /// Returns what the layers hear, if anything moved.
     pub(crate) fn steer(&mut self, dt: Duration) -> Option<Event<'static>> {
-        let view = self.view().filter(|_| !self.front.takes_input);
+        let view = self.view().filter(|_| !self.ui.front.takes_input);
         let (grabbed, speed) = (
             self.cursor_grabbed(),
             self.player_settings().stick_sensitivity,
         );
-        let pointers = &mut self.pointers;
+        let pointers = &mut self.player.pointers;
         pointers.steers = false;
-        if pointers.stick.is_none() || !self.devices.on_pad() {
+        if pointers.stick.is_none() || !self.player.devices.on_pad() {
             pointers.steered = None;
             return None;
         }
@@ -475,8 +475,8 @@ impl Context {
     /// `over` says whether the cursor is over the game's view, and not the development UI. The
     /// window's cursor may be `grabbed`, and the window `focused`.
     pub(crate) fn show_pointer(&mut self, over: bool, grabbed: bool, focused: bool) -> Shown {
-        let away = self.devices.on_pad() || self.front.hides_pointer;
-        let pointers = &mut self.pointers;
+        let away = self.player.devices.on_pad() || self.ui.front.hides_pointer;
+        let pointers = &mut self.player.pointers;
         (pointers.draws, pointers.hidden) = (false, false);
         if pointers.steers && over {
             pointers.hidden = true;
@@ -517,7 +517,7 @@ impl Context {
                     size,
                     hotspot,
                     pixels,
-                } = self.pointers.cursor(scale).clone();
+                } = self.player.pointers.cursor(scale).clone();
                 output.cursor_image = Some(egui::CustomCursorImage {
                     rgba: pixels,
                     size,
@@ -575,7 +575,7 @@ impl WindowPointer {
             }
             return;
         }
-        let made = cx.pointers.cursor(window.scale_factor());
+        let made = cx.player.pointers.cursor(window.scale_factor());
         let told = (shown, longer(made), grabbed);
         if self.told.replace(told) == Some(told) {
             return;
@@ -599,7 +599,7 @@ impl WindowPointer {
     ///
     /// Call it after the grab has taken the cursor or let it go, which ends a confinement.
     pub(crate) fn confine(&mut self, window: &Window, cx: &Context, grabbed: bool, focused: bool) {
-        let Some(pointer) = cx.pointers.set else {
+        let Some(pointer) = cx.player.pointers.set else {
             return;
         };
         if grabbed {
@@ -608,7 +608,7 @@ impl WindowPointer {
         }
         // Asking the OS whether the window is fullscreen may allocate, so it isn't asked each
         // frame.
-        let looked = Some((pointer.confined, focused, cx.pointers.moves));
+        let looked = Some((pointer.confined, focused, cx.player.pointers.moves));
         if self.looked == looked {
             return;
         }
@@ -667,7 +667,7 @@ mod tests {
     }
 
     fn moved(cx: &mut Context, x: f64, y: f64) {
-        cx.pointers.window_event(&WindowEvent::CursorMoved {
+        cx.player.pointers.window_event(&WindowEvent::CursorMoved {
             device_id: DeviceId::dummy(),
             position: PhysicalPosition::new(x, y),
         });
@@ -691,7 +691,7 @@ mod tests {
             let middle = Vec3::new(x - 5.0 + 16.0, 360.0 - (y - 4.0 + 16.0), 0.0);
             let scale = Mat4::from_scale(Vec3::new(32.0, 32.0, 1.0));
             draws.clip(None);
-            let (texture, _) = cx.pointers.texture.expect("uploaded");
+            let (texture, _) = cx.player.pointers.texture.expect("uploaded");
             let sprite = Sprite {
                 texture: Some(texture),
                 ..Sprite::default()
@@ -750,7 +750,7 @@ mod tests {
         let left = WindowEvent::CursorLeft {
             device_id: DeviceId::dummy(),
         };
-        cx.pointers.window_event(&left);
+        cx.player.pointers.window_event(&left);
         cx.show_pointer(true, false, true);
         let drawn = canvas(&mut stack, &mut cx);
         assert_eq!(drawn, expected(&mut stack, &cx, None), "left the window");
@@ -771,13 +771,16 @@ mod tests {
             };
             let _ = stack.event(&mut cx, &press);
             assert_eq!(cx.show_pointer(true, false, true), Shown::Hidden);
-            assert!(cx.pointers.hidden() && !cx.pointers.draws);
+            assert!(cx.player.pointers.hidden() && !cx.player.pointers.draws);
             assert_eq!(cx.show_pointer(false, false, true), Shown::Os, "over egui");
             for x in [10.0, 30.0] {
                 let _ = stack.event(&mut cx, &Event::CursorMoved { x, y: 10.0 });
             }
             assert_eq!(cx.show_pointer(true, false, true), shown);
-            assert_eq!(cx.pointers.draws, pointer.kind == PointerKind::Software);
+            assert_eq!(
+                cx.player.pointers.draws,
+                pointer.kind == PointerKind::Software
+            );
         }
     }
 
@@ -862,8 +865,8 @@ mod tests {
                 size,
                 ..Pointer::default()
             });
-            let across = cx.pointers.side(scale);
-            let made = cx.pointers.make(across);
+            let across = cx.player.pointers.side(scale);
+            let made = cx.player.pointers.make(across);
             assert_eq!((made.size, made.hotspot), ([side; 2], tip));
             assert_eq!(made.pixels.len(), usize::from(side).pow(2) * 4);
             // White just inside the tip, and nothing at the far corner.
@@ -873,7 +876,10 @@ mod tests {
             assert_eq!(inside, [255; 4]);
             assert_eq!(pixel(side - 1, side - 1)[3], 0);
         }
-        let (mac, scaled) = (cfg!(target_os = "macos"), cx.pointers.cursor(2.0).size);
+        let (mac, scaled) = (
+            cfg!(target_os = "macos"),
+            cx.player.pointers.cursor(2.0).size,
+        );
         assert_eq!(scaled, [if mac { 96 } else { 192 }; 2]);
     }
 

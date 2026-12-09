@@ -81,7 +81,7 @@ impl Context {
     /// the stick that stands in for it ([`PlayerSettings`](crate::PlayerSettings)).
     fn turned(&self, x: f64, y: f64) -> Vec2 {
         let settings = self.player_settings();
-        let (sensitivity, invert) = match self.pointers.by_stick {
+        let (sensitivity, invert) = match self.player.pointers.by_stick {
             true => (settings.stick_sensitivity, settings.invert_stick),
             false => (settings.look_sensitivity, settings.invert_look),
         };
@@ -145,7 +145,7 @@ impl CursorGrab {
     /// ([`Context::set_cursor_grabbed`]). Call it in the layer's `update`.
     pub fn update(&mut self, cx: &mut Context) {
         let plays = cx.has_menus() && !cx.in_menus();
-        self.grabbed |= self.allowed && !self.released && (plays || cx.devices.on_pad());
+        self.grabbed |= self.allowed && !self.released && (plays || cx.player.devices.on_pad());
         cx.set_cursor_grabbed(self.grabbed);
     }
 }
@@ -338,7 +338,7 @@ mod tests {
             };
             for (by_stick, settings) in [(false, mouse), (true, stick)] {
                 cx.set_player_settings(settings);
-                cx.pointers.by_stick = by_stick;
+                cx.player.pointers.by_stick = by_stick;
                 assert_eq!(grab.event(&mut cx, &motion), Grab::Motion(by));
             }
         }
@@ -355,7 +355,7 @@ mod tests {
             button: crate::PadButton::South,
             pressed: true,
         };
-        cx.devices.record(&press, 1.0);
+        cx.player.devices.record(&press, 1.0);
         grab.set_allowed(false);
         grab.update(&mut cx);
         assert!(!grab.grabbed());

@@ -224,7 +224,7 @@ impl Screen for Settings {
 
     fn answered(&mut self, here: &mut Here<'_>, answer: usize) -> Go {
         let yes = answer == 0;
-        here.cx.front.tries_window = false;
+        here.cx.ui.front.tries_window = false;
         match self.asked.take() {
             Some(Asked::Reset) if yes => self.reset_tab(here),
             Some(Asked::Window(back)) if !yes => back.ask(here.cx),
@@ -446,7 +446,7 @@ impl Settings {
             return Go::Stay;
         };
         self.asked = Some(Asked::Window(self.screens.back(asks)));
-        here.cx.front.tries_window = true;
+        here.cx.ui.front.tries_window = true;
         asks.ask(here.cx);
         Go::Ask(keeps("The display changed"))
     }

@@ -993,7 +993,7 @@ mod tests {
         let logged = crate::testing::logged();
         let mut render = RenderThread::start(Fake::default()).unwrap();
         let mut cx = Context::seeded(0);
-        cx.load_started = Some(Instant::now());
+        cx.run.load_started = Some(Instant::now());
         let view = Viewport {
             origin: [0, 0],
             size: [16, 16],

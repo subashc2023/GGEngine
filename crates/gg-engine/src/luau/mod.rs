@@ -1144,13 +1144,13 @@ impl Scripts {
     ///
     /// As a run restores, a file that fails loads again from its snapshot's texts ([`Scripts`]).
     fn load_any(&mut self, cx: &mut Context, path: &Path, folder: bool) -> Result<Option<String>> {
-        let name = crate::assets::name_of(cx.root.as_deref(), path).to_string();
-        cx.hosts.add(&self.host);
+        let name = crate::assets::name_of(cx.project.root.as_deref(), path).to_string();
+        cx.script.hosts.add(&self.host);
         let failed = match self.load_from(cx, &name, path, folder, false) {
             Ok(loaded) => return Ok(loaded),
             Err(failed) => failed,
         };
-        if cx.hosts.kept.is_empty() {
+        if cx.script.hosts.kept.is_empty() {
             return Err(failed);
         }
         let Ok(loaded) = self.load_from(cx, &name, path, folder, true) else {
@@ -1174,7 +1174,9 @@ impl Scripts {
         folder: bool,
         kept: bool,
     ) -> Result<Option<String>> {
-        let held = kept.then(|| cx.hosts.kept.get(name).cloned()).flatten();
+        let held = kept
+            .then(|| cx.script.hosts.kept.get(name).cloned())
+            .flatten();
         let text = match held.clone() {
             Some(text) => text,
             None => read(cx, path).map_err(|error| {
@@ -1225,14 +1227,14 @@ impl Scripts {
     ) -> Result<Vec<String>> {
         let folder = cx.resolve_path(folder);
         let folder = folder.as_path();
-        let name = crate::assets::name_of(cx.root.as_deref(), folder);
+        let name = crate::assets::name_of(cx.project.root.as_deref(), folder);
         {
             let mut host = self.host.borrow_mut();
             if !host.folders.iter().any(|kept| **kept == *name) {
                 host.folders.push(name.to_string());
             }
         }
-        cx.hosts.add(&self.host);
+        cx.script.hosts.add(&self.host);
         let scripts = cx.files_in(folder, is_script).map_err(|error| {
             Error::new(
                 "script.unreadable",
@@ -1266,8 +1268,8 @@ impl Scripts {
         for path in paths {
             let path = cx.resolve_path(path);
             // A module a script before it required.
-            let name = crate::assets::name_of(cx.root.as_deref(), &path);
-            if cx.hosts.store.borrow().contains_key(&*name) {
+            let name = crate::assets::name_of(cx.project.root.as_deref(), &path);
+            if cx.script.hosts.store.borrow().contains_key(&*name) {
                 continue;
             }
             components.extend(self.load_any(cx, &path, true)?);
@@ -1519,7 +1521,7 @@ impl Hosts {
 
 /// The text of the file at `path`, which is UTF-8.
 fn read(cx: &Context, path: &Path) -> io::Result<String> {
-    let bytes = cx.files.read(path, u64::MAX)?;
+    let bytes = cx.project.files.read(path, u64::MAX)?;
     String::from_utf8(bytes).map_err(|_| io::Error::other("it isn't UTF-8"))
 }
 
@@ -1532,8 +1534,10 @@ fn read(cx: &Context, path: &Path) -> io::Result<String> {
 /// Fails with `script.no_module` if a module can't be read.
 fn preload(cx: &mut Context, name: &str, path: &Path, text: &str, kept: bool) -> Result<()> {
     for (spec, module) in modules::required(name, text) {
-        let held = kept.then(|| cx.hosts.kept.get(&module).cloned()).flatten();
-        let stored = cx.hosts.store.borrow().get(&module).cloned();
+        let held = kept
+            .then(|| cx.script.hosts.kept.get(&module).cloned())
+            .flatten();
+        let stored = cx.script.hosts.store.borrow().get(&module).cloned();
         if stored.is_some() && (held.is_none() || held == stored) {
             continue;
         }
@@ -1553,11 +1557,11 @@ fn preload(cx: &mut Context, name: &str, path: &Path, text: &str, kept: bool) ->
         // A snapshot's text in place of the file's: each VM forgets the module and those that
         // required it, as a reload does, so none runs on the text replaced.
         if stored.is_some() {
-            for host in cx.hosts.hosts() {
+            for host in cx.script.hosts.hosts() {
                 host.borrow().forget(&module);
             }
         }
-        (cx.hosts.store.borrow_mut()).insert(module.clone(), text.clone());
+        (cx.script.hosts.store.borrow_mut()).insert(module.clone(), text.clone());
         preload(cx, &module, &at, &text, kept)?;
         #[cfg(feature = "dev")]
         if !cx.reads_package() {

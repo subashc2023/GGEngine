@@ -124,16 +124,16 @@ impl Context {
         if let Some(refused) = rumble.refused() {
             panic!("{refused}");
         }
-        if self.devices.on_pad() {
-            self.rumbles.start(rumble, Instant::now());
+        if self.player.devices.on_pad() {
+            self.player.rumbles.start(rumble, Instant::now());
         }
     }
 
     /// Shakes the player's gamepad like [`rumble`](Self::rumble), though the world holds: for a
     /// settings' slider to be felt at its new place.
     pub(crate) fn sample_rumble(&mut self) {
-        if self.devices.on_pad() {
-            self.rumbles.sample(Instant::now());
+        if self.player.devices.on_pad() {
+            self.player.rumbles.sample(Instant::now());
         }
     }
 
@@ -186,10 +186,10 @@ impl Context {
     /// as no pad can shake, every rumble stops.
     pub(crate) fn mix_rumbles(&mut self, felt: bool, now: Instant) -> Mix {
         if !felt {
-            self.rumbles.stop();
+            self.player.rumbles.stop();
         }
-        let vibration = self.front.settings.vibration;
-        self.rumbles.mix(vibration, now)
+        let vibration = self.ui.front.settings.vibration;
+        self.player.rumbles.mix(vibration, now)
     }
 }
 
@@ -394,7 +394,7 @@ pub(crate) mod tests {
             button: PadButton::South,
             pressed: true,
         };
-        cx.devices.record(&pressed, 1.0);
+        cx.player.devices.record(&pressed, 1.0);
     }
 
     /// Each motor runs at the strongest rumble, until the next takes over as that one ends.
@@ -494,27 +494,27 @@ pub(crate) mod tests {
         let felt = rumble(1.0, 1.0, 60_000);
         let mut cx = on_pad(0);
         cx.rumble(felt);
-        assert_eq!(cx.rumbles.count(), 1);
+        assert_eq!(cx.player.rumbles.count(), 1);
         cx.hold_world(true);
         cx.hold_sounds();
-        assert!(cx.rumbles.is_idle());
+        assert!(cx.player.rumbles.is_idle());
         cx.rumble(felt);
-        assert!(cx.rumbles.is_idle(), "none starts while held");
+        assert!(cx.player.rumbles.is_idle(), "none starts while held");
         cx.hold_world(false);
         cx.hold_sounds();
-        assert!(cx.rumbles.is_idle(), "it doesn't go on");
+        assert!(cx.player.rumbles.is_idle(), "it doesn't go on");
         cx.rumble(felt);
 
-        cx.rumbles.pause(true);
+        cx.player.rumbles.pause(true);
         cx.rumble(felt);
-        assert!(cx.rumbles.is_idle());
-        cx.rumbles.pause(false);
+        assert!(cx.player.rumbles.is_idle());
+        cx.player.rumbles.pause(false);
         cx.rumble(felt);
-        assert_eq!(cx.rumbles.count(), 1);
+        assert_eq!(cx.player.rumbles.count(), 1);
 
         // Out of focus, or with its pad gone.
         assert_eq!(cx.mix_rumbles(false, Instant::now()), [None; 2]);
-        assert!(cx.rumbles.is_idle());
+        assert!(cx.player.rumbles.is_idle());
     }
 
     /// The tool API's pause and stop reach rumbles through the main loop's frame, as sounds.
@@ -525,9 +525,12 @@ pub(crate) mod tests {
         for (stopped, paused) in [(false, true), (true, false)] {
             cx.follow_playback(false, false);
             cx.rumble(rumble(1.0, 1.0, 60_000));
-            assert_eq!(cx.rumbles.count(), 1);
+            assert_eq!(cx.player.rumbles.count(), 1);
             cx.follow_playback(stopped, paused);
-            assert!(cx.rumbles.is_idle(), "stopped {stopped}, paused {paused}");
+            assert!(
+                cx.player.rumbles.is_idle(),
+                "stopped {stopped}, paused {paused}"
+            );
         }
     }
 
@@ -538,11 +541,15 @@ pub(crate) mod tests {
         cx.rumble(rumble(1.0, 1.0, 60_000));
         cx.world_mut().rumble(0, rumble(1.0, 1.0, 60_000));
         cx.rumble_queued();
-        assert!(cx.rumbles.is_idle(), "on keys at first");
+        assert!(cx.player.rumbles.is_idle(), "on keys at first");
         use_pad(&mut cx, 3);
-        assert_eq!(cx.devices.pad(), Some(Pad(3)));
-        cx.devices.record(&Event::key(Key::KeyW, true, false), 1.0);
-        assert_eq!(cx.devices.pad(), None, "so the window's loop stops it");
+        assert_eq!(cx.player.devices.pad(), Some(Pad(3)));
+        (cx.player.devices).record(&Event::key(Key::KeyW, true, false), 1.0);
+        assert_eq!(
+            cx.player.devices.pad(),
+            None,
+            "so the window's loop stops it"
+        );
     }
 
     /// A tick's rumbles start once, for this run's player alone, and the queue keeps its memory.
@@ -553,11 +560,15 @@ pub(crate) mod tests {
             cx.world_mut().rumble(player, rumble(0.5, 0.5, 60_000));
         }
         cx.rumble_queued();
-        assert_eq!(cx.rumbles.count(), 2, "player 0's, outside a session");
+        assert_eq!(
+            cx.player.rumbles.count(),
+            2,
+            "player 0's, outside a session"
+        );
         let queue = cx.world_mut().resource::<Queue>().expect("a queue");
         assert!(queue.0.is_empty() && queue.0.capacity() >= 3);
         cx.rumble_queued();
-        assert_eq!(cx.rumbles.count(), 2, "once");
+        assert_eq!(cx.player.rumbles.count(), 2, "once");
         for _ in 0..MOST_QUEUED + 9 {
             cx.world_mut().rumble(1, rumble(0.5, 0.5, 1));
         }
@@ -576,7 +587,7 @@ pub(crate) mod tests {
                 cx.world_mut().rumble(0, rumble);
             }
             cx.rumble_queued_again(&mut felt);
-            cx.rumbles.count()
+            cx.player.rumbles.count()
         };
         assert_eq!(run(&mut cx, &[hit, shot]), 2);
         assert_eq!(run(&mut cx, &[shot, hit]), 2, "the same again");

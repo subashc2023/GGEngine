@@ -47,18 +47,18 @@ use crate::{EntityId, MeshDraw};
 impl Context {
     /// The color each frame clears to, in linear RGBA.
     pub fn clear_color(&self) -> [f32; 4] {
-        self.clear_color
+        self.view.clear_color
     }
 
     /// Sets the color each frame clears to, in linear RGBA.
     pub fn set_clear_color(&mut self, color: [f32; 4]) {
-        self.clear_color = color;
+        self.view.clear_color = color;
     }
 
     /// The antialiasing a layer set for the game's view, if any: see
     /// [`set_antialiasing`](Self::set_antialiasing).
     pub fn antialiasing(&self) -> Option<Antialiasing> {
-        self.antialiasing
+        self.view.antialiasing
     }
 
     /// Sets the game's view's antialiasing from this frame on.
@@ -68,13 +68,13 @@ impl Context {
     /// hash, scene, snapshot or recording holds it, so lockstep peers choosing differently, and
     /// their replays, are unaffected.
     pub fn set_antialiasing(&mut self, antialiasing: Option<Antialiasing>) {
-        self.antialiasing = antialiasing;
+        self.view.antialiasing = antialiasing;
     }
 
     /// The share of the game's view's pixels rendered across and down: see
     /// [`set_render_scale`](Self::set_render_scale).
     pub fn render_scale(&self) -> f32 {
-        self.render_scale
+        self.view.render_scale
     }
 
     /// Renders the game's view at `scale` of its pixels across and down from this frame on.
@@ -94,13 +94,13 @@ impl Context {
             (MIN_RENDER_SCALE..=1.0).contains(&scale),
             "a render scale is from {MIN_RENDER_SCALE} to 1, not {scale}"
         );
-        self.render_scale = scale;
+        self.view.render_scale = scale;
     }
 
     /// The view pixels per world unit below which root sprites draw as a map: see
     /// [`set_map_view`](Self::set_map_view).
     pub fn map_view(&self) -> Option<f32> {
-        self.scratch.map.below
+        self.drawing.scratch.map.below
     }
 
     /// Draws root sprites as a map from this frame on, in views showing fewer than `below` view
@@ -116,12 +116,12 @@ impl Context {
     ///   nothing on it.
     /// - Like [`set_render_scale`](Self::set_render_scale), the setting is the run's own.
     pub fn set_map_view(&mut self, below: Option<f32>) {
-        self.scratch.map.below = below;
+        self.drawing.scratch.map.below = below;
     }
 
     /// The viewpoint a layer set for this frame, if any.
     pub fn viewpoint(&self) -> Option<Viewpoint> {
-        self.viewpoint
+        self.view.viewpoint
     }
 
     /// Sets where the game's view sees the world from this frame.
@@ -131,7 +131,7 @@ impl Context {
     /// [`Projection`]) is drawn as the last projection that could, or the default's, and warns
     /// once (`engine.bad_projection`).
     pub fn set_viewpoint(&mut self, viewpoint: Viewpoint) {
-        self.viewpoint = Some(viewpoint);
+        self.view.viewpoint = Some(viewpoint);
     }
 
     /// Marks the next frame's view as a cut: the camera jumped there, rather than moved.
@@ -145,7 +145,7 @@ impl Context {
     /// setting a viewpoint, or the projection changes kind. A tool's viewport ignores it, because
     /// that view didn't jump.
     pub fn cut_camera(&mut self) {
-        self.camera_cut = true;
+        self.view.camera_cut = true;
     }
 
     /// What every matrix and position a frame draws is relative to, in `f32`.
@@ -159,7 +159,7 @@ impl Context {
     /// is more than 1,024 from it on an axis. So it never moves while the view stays within 1,024
     /// of the world's origin.
     pub fn origin(&self) -> DVec3 {
-        self.origin
+        self.view.origin
     }
 
     /// Moves the [origin](Self::origin) to the viewport's viewpoint before the layers draw.
@@ -174,7 +174,7 @@ impl Context {
             .viewpoint
             .filter(|_| !self.dev.viewport.bare)
         {
-            self.origin = followed(self.origin, set.position);
+            self.view.origin = followed(self.view.origin, set.position);
         }
     }
 
@@ -190,7 +190,7 @@ impl Context {
     /// replays. Use it for what's presented, such as a camera keeping the point under the cursor
     /// still, not for the world.
     pub fn view(&self) -> Option<Viewport> {
-        self.view
+        self.view.area
     }
 
     /// Shows `size` pixels in the game's view instead of what's drawn.
@@ -212,10 +212,10 @@ impl Context {
             gg_renderer::MAX_TEXTURE_SIZE
         );
         let bytes = size[0] as usize * size[1] as usize * 4;
-        self.shown_bytes.resize(bytes, 0);
-        fill(&mut self.shown_bytes);
-        self.shown = Some(size);
-        self.shown_new = true;
+        self.frame.shown_bytes.resize(bytes, 0);
+        fill(&mut self.frame.shown_bytes);
+        self.frame.shown = Some(size);
+        self.frame.shown_new = true;
     }
 
     /// Shows the pixels of [`show_pixels`](Self::show_pixels) placed in the view, from this frame
@@ -233,15 +233,15 @@ impl Context {
         if let Some((_, shown)) = placed {
             assert!(shown.iter().all(|&side| side > 0), "{shown:?} shown");
         }
-        self.shown_placed = placed;
+        self.frame.shown_placed = placed;
     }
 
     /// Undoes [`show_pixels`](Self::show_pixels) and [`place_pixels`](Self::place_pixels) from
     /// this frame.
     pub fn hide_pixels(&mut self) {
-        self.shown = None;
-        self.shown_new = false;
-        self.shown_placed = None;
+        self.frame.shown = None;
+        self.frame.shown_new = false;
+        self.frame.shown_placed = None;
     }
 
     /// Has the Performance panel ([`PerfPanel`](crate::PerfPanel)) show `times`.
@@ -275,12 +275,12 @@ impl Context {
     /// behind it. A frame with nothing to render into (no swapchain image), or made bare by a
     /// tool's capture, leaves its picks to the next frame that renders. Replays answer no pick.
     pub fn pick(&mut self, at: [f64; 2]) -> Option<Pick> {
-        if self.picks.len() == MAX_PICKS {
+        if self.frame.picks.len() == MAX_PICKS {
             return None;
         }
-        let pick = Pick(self.tickets);
-        self.tickets += 1;
-        self.picks.push((pick, at));
+        let pick = Pick(self.frame.tickets);
+        self.frame.tickets += 1;
+        self.frame.picks.push((pick, at));
         Some(pick)
     }
 
@@ -290,7 +290,7 @@ impl Context {
     /// The answers last one frame, and are replaced after the next frame's updates and UI. The
     /// entity may have gone since.
     pub fn picked(&self) -> &[(Pick, Option<EntityId>)] {
-        &self.picked
+        &self.frame.picked
     }
 
     /// Draws `mesh` with `shader` and its `params` this frame, placed by `transform`, in the game's
@@ -307,8 +307,8 @@ impl Context {
         transform: Mat4,
         params: P,
     ) {
-        let transform = relative(transform, self.origin);
-        self.draws.push(mesh, shader, transform, params);
+        let transform = relative(transform, self.view.origin);
+        self.frame.draws.push(mesh, shader, transform, params);
     }
 
     /// Draws `sprite` this frame, placed by `transform`.
@@ -316,7 +316,7 @@ impl Context {
     /// It's layered like a non-opaque [`draw`](Self::draw), and is of no entity. Unscaled, it's a
     /// unit square around the translation ([`Sprite`]).
     pub fn draw_sprite(&mut self, transform: Mat4, sprite: Sprite) {
-        (self.draws).push_sprite(relative(transform, self.origin), sprite);
+        (self.frame.draws).push_sprite(relative(transform, self.view.origin), sprite);
     }
 
     /// Draws `circle` this frame, placed by `transform`.
@@ -324,8 +324,8 @@ impl Context {
     /// It's layered like a non-opaque [`draw`](Self::draw), and is of no entity. Unscaled, it's a
     /// unit across, around the translation ([`Circle`]).
     pub fn draw_circle(&mut self, transform: Mat4, circle: Circle) {
-        let transform = relative(transform, self.origin);
-        self.draws.push_circle(&mut self.shaders, transform, circle);
+        let transform = relative(transform, self.view.origin);
+        (self.frame.draws).push_circle(&mut self.gpu.shaders, transform, circle);
     }
 
     /// Draws `text` this frame in `style`, layered like a non-opaque [`draw`](Self::draw), of no
@@ -351,9 +351,9 @@ impl Context {
     ///
     /// - If `style.font` is another context's.
     pub fn draw_text(&mut self, transform: Mat4, text: &str, style: &TextStyle) {
-        let transform = relative(transform, self.origin);
-        let glyphs = self.fonts.lay_out(transform, text, style, 0);
-        self.draws.extend_glyphs(&mut self.shaders, glyphs);
+        let transform = relative(transform, self.view.origin);
+        let glyphs = self.gpu.fonts.lay_out(transform, text, style, 0);
+        (self.frame.draws).extend_glyphs(&mut self.gpu.shaders, glyphs);
     }
 
     /// Draws a line from `from` to `to` in the world this frame, `width` view pixels wide at any
@@ -366,24 +366,22 @@ impl Context {
     /// lies on hides none of it, unless the face is more than 76 degrees from facing the camera.
     /// It's of no entity: [picks](Self::pick) find none there.
     pub fn draw_line(&mut self, from: Vec3, to: Vec3, color: Vec4, width: f32) {
-        let origin = self.origin.as_vec3();
+        let origin = self.view.origin.as_vec3();
         let line = Line {
             from: from - origin,
             to: to - origin,
             color,
             width,
         };
-        self.over
-            .push_line(&mut self.shaders, Mat4::IDENTITY, line, 0);
+        (self.frame.over).push_line(&mut self.gpu.shaders, Mat4::IDENTITY, line, 0);
     }
 
     /// Draws the outline of the unit square `transform` places, like a sprite's, this frame.
     ///
     /// The outline is four [`draw_line`](Self::draw_line) sides meeting at the corners.
     pub fn draw_rect(&mut self, transform: Mat4, color: Vec4, width: f32) {
-        let transform = relative(transform, self.origin);
-        self.over
-            .push_rect(&mut self.shaders, transform, color, width, 0);
+        let transform = relative(transform, self.view.origin);
+        (self.frame.over).push_rect(&mut self.gpu.shaders, transform, color, width, 0);
     }
 
     /// Draws on the game's view's canvas this frame, from `anchor`.
@@ -401,11 +399,11 @@ impl Context {
     /// focused button, is the layer's, so each lockstep peer has its own. A choice that changes
     /// the game queues a command, like input.
     pub fn canvas(&mut self, anchor: [Align; 2]) -> Canvas<'_> {
-        let (view, cursor) = (self.view, self.input.cursor());
-        let shaders = &mut self.shaders;
+        let (view, cursor) = (self.view.area, self.player.input.cursor());
+        let shaders = &mut self.gpu.shaders;
         Canvas::new(
-            &mut self.canvas,
-            &mut self.fonts,
+            &mut self.frame.canvas,
+            &mut self.gpu.fonts,
             shaders,
             anchor,
             view,
@@ -419,17 +417,17 @@ impl Context {
     /// A game reading the mouse itself, to aim, pick or drag, leaves the mouse alone while this is
     /// true.
     pub fn pointer_over_ui(&mut self) -> bool {
-        self.uis.pointer_over(self.view, self.input.cursor())
+        (self.ui.uis).pointer_over(self.view.area, self.player.input.cursor())
     }
 
     /// The layers' UIs, lent with what's read beside them: the view as the last frame handed it
     /// off, and the input as layers are sent it.
     pub(crate) fn ui_parts(&mut self) -> game_ui::Parts<'_> {
-        self.uis.player = self.player.unwrap_or(0);
+        self.ui.uis.player = self.session.player.unwrap_or(0);
         game_ui::Parts {
-            uis: &mut self.uis,
-            view: self.view,
-            input: &self.input,
+            uis: &mut self.ui.uis,
+            view: self.view.area,
+            input: &self.player.input,
         }
     }
 
@@ -438,9 +436,9 @@ impl Context {
     /// So a layer sets its UI from what it reads of the world, without copying that out first.
     pub fn uis_and_world(&mut self) -> (game_ui::GameUis<'_>, &crate::World) {
         let parts = game_ui::Parts {
-            uis: &mut self.uis,
-            view: self.view,
-            input: &self.input,
+            uis: &mut self.ui.uis,
+            view: self.view.area,
+            input: &self.player.input,
         };
         (game_ui::GameUis(parts), &self.world)
     }
@@ -461,20 +459,25 @@ impl Context {
         &mut Shaders,
     ) {
         let ambient = gg_ui::Ambient {
-            text_scale: self.front.settings.text_size,
-            reduce_motion: self.front.settings.reduce_motion,
+            text_scale: self.ui.front.settings.text_size,
+            reduce_motion: self.ui.front.settings.reduce_motion,
             device: game_ui::device(self.input_device()),
-            bindings: self.bindings.prompts(),
+            bindings: self.player.bindings.prompts(),
         };
         let lent = game_ui::Lent {
-            fonts: &mut self.fonts,
-            assets: &self.assets,
-            bindings: &self.bindings,
-            input: &self.input,
-            view: self.view,
+            fonts: &mut self.gpu.fonts,
+            assets: &self.project.assets,
+            bindings: &self.player.bindings,
+            input: &self.player.input,
+            view: self.view.area,
             ambient,
         };
-        (&mut self.uis, lent, &mut self.canvas, &mut self.shaders)
+        (
+            &mut self.ui.uis,
+            lent,
+            &mut self.frame.canvas,
+            &mut self.gpu.shaders,
+        )
     }
 
     /// Brings `ui` up to this frame, with what it names loaded. Returns whether it has anything to
@@ -499,13 +502,7 @@ impl Context {
     /// The layers' UIs. For tests.
     #[cfg(test)]
     pub(crate) fn uis(&self) -> &game_ui::Uis {
-        &self.uis
-    }
-
-    /// What players did since the last tick, for the next. For tests.
-    #[cfg(test)]
-    pub(crate) fn player_input(&mut self) -> &mut Vec<crate::player_input::PlayerInput> {
-        &mut self.player_input
+        &self.ui.uis
     }
 
     /// The UI sets that the world's ticks queued
@@ -543,15 +540,15 @@ impl Context {
     /// [`Uis::steps`](game_ui::Uis::steps) says.
     #[cfg(feature = "dev")]
     pub(crate) fn ui_steps(&self, ui: &str, node: &str) -> bool {
-        self.uis.steps(ui, node)
+        self.ui.uis.steps(ui, node)
     }
 
     /// The events, as gg-api's, that the layers' UIs give while `events` runs.
     #[cfg(feature = "dev")]
     pub(crate) fn ui_heard(&mut self, events: impl FnOnce(&mut Self)) -> Vec<gg_api::UiEvent> {
-        self.uis.heed();
+        self.ui.uis.heed();
         events(self);
-        self.uis.heard()
+        self.ui.uis.heard()
     }
 
     /// Draws a grid this frame as `viewpoint` sees it (the frame's, from
@@ -568,12 +565,17 @@ impl Context {
     /// world. It's of no entity, so picks go to what's on top. Nothing draws while the view has no
     /// area (a dockspace's first frame) or the plane is too near edge-on.
     pub fn draw_grid(&mut self, viewpoint: &Viewpoint, plane: Plane) {
-        let Some(view) = self.view else {
+        let Some(view) = self.view.area else {
             return;
         };
         let shown = grid::shown(viewpoint, plane);
-        if let Some((transform, grid)) = grid::quad(viewpoint, view, shown, self.origin) {
-            (self.draws).push_grid(&mut self.meshes, &mut self.shaders, transform, grid);
+        if let Some((transform, grid)) = grid::quad(viewpoint, view, shown, self.view.origin) {
+            (self.frame.draws).push_grid(
+                &mut self.gpu.meshes,
+                &mut self.gpu.shaders,
+                transform,
+                grid,
+            );
         }
     }
 
@@ -591,16 +593,16 @@ impl Context {
     /// An entity that's gone outlines nothing. There's one outline a frame: a later call replaces
     /// an earlier one.
     pub fn outline(&mut self, id: EntityId, color: Vec4, width: f32) {
-        self.outline_root.clear();
-        self.outline_root.push(id);
-        self.outline = Some((color, width));
+        self.frame.outline_root.clear();
+        self.frame.outline_root.push(id);
+        self.frame.outline = Some((color, width));
     }
 
     /// What a layer has [outlined](Self::outline) this frame, if anything: the entity, the color
     /// and the width.
     pub fn outlined(&self) -> Option<(EntityId, Vec4, f32)> {
-        let (color, width) = self.outline?;
-        Some((*self.outline_root.first()?, color, width))
+        let (color, width) = self.frame.outline?;
+        Some((*self.frame.outline_root.first()?, color, width))
     }
 
     /// Whether the game's own debug overlay `name` is on, such as `"Enemy aim"`.
@@ -623,7 +625,7 @@ impl Context {
     /// Whether the world's colliders' outlines draw: see
     /// [`set_colliders_shown`](Self::set_colliders_shown). False at first.
     pub fn colliders_shown(&self) -> bool {
-        self.colliders
+        self.view.colliders
     }
 
     /// Draws the world's colliders' outlines each frame from now on, or not.
@@ -635,13 +637,13 @@ impl Context {
     /// moves the entity. Physics doesn't move it without a [`RigidBody2D`] or [`RigidBody3D`], or
     /// under a parent.
     pub fn set_colliders_shown(&mut self, shown: bool) {
-        self.colliders = shown;
+        self.view.colliders = shown;
     }
 
     /// Whether the world's navmesh and its agents' paths draw: see
     /// [`set_navmesh_shown`](Self::set_navmesh_shown). False at first.
     pub fn navmesh_shown(&self) -> bool {
-        self.navmesh
+        self.view.navmesh
     }
 
     /// Has the world's navmesh and its agents' paths draw each frame from then on, or not.
@@ -656,13 +658,13 @@ impl Context {
     /// A [pick](Self::pick) of a line finds its entity. Lines are 2 points wide, a little above
     /// the floors, drawn like other lines.
     pub fn set_navmesh_shown(&mut self, shown: bool) {
-        self.navmesh = shown;
+        self.view.navmesh = shown;
     }
 
     /// Whether the world's hitboxes draw: see [`set_hitboxes_shown`](Self::set_hitboxes_shown).
     /// False at first.
     pub fn hitboxes_shown(&self) -> bool {
-        self.hitboxes
+        self.view.hitboxes
     }
 
     /// Draws the boxes each [`Hitboxes`](crate::Hitboxes) has out each frame from now on, or not.
@@ -670,13 +672,13 @@ impl Context {
     /// Hurt boxes draw in blue and attack boxes in red, 2 points wide, where their entities draw,
     /// as the step of hits places them. A [pick](Self::pick) of an outline finds its entity.
     pub fn set_hitboxes_shown(&mut self, shown: bool) {
-        self.hitboxes = shown;
+        self.view.hitboxes = shown;
     }
 
     /// Whether the world's texts draw: see [`set_texts_shown`](Self::set_texts_shown). True at
     /// first.
     pub fn texts_shown(&self) -> bool {
-        !self.scratch.hides_texts
+        !self.drawing.scratch.hides_texts
     }
 
     /// Draws the world's [`Text`](crate::Text)s each frame from now on, or not.
@@ -684,7 +686,7 @@ impl Context {
     /// A game whose scenes have captions or names hides them behind its menus, whose own words
     /// they'd run through ([`in_menus`](Self::in_menus)).
     pub fn set_texts_shown(&mut self, shown: bool) {
-        self.scratch.hides_texts = !shown;
+        self.drawing.scratch.hides_texts = !shown;
     }
 
     /// Copies where the world's entities are as a tick starts, for the frames after it to draw
@@ -694,11 +696,11 @@ impl Context {
     /// it started.
     pub(crate) fn capture(&mut self, between: bool) {
         if between {
-            self.past.capture(&mut self.world);
+            self.drawing.past.capture(&mut self.world);
         } else {
-            self.past.pass(&mut self.world);
+            self.drawing.past.pass(&mut self.world);
         }
-        self.tick_started = self.world.change_tick();
+        self.drawing.tick_started = self.world.change_tick();
     }
 
     /// Draws the world's entities, after what the layers drew this frame.
@@ -715,84 +717,112 @@ impl Context {
         // A stopped game's generated maps and grids show too.
         crate::tile_gen::fill(&mut self.world);
         crate::sand::fill(&mut self.world);
-        (self.scratch.sand).prepare(&self.world, &mut self.textures);
-        self.past.resolve(&self.world);
+        (self.drawing.scratch.sand).prepare(&self.world, &mut self.gpu.textures);
+        self.drawing.past.resolve(&self.world);
         let held = self.world.component::<MeshDraw>();
-        self.placed.place(&self.world, held);
-        (self.placed).draw(&self.world, &self.past, alpha, self.tick_started, held);
-        let (made, meshes, draws) = (&self.loaded.made, &mut self.meshes, &mut self.draws);
-        (self.skins).find(&self.world, &self.placed, made, meshes, draws);
-        let origin = self.origin;
-        let materials = self.materials.count();
-        (self.opaque).hold(
+        self.drawing.placed.place(&self.world, held);
+        (self.drawing.placed).draw(
             &self.world,
-            &self.placed,
-            (&self.skins, &self.shaders, materials),
-            &mut self.scene,
+            &self.drawing.past,
+            alpha,
+            self.drawing.tick_started,
+            held,
+        );
+        let (made, meshes, draws) = (
+            &self.project.loaded.made,
+            &mut self.gpu.meshes,
+            &mut self.frame.draws,
+        );
+        (self.drawing.skins).find(&self.world, &self.drawing.placed, made, meshes, draws);
+        let origin = self.view.origin;
+        let materials = self.gpu.materials.count();
+        (self.drawing.opaque).hold(
+            &self.world,
+            &self.drawing.placed,
+            (&self.drawing.skins, &self.gpu.shaders, materials),
+            &mut self.drawing.scene,
             origin,
         );
-        let (world, past, placed) = (&self.world, &self.past, &self.placed);
-        self.seen = camera::seen(world, past, placed, alpha, self.player, &mut self.tie);
-        let strength = self.front.settings.camera_shake;
+        let (world, past, placed) = (&self.world, &self.drawing.past, &self.drawing.placed);
+        self.drawing.seen = camera::seen(
+            world,
+            past,
+            placed,
+            alpha,
+            self.session.player,
+            &mut self.drawing.camera_tie,
+        );
+        let strength = self.ui.front.settings.camera_shake;
         let shaken = |(id, seen)| {
             let seen = crate::camera_rig::shaken(world, id, seen, time, strength);
             (id, seen)
         };
-        self.seen = self.seen.map(shaken);
-        self.environment = environment::seen(world, &mut self.environment_tie);
-        (self.lit).find(world, past, placed, (alpha, self.origin), self.tick_started);
-        self.time = time;
+        self.drawing.seen = self.drawing.seen.map(shaken);
+        self.drawing.environment = environment::seen(world, &mut self.drawing.environment_tie);
+        (self.drawing.lit).find(
+            world,
+            past,
+            placed,
+            (alpha, self.view.origin),
+            self.drawing.tick_started,
+        );
+        self.drawing.time = time;
         // Counts what each World overlay draws, for the tool API's `overlays`.
         #[cfg(feature = "dev")]
         let mut drew = [0; Overlay::ALL.len()];
         #[cfg(feature = "dev")]
         if let Some(plane) = self.dev.viewport.grid.filter(|_| !self.dev.viewport.bare) {
-            let seen = self.seen.map(|(_, seen)| seen);
-            let viewpoint = self.dev.viewport.viewpoint.or(self.viewpoint).or(seen);
+            let seen = self.drawing.seen.map(|(_, seen)| seen);
+            let viewpoint = self.dev.viewport.viewpoint.or(self.view.viewpoint).or(seen);
             self.draw_grid(&viewpoint.unwrap_or_default(), plane);
-            let before = self.over.len();
+            let before = self.frame.over.len();
             self.draw_cells();
-            drew[Overlay::Cells as usize] = count(before, self.over.len());
+            drew[Overlay::Cells as usize] = count(before, self.frame.over.len());
         } else if !self.dev.viewport.bare && self.dev.overlays.on(Overlay::Cells) {
-            let before = self.over.len();
+            let before = self.frame.over.len();
             self.draw_cells();
-            drew[Overlay::Cells as usize] = count(before, self.over.len());
+            drew[Overlay::Cells as usize] = count(before, self.frame.over.len());
         }
-        let (world, past, placed) = (&self.world, &self.past, &self.placed);
-        let (draws, shaders, fonts) = (&mut self.draws, &mut self.shaders, &mut self.fonts);
-        let scratch = &mut self.scratch;
-        scratch.fogs.shown = !self.stopped;
+        let (world, past, placed) = (&self.world, &self.drawing.past, &self.drawing.placed);
+        let (draws, shaders, fonts) = (
+            &mut self.frame.draws,
+            &mut self.gpu.shaders,
+            &mut self.gpu.fonts,
+        );
+        let scratch = &mut self.drawing.scratch;
+        scratch.fogs.shown = !self.run.stopped;
         scratch.materials = materials;
-        let drawn = (alpha, self.origin);
+        let drawn = (alpha, self.view.origin);
         // Parallax scrolls by the game's own view, not a development viewport's.
-        let view = (self.viewpoint.or(self.seen.map(|(_, seen)| seen))).map(|view| view.position);
+        let view = ((self.view.viewpoint).or(self.drawing.seen.map(|(_, seen)| seen)))
+            .map(|view| view.position);
         // Depths and billboards follow what the frame sees from, a development viewport too.
         #[cfg(feature = "dev")]
-        let from = self.dev.viewport.viewpoint.or(self.viewpoint);
+        let from = self.dev.viewport.viewpoint.or(self.view.viewpoint);
         #[cfg(not(feature = "dev"))]
-        let from = self.viewpoint;
+        let from = self.view.viewpoint;
         // A camera's own view is fitted to its pixel art, as the frame will draw it.
-        let camera = (from.is_none()).then_some(self.seen).flatten();
+        let camera = (from.is_none()).then_some(self.drawing.seen).flatten();
         let fitted = camera.map(|(id, seen)| {
             let art = camera::pixel_art(world, id);
-            let size = self.view.map(|view| view.size);
+            let size = self.view.area.map(|view| view.size);
             (art.zip(size)).map_or(seen, |(art, size)| art.fitted(seen, size))
         });
         let from = from.or(fitted);
         let facing = from.map_or(Quat::IDENTITY, |from| from.rotation);
-        let size = self.view.map(|view| view.size);
-        scratch.view = from.and_then(|from| view_rect(&from, size, self.origin));
+        let size = self.view.area.map(|view| view.size);
+        scratch.view = from.and_then(|from| view_rect(&from, size, self.view.origin));
         scratch.map.scale = (from.zip(size))
             .filter(|_| scratch.view.is_some())
             .and_then(|(from, [_, down])| match from.projection {
                 Projection::Orthographic { height, .. } => Some(down as f32 / height),
                 Projection::Perspective { .. } => None,
             });
-        (scratch.map).prepare(&mut self.textures, scratch.chunks.len());
+        (scratch.map).prepare(&mut self.gpu.textures, scratch.chunks.len());
         draw::draw_world(
             world, past, placed, drawn, view, facing, ticks, draws, shaders, fonts, scratch,
         );
-        (self.scratch.map).flush(&mut self.textures, &self.scratch.chunks);
+        (self.drawing.scratch.map).flush(&mut self.gpu.textures, &self.drawing.scratch.chunks);
         let (colliders, navmesh) = (self.colliders_drawn(), self.navmesh_drawn());
         let hitboxes = self.hitboxes_drawn();
         #[cfg(feature = "dev")]
@@ -801,19 +831,19 @@ impl Context {
         let overlays = false;
         // What the frame will draw from, and whether that's a camera's own view.
         #[cfg(feature = "dev")]
-        let set = self.dev.viewport.viewpoint.or(self.viewpoint);
+        let set = self.dev.viewport.viewpoint.or(self.view.viewpoint);
         #[cfg(not(feature = "dev"))]
-        let set = self.viewpoint;
-        let seen = self.seen;
+        let set = self.view.viewpoint;
+        let seen = self.drawing.seen;
         let viewpoint = set.or(seen.map(|(_, seen)| seen));
         let eye = (viewpoint.filter(|v| matches!(v.projection, Projection::Perspective { .. })))
-            .map(|v| (v.position - self.origin).as_vec3());
+            .map(|v| (v.position - self.view.origin).as_vec3());
         if (colliders || navmesh || hitboxes || overlays)
             && let Some(drawn_transforms) =
-                DrawnTransforms::new(world, past, placed, alpha, self.origin)
+                DrawnTransforms::new(world, past, placed, alpha, self.view.origin)
         {
             let scale = self.scale() as f32;
-            let (over, shaders) = (&mut self.over, &mut self.shaders);
+            let (over, shaders) = (&mut self.frame.over, &mut self.gpu.shaders);
             if colliders {
                 let _before = over.len();
                 physics::draw_colliders(world, &drawn_transforms, scale, eye, over, shaders);
@@ -842,12 +872,12 @@ impl Context {
             if overlays {
                 let state = &self.dev.overlays;
                 let mut frame = debug_overlays::world::Frame {
-                    meshes: &self.meshes,
-                    fonts: &mut self.fonts,
-                    audio: &self.audio,
+                    meshes: &self.gpu.meshes,
+                    fonts: &mut self.gpu.fonts,
+                    audio: &self.output.audio,
                     viewpoint,
                     from: seen.map(|(id, _)| id).filter(|_| set.is_none()),
-                    view: self.view,
+                    view: self.view.area,
                 };
                 let own = debug_overlays::world::draw(
                     state,
@@ -877,26 +907,27 @@ impl Context {
         if self.world.component::<crate::Minimap>().is_none() {
             return;
         }
-        let (world, past, placed) = (&self.world, &self.past, &self.placed);
-        let Some(drawn_transforms) = DrawnTransforms::new(world, past, placed, alpha, self.origin)
+        let (world, past, placed) = (&self.world, &self.drawing.past, &self.drawing.placed);
+        let Some(drawn_transforms) =
+            DrawnTransforms::new(world, past, placed, alpha, self.view.origin)
         else {
             return;
         };
-        let width = self.view.map_or(1920.0, |view| {
+        let width = self.view.area.map_or(1920.0, |view| {
             let [width, height] = view.size.map(|side| side as f32);
             width / height * crate::CANVAS_HEIGHT
         });
         let seen = crate::minimap::Seen {
             drawn_transforms: &drawn_transforms,
-            fogs: &self.scratch.fogs,
-            viewpoint: self.viewpoint.or(self.seen.map(|(_, seen)| seen)),
+            fogs: &self.drawing.scratch.fogs,
+            viewpoint: (self.view.viewpoint).or(self.drawing.seen.map(|(_, seen)| seen)),
             width,
         };
         let middle = [Align::Center; 2];
-        let shaders = &mut self.shaders;
+        let shaders = &mut self.gpu.shaders;
         let mut canvas = Canvas::new(
-            &mut self.canvas,
-            &mut self.fonts,
+            &mut self.frame.canvas,
+            &mut self.gpu.fonts,
             shaders,
             middle,
             None,
@@ -923,7 +954,7 @@ impl Context {
         let cells_in = state.cells_in.iter().map(|&cell| (cell, CELL_IN));
         let refused = state.refused.iter().map(|&cell| (cell, CELL_REFUSED));
         for (cell, color) in cells_in.chain(refused) {
-            let low = (cell.0.as_dvec3() * f64::from(size) - self.origin).as_vec3();
+            let low = (cell.0.as_dvec3() * f64::from(size) - self.view.origin).as_vec3();
             // Along each axis, the four edges from the corners low on it.
             for (axis, corner) in (0..3).flat_map(|axis| (0..4).map(move |corner| (axis, corner))) {
                 let mut from = low;
@@ -941,7 +972,7 @@ impl Context {
                     color,
                     width: CELL_WIDTH * self.scale() as f32,
                 };
-                (self.over).push_line(&mut self.shaders, Mat4::IDENTITY, line, 0);
+                (self.frame.over).push_line(&mut self.gpu.shaders, Mat4::IDENTITY, line, 0);
             }
         }
     }
@@ -960,7 +991,7 @@ impl Context {
                 return true;
             }
         }
-        self.colliders
+        self.view.colliders
     }
 
     /// Whether the frame draws the navmesh and the agents' paths.
@@ -971,7 +1002,7 @@ impl Context {
         if !self.dev.viewport.bare && self.dev.overlays.on(Overlay::Navigation) {
             return true;
         }
-        self.navmesh
+        self.view.navmesh
     }
 
     /// Whether the frame draws the hitboxes.
@@ -982,7 +1013,7 @@ impl Context {
         if !self.dev.viewport.bare && self.dev.overlays.on(Overlay::Hitboxes) {
             return true;
         }
-        self.hitboxes
+        self.view.hitboxes
     }
 
     /// Fills in `frame` with this frame's render data, with the game's view at `viewport`.
@@ -1018,28 +1049,31 @@ impl Context {
     /// A bare frame leaves the viewport out. It leaves all picks, asked this frame or held by the
     /// renderer, to the next frame that isn't bare, so no pick reads a view a client isn't shown.
     pub(crate) fn extract(&mut self, frame: &mut Extracted, viewport: Viewport) {
-        frame.clear_color = self.clear_color;
+        frame.clear_color = self.view.clear_color;
         // A world without an environment isn't tonemapped, nor antialiased except as a layer sets.
         // Its light is exposed like the default environment's.
-        frame.tonemapper = (self.environment).map_or(Tonemapper::None, |seen| seen.tonemapper);
-        frame.antialiasing = self.antialiasing.unwrap_or_else(|| {
-            (self.environment).map_or(Antialiasing::None, |seen| seen.antialiasing)
+        frame.tonemapper =
+            (self.drawing.environment).map_or(Tonemapper::None, |seen| seen.tonemapper);
+        frame.antialiasing = self.view.antialiasing.unwrap_or_else(|| {
+            (self.drawing.environment).map_or(Antialiasing::None, |seen| seen.antialiasing)
         });
-        frame.render_scale = self.render_scale;
-        self.display.extract(frame);
-        frame.exposure = self.environment.unwrap_or_default().light_scale();
-        frame.auto_exposure = self.environment.and_then(|seen| seen.auto_exposure);
-        frame.sky = self.environment.and_then(|seen| seen.sky());
+        frame.render_scale = self.view.render_scale;
+        self.view.display.extract(frame);
+        frame.exposure = self.drawing.environment.unwrap_or_default().light_scale();
+        frame.auto_exposure = self.drawing.environment.and_then(|seen| seen.auto_exposure);
+        frame.sky = self.drawing.environment.and_then(|seen| seen.sky());
         // Without an environment, it isn't bloomed or graded either.
-        frame.bloom = self.environment.map_or(0.0, |seen| seen.bloom);
+        frame.bloom = self.drawing.environment.map_or(0.0, |seen| seen.bloom);
         frame.color_grading = self
+            .drawing
             .environment
             .map_or(ColorGrading::IDENTITY, |seen| seen.color_grading);
-        frame.ambient_occlusion = self.environment.and_then(|seen| seen.ambient_occlusion);
-        let fog = self.environment.and_then(|seen| seen.fog);
+        frame.ambient_occlusion =
+            (self.drawing.environment).and_then(|seen| seen.ambient_occlusion);
+        let fog = self.drawing.environment.and_then(|seen| seen.fog);
         let broken = fog.and_then(|fog| Some((fog, fog.non_finite()?)));
         if let Some((fog, field)) = broken
-            && !mem::replace(&mut self.fog_warned, true)
+            && !mem::replace(&mut self.view.fog_warned, true)
         {
             warn!(
                 code = "engine.bad_fog",
@@ -1049,25 +1083,25 @@ impl Context {
             );
         }
         // The next streak of broken fog warns anew.
-        self.fog_warned &= broken.is_some();
+        self.view.fog_warned &= broken.is_some();
         frame.fog = fog.filter(|_| broken.is_none());
-        frame.reflections = self.environment.and_then(|seen| seen.reflections);
-        frame.atmosphere = self.environment.and_then(|seen| seen.atmosphere());
-        frame.depth_of_field = self.environment.and_then(|seen| seen.depth_of_field);
-        frame.motion_blur = self.environment.and_then(|seen| seen.motion_blur);
-        frame.lens = self.environment.map_or(Lens::NONE, |seen| seen.lens);
+        frame.reflections = self.drawing.environment.and_then(|seen| seen.reflections);
+        frame.atmosphere = self.drawing.environment.and_then(|seen| seen.atmosphere());
+        frame.depth_of_field = (self.drawing.environment).and_then(|seen| seen.depth_of_field);
+        frame.motion_blur = self.drawing.environment.and_then(|seen| seen.motion_blur);
+        frame.lens = (self.drawing.environment).map_or(Lens::NONE, |seen| seen.lens);
         frame.lights.clear();
-        frame.lights.extend_from_slice(self.lit.lights());
-        frame.time = self.time;
+        frame.lights.extend_from_slice(self.drawing.lit.lights());
+        frame.time = self.drawing.time;
         frame.viewport = viewport;
-        self.view = (viewport.size[0] > 0 && viewport.size[1] > 0).then_some(viewport);
-        let (viewpoint, outline) = (self.viewpoint.take(), self.outline.take());
-        let seen = match (viewpoint, self.seen) {
+        self.view.area = (viewport.size[0] > 0 && viewport.size[1] > 0).then_some(viewport);
+        let (viewpoint, outline) = (self.view.viewpoint.take(), self.frame.outline.take());
+        let seen = match (viewpoint, self.drawing.seen) {
             (Some(viewpoint), _) => (Seer::Layer, viewpoint),
             (None, Some((camera, viewpoint))) => (Seer::Camera(camera), viewpoint),
             (None, None) => (Seer::Default, Viewpoint::default()),
         };
-        let layers = outline.map(|(color, width)| (&self.outline_root[..], color, width));
+        let layers = outline.map(|(color, width)| (&self.frame.outline_root[..], color, width));
         #[cfg(feature = "dev")]
         let (seen, outline) = if self.dev.viewport.bare {
             (seen, layers)
@@ -1080,7 +1114,7 @@ impl Context {
         #[cfg(not(feature = "dev"))]
         let outline = layers;
         let (seer, viewpoint) = seen;
-        let viewpoint = camera::checked(viewpoint, seer, &mut self.projection);
+        let viewpoint = camera::checked(viewpoint, seer, &mut self.view.projection);
         // A camera's pixel art fits it to the view, and draws without antialiasing unless a layer
         // set one.
         let pixel_art = match seer {
@@ -1088,23 +1122,23 @@ impl Context {
             _ => None,
         };
         let viewpoint = pixel_art.map_or(viewpoint, |art| art.fitted(viewpoint, viewport.size));
-        if pixel_art.is_some() && self.antialiasing.is_none() {
+        if pixel_art.is_some() && self.view.antialiasing.is_none() {
             frame.antialiasing = Antialiasing::None;
         }
-        self.front.settings.limit(frame);
+        self.ui.front.settings.limit(frame);
         frame.viewpoint = viewpoint;
-        self.drawn = Some(viewpoint);
-        frame.origin = self.origin;
-        self.origin = followed(self.origin, viewpoint.position);
+        self.view.drawn = Some(viewpoint);
+        frame.origin = self.view.origin;
+        self.view.origin = followed(self.view.origin, viewpoint.position);
         let perspective = matches!(viewpoint.projection, crate::Projection::Perspective { .. });
         // The game's camera cutting doesn't cut a tool's viewport, which saw no jump.
-        let camera_cut = mem::take(&mut self.camera_cut)
+        let camera_cut = mem::take(&mut self.view.camera_cut)
             && matches!(seer, Seer::Layer | Seer::Camera(_) | Seer::Default);
-        frame.cut = camera_cut || self.seer != Some((seer, perspective));
-        self.seer = Some((seer, perspective));
-        (self.audio).hear_from(&frame.viewpoint, viewport.size, &self.world);
+        frame.cut = camera_cut || self.view.seer != Some((seer, perspective));
+        self.view.seer = Some((seer, perspective));
+        (self.output.audio).hear_from(&frame.viewpoint, viewport.size, &self.world);
         frame.outline = outline.map(|(roots, color, width)| {
-            let (walk, ids) = (&mut self.outline_walk, &mut frame.outline_ids);
+            let (walk, ids) = (&mut self.frame.outline_walk, &mut frame.outline_ids);
             self.world.fill_subtree_ids(roots, walk, ids);
             (color, width)
         });
@@ -1135,30 +1169,30 @@ impl Context {
             // cut to.
             frame.from_viewport = matches!(seer, Seer::Viewport(_));
         }
-        frame.pixels = self.shown;
-        frame.pixels_placed = self.shown_placed;
-        if mem::take(&mut self.shown_new) {
-            mem::swap(&mut frame.pixel_bytes, &mut self.shown_bytes);
+        frame.pixels = self.frame.shown;
+        frame.pixels_placed = self.frame.shown_placed;
+        if mem::take(&mut self.frame.shown_new) {
+            mem::swap(&mut frame.pixel_bytes, &mut self.frame.shown_bytes);
             frame.pixels_new = true;
         }
-        self.draws.append(&mut self.over);
-        mem::swap(&mut frame.draws, &mut self.draws);
-        self.draws.clear();
-        self.canvas.place(viewport.size, &mut frame.canvas);
+        self.frame.draws.append(&mut self.frame.over);
+        mem::swap(&mut frame.draws, &mut self.frame.draws);
+        self.frame.draws.clear();
+        self.frame.canvas.place(viewport.size, &mut frame.canvas);
         // Over everything the layers drew, where the cursor was last seen.
         let scale = self.scale();
-        (self.pointers).draw(&mut self.textures, &mut frame.canvas, viewport, scale);
-        self.uis.handed_off();
-        self.loader.take(&mut self.textures);
-        frame.loading = self.loader.pending();
-        self.fonts.place(&mut self.textures);
+        (self.player.pointers).draw(&mut self.gpu.textures, &mut frame.canvas, viewport, scale);
+        self.ui.uis.handed_off();
+        self.gpu.loader.take(&mut self.gpu.textures);
+        frame.loading = self.gpu.loader.pending();
+        self.gpu.fonts.place(&mut self.gpu.textures);
         (frame.uploads).take(
-            &mut self.meshes,
-            &mut self.shaders,
-            &mut self.textures,
-            &mut self.materials,
+            &mut self.gpu.meshes,
+            &mut self.gpu.shaders,
+            &mut self.gpu.textures,
+            &mut self.gpu.materials,
         );
-        frame.uploads.take_scene(&mut self.scene);
+        frame.uploads.take_scene(&mut self.drawing.scene);
         frame.picks.clear();
         #[cfg(feature = "dev")]
         if self.dev.viewport.bare {
@@ -1166,7 +1200,7 @@ impl Context {
         }
         let [left, top] = viewport.origin.map(f64::from);
         let [width, height] = viewport.size.map(f64::from);
-        for (pick, [x, y]) in self.picks.drain(..) {
+        for (pick, [x, y]) in self.frame.picks.drain(..) {
             // A NaN isn't in the view, because no range contains it.
             let [x, y] = [x.floor() - left, y.floor() - top];
             if (0.0..width).contains(&x) && (0.0..height).contains(&y) {
@@ -1175,7 +1209,7 @@ impl Context {
                     .picks
                     .push(gg_renderer::PixelPick { tag: pick.0, pixel });
             } else {
-                self.unseen.push(pick);
+                self.frame.unseen.push(pick);
             }
         }
     }
@@ -1185,12 +1219,12 @@ impl Context {
     /// Each answer is a pick's ticket number with the ID the view showed at its pixel. They replace
     /// the earlier answers. Picks the last frame handed off outside the view are answered `None`.
     pub(crate) fn take_answers(&mut self, answers: &[(u64, u64)]) {
-        self.picked.clear();
+        self.frame.picked.clear();
         for &(tag, id) in answers {
-            self.picked.push((Pick(tag), EntityId::new(id)));
+            self.frame.picked.push((Pick(tag), EntityId::new(id)));
         }
-        for pick in self.unseen.drain(..) {
-            self.picked.push((pick, None));
+        for pick in self.frame.unseen.drain(..) {
+            self.frame.picked.push((pick, None));
         }
     }
 }

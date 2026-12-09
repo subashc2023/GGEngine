@@ -432,7 +432,7 @@ mod tests {
         let root = dir.0.join("game");
         let mut cx = Context::seeded(1).root(root.clone());
         let package = Arc::new(Package::open(&path).expect("opened"));
-        cx.files = Files::package(package, root.clone());
+        cx.project.files = Files::package(package, root.clone());
         let roots = cx.load_scene_file(root.join("scenes/main.ron"));
         let roots = roots.expect("loaded");
         drawing_node(cx.world(), roots[0]);

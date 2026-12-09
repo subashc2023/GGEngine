@@ -77,7 +77,7 @@ impl Context {
         if let Some(sound) = self.sound_at(&path) {
             return Ok(sound);
         }
-        let read = ReadSound::new(name, &path, &self.files)?;
+        let read = ReadSound::new(name, &path, &self.project.files)?;
         Ok(self.add_read_sound(name, &path, read))
     }
 
@@ -92,7 +92,7 @@ impl Context {
             (name, path, known)
         });
         let known: Vec<_> = known.collect();
-        let from = &self.files;
+        let from = &self.project.files;
         let read = jobs::in_order(known, &|(name, path, known)| {
             let read = (known.is_none()).then(|| ReadSound::new(&name, &path, from));
             (name, path, known, read)
@@ -112,24 +112,24 @@ impl Context {
 
     /// The sound added from the file at `path`, if any, by any form of its path.
     fn sound_at(&self, path: &Path) -> Option<Sound> {
-        let file = self.files.file_of(path)?;
-        self.loaded.sounds.get(&file).copied()
+        let file = self.project.files.file_of(path)?;
+        self.project.loaded.sounds.get(&file).copied()
     }
 
     /// Adds `read`, of the file at `path`, as `name`.
     fn add_read_sound(&mut self, name: &str, path: &Path, read: ReadSound) -> Sound {
         let decoded = read.decoded;
-        self.audio.open();
-        let sound = self.audio.add_takes(name, decoded.data, decoded.takes);
+        self.output.audio.open();
+        let sound = (self.output.audio).add_takes(name, decoded.data, decoded.takes);
         #[cfg(feature = "dev")]
         self.watch_sound(sound, name, path, decoded.files, read.at);
-        if let Some(file) = self.files.file_of(path) {
-            self.loaded.sounds.insert(file, sound);
+        if let Some(file) = self.project.files.file_of(path) {
+            self.project.loaded.sounds.insert(file, sound);
         }
         // Log at the debug level, because a game may add many.
         debug!(
             code = "asset.sound_loaded",
-            sound = &*assets::name_of(self.root.as_deref(), path),
+            sound = &*assets::name_of(self.project.root.as_deref(), path),
             ms = read.ms,
             "Sound loaded"
         );
@@ -162,7 +162,7 @@ impl Context {
         if let Some(refused) = options.refused() {
             panic!("{refused}");
         }
-        self.audio.play(sound, place, options, &self.world);
+        self.output.audio.play(sound, place, options, &self.world);
     }
 
     /// Plays `sound` now on the interface's bus ([`Bus::Interface`]), at the volume and pitch
@@ -181,18 +181,18 @@ impl Context {
         if let Some(refused) = options.refused() {
             panic!("{refused}");
         }
-        self.audio.play_interface(sound, options, &self.world);
+        (self.output.audio).play_interface(sound, options, &self.world);
     }
 
     /// How far into the interface's sound last started the player has heard, in seconds, for a
     /// picture that goes with it. `None` once that has ended, and in a run that plays no sound.
     pub(crate) fn interface_sound_at(&self) -> Option<f32> {
-        self.audio.interface_at().map(|at| at as f32)
+        self.output.audio.interface_at().map(|at| at as f32)
     }
 
     /// Ends the interface's sounds over `fade`, as what they go with is skipped.
     pub(crate) fn stop_interface_sounds(&mut self, fade: Duration) {
-        self.audio.stop_interface(fade);
+        self.output.audio.stop_interface(fade);
     }
 
     /// Plays `sound` as loud as the player has `bus`, so that a volume's slider is heard at its new
@@ -205,7 +205,7 @@ impl Context {
     ///
     /// - If `sound` is another context's.
     pub(crate) fn sample_sound(&mut self, sound: Sound, bus: Bus) {
-        self.audio.sample(sound, bus);
+        self.output.audio.sample(sound, bus);
     }
 
     /// Adds `own`, one of the engine's sounds, for
@@ -217,9 +217,9 @@ impl Context {
         let started = Instant::now();
         let rendered = own.rendered();
         let ms = perf::millis(started.elapsed());
-        self.audio.open();
+        self.output.audio.open();
         let (data, takes) = (rendered.data.clone(), rendered.takes.clone());
-        let sound = self.audio.add_engines(own.name, data, takes);
+        let sound = self.output.audio.add_engines(own.name, data, takes);
         debug!(
             code = "asset.sound_loaded",
             sound = own.name,
@@ -251,26 +251,29 @@ impl Context {
         let _loading = crate::api::loading();
         let path = self.resolve_path(path);
         let path = path.as_path();
-        let file = self.files.file_of(path);
-        if let Some(&music) = file.as_ref().and_then(|file| self.loaded.music.get(file)) {
+        let file = self.project.files.file_of(path);
+        if let Some(&music) = file
+            .as_ref()
+            .and_then(|file| self.project.loaded.music.get(file))
+        {
             return Ok(music);
         }
         let started = Instant::now();
         #[cfg(feature = "dev")]
         let read_at = SystemTime::now();
-        let encoded = audio::read_music(name, path, &self.files)?;
+        let encoded = audio::read_music(name, path, &self.project.files)?;
         // Time the load before the output opens, like for a sound.
         let ms = perf::millis(started.elapsed());
-        self.audio.open();
-        let music = self.audio.add_music(name, encoded);
+        self.output.audio.open();
+        let music = self.output.audio.add_music(name, encoded);
         #[cfg(feature = "dev")]
         self.watch_music(music, name, path, read_at);
         if let Some(file) = file {
-            self.loaded.music.insert(file, music);
+            self.project.loaded.music.insert(file, music);
         }
         info!(
             code = "asset.music_loaded",
-            music = &*assets::name_of(self.root.as_deref(), path),
+            music = &*assets::name_of(self.project.root.as_deref(), path),
             ms,
             "Music loaded"
         );
@@ -292,14 +295,14 @@ impl Context {
     ///
     /// If `music` is another context's.
     pub fn play_music(&mut self, music: Option<Music>, fade: Duration) {
-        self.audio.play_music(music, fade);
+        self.output.audio.play_music(music, fade);
     }
 
     /// The music the game last asked for, with [`play_music`](Self::play_music) or from a tick,
     /// even in a run without sound and while an interlude plays in its place
     /// ([`set_interlude`](Self::set_interlude)).
     pub fn music_playing(&self) -> Option<Music> {
-        self.audio.music_playing()
+        self.output.audio.music_playing()
     }
 
     /// Plays `music` looping in place of the game's own, as behind the title and menus, until
@@ -317,7 +320,7 @@ impl Context {
     ///
     /// If `music` is another context's.
     pub fn set_interlude(&mut self, music: Option<Music>, fade: Duration) {
-        self.audio.set_interlude(music, fade);
+        self.output.audio.set_interlude(music, fade);
     }
 
     /// Fades the game's volume of `bus` to `volume` over `fade`, like
@@ -333,12 +336,12 @@ impl Context {
     ///
     /// If `volume` isn't a finite number.
     pub fn set_volume(&mut self, bus: Bus, volume: f32, fade: Duration) {
-        self.audio.set_volume(bus, volume, fade);
+        self.output.audio.set_volume(bus, volume, fade);
     }
 
     /// The game's volume of `bus`, as last set with [`set_volume`](Self::set_volume).
     pub fn volume(&self, bus: Bus) -> f32 {
-        self.audio.volume(bus)
+        self.output.audio.volume(bus)
     }
 
     /// Fades the player's volume of `bus` to `volume` over `fade`. Only the player's settings and
@@ -352,7 +355,7 @@ impl Context {
     ///
     /// If `volume` isn't a finite number.
     pub(crate) fn set_player_volume(&mut self, bus: Bus, volume: f32, fade: Duration) {
-        self.audio.set_player_volume(bus, volume, fade);
+        self.output.audio.set_player_volume(bus, volume, fade);
     }
 
     /// The player's volume of `bus`, by their settings
@@ -362,7 +365,7 @@ impl Context {
     /// 10 dB down. It's apart from the game's volume ([`set_volume`](Self::set_volume)), which a
     /// game may set each frame. The bus is heard at both, and each fades on its own.
     pub fn player_volume(&self, bus: Bus) -> f32 {
-        self.audio.player_volume(bus)
+        self.output.audio.player_volume(bus)
     }
 
     /// Muffles the music and the world's sounds by `amount` over `fade`, as behind a pause menu: 0,
@@ -377,18 +380,18 @@ impl Context {
     ///
     /// If `amount` isn't a finite number.
     pub fn set_muffled(&mut self, amount: f32, fade: Duration) {
-        self.audio.set_muffled(amount, fade);
+        self.output.audio.set_muffled(amount, fade);
     }
 
     /// Plays both sides of everything alike, as the player's settings have it, or as it's mixed.
     pub(crate) fn set_mono(&mut self, mono: bool) {
-        self.audio.set_mono(mono);
+        self.output.audio.set_mono(mono);
     }
 
     /// What [`set_mono`](Self::set_mono) last said.
     #[cfg(test)]
     pub(crate) fn mono(&self) -> bool {
-        self.audio.mono()
+        self.output.audio.mono()
     }
 
     /// Holds the world's sounds where they are while the world holds
@@ -396,14 +399,14 @@ impl Context {
     /// frame, before its ticks queue sounds.
     pub(crate) fn hold_sounds(&mut self) {
         let held = self.world_held();
-        self.audio.hold_sounds(held);
-        self.rumbles.hold(held);
+        self.output.audio.hold_sounds(held);
+        self.player.rumbles.hold(held);
     }
 
     /// Ends the world's sounds that play or are held, as its scene gives way to another. The
     /// music and the interface's sounds play on.
     pub(crate) fn stop_sounds(&mut self) {
-        self.audio.stop_sounds();
+        self.output.audio.stop_sounds();
     }
 
     /// Plays `sound` from `seconds[0]` to `seconds[1]` of it, looping if `looping`, to listen to
@@ -415,21 +418,21 @@ impl Context {
     /// Warns `audio.not_heard` if the mixer is full.
     #[cfg(feature = "dev")]
     pub fn listen(&mut self, sound: &audio::DecodedSound, seconds: [f64; 2], looping: bool) {
-        self.audio.open();
-        self.audio.listen(sound, seconds, looping);
+        self.output.audio.open();
+        self.output.audio.listen(sound, seconds, looping);
     }
 
     /// Where the sound [`listen`](Self::listen) plays is, in seconds from its start. `None` once
     /// it ended or stopped, or when nothing plays.
     #[cfg(feature = "dev")]
     pub fn listening(&self) -> Option<f64> {
-        self.audio.listening()
+        self.output.audio.listening()
     }
 
     /// Stops the sound [`listen`](Self::listen) plays, if any.
     #[cfg(feature = "dev")]
     pub fn stop_listening(&mut self) {
-        self.audio.stop_listening();
+        self.output.audio.stop_listening();
     }
 
     /// Plays and empties what the world's ticks queued, once each tick has run.
@@ -439,7 +442,7 @@ impl Context {
     /// ([`World::set_volume`](crate::WorldAudio::set_volume)). Then it applies what the tick asked
     /// of the run ([`Asks`]).
     pub(crate) fn play_queued(&mut self) {
-        self.audio.play_queued(&mut self.world);
+        self.output.audio.play_queued(&mut self.world);
         self.follow_asks();
     }
 
@@ -448,7 +451,7 @@ impl Context {
     ///
     /// `played` holds the sounds that earlier runs of a tick played, when rollback reruns it.
     pub(crate) fn play_queued_again(&mut self, played: &mut Vec<Sound>) {
-        self.audio.play_queued_again(&mut self.world, played);
+        self.output.audio.play_queued_again(&mut self.world, played);
     }
 
     /// The rumbles the world's ticks queued ([`World::rumble`](crate::WorldRumble::rumble)), which
@@ -461,7 +464,7 @@ impl Context {
     /// either, and fog draw while the game isn't stopped.
     #[cfg(feature = "dev")]
     pub(crate) fn follow_playback(&mut self, stopped: bool, paused: bool) {
-        self.stopped = stopped;
+        self.run.stopped = stopped;
         let playback = if stopped {
             audio::Playback::Stopped
         } else if paused {
@@ -469,8 +472,8 @@ impl Context {
         } else {
             audio::Playback::Playing
         };
-        self.audio.follow(playback);
-        self.rumbles.pause(stopped || paused);
+        self.output.audio.follow(playback);
+        self.player.rumbles.pause(stopped || paused);
     }
 
     /// Does nothing, because a build without `dev` neither pauses nor stops.
@@ -495,27 +498,27 @@ impl Context {
     /// Else it waits for [`settle_asks`](Self::settle_asks), because rollback may take the tick
     /// back. A rerun's asks take the place of the run's before it.
     pub(crate) fn follow_asks_of(&mut self, tick: u64, sure: bool) {
-        self.unsure.retain(|&(asked, _)| asked != tick);
+        self.run.unsure.retain(|&(asked, _)| asked != tick);
         let asked = self.world.take_asks();
         if sure {
             self.follow(asked);
         } else if asked != Asks::default() {
-            self.unsure.push((tick, asked));
+            self.run.unsure.push((tick, asked));
         }
     }
 
     /// Applies what ticks asked that are final by now, as `settled` says of each, though they
     /// didn't run again.
     pub(crate) fn settle_asks(&mut self, settled: impl Fn(u64) -> bool) {
-        while self.unsure.first().is_some_and(|&(tick, _)| settled(tick)) {
-            let (_, asked) = self.unsure.remove(0);
+        while (self.run.unsure.first()).is_some_and(|&(tick, _)| settled(tick)) {
+            let (_, asked) = self.run.unsure.remove(0);
             self.follow(asked);
         }
     }
 
     fn follow(&mut self, asked: Asks) {
-        if asked.save && self.took_world {
-            if self.state.is_some() && !std::mem::replace(&mut self.told_unsaved, true) {
+        if asked.save && self.session.took_world {
+            if self.run.state.is_some() && !std::mem::replace(&mut self.run.told_unsaved, true) {
                 info!(
                     code = "script.unsaved",
                     file = saves::FILE,
@@ -537,8 +540,8 @@ impl Context {
         }
         self.unlock_levels(&asked.unlocks);
         // A client's ticks are never final, and its world follows its server's.
-        if asked.goes.is_some() && !self.client {
-            self.front.goes = asked.goes;
+        if asked.goes.is_some() && !self.session.client {
+            self.ui.front.goes = asked.goes;
         }
     }
 

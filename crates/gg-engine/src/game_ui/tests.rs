@@ -636,7 +636,7 @@ fn presses_and_changes_reach_the_next_tick() {
             value: false,
         },
     ];
-    assert_eq!(*game.cx.player_input(), expected);
+    assert_eq!(game.cx.player.queued, expected);
 
     #[derive(Default)]
     struct Reads(Vec<Option<u8>>);
@@ -835,7 +835,7 @@ fn prompts_follow_the_device_and_the_player_s_bindings() {
     let keys = |jump| vec![enter, "Q", "Arrows", jump, "W A S D"];
     assert_eq!(painted(&game.cx), keys("J"));
 
-    game.cx.devices.know(&[crate::PadKind::PlayStation]);
+    game.cx.player.devices.know(&[crate::PadKind::PlayStation]);
     game.send(&[pad(PadButton::Select, true)]);
     game.frames(1);
     let drawn = painted(&game.cx).into_iter().map(icons::spelled);
@@ -937,7 +937,7 @@ fn a_run_starts_with_its_project_s_theme_and_goes_back_to_it() {
     let (mut cx, _scratch) = context("ui-theme", &files);
     assert_eq!(cx.ui_theme(), None);
     let (mut cx, _scratch) = context("ui-theme", &files);
-    cx.theme = Some("ui/night.theme".to_owned());
+    cx.project.theme = Some("ui/night.theme".to_owned());
     assert_eq!(cx.ui_theme(), Some("ui/night.theme"), "before any UI");
     let ui = cx
         .add_ui("menu", "ui/menu.ui")
@@ -961,7 +961,7 @@ fn a_run_starts_with_its_project_s_theme_and_goes_back_to_it() {
     assert_eq!(cx.ui_theme(), Some("ui/day.theme"));
     cx.clear_ui_theme();
     assert_eq!(fill(&mut cx), red, "the project's, not the engine's");
-    cx.theme = None;
+    cx.project.theme = None;
     cx.clear_ui_theme();
     assert_eq!(told(&logged), ["ui.no_token"], "the engine's own lacks it");
     assert_eq!(fill(&mut cx), red);
@@ -1088,11 +1088,11 @@ fn a_ui_reads_from_the_game_s_package() {
     writer.write(&path).expect("written");
     let package = Package::open(&path).expect("opened");
     let mut cx = Context::seeded(1);
-    cx.theme = package.theme().map(str::to_owned);
+    cx.project.theme = package.theme().map(str::to_owned);
     // No such folder is on the disk.
     let root = scratch.0.join("game");
-    cx.root = Some(root.clone());
-    cx.files = Files::package(Arc::new(package), root);
+    cx.project.root = Some(root.clone());
+    cx.project.files = Files::package(Arc::new(package), root);
     let uis = cx.add_uis("ui").expect("added");
     assert_eq!(cx.uis().names(), ["common", "menu"]);
     uis[1].draw(&mut cx);

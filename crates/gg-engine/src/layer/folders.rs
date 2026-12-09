@@ -140,7 +140,7 @@ impl UiFolder {
         for &ui in self.uis.iter().rev() {
             let done = ui.event(cx, &sent);
             acted = acted.or(done.map(|done| (ui, done)));
-            if acted.is_some() || cx.uis.kept() {
+            if acted.is_some() || cx.ui.uis.kept() {
                 match below {
                     Some(below) => sent = below,
                     None => break,
@@ -191,7 +191,7 @@ impl Context {
             let message = format!("can't read the UIs in {}: {error}", folder.display());
             Error::new("engine.bad_ui", message)
         })?;
-        let paths = own_uis(self.root.as_deref(), paths);
+        let paths = own_uis(self.project.root.as_deref(), paths);
         let mut uis = UiFolder::default();
         for path in &paths {
             uis.uis
@@ -199,7 +199,7 @@ impl Context {
             uis.keys.push(assets::name_of(Some(folder), path));
         }
         #[cfg(feature = "dev")]
-        if self.files.packaged().is_none() {
+        if self.project.files.packaged().is_none() {
             let folders = &mut self.dev.ui_folders;
             let at = match folders
                 .iter()
@@ -253,7 +253,7 @@ impl Context {
         let files = (paths.iter()).map(|path| (named_within(folder, path), path.clone()));
         let sounds = self.add_sound_files(files.collect())?;
         #[cfg(feature = "dev")]
-        if self.files.packaged().is_none()
+        if self.project.files.packaged().is_none()
             && !(self.dev.sound_folders.iter()).any(|watch| watch.folder == folder)
         {
             self.dev.sound_folders.push(Added::new(folder, &paths));
@@ -290,7 +290,7 @@ impl Context {
     /// The directory the layers' assets are named from ([`App::root`](crate::App::root)), or the
     /// package's asset root for a run reading one. `None` without either.
     pub fn asset_root(&self) -> Option<&Path> {
-        self.root.as_deref()
+        self.project.root.as_deref()
     }
 
     /// Adds each prefab file in `folder` and the folders inside it, and returns their prefabs in
@@ -322,7 +322,7 @@ impl Context {
             prefabs.push(self.add_prefab(&named_within(folder, path), path)?);
         }
         #[cfg(feature = "dev")]
-        if self.files.packaged().is_none()
+        if self.project.files.packaged().is_none()
             && !(self.dev.prefab_folders.iter()).any(|watch| watch.folder == folder)
         {
             self.dev.prefab_folders.push(Added::new(folder, &paths));
@@ -341,14 +341,14 @@ impl Context {
         let mut watches = std::mem::take(&mut self.dev.ui_folders);
         for watch in &mut watches {
             // What failed may be mended by a file it uses, or by the theme.
-            if std::mem::replace(&mut watch.revision, self.uis.revision()) != watch.revision {
+            if std::mem::replace(&mut watch.revision, self.ui.uis.revision()) != watch.revision {
                 watch.added.retry();
             }
             let found = watch.added.added(is_ui);
-            for path in own_uis(self.root.as_deref(), found) {
+            for path in own_uis(self.project.root.as_deref(), found) {
                 let name = named_within(&watch.added.folder, &path);
                 // By its path, as `ui.reloaded` names it, so `gg wait` lists both as one file's.
-                let file = assets::name_of(self.root.as_deref(), &path);
+                let file = assets::name_of(self.project.root.as_deref(), &path);
                 match self.add_ui(&name, &path) {
                     Ok(ui) => {
                         let key = assets::name_of(Some(&watch.added.folder), &path);
@@ -382,7 +382,7 @@ impl Context {
         for watch in &mut watches {
             for path in watch.added(is_sound) {
                 let name = named_within(&watch.folder, &path);
-                let file = assets::name_of(self.root.as_deref(), &path);
+                let file = assets::name_of(self.project.root.as_deref(), &path);
                 match self.add_sound(&name, &path) {
                     Ok(_) => info!(
                         code = gg_api::events::SOUND_ADDED,
@@ -403,12 +403,12 @@ impl Context {
             }
         }
         self.dev.sound_folders = watches;
-        let fixed = recorded || self.player.is_some() || self.follows;
+        let fixed = recorded || self.session.player.is_some() || self.session.follows;
         let mut watches = std::mem::take(&mut self.dev.prefab_folders);
         for watch in &mut watches {
             for path in watch.added(is_prefab) {
                 let name = named_within(&watch.folder, &path);
-                let file = assets::name_of(self.root.as_deref(), &path);
+                let file = assets::name_of(self.project.root.as_deref(), &path);
                 if fixed {
                     warn!(
                         code = "asset.prefab_not_added",
@@ -450,9 +450,9 @@ impl Context {
         folder: &Path,
         keep: impl Fn(&Path) -> bool,
     ) -> std::io::Result<Vec<PathBuf>> {
-        let mut files = match self.files.packaged() {
+        let mut files = match self.project.files.packaged() {
             Some(_) => {
-                let paths = self.files.paths().into_iter();
+                let paths = self.project.files.paths().into_iter();
                 paths
                     .filter(|path| path.starts_with(folder) && keep(path))
                     .collect()
@@ -643,7 +643,7 @@ mod tests {
         fs::write(folder.join("notes.txt"), "not a UI").expect("written");
         look(&mut cx);
         assert_eq!(
-            cx.uis.names(),
+            cx.ui.uis.names(),
             ["hud", "menus/pause"],
             "scripts set it before a draw"
         );
@@ -667,11 +667,11 @@ mod tests {
         fs::create_dir_all(scratch.0.join("more")).expect("a directory");
         fs::write(folder.join("a.ui"), "B\nuse \"more/b.ui\"").expect("written");
         look(&mut cx);
-        assert_eq!(cx.uis.names(), ["hud", "menus/pause"], "not there yet");
+        assert_eq!(cx.ui.uis.names(), ["hud", "menus/pause"], "not there yet");
         fs::write(scratch.0.join("more/b.ui"), "component B() { text \"B\" }").expect("written");
         cx.add_ui("more", "more/b.ui").expect("the UIs know it now");
         look(&mut cx);
-        assert_eq!(cx.uis.names(), ["hud", "menus/pause", "more", "a"]);
+        assert_eq!(cx.ui.uis.names(), ["hud", "menus/pause", "more", "a"]);
         uis.take_added(&cx);
         assert_eq!(
             keys(&uis),

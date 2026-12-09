@@ -201,7 +201,7 @@ impl Context {
     /// stick or a nudged desk doesn't switch it. It's the keyboard and mouse until a gamepad is
     /// used. A pad that disconnects stays the last used until another device is.
     pub fn input_device(&self) -> InputDevice {
-        self.devices.device()
+        self.player.devices.device()
     }
 }
 

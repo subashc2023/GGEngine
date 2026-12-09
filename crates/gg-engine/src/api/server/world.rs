@@ -171,7 +171,7 @@ pub(super) fn assets(
     skip: usize,
     take: usize,
 ) -> Result<String, Failure> {
-    let Some(root) = &cx.root else {
+    let Some(root) = &cx.project.root else {
         let message = "the game names no asset root, which App::root or App::project gives it";
         return Err(Failure::new("engine.no_root", message));
     };

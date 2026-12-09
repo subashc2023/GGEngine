@@ -131,12 +131,12 @@ impl Gamepads {
     /// the last has ended. Allocates nothing while the motors go on as they were; gilrs may, as
     /// it's told of a change.
     pub(crate) fn rumble(&mut self, cx: &mut Context) {
-        if cx.rumbles.is_idle() && !self.told.any() {
+        if cx.player.rumbles.is_idle() && !self.told.any() {
             return;
         }
         let _zone = gg_core::zone!();
         let now = Instant::now();
-        let pad = cx.devices.pad().filter(|&pad| self.feels(pad));
+        let pad = cx.player.devices.pad().filter(|&pad| self.feels(pad));
         let mix = cx.mix_rumbles(pad.is_some(), now);
         let Self {
             backends,
@@ -157,7 +157,7 @@ impl Gamepads {
     /// Ends every rumble of `cx`'s and stops the motors at once, where the next frame may be late
     /// or never come.
     pub(crate) fn still(&mut self, cx: &mut Context) {
-        cx.rumbles.stop();
+        cx.player.rumbles.stop();
         let Self {
             backends,
             numbers,

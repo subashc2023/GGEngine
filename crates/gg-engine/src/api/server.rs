@@ -156,7 +156,7 @@ fn hand(
         for given in given {
             handed.push(given.clone());
             if matches!(given, InputEvent::Cursor(_)) && cx.raw_input().cursor().is_none() {
-                cx.devices.comes_in();
+                cx.player.devices.comes_in();
             }
             if cx.dev.handed.hand(given, origin) {
                 continue;
@@ -1140,7 +1140,7 @@ impl Api {
                     against: against.map(|against| cx.resolve_path(against)),
                     seconds,
                     hz,
-                    files: cx.files.clone(),
+                    files: cx.project.files.clone(),
                     path,
                     size,
                     named,
@@ -1161,7 +1161,7 @@ impl Api {
                     path: cx.resolve_path(path),
                     tones,
                     bands,
-                    files: cx.files.clone(),
+                    files: cx.project.files.clone(),
                     reply,
                 };
                 // The thread runs until the API drops.
@@ -1178,7 +1178,7 @@ impl Api {
                     against: cx.resolve_path(against),
                     path: cx.resolve_path(path),
                     tries,
-                    files: cx.files.clone(),
+                    files: cx.project.files.clone(),
                     reply,
                 };
                 // The thread runs until the API drops.
@@ -1186,7 +1186,7 @@ impl Api {
             }
             Call::Cells => reply.result(&cx.cells_read(stepper.stopped(), stepper.ticks)),
             Call::Edits(author, last) => {
-                let logs = cx.authors.logs(world);
+                let logs = cx.scene.authors.logs(world);
                 let logs = logs.filter(|(name, _)| author.as_deref().is_none_or(|a| a == *name));
                 // `undo` steps the last of `done` first, and `redo` the last of `undone`.
                 let tail = |len: usize| len.saturating_sub(last.unwrap_or(len));
@@ -1587,7 +1587,7 @@ impl Api {
         stepper: &mut Stepper,
         scene: Scene,
     ) -> Result<()> {
-        if cx.start.is_none() {
+        if cx.project.start.is_none() {
             return Err(scene_files::no_project());
         }
         if cx.reads_package() {
@@ -1661,7 +1661,7 @@ impl Api {
                 .dev
                 .edited
                 .as_ref()
-                .map_or(cx.scenes.open.edited, |edited| edited.open.edited),
+                .map_or(cx.scene.scenes.open.edited, |edited| edited.open.edited),
             cells: (cx.world().cell_counts()).map(|(cells_in, kept)| CellCounts { cells_in, kept }),
             cursor_grabbed: cx.cursor_grabbed(),
             files_looked: files_looked(cx),
@@ -1733,6 +1733,7 @@ impl Drop for Api {
 /// It is the oldest look of the three kinds, among the kinds that have looked.
 fn files_looked(cx: &Context) -> Option<u64> {
     let looks = cx
+        .scene
         .scenes
         .dev
         .looked_at
@@ -1805,12 +1806,12 @@ fn taken(
     };
     Taken {
         world: cx.world().clone(),
-        scenes: cx.scenes.files.clone(),
-        cached: cx.scenes.cached.clone(),
-        open: cx.scenes.open.clone(),
-        scripts: cx.hosts.applied(),
-        mods: cx.mods.applied(),
-        took: cx.took_world,
+        scenes: cx.scene.scenes.files.clone(),
+        cached: cx.scene.scenes.cached.clone(),
+        open: cx.scene.scenes.open.clone(),
+        scripts: cx.script.hosts.applied(),
+        mods: cx.script.mods.applied(),
+        took: cx.session.took_world,
         run,
         queued,
         paused: stepper.paused(),

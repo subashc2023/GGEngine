@@ -57,7 +57,7 @@ impl Context {
         let mut failed = Vec::new();
         for asset in &names {
             let named = asset.as_deref();
-            if self.assets.has(&named) || tried.contains(&named) {
+            if self.project.assets.has(&named) || tried.contains(&named) {
                 continue;
             }
             tried.push(named);
@@ -106,16 +106,16 @@ impl Context {
             && !image.is_empty()
             && image.bytes().all(|b| b.is_ascii_digit())
         {
-            let loaded = match self.assets.live_model(model) {
+            let loaded = match self.project.assets.live_model(model) {
                 Some(_) => Ok(()),
                 None => self.load_model_named(model, stand_in).1,
             };
             // Look the image up by the model's own name, because another path to its file may name
             // the model.
             let found = loaded.and_then(|()| {
-                let loaded = self.assets.live_model(model).expect("loaded");
-                let named = format!("{}#{image}", self.assets.model_name(loaded));
-                match self.assets.live_texture(&named) {
+                let loaded = self.project.assets.live_model(model).expect("loaded");
+                let named = format!("{}#{image}", self.project.assets.model_name(loaded));
+                match self.project.assets.live_texture(&named) {
                     Some(texture) => {
                         self.alias(texture, &name.into());
                         Ok(())
@@ -162,13 +162,13 @@ impl Context {
             Err(error) => return (None, Err(error)),
         };
         let loaded = self.named_file(name, &path).and_then(|file| {
-            let resolved = self.files.file_of(&file);
+            let resolved = self.project.files.file_of(&file);
             let model = match self.loaded_model(&path, &file, resolved.as_deref()) {
                 Some(model) => model,
                 None => self.add_model(&path, &file)?,
             };
             for named in [&*path, name] {
-                if self.assets.live_model(named).is_none() {
+                if self.project.assets.live_model(named).is_none() {
                     self.add_assets(|assets| assets.alias_model(model, named.into()));
                 }
             }
@@ -188,13 +188,13 @@ impl Context {
             Err(error) => return (None, Err(error)),
         };
         let loaded = self.named_file(name, &path).and_then(|file| {
-            let resolved = self.files.file_of(&file);
+            let resolved = self.project.files.file_of(&file);
             let font = match self.loaded_font(&path, &file, resolved.as_deref()) {
                 Some(font) => font,
                 None => self.add_font(&path, &file)?,
             };
             for named in [&*path, name] {
-                if self.assets.font(named).is_none() {
+                if self.project.assets.font(named).is_none() {
                     self.add_assets(|assets| assets.alias_font(font, named.into()));
                 }
             }
@@ -214,13 +214,13 @@ impl Context {
             Err(error) => return (None, Err(error)),
         };
         let loaded = self.named_file(name, &path).and_then(|file| {
-            let resolved = self.files.file_of(&file);
+            let resolved = self.project.files.file_of(&file);
             let prefab = match self.loaded_prefab(&path, &file, resolved.as_deref()) {
                 Some(prefab) => prefab,
                 None => self.add_prefab(&path, &file)?,
             };
             for named in [&*path, name] {
-                if self.assets.prefab(named).is_none() {
+                if self.project.assets.prefab(named).is_none() {
                     self.add_assets(|assets| assets.alias_prefab(prefab, named.into()));
                 }
             }
@@ -248,7 +248,7 @@ impl Context {
     ///   does so only while this run's notes are the snapshot's up to that line. A texture or model
     ///   goes only if the one at its index loaded from the line's path and isn't removed already.
     pub(crate) fn load_restored(&mut self, lines: &[String]) {
-        let ours = self.assets.added();
+        let ours = self.project.assets.added();
         let common = (lines.iter().zip(ours))
             .take_while(|&(theirs, ours)| **theirs == **ours)
             .count();
@@ -259,13 +259,15 @@ impl Context {
                 Some(Again::Load(asset)) => self.load_named([asset], true),
                 Some(Again::Engine { mesh, index, name }) => {
                     let added = if mesh {
-                        self.meshes.add_engine(name)
+                        self.gpu.meshes.add_engine(name)
                     } else {
-                        self.shaders.add_engine(name)
+                        self.gpu.shaders.add_engine(name)
                     };
                     // Note it on its own and once, like `note_engine` noted it. Another one that
                     // this run's layers added as they loaded has its own line next.
-                    let noted = self.assets.added().iter().any(|note| **note == **line);
+                    let noted = (self.project.assets.added())
+                        .iter()
+                        .any(|note| **note == **line);
                     if added == Some(index) && !noted {
                         self.add_assets(|assets| assets.note(line.clone()));
                     } else {
@@ -284,26 +286,26 @@ impl Context {
                     "Not removed again, as the run's assets part from the snapshot's before it"
                 ),
                 Some(Again::RemoveTexture(index, path)) => {
-                    let texture = self.assets.live_texture_at(index, path);
+                    let texture = self.project.assets.live_texture_at(index, path);
                     let texture = texture.filter(|&texture| self.unremovable(texture).is_none());
                     if let Some(texture) = texture {
                         self.drop_texture(texture, true);
                     }
                 }
                 Some(Again::RemoveModel(index, path)) => {
-                    if let Some(model) = self.assets.live_model_at(index, path) {
+                    if let Some(model) = self.project.assets.live_model_at(index, path) {
                         self.remove_model(model);
                     }
                 }
                 Some(Again::RemoveMesh(index)) => {
-                    let known = index < self.meshes.count();
+                    let known = index < self.gpu.meshes.count();
                     if known && self.unremovable_mesh(index).is_none() {
                         self.drop_mesh(index);
                     }
                 }
                 None => {}
             }
-            let added = self.assets.added();
+            let added = self.project.assets.added();
             lined_up &= added.len() == at + 1 && *added[at] == **line;
         }
     }
@@ -315,7 +317,7 @@ impl Context {
     ///
     /// Fails, loading nothing, like [`World::load_scene`] except for those.
     pub(crate) fn load_scene_assets(&mut self, text: &str) -> Result<Vec<String>> {
-        self.load_scene_assets_as(text, self.follows, &[])
+        self.load_scene_assets_as(text, self.session.follows, &[])
     }
 
     /// Like [`load_scene_assets`](Self::load_scene_assets), standing in if `stand_in` is set, in
@@ -339,8 +341,11 @@ impl Context {
             let prefab = |asset: &Asset<String>| matches!(asset, Asset::Prefab(_));
             let more = names
                 .iter()
-                .any(|asset| prefab(asset) && self.assets.has(asset));
-            for asset in names.into_iter().filter(|asset| !self.assets.has(asset)) {
+                .any(|asset| prefab(asset) && self.project.assets.has(asset));
+            for asset in names
+                .into_iter()
+                .filter(|asset| !self.project.assets.has(asset))
+            {
                 let name = asset.name().to_owned();
                 if !missing.contains(&name) {
                     missing.push(name);
@@ -391,7 +396,7 @@ impl Context {
             if let Some((path, _)) = given.iter().find(|(_, given)| ***given == *name) {
                 return Ok(path.clone());
             }
-            if self.follows && !stand_in && !given.contains_key(name) {
+            if self.session.follows && !stand_in && !given.contains_key(name) {
                 let message = format!(
                     "`{name}` isn't a name or a path that the lockstep host has given a {kind}, \
                      and a joiner loads only those, so that both peers name it alike: name it \
@@ -403,7 +408,7 @@ impl Context {
         #[cfg(not(feature = "dev"))]
         let _ = stand_in;
         if assets::is_id(name) {
-            if let Some(package) = self.files.packaged() {
+            if let Some(package) = self.project.files.packaged() {
                 let id = u64::from_str_radix(name, 16).ok();
                 if let Some(path) = id.and_then(|id| package.path_of(id)) {
                     return Ok(path.into());
@@ -414,7 +419,7 @@ impl Context {
             #[cfg(feature = "dev")]
             {
                 let id = name.parse::<AssetId>().ok();
-                if let Some(path) = id.and_then(|id| self.assets.catalog().path(id)) {
+                if let Some(path) = id.and_then(|id| self.project.assets.catalog().path(id)) {
                     return Ok(path.into());
                 }
                 let mut message =
@@ -473,7 +478,7 @@ impl Context {
     /// Fails like [`named_file`](Self::named_file) and `add_texture`.
     fn load_path(&mut self, name: &str, path: &str) -> Result<()> {
         let file = self.named_file(name, path)?;
-        let resolved = self.files.file_of(&file);
+        let resolved = self.project.files.file_of(&file);
         let texture = match self.loaded_texture(path, &file, resolved.as_deref()) {
             Some((texture, _)) => texture,
             None => self.add_texture(path, &file)?,
@@ -500,7 +505,7 @@ impl Context {
         }
         #[cfg(not(feature = "dev"))]
         let _ = name;
-        let file = match &self.root {
+        let file = match &self.project.root {
             Some(root) => root.join(path),
             None => PathBuf::from(path),
         };
@@ -513,9 +518,9 @@ impl Context {
     /// The file is checked as resolved (through `..` or a link), or as written in a package run.
     /// A file that doesn't resolve, such as a missing file, doesn't fail.
     pub(super) fn within_root(&self, path: &str, file: &Path) -> Result<()> {
-        let within = self.root.as_deref().unwrap_or(Path::new("."));
+        let within = self.project.root.as_deref().unwrap_or(Path::new("."));
         let outside = if self.reads_package() {
-            self.files.within(file).is_none()
+            self.project.files.within(file).is_none()
         } else {
             matches!(
                 (assets::file_of(file), assets::file_of(within)),
@@ -548,7 +553,7 @@ impl Context {
                 _ => [0, 0, 0, 255],
             })
             .collect();
-        let texture = match self.textures.add(name, [8, 8], pixels, Mipmaps::None) {
+        let texture = match self.gpu.textures.add(name, [8, 8], pixels, Mipmaps::None) {
             Ok(texture) => texture,
             Err(error) => {
                 warn!(
@@ -561,6 +566,7 @@ impl Context {
         let (path, named, file): (Arc<str>, Arc<str>, _) = match path {
             Some(path) => {
                 let file = self
+                    .project
                     .root
                     .as_deref()
                     .map_or(PathBuf::from(path), |root| root.join(path));
@@ -600,7 +606,7 @@ impl Context {
     fn stand_in_model(&mut self, name: &str, path: Option<&str>, why: &Error) {
         let (path, named): (Arc<str>, Arc<str>) = match path {
             Some(path) => {
-                let root = self.root.as_deref();
+                let root = self.project.root.as_deref();
                 let file = root.map_or(PathBuf::from(path), |root| root.join(path));
                 (path.into(), self.texture_name(path, &file, None, None))
             }
@@ -610,7 +616,7 @@ impl Context {
             let model = assets.add_model(path.clone(), named, Nodes::default());
             assets.alias_model(model, name.into());
         });
-        self.loaded.made.push(Made::default());
+        self.project.loaded.made.push(Made::default());
         self.added("model", &format!("{path} {}", model_types()));
         warn!(
             code = "asset.stand_in",
@@ -628,7 +634,7 @@ impl Context {
     /// it once baked. Else the field of the asset whose ID `name` is replaces it, once an asset
     /// has that ID.
     fn stand_in_font(&mut self, name: &str, path: Option<&str>, why: &Error) {
-        let field = (self.textures).add(
+        let field = (self.gpu.textures).add(
             &format!("{name} field"),
             [1, 1],
             [0; 4].as_slice(),
@@ -644,10 +650,10 @@ impl Context {
                 return;
             }
         };
-        let font = self.fonts.push(field, None);
+        let font = self.gpu.fonts.push(field, None);
         let (path, named, file): (Arc<str>, Arc<str>, _) = match path {
             Some(path) => {
-                let root = self.root.as_deref();
+                let root = self.project.root.as_deref();
                 let file = root.map_or(PathBuf::from(path), |root| root.join(path));
                 let named = self.texture_name(path, &file, None, None);
                 (path.into(), named, Some(file))
@@ -686,7 +692,7 @@ impl Context {
     fn stand_in_prefab(&mut self, name: &str, path: Option<&str>, why: &Error) {
         let (path, named): (Arc<str>, Arc<str>) = match path {
             Some(path) => {
-                let root = self.root.as_deref();
+                let root = self.project.root.as_deref();
                 let file = root.map_or(PathBuf::from(path), |root| root.join(path));
                 (path.into(), self.texture_name(path, &file, None, None))
             }
@@ -746,8 +752,8 @@ impl Context {
     /// database's ([`asset_id`](Self::asset_id)). Else it's none, because a build without `dev`
     /// reads no ID file.
     fn id_of(&self, path: &Path, file: Option<&Path>) -> Option<u64> {
-        if let Some(package) = self.files.packaged() {
-            return package.id(&self.files.within(path)?);
+        if let Some(package) = self.project.files.packaged() {
+            return package.id(&self.project.files.within(path)?);
         }
         #[cfg(feature = "dev")]
         return self.asset_id(path, file).map(AssetId::get);
@@ -770,18 +776,19 @@ impl Context {
         path: &Path,
         file: Option<&Path>,
     ) -> Option<(Texture, [u32; 2])> {
-        if let Some(&found) = file.and_then(|file| self.loaded.textures.get(file)) {
+        if let Some(&found) = file.and_then(|file| self.project.loaded.textures.get(file)) {
             return Some(found);
         }
         let id = self.texture_name(named, path, file, None);
         let texture = self
+            .project
             .assets
             .live_texture(&id)
             .filter(|_| assets::is_id(&id))?;
-        let loaded = self.loaded.textures.values();
+        let loaded = self.project.loaded.textures.values();
         let found = loaded.copied().find(|&(loaded, _)| loaded == texture)?;
         if let Some(file) = file {
-            self.loaded.textures.insert(file.to_owned(), found);
+            self.project.loaded.textures.insert(file.to_owned(), found);
         }
         Some(found)
     }
@@ -793,17 +800,17 @@ impl Context {
         path: &Path,
         file: Option<&Path>,
     ) -> Option<Model> {
-        if let Some(&found) = file.and_then(|file| self.loaded.models.get(file)) {
+        if let Some(&found) = file.and_then(|file| self.project.loaded.models.get(file)) {
             return Some(found);
         }
         let id = self.texture_name(named, path, file, None);
-        let model = self.assets.live_model(&id).filter(|_| assets::is_id(&id))?;
+        let model = (self.project.assets.live_model(&id)).filter(|_| assets::is_id(&id))?;
         // Only one loaded from a file, which a stand-in wasn't.
-        if !self.loaded.models.values().any(|&loaded| loaded == model) {
+        if !(self.project.loaded.models.values()).any(|&loaded| loaded == model) {
             return None;
         }
         if let Some(file) = file {
-            self.loaded.models.insert(file.to_owned(), model);
+            self.project.loaded.models.insert(file.to_owned(), model);
         }
         Some(model)
     }
@@ -815,17 +822,17 @@ impl Context {
         path: &Path,
         file: Option<&Path>,
     ) -> Option<Font> {
-        if let Some(&found) = file.and_then(|file| self.loaded.fonts.get(file)) {
+        if let Some(&found) = file.and_then(|file| self.project.loaded.fonts.get(file)) {
             return Some(found);
         }
         let id = self.texture_name(named, path, file, None);
-        let font = self.assets.font(&id).filter(|_| assets::is_id(&id))?;
+        let font = (self.project.assets.font(&id)).filter(|_| assets::is_id(&id))?;
         // Only one loaded from a file, which a stand-in wasn't until its file came.
-        if !self.loaded.fonts.values().any(|&loaded| loaded == font) {
+        if !(self.project.loaded.fonts.values()).any(|&loaded| loaded == font) {
             return None;
         }
         if let Some(file) = file {
-            self.loaded.fonts.insert(file.to_owned(), font);
+            self.project.loaded.fonts.insert(file.to_owned(), font);
         }
         Some(font)
     }
@@ -837,17 +844,17 @@ impl Context {
         path: &Path,
         file: Option<&Path>,
     ) -> Option<Prefab> {
-        if let Some(&found) = file.and_then(|file| self.loaded.prefabs.get(file)) {
+        if let Some(&found) = file.and_then(|file| self.project.loaded.prefabs.get(file)) {
             return Some(found);
         }
         let id = self.texture_name(named, path, file, None);
-        let prefab = self.assets.prefab(&id).filter(|_| assets::is_id(&id))?;
+        let prefab = (self.project.assets.prefab(&id)).filter(|_| assets::is_id(&id))?;
         // Only one loaded from a file, which a stand-in wasn't.
-        if !self.loaded.prefabs.values().any(|&loaded| loaded == prefab) {
+        if !(self.project.loaded.prefabs.values()).any(|&loaded| loaded == prefab) {
             return None;
         }
         if let Some(file) = file {
-            self.loaded.prefabs.insert(file.to_owned(), prefab);
+            self.project.loaded.prefabs.insert(file.to_owned(), prefab);
         }
         Some(prefab)
     }
@@ -859,8 +866,8 @@ impl Context {
     /// resolves `path` to: through `..`, a link or (where names ignore it) case.
     #[cfg(feature = "dev")]
     pub(super) fn asset_id(&self, path: &Path, file: Option<&Path>) -> Option<AssetId> {
-        let root = self.root.as_deref()?;
-        let catalog = self.assets.catalog();
+        let root = self.project.root.as_deref()?;
+        let catalog = self.project.assets.catalog();
         let spelled = path.strip_prefix(root).ok();
         let spelled = spelled.and_then(|within| catalog.id(&assets::name_of(None, within)));
         spelled.or_else(|| {

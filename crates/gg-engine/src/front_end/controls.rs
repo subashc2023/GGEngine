@@ -76,7 +76,7 @@ impl Controls {
         if let InputDevice::Pad(kind) = cx.input_device() {
             self.pads = kind;
         }
-        let now = Some((cx.bindings.prompts(), self.pads));
+        let now = Some((cx.player.bindings.prompts(), self.pads));
         if self.read == now {
             return false;
         }

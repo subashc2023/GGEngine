@@ -413,7 +413,7 @@ mod tests {
     #[test]
     fn hooks_hear_crafts_and_arrivals_only_of_what_their_mod_reads() {
         let mut cx = Context::seeded(1);
-        cx.mods.game = "Modded".to_owned();
+        cx.script.mods.game = "Modded".to_owned();
         let world = cx.world_mut();
         world
             .register_all::<(Machine, Belt, crate::Asleep)>()
@@ -485,7 +485,7 @@ mod tests {
     #[test]
     fn scripts_reach_lines_sleep_jobs_and_needs() {
         let mut cx = Context::seeded(1);
-        cx.mods.game = "Modded".to_owned();
+        cx.script.mods.game = "Modded".to_owned();
         let world = cx.world_mut();
         let registered = world.register_all::<(Belt, crate::Asleep, Job, Needs, Worker)>();
         registered.expect("described");

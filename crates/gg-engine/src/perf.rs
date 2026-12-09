@@ -379,7 +379,7 @@ pub struct PerfPanel;
 impl Layer for PerfPanel {
     fn dev_ui(&mut self, cx: &mut Context, ui: &mut DevUi<'_>) {
         let game = cx.dev.game_perf.as_ref().map(|(perf, _)| perf);
-        let (own, app) = (&cx.perf, cx.own.app);
+        let (own, app) = (&cx.frame.perf, cx.session.own.app);
         ui.panel("Performance", |ui| {
             // A new panel floats smaller than its contents.
             egui::ScrollArea::vertical().show(ui, |ui| contents(own, app, game, ui));

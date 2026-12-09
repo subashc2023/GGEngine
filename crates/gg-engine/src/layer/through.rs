@@ -208,7 +208,7 @@ impl Through {
 
 /// `author`'s log of the world in `cx`'s place.
 fn log_of<'a>(cx: &'a Context, author: &str) -> Option<&'a Log> {
-    let mut logs = cx.authors.logs(cx.world());
+    let mut logs = cx.scene.authors.logs(cx.world());
     logs.find(|(name, _)| *name == author).map(|(_, log)| log)
 }
 

@@ -35,13 +35,13 @@ impl Context {
     /// Like the [render scale](Self::set_render_scale), it's the run's own: no hash, scene,
     /// snapshot or recording holds it.
     pub fn display_output(&self) -> DisplayOutput {
-        self.display.output
+        self.view.display.output
     }
 
     /// Shows the game's view and its UI by `output` from this frame on. Only the player's settings
     /// set it, because they would write over a game's.
     pub(crate) fn set_display_output(&mut self, output: DisplayOutput) {
-        self.display.output = output;
+        self.view.display.output = output;
     }
 
     /// Whether the window's display takes HDR now. False headless.
@@ -49,22 +49,22 @@ impl Context {
     /// It can change as the window moves to another monitor, or as the player changes the monitor's
     /// settings.
     pub fn hdr_supported(&self) -> bool {
-        self.display.hdr_supported
+        self.view.display.hdr_supported
     }
 
     pub(crate) fn set_hdr_supported(&mut self, supported: bool) {
-        self.display.hdr_supported = supported;
+        self.view.display.hdr_supported = supported;
     }
 
     /// Whether the window presents at the display's refresh rate whatever
     /// [`set_vsync`](Self::set_vsync) asks, because the display driver offers nothing else. False
     /// headless.
     pub fn vsync_forced(&self) -> bool {
-        self.display.vsync_forced
+        self.view.display.vsync_forced
     }
 
     pub(crate) fn set_vsync_forced(&mut self, forced: bool) {
-        self.display.vsync_forced = forced;
+        self.view.display.vsync_forced = forced;
     }
 
     /// Blurs the game's view under its UI from this frame on, 0 for none to 1, as a menu does
@@ -79,7 +79,7 @@ impl Context {
     ///
     /// Like [`display_output`](Self::display_output), it's the run's own.
     pub fn set_view_blur(&mut self, blur: f32) {
-        self.display.view_blur = if blur.is_nan() {
+        self.view.display.view_blur = if blur.is_nan() {
             0.0
         } else {
             blur.clamp(0.0, 1.0)
@@ -88,7 +88,7 @@ impl Context {
 
     /// How far the game's view is blurred: see [`set_view_blur`](Self::set_view_blur).
     pub fn view_blur(&self) -> f32 {
-        self.display.view_blur
+        self.view.display.view_blur
     }
 }
 
@@ -105,7 +105,7 @@ mod tests {
         let mut cx = Context::seeded(1);
         let shown = |cx: &Context| {
             let mut frame = Extracted::default();
-            cx.display.extract(&mut frame);
+            cx.view.display.extract(&mut frame);
             (frame.display, frame.view_blur)
         };
         assert_eq!(shown(&cx), (DisplayOutput::default(), 0.0));

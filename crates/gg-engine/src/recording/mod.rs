@@ -684,18 +684,18 @@ impl Replay {
             )));
         }
         let mut cx = Context::seeded(recording.seed);
-        cx.mods.game = app.name.to_owned();
-        cx.mods.recorded = Some(recording.mods.clone());
+        cx.script.mods.game = app.name.to_owned();
+        cx.script.mods.recorded = Some(recording.mods.clone());
         // Textures are named as in the run: by the recording's names, or by paths from the root.
         // No ID file is scanned (an unloadable one stands in). The replay starts in the run's
         // scene, read from the game's package if there is one.
-        cx.root.clone_from(&app.root);
-        cx.files = app.files.clone();
+        cx.project.root.clone_from(&app.root);
+        cx.project.files = app.files.clone();
         #[cfg(feature = "dev")]
         cx.name_as(recording.names.iter().cloned());
-        cx.follows = true;
-        cx.refused.clone_from(&recording.refused);
-        cx.start.clone_from(&app.start);
+        cx.session.follows = true;
+        cx.project.refused.clone_from(&recording.refused);
+        cx.project.start.clone_from(&app.start);
         if let Some((saves, number)) = &recording.saves {
             crate::luau::saves::put(cx.world_mut(), saves).map_err(|error| {
                 syntax(*number, format!("the scripts' saves don't read: {error:#}"))
@@ -745,7 +745,7 @@ impl Replay {
     fn check_cells(&self, tick: Tick) -> Result<()> {
         let ticked = &self.recording.ticks[tick.number as usize];
         let world = self.cx.world();
-        let came = &self.cx.cells.came;
+        let came = &self.cx.scene.cells.came;
         for &(cell, digest, line) in &ticked.cells {
             let here = came.iter().find(|&&(came, _)| came == cell);
             let here = here.map(|&(_, digest)| digest);
@@ -1213,7 +1213,7 @@ mod tests {
     #[cfg(feature = "dev")]
     impl Layer for Painter {
         fn load(&mut self, cx: &mut Context) -> Result<()> {
-            let root = cx.root.clone().expect("a root");
+            let root = cx.project.root.clone().expect("a root");
             let stone = cx.add_texture("stone", root.join("assets/stone.png"));
             self.stone = Some(stone.expect("a texture"));
             Ok(())
@@ -1487,7 +1487,7 @@ mod tests {
         let menu = |node: &str| ("menu".to_owned(), node.to_owned());
         let app = || App::new("PlayerInput").layer(Listener);
         let (text, ticks, ended) = recorded_with(app(), &[Tick::DT; 6], |_, cx, ticks| {
-            let inputs = cx.player_input();
+            let inputs = &mut cx.player.queued;
             match ticks {
                 1 => {
                     let (ui, node) = menu("play");
@@ -1577,7 +1577,7 @@ mod tests {
             value: Vec2::new(x, 0.0),
         };
         let (text, ticks, ended) = recorded_with(app(), &[Tick::DT; 8], |_, cx, ticks| {
-            let inputs = cx.player_input();
+            let inputs = &mut cx.player.queued;
             match ticks {
                 1 => inputs.extend([act("Walk", 1.0), act("Jump", 1.0), act("Jump", 0.0)]),
                 5 => inputs.push(act("Walk", 0.0)),
@@ -1740,10 +1740,12 @@ mod tests {
         let mut frame = 0;
         let (text, ticks, ended) = recorded_with(two_layers(), &frames, |stack, cx, _| {
             frame += 1;
-            let made = cx.authors.logs(cx.world()).next().and_then(|(_, log)| {
-                let edit = log.edits().next()?;
-                edit.first().and_then(|operation| operation.entity())
-            });
+            let made = (cx.scene.authors.logs(cx.world()))
+                .next()
+                .and_then(|(_, log)| {
+                    let edit = log.edits().next()?;
+                    edit.first().and_then(|operation| operation.entity())
+                });
             let edit = match (frame, made) {
                 (2, _) => Edit::Apply {
                     author: author(),
@@ -2038,8 +2040,8 @@ mod tests {
             return Mover\n";
         fs::write(folder.join("mover.luau"), script).expect("written");
         let mut cx = Context::new(None);
-        cx.mods.game = "Modded".to_owned();
-        cx.mods.dir = Some(dir.0.clone());
+        cx.script.mods.game = "Modded".to_owned();
+        cx.script.mods.dir = Some(dir.0.clone());
         cx
     }
 
@@ -2078,7 +2080,7 @@ mod tests {
         let frames = [Tick::DT; 8];
         let (text, ticks, ended) = recorded_in(app(), moved(&dir), &frames, |_, cx, ticks| {
             if ticks >= 4 {
-                cx.mods.limit_deadline(Some(Duration::ZERO));
+                cx.script.mods.limit_deadline(Some(Duration::ZERO));
             }
         });
         let at = (text.lines()).position(|line| line.starts_with("deadline "));
@@ -2103,7 +2105,7 @@ mod tests {
         assert!(message.starts_with(&says), "{message}");
 
         let replay = Replay::new(app(), &text).unwrap_or_else(|error| panic!("{error}"));
-        assert!(replay.cx.mods.untimed());
+        assert!(replay.cx.script.mods.untimed());
         drop(replay);
 
         let (text, ticks, ended) = recorded_in(app(), moved(&dir), &frames, |_, _, _| {});

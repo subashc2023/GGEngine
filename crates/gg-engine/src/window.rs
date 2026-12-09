@@ -440,7 +440,7 @@ impl Handler<'_> {
         };
         #[cfg(not(feature = "dev"))]
         let kept = (true, None);
-        self.cx.front.opens = self.opens;
+        self.cx.ui.front.opens = self.opens;
         let kept = if self.opens == Opens::Asleep {
             kept
         } else {
@@ -472,7 +472,7 @@ impl Handler<'_> {
     /// Not if the window never showed, because the run failed as it started, nor while it's still
     /// to fill its monitor or the player is asked whether to keep its mode.
     fn keep_placement(&mut self) {
-        let keeps = self.shown && self.filling.is_none() && !self.cx.front.tries_window;
+        let keeps = self.shown && self.filling.is_none() && !self.cx.ui.front.tries_window;
         let (Some(store), Some(window), true) = (&self.placements, &self.window, keeps) else {
             return;
         };
@@ -542,7 +542,7 @@ impl Handler<'_> {
                 )?;
                 app.stack.restarted(&self.cx);
                 // So the next frame's time leaves the restart out.
-                self.cx.paused = true;
+                self.cx.frame.paused = true;
                 Ok(restored
                     .stages
                     .restored(started.elapsed().as_millis() as u64))
@@ -560,13 +560,13 @@ impl Handler<'_> {
         let serves = self.api.is_some();
         let max = frame_rate::cap(self.cx.max_fps(), serves, self.focused, self.covered);
         let waited = self.limiter.wait(max);
-        self.cx.perf.limited(waited);
+        self.cx.frame.perf.limited(waited);
         let _zone = gg_core::zone!();
         // Before the frame's ticks, which apply what the pads did.
         let Self {
             gamepads, app, cx, ..
         } = self;
-        cx.devices.know(gamepads.kinds());
+        cx.player.devices.know(gamepads.kinds());
         gamepads.poll(|event| {
             let _ = dispatch(&mut app.stack, cx, &event);
         });
@@ -602,7 +602,7 @@ impl Handler<'_> {
                 self.filling = None;
             }
         }
-        self.cx.front.fills = self.filling.as_ref().is_some_and(Filling::tries);
+        self.cx.ui.front.fills = self.filling.as_ref().is_some_and(Filling::tries);
         if (self.moved).is_some_and(|moved| moved.elapsed() >= placement::RESTS) {
             self.keep_placement();
         }
@@ -681,7 +681,7 @@ impl Handler<'_> {
             (FrameUi::default(), Duration::ZERO)
         };
         self.gamepads.rumble(&mut self.cx);
-        if let Some(copied) = self.cx.copied.take() {
+        if let Some(copied) = self.cx.output.copied.take() {
             self.clipboard.copy(copied);
         }
         // egui shows its widgets' hover cursor unless told it's hidden.
@@ -876,7 +876,7 @@ impl Handler<'_> {
         } else {
             let _ = window.set_cursor_grab(winit::window::CursorGrabMode::None);
         }
-        window.set_cursor_visible(!grab && !self.cx.pointers.hidden());
+        window.set_cursor_visible(!grab && !self.cx.player.pointers.hidden());
         debug!(grabbed = grab, "Cursor grab");
     }
 
@@ -885,7 +885,7 @@ impl Handler<'_> {
     /// An open file dialog pauses the frames. This is called at frame start and run end, not frame
     /// end. So it covers a dialog shown for an event between frames, such as the OS's close button.
     fn take_pause(&mut self) {
-        if mem::take(&mut self.cx.paused) {
+        if mem::take(&mut self.cx.frame.paused) {
             self.clock.resume();
         }
     }
@@ -1205,7 +1205,7 @@ impl ApplicationHandler for Handler<'_> {
         if let WindowEvent::ModifiersChanged(modifiers) = &event {
             self.modifiers.set(event::modifier_bits(modifiers));
         }
-        self.cx.pointers.window_event(&event);
+        self.cx.player.pointers.window_event(&event);
         // A player changes a display's settings in the system's, then comes back to the window.
         self.display_moved |= matches!(
             event,
@@ -1401,7 +1401,7 @@ impl ApplicationHandler for Handler<'_> {
         // The last frame ends here. The frame handed over last renders, and counts, before the
         // run's end is timed.
         self.take_pause();
-        (self.cx.perf).finish(self.clock.since_last(Instant::now()));
+        (self.cx.frame.perf).finish(self.clock.since_last(Instant::now()));
         let stopped = self.render.take().and_then(|render| {
             match panic::catch_unwind(AssertUnwindSafe(|| render.stop())) {
                 Ok(stopped) => Some(stopped),
@@ -1433,7 +1433,7 @@ impl ApplicationHandler for Handler<'_> {
             if let Some(path) = &self.pipelines {
                 pipeline_cache::save(path, &renderer);
             }
-            let perf = mem::take(&mut self.cx.perf);
+            let perf = mem::take(&mut self.cx.frame.perf);
             self.ran = Some(Ran::finish(
                 Some(renderer),
                 self.frames,
@@ -1449,7 +1449,7 @@ impl ApplicationHandler for Handler<'_> {
         if self.error.is_none()
             && self.panic.is_none()
             && !self.app.stack.failed()
-            && let Some(record) = &self.cx.mods.record
+            && let Some(record) = &self.cx.script.mods.record
         {
             record.ended();
         }

@@ -166,8 +166,8 @@ impl Bench {
         }
         let app = App::new("Game").root(root).front_end(front_end);
         let mut cx = Context::of_run(None, &app, false);
-        cx.start = Some(root.join("scenes/home.ron"));
-        cx.front.opens = opens;
+        cx.project.start = Some(root.join("scenes/home.ron"));
+        cx.ui.front.opens = opens;
         cx.keep_state_in(root.clone());
         cx.read_progress();
         let (heard, does) = (Rc::default(), Rc::default());
@@ -307,7 +307,7 @@ impl Bench {
     }
 
     pub(super) fn shell(&self) -> &Shell {
-        self.cx.front.shell.as_ref().expect("the front end is open")
+        (self.cx.ui.front.shell.as_ref()).expect("the front end is open")
     }
 
     pub(super) fn stage(&self) -> Stage {

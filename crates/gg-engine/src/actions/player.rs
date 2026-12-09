@@ -456,7 +456,7 @@ impl Context {
     /// player's own bindings over the game's. A layer that binds actions as the run goes has them
     /// here from the frame after its next event. [`Source::label`] gives what to write for each.
     pub fn bound_actions(&self) -> &[BoundAction] {
-        &self.bindings.bound
+        &self.player.bindings.bound
     }
 
     /// Binds slot `slot` of action `name` to `source` for this player, and keeps it for later runs.
@@ -483,9 +483,9 @@ impl Context {
     ///   - `source` is Escape, the key below it, a pad's Start, or a stick's way;
     ///   - `source` is a gamepad's and the slot isn't, or the reverse.
     pub fn rebind(&mut self, name: &str, slot: usize, source: Source) -> Result<Vec<Taken>> {
-        let before = self.bindings.revision;
-        let taken = self.bindings.rebind(name, slot, source)?;
-        if self.bindings.revision != before {
+        let before = self.player.bindings.revision;
+        let taken = self.player.bindings.rebind(name, slot, source)?;
+        if self.player.bindings.revision != before {
             self.keep_bindings();
         }
         Ok(taken)
@@ -494,7 +494,7 @@ impl Context {
     /// Binds slot `slot` of action `name` to what the game bound there, like
     /// [`rebind`](Self::rebind): a slot that has it now loses it.
     pub(crate) fn reset_binding(&mut self, name: &str, slot: usize) -> Result<Vec<Taken>> {
-        let action = self.bindings.bound.iter().find(|bound| bound.name == name);
+        let action = (self.player.bindings.bound.iter()).find(|bound| bound.name == name);
         let Some(bound) = action.and_then(|action| action.slots.get(slot)) else {
             let message = format!("no layer binds a slot {slot} of `{name}`");
             return Err(Error::new("action.no_slot", message));
@@ -504,16 +504,16 @@ impl Context {
 
     /// Goes back to the game's own bindings, and keeps none of the player's.
     pub fn reset_bindings(&mut self) {
-        if self.bindings.own.is_empty() {
+        if self.player.bindings.own.is_empty() {
             return;
         }
-        self.bindings.own.clear();
-        self.bindings.changed();
+        self.player.bindings.own.clear();
+        self.player.bindings.changed();
         self.keep_bindings();
     }
 
     fn keep_bindings(&self) {
-        self.keep_text(KEPT, self.bindings.text());
+        self.keep_text(KEPT, self.player.bindings.text());
     }
 
     /// Takes the bindings the player kept in earlier runs, as a run starts.
@@ -528,7 +528,7 @@ impl Context {
             }
         });
         if let Some(kept) = kept {
-            self.bindings.take(kept);
+            self.player.bindings.take(kept);
         }
     }
 }
@@ -769,7 +769,7 @@ mod tests {
         assert_eq!(cx.rebind("Jump", 0, SPACE).expect("bound"), []);
         assert_eq!(cx.rebind("Choose", 0, SPACE).expect("bound"), []);
         assert_eq!(tap(&mut stack, &mut cx, &changes, SPACE), both);
-        assert!(cx.bindings.own.is_empty(), "the game's own again");
+        assert!(cx.player.bindings.own.is_empty(), "the game's own again");
     }
 
     #[test]
@@ -824,11 +824,11 @@ mod tests {
         cx.rebind("Dash", 0, J).expect("bound");
         cx.rebind("Jump", 0, SHIFT).expect("bound");
         changes.borrow_mut().clear();
-        cx.player_input().clear();
+        cx.player.queued.clear();
         // Any event brings the new bindings, a key's repeat among them.
         let _ = stack.event(&mut cx, &Event::key(Key::ShiftLeft, true, true));
         assert_eq!(*changes.borrow(), [Change::Released(Act::Dash)]);
-        assert_eq!(cx.player_input().len(), 1, "a tick hears it");
+        assert_eq!(cx.player.queued.len(), 1, "a tick hears it");
         let _ = stack.event(&mut cx, &event(SHIFT, false));
         assert_eq!(changes.borrow().len(), 1, "its release does nothing more");
         assert_eq!(tap(&mut stack, &mut cx, &changes, SHIFT), [Act::Jump]);
@@ -885,9 +885,9 @@ mod tests {
         let mut changes = Vec::new();
         late.event_shared(&mut cx, &event(SPACE, true), |change| changes.push(change));
         late.bind(Act::Dash, Binding::Button(SHIFT)).expect("bound");
-        cx.bindings.list(vec![("Game", late.controls())]);
+        cx.player.bindings.list(vec![("Game", late.controls())]);
         late.event_shared(&mut cx, &event(J, true), |change| changes.push(change));
-        assert!(cx.bindings.stale());
+        assert!(cx.player.bindings.stale());
         assert!(changes.contains(&Change::Pressed(Act::Dash)), "{changes:?}");
         assert_eq!(slot(&cx, "Dash", 0), Some(J));
     }
@@ -900,7 +900,7 @@ mod tests {
         let mut cx = Context::seeded(1);
         cx.keep_state_in(scratch.0.clone());
         let (mut plain, mut made) = (actions(), actions());
-        cx.bindings.list(vec![("Game", plain.controls())]);
+        cx.player.bindings.list(vec![("Game", plain.controls())]);
         let mut fed = |cx: &mut Context, source, pressed| {
             let mut changes = Vec::new();
             plain.event(cx, &event(source, pressed), |change| changes.push(change));
@@ -914,7 +914,7 @@ mod tests {
         assert_eq!(fed(&mut cx, J, false), [released]);
         let shift = [fed(&mut cx, SHIFT, false), fed(&mut cx, SHIFT, true)];
         assert!(shift.iter().all(Vec::is_empty), "Shift no longer dashes");
-        assert!(cx.player_input().is_empty(), "nothing shared");
+        assert!(cx.player.queued.is_empty(), "nothing shared");
 
         let mut changes = Vec::new();
         made.event_as_made(&event(J, true), |change| changes.push(change));

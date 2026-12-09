@@ -90,7 +90,7 @@ pub(crate) fn run_headless(
     let mut render = RenderThread::start(renderer)?;
     // An embedded run is the game a tool shows, as the editor plays it, sounds included.
     let mut cx = Context::of_run(None, app, embedded);
-    cx.front.opens = opens;
+    cx.ui.front.opens = opens;
     cx.set_render_scale(args.render_scale);
     api::debug(&api, &mut cx);
     crate::debug_overlays::start(&mut cx, args.overlays.as_deref());
@@ -126,7 +126,7 @@ pub(crate) fn run_headless(
         while args.frames.is_none_or(|limit| handed < limit) {
             // A client's cap, as a window's frame rate limit; the frame before's wait to be due.
             if embedded {
-                cx.perf.limited(limiter.wait(api::max_fps(&cx)));
+                cx.frame.perf.limited(limiter.wait(api::max_fps(&cx)));
             }
             // A frame its client takes waits for that instead, paused, stopped or playing
             // (`api::pace`).
@@ -164,7 +164,7 @@ pub(crate) fn run_headless(
                         Renderer::headless(load_vulkan(app, args), &settings, width, height)
                     })?;
                     cx = Context::of_run(None, app, embedded);
-                    cx.front.opens = app.opens(args, true);
+                    cx.ui.front.opens = app.opens(args, true);
                     cx.set_render_scale(args.render_scale);
                     api::debug(&api, &mut cx);
                     crate::debug_overlays::start(&mut cx, args.overlays.as_deref());
@@ -182,7 +182,7 @@ pub(crate) fn run_headless(
                     )?;
                     app.stack.restarted(&cx);
                     // So the next frame's time leaves the restart out.
-                    cx.paused = true;
+                    cx.frame.paused = true;
                     Ok(restored.stages.restored(millis(started)))
                 });
                 match restored {
@@ -220,7 +220,7 @@ pub(crate) fn run_headless(
                 ..Default::default()
             });
             // So no frame's time counts a script's stop.
-            if mem::take(&mut cx.paused) {
+            if mem::take(&mut cx.frame.paused) {
                 clock.resume();
             }
             // The clock starts every frame, even with a step set: egui and the run's end read it.
@@ -232,7 +232,7 @@ pub(crate) fn run_headless(
             #[cfg(not(feature = "dev"))]
             let ui = None;
             let pass = run_frame(&mut app.stack, &mut cx, dt, &mut stepper, ui);
-            if cx.copied.take().is_some() {
+            if cx.output.copied.take().is_some() {
                 warn!(
                     code = "ui.clipboard",
                     "A layer copied text, but a headless or embedded run has no clipboard"
@@ -277,7 +277,7 @@ pub(crate) fn run_headless(
             handed += 1;
             match handing {
                 // A wait for the frame to be due, as under the frame rate limit.
-                Some(frame) => cx.perf.limited(api::pace(&api, frame)),
+                Some(frame) => cx.frame.perf.limited(api::pace(&api, frame)),
                 None if real_time => {
                     let tick = frame_started + crate::Tick::DT;
                     std::thread::sleep(tick.saturating_duration_since(Instant::now()));
@@ -293,7 +293,7 @@ pub(crate) fn run_headless(
         Ok(())
     });
     // The last frame ends here. The frame handed over last renders before the run's end is timed.
-    cx.perf.finish(clock.since_last(Instant::now()));
+    cx.frame.perf.finish(clock.since_last(Instant::now()));
     let (renderer, last) = render.stop();
     let rendered = rendered.and_then(|()| {
         if let Some(last) = last {
@@ -311,7 +311,7 @@ pub(crate) fn run_headless(
     }
     rendered?;
     app.stack.recorded()?;
-    let perf = mem::take(&mut cx.perf);
+    let perf = mem::take(&mut cx.frame.perf);
     Ok(Ran::finish(
         Some(renderer),
         frames,
@@ -377,7 +377,7 @@ pub(crate) fn run_server(app: &mut App, args: &Args, snapshot: Option<Snapshot>)
         let dt = clock.start_frame();
         let start = Instant::now();
         gg_core::profile::frame_mark();
-        cx.perf.start_frame(dt);
+        cx.frame.perf.start_frame(dt);
         if let Some(ticks) = app.stack.net_turn(&mut cx, stepper.ticks) {
             stepper.jump_to(ticks);
         }
@@ -387,20 +387,20 @@ pub(crate) fn run_server(app: &mut App, args: &Args, snapshot: Option<Snapshot>)
         stepper.step(dt.mul_f64(scale), tick, || start.elapsed().mul_f64(scale));
         // The level a tick asked for, which every client follows.
         front_end::go_at_once(&mut cx);
-        if let Some(scene) = cx.front.open.take() {
+        if let Some(scene) = cx.ui.front.open.take() {
             let _ = app.stack.event(&mut cx, &Event::OpenScene(&scene));
         }
         let ticked = start.elapsed();
-        cx.perf.ran(ticked, Duration::ZERO, Duration::ZERO);
+        cx.frame.perf.ran(ticked, Duration::ZERO, Duration::ZERO);
         frames += 1;
         app.stack.net_wait(start + crate::Tick::DT);
     }
-    cx.perf.finish(clock.since_last(Instant::now()));
+    cx.frame.perf.finish(clock.since_last(Instant::now()));
     let stopping = Instant::now();
     let _zone = gg_core::zone!("shutdown");
     let world_bytes = cx.world().memory().total();
     app.stack.detach(&mut cx);
-    let perf = mem::take(&mut cx.perf);
+    let perf = mem::take(&mut cx.frame.perf);
     Ok(Ran::finish(
         None,
         frames,
@@ -471,7 +471,7 @@ pub(crate) fn start(
             // A project's game plays a copy of the world as it attached, so a scene save writes
             // what edits and scene files made of it, not what its ticks did.
             #[cfg(feature = "dev")]
-            if serves && !stopped && cx.start.is_some() && stack.refuses_stop().is_none() {
+            if serves && !stopped && cx.project.start.is_some() && stack.refuses_stop().is_none() {
                 stack.play(cx, stepper.ticks);
                 cx.dev.edited.as_mut().expect("a copy plays").attached = true;
             }
@@ -544,13 +544,13 @@ pub(crate) fn run_frame(
     ui: Option<EguiPass<'_>>,
 ) -> Option<Passed> {
     gg_core::profile::frame_mark();
-    cx.perf.start_frame(dt);
+    cx.frame.perf.start_frame(dt);
     let _zone = gg_core::zone!();
     let start = Instant::now();
     cx.dev.start_frame();
     stack.take_asked(cx);
     // Before the ticks, so the layer's command is this frame's.
-    if let Some(scene) = cx.front.open.take() {
+    if let Some(scene) = cx.ui.front.open.take() {
         let _ = stack.event(cx, &Event::OpenScene(&scene));
     }
     for event in front_end::given_back(cx) {
@@ -561,7 +561,7 @@ pub(crate) fn run_frame(
     if let Some(ticks) = stack.net_turn(cx, stepper.ticks) {
         stepper.jump_to(ticks);
     }
-    cx.session = stack.session_status();
+    cx.session.status = stack.session_status();
     #[cfg(feature = "dev")]
     {
         cx.dev.net = stack.net_stats();
@@ -599,8 +599,8 @@ pub(crate) fn run_frame(
         cx.stream_stopped();
     }
     // A script that stopped in a tick paused the frames while it waited.
-    if cx.hosts.took_stop() {
-        cx.paused = true;
+    if cx.script.hosts.took_stop() {
+        cx.frame.paused = true;
     }
     let ticked = Instant::now();
     cx.follow_viewport();
@@ -615,8 +615,7 @@ pub(crate) fn run_frame(
         cx.dev.handed.no_pass();
     }
     let pass = ui.map(|ui| run_dev_ui(stack, cx, ui));
-    cx.perf
-        .ran(ticked - start, updated - ticked, updated.elapsed());
+    (cx.frame.perf).ran(ticked - start, updated - ticked, updated.elapsed());
     pass
 }
 
@@ -702,10 +701,9 @@ pub(crate) fn take_back<R: Render>(
 ) -> Result<Option<bool>> {
     let start = Instant::now();
     let rendered = render.take();
-    cx.perf
-        .rendered(tessellated, start.elapsed(), rendered.as_ref());
+    (cx.frame.perf).rendered(tessellated, start.elapsed(), rendered.as_ref());
     let answers = if rendered.is_some() {
-        cx.streamed = render.frame().streaming;
+        cx.gpu.streamed = render.frame().streaming;
         if let Some(started) = cx.take_loaded() {
             loaded(started, render.renderer().memory_budget());
         }
@@ -1471,7 +1469,7 @@ pub(crate) mod tests {
         let mut stack = Stack::default();
         stack.push_layer(counts);
         let (mut cx, mut stepper) = (Context::seeded(1), Stepper::default());
-        cx.front.open = Some("scenes/a.ron".to_owned());
+        cx.ui.front.open = Some("scenes/a.ron".to_owned());
         for _ in 0..3 {
             assert!(run_frame(&mut stack, &mut cx, Tick::DT, &mut stepper, None).is_none());
         }
@@ -1894,7 +1892,7 @@ pub(crate) mod tests {
                 stack.lockstep(net);
             }
             let mut cx = Context::new(None);
-            cx.root = Some(scratch.0.clone());
+            cx.project.root = Some(scratch.0.clone());
             let stepper = &mut Stepper::default();
             start(&mut stack, &mut cx, stepper, None, false, false, serves).expect("started");
             let writes = serves && !joins;

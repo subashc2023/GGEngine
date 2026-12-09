@@ -215,7 +215,7 @@ impl Saved for Acting {
 impl Context {
     /// Queues `input` for the next tick.
     pub(crate) fn queue_input(&mut self, input: PlayerInput) {
-        self.player_input.push(input);
+        self.player.queued.push(input);
     }
 
     /// Runs `layer`'s tick on the world with the input queued since the last, as a run's tick
@@ -229,9 +229,9 @@ impl Context {
     /// the UIs (`gg.ui`'s setters). Only this layer ticks: no scene change, cell or sound the tick
     /// asked for happens.
     pub fn tick_layer(&mut self, layer: &mut dyn Layer, tick: Tick) {
-        let mut input = std::mem::take(&mut self.player_input);
+        let mut input = std::mem::take(&mut self.player.queued);
         self.world_mut().take_player_input(&mut input);
-        self.player_input = input;
+        self.player.queued = input;
         layer.tick(self.world_mut(), tick);
         self.world_mut().apply_deferred();
         self.world_mut().clear_player_input();
@@ -255,7 +255,7 @@ impl Context {
             value: Vec2::ZERO,
         });
         let let_go: Vec<PlayerInput> = let_go.collect();
-        self.player_input.extend(let_go);
+        self.player.queued.extend(let_go);
     }
 }
 
@@ -765,7 +765,7 @@ pub(crate) mod tests {
             ..held
         };
         assert_eq!(jumper.read, [held, still]);
-        assert!(cx.player_input().is_empty(), "taken");
+        assert!(cx.player.queued.is_empty(), "taken");
     }
 
     /// Letting go queues the run's player's held actions at rest, and leaves other players' and
@@ -774,7 +774,7 @@ pub(crate) mod tests {
     fn letting_go_queues_the_run_s_player_s_held_actions_at_rest() {
         let mut cx = Context::seeded(0);
         cx.let_go_of_actions();
-        assert!(cx.player_input().is_empty(), "no actions yet");
+        assert!(cx.player.queued.is_empty(), "no actions yet");
         cx.world_mut().take_player_input(&mut vec![
             action(0, "Jump", Vec2::X),
             action(1, "Jump", Vec2::X),
@@ -784,7 +784,7 @@ pub(crate) mod tests {
         cx.world_mut().clear_player_input();
         cx.let_go_of_actions();
         let at_rest = |name: &str| action(0, name, Vec2::ZERO);
-        assert_eq!(*cx.player_input(), [at_rest("Jump"), at_rest("Fire")]);
+        assert_eq!(cx.player.queued, [at_rest("Jump"), at_rest("Fire")]);
     }
 
     /// The players' actions save and load through one line, with no tick's presses.

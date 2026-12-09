@@ -201,7 +201,7 @@ impl Screens {
     /// Reads them. It asks the system, so it's for when a screen opens or a setting changes.
     pub(super) fn read(cx: &Context) -> Self {
         #[cfg(test)]
-        if let Some(window) = &cx.front.window {
+        if let Some(window) = &cx.ui.front.window {
             return window.clone();
         }
         let Some(window) = cx.window() else {
@@ -268,7 +268,7 @@ impl WindowAsk {
     /// Asks it. The window follows in its own time, and may not.
     pub(super) fn ask(self, cx: &mut Context) {
         #[cfg(test)]
-        if let Some(window) = &mut cx.front.window {
+        if let Some(window) = &mut cx.ui.front.window {
             *window = window.with(self);
             return;
         }

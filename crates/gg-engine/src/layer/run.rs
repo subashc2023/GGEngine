@@ -4,12 +4,14 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
-use gg_core::math::DVec3;
 use gg_core::{Error, Result};
-use gg_renderer::{Circle, Draws, Materials, Meshes, Scene, Shaders, Sprite, Streaming, Textures};
+use gg_renderer::{Circle, Sprite};
 use tracing::{error, warn};
 
-use super::{Asked, Context, Dev, Layer, OwnSessions, Window};
+use super::{
+    Asked, Context, Dev, DrawingPart, FramePart, GpuPart, Layer, OutputPart, PlayerPart,
+    ProjectPart, RunPart, ScenePart, ScriptPart, SessionPart, UiPart, ViewPart, Window,
+};
 #[cfg(any(test, doc))]
 use crate::Event;
 use crate::args::{Endpoint, Listen, Net};
@@ -17,31 +19,21 @@ use crate::args::{Endpoint, Listen, Net};
 use crate::assets;
 use crate::assets::{Assets, Loaded};
 use crate::audio::Audio;
-use crate::camera::{self, Camera};
-use crate::canvas;
-use crate::cells::{CellRun, CellState, Preparing};
-use crate::draw::Scratch;
-use crate::edits::Authors;
+use crate::camera::Camera;
+use crate::cells::{CellState, Preparing};
 use crate::environment::Environment;
-use crate::font::{self, Fonts};
+use crate::font;
 use crate::front_end::Opens;
-use crate::game_ui;
-use crate::interpolation::Past;
-use crate::light::{self, Light};
+use crate::light::Light;
 use crate::loader::Loader;
 use crate::navigation::{NavAgent, NavMeshVolume, NavMeshVolume2D};
 use crate::net::{Code, Given, Key, Session, SessionStatus};
-use crate::opaque::OpaqueMeshes;
 use crate::package::Files;
-use crate::perf::Perf;
 use crate::physics::{
     BoxCollider3D, CapsuleCollider3D, CharacterController2D, CharacterController3D,
     CircleCollider2D, Joint2D, Joint3D, MeshCollider3D, Physics2D, Physics3D, RigidBody3D,
     SphereCollider3D,
 };
-use crate::placed::Placements;
-use crate::scene_files::SceneFiles;
-use crate::skins::Skins;
 use crate::state::{Kept, Store};
 use crate::{
     AnimationPlayer, AnimationStates, App, BoxCollider2D, Flipbook, Input, MeshDraw, ModelNode,
@@ -63,25 +55,25 @@ impl Context {
         // The player's data: saves and mods, keyed by the app's identifier.
         let state = window.as_ref().and_then(|_| app.user_dir(dirs::Kind::Data));
         let mut cx = Self::with_world(window, world);
-        cx.loader = Loader::threaded();
-        cx.cells.preparing = Preparing::threaded();
-        cx.mods.game = app.name.to_owned();
-        cx.mods.dir = (app.mods.clone()).or_else(|| Some(state.as_ref()?.join("mods")));
-        cx.mods.record.clone_from(&app.mods_in_play);
-        cx.state = state.map(Store::new);
+        cx.gpu.loader = Loader::threaded();
+        cx.scene.cells.preparing = Preparing::threaded();
+        cx.script.mods.game = app.name.to_owned();
+        cx.script.mods.dir = (app.mods.clone()).or_else(|| Some(state.as_ref()?.join("mods")));
+        cx.script.mods.record.clone_from(&app.mods_in_play);
+        cx.run.state = state.map(Store::new);
         cx.read_script_saves();
         cx.read_bindings();
-        cx.pointers.give(app.pointer);
-        cx.front.game.clone_from(&app.front_end);
+        cx.player.pointers.give(app.pointer);
+        cx.ui.front.game.clone_from(&app.front_end);
         if aloud {
-            cx.audio = Audio::aloud();
+            cx.output.audio = Audio::aloud();
         }
-        cx.root.clone_from(&app.root);
-        cx.files = app.files.clone();
-        cx.start.clone_from(&app.start);
-        cx.theme.clone_from(&app.theme);
-        cx.load_started = app.started;
-        cx.own = app.own_sessions.clone();
+        cx.project.root.clone_from(&app.root);
+        cx.project.files = app.files.clone();
+        cx.project.start.clone_from(&app.start);
+        cx.project.theme.clone_from(&app.theme);
+        cx.run.load_started = app.started;
+        cx.session.own = app.own_sessions.clone();
         #[cfg(feature = "dev")]
         {
             cx.dev.embeds_game = app.embeds_game;
@@ -94,7 +86,7 @@ impl Context {
                 cx.dev.project_dir = manifest.path.parent().map(Path::to_owned);
             }
             cx.dev.asset_cache =
-                (cx.root.as_deref()).and_then(|root| assets::cache(app.name, root));
+                (cx.project.root.as_deref()).and_then(|root| assets::cache(app.name, root));
         }
         cx
     }
@@ -104,7 +96,7 @@ impl Context {
     /// See [`App::project`](crate::App::project). Such a run reloads nothing. It has no asset
     /// database, no scene files to open or save, and no ID files.
     pub(crate) fn reads_package(&self) -> bool {
-        self.files.packaged().is_some()
+        self.project.files.packaged().is_some()
     }
 
     /// A context without a window, renderer or stack, drawing entity IDs from `seed`.
@@ -128,7 +120,7 @@ impl Context {
     /// game's runs wherever its files are.
     #[must_use]
     pub fn root(mut self, root: impl Into<PathBuf>) -> Self {
-        self.root = Some(root.into());
+        self.project.root = Some(root.into());
         #[cfg(feature = "dev")]
         self.scan_assets(false);
         self
@@ -145,10 +137,10 @@ impl Context {
     pub fn project(self, dir: impl AsRef<Path>) -> Result<Self> {
         let manifest = crate::Manifest::read(dir.as_ref())?;
         let mut cx = self.root(manifest.root);
-        cx.start = Some(manifest.start);
+        cx.project.start = Some(manifest.start);
         #[cfg(feature = "dev")]
         {
-            cx.theme = manifest.theme;
+            cx.project.theme = manifest.theme;
             cx.dev.folders = manifest.scenes;
             cx.dev.project_dir = Some(dir.as_ref().to_owned());
         }
@@ -161,8 +153,8 @@ impl Context {
     #[doc(hidden)]
     #[must_use]
     pub fn mods(mut self, game: &str, dir: impl Into<PathBuf>) -> Self {
-        self.mods.game = game.to_owned();
-        self.mods.dir = Some(dir.into());
+        self.script.mods.game = game.to_owned();
+        self.script.mods.dir = Some(dir.into());
         self
     }
 
@@ -181,7 +173,7 @@ impl Context {
     pub fn assert_start_scene_saves(dir: impl AsRef<Path>, layer: &mut dyn Layer) -> Self {
         let mut cx = Self::seeded(1).project(dir).expect("the manifest reads");
         layer.load(&mut cx).expect("the layer loads");
-        let start = cx.start.clone().expect("a project has a start scene");
+        let start = (cx.project.start.clone()).expect("a project has a start scene");
         let text = std::fs::read_to_string(&start).expect("the start scene reads");
         let roots = cx.load_start_scene().expect("the start scene loads");
         let saved = cx.world().save_scene(&roots).expect("saved");
@@ -294,112 +286,38 @@ impl Context {
             world.register_saved::<CellState>()
         });
         registered.expect("the engine's components describe themselves");
-        let mut textures = Textures::default();
-        let fonts = Fonts::new(&mut textures);
+        let gpu = GpuPart::default();
         let mut assets = Assets::default();
-        assets.add_unnamed(fonts.inter_field());
+        assets.add_unnamed(gpu.fonts.inter_field());
         let assets = Arc::new(assets);
         world.share_assets(&assets);
-        Self {
-            window,
-            input: Input::default(),
-            cursor_grabbed: false,
-            bindings: crate::actions::PlayerBindings::default(),
-            devices: crate::input_device::Devices::default(),
-            rumbles: crate::rumble::Rumbles::default(),
-            pointers: crate::pointer::Pointers::default(),
-            max_fps: None,
-            front: crate::front_end::Front::default(),
-            vsync: false,
-            clear_color: [0.02, 0.02, 0.02, 1.0],
-            antialiasing: None,
-            render_scale: 1.0,
-            display: Default::default(),
-            viewpoint: None,
-            origin: DVec3::ZERO,
-            seen: None,
-            seer: None,
-            camera_cut: false,
-            tie: None,
-            projection: camera::Projected::default(),
-            fog_warned: false,
-            environment: None,
-            environment_tie: None,
-            lit: light::Lit::default(),
-            time: 0.0,
-            meshes: Meshes::default(),
-            shaders: Shaders::default(),
-            textures,
-            materials: Materials::default(),
-            // Decodes on the calling thread, for a test or replay, because those draw nothing.
-            loader: Loader::inline(),
-            streamed: Streaming::default(),
-            fonts,
-            audio: Audio::default(),
-            draws: Draws::default(),
-            over: Draws::default(),
-            canvas: canvas::Drawn::default(),
-            uis: game_ui::Uis::default(),
-            player_input: Vec::new(),
-            colliders: false,
-            navmesh: false,
-            hitboxes: false,
-            stopped: false,
-            outline: None,
-            outline_root: Vec::new(),
-            outline_walk: Vec::new(),
-            view: None,
-            drawn: None,
-            shown: None,
-            shown_bytes: Vec::new(),
-            shown_new: false,
-            shown_placed: None,
-            dev: Dev::new(),
-            tickets: 0,
-            picks: Vec::new(),
-            unseen: Vec::new(),
-            picked: Vec::new(),
-            world,
-            scratch: Scratch::default(),
-            past: Past::default(),
-            placed: Placements::default(),
-            tick_started: 0,
-            opaque: OpaqueMeshes::default(),
-            skins: Skins::default(),
-            scene: Scene::default(),
-            attached: false,
+        let project = ProjectPart {
             root: None,
             files: Files::default(),
             start: None,
             theme: None,
-            state: None,
             assets,
             loaded: Loaded::default(),
-            follows: false,
             refused: Vec::new(),
-            perf: Perf::default(),
-            paused: false,
-            exiting: false,
-            failed: false,
-            load_started: None,
-            authors: Authors::default(),
-            scenes: SceneFiles::default(),
-            hosts: crate::luau::Hosts::default(),
-            mods: crate::luau::RunMods::default(),
-            player: None,
-            networked: false,
-            own: OwnSessions::default(),
-            asked: None,
-            session: None,
-            copied: None,
-            served: false,
-            client: false,
-            took_world: false,
-            unsure: Vec::new(),
-            told_unsaved: false,
-            scene_seen: 0,
-            refused_seen: 0,
-            cells: CellRun::default(),
+        };
+        Self {
+            world,
+            run: RunPart::default(),
+            project,
+            output: OutputPart {
+                window,
+                ..OutputPart::default()
+            },
+            player: PlayerPart::default(),
+            ui: UiPart::default(),
+            view: ViewPart::default(),
+            frame: FramePart::default(),
+            gpu,
+            drawing: DrawingPart::default(),
+            scene: ScenePart::default(),
+            script: ScriptPart::default(),
+            session: SessionPart::default(),
+            dev: Dev::new(),
         }
     }
 
@@ -416,7 +334,7 @@ impl Context {
         Option<&crate::ecs::Log>,
         &mut crate::edits::Authored,
     ) {
-        let mut logs = self.authors.logs(&self.world);
+        let mut logs = self.scene.authors.logs(&self.world);
         let log = logs.find(|&(name, _)| name == author).map(|(_, log)| log);
         (&self.world, log, &mut self.dev.authored)
     }
@@ -434,13 +352,14 @@ impl Context {
     /// `player`. If that field names a player other than the one whose inputs the command came
     /// in, every run of the session alike refuses the command (`net.bad_command`).
     pub fn player(&self) -> Option<u8> {
-        self.player
+        self.session.player
     }
 
     /// Whether the run plays in a session whose world another run has: a server's client, or a
     /// lockstep joiner. Such a run opens no scene.
     pub(crate) fn guest(&self) -> bool {
-        self.client || self.networked && self.player.is_some_and(|player| player > 0)
+        self.session.client
+            || self.session.networked && self.session.player.is_some_and(|player| player > 0)
     }
 
     /// Whether the run takes part in a networked session.
@@ -454,13 +373,13 @@ impl Context {
     /// or ends. A layer that sets up such a player follows, taking its bot off and putting it
     /// back.
     pub fn networked(&self) -> bool {
-        self.networked
+        self.session.networked
     }
 
     /// Has the run be in a session or not, for tests of what only looks different in one.
     #[cfg(test)]
     pub(crate) fn set_networked(&mut self, networked: bool) {
-        self.networked = networked;
+        self.session.networked = networked;
     }
 
     /// Hosts a lockstep session through the run's relay from the next frame.
@@ -520,21 +439,21 @@ impl Context {
 
     /// The relay for [`host`](Self::host) and [`join`](Self::join), if the run can start a session.
     fn startable(&self) -> Result<String> {
-        if self.networked || matches!(self.asked, Some(Asked::Start(_))) {
+        if self.session.networked || matches!(self.session.asked, Some(Asked::Start(_))) {
             let why = "the run takes part in a session already, which it leaves first";
             return Err(Error::new("net.busy", why));
         }
-        if self.own.recorded {
+        if self.session.own.recorded {
             let why = "the run is recorded, and a recording holds a run alone, or a session from \
                        its start";
             return Err(Error::new("net.recorded", why));
         }
-        if self.mods.any_off() {
+        if self.script.mods.any_off() {
             let why = "a mod of the run is off, its calls in a tick past their deadline, and the \
                        other run would run it: start the game again to play together";
             return Err(Error::new("net.mod_off", why));
         }
-        self.own.relay.clone().ok_or_else(|| {
+        self.session.own.relay.clone().ok_or_else(|| {
             let why = "the run names no relay, which `--relay` or its project's manifest gives, \
                        for the sessions it starts";
             Error::new("net.no_relay", why)
@@ -543,11 +462,11 @@ impl Context {
 
     /// Starts the session `net` says, as `given` names it, for the stack to take up next frame.
     fn start_session(&mut self, net: &Net, given: Given) -> Result<()> {
-        let own = &self.own;
+        let own = &self.session.own;
         let (rollback, link) = (own.rollback, own.link);
         let (app, build, layers) = (own.app, &own.build, &own.layers);
         let session = Session::begin(net, given, app, build, layers, rollback, link)?;
-        self.asked = Some(Asked::Start(Box::new(session)));
+        self.session.asked = Some(Asked::Start(Box::new(session)));
         Ok(())
     }
 
@@ -558,11 +477,11 @@ impl Context {
     /// loses it, as when a connection closes. A session started this frame ends before it takes
     /// part.
     pub fn leave(&mut self) {
-        self.asked = match self.asked.take() {
+        self.session.asked = match self.session.asked.take() {
             // The session isn't taken up yet. It ends as it drops, with the threads that find the
             // other run.
             Some(Asked::Start(_)) => None,
-            _ if self.networked => Some(Asked::Leave),
+            _ if self.session.networked => Some(Asked::Leave),
             asked => asked,
         };
     }
@@ -572,7 +491,7 @@ impl Context {
     /// It's as the frame's turn left it, before its ticks. `None` for a lone run, and for a server
     /// or client.
     pub fn session(&self) -> Option<&SessionStatus> {
-        self.session.as_ref()
+        self.session.status.as_ref()
     }
 
     /// Puts `text` on the OS's clipboard once the frame ends.
@@ -580,12 +499,12 @@ impl Context {
     /// A headless or embedded run has no clipboard and warns (`ui.clipboard`). A focused text
     /// field copies and pastes on its own, by Ctrl+C, Ctrl+X and Ctrl+V (Cmd on macOS).
     pub fn copy(&mut self, text: &str) {
-        self.copied = Some(text.to_owned());
+        self.output.copied = Some(text.to_owned());
     }
 
     /// The app's window; `None` in a headless run.
     pub fn window(&self) -> Option<&Window> {
-        self.window.as_ref()
+        self.output.window.as_ref()
     }
 
     /// The window's physical pixels per logical pixel ([`Window::scale`]).
@@ -593,7 +512,7 @@ impl Context {
     /// An embedded run takes its client's, as the view's memory says, such as the editor's on a
     /// high-density display. Other headless runs take 1.
     pub fn scale(&self) -> f64 {
-        if let Some(window) = &self.window {
+        if let Some(window) = &self.output.window {
             return window.scale();
         }
         #[cfg(feature = "dev")]
@@ -696,7 +615,7 @@ impl Context {
                 warns(&why, backup.is_some());
                 if let Some(called) = called {
                     let unread = (called.to_owned(), backup.is_some());
-                    self.front.unread.borrow_mut().push(unread);
+                    self.ui.front.unread.borrow_mut().push(unread);
                 }
                 backup
             }
@@ -771,7 +690,7 @@ impl Context {
     /// Keeps the user's state in `dir` instead of the OS's directory, for a test's context.
     #[cfg(test)]
     pub(crate) fn keep_state_in(&mut self, dir: PathBuf) {
-        self.state = Some(Store::new(dir));
+        self.run.state = Some(Store::new(dir));
     }
 
     /// The state files, for the one called `name` ([`read_state`](Self::read_state)). `None` in a
@@ -783,7 +702,7 @@ impl Context {
                 format!("{name:?} isn't a file's name alone, which the app's state takes");
             return Err(Error::new("engine.state", message));
         }
-        Ok(self.state.as_ref())
+        Ok(self.run.state.as_ref())
     }
 
     /// What's held down and where the cursor is, for layers that poll rather than follow events.
@@ -792,28 +711,28 @@ impl Context {
     /// the cursor is nowhere.
     pub fn input(&self) -> &Input {
         static NONE: LazyLock<Input> = LazyLock::new(Input::default);
-        match self.front.takes_input {
+        match self.ui.front.takes_input {
             true => &NONE,
-            false => &self.input,
+            false => &self.player.input,
         }
     }
 
     /// What's held down and where the cursor is, whoever takes the input.
     pub(crate) fn raw_input(&self) -> &Input {
-        &self.input
+        &self.player.input
     }
 
     /// Notes what `event` holds down or lets go, for tests that skip the stack.
     #[cfg(test)]
     pub(crate) fn record_input(&mut self, event: &Event<'_>) {
-        self.input.record(event);
+        self.player.input.record(event);
     }
 
     /// Whether layers want the cursor grabbed ([`set_cursor_grabbed`](Self::set_cursor_grabbed)),
     /// whether or not it's grabbed now. False while the [front end](crate::FrontEnd)'s menus show,
     /// which need the pointer.
     pub fn cursor_grabbed(&self) -> bool {
-        self.cursor_grabbed && !self.front.takes_input
+        self.player.cursor_grabbed && !self.ui.front.takes_input
     }
 
     /// Grabs the cursor or lets it go.
@@ -832,13 +751,13 @@ impl Context {
     ///
     /// The setting applies as the next frame starts, so the layer that asks last has its way.
     pub fn set_cursor_grabbed(&mut self, grabbed: bool) {
-        self.cursor_grabbed = grabbed;
+        self.player.cursor_grabbed = grabbed;
     }
 
     /// The cap on frames a second a windowed run renders ([`set_max_fps`](Self::set_max_fps)).
     /// `None` while uncapped.
     pub fn max_fps(&self) -> Option<NonZeroU32> {
-        self.max_fps
+        self.output.max_fps
     }
 
     /// Caps a windowed run's frames at `max` a second, or uncaps them with `None`.
@@ -856,14 +775,14 @@ impl Context {
     /// - Headless runs (as fast as they can, or `--real-time`) ignore it.
     /// - Embedded runs take their tool's cap ([`gg_api::ViewportSettings::max_fps`]).
     pub fn set_max_fps(&mut self, max: Option<NonZeroU32>) {
-        self.max_fps = max;
+        self.output.max_fps = max;
     }
 
     /// Whether a windowed run presents at the display's refresh rate ([`set_vsync`]).
     ///
     /// [`set_vsync`]: Self::set_vsync
     pub fn vsync(&self) -> bool {
-        self.vsync
+        self.output.vsync
     }
 
     /// Presents at the display's refresh rate from the next frame, or as fast as frames render.
@@ -879,7 +798,7 @@ impl Context {
     ///   it after.
     /// - Changing it rebuilds the swapchain. Headless and embedded runs ignore it.
     pub fn set_vsync(&mut self, vsync: bool) {
-        self.vsync = vsync;
+        self.output.vsync = vsync;
     }
 
     /// The cap on frames a second that the title bar's settings set on the game an app shows.
@@ -924,7 +843,7 @@ impl Context {
     ///
     /// [`hold_world`]: Self::hold_world
     pub fn world_held(&self) -> bool {
-        self.front.held && !self.networked
+        self.ui.front.held && !self.session.networked
     }
 
     /// Holds the world still from the next frame, as behind a pause menu, or lets it go on.
@@ -938,7 +857,7 @@ impl Context {
     /// The engine's [`FrontEnd`](crate::FrontEnd) holds it while its pause menu shows, so a game
     /// with one needn't.
     pub fn hold_world(&mut self, held: bool) {
-        self.front.held = held;
+        self.ui.front.held = held;
     }
 
     /// Whether the [front end](crate::FrontEnd)'s menus show over the game: its title, its menus,
@@ -947,12 +866,12 @@ impl Context {
     /// A game draws its own HUD and screens only while they don't, because the menus are there
     /// instead. Its world plays on behind the title and the menus, and holds behind the pause.
     pub fn in_menus(&self) -> bool {
-        self.front.takes_input
+        self.ui.front.takes_input
     }
 
     /// Whether the run opens its game's [front end](crate::FrontEnd), so that Escape pauses.
     pub(crate) fn has_menus(&self) -> bool {
-        self.front.opens != Opens::Asleep
+        self.ui.front.opens != Opens::Asleep
     }
 
     /// Says whether leaving the level now would lose something the player did.
@@ -961,12 +880,12 @@ impl Context {
     /// before the window closes. A game says so as it's played, and takes it back as it saves. A
     /// scene the front end opens starts with nothing to lose.
     pub fn set_unsaved(&mut self, unsaved: bool) {
-        self.front.unsaved = unsaved;
+        self.ui.front.unsaved = unsaved;
     }
 
     /// What [`set_unsaved`](Self::set_unsaved) said.
     pub(crate) fn unsaved(&self) -> bool {
-        self.front.unsaved
+        self.ui.front.unsaved
     }
 
     /// Ends the run before its next frame, for a game's Quit.
@@ -975,21 +894,21 @@ impl Context {
     /// the editor's Play, it instead stops the copy of the world as edited that plays, like the
     /// tool API's `stop`.
     pub fn exit(&mut self) {
-        self.exiting = true;
+        self.run.exiting = true;
     }
 
     /// Whether a layer has asked the run to end, by [`exit`](Self::exit) or [`fail`](Self::fail).
     pub fn exiting(&self) -> bool {
-        self.exiting
+        self.run.exiting
     }
 
     /// Takes back an [`exit`](Self::exit), but not a [`fail`](Self::fail), for
     /// [`api::stop_at_exit`](crate::api::stop_at_exit). Returns whether it took one back.
     #[cfg(feature = "dev")]
     pub(crate) fn take_back_exit(&mut self) -> bool {
-        let taken = self.exiting && !self.failed;
+        let taken = self.run.exiting && !self.run.failed;
         if taken {
-            self.exiting = false;
+            self.run.exiting = false;
         }
         taken
     }
@@ -1002,8 +921,8 @@ impl Context {
     /// whether its hashes matched.
     pub fn fail(&mut self, error: Error) {
         error!(code = error.code(), "{error:#}");
-        self.exiting = true;
-        self.failed = true;
+        self.run.exiting = true;
+        self.run.failed = true;
     }
 
     /// The paths of the files the game's package holds, in the order of the paths' bytes.
@@ -1014,7 +933,7 @@ impl Context {
     /// adds such as [`add_texture`](Self::add_texture). None for a run that reads the disk. A
     /// player loads a game's scripts by these paths, running a game without its code.
     pub fn package_files(&self) -> Vec<PathBuf> {
-        self.files.paths()
+        self.project.files.paths()
     }
 
     /// Shows `dialog`, the OS's file dialog, modal over the main window, and returns the path
@@ -1029,7 +948,7 @@ impl Context {
         &mut self,
         dialog: &crate::dialog::FileDialog<'_>,
     ) -> Option<std::path::PathBuf> {
-        let Some(window) = &self.window else {
+        let Some(window) = &self.output.window else {
             tracing::debug!(
                 code = "engine.no_dialog",
                 title = dialog.title,
@@ -1041,7 +960,7 @@ impl Context {
         let waiting = crate::api::waiting(crate::api::Waiting::Dialog);
         let picked = dialog.show(&window.raw);
         drop(waiting);
-        self.paused = true;
+        self.frame.paused = true;
         tracing::debug!(
             title = dialog.title,
             picked = picked.as_ref().map(|path| path.display().to_string()),

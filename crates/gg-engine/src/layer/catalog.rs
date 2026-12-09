@@ -44,11 +44,11 @@ impl Context {
     #[cfg(feature = "dev")]
     fn scan_with(&mut self, prints: &mut Prints, writes: bool) {
         // A run from a package reads its files and its assets' IDs only from the package.
-        let Some(root) = self.root.as_deref().filter(|_| !self.reads_package()) else {
+        let Some(root) = (self.project.root.as_deref()).filter(|_| !self.reads_package()) else {
             return;
         };
         let _zone = gg_core::zone!();
-        if let Some(catalog) = assets::scan(self.assets.catalog(), root, prints, writes) {
+        if let Some(catalog) = assets::scan(self.project.assets.catalog(), root, prints, writes) {
             self.set_catalog(catalog);
         }
     }
@@ -61,16 +61,16 @@ impl Context {
     fn set_catalog(&mut self, catalog: Catalog) {
         self.add_assets(|assets| assets.set_catalog(catalog));
         CATALOG_CHANGES.fetch_add(1, Ordering::Relaxed);
-        let catalog = self.assets.catalog();
-        self.uis.follow(|asset| {
+        let catalog = self.project.assets.catalog();
+        self.ui.uis.follow(|asset| {
             let id = asset
                 .parse::<AssetId>()
                 .ok()
                 .filter(|_| assets::is_id(asset))?;
             catalog.path(id).map(Arc::from)
         });
-        if let (Some(hot_reload), Some(root)) = (&mut self.dev.hot_reload, &self.root) {
-            hot_reload.follow(self.assets.catalog(), root);
+        if let (Some(hot_reload), Some(root)) = (&mut self.dev.hot_reload, &self.project.root) {
+            hot_reload.follow(self.project.assets.catalog(), root);
         }
     }
 
@@ -101,7 +101,7 @@ impl Context {
                 ),
             }
         }
-        let Some(root) = self.root.clone() else {
+        let Some(root) = self.project.root.clone() else {
             return;
         };
         let cache = self.dev.asset_cache.clone().filter(|_| writes);
@@ -113,7 +113,7 @@ impl Context {
         if !serves {
             return;
         }
-        let catalog = self.assets.catalog().clone();
+        let catalog = self.project.assets.catalog().clone();
         match AssetWatch::start(root, catalog, prints, writes, cache) {
             Ok(watch) => self.dev.asset_watch = Some(watch),
             Err(error) => warn!(
@@ -169,7 +169,7 @@ impl Context {
     /// The asset database, as the last scan left it.
     #[cfg(feature = "dev")]
     pub(crate) fn catalog(&self) -> &Catalog {
-        self.assets.catalog()
+        self.project.assets.catalog()
     }
 
     /// Binds the `kind` asset just written at `path`, with ID `id`, into the database
@@ -193,7 +193,7 @@ impl Context {
     pub(crate) fn add_saved_prefab(&mut self, path: &str, name: &str, text: String) -> Prefab {
         // The file holds the text now: a read begun now would give the text.
         let read_at = SystemTime::now();
-        let file = match &self.root {
+        let file = match &self.project.root {
             Some(root) => root.join(path),
             None => PathBuf::from(path),
         };
@@ -202,8 +202,8 @@ impl Context {
         let (held, named) = (Arc::clone(&text), name.clone());
         let prefab = self.add_assets(|assets| assets.add_saved_prefab(path.clone(), named, held));
         self.watch_prefab(prefab, &path, &file, read_at, &name);
-        if let Some(resolved) = self.files.file_of(&file) {
-            self.loaded.prefabs.insert(resolved, prefab);
+        if let Some(resolved) = self.project.files.file_of(&file) {
+            self.project.loaded.prefabs.insert(resolved, prefab);
         }
         self.added("prefab", &path);
         // What its text names is loaded already, by the entities it was saved from.
@@ -218,14 +218,19 @@ impl Context {
     /// loaded before a rename. Resolving the file takes about 0.1 ms on Windows.
     #[cfg(feature = "dev")]
     pub(crate) fn has_added(&self, path: &str) -> bool {
-        let file = (self.root.as_deref()).and_then(|root| assets::file_of(&root.join(path)));
+        let file =
+            (self.project.root.as_deref()).and_then(|root| assets::file_of(&root.join(path)));
         let by_file = file.is_some_and(|file| {
-            self.loaded.textures.contains_key(&file) || self.loaded.models.contains_key(&file)
+            self.project.loaded.textures.contains_key(&file)
+                || self.project.loaded.models.contains_key(&file)
         });
-        let id = self.assets.catalog().id(path).map(|id| id.to_string());
+        let id = (self.project.assets.catalog())
+            .id(path)
+            .map(|id| id.to_string());
         by_file
             || id.is_some_and(|id| {
-                self.assets.live_texture(&id).is_some() || self.assets.live_model(&id).is_some()
+                self.project.assets.live_texture(&id).is_some()
+                    || self.project.assets.live_model(&id).is_some()
             })
     }
 }

@@ -2464,12 +2464,12 @@ mod tests {
                 true => &server,
                 false => &clients[0],
             };
-            late.cx.mods.limit_deadline(Some(Duration::ZERO));
+            late.cx.script.mods.limit_deadline(Some(Duration::ZERO));
             let at = server.stepper.ticks;
             until(&mut server, &mut clients, |server, _| {
                 server.stepper.ticks > at + 150
             });
-            let off = [&server, &clients[0]].map(|run| run.cx.mods.any_off());
+            let off = [&server, &clients[0]].map(|run| run.cx.script.mods.any_off());
             assert_eq!(off, [served, !served]);
             // Panics if the client left its session.
             clients[0].client();
@@ -2498,10 +2498,14 @@ mod tests {
         let (client_dir, game) = Game::scripted("net-own-scripts-client", &spin(100, false));
         let cx = Context::seeded(2).root(&client_dir.0);
         let mut clients = [Node::of(&connect, cx, game)];
-        let own = clients[0].cx.hosts.applied();
-        assert_ne!(own, server.cx.hosts.applied());
+        let own = clients[0].cx.script.hosts.applied();
+        assert_ne!(own, server.cx.script.hosts.applied());
         until(&mut server, &mut clients, |_, clients| clients[0].joined());
-        assert_eq!(clients[0].cx.hosts.applied(), own, "the client's own");
+        assert_eq!(
+            clients[0].cx.script.hosts.applied(),
+            own,
+            "the client's own"
+        );
         let codes: Vec<String> = logged.codes.try_iter().collect();
         let differ = codes.iter().filter(|code| *code == "net.scripts_differ");
         assert_eq!(differ.count(), 1, "{codes:?}");
@@ -2687,8 +2691,8 @@ mod tests {
         assert_eq!(late.cx.player(), Some(2));
         assert!((0..4).all(|cell| late.cx.world().entity(id_of(cell)).is_none()));
         let cell_file = |file: &crate::scene_files::SceneFile| file.author.starts_with("cells/");
-        assert!(server.cx.scenes.cached.iter().any(cell_file));
-        assert!(!late.cx.scenes.cached.iter().any(cell_file));
+        assert!(server.cx.scene.scenes.cached.iter().any(cell_file));
+        assert!(!late.cx.scene.scenes.cached.iter().any(cell_file));
         let state = late.cx.world().resource::<CellState>();
         assert_eq!(state, Some(&CellState::default()));
         step(&mut server, &mut clients[..]);

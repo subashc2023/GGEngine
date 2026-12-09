@@ -49,7 +49,7 @@ impl Context {
     /// layer queues a command for its next tick instead.
     pub fn world_mut(&mut self) -> &mut World {
         assert!(
-            !self.attached,
+            !self.run.attached,
             "a layer changes the world only as it attaches or detaches, and at its ticks: queue a \
              command for its next tick"
         );
@@ -89,7 +89,7 @@ impl Context {
         let _loading = crate::api::loading();
         let path = self.resolve_path(path.as_ref());
         let path = path.as_path();
-        let text = crate::scene_files::read_scene_from(path, &self.files)?;
+        let text = crate::scene_files::read_scene_from(path, &self.project.files)?;
         let mut loaded = self.world_mut().load_scene(&text);
         // This is seldom: a scene that names only what's loaded is read once.
         if loaded.as_ref().is_err_and(|error| {
@@ -98,19 +98,19 @@ impl Context {
                 "asset.no_texture" | "asset.no_model" | "asset.no_font" | "asset.no_prefab"
             )
         }) {
-            let refused = if self.follows {
-                self.refused.clone()
+            let refused = if self.session.follows {
+                self.project.refused.clone()
             } else {
                 Vec::new()
             };
-            let missing = self.load_scene_assets_as(&text, self.follows, &refused);
+            let missing = self.load_scene_assets_as(&text, self.session.follows, &refused);
             loaded = missing.and_then(|missing| {
                 let loaded = self.world_mut().load_scene(&text);
                 // A recording names them for its replay to refuse.
-                if loaded.is_err() && !self.follows {
+                if loaded.is_err() && !self.session.follows {
                     for name in missing {
-                        if !self.refused.iter().any(|refused| **refused == *name) {
-                            self.refused.push(name.into());
+                        if !(self.project.refused.iter()).any(|refused| **refused == *name) {
+                            self.project.refused.push(name.into());
                         }
                     }
                 }
@@ -121,15 +121,15 @@ impl Context {
             let message = format!("{}:{error}", path.display());
             error.with_message(message)
         })?;
-        let author = assets::name_of(self.root.as_deref(), path).to_string();
-        let start = self.start.as_deref();
+        let author = assets::name_of(self.project.root.as_deref(), path).to_string();
+        let start = self.project.start.as_deref();
         if start.is_some_and(|start| scene_files::same_file(start, path)) {
-            self.scenes.open.author = Some(author.clone());
+            self.scene.scenes.open.author = Some(author.clone());
         }
         let file = SceneFile::new(path.to_owned(), author, text);
         // Cached for the scene changes to come, which may name the file.
-        self.scenes.cache(file.clone());
-        self.scenes.loaded(file);
+        self.scene.scenes.cache(file.clone());
+        self.scene.scenes.loaded(file);
         info!(
             code = "scene.loaded",
             path = %path.display(),
@@ -155,7 +155,7 @@ impl Context {
     ///
     /// Outside the layers' attach and detach, as [`world_mut`](Self::world_mut) does.
     pub fn load_start_scene(&mut self) -> Result<Vec<Entity>> {
-        let Some(start) = self.start.clone() else {
+        let Some(start) = self.project.start.clone() else {
             let message = "the game isn't a project's, which has a start scene: `App::project` \
                            makes it one";
             return Err(Error::new("engine.no_project", message));
@@ -283,7 +283,7 @@ impl Context {
             let message = format!("{scene}:{error}");
             error.with_message(message)
         };
-        if !self.served {
+        if !self.session.served {
             return self.load_change_assets(text).map_err(named);
         }
         let missing = self.world.scene_assets(text).map_err(named)?;
@@ -319,7 +319,10 @@ impl Context {
                 break;
             }
             self.load_named(heavy.iter().map(|asset| asset.as_deref()), false);
-            if let Some(asset) = heavy.into_iter().find(|asset| !self.assets.has(asset)) {
+            if let Some(asset) = heavy
+                .into_iter()
+                .find(|asset| !self.project.assets.has(asset))
+            {
                 let (code, kind) = match asset {
                     Asset::Model(_) => ("asset.no_model", "model"),
                     _ => ("asset.no_prefab", "prefab"),
@@ -327,7 +330,7 @@ impl Context {
                 let message = format!(
                     "{}; a scene change stands in for no model or prefab, which would leave the \
                      scene without what they hold",
-                    self.assets.not_found(kind, asset.name())
+                    self.project.assets.not_found(kind, asset.name())
                 );
                 return Err(Error::new(code, message));
             }
@@ -352,16 +355,15 @@ impl Context {
     ///
     /// [`App::root`]: crate::App::root
     pub(crate) fn scene_text(&mut self, scene: &str) -> Result<String> {
-        if let Some(file) = self.scenes.cached.iter().find(|file| file.author == scene) {
+        if let Some(file) = (self.scene.scenes.cached.iter()).find(|file| file.author == scene) {
             return Ok(file.text.clone());
         }
-        let Some(root) = self.root.clone() else {
+        let Some(root) = self.project.root.clone() else {
             return Err(no_root(scene));
         };
         let path = package::under(&root, scene);
-        let text = Self::read_scene_text(&self.files, &root, scene, &path, true)?;
-        self.scenes
-            .cache(SceneFile::new(path, scene.to_owned(), text.clone()));
+        let text = Self::read_scene_text(&self.project.files, &root, scene, &path, true)?;
+        (self.scene.scenes).cache(SceneFile::new(path, scene.to_owned(), text.clone()));
         Ok(text)
     }
 
@@ -451,7 +453,7 @@ impl Context {
     #[cfg(feature = "dev")]
     pub(crate) fn read_scenes(&mut self) {
         let _zone = gg_core::zone!();
-        let Some(root) = self.root.clone() else {
+        let Some(root) = self.project.root.clone() else {
             return;
         };
         if self.reads_package() {
@@ -493,12 +495,14 @@ impl Context {
         found.sort();
         for path in found {
             let scene = assets::name_of(Some(&root), &path).to_string();
-            let cached = self.scenes.cached.iter().any(|file| file.author == scene);
+            let cached = (self.scene.scenes.cached.iter()).any(|file| file.author == scene);
             if cached || !package::inside(&scene) {
                 continue;
             }
-            if let Ok(text) = Self::read_scene_text(&self.files, &root, &scene, &path, false) {
-                self.scenes.cache(SceneFile::new(path, scene, text));
+            if let Ok(text) =
+                Self::read_scene_text(&self.project.files, &root, &scene, &path, false)
+            {
+                self.scene.scenes.cache(SceneFile::new(path, scene, text));
             }
         }
     }
@@ -527,8 +531,8 @@ impl Context {
     /// It serves a world that comes in with its scene files: from a snapshot or a lockstep host,
     /// or held aside while a copy played.
     pub(crate) fn seen_scene(&mut self) {
-        self.scene_seen = self.world.scene_changes();
-        self.refused_seen = self.world.scenes_refused();
+        self.scene.changes_seen = self.world.scene_changes();
+        self.scene.refused_seen = self.world.scenes_refused();
     }
 
     /// Runs [`confirm_scene`](Self::confirm_scene) on `world`, a final world.
@@ -540,18 +544,18 @@ impl Context {
             None => &self.world,
         };
         let (changes, refused) = (world.scene_changes(), world.scenes_refused());
-        if (changes, refused) == (self.scene_seen, self.refused_seen) {
+        if (changes, refused) == (self.scene.changes_seen, self.scene.refused_seen) {
             return;
         }
-        let changed = changes != self.scene_seen;
+        let changed = changes != self.scene.changes_seen;
         let scene = world.scene().filter(|_| changed).map(str::to_owned);
         // A rewind takes the count back with the world: what it took back was logged.
-        let last = (refused > self.refused_seen)
+        let last = (refused > self.scene.refused_seen)
             .then(|| world.resource::<crate::scene_change::Refused>())
             .flatten()
             .and_then(|refused| refused.last.clone());
-        let times = refused.saturating_sub(self.refused_seen);
-        (self.scene_seen, self.refused_seen) = (changes, refused);
+        let times = refused.saturating_sub(self.scene.refused_seen);
+        (self.scene.changes_seen, self.scene.refused_seen) = (changes, refused);
         if let Some((code, refused, message)) = last {
             error!(
                 code = &*code,
@@ -569,17 +573,17 @@ impl Context {
             changes,
             "The scene's entities took the place of the world's"
         );
-        let file = (self.scenes.cached.iter())
+        let file = (self.scene.scenes.cached.iter())
             .find(|file| file.author == scene)
             .cloned();
-        self.scenes.files.clear();
-        self.scenes.open = scene_files::Open {
-            author: (self.start.is_some() && file.is_some()).then(|| scene.clone()),
+        self.scene.scenes.files.clear();
+        self.scene.scenes.open = scene_files::Open {
+            author: (self.project.start.is_some() && file.is_some()).then(|| scene.clone()),
             ..scene_files::Open::default()
         };
-        self.scenes.files.extend(file);
+        self.scene.scenes.files.extend(file);
         #[cfg(feature = "dev")]
-        self.scenes.changed();
+        self.scene.scenes.changed();
     }
 
     /// Applies `edit`, an author's edit from outside the layers, to the world between ticks.
@@ -593,15 +597,15 @@ impl Context {
     /// ([`scene_files::scene_name`]).
     pub(crate) fn apply_edit(&mut self, edit: Edit) -> Result<Done> {
         #[cfg(feature = "dev")]
-        self.scenes.changed();
+        self.scene.scenes.changed();
         match edit {
             Edit::Script { path, text } => {
-                self.hosts.reload(&mut self.world, &path, text)?;
+                self.script.hosts.reload(&mut self.world, &path, text)?;
                 // The world as edited takes the script's fields too. A snapshot then holds them,
                 // and a restart in place doesn't warn that it added them.
                 #[cfg(feature = "dev")]
                 if let Some(edited) = &mut self.dev.edited {
-                    self.hosts.migrate(&mut edited.world);
+                    self.script.hosts.migrate(&mut edited.world);
                 }
                 Ok(Done::Applied(Vec::new()))
             }
@@ -619,22 +623,22 @@ impl Context {
                 if let Some(cell) = self.world.cell_of_file(&path) {
                     self.world.forget_came_as(cell);
                 }
-                let file = scene_files::path_of(self.root.as_deref(), &path);
-                self.scenes.cache(SceneFile::new(file, path, text));
+                let file = scene_files::path_of(self.project.root.as_deref(), &path);
+                self.scene.scenes.cache(SceneFile::new(file, path, text));
                 Ok(Done::Applied(Vec::new()))
             }
             // Every log goes, the authors' and any layer's. The renewed world refuses those logs,
             // so nothing is freed twice. A rewind's copies go too, as the joiner starts with none.
             // Physics is made again from the components, as the joiner makes its own.
             Edit::Renew => {
-                let dropped = self.authors.entries(&self.world);
-                let kept = self.scenes.open.kept_gone(&self.world);
-                self.authors.clear(&mut self.world);
+                let dropped = self.scene.authors.entries(&self.world);
+                let kept = self.scene.scenes.open.kept_gone(&self.world);
+                self.scene.authors.clear(&mut self.world);
                 self.world.renew();
                 crate::rewind::forget(&mut self.world);
                 crate::physics::rebuild(&mut self.world, &crate::ecs::Budget::default(), None)
                     .expect("an unbounded rebuild charges nothing, so it isn't refused");
-                self.scenes.open.forget_released(&self.world, &kept);
+                self.scene.scenes.open.forget_released(&self.world, &kept);
                 if dropped > 0 {
                     warn!(
                         code = "edits.history_cleared",
@@ -649,13 +653,13 @@ impl Context {
             edit => {
                 // The open scene lets go of the entities gone for good as the logs let go of
                 // their IDs. A refused step may drop its edit too.
-                let kept = self.scenes.open.kept_gone(&self.world);
-                let done = self.authors.edit(&mut self.world, edit);
-                self.scenes.open.forget_released(&self.world, &kept);
+                let kept = self.scene.scenes.open.kept_gone(&self.world);
+                let done = self.scene.authors.edit(&mut self.world, edit);
+                self.scene.scenes.open.forget_released(&self.world, &kept);
                 let done = done?;
                 // This marks the world in the context's place. A copy's edits pass through to the
                 // world as edited, and set the mark there too.
-                self.scenes.open.edited = true;
+                self.scene.scenes.open.edited = true;
                 Ok(done)
             }
         }
@@ -681,10 +685,10 @@ impl Context {
     #[cfg(feature = "dev")]
     fn trade(&mut self, edited: &mut super::Edited) {
         std::mem::swap(&mut self.world, &mut edited.world);
-        std::mem::swap(&mut self.authors, &mut edited.authors);
-        std::mem::swap(&mut self.scenes.files, &mut edited.scenes);
-        std::mem::swap(&mut self.scenes.cached, &mut edited.cached);
-        std::mem::swap(&mut self.scenes.open, &mut edited.open);
+        std::mem::swap(&mut self.scene.authors, &mut edited.authors);
+        std::mem::swap(&mut self.scene.scenes.files, &mut edited.scenes);
+        std::mem::swap(&mut self.scene.scenes.cached, &mut edited.cached);
+        std::mem::swap(&mut self.scene.scenes.open, &mut edited.open);
     }
 }
 

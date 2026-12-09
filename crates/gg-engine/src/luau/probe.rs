@@ -89,7 +89,7 @@ const CONTROL: &str = "local Heard = gg.declare(\"Heard\", { crafts = 0 }, { on 
 /// A context of game `Probe`, its machines' type registered.
 fn context() -> Context {
     let mut cx = Context::seeded(1);
-    cx.mods.game = "Probe".to_owned();
+    cx.script.mods.game = "Probe".to_owned();
     cx.world_mut().register::<Machine>().expect("described");
     cx
 }
@@ -230,7 +230,7 @@ fn deadline_probe() {
                 files: &[("busy.luau", &script)],
             };
             let mods = Mods::load_with(&mut cx, Grant::all(), &[own]);
-            cx.mods.limit_deadline(deadline);
+            cx.script.mods.limit_deadline(deadline);
             let busy = cx.world_mut().spawn(());
             (cx.world_mut().add_default(busy, "Busy")).expect("added");
             (cx, mods, f64::MAX)

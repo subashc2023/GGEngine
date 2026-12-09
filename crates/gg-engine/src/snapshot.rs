@@ -20,8 +20,9 @@
 //! - the mods: manifest text, then each script's path in its folder and text. A lockstep joiner
 //!   runs these in place of its own. A restored run loads the mods installed;
 //! - `took` if the world came from a lockstep host or a server
-//!   ([`Context::took_world`](crate::Context)), so its saves are that run's. A run restored from
-//!   the file writes no saves file either. The world a host or a server sends has no such line;
+//!   ([`SessionPart::took_world`](crate::layer::SessionPart::took_world)), so its saves are that
+//!   run's. A run restored from the file writes no saves file either. The world a host or a
+//!   server sends has no such line;
 //! - the scene files' texts the run keeps for scene changes
 //!   ([`Context::scene_text`](crate::Context::scene_text)), on `cached` lines: path, author and
 //!   text, written like a recording's values. A snapshot of what a server's client sees leaves
@@ -152,7 +153,8 @@ pub(crate) struct Of<'r> {
     /// file texts are left out, because a client never reads them.
     pub(crate) seen: Option<&'r Seen>,
     /// Whether the world came from a lockstep host or a server
-    /// ([`Context::took_world`](crate::Context)): the file's `took` line.
+    /// ([`SessionPart::took_world`](crate::layer::SessionPart::took_world)): the file's `took`
+    /// line.
     pub(crate) took: bool,
     /// Whether the snapshot goes to another run, a lockstep joiner or a server's client. Its
     /// worlds' resources are then written as such a run reads them

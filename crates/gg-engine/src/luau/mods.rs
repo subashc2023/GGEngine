@@ -262,7 +262,7 @@ impl Mods {
                 .collect(),
         });
         let own: Vec<ModText> = own.collect();
-        let (own, others) = match &cx.mods.recorded {
+        let (own, others) = match &cx.script.mods.recorded {
             Some(recorded) => {
                 hang::mods(&names(recorded.iter().filter(|text| !own.contains(text))));
                 (Vec::new(), recorded.clone())
@@ -274,8 +274,8 @@ impl Mods {
                     .sum();
                 let room = MOST_MODS.saturating_sub(own.len());
                 let left = MOST_LOAD.saturating_sub(taken);
-                let record = cx.mods.record.as_deref();
-                let installed = (cx.mods.dir.as_deref())
+                let record = cx.script.mods.record.as_deref();
+                let installed = (cx.script.mods.dir.as_deref())
                     .map(|dir| installed(dir, room, left, record))
                     .unwrap_or_default();
                 let names = names(&installed);
@@ -288,18 +288,18 @@ impl Mods {
         };
         // A replay's ticks and a SyncTest's reruns must go as the ticks went, however long they
         // take here.
-        let timed = cx.mods.recorded.is_none() && !cx.mods.sync_tested;
+        let timed = cx.script.mods.recorded.is_none() && !cx.script.mods.sync_tested;
         let mut set = Set {
-            game: cx.mods.game.clone(),
+            game: cx.script.mods.game.clone(),
             limits,
             mods: Vec::new(),
-            data: cx.hosts.data.clone(),
+            data: cx.script.hosts.data.clone(),
             deadline: timed.then_some(DEADLINE),
         };
         set.load(cx.world_mut(), own, others);
         let set = Rc::new(RefCell::new(set));
-        cx.mods.sets.retain(|kept| kept.strong_count() > 0);
-        cx.mods.sets.push(Rc::downgrade(&set));
+        cx.script.mods.sets.retain(|kept| kept.strong_count() > 0);
+        cx.script.mods.sets.push(Rc::downgrade(&set));
         Self { set }
     }
 
@@ -1120,8 +1120,8 @@ mod tests {
     /// spawned.
     fn modded(dir: &Path, counters: usize) -> (Context, Vec<crate::Entity>) {
         let mut cx = Context::seeded(1);
-        cx.mods.game = "Modded".to_owned();
-        cx.mods.dir = Some(dir.to_owned());
+        cx.script.mods.game = "Modded".to_owned();
+        cx.script.mods.dir = Some(dir.to_owned());
         let world = cx.world_mut();
         world.register::<Counter>().expect("described");
         let counters = (0..counters).map(|_| world.spawn(Counter { count: 0, mark: 0 }));
@@ -1131,7 +1131,7 @@ mod tests {
 
     /// The names of the mods that loaded.
     fn names(cx: &Context) -> Vec<String> {
-        let applied = cx.mods.applied();
+        let applied = cx.script.mods.applied();
         applied
             .iter()
             .map(|text| manifest(&text.manifest).expect("read").name)
@@ -1597,9 +1597,9 @@ mod tests {
         }];
         let (mut cx, counters) = modded(&dir.0, 1);
         let mut mods = Mods::load(&mut cx, Grant::all());
-        let run_mods = std::mem::take(&mut cx.mods);
+        let run_mods = std::mem::take(&mut cx.script.mods);
         run_mods.take(cx.world_mut(), &theirs);
-        cx.mods = run_mods;
+        cx.script.mods = run_mods;
         assert_eq!(names(&cx), ["long"]);
         mods.run(cx.world_mut());
         let counter = cx.world().get::<Counter>(counters[0]).expect("a counter");
@@ -1620,16 +1620,16 @@ mod tests {
     fn loaded_again(applied: Vec<ModText>) -> (Vec<String>, Data) {
         let fresh = |recorded: Option<Vec<ModText>>| {
             let mut cx = Context::seeded(1);
-            cx.mods.game = "Modded".to_owned();
-            cx.mods.recorded = recorded;
+            cx.script.mods.game = "Modded".to_owned();
+            cx.script.mods.recorded = recorded;
             cx.world_mut().register::<Counter>().expect("described");
             let mods = Mods::load(&mut cx, Grant::all());
             (cx, mods)
         };
         let (mut joiner, joined) = fresh(None);
-        let run_mods = std::mem::take(&mut joiner.mods);
+        let run_mods = std::mem::take(&mut joiner.script.mods);
         run_mods.take(joiner.world_mut(), &applied);
-        joiner.mods = run_mods;
+        joiner.script.mods = run_mods;
         let (replay, replayed) = fresh(Some(applied));
         assert_eq!(names(&joiner), names(&replay));
         assert_eq!(joined.data().digest(), replayed.data().digest());
@@ -1640,7 +1640,7 @@ mod tests {
     /// `wanted`, with the same data, of `items` items ([`loaded_again`]).
     fn assert_loads_again(cx: &Context, mods: &Mods, wanted: &[&str], items: usize) {
         assert_eq!(names(cx), wanted);
-        let (again, data) = loaded_again(cx.mods.applied());
+        let (again, data) = loaded_again(cx.script.mods.applied());
         assert_eq!(again, wanted);
         assert_eq!(mods.data().items(), items);
         assert_eq!(mods.data().digest(), data.digest());
@@ -2223,7 +2223,7 @@ mod tests {
         install(&dir.0, "counting", "Modded", both, COUNTING);
         let (mut cx, counters) = modded(&dir.0, 1);
         let mut mods = Mods::load(&mut cx, Grant::all());
-        let theirs = cx.mods.applied();
+        let theirs = cx.script.mods.applied();
         let by_ten = COUNTING
             .replace("by = 1", "by = 10")
             .replace("Counting", "Tens");
@@ -2233,10 +2233,10 @@ mod tests {
         }];
         let (manifest, script) = (&host[0].manifest, &host[0].files[0].1);
         assert!(manifest.contains("tens.luau") && script.contains("10"));
-        let run_mods = std::mem::take(&mut cx.mods);
+        let run_mods = std::mem::take(&mut cx.script.mods);
         run_mods.take(cx.world_mut(), &host);
         run_mods.take(cx.world_mut(), &host);
-        cx.mods = run_mods;
+        cx.script.mods = run_mods;
         assert_eq!(names(&cx), ["tens"]);
         mods.run(cx.world_mut());
         let counted = cx.world().get::<Counter>(counters[0]).expect("a counter");
@@ -2260,7 +2260,7 @@ mod tests {
         let (mut record, _) = Record::open(&state.0, false).expect("the record");
         record.hold(["bad".to_owned(), "own".to_owned()].into(), true);
         let (mut cx, _) = modded(&dir.0, 0);
-        cx.mods.record = Some(Rc::new(record));
+        cx.script.mods.record = Some(Rc::new(record));
         let own = [GameMod {
             manifest: "(name: \"own\", version: \"1.0.0\", game: \"Modded\", capabilities: [])",
             files: &[],
@@ -2524,9 +2524,9 @@ mod tests {
         };
         mods.run(cx.world_mut());
         assert_eq!(counted(&cx), [(1, 1), (1, 1)]);
-        assert!(!cx.mods.any_off() && cx.mods.take_off().is_empty());
+        assert!(!cx.script.mods.any_off() && cx.script.mods.take_off().is_empty());
 
-        let texts = cx.mods.applied();
+        let texts = cx.script.mods.applied();
         let digest = mods.data().digest();
         {
             let set = mods.set.borrow();
@@ -2538,17 +2538,17 @@ mod tests {
         mods.run(cx.world_mut());
         assert_eq!(counted(&cx), [(2, 1), (2, 1)], "only the other mod ran");
         assert_eq!(codes(&logged), ["script.error", "mod.deadline"]);
-        assert!(cx.mods.any_off());
-        assert_eq!(cx.mods.take_off(), ["a-caught"]);
-        assert!(cx.mods.take_off().is_empty(), "told once");
+        assert!(cx.script.mods.any_off());
+        assert_eq!(cx.script.mods.take_off(), ["a-caught"]);
+        assert!(cx.script.mods.take_off().is_empty(), "told once");
 
-        let run_mods = std::mem::take(&mut cx.mods);
+        let run_mods = std::mem::take(&mut cx.script.mods);
         run_mods.take(cx.world_mut(), &texts);
-        cx.mods = run_mods;
+        cx.script.mods = run_mods;
         mods.run(cx.world_mut());
         assert_eq!(counted(&cx), [(3, 1), (3, 1)], "off for the run");
         assert_eq!(codes(&logged), [""; 0]);
-        assert_eq!(cx.mods.applied(), texts);
+        assert_eq!(cx.script.mods.applied(), texts);
         assert_eq!(mods.data().digest(), digest);
         let ran = cx.world().get_field(counters[0], "Caught", "ran");
         assert_eq!(ran.expect("its component stays"), Value::F64(1.0));
@@ -2600,7 +2600,7 @@ mod tests {
             if first == 1 {
                 world.remove_named(counters[0], "H").expect("had it");
             }
-            cx.mods.limit_deadline(Some(Duration::ZERO));
+            cx.script.mods.limit_deadline(Some(Duration::ZERO));
             for _ in 0..3 {
                 mods.run(cx.world_mut());
             }
@@ -2628,9 +2628,9 @@ mod tests {
             cx.world_mut().add_default(counter, "H").expect("added");
         }
         mods.run(cx.world_mut());
-        cx.mods.limit_deadline(Some(Duration::ZERO));
+        cx.script.mods.limit_deadline(Some(Duration::ZERO));
         mods.run(cx.world_mut());
-        assert!(cx.mods.any_off());
+        assert!(cx.script.mods.any_off());
         let gone = |cx: &Context| {
             let gone = cx.world().resource::<crate::ecs::Gone>();
             gone.map_or(0, crate::ecs::Gone::bytes)
@@ -2663,10 +2663,10 @@ mod tests {
         let turns = |deadline: Option<Duration>| {
             let (mut cx, counters) = modded(&dir.0, 1);
             let mut mods = Mods::load(&mut cx, Grant::all());
-            cx.mods.limit_deadline(deadline);
+            cx.script.mods.limit_deadline(deadline);
             let start = std::time::Instant::now();
             mods.run(cx.world_mut());
-            assert_eq!(cx.mods.any_off(), deadline.is_some());
+            assert_eq!(cx.script.mods.any_off(), deadline.is_some());
             let turns = cx.world().get::<Counter>(counters[0]).expect("one").count;
             (turns, start.elapsed())
         };

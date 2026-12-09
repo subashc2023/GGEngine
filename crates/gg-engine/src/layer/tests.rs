@@ -77,9 +77,9 @@ fn the_cells_draw_where_the_viewport_s_grid_does() {
         ..CellState::default()
     });
     let lines = |cx: &mut Context| {
-        let before = cx.over.len();
+        let before = cx.frame.over.len();
         cx.draw_world(1.0, 0.0, 0);
-        cx.over.len() - before
+        cx.frame.over.len() - before
     };
     assert_eq!(lines(&mut cx), 0, "no grid");
     cx.dev.viewport.grid = Some(Plane::XZ);
@@ -352,7 +352,7 @@ fn a_folder_s_uis_and_sounds_are_added_by_their_names_within_it() {
     let mut cx = Context::seeded(1).root(&scratch.0);
     let uis = cx.add_uis(&ui).expect("added");
     assert_eq!(uis.len(), 3);
-    assert_eq!(cx.uis.names(), ["a", "hud", "menus/pause"]);
+    assert_eq!(cx.ui.uis.names(), ["a", "hud", "menus/pause"]);
     let added = cx.add_sounds(&sounds).expect("added");
     // Scripts play them by those names.
     let world = cx.world_mut();
@@ -362,7 +362,7 @@ fn a_folder_s_uis_and_sounds_are_added_by_their_names_within_it() {
     let mut played = Vec::new();
     cx.play_queued_again(&mut played);
     assert_eq!(played, [added[1], added[0], added[2]]);
-    assert_eq!(cx.audio.frames(added[2]), 480);
+    assert_eq!(cx.output.audio.frames(added[2]), 480);
     let none = scratch.0.join("none");
     assert!(cx.add_uis(&none).expect("none").is_empty());
     assert!(cx.add_sounds(&none).expect("none").is_empty());
@@ -393,8 +393,8 @@ fn a_folder_s_sounds_decode_at_once_and_are_added_in_order() {
         assert_eq!(error.code(), "engine.bad_sound");
         assert!(error.to_string().contains("24"), "{error}");
         let before = cx.add_sound("23a", "sounds/23a.wav").expect("added");
-        assert_eq!(cx.audio.frames(before), 7);
-        let frames = added.iter().map(|&sound| cx.audio.frames(sound));
+        assert_eq!(cx.output.audio.frames(before), 7);
+        let frames = added.iter().map(|&sound| cx.output.audio.frames(sound));
         frames.collect::<Vec<_>>()
     });
     let expected: Vec<_> = (0..24).map(|at: usize| 48_000 >> at.min(8)).collect();
@@ -763,8 +763,8 @@ fn a_skinned_part_draws_a_mesh_of_its_own_moved_by_its_joints() {
         .expect("the Fox reads");
     let root = model.spawn(cx.world_mut(), Transform::IDENTITY);
     cx.draw_world(1.0, 0.0, 0);
-    let model_mesh = cx.loaded.made[model.index()].meshes[0].index();
-    let skins: Vec<(u32, Vec<Mat4>)> = (cx.draws.skins())
+    let model_mesh = cx.project.loaded.made[model.index()].meshes[0].index();
+    let skins: Vec<(u32, Vec<Mat4>)> = (cx.frame.draws.skins())
         .map(|(mesh, joints)| (mesh, joints.to_vec()))
         .collect();
     let [(own, joints)] = &skins[..] else {
@@ -778,7 +778,7 @@ fn a_skinned_part_draws_a_mesh_of_its_own_moved_by_its_joints() {
             "joint {i} at rest: {joint}"
         );
     }
-    let drawn: Vec<u32> = (cx.scene.changes().flatten())
+    let drawn: Vec<u32> = (cx.drawing.scene.changes().flatten())
         .filter_map(|(_, set)| set)
         .map(|(_, _, draw)| draw.parts().0)
         .collect();
@@ -786,28 +786,37 @@ fn a_skinned_part_draws_a_mesh_of_its_own_moved_by_its_joints() {
         drawn.contains(own) && !drawn.contains(&model_mesh),
         "{drawn:?}"
     );
-    cx.draws.clear();
+    cx.frame.draws.clear();
     cx.draw_world(1.0, 0.0, 0);
     assert_eq!(
-        cx.draws.skins().map(|(mesh, _)| mesh).collect::<Vec<_>>(),
+        (cx.frame.draws)
+            .skins()
+            .map(|(mesh, _)| mesh)
+            .collect::<Vec<_>>(),
         [*own]
     );
-    assert_eq!(cx.skins.held(), (1, 0));
+    assert_eq!(cx.drawing.skins.held(), (1, 0));
     cx.world_mut().despawn(root).expect("alive");
-    cx.draws.clear();
+    cx.frame.draws.clear();
     cx.draw_world(1.0, 0.0, 0);
-    assert_eq!(cx.draws.skins().count(), 0);
-    assert_eq!(cx.skins.held(), (0, 1), "its copy spare");
+    assert_eq!(cx.frame.draws.skins().count(), 0);
+    assert_eq!(cx.drawing.skins.held(), (0, 1), "its copy spare");
     // Another Fox takes the spare copy, adding no mesh.
-    let meshes = cx.meshes.count();
+    let meshes = cx.gpu.meshes.count();
     model.spawn(cx.world_mut(), Transform::IDENTITY);
-    cx.draws.clear();
+    cx.frame.draws.clear();
     cx.draw_world(1.0, 0.0, 0);
     assert_eq!(
-        cx.draws.skins().map(|(mesh, _)| mesh).collect::<Vec<_>>(),
+        (cx.frame.draws)
+            .skins()
+            .map(|(mesh, _)| mesh)
+            .collect::<Vec<_>>(),
         [*own]
     );
-    assert_eq!((cx.meshes.count(), cx.skins.held()), (meshes, (1, 0)));
+    assert_eq!(
+        (cx.gpu.meshes.count(), cx.drawing.skins.held()),
+        (meshes, (1, 0))
+    );
 }
 
 /// A joint made a root carrying nothing skins its mesh by where `World::global_transform` puts it,
@@ -846,12 +855,12 @@ fn a_joint_made_a_root_carrying_nothing_skins_by_its_transform() {
         .expect("it has one")
         .translation
         .x += 3.0;
-    cx.draws.clear();
+    cx.frame.draws.clear();
     cx.draw_world(1.0, 0.0, 0);
     let global = |entity| cx.world().global_transform(entity).expect("alive").matrix;
     let into_mesh = global(part).inverse();
     let want = Mat4::from((into_mesh * global(leaf)).as_affine3a()) * skin.inverse_binds[joint];
-    let skins: Vec<Vec<Mat4>> = (cx.draws.skins())
+    let skins: Vec<Vec<Mat4>> = (cx.frame.draws.skins())
         .map(|(_, joints)| joints.to_vec())
         .collect();
     let [joints] = &skins[..] else {
@@ -872,9 +881,9 @@ fn spare_fox() -> (Context, Model) {
     let root = model.spawn(cx.world_mut(), Transform::IDENTITY);
     cx.draw_world(1.0, 0.0, 0);
     cx.world_mut().despawn(root).expect("alive");
-    cx.draws.clear();
+    cx.frame.draws.clear();
     cx.draw_world(1.0, 0.0, 0);
-    assert_eq!(cx.skins.held(), (0, 1));
+    assert_eq!(cx.drawing.skins.held(), (0, 1));
     (cx, model)
 }
 
@@ -883,15 +892,18 @@ fn spare_fox() -> (Context, Model) {
 #[test]
 fn a_spare_skinned_copy_goes_once_its_models_mesh_is_another() {
     let (mut cx, model) = spare_fox();
-    let kept = cx.meshes.kept();
-    cx.loaded.made[model.index()].skinned[0] = Some(Arc::new(
-        cx.loaded.made[model.index()].skinned[0]
+    let kept = cx.gpu.meshes.kept();
+    cx.project.loaded.made[model.index()].skinned[0] = Some(Arc::new(
+        cx.project.loaded.made[model.index()].skinned[0]
             .as_deref()
             .expect("a skinned mesh")
             .clone(),
     ));
     cx.draw_world(1.0, 0.0, 0);
-    assert_eq!((cx.skins.held(), cx.meshes.kept()), ((0, 0), kept - 1));
+    assert_eq!(
+        (cx.drawing.skins.held(), cx.gpu.meshes.kept()),
+        ((0, 0), kept - 1)
+    );
 }
 
 /// A spare copy no entity takes goes after `SPARE_FRAMES`, and the renderer removes it.
@@ -900,14 +912,20 @@ fn a_spare_skinned_copy_goes_once_its_models_mesh_is_another() {
 #[test]
 fn a_spare_skinned_copy_goes_once_its_time_is_up() {
     let (mut cx, _) = spare_fox();
-    let kept = cx.meshes.kept();
+    let kept = cx.gpu.meshes.kept();
     for _ in 1..crate::skins::SPARE_FRAMES {
-        cx.draws.clear();
+        cx.frame.draws.clear();
         cx.draw_world(1.0, 0.0, 0);
     }
-    assert_eq!((cx.skins.held(), cx.meshes.kept()), ((0, 1), kept));
+    assert_eq!(
+        (cx.drawing.skins.held(), cx.gpu.meshes.kept()),
+        ((0, 1), kept)
+    );
     cx.draw_world(1.0, 0.0, 0);
-    assert_eq!((cx.skins.held(), cx.meshes.kept()), ((0, 0), kept - 1));
+    assert_eq!(
+        (cx.drawing.skins.held(), cx.gpu.meshes.kept()),
+        ((0, 0), kept - 1)
+    );
 }
 
 /// A copy whose entity lives but is no longer skinned goes rather than staying spare.
@@ -922,7 +940,7 @@ fn a_skinned_copy_of_an_entity_still_alive_goes_rather_than_being_spare() {
         .expect("the Fox reads");
     model.spawn(cx.world_mut(), Transform::IDENTITY);
     cx.draw_world(1.0, 0.0, 0);
-    let model_mesh = cx.loaded.made[model.index()].meshes[0].index();
+    let model_mesh = cx.project.loaded.made[model.index()].meshes[0].index();
     let (part, draw) = (cx.world().query::<(Entity, &MeshDraw)>())
         .find(|(_, draw)| draw.parts().0 == model_mesh)
         .map(|(part, draw)| (part, *draw))
@@ -930,6 +948,7 @@ fn a_skinned_copy_of_an_entity_still_alive_goes_rather_than_being_spare() {
     let (_, shader, opaque, culls, params) = draw.parts();
     let quad = MeshDraw::from_parts(0, shader, opaque, culls, params).expect("a draw");
     let [(own, _)] = cx
+        .frame
         .draws
         .skins()
         .map(|(mesh, _)| (mesh, ()))
@@ -937,20 +956,23 @@ fn a_skinned_copy_of_an_entity_still_alive_goes_rather_than_being_spare() {
     else {
         panic!("a skin");
     };
-    let kept = cx.meshes.kept();
+    let kept = cx.gpu.meshes.kept();
     cx.world_mut().insert(part, quad).expect("alive");
-    cx.draws.clear();
+    cx.frame.draws.clear();
     cx.draw_world(1.0, 0.0, 0);
-    assert_eq!((cx.skins.held(), cx.meshes.kept()), ((0, 0), kept - 1));
+    assert_eq!(
+        (cx.drawing.skins.held(), cx.gpu.meshes.kept()),
+        ((0, 0), kept - 1)
+    );
     model.spawn(cx.world_mut(), Transform::IDENTITY);
-    cx.draws.clear();
+    cx.frame.draws.clear();
     cx.draw_world(1.0, 0.0, 0);
-    let skins: Vec<u32> = cx.draws.skins().map(|(mesh, _)| mesh).collect();
+    let skins: Vec<u32> = cx.frame.draws.skins().map(|(mesh, _)| mesh).collect();
     assert!(
         skins.len() == 1 && skins[0] != own,
         "{skins:?} beside {own}"
     );
-    assert_eq!(cx.meshes.kept(), kept);
+    assert_eq!(cx.gpu.meshes.kept(), kept);
 }
 
 /// A world's model draw naming a material past the run's draws nothing, and is warned of once.
@@ -972,15 +994,15 @@ fn model_draws_naming_materials_the_run_lacks_draw_nothing() {
         tangent: Vec4::X,
     };
     let packed = ModelMesh::pack("triangle", &[corner; 3], vec![0, 1, 2], Vec::new());
-    let mesh = (cx.meshes)
+    let mesh = (cx.gpu.meshes)
         .add_model("triangle", &packed.expect("a mesh"))
         .expect("a mesh");
     let mut draw = |alpha| {
-        let material = cx.materials.add(&Material {
+        let material = cx.gpu.materials.add(&Material {
             alpha,
             ..Material::default()
         });
-        MeshDraw::with_material(mesh, material, &cx.materials, &mut cx.shaders)
+        MeshDraw::with_material(mesh, material, &cx.gpu.materials, &mut cx.gpu.shaders)
     };
     let (opaque, blended) = (draw(AlphaMode::Opaque), draw(AlphaMode::Blend));
     let past = |draw: MeshDraw| {
@@ -993,16 +1015,20 @@ fn model_draws_naming_materials_the_run_lacks_draw_nothing() {
     cx.world_mut().spawn((Transform::IDENTITY, past(opaque)));
     cx.world_mut().spawn((Transform::IDENTITY, blended));
     cx.draw_world(1.0, 0.0, 0);
-    let set: Vec<u32> = (cx.scene.changes().flatten())
+    let set: Vec<u32> = (cx.drawing.scene.changes().flatten())
         .filter_map(|(slot, set)| set.map(|_| slot))
         .collect();
     assert_eq!(set, [held.slot() as u32], "only the opaque draw in reach");
-    let pushed = cx.draws.len();
+    let pushed = cx.frame.draws.len();
     cx.world_mut().spawn((Transform::IDENTITY, past(blended)));
     for _ in 0..2 {
-        cx.draws.clear();
+        cx.frame.draws.clear();
         cx.draw_world(1.0, 0.0, 0);
-        assert_eq!(cx.draws.len(), pushed, "only the blending draw in reach");
+        assert_eq!(
+            cx.frame.draws.len(),
+            pushed,
+            "only the blending draw in reach"
+        );
     }
     let codes: Vec<String> = logged.codes.try_iter().collect();
     let warned = codes.iter().filter(|code| *code == "renderer.bad_draw");
@@ -1021,16 +1047,16 @@ fn world_draws_through_the_sprite_shader_draw_nothing() {
     cx.world_mut()
         .spawn((Transform::IDENTITY, Sprite::default()));
     cx.draw_world(1.0, 0.0, 0);
-    let pushed = cx.draws.len();
+    let pushed = cx.frame.draws.len();
     // A sprite's parameters, of the quad's mesh, with a sampler past every sampler.
     let mut params = [0; 52];
     params[36..40].copy_from_slice(&0xffff_fff0_u32.to_ne_bytes());
     let draw = MeshDraw::from_parts(0, 0, false, false, &params).expect("parts");
     cx.world_mut().spawn((Transform::IDENTITY, draw));
     for _ in 0..2 {
-        cx.draws.clear();
+        cx.frame.draws.clear();
         cx.draw_world(1.0, 0.0, 0);
-        assert_eq!(cx.draws.len(), pushed, "only the sprite");
+        assert_eq!(cx.frame.draws.len(), pushed, "only the sprite");
     }
     let codes: Vec<String> = logged.codes.try_iter().collect();
     let warned = codes.iter().filter(|code| *code == "renderer.bad_draw");
@@ -1050,7 +1076,7 @@ fn a_refused_draw_checked_again_allocates_nothing() {
     let frame = |cx: &mut Context| {
         // Marks the table's meshes changed.
         *cx.world_mut().get_mut::<MeshDraw>(refused).expect("a draw") = draw;
-        cx.draws.clear();
+        cx.frame.draws.clear();
         cx.draw_world(1.0, 0.0, 0);
     };
     // The first frames warn and grow what frames keep.
@@ -1086,11 +1112,11 @@ fn world_draws_are_checked_again_as_the_run_adds_shaders_and_materials() {
         tangent: Vec4::X,
     };
     let packed = ModelMesh::pack("triangle", &[corner; 3], vec![0, 1, 2], Vec::new());
-    let mesh = (cx.meshes)
+    let mesh = (cx.gpu.meshes)
         .add_model("triangle", &packed.expect("a mesh"))
         .expect("a mesh");
     // The model shaders come next, opaque, masked, then blended, as a model's load adds them.
-    let (opaque, blended) = (cx.shaders.count(), cx.shaders.count() + 2);
+    let (opaque, blended) = (cx.gpu.shaders.count(), cx.gpu.shaders.count() + 2);
     // An untinted model draw of `material` through `shader`, as a world's text holds it.
     let draw = |shader, writes_depth, material: u32| {
         let mut params = material.to_ne_bytes().to_vec();
@@ -1105,24 +1131,24 @@ fn world_draws_are_checked_again_as_the_run_adds_shaders_and_materials() {
     (cx.world_mut()).spawn((Transform::IDENTITY, draw(blended, false, past)));
     // The scene's slots set, and how many draws were pushed.
     let frame = |cx: &mut Context| {
-        cx.draws.clear();
+        cx.frame.draws.clear();
         cx.draw_world(1.0, 0.0, 0);
-        let set: Vec<u32> = (cx.scene.changes().flatten())
+        let set: Vec<u32> = (cx.drawing.scene.changes().flatten())
             .filter_map(|(slot, set)| set.map(|_| slot))
             .collect();
-        Uploads::default().take_scene(&mut cx.scene);
-        (set, cx.draws.len())
+        Uploads::default().take_scene(&mut cx.drawing.scene);
+        (set, cx.frame.draws.len())
     };
     let (set, pushed) = frame(&mut cx);
     assert_eq!(set, [0; 0], "no model shader yet");
     // The model loads.
-    cx.shaders.add_model_shaders();
+    cx.gpu.shaders.add_model_shaders();
     for alpha in [AlphaMode::Opaque, AlphaMode::Blend] {
-        let material = cx.materials.add(&Material {
+        let material = cx.gpu.materials.add(&Material {
             alpha,
             ..Material::default()
         });
-        let own = MeshDraw::with_material(mesh, material, &cx.materials, &mut cx.shaders);
+        let own = MeshDraw::with_material(mesh, material, &cx.gpu.materials, &mut cx.gpu.shaders);
         assert_eq!(own.parts().1, [opaque, blended][material.index() as usize]);
     }
     let (set, now) = frame(&mut cx);
@@ -1315,7 +1341,7 @@ fn the_apps_state_loads_its_backup_if_its_damaged() {
     let logged = crate::testing::logged();
     let cx = run();
     assert_eq!(gold(&cx), Some(5));
-    assert_eq!(*cx.front.unread.borrow(), [("gold".to_owned(), true)]);
+    assert_eq!(*cx.ui.front.unread.borrow(), [("gold".to_owned(), true)]);
     let codes: Vec<String> = logged.codes.try_iter().collect();
     assert_eq!(codes, ["engine.state"]);
     let refused = cx.load_state("../gold", |_| Ok(()));
@@ -1384,7 +1410,7 @@ fn a_world_put_in_the_contexts_place_shares_its_assets() {
     let mut cx = Context::new(None);
     stack.attach(&mut cx).expect("loaded");
     let add = |cx: &mut Context, path: &str| {
-        let texture = cx.textures.add(path, [1, 1], &[0; 4], Mipmaps::None);
+        let texture = cx.gpu.textures.add(path, [1, 1], &[0; 4], Mipmaps::None);
         let texture = texture.expect("a texture");
         cx.add_assets(|assets| assets.add_texture(texture, path.into(), path.into()));
         texture
@@ -1411,6 +1437,7 @@ fn a_texture_a_frame_added_keeps_no_scene_from_loading() {
     std::fs::write(dir.0.join("a.png"), &png).expect("a PNG");
     let mut cx = Context::seeded(1).root(&dir.0);
     let own = cx
+        .gpu
         .textures
         .add_written("sand", [1, 1], &[0; 4])
         .expect("room");
@@ -1762,25 +1789,25 @@ fn a_run_loads_from_its_package_with_no_file_on_the_disk() {
     let path = dir.0.join("game.ggpk");
     writer.write(&path).unwrap();
     let mut cx = Context::seeded(1);
-    cx.root = Some(root.clone());
-    cx.files = Files::package(Arc::new(Package::open(&path).unwrap()), root.clone());
+    cx.project.root = Some(root.clone());
+    cx.project.files = Files::package(Arc::new(Package::open(&path).unwrap()), root.clone());
     assert!(cx.reads_package());
     let rock = (cx.add_texture("rock", root.join("art/rock.png")))
         .unwrap_or_else(|error| panic!("{error:#}"));
-    let described = cx.assets.sheet(rock).expect("a baked sheet");
+    let described = cx.project.assets.sheet(rock).expect("a baked sheet");
     assert_eq!(described.cells, cells);
     let normal = described.normal.expect("its normal map");
-    assert_eq!(cx.assets.path(normal), Some("art/rock.normal.png"));
+    assert_eq!(cx.project.assets.path(normal), Some("art/rock.normal.png"));
     assert_eq!(described.surface, None, "it has no surface map");
 
     let stone = (cx.add_texture("stone", root.join("textures/stone.png")))
         .unwrap_or_else(|error| panic!("{error:#}"));
     assert_eq!(
-        cx.assets.name(stone),
+        cx.project.assets.name(stone),
         Some("5f3c9a1e07b2d846"),
         "named by its ID"
     );
-    assert_eq!(cx.assets.path(stone), Some("textures/stone.png"));
+    assert_eq!(cx.project.assets.path(stone), Some("textures/stone.png"));
     let again = cx.add_texture("again", root.join("textures/../textures/stone.png"));
     assert_eq!(again.expect("the same"), stone);
     let gone = cx.add_texture("gone", root.join("textures/gone.png"));
@@ -1788,9 +1815,12 @@ fn a_run_loads_from_its_package_with_no_file_on_the_disk() {
         gone.expect_err("not in the package").code(),
         "engine.bad_texture"
     );
-    let (meshes, textures) = (cx.meshes.count(), cx.textures.count());
+    let (meshes, textures) = (cx.gpu.meshes.count(), cx.gpu.textures.count());
     (cx.add_model("m", root.join("models/m.glb"))).unwrap_or_else(|error| panic!("{error:#}"));
-    let added = (cx.meshes.count() - meshes, cx.textures.count() - textures);
+    let added = (
+        cx.gpu.meshes.count() - meshes,
+        cx.gpu.textures.count() - textures,
+    );
     let counts = (model.primitives.len() as u32, model.images.len() as u32);
     assert_eq!(
         added, counts,
@@ -1798,19 +1828,20 @@ fn a_run_loads_from_its_package_with_no_file_on_the_disk() {
     );
     // By ID, like text names it. A run without `dev` finds the ID only in the package.
     cx.load_named([Asset::Texture("5f3c9a1e07b2d846")], false);
-    assert_eq!(cx.assets.texture("5f3c9a1e07b2d846"), Some(stone));
+    assert_eq!(cx.project.assets.texture("5f3c9a1e07b2d846"), Some(stone));
     let unknown = cx.asset_path("0123456789abcdef", "texture", false);
     assert_eq!(unknown.expect_err("no such ID").code(), "asset.unknown_id");
 
-    let read = crate::scene_files::read_scene_from(&root.join("scenes/main.ron"), &cx.files);
+    let read =
+        crate::scene_files::read_scene_from(&root.join("scenes/main.ron"), &cx.project.files);
     assert_eq!(read.expect("the scene's text").as_bytes(), scene);
     let mut scripts = crate::Scripts::new().expect("Luau starts");
     let declared = scripts.load(&mut cx, root.join("scripts/still.luau"));
     assert_eq!(declared.expect("the script loads"), "Still");
     // A prefab by ID, whose instance's sprite shows the texture it names.
     cx.load_named([Asset::Prefab("6b5e1c3f29d0a487")], false);
-    let prefab = cx.assets.prefab("6b5e1c3f29d0a487").expect("by its ID");
-    assert_eq!(cx.assets.prefab_path(prefab), "prefabs/lamp.prefab");
+    let prefab = (cx.project.assets.prefab("6b5e1c3f29d0a487")).expect("by its ID");
+    assert_eq!(cx.project.assets.prefab_path(prefab), "prefabs/lamp.prefab");
     let placed = prefab.spawn(cx.world_mut(), Transform::IDENTITY);
     let placed = placed.unwrap_or_else(|error| panic!("{error:#}"));
     let sprite = cx.world().get::<Sprite>(placed).expect("the prefab's");
@@ -1897,9 +1928,9 @@ fn a_texture_added_twice_loads_once_however_its_path_is_written() {
     let dotted = root.join("./assets/../assets/tiles.png");
     let mut cx = Context::seeded(0).root(root.clone());
     let texture = cx.add_texture("tiles", &plain).expect("a texture");
-    let count = cx.textures.count();
+    let count = cx.gpu.textures.count();
     assert_eq!(cx.add_texture("again", &dotted).expect("it again"), texture);
-    assert_eq!(cx.textures.count(), count, "loaded once");
+    assert_eq!(cx.gpu.textures.count(), count, "loaded once");
     let sheet = cx
         .add_sprite_sheet("tiles", &dotted, [2, 1])
         .expect("a sheet");
@@ -1909,12 +1940,15 @@ fn a_texture_added_twice_loads_once_however_its_path_is_written() {
     );
     let error = (cx.add_sprite_sheet("tiles", &plain, [8, 1])).expect_err("cells too wide");
     assert_eq!(error.code(), "engine.bad_sprite_sheet");
-    assert_eq!(cx.textures.count(), count);
+    assert_eq!(cx.gpu.textures.count(), count);
     let (first, other) = ("assets/tiles.png", "assets/../assets/tiles.png");
-    assert_eq!(cx.assets.path(texture), Some(first));
-    assert_eq!(cx.assets.texture(other), Some(texture));
-    let note = |name: &str| format!("texture {} 1 {count} {name}", cx.meshes.count());
-    let added: Vec<&str> = cx.assets.added().iter().map(|note| &**note).collect();
+    assert_eq!(cx.project.assets.path(texture), Some(first));
+    assert_eq!(cx.project.assets.texture(other), Some(texture));
+    let note = |name: &str| format!("texture {} 1 {count} {name}", cx.gpu.meshes.count());
+    let added: Vec<&str> = (cx.project.assets.added())
+        .iter()
+        .map(|note| &**note)
+        .collect();
     assert_eq!(added, [note(first), note(other), note(other)]);
 
     let mut sheet_first = Context::seeded(0).root(root);
@@ -1924,7 +1958,7 @@ fn a_texture_added_twice_loads_once_however_its_path_is_written() {
         .add_texture("tiles", &plain)
         .expect("its texture");
     assert_eq!(texture, sheet.texture);
-    assert_eq!(sheet_first.textures.count(), count);
+    assert_eq!(sheet_first.gpu.textures.count(), count);
 }
 
 /// A texture whose ID file holds an ID is named by that ID, and found by ID or path.
@@ -1961,7 +1995,7 @@ fn a_texture_is_named_by_its_id_so_its_file_renamed_with_it_hashes_alike() {
     let plain = plain.expect("a texture");
     cx.add_model("m", root.join("assets/m.glb"))
         .expect("a model");
-    let assets = &cx.assets;
+    let assets = &cx.project.assets;
     assert_eq!(assets.name(textured), Some(stone));
     assert_eq!(assets.path(textured), Some(dotted));
     assert_eq!(
@@ -2036,13 +2070,13 @@ fn a_texture_renamed_while_loaded_loads_once_by_its_new_path() {
         std::fs::rename(assets.join(name), to).expect("renamed");
     }
     cx.scan_assets(false);
-    let count = cx.assets.counts();
+    let count = cx.project.assets.counts();
     let rock = cx.add_texture("rock", assets.join("rock.png"));
     assert_eq!(rock.expect("a texture"), stone);
     let sheet = cx.add_sprite_sheet("rock", assets.join("rock.png"), [1, 1]);
     assert_eq!(sheet.expect("a sheet").texture, stone);
-    assert_eq!(cx.assets.counts(), count, "nothing loaded again");
-    assert_eq!(cx.assets.texture("assets/rock.png"), Some(stone));
+    assert_eq!(cx.project.assets.counts(), count, "nothing loaded again");
+    assert_eq!(cx.project.assets.texture("assets/rock.png"), Some(stone));
 }
 
 /// Calls `step` on `state` until `done` holds of it, checking first and every 5 ms after.
@@ -2103,7 +2137,7 @@ fn a_runs_start_keeps_the_id_of_an_asset_renamed_while_none_watched() {
     let cache = scratch.0.join("cache").join("prints.json");
     let started = |serves, writes| {
         let mut cx = Context::seeded(1);
-        cx.root = Some(root.clone());
+        cx.project.root = Some(root.clone());
         cx.dev.asset_cache = Some(cache.clone());
         cx.start_assets(serves, writes);
         cx
@@ -2168,10 +2202,10 @@ fn a_texture_edited_renamed_or_come_reloads_under_its_handle() {
     let sheet = cx.add_sprite_sheet("sheet", assets.join("sheet.png"), [1, 1]);
     let sheet = sheet.expect("a sheet").texture;
     cx.load_named([Asset::Texture("assets/later.png")], true);
-    let later = cx.assets.texture("assets/later.png").expect("a stand-in");
+    let later = (cx.project.assets.texture("assets/later.png")).expect("a stand-in");
 
     let size = |cx: &Context, texture: Texture| {
-        let loaded = cx.loaded.textures.values();
+        let loaded = cx.project.loaded.textures.values();
         loaded
             .copied()
             .find(|&(loaded, _)| loaded == texture)
@@ -2226,8 +2260,8 @@ fn a_texture_edited_renamed_or_come_reloads_under_its_handle() {
     // that comes after is refused as it comes.
     std::fs::write(scratch.0.join("there.png"), png(8)).expect("written");
     cx.load_named(["../there.png", "../after.png"].map(Asset::Texture), true);
-    let there = cx.assets.texture("../there.png").expect("a stand-in");
-    let after = cx.assets.texture("../after.png").expect("a stand-in");
+    let there = (cx.project.assets.texture("../there.png")).expect("a stand-in");
+    let after = (cx.project.assets.texture("../after.png")).expect("a stand-in");
     std::fs::write(scratch.0.join("there.png"), png(9)).expect("an edit");
     std::fs::write(scratch.0.join("after.png"), png(10)).expect("it comes");
     let outside = warned("asset.outside_root");
@@ -2352,12 +2386,12 @@ fn a_scene_loads_the_textures_it_names_and_refuses_those_it_cant() {
     };
     let shown = |cx: &Context| -> Vec<String> {
         let sprites = cx.world().query::<&Sprite>();
-        let names = sprites.filter_map(|sprite| cx.assets.name(sprite.texture?));
+        let names = sprites.filter_map(|sprite| cx.project.assets.name(sprite.texture?));
         names.map(str::to_owned).collect()
     };
 
     let mut cx = Context::seeded(0).root(root.clone());
-    let count = cx.textures.count();
+    let count = cx.gpu.textures.count();
     let image = format!("{model}#0");
     let path = scene(
         0x1000,
@@ -2365,12 +2399,12 @@ fn a_scene_loads_the_textures_it_names_and_refuses_those_it_cant() {
     );
     cx.load_scene_file(&path).expect("loaded");
     assert_eq!(
-        cx.textures.count(),
+        cx.gpu.textures.count(),
         count + 4,
         "each once, the model's two images among them"
     );
     assert!(
-        cx.assets.model(model).is_some(),
+        cx.project.assets.model(model).is_some(),
         "the model, with its image"
     );
     let mut names = shown(&cx);
@@ -2391,7 +2425,7 @@ fn a_scene_loads_the_textures_it_names_and_refuses_those_it_cant() {
         (image.as_str(), "asset.model_image"),
     ];
     let entities = cx.world().entities(None).map_or(0, |e| e.len());
-    let count = cx.textures.count();
+    let count = cx.gpu.textures.count();
     for &(name, why) in &refused {
         let error = cx
             .load_scene_file(scene(0x2000, &["assets/plain.png", name]))
@@ -2404,11 +2438,11 @@ fn a_scene_loads_the_textures_it_names_and_refuses_those_it_cant() {
         );
     }
     assert_eq!(cx.world().entities(None).map_or(0, |e| e.len()), entities);
-    assert_eq!(cx.textures.count(), count, "nothing loaded");
+    assert_eq!(cx.gpu.textures.count(), count, "nothing loaded");
 
     let mut following = Context::seeded(0).root(root.clone());
     following.name_as([]);
-    following.follows = true;
+    following.session.follows = true;
     let _ = logged.codes.try_iter().count();
     let names: Vec<&str> = refused.iter().map(|&(name, _)| name).collect();
     following
@@ -2429,10 +2463,13 @@ fn a_scene_loads_the_textures_it_names_and_refuses_those_it_cant() {
     let given = [(Arc::from(stone), Arc::from("assets/stone.png"))];
     let mut joiner = Context::seeded(0).root(root);
     joiner.name_as(given);
-    joiner.follows = true;
+    joiner.session.follows = true;
     joiner.load_named([stone, "assets/plain.png"].map(Asset::Texture), false);
-    assert!(joiner.assets.texture(stone).is_some());
-    let plain = joiner.assets.not_found("texture", "assets/plain.png");
+    assert!(joiner.project.assets.texture(stone).is_some());
+    let plain = joiner
+        .project
+        .assets
+        .not_found("texture", "assets/plain.png");
     assert!(plain.contains("asset.not_given"), "{plain}");
 }
 
@@ -2474,13 +2511,13 @@ fn a_scene_names_a_model_by_its_id_whose_nodes_reload_as_it_changes() {
     let mut cx = Context::seeded(0).root(root.clone());
     cx.dev.hot_reload = Some(HotReload::start().expect("the thread"));
     cx.load_scene_file(&scene).expect("loaded");
-    let model = cx.assets.model(id).expect("loaded by its ID");
-    assert_eq!(cx.assets.model_path(model), "assets/tri.gltf");
+    let model = cx.project.assets.model(id).expect("loaded by its ID");
+    assert_eq!(cx.project.assets.model_path(model), "assets/tri.gltf");
     // Its image, named through another path to its file.
     let image = "assets/./tri.gltf#0";
     cx.load_named([Asset::Texture(image)], false);
-    let found = cx.assets.texture(image);
-    assert!(found.is_some() && found == cx.assets.texture(&format!("{id}#0")));
+    let found = cx.project.assets.texture(image);
+    assert!(found.is_some() && found == cx.project.assets.texture(&format!("{id}#0")));
     let placed = cx
         .world()
         .entity("0000000000000100".parse().expect("an ID"));
@@ -2525,8 +2562,8 @@ fn a_scene_names_a_model_by_its_id_whose_nodes_reload_as_it_changes() {
     }
     let mut cx = Context::seeded(0).root(root.clone());
     cx.load_scene_file(&scene).expect("loaded");
-    let model = cx.assets.model(id).expect("loaded by its ID");
-    assert_eq!(cx.assets.model_path(model), "assets/moved.gltf");
+    let model = cx.project.assets.model(id).expect("loaded by its ID");
+    assert_eq!(cx.project.assets.model_path(model), "assets/moved.gltf");
     assert!(cx.world().children(placed).expect("alive").next().is_some());
 }
 
@@ -2575,10 +2612,10 @@ fn a_scene_names_a_prefab_by_its_id_whose_instances_reload_as_it_changes() {
     let mut cx = Context::seeded(0).root(root.clone());
     cx.dev.hot_reload = Some(HotReload::start().expect("the thread"));
     cx.load_scene_file(&scene).expect("loaded");
-    let prefab = cx.assets.prefab(id).expect("loaded by its ID");
-    assert_eq!(cx.assets.prefab_path(prefab), "assets/lamp.prefab");
+    let prefab = cx.project.assets.prefab(id).expect("loaded by its ID");
+    assert_eq!(cx.project.assets.prefab_path(prefab), "assets/lamp.prefab");
     assert!(
-        cx.assets.texture("assets/stone.png").is_some(),
+        cx.project.assets.texture("assets/stone.png").is_some(),
         "what it names"
     );
     let placed = cx
@@ -2623,13 +2660,14 @@ fn a_scene_names_a_prefab_by_its_id_whose_instances_reload_as_it_changes() {
     assert!(grown(&cx), "and keeps its instances");
 
     let mut follower = Context::seeded(0);
-    follower.follows = true;
+    follower.session.follows = true;
     follower.load_named([Asset::Prefab("assets/none.prefab")], true);
     let stand_in = follower
+        .project
         .assets
         .prefab("assets/none.prefab")
         .expect("a stand-in");
-    assert_eq!(follower.assets.prefab_text(stand_in), None);
+    assert_eq!(follower.project.assets.prefab_text(stand_in), None);
     let world = follower.world_mut();
     let root = stand_in.spawn(world, Transform::IDENTITY).expect("spawned");
     assert_eq!(
@@ -2684,7 +2722,7 @@ fn a_ui_added_by_its_id_reloads_as_its_file_changes() {
     cx.dev.hot_reload = Some(HotReload::start().expect("the thread"));
     let ui = cx.add_ui("menu", id).expect("added by its ID");
     ui.draw(&mut cx);
-    assert!(cx.assets.texture(logo).is_some(), "what it names");
+    assert!(cx.project.assets.texture(logo).is_some(), "what it names");
     let listed = cx.ui_list();
     let (asset, at) = (&*listed.uis[0].asset, &*listed.uis[0].path);
     assert_eq!((asset, at), (id, "ui/menu.ui"));
@@ -2695,7 +2733,7 @@ fn a_ui_added_by_its_id_reloads_as_its_file_changes() {
     let up = ui.event(&mut cx, &Event::key(Key::ArrowUp, true, false));
     assert_eq!(up, Some(UiEvent::Focused("options".into())));
     let again = cx.add_ui("again", &path).expect("added");
-    assert_eq!(cx.uis.files(), 1, "the file read once");
+    assert_eq!(cx.ui.uis.files(), 1, "the file read once");
     again.draw(&mut cx);
     assert_eq!(again.focused(&mut cx).as_deref(), Some("play"), "its own");
 
@@ -2706,7 +2744,7 @@ fn a_ui_added_by_its_id_reloads_as_its_file_changes() {
     };
     let score = |cx: &mut Context, ui: GameUi| {
         ui.draw(cx);
-        cx.uis.paint_text().to_owned()
+        cx.ui.uis.paint_text().to_owned()
     };
     let _ = logged.codes.try_iter().count();
     std::fs::write(&path, menu(&["play", "options", "settings"])).expect("an edit");
@@ -2756,7 +2794,7 @@ fn a_ui_added_by_its_id_reloads_as_its_file_changes() {
     assert_eq!(paths, ["ui/main.ui"; 2]);
     let third = cx.add_ui("third", &renamed).expect("added by its new path");
     cx.add_ui("fourth", id).expect("added by its ID");
-    assert_eq!(cx.uis.files(), 1, "the file read once still");
+    assert_eq!(cx.ui.uis.files(), 1, "the file read once still");
     std::fs::write(&renamed, menu(&["play", "quit"])).expect("an edit");
     let quit = |cx: &mut Context| has(cx, third, "quit") && has(cx, ui, "quit");
     let what = "the file renamed reads again as it's edited";
@@ -2765,7 +2803,7 @@ fn a_ui_added_by_its_id_reloads_as_its_file_changes() {
     // edited.
     std::fs::write(&path, menu(&["play", "new"])).expect("a new file");
     let fifth = cx.add_ui("fifth", &path).expect("added");
-    assert_eq!(cx.uis.files(), 2, "a file of its own");
+    assert_eq!(cx.ui.uis.files(), 2, "a file of its own");
     assert!(has(&mut cx, fifth, "new") && !has(&mut cx, ui, "new"));
     std::fs::write(&path, menu(&["play", "newer"])).expect("an edit");
     let newer = |cx: &mut Context| has(cx, fifth, "newer");
@@ -2803,7 +2841,7 @@ fn a_saved_used_file_and_a_saved_theme_reach_the_uis() {
         write(path, &text);
     }
     let mut cx = Context::seeded(0).root(root.clone());
-    cx.theme = Some("ui/night.theme".to_owned());
+    cx.project.theme = Some("ui/night.theme".to_owned());
     cx.dev.hot_reload = Some(HotReload::start().expect("the thread"));
     let menu = cx.add_ui("menu", "ui/menu.ui").expect("added");
     let built_in = "text \"OURS\"";
@@ -2816,11 +2854,11 @@ fn a_saved_used_file_and_a_saved_theme_reach_the_uis() {
     assert_eq!(menu.focused(&mut cx).as_deref(), Some("b"));
     let says = |cx: &mut Context, ui: crate::GameUi, text: &str| {
         ui.draw(cx);
-        cx.uis.paint_text().contains(text)
+        cx.ui.uis.paint_text().contains(text)
     };
     let high = |cx: &mut Context| {
         // A button's text eases to its new size.
-        cx.uis.start_frame(Duration::from_millis(100));
+        cx.ui.uis.start_frame(Duration::from_millis(100));
         menu.draw(cx);
         menu.rect(cx, "a").expect("it shows").size.y
     };
@@ -2891,14 +2929,14 @@ fn a_ui_lays_out_again_as_its_font_or_texture_reloads() {
     let regular = size(&mut cx, "label");
 
     std::fs::write(&logo, image_of(4)).expect("an edit");
-    let texture = cx.assets.texture("ui/logo.png").expect("loaded");
+    let texture = cx.project.assets.texture("ui/logo.png").expect("loaded");
     let files = package::Files::default();
     let image = crate::image::load_image("logo", &logo, &files).expect("an image");
     let image = crate::image::decode_texture("logo", &logo, image).expect("decoded");
     cx.reload_texture(texture, &logo, image);
     assert_eq!(size(&mut cx, "logo"), [4.0, 1.0], "fit to its new size");
 
-    let font = cx.assets.font("ui/a.ttf").expect("loaded");
+    let font = cx.project.assets.font("ui/a.ttf").expect("loaded");
     let bold = font::bake("a", &fonts.join("Inter-Bold.ttf")).expect("baked");
     cx.reload_font(font, &font_path, bold);
     let bolder = size(&mut cx, "label");
@@ -2953,7 +2991,7 @@ fn a_prefab_change_one_world_refuses_changes_neither() {
     let name = cx.world().get::<Name>(root).cloned();
     assert_eq!(name, Some(Name("lamp".to_owned())), "the copy as it was");
     assert_eq!(cx.world().get::<Lit>(root), None);
-    let kept = cx.assets.prefab_text(prefab).map(|text| &**text);
+    let kept = cx.project.assets.prefab_text(prefab).map(|text| &**text);
     assert_eq!(kept, Some(text), "the prefab as it was");
 }
 
@@ -2965,12 +3003,15 @@ fn a_prefab_change_one_world_refuses_changes_neither() {
 fn a_model_that_cant_be_loaded_stands_in_for_a_following_run() {
     let logged = crate::testing::logged();
     let mut cx = Context::seeded(0);
-    cx.follows = true;
+    cx.session.follows = true;
     let (model, image) = ("assets/none.glb", "assets/none.glb#0");
     cx.load_named([Asset::Model(model), Asset::Texture(image)], true);
-    let stand_in = cx.assets.model(model).expect("a stand-in");
-    assert_eq!(cx.assets.nodes(stand_in), Some(&Nodes::default()));
-    assert!(cx.assets.texture(image).is_some(), "its image's stand-in");
+    let stand_in = cx.project.assets.model(model).expect("a stand-in");
+    assert_eq!(cx.project.assets.nodes(stand_in), Some(&Nodes::default()));
+    assert!(
+        cx.project.assets.texture(image).is_some(),
+        "its image's stand-in"
+    );
     let stood_in = logged
         .codes
         .try_iter()
@@ -3015,8 +3056,8 @@ fn a_scene_names_a_texts_font_by_its_id_which_bakes_again_as_it_changes() {
     let mut cx = Context::seeded(0).root(root.clone());
     cx.dev.hot_reload = Some(HotReload::start().expect("the thread"));
     let roots = cx.load_scene_file(&scene).expect("loaded");
-    let title = cx.assets.font(id).expect("loaded by its ID");
-    assert_eq!(cx.assets.font_path(title), "fonts/title.ttf");
+    let title = cx.project.assets.font(id).expect("loaded by its ID");
+    assert_eq!(cx.project.assets.font_path(title), "fonts/title.ttf");
     let saved = cx.world().save_scene(&roots).expect("saved");
     assert!(saved.contains(&format!("font: Some(\"{id}\")")), "{saved}");
     assert!(saved.contains("font: None"), "{saved}");
@@ -3029,7 +3070,7 @@ fn a_scene_names_a_texts_font_by_its_id_which_bakes_again_as_it_changes() {
             color: Vec4::ONE,
             align: [font::Align::Start; 2],
         };
-        let mut glyphs = cx.fonts.lay_out(Mat4::IDENTITY, "W", &style, 0);
+        let mut glyphs = cx.gpu.fonts.lay_out(Mat4::IDENTITY, "W", &style, 0);
         glyphs.next().expect("a W").0.x_axis.x
     };
     let regular = width(&mut cx);
@@ -3038,7 +3079,7 @@ fn a_scene_names_a_texts_font_by_its_id_which_bakes_again_as_it_changes() {
         width(cx) != regular
     });
     assert!(width(&mut cx) > regular, "bold is wider");
-    assert_eq!(cx.assets.font(id), Some(title), "under its handle");
+    assert_eq!(cx.project.assets.font(id), Some(title), "under its handle");
 }
 
 /// Text naming by ID a font, texture or model a layer added already loads and notes nothing again.
@@ -3084,17 +3125,17 @@ fn text_naming_by_id_what_a_layer_added_notes_nothing_however_the_run_names_it()
         let texture = cx.add_texture("tile", root.join(texture_path));
         let texture = texture.expect("a texture");
         let model = cx.add_model("m", root.join(model_path)).expect("a model");
-        let added = cx.assets.added().to_vec();
+        let added = cx.project.assets.added().to_vec();
         let named = [
             Asset::Font(font_id),
             Asset::Texture(texture_id),
             Asset::Model(model_id),
         ];
         cx.load_named(named, true);
-        assert_eq!(cx.assets.added(), added, "noted again");
-        assert_eq!(cx.assets.font(font_id), Some(font));
-        assert_eq!(cx.assets.texture(texture_id), Some(texture));
-        assert_eq!(cx.assets.model(model_id), Some(model));
+        assert_eq!(cx.project.assets.added(), added, "noted again");
+        assert_eq!(cx.project.assets.font(font_id), Some(font));
+        assert_eq!(cx.project.assets.texture(texture_id), Some(texture));
+        assert_eq!(cx.project.assets.model(model_id), Some(model));
         notes.push(added);
     }
     assert_eq!(notes[0], notes[1]);
@@ -3108,10 +3149,10 @@ fn text_naming_by_id_what_a_layer_added_notes_nothing_however_the_run_names_it()
 fn a_font_that_cant_be_loaded_stands_in_for_a_following_run() {
     let logged = crate::testing::logged();
     let mut cx = Context::seeded(0);
-    cx.follows = true;
+    cx.session.follows = true;
     let name = "fonts/none.ttf";
     cx.load_named([Asset::Font(name)], true);
-    let stand_in = cx.assets.font(name).expect("a stand-in");
+    let stand_in = cx.project.assets.font(name).expect("a stand-in");
     let stood_in = logged
         .codes
         .try_iter()
@@ -3126,8 +3167,8 @@ fn a_font_that_cant_be_loaded_stands_in_for_a_following_run() {
         font: Some(stand_in),
         ..font::Text::default().style()
     };
-    let inter = cx.fonts.inter_field();
-    let mut glyphs = cx.fonts.lay_out(Mat4::IDENTITY, "Hi", &style, 0);
+    let inter = cx.gpu.fonts.inter_field();
+    let mut glyphs = cx.gpu.fonts.lay_out(Mat4::IDENTITY, "Hi", &style, 0);
     assert!(glyphs.all(|(_, glyph, _)| glyph.field == inter));
 }
 
@@ -3142,11 +3183,12 @@ fn a_model_added_twice_loads_once() {
     std::fs::write(&path, gltf::tests::model()).expect("a model");
     let mut cx = Context::seeded(0);
     cx.add_model("m", &path).expect("a model");
-    let counts = (cx.meshes.count(), cx.textures.count());
+    let counts = (cx.gpu.meshes.count(), cx.gpu.textures.count());
     assert!(counts.0 > 0 && counts.1 > 1, "{counts:?}");
     cx.add_model("again", &path).expect("it again");
-    assert_eq!((cx.meshes.count(), cx.textures.count()), counts);
+    assert_eq!((cx.gpu.meshes.count(), cx.gpu.textures.count()), counts);
     let models = cx
+        .project
         .assets
         .added()
         .iter()
@@ -3285,12 +3327,12 @@ fn a_texture_that_reads_but_doesnt_decode_loads_and_warns() {
     for threaded in [false, true] {
         let mut cx = Context::seeded(0).root(scratch.0.clone());
         if threaded {
-            cx.loader = Loader::threaded();
+            cx.gpu.loader = Loader::threaded();
         }
         let _ = logged.codes.try_iter().count();
         let cut = cx.add_texture("cut", &path);
         let cut = cut.expect("loaded, as its header reads");
-        assert_eq!(cx.assets.path(cut), Some("cut.png"));
+        assert_eq!(cx.project.assets.path(cut), Some("cut.png"));
         #[cfg(feature = "dev")]
         (cx.add_model("m", &model)).expect("loaded, as its image's header reads");
         // The texture's image, and, with `dev`, the model's.
@@ -3352,22 +3394,24 @@ fn a_removed_texture_keeps_its_name_and_loads_anew_where_named() {
     cx.remove_texture(stone);
     assert_eq!(cx.world().hash(), hash, "the world reads nothing of it");
     assert_eq!(
-        cx.assets.texture(named),
+        cx.project.assets.texture(named),
         Some(stone),
         "its name finds it still"
     );
     assert!(
-        !cx.assets.has(&Asset::Texture(named)),
+        !cx.project.assets.has(&Asset::Texture(named)),
         "but nothing loaded has it"
     );
     let note = format!("removed texture {} {named}", stone.index());
-    let notes = cx.assets.added().iter().filter(|added| ***added == *note);
+    let notes = (cx.project.assets.added())
+        .iter()
+        .filter(|added| ***added == *note);
     assert_eq!(notes.count(), 1, "noted once");
 
     cx.load_named([Asset::Texture(named)], false);
-    let anew = cx.assets.texture(named).expect("loaded anew");
+    let anew = cx.project.assets.texture(named).expect("loaded anew");
     assert!(anew.index() > stone.index(), "under a handle of its own");
-    assert_eq!(cx.assets.name(anew), Some(named));
+    assert_eq!(cx.project.assets.name(anew), Some(named));
     let added = cx.add_texture("again", &path).expect("its file again");
     assert_eq!(added, anew, "loaded once, anew");
     assert_eq!(cx.world().hash(), hash);
@@ -3403,7 +3447,7 @@ fn a_removed_model_takes_its_meshes_and_images_and_spawns_alike() {
     std::fs::write(&path, gltf::tests::model()).expect("a model");
     let mut cx = Context::seeded(0).root(scratch.0.clone());
     let model = cx.add_model("m", &path).expect("a model");
-    let made = cx.loaded.made[model.index()].clone();
+    let made = cx.project.loaded.made[model.index()].clone();
     assert!(!made.meshes.is_empty() && !made.images.is_empty());
     let before = model.spawn(cx.world_mut(), Transform::IDENTITY);
     cx.remove_model(model);
@@ -3412,28 +3456,30 @@ fn a_removed_model_takes_its_meshes_and_images_and_spawns_alike() {
     let world = cx.world();
     assert_eq!(drawn(world, after), drawn(world, before), "spawned alike");
     assert!(
-        made.meshes.iter().all(|&mesh| !cx.meshes.remove(mesh)),
+        made.meshes.iter().all(|&mesh| !cx.gpu.meshes.remove(mesh)),
         "its meshes gone"
     );
     assert!(
         made.images
             .iter()
-            .all(|&(image, _)| cx.assets.removed(image))
+            .all(|&(image, _)| cx.project.assets.removed(image))
     );
     assert_eq!(
-        cx.assets.model("m.glb"),
+        cx.project.assets.model("m.glb"),
         Some(model),
         "its name finds it still"
     );
-    assert!(!cx.assets.has(&Asset::Model("m.glb")));
+    assert!(!cx.project.assets.has(&Asset::Model("m.glb")));
     let note = format!("removed model {} m.glb", model.index());
-    let notes = cx.assets.added().iter().filter(|added| ***added == *note);
+    let notes = (cx.project.assets.added())
+        .iter()
+        .filter(|added| ***added == *note);
     assert_eq!(notes.count(), 1, "noted once");
 
     let anew = cx.add_model("m", &path).expect("its file again");
     assert_ne!(anew, model);
-    assert_eq!(cx.assets.model("m.glb"), Some(anew));
-    let made = cx.loaded.made[anew.index()].clone();
+    assert_eq!(cx.project.assets.model("m.glb"), Some(anew));
+    let made = cx.project.loaded.made[anew.index()].clone();
     let (mesh, image) = (made.meshes[0], made.images[0].0);
     let alone = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         cx.remove_mesh(mesh);
@@ -3573,7 +3619,7 @@ fn a_sound_decodes_once_however_its_path_is_written() {
         ["sounds", "chime", "noise.wav"],
         b"RIFF, but no more",
         |cx, name, path| cx.add_sound(name, path),
-        |cx, sound| cx.audio.frames(sound),
+        |cx, sound| cx.output.audio.frames(sound),
         "engine.bad_sound",
     );
 }
@@ -3622,7 +3668,7 @@ fn a_sound_decodes_again_as_its_file_changes() {
         "sound-reload",
         "chime.wav",
         |cx, name, path| cx.add_sound(name, path),
-        |cx, sound| cx.audio.frames(sound),
+        |cx, sound| cx.output.audio.frames(sound),
         |_, _| {},
         |_, _| {},
         "the sound decodes again",
@@ -3643,14 +3689,14 @@ fn a_sound_file_renders_again_as_its_recording_changes() {
     let mut cx = Context::seeded(0);
     cx.dev.hot_reload = Some(HotReload::start().expect("the thread"));
     let sound = cx.add_sound("zap", &path).expect("added");
-    let loud = |cx: &mut Context| cx.audio.peak(sound) > 0.1;
+    let loud = |cx: &mut Context| cx.output.audio.peak(sound) > 0.1;
     assert!(!loud(&mut cx), "the recording is silence");
     let square: Vec<i16> = (0..480)
         .map(|at| if at % 48 < 24 { 16_000 } else { -16_000 })
         .collect();
     std::fs::write(&recording, audio::tests::wav(&square)).expect("an edit");
     reloaded_until(&mut cx, false, "the sound file renders again", loud);
-    assert_eq!(cx.audio.frames(sound), 960);
+    assert_eq!(cx.output.audio.frames(sound), 960);
 }
 
 /// Music's file added again by another form of its path gives the first music, reading nothing.
@@ -3663,7 +3709,7 @@ fn music_reads_once_however_its_path_is_written() {
         ["music", "theme", "noise.ogg"],
         b"OggS, but no more",
         |cx, name, path| cx.add_music(name, path),
-        |cx, music| cx.audio.music_frames(music),
+        |cx, music| cx.output.audio.music_frames(music),
         "engine.bad_music",
     );
 }
@@ -3677,7 +3723,7 @@ fn music_reads_again_as_its_file_changes() {
         "music-reload",
         "theme.wav",
         |cx, name, path| cx.add_music(name, path),
-        |cx, music| cx.audio.music_frames(music),
+        |cx, music| cx.output.audio.music_frames(music),
         |cx, music| cx.play_music(Some(music), Duration::ZERO),
         |cx, music| assert_eq!(cx.music_playing(), Some(music)),
         "the music reads again",
@@ -3700,16 +3746,20 @@ fn a_shader_added_twice_loads_once_for_its_types_and_blend() {
         format!("{:?}", shader.expect("the shader compiles"))
     };
     let flat = added(&mut cx, &path, Blend::Opaque);
-    let count = cx.shaders.count();
+    let count = cx.gpu.shaders.count();
     assert_eq!(added(&mut cx, &path, Blend::Opaque), flat);
     assert_eq!(added(&mut cx, &dotted, Blend::Opaque), flat);
-    assert_eq!((cx.shaders.sources().len(), cx.shaders.count()), (1, count));
+    assert_eq!(
+        (cx.gpu.shaders.sources().len(), cx.gpu.shaders.count()),
+        (1, count)
+    );
     assert_ne!(added(&mut cx, &path, Blend::Alpha), flat);
-    assert_eq!(cx.shaders.sources().len(), 2);
+    assert_eq!(cx.gpu.shaders.sources().len(), 2);
     let array = cx.add_shader::<[f32; 3], [f32; 4]>("flat", &path, Blend::Opaque);
     array.expect("the shader compiles");
-    assert_eq!(cx.shaders.sources().len(), 3);
+    assert_eq!(cx.gpu.shaders.sources().len(), 3);
     let shaders = cx
+        .project
         .assets
         .added()
         .iter()
@@ -3736,10 +3786,10 @@ fn a_relative_path_is_from_the_asset_root() {
         let shader = cx.add_shader::<[f32; 3], Vec4>("flat", path, Blend::Opaque);
         shader.expect("the shader compiles");
     }
-    assert_eq!(cx.shaders.sources().len(), 1, "one file");
+    assert_eq!(cx.gpu.shaders.sources().len(), 1, "one file");
     let shader = cx.add_shader::<[f32; 3], Vec4>("flat", &source, Blend::Opaque);
     shader.expect("the shader compiles");
-    assert_eq!(cx.shaders.sources().len(), 2);
+    assert_eq!(cx.gpu.shaders.sources().len(), 2);
 }
 
 /// What a layer outlines belongs only to the frame it's set in.
@@ -3995,7 +4045,7 @@ fn stop_brings_back_the_world_as_edited_that_play_held() {
         "scenes/a.ron".to_owned(),
         "(entities: {})\n".to_owned(),
     );
-    cx.scenes.loaded(file.clone());
+    cx.scene.scenes.loaded(file.clone());
     stack.attach(&mut cx).expect("loaded");
     let id = cx.world().id(hero).expect("alive");
     let set = |x: f32| Edit::Apply {
@@ -4021,7 +4071,7 @@ fn stop_brings_back_the_world_as_edited_that_play_held() {
     assert_eq!((held.world.serial(), held.ticks), (edited, 40));
     assert_eq!(held.scenes, std::slice::from_ref(&file));
     assert_ne!(cx.world().serial(), edited, "a copy plays");
-    let logs = cx.authors.logs(cx.world());
+    let logs = cx.scene.authors.logs(cx.world());
     let copied: Vec<usize> = logs.map(|(_, log)| log.edits().count()).collect();
     assert_eq!(copied, [1], "a copy of the log, for the copy");
     // The copy's tick takes the queue, and play queues another command.
@@ -4030,12 +4080,12 @@ fn stop_brings_back_the_world_as_edited_that_play_held() {
     queue.clear();
     queue.push(&Value::UInt(9)).expect("queued");
     cx.apply_edit(set(2.0)).expect("set in the copy");
-    cx.scenes.files.clear();
+    cx.scene.scenes.files.clear();
     assert_eq!(stack.stop(&mut cx), Some(40));
     assert!(cx.dev.edited.is_none());
     assert_eq!((cx.world().serial(), cx.world().hash()), (edited, hash));
-    assert_eq!(cx.scenes.files, [file]);
-    let logs = cx.authors.logs(cx.world());
+    assert_eq!(cx.scene.scenes.files, [file]);
+    let logs = cx.scene.authors.logs(cx.world());
     let edits: Vec<usize> = logs.map(|(_, log)| log.edits().count()).collect();
     assert_eq!(edits, [1], "the edit made before `play` alone");
     assert_eq!(restored.get(), 1);
@@ -4159,7 +4209,7 @@ fn a_file_dialog_without_a_window_picks_nothing() {
         file_name: Some("grid.ron"),
     };
     assert_eq!(cx.pick_file(&dialog), None);
-    assert!(!cx.paused);
+    assert!(!cx.frame.paused);
 }
 
 /// A run without a window takes its client's scale while the client says one, and 1 otherwise.
@@ -4201,7 +4251,7 @@ fn a_failed_try_attach_fails_the_run_and_the_layers_above_still_attach() {
     stack.push_layer(Above);
     let mut cx = Context::seeded(0);
     stack.attach(&mut cx).expect("loaded");
-    assert!(cx.exiting() && cx.failed);
+    assert!(cx.exiting() && cx.run.failed);
     let attached = cx.world().query::<&crate::Transform>().count();
     assert_eq!(attached, 2, "both attached");
     let codes: Vec<String> = logged.codes.try_iter().collect();
@@ -4288,16 +4338,16 @@ fn a_baked_sheets_description_loads_with_its_colors() {
     std::fs::write(dir.0.join("cliff.sheet"), sheet.text()).unwrap();
     std::fs::write(dir.0.join("bad.sheet"), "(").unwrap();
     let mut cx = Context::seeded(1);
-    cx.root = Some(dir.0.clone());
+    cx.project.root = Some(dir.0.clone());
 
     let cliff = cx.add_texture("cliff", "cliff.png").expect("loads");
-    let described = cx.assets.sheet(cliff).expect("described");
+    let described = cx.project.assets.sheet(cliff).expect("described");
     assert_eq!(described.cells.tiles, [1.0, 2.0]);
     let normal = described.normal.expect("its normal map");
-    assert_eq!(cx.assets.path(normal), Some("cliff.normal.png"));
+    assert_eq!(cx.project.assets.path(normal), Some("cliff.normal.png"));
     assert_eq!(described.surface, None, "its surface map is missing");
     for plain in ["bad.png", "plain.png"] {
         let texture = cx.add_texture(plain, plain).expect("loads");
-        assert_eq!(cx.assets.sheet(texture), None, "{plain}");
+        assert_eq!(cx.project.assets.sheet(texture), None, "{plain}");
     }
 }

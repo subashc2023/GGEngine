@@ -334,11 +334,11 @@ pub(crate) fn client_edit(
     apply: impl FnOnce(&mut Context, Edit) -> Result<Done>,
 ) -> Result<Done> {
     let done = apply(cx, edit);
-    if cx.start.is_some()
+    if cx.project.start.is_some()
         && let Ok(Done::Applied(created)) = &done
         && !created.is_empty()
     {
-        let made = &mut cx.scenes.open.made;
+        let made = &mut cx.scene.scenes.open.made;
         made.extend(created);
         made.sort_unstable();
         made.dedup();
@@ -386,8 +386,9 @@ mod watch {
         let now = Instant::now();
         if !stack.watches_files()
             || cx.reads_package()
-            || (cx.scenes.files.is_empty() && cx.scenes.cached.is_empty())
+            || (cx.scene.scenes.files.is_empty() && cx.scene.scenes.cached.is_empty())
             || cx
+                .scene
                 .scenes
                 .dev
                 .looked
@@ -395,12 +396,12 @@ mod watch {
         {
             return;
         }
-        cx.scenes.dev.looked = Some(now);
+        cx.scene.scenes.dev.looked = Some(now);
         let started = SystemTime::now();
         let mut read_all = true;
         let mut saves: Vec<(String, String)> = Vec::new();
         // Files in the world first: a save of one takes its kept text too.
-        let scenes = &mut cx.scenes;
+        let scenes = &mut cx.scene.scenes;
         for file in scenes.files.iter_mut().chain(&mut scenes.cached) {
             let stamp = fs::metadata(&file.path)
                 .and_then(|meta| Ok((meta.modified()?, meta.len())))
@@ -427,7 +428,7 @@ mod watch {
             stack.offer_save(cx, author, text);
         }
         if read_all {
-            cx.scenes.dev.looked_at = Some(started);
+            cx.scene.scenes.dev.looked_at = Some(started);
         }
         // A cell's file may have been made or taken away since. Its cell then comes in from it,
         // or no longer does. This doesn't happen in a run that can't stop, because its recording
@@ -457,13 +458,14 @@ mod watch {
     ) -> Result<Done> {
         // `edited` keeps its value, except it clears for the open scene's own file, because that
         // file's save leaves the scene as saved.
-        let edited = cx.scenes.open.edited && cx.scenes.open.author.as_deref() != Some(author);
-        let mut files = mem::take(&mut cx.scenes.files);
+        let edited =
+            cx.scene.scenes.open.edited && cx.scene.scenes.open.author.as_deref() != Some(author);
+        let mut files = mem::take(&mut cx.scene.scenes.files);
         let kept = Edit::Scene {
             path: author.to_owned(),
             text: text.clone(),
         };
-        let cached = cx.scenes.cached.iter().find(|file| file.author == author);
+        let cached = (cx.scene.scenes.cached.iter()).find(|file| file.author == author);
         let cell = cached.filter(|_| cx.world().filed_cell_in(author).is_some());
         let mut cell = cell.cloned();
         let cached = cached.is_some();
@@ -480,11 +482,11 @@ mod watch {
             Ok(()) if cached && super::scene_name(author) => edit(cx, kept).map(drop),
             applied => applied,
         };
-        files.append(&mut cx.scenes.files);
-        cx.scenes.files = files;
+        files.append(&mut cx.scene.scenes.files);
+        cx.scene.scenes.files = files;
         // The open scene's file text as last applied may have changed.
-        cx.scenes.changed();
-        cx.scenes.open.edited = edited;
+        cx.scene.scenes.changed();
+        cx.scene.scenes.open.edited = edited;
         applied.map(|()| Done::Applied(Vec::new()))
     }
 
@@ -499,12 +501,12 @@ mod watch {
         if cx.dev.edited.is_none() {
             return;
         }
-        let scenes = &cx.scenes;
+        let scenes = &cx.scene.scenes;
         let mut files = scenes.files.iter().chain(&scenes.cached);
         let read = files.find(|file| file.author == author);
         let read = read.map(|file| (file.dev.stamp, file.dev.read.clone()));
         let refused = cx.in_edited(|cx| {
-            let scenes = &mut cx.scenes;
+            let scenes = &mut cx.scene.scenes;
             let files = scenes.files.iter_mut().chain(&mut scenes.cached);
             if let Some((stamp, read)) = &read {
                 for file in files.filter(|file| file.author == author) {
@@ -569,8 +571,8 @@ mod watch {
         // top-most. They include those already gone (a client's undo of its delete restores
         // one). A child the game made under one, which no text holds, is never owned.
         let mut deleted = Vec::new();
-        if cx.start.is_some()
-            && cx.scenes.open.author.as_deref() == Some(file.author.as_str())
+        if cx.project.start.is_some()
+            && cx.scene.scenes.open.author.as_deref() == Some(file.author.as_str())
             && let Some(old) = &old
             && let Ok(now) = World::scene_ids(&text)
         {
@@ -653,7 +655,7 @@ mod watch {
                     left_out_told(&left_out)
                 );
                 file.text = text;
-                let made = &mut cx.scenes.open.made;
+                let made = &mut cx.scene.scenes.open.made;
                 made.extend(deleted);
                 made.sort_unstable();
                 made.dedup();
@@ -737,7 +739,7 @@ mod open_scene {
     /// - `scene.bad_path` for a path outside the scenes folders.
     pub(crate) fn resolve(cx: &Context, path: &Path, existing: bool) -> Result<(PathBuf, String)> {
         let _zone = gg_core::zone!();
-        let (Some(root), Some(_)) = (&cx.root, &cx.start) else {
+        let (Some(root), Some(_)) = (&cx.project.root, &cx.project.start) else {
             return Err(no_project());
         };
         let given = root.join(path);
@@ -768,7 +770,11 @@ mod open_scene {
         let root_found = fs::canonicalize(root).unwrap_or_else(|_| root.clone());
         let rest = found.strip_prefix(&root_found).ok();
         let Some(rest) = rest.filter(|_| in_folders(&cx.dev.folders, &found)) else {
-            return Err(outside_folders(cx.root.as_deref(), &cx.dev.folders, &given));
+            return Err(outside_folders(
+                cx.project.root.as_deref(),
+                &cx.dev.folders,
+                &given,
+            ));
         };
         let parts = rest.iter().map(|part| part.to_string_lossy());
         let author = parts.collect::<Vec<_>>().join("/");
@@ -812,14 +818,18 @@ mod open_scene {
     fn as_edited(cx: &Context) -> (&World, &[SceneFile], &Open) {
         match &cx.dev.edited {
             Some(edited) => (&edited.world, edited.scenes.as_slice(), &edited.open),
-            None => (cx.world(), cx.scenes.files.as_slice(), &cx.scenes.open),
+            None => (
+                cx.world(),
+                cx.scene.scenes.files.as_slice(),
+                &cx.scene.scenes.open,
+            ),
         }
     }
 
     fn cached_as_edited(cx: &Context) -> &[SceneFile] {
         match &cx.dev.edited {
             Some(edited) => &edited.cached,
-            None => &cx.scenes.cached,
+            None => &cx.scene.scenes.cached,
         }
     }
 
@@ -939,7 +949,7 @@ mod open_scene {
 
     fn made_for<'a>(cx: &'a Context, world: &World) -> Option<&'a MadeCells> {
         let (_, cells, _) = world.world_cells()?;
-        cx.cells.made(&cells.folder)
+        cx.scene.cells.made(&cells.folder)
     }
 
     /// What a save writes to the edited world's cells' files, where cells stream ([`streaming`]);
@@ -1122,7 +1132,7 @@ mod open_scene {
         // another run's world, or be a file of the game's outside them.
         let folders = &cx.dev.folders;
         if !in_folders(folders, &super::canonical(&path)) {
-            return Err(outside_folders(cx.root.as_deref(), folders, &path));
+            return Err(outside_folders(cx.project.root.as_deref(), folders, &path));
         }
         if let Some(file) = file.filter(|_| own)
             && let Ok(text) = crate::ecs::read_scene(&path)
@@ -1138,7 +1148,8 @@ mod open_scene {
         let made = made_for(cx, world);
         let (mut owned, under) = held(world, files, (cached, made), open);
         owned.retain(|entity| !under.contains(entity));
-        let cells = cell_saves(world, (cached, made), cx.root.as_deref(), folders)?.into_iter();
+        let cells =
+            cell_saves(world, (cached, made), cx.project.root.as_deref(), folders)?.into_iter();
         let cells = cells.map(|(cell, save)| save.map(|file| (cell, file)));
         let cells: Vec<(Cell, SceneFile)> = cells.collect::<Result<_>>()?;
         let (text, gone) = world.save_entities_noting(&owned)?;
@@ -1176,7 +1187,7 @@ mod open_scene {
         let made: Vec<EntityId> = gone.filter(|&id| world.entity(id).is_none()).collect();
         let (entities, old) = (owned.len(), open.author.clone());
         let (saved, old) = (SceneFile::new(path, author, text), old.as_deref());
-        let scenes = &mut cx.scenes;
+        let scenes = &mut cx.scene.scenes;
         // Its text and its cells' files' texts are kept as read, for scene changes to come. The
         // watch applies nothing of them.
         let written = || std::iter::once(&saved).chain(cells.iter().map(|(_, file)| file));
@@ -1270,7 +1281,7 @@ mod open_scene {
     /// Fails, changing nothing, when the deletes fail.
     pub(crate) fn new(cx: &mut Context, stack: &mut Stack) -> Result<()> {
         let _zone = gg_core::zone!();
-        let (scenes, world) = (&cx.scenes, cx.world());
+        let (scenes, world) = (&cx.scene.scenes, cx.world());
         let cached = (scenes.cached.as_slice(), made_for(cx, world));
         let (emptying, entities) = emptying(world, &scenes.files, cached, &scenes.open);
         stack.rewrite(cx, |world, log| log.apply_all(world, emptying))?;
@@ -1375,7 +1386,7 @@ mod open_scene {
             text,
             started,
         } = opening;
-        let (scenes, world) = (&cx.scenes, cx.world());
+        let (scenes, world) = (&cx.scene.scenes, cx.world());
         let cached = (scenes.cached.as_slice(), made_for(cx, world));
         let (emptying, _) = emptying(world, &scenes.files, cached, &scenes.open);
         stack.rewrite(cx, |world, log| {
@@ -1397,9 +1408,9 @@ mod open_scene {
         close(cx);
         let entities = World::scene_ids(&text).map_or(0, |ids| ids.len());
         let file = SceneFile::new(path.clone(), author.clone(), text);
-        cx.scenes.cache(file.clone());
-        cx.scenes.loaded(file);
-        cx.scenes.open.author = Some(author);
+        cx.scene.scenes.cache(file.clone());
+        cx.scene.scenes.loaded(file);
+        cx.scene.scenes.open.author = Some(author);
         info!(
             code = "scene.opened",
             path = %path.display(),
@@ -1458,8 +1469,8 @@ mod open_scene {
     /// Unwatches the open scene's file and leaves the scene untitled, owning nothing. Returns the
     /// file's path.
     fn close(cx: &mut Context) -> Option<PathBuf> {
-        let author = mem::take(&mut cx.scenes.open).author?;
-        let files = &mut cx.scenes.files;
+        let author = mem::take(&mut cx.scene.scenes.open).author?;
+        let files = &mut cx.scene.scenes.files;
         let at = files.iter().position(|file| file.author == author)?;
         Some(files.remove(at).path)
     }
@@ -1481,23 +1492,23 @@ mod open_scene {
     ///
     /// [`SceneFiles::changed`]: super::SceneFiles::changed
     pub(crate) fn unsaved(cx: &mut Context, ticks: u64) -> bool {
-        if cx.start.is_none() {
+        if cx.project.start.is_none() {
             return false;
         }
         let ticks = cx.dev.edited.as_ref().map_or(ticks, |edited| edited.ticks);
-        if let Some((at, unsaved)) = cx.scenes.dev.unsaved
+        if let Some((at, unsaved)) = cx.scene.scenes.dev.unsaved
             && at == ticks
         {
             return unsaved;
         }
         let _zone = gg_core::zone!();
-        let mut canonical = mem::take(&mut cx.scenes.dev.canonical);
+        let mut canonical = mem::take(&mut cx.scene.scenes.dev.canonical);
         let cached = cached_as_edited(cx);
         let (world, files, open) = as_edited(cx);
         let cached = (cached, made_for(cx, world));
         let (mut owned, under) = held(world, files, cached, open);
         owned.retain(|entity| !under.contains(entity));
-        let cells = cell_saves(world, cached, cx.root.as_deref(), &cx.dev.folders);
+        let cells = cell_saves(world, cached, cx.project.root.as_deref(), &cx.dev.folders);
         let cells_unsaved = cells.as_ref().map_or(true, |saves| !saves.is_empty());
         // The cells it would write, or is refused. None where it fails, such as for a root it
         // can't save.
@@ -1517,9 +1528,9 @@ mod open_scene {
                     loaded.is_none() || saved.as_ref() != loaded
                 }
             };
-        cx.scenes.dev.canonical = canonical;
-        cx.scenes.dev.unsaved = Some((ticks, unsaved));
-        cx.scenes.dev.unsaved_cells = cells;
+        cx.scene.scenes.dev.canonical = canonical;
+        cx.scene.scenes.dev.unsaved = Some((ticks, unsaved));
+        cx.scene.scenes.dev.unsaved_cells = cells;
         unsaved
     }
 
@@ -1529,7 +1540,7 @@ mod open_scene {
     /// None where the save fails for all cells (a root it can't save). Then `unsaved` is true.
     pub(crate) fn unsaved_cells(cx: &mut Context, ticks: u64) -> &[Cell] {
         unsaved(cx, ticks);
-        &cx.scenes.dev.unsaved_cells
+        &cx.scene.scenes.dev.unsaved_cells
     }
 }
 

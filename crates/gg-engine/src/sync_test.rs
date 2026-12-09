@@ -265,7 +265,7 @@ mod tests {
         stack.push_layer(Listener);
         stack.sync_test();
         stack.attach(&mut cx).expect("loaded");
-        cx.player_input().push(PlayerInput::Pressed {
+        cx.player.queued.push(PlayerInput::Pressed {
             player: 0,
             ui: "menu".to_owned(),
             node: "play".to_owned(),
@@ -356,7 +356,7 @@ mod tests {
         let mut number = 0;
         for (held, ticks) in [(None, 5), (Some(Vec2::X), 3), (Some(Vec2::ZERO), 2)] {
             if let Some(value) = held {
-                cx.player_input().push(PlayerInput::Action {
+                cx.player.queued.push(PlayerInput::Action {
                     player: 0,
                     action: "Rewind".to_owned(),
                     value,
@@ -405,7 +405,7 @@ mod tests {
 
         impl Layer for Modded {
             fn load(&mut self, cx: &mut Context) -> Result<()> {
-                cx.mods.game = "Tested".to_owned();
+                cx.script.mods.game = "Tested".to_owned();
                 let own = crate::GameMod {
                     manifest: "(name: \"count\", version: \"1.0.0\", game: \"Tested\", \
                                capabilities: [], scripts: [\"count.luau\"])",
@@ -425,8 +425,8 @@ mod tests {
             }
             let mut cx = Context::new(None);
             stack.attach(&mut cx).expect("loaded");
-            assert_eq!(cx.mods.applied().len(), 1);
-            assert_eq!(cx.mods.untimed(), tested);
+            assert_eq!(cx.script.mods.applied().len(), 1);
+            assert_eq!(cx.script.mods.untimed(), tested);
         }
     }
 }

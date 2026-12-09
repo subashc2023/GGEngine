@@ -79,7 +79,7 @@ impl crate::Context {
         use gg_api::asset::{AssetId, AssetKind, Meta};
 
         let _zone = gg_core::zone!();
-        let Some(root) = self.root.clone() else {
+        let Some(root) = self.project.root.clone() else {
             let message = "the game names no asset root, which App::root or App::project gives it, \
                            to save a prefab under";
             return Err(Error::new("engine.no_root", message));

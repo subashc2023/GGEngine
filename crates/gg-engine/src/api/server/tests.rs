@@ -1234,7 +1234,7 @@ fn a_client_debugs_a_script_while_the_game_waits_at_its_stop() {
         session,
         client,
         |_, cx, _| {
-            cx.hosts.place();
+            cx.script.hosts.place();
             host.run(cx.world_mut());
         },
     );
@@ -1286,7 +1286,7 @@ fn counting(api: &Api, dir: &Scratch) -> (Context, crate::Scripts) {
             return Count\n";
     fs::write(&path, script).expect("written");
     let mut cx = Context::seeded(1).root(&dir.0);
-    cx.hosts.debug(api.debugger());
+    cx.script.hosts.debug(api.debugger());
     let mut host = crate::Scripts::new().expect("Luau starts");
     host.load(&mut cx, &path).expect("the script loads");
     let world = cx.world_mut();
@@ -1344,7 +1344,7 @@ fn a_stop_no_client_asks_about_goes_on_with_its_breakpoints_cleared() {
         session,
         client,
         |_, cx, _| {
-            cx.hosts.place();
+            cx.script.hosts.place();
             host.run(cx.world_mut());
         },
     );
@@ -2441,6 +2441,7 @@ fn a_client_saves_opens_and_empties_the_open_scene() {
         "{codes:?}"
     );
     let logs = cx
+        .scene
         .authors
         .logs(cx.world())
         .map(|(author, _)| author.to_owned());
@@ -3670,7 +3671,7 @@ fn a_clients_cursor_takes_the_prompts_from_a_pad() {
         |_, _, _| {},
     );
     assert_eq!(cx.input_device(), crate::InputDevice::KeyboardMouse);
-    assert!(cx.devices.pointing());
+    assert!(cx.player.devices.pointing());
 }
 
 /// A focus loss lets go of every key and button a client's input held, like the layers' input

@@ -228,7 +228,7 @@ impl Context {
         };
         #[cfg(feature = "dev")]
         let stamp = stamp(path);
-        let actions = match self.files.read(path, MOST + 1) {
+        let actions = match self.project.files.read(path, MOST + 1) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Actions::default(),
             Err(error) => return Err(bad(error.to_string())),
             Ok(bytes) if bytes.len() as u64 > MOST => return Err(bad("it's over 1 MiB".into())),
@@ -240,7 +240,7 @@ impl Context {
         Ok(ActionFile {
             actions,
             #[cfg(feature = "dev")]
-            watch: self.files.packaged().is_none().then(|| Watch {
+            watch: self.project.files.packaged().is_none().then(|| Watch {
                 path: path.to_owned(),
                 stamp,
                 looked: None,
@@ -678,7 +678,7 @@ mod tests {
         );
         std::fs::write(&path, &arrows).expect("written");
         changes.clear();
-        cx.player_input.clear();
+        cx.player.queued.clear();
         actions.watch.as_mut().expect("watched").looked = None;
         actions.look(&mut cx, |change| changes.push(change));
         assert_eq!(changes, [Change::Axis2(steer, Vec2::ZERO)], "let go");
@@ -687,7 +687,7 @@ mod tests {
             action: "Steer".to_owned(),
             value: Vec2::ZERO,
         };
-        assert_eq!(cx.player_input, [let_go], "scripts read it");
+        assert_eq!(cx.player.queued, [let_go], "scripts read it");
         assert_eq!(actions.controls().bindings[4].1, Binding::ARROWS);
         assert_eq!(
             actions.controls().others.len(),

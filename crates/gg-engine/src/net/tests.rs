@@ -253,7 +253,7 @@ impl Peer {
         let rollback = game.rollback;
         stack.push_layer(game);
         let mut cx = Context::seeded(seed);
-        cx.own = crate::layer::OwnSessions {
+        cx.session.own = crate::layer::OwnSessions {
             app: "Tested",
             build: Build::default(),
             layers: stack.names().to_vec(),
@@ -271,7 +271,7 @@ impl Peer {
         if let Some(ticks) = self.stack.net_turn(&mut self.cx, self.next) {
             self.next = ticks;
         }
-        self.cx.session = self.stack.session_status();
+        self.cx.session.status = self.stack.session_status();
     }
 
     fn phase(&self) -> Option<SessionPhase> {
@@ -747,11 +747,11 @@ fn a_joiner_joins_the_whole_mid_game_and_hashes_alike() {
     // What the host sends: its world as a snapshot file, packed.
     let of = crate::snapshot::Of {
         world: host.cx.world(),
-        scenes: &host.cx.scenes.files,
-        cached: &host.cx.scenes.cached,
-        open: &host.cx.scenes.open,
-        scripts: &host.cx.hosts.applied(),
-        mods: &host.cx.mods.applied(),
+        scenes: &host.cx.scene.scenes.files,
+        cached: &host.cx.scene.scenes.cached,
+        open: &host.cx.scene.scenes.open,
+        scripts: &host.cx.script.hosts.applied(),
+        mods: &host.cx.script.mods.applied(),
         seen: None,
         took: false,
         sent: true,
@@ -967,9 +967,9 @@ fn a_joiner_and_its_host_step_physics_alike_after_a_join() {
         }
         let of = crate::snapshot::Of {
             world: host.cx.world(),
-            scenes: &host.cx.scenes.files,
-            cached: &host.cx.scenes.cached,
-            open: &host.cx.scenes.open,
+            scenes: &host.cx.scene.scenes.files,
+            cached: &host.cx.scene.scenes.cached,
+            open: &host.cx.scene.scenes.open,
             scripts: &[],
             mods: &[],
             seen: None,
@@ -1254,7 +1254,7 @@ fn rollback_peers_feel_each_rumble_of_their_own_once() {
     let rolled = |peer: &mut Peer| peer.net().rolled[0];
     let (hosts, joiners) = (rolled(&mut host), rolled(&mut joiner));
     assert!(hosts > 0 && joiners > 0, "{hosts} {joiners}");
-    let felt = [&host, &joiner].map(|peer| peer.cx.rumbles.count());
+    let felt = [&host, &joiner].map(|peer| peer.cx.player.rumbles.count());
     assert_eq!(felt, [30, 20]);
     assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
 }
@@ -1278,14 +1278,14 @@ fn rollback_peers_take_each_ui_press_once() {
     let mut joiner = Peer::joiner(&mut host);
     join(&mut host, &mut joiner);
     for _ in 0..5 {
-        joiner.cx.player_input().push(PlayerInput::Pressed {
+        joiner.cx.player.queued.push(PlayerInput::Pressed {
             player: 1,
             ui: "menu".to_owned(),
             node: "play".to_owned(),
         });
         // Each press goes out with a tick's inputs of its own.
         until(&mut host, &mut joiner, |_, joiner| {
-            joiner.cx.player_input().is_empty()
+            joiner.cx.player.queued.is_empty()
         });
     }
     let at = host.next.max(joiner.next) + ROLLBACK_DELAY + 1;
@@ -1321,13 +1321,13 @@ fn rollback_peers_hold_a_joiner_s_action_alike() {
     let mut joiner = Peer::joiner(&mut host);
     join(&mut host, &mut joiner);
     for x in [1.0, 0.0] {
-        joiner.cx.player_input().push(PlayerInput::Action {
+        joiner.cx.player.queued.push(PlayerInput::Action {
             player: 1,
             action: "Walk".to_owned(),
             value: Vec2::new(x, 0.0),
         });
         until(&mut host, &mut joiner, |_, joiner| {
-            joiner.cx.player_input().is_empty()
+            joiner.cx.player.queued.is_empty()
         });
         let at = joiner.next + 6;
         meet(&mut host, &mut joiner, at);
@@ -1489,13 +1489,13 @@ fn rollback_peers_play_a_joiner_s_rewind_back_alike() {
     let at = host.next.max(joiner.next) + 12;
     meet(&mut host, &mut joiner, at);
     for x in [1.0, 0.0] {
-        joiner.cx.player_input().push(PlayerInput::Action {
+        joiner.cx.player.queued.push(PlayerInput::Action {
             player: 1,
             action: "Rewind".to_owned(),
             value: Vec2::new(x, 0.0),
         });
         until(&mut host, &mut joiner, |_, joiner| {
-            joiner.cx.player_input().is_empty()
+            joiner.cx.player.queued.is_empty()
         });
         let at = joiner.next + 6;
         meet(&mut host, &mut joiner, at);
@@ -1642,7 +1642,7 @@ struct Stager(Vec<Stage>);
 
 impl Layer for Stager {
     fn attach(&mut self, cx: &mut Context) {
-        let root = cx.root.clone().expect("a root");
+        let root = cx.project.root.clone().expect("a root");
         cx.load_scene_file(root.join("scenes/menu.ron"))
             .expect("loaded");
     }
@@ -1779,7 +1779,7 @@ struct Vetoer(Vec<Stagehand>);
 
 impl Layer for Vetoer {
     fn attach(&mut self, cx: &mut Context) {
-        let root = cx.root.clone().expect("a root");
+        let root = cx.project.root.clone().expect("a root");
         cx.load_scene_file(root.join("scenes/menu.ron"))
             .expect("loaded");
     }
@@ -1874,7 +1874,7 @@ fn a_scene_change_rollback_takes_back_leaves_nothing_of_it() {
         let world = peer.cx.world();
         assert_eq!(world.scene(), None);
         assert!(world.resource::<Vetoed>().is_some());
-        let files: Vec<&str> = (peer.cx.scenes.files.iter())
+        let files: Vec<&str> = (peer.cx.scene.scenes.files.iter())
             .map(|file| file.author.as_str())
             .collect();
         assert_eq!(files, ["scenes/menu.ron"]);
@@ -2296,9 +2296,9 @@ fn peers_are_networked_as_their_layers_attach_and_pick_up() {
 
     let of = crate::snapshot::Of {
         world: host.cx.world(),
-        scenes: &host.cx.scenes.files,
-        cached: &host.cx.scenes.cached,
-        open: &host.cx.scenes.open,
+        scenes: &host.cx.scene.scenes.files,
+        cached: &host.cx.scene.scenes.cached,
+        open: &host.cx.scene.scenes.open,
         scripts: &[],
         mods: &[],
         seen: None,
@@ -3100,16 +3100,16 @@ fn a_thread_that_connects_ends_with_its_session() {
 fn a_run_starts_a_session_of_its_own_only_where_it_can() {
     let _real_time = crate::testing::real_time();
     let mut nowhere = Peer::alone(1, Game::default(), "127.0.0.1:1");
-    nowhere.cx.own.relay = None;
+    nowhere.cx.session.own.relay = None;
     let no_relay = nowhere.cx.host().expect_err("no relay");
     assert_eq!(no_relay.code(), "net.no_relay");
-    nowhere.cx.own.relay = Some("127.0.0.1:1".to_owned());
-    nowhere.cx.own.recorded = true;
+    nowhere.cx.session.own.relay = Some("127.0.0.1:1".to_owned());
+    nowhere.cx.session.own.recorded = true;
     assert_eq!(
         nowhere.cx.host().expect_err("recorded").code(),
         "net.recorded"
     );
-    nowhere.cx.own.recorded = false;
+    nowhere.cx.session.own.recorded = false;
     let typed = "7KQ2-9XMB-4TZD-P0WH-3RNU";
     let bad = nowhere.cx.join(typed).expect_err("U isn't a symbol");
     assert_eq!(bad.code(), "net.code");
@@ -4650,7 +4650,7 @@ fn a_joiner_s_ui_press_is_read_by_both_peers_as_its_player_s() {
         ui: "menu".to_owned(),
         node: "play".to_owned(),
     };
-    joiner.cx.player_input().extend([press(0), press(1)]);
+    joiner.cx.player.queued.extend([press(0), press(1)]);
     // A command of the game's own, so `sent` waits for the inputs to go out.
     joiner.stack_commands(Command::Add {
         player: 1,
@@ -4683,7 +4683,7 @@ fn actions_hold_on_both_peers_as_their_player_s() {
         value: Vec2::new(x, 0.0),
     };
     let mut host = Peer::host(Context::seeded(1), Game::default(), 0);
-    host.cx.player_input().push(walk(0, 1.0));
+    host.cx.player.queued.push(walk(0, 1.0));
     // The action applies at the tick the input delay puts it at.
     while host.score()[0] < 2 {
         assert!(host.next < 100, "the host never walked");
@@ -4691,17 +4691,14 @@ fn actions_hold_on_both_peers_as_their_player_s() {
     }
     let mut joiner = Peer::joiner(&mut host);
     join(&mut host, &mut joiner);
-    joiner
-        .cx
-        .player_input()
-        .extend([walk(0, 0.0), walk(1, 1.0)]);
+    joiner.cx.player.queued.extend([walk(0, 0.0), walk(1, 1.0)]);
     joiner.stack_commands(Command::Add {
         player: 1,
         points: 0,
     });
     let at = sent(&mut host, &mut joiner) + 4;
     meet(&mut host, &mut joiner, at);
-    joiner.cx.player_input().push(walk(1, 0.0));
+    joiner.cx.player.queued.push(walk(1, 0.0));
     joiner.stack_commands(Command::Add {
         player: 1,
         points: 0,
@@ -4755,7 +4752,7 @@ fn offered_edits_and_scene_saves_apply_on_both_peers() {
     // The joiner's files are at their authors' paths under its own root, here the host's.
     let mut joiner = Peer::joiner_in(&mut host, Context::seeded(2).root(&dir.0));
     join(&mut host, &mut joiner);
-    assert_eq!(joiner.cx.scenes.files, host.cx.scenes.files);
+    assert_eq!(joiner.cx.scene.scenes.files, host.cx.scene.scenes.files);
 
     let edit = joiner.set("agent", 0, 1000);
     let ticket = joiner.net().offer(edit);
@@ -4790,8 +4787,8 @@ fn offered_edits_and_scene_saves_apply_on_both_peers() {
     meet(&mut host, &mut joiner, met);
     assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
     for peer in [&host, &joiner] {
-        assert_eq!(peer.cx.scenes.files[0].text, saved);
-        let logs = peer.cx.authors.logs(peer.cx.world());
+        assert_eq!(peer.cx.scene.scenes.files[0].text, saved);
+        let logs = peer.cx.scene.authors.logs(peer.cx.world());
         let authors: Vec<&str> = logs.map(|(author, _)| author).collect();
         assert!(authors.contains(&"scenes/level.ron"), "{authors:?}");
     }
@@ -4841,7 +4838,10 @@ fn a_joiner_runs_its_host_s_scripts_which_reload_on_both_peers_as_they_re_saved(
         theirs,
     );
     join(&mut host, &mut joiner);
-    assert_eq!(joiner.cx.hosts.applied(), host.cx.hosts.applied());
+    assert_eq!(
+        joiner.cx.script.hosts.applied(),
+        host.cx.script.hosts.applied()
+    );
     let at = host.next.max(joiner.next) + 5;
     meet(&mut host, &mut joiner, at);
     assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
@@ -4867,8 +4867,8 @@ fn a_joiner_runs_its_host_s_scripts_which_reload_on_both_peers_as_they_re_saved(
     meet(&mut host, &mut joiner, met);
     assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
     let applied = vec![("scripts/spin.luau".to_owned(), saved)];
-    assert_eq!(host.cx.hosts.applied(), applied);
-    assert_eq!(joiner.cx.hosts.applied(), applied);
+    assert_eq!(host.cx.script.hosts.applied(), applied);
+    assert_eq!(joiner.cx.script.hosts.applied(), applied);
 }
 
 /// A joiner without `dev` refuses a host whose scripts differ from its own.
@@ -4887,7 +4887,7 @@ fn a_joiner_without_dev_refuses_a_host_whose_scripts_differ() {
     let address = host.net().listening.expect("listening").to_string();
     let joining = Net::Join(crate::args::Endpoint::Address(address));
     let mut joiner = Peer::new(&joining, Context::seeded(2).root(&joiner_dir.0), theirs);
-    let own = joiner.cx.hosts.applied();
+    let own = joiner.cx.script.hosts.applied();
     let refused = |peer: &Peer| matches!(peer.phase(), Some(SessionPhase::Refused { .. }));
     let start = Instant::now();
     while !refused(&joiner) {
@@ -4904,8 +4904,8 @@ fn a_joiner_without_dev_refuses_a_host_whose_scripts_differ() {
         unreachable!("refused")
     };
     assert!(why.contains("scripts/spin.luau"), "{why}");
-    assert_eq!(joiner.cx.hosts.applied(), own);
-    assert!(!joiner.cx.took_world);
+    assert_eq!(joiner.cx.script.hosts.applied(), own);
+    assert!(!joiner.cx.session.took_world);
     // Turned a fifth of a second more, it doesn't try again.
     let start = Instant::now();
     while start.elapsed() < Duration::from_millis(200) {
@@ -4940,7 +4940,7 @@ fn a_joiner_s_host_only_edits_and_saves_are_refused_on_both_peers() {
         theirs,
     );
     join(&mut host, &mut joiner);
-    let applied = host.cx.hosts.applied();
+    let applied = host.cx.script.hosts.applied();
     let scene = || ("scenes/main.ron".to_owned(), "(entities: {})".to_owned());
     let edits = [
         Edit::Script {
@@ -4978,8 +4978,12 @@ fn a_joiner_s_host_only_edits_and_saves_are_refused_on_both_peers() {
     ));
     let at = (host.next.max(joiner.next) + 2).max(tick + 2);
     meet(&mut host, &mut joiner, at);
-    assert_eq!(host.cx.hosts.applied(), applied, "the host's own scripts");
-    assert_eq!(joiner.cx.hosts.applied(), applied);
+    assert_eq!(
+        host.cx.script.hosts.applied(),
+        applied,
+        "the host's own scripts"
+    );
+    assert_eq!(joiner.cx.script.hosts.applied(), applied);
     assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
     let forged = host.cx.world().assets().texture("forged.png");
     assert!(forged.is_none(), "its texture never loaded");
@@ -5054,9 +5058,9 @@ fn a_script_added_to_the_host_s_folder_loads_on_both_peers() {
     let met = host.next.max(joiner.next) + 5;
     meet(&mut host, &mut joiner, met);
     assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
-    let applied = host.cx.hosts.applied();
+    let applied = host.cx.script.hosts.applied();
     assert_eq!(applied.len(), 2, "{applied:?}");
-    assert_eq!(joiner.cx.hosts.applied(), applied);
+    assert_eq!(joiner.cx.script.hosts.applied(), applied);
 }
 
 /// Installs mod `tally` for [`Game`] in a scratch folder named `name`, and returns the folder. The
@@ -5080,8 +5084,8 @@ pub(super) fn installed_tally(name: &str) -> crate::dirs::tests::Scratch {
 /// A context of `seed` whose installed mods are those in `dir`, and a game that loads them.
 pub(super) fn modded(dir: &crate::dirs::tests::Scratch, seed: u64) -> (Context, Game) {
     let mut cx = Context::seeded(seed);
-    cx.mods.game = "Tested".to_owned();
-    cx.mods.dir = Some(dir.0.clone());
+    cx.script.mods.game = "Tested".to_owned();
+    cx.script.mods.dir = Some(dir.0.clone());
     let game = Game {
         modded: true,
         ..Game::default()
@@ -5114,10 +5118,13 @@ fn a_joiner_without_its_host_s_mod_runs_the_host_s() {
         cx,
         game,
     );
-    assert!(joiner.cx.mods.applied().is_empty());
+    assert!(joiner.cx.script.mods.applied().is_empty());
     join(&mut host, &mut joiner);
-    assert_eq!(joiner.cx.mods.applied(), host.cx.mods.applied());
-    assert_eq!(host.cx.mods.applied().len(), 1);
+    assert_eq!(
+        joiner.cx.script.mods.applied(),
+        host.cx.script.mods.applied()
+    );
+    assert_eq!(host.cx.script.mods.applied().len(), 1);
     let at = host.next.max(joiner.next) + 5;
     meet(&mut host, &mut joiner, at);
     assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
@@ -5153,7 +5160,7 @@ fn left_for_its_deadline(late: &mut Peer, other: &mut Peer, logged: &crate::test
     }
     assert_eq!(late.next, next + 5, "it plays on alone");
     assert_eq!(tallied(&late.cx), count, "without the mod, its count kept");
-    late.cx.own.relay = Some("127.0.0.1:1".to_owned());
+    late.cx.session.own.relay = Some("127.0.0.1:1".to_owned());
     let refused = [late.cx.host(), late.cx.join("7KQ2-9XMB-4TZD-P0WH-3RNA")];
     for refused in refused {
         assert_eq!(refused.expect_err("a rejoin").code(), "net.mod_off");
@@ -5171,7 +5178,7 @@ fn left_for_its_deadline(late: &mut Peer, other: &mut Peer, logged: &crate::test
     assert_eq!(count("net.mod_deadline"), 1, "{codes:?}");
     assert_eq!(count("net.lost"), 1, "{codes:?}");
     assert_eq!(count("net.desync"), 0, "{codes:?}");
-    assert!(!other.cx.mods.any_off());
+    assert!(!other.cx.script.mods.any_off());
 }
 
 /// A lockstep peer whose clock turns a mod off leaves its session as that tick ends, host or
@@ -5197,9 +5204,9 @@ fn a_lockstep_peer_past_a_mod_s_deadline_plays_on_alone() {
             author: "agent".to_owned(),
             operations: Vec::new(),
         });
-        late.cx.mods.limit_deadline(Some(Duration::ZERO));
+        late.cx.script.mods.limit_deadline(Some(Duration::ZERO));
         let start = Instant::now();
-        while !late.cx.mods.any_off() {
+        while !late.cx.script.mods.any_off() {
             assert!(start.elapsed() < Duration::from_secs(10), "never late");
             late.turn();
             other.turn();
@@ -5247,16 +5254,16 @@ fn a_rollback_past_a_mod_s_deadline_finishes_its_reruns_and_plays_on_alone() {
         let ran = |first: u64| other.next > first + 2 && other.net().whole > first + 2;
         let ready = predicted.len() >= 3 && first.is_some_and(ran);
         if ready {
-            late.cx.mods.limit_deadline(Some(Duration::ZERO));
+            late.cx.script.mods.limit_deadline(Some(Duration::ZERO));
         }
         let next = late.next;
         late.wait();
-        if late.cx.mods.any_off() {
+        if late.cx.script.mods.any_off() {
             assert_eq!(late.next, next);
             assert_eq!(late.cx.world().now(), next - 1, "each tick ran again");
             break;
         }
-        late.cx.mods.limit_deadline(Some(Duration::from_secs(60)));
+        (late.cx.script.mods).limit_deadline(Some(Duration::from_secs(60)));
     }
     left_for_its_deadline(&mut late, &mut other, &logged);
 }
@@ -5359,14 +5366,14 @@ fn a_joiner_whose_host_s_world_fails_to_restore_writes_no_saves_file() {
         joiner.turn();
         pause(&mut host);
     }
-    let scripts = host.cx.hosts.applied();
-    let mods = host.cx.mods.applied();
+    let scripts = host.cx.script.hosts.applied();
+    let mods = host.cx.script.mods.applied();
     let (app, names) = (host.net().app(), host.stack.names().to_vec());
     let of = crate::snapshot::Of {
         world: host.cx.world(),
-        scenes: &host.cx.scenes.files,
-        cached: &host.cx.scenes.cached,
-        open: &host.cx.scenes.open,
+        scenes: &host.cx.scene.scenes.files,
+        cached: &host.cx.scene.scenes.cached,
+        open: &host.cx.scene.scenes.open,
         scripts: &scripts,
         mods: &mods,
         seen: None,
@@ -5412,7 +5419,7 @@ fn a_joiner_whose_host_s_world_fails_to_restore_writes_no_saves_file() {
         codes.iter().any(|code| code == "snapshot.syntax"),
         "{codes:?}"
     );
-    assert!(joiner.cx.took_world);
+    assert!(joiner.cx.session.took_world);
     // The player leaves the lost session, and plays on alone.
     joiner.cx.leave();
     for _ in 0..5 {
@@ -5455,17 +5462,20 @@ fn a_run_restored_alone_from_a_joiner_s_snapshot_writes_no_saves_file() {
     let at = host.next.max(joiner.next) + 5;
     meet(&mut host, &mut joiner, at);
     // The joiner's snapshot, as the tool API writes it.
-    let (scripts, mods) = (joiner.cx.hosts.applied(), joiner.cx.mods.applied());
+    let (scripts, mods) = (
+        joiner.cx.script.hosts.applied(),
+        joiner.cx.script.mods.applied(),
+    );
     let names = joiner.stack.names().to_vec();
     let of = crate::snapshot::Of {
         world: joiner.cx.world(),
-        scenes: &joiner.cx.scenes.files,
-        cached: &joiner.cx.scenes.cached,
-        open: &joiner.cx.scenes.open,
+        scenes: &joiner.cx.scene.scenes.files,
+        cached: &joiner.cx.scene.scenes.cached,
+        open: &joiner.cx.scene.scenes.open,
         scripts: &scripts,
         mods: &mods,
         seen: None,
-        took: joiner.cx.took_world,
+        took: joiner.cx.session.took_world,
         sent: false,
     };
     let playing = Run::Playing;
@@ -5518,9 +5528,9 @@ fn a_joiner_refuses_a_world_no_host_sends() {
         let (app, names) = (host.net().app(), host.stack.names().to_vec());
         let of = crate::snapshot::Of {
             world: host.cx.world(),
-            scenes: &host.cx.scenes.files,
-            cached: &host.cx.scenes.cached,
-            open: &host.cx.scenes.open,
+            scenes: &host.cx.scene.scenes.files,
+            cached: &host.cx.scene.scenes.cached,
+            open: &host.cx.scene.scenes.open,
             scripts: &[],
             mods: &[],
             seen: None,
@@ -5741,7 +5751,11 @@ fn restarts_in_place_fall_due_on_both_lockstep_peers_before_the_tick_the_host_ch
         assert_eq!(ticks, chosen, "the ticks carry on");
         assert_eq!(peer.cx.world().hash(), hash);
         assert_eq!(peer.cx.player(), Some(player as u8));
-        assert_eq!(peer.cx.took_world, player == 1, "the joiner's alone");
+        assert_eq!(
+            peer.cx.session.took_world,
+            player == 1,
+            "the joiner's alone"
+        );
         assert_eq!(*networked.borrow(), [("restored", true)]);
     }
     let at = chosen + 10;
@@ -5797,7 +5811,7 @@ fn a_host_restarted_in_place_takes_its_scripts_from_its_snapshot_and_offers_its_
     let saved = spin(", turned = true", 2);
     fs::write(&path, &saved).expect("written");
     host.restart_in_place(game(), Context::seeded(7).root(&dir.0));
-    let applied = |peer: &Peer| peer.cx.hosts.applied();
+    let applied = |peer: &Peer| peer.cx.script.hosts.applied();
     let name = "scripts/spin.luau".to_owned();
     assert_eq!(applied(&host), [(name.clone(), first)], "the snapshot's");
     crate::luau::look(&mut host.cx, &mut host.stack);
@@ -5861,12 +5875,12 @@ impl Peer {
     #[cfg(feature = "dev")]
     fn restart_in_place(&mut self, game: Game, mut cx: Context) -> u64 {
         let ours = &self.cx;
-        let (scripts, mods) = (ours.hosts.applied(), ours.mods.applied());
+        let (scripts, mods) = (ours.script.hosts.applied(), ours.script.mods.applied());
         let of = crate::snapshot::Of {
             world: ours.world(),
-            scenes: &ours.scenes.files,
-            cached: &ours.scenes.cached,
-            open: &ours.scenes.open,
+            scenes: &ours.scene.scenes.files,
+            cached: &ours.scene.scenes.cached,
+            open: &ours.scene.scenes.open,
             scripts: &scripts,
             mods: &mods,
             seen: None,
@@ -5917,7 +5931,7 @@ struct Painter {
 #[cfg(feature = "dev")]
 impl Layer for Painter {
     fn load(&mut self, cx: &mut Context) -> Result<()> {
-        let root = cx.root.clone().expect("a root");
+        let root = cx.project.root.clone().expect("a root");
         let stone = cx.add_texture("stone", root.join("assets/stone.png"));
         self.stone = Some(stone.expect("a texture"));
         Ok(())
@@ -6008,7 +6022,7 @@ fn a_joiner_names_textures_as_its_host_does() {
     );
 
     let add = |peer: &mut Peer| {
-        let root = peer.cx.root.clone().expect("a root");
+        let root = peer.cx.project.root.clone().expect("a root");
         let added = peer.cx.add_texture("late", root.join("assets/late.png"));
         added.expect("a texture")
     };
@@ -6875,7 +6889,7 @@ fn walkers() -> (Peer, Peer) {
     let address = host.net().listening.expect("listening").to_string();
     let mut joiner = peer(&Net::Join(crate::args::Endpoint::Address(address)), 2);
     join(&mut host, &mut joiner);
-    joiner.cx.player_input().push(walks(1.0));
+    joiner.cx.player.queued.push(walks(1.0));
     until(&mut host, &mut joiner, |host, joiner| {
         host.score()[1] > 5 && joiner.score()[1] > 5
     });
@@ -6901,7 +6915,7 @@ fn a_mispredicted_tick_opens_no_level() {
     let walked = host.score()[1];
     assert_eq!(walked, joiner.score()[1]);
     EXIT.set(walked + 3);
-    joiner.cx.player_input().push(walks(0.0));
+    joiner.cx.player.queued.push(walks(0.0));
     for _ in 0..4 {
         host.turn();
     }
@@ -6909,11 +6923,11 @@ fn a_mispredicted_tick_opens_no_level() {
         host.score()[1] >= walked + 3,
         "the host thinks they're there"
     );
-    assert_eq!(host.cx.front.goes, None, "but isn't sure");
+    assert_eq!(host.cx.ui.front.goes, None, "but isn't sure");
     let at = host.next.max(joiner.next) + 4;
     settle(&mut host, &mut joiner, at);
     assert!(host.score()[1] == joiner.score()[1] && host.score()[1] < walked + 3);
-    assert_eq!(host.cx.front.goes, None, "nobody reached the exit");
+    assert_eq!(host.cx.ui.front.goes, None, "nobody reached the exit");
 }
 
 /// A tick that asks and runs again, or that was predicted right and doesn't, asks once.
@@ -6933,12 +6947,12 @@ fn a_predicted_tick_asks_once_its_final() {
         let mut asks = 0;
         for _ in 0..4 {
             host.turn();
-            asks += u32::from(host.cx.front.goes.take().is_some());
+            asks += u32::from(host.cx.ui.front.goes.take().is_some());
         }
         for _ in 0..200 {
             joiner.turn();
             host.wait();
-            asks += u32::from(host.cx.front.goes.take().is_some());
+            asks += u32::from(host.cx.ui.front.goes.take().is_some());
             pause(&mut host);
         }
         assert_eq!(asks, 1, "run again: {again}");

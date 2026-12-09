@@ -100,7 +100,7 @@ impl Screen for Menu {
         if stage != "menu" {
             return Go::Stay;
         }
-        match here.cx.front.unread.take() {
+        match here.cx.ui.front.unread.take() {
             unread if unread.is_empty() => Go::Stay,
             unread => {
                 self.asked = Asked::Unread;

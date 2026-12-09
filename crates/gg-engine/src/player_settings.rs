@@ -290,15 +290,15 @@ impl PlayerSettings {
 impl Context {
     /// The player's settings ([`PlayerSettings`]). The defaults in a run without a front end.
     pub fn player_settings(&self) -> &PlayerSettings {
-        &self.front.settings
+        &self.ui.front.settings
     }
 
     /// The game's own setting `name` ([`FrontEnd::setting`](crate::FrontEnd::setting)): as the
     /// player set it, else its default. `None` if the front end has none of that name.
     pub fn game_setting(&self, name: &str) -> Option<f32> {
-        let game = self.front.game.as_ref()?;
+        let game = self.ui.front.game.as_ref()?;
         let setting = game.settings.iter().find(|setting| setting.name == name)?;
-        Some(setting.value(&self.front.settings))
+        Some(setting.value(&self.ui.front.settings))
     }
 
     /// Applies `settings`, each number held to what it may be.
@@ -312,7 +312,7 @@ impl Context {
         }
         // A run whose menus sleep never read the player's, so it would keep its own over them.
         if self.has_menus() {
-            self.front.unkept = Some(KEPT_AFTER);
+            self.ui.front.unkept = Some(KEPT_AFTER);
         }
     }
 
@@ -321,7 +321,7 @@ impl Context {
     ///
     /// [`keep_settings`](Self::keep_settings) keeps them, and so does the next change.
     pub(crate) fn try_settings(&mut self, settings: PlayerSettings) {
-        if self.front.unkept.is_some() {
+        if self.ui.front.unkept.is_some() {
             self.keep_settings();
         }
         self.change_settings(settings);
@@ -330,10 +330,10 @@ impl Context {
     /// Applies `settings`. Returns whether they changed.
     fn change_settings(&mut self, settings: PlayerSettings) -> bool {
         let settings = settings.sanitized();
-        if settings == self.front.settings {
+        if settings == self.ui.front.settings {
             return false;
         }
-        let before = std::mem::replace(&mut self.front.settings, settings);
+        let before = std::mem::replace(&mut self.ui.front.settings, settings);
         self.apply_settings(Some(&before));
         true
     }
@@ -342,16 +342,16 @@ impl Context {
     ///
     /// Warns `engine.state` if they can't be kept.
     pub(crate) fn keep_settings(&mut self) {
-        self.front.unkept = None;
+        self.ui.front.unkept = None;
         let pretty = ron::ser::PrettyConfig::default();
-        let text = ron::ser::to_string_pretty(&self.front.settings, pretty);
+        let text = ron::ser::to_string_pretty(&self.ui.front.settings, pretty);
         self.keep_text(FILE, text.expect("settings write as RON"));
     }
 
     /// Keeps the settings that changed, `dt` seconds after the last frame, once it's time, or at
     /// once as the run is `ending`.
     pub(crate) fn keep_settled(&mut self, dt: f32, ending: bool) {
-        let Some(left) = &mut self.front.unkept else {
+        let Some(left) = &mut self.ui.front.unkept else {
             return;
         };
         *left -= dt;
@@ -362,15 +362,15 @@ impl Context {
 
     /// Notes whether another window has the focus, where the player may want the run silent.
     pub(crate) fn set_away(&mut self, away: bool) {
-        if std::mem::replace(&mut self.front.away, away) != away {
+        if std::mem::replace(&mut self.ui.front.away, away) != away {
             self.apply_volumes();
         }
     }
 
     /// Reads the settings an earlier run kept, and applies them, as a run with a front end opens.
     pub(crate) fn read_settings(&mut self) {
-        self.front.first_run = matches!(self.read_state(FILE), Ok(None));
-        self.front.settings = PlayerSettings::read(self);
+        self.ui.front.first_run = matches!(self.read_state(FILE), Ok(None));
+        self.ui.front.settings = PlayerSettings::read(self);
         self.apply_settings(None);
     }
 
@@ -379,7 +379,7 @@ impl Context {
     ///
     /// Of what a flag may have set for the run, it applies only what isn't as `before`.
     fn apply_settings(&mut self, before: Option<&PlayerSettings>) {
-        let settings = &self.front.settings;
+        let settings = &self.ui.front.settings;
         let (vsync, max_fps, scale) = (settings.vsync, settings.max_fps, settings.render_scale);
         let output = DisplayOutput {
             hdr: settings.hdr.then_some(Hdr {
@@ -418,9 +418,9 @@ impl Context {
     }
 
     fn apply_volumes(&mut self) {
-        let settings = &self.front.settings;
+        let settings = &self.ui.front.settings;
         let mono = settings.mono;
-        let silent = self.front.away && settings.mute_in_background;
+        let silent = self.ui.front.away && settings.mute_in_background;
         let volumes = [
             (Bus::Main, if silent { 0.0 } else { settings.main_volume }),
             (Bus::Music, settings.music_volume),
@@ -452,7 +452,7 @@ mod tests {
     fn settings_apply_and_come_back_in_the_next_run() {
         let scratch = Scratch::new("player-settings");
         let mut cx = context(&scratch);
-        cx.front.opens = Opens::InPlay;
+        cx.ui.front.opens = Opens::InPlay;
         let mut settings = cx.player_settings().clone();
         assert_eq!(settings, PlayerSettings::default());
         settings.vsync = false;
@@ -522,7 +522,7 @@ mod tests {
     fn a_slider_on_its_way_isnt_kept() {
         let scratch = Scratch::new("player-settings-settle");
         let mut cx = context(&scratch);
-        cx.front.opens = Opens::OnMenus;
+        cx.ui.front.opens = Opens::OnMenus;
         let kept = |cx: &Context| cx.read_state(FILE).expect("read").is_some();
         let mut settings = cx.player_settings().clone();
         for step in 1..10 {

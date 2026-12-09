@@ -244,7 +244,7 @@ impl Api {
                 paused: stepper.paused(),
                 stopped: stepper.stopped(),
             });
-            if let Some(times) = cx.perf.times() {
+            if let Some(times) = cx.frame.perf.times() {
                 publish.writer.time(times);
             }
             if let Some(error) = publish.failed.take()

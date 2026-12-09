@@ -405,7 +405,7 @@ impl<A: Copy + Eq + Debug> Actions<A> {
         event: &Event<'_>,
         mut changed: impl FnMut(Change<A>),
     ) {
-        if self.follow(&mut cx.bindings) {
+        if self.follow(&mut cx.player.bindings) {
             self.held.clear();
             self.changes(&mut changed);
         }
@@ -488,7 +488,7 @@ impl<A: Copy + Eq + Debug> Actions<A> {
             cx.dev.actions.share(names);
         }
         let player = cx.player().unwrap_or(0);
-        let lets_go = self.follow(&mut cx.bindings);
+        let lets_go = self.follow(&mut cx.player.bindings);
         let mut share = |change| {
             let (action, value) = match change {
                 Change::Pressed(action) => (action, Vec2::X),
@@ -923,13 +923,13 @@ mod tests {
             input("Move", Vec2::X),
             input("Jump", Vec2::ZERO),
         ];
-        assert_eq!(*cx.player_input(), queued);
+        assert_eq!(cx.player.queued, queued);
         // A plain event shares nothing.
         let mut released = Vec::new();
         let up = Event::key(Key::KeyD, false, false);
         actions.event(&mut cx, &up, |change| released.push(change));
         assert_eq!(released, [Change::Axis2(Act::Move, Vec2::ZERO)]);
-        assert_eq!(cx.player_input().len(), 3);
+        assert_eq!(cx.player.queued.len(), 3);
     }
 
     fn stick(pad: usize, value: Vec2) -> Event<'static> {

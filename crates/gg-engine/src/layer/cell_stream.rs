@@ -57,7 +57,7 @@ impl Context {
             to,
             text: Arc::new(text),
         };
-        let run = &mut self.cells.made;
+        let run = &mut self.scene.cells.made;
         match run.iter_mut().find(|(was, _)| was == folder) {
             Some((_, was)) => *was = made,
             None => run.push((folder.to_owned(), made)),
@@ -78,14 +78,14 @@ impl Context {
     /// and warns `cells.held`. A server's client takes no cell out, because its cells come and go
     /// with its server's states. [`CellRun`] keeps the plan's room from tick to tick.
     pub(crate) fn stream_cells(&mut self) {
-        if self.client {
+        if self.session.client {
             return;
         }
         let Some((id, cells, count)) = self.world.world_cells() else {
             return;
         };
         let tie = (count > 1).then_some((id, count));
-        if tie.is_some() && tie != self.cells.tie {
+        if tie.is_some() && tie != self.scene.cells.tie {
             warn!(
                 code = "cells.tie",
                 seen = %id,
@@ -93,10 +93,10 @@ impl Context {
                 "{count} entities have Cells: the world streams by the one of the lowest ID, {id}"
             );
         }
-        self.cells.tie = tie;
+        self.scene.cells.tie = tie;
         let size = cells.size;
         if !(size.is_finite() && size > 0.0) {
-            if self.cells.first("cells.bad_size", id) {
+            if self.scene.cells.first("cells.bad_size", id) {
                 warn!(
                     code = "cells.bad_size",
                     entity = %id,
@@ -107,8 +107,12 @@ impl Context {
             }
             return;
         }
-        let run = &mut self.cells;
-        let listed = run.listed(self.root.as_deref(), &self.files, &cells.folder);
+        let run = &mut self.scene.cells;
+        let listed = run.listed(
+            self.project.root.as_deref(),
+            &self.project.files,
+            &cells.folder,
+        );
         let made = run.made(&cells.folder).map(|made| (made.from, made.to));
         self.world
             .plan_cells(size, &listed, made, None, &mut run.plan);
@@ -119,9 +123,9 @@ impl Context {
         let unprepared = |prepared: &BTreeMap<Cell, Prep>, &(past, cell): &(f64, Cell)| {
             past <= size && !prepared.contains_key(&cell)
         };
-        let prepared = &self.cells.preparing.cells;
+        let prepared = &self.scene.cells.preparing.cells;
         if plan.is_empty() && !plan.ahead.iter().any(|ahead| unprepared(prepared, ahead)) {
-            self.cells.plan = plan;
+            self.scene.cells.plan = plan;
             return;
         }
         let folder = cells.folder.clone();
@@ -146,13 +150,13 @@ impl Context {
             let roots = of(&plan.strays, cell);
             match self.world.keep_cell(cell, &roots, false) {
                 // What was prepared stands for what the cell kept before, so it's dropped.
-                Ok(_) => drop(self.cells.preparing.cells.remove(&cell)),
+                Ok(_) => drop(self.scene.cells.preparing.cells.remove(&cell)),
                 Err(error) => self.held(cell, &error),
             }
         }
         self.world.note_coming(&plan.entering);
         self.world.forget_refused(&plan.forgotten);
-        if plan.full && self.cells.first("cells.full", &folder) {
+        if plan.full && self.scene.cells.first("cells.full", &folder) {
             let most = cells::MOST_CELLS;
             warn!(
                 code = "cells.full",
@@ -162,17 +166,17 @@ impl Context {
                  the nearest come in"
             );
         }
-        let prepared = &self.cells.preparing.cells;
+        let prepared = &self.scene.cells.preparing.cells;
         let prepare = plan
             .ahead
             .iter()
             .filter(|ahead| unprepared(prepared, ahead));
         let prepare: Vec<Cell> = prepare.map(|&(_, cell)| cell).collect();
         for cell in prepare {
-            let source = self.cells.source(&folder, &listed, cell);
+            let source = self.scene.cells.source(&folder, &listed, cell);
             self.start_preparing(&folder, cell, source);
         }
-        self.cells.plan = plan;
+        self.scene.cells.plan = plan;
     }
 
     /// Streams the cells each frame while the run is stopped.
@@ -193,7 +197,7 @@ impl Context {
     /// streams no cell.
     #[cfg(feature = "dev")]
     pub(crate) fn stream_stopped(&mut self) {
-        if self.client {
+        if self.session.client {
             return;
         }
         let Some((_, cells, _)) = self.world.world_cells() else {
@@ -221,9 +225,10 @@ impl Context {
             let at = seen.position.to_array().map(f64::from);
             (at, f64::from(radius))
         });
-        let listed = (self.cells).listed(self.root.as_deref(), &self.files, &folder);
-        let made = self.cells.made(&folder).map(|made| (made.from, made.to));
-        let mut plan = mem::take(&mut self.cells.plan);
+        let listed =
+            (self.scene.cells).listed(self.project.root.as_deref(), &self.project.files, &folder);
+        let made = (self.scene.cells.made(&folder)).map(|made| (made.from, made.to));
+        let mut plan = mem::take(&mut self.scene.cells.plan);
         self.world
             .plan_cells(size, &listed, made, streaming_source, &mut plan);
         // Cells with streamed roots come in too, if they're out and neither coming nor refused.
@@ -239,26 +244,26 @@ impl Context {
         self.world.note_coming(&entering);
         self.world.forget_refused(&plan.forgotten);
         changed |= !entering.is_empty() || !plan.forgotten.is_empty();
-        let changes = self.scenes.dev.changes;
-        if self.cells.held.1 != changes {
-            self.cells.held = (Vec::new(), changes);
+        let changes = self.scene.scenes.dev.changes;
+        if self.scene.cells.held.1 != changes {
+            self.scene.cells.held = (Vec::new(), changes);
         }
         for &cell in &plan.leaving {
-            if self.cells.held.0.contains(&cell) {
+            if self.scene.cells.held.0.contains(&cell) {
                 continue;
             }
             let started = Instant::now();
             let roots = roots_of(&plan.leavers, cell);
             let state = self.world.resource::<CellState>();
             let came = state.is_some_and(|state| state.files.contains_key(&cell));
-            let source = self.cells.source(&folder, &listed, cell);
+            let source = self.scene.cells.source(&folder, &listed, cell);
             let file = came.then(|| self.source_text(&folder, cell, source));
             let same = match file.transpose() {
                 Ok(file) => matches!(self.world.cell_written(file.as_deref(), &roots), Ok(None)),
                 Err(_) => false,
             };
             if !same {
-                self.cells.held.0.push(cell);
+                self.scene.cells.held.0.push(cell);
                 continue;
             }
             self.world.forget_cell(cell, &roots);
@@ -275,7 +280,7 @@ impl Context {
             let state = world.resource::<CellState>();
             state.is_some_and(|state| state.coming.contains(cell))
         };
-        let (preparing, world) = (&mut self.cells.preparing.cells, &self.world);
+        let (preparing, world) = (&mut self.scene.cells.preparing.cells, &self.world);
         preparing.retain(|cell, _| plan.nearby.binary_search(cell).is_ok() || coming(cell, world));
         let size = f64::from(size);
         let prepare = (plan.ahead.iter())
@@ -283,12 +288,12 @@ impl Context {
             .map(|&(_, cell)| cell);
         let prepare: Vec<Cell> = prepare.collect();
         for cell in prepare {
-            let source = self.cells.source(&folder, &listed, cell);
+            let source = self.scene.cells.source(&folder, &listed, cell);
             self.start_preparing(&folder, cell, source);
         }
-        self.cells.plan = plan;
+        self.scene.cells.plan = plan;
         if changed {
-            self.scenes.changed();
+            self.scene.scenes.changed();
         }
     }
 
@@ -323,7 +328,7 @@ impl Context {
             });
         }
         if stopped
-            && !self.client
+            && !self.session.client
             && let Some(seen) = self.dev.viewport.viewpoint
         {
             streaming_sources.push(gg_api::StreamingSourceAt {
@@ -333,7 +338,8 @@ impl Context {
             });
         }
         let unsaved = scene_files::unsaved_cells(self, ticks).to_vec();
-        let listed = (self.cells).listed(self.root.as_deref(), &self.files, &folder);
+        let listed =
+            (self.scene.cells).listed(self.project.root.as_deref(), &self.project.files, &folder);
         let mut roots = Vec::new();
         if size.is_finite() && size > 0.0 {
             self.world.streamed_roots(size, &mut roots);
@@ -350,7 +356,7 @@ impl Context {
             .collect();
         all.sort_unstable();
         all.dedup();
-        let made = self.cells.made(&folder);
+        let made = self.scene.cells.made(&folder);
         let cells = all.into_iter().map(|cell| {
             let from = roots.partition_point(|&(other, ..)| other < cell);
             let to = roots.partition_point(|&(other, ..)| other <= cell);
@@ -387,12 +393,14 @@ impl Context {
             return;
         };
         let folder = cells.folder.as_str();
-        let Ok(listed) = cells::list_cells(self.root.as_deref(), &self.files, folder) else {
+        let Ok(listed) =
+            cells::list_cells(self.project.root.as_deref(), &self.project.files, folder)
+        else {
             return;
         };
-        match (self.cells.listed.iter_mut()).find(|(listed, _)| listed == folder) {
+        match (self.scene.cells.listed.iter_mut()).find(|(listed, _)| listed == folder) {
             Some((_, was)) => *was = listed,
-            None => self.cells.listed.push((folder.to_owned(), listed)),
+            None => self.scene.cells.listed.push((folder.to_owned(), listed)),
         }
     }
 
@@ -417,8 +425,8 @@ impl Context {
     #[cfg(feature = "dev")]
     pub(crate) fn empty_cells(&mut self) {
         self.world.empty_cells();
-        self.cells.preparing.cells.clear();
-        self.cells.held = Default::default();
+        self.scene.cells.preparing.cells.clear();
+        self.scene.cells.held = Default::default();
     }
 
     /// Brings in the cells the last tick's end found coming ([`stream_cells`](Self::stream_cells)).
@@ -439,8 +447,8 @@ impl Context {
     /// gone, and warns `cells.refused` with why. Examples are a cell whose file gives the ID of an
     /// entity that's alive (`ecs.id_taken`), or names a model that doesn't load.
     pub(crate) fn enter_coming(&mut self) {
-        self.cells.came.clear();
-        if self.client {
+        self.scene.cells.came.clear();
+        if self.session.client {
             return;
         }
         let coming = self.world.take_coming();
@@ -452,17 +460,18 @@ impl Context {
         };
         let _region = crate::hang::region(crate::hang::Region::Content);
         let folder = cells.folder.clone();
-        let listed = (self.cells).listed(self.root.as_deref(), &self.files, &folder);
+        let listed =
+            (self.scene.cells).listed(self.project.root.as_deref(), &self.project.files, &folder);
         for cell in coming {
             let started = Instant::now();
-            let source = self.cells.source(&folder, &listed, cell);
+            let source = self.scene.cells.source(&folder, &listed, cell);
             let filed = matches!(source, Some(CellSource::File));
             match self.enter_cell(&folder, cell, source) {
                 Ok((roots, file, prepared)) => {
                     // A recording names only a file's digest, and a text the game made isn't a
                     // file's.
                     let file = file.filter(|_| filed);
-                    self.cells.came.extend(file.map(|digest| (cell, digest)));
+                    (self.scene.cells.came).extend(file.map(|digest| (cell, digest)));
                     debug!(
                         code = "cells.entered",
                         cell = %cell,
@@ -473,7 +482,7 @@ impl Context {
                     );
                 }
                 Err(error) => {
-                    if self.cells.first("cells.refused", cell) {
+                    if self.scene.cells.first("cells.refused", cell) {
                         warn!(
                             code = "cells.refused",
                             cell = %cell,
@@ -503,7 +512,7 @@ impl Context {
         source: Option<CellSource>,
     ) -> Result<(usize, Option<u64>, bool)> {
         let path = format!("{folder}/{cell}.ron");
-        let prepared = match self.cells.preparing.cells.remove(&cell) {
+        let prepared = match self.scene.cells.preparing.cells.remove(&cell) {
             Some(Prep {
                 stage: Stage::Ready(Ok(prepared)),
                 ..
@@ -602,7 +611,7 @@ impl Context {
         source: Option<CellSource>,
     ) -> Result<String> {
         let path = format!("{folder}/{cell}.ron");
-        let cached = self.scenes.cached.iter().find(|file| file.author == path);
+        let cached = (self.scene.scenes.cached.iter()).find(|file| file.author == path);
         match source {
             Some(CellSource::File) => self.scene_text(&path),
             Some(CellSource::Made(_)) if let Some(file) = cached => Ok(file.text.clone()),
@@ -632,9 +641,13 @@ impl Context {
         let source = source.filter(|_| !came);
         let made = matches!(source, Some(CellSource::Made(_)));
         let read = source.map(|source| {
-            let cached = self.scenes.cached.iter().find(|file| file.author == path);
+            let cached = (self.scene.scenes.cached.iter()).find(|file| file.author == path);
             let cached: Option<Arc<str>> = cached.map(|file| file.text.as_str().into());
-            let (root, files, scene) = (self.root.clone(), self.files.clone(), path.clone());
+            let (root, files, scene) = (
+                self.project.root.clone(),
+                self.project.files.clone(),
+                path.clone(),
+            );
             move || {
                 if let Some(text) = cached {
                     return Ok(text);
@@ -648,8 +661,8 @@ impl Context {
             }
         });
         let world = self.world.scratch();
-        let number = self.cells.preparing.begin(cell);
-        (self.cells.preparing).read((cell, number), (path, made), read, kept, world);
+        let number = self.scene.cells.preparing.begin(cell);
+        (self.scene.cells.preparing).read((cell, number), (path, made), read, kept, world);
     }
 
     /// Takes what the preparing threads have finished, and starts each cell's next stage.
@@ -664,7 +677,7 @@ impl Context {
     /// A cell that was prepared, or couldn't be, logs `cells.prepared` at the debug level. A file
     /// read is kept like [`scene_text`](Self::scene_text) keeps it, unless the run has it.
     pub(crate) fn prepare_cells(&mut self) {
-        while let Some(done) = self.cells.preparing.take() {
+        while let Some(done) = self.scene.cells.preparing.take() {
             let started = Instant::now();
             let ready = match done {
                 Finished::Read {
@@ -674,7 +687,7 @@ impl Context {
                     missing,
                     parsed,
                 } => {
-                    if self.cells.preparing.prep(cell, number).is_none() {
+                    if self.scene.cells.preparing.prep(cell, number).is_none() {
                         continue;
                     }
                     // Only a file's text is cached: the game makes its own text again.
@@ -684,12 +697,12 @@ impl Context {
                         made: false,
                         ..
                     }) = &texts
-                        && let Some(root) = &self.root
-                        && !self.scenes.cached.iter().any(|file| file.author == *path)
+                        && let Some(root) = &self.project.root
+                        && !(self.scene.scenes.cached.iter()).any(|file| file.author == *path)
                     {
                         let at = package::under(root, path);
                         let file = SceneFile::new(at, path.clone(), text.to_string());
-                        self.scenes.cache(file);
+                        self.scene.scenes.cache(file);
                     }
                     let stage = match (texts, parsed) {
                         (Err(error), _) => Stage::Ready(Err(error)),
@@ -699,9 +712,9 @@ impl Context {
                     vec![(cell, number, stage)]
                 }
                 Finished::Model { path, read } => {
-                    self.cells.preparing.model_read(path.clone(), read);
+                    self.scene.cells.preparing.model_read(path.clone(), read);
                     let mut loaded = Vec::new();
-                    for (&cell, prep) in &mut self.cells.preparing.cells {
+                    for (&cell, prep) in &mut self.scene.cells.preparing.cells {
                         if let Stage::Loading { models, .. } = &mut prep.stage {
                             models.retain(|model| *model != path);
                             if models.is_empty() {
@@ -711,7 +724,8 @@ impl Context {
                     }
                     let mut stages = Vec::new();
                     for cell in loaded {
-                        let prep = self.cells.preparing.cells.get_mut(&cell).expect("loading");
+                        let prep =
+                            (self.scene.cells.preparing.cells.get_mut(&cell)).expect("loading");
                         let Stage::Loading { texts, .. } =
                             mem::replace(&mut prep.stage, Stage::Parsing)
                         else {
@@ -731,7 +745,7 @@ impl Context {
             };
             let took = started.elapsed();
             for (cell, number, stage) in ready {
-                let Some(prep) = self.cells.preparing.prep(cell, number) else {
+                let Some(prep) = self.scene.cells.preparing.prep(cell, number) else {
                     continue;
                 };
                 prep.main += took;
@@ -748,7 +762,7 @@ impl Context {
                 }
             }
         }
-        self.cells.preparing.forget_models();
+        self.scene.cells.preparing.forget_models();
     }
 
     /// Reads the models among `missing` on threads and waits for them, then
@@ -762,7 +776,7 @@ impl Context {
         missing: &[Asset<String>],
     ) -> Stage {
         let mut models = self.read_models(missing);
-        models.retain(|file| self.cells.preparing.reading(file));
+        models.retain(|file| self.scene.cells.preparing.reading(file));
         match models.is_empty() {
             true => self.finish_loading((cell, number), texts),
             false => Stage::Loading { texts, models },
@@ -785,17 +799,17 @@ impl Context {
             let Ok(path) = self.asset_path(name, "model", false) else {
                 continue;
             };
-            let file = match &self.root {
+            let file = match &self.project.root {
                 Some(root) => root.join(&*path),
                 None => PathBuf::from(&*path),
             };
-            if self.served
-                || self.assets.has(&asset.as_deref())
+            if self.session.served
+                || self.project.assets.has(&asset.as_deref())
                 || self.within_root(&path, &file).is_err()
             {
                 continue;
             }
-            (self.cells.preparing).read_model(path, file.clone(), self.files.clone());
+            (self.scene.cells.preparing).read_model(path, file.clone(), self.project.files.clone());
             models.push(file);
         }
         models
@@ -814,14 +828,14 @@ impl Context {
         self.share_assets();
         let missing = text.and_then(|text| self.world.scene_assets(&text));
         let ahead = self.read_models(&missing.unwrap_or_default());
-        self.cells.preparing.ahead = ahead;
+        self.scene.cells.preparing.ahead = ahead;
     }
 
     /// Whether what [`read_ahead`](Self::read_ahead) last asked for is read.
     pub(crate) fn has_read_ahead(&mut self) -> bool {
         // While the world holds, no tick takes what the threads finished.
         self.prepare_cells();
-        let preparing = &self.cells.preparing;
+        let preparing = &self.scene.cells.preparing;
         !(preparing.ahead.iter()).any(|path| preparing.reading(path))
     }
 
@@ -837,7 +851,7 @@ impl Context {
         }
         self.share_assets();
         let world = self.world.scratch();
-        self.cells.preparing.parse((cell, number), texts, world);
+        (self.scene.cells.preparing).parse((cell, number), texts, world);
         Stage::Parsing
     }
 
@@ -849,7 +863,7 @@ impl Context {
     /// at the debug level as it ends. Without threads, as in a test, each cell is prepared then
     /// and there.
     pub(crate) fn cells_ready(&mut self) -> bool {
-        if self.client {
+        if self.session.client {
             return true;
         }
         // Runs every tick, so what's prepared ahead goes on from stage to stage.
@@ -860,7 +874,7 @@ impl Context {
         };
         let coming: Vec<Cell> = coming.iter().copied().collect();
         let unprepared = |cx: &Self| {
-            let cells = &cx.cells.preparing.cells;
+            let cells = &cx.scene.cells.preparing.cells;
             coming
                 .iter()
                 .copied()
@@ -873,14 +887,18 @@ impl Context {
                 return true;
             };
             let folder = cells.folder.clone();
-            let listed = (self.cells).listed(self.root.as_deref(), &self.files, &folder);
+            let listed = (self.scene.cells).listed(
+                self.project.root.as_deref(),
+                &self.project.files,
+                &folder,
+            );
             for cell in unprepared {
-                let source = self.cells.source(&folder, &listed, cell);
+                let source = self.scene.cells.source(&folder, &listed, cell);
                 self.start_preparing(&folder, cell, source);
             }
             self.prepare_cells();
         }
-        let preparing = &mut self.cells.preparing;
+        let preparing = &mut self.scene.cells.preparing;
         let ready = (coming.iter()).all(|cell| {
             let prep = preparing.cells.get(cell);
             matches!(prep.map(|prep| &prep.stage), Some(Stage::Ready(_)))
@@ -903,7 +921,7 @@ impl Context {
 
     /// Warns, once a run, that cell `cell`'s roots couldn't be kept as text, with `error`.
     fn held(&mut self, cell: Cell, error: &Error) {
-        if self.cells.first("cells.held", cell) {
+        if self.scene.cells.first("cells.held", cell) {
             warn!(
                 code = "cells.held",
                 cell = %cell,

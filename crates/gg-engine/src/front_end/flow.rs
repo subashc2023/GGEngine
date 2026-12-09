@@ -281,7 +281,7 @@ impl Flow {
                 }
                 // Those a pause held would play on over the next scene.
                 cx.stop_sounds();
-                cx.front.open.clone_from(&travel.scene);
+                cx.ui.front.open.clone_from(&travel.scene);
                 travel.step = Step::Asked {
                     changes: seen.0,
                     refused: seen.1,
@@ -380,7 +380,7 @@ mod tests {
         }
 
         fn frame(&mut self) -> Option<Happened> {
-            if let Some(scene) = self.cx.front.open.take() {
+            if let Some(scene) = self.cx.ui.front.open.take() {
                 self.asks += 1;
                 self.asked.push((scene, self.late));
             }
@@ -436,7 +436,7 @@ mod tests {
     fn a_scene_changes_only_in_the_dark() {
         let mut game = Game::new(Opens::InPlay);
         game.flow.travel("scenes/a.ron", Cover::All, Stage::Menu);
-        while game.cx.front.open.is_none() {
+        while game.cx.ui.front.open.is_none() {
             assert_eq!(game.flow.stage(), Stage::Play, "not yet dark");
             game.frame();
         }
@@ -547,7 +547,7 @@ mod tests {
         for to in [Stage::Play, Stage::Pause] {
             game.flow.go(Stage::Pause);
             game.flow.travel("scenes/a.ron", Cover::All, to);
-            while game.cx.front.open.is_none() {
+            while game.cx.ui.front.open.is_none() {
                 assert!(game.flow.holds(), "as it goes dark");
                 assert_eq!(game.frame(), None);
             }
@@ -564,7 +564,7 @@ mod tests {
         let mut game = Game::new(Opens::OnMenus);
         game.flow.go(Stage::Menu);
         game.flow.travel("scenes/a.ron", Cover::All, Stage::Play);
-        game.cx.streamed.assets = 1;
+        game.cx.gpu.streamed.assets = 1;
         let loads = |flow: &Flow| match flow.travel.as_ref().map(|travel| travel.step) {
             Some(Step::Loading { frames, .. }) => Some(frames),
             _ => None,
@@ -575,7 +575,7 @@ mod tests {
             assert_eq!(game.flow.holds(), held);
         }
         assert!(game.flow.holds());
-        game.cx.streamed.assets = 0;
+        game.cx.gpu.streamed.assets = 0;
         assert!(game.frame().is_some() && !game.flow.holds());
     }
 }

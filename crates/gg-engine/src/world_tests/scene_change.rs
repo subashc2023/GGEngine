@@ -21,7 +21,7 @@ struct Levels(Vec<Go>);
 
 impl Layer for Levels {
     fn attach(&mut self, cx: &mut Context) {
-        let root = cx.root.clone().expect("a root");
+        let root = cx.project.root.clone().expect("a root");
         let menu = cx.load_scene_file(root.join("scenes/menu.ron"));
         menu.unwrap_or_else(|error| panic!("{error:#}"));
         cx.world_mut().spawn(crate::Transform::IDENTITY);
@@ -127,14 +127,14 @@ fn a_scene_read_ahead_has_its_models_read() {
     let read = |cx: &mut Context, scene: &str| {
         cx.read_ahead(scene);
         while !cx.has_read_ahead() {}
-        cx.cells.preparing.models.contains_key(&model)
+        cx.scene.cells.preparing.models.contains_key(&model)
     };
     assert!(read(&mut cx, "scenes/modeled.ron"));
     assert!(!read(&mut cx, "scenes/menu.ron"));
     assert!(read(&mut cx, "scenes/modeled.ron"));
     let roots = cx.change_scene("scenes/modeled.ron").expect("changed");
     assert_eq!(roots, 2);
-    assert!(cx.cells.preparing.models.is_empty(), "taken");
+    assert!(cx.scene.cells.preparing.models.is_empty(), "taken");
 }
 
 /// A scene asked for in a tick goes in as the tick returns.
@@ -168,7 +168,7 @@ fn a_scene_asked_for_in_a_tick_goes_in_as_it_returns_and_replays_to_its_hashes()
     assert_eq!(cx.world().scene(), Some("scenes/level.ron"));
     assert_eq!(cx.world().serial(), serial, "the same world");
     assert_eq!(
-        authors(&cx.scenes.files),
+        authors(&cx.scene.scenes.files),
         ["scenes/level.ron"],
         "in the world"
     );
@@ -286,7 +286,7 @@ fn a_kept_scene_text_is_refused_a_name_outside_the_asset_root() {
     let root = project(&dir.0);
     let mut cx = Context::seeded(1).root(root);
     assert_eq!(cx.change_scene("scenes/menu.ron").ok(), Some(1));
-    let kept = cx.scenes.cached.clone();
+    let kept = cx.scene.scenes.cached.clone();
     let names = [
         "../aimed.ron",
         "scenes/../../aimed.ron",
@@ -301,7 +301,7 @@ fn a_kept_scene_text_is_refused_a_name_outside_the_asset_root() {
         let code = refused.map(|error| error.code());
         assert_eq!(code, Some("scene.bad_path"), "{name:?}");
     }
-    assert_eq!(cx.scenes.cached, kept, "nothing kept");
+    assert_eq!(cx.scene.scenes.cached, kept, "nothing kept");
 }
 
 /// A request made outside a tick (a layer's attach) is dropped as the next tick starts.
@@ -345,7 +345,7 @@ fn a_server_s_session_changes_only_to_a_scene_of_what_is_loaded() {
     let dir = Scratch::new("scene-change-served");
     let root = project(&dir.0);
     let mut cx = Context::seeded(1).root(root.clone());
-    cx.served = true;
+    cx.session.served = true;
     let menu = cx.load_scene_file(root.join("scenes/menu.ron"));
     menu.unwrap_or_else(|error| panic!("{error:#}"));
     let error = cx.change_scene("scenes/level.ron").expect_err("refused");
@@ -402,12 +402,12 @@ fn a_run_restored_from_a_snapshot_comes_back_in_the_scene() {
     let mut cx = Context::seeded(1).root(root.clone());
     stack.attach(&mut cx).expect("loaded");
     tick(&mut stack, &mut cx, 0, Some("scenes/level.ron"));
-    assert_eq!(authors(&cx.scenes.files), ["scenes/level.ron"]);
+    assert_eq!(authors(&cx.scene.scenes.files), ["scenes/level.ron"]);
     let of = Of {
         world: cx.world(),
-        scenes: &cx.scenes.files,
-        cached: &cx.scenes.cached,
-        open: &cx.scenes.open,
+        scenes: &cx.scene.scenes.files,
+        cached: &cx.scene.scenes.cached,
+        open: &cx.scene.scenes.open,
         scripts: &[],
         mods: &[],
         seen: None,
@@ -477,9 +477,12 @@ fn edits_from_before_a_change_refuse_to_undo_and_a_save_reaches_the_next_change(
     let mut stack = Stack::default();
     stack.push_layer(Levels::default());
     let mut cx = Context::seeded(1).root(root.clone());
-    cx.start = Some(root.join("scenes/menu.ron"));
+    cx.project.start = Some(root.join("scenes/menu.ron"));
     stack.attach(&mut cx).expect("loaded");
-    assert_eq!(cx.scenes.open.author.as_deref(), Some("scenes/menu.ron"));
+    assert_eq!(
+        cx.scene.scenes.open.author.as_deref(),
+        Some("scenes/menu.ron")
+    );
     tick(&mut stack, &mut cx, 0, Some("scenes/placed.ron"));
     let one = EntityId::new(1).expect("an ID");
     let set = |x: f32| Edit::Apply {
@@ -502,7 +505,7 @@ fn edits_from_before_a_change_refuse_to_undo_and_a_save_reaches_the_next_change(
     // The level restarts: the entity under ID 1 is the scene's anew.
     tick(&mut stack, &mut cx, 1, Some("scenes/placed.ron"));
     assert_eq!(x(&cx), 0.0);
-    assert_eq!(cx.authors.entries(cx.world()), 1, "kept");
+    assert_eq!(cx.scene.authors.entries(cx.world()), 1, "kept");
     stack.edit(&mut cx, set(2.0)).expect("applied");
     let undo = || Edit::Undo {
         author: "agent".to_owned(),
@@ -513,9 +516,12 @@ fn edits_from_before_a_change_refuse_to_undo_and_a_save_reaches_the_next_change(
     let refused = stack.edit(&mut cx, undo()).expect_err("refused");
     assert_eq!(refused.code(), "ops.scene_changed");
     assert_eq!(x(&cx), 0.0, "the scene's entity left as it is");
-    assert_eq!(cx.authors.entries(cx.world()), 2, "the edit stays");
-    assert_eq!(cx.scenes.open.author.as_deref(), Some("scenes/placed.ron"));
-    assert_eq!(authors(&cx.scenes.files), ["scenes/placed.ron"]);
+    assert_eq!(cx.scene.authors.entries(cx.world()), 2, "the edit stays");
+    assert_eq!(
+        cx.scene.scenes.open.author.as_deref(),
+        Some("scenes/placed.ron")
+    );
+    assert_eq!(authors(&cx.scene.scenes.files), ["scenes/placed.ron"]);
     let codes: Vec<String> = logged.codes.try_iter().collect();
     let replaced = codes.iter().filter(|code| *code == "scene.replaced");
     assert_eq!(replaced.count(), 2, "{codes:?}");
@@ -560,8 +566,8 @@ fn a_run_from_a_package_changes_to_a_scene_it_holds() {
     fs::create_dir_all(&dir.0).expect("a directory");
     writer.write(&path).expect("written");
     let mut cx = Context::seeded(1);
-    cx.root = Some(root.clone());
-    cx.files = Files::package(Arc::new(Package::open(&path).expect("opened")), root);
+    cx.project.root = Some(root.clone());
+    cx.project.files = Files::package(Arc::new(Package::open(&path).expect("opened")), root);
     let mut stack = Stack::default();
     stack.push_layer(Levels::default());
     stack.attach(&mut cx).expect("loaded");

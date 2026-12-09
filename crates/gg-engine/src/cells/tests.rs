@@ -159,7 +159,7 @@ fn coming(cx: &Context) -> Vec<i32> {
 
 /// The x of each cell prepared.
 fn prepared(cx: &Context) -> Vec<i32> {
-    let cells = cx.cells.preparing.cells.iter();
+    let cells = cx.scene.cells.preparing.cells.iter();
     let ready = cells.filter(|(_, prep)| matches!(prep.stage, Stage::Ready(Ok(_))));
     ready.map(|(cell, _)| cell.0.x).collect()
 }
@@ -477,7 +477,10 @@ fn the_cells_a_game_makes_come_in_as_those_of_files_do() {
     let made = |file: &crate::scene_files::SceneFile| {
         ["cells/-1_0_0.ron", "cells/4_0_0.ron", "cells/5_0_0.ron"].contains(&&*file.author)
     };
-    assert!(!cx.scenes.cached.iter().any(made), "made again, not kept");
+    assert!(
+        !cx.scene.scenes.cached.iter().any(made),
+        "made again, not kept"
+    );
 
     // A changed one keeps what it holds, like a file's cell.
     move_to(&mut cx, source, 55.0);
@@ -511,10 +514,10 @@ fn cells_are_prepared_ahead_and_a_tick_waits_for_its_own() {
     assert_eq!(prepared(&cx), [0, 1, 2], "cell 2 is 15 away");
     let zero = Cell(IVec3::ZERO);
     // On no thread: it stays unprepared.
-    cx.cells.preparing.begin(zero);
+    cx.scene.cells.preparing.begin(zero);
     assert!(!cx.cells_ready());
     assert!(!cx.cells_ready(), "still");
-    cx.cells.preparing.cells.remove(&zero);
+    cx.scene.cells.preparing.cells.remove(&zero);
     assert!(cx.cells_ready(), "prepared again, then and there");
     cx.enter_coming();
     assert_eq!(cells_in(&cx), [0, 1]);
@@ -523,7 +526,7 @@ fn cells_are_prepared_ahead_and_a_tick_waits_for_its_own() {
     let two = Cell(IVec3::new(2, 0, 0));
     let moved = scene(&[(id_of(2).get(), 99.0)]);
     let parsed = cx.world().scratch().parse_scene(&moved).expect("parsed");
-    let prep = cx.cells.preparing.cells.get_mut(&two).expect("prepared");
+    let prep = (cx.scene.cells.preparing.cells.get_mut(&two)).expect("prepared");
     let Stage::Ready(Ok(prepared)) = &mut prep.stage else {
         panic!("prepared");
     };
@@ -540,7 +543,7 @@ fn cells_are_prepared_ahead_and_a_tick_waits_for_its_own() {
     let three = Cell(IVec3::new(3, 0, 0));
     let moved = scene(&[(id_of(3).get(), 99.0)]);
     let parsed = cx.world().scratch().parse_scene(&moved).expect("parsed");
-    let prep = cx.cells.preparing.cells.get_mut(&three).expect("prepared");
+    let prep = (cx.scene.cells.preparing.cells.get_mut(&three)).expect("prepared");
     let Stage::Ready(Ok(prepared)) = &mut prep.stage else {
         panic!("prepared");
     };
@@ -560,14 +563,14 @@ fn cells_are_prepared_ahead_and_a_tick_waits_for_its_own() {
     step(&mut cx);
     assert_eq!(cells_in(&cx), [3]);
     assert!(
-        !cx.cells.preparing.cells.contains_key(&two),
+        !cx.scene.cells.preparing.cells.contains_key(&two),
         "in as the plan looked"
     );
     step(&mut cx);
-    assert!(cx.cells.preparing.cells.contains_key(&two));
+    assert!(cx.scene.cells.preparing.cells.contains_key(&two));
     move_to(&mut cx, source, 100.0);
     step(&mut cx);
-    assert!(cx.cells.preparing.cells.is_empty(), "none near");
+    assert!(cx.scene.cells.preparing.cells.is_empty(), "none near");
     let codes: Vec<String> = logged.codes.try_iter().collect();
     let count = |code: &str| codes.iter().filter(|logged| *logged == code).count();
     assert_eq!(count("cells.waited"), 1, "{codes:?}");
@@ -594,7 +597,7 @@ fn cells_prepared_on_threads_come_in_as_prepared_on_the_spot() {
     let mut run = App::new("Walking").root(&root).layer(Walker::default());
     run.stack.sync_test();
     let mut cx = Context::seeded(1).root(root.clone());
-    cx.cells.preparing = Preparing::threaded();
+    cx.scene.cells.preparing = Preparing::threaded();
     run.stack.attach(&mut cx).expect("loaded");
     let started = std::time::Instant::now();
     let mut number = 0;
@@ -646,10 +649,10 @@ fn a_model_s_add_takes_its_files_as_a_thread_read_them() {
         at: std::time::SystemTime::now(),
         read: Err(Error::new("engine.bad_model", "read on a thread")),
     };
-    cx.cells.preparing.models.insert(file.clone(), read);
+    cx.scene.cells.preparing.models.insert(file.clone(), read);
     let refused = cx.add_model("m", &file).expect_err("as the thread read it");
     assert_eq!(refused.to_string(), "read on a thread");
-    assert!(cx.cells.preparing.models.is_empty(), "taken");
+    assert!(cx.scene.cells.preparing.models.is_empty(), "taken");
     cx.add_model("m", &file).expect("read again, here");
 }
 
@@ -659,7 +662,7 @@ fn a_server_s_client_brings_no_cells_in() {
     let dir = Scratch::new("cells-client");
     let root = project(&dir.0);
     let (mut cx, _) = streaming(&root, "cells");
-    cx.client = true;
+    cx.session.client = true;
     step(&mut cx);
     assert_eq!(cells_in(&cx), [0; 0]);
     assert!(cx.world().resource::<CellState>().is_none());
@@ -1030,7 +1033,7 @@ fn a_run_from_a_package_lists_and_reads_its_cells_there() {
     let root = dir.0.join("game");
     let (mut cx, _) = streaming(&root, "cells");
     let package = Arc::new(Package::open(&path).expect("opened"));
-    cx.files = Files::package(package, root);
+    cx.project.files = Files::package(package, root);
     step(&mut cx);
     assert_eq!(cells_in(&cx), [0, 1]);
     assert_eq!(found(&cx, id_of(1)), Some((15.0, true)));
@@ -1243,7 +1246,7 @@ fn stopped_cells_come_and_go_around_the_look_s_viewpoint() {
     assert_eq!(cells_in(&cx), [0, 1, 2, 3]);
     let one = cx.world().entity(id_of(1)).expect("in");
     move_to(&mut cx, one, 16.0);
-    cx.scenes.changed();
+    cx.scene.scenes.changed();
     look_at(&mut cx, 2000.0);
     cx.stream_stopped();
     assert_eq!(cells_in(&cx), [1], "the edited one stays");
@@ -1267,7 +1270,7 @@ fn stopped_cells_come_and_go_around_the_look_s_viewpoint() {
     );
     let one = cx.world().entity(id_of(1)).expect("in");
     move_to(&mut cx, one, 35.0);
-    cx.scenes.changed();
+    cx.scene.scenes.changed();
     frames(&mut cx);
     assert_eq!(cells_in(&cx), [0, 1, 3], "cell 3 with the root moved in");
     assert_eq!(found(&cx, id_of(3)), Some((35.0, true)));

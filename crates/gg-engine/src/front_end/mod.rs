@@ -158,12 +158,12 @@ pub(crate) fn left_over(cx: &mut Context, event: &Event<'_>) -> ControlFlow<()> 
 /// Whether the display is to stay on, because someone plays the game or watches its credits. A
 /// pad's input doesn't keep it on.
 pub(crate) fn keeps_awake(cx: &Context) -> bool {
-    (cx.front.shell.as_ref()).is_some_and(|shell| shell.keeps_awake(cx))
+    (cx.ui.front.shell.as_ref()).is_some_and(|shell| shell.keeps_awake(cx))
 }
 
 /// What the menus kept of the player's input and is still held, once the input is the game's again.
 pub(crate) fn given_back(cx: &mut Context) -> Vec<Event<'static>> {
-    match &mut cx.front.shell {
+    match &mut cx.ui.front.shell {
         Some(shell) => shell.given_back(),
         None => Vec::new(),
     }
@@ -173,34 +173,35 @@ fn with_shell(
     cx: &mut Context,
     does: impl FnOnce(&mut Shell, &mut Context) -> ControlFlow<()>,
 ) -> ControlFlow<()> {
-    let Some(mut shell) = cx.front.shell.take() else {
+    let Some(mut shell) = cx.ui.front.shell.take() else {
         return ControlFlow::Continue(());
     };
     let handled = does(&mut shell, cx);
-    cx.front.shell = Some(shell);
+    cx.ui.front.shell = Some(shell);
     handled
 }
 
 /// Asks the layers for the scene that a tick asked to take the player to, where there are no menus
 /// to fade.
 pub(crate) fn go_at_once(cx: &mut Context) {
-    let Some((from, goes)) = cx.front.goes.take().filter(|_| !cx.guest()) else {
+    let Some((from, goes)) = cx.ui.front.goes.take().filter(|_| !cx.guest()) else {
         return;
     };
     let now = flow::changes(cx);
     // A level may ask at each tick until it goes, and a session's inputs take a few ticks.
-    let asked = cx.front.asked;
+    let asked = cx.ui.front.asked;
     let waits = asked.is_some_and(|(then, at)| then == now && at.elapsed() < flow::LONGEST_ASK);
     if from != now.0 || waits {
         return;
     }
-    cx.front.asked = Some((now, Instant::now()));
+    cx.ui.front.asked = Some((now, Instant::now()));
     let behind = cx
+        .ui
         .front
         .game
         .as_ref()
         .and_then(|game| game.backdrop.clone());
-    cx.front.open = match goes {
+    cx.ui.front.open = match goes {
         Goes::Level(scene) => Some(scene),
         Goes::Restart => playing(cx),
         Goes::Menu | Goes::Credits => behind.or_else(|| opened(cx)),
@@ -214,14 +215,14 @@ fn playing(cx: &Context) -> Option<String> {
 
 /// The scene the run started in, by its path from the asset root.
 fn opened(cx: &Context) -> Option<String> {
-    let start = cx.start.as_deref()?;
-    Some((*assets::name_of(cx.root.as_deref(), start)).to_owned())
+    let start = cx.project.start.as_deref()?;
+    Some((*assets::name_of(cx.project.root.as_deref(), start)).to_owned())
 }
 
 /// Whether the run has a file or a folder, by its path from the asset root.
 fn there(cx: &Context) -> impl Fn(&str) -> bool + use<> {
     let packed = cx.package_files();
-    let root = cx.root.clone().unwrap_or_default();
+    let root = cx.project.root.clone().unwrap_or_default();
     move |path| {
         let path = root.join(path);
         match packed.is_empty() {
@@ -236,13 +237,13 @@ fn there(cx: &Context) -> impl Fn(&str) -> bool + use<> {
 /// It opens in the first. If it can't, because a game's file in place of one of its own is refused,
 /// the run goes on without it.
 pub(crate) fn update(cx: &mut Context, dt: Duration) {
-    let game = cx.front.game.clone();
+    let game = cx.ui.front.game.clone();
     let Some(game) = game.filter(|_| cx.has_menus()) else {
         go_at_once(cx);
         return;
     };
     let _zone = gg_core::zone!("front end");
-    let shell = match cx.front.shell.take() {
+    let shell = match cx.ui.front.shell.take() {
         Some(shell) => Ok(shell),
         None => Shell::open(cx, game).map(Box::new),
     };
@@ -250,11 +251,11 @@ pub(crate) fn update(cx: &mut Context, dt: Duration) {
         Ok(mut shell) => {
             shell.update(cx, dt);
             cx.keep_settled(dt.as_secs_f32(), cx.exiting());
-            cx.front.shell = Some(shell);
+            cx.ui.front.shell = Some(shell);
         }
         Err(error) => {
             error!(code = error.code(), "The menus can't open: {error:#}");
-            cx.front.opens = Opens::Asleep;
+            cx.ui.front.opens = Opens::Asleep;
         }
     }
 }

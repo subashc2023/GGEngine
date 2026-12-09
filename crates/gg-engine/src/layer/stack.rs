@@ -58,9 +58,9 @@ pub(crate) struct Stack {
     /// Whether a layer called [`Context::fail`]. The context tells it as the layers detach.
     failed: bool,
     /// Whether a lockstep host's or a server's world has taken the place of the run's own
-    /// ([`Context::took_world`]). It lasts the run, so a restart in place's context takes it too
-    /// ([`tell_session`](Self::tell_session)). A snapshot's `took` line carries it to a run
-    /// restored from the snapshot.
+    /// ([`SessionPart::took_world`](super::SessionPart::took_world)). It lasts the run, so a
+    /// restart in place's context takes it too ([`tell_session`](Self::tell_session)). A
+    /// snapshot's `took` line carries it to a run restored from the snapshot.
     took_world: bool,
     unstepped: Unstepped,
     /// A lockstep peer's restart in place due before the next tick. The tick waits for it
@@ -363,7 +363,7 @@ impl Stack {
     /// Runs between ticks, as a frame starts, before the session's turn. Leaving logs what the
     /// session carried and its delay.
     pub(crate) fn take_asked(&mut self, cx: &mut Context) {
-        let Some(asked) = cx.asked.take() else {
+        let Some(asked) = cx.session.asked.take() else {
             return;
         };
         match asked {
@@ -437,7 +437,7 @@ impl Stack {
     /// ([`Client::interpolate`](crate::net::Client::interpolate)). Call before the world is drawn.
     pub(crate) fn interpolate(&mut self, cx: &mut Context, dt: Duration) {
         if let Some(Session::Client(client)) = &mut self.net {
-            cx.past.instead(&cx.world, client.interpolate(dt));
+            cx.drawing.past.instead(&cx.world, client.interpolate(dt));
         }
     }
 
@@ -455,7 +455,7 @@ impl Stack {
     /// on from there.
     pub(crate) fn net_turn(&mut self, cx: &mut Context, next: u64) -> Option<u64> {
         let mut net = self.net.take()?;
-        net.name_data(&cx.hosts.data.borrow());
+        net.name_data(&cx.script.hosts.data.borrow());
         let mut restored = None;
         match net.turn(next) {
             Turn::None => {}
@@ -472,8 +472,8 @@ impl Stack {
                     cx.apply_edit(Edit::Renew)
                         .expect("a renewal is never refused");
                 }
-                let scripts = cx.hosts.applied();
-                let mods = cx.mods.applied();
+                let scripts = cx.script.hosts.applied();
+                let mods = cx.script.mods.applied();
                 let (app, names) = (net.app(), &self.names);
                 // Writes the whole world for a joiner, and what each client sees for that client.
                 let mut write = |seen: Option<&crate::cells::Seen>| {
@@ -481,9 +481,9 @@ impl Stack {
                     // carries no `took` line.
                     let of = crate::snapshot::Of {
                         world: &cx.world,
-                        scenes: &cx.scenes.files,
-                        cached: &cx.scenes.cached,
-                        open: &cx.scenes.open,
+                        scenes: &cx.scene.scenes.files,
+                        cached: &cx.scene.scenes.cached,
+                        open: &cx.scene.scenes.open,
                         scripts: &scripts,
                         mods: &mods,
                         seen,
@@ -510,7 +510,7 @@ impl Stack {
                 let from = format!("the host's or the server's world at tick {tick}");
                 let snapshot = Snapshot::sent(text, from, net.app());
                 // The server chooses a client's player. Its layers pick it up as it restores.
-                cx.player = net.player();
+                cx.session.player = net.player();
                 let client = matches!(net, Session::Client(_));
                 let ticks = snapshot.and_then(|snapshot| {
                     // Before anything of the host's world is taken, so a refused host leaves the
@@ -522,7 +522,7 @@ impl Stack {
                     // restore that fails below still leaves the other run's mods in place, and a
                     // joiner's host's scripts, which play on once the player leaves.
                     self.took_world = true;
-                    cx.took_world = true;
+                    cx.session.took_world = true;
                     // Its textures go by the host's names, even if this run's disk holds ID files.
                     #[cfg(feature = "dev")]
                     cx.name_as(
@@ -539,9 +539,9 @@ impl Stack {
                     if client {
                         scripts_differ(cx, &snapshot.scripts);
                     } else {
-                        cx.hosts.take(&mut cx.world, &snapshot.scripts);
+                        cx.script.hosts.take(&mut cx.world, &snapshot.scripts);
                     }
-                    cx.mods.take(&mut cx.world, &snapshot.mods);
+                    cx.script.mods.take(&mut cx.world, &snapshot.mods);
                     self.restore_in_place(cx, &snapshot)
                 });
                 match ticks {
@@ -599,12 +599,12 @@ impl Stack {
     ///
     /// It runs as the layers attach or pick up from a restore.
     fn tell_session(&self, cx: &mut Context) {
-        cx.player = self.net.as_ref().and_then(Session::player);
-        cx.networked = self.net.is_some();
-        cx.served = self.served();
-        cx.client = matches!(self.net, Some(Session::Client(_)));
-        cx.follows |= self.joins();
-        cx.took_world |= self.took_world;
+        cx.session.player = self.net.as_ref().and_then(Session::player);
+        cx.session.networked = self.net.is_some();
+        cx.session.served = self.served();
+        cx.session.client = matches!(self.net, Some(Session::Client(_)));
+        cx.session.follows |= self.joins();
+        cx.session.took_world |= self.took_world;
     }
 
     /// Whether the run hosts, serves or plays alone, rather than joining or connecting.
@@ -874,10 +874,10 @@ impl Stack {
             }
             cx.share_assets();
         }
-        cx.attached = true;
+        cx.run.attached = true;
         self.list_actions(cx);
         if let Some(recorder) = &mut self.recorder {
-            recorder.attached(&cx.world, &cx.mods.applied(), &cx.refused);
+            recorder.attached(&cx.world, &cx.script.mods.applied(), &cx.project.refused);
         }
         Ok(())
     }
@@ -885,8 +885,8 @@ impl Stack {
     /// Lists the layers' actions for the player ([`Context::bound_actions`]) as a run starts, and
     /// warns of kept bindings the game no longer has.
     fn list_actions(&self, cx: &mut Context) {
-        cx.bindings.list(self.actions());
-        cx.bindings.warn_unknown();
+        cx.player.bindings.list(self.actions());
+        cx.player.bindings.warn_unknown();
     }
 
     /// Starts a restored run.
@@ -896,7 +896,8 @@ impl Stack {
     /// snapshot's run was stopped. The run goes on from those ticks.
     ///
     /// A run restored from a world that came from a lockstep host or a server writes no saves file
-    /// ([`Context::took_world`]). Such a run joins or connects, or its snapshot says so (`took`).
+    /// ([`SessionPart::took_world`](super::SessionPart::took_world)). Such a run joins or
+    /// connects, or its snapshot says so (`took`).
     ///
     /// A development build's run serving a tool API that can stop
     /// ([`refuses_stop`](Self::refuses_stop)) goes on as the snapshot's run was. A snapshot taken
@@ -921,11 +922,11 @@ impl Stack {
         }
         self.tell_session(cx);
         // A script whose file fails loads as the snapshot held it.
-        cx.hosts.keep(&snapshot.scripts);
+        cx.script.hosts.keep(&snapshot.scripts);
         let loaded = self.load(cx);
-        cx.hosts.keep(&[]);
+        cx.script.hosts.keep(&[]);
         loaded?;
-        cx.attached = true;
+        cx.run.attached = true;
         self.list_actions(cx);
         // A joiner's textures go by its host's names, and its scripts and mods are its host's.
         // Its snapshot keeps them so, whatever its own files hold. So a restart in place, which
@@ -948,9 +949,9 @@ impl Stack {
         let in_place = false;
         if self.joins() || in_place {
             if !matches!(self.net, Some(Session::Client(_))) {
-                cx.hosts.take(&mut cx.world, &snapshot.scripts);
+                cx.script.hosts.take(&mut cx.world, &snapshot.scripts);
             }
-            cx.mods.take(&mut cx.world, &snapshot.mods);
+            cx.script.mods.take(&mut cx.world, &snapshot.mods);
         }
         #[cfg(feature = "dev")]
         if in_place && !self.joins() {
@@ -968,10 +969,10 @@ impl Stack {
             }
             if let Some((held, mut world)) = loaded {
                 snapshot.restore_held(&mut world)?;
-                world.share_assets(&cx.assets);
-                let start = cx.start.as_deref();
+                world.share_assets(&cx.project.assets);
+                let start = cx.project.start.as_deref();
                 // At their authors' paths, like the run's own world's.
-                let scenes = scene_files::rooted(&held.scenes, cx.root.as_deref());
+                let scenes = scene_files::rooted(&held.scenes, cx.project.root.as_deref());
                 let open =
                     (held.open.clone()).unwrap_or_else(|| scene_files::opened(start, &scenes));
                 let queued = self.queued_in(snapshot, &world);
@@ -979,7 +980,7 @@ impl Stack {
                     world,
                     ticks: held.ticks,
                     scenes,
-                    cached: cx.scenes.cached.clone(),
+                    cached: cx.scene.scenes.cached.clone(),
                     open,
                     authors: Authors::default(),
                     attached: false,
@@ -1066,14 +1067,14 @@ impl Stack {
         let copy = cx.world.clone();
         let world = mem::replace(&mut cx.world, copy);
         let entities = world.entities(None).map_or(0, |entities| entities.len());
-        let copied = cx.authors.copied(world.serial(), cx.world.serial());
+        let copied = cx.scene.authors.copied(world.serial(), cx.world.serial());
         cx.dev.edited = Some(Edited {
             world,
             ticks,
-            scenes: cx.scenes.files.clone(),
-            cached: cx.scenes.cached.clone(),
-            open: cx.scenes.open.clone(),
-            authors: mem::replace(&mut cx.authors, copied),
+            scenes: cx.scene.scenes.files.clone(),
+            cached: cx.scene.scenes.cached.clone(),
+            open: cx.scene.scenes.open.clone(),
+            authors: mem::replace(&mut cx.scene.authors, copied),
             attached: false,
             played: Vec::new(),
             queued: self.queued(),
@@ -1098,19 +1099,19 @@ impl Stack {
         let _zone = gg_core::zone!();
         cx.world = edited.world;
         cx.share_assets();
-        cx.authors = edited.authors;
-        cx.scenes.files = edited.scenes;
-        cx.scenes.cached = edited.cached;
-        cx.scenes.open = edited.open;
+        cx.scene.authors = edited.authors;
+        cx.scene.scenes.files = edited.scenes;
+        cx.scene.scenes.cached = edited.cached;
+        cx.scene.scenes.open = edited.open;
         // The seen scene is the world as edited's, like its scene files and open scene.
         cx.seen_scene();
         // Migrate its scripts' components to how their scripts declare them now, because the
         // scripts may have reloaded since.
-        cx.hosts.migrate(&mut cx.world);
+        cx.script.hosts.migrate(&mut cx.world);
         self.requeue_all(&edited.queued);
         // What players did to the copy was for the copy. Actions the world as edited holds
         // aren't held now.
-        cx.player_input.clear();
+        cx.player.queued.clear();
         cx.let_go_of_actions();
         for layer in &mut self.layers {
             layer.restored(cx);
@@ -1149,16 +1150,16 @@ impl Stack {
         // Drop the log, because the renewed world lets go of what the log kept.
         drop(log);
         cx.world.renew();
-        cx.authors = Authors::default();
-        cx.scenes.changed();
-        cx.hosts.migrate(&mut cx.world);
+        cx.scene.authors = Authors::default();
+        cx.scene.scenes.changed();
+        cx.script.hosts.migrate(&mut cx.world);
         // What the layers queued for the world as edited goes with it.
         for layer in &mut self.layers {
             if let Some(queue) = layer.commands() {
                 queue.clear();
             }
         }
-        cx.player_input.clear();
+        cx.player.queued.clear();
         cx.let_go_of_actions();
         for layer in &mut self.layers {
             layer.restored(cx);
@@ -1180,14 +1181,15 @@ impl Stack {
         // The restore keeps the world's unsaved resources, which a rewind's copies are: they're
         // the world before's.
         crate::rewind::forget(&mut cx.world);
-        cx.scenes.files = scene_files::rooted(&snapshot.scenes, cx.root.as_deref());
-        cx.scenes.cached = scene_files::rooted(&snapshot.cached, cx.root.as_deref());
+        cx.scene.scenes.files = scene_files::rooted(&snapshot.scenes, cx.project.root.as_deref());
+        cx.scene.scenes.cached = scene_files::rooted(&snapshot.cached, cx.project.root.as_deref());
         cx.seen_scene();
-        cx.scenes.open = (snapshot.open.clone())
-            .unwrap_or_else(|| scene_files::opened(cx.start.as_deref(), &cx.scenes.files));
+        cx.scene.scenes.open = (snapshot.open.clone()).unwrap_or_else(|| {
+            scene_files::opened(cx.project.start.as_deref(), &cx.scene.scenes.files)
+        });
         #[cfg(feature = "dev")]
-        cx.scenes.changed();
-        cx.hosts.migrate(&mut cx.world);
+        cx.scene.scenes.changed();
+        cx.script.hosts.migrate(&mut cx.world);
         // The layers see none of the snapshot's actions held.
         cx.let_go_of_actions();
         for layer in &mut self.layers {
@@ -1205,7 +1207,7 @@ impl Stack {
     /// If a layer spawned an entity, or changed the world's rows otherwise, as it loaded. A
     /// restored run, whose world comes from a snapshot, would spawn it again.
     fn load(&mut self, cx: &mut Context) -> Result<()> {
-        cx.mods.sync_tested = self.sync_test.is_some();
+        cx.script.mods.sync_tested = self.sync_test.is_some();
         let before = cx.world.version();
         for (layer, name) in self.layers.iter_mut().zip(&self.names) {
             layer.load(cx)?;
@@ -1256,12 +1258,12 @@ impl Stack {
         {
             net.ended();
         }
-        cx.attached = false;
-        cx.authors.clear(&mut cx.world);
+        cx.run.attached = false;
+        cx.scene.authors.clear(&mut cx.world);
         for layer in self.layers.iter_mut().rev() {
             layer.detach(cx);
         }
-        self.failed |= cx.failed;
+        self.failed |= cx.run.failed;
     }
 
     /// Whether a layer ended the run with an error ([`Context::fail`]), once the layers have
@@ -1314,7 +1316,7 @@ impl Stack {
         } = self;
         if let Some(net) = net.as_mut() {
             // Before `ready`, which may say hello.
-            net.name_data(&cx.hosts.data.borrow());
+            net.name_data(&cx.script.hosts.data.borrow());
             if !net.ready(tick.number) {
                 net.waited(tick.number);
                 return false;
@@ -1332,12 +1334,12 @@ impl Stack {
                 *due_restart = Some(due);
                 return false;
             }
-            let mut player_input = mem::take(&mut cx.player_input);
+            let mut player_input = mem::take(&mut cx.player.queued);
             let input_queue: (usize, &mut dyn Commands) = (layers.len(), &mut player_input);
             let queues = layers.iter_mut().enumerate();
             let queues = queues.filter_map(|(index, layer)| Some((index, layer.commands()?)));
             net.start_tick(tick.number, queues.chain([input_queue]), &cx.world);
-            cx.player_input = player_input;
+            cx.player.queued = player_input;
         }
         let off = Self::run(layers, names, recorder, net.as_mut(), sync_test, cx, tick);
         self.part(cx, &off);
@@ -1365,7 +1367,7 @@ impl Stack {
             "Left the session and plays on alone: {mods}'s calls in a tick ran past their deadline \
              by this run's clock, so its world and the other peer's have parted"
         );
-        cx.asked = Some(Asked::Leave);
+        cx.session.asked = Some(Asked::Leave);
     }
 
     /// Runs tick `tick`.
@@ -1494,12 +1496,12 @@ impl Stack {
         }
         cx.enter_coming();
         if let Some(recorder) = recorder.as_mut() {
-            for &(cell, digest) in &cx.cells.came {
+            for &(cell, digest) in &cx.scene.cells.came {
                 recorder.cell_came(cell, digest);
             }
         }
         // What players did goes in the world first, so every layer's tick reads it.
-        let mut player_input = mem::take(&mut cx.player_input);
+        let mut player_input = mem::take(&mut cx.player.queued);
         let at = layers.len();
         if let Some(merged) = &merged {
             merged.fill(at, PLAYER_INPUT, &mut player_input, cx);
@@ -1512,7 +1514,7 @@ impl Stack {
         }
         cx.world.take_player_input(&mut player_input);
         cx.world.set_now(tick.number);
-        cx.player_input = player_input;
+        cx.player.queued = player_input;
         for (index, layer) in layers.iter_mut().enumerate() {
             if let Some(merged) = &merged
                 && let Some(queue) = layer.commands()
@@ -1553,8 +1555,8 @@ impl Stack {
         {
             error!(code = error.code(), tick = tick.number, "{error:#}");
             // End the run like `Context::fail` does, with the error logged.
-            cx.exiting = true;
-            cx.failed = true;
+            cx.run.exiting = true;
+            cx.run.failed = true;
             *sync_test = None;
         }
         if final_tick {
@@ -1562,7 +1564,7 @@ impl Stack {
         }
         // A rollback session's tick isn't recorded, because `--rollback` takes no `--record`.
         // Nor is a client's, because `--connect` takes none.
-        let off = cx.mods.take_off();
+        let off = cx.script.mods.take_off();
         if let Some(recorder) = recorder {
             for name in &off {
                 recorder.deadline(name);
@@ -1570,7 +1572,7 @@ impl Stack {
             recorder.ticked(tick, &cx.world);
         }
         match net {
-            Some(Session::Peer(_)) if cx.mods.any_off() => {}
+            Some(Session::Peer(_)) if cx.script.mods.any_off() => {}
             Some(net) => net.ran(tick.number, &mut cx.world),
             None => {}
         }
@@ -1609,7 +1611,7 @@ impl Stack {
                 Some((index, (0..queue.len()).map(|i| queue.value(i)).collect()))
             })
             .collect();
-        let player_input = mem::take(&mut cx.player_input);
+        let player_input = mem::take(&mut cx.player.queued);
         let mut off = Vec::new();
         for number in from..next {
             if number + 1 == next {
@@ -1634,7 +1636,7 @@ impl Stack {
                 pushed.expect("a queue queues again what it held");
             }
         }
-        cx.player_input = player_input;
+        cx.player.queued = player_input;
         net.rolled_back(from, next);
         self.part(cx, &off);
     }
@@ -1668,7 +1670,7 @@ impl Stack {
             sync_test.take(&cx.world);
         }
         cx.enter_coming();
-        let mut player_input = mem::take(&mut cx.player_input);
+        let mut player_input = mem::take(&mut cx.player.queued);
         let filled = fill(layers.len(), Some(&mut player_input), &cx.world);
         if filled.is_ok() {
             if let Some(sync_test) = sync_test.as_mut() {
@@ -1677,7 +1679,7 @@ impl Stack {
             cx.world.take_player_input(&mut player_input);
             cx.world.set_now(tick.number);
         }
-        cx.player_input = player_input;
+        cx.player.queued = player_input;
         filled?;
         for (index, layer) in layers.iter_mut().enumerate() {
             fill(index, layer.commands(), &cx.world)?;
@@ -1726,11 +1728,11 @@ impl Stack {
         }
         cx.enter_coming();
         // The tick's input goes in the copy again, ahead of the layers' ticks.
-        let mut player_input = mem::take(&mut cx.player_input);
+        let mut player_input = mem::take(&mut cx.player.queued);
         sync_test.give_back(layers.len(), &mut player_input);
         cx.world.take_player_input(&mut player_input);
         cx.world.set_now(tick.number);
-        cx.player_input = player_input;
+        cx.player.queued = player_input;
         for (index, layer) in layers.iter_mut().enumerate() {
             if let Some(queue) = layer.commands() {
                 sync_test.give_back(index, queue);
@@ -1751,8 +1753,8 @@ impl Stack {
     pub(crate) fn update(&mut self, cx: &mut Context, dt: Duration) {
         let _zone = gg_core::zone!();
         // A layer bound or described actions since they were listed.
-        if cx.bindings.stale() {
-            cx.bindings.list(self.actions());
+        if cx.player.bindings.stale() {
+            cx.player.bindings.list(self.actions());
         }
         for layer in &mut self.layers {
             layer.update(cx, dt);
@@ -1779,9 +1781,9 @@ impl Stack {
     /// ([`Context::set_stick_as_mouse`]).
     pub(crate) fn steer(&mut self, cx: &mut Context, dt: Duration) {
         if let Some(event) = cx.steer(dt) {
-            cx.pointers.by_stick = true;
+            cx.player.pointers.by_stick = true;
             let _ = self.event(cx, &event);
-            cx.pointers.by_stick = false;
+            cx.player.pointers.by_stick = false;
         }
     }
 
@@ -1790,7 +1792,7 @@ impl Stack {
     ///
     /// `dt` is real time. It's before the frame's ticks, which then read what the repeats changed.
     pub(crate) fn repeat_ui(&mut self, cx: &mut Context, dt: Duration) {
-        for way in cx.uis.start_frame(dt).into_iter().flatten() {
+        for way in cx.ui.uis.start_frame(dt).into_iter().flatten() {
             let _ = self.event(cx, &Event::UiRepeat { way });
         }
     }
@@ -1806,14 +1808,14 @@ impl Stack {
     /// - A game UI taking the mouse's buttons or wheel ([`GameUi::event`]) handles them for the
     ///   layer that sent them.
     pub(crate) fn event(&mut self, cx: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
-        cx.input.record(event);
+        cx.player.input.record(event);
         let scale = cx.scale();
         // A stick in the mouse's place isn't the mouse used.
-        if !cx.pointers.by_stick {
-            cx.devices.record(event, scale);
+        if !cx.player.pointers.by_stick {
+            cx.player.devices.record(event, scale);
         }
-        cx.pointers.tilt(event);
-        cx.uis.heed_key(event);
+        cx.player.pointers.tilt(event);
+        cx.ui.uis.heed_key(event);
         let below = event.let_go();
         let mut handled = ControlFlow::Continue(());
         let mut sent = *event;
@@ -1826,9 +1828,9 @@ impl Stack {
             }
         }
         for layer in self.layers.iter_mut().rev() {
-            cx.uis.forget_consumed();
+            cx.ui.uis.forget_consumed();
             // A UI a layer sent the event to took it, if the layer let it go on.
-            if layer.event(cx, &sent).is_break() || cx.uis.consumed() {
+            if layer.event(cx, &sent).is_break() || cx.ui.uis.consumed() {
                 handled = ControlFlow::Break(());
                 match below {
                     Some(below) => sent = below,
@@ -1862,7 +1864,7 @@ fn own_scripts(cx: &Context, scripts: &[(String, String)]) -> Result<()> {
     if cfg!(feature = "dev") {
         return Ok(());
     }
-    let Some(script) = cx.hosts.differs(scripts) else {
+    let Some(script) = cx.script.hosts.differs(scripts) else {
         return Ok(());
     };
     let message = format!(
@@ -1880,7 +1882,7 @@ fn own_scripts(cx: &Context, scripts: &[(String, String)]) -> Result<()> {
 /// scripts are its own. A development client's files may hold others. Its predictions then part
 /// from the server's, and the server's states correct them.
 fn scripts_differ(cx: &Context, scripts: &[(String, String)]) {
-    if let Some(script) = cx.hosts.differs(scripts) {
+    if let Some(script) = cx.script.hosts.differs(scripts) {
         warn!(
             code = "net.scripts_differ",
             script,

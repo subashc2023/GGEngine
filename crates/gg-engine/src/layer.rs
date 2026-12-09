@@ -405,7 +405,120 @@ pub(crate) struct Outlining {
 
 /// What layers can see and change of the running app.
 pub struct Context {
+    // Apart from the world, the state is in parts by concern, so a function can borrow one part
+    // while another is borrowed. Layers reach them only through the methods, which keep their
+    // invariants.
+    /// Changes only as the layers attach and detach, and at ticks
+    /// ([`world_mut`](Self::world_mut)).
+    world: World,
+    /// The run's course: whether the layers have attached, how the run ends, and what it keeps for
+    /// the user.
+    pub(crate) run: RunPart,
+    /// Where the run reads its files from, and the assets the layers added.
+    pub(crate) project: ProjectPart,
+    /// What the run puts out: its window and how it presents, its sound, and the clipboard.
+    pub(crate) output: OutputPart,
+    /// The player's input: what they hold and press, their devices, pointer and bindings.
+    pub(crate) player: PlayerPart,
+    /// The game's UIs, and the front end's menus with the player's settings.
+    pub(crate) ui: UiPart,
+    /// How the game's view renders and where it sees from.
+    pub(crate) view: ViewPart,
+    /// What the layers drew and asked this frame, and how long frames take.
+    pub(crate) frame: FramePart,
+    /// What the layers made to draw with, for the renderer to take.
+    pub(crate) gpu: GpuPart,
+    /// What drawing the world keeps between frames.
+    pub(crate) drawing: DrawingPart,
+    /// The world's scene files, the edits of it from outside the layers, and its cells.
+    pub(crate) scene: ScenePart,
+    /// The scripts' hosts and the run's mods.
+    pub(crate) script: ScriptPart,
+    /// The networked session the run takes part in, if any.
+    pub(crate) session: SessionPart,
+    /// What a development build keeps for its tools. A build without `dev` keeps nothing.
+    pub(crate) dev: Dev,
+}
+
+/// A [`Context`]'s part: the run's course, and what it keeps for the user.
+#[derive(Default)]
+pub(crate) struct RunPart {
+    /// Set from when the layers have attached until they detach. Meanwhile the world changes only
+    /// at ticks.
+    attached: bool,
+    exiting: bool,
+    failed: bool,
+    /// When the engine started, until the run logs `engine.loaded`: see
+    /// [`take_loaded`](Context::take_loaded).
+    ///
+    /// `None` after that, and in a test's or replay's context, which logs no `engine.loaded`.
+    pub(crate) load_started: Option<Instant>,
+    /// Whether the simulation is stopped, as the editor's world as edited is: fog then neither
+    /// draws nor hides.
+    stopped: bool,
+    /// See [`read_state`](Context::read_state). Only a windowed run has one.
+    state: Option<Store>,
+    /// What ticks asked of the run that rollback may still take back, each with its tick, in order
+    /// ([`Context::follow_asks_of`]).
+    unsure: Vec<(u64, crate::asks::Asks)>,
+    told_unsaved: bool,
+}
+
+/// A [`Context`]'s part: where the run reads its files from, and the assets the layers added.
+pub(crate) struct ProjectPart {
+    /// What the added assets' files are named from: [`App::root`].
+    ///
+    /// [`App::root`]: crate::App::root
+    pub(crate) root: Option<PathBuf>,
+    /// Where the files under the root are read: the game's package if the run reads one, or the
+    /// disk. See [`App::project`].
+    pub(crate) files: Files,
+    /// The project's start scene, which [`load_start_scene`](Context::load_start_scene) loads. See
+    /// [`App::project`].
+    ///
+    /// [`App::project`]: crate::App::project
+    pub(crate) start: Option<PathBuf>,
+    /// The project's theme, by its path from the asset root, which the UIs draw by unless a layer
+    /// sets another. See [`App::project`].
+    ///
+    /// [`App::project`]: crate::App::project
+    pub(crate) theme: Option<String>,
+    /// The assets the layers added: the world's assets.
+    ///
+    /// A world a layer puts in the world's place takes them again
+    /// ([`share_assets`](Context::share_assets)).
+    assets: Arc<Assets>,
+    /// The assets the layers added, by the file each resolves to.
+    ///
+    /// A second add of that file, by any path, gives the same asset.
+    loaded: Loaded,
+    /// The names of assets that [`load_scene_file`](Context::load_scene_file) couldn't load, so it
+    /// refused their scene.
+    ///
+    /// A recording writes them, and its replay refuses them again in `load_scene_file` instead of
+    /// standing in. So the replay's scene fails to load where its run's did.
+    pub(crate) refused: Vec<Arc<str>>,
+}
+
+/// A [`Context`]'s part: what the run puts out, its window and how it presents, its sound, and the
+/// clipboard.
+#[derive(Default)]
+pub(crate) struct OutputPart {
     window: Option<Window>,
+    /// Whether a windowed run presents at the display's refresh rate.
+    ///
+    /// `--vsync` or the title bar's settings' Match monitor set it. The window hands it to the
+    /// renderer each frame.
+    vsync: bool,
+    max_fps: Option<NonZeroU32>,
+    audio: Audio,
+    pub(crate) copied: Option<String>,
+}
+
+/// A [`Context`]'s part: the player's input, what they hold and press, their devices, pointer and
+/// bindings.
+#[derive(Default)]
+pub(crate) struct PlayerPart {
     input: Input,
     cursor_grabbed: bool,
     /// The player's own input settings, and the device they last used. None reaches the world.
@@ -414,35 +527,39 @@ pub struct Context {
     /// What the player's gamepad is to do. It doesn't reach the world either.
     pub(crate) rumbles: crate::rumble::Rumbles,
     pub(crate) pointers: crate::pointer::Pointers,
-    max_fps: Option<NonZeroU32>,
+    /// What players did since the last tick, for the next (the crate's `player_input` module).
+    ///
+    /// The layer stack carries it like a layer's queue.
+    pub(crate) queued: Vec<crate::player_input::PlayerInput>,
+}
+
+/// A [`Context`]'s part: the game's UIs, and the front end's menus with the player's settings.
+#[derive(Default)]
+pub(crate) struct UiPart {
     /// What the engine's front end asks of the run, and the player's settings.
     pub(crate) front: crate::front_end::Front,
-    /// Whether a windowed run presents at the display's refresh rate.
-    ///
-    /// `--vsync` or the title bar's settings' Match monitor set it. The window hands it to the
-    /// renderer each frame.
-    vsync: bool,
+    uis: game_ui::Uis,
+}
+
+/// A [`Context`]'s part: how the game's view renders and where it sees from.
+pub(crate) struct ViewPart {
     clear_color: [f32; 4],
     /// Set in place of the world's environment's antialiasing: see
-    /// [`set_antialiasing`](Self::set_antialiasing).
+    /// [`set_antialiasing`](Context::set_antialiasing).
     antialiasing: Option<Antialiasing>,
-    /// See [`set_render_scale`](Self::set_render_scale).
+    /// See [`set_render_scale`](Context::set_render_scale).
     render_scale: f32,
-    /// See [`set_display_output`](Self::set_display_output).
+    /// See [`set_display_output`](Context::set_display_output).
     display: display::Display,
     /// Set by a layer for this frame, in place of the world's camera.
     viewpoint: Option<Viewpoint>,
     origin: DVec3,
-    /// Where the world's camera saw from as the world was last drawn, and its ID.
-    seen: Option<(EntityId, Viewpoint)>,
     /// Where the last handed-off frame's viewpoint came from, and whether it was perspective.
     ///
     /// Together they tell whether the next frame is cut to.
     seer: Option<(Seer, bool)>,
-    /// See [`cut_camera`](Self::cut_camera). Taken by the next frame handed off.
+    /// See [`cut_camera`](Context::cut_camera). Taken by the next frame handed off.
     camera_cut: bool,
-    /// The tie among the world's cameras last warned of, while they've tied since.
-    tie: Option<Tie>,
     /// The view's projection in the last frame of its source whose projection could project.
     ///
     /// Also whether this streak of frames whose projection can't project has warned. See
@@ -450,67 +567,68 @@ pub struct Context {
     projection: camera::Projected<Seer>,
     /// Whether the fog's current streak of non-finite frames has warned.
     fog_warned: bool,
-    /// The world's environment as the world was last drawn.
-    environment: Option<Environment>,
-    /// The tie among the world's environments last warned of, while they've tied since.
-    environment_tie: Option<environment::Tie>,
-    /// The world's lights as last drawn. They keep their memory.
-    lit: light::Lit,
-    /// The simulation's time in seconds as the world was last drawn.
-    time: f32,
-    meshes: Meshes,
-    shaders: Shaders,
-    textures: Textures,
-    materials: Materials,
-    /// Decodes the textures' images, off the main thread in a run's context.
-    loader: Loader,
-    /// What the renderer was streaming after the last frame it handed back.
-    pub(crate) streamed: Streaming,
-    fonts: Fonts,
-    audio: Audio,
-    /// What to draw this frame.
-    draws: Draws,
-    /// What to draw this frame over the rest, after the world: lines.
-    over: Draws,
-    /// What the layers drew on the canvas this frame, over everything.
-    canvas: canvas::Drawn,
-    uis: game_ui::Uis,
-    /// What players did since the last tick, for the next (the crate's `player_input` module).
-    ///
-    /// The layer stack carries it like a layer's queue.
-    pub(crate) player_input: Vec<crate::player_input::PlayerInput>,
+    /// Where the game's view was in the last handed-off frame, while it had an area.
+    area: Option<Viewport>,
+    /// The viewpoint the last handed-off frame drew from, once one has.
+    drawn: Option<Viewpoint>,
     /// Whether the world's colliders' outlines draw, over the rest.
     colliders: bool,
     /// Whether the world's navmesh and its agents' paths draw, over the rest.
     navmesh: bool,
     /// Whether the world's hitboxes draw, over the rest.
     hitboxes: bool,
-    /// Whether the simulation is stopped, as the editor's world as edited is: fog then neither
-    /// draws nor hides.
-    stopped: bool,
+}
+
+impl Default for ViewPart {
+    fn default() -> Self {
+        Self {
+            clear_color: [0.02, 0.02, 0.02, 1.0],
+            antialiasing: None,
+            render_scale: 1.0,
+            display: display::Display::default(),
+            viewpoint: None,
+            origin: DVec3::ZERO,
+            seer: None,
+            camera_cut: false,
+            projection: camera::Projected::default(),
+            fog_warned: false,
+            area: None,
+            drawn: None,
+            colliders: false,
+            navmesh: false,
+            hitboxes: false,
+        }
+    }
+}
+
+/// A [`Context`]'s part: what the layers drew and asked this frame, and how long frames take.
+#[derive(Default)]
+pub(crate) struct FramePart {
+    /// What to draw this frame.
+    draws: Draws,
+    /// What to draw this frame over the rest, after the world: lines.
+    over: Draws,
+    /// What the layers drew on the canvas this frame, over everything.
+    canvas: canvas::Drawn,
     /// The color and width a layer outlines `outline_root` in this frame.
     outline: Option<(Vec4, f32)>,
     /// The entity a layer outlines: at most one, in a list so frames don't allocate.
     outline_root: Vec<EntityId>,
     /// Scratch for walking the outlined subtrees, so frames don't allocate.
     outline_walk: Vec<Entity>,
-    /// Where the game's view was in the last handed-off frame, while it had an area.
-    view: Option<Viewport>,
-    /// The viewpoint the last handed-off frame drew from, once one has.
-    drawn: Option<Viewpoint>,
     /// The pixels the view shows in place of what's drawn, in three fields.
     ///
     /// - `shown`: their size, while the view shows any.
-    /// - `shown_bytes`: the bytes [`show_pixels`](Self::show_pixels) last wrote, which the next
+    /// - `shown_bytes`: the bytes [`show_pixels`](Context::show_pixels) last wrote, which the next
     ///   handed-off frame takes.
     /// - `shown_new`: whether the bytes are new since a frame was.
-    /// - `shown_placed`: where they show and how large, as [`place_pixels`](Self::place_pixels)
-    ///   last said. `None` shows them a pixel each from the view's top left.
+    /// - `shown_placed`: where they show and how large, as
+    ///   [`place_pixels`](Context::place_pixels) last said. `None` shows them a pixel each from the
+    ///   view's top left.
     shown: Option<[u32; 2]>,
     shown_bytes: Vec<u8>,
     shown_new: bool,
     shown_placed: Option<([i32; 2], [u32; 2])>,
-    pub(crate) dev: Dev,
     /// The number of the next pick's ticket.
     tickets: u64,
     /// The picks asked this frame, at most [`MAX_PICKS`], each with where, in the main window's
@@ -522,7 +640,48 @@ pub struct Context {
     unseen: Vec<Pick>,
     /// The answers that came back with the frame last taken back.
     picked: Vec<(Pick, Option<EntityId>)>,
-    world: World,
+    /// Measured by the main loop, shown by [`PerfPanel`](crate::PerfPanel).
+    pub(crate) perf: Perf,
+    /// Set once a layer has shown something that paused the frames, such as a file dialog.
+    ///
+    /// It stays set until the main loop takes it to restart its clock, so no frame counts the
+    /// pause.
+    pub(crate) paused: bool,
+}
+
+/// A [`Context`]'s part: what the layers made to draw with, for the renderer to take.
+pub(crate) struct GpuPart {
+    meshes: Meshes,
+    shaders: Shaders,
+    textures: Textures,
+    materials: Materials,
+    /// Decodes the textures' images, off the main thread in a run's context.
+    loader: Loader,
+    /// What the renderer was streaming after the last frame it handed back.
+    pub(crate) streamed: Streaming,
+    fonts: Fonts,
+}
+
+impl Default for GpuPart {
+    fn default() -> Self {
+        let mut textures = Textures::default();
+        let fonts = Fonts::new(&mut textures);
+        Self {
+            meshes: Meshes::default(),
+            shaders: Shaders::default(),
+            textures,
+            materials: Materials::default(),
+            // Decodes on the calling thread, for a test or replay, because those draw nothing.
+            loader: Loader::inline(),
+            streamed: Streaming::default(),
+            fonts,
+        }
+    }
+}
+
+/// A [`Context`]'s part: what drawing the world keeps between frames.
+#[derive(Default)]
+pub(crate) struct DrawingPart {
     /// Sorted and computed while drawing the world, kept between frames.
     scratch: Scratch,
     /// Where the world's entities were as the latest tick started. Drawing draws them on from
@@ -542,70 +701,46 @@ pub struct Context {
     /// meshes.
     skins: Skins,
     scene: Scene,
-    /// Set from when the layers have attached until they detach. Meanwhile the world changes only
-    /// at ticks.
-    attached: bool,
-    /// What the added assets' files are named from: [`App::root`].
-    ///
-    /// [`App::root`]: crate::App::root
-    pub(crate) root: Option<PathBuf>,
-    /// Where the files under the root are read: the game's package if the run reads one, or the
-    /// disk. See [`App::project`].
-    pub(crate) files: Files,
-    /// The project's start scene, which [`load_start_scene`](Self::load_start_scene) loads. See
-    /// [`App::project`].
-    ///
-    /// [`App::project`]: crate::App::project
-    pub(crate) start: Option<PathBuf>,
-    /// The project's theme, by its path from the asset root, which the UIs draw by unless a layer
-    /// sets another. See [`App::project`].
-    ///
-    /// [`App::project`]: crate::App::project
-    pub(crate) theme: Option<String>,
-    /// See [`read_state`](Self::read_state). Only a windowed run has one.
-    state: Option<Store>,
-    /// The assets the layers added: the world's assets.
-    ///
-    /// A world a layer puts in the world's place takes them again
-    /// ([`share_assets`](Self::share_assets)).
-    assets: Arc<Assets>,
-    /// The assets the layers added, by the file each resolves to.
-    ///
-    /// A second add of that file, by any path, gives the same asset.
-    loaded: Loaded,
-    /// Whether the run follows another's, like a replay or a lockstep joiner.
-    ///
-    /// Such a run's texts name textures as the run it follows did. A texture they name that can't
-    /// load then stands in, rather than refusing what names it: see
-    /// [`load_named`](Self::load_named).
-    pub(crate) follows: bool,
-    /// The names of assets that [`load_scene_file`](Self::load_scene_file) couldn't load, so it
-    /// refused their scene.
-    ///
-    /// A recording writes them, and its replay refuses them again in `load_scene_file` instead of
-    /// standing in. So the replay's scene fails to load where its run's did.
-    pub(crate) refused: Vec<Arc<str>>,
-    /// Measured by the main loop, shown by [`PerfPanel`](crate::PerfPanel).
-    pub(crate) perf: Perf,
-    /// Set once a layer has shown something that paused the frames, such as a file dialog.
-    ///
-    /// It stays set until the main loop takes it to restart its clock, so no frame counts the
-    /// pause.
-    pub(crate) paused: bool,
-    exiting: bool,
-    failed: bool,
-    /// When the engine started, until the run logs `engine.loaded`: see
-    /// [`take_loaded`](Self::take_loaded).
-    ///
-    /// `None` after that, and in a test's or replay's context, which logs no `engine.loaded`.
-    pub(crate) load_started: Option<Instant>,
+    /// Where the world's camera saw from as the world was last drawn, and its ID.
+    seen: Option<(EntityId, Viewpoint)>,
+    /// The tie among the world's cameras last warned of, while they've tied since.
+    camera_tie: Option<Tie>,
+    /// The world's environment as the world was last drawn.
+    environment: Option<Environment>,
+    /// The tie among the world's environments last warned of, while they've tied since.
+    environment_tie: Option<environment::Tie>,
+    /// The world's lights as last drawn. They keep their memory.
+    lit: light::Lit,
+    /// The simulation's time in seconds as the world was last drawn.
+    time: f32,
+}
+
+/// A [`Context`]'s part: the world's scene files, the edits of it from outside the layers, and its
+/// cells.
+#[derive(Default)]
+pub(crate) struct ScenePart {
     /// The edits of the authors outside the layers: the tool API's clients and the scene files a
     /// game loaded. Each author undoes its own.
     pub(crate) authors: Authors,
     /// The scene files the layers loaded, which development builds watch.
     pub(crate) scenes: SceneFiles,
+    pub(crate) cells: CellRun,
+    /// How many scene changes, and refused scene changes, the world's ticks had asked for, when a
+    /// tick last took them as final.
+    changes_seen: u64,
+    refused_seen: u64,
+}
+
+/// A [`Context`]'s part: the scripts' hosts and the run's mods.
+#[derive(Default)]
+pub(crate) struct ScriptPart {
     pub(crate) hosts: crate::luau::Hosts,
     pub(crate) mods: crate::luau::RunMods,
+}
+
+/// A [`Context`]'s part: the networked session the run takes part in, if any.
+#[derive(Default)]
+pub(crate) struct SessionPart {
     /// The local player, in a lockstep session.
     player: Option<u8>,
     /// Whether the run takes part in a networked session.
@@ -614,27 +749,29 @@ pub struct Context {
     /// starts or ends.
     networked: bool,
     pub(crate) own: OwnSessions,
-    /// A session [`host`](Self::host) or [`join`](Self::join) started, or the end
-    /// [`leave`](Self::leave) asked for.
+    /// A session [`host`](Context::host) or [`join`](Context::join) started, or the end
+    /// [`leave`](Context::leave) asked for.
     ///
     /// The stack takes it up as the next frame starts.
     pub(crate) asked: Option<Asked>,
-    pub(crate) session: Option<SessionStatus>,
-    pub(crate) copied: Option<String>,
+    pub(crate) status: Option<SessionStatus>,
     /// Whether the run is a server's or one of its clients, as the layers attach or pick up from a
     /// restore.
     ///
     /// Their worlds name only the assets the layers loaded. So a client reads its server's states,
-    /// and a scene change loads no assets ([`change_scene`](Self::change_scene)).
+    /// and a scene change loads no assets ([`change_scene`](Context::change_scene)).
     pub(crate) served: bool,
     /// Whether the run is a server's client, as the layers attach or pick up from a restore.
     ///
     /// Its world's cells come in only with its server's states: see
-    /// [`stream_cells`](Self::stream_cells).
+    /// [`stream_cells`](Context::stream_cells).
     pub(crate) client: bool,
-    /// What ticks asked of the run that rollback may still take back, each with its tick, in order
-    /// ([`Context::follow_asks_of`]).
-    unsure: Vec<(u64, crate::asks::Asks)>,
+    /// Whether the run follows another's, like a replay or a lockstep joiner.
+    ///
+    /// Such a run's texts name textures as the run it follows did. A texture they name that can't
+    /// load then stands in, rather than refusing what names it: see
+    /// [`load_named`](Context::load_named).
+    pub(crate) follows: bool,
     /// Whether a lockstep host's or a server's world has come to take the place of the run's own.
     ///
     /// It's set once that world reads, before its restore, which may fail with the other run's code
@@ -642,12 +779,6 @@ pub struct Context {
     /// world's saves are the other run's (`follow_scripts`). Snapshots keep it (their `took` line),
     /// so a run restored from one holds it too.
     pub(crate) took_world: bool,
-    told_unsaved: bool,
-    scene_seen: u64,
-    /// How many refused scene changes the world's ticks had asked for, when a tick last took them
-    /// as final.
-    refused_seen: u64,
-    pub(crate) cells: CellRun,
 }
 
 /// How the sessions a game hosts and joins from its own UI start: [`Context::host`].

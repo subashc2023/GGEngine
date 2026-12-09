@@ -32,24 +32,24 @@ impl Context {
     pub(crate) fn read_progress(&mut self) {
         let named = ["how far the player came", "the game starts over"];
         let read = |text: &str| ron::from_str(text).map_err(|error| error.to_string());
-        self.front.progress = self
+        self.ui.front.progress = self
             .kept(FILE, named, Some("Your progress"), read)
             .unwrap_or_default();
     }
 
     /// Whether the player may not play `level` yet.
     pub(super) fn locked(&self, level: &Level) -> bool {
-        level.locked && !self.front.progress.unlocked.contains(&level.scene)
+        level.locked && !self.ui.front.progress.unlocked.contains(&level.scene)
     }
 
     /// The scene that Continue opens.
     pub(super) fn continues(&self) -> Option<&str> {
-        self.front.progress.last.as_deref()
+        self.ui.front.progress.last.as_deref()
     }
 
     /// Notes that the player plays the scene there is. Reaching a locked level unlocks it.
     pub(super) fn note_played(&mut self) {
-        let (Some(game), Some(scene)) = (self.front.game.clone(), self.world().scene()) else {
+        let (Some(game), Some(scene)) = (self.ui.front.game.clone(), self.world().scene()) else {
             return;
         };
         let new = game.continues && self.continues() != Some(scene);
@@ -71,7 +71,7 @@ impl Context {
 
     /// Unlocks the levels at `scenes`. One that isn't a locked level changes nothing.
     pub(crate) fn unlock_levels(&mut self, scenes: &[String]) {
-        let Some(game) = self.front.game.clone() else {
+        let Some(game) = self.ui.front.game.clone() else {
             return;
         };
         let locked = |scene: &&String| {
@@ -96,9 +96,9 @@ impl Context {
         if !self.has_menus() || self.guest() {
             return;
         }
-        change(&mut self.front.progress);
+        change(&mut self.ui.front.progress);
         let pretty = ron::ser::PrettyConfig::default();
-        let text = ron::ser::to_string_pretty(&self.front.progress, pretty);
+        let text = ron::ser::to_string_pretty(&self.ui.front.progress, pretty);
         self.keep_text(FILE, text.expect("progress writes as RON"));
     }
 }
@@ -252,7 +252,9 @@ mod tests {
         });
         bench.frames(3);
         let unlocked = |bench: &Bench| -> Vec<String> {
-            bench.cx.front.progress.unlocked.iter().cloned().collect()
+            (bench.cx.ui.front.progress.unlocked.iter())
+                .cloned()
+                .collect()
         };
         assert_eq!(unlocked(&bench), ["scenes/harbor.ron"]);
         bench.in_tick(|world| world.open_level("scenes/forest.ron"));
@@ -310,6 +312,6 @@ mod tests {
         });
         bench.seconds(1.0);
         assert_eq!(bench.cx.world().scene(), Some("scenes/forest.ron"));
-        assert_eq!(bench.cx.front.progress, super::Progress::default());
+        assert_eq!(bench.cx.ui.front.progress, super::Progress::default());
     }
 }
