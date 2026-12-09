@@ -85,13 +85,11 @@ pub(crate) fn at_goal(tile: [i64; 2], goal: [i64; 2], touch: bool) -> bool {
 /// a diagonal step needs both tiles beside it walkable.
 pub(crate) fn steps(from: [i64; 2], dir: u8, class: impl Fn([i64; 2]) -> u8) -> bool {
     let [dx, dy] = STEPS[usize::from(dir)];
-    let to = [from[0] + dx, from[1] + dy];
-    if class(to) == BLOCKED {
+    let [tx, ty] = [from[0].saturating_add(dx), from[1].saturating_add(dy)];
+    if class([tx, ty]) == BLOCKED {
         return false;
     }
-    dx == 0 || dy == 0 || {
-        class([from[0] + dx, from[1]]) != BLOCKED && class([from[0], from[1] + dy]) != BLOCKED
-    }
+    dx == 0 || dy == 0 || { class([tx, from[1]]) != BLOCKED && class([from[0], ty]) != BLOCKED }
 }
 
 /// Regions a corridor's search reaches before its memory grows.

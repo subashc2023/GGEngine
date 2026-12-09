@@ -1432,3 +1432,107 @@ fn a_walker_on_a_tile_walled_over_steps_off() {
     assert_ne!(world.get::<Walker>(worker).expect("alive").tile, idle);
     assert_eq!(world.get::<Walker>(worker).expect("alive").moving, None);
 }
+
+/// Untrusted `Writable` fields on `Walker`, `Footprint`, `Job` and `Need` neither panic nor freeze
+/// the board's search.
+#[test]
+fn untrusted_writable_colony_and_footprint_fields_stay_bounded() {
+    let (mut world, grid) = grid(&ROOMS);
+    let walker_entity = world.spawn((
+        Transform::IDENTITY,
+        Walker {
+            grid: Some(grid),
+            speed: u32::MAX,
+            tile: [i64::MAX, i64::MIN],
+            moving: Some(99),
+            progress: u32::MAX,
+            path: vec![super::search::run(0, 10), super::search::run(6, 10)],
+            ..Walker::default()
+        },
+    ));
+    let mut number = 0;
+    tick(&mut world, &mut number, 2);
+    let stepped = world.get::<Walker>(walker_entity).expect("alive");
+    assert_eq!((stepped.moving, stepped.progress), (None, 0));
+    assert_eq!(stepped.tile, [i64::MAX, i64::MIN]);
+    assert!(stepped.place().into_iter().all(f64::is_finite));
+
+    let extreme_footprint = crate::Footprint {
+        columns: u32::MAX,
+        rows: u32::MAX,
+        solid: true,
+    };
+    let rect = extreme_footprint.tiles([i64::MAX, i64::MIN]);
+    assert_eq!(rect, [i64::MAX, i64::MIN, i64::MAX, i64::MIN]);
+    assert!(!crate::fits(
+        &world,
+        grid,
+        [i64::MAX, i64::MIN],
+        [u32::MAX, u32::MAX],
+        None
+    ));
+
+    let need = Need {
+        level: 500,
+        since: u64::MAX - 2,
+        low: 100,
+        decay: 1,
+        ..Need::default()
+    };
+    assert_eq!(need.low_from(u64::MAX - 2), Some(u64::MAX));
+
+    // `Job::priority == i32::MIN` ranks below every higher priority, not above `i32::MAX`.
+    let mut world = World::default();
+    let grid = world.spawn((
+        Transform::IDENTITY,
+        TileWorld::default(),
+        PathGrid::default(),
+    ));
+    let lowest = world.spawn(Job {
+        grid: Some(grid),
+        priority: i32::MIN,
+        at: [1, 0],
+        ..Job::default()
+    });
+    let highest = world.spawn(Job {
+        grid: Some(grid),
+        priority: i32::MAX,
+        at: [5, 0],
+        ..Job::default()
+    });
+    let mut board = super::work::Board::default();
+    board.scan(&world, grid);
+    assert_eq!(board.best(grid, [0, 0], 1, None, |_| true), Some(highest));
+    assert_eq!(
+        board.best(grid, [0, 0], 1, None, |job| job != highest),
+        Some(lowest)
+    );
+    world.despawn(lowest).expect("alive");
+    world.despawn(highest).expect("alive");
+    board.scan(&world, grid);
+
+    // An unclaimable distant job at 10^9 tiles doesn't scan empty rings across the world.
+    let distant = world.spawn(Job {
+        grid: Some(grid),
+        priority: 10,
+        at: [1_000_000_000, -1_000_000_000],
+        done: true,
+        ..Job::default()
+    });
+    let fallback = world.spawn(Job {
+        grid: Some(grid),
+        priority: 5,
+        at: [2, 2],
+        ..Job::default()
+    });
+    board.scan(&world, grid);
+    let started = std::time::Instant::now();
+    let picked = board.best(grid, [0, 0], 1, None, |job| super::work::open(&world, job));
+    assert_eq!(picked, Some(fallback));
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(50),
+        "distant scan took {:?}",
+        started.elapsed()
+    );
+    let _ = distant;
+}

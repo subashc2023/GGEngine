@@ -10,8 +10,8 @@
 //! datagrams one thread forwards a second. The upgrade is to poll the sockets from a few threads,
 //! like `mio` does.
 
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{
     IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs,
@@ -127,6 +127,7 @@ pub(crate) struct Times {
     pub(crate) take: Duration,
     pub(crate) kept: Duration,
     pub(crate) proof: Duration,
+    pub(crate) most_kept: usize,
 }
 
 impl Default for Times {
@@ -136,6 +137,7 @@ impl Default for Times {
             take: TAKE,
             kept: KEPT,
             proof: PROOF,
+            most_kept: MOST_KEPT,
         }
     }
 }
@@ -196,9 +198,11 @@ struct State {
     /// Whether the relay has refused a connection as full since it last took one, so that it logs
     /// once.
     full: bool,
-    /// Each room, and how many of them are kept for hosts that left ([`Host::Left`]).
+    /// Each room, how many of them are kept for hosts that left ([`Host::Left`]), and the order
+    /// those hosts left in.
     rooms: HashMap<Room, Hosted>,
     kept: usize,
+    left: VecDeque<(Room, Instant)>,
     waiting: HashMap<Ticket, Waiting>,
     pairs: HashMap<u64, Pair>,
     /// The pair's end that each token binds, and the end each bound socket belongs to.
@@ -212,6 +216,45 @@ impl State {
     fn number(&mut self) -> u64 {
         self.next += 1;
         self.next
+    }
+
+    /// Evicts the oldest room still in [`Host::Left`], returning whether one was freed.
+    fn evict_left(&mut self) -> bool {
+        while let Some((room, at)) = self.left.pop_front() {
+            if matches!(
+                self.rooms.get(&room),
+                Some(Hosted { host: Host::Left(left), .. }) if *left == at
+            ) {
+                self.rooms.remove(&room);
+                self.kept -= 1;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Drops stale front entries from `left`, and compacts it if churn outgrew `rooms`.
+    fn trim_left(&mut self) {
+        while let Some(&(room, at)) = self.left.front() {
+            let live = matches!(
+                self.rooms.get(&room),
+                Some(Hosted { host: Host::Left(left), .. }) if *left == at
+            );
+            if !live {
+                self.left.pop_front();
+            } else {
+                break;
+            }
+        }
+        if self.left.len() > 2 * self.rooms.len().max(64) {
+            let rooms = &self.rooms;
+            self.left.retain(|&(room, at)| {
+                matches!(
+                    rooms.get(&room),
+                    Some(Hosted { host: Host::Left(left), .. }) if *left == at
+                )
+            });
+        }
     }
 }
 
@@ -421,13 +464,26 @@ impl Shared {
     fn free_lapsed(&self, now: Instant) {
         let mut state = self.lock();
         if state.kept == 0 {
+            state.left.clear();
             return;
         }
         let kept = self.times.kept;
-        let before = state.rooms.len();
-        state.rooms.retain(|_, hosted| !hosted.lapsed(kept, now));
-        // Only kept rooms lapse.
-        state.kept -= before - state.rooms.len();
+        while let Some(&(room, at)) = state.left.front() {
+            let live = matches!(
+                state.rooms.get(&room),
+                Some(Hosted { host: Host::Left(left), .. }) if *left == at
+            );
+            if !live {
+                state.left.pop_front();
+                continue;
+            }
+            if now.saturating_duration_since(at) < kept {
+                break;
+            }
+            state.left.pop_front();
+            state.rooms.remove(&room);
+            state.kept -= 1;
+        }
     }
 }
 
@@ -935,10 +991,11 @@ fn host(mut stream: TcpStream, open: &Open, room: Room, lease: Option<Lease>) {
         come,
     };
     let now = Instant::now();
+    let most_kept = shared.times.most_kept;
     let claimed = {
         let mut state = shared.lock();
-        let State { rooms, kept, .. } = &mut *state;
-        match rooms.entry(room) {
+        let mut took_kept = false;
+        let result = match state.rooms.entry(room) {
             Entry::Vacant(free) => Ok(free
                 .insert(Hosted {
                     lease: new,
@@ -955,17 +1012,22 @@ fn host(mut stream: TcpStream, open: &Open, room: Room, lease: Option<Lease>) {
                             hosted.lease = new;
                         }
                         hosted.host = here;
-                        *kept -= 1;
+                        took_kept = true;
                         Ok(hosted.lease)
                     }
                     Host::Left(_) => Err(format!(
-                        "the room's host left it, and the relay keeps it for that host's lease for \
-                         {} s",
+                        "the room's host left it, and the relay keeps it for that host's \
+                         lease for {} s",
                         shared.times.kept.as_secs_f64()
                     )),
                 }
             }
+        };
+        if took_kept {
+            state.kept -= 1;
+            state.trim_left();
         }
+        result
     };
     let lease = match claimed {
         Ok(lease) => lease,
@@ -992,15 +1054,27 @@ fn host(mut stream: TcpStream, open: &Open, room: Room, lease: Option<Lease>) {
     // Leaving `Here` drops its `come`, which ends the writing thread. A host that never had its
     // lease can't take the room back, so its room isn't kept.
     let mut state = shared.lock();
-    let State { rooms, kept, .. } = &mut *state;
-    if let Some(hosted) = rooms.get_mut(&room)
-        && matches!(hosted.host, Host::Here { connection, .. } if connection == open.number)
-    {
-        if writer.is_ok() && *kept < MOST_KEPT {
-            hosted.host = Host::Left(Instant::now());
-            *kept += 1;
+    let holds = state.rooms.get(&room).is_some_and(
+        |hosted| matches!(hosted.host, Host::Here { connection, .. } if connection == open.number),
+    );
+    if holds {
+        if writer.is_ok() && most_kept > 0 {
+            if state.kept >= most_kept {
+                state.evict_left();
+            }
+            if state.kept < most_kept
+                && let Some(hosted) = state.rooms.get_mut(&room)
+            {
+                let at = Instant::now();
+                hosted.host = Host::Left(at);
+                state.kept += 1;
+                state.left.push_back((room, at));
+                state.trim_left();
+            } else {
+                state.rooms.remove(&room);
+            }
         } else {
-            rooms.remove(&room);
+            state.rooms.remove(&room);
         }
     }
     drop(state);
@@ -1337,16 +1411,17 @@ fn forward(udp: &UdpSocket, datagrams: &Datagrams, shared: &Shared) {
                 None => (None, None),
                 Some((number, side, pair)) => {
                     let other = 1 - side;
-                    match pair.datagram(side, size, &shared.limits, now) {
-                        Ok(()) => (
-                            pair.bound[other].filter(|_| {
-                                now.saturating_duration_since(pair.proven[other]) < lapse
-                            }),
-                            None,
-                        ),
-                        Err(limit) => {
-                            let first = !std::mem::replace(&mut pair.limited[side], true);
-                            (None, first.then_some((number, side, limit)))
+                    let sender_proven = now.saturating_duration_since(pair.proven[side]) < lapse;
+                    let other_proven = now.saturating_duration_since(pair.proven[other]) < lapse;
+                    if !sender_proven {
+                        (None, None)
+                    } else {
+                        match pair.datagram(side, size, &shared.limits, now) {
+                            Ok(()) => (pair.bound[other].filter(|_| other_proven), None),
+                            Err(limit) => {
+                                let first = !std::mem::replace(&mut pair.limited[side], true);
+                                (None, first.then_some((number, side, limit)))
+                            }
                         }
                     }
                 }

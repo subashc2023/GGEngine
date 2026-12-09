@@ -263,10 +263,11 @@ pub(crate) fn ship(ship: &Ship) -> Result<(), Failure> {
         let sdk = sdk(std::env::var_os("VULKAN_SDK"))?;
         let icon = (project.icon_path(project_dir))
             .map(|path| {
-                fs::read(&path).map_err(|error| {
+                let png = fs::read(&path).map_err(|error| {
                     let message = format!("can't read the icon {}: {error}", path.display());
                     Failure::new(codes::GG_SHIP, message)
-                })
+                })?;
+                icns(&path, &png)
             })
             .transpose()?;
         Some(Bundle { sdk, icon })
@@ -469,7 +470,7 @@ struct Folder<'a> {
     bundle: Option<&'a Bundle>,
 }
 
-/// What a macOS bundle holds besides the game: the SDK's parts, and the icon (a PNG's bytes).
+/// What a macOS bundle holds besides the game: the SDK's parts, and the `.icns` icon.
 struct Bundle {
     sdk: Sdk,
     icon: Option<Vec<u8>>,
@@ -530,24 +531,61 @@ fn files(folder: &Folder) -> Vec<(String, Content)> {
             copy(&bundle.sdk.driver),
         ),
     ];
-    if let Some(png) = &bundle.icon {
-        let icns = Content::Bytes(icns(png));
-        files.push((format!("{contents}/Resources/{name}.icns"), icns));
+    if let Some(icns) = &bundle.icon {
+        files.push((
+            format!("{contents}/Resources/{name}.icns"),
+            Content::Bytes(icns.clone()),
+        ));
     }
     files.push(notices);
     files
 }
 
-/// An icns of `png`, 256 by 256 pixels, as its one entry `ic08`. File and entry each have a type
-/// and a big-endian length counting its 8-byte header.
-fn icns(png: &[u8]) -> Vec<u8> {
-    let entry = 8 + png.len() as u32;
+/// An icns of `png` at `path`, 256 by 256 pixels, as its one entry `ic08`.
+///
+/// File and entry each have a type and a big-endian length counting its 8-byte header.
+///
+/// # Errors
+///
+/// - `gg.ship`: `png` isn't a 256 by 256 PNG.
+fn icns(path: &Path, png: &[u8]) -> Result<Vec<u8>, Failure> {
+    const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+    let header = (png.starts_with(SIGNATURE) && png.get(12..16) == Some(b"IHDR"))
+        .then(|| png.get(16..24))
+        .flatten();
+    let size = header.map(|size| {
+        let side =
+            |at: usize| u32::from_be_bytes([size[at], size[at + 1], size[at + 2], size[at + 3]]);
+        [side(0), side(4)]
+    });
+    match size {
+        Some([256, 256]) => {}
+        Some([width, height]) => {
+            let message = format!(
+                "the icon {} is {width} by {height} pixels, not 256 by 256, as Windows and macOS \
+                 take a game's icon",
+                path.display()
+            );
+            return Err(Failure::new(codes::GG_SHIP, message));
+        }
+        None => {
+            let message = format!("the icon {} isn't a PNG", path.display());
+            return Err(Failure::new(codes::GG_SHIP, message));
+        }
+    }
+    let len = u32::try_from(png.len()).ok();
+    let entry = len.and_then(|len| len.checked_add(8));
+    let total = entry.and_then(|entry| entry.checked_add(8));
+    let (Some(entry), Some(total)) = (entry, total) else {
+        let message = format!("the icon {} is too large for an icns", path.display());
+        return Err(Failure::new(codes::GG_SHIP, message));
+    };
     let mut icns = b"icns".to_vec();
-    icns.extend((8 + entry).to_be_bytes());
+    icns.extend(total.to_be_bytes());
     icns.extend(b"ic08");
     icns.extend(entry.to_be_bytes());
     icns.extend(png);
-    icns
+    Ok(icns)
 }
 
 /// The identifier of the bundle of `project`'s game: its own, else `com.ggengine.<game>`, with `-`
@@ -571,7 +609,9 @@ fn info_plist(identifier: &str, name: &str, version: &str, exe: &str, icon: bool
             .replace('>', "&gt;")
     };
     let short: String = name.chars().take(15).collect();
-    let version = version.split(['-', '+']).next().unwrap_or(version);
+    let short = escaped(&short);
+    let identifier = escaped(identifier);
+    let version = escaped(version.split(['-', '+']).next().unwrap_or(version));
     let exe = escaped(exe);
     let icon = if icon {
         format!(
@@ -1188,9 +1228,10 @@ mod tests {
             driver: PathBuf::from("/sdk/lib/libvulkan_kosmickrisp.dylib"),
             manifest: "{}\n".to_owned(),
         };
+        let icon = icns(Path::new("icon.png"), &png_header(256, 256)).expect("an icns");
         let bundle = Bundle {
             sdk,
-            icon: Some(b"\x89PNG".to_vec()),
+            icon: Some(icon.clone()),
         };
         let exe = Path::new("/t/gg-shards");
         let bundled = files(&shards(exe, &[], Some(&bundle)));
@@ -1213,7 +1254,7 @@ mod tests {
         assert_eq!(content(3), &Content::Bytes(b"{}\n".to_vec()));
         assert_eq!(content(4), &Content::Copy(bundle.sdk.loader.clone()));
         assert_eq!(content(5), &Content::Copy(bundle.sdk.driver.clone()));
-        assert_eq!(content(6), &Content::Bytes(icns(b"\x89PNG")));
+        assert_eq!(content(6), &Content::Bytes(icon));
         let Content::Bytes(plist) = content(0) else {
             panic!("the Info.plist's text");
         };
@@ -1233,16 +1274,33 @@ mod tests {
         assert!(!String::from_utf8_lossy(plist).contains("CFBundleIconFile"));
     }
 
+    fn png_header(width: u32, height: u32) -> Vec<u8> {
+        let mut png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR".to_vec();
+        png.extend(width.to_be_bytes());
+        png.extend(height.to_be_bytes());
+        png.extend([8, 6, 0, 0, 0]);
+        png
+    }
+
     #[test]
     fn an_icns_holds_the_png_as_its_256_pixel_entry() {
-        let png = b"\x89PNG\r\n\x1a\n and the rest";
-        let icns = icns(png);
+        let png = png_header(256, 256);
+        let built = icns(Path::new("icon.png"), &png).expect("a 256x256 PNG");
         let mut want = b"icns".to_vec();
         want.extend((16 + png.len() as u32).to_be_bytes());
         want.extend(b"ic08");
         want.extend((8 + png.len() as u32).to_be_bytes());
-        want.extend(png);
-        assert_eq!(icns, want);
+        want.extend(&png);
+        assert_eq!(built, want);
+        for wrong in [
+            b"not a png".to_vec(),
+            b"\x89PNG\r\n\x1a\nshort".to_vec(),
+            png_header(128, 256),
+            png_header(512, 512),
+        ] {
+            let err = icns(Path::new("icon.png"), &wrong).expect_err("refused");
+            assert_eq!(err.code, codes::GG_SHIP.as_str());
+        }
     }
 
     #[test]
@@ -1288,6 +1346,15 @@ mod tests {
             assert!(plist.contains(value), "{value} in {plist}");
         }
         assert!(!plist.contains("CFBundleIconFile"), "{plist}");
+        let escaped_plist = info_plist("com.a&b.<c>", "Rock & <Roll>!!XYZ", "1.0&2-rc", "E", true);
+        for value in [
+            "<string>com.a&amp;b.&lt;c&gt;</string>",
+            "<string>Rock &amp; &lt;Roll&gt;!!</string>",
+            "<string>1.0&amp;2</string>",
+            "<string>Rock &amp; &lt;Roll&gt;!!XYZ.icns</string>",
+        ] {
+            assert!(escaped_plist.contains(value), "{value} in {escaped_plist}");
+        }
     }
 
     /// A game ships under its own identifier, or the engine's without one, and never under a new

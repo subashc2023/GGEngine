@@ -482,7 +482,7 @@ impl Paint {
 /// The palette's sheets: where their files are, and the one loaded.
 #[derive(Default)]
 pub struct Sheets {
-    /// The project's directory, which the game's asset paths are relative to.
+    /// The project's asset root, which the game's asset paths are relative to.
     pub root: Option<PathBuf>,
     /// The assets' paths by ID, as the game last listed them.
     pub assets: HashMap<String, String>,
@@ -506,7 +506,11 @@ impl Sheets {
     /// [`CHECK_EVERY`]. It decodes on the main thread: a sheet is small. A file that doesn't decode
     /// warns `editor.unread_sheet` once.
     fn texture(&mut self, egui: &egui::Context, name: &str) -> Option<&egui::TextureHandle> {
-        let path = self.assets.get(name).map_or(name, String::as_str);
+        let path = match self.assets.get(name) {
+            Some(path) => path.as_str(),
+            None if name.parse::<gg_api::asset::AssetId>().is_ok() => return None,
+            None => name,
+        };
         let path = self
             .root
             .as_ref()
@@ -727,5 +731,37 @@ mod tests {
         assert_eq!(line(at(0, 0), at(1, 3)).last(), Some(&at(1, 3)));
         assert_eq!(line(at(0, 0), at(1, 3)).len(), 3);
         assert!(line(at(4, 4), at(4, 4)).is_empty());
+    }
+
+    /// An unresolved asset ID skips reading from disk without caching a failed load; once the
+    /// game's listing names its path, the sheet loads under the project's asset root.
+    #[test]
+    fn an_unresolved_sheet_id_waits_for_its_listed_path() {
+        let dir = std::env::temp_dir().join(format!("editor-paint-sheets-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let root = dir.join("custom_assets");
+        fs::create_dir_all(root.join("sprites")).expect("an asset folder");
+        // A valid 1x1 RGBA8 PNG.
+        let png: &[u8] = &[
+            0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, b'I', b'H',
+            b'D', b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, b'I', b'D', b'A', b'T', 0x78,
+            0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0xf0, 0x1f, 0x00, 0x05, 0x00, 0x01, 0xff, 0x89, 0x99,
+            0x3d, 0x1d, 0x00, 0x00, 0x00, 0x00, b'I', b'E', b'N', b'D', 0xae, 0x42, 0x60, 0x82,
+        ];
+        fs::write(root.join("sprites/tiles.png"), png).expect("a sheet");
+        let egui = egui::Context::default();
+        let mut sheets = Sheets {
+            root: Some(root),
+            ..Sheets::default()
+        };
+        let id = "5f3c9a1e07b2d846";
+        assert!(sheets.texture(&egui, id).is_none());
+        assert!(sheets.loaded.is_none(), "not cached as an unread file");
+        sheets
+            .assets
+            .insert(id.to_owned(), "sprites/tiles.png".to_owned());
+        assert!(sheets.texture(&egui, id).is_some());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

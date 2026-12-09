@@ -83,15 +83,17 @@ groupshared float2 sums[BINS];
 void average_main(uint3 thread: SV_DispatchThreadID) {
     uint bin = thread.x;
     uint count = push.bins[bin];
-    // A Hillis-Steele inclusive scan of the counts: the rank past each bin's last pixel.
+    // An inclusive scan of the counts: the rank past each bin's last pixel.
     ranks[bin] = count;
     GroupMemoryBarrierWithGroupSync();
-    for (uint offset = 1; offset < BINS; offset <<= 1) {
-        uint before = bin >= offset ? ranks[bin - offset] : 0;
-        GroupMemoryBarrierWithGroupSync();
-        ranks[bin] += before;
-        GroupMemoryBarrierWithGroupSync();
+    if (bin == 0) {
+        uint running = 0;
+        for (uint i = 0; i < BINS; ++i) {
+            running += ranks[i];
+            ranks[i] = running;
+        }
     }
+    GroupMemoryBarrierWithGroupSync();
     // Ranks counted, from the darkest pixel's 0: those between the percentiles, but at least the
     // pixel at the low one, so percentiles of one value meter it.
     float total = float(ranks[BINS - 1]);

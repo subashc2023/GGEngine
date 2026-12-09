@@ -331,6 +331,24 @@ fn a_sound_that_loops_meets_its_start() {
     assert!(off < 5e-3, "a tone of whole waves, {off} off");
     let crackle = "Noise(at: 0.1, seconds: 0.02)";
     assert_eq!(layers(crackle, true), layers(crackle, false));
+    // A delayed layer (`at > 0`) that plays until the sound's end keeps its attack and release
+    // ramps and never wraps tail samples into `[0..start)`.
+    let delayed = "Tone(hz: 220, at: 0.1, level: Envelope(attack: 0.05, release: 0.05, peak: 0.8))";
+    let (delayed_once, delayed_looped) = (layers(delayed, false), layers(delayed, true));
+    assert_eq!(delayed_looped, delayed_once);
+    let start = 4_800;
+    assert!(delayed_looped[..start].iter().all(|&sample| sample == 0.0));
+    assert!(delayed_looped[start].abs() < 1e-4, "attack starts at zero");
+    assert!(
+        delayed_looped[start + 2_400..start + 4_800]
+            .iter()
+            .any(|sample| sample.abs() > 0.7),
+        "reaches peak after attack"
+    );
+    assert!(
+        delayed_looped[delayed_looped.len() - 1].abs() < 5e-3,
+        "release ramps down by the end"
+    );
 }
 
 /// What a sound file can't be says so, naming where.

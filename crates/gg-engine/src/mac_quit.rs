@@ -21,7 +21,7 @@ const NOW: usize = 1;
 const WHY: u32 = u32::from_be_bytes(*b"why?");
 
 /// What `applicationShouldTerminate:` is to Objective-C's runtime.
-type ShouldQuit = unsafe extern "C-unwind" fn(&AnyObject, Sel, &AnyObject) -> usize;
+type ShouldQuit = unsafe extern "C-unwind" fn(&AnyObject, Sel, Option<&AnyObject>) -> usize;
 
 static ASKED: AtomicBool = AtomicBool::new(false);
 static WAKER: OnceLock<EventLoopProxy<()>> = OnceLock::new();
@@ -40,13 +40,15 @@ pub(crate) fn asks(proxy: EventLoopProxy<()>) {
         let app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
         let delegate: Option<Retained<AnyObject>> = msg_send![&app, delegate];
         let Some(delegate) = delegate else { return };
-        class_addMethod(
+        let added = class_addMethod(
             std::ptr::from_ref(delegate.class()).cast_mut(),
             sel!(applicationShouldTerminate:),
             std::mem::transmute::<ShouldQuit, Imp>(should_quit),
             c"Q@:@".as_ptr(),
         );
-        let () = msg_send![&app, setDelegate: &*delegate];
+        if added.as_bool() {
+            let () = msg_send![&app, setDelegate: &*delegate];
+        }
     }
 }
 
@@ -57,7 +59,7 @@ pub(crate) fn take_asked() -> bool {
 
 /// `applicationShouldTerminate:`. The run ends once the window has closed, so AppKit doesn't end
 /// it, except as the player logs out or shuts down, which a refusal would stop.
-unsafe extern "C-unwind" fn should_quit(_: &AnyObject, _: Sel, _: &AnyObject) -> usize {
+unsafe extern "C-unwind" fn should_quit(_: &AnyObject, _: Sel, _: Option<&AnyObject>) -> usize {
     // SAFETY: AppKit calls this on the main thread, where the manager has these methods.
     let leaves = unsafe {
         let manager: Retained<AnyObject> =

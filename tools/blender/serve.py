@@ -25,10 +25,11 @@ is
     {"ok": true, "result": ..., "stdout": "...", "stderr": "...", "seconds": 0.1}
     {"ok": false, "error": {"type": "...", "message": "...", "traceback": "..."}, ...}
 
-`result` is JSON, with `repr` for any value JSON can't hold. Blender's data persists from one
-request to the next; Python's globals don't. A file's folder is on `sys.path` while it runs, and
-the modules imported from that folder are forgotten after it, so an edited module is read anew.
-`gg_blender` is read anew whenever one of its files changed.
+`result` is JSON, with `repr` for any value JSON can't hold. A file run starts from an empty
+Blender file (`gg.empty()`); a `code` run keeps Blender's data from the request before, unless
+`"empty": true` asks to empty it. Python's globals never persist. A file's folder is on `sys.path`
+while it runs, and the modules imported from that folder are forgotten after it, so an edited
+module is read anew. `gg_blender` is read anew whenever one of its files changed.
 
 Requests are served one at a time. A request still running can't be interrupted: `gg art` stops
 the worker instead.
@@ -121,11 +122,15 @@ def run(request, library):
         with open(path, encoding="utf-8") as file:
             code = file.read()
     name = path or "<code>"
+    gg = library.module()
+    if request.get("empty", path is not None):
+        gg.empty()
+        use_gpu()
     scope = {
         "__name__": "__gg_art__",
         "__file__": path,
         "bpy": bpy,
-        "gg": library.module(),
+        "gg": gg,
         "args": request.get("args") or {},
         "result": None,
     }
@@ -226,9 +231,9 @@ def main():
     if not token or not port_file:
         raise SystemExit("serve.py: GG_ART_TOKEN and GG_ART_PORT_FILE must be set")
     sys.path.insert(0, HERE)
-    use_gpu()
     library = Library()
     library.module().empty()
+    use_gpu()
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     listener.bind(("127.0.0.1", 0))
     listener.listen(8)

@@ -326,3 +326,33 @@ fn a_crafted_outline_is_refused_in_time() {
     let took = start.elapsed();
     assert!(took.as_secs() < 30, "{took:?}");
 }
+
+/// Cells with no 2x2 patches, 0 or 1 texel wide or high, bake without underflow and collapse each
+/// texel's channels to its median.
+#[test]
+fn cells_without_patches_bake_cleanly() {
+    let square = [rectangle(at(0.25, 0.25), at(3.75, 3.75))];
+    for size in [[0, 0], [0, 4], [4, 0], [1, 0], [0, 1]] {
+        assert_eq!(cell(&square, size, RANGE), Some(Vec::new()), "{size:?}");
+    }
+    for size in [[1, 1], [1, 4], [4, 1]] {
+        let field = cell(&square, size, RANGE).expect("a cell");
+        assert_eq!(field.len(), (size[0] * size[1]) as usize, "{size:?}");
+        assert!(
+            field.iter().all(|&[r, g, b, _]| r == g && g == b),
+            "{size:?}: {field:?}"
+        );
+    }
+
+    let mut empty: [[u8; 4]; 0] = [];
+    for size in [[0, 0], [0, 4], [4, 0]] {
+        correct::correct(&mut empty, size, RANGE, &[], &[]);
+    }
+    for size in [[1, 1], [1, 4], [4, 1]] {
+        let count = size[0] * size[1];
+        let mut texels = vec![[10, 200, 90, 255]; count];
+        let inside = vec![true; count * correct::CHECKS * correct::CHECKS];
+        correct::correct(&mut texels, size, RANGE, &[], &inside);
+        assert_eq!(texels, vec![[90, 90, 90, 255]; count], "{size:?}");
+    }
+}

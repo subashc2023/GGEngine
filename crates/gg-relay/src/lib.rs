@@ -108,8 +108,8 @@ const PROOF: Duration = Duration::from_secs(30);
 /// room.
 const KEPT: Duration = Duration::from_secs(30);
 
-/// The most rooms a relay keeps for hosts that left them: about 8 MiB. Past it, a room frees as
-/// its host leaves.
+/// The most rooms a relay keeps for hosts that left them: about 8 MiB. Past it, the oldest kept
+/// room frees as another host leaves.
 const MOST_KEPT: usize = 65_536;
 
 /// The most bytes a line may have, its `\n` included. The reader drops a connection past it.
@@ -280,8 +280,8 @@ macro_rules! secret {
 
         impl PartialEq for $type {
             fn eq(&self, other: &Self) -> bool {
-                let differ =
-                    (self.0.iter().zip(&other.0)).fold(0, |differ, (a, b)| differ | (a ^ b));
+                let differ = (self.0.iter().zip(&other.0))
+                    .fold(0, |differ, (a, b)| std::hint::black_box(differ | (a ^ b)));
                 differ == 0
             }
         }

@@ -649,8 +649,98 @@ fn a_bound_address_gets_nothing_once_its_proof_lapses() {
     assert_eq!(came_soon(&theirs), None);
     assert_eq!(relay.forwarded(), forwarded);
     assert_eq!(bind_at(&theirs, at, &host.token), 1);
+    ours.send_to(b"\x80 sender still lapsed", at).expect("sent");
+    assert_eq!(came_soon(&theirs), None);
+    assert_eq!(relay.forwarded(), forwarded);
+    assert_eq!(bind_at(&ours, at, &joiner.token), 1);
     ours.send_to(b"\x80 proved again", at).expect("sent");
     assert_eq!(came_within(&theirs), (b"\x80 proved again".to_vec(), at));
+    relay.stop();
+}
+
+/// An expired sender socket forwards nothing even when the receiver's proof is still fresh.
+#[test]
+fn a_sender_whose_proof_lapsed_forwards_nothing_to_a_fresh_receiver() {
+    let period = Duration::from_millis(800);
+    let times = Times {
+        proof: period,
+        ..Times::default()
+    };
+    let relay = serve_within("127.0.0.1:0", most(16), times).expect("a relay");
+    let at = relay.address();
+    let (joiner, host) = pair(&relay, ROOM);
+    let (ours, theirs) = (socket(), socket());
+    bind_at(&ours, at, &joiner.token);
+    bind_at(&theirs, at, &host.token);
+
+    // Past `period / 2`, only `theirs` re-proves; past `period`, `ours` is lapsed while `theirs`
+    // remains freshly proved.
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(bind_at(&theirs, at, &host.token), 1);
+    thread::sleep(Duration::from_millis(450));
+
+    let forwarded = relay.forwarded();
+    ours.send_to(b"\x80 from expired sender", at).expect("sent");
+    assert_eq!(came_soon(&theirs), None);
+    assert_eq!(relay.forwarded(), forwarded);
+
+    assert_eq!(bind_at(&ours, at, &joiner.token), 1);
+    ours.send_to(b"\x80 after sender rebind", at).expect("sent");
+    assert_eq!(
+        came_within(&theirs),
+        (b"\x80 after sender rebind".to_vec(), at)
+    );
+    relay.stop();
+}
+
+/// Disconnected `Host::Left` leases evict oldest-first past `most_kept` when new hosts leave,
+/// without capping live `Host::Here` rooms below `Limits::most`.
+#[test]
+fn oldest_left_rooms_evict_at_capacity_while_live_hosts_follow_limits_most() {
+    let times = Times {
+        kept: Duration::from_secs(30),
+        most_kept: 2,
+        ..Times::default()
+    };
+    let relay = serve_within("127.0.0.1:0", most(16), times).expect("a relay");
+    let at = relay.address();
+    let (r1, r2, r3, r4) = (Room([1; 16]), Room([2; 16]), Room([3; 16]), Room([4; 16]));
+
+    let wait_left = |room: Room| {
+        let start = Instant::now();
+        loop {
+            let err = Hosting::start(at, room, None).err().expect("still held");
+            if refusal(&err).contains("keeps it for that host's lease") {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5), "{err}");
+            thread::sleep(Duration::from_millis(10));
+        }
+    };
+
+    let h1 = Hosting::start(at, r1, None).expect("r1");
+    drop(h1);
+    wait_left(r1);
+
+    let h2 = Hosting::start(at, r2, None).expect("r2");
+    let lease2 = h2.lease();
+    drop(h2);
+    wait_left(r2);
+
+    // `most_kept` (2) caps disconnected `Host::Left` rooms, not live `Host::Here` hosts.
+    let h3 = Hosting::start(at, r3, None).expect("r3 live");
+    let lease3 = h3.lease();
+    let h4 = Hosting::start(at, r4, None).expect("r4 live past most_kept");
+
+    // When `h3` disconnects, `r1` (the oldest `Host::Left`) is evicted so `[r2, r3]` keep their
+    // leases.
+    drop(h3);
+    wait_left(r3);
+    let h1 = Hosting::start(at, r1, None).expect("r1 evicted and free to register");
+    let h2 = Hosting::start(at, r2, Some(&lease2)).expect("r2 kept its lease");
+    let h3 = Hosting::start(at, r3, Some(&lease3)).expect("r3 kept its lease");
+
+    drop((h1, h2, h3, h4));
     relay.stop();
 }
 

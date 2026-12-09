@@ -410,9 +410,11 @@ pub fn stop(record: &Record) -> Result<(), Failure> {
 
 fn write_record(dir: &Path, record: &Record) -> Result<(), Failure> {
     let path = dir.join(format!("{}.json", record.port));
+    let nonce = gg_api::nonce().map_err(|error| io_failure(dir, &error))?;
+    let temp = dir.join(format!(".{}.{}.tmp", record.port, &nonce[..16]));
     let bytes = serde_json::to_vec_pretty(record).expect("JSON");
     let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -420,10 +422,22 @@ fn write_record(dir: &Path, record: &Record) -> Result<(), Failure> {
         options.mode(0o600);
     }
     let mut file = options
-        .open(&path)
-        .map_err(|error| io_failure(&path, &error))?;
-    file.write_all(&bytes)
-        .map_err(|error| io_failure(&path, &error))
+        .open(&temp)
+        .map_err(|error| io_failure(&temp, &error))?;
+    let written = file
+        .write_all(&bytes)
+        .and_then(|()| file.sync_all())
+        .map_err(|error| io_failure(&temp, &error));
+    drop(file);
+    if let Err(failure) = written {
+        let _ = fs::remove_file(&temp);
+        return Err(failure);
+    }
+    if let Err(error) = fs::rename(&temp, &path) {
+        let _ = fs::remove_file(&temp);
+        return Err(io_failure(&path, &error));
+    }
+    Ok(())
 }
 
 /// Runs `command` apart from this process's terminal, so the terminal's Ctrl-C doesn't reach it.
@@ -539,5 +553,46 @@ mod tests {
             tag: None,
         };
         assert!(!record.shown().to_string().contains("secret"));
+    }
+
+    /// A worker's record is written atomically via a temporary file, leaving no `.tmp` behind and
+    /// replacing an earlier record whole.
+    #[test]
+    fn write_record_replaces_atomically_and_leaves_no_temp_file() {
+        let dir = std::env::temp_dir().join(format!("gg-art-worker-record-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("a folder");
+        let make = |token: &str| Record {
+            port: 4242,
+            pid: 99,
+            started: "100".to_owned(),
+            token: token.to_owned(),
+            blender: "5.3.0".to_owned(),
+            scripts: PathBuf::from("tools/blender"),
+            log: PathBuf::from("worker.log"),
+            tag: Some("warm".to_owned()),
+        };
+        let first = make("token-one");
+        write_record(&dir, &first).expect("written");
+        let path = dir.join("4242.json");
+        let read: Record = serde_json::from_slice(&fs::read(&path).expect("reads")).expect("JSON");
+        assert_eq!(read, first);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path).expect("meta").permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        let second = make("token-two-longer");
+        write_record(&dir, &second).expect("replaced");
+        let read: Record = serde_json::from_slice(&fs::read(&path).expect("reads")).expect("JSON");
+        assert_eq!(read, second);
+        let names: Vec<String> = fs::read_dir(&dir)
+            .expect("listed")
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["4242.json"]);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -695,8 +695,9 @@ impl App {
     /// The restart takes the layers of the app `app` builds, and what the run's flags set. Layers
     /// that `main` adds to the app are dropped. The restart is refused for an app whose name, seed,
     /// project, root, window size, title bar, view panel or docking differ from this one's. The
-    /// game rebuilds instead. Threads the layers start themselves run their old code until they
-    /// end. A build without `dev` ignores `hot`.
+    /// game rebuilds instead. Detached threads the layers spawn outlive `subsecond::apply_patch`
+    /// and keep running their old code until they end, so hotpatched games should run parallel work
+    /// on [`jobs`] (`gg_world::jobs`) instead. A build without `dev` ignores `hot`.
     #[must_use]
     pub fn hot(self, app: fn() -> App) -> Self {
         let _ = app;
@@ -1317,6 +1318,9 @@ macro_rules! game {
 
 /// Runs `app` until its window closes or `--frames` runs out, or replays a recording
 /// (`--replay`). Parses the flags every app shares (`--help`) and starts logging.
+///
+/// Call `run` before spawning any background threads: on macOS, an app bundle sets
+/// `VK_LOADER_SEARCH_ONLY_IN_BUNDLE` in the process environment as the run starts.
 ///
 /// A windowed run of a build without `dev` has no console. So a run that ends in an error or a
 /// panic shows a message box naming the error's code and the log's path.

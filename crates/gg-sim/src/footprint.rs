@@ -62,7 +62,12 @@ impl Footprint {
     /// then most, both included.
     pub fn tiles(&self, [column, row]: [i64; 2]) -> [i64; 4] {
         let [across, up] = [self.columns, self.rows].map(|it| i64::from(it.clamp(1, MOST_ACROSS)));
-        [column, row - up + 1, column + across - 1, row]
+        [
+            column,
+            row.saturating_sub(up - 1),
+            column.saturating_add(across - 1),
+            row,
+        ]
     }
 }
 
@@ -165,6 +170,10 @@ pub fn fits(
     ignoring: Option<Entity>,
 ) -> bool {
     let [columns, rows] = size;
+    let [across, up] = [columns, rows].map(|it| i64::from(it.clamp(1, MOST_ACROSS)));
+    if at[0].checked_add(across - 1).is_none() || at[1].checked_sub(up - 1).is_none() {
+        return false;
+    }
     let rect = Footprint {
         columns,
         rows,
@@ -198,6 +207,9 @@ pub fn fits(
     let lookup = Lookup::new(&world_tiles.legend);
     let mut level = None;
     tiles.into_iter().all(|tile| {
+        if chunk_of(tile).is_none() {
+            return false;
+        }
         let (here, slope) = TileWorld::level_made(maker.as_ref(), tile);
         let flat = slope == Slope::Flat && *level.get_or_insert(here) == here;
         flat && !lookup.solid(world_tiles.tile_made(maker.as_ref(), tile))

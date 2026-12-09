@@ -109,6 +109,16 @@ fn step_cost(dir: u8) -> u32 {
     }
 }
 
+/// `tile` moved `steps` tiles toward `dir`, clamped to `i64`'s ends.
+fn step_by(tile: [i64; 2], dir: u8, steps: u32) -> [i64; 2] {
+    let [dx, dy] = STEPS[usize::from(dir)];
+    let n = i64::from(steps);
+    [
+        tile[0].saturating_add(dx * n),
+        tile[1].saturating_add(dy * n),
+    ]
+}
+
 impl Walker {
     /// A walker on `tile` of `grid`'s grid, at the default speed.
     pub fn on(grid: Option<Entity>, tile: [i64; 2]) -> Self {
@@ -119,17 +129,19 @@ impl Walker {
         }
     }
 
+    /// Its `moving` direction, if it's one of the eight.
+    pub(crate) fn valid_moving(&self) -> Option<u8> {
+        self.moving.filter(|&dir| usize::from(dir) < STEPS.len())
+    }
+
     /// The tile it's stepping onto, else the one it's on: where its path starts from.
     pub fn next_tile(&self) -> [i64; 2] {
         self.from()
     }
 
     pub(crate) fn from(&self) -> [i64; 2] {
-        match self.moving {
-            Some(dir) => {
-                let [dx, dy] = STEPS[usize::from(dir)];
-                [self.tile[0] + dx, self.tile[1] + dy]
-            }
+        match self.valid_moving() {
+            Some(dir) => step_by(self.tile, dir, 1),
             None => self.tile,
         }
     }
@@ -149,8 +161,7 @@ impl Walker {
         let mut at = from;
         for &run in self.path.iter().rev() {
             let (dir, count) = unrun(run);
-            let [dx, dy] = STEPS[usize::from(dir)];
-            at = [at[0] + dx * i64::from(count), at[1] + dy * i64::from(count)];
+            at = step_by(at, dir, count);
             reach = [
                 reach[0].min(at[0]),
                 reach[1].min(at[1]),
@@ -164,13 +175,12 @@ impl Walker {
     /// Its path's legs, from the step it's taking on: each the tile it starts from, its direction
     /// and its count of steps.
     pub(crate) fn legs(&self) -> impl Iterator<Item = ([i64; 2], u8, u32)> + '_ {
-        let moving = self.moving.map(|dir| (self.tile, dir, 1));
+        let moving = self.valid_moving().map(|dir| (self.tile, dir, 1));
         let mut at = self.from();
         let rest = self.path.iter().rev().map(move |&run| {
             let (dir, count) = unrun(run);
             let from = at;
-            let [dx, dy] = STEPS[usize::from(dir)];
-            at = [at[0] + dx * i64::from(count), at[1] + dy * i64::from(count)];
+            at = step_by(at, dir, count);
             (from, dir, count)
         });
         moving.into_iter().chain(rest)
@@ -180,10 +190,8 @@ impl Walker {
     /// direction.
     #[cfg(test)]
     pub(crate) fn steps(&self) -> impl Iterator<Item = ([i64; 2], u8)> + '_ {
-        self.legs().flat_map(|(from, dir, count)| {
-            let [dx, dy] = STEPS[usize::from(dir)];
-            (0..i64::from(count)).map(move |n| ([from[0] + dx * n, from[1] + dy * n], dir))
-        })
+        self.legs()
+            .flat_map(|(from, dir, count)| (0..count).map(move |n| (step_by(from, dir, n), dir)))
     }
 
     /// Drops its path and asks again at tick `now`, from where its step ends. A step whose tile
@@ -210,15 +218,19 @@ impl Walker {
             (self.stuck, self.arrived) = (false, false);
             self.asked = self.goal.map(|_| now);
         }
+        if self.valid_moving().is_none() {
+            (self.moving, self.progress) = (None, 0);
+        }
         let mut left = self.speed;
         loop {
             if let Some(dir) = self.moving {
                 let cost = step_cost(dir);
-                if self.progress + left < cost {
+                let needed = cost.saturating_sub(self.progress);
+                if left < needed {
                     self.progress += left;
                     break;
                 }
-                left -= cost - self.progress;
+                left -= needed;
                 self.tile = self.from();
                 (self.moving, self.progress) = (None, 0);
             }
@@ -226,11 +238,27 @@ impl Walker {
                 break;
             };
             let (dir, count) = unrun(*last);
-            match count {
-                0 | 1 => _ = self.path.pop(),
-                _ => *last -= 1 << 3,
+            if count == 0 {
+                self.path.pop();
+                continue;
+            }
+            let cost = step_cost(dir);
+            let steps = (left / cost).min(count);
+            if steps > 0 {
+                left -= steps * cost;
+                self.tile = step_by(self.tile, dir, steps);
+            }
+            if steps == count {
+                self.path.pop();
+                continue;
+            }
+            match count - steps {
+                1 => _ = self.path.pop(),
+                _ => *last -= (steps + 1) << 3,
             }
             self.moving = Some(dir);
+            self.progress = left;
+            break;
         }
         let Some(goal) = self.goal else {
             self.arrived = false;
@@ -247,11 +275,12 @@ impl Walker {
     /// Where it stands in its grid's space: its tile's middle, moved along the step it's taking.
     pub(crate) fn place(&self) -> [f64; 2] {
         let middle = [self.tile[0] as f64 + 0.5, self.tile[1] as f64 + 0.5];
-        let Some(dir) = self.moving else {
+        let Some(dir) = self.valid_moving() else {
             return middle;
         };
         let [dx, dy] = STEPS[usize::from(dir)];
-        let along = f64::from(self.progress) / f64::from(step_cost(dir));
+        let cost = step_cost(dir);
+        let along = f64::from(self.progress.min(cost)) / f64::from(cost);
         [middle[0] + dx as f64 * along, middle[1] + dy as f64 * along]
     }
 

@@ -194,7 +194,7 @@ struct Module {
     /// What its `use`s bring in, under each name.
     uses: HashMap<String, Vec<String>>,
     /// The functions named as the app's own, `.hot(app)`. A restart in place calls them.
-    hot: Vec<String>,
+    hot: Vec<Name>,
 }
 
 /// A function as [`Collect`] finds it.
@@ -218,6 +218,8 @@ enum Callee {
     Free(String),
     /// A method, with its type's last name if gg can tell it.
     Method(Option<String>, String),
+    /// An inline closure passed to `App::hot`.
+    Closure,
 }
 
 /// A mention of a name that may be a function's.
@@ -280,15 +282,16 @@ impl Collect {
         Some(collect.read)
     }
 
-    /// Visits a function's body with `visit`, collecting what it names.
+    /// Visits a function's body with `visit`, collecting what it names, then records the hash
+    /// `visit` returns.
     fn def(
         &mut self,
         name: String,
         callee: Callee,
         from: u8,
-        hash: u64,
-        visit: impl FnOnce(&mut Self),
+        visit: impl FnOnce(&mut Self) -> u64,
     ) {
+        let at = self.read.defs.len();
         self.read.defs.push(Def {
             code: Code {
                 module: self.module.clone(),
@@ -296,13 +299,14 @@ impl Collect {
             },
             callee,
             from,
-            hash,
+            hash: 0,
             names: Vec::new(),
             words: BTreeSet::new(),
         });
-        self.open.push(self.read.defs.len() - 1);
-        visit(self);
+        self.open.push(at);
+        let hash = visit(self);
         self.open.pop();
+        self.read.defs[at].hash = hash;
     }
 
     fn name(&mut self, name: Name) {
@@ -331,6 +335,26 @@ impl Collect {
         let hash = hash_of(&*value);
         let words = classify::words(value);
         self.read.consts.push((name.to_string(), hash, words));
+    }
+
+    fn path_names(&self, expr: &ExprPath) -> Vec<Name> {
+        let segments = expr.path.segments.iter();
+        let path: Vec<String> = segments.map(|segment| segment.ident.to_string()).collect();
+        match (&expr.qself, path.as_slice()) {
+            (Some(_), [.., last]) => vec![Name::Method(last.clone())],
+            (None, [one]) => self.renamed(one).into_iter().map(Name::Free).collect(),
+            (None, [.., of, last]) => {
+                let of = match (of.as_str(), &self.imp) {
+                    ("Self", Some((Some(own), _))) => own.clone(),
+                    _ => of.clone(),
+                };
+                self.renamed(&of)
+                    .into_iter()
+                    .map(|of| Name::Path(of, last.clone()))
+                    .collect()
+            }
+            _ => Vec::new(),
+        }
     }
 }
 
@@ -393,6 +417,7 @@ fn reach(modules: &[Arc<Module>], defs: &[(&Module, &Def)]) -> Vec<u8> {
             Callee::Method(of, name) => {
                 methods.entry(name).or_default().push((of.as_deref(), at));
             }
+            Callee::Closure => {}
         }
     }
     let frees = |name: &str| free.get(name).into_iter().flatten().copied();
@@ -422,10 +447,12 @@ fn reach(modules: &[Arc<Module>], defs: &[(&Module, &Def)]) -> Vec<u8> {
         })
         .collect();
     let mut from: Vec<u8> = defs.iter().map(|(_, def)| def.from).collect();
+    let mut hot = Vec::new();
     for name in modules.iter().flat_map(|module| &module.hot) {
-        for at in frees(name) {
-            from[at] |= STARTUP;
-        }
+        named(name, &mut hot);
+    }
+    for at in hot {
+        from[at] |= STARTUP;
     }
     let mut elsewhere = Vec::new();
     for name in modules.iter().flat_map(|module| &module.elsewhere) {
@@ -472,10 +499,10 @@ impl VisitMut for Collect {
             _ if unnamed(&item.attrs, &item.sig) => RUNTIME,
             _ => 0,
         };
-        let hash = hash_of(&*item);
         let callee = Callee::Free(name.clone());
-        self.def(name, callee, from, hash, |collect| {
+        self.def(name, callee, from, |collect| {
             visit_mut::visit_item_fn_mut(collect, item);
+            hash_of(&*item)
         });
     }
 
@@ -509,9 +536,9 @@ impl VisitMut for Collect {
                 (format!("<{shown} as {trait_name}>::{method}"), from)
             }
         };
-        let hash = hash_of(&*item);
-        self.def(name, Callee::Method(of, method), from, hash, |collect| {
+        self.def(name, Callee::Method(of, method), from, |collect| {
             visit_mut::visit_impl_item_fn_mut(collect, item);
+            hash_of(&*item)
         });
     }
 
@@ -528,16 +555,10 @@ impl VisitMut for Collect {
         let trait_name = self.trait_name.clone().unwrap_or_default();
         let method = item.sig.ident.to_string();
         let name = format!("{trait_name}::{method}");
-        let hash = hash_of(&*item);
-        self.def(
-            name,
-            Callee::Method(None, method),
-            RUNTIME,
-            hash,
-            |collect| {
-                visit_mut::visit_trait_item_fn_mut(collect, item);
-            },
-        );
+        self.def(name, Callee::Method(None, method), RUNTIME, |collect| {
+            visit_mut::visit_trait_item_fn_mut(collect, item);
+            hash_of(&*item)
+        });
     }
 
     fn visit_item_const_mut(&mut self, item: &mut ItemConst) {
@@ -558,37 +579,48 @@ impl VisitMut for Collect {
     }
 
     fn visit_expr_path_mut(&mut self, expr: &mut ExprPath) {
-        let segments = expr.path.segments.iter();
-        let path: Vec<String> = segments.map(|segment| segment.ident.to_string()).collect();
-        match (&expr.qself, path.as_slice()) {
-            (Some(_), [.., last]) => self.name(Name::Method(last.clone())),
-            (None, [one]) => {
-                for name in self.renamed(one) {
-                    self.name(Name::Free(name));
-                }
-            }
-            (None, [.., of, last]) => {
-                let of = match (of.as_str(), &self.imp) {
-                    ("Self", Some((Some(own), _))) => own.clone(),
-                    _ => of.clone(),
-                };
-                for of in self.renamed(&of) {
-                    self.name(Name::Path(of, last.clone()));
-                }
-            }
-            _ => {}
+        for name in self.path_names(expr) {
+            self.name(name);
         }
         visit_mut::visit_expr_path_mut(self, expr);
     }
 
     fn visit_expr_method_call_mut(&mut self, call: &mut ExprMethodCall) {
         self.name(Name::Method(call.method.to_string()));
-        if call.method == "hot"
-            && let [Expr::Path(app)] = &call.args.iter().collect::<Vec<_>>()[..]
-            && let Some(name) = app.path.segments.last()
-        {
-            let hot = self.renamed(&name.ident.to_string());
-            self.read.hot.extend(hot);
+        if call.method == "hot" && call.args.len() == 1 {
+            for attr in &mut call.attrs {
+                self.visit_attribute_mut(attr);
+            }
+            self.visit_expr_mut(&mut call.receiver);
+            if let Some(turbofish) = &mut call.turbofish {
+                self.visit_angle_bracketed_generic_arguments_mut(turbofish);
+            }
+            self.visit_ident_mut(&mut call.method);
+            let arg = peel_expr(call.args.first_mut().expect("one argument"));
+            match arg {
+                Expr::Path(app) => {
+                    self.read.hot.extend(self.path_names(app));
+                    self.visit_expr_path_mut(app);
+                }
+                Expr::Closure(closure) => {
+                    let enclosing =
+                        (self.open.last()).map_or("_", |&at| self.read.defs[at].code.name.as_str());
+                    let name = format!("{enclosing}::{{closure}}");
+                    self.def(name, Callee::Closure, STARTUP, |collect| {
+                        visit_mut::visit_expr_closure_mut(collect, closure);
+                        hash_of(&*closure)
+                    });
+                    // Scrub the body so an edit inside the `.hot(|| ...)` closure changes only the
+                    // closure's `STARTUP` print, not its enclosing `main`'s `MAIN` print.
+                    *closure.body = Expr::Tuple(syn::ExprTuple {
+                        attrs: Vec::new(),
+                        paren_token: Default::default(),
+                        elems: Punctuated::new(),
+                    });
+                }
+                other => self.visit_expr_mut(other),
+            }
+            return;
         }
         visit_mut::visit_expr_method_call_mut(self, call);
     }
@@ -621,6 +653,17 @@ impl VisitMut for Collect {
 
     fn visit_ident_mut(&mut self, ident: &mut Ident) {
         self.words([ident.to_string()]);
+    }
+}
+
+/// Peels parentheses and syntax groups around `expr`.
+fn peel_expr(mut expr: &mut Expr) -> &mut Expr {
+    loop {
+        match expr {
+            Expr::Paren(paren) => expr = &mut paren.expr,
+            Expr::Group(group) => expr = &mut group.expr,
+            _ => return expr,
+        }
     }
 }
 
@@ -967,5 +1010,99 @@ fn describe(text: String, lanes: u32) {}
             (Path::new("src/ship.rs"), "fn {"),
         ];
         assert_eq!(prints(&modules), None);
+    }
+
+    /// Associated functions (`Game::app`, `Self::make`) and inline closures passed to `.hot(...)`
+    /// mark their targets as startup code rather than `main`-only code.
+    #[test]
+    fn associated_functions_and_closures_in_hot_reach_startup() {
+        let associated = r#"
+fn main() {
+    only_main();
+    run(Game::app());
+}
+struct Game;
+impl Game {
+    fn app() -> App {
+        App::new("G").hot(Game::app).layer(Self::new())
+    }
+    fn new() -> Self {
+        setup();
+        Self
+    }
+}
+impl Layer for Game {
+    fn tick(&mut self) {
+        step();
+    }
+}
+fn only_main() {}
+fn setup() {}
+fn step() {}
+"#;
+        let self_method = associated
+            .replace("Game::app()", "Game::make()")
+            .replace("fn app()", "fn make()")
+            .replace(".hot(Game::app)", ".hot(Self::make)");
+        let closure = r#"
+const RATE: u32 = 1;
+fn main() {
+    only_main();
+    run(build().hot(|| {
+        let _ = RATE;
+        build()
+    }));
+}
+fn build() -> App {
+    App::new("G").layer(Game::new())
+}
+struct Game;
+impl Game {
+    fn new() -> Self {
+        setup();
+        Self
+    }
+}
+impl Layer for Game {
+    fn tick(&mut self) {
+        step();
+    }
+}
+fn only_main() {}
+fn setup() {}
+fn step() {}
+"#;
+        for source in [associated, &self_method, closure] {
+            let built = game(source);
+            let from = |name: &str| built.0[&code("src/main.rs", name)].from;
+            assert_eq!(from("only_main"), MAIN);
+            assert_eq!(from("Game::new"), MAIN | STARTUP);
+            assert_eq!(from("setup"), MAIN | STARTUP);
+            assert_eq!(from("step"), RUNTIME);
+            let startup_edit = game(&source.replace("fn setup() {}", "fn setup() { init(); }"));
+            assert_eq!(
+                startup_edit.started(&built),
+                Some((&code("src/main.rs", "setup"), false))
+            );
+            let main_edit =
+                game(&source.replace("fn only_main() {}", "fn only_main() { boot(); }"));
+            assert_eq!(
+                main_edit.started(&built),
+                Some((&code("src/main.rs", "only_main"), true))
+            );
+            let tick_edit = game(&source.replace("fn step() {}", "fn step() { go(); }"));
+            assert_eq!(tick_edit.started(&built), None);
+        }
+        let closure_built = game(closure);
+        let rate_edit = game(&closure.replace("RATE: u32 = 1", "RATE: u32 = 2"));
+        assert_eq!(
+            rate_edit.started(&closure_built),
+            Some((&code("src/main.rs", "main::{closure}"), false))
+        );
+        let body_edit = game(&closure.replace("let _ = RATE;", "let _ = RATE + 1;"));
+        assert_eq!(
+            body_edit.started(&closure_built),
+            Some((&code("src/main.rs", "main::{closure}"), false))
+        );
     }
 }

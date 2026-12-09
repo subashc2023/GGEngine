@@ -12,7 +12,8 @@ const VARIABLE: &str = "VK_LOADER_SEARCH_ONLY_IN_BUNDLE";
 
 /// Sets [`VARIABLE`] to 1 if the executable is in an app bundle and the variable is unset.
 ///
-/// Call it first thing in a run, before the run starts any thread.
+/// Call it first thing in [`crate::run`] and [`crate::run_args`], before any background thread has
+/// started.
 pub(crate) fn search_only_in_bundle() {
     if !cfg!(target_os = "macos") || std::env::var_os(VARIABLE).is_some() {
         return;
@@ -22,8 +23,8 @@ pub(crate) fn search_only_in_bundle() {
     };
     if in_bundle(&exe) {
         // SAFETY: setting a variable races only with another thread reading the environment.
-        // This runs as the run starts, before the engine starts a thread, and an app bundle's
-        // `main` runs the engine first.
+        // `crate::run` and `crate::run_args` require the caller not to have spawned background
+        // threads yet, and this runs before the engine starts any thread of its own.
         unsafe { std::env::set_var(VARIABLE, "1") };
     }
 }

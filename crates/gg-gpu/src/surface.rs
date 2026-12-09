@@ -131,14 +131,17 @@ impl Surface {
     ///
     /// Only macOS needs it. The driver sets the window's layer as it makes a swapchain, and Core
     /// Animation keeps a thread's changes to layers until its run loop commits them. The render
-    /// thread has no run loop. Uncommitted, the layer would clip HDR at SDR's white.
+    /// thread has no run loop, nor an autorelease pool of its own. Uncommitted, the layer would
+    /// clip HDR at SDR's white.
     pub(crate) fn commit(&self) {
         #[cfg(target_os = "macos")]
-        if let Some(transaction) = objc2::runtime::AnyClass::get(c"CATransaction") {
-            // SAFETY: CATransaction's `flush` takes and returns nothing. It commits this thread's
-            // own transaction, so any thread may send it.
-            let () = unsafe { objc2::msg_send![transaction, flush] };
-        }
+        objc2::rc::autoreleasepool(|_| {
+            if let Some(transaction) = objc2::runtime::AnyClass::get(c"CATransaction") {
+                // SAFETY: CATransaction's `flush` takes and returns nothing. It commits this
+                // thread's own transaction, so any thread may send it.
+                let () = unsafe { objc2::msg_send![transaction, flush] };
+            }
+        });
     }
 
     pub(crate) fn raw(&self) -> vk::SurfaceKHR {
@@ -173,7 +176,9 @@ impl Surface {
 
 impl Drop for Surface {
     fn drop(&mut self) {
-        // SAFETY: the swapchain that owns a surface is destroyed before it.
+        // SAFETY: a swapchain that owns a surface destroys the swapchain before dropping the
+        // surface, or leaves both undestroyed if the device hung
+        // (VUID-vkDestroySurfaceKHR-surface-01266).
         unsafe { self.surface_fn().destroy_surface(self.raw(), None) };
     }
 }

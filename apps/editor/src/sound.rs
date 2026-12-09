@@ -1068,8 +1068,11 @@ impl Looked {
         let [x, y] = [drawn.x(seconds), drawn.y(hz)];
         let inside =
             (0.0..image.size[0] as f32).contains(&x) && (0.0..image.size[1] as f32).contains(&y);
+        if !inside {
+            return None;
+        }
         let at = y as usize * image.size[0] as usize + x as usize;
-        inside.then(|| image.levels[at])
+        image.levels.get(at).copied()
     }
 }
 
@@ -1959,5 +1962,25 @@ Sound(seconds: 0.1, layers: [
             assert_eq!(hertz(hz), label);
         }
         assert_eq!([1.0, 0.02, 0.0005, 30.0].map(digits), [0, 2, 4, 0]);
+    }
+
+    /// Out-of-bounds coordinates return `None` without overflowing the image's index math.
+    #[test]
+    fn levels_outside_the_drawn_image_return_none() {
+        let scratch = Scratch::new("level-bounds");
+        let mut run = Run::new();
+        let _ = run.buzzing(&scratch);
+        let looked = run.looked().expect("drawn");
+        assert!(looked.level(0, 0.02, 440.0).is_some());
+        for (seconds, hz) in [
+            (-1.0, 440.0),
+            (1e30, 440.0),
+            (0.02, -10.0),
+            (0.02, 1e30),
+            (f64::INFINITY, f32::INFINITY),
+            (f64::NAN, f32::NAN),
+        ] {
+            assert_eq!(looked.level(0, seconds, hz), None, "{seconds}, {hz}");
+        }
     }
 }

@@ -40,6 +40,9 @@ const SLOTS: u64 = 3;
 /// Set in [`Header::latest`] from when the game publishes a slot until the client takes it.
 const NEW: u64 = 1 << 32;
 
+/// Where [`Header::latest`] carries `front + 1`, so `(latest, front)` moves as one word.
+const FRONT_SHIFT: u32 = 33;
+
 /// The longest side a frame may have, the same as the renderer's textures.
 pub const MAX_SIDE: u32 = 8192;
 
@@ -116,6 +119,8 @@ struct Slot {
 }
 
 const _: () = assert!(size_of::<Header>() <= SLOTS_AT);
+const _: () = assert!(SLOTS_AT.is_multiple_of(align_of::<AtomicU64>()));
+const _: () = assert!(PIXEL.is_multiple_of(align_of::<AtomicU32>()));
 
 /// A frame of the view in the memory: what the game published about it beside its pixels.
 ///
@@ -305,7 +310,9 @@ impl Reader {
         let header = memory.header();
         header.capacity.store(capacity as u64, Ordering::Relaxed);
         header.asked.store(pack(size), Ordering::Relaxed);
-        header.latest.store(1, Ordering::Relaxed);
+        header
+            .latest
+            .store(pack_slots(1, 2, false), Ordering::Relaxed);
         header.front.store(2, Ordering::Relaxed);
         // Stored last, so a game that finds the magic finds the rest.
         header.magic.store(MAGIC, Ordering::Release);
@@ -380,16 +387,29 @@ impl Reader {
     /// frame draws without them.
     pub fn take(&mut self) -> Option<Frame> {
         let header = self.memory.header();
-        if header.latest.load(Ordering::Acquire) & NEW == 0 {
-            return None;
-        }
         // The game wrote the slot, and its frame in the header, before it published it.
-        let slot = header.latest.swap(self.front, Ordering::AcqRel) & !NEW;
-        if slot >= SLOTS {
-            return None;
-        }
+        let mut current = header.latest.load(Ordering::Acquire);
+        let slot = loop {
+            let (slot, front, new) = unpack_slots(current, header);
+            if !new {
+                return None;
+            }
+            if slot >= SLOTS || front != self.front || slot == self.front {
+                return None;
+            }
+            let next = pack_slots(self.front, slot, false);
+            match header.latest.compare_exchange_weak(
+                current,
+                next,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => break slot,
+                Err(actual) => current = actual,
+            }
+        };
         self.front = slot;
-        header.front.store(slot, Ordering::Relaxed);
+        header.front.store(slot, Ordering::Release);
         let published = &header.slots[slot as usize];
         let number = published.number.load(Ordering::Relaxed);
         let words = (published.viewpoint)
@@ -440,12 +460,7 @@ impl Reader {
             "a frame's pixels fill what they're read into"
         );
         let from = self.memory.slot(self.front);
-        // SAFETY: the slot lies within the memory, which lives as long as `self`. The slot holds at
-        // least the frame's bytes, as `take` checked. Under the triple buffer the game writes
-        // another slot. A game that breaks that can only tear the pixels copied, which are plain
-        // bytes. Except on Windows, it can also end the client by shrinking the memory, as
-        // [`Memory`] says.
-        unsafe { std::ptr::copy_nonoverlapping(from.as_ptr(), into.as_mut_ptr(), into.len()) };
+        read_shared(from, into);
     }
 
     /// How many frames the game has published to the memory.
@@ -468,6 +483,8 @@ pub struct Writer {
     memory: Arc<Memory>,
     /// The slot it writes. It picks the slot as it first publishes; see [`open`](Self::open).
     back: Option<u64>,
+    /// Private buffer `publish` lends to its caller before copying into shared memory.
+    scratch: Vec<u8>,
     /// What [`time`](Self::time) and [`set_run`](Self::set_run) said; none at first.
     times: Option<Times>,
     run: Option<Run>,
@@ -520,6 +537,7 @@ impl Writer {
         Ok(Self {
             memory: Arc::new(memory),
             back: None,
+            scratch: Vec::new(),
             times: None,
             run: None,
         })
@@ -606,6 +624,7 @@ impl Writer {
             let message = format!("a {width}x{height} frame doesn't fit in {capacity} bytes");
             return Err(io::Error::new(io::ErrorKind::InvalidInput, message));
         }
+        let len = bytes(size);
         let mixed = || {
             let message = "the view's slots don't hold together, as a client that wrote over them";
             io::Error::new(io::ErrorKind::InvalidData, message)
@@ -614,13 +633,12 @@ impl Writer {
             Some(back) => back,
             None => spare(header).ok_or_else(mixed)?,
         };
+        if self.scratch.len() < len {
+            self.scratch.resize(len, 0);
+        }
+        fill(&mut self.scratch[..len]);
         let slot = self.memory.slot(back);
-        // SAFETY: the slot lies within the memory, which lives as long as `self` and the slice.
-        // The slot holds the frame's bytes, as checked. Under the triple buffer the client reads
-        // another slot. A client that breaks that can only tear the pixels it reads. Except on
-        // Windows, it can also end the game by shrinking the memory, as [`Memory`] says.
-        let pixels = unsafe { std::slice::from_raw_parts_mut(slot.as_ptr(), bytes(size)) };
-        fill(pixels);
+        write_shared(slot, &self.scratch[..len]);
         // Wrapping, because a client that wrote over the header could have set it to the most.
         let number = header.published.load(Ordering::Relaxed).wrapping_add(1);
         let frame = Frame {
@@ -654,13 +672,96 @@ impl Writer {
         written
             .viewport_revision
             .store(viewport_revision, Ordering::Relaxed);
-        let latest = header.latest.swap(back | NEW, Ordering::AcqRel) & !NEW;
+        let mut current = header.latest.load(Ordering::Acquire);
+        let latest = loop {
+            let (latest, front, _) = unpack_slots(current, header);
+            if latest >= SLOTS
+                || front >= SLOTS
+                || latest == front
+                || latest == back
+                || front == back
+            {
+                return Err(mixed());
+            }
+            let next = pack_slots(back, front, true);
+            match header.latest.compare_exchange_weak(
+                current,
+                next,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => break latest,
+                Err(actual) => current = actual,
+            }
+        };
         header.published.store(number, Ordering::Release);
-        if latest >= SLOTS || latest == back {
-            return Err(mixed());
-        }
         self.back = Some(latest);
         Ok(frame)
+    }
+}
+
+/// Packs `latest`, `front` and whether `latest` is `new` into [`Header::latest`].
+fn pack_slots(latest: u64, front: u64, new: bool) -> u64 {
+    latest | if new { NEW } else { 0 } | (front.saturating_add(1) << FRONT_SHIFT)
+}
+
+/// Unpacks `(latest, front, new)` from [`Header::latest`], falling back to `header.front` if an
+/// older process wrote `latest` without `front`.
+fn unpack_slots(word: u64, header: &Header) -> (u64, u64, bool) {
+    let latest = u64::from(word as u32);
+    let new = word & NEW != 0;
+    let front = match word >> FRONT_SHIFT {
+        0 => header.front.load(Ordering::Acquire),
+        packed => packed - 1,
+    };
+    (latest, front, new)
+}
+
+/// Copies `from` into `to` through aligned relaxed atomic stores, never forming a `&mut [u8]` over
+/// shared memory.
+fn write_shared(to: NonNull<u8>, from: &[u8]) {
+    debug_assert!(from.len().is_multiple_of(PIXEL));
+    let (words, rest) = from.as_chunks::<8>();
+    let mut offset = 0usize;
+    for &chunk in words {
+        let word = u64::from_ne_bytes(chunk);
+        // SAFETY: `to` is page-aligned (`SLOTS_AT`) and holds at least `from.len()` bytes, as
+        // `publish` checked against `capacity`. `offset` advances in 8-byte steps, so each pointer
+        // is aligned for `AtomicU64` and within the slot.
+        let dst = unsafe { &*to.as_ptr().add(offset).cast::<AtomicU64>() };
+        dst.store(word, Ordering::Relaxed);
+        offset += 8;
+    }
+    for &chunk in rest.as_chunks::<4>().0 {
+        let word = u32::from_ne_bytes(chunk);
+        // SAFETY: `offset` is 8-byte aligned and 4 bytes remain within the slot, as RGBA8 frames
+        // are multiples of 4 bytes.
+        let dst = unsafe { &*to.as_ptr().add(offset).cast::<AtomicU32>() };
+        dst.store(word, Ordering::Relaxed);
+        offset += 4;
+    }
+}
+
+/// Copies `into.len()` bytes from `from` into `into` through aligned relaxed atomic loads, never
+/// forming a `&[u8]` over shared memory.
+fn read_shared(from: NonNull<u8>, into: &mut [u8]) {
+    debug_assert!(into.len().is_multiple_of(PIXEL));
+    let (words, rest) = into.as_chunks_mut::<8>();
+    let mut offset = 0usize;
+    for chunk in words {
+        // SAFETY: `from` is page-aligned (`SLOTS_AT`) and holds at least `into.len()` bytes, as
+        // `take` checked against `capacity`. `offset` advances in 8-byte steps, so each pointer is
+        // aligned for `AtomicU64` and within the slot.
+        let src = unsafe { &*from.as_ptr().add(offset).cast::<AtomicU64>() };
+        *chunk = src.load(Ordering::Relaxed).to_ne_bytes();
+        offset += 8;
+    }
+    for chunk in rest.as_chunks_mut::<4>().0 {
+        // SAFETY: `offset` is 8-byte aligned and 4 bytes remain within the slot, as RGBA8 frames
+        // are multiples of 4 bytes.
+        let src = unsafe { &*from.as_ptr().add(offset).cast::<AtomicU32>() };
+        *chunk = src.load(Ordering::Relaxed).to_ne_bytes();
+        offset += 4;
     }
 }
 
@@ -668,21 +769,10 @@ impl Writer {
 ///
 /// `None` if those two don't hold together, as when a client wrote over them.
 fn spare(header: &Header) -> Option<u64> {
-    let slots = || {
-        let latest = header.latest.load(Ordering::Acquire) & !NEW;
-        (latest, header.front.load(Ordering::Acquire))
-    };
-    // A client taking a frame swaps the latest for the slot it reads, then says which slot it reads
-    // now. For that moment, the two are the same.
-    let mut read = slots();
-    for _ in 0..1000 {
-        if read.0 != read.1 {
-            break;
-        }
-        std::thread::yield_now();
-        read = slots();
+    if header.front.load(Ordering::Acquire) >= SLOTS {
+        return None;
     }
-    let (latest, front) = read;
+    let (latest, front, _) = unpack_slots(header.latest.load(Ordering::Acquire), header);
     // The slots are 0, 1 and 2.
     (latest < SLOTS && front < SLOTS && latest != front).then(|| SLOTS - latest - front)
 }
@@ -725,7 +815,9 @@ impl Pacer {
 
 /// The bytes of the pixels of a frame of `size`.
 fn bytes([width, height]: [u32; 2]) -> usize {
-    width as usize * height as usize * PIXEL
+    (width as usize)
+        .saturating_mul(height as usize)
+        .saturating_mul(PIXEL)
 }
 
 /// Whether each side of `size` is 1 to [`MAX_SIDE`] pixels.
@@ -1342,7 +1434,8 @@ mod tests {
             .publish([1, 1], 0, now, SEEN, 0, gray(0))
             .expect("a frame");
         let header = reader.memory.header();
-        let latest = &header.slots[(header.latest.load(Ordering::Relaxed) & !NEW) as usize];
+        let (slot, ..) = unpack_slots(header.latest.load(Ordering::Relaxed), header);
+        let latest = &header.slots[slot as usize];
         latest.viewpoint[0].store(2, Ordering::Relaxed);
         assert_eq!(reader.take(), None, "a projection there's none of");
         assert_eq!(reader.frame(), None);
@@ -1396,5 +1489,54 @@ mod tests {
         let refused = Writer::open(reader.name()).map(|_| ()).unwrap_err();
         assert_eq!(refused.kind(), io::ErrorKind::InvalidData);
         assert!(refused.to_string().contains("version 1 "), "{refused}");
+    }
+
+    /// Concurrent `Reader::take` and repeated `Writer::open` + `publish` hand off slots atomically
+    /// without ever picking the reader's front slot or tearing a frame.
+    #[test]
+    fn concurrent_reader_takes_and_reopened_writers_never_collide_on_slots() {
+        let mut reader = Reader::create(16, 16).expect("memory for a view");
+        let name = reader.name().to_owned();
+        {
+            let mut probe = Writer::open(&name).expect("probe writer");
+            let oversized =
+                probe.publish([u32::MAX, u32::MAX], 0, SystemTime::now(), SEEN, 0, |_| {});
+            assert_eq!(
+                oversized.map_err(|error| error.kind()),
+                Err(io::ErrorKind::InvalidInput)
+            );
+        }
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = Arc::clone(&done);
+        let publishing = std::thread::spawn(move || {
+            for round in 0..400u64 {
+                let mut writer = Writer::open(&name).expect("reopened writer");
+                for step in 0..3u64 {
+                    let tag = ((round * 3 + step) % 251 + 1) as u8;
+                    writer
+                        .publish([16, 16], round, SystemTime::now(), SEEN, step, gray(tag))
+                        .expect("published cleanly without slot collision");
+                }
+            }
+            stop.store(true, Ordering::Release);
+        });
+        let mut buf = vec![0u8; 16 * 16 * PIXEL];
+        while !done.load(Ordering::Acquire) {
+            if reader.take().is_some() {
+                reader.read(&mut buf);
+                let first = buf[0];
+                assert_ne!(first, 0);
+                assert!(
+                    buf.iter().all(|&b| b == first),
+                    "frame tore while writer reopened"
+                );
+            }
+        }
+        publishing.join().expect("publisher finished");
+        if reader.take().is_some() {
+            reader.read(&mut buf);
+            let first = buf[0];
+            assert!(buf.iter().all(|&b| b == first));
+        }
     }
 }

@@ -254,15 +254,18 @@ struct Read {
 #[derive(Default)]
 struct ImageReads {
     buffer: Option<Buffer>,
-    /// The number of the frame that read into it last (0 for none), and the image's size.
+    /// The number of the frame that read into it last (0 for none), the image's size, and its
+    /// bytes.
     frame: u64,
     size: [u32; 2],
+    bytes: u64,
 }
 
 /// An offscreen image as a frame read it back ([`Frame::read_image`]) once the frame finished.
 /// [`Frames::image_read`] gives it.
 pub struct ImageRead<'a> {
     size: [u32; 2],
+    bytes: u64,
     buffer: &'a Buffer,
 }
 
@@ -272,19 +275,28 @@ impl ImageRead<'_> {
         self.size
     }
 
+    /// How many bytes the image's pixels take.
+    pub fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
     /// Copies the image's pixels into `out`, without allocating.
     ///
-    /// The pixels are rows of RGBA8, sRGB-encoded and tightly packed, top row first.
+    /// The pixels are tightly packed rows in the image's format, top row first: sRGB RGBA8 for a
+    /// graph color image or sRGB target, or as the target's [`ColorSpace`] has them.
     ///
     /// # Panics
     ///
-    /// If `out` doesn't hold exactly the pixels' bytes.
+    /// - `out` doesn't hold [`bytes`](Self::bytes) bytes.
+    ///
+    /// [`ColorSpace`]: crate::ColorSpace
     pub fn read_into(&self, out: &mut [u8]) -> Result<()> {
         let [width, height] = self.size;
         assert_eq!(
             out.len() as u64,
-            u64::from(width) * u64::from(height) * 4,
-            "a {width}x{height} image's pixels fill what they're read into"
+            self.bytes,
+            "a {width}x{height} image's {} bytes fill what they're read into",
+            self.bytes
         );
         self.buffer.read_into(0, out)
     }
@@ -930,6 +942,7 @@ impl Frames {
         self.wait(frame)?;
         Ok(Some(ImageRead {
             size: reads.size,
+            bytes: reads.bytes,
             buffer,
         }))
     }
@@ -976,6 +989,135 @@ fn read_offset(slot: usize, read: usize) -> u64 {
 /// Where the `read`th buffer that slot `slot`'s frame reads back goes in `Frames::buffer_reads`.
 fn buffer_read_offset(slot: usize, read: usize) -> u64 {
     (slot * MAX_BUFFER_READS + read) as u64 * MAX_BUFFER_READ
+}
+
+/// How many bytes one texel of an uncompressed, single-plane `format` takes.
+///
+/// # Panics
+///
+/// If `format` is compressed, multi-planar, packed across texels, or unknown.
+fn texel_bytes(format: vk::Format) -> u64 {
+    match format {
+        vk::Format::R8_UNORM
+        | vk::Format::R8_SNORM
+        | vk::Format::R8_USCALED
+        | vk::Format::R8_SSCALED
+        | vk::Format::R8_UINT
+        | vk::Format::R8_SINT
+        | vk::Format::R8_SRGB => 1,
+        vk::Format::R8G8_UNORM
+        | vk::Format::R8G8_SNORM
+        | vk::Format::R8G8_USCALED
+        | vk::Format::R8G8_SSCALED
+        | vk::Format::R8G8_UINT
+        | vk::Format::R8G8_SINT
+        | vk::Format::R8G8_SRGB
+        | vk::Format::R16_UNORM
+        | vk::Format::R16_SNORM
+        | vk::Format::R16_USCALED
+        | vk::Format::R16_SSCALED
+        | vk::Format::R16_UINT
+        | vk::Format::R16_SINT
+        | vk::Format::R16_SFLOAT
+        | vk::Format::D16_UNORM
+        | vk::Format::R4G4B4A4_UNORM_PACK16
+        | vk::Format::B4G4R4A4_UNORM_PACK16
+        | vk::Format::R5G6B5_UNORM_PACK16
+        | vk::Format::B5G6R5_UNORM_PACK16
+        | vk::Format::R5G5B5A1_UNORM_PACK16
+        | vk::Format::B5G5R5A1_UNORM_PACK16
+        | vk::Format::A1R5G5B5_UNORM_PACK16 => 2,
+        vk::Format::R8G8B8_UNORM
+        | vk::Format::R8G8B8_SNORM
+        | vk::Format::R8G8B8_USCALED
+        | vk::Format::R8G8B8_SSCALED
+        | vk::Format::R8G8B8_UINT
+        | vk::Format::R8G8B8_SINT
+        | vk::Format::R8G8B8_SRGB
+        | vk::Format::B8G8R8_UNORM
+        | vk::Format::B8G8R8_SNORM
+        | vk::Format::B8G8R8_USCALED
+        | vk::Format::B8G8R8_SSCALED
+        | vk::Format::B8G8R8_UINT
+        | vk::Format::B8G8R8_SINT
+        | vk::Format::B8G8R8_SRGB => 3,
+        vk::Format::R8G8B8A8_UNORM
+        | vk::Format::R8G8B8A8_SNORM
+        | vk::Format::R8G8B8A8_USCALED
+        | vk::Format::R8G8B8A8_SSCALED
+        | vk::Format::R8G8B8A8_UINT
+        | vk::Format::R8G8B8A8_SINT
+        | vk::Format::R8G8B8A8_SRGB
+        | vk::Format::B8G8R8A8_UNORM
+        | vk::Format::B8G8R8A8_SNORM
+        | vk::Format::B8G8R8A8_USCALED
+        | vk::Format::B8G8R8A8_SSCALED
+        | vk::Format::B8G8R8A8_UINT
+        | vk::Format::B8G8R8A8_SINT
+        | vk::Format::B8G8R8A8_SRGB
+        | vk::Format::A8B8G8R8_UNORM_PACK32
+        | vk::Format::A8B8G8R8_SNORM_PACK32
+        | vk::Format::A8B8G8R8_USCALED_PACK32
+        | vk::Format::A8B8G8R8_SSCALED_PACK32
+        | vk::Format::A8B8G8R8_UINT_PACK32
+        | vk::Format::A8B8G8R8_SINT_PACK32
+        | vk::Format::A8B8G8R8_SRGB_PACK32
+        | vk::Format::A2R10G10B10_UNORM_PACK32
+        | vk::Format::A2R10G10B10_SNORM_PACK32
+        | vk::Format::A2R10G10B10_USCALED_PACK32
+        | vk::Format::A2R10G10B10_SSCALED_PACK32
+        | vk::Format::A2R10G10B10_UINT_PACK32
+        | vk::Format::A2R10G10B10_SINT_PACK32
+        | vk::Format::A2B10G10R10_UNORM_PACK32
+        | vk::Format::A2B10G10R10_SNORM_PACK32
+        | vk::Format::A2B10G10R10_USCALED_PACK32
+        | vk::Format::A2B10G10R10_SSCALED_PACK32
+        | vk::Format::A2B10G10R10_UINT_PACK32
+        | vk::Format::A2B10G10R10_SINT_PACK32
+        | vk::Format::R16G16_UNORM
+        | vk::Format::R16G16_SNORM
+        | vk::Format::R16G16_USCALED
+        | vk::Format::R16G16_SSCALED
+        | vk::Format::R16G16_UINT
+        | vk::Format::R16G16_SINT
+        | vk::Format::R16G16_SFLOAT
+        | vk::Format::R32_UINT
+        | vk::Format::R32_SINT
+        | vk::Format::R32_SFLOAT
+        | vk::Format::B10G11R11_UFLOAT_PACK32
+        | vk::Format::E5B9G9R9_UFLOAT_PACK32
+        | vk::Format::D32_SFLOAT => 4,
+        vk::Format::R16G16B16_UNORM
+        | vk::Format::R16G16B16_SNORM
+        | vk::Format::R16G16B16_USCALED
+        | vk::Format::R16G16B16_SSCALED
+        | vk::Format::R16G16B16_UINT
+        | vk::Format::R16G16B16_SINT
+        | vk::Format::R16G16B16_SFLOAT => 6,
+        vk::Format::R16G16B16A16_UNORM
+        | vk::Format::R16G16B16A16_SNORM
+        | vk::Format::R16G16B16A16_USCALED
+        | vk::Format::R16G16B16A16_SSCALED
+        | vk::Format::R16G16B16A16_UINT
+        | vk::Format::R16G16B16A16_SINT
+        | vk::Format::R16G16B16A16_SFLOAT
+        | vk::Format::R32G32_UINT
+        | vk::Format::R32G32_SINT
+        | vk::Format::R32G32_SFLOAT
+        | vk::Format::R64_UINT
+        | vk::Format::R64_SINT
+        | vk::Format::R64_SFLOAT => 8,
+        vk::Format::R32G32B32_UINT | vk::Format::R32G32B32_SINT | vk::Format::R32G32B32_SFLOAT => {
+            12
+        }
+        vk::Format::R32G32B32A32_UINT
+        | vk::Format::R32G32B32A32_SINT
+        | vk::Format::R32G32B32A32_SFLOAT
+        | vk::Format::R64G64_UINT
+        | vk::Format::R64G64_SINT
+        | vk::Format::R64G64_SFLOAT => 16,
+        _ => panic!("image read-back doesn't support format {format:?}"),
+    }
 }
 
 /// Checks how `graph` uses its targets.
@@ -1396,6 +1538,18 @@ impl<'a> Frame<'a> {
         self.commands
     }
 
+    /// The format of `image`, which the frame has.
+    fn format_of(&self, image: ImageId) -> vk::Format {
+        match self.graph.images[image.0 as usize] {
+            ImageDecl::Target(target) => match &self.targets[target] {
+                Target::Swapchain(swapchain) => swapchain.format().color,
+                Target::Image(image) => image.format().color,
+                Target::Storage(_) => StorageImage::FORMAT,
+            },
+            ImageDecl::Transient { kind, .. } => kind.format(),
+        }
+    }
+
     fn sampled_index(&self, image: ImageId) -> u32 {
         match self.graph.images[image.0 as usize] {
             ImageDecl::Target(target) => match &self.targets[target] {
@@ -1426,8 +1580,9 @@ impl<'a> Frame<'a> {
         };
         let number = self.number();
         let (raw_image, _, extent) = self.parts(image);
+        let pixel = texel_bytes(self.format_of(image));
         let size = [extent.width, extent.height];
-        let bytes = u64::from(size[0]) * u64::from(size[1]) * 4;
+        let bytes = u64::from(size[0]) * u64::from(size[1]) * pixel;
         let reads = &mut self.frames.image_reads[self.slot];
         if reads
             .buffer
@@ -1475,6 +1630,7 @@ impl<'a> Frame<'a> {
         }
         reads.frame = number;
         reads.size = size;
+        reads.bytes = bytes;
         self.close_pass();
         Ok(())
     }
@@ -2337,5 +2493,25 @@ mod tests {
         assert!(!fails_frames(&failed(vk::Result::ERROR_SURFACE_LOST_KHR)));
         assert!(!fails_frames(&failed(vk::Result::ERROR_OUT_OF_HOST_MEMORY)));
         assert!(!fails_frames(&Ok(())));
+    }
+
+    /// Image read-back sizes texels by their format, from 8-bit channels up to 32-bit float RGBA.
+    #[test]
+    fn image_read_sizes_texels_by_format() {
+        use crate::ColorSpace;
+
+        assert_eq!(texel_bytes(ColorSpace::Srgb.image_format().color), 4);
+        assert_eq!(texel_bytes(ColorSpace::Hdr10.image_format().color), 4);
+        assert_eq!(texel_bytes(ColorSpace::ScRgb.image_format().color), 8);
+        assert_eq!(texel_bytes(vk::Format::B8G8R8A8_SRGB), 4);
+        assert_eq!(texel_bytes(vk::Format::R32G32_UINT), 8);
+        assert_eq!(texel_bytes(vk::Format::R32G32B32A32_SFLOAT), 16);
+    }
+
+    /// Compressed and unknown formats are refused for per-pixel image read-back.
+    #[test]
+    #[should_panic(expected = "image read-back doesn't support format")]
+    fn image_read_refuses_compressed_formats() {
+        let _ = texel_bytes(vk::Format::BC7_SRGB_BLOCK);
     }
 }

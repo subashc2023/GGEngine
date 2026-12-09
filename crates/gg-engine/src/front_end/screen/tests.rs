@@ -906,6 +906,14 @@ fn a_first_run_picks_graphics_the_machine_runs() {
     fills.cx.ui.front.fills = false;
     runs(&mut fills, [6.0, 11.0, 18.0, 25.0], 200);
     assert_eq!(preset(&fills), "Balanced");
+    // An unfocused window isn't timed either, so background throttling doesn't lower the preset.
+    let mut away = first_run("front-tunes-away");
+    away.cx.ui.front.away = true;
+    runs(&mut away, [40.0; 4], 200);
+    assert_eq!(preset(&away), "Cinematic");
+    away.cx.ui.front.away = false;
+    runs(&mut away, [6.0, 11.0, 18.0, 25.0], 200);
+    assert_eq!(preset(&away), "Balanced");
 }
 
 /// What a tick asks is carried out when it can be: in a new level's first ticks, after a session as

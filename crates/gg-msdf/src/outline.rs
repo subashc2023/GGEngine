@@ -167,6 +167,9 @@ pub(crate) fn flatten(contours: &[Vec<Curve>]) -> Option<Vec<Vec<Piece>>> {
 /// The points are `per` a texel each way, evenly apart, so one alone is at a texel's middle.
 pub(crate) fn fill(contours: &[Vec<Piece>], size: [usize; 2], per: usize) -> Vec<bool> {
     let [width, height] = size.map(|side| side * per);
+    if width == 0 || height == 0 {
+        return Vec::new();
+    }
     // How the winding number changes at each point, from the one before it in its row.
     let mut winds = vec![0_i32; width * height];
     for &Piece { from, to, .. } in contours.iter().flatten() {

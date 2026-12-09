@@ -107,9 +107,9 @@ impl<'a> Frame<'a> {
 
     /// Writes `pixels` into the `size` pixels of `texture`'s own image at `origin`.
     ///
-    /// `pixels` are tightly packed RGBA8 rows, top row first. The image's other pixels keep what
-    /// they had, except on its first write, which leaves them undefined. Shaders see the new
-    /// pixels from this frame's passes on.
+    /// `pixels` are tightly packed rows in the texture's format, top row first. The image's other
+    /// pixels keep what they had, except on its first write, which leaves them undefined. Shaders
+    /// see the new pixels from this frame's passes on.
     ///
     /// The pixels go through the frame's arena and the graphics queue. This suits small changes
     /// used at once, such as the UI's. [`Frame::stream_texture`] fills a whole image within a
@@ -164,6 +164,7 @@ impl<'a> Frame<'a> {
             image.levels, 1,
             "a texture with mip levels is streamed, not written"
         );
+        let pixel = image.format.block_bytes();
         let [width, height] = image.size();
         let mut bytes = 0u64;
         for &(origin, size) in regions {
@@ -174,7 +175,7 @@ impl<'a> Frame<'a> {
                 size[0],
                 size[1],
             );
-            bytes += u64::from(size[0]) * u64::from(size[1]) * 4;
+            bytes = bytes.saturating_add(u64::from(size[0]) * u64::from(size[1]) * pixel);
         }
         assert_eq!(
             pixels.len() as u64,
@@ -191,7 +192,7 @@ impl<'a> Frame<'a> {
         copies.clear();
         let mut offset = staged.offset;
         for &(origin, size) in regions {
-            let bytes = u64::from(size[0]) * u64::from(size[1]) * 4;
+            let bytes = u64::from(size[0]) * u64::from(size[1]) * pixel;
             // A region of no pixels copies nothing, and Vulkan refuses an empty extent.
             if bytes > 0 {
                 copies.push(copy_region(offset, origin, size, 0));

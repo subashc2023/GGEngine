@@ -239,8 +239,14 @@ impl GridState {
     fn step_reaches_change(&self, from: [i64; 2], dir: u8) -> bool {
         let side = i64::from(SIDE);
         let [dx, dy] = STEPS[usize::from(dir)];
-        let xs = [from[0].div_euclid(side), (from[0] + dx).div_euclid(side)];
-        let ys = [from[1].div_euclid(side), (from[1] + dy).div_euclid(side)];
+        let xs = [
+            from[0].div_euclid(side),
+            from[0].saturating_add(dx).div_euclid(side),
+        ];
+        let ys = [
+            from[1].div_euclid(side),
+            from[1].saturating_add(dy).div_euclid(side),
+        ];
         let reached = |&[x, y]: &ChunkKey| xs.contains(&i64::from(x)) && ys.contains(&i64::from(y));
         self.changed.iter().any(reached)
     }
@@ -537,13 +543,16 @@ impl Colony {
                     if walker.grid.unwrap_or(default) != state.entity {
                         continue;
                     }
-                    if walker.path.is_empty() && walker.moving.is_none() {
+                    if walker.path.is_empty() && walker.valid_moving().is_none() {
                         let changed = chunk_of(walker.tile)
                             .is_some_and(|(key, _)| state.changed.contains(&key));
                         if (state.all || changed) && class(walker.tile) == BLOCKED {
                             let off = [0, 2, 4, 6].into_iter().find(|&dir| {
                                 let [dx, dy] = STEPS[usize::from(dir)];
-                                class([walker.tile[0] + dx, walker.tile[1] + dy]) != BLOCKED
+                                class([
+                                    walker.tile[0].saturating_add(dx),
+                                    walker.tile[1].saturating_add(dy),
+                                ]) != BLOCKED
                             });
                             self.stepping.extend(off.map(|dir| (entity, dir)));
                         }
@@ -558,8 +567,8 @@ impl Colony {
                     let blocked = |(from, dir, count): ([i64; 2], u8, u32)| {
                         let [dx, dy] = STEPS[usize::from(dir)];
                         let to = [
-                            from[0] + dx * i64::from(count),
-                            from[1] + dy * i64::from(count),
+                            from[0].saturating_add(dx * i64::from(count)),
+                            from[1].saturating_add(dy * i64::from(count)),
                         ];
                         let reach = [
                             from[0].min(to[0]),
@@ -569,14 +578,17 @@ impl Colony {
                         ];
                         (all || state.reaches_change(reach))
                             && (0..i64::from(count)).any(|n| {
-                                let from = [from[0] + dx * n, from[1] + dy * n];
+                                let from = [
+                                    from[0].saturating_add(dx * n),
+                                    from[1].saturating_add(dy * n),
+                                ];
                                 (all || state.step_reaches_change(from, dir))
                                     && !steps(from, dir, class)
                             })
                     };
                     let mut legs = walker.legs();
                     let moving_blocked =
-                        walker.moving.is_some() && legs.next().is_some_and(blocked);
+                        walker.valid_moving().is_some() && legs.next().is_some_and(blocked);
                     if moving_blocked || legs.any(blocked) {
                         self.rerouting.push((entity, moving_blocked));
                     }
@@ -697,7 +709,7 @@ impl Colony {
                         worker.idle_since = now;
                         let woke = world.get::<Needs>(entity).and_then(|n| n.low_from(now));
                         let until = woke.filter(|&tick| tick > now).unwrap_or(u64::MAX);
-                        let until = until.min(now + IDLE_TICKS);
+                        let until = until.min(now.saturating_add(IDLE_TICKS));
                         let walker = world.get_mut::<Walker>(entity).expect("found this tick");
                         if walker.goal.is_some() {
                             walker.goal = None;
@@ -902,7 +914,7 @@ fn tend(
     }
     if walker.stuck {
         worker.let_go(now);
-        (worker.skip, worker.skip_until) = (Some(job), now + SKIP_TICKS);
+        (worker.skip, worker.skip_until) = (Some(job), now.saturating_add(SKIP_TICKS));
         walker.goal = None;
         return Some(Ask::LetGo(job));
     }

@@ -1488,8 +1488,17 @@ fn a_kept_answer_goes_only_where_its_request_is_granted() {
 fn a_request_whose_key_is_under_way_gets_that_ones_answer() {
     let keyed = Arc::new(Mutex::new(Keyed::default()));
     let (to, answers) = mpsc::channel();
-    let take =
-        |method: &str, key: &str, id| Keyed::take(&keyed, method, key, false, reply(id, &to));
+    let take = |method: &str, key: &str, id| {
+        Keyed::take(
+            &keyed,
+            method,
+            key,
+            &Value::Null,
+            true,
+            false,
+            reply(id, &to),
+        )
+    };
     let waiting = take("step", "w", 0).expect("not kept yet");
     let first = take("step", "k", 1).expect("not kept yet");
     assert!(take("step", "k", 2).is_none());
@@ -1513,7 +1522,7 @@ fn a_request_whose_key_is_under_way_gets_that_ones_answer() {
         let reply = take("step", &key.to_string(), 5).expect("not kept yet");
         reply.send(Ok("0".to_owned()));
     }
-    let again = Keyed::take(&keyed, "step", "k", true, reply(6, &to));
+    let again = Keyed::take(&keyed, "step", "k", &Value::Null, true, true, reply(6, &to));
     assert!(again.is_none(), "not done again");
     let refused = answers
         .try_iter()
@@ -4478,12 +4487,12 @@ fn the_view_is_published_to_the_memory_a_client_names() {
             .expect("the view published still");
         let missing = json!({"memory": "gg-view-0-4294967295"});
         let refused = client.call("view", missing).expect_err("no such memory");
-        (reader, refused.code)
+        (client, reader, refused.code)
     };
     let back = |api: &mut Api, cx: &mut Context, stepper: &Stepper| {
         api.frame_back(&mut frame, cx, stepper);
     };
-    let (mut reader, refused) = serving(
+    let (viewer, mut reader, refused) = serving(
         &mut api,
         &mut cx,
         &mut Stack::default(),
@@ -4546,7 +4555,7 @@ fn the_view_is_published_to_the_memory_a_client_names() {
     );
     assert!(frame.dev.publish.is_none());
     assert_eq!(api.handing(), None);
-    drop(reader);
+    drop((viewer, reader));
 }
 
 /// What [`clients_set_the_viewport_part_by_part_the_last_setter_winning`]'s clients get.
@@ -5033,12 +5042,12 @@ fn captures_ride_with_frames_of_their_kind_and_bare_ones_go_unpublished() {
         let reader = gg_api::view::Reader::create(8, 4).expect("memory for the view");
         let memory = json!({"memory": reader.name()});
         client.call("view", memory).expect("the view published");
-        reader
+        (client, reader)
     };
     let back = |api: &mut Api, cx: &mut Context, stepper: &Stepper| {
         api.frame_back(&mut frame, cx, stepper);
     };
-    let reader = serving(
+    let (_viewer, reader) = serving(
         &mut api,
         &mut cx,
         &mut Stack::default(),
@@ -6305,4 +6314,209 @@ fn each_method_is_listed_and_each_one_listed_is_answered() {
         named, methods,
         "each method once, as the parser or the connection answers it"
     );
+}
+
+/// Dropping the connection that asked for `view` stops publishing and clears frame pacing.
+///
+/// If a second connection takes over the view before the first closes, the first's close leaves the
+/// second's view publishing until the second closes too.
+#[test]
+fn a_disconnecting_viewer_stops_publishing_the_view() {
+    let (mut api, session) = started("Api View Disconnect");
+    let mut cx = Context::seeded(14);
+    let mut stepper = Stepper::default();
+    let mut frame = Extracted::default();
+    let reader = gg_api::view::Reader::create(8, 4).expect("memory for the view");
+    let memory = json!({"memory": reader.name()});
+
+    let first_memory = memory.clone();
+    let viewer = serving(
+        &mut api,
+        &mut cx,
+        &mut Stack::default(),
+        &mut stepper,
+        session.clone(),
+        move |mut client: Client| {
+            client
+                .call("view", first_memory)
+                .expect("the view published");
+            client
+        },
+        |api, cx, stepper| api.frame_back(&mut frame, cx, stepper),
+    );
+    assert!(frame.dev.publish.is_some());
+    assert_eq!(api.handing(), Some(1));
+
+    drop(viewer);
+    let start = Instant::now();
+    while frame.dev.publish.is_some() {
+        assert!(start.elapsed() < DEADLINE, "disconnect never cleared view");
+        api.serve(&mut cx, &mut Stack::default(), &mut stepper);
+        api.frame_back(&mut frame, &cx, &stepper);
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(api.handing(), None);
+
+    // Takeover: a second viewer claiming the same memory survives the first viewer's disconnect.
+    let m1 = memory.clone();
+    let first = serving(
+        &mut api,
+        &mut cx,
+        &mut Stack::default(),
+        &mut stepper,
+        session.clone(),
+        move |mut client: Client| {
+            client.call("view", m1).expect("first published");
+            client
+        },
+        |api, cx, stepper| api.frame_back(&mut frame, cx, stepper),
+    );
+    let second = serving(
+        &mut api,
+        &mut cx,
+        &mut Stack::default(),
+        &mut stepper,
+        session.clone(),
+        move |mut client: Client| {
+            client.call("view", memory).expect("second took over");
+            client
+        },
+        |api, cx, stepper| api.frame_back(&mut frame, cx, stepper),
+    );
+    drop(first);
+    serving(
+        &mut api,
+        &mut cx,
+        &mut Stack::default(),
+        &mut stepper,
+        session,
+        |mut client: Client| {
+            let _: Status = client.call_as("status", ()).expect("status");
+        },
+        |api, cx, stepper| api.frame_back(&mut frame, cx, stepper),
+    );
+    assert!(frame.dev.publish.is_some(), "second viewer still owns view");
+
+    drop(second);
+    let start = Instant::now();
+    while frame.dev.publish.is_some() {
+        assert!(
+            start.elapsed() < DEADLINE,
+            "second disconnect never cleared view"
+        );
+        api.serve(&mut cx, &mut Stack::default(), &mut stepper);
+        api.frame_back(&mut frame, &cx, &stepper);
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(api.handing(), None);
+    drop(reader);
+}
+
+/// Live connections granted narrow capabilities cannot probe entity names or read privileged cached
+/// answers by sharing a request key.
+#[test]
+fn narrow_grants_cannot_probe_names_or_read_cached_answers_across_params() {
+    let (mut api, session) = started("Api Keyed Isolation");
+    let mut cx = Context::seeded(15);
+    let hero = cx.world_mut().spawn((
+        Transform {
+            translation: DVec3::new(4.0, 5.0, 6.0),
+            ..Transform::IDENTITY
+        },
+        Sprite::default(),
+        Name("SecretHero".to_owned()),
+    ));
+    let hero_id = cx.world().id(hero).expect("alive");
+    let hero_str = hero_id.to_string();
+    let view = Viewport {
+        origin: [0, 0],
+        size: [100, 50],
+    };
+    let mut frame = Extracted::default();
+    cx.extract(&mut frame, view);
+    let mut stepper = Stepper::default();
+    let other = session.clone();
+
+    let client = move |mut full: Client| {
+        // Privileged client caches a `Sprite` read under key `shared-get` and a named `pick` under
+        // `shared-pick`.
+        let sprite = full
+            .call_keyed(
+                "get",
+                json!({"id": &hero_str, "component": "Sprite"}),
+                Some("shared-get"),
+            )
+            .expect("full reads Sprite");
+        let named_pick: Picked = serde_json::from_str(
+            full.call_keyed("pick", json!({"at": [10.0, 10.0]}), Some("shared-pick"))
+                .expect("full picks")
+                .get(),
+        )
+        .expect("a pick");
+
+        let mut reader = Client::connect_granted(
+            &other,
+            "narrow",
+            Some(vec!["read:Transform".to_owned(), "view".to_owned()]),
+            DEADLINE,
+        )
+        .expect("narrow connects");
+
+        // `get(Transform)` by ID succeeds and does NOT return the cached `Sprite` value!
+        let transform = reader
+            .call_keyed(
+                "get",
+                json!({"id": &hero_str, "component": "Transform"}),
+                Some("shared-get"),
+            )
+            .expect("narrow reads Transform by ID");
+
+        // `get(Transform)` by `Subject::Name` fails with `api.ungranted` without `read:Name`.
+        let by_name = reader
+            .call("get", json!({"id": "SecretHero", "component": "Transform"}))
+            .expect_err("probing name denied");
+
+        // `pick` without `read:Name` reusing `shared-pick` gets redacted names, not `full`'s.
+        let unnamed_pick: Picked = serde_json::from_str(
+            reader
+                .call_keyed("pick", json!({"at": [10.0, 10.0]}), Some("shared-pick"))
+                .expect("narrow picks")
+                .get(),
+        )
+        .expect("a pick");
+
+        (
+            sprite.get().to_owned(),
+            transform.get().to_owned(),
+            by_name.code,
+            named_pick.name,
+            unnamed_pick.id,
+            unnamed_pick.name,
+        )
+    };
+
+    let mut answers = Vec::new();
+    let back = |api: &mut Api, cx: &mut Context, stepper: &Stepper| {
+        cx.take_answers(&answers);
+        api.frame_back(&mut frame, cx, stepper);
+        cx.extract(&mut frame, view);
+        answers.clear();
+        answers.extend(frame.picks.iter().map(|pick| (pick.tag, hero_id.get())));
+    };
+
+    let (sprite, transform, by_name_code, named_pick, unnamed_id, unnamed_name) = serving(
+        &mut api,
+        &mut cx,
+        &mut Stack::default(),
+        &mut stepper,
+        session,
+        client,
+        back,
+    );
+    assert_ne!(sprite, transform);
+    assert!(transform.contains("translation"), "{transform}");
+    assert_eq!(by_name_code, "api.ungranted");
+    assert_eq!(named_pick.as_deref(), Some("SecretHero"));
+    assert_eq!(unnamed_id.as_deref(), Some(hero_id.to_string().as_str()));
+    assert_eq!(unnamed_name, None);
 }

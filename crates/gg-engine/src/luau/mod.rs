@@ -892,17 +892,27 @@ fn stepped(line: c_int, depth: c_int) -> Option<StopReason> {
     SHARED.with(|shared| shared.hooked.stepped(line, depth))
 }
 
-/// Stops the running script at `frames`, stack `depth`, for `why`, until a debugger client says
-/// what next: [`debugger::Hooked::stop`].
+/// Counts a coroutine resume entering (`true`) or leaving (`false`), returning whether the
+/// debugger is armed: [`debugger::Hooked::resumed`].
 #[cfg(feature = "dev")]
-fn stopped(why: StopReason, depth: c_int, frames: Vec<hooks::Frame>) {
+fn resumed(entering: bool) -> bool {
     if !SHARED.is_set() {
-        return;
+        return false;
+    }
+    SHARED.with(|shared| shared.hooked.resumed(entering))
+}
+
+/// Stops the running script at `frames`, stack `depth`, for `why`, until a debugger client says
+/// what next, returning whether the debugger stays armed: [`debugger::Hooked::stop`].
+#[cfg(feature = "dev")]
+fn stopped(why: StopReason, depth: c_int, frames: Vec<hooks::Frame>) -> bool {
+    if !SHARED.is_set() {
+        return false;
     }
     SHARED.with(|shared| {
         let frames = debugger::shown(frames, &shared.world.borrow());
-        shared.hooked.stop(why, depth, frames);
-    });
+        shared.hooked.stop(why, depth, frames)
+    })
 }
 
 /// A field a handle names: field `name` of component type `component`, holding `ty`, and whether

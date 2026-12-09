@@ -602,7 +602,7 @@ impl Passes {
 /// What [`apply`] did.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Applied {
-    /// The pictures written, then the ID files written.
+    /// The pictures written, then their ID files when `passes.exact`.
     pub written: Vec<PathBuf>,
     /// The palette fitted, as `#rrggbb`, if colors were cut.
     pub palette: Vec<String>,
@@ -714,9 +714,8 @@ pub fn apply(
     if passes.exact {
         let pictures: Vec<PathBuf> = applied.written.clone();
         for path in pictures {
-            if keep_exact(&path)? {
-                applied.written.push(Meta::path(&path));
-            }
+            keep_exact(&path)?;
+            applied.written.push(Meta::path(&path));
         }
     }
     Ok(applied)
@@ -959,6 +958,69 @@ mod tests {
             (kept.id, kept.exact, kept.unknown),
             (meta.id, true, mipmaps)
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Rebuilding an unchanged target keeps its `.meta` files in `written` and produces the exact
+    /// same `.stamp` on the second run.
+    #[test]
+    fn rebuilding_an_unchanged_target_keeps_its_stamp_identical() {
+        let dir = std::env::temp_dir().join(format!("gg-art-pixel-stamp-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("art")).expect("an art folder");
+        fs::create_dir_all(dir.join("icons")).expect("an icons folder");
+        let place = crate::recipe::Place {
+            assets: dir.clone(),
+            project: dir.clone(),
+        };
+        let icon = dir.join("icons/potion.png");
+        let source = picture(
+            [4, 4],
+            &[
+                [0, 0, 0, 0],
+                [210, 40, 50, 220],
+                [205, 45, 55, 240],
+                [0, 0, 0, 0],
+                [210, 40, 50, 250],
+                [40, 120, 220, 255],
+                [45, 115, 215, 255],
+                [205, 45, 55, 250],
+                [210, 40, 50, 250],
+                [40, 120, 220, 255],
+                [45, 115, 215, 255],
+                [205, 45, 55, 250],
+                [0, 0, 0, 0],
+                [210, 40, 50, 220],
+                [205, 45, 55, 240],
+                [0, 0, 0, 0],
+            ],
+        );
+        let passes = Passes {
+            colors: Some(2),
+            outline: Some("#16111a".to_owned()),
+            ..Passes::default()
+        };
+        let build_stamp = || {
+            source.write(&icon).expect("fresh stage output");
+            let applied = apply(&passes, None, std::slice::from_ref(&icon)).expect("applied");
+            let outputs: Vec<String> = (applied.written.iter())
+                .map(|path| place.shown(path))
+                .collect();
+            let stamp = crate::recipe::Stamp {
+                inputs: std::collections::BTreeMap::new(),
+                outputs: crate::recipe::Stamp::hashes(&place, &outputs).expect("hashed"),
+            };
+            stamp.write(&place, "potion").expect("stamp written");
+            (
+                outputs,
+                fs::read_to_string(place.stamp("potion")).expect("stamp reads"),
+            )
+        };
+        let (first_outputs, first_stamp) = build_stamp();
+        assert_eq!(first_outputs, ["icons/potion.png", "icons/potion.png.meta"]);
+        let (second_outputs, second_stamp) = build_stamp();
+        assert_eq!(second_outputs, first_outputs);
+        assert_eq!(second_stamp, first_stamp);
         let _ = fs::remove_dir_all(&dir);
     }
 }

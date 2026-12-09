@@ -981,11 +981,11 @@ impl Shell {
             self.tune = None;
             return;
         }
-        // What loads takes the GPU's time too. A window that's still to fill its monitor, or that
-        // changed its size, has other pixels to draw.
+        // What loads takes the GPU's time too. An unfocused window, one that's still to fill its
+        // monitor, or one that changed its size isn't timing normal play.
         let size = cx.view().map_or([0; 2], |view| view.size);
         let sized = std::mem::replace(&mut tune.size, size) == size;
-        if !self.shared.loaded(cx) || cx.ui.front.fills || !sized {
+        if !self.shared.loaded(cx) || cx.ui.front.fills || cx.ui.front.away || !sized {
             tune.again();
             return;
         }

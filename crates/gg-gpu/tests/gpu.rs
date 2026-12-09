@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 #[cfg(target_os = "macos")]
 use appkit::{
+    hung_devices_leave_swapchains_and_surfaces_undestroyed,
     layers_take_their_windows_size_and_scale, surfaces_are_refused_off_the_main_thread,
     windows_free_their_views_and_layers,
 };
@@ -25,10 +26,10 @@ use gg_core::math::srgb_to_linear;
 use gg_gpu::codes;
 use gg_gpu::harness::{self, Tests, check};
 use gg_gpu::{
-    Arenas, Blend, COMPARISON_SAMPLER, ColorImage, ComputePipeline, Device, Format, Frame, Frames,
-    GpuBuffer, Graph, GraphicsDesc, Instance, InstanceDesc, MAX_READS, PLACED_TEXTURES, Pass,
-    PassId, Pipeline, Sampler, StorageImage, Target, Texture, TextureFormat, Tlas, TlasInstance,
-    Triangles, UNDECLARED_FRAMES, UploadPath, mip_sizes,
+    Arenas, Blend, COMPARISON_SAMPLER, ColorImage, ColorSpace, ComputePipeline, Device, Format,
+    Frame, Frames, GpuBuffer, Graph, GraphicsDesc, Instance, InstanceDesc, MAX_READS,
+    PLACED_TEXTURES, Pass, PassId, Pipeline, Sampler, StorageImage, Target, Texture, TextureFormat,
+    Tlas, TlasInstance, Triangles, UNDECLARED_FRAMES, UploadPath, mip_sizes,
 };
 
 /// Runs each test through `tests` by its name, with the arguments written after it, if any.
@@ -58,6 +59,7 @@ fn main() -> ExitCode {
         rays_find_a_blas_of_packed_vertices,
         passes_over_keep_what_their_target_holds,
         images_read_back_once_their_frame_has_finished,
+        rgba16f_textures_write_regions_and_hdr_images_read_back,
         dropped_images_free_their_slots,
         depth_clears_in_every_pass,
         shadow_maps_draw_depth_alone_and_sample_by_comparison,
@@ -96,6 +98,7 @@ fn main() -> ExitCode {
     run!(
         tests,
         windows_free_their_views_and_layers,
+        hung_devices_leave_swapchains_and_surfaces_undestroyed,
         layers_take_their_windows_size_and_scale,
         surfaces_are_refused_off_the_main_thread,
     );
@@ -1294,6 +1297,100 @@ fn images_read_back_once_their_frame_has_finished() {
     );
     assert_eq!(pixels_of(&frames, 4), None, "it read nothing back");
     assert_eq!(pixels_of(&frames, 0), None);
+}
+
+/// 16-bit float textures stage 8 bytes per pixel across regions, and 8-byte-per-pixel HDR targets
+/// read back whole without overrunning read-back buffers.
+fn rgba16f_textures_write_regions_and_hdr_images_read_back() {
+    let device = device();
+    let spirv = sampling_spirv();
+    let desc = GraphicsDesc::new(
+        "sample hdr probes",
+        &spirv,
+        c"fragment_main",
+        Format::HDR,
+        Blend::Opaque,
+    );
+    let pipeline = Pipeline::graphics(&device, &desc).expect("an HDR sampling pipeline");
+    let mut texture = Texture::new(
+        &device,
+        4,
+        2,
+        TextureFormat::Rgba16Float,
+        false,
+        "rgba16f regions",
+    )
+    .expect("an Rgba16Float texture");
+    let mut target = ColorImage::in_color_space(&device, 3, 1, ColorSpace::ScRgb, "hdr read")
+        .expect("an scRGB target");
+    let mut frames = Frames::new(&device).expect("frames");
+
+    let half_pixel = |rgba: [u16; 4]| rgba.map(u16::to_ne_bytes).concat();
+    // IEEE 754 binary16: [0.5, 0.25, 0.125, 1.0], [2.0, 4.0, 8.0, 1.0], [16.0, 0.0, 3.0, 1.0].
+    let base = half_pixel([0x3800, 0x3400, 0x3000, 0x3c00]);
+    let first = half_pixel([0x4000, 0x4400, 0x4800, 0x3c00]);
+    let second = half_pixel([0x4c00, 0x0000, 0x4200, 0x3c00]);
+
+    let mut graph = Graph::default();
+    let out = graph.target(0);
+    let draw = graph.render(label!("draw")).clear(out, [0.0; 4]).add();
+    let read_back = graph.read_image(label!("read hdr"), out);
+
+    let mut frame = frames
+        .begin([Target::Image(&mut target)], &graph)
+        .expect("a frame")
+        .expect("an offscreen image can always be rendered into");
+    let wrong_len = panics(|| {
+        let _ = frame.write_texture(&mut texture, [0, 0], [1, 1], &[0; 4]);
+    });
+    assert!(wrong_len.contains("don't fill"), "{wrong_len}");
+    frame
+        .write_texture(&mut texture, [0, 0], [4, 2], &base.repeat(8))
+        .expect("full 8-bpp write");
+    let patched = [first.as_slice(), second.as_slice()].concat();
+    frame
+        .write_texture_regions(
+            &mut texture,
+            &[([0, 0], [1, 1]), ([3, 1], [1, 1])],
+            &patched,
+        )
+        .expect("two 8-bpp region writes");
+    let probes = [
+        Probe {
+            level: 0,
+            uv: [0.125, 0.25],
+            expected: [0; 4],
+        },
+        Probe {
+            level: 0,
+            uv: [0.375, 0.25],
+            expected: [0; 4],
+        },
+        Probe {
+            level: 0,
+            uv: [0.875, 0.75],
+            expected: [0; 4],
+        },
+    ];
+    draw_probes(&mut frame, draw, &pipeline, &texture, &probes, None);
+    frame.read_image(read_back).expect("an 8-bpp read");
+    frame.submit().expect("the frame's submission");
+
+    let read = frames
+        .image_read(1)
+        .expect("a wait for the frame")
+        .expect("a read");
+    assert_eq!(read.size(), [3, 1]);
+    assert_eq!(read.bytes(), 24);
+    let wrong_out = panics(|| {
+        let mut half = [0u8; 12];
+        let _ = read.read_into(&mut half);
+    });
+    assert!(wrong_out.contains("24 bytes"), "{wrong_out}");
+    let mut got = [0u8; 24];
+    read.read_into(&mut got).expect("the HDR pixels");
+    let want = [first.as_slice(), base.as_slice(), second.as_slice()].concat();
+    assert_eq!(&got[..], &want[..]);
 }
 
 /// Makes and drops more images, one at a time, than the bindless sets' 4,096 slots past the placed
@@ -3628,5 +3725,27 @@ mod appkit {
             making.join().expect("no panic")
         });
         assert_eq!(made.expect_err("another thread").code(), codes::GPU_WINDOW);
+    }
+
+    /// Dropping a swapchain after its device hung leaves both the swapchain and its surface
+    /// undestroyed, without destroying the surface first (VUID-vkDestroySurfaceKHR-surface-01266).
+    pub fn hung_devices_leave_swapchains_and_surfaces_undestroyed() {
+        let validation = autoreleasepool(|_| {
+            let window = TestWindow::new([64.0, 32.0], Before::Backed);
+            window.show_view();
+            let instance = windowed_instance();
+            let validation = instance.validation();
+            let surface =
+                Surface::new(&instance, window.clone(), "hung window").expect("a surface");
+            let device = Device::new(&instance, None, Some(&surface), None, None, None)
+                .expect("a GPU that supports Vulkan 1.4");
+            let swapchain = Swapchain::new(&device, surface, 64, 32, true).expect("a swapchain");
+            let (slice, deadline) = (Duration::from_millis(20), Duration::from_millis(100));
+            let error = harness::miss_a_signal(&device, slice, deadline).expect_err("a hang");
+            assert_eq!(error.code(), codes::GPU_HANG, "{error:#}");
+            drop((swapchain, device, instance));
+            validation
+        });
+        check(&validation);
     }
 }

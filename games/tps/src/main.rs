@@ -217,48 +217,6 @@ impl Game {
             ),
         ]);
         bound.expect("the bindings are pairs of axes, of other sources");
-        // What `gg actions` says each control does.
-        let walk = "Walks the player on the level: [x, y], right and forward of where the camera \
-                    looks by `Look.yaw` alone; 1 is `Player.speed` units a second. The player turns \
-                    to face its way, or the camera's while aiming";
-        actions.describe(Act::Steer, walk);
-        let jump = "Jumps if the player stands, leaving the ground at `Player.jump_speed` units a \
-                    second; a press in the air does nothing. Gravity is 9.81 units a second \
-                    squared, times `CharacterController3D.gravity`";
-        actions.describe(Act::Jump, jump);
-        let dodge = "Rolls the player in the way it walks, or faces if it stands, at \
-                     `Player.roll_speed` units a second for `Player.roll_time` seconds, steering \
-                     nothing meanwhile. It needs the ground, and `Player.roll_cooldown` seconds \
-                     since the last roll began";
-        actions.describe(Act::Dodge, dodge);
-        let look = format!(
-            "Turns the camera around the player while the cursor is grabbed, `Look.sensitivity` \
-             radians a unit. Right turns right, lowering `Look.yaw`, kept within 0 to 2π; down \
-             looks down, lowering `Look.pitch`, kept within `Look.min_pitch` and \
-             `Look.max_pitch`, {} to {}",
-            PITCH[0], PITCH[1]
-        );
-        actions.describe_control(Control::Motion, look);
-        let click = Control::Source(Source::Button(MouseButton::Left));
-        let fire = format!(
-            "A click in the view grabs the cursor, unless it is over the UI, and fires nothing. \
-             Once it's grabbed, each click fires a ray from the camera's center, knocking \
-             over the `Target` it hits first, up to {RANGE} units: it tumbles {TOPPLE} seconds, \
-             then goes. A hit adds to `Score.hits` and `Score.points`, once for each target"
-        );
-        actions.describe_control(click, fire);
-        let aim = Control::Source(Source::Button(MouseButton::Right));
-        let zoom = "While the cursor is grabbed, holding it aims: the camera eases in over the \
-                    shoulder, the player faces where the camera looks and walks at \
-                    `Player.aim_speed`. Letting go stops it";
-        actions.describe_control(aim, zoom);
-        let trigger = Control::Source(Source::PadButton(PadButton::RightTrigger));
-        actions.describe_control(trigger, "Fires, as a click does. The right stick looks");
-        let trigger = Control::Source(Source::PadButton(PadButton::LeftTrigger));
-        actions.describe_control(trigger, "Aims while held, as the right button does");
-        let escape = Control::Source(Source::Key(Key::Escape));
-        let release = "Lets go of the cursor, so the mouse stops looking, and stops aiming";
-        actions.describe_control(escape, release);
         Self {
             actions,
             commands: Vec::new(),
@@ -308,7 +266,58 @@ impl Layer for Game {
 
     /// What `gg actions` lists, and `gg input` presses by name.
     fn actions(&self) -> Controls {
-        self.actions.controls()
+        let mut controls = self.actions.controls();
+        let walk = "Walks the player on the level: [x, y], right and forward of where the camera \
+                    looks by `Look.yaw` alone; 1 is `Player.speed` units a second. The player turns \
+                    to face its way, or the camera's while aiming";
+        let jump = "Jumps if the player stands, leaving the ground at `Player.jump_speed` units a \
+                    second; a press in the air does nothing. Gravity is 9.81 units a second \
+                    squared, times `CharacterController3D.gravity`";
+        let dodge = "Rolls the player in the way it walks, or faces if it stands, at \
+                     `Player.roll_speed` units a second for `Player.roll_time` seconds, steering \
+                     nothing meanwhile. It needs the ground, and `Player.roll_cooldown` seconds \
+                     since the last roll began";
+        controls.described = [("Steer", walk), ("Jump", jump), ("Dodge", dodge)]
+            .into_iter()
+            .map(|(name, does)| (name.to_owned(), does.to_owned()))
+            .collect();
+        let look = format!(
+            "Turns the camera around the player while the cursor is grabbed, `Look.sensitivity` \
+             radians a unit. Right turns right, lowering `Look.yaw`, kept within 0 to 2π; down \
+             looks down, lowering `Look.pitch`, kept within `Look.min_pitch` and \
+             `Look.max_pitch`, {} to {}",
+            PITCH[0], PITCH[1]
+        );
+        let click = Control::Source(Source::Button(MouseButton::Left));
+        let fire = format!(
+            "A click in the view grabs the cursor, unless it is over the UI, and fires nothing. \
+             Once it's grabbed, each click fires a ray from the camera's center, knocking \
+             over the `Target` it hits first, up to {RANGE} units: it tumbles {TOPPLE} seconds, \
+             then goes. A hit adds to `Score.hits` and `Score.points`, once for each target"
+        );
+        let aim = Control::Source(Source::Button(MouseButton::Right));
+        let zoom = "While the cursor is grabbed, holding it aims: the camera eases in over the \
+                    shoulder, the player faces where the camera looks and walks at \
+                    `Player.aim_speed`. Letting go stops it";
+        let right_trigger = Control::Source(Source::PadButton(PadButton::RightTrigger));
+        let left_trigger = Control::Source(Source::PadButton(PadButton::LeftTrigger));
+        let escape = Control::Source(Source::Key(Key::Escape));
+        let release = "Lets go of the cursor, so the mouse stops looking, and stops aiming";
+        controls.others = vec![
+            (Control::Motion, look),
+            (click, fire),
+            (aim, zoom.to_owned()),
+            (
+                right_trigger,
+                "Fires, as a click does. The right stick looks".to_owned(),
+            ),
+            (
+                left_trigger,
+                "Aims while held, as the right button does".to_owned(),
+            ),
+            (escape, release.to_owned()),
+        ];
+        controls
     }
 
     /// Grabs the cursor while the world has a rig to turn with it, and draws the HUD.

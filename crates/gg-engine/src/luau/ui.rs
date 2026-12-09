@@ -83,8 +83,20 @@ const OF: &str = "gg.ui.of";
 /// `gg.ui.of(player)`: `gg.ui`'s setters, whose sets only `player`'s run applies.
 ///
 /// A VM makes each player's table once and keeps it, so a call after the first allocates nothing.
-/// Fails with `script.bad_argument` for a player that isn't a whole number from 0 to 255.
+/// Fails with `mod.ungranted` when called by a mod, and with `script.bad_argument` for a player
+/// that isn't a whole number from 0 to 255.
 fn of(lua: &Lua, player: Lua_) -> mlua::Result<Table> {
+    shared(|shared| {
+        if let Some(held) = &shared.held {
+            let message = format!(
+                "mod `{}` sets a UI by `gg.ui.of`: a mod neither sets nor reads one, as no grant \
+                 reaches its game's UIs",
+                held.name
+            );
+            return Err(fail(codes::MOD_UNGRANTED, message));
+        }
+        Ok(())
+    })?;
     let player = player_of(&player, "`gg.ui.of`'s player")?;
     let kept = match lua.named_registry_value::<Option<Table>>(OF)? {
         Some(kept) => kept,
@@ -98,22 +110,23 @@ fn of(lua: &Lua, player: Lua_) -> mlua::Result<Table> {
         return Ok(table);
     }
     let table = lua.create_table()?;
-    table.raw_set("set", bound(lua, player, set)?)?;
-    table.raw_set("list", bound(lua, player, list)?)?;
-    table.raw_set("focus", bound(lua, player, focus)?)?;
-    table.raw_set("show", bound(lua, player, show)?)?;
+    table.raw_set("set", bound(lua, player, "ui.set", set)?)?;
+    table.raw_set("list", bound(lua, player, "ui.list", list)?)?;
+    table.raw_set("focus", bound(lua, player, "ui.focus", focus)?)?;
+    table.raw_set("show", bound(lua, player, "ui.show", show)?)?;
     table.set_readonly(true);
     kept.raw_set(player, &table)?;
     Ok(table)
 }
 
-/// Setter `set`, whose sets only `player`'s run applies.
+/// Setter `set`, whose sets only `player`'s run applies, paying for its arguments as `path` does.
 fn bound<A: FromLuaMulti + 'static>(
     lua: &Lua,
     player: u8,
+    path: &str,
     set: fn(&Lua, A) -> mlua::Result<()>,
 ) -> mlua::Result<Function> {
-    super::hooks::function(lua, move |lua, args: A| {
+    let function = super::hooks::function(lua, move |lua, args: A| {
         shared(|shared| {
             shared.ui_player.set(Some(player));
             Ok(())
@@ -124,7 +137,8 @@ fn bound<A: FromLuaMulti + 'static>(
             Ok(())
         })?;
         done
-    })
+    })?;
+    super::hooks::charge_call(lua, path, function)
 }
 
 /// `gg.ui.set(ui, name, value)`: a name of the data that the UI's file declares. Or
@@ -437,7 +451,7 @@ fn named(shared: &Shared, call: &str, what: &str, name: &Lua_) -> mlua::Result<A
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{called, code_of};
+    use super::super::tests::{called, called_within, code_of};
     use super::super::{Held, Host};
     use super::*;
     use crate::World;
@@ -760,6 +774,7 @@ mod tests {
             "gg.ui.list(\"hud\", \"slots\", {})",
             "gg.ui.focus(\"hud\", \"play\")",
             "gg.ui.show(\"hud\", true)",
+            "gg.ui.of(0)",
             "gg.ui.of(0).set(\"hud\", \"gold\", 3)",
             "gg.ui.pressed(\"menu\", \"play\")",
             "gg.ui.pressed_item(\"menu\", \"play\")",
@@ -769,5 +784,41 @@ mod tests {
             assert_eq!(code_of(&ran), Some("mod.ungranted"), "{text}");
         }
         assert!(world.ui_sets().is_empty());
+        let mod_chunk = modded.load(
+            &mut world,
+            "mod.luau",
+            "local _ = gg.ui.of(0)\nreturn gg.declare(\"ModUi\", {})".to_owned(),
+        );
+        assert!(
+            mod_chunk.is_err_and(|error| error.to_string().contains("mod `skin` sets a UI")),
+            "mod chunk refused at gg.ui.of"
+        );
+        let mut game = Host::new(None).expect("Luau starts");
+        game.load(
+            &mut world,
+            "game.luau",
+            "local mine = gg.ui.of(1)\n\
+             local GameUi = gg.declare(\"GameUi\", {})\n\
+             function GameUi.tick(entity, dt) mine.set(\"hud\", \"gold\", 5) end\n\
+             return GameUi"
+                .to_owned(),
+        )
+        .expect("a game's chunk may bind gg.ui.of");
+
+        // Large table walks in `gg.ui.set`, `gg.ui.list`, and `gg.ui.of`'s setters pay interrupts
+        // proportional to their entries and fail past a 1,000,000-interrupt budget.
+        for call in [
+            "local t = table.create(16000, \"x\")\ngg.ui.set(\"hud\", t)",
+            "local t = table.create(16000, \"x\")\ngg.ui.of(0).set(\"hud\", t)",
+            "local t = table.create(4000, { key = 1, a = 1, b = 2, c = 3 })\n\
+             gg.ui.list(\"hud\", \"slots\", t)",
+            "local t = table.create(4000, { key = 1, a = 1, b = 2, c = 3 })\n\
+             gg.ui.of(0).list(\"hud\", \"slots\", t)",
+        ] {
+            let mut host = Host::new(None).expect("Luau starts");
+            let over = called_within::<()>(&mut host, &mut world, call, (), 1_000_000);
+            let err = over.expect_err("table walk exceeds budget").to_string();
+            assert!(err.contains("ran past its budget"), "{call}: {err}");
+        }
     }
 }

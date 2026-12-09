@@ -69,7 +69,10 @@ impl Need {
         }
         // The least tick past `since` whose fall takes the level below `low`.
         let over = u64::from(self.level) + 1 - u64::from(self.low);
-        Some(self.since + over.div_ceil(u64::from(self.decay)))
+        Some(
+            self.since
+                .saturating_add(over.div_ceil(u64::from(self.decay))),
+        )
     }
 
     /// Fills it by `fill` at tick `now`.

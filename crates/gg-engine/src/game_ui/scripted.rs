@@ -385,7 +385,7 @@ impl Context {
                     let known = |(of, node): &(Arc<str>, Option<Arc<str>>)| {
                         **of == *ui && node.as_deref() == Some(what)
                     };
-                    if !uis.warned.iter().any(known) {
+                    if !uis.warned.iter().any(known) && uis.warned.len() < MOST_WARNED {
                         warn!(code = error.code().as_str(), ui, node = what, "{error:#}");
                         uis.warned.push((ui.into(), Some(what.into())));
                     }
@@ -404,7 +404,7 @@ impl Context {
             return;
         }
         let key = (Arc::clone(ui), named.then(|| Arc::clone(node)));
-        if uis.warned.contains(&key) {
+        if uis.warned.contains(&key) || uis.warned.len() >= MOST_WARNED {
             return;
         }
         let (ui, node) = (&**ui, &**node);
@@ -433,7 +433,9 @@ impl Context {
     /// name already.
     fn warn_no_ui(&mut self, ui: &str, what: &str) {
         let uis = &mut *self.ui_parts().uis;
-        if (uis.warned.iter()).any(|(known, node)| **known == *ui && node.is_none()) {
+        if (uis.warned.iter()).any(|(known, node)| **known == *ui && node.is_none())
+            || uis.warned.len() >= MOST_WARNED
+        {
             return;
         }
         let names = uis.names();
@@ -447,6 +449,9 @@ impl Context {
         uis.warned.push((ui.into(), None));
     }
 }
+
+/// The most missing UI and node names [`Uis::warned`](super::uis::Uis) remembers.
+const MOST_WARNED: usize = 256;
 
 #[cfg(test)]
 mod tests {
@@ -668,5 +673,22 @@ mod tests {
         assert!(ui_codes(&logged).is_empty(), "no UIs, no check");
         let sets = bare.ui_sets().expect("queued");
         assert!(sets.nodes_read.is_empty(), "taken");
+    }
+
+    /// Missing dynamic UI and node names cap `Uis.warned` at [`MOST_WARNED`].
+    #[test]
+    fn missing_dynamic_names_stay_capped() {
+        let _logged = crate::testing::logged();
+        let (mut cx, _, _scratch) = hud("ui-warned-cap");
+        for i in 0..MOST_WARNED + 64 {
+            let node = format!("missing_{i}");
+            queue(&mut cx, None, |sets| sets.focus(&node));
+            let mut missing_ui = cx.world_mut().set_ui_for(None, &format!("ui_{i}"));
+            missing_ui.show(true);
+            missing_ui.queue();
+            cx.world_mut().read_ui(arc("hud"), arc(&node));
+            cx.set_queued_ui();
+        }
+        assert_eq!(cx.ui_parts().uis.warned.len(), MOST_WARNED);
     }
 }

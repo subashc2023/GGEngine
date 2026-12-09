@@ -353,8 +353,10 @@ pub(super) struct Hooked {
     /// The calls into scripts made, ticks and chunks. It tells a step that its starting call has
     /// ended.
     calls: Cell<u64>,
+    /// Active coroutine resumes nested inside the current call.
+    resumes: Cell<u32>,
     stepping: Cell<Option<Stepping>>,
-    /// Whether the VM's main thread enters calls stepping, as last set.
+    /// Whether the VM's threads enter calls stepping, as last set.
     steps: Cell<bool>,
 }
 
@@ -365,11 +367,12 @@ struct Chunked {
     lines: Vec<u32>,
 }
 
-/// A step under way: its kind, and the call, stack depth and line it started at.
+/// A step under way: its kind, and the call, coroutine depth, stack depth and line it started at.
 #[derive(Clone, Copy)]
 struct Stepping {
     how: DebugAction,
     call: u64,
+    resumes: u32,
     depth: c_int,
     line: c_int,
 }
@@ -383,6 +386,7 @@ impl Hooked {
             placed: Cell::new(0),
             breaks: Cell::new(false),
             calls: Cell::new(0),
+            resumes: Cell::new(0),
             stepping: Cell::new(None),
             steps: Cell::new(false),
         }
@@ -467,23 +471,41 @@ impl Hooked {
             .set(chunks.iter().any(|chunked| !chunked.lines.is_empty()));
     }
 
+    fn armed(&self) -> bool {
+        self.breaks.get() || self.stepping.get().is_some()
+    }
+
+    /// Counts a coroutine resume entering (`true`) or leaving (`false`), returning whether the
+    /// debugger is armed.
+    pub(super) fn resumed(&self, entering: bool) -> bool {
+        let now = if entering {
+            self.resumes.get().saturating_add(1)
+        } else {
+            self.resumes.get().saturating_sub(1)
+        };
+        self.resumes.set(now);
+        self.armed()
+    }
+
     /// Counts a call into a script.
     ///
     /// If a pause is asked, and none is under way, the call stops at its first line. While the
-    /// debugger is armed, the VM's main thread enters the call stepping; see [`Hooked`].
+    /// debugger is armed, the VM enters the call stepping; see [`Hooked`].
     pub(super) fn call(&self) {
         self.calls.set(self.calls.get() + 1);
+        self.resumes.set(0);
         let pausing = self.pausing();
         let paused = (self.stepping.get()).is_some_and(|step| step.how == DebugAction::Pause);
         if pausing && !paused {
             self.stepping.set(Some(Stepping {
                 how: DebugAction::Pause,
                 call: self.calls.get(),
+                resumes: 0,
                 depth: 0,
                 line: 0,
             }));
         }
-        let armed = self.breaks.get() || self.stepping.get().is_some();
+        let armed = self.armed();
         if self.steps.replace(armed) != armed {
             hooks::singlestep(&self.lua, armed);
         }
@@ -507,13 +529,12 @@ impl Hooked {
     /// Any of them stops at the next line a script runs once its starting call has ended.
     pub(super) fn stepped(&self, line: c_int, depth: c_int) -> Option<StopReason> {
         let step = self.stepping.get()?;
+        let (at, from) = ((self.resumes.get(), depth), (step.resumes, step.depth));
         let ends = self.calls.get() != step.call
             || match step.how {
-                DebugAction::StepInto => depth != step.depth || line != step.line,
-                DebugAction::StepOver => {
-                    depth < step.depth || (depth == step.depth && line != step.line)
-                }
-                DebugAction::StepOut => depth < step.depth,
+                DebugAction::StepInto => at != from || line != step.line,
+                DebugAction::StepOver => at < from || (at == from && line != step.line),
+                DebugAction::StepOut => at < from,
                 DebugAction::Pause | DebugAction::Continue => true,
             };
         let why = match step.how {
@@ -524,11 +545,12 @@ impl Hooked {
     }
 
     /// Stops the script at `frames`, stack `depth`, for `why`, until a client says what to do next
-    /// ([`Debugger::stop`]). Then starts the step the client asked for, if any.
-    pub(super) fn stop(&self, why: StopReason, depth: c_int, frames: Vec<StackFrame>) {
+    /// ([`Debugger::stop`]). Then starts the step the client asked for, if any, and returns whether
+    /// the debugger stays armed.
+    pub(super) fn stop(&self, why: StopReason, depth: c_int, frames: Vec<StackFrame>) -> bool {
         self.stepping.set(None);
         let Some(debugger) = self.debugger.get() else {
-            return;
+            return self.armed();
         };
         let line = (frames.first()).map_or(0, |frame| c_int::try_from(frame.line).unwrap_or(0));
         let how = debugger.stop(why, frames, || self.place());
@@ -536,10 +558,14 @@ impl Hooked {
             self.stepping.set(Some(Stepping {
                 how,
                 call: self.calls.get(),
+                resumes: self.resumes.get(),
                 depth,
                 line,
             }));
         }
+        let armed = self.armed();
+        self.steps.set(armed);
+        armed
     }
 }
 

@@ -419,9 +419,10 @@ impl Game {
         let (send, lines) = mpsc::channel();
         let mut toolbar = Toolbar::default();
         toolbar.adopt_world_camera();
-        let view = ViewTools::new(inspector, toolbar);
+        let mut view = ViewTools::new(inspector, toolbar);
         let wants = wants(&view);
         let folders = dir.as_deref().map(folders);
+        view.paint.sheets.root = folders.as_ref().map(|folders| folders.root.clone());
         let assets = (folders.as_ref()).map(|folders| Assets::new(folders.root.clone()));
         let scenes = (folders.as_ref()).map(|folders| {
             let (root, scenes) = (folders.root.clone(), folders.scenes.clone());
@@ -811,8 +812,11 @@ impl Layer for Game {
                 overlay::outline_view(ui.egui(), &view);
             }
         }
-        // The palette loads the picked map's sheet from the project's files.
-        self.view.paint.sheets.root.clone_from(&self.dir);
+        // The palette loads the picked map's sheet from the project's asset root.
+        let root = self.folders.as_ref().map(|folders| &folders.root);
+        if self.view.paint.sheets.root.as_ref() != root {
+            self.view.paint.sheets.root = root.cloned();
+        }
         self.view
             .overlay(ui, self.screen(cx.view()), picked.as_ref());
         self.show_zoom(ui, cx.view(), cx.scale() as f32);

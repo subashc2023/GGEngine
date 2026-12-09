@@ -18,7 +18,9 @@ use std::process::{Command, ExitCode, ExitStatus, Stdio};
 use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use object::write::{MachOBuildVersion, StandardSection, Symbol as Written, SymbolSection};
+use object::write::{
+    MachOBuildVersion, Mangling, StandardSection, Symbol as Written, SymbolSection,
+};
 use object::{
     Architecture, BinaryFormat, Endianness, Object, ObjectSymbol, SymbolFlags, SymbolKind,
     SymbolScope, macho,
@@ -38,11 +40,13 @@ const MAIN: &str = "_main";
 /// An executable's symbol table, by name, in the form a patch's stub and jump table need.
 ///
 /// It is dx's `HotpatchModuleCache`.
+#[derive(Clone)]
 pub(crate) struct Symbols {
     architecture: Architecture,
     table: HashMap<String, Symbol>,
 }
 
+#[derive(Clone)]
 struct Symbol {
     address: u64,
     kind: SymbolKind,
@@ -258,10 +262,7 @@ pub(crate) fn hotpatch(build: &Build, aslr_reference: u64) -> Result<Value, Fail
         .map_err(|error| format!("can't write {}: {error}", stub_file.display()))?;
     objects.push(stub_file);
     // Libraries the game ships beside itself, taken from the bundle, not the target directory.
-    let frameworks = bundle.join("Contents").join("Frameworks");
-    let dylibs = (strings(&client["link_args"]).into_iter())
-        .filter(|arg| arg.ends_with(".dylib") || arg.ends_with(".so"))
-        .filter_map(|arg| Some(frameworks.join(Path::new(&arg).file_name()?)));
+    let dylibs = bundled_dylibs(&strings(&client["link_args"]), bundle);
 
     let name = build.exe.file_name().unwrap_or_default().to_string_lossy();
     let ms = started
@@ -405,6 +406,8 @@ fn stub(symbols: &Symbols, undefined: &[String], aslr_reference: u64) -> Result<
         ));
     }
     let mut obj = object::write::Object::new(BinaryFormat::MachO, architecture, Endianness::Little);
+    // Symbol names read from Mach-O objects already carry `_` where they have one.
+    obj.set_mangling(Mangling::None);
     let mut version = MachOBuildVersion::default();
     version.platform = macho::PLATFORM_MACOS;
     // 11.0.0, as `xxxx.yy.zz` in nibbles.
@@ -425,8 +428,11 @@ fn stub(symbols: &Symbols, undefined: &[String], aslr_reference: u64) -> Result<
         let Some(symbol) = symbols.table.get(name).filter(|symbol| !symbol.undefined) else {
             continue;
         };
-        // The writer prefixes the `_` that the objects' names carry.
-        let unprefixed = name.get(1..).unwrap_or_default().as_bytes().to_vec();
+        let raw = name
+            .strip_prefix('\x01')
+            .unwrap_or(name)
+            .as_bytes()
+            .to_vec();
         let address = symbol.address + slide;
         match symbol.kind {
             SymbolKind::Text => {
@@ -444,7 +450,7 @@ fn stub(symbols: &Symbols, undefined: &[String], aslr_reference: u64) -> Result<
                 };
                 let at = obj.append_section_data(text, &jump, 8);
                 obj.add_symbol(Written {
-                    name: unprefixed,
+                    name: raw,
                     value: at,
                     size: jump.len() as u64,
                     kind: SymbolKind::Text,
@@ -465,7 +471,7 @@ fn stub(symbols: &Symbols, undefined: &[String], aslr_reference: u64) -> Result<
                 }
                 let at = obj.append_section_data(tls, &init, size.min(8).next_power_of_two());
                 obj.add_symbol(Written {
-                    name: unprefixed,
+                    name: raw,
                     value: at,
                     size,
                     kind: SymbolKind::Tls,
@@ -477,7 +483,7 @@ fn stub(symbols: &Symbols, undefined: &[String], aslr_reference: u64) -> Result<
             }
             kind => {
                 obj.add_symbol(Written {
-                    name: unprefixed,
+                    name: raw,
                     value: address,
                     size: 0,
                     // Mach-O's statics read as unknown.
@@ -500,6 +506,69 @@ fn stub(symbols: &Symbols, undefined: &[String], aslr_reference: u64) -> Result<
         .map_err(|error| format!("can't write the patch's stub: {error}"))
 }
 
+/// Shared libraries in `link_args` from Cargo's `-L` search paths, resolved in `bundle`'s
+/// `Contents/Frameworks` where bundled.
+fn bundled_dylibs(link_args: &[String], bundle: &Path) -> Vec<PathBuf> {
+    fn strip_kind(dir: &str) -> &str {
+        for kind in ["native=", "dependency=", "crate=", "framework=", "all="] {
+            if let Some(rest) = dir.strip_prefix(kind) {
+                return rest;
+            }
+        }
+        dir
+    }
+    let mut search_paths = HashSet::new();
+    let mut iter = link_args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "-L" {
+            if let Some(dir) = iter.next() {
+                search_paths.insert(Path::new(strip_kind(dir)));
+            }
+        } else if let Some(dir) = arg.strip_prefix("-L")
+            && !dir.is_empty()
+        {
+            search_paths.insert(Path::new(strip_kind(dir)));
+        }
+    }
+    let frameworks = bundle.join("Contents").join("Frameworks");
+    let valued = [
+        "-o",
+        "-framework",
+        "-weak_framework",
+        "-arch",
+        "-L",
+        "-target",
+        "-isysroot",
+        "-filelist",
+        "-rpath",
+    ];
+    let mut dylibs = Vec::new();
+    let mut iter = link_args.iter();
+    while let Some(arg) = iter.next() {
+        if valued.contains(&arg.as_str()) {
+            let _ = iter.next();
+            continue;
+        }
+        if arg.starts_with('-') || !(arg.ends_with(".dylib") || arg.ends_with(".so")) {
+            continue;
+        }
+        let path = Path::new(arg);
+        if !path.parent().is_some_and(|dir| search_paths.contains(dir)) {
+            continue;
+        }
+        let Some(name) = path.file_name() else {
+            continue;
+        };
+        let bundled = frameworks.join(name);
+        if !bundle.is_dir() || bundled.is_file() {
+            dylibs.push(bundled);
+        } else if path.is_file() {
+            dylibs.push(path.to_path_buf());
+        }
+    }
+    dylibs
+}
+
 /// The arguments of the patch's link that come from rustc's link of the executable, `linked`.
 ///
 /// This is dx's `thin_link_args` for the Darwin flavor. The patch is a dylib. Frameworks,
@@ -507,14 +576,20 @@ fn stub(symbols: &Symbols, undefined: &[String], aslr_reference: u64) -> Result<
 /// defines them.
 fn thin_link_args(linked: &[String]) -> Vec<String> {
     let mut args = vec!["-Wl,-dylib".to_owned()];
-    for (at, arg) in linked.iter().enumerate() {
-        let valued = ["-framework", "-arch", "-L", "-target", "-isysroot"];
-        if valued.contains(&arg.as_str())
-            && let Some(value) = linked.get(at + 1)
-        {
-            args.extend([arg.clone(), value.clone()]);
+    let valued = ["-framework", "-arch", "-L", "-target", "-isysroot"];
+    let mut iter = linked.iter();
+    while let Some(arg) = iter.next() {
+        if valued.contains(&arg.as_str()) {
+            if let Some(value) = iter.next() {
+                args.extend([arg.clone(), value.clone()]);
+            }
+            continue;
         }
-        if arg.starts_with("-l") || arg.starts_with("-m") || arg.starts_with("-nodefaultlibs") {
+        if arg.starts_with("-l")
+            || arg.starts_with("-L")
+            || arg.starts_with("-m")
+            || arg.starts_with("-nodefaultlibs")
+        {
             args.push(arg.clone());
         }
     }
@@ -611,18 +686,37 @@ fn linked(file: &Path, args: Vec<String>) -> io::Result<()> {
     fs::write(file, args.join("\n"))?;
     let out = output(&args)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no `-o` among them"))?;
-    // Mach-O for the host, because rustc expects that of a link on macOS.
-    let architecture = if cfg!(target_arch = "x86_64") {
-        Architecture::X86_64
-    } else {
-        Architecture::Aarch64
-    };
+    let architecture = target_architecture(&args);
     let empty = object::write::Object::new(BinaryFormat::MachO, architecture, Endianness::Little);
     let bytes = empty.write().map_err(io::Error::other)?;
     if let Some(dir) = out.parent() {
         fs::create_dir_all(dir)?;
     }
     fs::write(out, bytes)
+}
+
+/// The Mach-O architecture of the link's input objects in `args`, or the host's without one.
+fn target_architecture(args: &[String]) -> Architecture {
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "-o" {
+            let _ = iter.next();
+            continue;
+        }
+        if !arg.starts_with('-')
+            && arg.ends_with(".o")
+            && let Ok(bytes) = fs::read(arg)
+            && let Ok(parsed) = object::File::parse(&*bytes)
+            && parsed.architecture() != Architecture::Unknown
+        {
+            return parsed.architecture();
+        }
+    }
+    if cfg!(target_arch = "x86_64") {
+        Architecture::X86_64
+    } else {
+        Architecture::Aarch64
+    }
 }
 
 /// The path after `-o` in `args`.
@@ -805,6 +899,48 @@ mod tests {
         assert_eq!(jump, want);
         // A process can't load below the build's addresses.
         assert!(stub(&symbols, &undefined, 0x1000).is_err());
+        let mut x86 = symbols.clone();
+        x86.architecture = Architecture::X86_64;
+        x86.table.insert(
+            "raw_entry".to_owned(),
+            Symbol {
+                address: 0x1_0000_3000,
+                kind: SymbolKind::Text,
+                undefined: false,
+                weak: false,
+                size: 0,
+                n_desc: Some(0),
+            },
+        );
+        x86.table.insert(
+            "\x01exact_data".to_owned(),
+            Symbol {
+                address: 0x1_0000_7000,
+                kind: SymbolKind::Data,
+                undefined: false,
+                weak: false,
+                size: 0,
+                n_desc: Some(0),
+            },
+        );
+        let x86_undef = ["_grow", "raw_entry", "\x01exact_data"].map(str::to_owned);
+        let x86_built = stub(&x86, &x86_undef, 0x1_0000_1000 + slide).expect("an x86_64 stub");
+        let x86_file = object::File::parse(&*x86_built).expect("an x86_64 object");
+        assert_eq!(x86_file.architecture(), Architecture::X86_64);
+        let mut x86_names: Vec<String> = (x86_file.symbols())
+            .filter(|s| !s.is_undefined() && s.kind() != SymbolKind::Section)
+            .map(|s| s.name().expect("a name").to_owned())
+            .collect();
+        x86_names.sort();
+        assert_eq!(x86_names, ["_grow", "exact_data", "raw_entry"]);
+        let x86_text = x86_file.section_by_name("__text").expect("code");
+        let x86_code = x86_text.data().expect("bytes");
+        let x86_want = [
+            &[0xFF, 0x25, 0, 0, 0, 0][..],
+            &(0x1_0000_2000u64 + slide).to_le_bytes(),
+        ]
+        .concat();
+        assert_eq!(&x86_code[..14], x86_want);
         let mut no_main = symbols;
         no_main.table.remove("_main");
         assert!(stub(&no_main, &undefined, 0x1_0000_1000).is_err());
@@ -869,6 +1005,7 @@ mod tests {
             "-mmacosx-version-min=11.0.0",
             "-L",
             "/t/build/zstd-sys/out",
+            "-L/t/deps",
             "-o",
             "/t/deps/gg_hive-b835",
             "-nodefaultlibs",
@@ -887,6 +1024,7 @@ mod tests {
             "-mmacosx-version-min=11.0.0",
             "-L",
             "/t/build/zstd-sys/out",
+            "-L/t/deps",
             "-nodefaultlibs",
             "-target",
             "arm64-apple-macosx",
@@ -896,6 +1034,34 @@ mod tests {
         assert_eq!(thin_link_args(&linked), want);
         // A flag missing its value is dropped.
         assert_eq!(thin_link_args(&["-framework".to_owned()]), ["-Wl,-dylib"]);
+    }
+
+    #[test]
+    fn bundled_dylibs_takes_only_shared_libraries_in_cargo_search_paths() {
+        let args = [
+            "cc",
+            "-L",
+            "/t/deps",
+            "-L/t/build/foo-sys/out",
+            "/t/deps/libstd-1234.dylib",
+            "/t/build/foo-sys/out/libfoo.so",
+            "-Wl,-install_name,@rpath/libfake.dylib",
+            "-Wl,-dylib_file,a:b.dylib",
+            "/usr/lib/libSystem.B.dylib",
+            "libbare.dylib",
+            "-o",
+            "/t/deps/libout.dylib",
+        ]
+        .map(str::to_owned);
+        let bundle = Path::new("/no/such/Game.app");
+        let found = bundled_dylibs(&args, bundle);
+        assert_eq!(
+            found,
+            [
+                PathBuf::from("/no/such/Game.app/Contents/Frameworks/libstd-1234.dylib"),
+                PathBuf::from("/no/such/Game.app/Contents/Frameworks/libfoo.so"),
+            ]
+        );
     }
 
     #[test]
@@ -1036,6 +1202,25 @@ mod tests {
             )
         });
         let unlinked = linked(&file, vec!["gg".to_owned()]);
+        for arch in [Architecture::X86_64, Architecture::Aarch64] {
+            let input = dir.join("obj.rcgu.o");
+            let empty = Writer::new(BinaryFormat::MachO, arch, Endianness::Little);
+            fs::write(&input, empty.write().expect("written")).expect("written");
+            let cross = dir.join("cross.out");
+            linked(
+                &file,
+                vec![
+                    "gg".to_owned(),
+                    input.display().to_string(),
+                    "-o".to_owned(),
+                    cross.display().to_string(),
+                ],
+            )
+            .expect("linked");
+            let bytes = fs::read(&cross).expect("written");
+            let parsed = object::File::parse(&*bytes).expect("parsed");
+            assert_eq!(parsed.architecture(), arch);
+        }
         let _ = fs::remove_dir_all(&dir);
         let want = [
             "gg",

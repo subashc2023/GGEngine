@@ -789,7 +789,7 @@ impl Server {
             served[5] += state.tables[1];
             client.texts.insert(tick, Arc::clone(&state.whole));
             // Those before the latest it has are never a base again.
-            if let Some(have) = client.have {
+            if let Some(have) = client.have.filter(|have| client.texts.contains_key(have)) {
                 client.texts = client.texts.split_off(&have);
             }
             while client.texts.len() > KEPT {
@@ -1008,7 +1008,7 @@ impl Remote {
         let (have, first) = lines.next()?.strip_prefix("i ")?.split_once(' ')?;
         let have = match have {
             "-" => None,
-            have => Some(tick_of(have)?),
+            have => Some(tick_of(have)?).filter(|tick| self.texts.contains_key(tick)),
         };
         self.have = self.have.max(have);
         let first = tick_of(first).filter(|&first| first < next + AHEAD)?;
@@ -2278,6 +2278,64 @@ mod tests {
         assert_eq!(client.read("heard 0123456789abcdef", ours, 10), Ok(()));
         let why = "the other end's `heard` isn't one: heard 12".to_owned();
         assert_eq!(client.read("heard 12", ours, 10), Err(Some(why)));
+    }
+
+    /// A packet claiming a `have` tick the server doesn't keep for the client is ignored, leaving
+    /// its saved base snapshots and later delta compression intact.
+    #[test]
+    fn a_forged_have_tick_leaves_delta_compression_intact() {
+        let _real_time = crate::testing::real_time();
+        let mut server = Node::new(
+            &Net::Serve(crate::args::Listen::at("127.0.0.1:0")),
+            Context::seeded(1),
+        );
+        let address = match server.stack.session_mut() {
+            Some(Session::Server(server)) => server.listening.expect("listening").to_string(),
+            _ => panic!("a server"),
+        };
+        let endpoint = crate::args::Endpoint::Address(address);
+        let mut clients = [Node::new(&Net::Connect(endpoint), Context::seeded(2))];
+
+        // Run until the client has acknowledged at least one state and delta compression keeps
+        // unchanged tables (`served[5] > 0`).
+        until(&mut server, &mut clients, |server, clients| {
+            clients[0].joined()
+                && matches!(
+                    server.stack.session_mut(),
+                    Some(Session::Server(s))
+                        if s.clients[0].have.is_some() && s.served[5] > 0
+                )
+        });
+
+        let (before_have, before_kept) = match server.stack.session_mut() {
+            Some(Session::Server(serving)) => {
+                let remote = &mut serving.clients[0];
+                let before_have = remote.have.expect("acknowledged a state");
+                assert!(remote.texts.contains_key(&before_have));
+                let forged = format!("i {} {}\n", (1u64 << 47) - 1, remote.next);
+                assert_eq!(
+                    remote.read_packet(forged.as_bytes(), serving.served[1] * STATES + remote.next),
+                    Some(())
+                );
+                assert_eq!(remote.have, Some(before_have), "forged have ignored");
+                assert!(
+                    remote.texts.contains_key(&before_have),
+                    "saved base snapshot retained"
+                );
+                (before_have, serving.served[5])
+            }
+            _ => panic!("a server"),
+        };
+
+        // Subsequent states and valid `have` packets advance `have` and continue delta compression.
+        until(&mut server, &mut clients, |server, _| {
+            matches!(
+                server.stack.session_mut(),
+                Some(Session::Server(s))
+                    if s.clients[0].have.is_some_and(|have| have > before_have)
+                        && s.served[5] > before_kept
+            )
+        });
     }
 
     /// A client's command naming another client's player is refused.

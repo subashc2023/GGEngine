@@ -180,6 +180,13 @@ const NO_ENTRY: u32 = u32::MAX;
 /// A cell of the board's index: a grid, a priority and a chunk.
 type Cell = (Entity, i32, ChunkKey);
 
+/// A non-empty cell's first entry in `Board::entries`, and its chunk's place in `Level::chunks`.
+#[derive(Clone, Copy)]
+struct CellHead {
+    first: u32,
+    place: u32,
+}
+
 /// A job as the board's index holds it, by its entity's slot.
 #[derive(Clone, Copy)]
 struct Indexed {
@@ -212,6 +219,8 @@ struct Level {
     priority: i32,
     /// How many jobs it holds.
     jobs: u32,
+    /// Its non-empty chunks, each once.
+    chunks: Vec<ChunkKey>,
     /// The kinds among its jobs, a bit each, and its jobs' least and most chunk keys each way.
     /// Each holds what its jobs have, and may hold more: they only grow.
     kinds: u64,
@@ -236,8 +245,8 @@ pub(crate) struct Board {
     /// Each slot's job as indexed, and the slots that hold one.
     indexed: Vec<Indexed>,
     held: Vec<u32>,
-    /// Each cell's first entry, while it has one. Looked up, never iterated.
-    cells: HashMap<Cell, u32>,
+    /// Each cell's first entry and chunk place, while it has one. Looked up, never iterated.
+    cells: HashMap<Cell, CellHead>,
     /// The cells' entries in no order, as [`best`](Self::best) picks the same in any. Those of
     /// `free` hold none.
     entries: Vec<Entry>,
@@ -359,7 +368,7 @@ impl Board {
     fn put_in(&mut self, cell: Option<Cell>, mut entry: Entry) -> u32 {
         let Some(cell) = cell else { return NO_ENTRY };
         self.moved += 1;
-        let first = self.cells.get(&cell).copied().unwrap_or(NO_ENTRY);
+        let first = self.cells.get(&cell).map_or(NO_ENTRY, |head| head.first);
         entry.links = [NO_ENTRY, first];
         let at = match self.free.pop() {
             Some(at) => {
@@ -374,10 +383,11 @@ impl Board {
         if first != NO_ENTRY {
             self.entries[first as usize].links[0] = at;
         }
-        self.cells.insert(cell, at);
         let (grid, priority, chunk) = cell;
-        let order = |level: &Level| (level.grid, -level.priority);
-        let found = self.levels.binary_search_by_key(&(grid, -priority), order);
+        let order = |level: &Level| (level.grid, std::cmp::Reverse(level.priority));
+        let found = self
+            .levels
+            .binary_search_by_key(&(grid, std::cmp::Reverse(priority)), order);
         let level = match found {
             Ok(at) => &mut self.levels[at],
             Err(at) => {
@@ -385,6 +395,7 @@ impl Board {
                     grid,
                     priority,
                     jobs: 0,
+                    chunks: Vec::new(),
                     kinds: 0,
                     least: chunk,
                     most: chunk,
@@ -393,6 +404,13 @@ impl Board {
                 &mut self.levels[at]
             }
         };
+        if let Some(head) = self.cells.get_mut(&cell) {
+            head.first = at;
+        } else {
+            let place = u32::try_from(level.chunks.len()).expect("fewer than 2^32 chunks");
+            level.chunks.push(chunk);
+            self.cells.insert(cell, CellHead { first: at, place });
+        }
         level.jobs += 1;
         level.kinds |= 1u64.checked_shl(entry.kind).unwrap_or(0);
         level.least = [level.least[0].min(chunk[0]), level.least[1].min(chunk[1])];
@@ -406,6 +424,12 @@ impl Board {
         let Indexed { cell, entry, .. } = self.indexed[slot];
         let Some(cell) = cell else { return };
         self.moved += 1;
+        let (grid, priority, _) = cell;
+        let order = |level: &Level| (level.grid, std::cmp::Reverse(level.priority));
+        let level_at = self
+            .levels
+            .binary_search_by_key(&(grid, std::cmp::Reverse(priority)), order)
+            .expect("an indexed job's level");
         let [before, after] = self.entries[entry as usize].links;
         if after != NO_ENTRY {
             self.entries[after as usize].links[0] = before;
@@ -413,15 +437,23 @@ impl Board {
         if before != NO_ENTRY {
             self.entries[before as usize].links[1] = after;
         } else if after != NO_ENTRY {
-            self.cells.insert(cell, after);
+            self.cells
+                .get_mut(&cell)
+                .expect("an indexed job's cell")
+                .first = after;
         } else {
-            self.cells.remove(&cell);
+            let head = self.cells.remove(&cell).expect("an indexed job's cell");
+            let chunks = &mut self.levels[level_at].chunks;
+            chunks.swap_remove(head.place as usize);
+            if let Some(&moved) = chunks.get(head.place as usize) {
+                self.cells
+                    .get_mut(&(grid, priority, moved))
+                    .expect("a level's chunk")
+                    .place = head.place;
+            }
         }
         self.free.push(entry);
-        let (grid, priority, _) = cell;
-        let order = |level: &Level| (level.grid, -level.priority);
-        let found = self.levels.binary_search_by_key(&(grid, -priority), order);
-        self.levels[found.expect("an indexed job's level")].jobs -= 1;
+        self.levels[level_at].jobs -= 1;
     }
 
     /// The best job for a worker on `tile` of `grid`'s grid among kinds `kinds`, a bit each,
@@ -429,7 +461,7 @@ impl Board {
     /// `open` says no one holds.
     ///
     /// Each priority's jobs are searched by rings of chunks round the worker's, out until no
-    /// farther chunk could hold a nearer job.
+    /// farther chunk could hold a nearer job, or over the level's chunks once rings cost more.
     pub(crate) fn best(
         &self,
         grid: Entity,
@@ -441,23 +473,67 @@ impl Board {
         let (home, _) = chunk_of(tile)?;
         let [hx, hy] = home.map(i64::from);
         let side = i64::from(SIDE);
+        let least_cost = |ring: i64| -> u32 {
+            let near = (ring - 1).max(0).saturating_mul(side) + i64::from(ring > 0);
+            (near as u64)
+                .saturating_mul(10)
+                .min(u64::from(u32::MAX / 2)) as u32
+        };
         for level in self.levels.iter().filter(|level| level.grid == grid) {
             if level.jobs == 0 || level.kinds & kinds == 0 {
                 continue;
             }
             let [lx, ly] = level.least.map(i64::from);
             let [mx, my] = level.most.map(i64::from);
-            let far = [hx - lx, mx - hx, hy - ly, my - hy]
+            let near_ring = [lx - hx, hx - mx, ly - hy, hy - my, 0]
+                .into_iter()
+                .max()
+                .unwrap_or(0);
+            let far = [hx - lx, mx - hx, hy - ly, my - hy, 0]
                 .into_iter()
                 .max()
                 .unwrap_or(0);
             let mut best: Option<(u32, EntityId, Entity)> = None;
-            for ring in 0..=far.max(0) {
-                let near = (ring - 1).max(0) * side + i64::from(ring > 0);
-                let least_cost = (near as u64 * 10).min(u64::from(u32::MAX)) as u32;
-                if best.is_some_and(|(cost, ..)| cost < least_cost) {
+            let look = |chunk: ChunkKey, best: &mut Option<(u32, EntityId, Entity)>| {
+                let key = (level.grid, level.priority, chunk);
+                let mut at = self.cells.get(&key).map_or(NO_ENTRY, |head| head.first);
+                while at != NO_ENTRY {
+                    let entry = &self.entries[at as usize];
+                    at = entry.links[1];
+                    if kinds & 1u64.checked_shl(entry.kind).unwrap_or(0) == 0
+                        || Some(entry.entity) == skip
+                    {
+                        continue;
+                    }
+                    // The least cost, then ID, of the open jobs, whatever the order.
+                    let cost = octile(tile, entry.at);
+                    if best.is_some_and(|(b, id, _)| (b, id) <= (cost, entry.id)) {
+                        continue;
+                    }
+                    if open(entry.entity) {
+                        *best = Some((cost, entry.id, entry.entity));
+                    }
+                }
+            };
+            let limit = level.chunks.len();
+            let mut steps = 0usize;
+            for ring in near_ring..=far {
+                if best.is_some_and(|(cost, ..)| cost < least_cost(ring)) {
                     break;
                 }
+                if steps >= limit {
+                    for &chunk in &level.chunks {
+                        let [cx, cy] = chunk.map(i64::from);
+                        let chunk_ring = (cx - hx).abs().max((cy - hy).abs());
+                        if chunk_ring >= ring
+                            && !best.is_some_and(|(cost, ..)| cost < least_cost(chunk_ring))
+                        {
+                            look(chunk, &mut best);
+                        }
+                    }
+                    break;
+                }
+                steps += 1;
                 for y in (hy - ring).max(ly)..=(hy + ring).min(my) {
                     let edge = (y - hy).abs() == ring;
                     let xs = match edge {
@@ -466,26 +542,9 @@ impl Board {
                     };
                     let mut x = xs.0;
                     while x <= xs.1 {
+                        steps += 1;
                         if x >= lx && x <= mx {
-                            let key = (level.grid, level.priority, [x as i32, y as i32]);
-                            let mut at = self.cells.get(&key).copied().unwrap_or(NO_ENTRY);
-                            while at != NO_ENTRY {
-                                let entry = &self.entries[at as usize];
-                                at = entry.links[1];
-                                if kinds & 1u64.checked_shl(entry.kind).unwrap_or(0) == 0
-                                    || Some(entry.entity) == skip
-                                {
-                                    continue;
-                                }
-                                // The least cost, then ID, of the open jobs, whatever the order.
-                                let cost = octile(tile, entry.at);
-                                if best.is_some_and(|(b, id, _)| (b, id) <= (cost, entry.id)) {
-                                    continue;
-                                }
-                                if open(entry.entity) {
-                                    best = Some((cost, entry.id, entry.entity));
-                                }
-                            }
+                            look([x as i32, y as i32], &mut best);
                         }
                         x += xs.2;
                     }
@@ -500,6 +559,11 @@ impl Board {
 
     /// The bytes it holds.
     pub(crate) fn bytes(&self) -> usize {
+        let chunks: usize = self
+            .levels
+            .iter()
+            .map(|level| level.chunks.capacity() * size_of::<ChunkKey>())
+            .sum();
         self.slots.capacity() * 4
             + self.infos.capacity() * size_of::<Info>()
             + self.hauls.capacity() * size_of::<Ends>()
@@ -507,8 +571,9 @@ impl Board {
             + self.held.capacity() * 4
             + self.entries.capacity() * size_of::<Entry>()
             + self.free.capacity() * 4
-            + self.cells.capacity() * (size_of::<(Cell, u32)>() + 1)
+            + self.cells.capacity() * (size_of::<(Cell, CellHead)>() + 1)
             + self.levels.capacity() * size_of::<Level>()
+            + chunks
     }
 }
 

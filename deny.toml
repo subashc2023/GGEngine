@@ -29,7 +29,7 @@ deny = [
     { crate = "egui", wrappers = ["gg-engine", "egui-winit", "gg-renderer"], reason = "gg-engine's `dev` is the way to egui, so that no shipped game links it; gg-renderer's tests draw it" },
     { crate = "epaint", wrappers = ["gg-renderer", "egui"], reason = "gg-renderer's `egui` draws egui's meshes, in development builds" },
     { crate = "rfd", wrappers = ["gg-engine"], reason = "gg-engine owns the window, which development builds' file dialogs belong to" },
-    { crate = "arboard", wrappers = ["gg-engine", "egui-winit"], reason = "gg-engine owns the window and input, whose clipboard it is" },
+    { crate = "arboard", wrappers = ["gg-engine"], reason = "gg-engine owns the window and input, whose clipboard it is" },
     { crate = "gilrs", wrappers = ["gg-engine"], reason = "gg-engine owns the window and input" },
     { crate = "gilrs-core", wrappers = ["gilrs"], reason = "gg-engine owns the window and input" },
     { crate = "objc2-game-controller", wrappers = ["gg-engine"], reason = "gg-engine owns the window and input" },

@@ -186,11 +186,12 @@ pub(crate) struct Api {
     /// Where captures without a path go, and how their names start.
     captures: PathBuf,
     stem: String,
-    /// The requests the connections' threads pass on, and how many the main loop has received.
-    incoming: Receiver<Incoming>,
+    /// The requests and disconnects the connections' threads pass on, and how many the main loop
+    /// has received.
+    incoming: Receiver<Message>,
     received: u64,
-    /// A request taken while waiting, answered first at the next turn.
-    held: Option<Incoming>,
+    /// A message taken while waiting, handled first at the next turn.
+    held: Option<Message>,
     shared: Arc<Shared>,
     /// `step`s waiting for the simulation to have run their ticks.
     steps: Vec<(Reply, u64)>,
@@ -243,6 +244,8 @@ pub(crate) struct Api {
     ///
     /// It is kept until the next frame back takes it to the render thread.
     viewing: Option<Option<Writer>>,
+    /// Which connection owns the published view, so its disconnect stops publishing.
+    viewer: Option<u64>,
     /// The memory published to or asked for. A `view` naming it again changes nothing.
     memory: Option<String>,
     /// Paces frames by the client's taking them, while the view is published.
@@ -269,8 +272,10 @@ pub(crate) struct Api {
 struct Shared {
     /// The frames that have started, which `ping` answers.
     frames: AtomicU64,
-    /// The requests passed on to the main loop, each counted once sent. A frame answers those
-    /// that came before it started.
+    /// Numbers each connection that proves itself, from 1.
+    connections: AtomicU64,
+    /// The messages passed on to the main loop, each counted once sent. A frame handles those that
+    /// came before it started.
     passed: AtomicU64,
     /// Wakes the main loop as a request comes, so it answers while frames pause.
     waker: Mutex<Option<Box<dyn Fn() + Send>>>,
@@ -283,11 +288,19 @@ struct Shared {
     keyed: Arc<Mutex<connection::Keyed>>,
 }
 
+/// What a connection's thread sends the main loop.
+enum Message {
+    Request(Box<Incoming>),
+    /// Connection `u64`, which asked to publish the view, closed.
+    Closed(u64),
+}
+
 /// A request for the main loop.
 ///
-/// It holds the request's client, whether that client may `read` `Name`, and where the answer
-/// goes. A `pick` answers `Name`.
+/// It holds the connection's number, its client, whether that client may `read` `Name`, and where
+/// the answer goes. A `pick` answers `Name`.
 struct Incoming {
+    connection: u64,
     call: Call,
     client: Arc<str>,
     names: bool,
@@ -361,6 +374,7 @@ impl Api {
         let (to_main, incoming) = mpsc::channel();
         let shared = Arc::new(Shared {
             frames: AtomicU64::new(0),
+            connections: AtomicU64::new(0),
             passed: AtomicU64::new(0),
             waker: Mutex::new(None),
             events,
@@ -445,6 +459,7 @@ impl Api {
             images_riding: Vec::new(),
             numbered: 0,
             viewing: None,
+            viewer: None,
             memory: None,
             pacer: None,
             view_warned: false,
@@ -668,13 +683,21 @@ impl Api {
         // waits for the restart's answer.
         while self.restart_reply.is_none()
             && self.restarting.is_none()
-            && let Some(Incoming {
+            && let Some(message) = self.next(came)
+        {
+            let Incoming {
+                connection,
                 call,
                 client,
                 names,
                 reply,
-            }) = self.next(came)
-        {
+            } = match message {
+                Message::Request(incoming) => *incoming,
+                Message::Closed(closed) => {
+                    self.viewer_closed(closed);
+                    continue;
+                }
+            };
             match call {
                 // Nothing past a quit or a snapshot that quits applies. What a quit leaves would go
                 // with the run, and a restarted run continues from a snapshot that quits.
@@ -718,7 +741,9 @@ impl Api {
                 | Call::Pick(..)
                 | Call::Cast(..)
                 | Call::WorldToScreen(_)
-                | Call::Images => self.answer_view(cx, stack, call, &client, names, reply),
+                | Call::Images => {
+                    self.answer_view(cx, stack, call, (connection, &client, names), reply);
+                }
                 Call::Entities { .. }
                 | Call::Entity(_)
                 | Call::Get { .. }
@@ -912,14 +937,25 @@ impl Api {
         self.holds.push(holding);
     }
 
+    /// Stops publishing the view when the connection that owns it disconnects.
+    fn viewer_closed(&mut self, closed: u64) {
+        if self.viewer == Some(closed) {
+            info!("No longer publishing the view");
+            self.pacer = None;
+            self.viewing = Some(None);
+            self.viewer = None;
+            self.memory = None;
+            self.view_warned = false;
+        }
+    }
+
     /// A pick answers names if `names`.
     fn answer_view(
         &mut self,
         cx: &mut Context,
         stack: &mut Stack,
         call: Call,
-        client: &str,
-        names: bool,
+        (connection, client, names): (u64, &str, bool),
         reply: Reply,
     ) {
         match call {
@@ -979,6 +1015,7 @@ impl Api {
             }
             // A second writer of the memory would write the slot the first holds.
             Call::View(memory) if memory.is_some() && memory == self.memory => {
+                self.viewer = Some(connection);
                 reply.send(Ok("{}".to_owned()));
             }
             Call::View(memory) => match memory.as_deref().map(Writer::open).transpose() {
@@ -989,6 +1026,7 @@ impl Api {
                     }
                     self.pacer = writer.as_ref().map(Writer::pacer);
                     self.viewing = Some(writer);
+                    self.viewer = memory.as_ref().map(|_| connection);
                     self.memory = memory;
                     self.view_warned = false;
                     reply.send(Ok("{}".to_owned()));
@@ -1710,15 +1748,15 @@ impl Api {
         }
     }
 
-    /// The next request to answer, or `None` once all are received.
+    /// The next message to handle, or `None` once all are received.
     ///
-    /// The held request comes first. Then come those of the first `came` passed on that aren't
+    /// The held message comes first. Then come those of the first `came` passed on that aren't
     /// yet received.
-    fn next(&mut self, came: u64) -> Option<Incoming> {
+    fn next(&mut self, came: u64) -> Option<Message> {
         if let Some(held) = self.held.take() {
             return Some(held);
         }
-        // Each request is sent before it's counted, so it's there to receive.
+        // Each message is sent before it's counted, so it's there to receive.
         if self.received >= came {
             return None;
         }

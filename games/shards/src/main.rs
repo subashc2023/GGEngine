@@ -232,38 +232,6 @@ impl Shards {
             (Act::Choose, pad(PadButton::South)),
         ]);
         bound.expect("the game's bindings are each of one kind, of other sources");
-        // What `gg actions` says each control does.
-        let steer = format!(
-            "Steers the player's disc: [x, y], right and up, and 1 is {SPEED} units a second. The \
-             disc slides toward that velocity. It does nothing while the menu is open"
-        );
-        actions.describe(Act::Steer, steer);
-        let dash = format!(
-            "Dashes the player's disc along its steering at {DASH_SPEED} times its speed, at once, \
-             for {DASH_TICKS} ticks. The next dash is ready {DASH_EVERY} ticks after the last, and \
-             a press before that does nothing. It does nothing while the menu is open"
-        );
-        actions.describe(Act::Dash, dash);
-        let menu = "Opens the menu over the match, which goes on, and lets go of the disc; a press \
-                    with the menu open closes it and the disc steers again";
-        actions.describe(Act::Menu, menu);
-        let up = "In the menu, moves the focus up one item, wrapping from the first to the last. \
-                  Outside it, does nothing as an action";
-        actions.describe(Act::Up, up);
-        let down = "In the menu, moves the focus down one item, wrapping from the last to the \
-                    first. Outside it, does nothing as an action";
-        actions.describe(Act::Down, down);
-        let choose = "In the menu, chooses the focused item: Resume closes the menu, New match \
-                      zeroes both players' scores and wins, puts both discs at their starts and \
-                      closes it, and Quit ends the run. Outside it, does nothing";
-        actions.describe(Act::Choose, choose);
-        let over = "In the menu, the cursor over an item focuses it";
-        actions.describe_control(Control::Cursor, over);
-        let click = Control::Source(Source::Button(MouseButton::Left));
-        actions.describe_control(
-            click,
-            "In the menu, a press with the cursor over an item chooses it, as Choose does",
-        );
         Self {
             player: 0,
             actions,
@@ -380,7 +348,45 @@ impl Layer for Shards {
 
     /// What `gg actions` lists, and `gg input` presses by name.
     fn actions(&self) -> Controls {
-        self.actions.controls()
+        let mut controls = self.actions.controls();
+        let steer = format!(
+            "Steers the player's disc: [x, y], right and up, and 1 is {SPEED} units a second. The \
+             disc slides toward that velocity. It does nothing while the menu is open"
+        );
+        let dash = format!(
+            "Dashes the player's disc along its steering at {DASH_SPEED} times its speed, at once, \
+             for {DASH_TICKS} ticks. The next dash is ready {DASH_EVERY} ticks after the last, and \
+             a press before that does nothing. It does nothing while the menu is open"
+        );
+        let menu = "Opens the menu over the match, which goes on, and lets go of the disc; a press \
+                    with the menu open closes it and the disc steers again";
+        let up = "In the menu, moves the focus up one item, wrapping from the first to the last. \
+                  Outside it, does nothing as an action";
+        let down = "In the menu, moves the focus down one item, wrapping from the last to the \
+                    first. Outside it, does nothing as an action";
+        let choose = "In the menu, chooses the focused item: Resume closes the menu, New match \
+                      zeroes both players' scores and wins, puts both discs at their starts and \
+                      closes it, and Quit ends the run. Outside it, does nothing";
+        controls.described = [
+            ("Steer", steer.as_str()),
+            ("Dash", dash.as_str()),
+            ("Menu", menu),
+            ("Up", up),
+            ("Down", down),
+            ("Choose", choose),
+        ]
+        .into_iter()
+        .map(|(name, does)| (name.to_owned(), does.to_owned()))
+        .collect();
+        let over = "In the menu, the cursor over an item focuses it";
+        let click = Control::Source(Source::Button(MouseButton::Left));
+        let click_does =
+            "In the menu, a press with the cursor over an item chooses it, as Choose does";
+        controls.others = vec![
+            (Control::Cursor, over.to_owned()),
+            (click, click_does.to_owned()),
+        ];
+        controls
     }
 
     fn update(&mut self, cx: &mut Context, _: Duration) {

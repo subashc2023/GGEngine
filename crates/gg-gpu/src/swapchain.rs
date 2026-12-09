@@ -1,5 +1,6 @@
 //! The swapchain: the images a window shows, rebuilt when the window changes size.
 
+use std::mem::ManuallyDrop;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -17,7 +18,8 @@ use crate::{COLOR_RANGE, ColorSpace, Device, HdrLight, Surface, vk_error, vk_fai
 /// The images a window presents, in turn.
 pub struct Swapchain {
     device: Arc<Device>,
-    surface: Surface,
+    /// Dropped manually after `raw`, or leaked with `raw` if `device` hung.
+    surface: ManuallyDrop<Surface>,
     raw: vk::SwapchainKHR,
     format: vk::SurfaceFormatKHR,
     /// Whether `format` or the surface changed since the swapchain was last made.
@@ -137,7 +139,7 @@ impl Swapchain {
         // From here on, dropping `swapchain` destroys the fence.
         let mut swapchain = Self {
             device: device.clone(),
-            surface,
+            surface: ManuallyDrop::new(surface),
             raw: vk::SwapchainKHR::null(),
             format,
             reformatted: false,
@@ -434,7 +436,7 @@ impl Swapchain {
         self.present_mode = choose_present_mode(&modes, self.vsync);
         self.present_modes = modes;
         // The lost surface goes here, after the swapchain made on it.
-        self.surface = surface;
+        *self.surface = surface;
         self.surface_lost = false;
         self.reformatted = true;
         self.choose_format();
@@ -880,7 +882,8 @@ impl Swapchain {
 impl Drop for Swapchain {
     fn drop(&mut self) {
         // Frames in flight may still use the images and semaphores. A hung GPU may use them for
-        // good, so they are leaked.
+        // good, so they, the swapchain and its surface are leaked: destroying the surface while
+        // the swapchain lives breaks VUID-vkDestroySurfaceKHR-surface-01266.
         let _ = self.device.wait_idle();
         if self.device.hung() {
             return;
@@ -901,8 +904,8 @@ impl Drop for Swapchain {
             );
         }
         // SAFETY: the device is idle, so nothing uses the swapchain or its objects. The fence is
-        // destroyed only once every acquire that signaled it was waited on. The surface is a
-        // field, so it is destroyed after the swapchain.
+        // destroyed only once every acquire that signaled it was waited on. The surface is dropped
+        // after the swapchain made on it (VUID-vkDestroySurfaceKHR-surface-01266), and only once.
         unsafe {
             self.destroy_views_and_semaphores();
             self.swapchain_fn().destroy_swapchain(self.raw, None);
@@ -915,6 +918,7 @@ impl Drop for Swapchain {
                     self.device.raw().destroy_fence(fence, None);
                 }
             }
+            ManuallyDrop::drop(&mut self.surface);
         }
     }
 }

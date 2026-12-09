@@ -225,7 +225,10 @@ impl Digest<'_> {
             return;
         }
         self.reads |= HELD;
-        if let Some(held) = &mut self.held {
+        // `Entity::DEAD` has slot `Held::EMPTY`, which would end `Held`'s slots early.
+        if entity.index != Held::EMPTY
+            && let Some(held) = &mut self.held
+        {
             held.note(entity.index);
         }
         let id = self
@@ -1268,6 +1271,22 @@ mod tests {
             world.despawn(entity).expect("alive");
         }
         kept_is_afresh(&world, "past the deaths noted");
+    }
+
+    /// `Entity::DEAD` before a live reference leaves the live reference noted for despawns.
+    #[test]
+    fn dead_entity_before_live_reference_invalidates_on_despawn() {
+        let mut world = World::seeded(7);
+        let live = world.spawn(Left(1));
+        world.spawn(Names {
+            one: Some(Entity::DEAD),
+            many: vec![Entity::DEAD, live],
+        });
+        let before = kept_is_afresh(&world, "before despawn");
+        world.despawn(live).expect("alive");
+        let after = kept_is_afresh(&world, "after despawn");
+        assert_eq!(after, world.clone().hash(), "matches a fresh world's hash");
+        assert_ne!(before.content, after.content);
     }
 
     /// Assets that name a texture otherwise change the kept terms that read its name.

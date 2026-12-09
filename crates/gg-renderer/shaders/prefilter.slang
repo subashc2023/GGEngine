@@ -157,19 +157,21 @@ void sun_main(uint3 id: SV_DispatchThreadID) {
         }
     }
     GroupMemoryBarrierWithGroupSync();
-    // A Hillis-Steele inclusive scan of the counts, as exposure.slang's: the rank past each bin's
-    // last texel. The bin holding the middle rank gives the median, at its middle; the first, 0.
-    uint count = ring[thread];
-    for (uint offset = 1; offset < SUN_GROUP; offset <<= 1) {
-        uint before = thread >= offset ? ring[thread - offset] : 0;
-        GroupMemoryBarrierWithGroupSync();
-        ring[thread] += before;
-        GroupMemoryBarrierWithGroupSync();
+    // An inclusive scan of the counts, as exposure.slang's: the rank past each bin's last texel.
+    // The bin holding the middle rank gives the median, at its middle; the first, 0.
+    if (thread == 0) {
+        uint running = 0;
+        for (uint i = 0; i < SUN_GROUP; ++i) {
+            running += ring[i];
+            ring[i] = running;
+        }
     }
+    GroupMemoryBarrierWithGroupSync();
     uint ringed = ring[SUN_GROUP - 1];
     uint middle = ringed / 2;
+    uint start = thread > 0 ? ring[thread - 1] : 0;
     uint end = ring[thread];
-    if (end - count <= middle && middle < end) {
+    if (start <= middle && middle < end) {
         float stops = RING_LOWEST + (float(thread) + 0.5) / RING_PER_STOP;
         ring_median = thread == 0 ? 0.0 : exp2(stops);
     }

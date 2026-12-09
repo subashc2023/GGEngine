@@ -422,7 +422,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Undo across restarts, and of a create whose entity has gained children | Someone misses it |
 | An app's own tick rate (64 now), and a frame's ticks budgeted against the whole frame | A game needs another rate, or runs below 64 fps |
 | Interpolation: drawn transforms for layers and handles, turned off per entity, Hermite curves, gliding sets, headless sub-tick frames | Cameras follow entities |
-| Cheaper hashes and snapshots: incremental or threaded hashing, copying only changed tables, interpolation's copies on jobs | Large worlds record or network |
+| Cheaper hashes and snapshots: copying only changed tables, interpolation's copies on jobs | Large worlds record or network |
 | Determinism checks: job threads' FP environment, zero signs of f32 `min` and `max`, physics in the hash, layout divergences located | A replay parts unseen |
 | Recordings of restored runs, rollback peers, servers and joiners, and of every run as a flight recorder | Such a run is worth replaying |
 | Recordings that travel: holding what attach read, scripts, the commit, and stand-ins that keep the hash | A bug report replays elsewhere |

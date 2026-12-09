@@ -3060,3 +3060,18 @@ fn a_prefab_let_go_on_the_view_is_an_instance_where_it_lands() {
         .translation;
     assert!(at.abs_diff_eq(DVec3::new(1.0, 1.0, 0.0), 1e-4), "{at}");
 }
+
+/// The Paint tool's palette resolves sheet paths from the project's `assets` folder, not the
+/// project's root directory.
+#[test]
+fn the_paint_palettes_sheets_use_the_projects_assets_root() {
+    let scratch = Scratch::new("paint-assets-root");
+    let custom = scratch.0.join("content");
+    fs::create_dir_all(custom.join("scenes")).expect("made");
+    let manifest = "(\n    game: \"g\",\n    assets: \"content\",\n    scenes: [\n        \
+                    \"content/scenes\",\n    ],\n    start: \"content/scenes/a.ron\",\n)\n";
+    fs::write(scratch.0.join(gg_api::Project::FILE), manifest).expect("written");
+    let inspector = Inspector::remote(CLIENT);
+    let game = Game::new(Some(scratch.0.clone()), inspector.link());
+    assert_eq!(game.view.paint.sheets.root, Some(custom));
+}

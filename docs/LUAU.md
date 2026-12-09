@@ -1051,7 +1051,7 @@ once its chunk has run.
     | `string.find`, `string.match`, `string.gmatch`, `string.gsub`, `string.split`, `utf8.offset` | an interrupt for 4 steps, counted as they go (below) |
     | `table.unpack`, `string.byte`, `utf8.codepoint`, `select` | an interrupt a value |
     | `string.char`, `utf8.char`, `bit32.band`, `bor`, `bxor` and `btest`, `string.pack`'s values, `table.pack` | 2 interrupts a value given; `utf8.char` 3 |
-    | `table.move`, `table.insert`, `table.remove`, `table.concat`, `table.find` | 2 interrupts a value moved, joined or passed; `table.concat` 16 more a number; `table.move`'s growth of its destination's array nothing more ([DEFECTS.md](DEFECTS.md)) |
+    | `table.move`, `table.insert`, `table.remove`, `table.concat`, `table.find` | 2 interrupts a value moved, joined or passed; `table.concat` 16 more a number, and its strings and separators as made; `table.move`'s growth of its destination's array nothing more ([DEFECTS.md](DEFECTS.md)) |
     | `table.create` | an interrupt for 2 slots, or for 4 without a value |
     | `table.foreachi` | 8 interrupts a value |
     | `table.sort` of n values, with a comparator or of no strings | 2 interrupts for each of n·⌈log2 n⌉ comparisons; without a comparator, an interrupt a value read first; strings as below |
@@ -1102,7 +1102,7 @@ once its chunk has run.
     | :- | :- |
     | the strings `gg`'s functions read, copy or name in an error: names, texts, paths | an interrupt for 8 bytes |
     | a string an entity's field is set to, which the world copies | an interrupt for 32 bytes |
-    | each key and value of the tables `gg.send`, `gg.spawn`, `gg.add` and `gg.declare` read, and of `gg.tween`'s and `gg.play_sound`'s options, with their strings' bytes | 32 interrupts |
+    | each key and value of the tables `gg.send`, `gg.spawn`, `gg.add`, `gg.declare`, `gg.ui.set` and `gg.ui.list` read, and of `gg.tween`'s and `gg.play_sound`'s options, with their strings' bytes | 32 interrupts |
     | the room of those tables, their slots empty or not, paid before they're walked | 3 interrupts for 16 slots |
     | the room of a save's tables and `gg.post_job`'s and `gg.post_haul`'s options | an interrupt for 16 slots |
     | a newtype's value `gg.add` is given bare: its bytes, as names | an interrupt for 8 bytes |
@@ -1488,7 +1488,7 @@ What a mod's scripts need:
 | `gg.play_sound`, `gg.play_music`, `gg.set_volume`, `gg.rumble` | nothing: what plays never feeds the world |
 | `gg.save`, `gg.quit` | `write` of the whole world, because the game's scripts load the saves, and the run ends for every script |
 | `gg.load` | `read` of the whole world, because the game's scripts save |
-| `gg.ui.set`, `gg.ui.list`, `gg.ui.focus`, `gg.ui.show`, `gg.ui.of`'s setters, `gg.ui.pressed`, `gg.ui.pressed_item`, `gg.ui.changed` | refused: no grant reaches the game's UIs |
+| `gg.ui.set`, `gg.ui.list`, `gg.ui.focus`, `gg.ui.show`, `gg.ui.of`, `gg.ui.pressed`, `gg.ui.pressed_item`, `gg.ui.changed` | refused: no grant reaches the game's UIs |
 | `gg.action.held`, `gg.action.axis`, `gg.action.axis2`, `gg.action.point`, `gg.action.pressed`, `gg.action.released` | refused: no grant reaches the game's input |
 | `math.random` | nothing |
 | `gg.tween` | `write:T` of the field's type, and `write:Tweens` |

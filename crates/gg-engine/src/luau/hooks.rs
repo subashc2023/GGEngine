@@ -180,9 +180,10 @@ const COPIED: Rate = Rate {
 };
 
 /// Bytes of a new string or buffer: `string.rep`, `string.sub`, `buffer.readstring`,
-/// `buffer.fromstring`, `buffer.tostring`, what `string.unpack` reads, and `string.format`'s
-/// strings. Most of their time is fresh memory's. A budget lasted 1.1 to 1.4 times a loop's, of
-/// strings `string.unpack` read 1.1 to 1.3, and of a string field's reads 1.4 ([`making`]).
+/// `buffer.fromstring`, `buffer.tostring`, what `string.unpack` reads, `string.format`'s strings,
+/// and `table.concat`'s strings and separators. Most of their time is fresh memory's. A budget
+/// lasted 1.1 to 1.4 times a loop's, of strings `string.unpack` read 1.1 to 1.3, and of a string
+/// field's reads 1.4 ([`making`]).
 const MADE: Rate = Rate {
     units: 16,
     interrupts: 1,
@@ -1599,6 +1600,15 @@ pub(super) fn charge_calls(lua: &Lua, gg: &Table, entities: &Table) -> mlua::Res
     Ok(())
 }
 
+/// Wraps `function`, one of [`raising`]'s, so it pays for its arguments as `path` in [`CALLS`]
+/// and [`NUMBERS`] says ([`paying`]).
+pub(super) fn charge_call(lua: &Lua, path: &str, function: Function) -> mlua::Result<Function> {
+    let index = (CALLS.iter())
+        .position(|(listed, _)| *listed == path)
+        .ok_or_else(|| mlua::Error::runtime(format!("`gg.{path}` isn't in `CALLS`")))?;
+    paying(lua, index as u32, numbers_at(path), function)
+}
+
 /// A C closure of `function`, one of [`raising`]'s, that pays for its arguments as entry `index`
 /// of [`CALLS`] says, and converts those entry `numbers` of [`NUMBERS`] says, then calls it
 /// ([`charging`]).
@@ -2332,30 +2342,44 @@ unsafe fn unpacked(state: *mut ffi::lua_State) -> Option<()> {
     }
 }
 
-/// `table.concat(t, separator, i, j)`: the values it reads, twice at [`ELEMENTS`]' rate, and the
-/// numbers among them, which it writes as text, at [`CONVERTED`]'s. Telling them apart reads the
-/// values once more than Luau does, after the first charge pays for it.
+/// `table.concat(t, separator, i, j)`: the values it reads, twice at [`ELEMENTS`]' rate, the
+/// numbers among them, which it writes as text, at [`CONVERTED`]'s, and the bytes of its strings
+/// and separators, at [`MADE`]'s. Telling them apart reads the values once more than Luau does,
+/// after the first charge pays for it.
 unsafe fn joined(state: *mut ffi::lua_State) -> Option<()> {
     // SAFETY: as for `read`. Each value read is pushed and popped.
     unsafe {
+        let sep = match ffi::lua_type(state, 2) {
+            ffi::LUA_TNONE | ffi::LUA_TNIL => 0,
+            ffi::LUA_TSTRING | ffi::LUA_TNUMBER => length(state, 2),
+            _ => return Some(()),
+        };
         let Some(n) = table_length(state, 1) else {
             return Some(());
         };
         let (first, last) = (integer(state, 3, 1), integer(state, 4, n));
         pay(ELEMENTS.cost(units(last - first + 1).saturating_mul(2)))?;
         ffi::lua_rawcheckstack(state, 1);
-        let mut numbers = 0;
+        let (mut numbers, mut bytes) = (0u64, 0u64);
         for index in first..=last {
             let kind = ffi::lua_rawgeti_(state, 1, index as c_int);
+            let item = if kind == ffi::LUA_TSTRING {
+                length(state, -1)
+            } else {
+                0
+            };
             ffi::lua_pop(state, 1);
             match kind {
                 ffi::LUA_TNUMBER => numbers += 1,
-                ffi::LUA_TSTRING => {}
+                ffi::LUA_TSTRING => bytes = bytes.saturating_add(item),
                 // Luau refuses the value, and works no further.
                 _ => break,
             }
+            if index < last {
+                bytes = bytes.saturating_add(sep);
+            }
         }
-        pay(CONVERTED.cost(numbers))?;
+        pay(CONVERTED.cost(numbers).saturating_add(MADE.cost(bytes)))?;
         Some(())
     }
 }
@@ -3859,6 +3883,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             {
                 (*callbacks).debugbreak = Some(debugbreak);
                 (*callbacks).debugstep = Some(debugstep);
+                (*callbacks).preresume = Some(preresume);
+                (*callbacks).postresume = Some(postresume);
             }
             lua_setcharge(state, Some(charge));
         })
@@ -3938,6 +3964,24 @@ unsafe extern "C-unwind" fn debugstep(state: *mut ffi::lua_State, ar: *mut ffi::
     }
 }
 
+/// Luau's hook before `lua_resume` enters a coroutine: counts the resume and sets the coroutine's
+/// `singlestep` to whether the debugger is armed.
+#[cfg(feature = "dev")]
+unsafe extern "C-unwind" fn preresume(state: *mut ffi::lua_State) {
+    let armed = guarded(|| super::resumed(true));
+    // SAFETY: Luau calls `preresume` with the coroutine about to run, before `luau_execute` reads
+    // `state->singlestep`.
+    unsafe {
+        ffi::lua_singlestep(state, c_int::from(armed));
+    }
+}
+
+/// Luau's hook after `lua_resume` leaves a coroutine (yield, return or error).
+#[cfg(feature = "dev")]
+unsafe extern "C-unwind" fn postresume(_: *mut ffi::lua_State) {
+    let _ = guarded(|| super::resumed(false));
+}
+
 /// Stops the script `state` runs here, for `why` ([`super::stopped`]).
 ///
 /// # Safety
@@ -3945,11 +3989,14 @@ unsafe extern "C-unwind" fn debugstep(state: *mut ffi::lua_State, ar: *mut ffi::
 /// `state` runs, stopped between two instructions in a hook.
 #[cfg(feature = "dev")]
 unsafe fn stop(state: *mut ffi::lua_State, why: StopReason) {
-    // SAFETY: as the caller promises.
+    // SAFETY: as the caller promises. Both the active thread and the main thread take the new
+    // stepping state before execution goes on.
     unsafe {
         let depth = ffi::lua_stackdepth(state);
         let frames = frames(state);
-        guarded(|| super::stopped(why, depth, frames));
+        let armed = guarded(|| super::stopped(why, depth, frames));
+        ffi::lua_singlestep(state, c_int::from(armed));
+        ffi::lua_singlestep(ffi::lua_mainthread(state), c_int::from(armed));
     }
 }
 
@@ -4197,16 +4244,18 @@ pub(super) fn code(lua: &Lua, function: &Function) -> mlua::Result<Code> {
     code.ok_or_else(|| mlua::Error::runtime("Luau doesn't say where a function's code is"))
 }
 
-/// Sets whether the VM's main thread, which runs the scripts, enters calls into them stepping.
+/// Sets whether `lua`'s state and the VM's main thread enter calls stepping.
 ///
 /// Stepping calls [`debugstep`] before each instruction. Luau steps only in a call it entered
 /// stepping.
 #[cfg(feature = "dev")]
 pub(super) fn singlestep(lua: &Lua, on: bool) {
-    // SAFETY: `exec_raw` runs the closure on a state of `lua`'s VM, from which `lua_mainthread`
-    // finds the main thread. The closure runs between calls into scripts.
+    // SAFETY: `exec_raw` runs the closure on `lua`'s state, from which `lua_mainthread` finds the
+    // main thread. Both are set so a coroutine state is armed or disarmed alongside the main
+    // thread.
     let _ = unsafe {
         lua.exec_raw::<()>((), |state| {
+            ffi::lua_singlestep(state, c_int::from(on));
             ffi::lua_singlestep(ffi::lua_mainthread(state), c_int::from(on));
         })
     };

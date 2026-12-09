@@ -729,6 +729,76 @@ fn a_breakpoint_takes_the_next_line_with_code_and_follows_its_script_as_it_reloa
     );
 }
 
+/// Stepping works across coroutines: `StepOver` steps over `coroutine.resume`, `StepInto` steps
+/// into the resumed coroutine, and `StepOut` inside a coroutine stops in its resumer when it yields
+/// or returns.
+#[cfg(feature = "dev")]
+#[test]
+fn stepping_tracks_coroutines_across_resume_and_yield() {
+    use gg_api::{DebugAction, StopReason};
+
+    let script = "local CoStep = gg.declare(\"CoStep\", { n = 0 })\n\
+                  local function body()\n\
+                      coroutine.yield(1)\n\
+                      return 2\n\
+                  end\n\
+                  function CoStep.tick(entity, dt)\n\
+                      local co = coroutine.create(body)\n\
+                      local _, a = coroutine.resume(co)\n\
+                      local _, b = coroutine.resume(co)\n\
+                      entity[CoStep.n] = a + b\n\
+                  end\n\
+                  return CoStep\n";
+    let dir = Scratch::new("luau-co-step");
+    let debugger = Arc::new(Debugger::default());
+    let (mut cx, mut host) = loaded(&dir, &[("scripts/co.luau", script)]);
+    cx.script.hosts.debug(debugger.clone());
+    let entity = cx.world_mut().spawn(());
+    cx.world_mut().add_default(entity, "CoStep").expect("added");
+
+    debugger.set("scripts/co.luau".to_owned(), vec![8]);
+    cx.script.hosts.place();
+    let client = debugger.clone();
+    let client = std::thread::spawn(move || {
+        let wait = std::time::Duration::from_secs(20);
+        let mut lines = Vec::new();
+        for action in [
+            // At line 8 (`coroutine.resume(co)`): StepOver skips `body`'s yield and lands on line 9.
+            DebugAction::StepOver,
+            // At line 9 (`coroutine.resume(co)`): StepInto enters `body` at line 4 (`return 2`).
+            DebugAction::StepInto,
+            // At line 4 inside `co`: StepOut returns to resumer at line 10 (`entity[CoStep.n] = ...`).
+            DebugAction::StepOut,
+        ] {
+            let stop = client.answer(wait).stopped.expect("a stop");
+            lines.push((stop.why, stop.frames[0].line));
+            if lines.len() == 1 {
+                client.set("scripts/co.luau".to_owned(), Vec::new());
+            }
+            client.act(action).expect("it goes on");
+        }
+        let stop = client.answer(wait).stopped.expect("a stop");
+        lines.push((stop.why, stop.frames[0].line));
+        client.act(DebugAction::Continue).expect("it goes on");
+        lines
+    });
+    host.run(cx.world_mut());
+    let lines = client.join().expect("client didn't panic");
+    assert_eq!(
+        lines,
+        [
+            (StopReason::Breakpoint, 8),
+            (StopReason::Step, 9),
+            (StopReason::Step, 4),
+            (StopReason::Step, 10),
+        ]
+    );
+    assert_eq!(
+        cx.world().get_field(entity, "CoStep", "n").expect("field"),
+        Value::F64(3.0)
+    );
+}
+
 /// A call into a script that never returns fails past its budget, saying where, and the game goes
 /// on. For a tick, the others run. For a chunk, the call fails as the chunk loads.
 #[test]
@@ -1237,7 +1307,7 @@ fn library_calls_pay_for_their_work_by_its_size() {
 /// - A back-reference to an empty capture moves along no text, but counts as an item each time.
 /// - An unpack that fails pays for the data from its start, so a loop catching failures runs out.
 /// - `X` packs nothing and reads no argument, so the `z` after it copies the first value.
-const CHARGED: [(&str, &str); 54] = [
+const CHARGED: [(&str, &str); 55] = [
     (
         "select",
         "local t = table.create(20000, 1)\nlocal function f(...) \
@@ -1424,6 +1494,10 @@ const CHARGED: [(&str, &str); 54] = [
     (
         "concat",
         "local t = table.create(100000, 1.5)\nlocal s = table.concat(t, \",\")",
+    ),
+    (
+        "concat-strings",
+        "local t = table.create(32, string.rep(\"x\", 1048576))\nlocal s = table.concat(t)",
     ),
     (
         "unpack",

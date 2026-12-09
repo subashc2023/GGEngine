@@ -100,6 +100,9 @@ impl Patches {
             width,
             range,
         };
+        if width < 2 || height < 2 {
+            return patches;
+        }
         for y in 0..height - 1 {
             for x in 0..width - 1 {
                 let at = y * width + x;
@@ -134,6 +137,9 @@ impl Patches {
 
     /// Finds how far the outline is from each check.
     fn measure(&mut self, runs: &[Run], [width, height]: [usize; 2], inside: &[bool]) {
+        if self.all.is_empty() {
+            return;
+        }
         // Farther, a pixel as wide as the widest is covered whole or not at all.
         let reach = PIXELS[1] / 2.0;
         // A patch's checks are less than 0.71 of a texel from its middle.

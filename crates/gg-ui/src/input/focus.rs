@@ -27,7 +27,9 @@ pub(crate) fn focus(ui: &mut UiState, node: u32, afresh: bool) {
     }
     match to {
         Some(to) => give(ui, to),
-        None if ui.tree.nodes[node as usize].kind.is_control() => ui.focus = Some(node),
+        None if !ui.shown && ui.tree.nodes[node as usize].kind.is_control() => {
+            ui.focus = Some(node);
+        }
         None => {}
     }
     ui.input.wished = ui.tree.nodes.get(node as usize).map(|node| node.ident);
@@ -435,7 +437,7 @@ fn trap(ui: &mut UiState) {
 /// and to a focus whose node can't have it any more.
 ///
 /// A hidden UI keeps its focus. A UI that had a focus gets one whenever a control can take it.
-pub(super) fn keep(ui: &mut UiState) {
+pub(crate) fn keep(ui: &mut UiState) {
     if !ui.shown {
         return;
     }

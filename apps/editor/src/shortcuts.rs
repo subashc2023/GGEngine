@@ -161,6 +161,7 @@ fn egui_key(key: Key) -> egui::Key {
         Key::KeyW => egui::Key::W,
         Key::KeyE => egui::Key::E,
         Key::KeyR => egui::Key::R,
+        Key::KeyB => egui::Key::B,
         Key::KeyX => egui::Key::X,
         Key::KeyF => egui::Key::F,
         Key::KeyP => egui::Key::P,
@@ -209,6 +210,23 @@ mod tests {
             let mut events = vec![press(f5, Modifiers::SHIFT, true)];
             assert_eq!(run_key(&mut events, play), None, "a repeat");
             assert_eq!(events, [], "taken all the same");
+        }
+    }
+
+    /// Every entry in [`SHORTCUTS`] maps to an egui key and formats cleanly.
+    #[test]
+    fn every_shortcut_names_an_egui_key_and_formats() {
+        let egui = egui::Context::default();
+        egui.run_ui(egui::RawInput::default(), |_| {})
+            .textures_delta
+            .clear();
+        for shortcut in SHORTCUTS {
+            let mapped = shortcut.egui();
+            let text = egui.format_shortcut(&mapped);
+            assert!(!text.is_empty(), "{shortcut:?}");
+            if shortcut.does == Does::Tool(Tool::Paint) {
+                assert_eq!(mapped.logical_key, egui::Key::B);
+            }
         }
     }
 }

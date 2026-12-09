@@ -226,7 +226,24 @@ impl UiInstance {
         if !self.0.listens() {
             return None;
         }
+        let first = self.0.tree.nodes.is_empty();
         self.0.catch_up(frame);
+        let mut changed = !first && self.0.tree.binds.seen != self.0.model.clock();
+        if changed {
+            tree::rebind(&mut self.0, frame);
+            if self.0.stale {
+                self.0.rebuild(frame);
+            }
+        }
+        if let Some((name, afresh)) = self.0.wanted.take()
+            && let Ok(node) = self.0.find(&name)
+        {
+            input::focus(&mut self.0, node, afresh);
+            changed = true;
+        }
+        if changed {
+            input::keep(&mut self.0);
+        }
         input::apply(&mut self.0, frame, input)
     }
 
@@ -337,8 +354,8 @@ impl UiInstance {
     ///
     /// For a container, it goes to the control there that last had it, else to the first.
     ///
-    /// Before the first update, or after a list was given new items, the focus moves at the next
-    /// update, if the node is there then.
+    /// Before the first update, or after data changed what's there or shown, the focus moves at the
+    /// next update, if the node is there then.
     ///
     /// # Errors
     ///
@@ -361,12 +378,13 @@ impl UiInstance {
     fn focus_into(&mut self, name: &str, afresh: bool) -> Result<()> {
         let ui = &mut self.0;
         let found = ui.find(name);
-        let behind = ui.stale || ui.model.stale();
+        let branched = ui.stale || ui.model.stale() || tree::turned(ui);
+        let behind = branched || tree::reshown(ui);
         let base = name.split_once(':').map_or(name, |(base, _)| base);
         let template = &ui.compiled.template;
         let written = match &found {
             Ok(node) => Some(ui.tree.nodes[*node as usize].from),
-            Err(_) if behind => template.find(base),
+            Err(_) if branched => template.find(base),
             Err(_) => None,
         };
         if let Some(written) = written.filter(|&written| !template.leads(written)) {

@@ -70,8 +70,9 @@
 //!
 //! # Loops
 //!
-//! With `loops: true`, each layer that plays until the sound ends goes on for [`SEAM`] over the
-//! sound's start. It fades out there as it fades in, so wind or fire goes round without a click.
+//! With `loops: true`, each layer that plays from the sound's start until its end goes on for
+//! [`SEAM`] over the sound's start. It fades out there as it fades in, so wind or fire goes round
+//! without a click.
 //!
 //! - Layers that end sooner, such as a crackle, play as they are. So does a recording that doesn't
 //!   last as long past the sound's end.
@@ -684,13 +685,15 @@ impl SoundFile {
                     }
                 }
             };
-            // Only one that could play past the sound's end has an end to meet its start.
-            let goes_on = match &source {
-                Source::Recording { frames, pitch, .. } => {
-                    frames.len() as f64 / pitch >= (left + seam) as f64
-                }
-                _ => span == left,
-            };
+            // Only one that starts with the sound and could play past its end has an end to meet
+            // its start.
+            let goes_on = start == 0
+                && match &source {
+                    Source::Recording { frames, pitch, .. } => {
+                        frames.len() as f64 / pitch >= (length + seam) as f64
+                    }
+                    _ => span == length,
+                };
             let seam = if goes_on && left > 0 { seam } else { 0 };
             // A tone's end is in step with its start, so their amplitudes add up. Noise's isn't, so
             // their powers do.

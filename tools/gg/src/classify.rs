@@ -4,11 +4,13 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use syn::punctuated::Punctuated;
 use syn::visit_mut::{self, VisitMut};
 use syn::{
     Attribute, Block, Expr, ExprInfer, File, GenericArgument, Ident, ImplItem, ImplItemConst,
-    ImplItemFn, Item, ItemConst, ItemFn, ItemImpl, ItemMod, ItemUse, Macro, MetaList, Signature,
-    Stmt, StmtMacro, TraitItemConst, TraitItemFn, Type, UseRename, UseTree, Visibility,
+    ImplItemFn, Item, ItemConst, ItemFn, ItemImpl, ItemMod, ItemUse, Macro, Meta, MetaList,
+    Signature, Stmt, StmtMacro, Token, TraitItemConst, TraitItemFn, Type, UseRename, UseTree,
+    Visibility,
 };
 
 /// What an edit to a module is, as a patch sees it.
@@ -850,12 +852,28 @@ impl VisitMut for Untested {
     }
 }
 
-/// Whether `attrs` hold `#[cfg(test)]`.
+/// Whether `attrs` hold a `#[cfg(...)]` predicate that requires `test`.
 fn cfg_test(attrs: &[Attribute]) -> bool {
-    let test = |attr: &Attribute| {
-        attr.path().is_ident("cfg") && attr.parse_args::<syn::Ident>().is_ok_and(|id| id == "test")
-    };
-    attrs.iter().any(test)
+    attrs.iter().any(|attr| {
+        attr.path().is_ident("cfg")
+            && attr
+                .parse_args::<Meta>()
+                .is_ok_and(|meta| requires_test(&meta))
+    })
+}
+
+/// Whether `cfg` predicate `meta` holds only in test builds.
+fn requires_test(meta: &Meta) -> bool {
+    match meta {
+        Meta::Path(path) => path.is_ident("test"),
+        Meta::List(list) if list.path.is_ident("all") => list
+            .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+            .is_ok_and(|nested| nested.iter().any(requires_test)),
+        Meta::List(list) if list.path.is_ident("any") => list
+            .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+            .is_ok_and(|nested| !nested.is_empty() && nested.iter().all(requires_test)),
+        _ => false,
+    }
 }
 
 /// Whether `item` is under `#[cfg(test)]`.
@@ -1655,6 +1673,39 @@ impl Ship {{
         // Build text in syntax syn doesn't know can't be compared with.
         for new in [MODULE, broken.as_str()] {
             assert!(matches!(classify("fn steer( {", new), Edit::Rebuild(_)));
+        }
+    }
+
+    /// `#[cfg(test)]` and `#[cfg(all(test, ...))]` items are test-only, whereas `#[cfg(not(test))]`
+    /// and `#[cfg(any(test, ...))]` compile into the game.
+    #[test]
+    fn compound_cfg_predicates_tell_test_only_code_from_game_code() {
+        let base = "fn tick() {}\n";
+        for test_only in [
+            "#[cfg(test)]",
+            "#[cfg(all(test, unix))]",
+            "#[cfg(all(unix, all(test, target_pointer_width = \"64\")))]",
+            "#[cfg(any(all(test, unix), all(test, windows)))]",
+        ] {
+            let added = format!("{base}{test_only}\nstruct Fixture(u32);\n");
+            assert_eq!(classify(base, &added), Edit::Same, "{test_only}");
+            let parent = format!("{test_only}\nmod tests;\n");
+            assert!(declares_test(&parent, "tests"), "{test_only}");
+        }
+        for game_code in [
+            "#[cfg(not(test))]",
+            "#[cfg(all(not(test), unix))]",
+            "#[cfg(any(test, unix))]",
+            "#[cfg(any(test, feature = \"dev\"))]",
+            "#[cfg(all())]",
+        ] {
+            let added = format!("{base}{game_code}\nstruct Live(u32);\n");
+            assert!(
+                matches!(classify(base, &added), Edit::Rebuild(_)),
+                "{game_code}"
+            );
+            let parent = format!("{game_code}\nmod live;\n");
+            assert!(!declares_test(&parent, "live"), "{game_code}");
         }
     }
 }

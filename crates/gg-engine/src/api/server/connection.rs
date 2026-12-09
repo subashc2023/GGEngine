@@ -16,7 +16,8 @@ use serde_json::Value;
 use tracing::{Level, debug, info, warn};
 
 use super::parse::{Call, WorldToScreenTarget, bad_params, parse, take};
-use super::{Incoming, Shared, failure};
+use super::world::Subject;
+use super::{Incoming, Message, Shared, failure};
 use crate::api::Waiting;
 use crate::codes;
 use crate::grant::{Capability, Grant};
@@ -55,7 +56,8 @@ pub(super) struct Reply {
     /// The request's key and the answers kept by key ([`Keyed`]).
     ///
     /// The answer goes into the kept answers, for the requests with that key waiting and to come.
-    pub(super) keyed: Option<(Arc<Mutex<Keyed>>, String)>,
+    /// Dropping an unanswered reply removes its waiting entry.
+    pub(super) keyed: Option<KeyedGuard>,
 }
 
 /// An answer line. Its [`Flight`] is given up once the line is written.
@@ -63,14 +65,8 @@ pub(super) type Answer = (String, Flight);
 
 impl Reply {
     pub(super) fn send(mut self, answer: Result<String, Failure>) {
-        if let Some((keyed, key)) = self.keyed.take() {
-            let waiting = keyed
-                .lock()
-                .expect("no thread panics holding it")
-                .answered(&key, &answer);
-            for reply in waiting {
-                reply.send(answer.clone());
-            }
+        if let Some(guard) = self.keyed.take() {
+            guard.answer(&answer);
         }
         let line = gg_api::answer_line(self.id, answer.as_deref());
         let _ = self.to.send((line, self.flight));
@@ -92,17 +88,89 @@ impl Reply {
     }
 }
 
+/// A waiting entry in [`Keyed`], answered by [`Reply::send`] or removed if the reply drops first.
+pub(super) struct KeyedGuard {
+    keyed: Arc<Mutex<Keyed>>,
+    key: Option<KeptKey>,
+}
+
+impl KeyedGuard {
+    fn answer(mut self, answer: &Result<String, Failure>) {
+        let Some(key) = self.key.take() else {
+            return;
+        };
+        let waiting = self
+            .keyed
+            .lock()
+            .expect("no thread panics holding it")
+            .answered(&key, answer);
+        for reply in waiting {
+            reply.send(answer.clone());
+        }
+    }
+}
+
+impl Drop for KeyedGuard {
+    fn drop(&mut self) {
+        let Some(key) = self.key.take() else {
+            return;
+        };
+        let waiting = (self.keyed.lock().ok()).and_then(|mut keyed| keyed.abandon(&key));
+        drop(waiting);
+    }
+}
+
+/// What identifies a kept answer in [`Keyed`]: its method, client key, canonical parameters, and
+/// whether a method whose answer carries entity names (`pick` or `cast`) includes them.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct KeptKey {
+    method: String,
+    key: String,
+    params: String,
+    names: bool,
+}
+
+impl KeptKey {
+    fn new(method: &str, key: &str, params: &Value, names: bool) -> Self {
+        Self {
+            method: method.to_owned(),
+            key: key.to_owned(),
+            params: canonical_params(params),
+            names: matches!(method, "pick" | "cast") && names,
+        }
+    }
+}
+
+/// `value` as JSON with every object's keys in sorted order, so equal requests write alike.
+fn canonical_params(value: &Value) -> String {
+    fn sort(value: &Value) -> Value {
+        match value {
+            Value::Array(items) => Value::Array(items.iter().map(sort).collect()),
+            Value::Object(map) => {
+                let mut pairs: Vec<_> = map.iter().collect();
+                pairs.sort_by_key(|&(key, _)| key);
+                let sorted = (pairs.into_iter())
+                    .map(|(key, val)| (key.clone(), sort(val)))
+                    .collect();
+                Value::Object(sorted)
+            }
+            other => other.clone(),
+        }
+    }
+    serde_json::to_string(&sort(value)).expect("a value serializes")
+}
+
 /// The answers to the last [`gg_api::KEPT_KEYS`] requests given a key ([`Request::key`]).
 ///
-/// Answers are kept by method and key, from any connection. The requests under way are kept too,
-/// with the requests of the same method and key waiting for them. A request of a method and key
-/// kept is answered like the first was, and not done again. Only answered entries are dropped,
-/// the oldest first.
+/// Answers are kept by method, key, parameters and whether entity names are shown, from any
+/// connection. The requests under way are kept too, with matching requests waiting for them. A
+/// matching request kept is answered like the first was, and not done again. Only answered entries
+/// are evicted, the oldest first; an unanswered reply that drops cleans up its waiting entry.
 #[derive(Default)]
 pub(super) struct Keyed {
-    answers: HashMap<String, Keeping>,
+    answers: HashMap<KeptKey, Keeping>,
     /// The keys kept, the oldest first.
-    order: VecDeque<String>,
+    order: VecDeque<KeptKey>,
 }
 
 enum Keeping {
@@ -111,20 +179,23 @@ enum Keeping {
 }
 
 impl Keyed {
-    /// Takes `reply`, to a request of `method` with `key`.
+    /// Takes `reply`, to a request of `method` with `key`, `params` and `names`.
     ///
-    /// - For a pair kept, it answers `reply` like the first such request was answered, or holds
+    /// - For an entry kept, it answers `reply` like the first such request was answered, or holds
     ///   it until that one is answered. It returns `None`.
-    /// - For a pair not kept, it keeps the pair and returns the reply. The reply's answer goes in.
-    /// - A request sent `again` for a pair not kept fails with `api.forgotten`.
+    /// - For an entry not kept, it keeps the entry and returns the reply. The reply's answer goes
+    ///   in.
+    /// - A request sent `again` for an entry not kept fails with `api.forgotten`.
     pub(super) fn take(
         this: &Arc<Mutex<Self>>,
         method: &str,
         key: &str,
+        params: &Value,
+        names: bool,
         again: bool,
         mut reply: Reply,
     ) -> Option<Reply> {
-        let key = format!("{method} {key}");
+        let key = KeptKey::new(method, key, params, names);
         let mut keyed = this.lock().expect("no thread panics holding it");
         match keyed.answers.get_mut(&key) {
             Some(Keeping::Answered(answer)) => {
@@ -147,7 +218,7 @@ impl Keyed {
                 None
             }
             None => {
-                let answered = |keyed: &Self, key: &String| {
+                let answered = |keyed: &Self, key: &KeptKey| {
                     matches!(keyed.answers.get(key), Some(Keeping::Answered(_)))
                 };
                 let kept = keyed
@@ -165,20 +236,37 @@ impl Keyed {
                     .answers
                     .insert(key.clone(), Keeping::Waiting(Vec::new()));
                 keyed.order.push_back(key.clone());
-                reply.keyed = Some((Arc::clone(this), key));
+                reply.keyed = Some(KeyedGuard {
+                    keyed: Arc::clone(this),
+                    key: Some(key),
+                });
                 Some(reply)
             }
         }
     }
 
     /// Keeps `answer` as `key`'s answer, if `key` is kept. Returns the replies waiting for it.
-    fn answered(&mut self, key: &str, answer: &Result<String, Failure>) -> Vec<Reply> {
+    fn answered(&mut self, key: &KeptKey, answer: &Result<String, Failure>) -> Vec<Reply> {
         match self.answers.get_mut(key) {
             Some(keeping) => match mem::replace(keeping, Keeping::Answered(answer.clone())) {
                 Keeping::Waiting(replies) => replies,
                 Keeping::Answered(_) => Vec::new(),
             },
             None => Vec::new(),
+        }
+    }
+
+    /// Removes `key` if it is still waiting, returning any queued replies to drop outside the lock.
+    fn abandon(&mut self, key: &KeptKey) -> Option<Vec<Reply>> {
+        if !matches!(self.answers.get(key), Some(Keeping::Waiting(_))) {
+            return None;
+        }
+        if let Some(at) = self.order.iter().position(|kept| kept == key) {
+            self.order.remove(at);
+        }
+        match self.answers.remove(key) {
+            Some(Keeping::Waiting(replies)) => Some(replies),
+            _ => None,
         }
     }
 }
@@ -192,7 +280,7 @@ pub(super) fn accept(
     listener: &TcpListener,
     token: &str,
     welcome: &str,
-    to_main: &Sender<Incoming>,
+    to_main: &Sender<Message>,
     shared: &Arc<Shared>,
 ) {
     let saying_hello = Arc::new(AtomicUsize::new(0));
@@ -285,6 +373,30 @@ impl Drop for Flight {
     }
 }
 
+/// Tells the main loop when a connection that asked to publish the view ends.
+struct Viewed<'a> {
+    connection: u64,
+    viewed: bool,
+    to_main: &'a Sender<Message>,
+    shared: &'a Shared,
+}
+
+impl Drop for Viewed<'_> {
+    fn drop(&mut self) {
+        if !self.viewed {
+            return;
+        }
+        if self.to_main.send(Message::Closed(self.connection)).is_ok() {
+            self.shared.passed.fetch_add(1, Ordering::Release);
+            if let Ok(waker) = self.shared.waker.lock()
+                && let Some(wake) = waker.as_ref()
+            {
+                wake();
+            }
+        }
+    }
+}
+
 /// Serves connection `stream`, which holds `place` among those saying hello until it has said it.
 ///
 /// - The first two requests must be `hello` and `prove`, proving the client holds `token`
@@ -302,7 +414,7 @@ fn connection(
     stream: TcpStream,
     token: &str,
     welcome: &str,
-    to_main: &Sender<Incoming>,
+    to_main: &Sender<Message>,
     shared: &Shared,
     place: SayingHello,
 ) {
@@ -324,6 +436,13 @@ fn connection(
     if writer.is_err() {
         return;
     }
+    let connection_id = shared.connections.fetch_add(1, Ordering::Relaxed) + 1;
+    let mut viewed = Viewed {
+        connection: connection_id,
+        viewed: false,
+        to_main,
+        shared,
+    };
     let in_flight = Arc::new(InFlight::default());
     let reply = Reply {
         id,
@@ -364,7 +483,15 @@ fn connection(
         };
         // A request with a key already taken is answered like that one was, not done again.
         let reply = match request.key.as_deref() {
-            Some(key) => match Keyed::take(&shared.keyed, method, key, request.again, reply) {
+            Some(key) => match Keyed::take(
+                &shared.keyed,
+                method,
+                key,
+                &request.params,
+                names,
+                request.again,
+                reply,
+            ) {
                 Some(reply) => reply,
                 None => continue,
             },
@@ -380,14 +507,21 @@ fn connection(
             });
             continue;
         };
+        if matches!(call, Call::View(Some(_))) {
+            viewed.viewed = true;
+        }
         let client = client.clone();
         let incoming = Incoming {
+            connection: connection_id,
             call,
             client,
             names,
             reply,
         };
-        if let Err(mpsc::SendError(incoming)) = to_main.send(incoming) {
+        if let Err(mpsc::SendError(Message::Request(incoming))) =
+            to_main.send(Message::Request(Box::new(incoming)))
+        {
+            viewed.viewed = false;
             let message = "the game is ending, and took nothing of the request";
             incoming
                 .reply
@@ -439,6 +573,7 @@ pub(super) fn method_needs(method: &str) -> Vec<Capability> {
 ///
 /// - `get`: `read` of its component's type;
 /// - `apply`: `write` of the type each operation on a component names, else of the whole world;
+/// - `read:Name` where an entity is named by its `Name` instead of its ID;
 /// - `files` for a path to write at;
 /// - `quit` for a snapshot that quits;
 /// - `view` for an `input`'s aim, and `read` for an aim at an entity or `world_to_screen`'s entity.
@@ -451,19 +586,51 @@ pub(super) fn needs(method: &str, call: &Call) -> Vec<Capability> {
             needs.splice(at..=at, to);
         }
     };
+    let read_name = || Read(Some("Name".to_owned()));
     match call {
-        Call::Get { component, .. } => {
-            narrowed(&mut needs, &Read(None), vec![Read(Some(component.clone()))]);
+        Call::Get { id, component, .. } => {
+            let mut reads = vec![Read(Some(component.clone()))];
+            if matches!(id, Subject::Name(_)) && component != "Name" {
+                reads.push(read_name());
+            }
+            narrowed(&mut needs, &Read(None), reads);
         }
-        Call::Apply(operations, ..) if !operations.is_empty() => {
-            let writes = (operations.iter()).map(|operation| match operation {
-                gg_api::Operation::Add { component, .. }
-                | gg_api::Operation::Remove { component, .. }
-                | gg_api::Operation::Set { component, .. }
-                | gg_api::Operation::Revert { component, .. } => Write(Some(component.clone())),
-                _ => Write(None),
+        Call::Apply(operations, ..) => {
+            if !operations.is_empty() {
+                let writes = (operations.iter()).map(|operation| match operation {
+                    gg_api::Operation::Add { component, .. }
+                    | gg_api::Operation::Remove { component, .. }
+                    | gg_api::Operation::Set { component, .. }
+                    | gg_api::Operation::Revert { component, .. } => Write(Some(component.clone())),
+                    _ => Write(None),
+                });
+                narrowed(&mut needs, &Write(None), writes.collect());
+            }
+            let is_name = |text: &str| matches!(Subject::of(text), Subject::Name(_));
+            let names_entity = operations.iter().any(|operation| match operation {
+                gg_api::Operation::Create { parent, .. } => parent.as_deref().is_some_and(is_name),
+                gg_api::Operation::Reparent { id, parent, .. } => {
+                    is_name(id) || parent.as_deref().is_some_and(is_name)
+                }
+                gg_api::Operation::Duplicate { id, .. }
+                | gg_api::Operation::Delete { id }
+                | gg_api::Operation::Add { id, .. }
+                | gg_api::Operation::Remove { id, .. }
+                | gg_api::Operation::Set { id, .. }
+                | gg_api::Operation::Unlink { id }
+                | gg_api::Operation::Revert { id, .. } => is_name(id),
             });
-            narrowed(&mut needs, &Write(None), writes.collect());
+            if names_entity {
+                needs.push(read_name());
+            }
+        }
+        Call::Pick(_, Some(Subject::Name(_)))
+        | Call::Cast(_, Some(Subject::Name(_)))
+        | Call::SavePrefab {
+            id: Subject::Name(_),
+            ..
+        } => {
+            needs.push(read_name());
         }
         Call::Capture { path, .. } | Call::Spectrogram { path, .. } => {
             needs.extend(path.as_ref().map(|_| Files));
@@ -897,5 +1064,235 @@ mod tests {
             let _ = serde_json::from_value::<Prove>(request.params);
         });
         assert!(granted > 100, "{granted} grants read");
+    }
+
+    fn test_reply(id: u64, to: &Sender<Answer>, in_flight: &Arc<InFlight>) -> Reply {
+        Reply {
+            id,
+            to: to.clone(),
+            flight: in_flight.take(),
+            keyed: None,
+        }
+    }
+
+    /// Kept answers distinguish parameters, so a client granted `read:Transform` cannot read a
+    /// cached `get` of another component by reusing its key with allowed parameters. Identical
+    /// parameters with keys in another JSON order still hit the kept answer.
+    #[test]
+    fn kept_get_answers_do_not_cross_parameters() {
+        use serde_json::json;
+
+        let keyed = Arc::new(Mutex::new(Keyed::default()));
+        let (to, answers) = mpsc::channel();
+        let in_flight = Arc::new(InFlight::default());
+
+        let secret = json!({"id": "00000000000000ff", "component": "Secret"});
+        let first = Keyed::take(
+            &keyed,
+            "get",
+            "k1",
+            &secret,
+            true,
+            false,
+            test_reply(1, &to, &in_flight),
+        )
+        .expect("not kept yet");
+        first.send(Ok("\"top-secret\"".to_owned()));
+        let _ = answers.try_recv().expect("first answered");
+
+        let allowed = json!({"id": "00000000000000ff", "component": "Transform"});
+        let narrow = Keyed::take(
+            &keyed,
+            "get",
+            "k1",
+            &allowed,
+            false,
+            false,
+            test_reply(2, &to, &in_flight),
+        );
+        assert!(
+            narrow.is_some(),
+            "different params miss the privileged cache"
+        );
+        drop(narrow);
+
+        let reordered = json!({"component": "Secret", "id": "00000000000000ff"});
+        let retry = Keyed::take(
+            &keyed,
+            "get",
+            "k1",
+            &reordered,
+            false,
+            true,
+            test_reply(3, &to, &in_flight),
+        );
+        assert!(retry.is_none(), "canonical params match on reconnect");
+        let (line, _) = answers.try_recv().expect("cached answer sent");
+        assert!(line.contains("top-secret"), "{line}");
+    }
+
+    /// Kept `pick` and `cast` answers distinguish whether the caller may read `Name`, so a client
+    /// without `read:Name` cannot read unredacted entity names from a shared key.
+    #[test]
+    fn kept_pick_answers_do_not_leak_entity_names_without_read_name() {
+        use serde_json::json;
+
+        let keyed = Arc::new(Mutex::new(Keyed::default()));
+        let (to, answers) = mpsc::channel();
+        let in_flight = Arc::new(InFlight::default());
+        let params = json!({"at": [10.0, 20.0]});
+
+        let named = Keyed::take(
+            &keyed,
+            "pick",
+            "p1",
+            &params,
+            true,
+            false,
+            test_reply(1, &to, &in_flight),
+        )
+        .expect("not kept yet");
+        named.send(Ok(
+            r#"{"id":"00000000000000ff","name":"SecretHero"}"#.to_owned()
+        ));
+        let _ = answers.try_recv().expect("named pick answered");
+
+        let unnamed_again = Keyed::take(
+            &keyed,
+            "pick",
+            "p1",
+            &params,
+            false,
+            true,
+            test_reply(2, &to, &in_flight),
+        );
+        assert!(unnamed_again.is_none());
+        let (refused, _) = answers.try_recv().expect("forgotten without read:Name");
+        assert!(refused.contains("api.forgotten"), "{refused}");
+
+        let unnamed = Keyed::take(
+            &keyed,
+            "pick",
+            "p1",
+            &params,
+            false,
+            false,
+            test_reply(3, &to, &in_flight),
+        );
+        assert!(unnamed.is_some(), "ungranted read:Name runs redacted pick");
+    }
+
+    /// Dropping an unanswered [`Reply`] removes its [`Keeping::Waiting`] entry and frees queued
+    /// waiters' places in flight.
+    #[test]
+    fn dropping_an_unanswered_reply_cleans_up_waiting_key() {
+        let keyed = Arc::new(Mutex::new(Keyed::default()));
+        let (to, answers) = mpsc::channel();
+        let in_flight = Arc::new(InFlight::default());
+
+        let leader = Keyed::take(
+            &keyed,
+            "step",
+            "drop-me",
+            &Value::Null,
+            false,
+            false,
+            test_reply(1, &to, &in_flight),
+        )
+        .expect("not kept yet");
+        let waiter = Keyed::take(
+            &keyed,
+            "step",
+            "drop-me",
+            &Value::Null,
+            false,
+            false,
+            test_reply(2, &to, &in_flight),
+        );
+        assert!(waiter.is_none(), "queued behind leader");
+        assert_eq!(*in_flight.count.lock().unwrap(), 2);
+
+        drop(leader);
+        assert!(answers.try_recv().is_err());
+        assert_eq!(*in_flight.count.lock().unwrap(), 0);
+        {
+            let guard = keyed.lock().unwrap();
+            assert!(guard.answers.is_empty());
+            assert!(guard.order.is_empty());
+        }
+
+        let fresh = Keyed::take(
+            &keyed,
+            "step",
+            "drop-me",
+            &Value::Null,
+            false,
+            false,
+            test_reply(3, &to, &in_flight),
+        );
+        assert!(fresh.is_some(), "key can be taken anew after drop");
+    }
+
+    /// Naming an entity by `Subject::Name` requires `read:Name`, while naming by `Subject::Id`
+    /// requires only the narrowed capability.
+    #[test]
+    fn subject_name_requires_read_name_grant() {
+        use serde_json::json;
+
+        let read_transform = Grant::parse(["read:Transform"]).expect("a grant");
+        let with_name = Grant::parse(["read:Transform", "read:Name"]).expect("a grant");
+
+        let by_id = Request {
+            id: 1,
+            method: "get".to_owned(),
+            params: json!({"id": "00000000000000ff", "component": "Transform"}),
+            key: None,
+            again: false,
+        };
+        let by_name = Request {
+            id: 2,
+            method: "get".to_owned(),
+            params: json!({"id": "SecretBoss", "component": "Transform"}),
+            key: None,
+            again: false,
+        };
+
+        let id_needs = needs("get", &parse(&by_id).expect("valid get by id"));
+        assert!(granted(&read_transform, "get", &id_needs).is_ok());
+
+        let name_needs = needs("get", &parse(&by_name).expect("valid get by name"));
+        let denied = granted(&read_transform, "get", &name_needs).expect_err("denied");
+        assert_eq!(denied.code, gg_api::codes::API_UNGRANTED);
+        assert!(denied.message.contains("read:Name"), "{}", denied.message);
+        assert!(granted(&with_name, "get", &name_needs).is_ok());
+
+        let without_name = Grant::parse(["view", "write", "scene"]).expect("a grant");
+        for (method, params) in [
+            ("pick", json!({"at": [0, 0], "within": "SecretBoss"})),
+            ("cast", json!({"exclude": "SecretBoss"})),
+            (
+                "apply",
+                json!({"operations": [{"set": {
+                    "id": "SecretBoss", "component": "Transform", "path": "", "value": {}
+                }}]}),
+            ),
+            ("save_prefab", json!({"id": "SecretBoss"})),
+        ] {
+            let req = Request {
+                id: 3,
+                method: method.to_owned(),
+                params,
+                key: None,
+                again: false,
+            };
+            let call_needs = needs(method, &parse(&req).expect("valid call"));
+            let denied = granted(&without_name, method, &call_needs).expect_err("denied");
+            assert_eq!(denied.code, gg_api::codes::API_UNGRANTED, "{method}");
+            assert!(
+                denied.message.contains("read:Name"),
+                "{method}: {}",
+                denied.message
+            );
+        }
     }
 }

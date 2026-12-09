@@ -71,6 +71,21 @@ result = {"cover": cover, "normal": baked["normal"] is not None}
         Some(Duration::from_secs(30)),
     );
     assert_eq!(kept.expect("ran")["result"], json!(["cube"]));
+    let fresh = dir.join("fresh.py");
+    let script = "ob = bpy.data.objects.new('cube', bpy.data.meshes.new('cube'))\n\
+                  result = sorted(o.name for o in bpy.data.objects)\n";
+    std::fs::write(&fresh, script).expect("a recipe script");
+    let clean = worker::run(
+        &record,
+        &Script::File(fresh),
+        &json!({}),
+        Some(Duration::from_secs(30)),
+    );
+    assert_eq!(
+        clean.expect("ran")["result"],
+        json!(["cube"]),
+        "a file run starts from an empty scene without `.001`"
+    );
     let raised = worker::run(
         &record,
         &Script::Code("raise KeyError('nope')".to_owned()),

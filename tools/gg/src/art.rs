@@ -1051,16 +1051,6 @@ fn build_one(
     }
     if let Some(stage) = &recipe.craft {
         let writes: Vec<PathBuf> = stage.writes.iter().map(|path| place.asset(path)).collect();
-        for path in &writes {
-            if let Some(folder) = path.parent() {
-                std::fs::create_dir_all(folder).map_err(|error| {
-                    let message = format!("can't make {}: {error}", folder.display());
-                    Failure::new(gg_art::codes::RECIPE_WRITE, message)
-                })?;
-            }
-            // The apps refuse or ask before replacing a file.
-            let _ = std::fs::remove_file(path);
-        }
         let app = App::named(&stage.app)?;
         let (roots, places) = craft_roots(Some(&place.project.join(Project::FILE)))?;
         let places: Vec<(&str, &Path)> = places
@@ -1078,6 +1068,16 @@ fn build_one(
         let images = gg_art::state_dir()?.join("craft").join(name);
         let mut session =
             Session::start(app, &roots, &images, Duration::from_secs(CRAFT_TIMEOUT_S))?;
+        for path in &writes {
+            if let Some(folder) = path.parent() {
+                std::fs::create_dir_all(folder).map_err(|error| {
+                    let message = format!("can't make {}: {error}", folder.display());
+                    Failure::new(gg_art::codes::RECIPE_WRITE, message)
+                })?;
+            }
+            // The apps refuse or ask before replacing a file.
+            let _ = std::fs::remove_file(path);
+        }
         craft::run(&mut session, &steps).map_err(|failure| {
             Failure::new(failure.code, format!("{name}'s steps: {}", failure.message))
         })?;
@@ -1607,5 +1607,28 @@ mod tests {
             z[0].abs() < 1e-4 && (z[1] + 64.0).abs() < 1e-3,
             "a metre up is 64 pixels: {z:?}"
         );
+    }
+
+    /// A Craft build that fails before its session starts leaves existing outputs on disk.
+    #[test]
+    fn a_failed_craft_setup_keeps_existing_outputs() {
+        let dir = std::env::temp_dir().join(format!("gg-art-craft-keep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("art")).expect("a project");
+        std::fs::create_dir_all(dir.join("icons")).expect("icons");
+        let project = "(\n    game: \"fixture\",\n    assets: \".\",\n    scenes: [\n        \
+                       \"scenes\",\n    ],\n    start: \"scenes/main.ron\",\n)\n";
+        std::fs::write(dir.join("project.ron"), project).expect("a manifest");
+        let out = dir.join("icons/disc.png");
+        std::fs::write(&out, b"kept-art").expect("existing art");
+        let recipe = r#"(
+            craft: Some((app: "photocraft", steps: "missing.json", writes: ["icons/disc.png"])),
+        )"#;
+        std::fs::write(dir.join("art/disc.art"), recipe).expect("a recipe");
+        let place = Place::of(&dir).expect("a place");
+        let err = build_all(&place, &[], true, Duration::from_secs(5));
+        assert!(err.is_err());
+        assert_eq!(std::fs::read(&out).ok().as_deref(), Some(&b"kept-art"[..]));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

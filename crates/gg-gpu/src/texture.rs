@@ -161,7 +161,7 @@ impl TextureFormat {
     /// The bytes of a texel block.
     ///
     /// Each level's and each copy's pixels start a multiple of this after the first's.
-    fn block_bytes(self) -> u64 {
+    pub(crate) fn block_bytes(self) -> u64 {
         match self {
             Self::Rgba8Unorm | Self::Rgba8Srgb => 4,
             Self::Rgba16Float => 8,

@@ -17,7 +17,7 @@ mod focus;
 mod places;
 mod widgets;
 
-pub(crate) use focus::{focus, rebuilt};
+pub(crate) use focus::{focus, keep, rebuilt};
 pub(crate) use places::pointer_over;
 
 /// How long a way is held before it repeats, in seconds.

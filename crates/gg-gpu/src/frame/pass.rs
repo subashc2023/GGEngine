@@ -17,7 +17,7 @@ use ash::vk;
 use gg_core::Result;
 
 use super::graph::{BufferId, BufferUse, ImageDecl, ImageId, ImageKind, PassId, PassKind, Use};
-use super::{Frame, Target, Upload};
+use super::{Frame, Upload};
 use crate::bindless::PUSH_CONSTANTS;
 use crate::{Device, Faces, Format, GpuBuffer, Pipeline};
 
@@ -181,18 +181,6 @@ impl<'a> Frame<'a> {
             pipeline_set: false,
             mesh_pipeline: false,
         })
-    }
-
-    /// The format of `image`, which the frame has.
-    fn format_of(&self, image: ImageId) -> vk::Format {
-        match self.graph.images[image.0 as usize] {
-            ImageDecl::Target(target) => match &self.targets[target] {
-                Target::Swapchain(swapchain) => swapchain.format().color,
-                Target::Image(image) => image.format().color,
-                Target::Storage(_) => unreachable!("no pass draws into a storage image"),
-            },
-            ImageDecl::Transient { kind, .. } => kind.format(),
-        }
     }
 }
 

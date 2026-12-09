@@ -71,7 +71,7 @@ pub(crate) struct Binds {
     /// The nodes that watch data, each with the [`mark`](Reader::mark) of what it last was.
     watched: Vec<(u32, u64)>,
     /// The model's clock when the tree last followed it.
-    seen: u64,
+    pub(crate) seen: u64,
     /// Whether the UI was shown then.
     shown: bool,
     /// The bytes of [`Tree::text`] that are no node's and no option's.
@@ -310,6 +310,36 @@ pub(crate) fn rebind(ui: &mut UiState, frame: &mut Frame<'_>) {
     let compiled = ui.compiled.clone();
     ui.stale |= Editor::new(ui, &compiled).follow(frame, prompts);
     compact(&mut ui.tree);
+}
+
+/// Whether an `if` of the built tree turns another way under the model as it is now.
+pub(crate) fn turned(ui: &UiState) -> bool {
+    let binds = &ui.tree.binds;
+    if binds.seen == ui.model.clock() {
+        return false;
+    }
+    let template = &ui.compiled.template;
+    binds
+        .branches
+        .iter()
+        .any(|branch| template.flag(branch.test, &ui.model, branch.item) != branch.held)
+}
+
+/// Whether a slot that moved since the last rebind changes `show` or `disabled` on a built node.
+pub(crate) fn reshown(ui: &UiState) -> bool {
+    let binds = &ui.tree.binds;
+    let since = binds.seen;
+    let slots = ui.compiled.template.slots.len();
+    if since == ui.model.clock() || binds.starts.len() <= slots {
+        return false;
+    }
+    (0..slots as u16).any(|slot| {
+        ui.model.moved(slot) > since
+            && binds.reads
+                [binds.starts[slot as usize] as usize..binds.starts[slot as usize + 1] as usize]
+                .iter()
+                .any(|read| matches!(read.what, What::Show | What::States))
+    })
 }
 
 /// Called by input as it changes what widget `node` holds.
