@@ -40,6 +40,7 @@ use super::saves::Saves;
 use super::{Shared, fail};
 use crate::World;
 use crate::audio::Queue;
+use crate::codes;
 use crate::ecs::Measured;
 use crate::net::MAX_WORLD;
 
@@ -196,7 +197,7 @@ pub(crate) fn beside(world: &World) -> u64 {
 /// The `script.world_full` error of a call adding `bytes` to a world that measures `used` with
 /// what the run added, past `most`.
 fn full(bytes: u64, used: u64, most: u64) -> mlua::Error {
-    fail("script.world_full", full_text(bytes, used, most))
+    fail(codes::SCRIPT_WORLD_FULL, full_text(bytes, used, most))
 }
 
 fn full_text(bytes: u64, used: u64, most: u64) -> String {

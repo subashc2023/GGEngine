@@ -394,7 +394,7 @@ fn a_sound_longer_than_a_sound_holds_is_refused() {
     let decoded = decode_bytes("long", path, long.clone(), 2_000).expect("as long as it holds");
     assert_eq!(decoded.num_frames(), 2_000);
     let error = decode_bytes("long", path, long, 1_999).expect_err("refused");
-    assert_eq!(error.code(), "engine.bad_sound");
+    assert_eq!(error.code(), "asset.bad_sound");
     let message = error.to_string();
     let why = "decodes to more than 1999 frames, the most a sound holds";
     let named = message.contains("\"long\"");
@@ -742,14 +742,14 @@ fn music_reads_whole_and_refuses_what_isnt_any() {
         let Err(error) = read_music("bad", &scratch.0.join(file), &Files::default()) else {
             panic!("{file} reads as music");
         };
-        assert_eq!(error.code(), "engine.bad_music");
+        assert_eq!(error.code(), "asset.bad_music");
         let message = format!("{error:#}");
         assert!(message.contains(file) && message.contains(why), "{message}");
     }
     let Err(error) = read_music("none", &scratch.0.join("none.ogg"), &Files::default()) else {
         panic!("a file that isn't there reads as music");
     };
-    assert_eq!(error.code(), "engine.bad_music");
+    assert_eq!(error.code(), "asset.bad_music");
 }
 
 /// Playing sounds give where they play from, leaving out those from nowhere. An entity's sound

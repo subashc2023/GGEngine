@@ -17,6 +17,7 @@ use tracing::warn;
 use super::Opens;
 use super::motion::Fade;
 use crate::Context;
+use crate::codes;
 use crate::scene_change::{Refused, SceneIn};
 
 /// Where the run is, from launch to exit.
@@ -314,7 +315,7 @@ impl Flow {
                 let scene = self.travel.take()?.scene?;
                 if !refused {
                     warn!(
-                        code = "front_end.scene_ignored",
+                        code = codes::FRONT_END_SCENE_IGNORED.as_str(),
                         scene,
                         "The front end asked for {scene:?} {LONGEST_ASK:?} ago and the world's \
                          scene hasn't changed. A layer of the game that handles `Event::OpenScene` \

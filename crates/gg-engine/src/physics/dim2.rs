@@ -12,6 +12,7 @@ use std::f64::consts::FRAC_PI_4;
 #[cfg(feature = "dev")]
 use gg_core::math::DVec3;
 use gg_core::math::{DVec2, Mat4, Quat, Vec2, Vec3, libm};
+use gg_diag::About;
 use rapier2d::control::CharacterCollision;
 use rapier2d::dynamics::{RigidBody, RigidBodyPosition};
 use rapier2d::pipeline::{ContactModificationContext, PhysicsHooks};
@@ -29,6 +30,7 @@ use super::{
     BodyType, Contact, ContactEvent, Finite, Link, Links, MAX_SPEED, Outline, Sent, kept,
     kept_collider, max_speed, normalized_speed, unfinite,
 };
+use crate::codes;
 use crate::ecs::{Budget, Hooks, Saved, Writable};
 use crate::interpolation::DrawnTransforms;
 use crate::reflect::text;
@@ -747,7 +749,7 @@ impl Saved for Physics2D {
             contacts: self.contacts.save(),
             stripped: stripped.is_some(),
         };
-        ron::to_string(&saved).map_err(|error| Error::new("physics.save", error.to_string()))
+        ron::to_string(&saved).map_err(|error| Error::new(codes::PHYSICS_SAVE, error.to_string()))
     }
 
     /// Gravity, the speed cap and contacts, which another run can't make from the world's
@@ -758,7 +760,7 @@ impl Saved for Physics2D {
             max_speed: self.max_speed,
             contacts: self.contacts.save(),
         };
-        ron::to_string(&sent).map_err(|error| Error::new("physics.save", error.to_string()))
+        ron::to_string(&sent).map_err(|error| Error::new(codes::PHYSICS_SAVE, error.to_string()))
     }
 
     /// Physics holding only what [`save_sent`](Saved::save_sent) wrote, to be made again from
@@ -767,12 +769,12 @@ impl Saved for Physics2D {
     /// Text holding any other field, such as rapier's state, is refused at that field's name
     /// (`physics.load`). So is gravity that isn't finite.
     fn load_sent(text: &str, world: &World) -> Result<Self> {
-        let sent: Sent<[f32; 2]> =
-            ron::from_str(text).map_err(|error| Error::new("physics.load", error.to_string()))?;
+        let sent: Sent<[f32; 2]> = ron::from_str(text)
+            .map_err(|error| Error::new(codes::PHYSICS_LOAD, error.to_string()))?;
         let gravity = Vec2::from_array(sent.gravity);
         if !gravity.is_finite() {
             let message = format!("its gravity isn't finite: {gravity}");
-            return Err(Error::new("physics.load", message));
+            return Err(Error::new(codes::PHYSICS_LOAD, message));
         }
         Ok(Self {
             gravity,
@@ -783,8 +785,8 @@ impl Saved for Physics2D {
     }
 
     fn load(text: &str, world: &World) -> Result<Self> {
-        let mut saved: SavedPhysics<Rapier> =
-            ron::from_str(text).map_err(|error| Error::new("physics.load", error.to_string()))?;
+        let mut saved: SavedPhysics<Rapier> = ron::from_str(text)
+            .map_err(|error| Error::new(codes::PHYSICS_LOAD, error.to_string()))?;
         let entity = |id: Option<u64>| {
             let id = id.and_then(EntityId::new);
             id.and_then(|id| world.entity(id)).unwrap_or(Entity::DEAD)
@@ -851,9 +853,10 @@ impl Saved for Physics2D {
         // name them wrongly. So each body must be there and linked once, with its colliders on it,
         // and each entity must be linked once. Then rapier may hold only what's named (`checks`).
         let refused = |entity: Entity, what: &str| {
-            let who = world.id(entity);
-            let who = who.map_or_else(|| "an entity gone".to_owned(), |id| format!("entity {id}"));
-            Error::new("physics.load", format!("{who}'s body {what}"))
+            let id = world.id(entity);
+            let who = id.map_or_else(|| "an entity gone".to_owned(), |id| format!("entity {id}"));
+            let about = id.map_or_else(About::default, |id| About::default().entity(id.get()));
+            Error::new(codes::PHYSICS_LOAD, format!("{who}'s body {what}")).with_about(about)
         };
         let rapier = &mut saved.rapier;
         let body_of = |it: &Linked| -> Claim {

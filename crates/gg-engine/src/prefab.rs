@@ -13,10 +13,13 @@ use std::path::Path;
 use std::sync::Arc;
 
 use gg_core::{Error, Result};
+#[cfg(feature = "dev")]
+use gg_diag::About;
 
 #[cfg(feature = "dev")]
 use crate::EntityId;
 use crate::World;
+use crate::codes;
 use crate::package::Files;
 #[cfg(feature = "dev")]
 pub(crate) use crate::registry::Prefab;
@@ -68,7 +71,7 @@ impl crate::Context {
     /// - `ecs.no_entity` for an ID no living entity has.
     /// - what `World::save_prefab` fails with, such as for a subtree that wouldn't link to the
     ///   text.
-    /// - `engine.bad_prefab` for a text of more than 16 MiB, which no load reads.
+    /// - `asset.bad_prefab` for a text of more than 16 MiB, which no load reads.
     /// - `asset.outside_root` for a path outside the root, through a missing folder named `..`, or
     ///   in a folder the asset scan doesn't reach ([`reached`](gg_api::asset::reached)): one
     ///   starting with `.`, a `target` or a top-level `tests`.
@@ -82,16 +85,20 @@ impl crate::Context {
         let Some(root) = self.project.root.clone() else {
             let message = "the game names no asset root, which App::root or App::project gives it, \
                            to save a prefab under";
-            return Err(Error::new("engine.no_root", message));
+            return Err(Error::new(codes::ENGINE_NO_ROOT, message));
         };
         // While a copy plays, this uses the world as edited, like a scene save writes it, where
         // that world has the entity. Else it uses the copy, whose ticks made the entity.
         let edited = self.dev.edited.as_ref().map(|edited| &edited.world);
         let world = edited.filter(|world| world.entity(id).is_some());
         let world = world.unwrap_or(self.world());
-        let entity = world
-            .entity(id)
-            .ok_or_else(|| Error::new("ecs.no_entity", format!("no living entity has ID {id}")))?;
+        let entity = world.entity(id).ok_or_else(|| {
+            Error::new(
+                codes::ECS_NO_ENTITY,
+                format!("no living entity has ID {id}"),
+            )
+            .with_about(About::default().entity(id.get()))
+        })?;
         let text = world.save_prefab(entity)?;
         if text.len() as u64 > MOST {
             let message = format!(
@@ -99,7 +106,7 @@ impl crate::Context {
                  file is at most 16 MiB, as a load reads it whole",
                 text.len()
             );
-            return Err(Error::new("engine.bad_prefab", message));
+            return Err(Error::new(codes::ASSET_BAD_PREFAB, message));
         }
         let stem = match world.get::<crate::Name>(entity) {
             Some(name) => file_stem(&name.0),
@@ -112,11 +119,11 @@ impl crate::Context {
                 given.display(),
                 root.display()
             );
-            Error::new("asset.outside_root", message)
+            Error::new(codes::ASSET_OUTSIDE_ROOT, message)
         };
         let unwritten = |file: &Path, error: std::io::Error| {
             let message = format!("can't write the prefab {}", file.display());
-            Error::new("asset.unwritten", message).with_source(error)
+            Error::new(codes::ASSET_UNWRITTEN, message).with_source(error)
         };
         let base = std::fs::canonicalize(&root).map_err(|e| unwritten(&root, e))?;
         // The folder it goes in, under the root. That's the nearest folder there as the disk
@@ -172,7 +179,7 @@ impl crate::Context {
                          scenes may name its ID: delete it first, or save the prefab elsewhere",
                         given.display()
                     );
-                    return Err(Error::new("asset.exists", message));
+                    return Err(Error::new(codes::ASSET_EXISTS, message));
                 }
                 std::fs::create_dir_all(&dir).map_err(|e| unwritten(&dir, e))?;
                 // Named as given, because the folder's canonical path may be one Windows spells
@@ -185,7 +192,7 @@ impl crate::Context {
                              over none",
                             given.display()
                         );
-                        return Err(Error::new("asset.exists", message));
+                        return Err(Error::new(codes::ASSET_EXISTS, message));
                     }
                     Err(error) => return Err(unwritten(&given, error)),
                 }
@@ -228,7 +235,7 @@ impl crate::Context {
         let written = match crate::dirs::create(&meta, Meta::new(drawn).text().as_bytes()) {
             Ok(()) => {
                 tracing::info!(
-                    code = "asset.id_written",
+                    code = codes::ASSET_ID_WRITTEN.as_str(),
                     path = &*path,
                     id = %drawn,
                     "Gave {path} the ID {drawn}, in its ID file {path}.meta, to commit with it"
@@ -248,7 +255,7 @@ impl crate::Context {
             }
             Err(error) => {
                 tracing::warn!(
-                    code = "asset.unwritten",
+                    code = codes::ASSET_UNWRITTEN.as_str(),
                     path = &*path,
                     error,
                     "Can't write {path}.meta: {error}; the prefab is named by its path"
@@ -301,13 +308,13 @@ fn file_stem(name: &str) -> String {
 
 /// The whole text of prefab `name`'s file at `path`, from `files` (the disk or the package).
 ///
-/// Fails with `engine.bad_prefab` if it can't be read, isn't a regular file, is more than 16 MiB,
+/// Fails with `asset.bad_prefab` if it can't be read, isn't a regular file, is more than 16 MiB,
 /// isn't UTF-8, or isn't a scene's RON, as far as syntax and entity IDs go.
 pub(crate) fn read(name: &str, path: &Path, files: &Files) -> Result<String> {
     let _zone = gg_core::zone!();
     let error = |why: String| {
         let message = format!("can't read prefab {name:?} from {}: {why}", path.display());
-        Error::new("engine.bad_prefab", message)
+        Error::new(codes::ASSET_BAD_PREFAB, message)
     };
     let bytes = files
         .read(path, MOST + 1)
@@ -470,7 +477,7 @@ mod tests {
         let name = Name("b".repeat(MOST as usize));
         world.insert(bulb, name).expect("code may");
         let saved = cx.save_prefab(id(0xa01), None);
-        assert_eq!(refused(saved), "engine.bad_prefab");
+        assert_eq!(refused(saved), "asset.bad_prefab");
         assert!(!dir.0.join("prefabs").exists(), "nothing written");
     }
 

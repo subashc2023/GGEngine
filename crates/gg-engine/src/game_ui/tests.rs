@@ -956,7 +956,7 @@ fn a_run_starts_with_its_project_s_theme_and_goes_back_to_it() {
     let lacks = cx.set_ui_theme("ui/cold.theme").expect_err("no `warm`");
     assert_eq!(lacks.code(), "ui.no_token");
     let gone = cx.set_ui_theme("ui/gone.theme").expect_err("no file");
-    assert_eq!(gone.code(), "engine.bad_ui");
+    assert_eq!(gone.code(), "ui.unreadable");
     assert_eq!(fill(&mut cx), green, "as it was");
     assert_eq!(cx.ui_theme(), Some("ui/day.theme"));
     cx.clear_ui_theme();
@@ -1055,7 +1055,7 @@ fn a_file_that_doesnt_read_fails_with_its_place() {
         ("ui/bad.ui", "ui.no_kind", "ui/bad.ui:2:3"),
         ("ui/user.ui", "ui.no_kind", "ui/bad.ui:2:3"),
         ("ui/none.ui", "ui.no_file", "ui/none.ui:1:5"),
-        ("ui/gone.ui", "engine.bad_ui", "gone.ui"),
+        ("ui/gone.ui", "ui.unreadable", "gone.ui"),
     ] {
         let error = cx.add_ui("menu", path).expect_err(path);
         assert_eq!(error.code(), code, "{error:#}");

@@ -15,6 +15,7 @@ use gg_core::math::Vec4;
 use tracing::warn;
 
 use super::{UiData, UiKey};
+use crate::codes;
 use crate::{Context, World};
 
 /// What a world's ticks set of UIs ([`World::set_ui_for`](WorldUi::set_ui_for)), in order, and the
@@ -409,7 +410,7 @@ impl Context {
         let (ui, node) = (&**ui, &**node);
         if named {
             warn!(
-                code = "ui.no_node",
+                code = gg_ui::codes::UI_NO_NODE.as_str(),
                 ui,
                 node,
                 "A script reads node {node:?} of UI {ui:?}, which has no node of that name, so \
@@ -418,7 +419,7 @@ impl Context {
         } else {
             let names = uis.names();
             warn!(
-                code = "ui.no_ui",
+                code = codes::UI_NO_UI.as_str(),
                 ui,
                 node,
                 "A script reads node {node:?} of UI {ui:?}, but no UI was added as {ui:?}, so it \
@@ -437,7 +438,7 @@ impl Context {
         }
         let names = uis.names();
         warn!(
-            code = "ui.no_ui",
+            code = codes::UI_NO_UI.as_str(),
             ui,
             name = what,
             "No UI was added as {ui:?}, so what a script sets of it sets nothing: the UIs are \

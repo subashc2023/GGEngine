@@ -15,6 +15,7 @@ use rapier2d::prelude::{
 use serde::{Deserialize, Serialize};
 
 use super::{Bullet2D, BulletEmitter2D, Physics2D, Rapier, at, met, replace, vector};
+use crate::codes;
 use crate::tile_gen::{Generator, Maker, mix};
 use crate::tile_map::Lookup;
 use crate::tile_world::{
@@ -22,6 +23,7 @@ use crate::tile_world::{
     local_tile, made_by, maker,
 };
 use crate::{Entity, Error, Result, Tick, World};
+use gg_diag::Code;
 
 /// A body's colliders of its tile world's chunks near what moves.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -469,7 +471,7 @@ pub(super) fn stripped(
         let Some(collider) = out.get(handle) else {
             continue;
         };
-        let swapped = with_shape(collider, placeholder(), "physics.save")?;
+        let swapped = with_shape(collider, placeholder(), codes::PHYSICS_SAVE)?;
         *out.get_mut(handle).expect("there") = swapped;
     }
     // The handles `get_mut` listed, whose flags the copies took back.
@@ -490,13 +492,13 @@ pub(super) fn restore(
     }
     if !colliders.take_modified().is_empty() {
         let message = "a tile chunk's collider is saved changed since its last step";
-        return Err(Error::new("physics.load", message));
+        return Err(Error::new(codes::PHYSICS_LOAD, message));
     }
     for (handle, shape) in shapes {
         let Some(collider) = colliders.get(handle) else {
             continue;
         };
-        let built = with_shape(collider, shape, "physics.load")?;
+        let built = with_shape(collider, shape, codes::PHYSICS_LOAD)?;
         *colliders.get_mut(handle).expect("there") = built;
     }
     let _ = colliders.take_modified();
@@ -510,7 +512,7 @@ pub(super) fn restore(
 /// clears the mark but a step, so the copy goes through rapier's own text, the mark taken out.
 ///
 /// Fails with `code` if the text doesn't read back.
-fn with_shape(collider: &Collider, shape: SharedShape, code: &'static str) -> Result<Collider> {
+fn with_shape(collider: &Collider, shape: SharedShape, code: Code) -> Result<Collider> {
     let failed = |error: &dyn std::fmt::Display| Error::new(code, error.to_string());
     let mut copy = collider.clone();
     copy.set_shape(shape);

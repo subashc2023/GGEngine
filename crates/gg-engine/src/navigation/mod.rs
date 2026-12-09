@@ -36,6 +36,7 @@ use gg_core::math::{Mat4, Quat, Vec2, Vec3, Vec4};
 use gg_renderer::{Draws, Line, Shaders};
 use tracing::{info, warn};
 
+use crate::codes;
 use crate::ecs::ComponentId;
 use crate::ecs::mix64;
 use crate::interpolation::DrawnTransforms;
@@ -609,7 +610,7 @@ impl Navigation {
         if count > 1 && !self.volumes {
             let id = chosen.0;
             warn!(
-                code = "navigation.volumes",
+                code = codes::NAVIGATION_VOLUMES.as_str(),
                 entity = %id,
                 "The world has {count} NavMeshVolumes and NavMeshVolume2Ds: its navmesh is baked \
                  from entity {id}'s alone, the least ID's"

@@ -28,9 +28,11 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use gg_core::{Error, Result};
+use gg_diag::Code;
 use gg_renderer::Map;
 
 use crate::animation::{Clip, Skin};
+use crate::codes;
 #[cfg(doc)]
 use crate::image;
 use crate::image::Image;
@@ -62,7 +64,7 @@ impl Imported {
     /// Decodes its images like [`Image::decoded`], for model `name` at `path`. Hot reload and the
     /// cooker need them decoded.
     ///
-    /// Fails with `engine.bad_model`, naming the image, for an image that doesn't decode.
+    /// Fails with `asset.bad_model`, naming the image, for an image that doesn't decode.
     pub(crate) fn decode_images(&mut self, name: &str, path: &Path) -> Result<()> {
         let images = mem::take(&mut self.images).into_iter().enumerate();
         let decoded = images.map(|(i, image)| {
@@ -302,19 +304,19 @@ struct Model<'a> {
 }
 
 impl Model<'_> {
-    fn error(self, code: &'static str, problem: impl Display) -> Error {
+    fn error(self, code: Code, problem: impl Display) -> Error {
         let path = self.path.display();
         Error::new(code, format!("model {:?} at {path} {problem}", self.name))
     }
 
-    /// An `engine.bad_model`, for a file that can't be read or isn't glTF.
+    /// An `asset.bad_model`, for a file that can't be read or isn't glTF.
     fn bad(self, problem: impl Display) -> Error {
-        self.error("engine.bad_model", problem)
+        self.error(codes::ASSET_BAD_MODEL, problem)
     }
 
     /// An `engine.unsupported_model`, for glTF that the engine doesn't draw.
     fn unsupported(self, problem: impl Display) -> Error {
-        self.error("engine.unsupported_model", problem)
+        self.error(codes::ENGINE_UNSUPPORTED_MODEL, problem)
     }
 
     /// `items[index]`: the file's `what` numbered `index`.

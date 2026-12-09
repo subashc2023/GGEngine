@@ -364,7 +364,7 @@ impl Game {
                     }
                     // The File menu goes on from these codes, so they aren't refusals to show.
                     let goes_on = failure.code == gg_api::codes::SCENE_UNSAVED
-                        || failure.code == "scene.untitled";
+                        || failure.code == gg_engine::codes::SCENE_UNTITLED;
                     let level = if scene.is_some() && goes_on {
                         Level::Info
                     } else {

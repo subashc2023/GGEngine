@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 
 use tracing::{info, warn};
 
+use crate::codes;
 use crate::dirs;
 use crate::message_box;
 use crate::reflect::shown;
@@ -79,7 +80,7 @@ impl Record {
             }
             Err(error) => {
                 warn!(
-                    code = "engine.state",
+                    code = codes::ENGINE_STATE.as_str(),
                     path = %lock.display(),
                     "Can't keep a record of the mods in play: {error}; after a crash, the next \
                      start won't ask about them"
@@ -90,7 +91,7 @@ impl Record {
         let path = dir.join(FILE);
         let names = read(&path).unwrap_or_else(|error| {
             warn!(
-                code = "engine.state",
+                code = codes::ENGINE_STATE.as_str(),
                 path = %path.display(),
                 "Can't read the record of the mods in play, which counts as empty: {error}"
             );
@@ -151,7 +152,7 @@ impl Record {
         };
         if let Err(error) = written {
             warn!(
-                code = "engine.state",
+                code = codes::ENGINE_STATE.as_str(),
                 path = %self.path.display(),
                 "Can't write the record of the mods in play: {error}; the next start may ask about \
                  the wrong ones, or not at all"

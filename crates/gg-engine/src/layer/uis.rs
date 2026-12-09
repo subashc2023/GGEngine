@@ -8,6 +8,7 @@ use std::time::SystemTime;
 
 use gg_core::math::Vec2;
 use gg_core::{Error, Result};
+use gg_diag::About;
 use gg_ui::{AssetKind, FileId};
 use tracing::{info, warn};
 
@@ -15,6 +16,7 @@ use super::Context;
 use crate::assets::{self, Asset};
 use crate::audio::own::{self, Own};
 use crate::audio::{self, Sound};
+use crate::codes;
 use crate::game_ui::{self, GameUi};
 use crate::{SoundOptions, perf};
 
@@ -40,7 +42,7 @@ impl Context {
     ///
     /// # Errors
     ///
-    /// - `engine.bad_ui` if the file can't be read, isn't a regular file or isn't UTF-8.
+    /// - `ui.unreadable` if the file can't be read, isn't a regular file or isn't UTF-8.
     /// - The code of the first fault in it or in a file it uses, such as `ui.syntax` or
     ///   `ui.no_token`, with the line and column of each. gg-ui's root lists them. A file in the
     ///   old form gives `ui.old_format`.
@@ -138,7 +140,7 @@ impl Context {
     ///
     /// The theme before stays, and it fails with:
     ///
-    /// - `engine.bad_ui` if the file can't be read, isn't a regular file or isn't UTF-8.
+    /// - `ui.unreadable` if the file can't be read, isn't a regular file or isn't UTF-8.
     /// - The code of the first fault in it, or in a UI that can't be drawn with it, with the line
     ///   and column of each.
     pub fn set_ui_theme(&mut self, path: impl AsRef<Path>) -> Result<()> {
@@ -252,7 +254,7 @@ impl Context {
             self.tell_unloaded(kind, &asset, loaded);
         }
         info!(
-            code = "asset.ui_loaded",
+            code = codes::ASSET_UI_LOADED.as_str(),
             ui = path,
             ms = perf::millis(started.elapsed()),
             "UI loaded"
@@ -312,7 +314,7 @@ impl Context {
                 self.load_named([Asset::Font(name)], self.session.follows);
                 if self.project.assets.font(name).is_none() {
                     let why = self.project.assets.not_found("font", name);
-                    return Err(Error::new("asset.no_font", why));
+                    return Err(Error::new(codes::ASSET_NO_FONT, why));
                 }
             }
             AssetKind::Image if name.starts_with("gg:") => self.load_own_image(name)?,
@@ -320,7 +322,7 @@ impl Context {
                 self.load_named([Asset::Texture(name)], self.session.follows);
                 let Some(texture) = self.project.assets.live_texture(name) else {
                     let why = self.project.assets.not_found("texture", name);
-                    return Err(Error::new("asset.no_texture", why));
+                    return Err(Error::new(codes::ASSET_NO_TEXTURE, why));
                 };
                 let mut loaded = self.project.loaded.textures.values();
                 let size = loaded.find(|(loaded, _)| *loaded == texture);
@@ -344,7 +346,7 @@ impl Context {
                 "the engine has no image `{name}`: it has {}",
                 names.join(", ")
             );
-            return Err(Error::new("asset.no_texture", message));
+            return Err(Error::new(codes::ASSET_NO_TEXTURE, message));
         };
         if self.ui.uis.names.own_image(own).is_none() {
             let (texture, [x, y]) = self.add_embedded(name, png)?;
@@ -364,7 +366,8 @@ impl Context {
             Ok(Some(_)) => Ok(path),
             Ok(None) => {
                 let message = format!("no file under the asset root is at `{name}`, a sound");
-                Err(Error::new("asset.no_sound", message))
+                let about = About::default().path(name);
+                Err(Error::new(codes::ASSET_NO_SOUND, message).with_about(about))
             }
             Err(error) => Err(unheard(name, error)),
         }
@@ -460,7 +463,7 @@ impl Context {
 /// `asset.no_sound` for the sound `name`, which can't load for `why`.
 fn unheard(name: &str, why: Error) -> Error {
     let message = format!("the sound `{name}` can't be loaded");
-    Error::new("asset.no_sound", message).with_source(why)
+    Error::new(codes::ASSET_NO_SOUND, message).with_source(why)
 }
 
 /// The engine's own sound that a theme names `gg:` and `name`.
@@ -476,7 +479,7 @@ fn own_sound(name: &str) -> Result<&'static Own> {
             "the engine has no sound `gg:{name}`: it has {}",
             names.join(", ")
         );
-        Error::new("asset.no_sound", message)
+        Error::new(codes::ASSET_NO_SOUND, message)
     })
 }
 

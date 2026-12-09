@@ -17,6 +17,7 @@ use gg_api::asset::{AssetKind, Stamp};
 use gg_core::{Error, Result};
 
 use crate::bake::{Bake, Baker, Framing, encoded, linear, png};
+use crate::codes;
 use crate::dirs::{self, Kind};
 use crate::gltf;
 use crate::image::decode_rgba8;
@@ -131,7 +132,7 @@ impl Thumbnails {
     /// # Errors
     ///
     /// - `thumbnail.unread`: the file can't be read, or a texture's or a sound's is past 64 MiB.
-    /// - `engine.bad_texture`: a texture's file doesn't decode as a PNG or a JPEG.
+    /// - `asset.bad_texture`: a texture's file doesn't decode as a PNG or a JPEG.
     /// - `bake.options`: `side` is 0 or past 1,024.
     /// - `bake.empty`: a model draws nothing.
     /// - As a model's read ([`Context::add_model`](crate::Context::add_model)) and a sound's
@@ -145,7 +146,7 @@ impl Thumbnails {
         let path = &std::path::absolute(path).map_err(|error| unread(path, error))?;
         if side == 0 || side > 1024 {
             let message = format!("a thumbnail takes 1 to 1,024 pixels, not {side}");
-            return Err(Error::new("bake.options", message));
+            return Err(Error::new(codes::BAKE_OPTIONS, message));
         }
         let kept = self.kept(path);
         if let Some((key, png)) = &kept
@@ -169,7 +170,7 @@ impl Thumbnails {
                         "{} doesn't decode as a PNG or a JPEG: {why}",
                         path.display()
                     );
-                    Error::new("engine.bad_texture", message)
+                    Error::new(codes::ASSET_BAD_TEXTURE, message)
                 })?;
                 shrunk(&pixels, size, side)
             }
@@ -253,7 +254,7 @@ fn stamp_of(path: &Path) -> io::Result<Stamp> {
 /// `thumbnail.unread`, for `path`.
 fn unread(path: &Path, error: io::Error) -> Error {
     let message = format!("{} can't be read", path.display());
-    Error::new("thumbnail.unread", message).with_source(error)
+    Error::new(codes::THUMBNAIL_UNREAD, message).with_source(error)
 }
 
 /// The file at `path`, at most [`MOST_BYTES`] of it.
@@ -262,7 +263,7 @@ fn read(path: &Path) -> Result<Vec<u8>> {
     let bytes = dirs::read_file(path, MOST_BYTES + 1).map_err(|error| unread(path, error))?;
     if bytes.len() as u64 > MOST_BYTES {
         let message = format!("{} is more than {} MiB", path.display(), MOST_BYTES >> 20);
-        return Err(Error::new("thumbnail.unread", message));
+        return Err(Error::new(codes::THUMBNAIL_UNREAD, message));
     }
     Ok(bytes)
 }

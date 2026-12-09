@@ -18,6 +18,7 @@ use super::fields::{
 use super::{Shared, action, denied, entities, fail, hooks, room, shared, shown};
 use crate::animation::{PLAY_BYTES, PLAYER_BYTES};
 use crate::audio::{Bus, QUEUED_BYTES, SoundOptions, WorldAudioInternal};
+use crate::codes;
 use crate::grant::Capability;
 use crate::reflect::{Reflect, Value};
 use crate::{
@@ -230,7 +231,7 @@ pub(super) fn text_of(shared: &Shared, name: &LuaString) -> mlua::Result<Arc<str
         names.insert(at, (name.clone(), text.clone()));
     } else if !shared.names_full.replace(true) {
         warn!(
-            code = "script.names",
+            code = codes::SCRIPT_NAMES.as_str(),
             name = &*crate::cut(&text, 64),
             "The scripts gave more than {NAMES} names to calls that take one, so each call naming \
              one past them allocates its text. Names built as the game runs, such as \
@@ -322,7 +323,7 @@ pub(super) fn carve(
         let (Some(with), None) = (chars.next(), chars.next()) else {
             let with = with.as_deref().map(|with| shown(with.as_bytes()));
             let message = format!("`gg.carve`'s with is one character, not {with:?}");
-            return Err(fail("script.bad_argument", message));
+            return Err(fail(codes::SCRIPT_BAD_ARGUMENT, message));
         };
         shared.needs(
             || Capability::Write(Some("TileMap".to_owned())),
@@ -469,7 +470,7 @@ fn one_character(call: &str, symbol: &str) -> mlua::Result<char> {
         _ => {
             let symbol = shown(symbol.as_bytes());
             let message = format!("`{call}`'s symbol is one character, not {symbol:?}");
-            Err(fail("script.bad_argument", message))
+            Err(fail(codes::SCRIPT_BAD_ARGUMENT, message))
         }
     }
 }
@@ -556,7 +557,7 @@ pub(super) fn paint_sand(
         if !radius.is_finite() || radius < 0.0 {
             let message =
                 format!("`gg.paint_sand`'s radius is a finite number of at least 0, not {radius}");
-            return Err(fail("script.bad_argument", message));
+            return Err(fail(codes::SCRIPT_BAD_ARGUMENT, message));
         }
         shared.needs(
             || Capability::Write(Some("Sand".to_owned())),
@@ -607,7 +608,7 @@ pub(super) fn strike(
         .find(|&(_, n)| !n.is_finite() || n < 0.0);
         if let Some((name, n)) = bad {
             let message = format!("`gg.strike`'s {name} is a finite number of at least 0, not {n}");
-            return Err(fail("script.bad_argument", message));
+            return Err(fail(codes::SCRIPT_BAD_ARGUMENT, message));
         }
         let by = by
             .filter(|&data| bits(data) != 0)
@@ -738,8 +739,8 @@ pub(super) fn tween(
         let id = missing(field)?;
         let reached = world.field_at(entity, id, field.index);
         let from = reached.map_err(|error| reaching(&world, entity, field, &error))?;
-        let bad_argument = |message: String| fail("script.bad_argument", message);
-        let bad_option = |message: String| fail("script.bad_option", message);
+        let bad_argument = |message: String| fail(codes::SCRIPT_BAD_ARGUMENT, message);
+        let bad_option = |message: String| fail(codes::SCRIPT_BAD_OPTION, message);
         let from = TweenValue::of(&from.to_value()).ok_or_else(|| {
             bad_argument(format!(
                 "`{}` isn't a number, a vector or a rotation, which tweens ease",
@@ -865,7 +866,7 @@ pub(super) fn play(
                 shown_clip(),
                 named(&world, entity)
             );
-            fail(error.code(), message)
+            fail(error.code().into(), message)
         })?;
         shared.animating.set(Some("a clip"));
         Ok(())
@@ -911,7 +912,7 @@ pub(super) fn set_param(
                 shown(name.as_bytes()),
                 named(&world, entity)
             );
-            fail(error.code(), message)
+            fail(error.code().into(), message)
         })?;
         shared
             .animating
@@ -977,7 +978,7 @@ fn sound_options(options: Lua_) -> mlua::Result<SoundOptions> {
             return Err(entities::argument(what, "a table or nil", &other));
         }
     };
-    let bad = |message: String| fail("script.bad_option", message);
+    let bad = |message: String| fail(codes::SCRIPT_BAD_OPTION, message);
     for pair in options.pairs::<Lua_, Lua_>() {
         let (key, value) = pair?;
         let key = match &key {
@@ -1028,7 +1029,7 @@ fn fade_of(call: &str, seconds: Lua_) -> mlua::Result<Duration> {
     let seconds = entities::number_arg(&what, "a number of seconds", &seconds)?;
     Duration::try_from_secs_f64(seconds).map_err(|_| {
         let message = format!("{what} is a number of seconds from 0, not {seconds}");
-        fail("script.bad_argument", message)
+        fail(codes::SCRIPT_BAD_ARGUMENT, message)
     })
 }
 
@@ -1075,7 +1076,7 @@ pub(super) fn set_volume(_: &Lua, (bus, volume, fade): (Lua_, Lua_, Lua_)) -> ml
         let volume = entities::number_arg("`gg.set_volume`'s volume", "a number", &volume)? as f32;
         if !volume.is_finite() {
             let message = format!("`gg.set_volume`'s volume is a finite number, not {volume}");
-            return Err(fail("script.bad_argument", message));
+            return Err(fail(codes::SCRIPT_BAD_ARGUMENT, message));
         }
         let fade = fade_of("gg.set_volume", fade)?;
         shared.world.borrow_mut().set_volume(bus, volume, fade);
@@ -1097,7 +1098,7 @@ pub(super) fn rumble(
         let low = entities::number_arg("`gg.rumble`'s low strength", "a number", &low)?;
         let high = entities::number_arg("`gg.rumble`'s high strength", "a number", &high)?;
         let seconds = entities::number_arg("`gg.rumble`'s duration", "a number", &duration)?;
-        let bad = |message: String| fail("script.bad_argument", message);
+        let bad = |message: String| fail(codes::SCRIPT_BAD_ARGUMENT, message);
         let duration = Duration::try_from_secs_f64(seconds).map_err(|_| {
             bad(format!(
                 "`gg.rumble`'s duration is a number of seconds from 0, not {seconds}"
@@ -1163,7 +1164,7 @@ pub(super) fn set_time_scale(_: &Lua, scale: Lua_) -> mlua::Result<()> {
         let scale = entities::number_arg(what, "a number", &scale)?;
         if scale.is_nan() {
             let message = format!("{what} is a number, not NaN");
-            return Err(fail("script.bad_argument", message));
+            return Err(fail(codes::SCRIPT_BAD_ARGUMENT, message));
         }
         shared.needs(
             || Capability::Write(None),
@@ -1226,7 +1227,7 @@ pub(super) fn hex(_: &Lua, text: Lua_) -> mlua::Result<Vector> {
             "`gg.hex`'s color is `#rgb`, `#rgba`, `#rrggbb` or `#rrggbbaa` in hex digits, not \
              {shown:?}"
         );
-        return Err(fail("script.bad_argument", message));
+        return Err(fail(codes::SCRIPT_BAD_ARGUMENT, message));
     };
     Ok(Vector::new(color.x, color.y, color.z, color.w))
 }
@@ -1246,7 +1247,7 @@ const AXIS_LEAST: f32 = 1e-6;
 /// - an axis with a non-finite component, or with none past [`AXIS_LEAST`],
 /// - a non-finite angle.
 pub(super) fn unit_axis(axis: Vec3, angle: f64) -> mlua::Result<Vec3> {
-    let refuse = |message: String| fail("script.bad_argument", message);
+    let refuse = |message: String| fail(codes::SCRIPT_BAD_ARGUMENT, message);
     if !angle.is_finite() {
         return Err(refuse(format!(
             "`gg.quat.from_axis_angle`'s angle is a finite number of radians, not {angle}"

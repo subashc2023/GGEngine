@@ -13,6 +13,7 @@ use super::compile::Compiles;
 use super::host::{bad, calling, environment, lent};
 use super::{BUDGET, Held, Host, Loading, shared};
 use crate::World;
+use crate::codes;
 use crate::data::{Data, DataValue, Prototype};
 use crate::grant::Grant;
 
@@ -266,7 +267,7 @@ fn extend(lua: &Lua, raw: &Table, list: Table) -> mlua::Result<()> {
 
 /// The `data.bad` error saying `what`.
 fn data_bad(what: String) -> Error {
-    Error::new("data.bad", what)
+    Error::new(codes::DATA_BAD, what)
 }
 
 /// Kinds of prototypes, each by name, as [`read`] makes them.

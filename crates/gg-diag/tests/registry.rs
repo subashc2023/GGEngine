@@ -40,6 +40,10 @@ mod gg_core {
     include!("../../gg-core/src/codes.rs");
 }
 
+mod gg_engine {
+    include!("../../gg-engine/src/codes.rs");
+}
+
 mod gg_gpu {
     include!("../../gg-gpu/src/codes.rs");
 }
@@ -61,6 +65,7 @@ const CRATES: &[(&str, &[(Code, &str)])] = &[
     ("apps/editor", editor::ALL),
     ("crates/gg-api", gg_api::ALL),
     ("crates/gg-core", gg_core::ALL),
+    ("crates/gg-engine", gg_engine::ALL),
     ("crates/gg-gpu", gg_gpu::ALL),
     ("crates/gg-relay", gg_relay::ALL),
     ("crates/gg-renderer", gg_renderer::ALL),

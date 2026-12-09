@@ -14,6 +14,7 @@ egui-winit = { workspace = true, optional = true }
 gilrs.workspace = true
 gg-api = { workspace = true, optional = true }
 gg-core.workspace = true
+gg-diag.workspace = true
 gg-macros.workspace = true
 gg-msdf.workspace = true
 gg-relay.workspace = true

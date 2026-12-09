@@ -145,7 +145,7 @@ impl DecodedSound {
     ///
     /// # Errors
     ///
-    /// - `engine.bad_sound`: the file doesn't decode or render, or comes to more than a sound may
+    /// - `asset.bad_sound`: the file doesn't decode or render, or comes to more than a sound may
     ///   hold, some 6 minutes at 48 kHz.
     pub fn decode(path: &Path, bytes: Vec<u8>) -> Result<Self> {
         let name = path.file_stem().map(|stem| stem.to_string_lossy());
@@ -391,7 +391,7 @@ fn dashed(color: [u8; 3], column: usize) -> [u8; 3] {
 ///
 /// # Errors
 ///
-/// - `engine.bad_sound`: the file doesn't decode, or decodes to more than a sound may hold, some 6
+/// - `asset.bad_sound`: the file doesn't decode, or decodes to more than a sound may hold, some 6
 ///   minutes at 48 kHz.
 ///
 /// # Panics
@@ -1088,6 +1088,6 @@ mod tests {
             image.facts
         );
         let error = spectrogram(Path::new("x.wav"), b"noise".to_vec(), [4, 4]).unwrap_err();
-        assert_eq!(error.code(), "engine.bad_sound");
+        assert_eq!(error.code(), "asset.bad_sound");
     }
 }

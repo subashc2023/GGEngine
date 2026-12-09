@@ -45,6 +45,7 @@ use remote::Remote;
 
 use gg_core::Result;
 
+use crate::codes;
 use crate::ecs::{Log, Operation};
 use crate::edits::{self, Authored, Done};
 use crate::math::DVec3;
@@ -1471,10 +1472,12 @@ impl Inspector {
 ///
 /// Only a refusal for another author's later set offers one.
 fn forcing(step: Step, code: &str) -> Option<Step> {
-    match (step, code) {
-        (Step::Undo | Step::ForceUndo, "ops.overwrites") => Some(Step::ForceUndo),
-        (Step::Redo | Step::ForceRedo, "ops.overwrites") => Some(Step::ForceRedo),
-        _ => None,
+    if code != codes::OPS_OVERWRITES {
+        return None;
+    }
+    match step {
+        Step::Undo | Step::ForceUndo => Some(Step::ForceUndo),
+        Step::Redo | Step::ForceRedo => Some(Step::ForceRedo),
     }
 }
 

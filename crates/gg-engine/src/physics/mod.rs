@@ -23,6 +23,7 @@ use gg_renderer::{Draws, Line, Shaders};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
+use crate::codes;
 use crate::ecs::{Budget, Hooks};
 use crate::interpolation::DrawnTransforms;
 use crate::sealed::Sealed;
@@ -475,7 +476,7 @@ impl<L: Link> Links<L> {
                 if !self.children.contains(&entity) {
                     let id = world.id(entity).expect("found alive");
                     warn!(
-                        code = "physics.child_body",
+                        code = codes::PHYSICS_CHILD_BODY.as_str(),
                         entity = %id,
                         "Entity {id}'s {name} isn't moved: it's under a parent, whose space its \
                          transform is in"
@@ -488,7 +489,7 @@ impl<L: Link> Links<L> {
                 if !self.refused.contains(&entity) {
                     let id = world.id(entity).expect("found alive");
                     warn!(
-                        code = "physics.not_finite",
+                        code = codes::PHYSICS_NOT_FINITE.as_str(),
                         entity = %id,
                         component = what,
                         "Entity {id}'s {what} isn't finite, holding a NaN or an infinity: its \
@@ -587,7 +588,7 @@ fn joined<H: Copy + PartialEq, S: Copy>(
 ) -> Result<[(H, S); 2], Unjoined> {
     let mut found = [None; 2];
     for ((field, named), found) in ["body_a", "body_b"].into_iter().zip(named).zip(&mut found) {
-        let no_body = |why: String| ("physics.joint_no_body", why);
+        let no_body = |why: String| (codes::PHYSICS_JOINT_NO_BODY.as_str(), why);
         let Some(entity) = named else {
             return Err(no_body(format!("its {field} names no entity")));
         };
@@ -608,7 +609,7 @@ fn joined<H: Copy + PartialEq, S: Copy>(
             let id = named[0].and_then(|entity| world.id(entity));
             let id = id.expect("found alive");
             let why = format!("its body_a and body_b are one body, entity {id}'s");
-            Err(("physics.joint_one_body", why))
+            Err((codes::PHYSICS_JOINT_ONE_BODY.as_str(), why))
         }
     }
 }

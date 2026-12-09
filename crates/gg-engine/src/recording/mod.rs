@@ -64,11 +64,13 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gg_core::{Error, Result};
+use gg_diag::About;
 use tracing::{error, info, warn};
 
 use crate::args::Dump;
 use crate::assets::Counts;
 use crate::cells::{Cell, WorldCellsInternal};
+use crate::codes;
 use crate::ecs::{MAX_DEPTH, WorldHash};
 use crate::edits::Edit;
 use crate::layer::Commands;
@@ -150,7 +152,9 @@ impl Recorder {
     pub(crate) fn create(path: &Path, app: &'static str) -> Result<Self> {
         let file = File::create(path).map_err(|error| {
             let message = format!("can't create the recording {}", path.display());
-            Error::new("record.file", message).with_source(error)
+            Error::new(codes::RECORD_FILE, message)
+                .with_about(crate::assets::about_file(None, path))
+                .with_source(error)
         })?;
         Ok(Self {
             path: path.to_owned(),
@@ -253,7 +257,7 @@ impl Recorder {
                     "layer {layer}, {name}, queued a command nested deeper than the {MAX_DEPTH} \
                      levels a replay reads; the recording ends before it"
                 );
-                self.failed = Some(Error::new("record.bad_command", message));
+                self.failed = Some(Error::new(codes::RECORD_BAD_COMMAND, message));
                 return;
             }
             self.line.clear();
@@ -268,7 +272,7 @@ impl Recorder {
                     "layer {layer}, {name}, queued `{command}`, which won't replay: {error}; the \
                      recording ends before it"
                 );
-                self.failed = Some(Error::new("record.bad_command", message));
+                self.failed = Some(Error::new(codes::RECORD_BAD_COMMAND, message));
             }
             self.line.push('\n');
             self.flush();
@@ -338,10 +342,11 @@ impl Recorder {
         if self.failed.is_none()
             && let Err(error) = self.file.write_all(self.line.as_bytes())
         {
+            let about = crate::assets::about_file(None, &self.path);
             let path = self.path.display();
             let message =
                 format!("can't write the recording {path}: {error}; it ends where it failed");
-            self.failed = Some(Error::new("record.file", message));
+            self.failed = Some(Error::new(codes::RECORD_FILE, message).with_about(about));
         }
     }
 
@@ -419,12 +424,14 @@ fn whole_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
 
 /// Line `line` isn't a recording's.
 fn syntax(line: usize, what: impl fmt::Display) -> Error {
-    Error::new("replay.syntax", format!("line {line}: {what}"))
+    let about =
+        u32::try_from(line).map_or_else(|_| About::default(), |line| About::default().line(line));
+    Error::new(codes::REPLAY_SYNTAX, format!("line {line}: {what}")).with_about(about)
 }
 
 /// The recording isn't one the app replays.
 fn format_error(what: impl fmt::Display) -> Error {
-    Error::new("replay.format", what.to_string())
+    Error::new(codes::REPLAY_FORMAT, what.to_string())
 }
 
 fn parse_hash(text: &str) -> Option<WorldHash> {
@@ -610,7 +617,7 @@ impl Recording {
         let layer = layer.parse().ok().filter(|&layer| layer <= layers);
         let layer = layer.ok_or_else(|| {
             let what = format!("a command for a layer the recording's {layers} haven't");
-            Error::new("replay.bad_command", format!("line {number}: {what}"))
+            Error::new(codes::REPLAY_BAD_COMMAND, format!("line {number}: {what}"))
         })?;
         let value = Text::parse(value, column).map_err(|error| {
             let message = format!("line {number}: {error}");
@@ -763,7 +770,7 @@ impl Replay {
                 tick.number,
                 world.cell_file(cell)
             );
-            return Err(Error::new("replay.cell_file", message));
+            return Err(Error::new(codes::REPLAY_CELL_FILE, message));
         }
         Ok(())
     }
@@ -782,7 +789,7 @@ impl Replay {
                  replay can't apply, running its own code: it follows the run only to there",
                 tick.number
             );
-            return Err(Error::new("replay.patched", message));
+            return Err(Error::new(codes::REPLAY_PATCHED, message));
         }
         if let Some((name, line)) = &ticked.deadline {
             let message = format!(
@@ -792,7 +799,7 @@ impl Replay {
                 crate::reflect::shown(name),
                 tick.number
             );
-            return Err(Error::new("replay.deadline", message));
+            return Err(Error::new(codes::REPLAY_DEADLINE, message));
         }
         self.ran += 1;
         // Edits are refused where the run refused them, and the hash checks that. Each edit is read
@@ -801,7 +808,7 @@ impl Replay {
             self.cx.load_followed(edit);
             let edit = Edit::from_value(&edit.value(self.cx.world())).map_err(|error| {
                 let message = format!("line {line}: an edit that isn't one: {error}");
-                Error::new("replay.bad_command", message)
+                Error::new(codes::REPLAY_BAD_COMMAND, message)
             })?;
             let _ = self.cx.apply_edit(edit);
         }
@@ -817,7 +824,7 @@ impl Replay {
                 let Some(commands) = commands else {
                     return match recorded.next() {
                         Some(command) => Err(Error::new(
-                            "replay.bad_command",
+                            codes::REPLAY_BAD_COMMAND,
                             format!(
                                 "line {}: a command for layer {layer}, {name}, which queues none",
                                 command.line
@@ -834,7 +841,7 @@ impl Replay {
                             let line = command.line;
                             let what =
                                 format!("layer {layer}, {name}, refuses the command: {error}");
-                            Error::new("replay.bad_command", format!("line {line}: {what}"))
+                            Error::new(codes::REPLAY_BAD_COMMAND, format!("line {line}: {what}"))
                         })?;
                 }
                 Ok(())
@@ -880,7 +887,7 @@ impl Replay {
             let there = &self.recording.engine;
             message += &format!("; engine {there} recorded it, and engine {here} replays it");
         }
-        Err(Error::new("replay.diverged", message))
+        Err(Error::new(codes::REPLAY_DIVERGED, message))
     }
 
     /// The world after the last tick, or the attach before the first.
@@ -929,7 +936,7 @@ impl Replay {
         }
         match dump {
             Some(Dump::Tick(number)) => Err(Error::new(
-                "replay.no_tick",
+                codes::REPLAY_NO_TICK,
                 format!(
                     "the recording has {} ticks, so no tick {number} to stop after",
                     self.ran
@@ -943,7 +950,7 @@ impl Replay {
         let written = out.write_all(self.world().dump().as_bytes());
         written.and_then(|()| out.flush()).map_err(|error| {
             let message = "can't write the world to stdout";
-            Error::new("replay.stdout", message).with_source(error)
+            Error::new(codes::REPLAY_STDOUT, message).with_source(error)
         })
     }
 }
@@ -970,7 +977,10 @@ pub(crate) fn replay(app: App, path: &Path, dump: Option<Dump>) -> ExitCode {
         Ok(bytes) => bytes,
         Err(error) => {
             let message = "can't read the recording";
-            return failed(Error::new("replay.file", message).with_source(error), "");
+            return failed(
+                Error::new(codes::REPLAY_FILE, message).with_source(error),
+                "",
+            );
         }
     };
     // Only whole lines: a last line cut off mid-write may end partway through a character.
@@ -982,7 +992,10 @@ pub(crate) fn replay(app: App, path: &Path, dump: Option<Dump>) -> ExitCode {
         Ok(text) => text,
         Err(error) => {
             let message = "the recording isn't UTF-8 text";
-            return failed(Error::new("replay.file", message).with_source(error), "");
+            return failed(
+                Error::new(codes::REPLAY_FILE, message).with_source(error),
+                "",
+            );
         }
     };
     let mut replay = match Replay::attach(app, text) {
@@ -991,7 +1004,7 @@ pub(crate) fn replay(app: App, path: &Path, dump: Option<Dump>) -> ExitCode {
     };
     if !replay.recording.complete {
         warn!(
-            code = "replay.cut_short",
+            code = codes::REPLAY_CUT_SHORT.as_str(),
             path = %path.display(),
             "The recording has no `end`, so its run was cut short: it replays the ticks it has \
              whole, and the commands after the last unchecked"
@@ -1000,14 +1013,14 @@ pub(crate) fn replay(app: App, path: &Path, dump: Option<Dump>) -> ExitCode {
     match replay.run(dump, &mut io::stdout()) {
         Ok(()) => {
             info!(
-                code = "replay.matched",
+                code = codes::REPLAY_MATCHED.as_str(),
                 ticks = replay.ran,
                 ms = perf::millis(started.elapsed()),
                 "Every hash the replay checked is the one recorded"
             );
             ExitCode::SUCCESS
         }
-        Err(error) if error.code() == "replay.diverged" => {
+        Err(error) if error.code() == codes::REPLAY_DIVERGED => {
             let at = match replay.ran.checked_sub(1) {
                 None => "attach".to_owned(),
                 Some(tick) => tick.to_string(),

@@ -10,7 +10,7 @@ gg_diag::codes! {
     /// A script saved and loaded again: `script` names it.
     SCRIPT_RELOADED = "script.reloaded";
     /// The actions' file can't be read or doesn't bind: `path` names it.
-    ENGINE_BAD_ACTIONS = "engine.bad_actions";
+    ACTIONS_BAD_FILE = "actions.bad_file";
     /// A run's frame times, ticks, memory, GPU and build, as it ends without an engine error.
     ENGINE_PERF = "engine.perf";
 }

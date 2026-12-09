@@ -43,6 +43,7 @@ use super::{
     unpack_world, write_inputs,
 };
 use crate::args::{Conditions, Endpoint};
+use crate::codes;
 use crate::ecs::{Budget, WorldHash};
 use crate::layer::Commands;
 use crate::recording::text;
@@ -311,7 +312,7 @@ impl Reader {
             })
             .map_err(|error| {
                 let message = "can't start the thread that reads the server's states";
-                Error::new("net.start", message).with_source(error)
+                Error::new(codes::NET_START, message).with_source(error)
             })?;
         Ok(Self { jobs, done })
     }
@@ -506,13 +507,13 @@ impl Client {
                 let again = REFUSED.as_secs();
                 if why.kind() == ErrorKind::PermissionDenied {
                     error!(
-                        code = "net.not_host",
+                        code = codes::NET_NOT_HOST.as_str(),
                         "This client refused the run that answered for the server: {why}; it \
                          tries again in {again} s"
                     );
                 } else {
                     error!(
-                        code = "net.refused",
+                        code = codes::NET_REFUSED.as_str(),
                         "The server refused this client in the handshake: {why}; it tries again \
                          in {again} s"
                     );
@@ -551,7 +552,10 @@ impl Client {
                 (self.link, self.hangup) = (Some(link), Some(hangup));
                 self.hello = Some(now);
             }
-            Err(error) => warn!(code = "net.link", "Can't reach the server: {error}"),
+            Err(error) => warn!(
+                code = codes::NET_LINK.as_str(),
+                "Can't reach the server: {error}"
+            ),
         }
     }
 
@@ -598,7 +602,7 @@ impl Client {
             }
             "refused" => {
                 error!(
-                    code = "net.refused",
+                    code = codes::NET_REFUSED.as_str(),
                     "The server refused this client: {rest}; it tries again in {} s",
                     REFUSED.as_secs()
                 );
@@ -783,7 +787,7 @@ impl Client {
         if header.tick > self.since + ran + ran / 256 + WINDOW {
             if let Some(unlogged) = self.bad_states.log(now) {
                 warn!(
-                    code = "net.bad_state",
+                    code = codes::NET_BAD_STATE.as_str(),
                     tick = header.tick,
                     unlogged,
                     "Dropped a state after tick {}, which the server can't have run yet",
@@ -797,7 +801,7 @@ impl Client {
             let tick = header.tick;
             if let Some(unlogged) = self.bad_states.log(now) {
                 warn!(
-                    code = "net.bad_state",
+                    code = codes::NET_BAD_STATE.as_str(),
                     tick, unlogged, "Dropped the server's state after tick {tick}: {why}"
                 );
             }
@@ -908,7 +912,7 @@ impl Client {
             Err(error) => {
                 if let Some(unlogged) = self.bad_states.log(now) {
                     warn!(
-                        code = "net.bad_state",
+                        code = codes::NET_BAD_STATE.as_str(),
                         tick, unlogged, "The server's state after tick {tick} isn't one: {error}"
                     );
                 }
@@ -969,7 +973,7 @@ impl Client {
             self.late = false;
         } else if !mem::replace(&mut self.late, true) {
             warn!(
-                code = "net.late_state",
+                code = codes::NET_LATE_STATE.as_str(),
                 tick,
                 next,
                 "The server's state after tick {tick} was read {} ticks behind the client, past \
@@ -982,7 +986,7 @@ impl Client {
             self.desynced = false;
         } else if !mem::replace(&mut self.desynced, true) {
             error!(
-                code = "net.desync",
+                code = codes::NET_DESYNC.as_str(),
                 tick,
                 "The server's world after tick {tick}, read from its text, hashes {hash}, and the \
                  server's {}: its text leaves out what its hash reads",
@@ -1261,7 +1265,7 @@ impl Client {
     /// whatever the server does. The world stands still until it has the server's again.
     pub(crate) fn lose(&mut self, why: &str) {
         if let Some(link) = self.link.take() {
-            warn!(code = "net.lost", "Lost the server: {why}");
+            warn!(code = codes::NET_LOST.as_str(), "Lost the server: {why}");
             link.ended("the server");
         }
         self.hangup = None;
@@ -1299,7 +1303,7 @@ impl Client {
         let [corrections, ticks, most, states] = self.corrected;
         let (stalls, stalled_ms, longest_stall_ms) = self.stalls.logged();
         info!(
-            code = "net.corrected",
+            code = codes::NET_CORRECTED.as_str(),
             corrections,
             ticks,
             most,

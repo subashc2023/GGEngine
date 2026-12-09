@@ -15,6 +15,7 @@ use gg_core::math::{self, DVec3, Quat, Vec2, Vec3};
 use gg_renderer::{Projection, Viewpoint};
 use tracing::warn;
 
+use crate::codes;
 use crate::ecs::Writable;
 use crate::interpolation::DrawnTransforms;
 use crate::interpolation::Past;
@@ -148,7 +149,7 @@ pub(crate) fn pixel_art(world: &World, camera: EntityId) -> Option<PixelArt> {
 /// An enum of `Orthographic { height, near, far }` and `Perspective { fov, near }`.
 ///
 /// The field of view is in degrees. A projection is set whole. It refuses a projection that can't
-/// project (`engine.bad_projection`), so scenes, operations and the Inspector can't panic the
+/// project (`camera.bad_projection`), so scenes, operations and the Inspector can't panic the
 /// render thread. Defaults are Hazel's scene camera's: 10 units high, 1 behind to 1 in front; 45°,
 /// from 0.01.
 impl Reflect for Projection {
@@ -272,7 +273,7 @@ impl Reflect for Projection {
                 }
             };
             return Err(Error::new(
-                "engine.bad_projection",
+                codes::CAMERA_BAD_PROJECTION,
                 format!("{needs}; got {projection:?}"),
             ));
         }
@@ -361,7 +362,7 @@ impl<S> Default for Projected<S> {
 ///
 /// Code can set a projection that can't project, even though reflection refuses one, and the
 /// renderer panics on it. So such a viewpoint keeps its place but takes `source`'s last good
-/// projection, else the default's. It warns once (`engine.bad_projection`) until one projects.
+/// projection, else the default's. It warns once (`camera.bad_projection`) until one projects.
 /// `projected` holds one source. Another source resets it, so projections don't cross sources and
 /// each source warns.
 pub(crate) fn checked<S: Display + PartialEq + Copy>(
@@ -383,7 +384,7 @@ pub(crate) fn checked<S: Display + PartialEq + Copy>(
     let instead = projected.good.unwrap_or(Viewpoint::default().projection);
     if !mem::replace(&mut projected.warned, true) {
         warn!(
-            code = "engine.bad_projection",
+            code = codes::CAMERA_BAD_PROJECTION.as_str(),
             source = %source,
             "{source} has a projection that can't project, {:?}: the view draws through \
              {instead:?} instead",
@@ -432,7 +433,7 @@ pub(crate) fn seen(
         let ids: Vec<String> = primary().map(|(_, _, id, _)| id.to_string()).collect();
         let ids = ids.join(", ");
         warn!(
-            code = "engine.camera_tie",
+            code = codes::ENGINE_CAMERA_TIE.as_str(),
             seen = %seen,
             cameras = %ids,
             "{tied} cameras are primary, {ids}: the view sees through the one of the lowest ID, \
@@ -1286,7 +1287,7 @@ mod tests {
     /// from a scene. The camera set keeps its projection.
     #[test]
     fn a_projection_that_cant_project_is_refused_however_it_comes() {
-        let refused = Some("engine.bad_projection".to_owned());
+        let refused = Some("camera.bad_projection".to_owned());
         let mut world = World::seeded(1);
         let good = Camera {
             projection: orthographic(2.0),

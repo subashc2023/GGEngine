@@ -36,8 +36,8 @@ pub const MUSIC_RELOADED: &str = codes::MUSIC_RELOADED.as_str();
 pub const SCRIPT_RELOADED: &str = "script.reloaded";
 /// The actions' file saved and bound again: `path` names it.
 pub const ACTIONS_BOUND: &str = codes::ACTIONS_BOUND.as_str();
-/// The actions' file refused: `path` names it. gg-core's `ENGINE_BAD_ACTIONS`, as text.
-pub const BAD_ACTIONS: &str = "engine.bad_actions";
+/// The actions' file refused: `path` names it. gg-core's `ACTIONS_BAD_FILE`, as text.
+pub const BAD_ACTIONS: &str = "actions.bad_file";
 /// What every event of a scene file starts with: `path` names the file.
 pub const SCENE_PREFIX: &str = "scene.";
 /// A run's frame times and memory, as it ends without an error. gg-core's `ENGINE_PERF`, as text.

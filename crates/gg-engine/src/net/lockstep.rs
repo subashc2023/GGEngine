@@ -34,6 +34,7 @@ use super::{
 use super::{Build, SessionStatus};
 use crate::args::{Conditions, Endpoint, Net};
 use crate::assets::Counts;
+use crate::codes;
 use crate::ecs::{Measured, WorldHash};
 use crate::edits::{Done, Edit};
 use crate::layer::Commands;
@@ -349,7 +350,7 @@ impl Lockstep {
         let find = match net {
             Net::Host(at) => {
                 let Given::Key(key) = given else {
-                    return Err(Error::new("net.start", super::KEYLESS));
+                    return Err(Error::new(codes::NET_START, super::KEYLESS));
                 };
                 let (find, at) = listen(at, "a lockstep peer", key)?;
                 #[cfg(test)]
@@ -602,7 +603,7 @@ impl Lockstep {
                         Err(why) => {
                             if let Some(unlogged) = accepted.refused() {
                                 warn!(
-                                    code = "net.refused",
+                                    code = codes::NET_REFUSED.as_str(),
                                     unlogged, "Refused a lockstep peer: {why}"
                                 );
                             }
@@ -633,7 +634,10 @@ impl Lockstep {
                             hangup.refused = true;
                             drop(link);
                         }
-                        Err(error) => warn!(code = "net.link", "Can't take a peer: {error}"),
+                        Err(error) => warn!(
+                            code = codes::NET_LINK.as_str(),
+                            "Can't take a peer: {error}"
+                        ),
                     }
                 }
                 return;
@@ -659,13 +663,13 @@ impl Lockstep {
                         let again = REFUSED.as_secs();
                         if why.kind() == ErrorKind::PermissionDenied {
                             error!(
-                                code = "net.not_host",
+                                code = codes::NET_NOT_HOST.as_str(),
                                 "This peer refused the run that answered for the lockstep host: \
                                  {why}; it tries again in {again} s"
                             );
                         } else {
                             error!(
-                                code = "net.refused",
+                                code = codes::NET_REFUSED.as_str(),
                                 "The lockstep host refused this peer in the handshake: {why}; it \
                                  tries again in {again} s"
                             );
@@ -706,7 +710,10 @@ impl Lockstep {
                 }
                 (self.link, self.hangup) = (Some(link), Some(hangup));
             }
-            Err(error) => warn!(code = "net.link", "Can't reach the host: {error}"),
+            Err(error) => warn!(
+                code = codes::NET_LINK.as_str(),
+                "Can't reach the host: {error}"
+            ),
         }
     }
 
@@ -766,7 +773,7 @@ impl Lockstep {
             "hello" if self.hosts() => self.hello(line),
             "refused" if !self.hosts() => {
                 error!(
-                    code = "net.refused",
+                    code = codes::NET_REFUSED.as_str(),
                     "The lockstep host refused this peer: {rest}; it tries again in {} s",
                     REFUSED.as_secs()
                 );
@@ -945,7 +952,7 @@ impl Lockstep {
             return true;
         }
         warn!(
-            code = "net.flooded",
+            code = codes::NET_FLOODED.as_str(),
             held = holds,
             most,
             "Dropping the lockstep peer: it sent {holds} bytes of inputs for ticks this peer \
@@ -997,7 +1004,10 @@ impl Lockstep {
                 }
             }
             Err(why) => {
-                warn!(code = "net.refused", "Refused a lockstep peer: {why}");
+                warn!(
+                    code = codes::NET_REFUSED.as_str(),
+                    "Refused a lockstep peer: {why}"
+                );
                 if let Some(link) = &mut self.link {
                     let _ = link.send(format!("refused {why}\n"));
                 }
@@ -1084,7 +1094,7 @@ impl Lockstep {
         let tickets: Vec<Ticket> = sent.chain(offered).flatten().collect();
         for ticket in tickets {
             let error = Error::new(
-                "net.resynced",
+                codes::NET_RESYNCED,
                 "the host's world took this peer's place before the edit applied",
             );
             self.done.push((ticket, tick, Err(error)));
@@ -1291,7 +1301,7 @@ impl Lockstep {
             ),
         };
         warn!(
-            code = "net.copies_full",
+            code = codes::NET_COPIES_FULL.as_str(),
             bytes,
             most,
             "The world's copies this peer keeps reach their budget, {most} bytes, as the world \
@@ -1544,7 +1554,7 @@ impl Lockstep {
                         && let Text::Variant(name, _) = &text
                         && matches!(name.as_str(), "Script" | "Scene" | "Renew")
                     {
-                        return Err(Error::new("net.bad_command", HOSTS_ALONE));
+                        return Err(Error::new(codes::NET_BAD_COMMAND, HOSTS_ALONE));
                     }
                     cx.load_followed(&text);
                     Edit::from_value(&text.value(cx.world()))
@@ -1553,7 +1563,7 @@ impl Lockstep {
                     Ok(edit) => merged.inputs.push((ticket, Outside::Edit(edit))),
                     Err(error) => {
                         warn!(
-                            code = "net.bad_command",
+                            code = codes::NET_BAD_COMMAND.as_str(),
                             "A peer's edit is refused: {error}"
                         );
                         if let Some(ticket) = ticket {
@@ -1565,7 +1575,7 @@ impl Lockstep {
             for (ticket, scene) in mem::take(&mut peer.scenes) {
                 if player == 1 {
                     warn!(
-                        code = "net.bad_command",
+                        code = codes::NET_BAD_COMMAND.as_str(),
                         "A peer's scene file is refused: {HOSTS_ALONE}"
                     );
                     continue;
@@ -1586,7 +1596,7 @@ impl Lockstep {
                         merged.inputs.push((ticket, save));
                     }
                     None => warn!(
-                        code = "net.bad_command",
+                        code = codes::NET_BAD_COMMAND.as_str(),
                         "A peer's scene file isn't one: {scene}"
                     ),
                 }
@@ -1746,7 +1756,7 @@ impl Lockstep {
             let (what, waits) = (if self.window > 0 { "window" } else { "delay" }, self.waits);
             let (stalls, stalled_ms, longest_stall_ms) = self.stalls.logged();
             info!(
-                code = "net.delay",
+                code = codes::NET_DELAY.as_str(),
                 least,
                 most,
                 waits,
@@ -1763,7 +1773,7 @@ impl Lockstep {
         }
         let [rollbacks, ticks, most] = self.rolled;
         info!(
-            code = "net.rollback",
+            code = codes::NET_ROLLBACK.as_str(),
             rollbacks,
             ticks,
             most,
@@ -1947,7 +1957,10 @@ impl Lockstep {
     /// The host plays on alone. The joiner waits for its host's world again.
     pub(crate) fn lose(&mut self, why: &str) {
         if self.link.is_some() {
-            warn!(code = "net.lost", "Lost the lockstep peer: {why}");
+            warn!(
+                code = codes::NET_LOST.as_str(),
+                "Lost the lockstep peer: {why}"
+            );
         }
         self.drop_link();
     }

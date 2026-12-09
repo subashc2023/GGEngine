@@ -7,10 +7,11 @@
 use std::path::Path;
 use std::time::Duration;
 
+use gg_renderer::gpu_codes;
 use tracing::Level;
 
 use crate::args::{Args, Net};
-use crate::message_box;
+use crate::{codes, message_box};
 
 /// Whether a run that ends in an error shows it in a message box.
 ///
@@ -47,7 +48,7 @@ fn last_error(line: &str) -> Option<(String, String)> {
     let message = event.get("message")?.as_str()?;
     let code = event.get("code").and_then(serde_json::Value::as_str);
     Some((
-        code.unwrap_or("engine.error").to_owned(),
+        code.unwrap_or(codes::ENGINE_ERROR.as_str()).to_owned(),
         message.to_owned(),
     ))
 }
@@ -58,8 +59,8 @@ fn last_error(line: &str) -> Option<(String, String)> {
 /// `engine.validation`, which ends a run that otherwise ran.
 fn message(app: &str, error: Option<&(String, String)>, log: Option<&Path>) -> Option<String> {
     let mut text = match error.map(|(code, _)| code.as_str()) {
-        Some("engine.validation") => return None,
-        Some("gpu.out_of_memory") => format!(
+        Some(code) if code == codes::ENGINE_VALIDATION => return None,
+        Some(code) if code == gpu_codes::GPU_OUT_OF_MEMORY => format!(
             "{app} ran out of video memory and had to close.\n\nThere isn't enough free for what \
              it draws. Closing other games and programs can help."
         ),

@@ -14,6 +14,7 @@ use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::monitor::MonitorHandle;
 use winit::window::{Fullscreen, Window};
 
+use crate::codes;
 use crate::state::{Kept, Store};
 
 /// The file in the app's state directory that keeps the window's placement.
@@ -93,7 +94,7 @@ impl WindowPlacement {
                     None => "at the app's size",
                 };
                 warn!(
-                    code = "engine.state",
+                    code = codes::ENGINE_STATE.as_str(),
                     "can't read the window's placement in {}: {why}; it opens {instead}",
                     path.display()
                 );

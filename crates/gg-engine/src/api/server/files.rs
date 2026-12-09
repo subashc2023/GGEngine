@@ -12,6 +12,7 @@ use super::connection::Reply;
 use super::failure;
 use super::view::{FilmShot, api_viewpoint, crop, scaled};
 use crate::World;
+use crate::codes;
 use crate::package::Files;
 use crate::render_thread::Shot;
 use crate::scene_files::{Open, SceneFile};
@@ -193,7 +194,8 @@ pub(super) fn write_pngs(pngs: &Receiver<Writing>) {
                 "the view, of {width}x{height} pixels, has none of the rect {:?}",
                 png.rect.unwrap_or_default()
             );
-            png.reply.send(Err(Failure::new("api.no_view", message)));
+            png.reply
+                .send(Err(Failure::new(codes::API_NO_VIEW, message)));
             continue;
         };
         let shot = match png.most_side {
@@ -221,7 +223,7 @@ pub(super) fn write_pngs(pngs: &Receiver<Writing>) {
 /// Reads, decodes and draws `hearing`'s sound, or compares it with its `against`, and writes its
 /// PNG.
 ///
-/// Fails with `engine.bad_sound` for a file that can't be read or decoded, and `api.capture_file`
+/// Fails with `asset.bad_sound` for a file that can't be read or decoded, and `api.capture_file`
 /// for a PNG that can't be written.
 fn heard(hearing: &Hearing) -> Result<Heard> {
     let sound = decoded(&hearing.files, &hearing.sound)?;
@@ -269,14 +271,16 @@ fn heard(hearing: &Hearing) -> Result<Heard> {
 /// Reads, decodes and fits `fitting`'s recording, writes the fit, and compares it with the
 /// recording.
 ///
-/// Fails with `engine.bad_sound` for a recording that can't be read, decoded or fitted, and
+/// Fails with `asset.bad_sound` for a recording that can't be read, decoded or fitted, and
 /// `api.sound_file` for a sound file that can't be written.
 fn fitted(fitting: &Fitting) -> Result<Fitted> {
     let recording = decoded(&fitting.files, &fitting.sound)?;
     let fit = recording.fit(fitting.tones, fitting.bands, &fitting.source)?;
     fs::write(&fitting.path, &fit.text).map_err(|error| {
         let message = format!("can't write the sound file {}", fitting.path.display());
-        Error::new("api.sound_file", message).with_source(error)
+        Error::new(codes::API_SOUND_FILE, message)
+            .with_about(crate::assets::about_file(None, &fitting.path))
+            .with_source(error)
     })?;
     let sound = crate::DecodedSound::decode(&fitting.path, fit.text.into_bytes())?;
     // As `spectrogram` compares at its size.
@@ -292,14 +296,14 @@ fn fitted(fitting: &Fitting) -> Result<Fitted> {
 /// Reads `refining`'s sound file and recording, refines the file, writes it, and compares it with
 /// the recording.
 ///
-/// Fails with `engine.bad_sound` for a file that can't be read, decoded or rendered, and
+/// Fails with `asset.bad_sound` for a file that can't be read, decoded or rendered, and
 /// `api.sound_file` for a sound file that can't be written.
 fn refined(refining: &Refining) -> Result<Refined> {
     let recording = decoded(&refining.files, &refining.against)?;
     let most = crate::audio::MAX_MUSIC;
     let unread = |problem: &str| {
         let message = format!("the sound file {} {problem}", refining.sound.display());
-        Error::new("engine.bad_sound", message)
+        Error::new(codes::ASSET_BAD_SOUND, message)
     };
     // One byte past the most, so a longer file is refused.
     let bytes = (refining.files.read(&refining.sound, most + 1))
@@ -311,7 +315,9 @@ fn refined(refining: &Refining) -> Result<Refined> {
     let refined = crate::refine_sound(&refining.sound, &text, &recording, refining.tries)?;
     fs::write(&refining.path, &refined.text).map_err(|error| {
         let message = format!("can't write the sound file {}", refining.path.display());
-        Error::new("api.sound_file", message).with_source(error)
+        Error::new(codes::API_SOUND_FILE, message)
+            .with_about(crate::assets::about_file(None, &refining.path))
+            .with_source(error)
     })?;
     let sound = crate::DecodedSound::decode(&refining.path, refined.text.into_bytes())?;
     // As `spectrogram` compares at its size.
@@ -328,14 +334,14 @@ fn refined(refining: &Refining) -> Result<Refined> {
 
 /// Reads and decodes the sound's file at `path`.
 ///
-/// Fails with `engine.bad_sound` for a file that can't be read, is past the most music's file may
+/// Fails with `asset.bad_sound` for a file that can't be read, is past the most music's file may
 /// hold, or doesn't decode.
 fn decoded(files: &Files, path: &Path) -> Result<crate::DecodedSound> {
     let most = crate::audio::MAX_MUSIC;
     // One byte past the most, so a longer file is refused.
     let bytes = files.read(path, most + 1).map_err(|error| {
         let message = format!("the sound {} can't be read", path.display());
-        Error::new("engine.bad_sound", message).with_source(error)
+        Error::new(codes::ASSET_BAD_SOUND, message).with_source(error)
     })?;
     if bytes.len() as u64 > most {
         let message = format!(
@@ -343,7 +349,7 @@ fn decoded(files: &Files, path: &Path) -> Result<crate::DecodedSound> {
             path.display(),
             most >> 20
         );
-        return Err(Error::new("engine.bad_sound", message));
+        return Err(Error::new(codes::ASSET_BAD_SOUND, message));
     }
     crate::DecodedSound::decode(path, bytes)
 }
@@ -400,7 +406,7 @@ pub(super) fn write_snapshots(taken: &Receiver<Taken>, app: &str) {
             if path.parent() == Some(crate::beside_exe("snapshots").as_path()) {
                 fs::create_dir_all(crate::beside_exe("snapshots")).map_err(|error| {
                     let message = format!("can't make the directory of {}", path.display());
-                    Error::new("snapshot.file", message).with_source(error)
+                    Error::new(codes::SNAPSHOT_FILE, message).with_source(error)
                 })?;
             }
             snapshot::save(&path, &text)?;
@@ -435,7 +441,9 @@ pub(super) fn write_snapshots(taken: &Receiver<Taken>, app: &str) {
 fn write_png(path: &Path, shot: &Shot, named: bool) -> Result<()> {
     let failed = |error: Box<dyn std::error::Error + Send + Sync>| {
         let message = format!("can't write the capture {}", path.display());
-        Error::new("api.capture_file", message).with_source(error)
+        Error::new(codes::API_CAPTURE_FILE, message)
+            .with_about(crate::assets::about_file(None, path))
+            .with_source(error)
     };
     let [width, height] = shot.size;
     let (pixels, _) = shot.pixels.as_chunks::<4>();

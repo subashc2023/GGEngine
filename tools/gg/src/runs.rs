@@ -1699,9 +1699,9 @@ mod tests {
                            "message": "Sound reloaded"}),
                     json!({"level": "INFO", "code": gg_api::codes::MUSIC_RELOADED.as_str(), "music": "music/day.ogg",
                            "message": "Music reloaded"}),
-                    json!({"level": "WARN", "code": "engine.bad_sound", "sound": "sounds/bad.wav",
+                    json!({"level": "WARN", "code": "asset.bad_sound", "sound": "sounds/bad.wav",
                            "message": "doesn't decode"}),
-                    json!({"level": "WARN", "code": gg_core::codes::ENGINE_BAD_ACTIONS.as_str(), "path": actions,
+                    json!({"level": "WARN", "code": gg_core::codes::ACTIONS_BAD_FILE.as_str(), "path": actions,
                            "message": "unknown key"}),
                     json!({"level": "INFO", "code": gg_api::codes::ACTIONS_BOUND.as_str(), "path": actions,
                            "message": "Bound the actions again"}),
@@ -1713,7 +1713,7 @@ mod tests {
                            "message": "Sound reloaded"}),
                     json!({"level": "INFO", "code": gg_api::codes::MUSIC_RELOADED.as_str(), "music": "music/day.ogg",
                            "message": "Music reloaded"}),
-                    json!({"level": "WARN", "code": "engine.bad_sound", "sound": "sounds/bad.wav",
+                    json!({"level": "WARN", "code": "asset.bad_sound", "sound": "sounds/bad.wav",
                            "message": "doesn't decode"}),
                     json!({"level": "INFO", "code": gg_api::codes::ACTIONS_BOUND.as_str(), "path": actions,
                            "message": "Bound the actions again"}),
@@ -2211,7 +2211,7 @@ mod tests {
     #[test]
     fn the_events_of_builds_without_gg_api_are_gg_core_s() {
         assert_eq!(events::SCRIPT_RELOADED, gg_core::codes::SCRIPT_RELOADED);
-        assert_eq!(events::BAD_ACTIONS, gg_core::codes::ENGINE_BAD_ACTIONS);
+        assert_eq!(events::BAD_ACTIONS, gg_core::codes::ACTIONS_BAD_FILE);
         assert_eq!(events::ENGINE_PERF, gg_core::codes::ENGINE_PERF);
     }
 

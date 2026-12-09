@@ -33,6 +33,7 @@ use std::{io, thread};
 
 use tracing::{error, info, warn};
 
+use crate::codes;
 use crate::{api, args, interrupt, reflect};
 
 /// How long the thread sleeps between two looks.
@@ -233,7 +234,7 @@ impl Shared {
             None => "the process ends",
         };
         error!(
-            code = "engine.hung",
+            code = codes::ENGINE_HUNG.as_str(),
             region = region.name(),
             limit_s = limit,
             slow,
@@ -250,7 +251,7 @@ impl Shared {
             && let Err(error) = again.start()
         {
             warn!(
-                code = "engine.restart",
+                code = codes::ENGINE_RESTART.as_str(),
                 exe = %again.exe.display(),
                 "Can't start the game again: {error}"
             );
@@ -347,7 +348,7 @@ pub(crate) fn stranger() {
         .spawn(move || shared.watch());
     if let Err(error) = started {
         warn!(
-            code = "engine.unwatched",
+            code = codes::ENGINE_UNWATCHED.as_str(),
             "Can't watch for hangs, so a run that mods or another run hang stays hung: {error}"
         );
     }

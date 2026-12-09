@@ -12,8 +12,10 @@ use std::fmt::Write as _;
 
 use gg_core::math::{DVec3, Quat, Vec2, Vec3, Vec4};
 use gg_core::{Error, Result};
+use gg_diag::About;
 use serde_json::{Map, Value as JsonValue};
 
+use crate::codes;
 use crate::ecs::MAX_DEPTH;
 use crate::reflect::{self, Bound, Field, Ident, Meta, Shape, Show, Type, Types, Value, Variant};
 use crate::{Entity, EntityId, Font, Model, Prefab, Texture, World};
@@ -69,15 +71,20 @@ impl Names for World {
     }
 
     fn entity(&self, id: EntityId) -> Result<Value> {
-        let entity = World::entity(self, id)
-            .ok_or_else(|| Error::new("ecs.no_entity", format!("no living entity has ID {id}")))?;
+        let entity = World::entity(self, id).ok_or_else(|| {
+            Error::new(
+                codes::ECS_NO_ENTITY,
+                format!("no living entity has ID {id}"),
+            )
+            .with_about(About::default().entity(id.get()))
+        })?;
         Ok(Value::Entity(entity))
     }
 
     fn texture(&self, name: &str) -> Result<Value> {
         let texture = self.assets().texture(name).ok_or_else(|| {
             let message = self.assets().not_found("texture", name);
-            Error::new("api.no_texture", message)
+            Error::new(codes::API_NO_TEXTURE, message)
         })?;
         Ok(Value::Texture(texture))
     }
@@ -89,7 +96,7 @@ impl Names for World {
     fn model(&self, name: &str) -> Result<Value> {
         let model = self.assets().model(name).ok_or_else(|| {
             let message = self.assets().not_found("model", name);
-            Error::new("api.no_model", message)
+            Error::new(codes::API_NO_MODEL, message)
         })?;
         Ok(Value::Model(model))
     }
@@ -101,7 +108,7 @@ impl Names for World {
     fn font(&self, name: &str) -> Result<Value> {
         let font = self.assets().font(name).ok_or_else(|| {
             let message = self.assets().not_found("font", name);
-            Error::new("api.no_font", message)
+            Error::new(codes::API_NO_FONT, message)
         })?;
         Ok(Value::Font(font))
     }
@@ -113,7 +120,7 @@ impl Names for World {
     fn prefab(&self, name: &str) -> Result<Value> {
         let prefab = self.assets().prefab(name).ok_or_else(|| {
             let message = self.assets().not_found("prefab", name);
-            Error::new("api.no_prefab", message)
+            Error::new(codes::API_NO_PREFAB, message)
         })?;
         Ok(Value::Prefab(prefab))
     }
@@ -256,7 +263,7 @@ fn read_at(json: &JsonValue, ty: &Type, names: &dyn Names, depth: u32) -> Result
     if depth > MAX_DEPTH {
         let message =
             format!("a value more than {MAX_DEPTH} levels deep, the most a scene's may be");
-        return Err(Error::new("api.too_deep", message));
+        return Err(Error::new(codes::API_TOO_DEEP, message));
     }
     let types = names.types();
     let wrong = |expected: &str| wrong_kind(expected, json);
@@ -378,7 +385,7 @@ fn read_at(json: &JsonValue, ty: &Type, names: &dyn Names, depth: u32) -> Result
                         reflect::shown(name),
                         reflect::list_every(variant_names())
                     );
-                    return Err(Error::new("reflect.no_variant", message));
+                    return Err(Error::new(codes::REFLECT_NO_VARIANT, message));
                 };
                 let fields = match (given, newtype(&variant.fields)) {
                     (None, _) => object_fields(&Map::new(), &variant.fields, names, depth)?,
@@ -413,7 +420,7 @@ fn wrong_kind(expected: &str, json: &JsonValue) -> Error {
         JsonValue::Object(_) => "an object",
     };
     Error::new(
-        "reflect.wrong_kind",
+        codes::REFLECT_WRONG_KIND,
         format!("expected {expected}, got {found}"),
     )
 }
@@ -471,7 +478,7 @@ fn object_fields(
             "no field `{name}`; its fields are {}",
             reflect::list_every(names)
         );
-        return Err(Error::new("reflect.no_field", message));
+        return Err(Error::new(codes::REFLECT_NO_FIELD, message));
     }
     let types = names.types();
     let fields = fields.iter().map(|field| {
@@ -595,7 +602,8 @@ pub(super) fn describe(world: &World, asked: &gg_api::Describe) -> Result<gg_api
         let message = format!(
             "no component or named type is named `{unknown}`; `types` without names lists them"
         );
-        return Err(Error::new("reflect.unknown_type", message));
+        let about = About::default().component(unknown);
+        return Err(Error::new(codes::REFLECT_UNKNOWN_TYPE, message).with_about(about));
     }
     // The named types the names reach, the names among them.
     let mut reached: Vec<&str> = asked.names.iter().map(String::as_str).collect();
@@ -768,7 +776,12 @@ pub(crate) struct Described {
 /// Fails with `api.protocol` for a description that isn't one: two types of one name, a type named
 /// but not described, or a default that isn't its field's.
 pub(crate) fn described(given: &gg_api::Types) -> Result<Described> {
-    let protocol = |what: String| Error::new("api.protocol", format!("`types` answered {what}"));
+    let protocol = |what: String| {
+        Error::new(
+            gg_api::codes::API_PROTOCOL,
+            format!("`types` answered {what}"),
+        )
+    };
     let names = given.types.iter().map(|info| {
         let doc = Cow::Owned(info.doc.clone());
         (Ident::from(info.name.clone()), doc)

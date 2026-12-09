@@ -27,6 +27,7 @@ use objc2_game_controller::{
 };
 use tracing::{debug, warn};
 
+use crate::codes;
 use crate::rumble::Motor;
 
 /// How long a pad's haptics stay open after its last rumble, which drains its battery. Opening them
@@ -162,7 +163,7 @@ impl Shaker {
             }),
             Err(error) => {
                 warn!(
-                    code = "engine.rumble",
+                    code = codes::ENGINE_RUMBLE.as_str(),
                     "Gamepads don't shake, because no thread could start to shake them: {error}"
                 );
                 None
@@ -249,7 +250,10 @@ fn follow(shared: &Shared) {
         let Some(haptics) = haptics else { continue };
         if let Err(problem) = shake(&*haptics, &mut open, motors) {
             if !mem::replace(&mut warned, true) {
-                warn!(code = "engine.rumble", "A gamepad doesn't shake: {problem}");
+                warn!(
+                    code = codes::ENGINE_RUMBLE.as_str(),
+                    "A gamepad doesn't shake: {problem}"
+                );
             } else {
                 debug!("A gamepad doesn't shake: {problem}");
             }

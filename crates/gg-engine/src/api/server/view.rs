@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use gg_api::{Button, Failure, Hit, ImageList, InputEvent, Picked, ScreenPoint, ViewportState};
 use gg_core::Result;
 use gg_core::math::{DVec3, Quat, Vec2, Vec3, Vec4};
+use gg_diag::About;
 use gg_renderer::{MIN_RENDER_SCALE, Projection, Viewpoint};
 use tracing::warn;
 
@@ -21,6 +22,7 @@ use super::parse::{WorldToScreenTarget, bad_params};
 use super::world::Subject;
 use super::{Api, failure};
 use crate::api::ViewMode;
+use crate::codes;
 use crate::grid::Plane;
 use crate::layer::Outlining;
 use crate::main_loop::Stepper;
@@ -277,7 +279,7 @@ impl Api {
                             gg_api::PATH_SAMPLES,
                             TRACE_WAIT.as_secs()
                         );
-                        let error = gg_core::Error::new("api.path_traced", message);
+                        let error = gg_core::Error::new(codes::API_PATH_TRACED, message);
                         capturing.reply.send(Err(failure(&error)));
                     }
                 }
@@ -423,7 +425,7 @@ impl Api {
             "it rides the next frame handed off"
         };
         warn!(
-            code = "api.capture_waiting",
+            code = codes::API_CAPTURE_WAITING.as_str(),
             riding = self.riding.len(),
             asked = self.asked.len(),
             "A `capture` has waited {} s for the view: {why}",
@@ -454,13 +456,13 @@ impl Api {
                     "a frame's view, of {}x{} pixels, has none of the rect {:?}",
                     shot.size[0], shot.size[1], film.rect
                 );
-                Failure::new("api.no_view", message)
+                Failure::new(codes::API_NO_VIEW, message)
             }),
             Some(Err(error)) => Err(failure(error)),
             None => {
                 let message = "a frame of them didn't render, as while a window resizes, so they \
                                wouldn't be in a row: ask again";
-                Err(Failure::new("api.no_view", message))
+                Err(Failure::new(codes::API_NO_VIEW, message))
             }
         };
         match shot {
@@ -678,7 +680,11 @@ pub(super) fn world_to_screen(
         WorldToScreenTarget::Entity(subject) => {
             let id = subject.resolve(world).map_err(|error| failure(&error))?;
             let entity = world.entity(id).ok_or_else(|| {
-                Failure::new("ecs.no_entity", format!("no living entity has ID {id}"))
+                Failure::new(
+                    codes::ECS_NO_ENTITY,
+                    format!("no living entity has ID {id}"),
+                )
+                .with_about(About::default().entity(id.get()))
             })?;
             match bounds::of(world, cx.meshes(), entity) {
                 Some((center, _)) => center,
@@ -705,7 +711,7 @@ pub(super) fn world_to_screen(
 fn undrawn() -> Failure {
     let message = "no frame has drawn the view yet, or the run replays one: run a frame, as \
                    `step` does, first";
-    Failure::new("api.no_view", message)
+    Failure::new(codes::API_NO_VIEW, message)
 }
 
 /// `shot` cropped to `rect` (`[x, y, width, height]` from its top left).

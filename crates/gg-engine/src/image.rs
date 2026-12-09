@@ -27,6 +27,7 @@ use zune_jpeg::zune_core::options::DecoderOptions;
 
 use self::hdr::{Hdr, is_hdr};
 use self::ktx2::Ktx2;
+use crate::codes;
 use crate::package::{Files, Kind};
 
 /// The most bytes an image's file may hold.
@@ -271,7 +272,7 @@ fn blocks([width, height]: [u32; 2]) -> usize {
 /// The image is a PNG, JPEG or Radiance HDR on disk ([`read`], [`read_hdr`]), or the cooker's
 /// texture in the game's package ([`read_ktx2`]). [`decode_texture`] decodes it.
 ///
-/// Fails with `engine.bad_texture` if:
+/// Fails with `asset.bad_texture` if:
 ///
 /// - the file can't be read, isn't a regular file, or doesn't read as any of those;
 /// - the package lacks it as a texture, or holds one not written as the cooker writes colors.
@@ -280,7 +281,7 @@ pub(crate) fn load_image(name: &str, path: &Path, files: &Files) -> Result<Image
     zone.text(path.display());
     let bad = |problem: String| {
         Error::new(
-            "engine.bad_texture",
+            codes::ASSET_BAD_TEXTURE,
             format!("texture {name:?} at {} {problem}", path.display()),
         )
     };
@@ -304,7 +305,7 @@ pub(crate) fn load_image(name: &str, path: &Path, files: &Files) -> Result<Image
 
 /// Decodes texture `name`'s `image` from `path`, as [`load_image`] read it.
 ///
-/// Fails with `engine.bad_texture`, naming texture and file, if it doesn't decode.
+/// Fails with `asset.bad_texture`, naming texture and file, if it doesn't decode.
 pub(crate) fn decode_texture(name: &str, path: &Path, image: Image) -> Result<Image> {
     let what = match image.format {
         Format::Ktx2 { .. } | Format::Ktx2Rgba8 { .. } | Format::Bc { .. } => {
@@ -316,7 +317,7 @@ pub(crate) fn decode_texture(name: &str, path: &Path, image: Image) -> Result<Im
     };
     image.decoded().map_err(|problem| {
         let message = format!("texture {name:?} at {} {what}: {problem}", path.display());
-        Error::new("engine.bad_texture", message)
+        Error::new(codes::ASSET_BAD_TEXTURE, message)
     })
 }
 
@@ -1099,7 +1100,7 @@ pub(crate) mod tests {
         let not_a_png = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
         for path in [missing, &not_a_png] {
             let error = load_image("checkerboard", path, &Files::default()).expect_err("no image");
-            assert_eq!(error.code(), "engine.bad_texture", "{}", path.display());
+            assert_eq!(error.code(), "asset.bad_texture", "{}", path.display());
             let message = error.to_string();
             assert!(
                 message.contains("\"checkerboard\"")

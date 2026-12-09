@@ -17,6 +17,7 @@ use tracing::warn;
 use super::file::ListedSource;
 use super::label::words;
 use super::{Binding, Controls, Direction, Slots, Source};
+use crate::codes;
 use crate::{Context, Key, PadButton, Trigger};
 
 /// The file that keeps the player's bindings for later runs, in the app's state
@@ -254,7 +255,7 @@ impl PlayerBindings {
                 None => "the game has no such action".to_owned(),
             };
             warn!(
-                code = "action.kept_binding",
+                code = codes::ACTION_KEPT_BINDING.as_str(),
                 action = own.action,
                 "Skipped the player's binding of {} kept in {KEPT}: {why}",
                 own.action
@@ -264,7 +265,7 @@ impl PlayerBindings {
 
     /// Binds slot `slot` of `name` to `source`, as [`Context::rebind`] says, keeping nothing.
     fn rebind(&mut self, name: &str, slot: usize, source: Source) -> Result<Vec<Taken>> {
-        let missing = |why: String| Err(Error::new("action.no_slot", why));
+        let missing = |why: String| Err(Error::new(codes::ACTION_NO_SLOT, why));
         let Some(at) = self.bound.iter().position(|action| action.name == name) else {
             return missing(format!("no layer binds an action `{name}`"));
         };
@@ -277,7 +278,7 @@ impl PlayerBindings {
         };
         let refused = |why: String| {
             let message = format!("slot {slot} of `{name}` can't be bound to {source:?}: {why}");
-            Error::new("action.cant_bind", message)
+            Error::new(codes::ACTION_CANT_BIND, message)
         };
         if target.fixed {
             return Err(refused(format!("it stays {:?}", target.made)));
@@ -367,7 +368,7 @@ impl PlayerBindings {
             match read {
                 Ok((was, now)) => self.set(&action, was, now),
                 Err(why) => warn!(
-                    code = "action.kept_binding",
+                    code = codes::ACTION_KEPT_BINDING.as_str(),
                     action, "Skipped the player's binding of {action} kept in {KEPT}: {why}"
                 ),
             }
@@ -497,7 +498,7 @@ impl Context {
         let action = (self.player.bindings.bound.iter()).find(|bound| bound.name == name);
         let Some(bound) = action.and_then(|action| action.slots.get(slot)) else {
             let message = format!("no layer binds a slot {slot} of `{name}`");
-            return Err(Error::new("action.no_slot", message));
+            return Err(Error::new(codes::ACTION_NO_SLOT, message));
         };
         self.rebind(name, slot, bound.made)
     }

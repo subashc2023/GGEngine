@@ -23,6 +23,7 @@ use gg_core::{Error, Result};
 use gg_renderer::{Texels, Texture, Textures, add_levels, widen_by_normals};
 use tracing::{debug, warn};
 
+use crate::codes;
 use crate::image::{self, Format, Image};
 use crate::perf;
 
@@ -131,7 +132,7 @@ impl Loader {
     ///   are made on the thread too.
     /// - Inline: the texture is filled at once. Levels are left to the streaming frames.
     ///
-    /// Pixels that don't decode warn `engine.bad_texture`, when taken or at once. The texture
+    /// Pixels that don't decode warn `asset.bad_texture`, when taken or at once. The texture
     /// keeps its stand-in and the handle stays its own.
     ///
     /// Fails like [`Textures::reserve`] does.
@@ -214,7 +215,7 @@ impl Loader {
 
     /// Fills each texture whose image the threads have decoded since the last call.
     ///
-    /// It warns `engine.bad_texture` of each image that didn't decode, and that texture keeps its
+    /// It warns `asset.bad_texture` of each image that didn't decode, and that texture keeps its
     /// stand-in. It is called as a frame is handed off. A call that finds none allocates nothing.
     ///
     /// # Panics
@@ -287,7 +288,7 @@ impl Workers {
             .collect::<std::io::Result<Vec<_>>>()
             .map_err(|error| {
                 let message = "can't start the threads that decode images";
-                Error::new("engine.loader", message).with_source(error)
+                Error::new(codes::ENGINE_LOADER, message).with_source(error)
             })?;
         Ok(Self {
             jobs,
@@ -342,7 +343,7 @@ fn decode(job: Job) -> Done {
     });
     if pixels.is_ok() {
         debug!(
-            code = "asset.texture_decoded",
+            code = codes::ASSET_TEXTURE_DECODED.as_str(),
             texture = &*name,
             path = %path.display(),
             ?size,
@@ -497,7 +498,7 @@ mod tests {
             let cut = cut.expect("a handle, as its header reads");
             settle(&mut loader, &mut textures);
             let codes: Vec<String> = logged.codes.try_iter().collect();
-            assert_eq!(codes, ["engine.bad_texture"]);
+            assert_eq!(codes, ["asset.bad_texture"]);
             assert!(!filled(&mut textures, cut), "its stand-in kept");
         }
     }

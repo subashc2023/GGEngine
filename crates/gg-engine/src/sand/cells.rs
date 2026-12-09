@@ -4,6 +4,7 @@
 use std::fmt::Write as _;
 
 use crate::Entity;
+use crate::codes;
 use crate::reflect::{Digest, Error, Reflect, Result, Type, Types, Value, wrong_kind};
 
 use super::CHUNK;
@@ -173,7 +174,7 @@ impl SandCells {
     /// Fails with `sand.bad_cells` for text that isn't a size and runs, or whose runs don't fill
     /// the size, or a size past 4,096 by 4,096 cells.
     pub(crate) fn from_text(text: &str) -> Result<Self> {
-        let bad = |why: String| Error::new("sand.bad_cells", why);
+        let bad = |why: String| Error::new(codes::SAND_BAD_CELLS, why);
         let text = text.trim();
         if text.is_empty() {
             return Ok(Self::default());

@@ -18,6 +18,7 @@ use crate::args::{Args, Net};
 use crate::audio;
 #[cfg(feature = "dev")]
 use crate::chrome::Chrome;
+use crate::codes;
 #[cfg(feature = "dev")]
 use crate::dock::{DevUi, Dock};
 use crate::frame_rate;
@@ -234,7 +235,7 @@ pub(crate) fn run_headless(
             let pass = run_frame(&mut app.stack, &mut cx, dt, &mut stepper, ui);
             if cx.output.copied.take().is_some() {
                 warn!(
-                    code = "ui.clipboard",
+                    code = codes::UI_CLIPBOARD.as_str(),
                     "A layer copied text, but a headless or embedded run has no clipboard"
                 );
             }
@@ -724,7 +725,7 @@ pub(crate) fn take_back<R: Render>(
 fn loaded(started: Instant, gpu: Option<MemoryBudget>) {
     let memory = memory::resident();
     info!(
-        code = "engine.loaded",
+        code = codes::ENGINE_LOADED.as_str(),
         load_ms = perf::millis(started.elapsed()),
         memory_bytes = memory.now,
         memory_peak_bytes = memory.peak,
@@ -1160,7 +1161,7 @@ impl Ran {
     pub(crate) fn report(self, started: Instant, args: &Args, failed: bool) -> ExitCode {
         let perf = &self.perf;
         info!(
-            code = "engine.perf",
+            code = gg_core::codes::ENGINE_PERF.as_str(),
             frames = self.frames,
             ticks = self.ticks,
             ticks_dropped = self.ticks_dropped,
@@ -1216,7 +1217,7 @@ impl Ran {
             && self.frames < frame.get()
         {
             warn!(
-                code = "engine.not_captured",
+                code = codes::ENGINE_NOT_CAPTURED.as_str(),
                 frame = frame.get(),
                 frames = self.frames,
                 "Frame {frame} wasn't captured: the run ended after {} frames",
@@ -1226,7 +1227,7 @@ impl Ran {
         let messages = self.validation.as_ref().map_or(0, Validation::messages);
         if messages > 0 {
             error!(
-                code = "engine.validation",
+                code = codes::ENGINE_VALIDATION.as_str(),
                 messages,
                 "Vulkan validation reported {messages} problem(s); the warnings and errors above say what"
             );

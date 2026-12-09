@@ -85,10 +85,12 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use gg_core::{Error, Result};
+use gg_diag::Code;
 use tracing::{info, warn};
 
 use crate::assets::Asset;
 use crate::cells::{Seen, WorldCellsInternal};
+use crate::codes;
 use crate::ecs::{Budget, MOST_SCENE, WorldHash};
 use crate::luau::ModText;
 use crate::recording::text::{Text, read_mod, read_named, read_quoted, read_strings};
@@ -586,7 +588,9 @@ pub(crate) fn again(line: &str) -> Option<Again<'_>> {
 pub(crate) fn save(path: &Path, file: &[u8]) -> Result<()> {
     crate::dirs::write_whole(path, file).map_err(|error| {
         let message = format!("can't write the snapshot {}", path.display());
-        Error::new("snapshot.file", message).with_source(error)
+        Error::new(codes::SNAPSHOT_FILE, message)
+            .with_about(crate::assets::about_file(None, path))
+            .with_source(error)
     })
 }
 
@@ -831,7 +835,9 @@ impl Snapshot {
     pub(crate) fn read(path: &Path, app: &str) -> Result<Self> {
         let file = fs::read(path).map_err(|error| {
             let message = format!("can't read the snapshot {}", path.display());
-            Error::new("snapshot.file", message).with_source(error)
+            Error::new(codes::SNAPSHOT_FILE, message)
+                .with_about(crate::assets::about_file(None, path))
+                .with_source(error)
         })?;
         Self::parse(file, path.display().to_string(), app)
     }
@@ -854,7 +860,7 @@ impl Snapshot {
     /// or open scene line, a line that isn't UTF-8, or anything else after the world.
     pub(crate) fn parse(file: impl Into<Vec<u8>>, from: String, app: &str) -> Result<Self> {
         let file = file.into();
-        let refused = |what: String| Error::new("snapshot.format", format!("{from}: {what}"));
+        let refused = |what: String| Error::new(codes::SNAPSHOT_FORMAT, format!("{from}: {what}"));
         let (lines, places) = split(&file).map_err(refused)?;
         let packed = match lines.first() {
             Some(&FORMAT) => true,
@@ -1121,31 +1127,30 @@ impl Snapshot {
     /// Fails like `parse`, and with `snapshot.too_large` for a scene file's text over
     /// [`MOST_SCENE`] bytes, kept for scene changes or applied.
     pub(crate) fn sent(file: Vec<u8>, from: String, app: &str) -> Result<Self> {
-        let refused =
-            |code: &'static str, what: String| Error::new(code, format!("{from}: {what}"));
+        let refused = |code: Code, what: String| Error::new(code, format!("{from}: {what}"));
         for (number, line) in (1..).zip(each_line(&file)) {
-            let (line, _) = line.map_err(|what| refused("snapshot.format", what))?;
+            let (line, _) = line.map_err(|what| refused(codes::SNAPSHOT_FORMAT, what))?;
             if number == 1 && line != FORMAT {
                 let what = format!("a world from another run comes as `{FORMAT}`, as bytes");
-                return Err(refused("snapshot.format", what));
+                return Err(refused(codes::SNAPSHOT_FORMAT, what));
             }
             if number > MOST_LINES {
                 let what = format!(
                     "line {number}: a snapshot from another run holds at most {MOST_LINES} lines"
                 );
-                return Err(refused("snapshot.too_large", what));
+                return Err(refused(codes::SNAPSHOT_TOO_LARGE, what));
             }
             let word = line.split_once(' ').map_or(line, |(word, _)| word);
             if matches!(word, "queued" | "stopped" | "edited" | "paused") {
                 let what = format!("line {number}: no run sends another a `{word}` line");
-                return Err(refused("snapshot.format", what));
+                return Err(refused(codes::SNAPSHOT_FORMAT, what));
             }
         }
         let mut snapshot = Self::parse(file, from, app)?;
         let mut texts = snapshot.scenes.iter().chain(&snapshot.cached);
         if let Some(scene) = texts.find(|scene| scene.text.len() > MOST_SCENE) {
             return Err(Error::new(
-                "snapshot.too_large",
+                codes::SNAPSHOT_TOO_LARGE,
                 format!(
                     "{}: the scene file {}'s text is {} bytes, past the {MOST_SCENE} a run reads \
                      of its own",
@@ -1260,7 +1265,7 @@ impl Snapshot {
                 )
             };
             warn!(
-                code = "snapshot.other_layers",
+                code = codes::SNAPSHOT_OTHER_LAYERS.as_str(),
                 path = %path,
                 "The snapshot is of layers `{}`, from the bottom up, but the app's are `{}`: its \
                  world is restored all the same{unattached}",
@@ -1366,7 +1371,7 @@ impl Snapshot {
             }
             shown += 1;
             warn!(
-                code = "snapshot.changed",
+                code = codes::SNAPSHOT_CHANGED.as_str(),
                 path = %path,
                 count,
                 "The {what} is restored otherwise than it was saved, to match its types as they \
@@ -1375,7 +1380,7 @@ impl Snapshot {
         }
         if rest > 0 {
             warn!(
-                code = "snapshot.changed",
+                code = codes::SNAPSHOT_CHANGED.as_str(),
                 path = %path,
                 changes = rest,
                 count = values,
@@ -1397,7 +1402,7 @@ impl Snapshot {
             let reshaped = self.reshaped(world.types());
             if reshaped.is_empty() {
                 warn!(
-                    code = "snapshot.hash",
+                    code = codes::SNAPSHOT_HASH.as_str(),
                     path = %path,
                     "The {what} restored hashes {restored}, where the {what} saved hashed {hash}: \
                      it goes on otherwise than it would have"

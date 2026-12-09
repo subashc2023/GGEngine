@@ -369,7 +369,7 @@ fn a_cooked_model_that_doesnt_hold_together_is_refused() {
     ));
     for (case, bytes) in cases {
         let error = decode("m", Path::new("m.glb"), &bytes).expect_err(case);
-        assert_eq!(error.code(), "engine.bad_model", "{case}");
+        assert_eq!(error.code(), "asset.bad_model", "{case}");
         assert!(error.to_string().contains("\"m\""), "{case}: {error}");
         if case == "a light of a kind it hasn't" {
             let kind = error.to_string().contains("has a light of kind 9");

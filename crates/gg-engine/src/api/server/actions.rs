@@ -7,6 +7,7 @@ use gg_api::{ActionKind, ActionList, ActionValue, Failure, InputEvent, Pointer, 
 use gg_core::math::Vec2;
 
 use crate::actions::Slots;
+use crate::codes;
 use crate::layer::Stack;
 use crate::{
     Binding, Context, Control, Controls, Direction, MouseButton, PadButton, Source, Stick, Trigger,
@@ -129,7 +130,7 @@ pub(super) fn events(
             names => names.join(", "),
         };
         let message = format!("no layer binds an action `{name}`; they bind {have}");
-        return Err(Failure::new("api.no_action", message));
+        return Err(Failure::new(codes::API_NO_ACTION, message));
     };
     let bindings = (bound.iter())
         .filter(|&&(at, ref action, _)| at == layer && action == name)
@@ -155,7 +156,7 @@ pub(super) fn events(
             ActionKind::Axis2 => "a pair of axes: its `value` is `[x, y]`, each from -1 to 1",
         };
         let message = format!("`{name}` is {what}");
-        return Err(Failure::new("api.bad_params", message));
+        return Err(Failure::new(gg_api::codes::API_BAD_PARAMS, message));
     };
     let Some(chosen) = bindings.iter().position(|&b| levels(b, wanted).is_some()) else {
         let message = format!(
@@ -168,7 +169,7 @@ pub(super) fn events(
                 None => "1".to_owned(),
             }
         );
-        return Err(Failure::new("api.bad_params", message));
+        return Err(Failure::new(gg_api::codes::API_BAD_PARAMS, message));
     };
     // A source two bindings share goes as far as either takes it.
     let mut held: Vec<(Source, f32)> = Vec::new();

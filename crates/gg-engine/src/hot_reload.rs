@@ -38,6 +38,7 @@ use tracing::{debug, warn};
 
 use crate::assets::Catalog;
 use crate::audio::{self, Encoded};
+use crate::codes;
 use crate::font::{self, Bake};
 use crate::game_ui;
 use crate::gltf::{self, Imported};
@@ -393,7 +394,7 @@ impl HotReload {
             .spawn(move || watch(&to_watch, &back, &sees))
             .map_err(|error| {
                 let message = "can't start the thread that watches assets' files";
-                Error::new("engine.hot_reload", message).with_source(error)
+                Error::new(codes::ENGINE_HOT_RELOAD, message).with_source(error)
             })?;
         Ok(Self {
             sent: 0,
@@ -1390,7 +1391,7 @@ mod tests {
         // Written over with what's no image, which warns, then fixed.
         fs::write(&image, b"not an image").expect("an edit");
         let warning = warned.recv_timeout(a_while);
-        assert_eq!(warning.as_deref(), Ok("engine.bad_texture"));
+        assert_eq!(warning.as_deref(), Ok("asset.bad_texture"));
         fs::write(&image, png(3, 5)).expect("the fix");
         let Reloaded::Texture { image: read, .. } = came_back("the image fixed") else {
             panic!("the texture comes back");

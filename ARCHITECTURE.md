@@ -1714,8 +1714,8 @@ Diagnostics are data, so agents and tools can act on them as reliably as people 
     constant.
   - A log event gives its code as text (`code = codes::RELAY_START.as_str()`), which the log's
     readers match.
-  - Every crate declares its codes so, except gg-engine, whose conversion is open. Until then,
-    gg-engine's codes are written as text, which gg-core's `Error` takes.
+  - Every crate declares its codes so. gg-engine's world module still writes its codes as text,
+    which gg-core's `Error` takes, until its conversion.
 - **What a diagnostic is about is data**, gg-diag's `About`: an entity's ID, an asset's ID, a file's
   path, line and column, and a component and its field, each known or not.
   - gg-core's `Error` carries one (`Error::with_about`). The message still names the subject, for

@@ -7,6 +7,7 @@ use gg_core::{Error, Result};
 use gg_renderer::Workflow;
 
 use crate::Transform;
+use crate::codes;
 use crate::gltf::{self, Imported, Part, Primitive};
 #[cfg(doc)]
 use crate::{Context, MeshCollider3D, Model};
@@ -78,7 +79,7 @@ impl Shape {
                 "`{name}` names no built-in shape: names starting `{PREFIX}` are the engine's, \
                  gg:cube, gg:sphere, gg:capsule and gg:plane"
             );
-            Error::new("asset.unknown_shape", message)
+            Error::new(codes::ASSET_UNKNOWN_SHAPE, message)
         }))
     }
 

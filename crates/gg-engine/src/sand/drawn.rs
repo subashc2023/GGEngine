@@ -7,6 +7,7 @@ use gg_core::math::libm::powf;
 use gg_renderer::{Texture, Textures};
 
 use super::{CHUNK, Sand, SandMaterial};
+use crate::codes;
 use crate::{Entity, EntityId, World};
 
 /// The textures the frames draw grids with, kept from frame to frame.
@@ -126,7 +127,7 @@ impl SandTextures {
                     Ok(texture) => shown.texture = texture,
                     Err(error) => {
                         tracing::warn!(
-                            code = "sand.no_texture",
+                            code = codes::SAND_NO_TEXTURE.as_str(),
                             entity = %id,
                             "sand grid {id} draws nothing: {error:#}"
                         );

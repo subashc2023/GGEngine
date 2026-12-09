@@ -224,7 +224,7 @@ fn camera_at(x: f32, primary: bool) -> (Transform, Camera) {
 /// A projection that can't project draws through the last good projection, or the default.
 ///
 /// Such a projection (near plane 0, non-number field of view) would panic the render thread. The
-/// frame warns once (`engine.bad_projection`) until a projection can project again.
+/// frame warns once (`camera.bad_projection`) until a projection can project again.
 #[test]
 fn a_projection_that_cant_project_is_replaced_by_the_last_that_could_with_a_warning() {
     let logged = crate::testing::logged();
@@ -251,7 +251,7 @@ fn a_projection_that_cant_project_is_replaced_by_the_last_that_could_with_a_warn
     let first = seen(&mut cx);
     assert_eq!(first.projection, Viewpoint::default().projection, "no last");
     assert_eq!(first.position, DVec3::X, "from where the camera is");
-    assert_eq!(warnings(), ["engine.bad_projection"]);
+    assert_eq!(warnings(), ["camera.bad_projection"]);
     let set = |cx: &mut Context, projection| {
         let camera = cx.world_mut().get_mut::<Camera>(camera).expect("alive");
         camera.projection = projection;
@@ -266,7 +266,7 @@ fn a_projection_that_cant_project_is_replaced_by_the_last_that_could_with_a_warn
     set(&mut cx, near_nothing);
     assert_eq!(seen(&mut cx).projection, good, "the last that could");
     assert_eq!(seen(&mut cx).projection, good);
-    assert_eq!(warnings(), ["engine.bad_projection"], "once");
+    assert_eq!(warnings(), ["camera.bad_projection"], "once");
     // A layer's viewpoint, set whole. Its source has no good projection to fall back to, so it
     // warns anew, like the camera does when the view returns to it.
     let flat = Viewpoint::default().projection;
@@ -279,16 +279,16 @@ fn a_projection_that_cant_project_is_replaced_by_the_last_that_could_with_a_warn
         ..Viewpoint::default()
     });
     assert_eq!(seen(&mut cx).projection, flat, "not the camera's");
-    assert_eq!(warnings(), ["engine.bad_projection"], "a layer's own");
+    assert_eq!(warnings(), ["camera.bad_projection"], "a layer's own");
     assert_eq!(seen(&mut cx).projection, flat, "the camera, with none good");
-    assert_eq!(warnings(), ["engine.bad_projection"], "the camera's own");
+    assert_eq!(warnings(), ["camera.bad_projection"], "the camera's own");
     set(&mut cx, good);
     assert_eq!(seen(&mut cx).projection, good);
     assert!(warnings().is_empty());
 }
 
 /// The frame draws without non-finite fog set from code, because that fog would turn the view
-/// black. It warns once (`engine.bad_fog`) for as long as the fog lasts.
+/// black. It warns once (`fog.not_finite`) for as long as the fog lasts.
 #[test]
 fn fog_that_isnt_finite_is_left_out_of_the_frame_with_a_warning() {
     let logged = crate::testing::logged();
@@ -306,7 +306,7 @@ fn fog_that_isnt_finite_is_left_out_of_the_frame_with_a_warning() {
     let warnings = || logged.codes.try_iter().collect::<Vec<_>>();
     assert_eq!(fog(&mut cx), None);
     assert_eq!(fog(&mut cx), None);
-    assert_eq!(warnings(), ["engine.bad_fog"], "once");
+    assert_eq!(warnings(), ["fog.not_finite"], "once");
     *cx.world_mut().get_mut::<Environment>(id).expect("alive") = environment(Fog::default());
     assert_eq!(fog(&mut cx), Some(Fog::default()));
     assert!(warnings().is_empty());
@@ -316,7 +316,7 @@ fn fog_that_isnt_finite_is_left_out_of_the_frame_with_a_warning() {
     };
     *cx.world_mut().get_mut::<Environment>(id).expect("alive") = environment(infinite);
     assert_eq!(fog(&mut cx), None);
-    assert_eq!(warnings(), ["engine.bad_fog"], "anew after good fog");
+    assert_eq!(warnings(), ["fog.not_finite"], "anew after good fog");
 }
 
 struct Sends(crate::GameUi);
@@ -390,7 +390,7 @@ fn a_folder_s_sounds_decode_at_once_and_are_added_in_order() {
         std::fs::write(sounds.join("24.wav"), "not a sound").expect("written");
         std::fs::write(sounds.join("23a.wav"), audio::tests::wav(&[0; 7])).expect("written");
         let error = cx.add_sounds("sounds").expect_err("one fails");
-        assert_eq!(error.code(), "engine.bad_sound");
+        assert_eq!(error.code(), "asset.bad_sound");
         assert!(error.to_string().contains("24"), "{error}");
         let before = cx.add_sound("23a", "sounds/23a.wav").expect("added");
         assert_eq!(cx.output.audio.frames(before), 7);
@@ -1813,7 +1813,7 @@ fn a_run_loads_from_its_package_with_no_file_on_the_disk() {
     let gone = cx.add_texture("gone", root.join("textures/gone.png"));
     assert_eq!(
         gone.expect_err("not in the package").code(),
-        "engine.bad_texture"
+        "asset.bad_texture"
     );
     let (meshes, textures) = (cx.gpu.meshes.count(), cx.gpu.textures.count());
     (cx.add_model("m", root.join("models/m.glb"))).unwrap_or_else(|error| panic!("{error:#}"));
@@ -1872,7 +1872,7 @@ fn a_sprite_sheet_loads_only_if_its_cells_fit_its_image() {
     for cell in [[0, 16], [16, 0], [65, 16], [16, 33]] {
         let error = add_sheet(&mut loader, &mut textures, "tiles", path, image(), cell)
             .expect_err("cells that don't fit");
-        assert_eq!(error.code(), "engine.bad_sprite_sheet", "{cell:?}");
+        assert_eq!(error.code(), "asset.bad_sheet_cells", "{cell:?}");
         let message = error.to_string();
         assert!(
             message.contains("\"tiles\"")
@@ -1896,7 +1896,7 @@ fn a_model_that_cant_be_read_fails_naming_its_file() {
     let error = Context::seeded(0)
         .add_model("truck", path)
         .expect_err("no model");
-    assert_eq!(error.code(), "engine.bad_model");
+    assert_eq!(error.code(), "asset.bad_model");
     let message = error.to_string();
     assert!(
         message.contains("\"truck\"") && message.contains(&path.display().to_string()),
@@ -1939,7 +1939,7 @@ fn a_texture_added_twice_loads_once_however_its_path_is_written() {
         (texture, [4, 1], [2, 1])
     );
     let error = (cx.add_sprite_sheet("tiles", &plain, [8, 1])).expect_err("cells too wide");
-    assert_eq!(error.code(), "engine.bad_sprite_sheet");
+    assert_eq!(error.code(), "asset.bad_sheet_cells");
     assert_eq!(cx.gpu.textures.count(), count);
     let (first, other) = ("assets/tiles.png", "assets/../assets/tiles.png");
     assert_eq!(cx.project.assets.path(texture), Some(first));
@@ -2417,8 +2417,8 @@ fn a_scene_loads_the_textures_it_names_and_refuses_those_it_cant() {
         .replace('\\', "/");
     let image = format!("{model}#9");
     let refused = [
-        ("assets/bad.png", "engine.bad_texture"),
-        ("assets/none.png", "engine.bad_texture"),
+        ("assets/bad.png", "asset.bad_texture"),
+        ("assets/none.png", "asset.bad_texture"),
         ("../outside.png", "asset.outside_root"),
         (absolute.as_str(), "asset.outside_root"),
         ("0a1b2c3d4e5f6071", "asset.unknown_id"),
@@ -3340,7 +3340,7 @@ fn a_texture_that_reads_but_doesnt_decode_loads_and_warns() {
         assert_eq!(cx.loading().decoding, if threaded { warned } else { 0 });
         decoded(&mut cx);
         let codes = logged.codes.try_iter();
-        let bad = codes.filter(|code| code == "engine.bad_texture");
+        let bad = codes.filter(|code| code == "asset.bad_texture");
         assert_eq!(bad.count(), warned as usize, "threaded: {threaded}");
     }
 }
@@ -3620,7 +3620,7 @@ fn a_sound_decodes_once_however_its_path_is_written() {
         b"RIFF, but no more",
         |cx, name, path| cx.add_sound(name, path),
         |cx, sound| cx.output.audio.frames(sound),
-        "engine.bad_sound",
+        "asset.bad_sound",
     );
 }
 
@@ -3710,7 +3710,7 @@ fn music_reads_once_however_its_path_is_written() {
         b"OggS, but no more",
         |cx, name, path| cx.add_music(name, path),
         |cx, music| cx.output.audio.music_frames(music),
-        "engine.bad_music",
+        "asset.bad_music",
     );
 }
 

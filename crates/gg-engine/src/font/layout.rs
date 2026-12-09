@@ -14,6 +14,7 @@ use super::shapes::Shapes;
 use super::shapes::{MOST_FRAME_TEXT, Shaped, shape};
 use super::{Align, Font, Fonts, Slot, TextEffects, TextStyle};
 use crate::EntityId;
+use crate::codes;
 
 /// The most bytes of a text that draw, measure and wrap: 64 KiB.
 ///
@@ -71,7 +72,7 @@ impl Fonts {
         if self.laid_out + text.len() > MOST_FRAME_TEXT {
             if !mem::replace(&mut self.warned_full, true) {
                 warn!(
-                    code = "engine.too_much_text",
+                    code = codes::ENGINE_TOO_MUCH_TEXT.as_str(),
                     entity = EntityId::new(id).map(|id| id.to_string()),
                     bytes = text.len(),
                     most = MOST_FRAME_TEXT,
@@ -178,7 +179,7 @@ impl Fonts {
         if cut.len() < text.len() && !mem::replace(&mut self.warned_long, true) {
             let start = crate::reflect::shown(text);
             warn!(
-                code = "engine.text_too_long",
+                code = codes::ENGINE_TEXT_TOO_LONG.as_str(),
                 entity = EntityId::new(id).map(|id| id.to_string()),
                 text = start,
                 bytes = text.len(),

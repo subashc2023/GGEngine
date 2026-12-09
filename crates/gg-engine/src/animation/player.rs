@@ -6,9 +6,11 @@ use std::sync::Arc;
 
 use gg_core::math::{Quat, Vec4};
 use gg_core::{Error, Result};
+use gg_diag::About;
 
 use super::Playback;
 use super::skeleton::{Clip, Path};
+use crate::codes;
 use crate::ecs::node_id;
 use crate::{AnimationStates, Component, Entity, ModelRoot, Reflect, Tick, Transform, World};
 
@@ -259,7 +261,7 @@ pub(super) fn step(world: &mut World, spare: &mut SpareNames) {
             }
             None => {
                 tracing::warn!(
-                    code = "animation.no_clip",
+                    code = codes::ANIMATION_NO_CLIP.as_str(),
                     entity = %id,
                     clip = play.clip,
                     "Entity {id}'s animation player plays clip {:?}, which its model hasn't: it's left \
@@ -355,7 +357,7 @@ fn blend(clips: &[Clip], plays: &[(u32, f32, f32)], part: u32, path: Path) -> Ve
 pub(super) fn play(world: &mut World, entity: Entity, clip: &str, fade: f32) -> Result<()> {
     if fade.is_nan() || fade < 0.0 {
         return Err(Error::new(
-            "reflect.out_of_range",
+            codes::REFLECT_OUT_OF_RANGE,
             format!("a fade of {fade} seconds, where a fade is 0 or more"),
         ));
     }
@@ -371,15 +373,18 @@ pub(super) fn play(world: &mut World, entity: Entity, clip: &str, fade: f32) -> 
         let names: Vec<&str> = (clips.iter().flat_map(|clips| clips.iter()))
             .map(|clip| clip.name.as_str())
             .collect();
+        let about =
+            (world.id(entity)).map_or_else(About::default, |id| About::default().entity(id.get()));
         let id = world
             .id(entity)
             .map_or_else(|| "that's gone".to_owned(), |id| id.to_string());
         // A clip a script names shows by its first bytes.
         let clip = crate::reflect::shown(clip);
         return Err(Error::new(
-            "animation.no_clip",
+            codes::ANIMATION_NO_CLIP,
             format!("entity {id} has no clip {clip:?} to play: its model's clips are {names:?}"),
-        ));
+        )
+        .with_about(about));
     }
     if world.get::<AnimationPlayer>(entity).is_none() {
         world.insert(entity, AnimationPlayer::default())?;

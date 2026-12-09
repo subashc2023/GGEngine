@@ -8,6 +8,7 @@ use std::time::Duration;
 use gg_core::{Error, Result};
 use gg_renderer::{MAX_TEXTURE_SIZE, MIN_RENDER_SCALE};
 
+use crate::codes;
 use crate::net::Code;
 
 #[derive(Debug, PartialEq)]
@@ -143,7 +144,7 @@ impl KeyFile {
                 .ok_or_else(|| {
                     let why = "`--key` alone keeps the run's key beside the game's settings, and \
                                the OS gives no per-user folder: give it a file";
-                    Error::new("net.key", why)
+                    Error::new(codes::NET_KEY, why)
                 })?
                 .join(KEY_FILE)),
         }
@@ -938,7 +939,7 @@ fn check(parsed: &Args) -> Result<()> {
 }
 
 fn bad(message: String) -> Error {
-    Error::new("engine.args", message)
+    Error::new(codes::ENGINE_ARGS, message)
 }
 
 /// Parses `--size`'s `text`, such as `320x180`: width and height in pixels.

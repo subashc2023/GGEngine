@@ -24,6 +24,7 @@ use super::{
     ColliderHandle, IntegrationParameters, Jointed, MultibodyJointSet, Rapier, RigidBodyHandle,
     SoftBodySet, normalized_speed,
 };
+use crate::codes;
 use crate::{Entity, Error, Result, Tick, World};
 
 /// A body as physics text names it: its link's or character's entity, its rigid body, and its
@@ -66,7 +67,7 @@ pub(super) fn check(
     joints: &[Jointed],
     world: &World,
 ) -> Result<()> {
-    let refused = |what: String| Error::new("physics.load", what);
+    let refused = |what: String| Error::new(codes::PHYSICS_LOAD, what);
     let who = |entity: Entity| {
         let id = world.id(entity);
         id.map_or_else(|| "an entity gone".to_owned(), |id| format!("entity {id}"))

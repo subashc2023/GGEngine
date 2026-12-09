@@ -45,6 +45,7 @@ use std::sync::Arc;
 
 use gg_core::{Error, Result};
 
+use crate::codes;
 use crate::{dirs, jobs};
 
 const MAGIC: &[u8; 4] = b"GGPK";
@@ -176,14 +177,17 @@ impl Package {
     pub(crate) fn open(path: &Path) -> Result<Self> {
         let unreadable = |error: io::Error| {
             let message = format!("can't read the package {}", path.display());
-            Error::new("package.unreadable", message).with_source(error)
+            Error::new(codes::PACKAGE_UNREADABLE, message)
+                .with_about(crate::assets::about_file(None, path))
+                .with_source(error)
         };
         let bad = |problem: String| {
             let message = format!(
                 "{} isn't a package this engine reads: {problem}",
                 path.display()
             );
-            Error::new("package.bad", message)
+            Error::new(codes::PACKAGE_BAD, message)
+                .with_about(crate::assets::about_file(None, path))
         };
         // Checked before the file is opened, because opening a FIFO waits for a writer.
         let metadata = std::fs::metadata(path).map_err(unreadable)?;
@@ -422,7 +426,9 @@ impl Package {
     pub(crate) fn digest(&self) -> Result<u64> {
         let unreadable = |error: io::Error| {
             let message = format!("can't read the package {}", self.path.display());
-            Error::new("package.unreadable", message).with_source(error)
+            Error::new(codes::PACKAGE_UNREADABLE, message)
+                .with_about(crate::assets::about_file(None, &self.path))
+                .with_source(error)
         };
         let len = self.file.metadata().map_err(unreadable)?.len();
         let bytes = read_len(&self.file, 0, len).map_err(unreadable)?;
@@ -709,7 +715,7 @@ impl Writer {
     pub fn add(&mut self, path: &str, id: Option<u64>, kind: Kind, data: Vec<u8>) -> Result<()> {
         let bad = |problem: &str| {
             Error::new(
-                "package.bad",
+                codes::PACKAGE_BAD,
                 format!("can't add `{path}` to a package: {problem}"),
             )
         };
@@ -743,7 +749,7 @@ impl Writer {
     // Made whole in memory, because packages are some megabytes. A package of gigabytes would want
     // writing as each entry is cooked.
     pub fn bytes(&self) -> Result<Vec<u8>> {
-        let too_big = || Error::new("package.bad", "a package's table can't count so many");
+        let too_big = || Error::new(codes::PACKAGE_BAD, "a package's table can't count so many");
         let mut strings = Vec::new();
         let mut string = |text: &str| -> Result<(u32, u32)> {
             let start = u32::try_from(strings.len()).map_err(|_| too_big())?;
@@ -822,7 +828,9 @@ impl Writer {
         let bytes = self.bytes()?;
         dirs::write(path, &bytes).map_err(|error| {
             let message = format!("can't write the package {}", path.display());
-            Error::new("package.unwritten", message).with_source(error)
+            Error::new(codes::PACKAGE_UNWRITTEN, message)
+                .with_about(crate::assets::about_file(None, path))
+                .with_source(error)
         })
     }
 }

@@ -16,6 +16,7 @@ use super::action::player_of;
 use super::api::text_of;
 use super::entities::{self, argument};
 use super::{Shared, fail, shared, shown};
+use crate::codes;
 use crate::game_ui::WorldUi;
 use crate::player_input::UiChange;
 use crate::{UiData, UiKey};
@@ -175,7 +176,7 @@ fn list(_: &Lua, (ui, name, items): (Lua_, Lua_, Lua_)) -> mlua::Result<()> {
         if len == 0 && !items.is_empty() {
             let message =
                 format!("{what} are an array, `{{ {{ key = 1 }} }}`, not a table by name");
-            return Err(fail("script.bad_argument", message));
+            return Err(fail(codes::SCRIPT_BAD_ARGUMENT, message));
         }
         let mut world = shared.world.borrow_mut();
         let mut sets = world.set_ui_for(shared.ui_player.get(), &ui);
@@ -273,7 +274,7 @@ fn data(value: &Lua_, what: impl FnOnce() -> String) -> mlua::Result<Given> {
                 "{} is nil, which a UI's data can't be: for no text or no image, set \"\"",
                 what()
             );
-            return Err(fail("script.bad_argument", message));
+            return Err(fail(codes::SCRIPT_BAD_ARGUMENT, message));
         }
         Lua_::Table(_) => {
             let message = format!(
@@ -281,7 +282,7 @@ fn data(value: &Lua_, what: impl FnOnce() -> String) -> mlua::Result<Given> {
                  list, and an item holds no other",
                 what()
             );
-            return Err(fail("script.bad_argument", message));
+            return Err(fail(codes::SCRIPT_BAD_ARGUMENT, message));
         }
         other => {
             let expected = "a number, a boolean, a string or a color, which is a vector";
@@ -306,7 +307,7 @@ fn whole(at: usize, key: &Lua_) -> mlua::Result<u64> {
                 "item {at} of `gg.ui.list` has no `key`: a whole number or a string that no other \
                  item of the list has, by which its nodes keep their state"
             );
-            return Err(fail("script.bad_argument", message));
+            return Err(fail(codes::SCRIPT_BAD_ARGUMENT, message));
         }
         ref other => {
             let what = format!("the `key` of item {at} of `gg.ui.list`");
@@ -317,7 +318,7 @@ fn whole(at: usize, key: &Lua_) -> mlua::Result<u64> {
         let message = format!(
             "the `key` of item {at} of `gg.ui.list` is a whole number from 0, not {number}"
         );
-        return Err(fail("script.bad_argument", message));
+        return Err(fail(codes::SCRIPT_BAD_ARGUMENT, message));
     }
     Ok(number as u64)
 }
@@ -415,7 +416,7 @@ fn may(shared: &Shared, call: &str, reads: bool) -> mlua::Result<()> {
              reaches its game's UIs",
             held.name
         );
-        return Err(fail("mod.ungranted", message));
+        return Err(fail(codes::MOD_UNGRANTED, message));
     }
     Ok(())
 }

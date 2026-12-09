@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use gg_core::math::{DVec3, IVec3};
 
 use super::*;
+use crate::codes;
 use crate::dirs::tests::Scratch;
 use crate::ecs::Saved;
 use crate::layer::Commands;
@@ -647,7 +648,7 @@ fn a_model_s_add_takes_its_files_as_a_thread_read_them() {
     let mut cx = Context::seeded(1).root(root);
     let read = ModelRead {
         at: std::time::SystemTime::now(),
-        read: Err(Error::new("engine.bad_model", "read on a thread")),
+        read: Err(Error::new(codes::ASSET_BAD_MODEL, "read on a thread")),
     };
     cx.scene.cells.preparing.models.insert(file.clone(), read);
     let refused = cx.add_model("m", &file).expect_err("as the thread read it");

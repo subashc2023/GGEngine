@@ -155,6 +155,8 @@ mod cells;
 mod chrome;
 mod chunk_index;
 mod clock;
+/// The codes of gg-engine's errors and log events.
+pub mod codes;
 mod colony;
 #[doc(hidden)]
 pub mod cook;
@@ -950,7 +952,7 @@ impl App {
                             "{runs}, {path}, which isn't there: `tools/cook` writes it, or \
                              `--package` names another"
                         );
-                        return Err(Error::new("engine.no_package", message));
+                        return Err(Error::new(codes::ENGINE_NO_PACKAGE, message));
                     }
                 }
             }
@@ -1258,7 +1260,7 @@ impl App {
                  restart in place keeps",
                 differs.join(", ")
             );
-            return Err(Error::new("api.restart", message));
+            return Err(Error::new(gg_api::codes::API_RESTART, message));
         }
         self.stack.take_layers(new.stack);
         self.front_end = new.front_end;
@@ -1402,7 +1404,7 @@ fn run_logged(mut app: App, started: Instant, args: &Args, log: Option<&Path>) -
     if args.ignored != (Vec::new(), 0) {
         let (names, others) = &args.ignored;
         warn!(
-            code = "engine.args",
+            code = codes::ENGINE_ARGS.as_str(),
             names = names.join(" "),
             others,
             "Ignored the arguments this game doesn't take, as a launcher passes: {}, and {others} \
@@ -1588,10 +1590,11 @@ impl Manifest {
         #[cfg(feature = "dev")]
         {
             let project = gg_api::Project::read(dir).map_err(|failure| {
-                // Static codes, like the engine's.
-                let code = match failure.code.as_str() {
-                    "project.read" => "project.read",
-                    _ => "project.bad",
+                // An error holds a declared code, so the failure's text maps to its constant.
+                let code = if failure.code == gg_api::codes::PROJECT_READ {
+                    gg_api::codes::PROJECT_READ
+                } else {
+                    gg_api::codes::PROJECT_BAD
                 };
                 Error::new(code, failure.message)
             })?;
@@ -1610,7 +1613,7 @@ impl Manifest {
             let _ = dir;
             let message = "a build without `dev` reads no project's manifest; shipping builds \
                            start from cooked data";
-            Err(Error::new("engine.no_project", message))
+            Err(Error::new(codes::ENGINE_NO_PROJECT, message))
         }
     }
 }

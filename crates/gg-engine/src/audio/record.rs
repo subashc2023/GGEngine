@@ -19,6 +19,7 @@ use cpal::{FromSample, SampleFormat, SizedSample};
 
 use super::decode::MAX_SOUND_FRAMES;
 use super::spectrogram::DecodedSound;
+use crate::codes;
 
 /// A recording from the default input device, recording until stopped.
 pub struct SoundRecorder {
@@ -67,7 +68,7 @@ impl SoundRecorder {
     /// - `engine.no_microphone`: there's no input device, or it won't record in any format
     ///   cpal reads.
     pub fn start() -> Result<Self> {
-        let failed = |why: String| Error::new("engine.no_microphone", why);
+        let failed = |why: String| Error::new(codes::ENGINE_NO_MICROPHONE, why);
         let host = cpal::default_host();
         let device = (host.default_input_device())
             .ok_or_else(|| failed("There's no input device to record from".to_owned()))?;

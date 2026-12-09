@@ -6,6 +6,7 @@ use std::fmt::Debug;
 use gg_core::math::Vec2;
 use gg_core::{Error, Result};
 
+use crate::codes;
 use crate::player_input::PlayerInput;
 use crate::{Context, Event, Key, MouseButton, Pad, PadButton, Stick, Trigger};
 
@@ -311,7 +312,7 @@ impl<A: Copy + Eq + Debug> Actions<A> {
             && bound != kind
         {
             return Err(Error::new(
-                "engine.bad_binding",
+                codes::ACTION_BAD_BINDING,
                 format!(
                     "action {action:?} is {}, so it can't be bound as {}: {binding:?}",
                     bound.name(),
@@ -323,7 +324,7 @@ impl<A: Copy + Eq + Debug> Actions<A> {
             && source.analog()
         {
             return Err(Error::new(
-                "engine.bad_binding",
+                codes::ACTION_BAD_BINDING,
                 format!(
                     "action {action:?} is a button, so it can't read {source:?}, which goes part \
                      of the way; a trigger's press is PadButton::LeftTrigger or RightTrigger"
@@ -337,7 +338,7 @@ impl<A: Copy + Eq + Debug> Actions<A> {
         };
         if let Some([source, _]) = pairs.into_iter().flatten().find(|[a, b]| a == b) {
             return Err(Error::new(
-                "engine.bad_binding",
+                codes::ACTION_BAD_BINDING,
                 format!(
                     "action {action:?} can't read {source:?} as both the negative and the positive \
                      of {}",
@@ -1094,7 +1095,7 @@ mod tests {
             ),
         ] {
             let refused = actions.bind(action, binding).expect_err("refused");
-            assert_eq!(refused.code(), "engine.bad_binding", "{refused}");
+            assert_eq!(refused.code(), "action.bad_binding", "{refused}");
         }
         // Jump is still Space's button; the others may be any kind.
         let held = [

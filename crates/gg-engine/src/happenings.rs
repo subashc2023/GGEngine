@@ -7,6 +7,7 @@
 
 use gg_core::{Error, Result};
 
+use crate::codes;
 use crate::ecs::{Hooks, Saved, field};
 use crate::reflect::text::{self, Text};
 use crate::reflect::{Ident, Value};
@@ -174,7 +175,7 @@ impl Saved for Happenings {
     fn load(line: &str, world: &World) -> Result<Self> {
         let bad = |what: &str| {
             let message = format!("`{line}` isn't the happenings: {what}");
-            Error::new("snapshot.bad", message)
+            Error::new(codes::SNAPSHOT_BAD, message)
         };
         let value = Text::parse(line, 1)
             .map_err(|error| bad(&format!("{error:#}")))?

@@ -20,6 +20,7 @@ use super::HELLO;
 use super::SessionPhase;
 use super::secure::{self, Code, End, Key, Keys};
 use crate::args::{Endpoint, Listen};
+use crate::codes;
 use crate::package::Files;
 
 /// How long a joiner waits between tries at connecting to its host.
@@ -101,7 +102,7 @@ impl Build {
             Some(package) => {
                 let digest = package.digest().map_err(|error| {
                     let why = "can't digest the run's package, which the hello names its build by";
-                    Error::new("net.build", why).with_source(error)
+                    Error::new(codes::NET_BUILD, why).with_source(error)
                 })?;
                 format!("{digest:016x}")
             }
@@ -134,7 +135,7 @@ pub(super) fn executable() -> Result<&'static str> {
     });
     build.as_deref().map_err(|why| {
         Error::new(
-            "net.build",
+            codes::NET_BUILD,
             format!("can't digest the run's executable, which the hello names its build by: {why}"),
         )
     })
@@ -225,13 +226,13 @@ pub(super) fn listen(
     };
     let started = |error: io::Error| {
         let message = format!("can't start the thread that takes {what}");
-        Error::new("net.start", message).with_source(error)
+        Error::new(codes::NET_START, message).with_source(error)
     };
     let mut listening = None;
     if let Some(address) = &at.address {
         let failed = |error: io::Error| {
             let message = format!("can't listen at {address} for {what}");
-            Error::new("net.start", message).with_source(error)
+            Error::new(codes::NET_START, message).with_source(error)
         };
         let listener = TcpListener::bind(address).map_err(failed)?;
         listening = Some(listener.local_addr().map_err(failed)?);
@@ -297,7 +298,7 @@ impl Taker {
         {
             let what = self.what;
             warn!(
-                code = "net.link",
+                code = codes::NET_LINK.as_str(),
                 unlogged, "Can't start a connection's handshake, for {what}: {error}"
             );
         }
@@ -321,7 +322,7 @@ fn accept(listener: &TcpListener, taker: &Taker, kept: &Weak<()>) {
             Err(error) => {
                 if let Some(unlogged) = may_log(&taker.shakes) {
                     warn!(
-                        code = "net.link",
+                        code = codes::NET_LINK.as_str(),
                         unlogged, "Can't accept a connection, for {what}: {error}"
                     );
                 }
@@ -344,7 +345,7 @@ fn accept(listener: &TcpListener, taker: &Taker, kept: &Weak<()>) {
             Err(why) => {
                 if let Some(unlogged) = may_log(&taker.shakes) {
                     warn!(
-                        code = "net.refused",
+                        code = codes::NET_REFUSED.as_str(),
                         %address,
                         unlogged,
                         "Refused a connection, for {what}: {why}"
@@ -407,7 +408,7 @@ fn register(relay: &str, taker: &Taker, kept: &Weak<()>, heard: &Heard) {
                             Err(why) => {
                                 if let Some(unlogged) = may_log(&taker.shakes) {
                                     warn!(
-                                        code = "net.refused",
+                                        code = codes::NET_REFUSED.as_str(),
                                         unlogged,
                                         "Skipped a joiner its relay sent, for {what}: {why}"
                                     );
@@ -424,7 +425,7 @@ fn register(relay: &str, taker: &Taker, kept: &Weak<()>, heard: &Heard) {
         if !mem::replace(&mut warned, true) {
             let again = REGISTER.as_secs();
             warn!(
-                code = "net.relay",
+                code = codes::NET_RELAY.as_str(),
                 relay, "The session's relay {relay}: {lost}; registering again every {again} s"
             );
         }
@@ -887,7 +888,7 @@ pub(super) fn connect(
                                 heard.set(Answer::Unreachable(error.to_string().into()));
                                 if !mem::replace(&mut warned, true) {
                                     warn!(
-                                        code = "net.relay",
+                                        code = codes::NET_RELAY.as_str(),
                                         relay = %relay,
                                         "Can't find {what} at the relay {relay}: {error}; trying \
                                          again every {} s",
@@ -911,7 +912,7 @@ pub(super) fn connect(
         });
     if let Err(error) = spawned {
         warn!(
-            code = "net.link",
+            code = codes::NET_LINK.as_str(),
             "Can't start the thread that connects: {error}"
         );
     }

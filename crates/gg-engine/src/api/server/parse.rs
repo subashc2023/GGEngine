@@ -16,6 +16,7 @@ use subsecond::JumpTable;
 use super::view::{checked_view_mode, checked_viewpoint, checked_viewport};
 use super::world::Subject;
 use crate::Key;
+use crate::codes;
 
 /// Listed by `api.unknown_method`.
 pub(super) use gg_api::METHODS;
@@ -822,14 +823,14 @@ pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
         }
         "hello" | "prove" => {
             let message = "`hello` and `prove` come once, as a connection's first two requests";
-            return Err(Failure::new("api.bad_request", message));
+            return Err(Failure::new(codes::API_BAD_REQUEST, message));
         }
         _ => {
             let message = format!(
                 "there's no method `{method}`; the methods are {}",
                 METHODS.join(", ")
             );
-            return Err(Failure::new("api.unknown_method", message));
+            return Err(Failure::new(gg_api::codes::API_UNKNOWN_METHOD, message));
         }
     };
     Ok(call)
@@ -868,5 +869,5 @@ fn none(method: &str, params: &Value) -> Result<(), Failure> {
 }
 
 pub(super) fn bad_params(method: &str, what: impl Display) -> Failure {
-    Failure::new("api.bad_params", format!("`{method}` {what}"))
+    Failure::new(gg_api::codes::API_BAD_PARAMS, format!("`{method}` {what}"))
 }

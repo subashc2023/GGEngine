@@ -8,10 +8,12 @@ use std::path::Path;
 use std::sync::Arc;
 
 use gg_core::{Error, Result};
+use gg_diag::Code;
 use tracing::warn;
 
 use crate::EntityId;
 pub(crate) use crate::cell_state::*;
+use crate::codes;
 use crate::package::{self, Files};
 
 /// What a game makes of a folder's fileless cells
@@ -51,7 +53,7 @@ pub(crate) enum CellSource {
 pub(crate) struct CellRun {
     pub(crate) listed: Vec<(String, Arc<[Cell]>)>,
     pub(crate) made: Vec<(String, MadeCells)>,
-    warned: HashSet<(&'static str, String)>,
+    warned: HashSet<(Code, String)>,
     pub(crate) tie: Option<(EntityId, usize)>,
     pub(crate) plan: Plan,
     pub(crate) preparing: Preparing,
@@ -67,7 +69,7 @@ pub(crate) struct CellRun {
 
 impl CellRun {
     /// Whether the warning of `code` about `about` is yet to be given. It now counts as given.
-    pub(crate) fn first(&mut self, code: &'static str, about: impl fmt::Display) -> bool {
+    pub(crate) fn first(&mut self, code: Code, about: impl fmt::Display) -> bool {
         self.warned.insert((code, about.to_string()))
     }
 
@@ -107,7 +109,7 @@ impl CellRun {
         };
         let listed: Arc<[Cell]> = listed.unwrap_or_else(|error| {
             warn!(
-                code = "cells.listing",
+                code = codes::CELLS_LISTING.as_str(),
                 folder, "{error:#}, so no cell comes in from a file"
             );
             Arc::new([])
@@ -131,11 +133,11 @@ pub(crate) fn list_cells(root: Option<&Path>, files: &Files, folder: &str) -> Re
             "`{folder}` isn't a folder's path from the asset root, `/` between its parts, none of \
              them empty, `.` or `..`, nor holding `\\`, `:` or a control character"
         );
-        return Err(Error::new("cells.listing", message));
+        return Err(Error::new(codes::CELLS_LISTING, message));
     }
     let Some(root) = root else {
         let message = format!("there's no asset root to find the cells' folder {folder} under");
-        return Err(Error::new("cells.listing", message));
+        return Err(Error::new(codes::CELLS_LISTING, message));
     };
     let dir = package::under(root, folder);
     let mut cells: Vec<Cell> = match files.packaged() {
@@ -146,7 +148,7 @@ pub(crate) fn list_cells(root: Option<&Path>, files: &Files, folder: &str) -> Re
         None => {
             let entries = std::fs::read_dir(&dir).map_err(|error| {
                 let message = format!("can't list the cells' folder {folder}");
-                Error::new("cells.listing", message).with_source(error)
+                Error::new(codes::CELLS_LISTING, message).with_source(error)
             })?;
             let files = entries.flatten().filter(|entry| {
                 let kind = entry.file_type();

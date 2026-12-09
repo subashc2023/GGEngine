@@ -10,6 +10,7 @@ use tracing::warn;
 use super::Context;
 #[cfg(doc)]
 use super::Stack;
+use crate::codes;
 use crate::ecs::{Log, Operation};
 use crate::edits::{Done, Edit};
 use crate::scene_files;
@@ -119,8 +120,8 @@ impl Through {
                  through to the world as edited, whose entities are another scene's: a stop \
                  brings that world back without it, and a scene save leaves it out"
             );
-            warn!(code = "play.not_kept", author, "{message}");
-            return Some(Error::new("play.not_kept", message));
+            warn!(code = codes::PLAY_NOT_KEPT.as_str(), author, "{message}");
+            return Some(Error::new(codes::PLAY_NOT_KEPT, message));
         }
         let edit = match self.edit {
             Edit::Apply { author, operations } if took && !operations.is_empty() => {
@@ -158,7 +159,8 @@ impl Through {
                 // The copy's log keeps the edit if a scene change or another author's later set
                 // refused the step. It drops the edit if anything else refused it.
                 let kept = done.as_ref().is_err_and(|error| {
-                    matches!(error.code(), "ops.scene_changed" | "ops.overwrites")
+                    let code = error.code();
+                    code == codes::OPS_SCENE_CHANGED || code == codes::OPS_OVERWRITES
                 });
                 let next = self.next.filter(|_| !kept)?;
                 if !steps(cx, &author, undo, &next) {
@@ -171,8 +173,8 @@ impl Through {
                          which would step another edit of {author}'s: a stop brings that world \
                          back as it is, and a scene save writes it so"
                     );
-                    warn!(code = "play.not_kept", author, "{message}");
-                    return Some(Error::new("play.not_kept", message));
+                    warn!(code = codes::PLAY_NOT_KEPT.as_str(), author, "{message}");
+                    return Some(Error::new(codes::PLAY_NOT_KEPT, message));
                 }
                 if undo {
                     Edit::Undo { author, force }
@@ -187,7 +189,7 @@ impl Through {
         let refused = cx.in_edited(|cx| scene_files::client_edit(cx, edit, applied).err());
         let error = refused.flatten()?;
         // Entities code spawned as the copy played, such as a round's, belong only to the copy.
-        let why = if error.code() == "ecs.no_entity" {
+        let why = if error.code() == codes::ECS_NO_ENTITY {
             ", as the entity is the playing copy's alone, such as one its code spawned"
         } else {
             ""
@@ -197,12 +199,12 @@ impl Through {
              stop brings that world back without it, and a scene save leaves it out. {error:#}"
         );
         warn!(
-            code = "play.not_kept",
+            code = codes::PLAY_NOT_KEPT.as_str(),
             author,
             refused = error.code(),
             "{message}"
         );
-        Some(Error::new("play.not_kept", message))
+        Some(Error::new(codes::PLAY_NOT_KEPT, message))
     }
 }
 

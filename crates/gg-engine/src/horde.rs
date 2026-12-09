@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use gg_core::math::{Vec2, libm};
 use tracing::warn;
 
+use crate::codes;
 use crate::ecs::{Mut, PrefabCopies, Spawns, Writable, splitmix64};
 use crate::navigation::near::Grid;
 use crate::navigation::{HordeFlows, Navigation};
@@ -1435,7 +1436,7 @@ fn refuse(
         .map(|id| id.to_string())
         .unwrap_or_default();
     warn!(
-        code = "horde.spawn",
+        code = codes::HORDE_SPAWN.as_str(),
         entity = %id,
         prefab = %path,
         "Entity {id} can't spawn prefab `{path}`, so it spawns none of it: {error:#}"

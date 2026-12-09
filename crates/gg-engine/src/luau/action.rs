@@ -18,6 +18,7 @@ use super::entities::{self, argument};
 use super::{Shared, fail, shared};
 #[cfg(doc)]
 use crate::Actions;
+use crate::codes;
 use crate::player_input::WorldInputInternal;
 
 /// Adds `gg.action` and its functions to `gg`.
@@ -133,7 +134,7 @@ fn name(shared: &Shared, call: &str, action: &Lua_) -> mlua::Result<Arc<str>> {
              its game's input",
             held.name
         );
-        return Err(fail("mod.ungranted", message));
+        return Err(fail(codes::MOD_UNGRANTED, message));
     }
     let action = match action {
         Lua_::String(name) => text_of(shared, name)?,
@@ -193,7 +194,7 @@ impl Known {
             }
             let actions = crate::reflect::list(&self.shared);
             warn!(
-                code = "action.unknown",
+                code = codes::ACTION_UNKNOWN.as_str(),
                 action = &*name,
                 "A script reads action {name:?}, which no layer shares, so it reads at rest: the \
                  shared actions are {actions}"

@@ -123,5 +123,5 @@ fn one_try_measures_only() {
     );
     assert_eq!(refined.before_db, refined.after_db);
     let error = refine_sound(Path::new("a.sound"), "Sound(", &target, 10).expect_err("bad");
-    assert_eq!(error.code(), "engine.bad_sound");
+    assert_eq!(error.code(), "asset.bad_sound");
 }

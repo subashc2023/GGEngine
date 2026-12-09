@@ -15,6 +15,7 @@ use super::Context;
 use super::uis::own_uis;
 use crate::assets;
 use crate::audio::{self, Music, Sound};
+use crate::codes;
 use crate::game_ui::{GameUi, UiEvent};
 use crate::{Event, Prefab};
 
@@ -182,14 +183,14 @@ impl Context {
     ///
     /// # Errors
     ///
-    /// - `engine.bad_ui` if the folder, or a folder inside it, can't be read.
+    /// - `ui.unreadable` if the folder, or a folder inside it, can't be read.
     /// - Any error of [`add_ui`](Self::add_ui), at the first UI that fails.
     pub fn add_uis(&mut self, folder: impl AsRef<Path>) -> Result<UiFolder> {
         let folder = self.resolve_path(folder);
         let folder = folder.as_path();
         let paths = self.files_in(folder, is_ui).map_err(|error| {
             let message = format!("can't read the UIs in {}: {error}", folder.display());
-            Error::new("engine.bad_ui", message)
+            Error::new(codes::UI_UNREADABLE, message)
         })?;
         let paths = own_uis(self.project.root.as_deref(), paths);
         let mut uis = UiFolder::default();
@@ -241,14 +242,14 @@ impl Context {
     ///
     /// # Errors
     ///
-    /// - `engine.bad_sound` if the folder, or a folder inside it, can't be read.
+    /// - `asset.bad_sound` if the folder, or a folder inside it, can't be read.
     /// - Any error of [`add_sound`](Self::add_sound), at the first sound that fails.
     pub fn add_sounds(&mut self, folder: impl AsRef<Path>) -> Result<Vec<Sound>> {
         let folder = self.resolve_path(folder);
         let folder = folder.as_path();
         let paths = self.files_in(folder, is_sound).map_err(|error| {
             let message = format!("can't read the sounds in {}: {error}", folder.display());
-            Error::new("engine.bad_sound", message)
+            Error::new(codes::ASSET_BAD_SOUND, message)
         })?;
         let files = (paths.iter()).map(|path| (named_within(folder, path), path.clone()));
         let sounds = self.add_sound_files(files.collect())?;
@@ -271,14 +272,14 @@ impl Context {
     ///
     /// # Errors
     ///
-    /// - `engine.bad_music` if the folder, or a folder inside it, can't be read.
+    /// - `asset.bad_music` if the folder, or a folder inside it, can't be read.
     /// - Any error of [`add_music`](Self::add_music), at the first piece that fails.
     pub fn add_music_folder(&mut self, folder: impl AsRef<Path>) -> Result<Vec<Music>> {
         let folder = self.resolve_path(folder);
         let folder = folder.as_path();
         let paths = self.files_in(folder, is_audio).map_err(|error| {
             let message = format!("can't read the music in {}: {error}", folder.display());
-            Error::new("engine.bad_music", message)
+            Error::new(codes::ASSET_BAD_MUSIC, message)
         })?;
         let mut music = Vec::with_capacity(paths.len());
         for path in &paths {
@@ -308,14 +309,14 @@ impl Context {
     ///
     /// # Errors
     ///
-    /// - `engine.bad_prefab` if the folder, or a folder inside it, can't be read.
+    /// - `asset.bad_prefab` if the folder, or a folder inside it, can't be read.
     /// - Any error of [`add_prefab`](Self::add_prefab), at the first prefab that fails.
     pub fn add_prefabs(&mut self, folder: impl AsRef<Path>) -> Result<Vec<Prefab>> {
         let folder = self.resolve_path(folder);
         let folder = folder.as_path();
         let paths = self.files_in(folder, is_prefab).map_err(|error| {
             let message = format!("can't read the prefabs in {}: {error}", folder.display());
-            Error::new("engine.bad_prefab", message)
+            Error::new(codes::ASSET_BAD_PREFAB, message)
         })?;
         let mut prefabs = Vec::with_capacity(paths.len());
         for path in &paths {
@@ -411,7 +412,7 @@ impl Context {
                 let file = assets::name_of(self.project.root.as_deref(), &path);
                 if fixed {
                     warn!(
-                        code = "asset.prefab_not_added",
+                        code = codes::ASSET_PREFAB_NOT_ADDED.as_str(),
                         prefab = &*file,
                         "Prefab `{file}` was saved to its folder, which adds it when the run starts \
                          again, as the run is recorded or in a lockstep session"
@@ -420,7 +421,7 @@ impl Context {
                 }
                 match self.add_prefab(&name, &path) {
                     Ok(_) => info!(
-                        code = "prefab.added",
+                        code = codes::PREFAB_ADDED.as_str(),
                         prefab = &*file,
                         name,
                         "Added a prefab saved to its folder"

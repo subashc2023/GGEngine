@@ -7,6 +7,7 @@ use std::mem;
 use gg_core::math::{Quat, Vec2, Vec3};
 use tracing::warn;
 
+use crate::codes;
 use crate::{
     Clock, Component, Entity, EntityId, Flipbook, Name, NavAgent, Reflect, Transform, World,
     WorldClock,
@@ -281,7 +282,7 @@ pub(crate) fn plan(world: &mut World) {
             let place = schedule.entries[at as usize].place.name().to_owned();
             let id = world.id(entity).expect("alive");
             warn!(
-                code = "schedule.no_place",
+                code = codes::SCHEDULE_NO_PLACE.as_str(),
                 entity = %id,
                 place,
                 "Entity {id}'s Schedule sends it to `{place}`, but no entity has that name: it \
@@ -369,7 +370,7 @@ pub(crate) fn arrive(world: &mut World) {
             // Planned this tick, and no path joins where it stands to the place.
             let place = entry.place.name().to_owned();
             warn!(
-                code = "schedule.unreachable",
+                code = codes::SCHEDULE_UNREACHABLE.as_str(),
                 entity = %id,
                 place,
                 "Entity {id}'s Schedule sends it to {to}, which no path reaches from where it \

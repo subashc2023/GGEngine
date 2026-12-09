@@ -6,6 +6,7 @@ use std::{mem, ptr};
 
 use gg_core::math::{DVec3, Quat, libm};
 use gg_core::{Error, Result};
+use gg_diag::About;
 use mlua::chunk::ChunkMode;
 use mlua::{
     Function, LightUserData, Lua, LuaOptions, StdLib, Table, Value as Lua_, Variadic, Vector,
@@ -34,6 +35,7 @@ use super::{
 };
 #[cfg(doc)]
 use super::{Hosts, Scripts};
+use crate::codes;
 use crate::ecs::{ComponentId, Declared, Gone, Kind, Slot};
 use crate::grant::Capability;
 use crate::happenings::{Happening, WorldHappenings};
@@ -85,7 +87,8 @@ impl Host {
     ///
     /// Fails with `script.vm` if Luau can't start, such as for want of memory.
     pub(super) fn new(held: Option<(Held, usize)>) -> Result<Self> {
-        let vm = |error: mlua::Error| Error::new("script.vm", format!("Luau can't start: {error}"));
+        let vm =
+            |error: mlua::Error| Error::new(codes::SCRIPT_VM, format!("Luau can't start: {error}"));
         let lua = Self::vm(held.is_none()).map_err(vm)?;
         let (held, limit) = held.unzip();
         let limit = limit.unwrap_or(GAME_MEMORY);
@@ -515,7 +518,7 @@ impl Host {
         }
         shared.unanimated_warned.set(true);
         warn!(
-            code = "script.unanimated",
+            code = codes::SCRIPT_UNANIMATED.as_str(),
             "a script started {started}, but no layer steps this world's animation \
              (`step_animation` in its tick), so it doesn't move"
         );
@@ -825,7 +828,11 @@ impl Host {
         }
         loaded.requires = chunk.requires;
         loaded.failed = false;
-        info!(code = "script.reloaded", script = path, "Script reloaded");
+        info!(
+            code = gg_core::codes::SCRIPT_RELOADED.as_str(),
+            script = path,
+            "Script reloaded"
+        );
         Ok(())
     }
 
@@ -923,12 +930,13 @@ impl Host {
             .find(|loaded| loaded.component == component && loaded.path != path);
         if let Some(other) = taken {
             return Err(Error::new(
-                "reflect.name_taken",
+                codes::REFLECT_NAME_TAKEN,
                 format!(
                     "{path} declares `{component}`, which {} declares",
                     other.path
                 ),
-            ));
+            )
+            .with_about(About::default().path(path).component(&*component)));
         }
         let Lua_::Table(returned) = returned else {
             return Err(returns(path, &component));
@@ -942,7 +950,7 @@ impl Host {
             Ok(Lua_::Function(hook)) => Ok(Some(hook)),
             Ok(Lua_::Nil) => Ok(None),
             Ok(other) => Err(Error::new(
-                "script.bad",
+                codes::SCRIPT_BAD,
                 format!(
                     "{path}: `{component}.{name}` is a {}, where it's a function or nil",
                     other.type_name()
@@ -1091,7 +1099,7 @@ fn failing(
         false => "it runs on, for this entity and others, as it does",
     };
     warn!(
-        code = "script.error",
+        code = codes::SCRIPT_ERROR.as_str(),
         script = path,
         entity,
         cause,
@@ -1212,12 +1220,13 @@ pub(super) fn settle<const N: usize>(
 ) -> Result<()> {
     let state = |kept: &str| {
         Error::new(
-            "script.state",
+            codes::SCRIPT_STATE,
             format!(
                 "{path}: its chunk keeps a {kept}, whose state no snapshot, reload or peer joining \
                  keeps: keep it in a component's fields"
             ),
         )
+        .with_about(About::default().path(path))
     };
     // Of Luau's libraries' closures, only `string.gmatch`'s iterator changes what it holds: the
     // place it has matched to. Every one of them is of the same C function. `coroutine.wrap`'s
@@ -1263,14 +1272,14 @@ pub(super) fn settle<const N: usize>(
                                     "{path}: its chunk keeps a function of {chunk}, a chunk the \
                                      engine didn't run in this VM"
                                 );
-                                return Err(Error::new("script.vm", what));
+                                return Err(Error::new(codes::SCRIPT_VM, what));
                             };
                             module.held.get(at).cloned().flatten()
                         }
                     };
                     if let Some(Assigned { line, local }) = assigned {
                         return Err(Error::new(
-                            "script.state",
+                            codes::SCRIPT_STATE,
                             format!(
                                 "{chunk}:{line}: a function assigns `{local}`, a local held by a \
                                  function that {path}'s chunk keeps, whose value no snapshot, \
@@ -1316,26 +1325,29 @@ pub(super) fn lent<R>(shared: &Shared, world: &mut World, f: impl FnOnce() -> R)
 
 /// The `script.bad` error for the script at `path` failing with the error Luau gives.
 pub(super) fn bad(path: &str, error: &mlua::Error) -> Error {
-    Error::new("script.bad", format!("{path}: {error}"))
+    Error::new(codes::SCRIPT_BAD, format!("{path}: {error}"))
+        .with_about(About::default().path(path))
 }
 
 /// The `script.bad` error for the script at `path` declaring no component.
 fn no_component(path: &str) -> Error {
     Error::new(
-        "script.bad",
+        codes::SCRIPT_BAD,
         format!(
             "{path} declares no component, which a script does with `gg.declare`; a module, which \
              declares none, loads as a script requires it, or from a folder of scripts"
         ),
     )
+    .with_about(About::default().path(path))
 }
 
 /// The `script.bad` error for the script at `path` not returning the component it declared.
 fn returns(path: &str, component: &str) -> Error {
     Error::new(
-        "script.bad",
+        codes::SCRIPT_BAD,
         format!("{path} returns other than `{component}`, as `gg.declare` returns it, as it ends"),
     )
+    .with_about(About::default().path(path).component(component))
 }
 
 /// The doc of the component type the script at `path` declares. A mod's doc (`held`) names the
@@ -1399,7 +1411,7 @@ fn redeclare(
     }
     if let Some(reset) = reset {
         warn!(
-            code = "script.field_reset",
+            code = codes::SCRIPT_FIELD_RESET.as_str(),
             script = path,
             component,
             "`{component}`'s {reset} hold another kind now: each `{component}` has them at their \

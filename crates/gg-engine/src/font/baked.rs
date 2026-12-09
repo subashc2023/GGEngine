@@ -17,6 +17,7 @@ use super::icons;
 #[cfg(doc)]
 use super::shapes::features;
 use super::shapes::shaping;
+use crate::codes;
 use crate::dirs;
 use crate::package::{self, Files};
 
@@ -156,12 +157,12 @@ pub(crate) struct Bake {
 /// What's wrong with font `name`'s file at `path`, as an error.
 fn bad(name: &str, path: &Path, problem: &str) -> Error {
     let message = format!("font {name:?} at {} {problem}", path.display());
-    Error::new("engine.bad_font", message)
+    Error::new(codes::ASSET_BAD_FONT, message)
 }
 
 /// Reads and bakes font `name`'s file at `path`, as [`Context::add_font`] says.
 ///
-/// Fails with `engine.bad_font` if the file:
+/// Fails with `asset.bad_font` if the file:
 ///
 /// - can't be read;
 /// - isn't a regular file;
@@ -196,7 +197,7 @@ pub(super) fn bake_bytes(name: &str, path: &Path, bytes: Box<[u8]>) -> Result<Ba
     let glyphs = field.glyphs.len();
     let bake = Bake::new(field, bytes).map_err(|problem| bad(name, path, &problem))?;
     debug!(
-        code = "asset.font_baked",
+        code = codes::ASSET_FONT_BAKED.as_str(),
         font = name,
         path = %path.display(),
         glyphs,
@@ -227,7 +228,7 @@ pub(super) fn field_of(file: &[u8]) -> Result<(Field, bool), String> {
 ///
 /// In a game's package it reads the font `tools/cook` baked, as [`cook`] gives it, with no baking.
 ///
-/// Fails like `bake`, and with `engine.bad_font` for a baked font that can't be read from the
+/// Fails like `bake`, and with `asset.bad_font` for a baked font that can't be read from the
 /// package or doesn't hold together.
 pub(crate) fn load(name: &str, path: &Path, files: &Files) -> Result<Bake> {
     if files.packaged().is_none() {

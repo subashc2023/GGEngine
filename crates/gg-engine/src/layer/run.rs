@@ -21,6 +21,7 @@ use crate::assets::{Assets, Loaded};
 use crate::audio::Audio;
 use crate::camera::Camera;
 use crate::cells::{CellState, Preparing};
+use crate::codes;
 use crate::environment::Environment;
 use crate::font;
 use crate::front_end::Opens;
@@ -409,7 +410,7 @@ impl Context {
     pub fn host(&mut self) -> Result<()> {
         let relay = self.startable()?;
         let key = Key::make().map_err(|error| {
-            Error::new("net.start", "can't make the session's key").with_source(error)
+            Error::new(codes::NET_START, "can't make the session's key").with_source(error)
         })?;
         let net = Net::Host(Listen {
             address: None,
@@ -432,7 +433,10 @@ impl Context {
     pub fn join(&mut self, code: &str) -> Result<()> {
         let relay = self.startable()?;
         let code: Code = code.parse().map_err(|why: String| {
-            Error::new("net.code", format!("that isn't a session's code: {why}"))
+            Error::new(
+                codes::NET_CODE,
+                format!("that isn't a session's code: {why}"),
+            )
         })?;
         self.start_session(&Net::Join(Endpoint::Relay(relay)), Given::Code(code))
     }
@@ -441,22 +445,22 @@ impl Context {
     fn startable(&self) -> Result<String> {
         if self.session.networked || matches!(self.session.asked, Some(Asked::Start(_))) {
             let why = "the run takes part in a session already, which it leaves first";
-            return Err(Error::new("net.busy", why));
+            return Err(Error::new(codes::NET_BUSY, why));
         }
         if self.session.own.recorded {
             let why = "the run is recorded, and a recording holds a run alone, or a session from \
                        its start";
-            return Err(Error::new("net.recorded", why));
+            return Err(Error::new(codes::NET_RECORDED, why));
         }
         if self.script.mods.any_off() {
             let why = "a mod of the run is off, its calls in a tick past their deadline, and the \
                        other run would run it: start the game again to play together";
-            return Err(Error::new("net.mod_off", why));
+            return Err(Error::new(codes::NET_MOD_OFF, why));
         }
         self.session.own.relay.clone().ok_or_else(|| {
             let why = "the run names no relay, which `--relay` or its project's manifest gives, \
                        for the sessions it starts";
-            Error::new("net.no_relay", why)
+            Error::new(codes::NET_NO_RELAY, why)
         })
     }
 
@@ -551,7 +555,7 @@ impl Context {
         store.read(name).map_err(|e| {
             let path = store.path(name);
             let message = format!("can't read what the app kept in {}", path.display());
-            Error::new("engine.state", message).with_source(e)
+            Error::new(codes::ENGINE_STATE, message).with_source(e)
         })
     }
 
@@ -579,7 +583,7 @@ impl Context {
                 false => "the app goes on without it",
             };
             warn!(
-                code = "engine.state",
+                code = codes::ENGINE_STATE.as_str(),
                 file = name,
                 "can't read what the app kept in {name}: {why}; {instead}"
             );
@@ -674,7 +678,7 @@ impl Context {
                 instead
             };
             warn!(
-                code = "engine.state",
+                code = codes::ENGINE_STATE.as_str(),
                 file = name,
                 "can't read {what} kept in {name}: {why}; {instead}"
             );
@@ -700,7 +704,7 @@ impl Context {
         if !alone {
             let message =
                 format!("{name:?} isn't a file's name alone, which the app's state takes");
-            return Err(Error::new("engine.state", message));
+            return Err(Error::new(codes::ENGINE_STATE, message));
         }
         Ok(self.run.state.as_ref())
     }
@@ -950,7 +954,7 @@ impl Context {
     ) -> Option<std::path::PathBuf> {
         let Some(window) = &self.output.window else {
             tracing::debug!(
-                code = "engine.no_dialog",
+                code = codes::ENGINE_NO_DIALOG.as_str(),
                 title = dialog.title,
                 "No window to show the file dialog {:?} over, so it isn't shown",
                 dialog.title

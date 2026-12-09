@@ -27,6 +27,7 @@ use gg_core::{Error, Result};
 
 use super::spectrogram::{DecodedSound, Fft};
 use super::synth::{MOST_LAYERS, RATE, resampled};
+use crate::codes;
 
 /// The samples a frame of the spectrum takes: 43 ms at 48 kHz, its bins 23.4 Hz apart.
 const WINDOW: usize = 2048;
@@ -143,7 +144,7 @@ impl DecodedSound {
     ///
     /// # Errors
     ///
-    /// - `engine.bad_sound`: it's longer than a sound file may be, 30 s.
+    /// - `asset.bad_sound`: it's longer than a sound file may be, 30 s.
     ///
     /// # Panics
     ///
@@ -159,7 +160,7 @@ impl DecodedSound {
                 "{source} is {seconds:.1} s long: a fit takes at most {MOST_SECONDS} s, a sound \
                  file's longest"
             );
-            return Err(Error::new("engine.bad_sound", message));
+            return Err(Error::new(codes::ASSET_BAD_SOUND, message));
         }
         let mut target = Spectra::new(self);
         let count = target.count();

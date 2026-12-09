@@ -12,6 +12,7 @@ use mlua::{Lua, LuaString, Table, Value as Lua_};
 use super::entities::{argument, entity_arg, ticking};
 use super::fields::handle;
 use super::{Shared, fail, hooks, room, shared, ungranted};
+use crate::codes;
 use crate::ecs::ENTITY_BYTES;
 use crate::{Asleep, Belt, Entity, Job, Needs, World, WorldSleep};
 
@@ -38,7 +39,7 @@ fn may(shared: &Shared, component: &str, writes: bool, what: &str) -> mlua::Resu
         return Ok(());
     }
     let capability = format!("{}:{component}", if writes { "write" } else { "read" });
-    Err(fail("mod.ungranted", ungranted(&capability, what)))
+    Err(fail(codes::MOD_UNGRANTED, ungranted(&capability, what)))
 }
 
 /// A whole number from 0 to `most`, argument `what`.
@@ -215,7 +216,7 @@ fn post_job(
                         }
                         _ => {
                             return Err(fail(
-                                "script.bad_option",
+                                codes::SCRIPT_BAD_OPTION,
                                 "a job's options are `priority` and `work`, whole numbers, \
                                  `touch` and `repeat`, booleans, and `grid`, an entity",
                             ));
@@ -259,14 +260,14 @@ fn cancel_job(_: &Lua, job: Lua_) -> mlua::Result<bool> {
             .is_ok_and(|mut children| children.next().is_some())
         {
             let message = "`gg.cancel_job` despawns a job's entity, which has children".to_owned();
-            return Err(fail("script.bad_argument", message));
+            return Err(fail(codes::SCRIPT_BAD_ARGUMENT, message));
         }
         let components = world.components_of(job).map_err(mlua::Error::external)?;
         if let Some(other) = components.into_iter().find(|name| !shared.may(name).1) {
             // Another mod may have declared the type's name long: it shows by its first bytes.
             let capability = format!("write:{}", crate::reflect::shown(other));
             let what = "cancelling a job, whose entity it despawns,";
-            return Err(fail("mod.ungranted", ungranted(&capability, what)));
+            return Err(fail(codes::MOD_UNGRANTED, ungranted(&capability, what)));
         }
         world.despawn(job).map_err(mlua::Error::external)?;
         Ok(true)

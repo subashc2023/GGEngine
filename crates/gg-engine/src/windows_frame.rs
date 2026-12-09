@@ -41,6 +41,7 @@ use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
 
 use crate::chrome::{Caption, Look};
+use crate::codes;
 
 /// Windows' frame around one window. The UI tells the frame where the title bar's parts are, and
 /// the frame tells the UI how the maximize button looks.
@@ -74,7 +75,7 @@ impl Frame {
         };
         installed.ok_or_else(|| {
             Error::new(
-                "engine.window_frame",
+                codes::ENGINE_WINDOW_FRAME,
                 format!("can't give window {:?} Windows' own frame", window.title()),
             )
         })

@@ -10,6 +10,7 @@ use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
 use gg_core::Error;
+use gg_diag::Code;
 use mlua::chunk::ChunkMode;
 use mlua::{Function, Lua, LuaString, Value as Lua_};
 
@@ -19,6 +20,7 @@ use super::bytecode::Assigned;
 use super::compile::{Compiled, compiled};
 use super::host::{calling, environment, settle};
 use super::{Loading, Shared, shared};
+use crate::codes;
 
 /// The modules' texts, by their paths from the project's root.
 ///
@@ -142,7 +144,7 @@ fn require(lua: &Lua, spec: LuaString) -> mlua::Result<Lua_> {
         // Its errors name the requiring file by its path's first bytes, as `load`'s do.
         let path = path.map_err(|why| {
             let from = super::shown(from.as_bytes());
-            refuse(shared, "script.no_module", format!("{from}: {why}"))
+            refuse(shared, codes::SCRIPT_NO_MODULE, format!("{from}: {why}"))
         })?;
         load(lua, shared, &path)
     })
@@ -163,7 +165,7 @@ pub(super) fn load(lua: &Lua, shared: &Shared, path: &str) -> mlua::Result<Lua_>
     };
     if let Some(chain) = cycle {
         let what = format!("{chain}: modules that require each other never finish loading");
-        return Err(refuse(shared, "script.module_cycle", what));
+        return Err(refuse(shared, codes::SCRIPT_MODULE_CYCLE, what));
     }
     let text = shared.store.borrow().borrow().get(path).cloned();
     let Some(text) = text else {
@@ -178,7 +180,7 @@ pub(super) fn load(lua: &Lua, shared: &Shared, path: &str) -> mlua::Result<Lua_>
             "{from} requires {path}, which isn't a module loaded: the file isn't there, or \
              `require` doesn't take its path as a string literal"
         );
-        return Err(refuse(shared, "script.no_module", what));
+        return Err(refuse(shared, codes::SCRIPT_NO_MODULE, what));
     };
     let kept = (shared.modules.borrow().iter())
         .find(|module| module.path == path && module.text == text)
@@ -189,7 +191,7 @@ pub(super) fn load(lua: &Lua, shared: &Shared, path: &str) -> mlua::Result<Lua_>
     }
     let Compiled { bytecode, held } = compiled(path, &text).map_err(|error| {
         let code = error.code();
-        refuse(shared, code, format!("{error:#}"))
+        refuse(shared, code.into(), format!("{error:#}"))
     })?;
     let env = environment(lua)?;
     let started = {
@@ -219,7 +221,7 @@ pub(super) fn load(lua: &Lua, shared: &Shared, path: &str) -> mlua::Result<Lua_>
     let kept = [Lua_::Table(env), value.clone()];
     settle(lua, shared, path, &held, kept).map_err(|error| {
         let code = error.code();
-        refuse(shared, code, format!("{error:#}"))
+        refuse(shared, code.into(), format!("{error:#}"))
     })?;
     #[cfg(feature = "dev")]
     shared.hooked.loaded(path, function.clone());
@@ -247,7 +249,7 @@ fn reached(shared: &Shared, path: &str, requires: Vec<String>) {
 }
 
 /// Refuses the loading chunk with error `code`, saying `what`, and returns the error for Luau.
-fn refuse(shared: &Shared, code: &'static str, what: String) -> mlua::Error {
+fn refuse(shared: &Shared, code: Code, what: String) -> mlua::Error {
     let error = Error::new(code, what);
     let message = error.to_string();
     if let Some(loading) = shared.loading.borrow_mut().as_mut()
@@ -270,7 +272,7 @@ pub(super) fn check(lua: &Lua, shared: &Shared, path: &str, unknown: bool) -> gg
     let loading = loading.expect("the module's loading is kept until it's run");
     if loading.declares && unknown {
         return Err(Error::new(
-            "script.unknown",
+            codes::SCRIPT_UNKNOWN,
             format!(
                 "{path} declares a component, as a script does, but no layer loaded a script at \
                  {path}, nor a folder holding it"

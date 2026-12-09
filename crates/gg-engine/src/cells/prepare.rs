@@ -19,6 +19,7 @@ use tracing::warn;
 
 use super::{Cell, Entering};
 use crate::assets::Asset;
+use crate::codes;
 use crate::gltf::Imported;
 use crate::package::Files;
 use crate::{World, cooked, gltf, model};
@@ -392,7 +393,7 @@ impl Threads {
             .collect::<std::io::Result<Vec<_>>>()
             .map_err(|error| {
                 let message = "can't start the threads that prepare cells";
-                Error::new("engine.loader", message).with_source(error)
+                Error::new(codes::ENGINE_LOADER, message).with_source(error)
             })?;
         Ok(Self {
             jobs,

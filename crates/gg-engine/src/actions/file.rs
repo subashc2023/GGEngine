@@ -148,7 +148,7 @@ impl ActionFile {
     ///
     /// It looks at most every 200 ms. First what was held lets go, like losing focus: `changed`
     /// gets each action's return to rest, which scripts read too ([`Actions::event_shared`]). A
-    /// file that doesn't read as actions warns `engine.bad_actions`, and the actions stay as they
+    /// file that doesn't read as actions warns `actions.bad_file`, and the actions stay as they
     /// were. A file deleted binds none.
     ///
     /// It does nothing in a build without `dev`, or for a file read from a package.
@@ -216,7 +216,7 @@ impl Context {
     ///
     /// # Errors
     ///
-    /// - `engine.bad_actions` if the file can't be read or isn't a list of actions; if a kind's
+    /// - `actions.bad_file` if the file can't be read or isn't a list of actions; if a kind's
     ///   binding has another number of sources, or a key no name; if an action is listed twice or
     ///   has no binding; or if [`Actions::bind`] refuses a binding.
     pub fn load_actions(&mut self, path: impl AsRef<Path>) -> Result<ActionFile> {
@@ -224,7 +224,7 @@ impl Context {
         let path = path.as_path();
         let bad = |why: String| {
             let message = format!("can't read the actions at {}: {why}", path.display());
-            Error::new("engine.bad_actions", message)
+            Error::new(gg_core::codes::ACTIONS_BAD_FILE, message)
         };
         #[cfg(feature = "dev")]
         let stamp = stamp(path);
@@ -261,7 +261,7 @@ fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
 fn parse(path: &Path, text: &str) -> Result<Actions<ActionName>> {
     let bad = |why: String| {
         let message = format!("the actions at {} don't bind: {why}", path.display());
-        Error::new("engine.bad_actions", message)
+        Error::new(gg_core::codes::ACTIONS_BAD_FILE, message)
     };
     let all: Vec<ListedAction> = (ron::Options::default())
         .with_default_extension(Extensions::IMPLICIT_SOME)
@@ -610,7 +610,7 @@ mod tests {
             ),
         ] {
             let error = parsed(text).expect_err(why);
-            assert_eq!(error.code(), "engine.bad_actions", "{why}");
+            assert_eq!(error.code(), "actions.bad_file", "{why}");
             let message = format!("{error:#}");
             assert!(message.contains("actions.ron"), "{message}");
             if why != "isn't RON" {

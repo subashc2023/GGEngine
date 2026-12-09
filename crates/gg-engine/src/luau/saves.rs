@@ -19,6 +19,7 @@ use super::entities::{self, argument};
 use super::events::lua_of;
 use super::{Shared, fail, hooks, room, shared};
 use crate::World;
+use crate::codes;
 use crate::ecs::{FIELD_BYTES, Saved, VALUE_BYTES};
 use crate::grant::Capability;
 use crate::recording::text::{self, Text};
@@ -136,7 +137,7 @@ impl Saved for Saves {
     fn load(line: &str, world: &World) -> Result<Self> {
         let bad = |what: &str| {
             let message = format!("`{line}` isn't the scripts' saves: {what}");
-            Error::new("snapshot.bad", message)
+            Error::new(codes::SNAPSHOT_BAD, message)
         };
         let value = Text::parse(line, 1)
             .map_err(|error| bad(&format!("{error:#}")))?
@@ -275,7 +276,7 @@ fn fits(name: &str, held: Size, old: Size, size: Size) -> mlua::Result<()> {
         return Ok(());
     };
     let message = format!("saving `{name}` would take the saves to {past}");
-    Err(fail("script.bad_argument", message))
+    Err(fail(codes::SCRIPT_BAD_ARGUMENT, message))
 }
 
 /// `gg.load(name)`: a new table of save `name`, as the last `gg.save` of it left it, or nil.
@@ -567,7 +568,7 @@ impl<'s> Reader<'s> {
     /// The `script.bad_argument` error that the save `what`.
     fn bad(&self, what: &str) -> mlua::Error {
         let message = format!("save `{}` {what}", self.name);
-        fail("script.bad_argument", message)
+        fail(codes::SCRIPT_BAD_ARGUMENT, message)
     }
 
     /// The `script.bad_argument` error that the save nests past [`DEPTH`].
@@ -609,7 +610,7 @@ pub(crate) fn unread(why: &str, backup: bool) {
         false => "none",
     };
     warn!(
-        code = "script.bad_saves",
+        code = codes::SCRIPT_BAD_SAVES.as_str(),
         file = FILE,
         "can't read the scripts' saves: {why}; the scripts start with {instead}"
     );

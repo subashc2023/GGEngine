@@ -120,6 +120,7 @@ mod secure;
 mod server;
 mod states;
 
+use crate::codes;
 pub(crate) use client::Client;
 pub(crate) use handshake::Build;
 #[cfg(feature = "dev")]
@@ -456,7 +457,7 @@ impl Merged {
                     && matches!(&command, Value::Variant(input, _) if input == SCENE)
                 {
                     let message = "only the run that has the session's world changes its scene";
-                    return Err(Error::new("net.bad_command", message));
+                    return Err(Error::new(codes::NET_BAD_COMMAND, message));
                 }
                 queue.push(&command)
             });
@@ -471,7 +472,7 @@ impl Merged {
                 None => "the server's own".to_owned(),
             };
             error!(
-                code = "net.bad_command",
+                code = codes::NET_BAD_COMMAND.as_str(),
                 layer = name,
                 player,
                 refused,
@@ -497,7 +498,7 @@ fn steers_its_own(command: &Value, player: u8) -> Result<()> {
         "it names player {named}, and came in player {player}'s inputs: a player's commands steer \
          that player alone"
     );
-    Err(Error::new("net.bad_command", message))
+    Err(Error::new(codes::NET_BAD_COMMAND, message))
 }
 
 /// The first player other than `player` that a field `player` in `value` names, at any depth.
@@ -563,7 +564,7 @@ fn unloaded(text: &Text, world: &World) -> Result<()> {
          those it has",
         unloaded.name()
     );
-    Err(Error::new("net.bad_command", message))
+    Err(Error::new(codes::NET_BAD_COMMAND, message))
 }
 
 /// A run's stalls: how many, their total and longest time, and when the current one started.
@@ -744,7 +745,7 @@ pub(crate) enum NetRole {
 pub(crate) fn given(net: &Net, code: Option<Code>, key: Option<&Path>) -> Result<Given> {
     let unkept = |error: io::Error, path: &Path| {
         let why = format!("can't keep the run's key in {}", path.display());
-        Error::new("net.key", why).with_source(error)
+        Error::new(codes::NET_KEY, why).with_source(error)
     };
     if matches!(net, Net::Join(_) | Net::Connect(_)) {
         return match (code, key) {
@@ -754,12 +755,12 @@ pub(crate) fn given(net: &Net, code: Option<Code>, key: Option<&Path>) -> Result
             (None, None) => {
                 let why = "a joiner or a client is given the session's code, as its host printed \
                            it, or its host's key";
-                Err(Error::new("net.start", why))
+                Err(Error::new(codes::NET_START, why))
             }
         };
     }
     let failed = |why: &str, error: io::Error| {
-        Error::new("net.start", format!("can't {why} the session's code")).with_source(error)
+        Error::new(codes::NET_START, format!("can't {why} the session's code")).with_source(error)
     };
     let (key, kept) = match key {
         Some(path) => {
@@ -773,14 +774,14 @@ pub(crate) fn given(net: &Net, code: Option<Code>, key: Option<&Path>) -> Result
         Some((path, made)) => {
             let how = if made { "Made" } else { "Read" };
             info!(
-                code = "net.code",
+                code = codes::NET_CODE.as_str(),
                 path = %path.display(),
                 "{how} the run's key in {}, and printed the session's code it names to stdout",
                 path.display()
             );
         }
         None => info!(
-            code = "net.code",
+            code = codes::NET_CODE.as_str(),
             "Made a key for this session, and printed the session's code it names to stdout, for \
              the runs that join it"
         ),
@@ -814,7 +815,7 @@ impl Session {
             }
             Net::Serve(at) => {
                 let Given::Key(key) = given else {
-                    return Err(Error::new("net.start", KEYLESS));
+                    return Err(Error::new(codes::NET_START, KEYLESS));
                 };
                 Self::Server(Box::new(Server::start(at, key, app, &build, layers)?))
             }

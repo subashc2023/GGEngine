@@ -99,6 +99,7 @@ use super::{
 use crate::World;
 use crate::args::{Conditions, Listen};
 use crate::cells::{Cell, Seen, WorldCellsInternal};
+use crate::codes;
 use crate::layer::Commands;
 use crate::recording::text;
 
@@ -324,7 +325,10 @@ impl Server {
                 Ok(shaken) => shaken,
                 Err(why) => {
                     if let Some(unlogged) = self.accepted.refused() {
-                        warn!(code = "net.refused", unlogged, "Refused a client: {why}");
+                        warn!(
+                            code = codes::NET_REFUSED.as_str(),
+                            unlogged, "Refused a client: {why}"
+                        );
                     }
                     continue;
                 }
@@ -365,7 +369,10 @@ impl Server {
                     cells: BTreeSet::new(),
                     texts: BTreeMap::new(),
                 }),
-                Err(error) => warn!(code = "net.link", "Can't take a client: {error}"),
+                Err(error) => warn!(
+                    code = codes::NET_LINK.as_str(),
+                    "Can't take a client: {error}"
+                ),
             }
         }
         let engine = engine();
@@ -416,7 +423,7 @@ impl Server {
             match lost {
                 Ok(()) => return true,
                 Err(Some(why)) => warn!(
-                    code = "net.lost",
+                    code = codes::NET_LOST.as_str(),
                     player = client.player,
                     "Lost a client: {why}"
                 ),
@@ -432,7 +439,10 @@ impl Server {
                     Some(player) => clients[at].player = Some(player),
                     None => {
                         let why = "the server has as many players as it can";
-                        warn!(code = "net.refused", "Refused a client: {why}");
+                        warn!(
+                            code = codes::NET_REFUSED.as_str(),
+                            "Refused a client: {why}"
+                        );
                         let _ = clients[at].link.send(format!("refused {why}\n"));
                         clients[at].hangup.refused = true;
                         clients[at].owed = false;
@@ -526,7 +536,7 @@ impl Server {
                 }
                 Some(Err(error)) => {
                     warn!(
-                        code = "net.link",
+                        code = codes::NET_LINK.as_str(),
                         player, "Can't pack the world for a client: {error}"
                     );
                     continue;
@@ -578,7 +588,7 @@ impl Server {
                 // the connection, or the link would hold too much unsent.
                 Err(error) => {
                     warn!(
-                        code = "net.link",
+                        code = codes::NET_LINK.as_str(),
                         player, "Can't send a client the world: {error}"
                     );
                 }
@@ -600,7 +610,7 @@ impl Server {
                 return true;
             }
             warn!(
-                code = "net.refused",
+                code = codes::NET_REFUSED.as_str(),
                 player = client.player,
                 "Refused a client: {why}"
             );
@@ -794,7 +804,7 @@ impl Server {
         {
             let (state, kept) = (self.most_state, self.most_kept);
             warn!(
-                code = "net.state_too_large",
+                code = codes::NET_STATE_TOO_LARGE.as_str(),
                 tick,
                 player,
                 large,
@@ -875,7 +885,7 @@ impl Server {
         ] = self.served;
         let mean = bytes.checked_div(states).unwrap_or(0);
         info!(
-            code = "net.served",
+            code = codes::NET_SERVED.as_str(),
             worlds,
             states,
             bytes,
@@ -933,7 +943,10 @@ impl Remote {
                     Ok(())
                 }
                 Err(why) => {
-                    warn!(code = "net.refused", "Refused a client: {why}");
+                    warn!(
+                        code = codes::NET_REFUSED.as_str(),
+                        "Refused a client: {why}"
+                    );
                     let _ = self.link.send(format!("refused {why}\n"));
                     self.hangup.refused = true;
                     Err(None)
@@ -1044,7 +1057,7 @@ impl Remote {
             return Ok(());
         }
         warn!(
-            code = "net.flooded",
+            code = codes::NET_FLOODED.as_str(),
             player = self.player,
             held = holds,
             most = MAX_CLIENT_HELD,

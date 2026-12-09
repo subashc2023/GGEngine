@@ -8,6 +8,7 @@ use std::{fs, io};
 use gg_core::{Error, Result};
 
 use super::tree::Layout;
+use crate::codes;
 use crate::dirs::{self, Kind};
 
 /// The most characters in a layout's name.
@@ -40,7 +41,7 @@ pub(crate) fn load_named(path: &Path, name: &str, view: Option<&'static str>) ->
     let path = named(path, name);
     read(&path, view)?.ok_or_else(|| {
         let message = format!("there's no saved layout {}", path.display());
-        Error::new("engine.dock_layout", message)
+        Error::new(codes::ENGINE_DOCK_LAYOUT, message)
     })
 }
 
@@ -51,9 +52,10 @@ fn read(path: &Path, view: Option<&'static str>) -> Result<Option<Layout>> {
     let bytes = match dirs::read_file(path, u64::MAX) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(Error::new("engine.dock_layout", message).with_source(e)),
+        Err(e) => return Err(Error::new(codes::ENGINE_DOCK_LAYOUT, message).with_source(e)),
     };
-    let error = |problem: String| Error::new("engine.dock_layout", format!("{message}: {problem}"));
+    let error =
+        |problem: String| Error::new(codes::ENGINE_DOCK_LAYOUT, format!("{message}: {problem}"));
     let text = String::from_utf8(bytes).map_err(|e| error(e.to_string()))?;
     let mut layout: Layout = ron::from_str(&text).map_err(|e| error(e.to_string()))?;
     layout.view = view;
@@ -68,7 +70,7 @@ fn read(path: &Path, view: Option<&'static str>) -> Result<Option<Layout>> {
 pub(crate) fn save(path: &Path, layout: &Layout) -> Result<()> {
     let error = |e: io::Error| {
         let message = format!("can't save the dock's layout to {}", path.display());
-        Error::new("engine.dock_layout", message).with_source(e)
+        Error::new(codes::ENGINE_DOCK_LAYOUT, message).with_source(e)
     };
     let text = ron::ser::to_string_pretty(layout, ron::ser::PrettyConfig::default())
         .map_err(|e| error(io::Error::other(e)))?;
@@ -87,7 +89,7 @@ pub(crate) fn delete_named(path: &Path, name: &str) -> Result<()> {
     let path = named(path, name);
     fs::remove_file(&path).map_err(|e| {
         let message = format!("can't delete the saved layout {}", path.display());
-        Error::new("engine.dock_layout", message).with_source(e)
+        Error::new(codes::ENGINE_DOCK_LAYOUT, message).with_source(e)
     })
 }
 
@@ -96,7 +98,7 @@ pub(crate) fn names(path: &Path) -> Result<Vec<String>> {
     let dir = layouts(path);
     let error = |e: io::Error| {
         let message = format!("can't list the saved layouts in {}", dir.display());
-        Error::new("engine.dock_layout", message).with_source(e)
+        Error::new(codes::ENGINE_DOCK_LAYOUT, message).with_source(e)
     };
     let entries = match fs::read_dir(&dir) {
         Ok(entries) => entries,
@@ -123,11 +125,11 @@ pub(crate) fn names(path: &Path) -> Result<Vec<String>> {
 /// `typed`, trimmed, as a layout name.
 ///
 /// A name is 1 to 64 letters, digits, spaces, `-` and `_`, and not a Windows device name. That
-/// holds on any OS, because layouts move between machines. Otherwise an `engine.bad_layout_name`
+/// holds on any OS, because layouts move between machines. Otherwise an `dock.bad_layout_name`
 /// error says why.
 pub(crate) fn name(typed: &str) -> Result<&str> {
     let name = typed.trim();
-    let refused = |why: String| Err(Error::new("engine.bad_layout_name", why));
+    let refused = |why: String| Err(Error::new(codes::DOCK_BAD_LAYOUT_NAME, why));
     let length = name.chars().count();
     if length == 0 {
         return refused("a layout's name can't be empty".to_owned());
@@ -342,7 +344,7 @@ mod tests {
             ("com²", "Windows keeps for a device"),
         ] {
             let error = name(typed).expect_err(typed);
-            assert_eq!(error.code(), "engine.bad_layout_name");
+            assert_eq!(error.code(), "dock.bad_layout_name");
             assert!(error.to_string().contains(why), "{typed:?}: {error}");
         }
     }

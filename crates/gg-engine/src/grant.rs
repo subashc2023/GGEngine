@@ -5,6 +5,7 @@
 use std::fmt;
 use std::str::FromStr;
 
+use crate::codes;
 use gg_core::{Error, Result};
 
 /// What a mod's scripts or a tool API connection may do.
@@ -82,7 +83,7 @@ impl FromStr for Capability {
         let unknown = || {
             let own = OWN.map(|(name, _)| name).join(", ");
             Error::new(
-                "grant.unknown",
+                codes::GRANT_UNKNOWN,
                 format!(
                     "there's no capability `{}`: the capabilities are `read` and `write`, or of \
                      one component type's, as `read:Shard`, and {own}",

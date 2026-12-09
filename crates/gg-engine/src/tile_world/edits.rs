@@ -7,6 +7,7 @@ use gg_core::{Error, Result};
 
 use super::{AREA, ChunkKey};
 use crate::Entity;
+use crate::codes;
 use crate::reflect::{Digest, Reflect, Type, Types, Value};
 use crate::tile_gen::mix;
 
@@ -262,7 +263,7 @@ impl TileEdits {
     pub(super) fn read(written: &[ChunkEdits]) -> Result<Self> {
         let refused = |chunk: &ChunkEdits, why: &str| {
             let message = format!("chunk {}, {}'s edits {why}", chunk.x, chunk.y);
-            Error::new("tile_world.edits", message)
+            Error::new(codes::TILE_WORLD_EDITS, message)
         };
         let mut chunks = BTreeMap::new();
         let (mut sum, mut count) = (0u64, 0);

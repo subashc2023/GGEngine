@@ -20,6 +20,7 @@ use kira::backend::cpal::cpal;
 use kira::backend::{Backend, Renderer};
 use tracing::{debug, info, warn};
 
+use crate::codes;
 use cpal::ErrorKind;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
@@ -321,7 +322,7 @@ impl<D: Devices> Player<D> {
         } else {
             self.troubled = true;
             warn!(
-                code = "audio.output_failed",
+                code = codes::AUDIO_OUTPUT_FAILED.as_str(),
                 "The sound's output failed: {error}; it goes on with the default output device, \
                  or unheard until there is one"
             );
@@ -345,7 +346,7 @@ impl<D: Devices> Player<D> {
         match self.devices.open(&self.shared, failed) {
             Ok(stream) => {
                 debug!(
-                    code = "audio.opened",
+                    code = codes::AUDIO_OPENED.as_str(),
                     ms = crate::perf::millis(started.elapsed()),
                     "The sound's output opened"
                 );
@@ -363,7 +364,7 @@ impl<D: Devices> Player<D> {
                 } else {
                     self.troubled = true;
                     warn!(
-                        code = "audio.no_output",
+                        code = codes::AUDIO_NO_OUTPUT.as_str(),
                         "The sound's output can't be opened: {error}; the run plays unheard \
                          until it can, trying again every {} s",
                         RETRY.as_secs()

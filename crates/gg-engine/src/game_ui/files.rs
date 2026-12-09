@@ -14,6 +14,7 @@ use std::sync::Arc;
 use gg_core::{Error, Result};
 use gg_ui::{AssetKind, DEFAULT_THEME, Diagnostic, LIBRARY, Library};
 
+use crate::codes;
 use crate::package::Files;
 
 /// The most bytes of a file that are read. gg-ui says what's wrong with one past its own limit.
@@ -30,7 +31,7 @@ pub(crate) const SCREENS: &str = "ui/front_end/";
 
 /// The text of the UI file or theme at `path`.
 ///
-/// Fails with `engine.bad_ui` if the file can't be read, isn't a regular file or isn't UTF-8.
+/// Fails with `ui.unreadable` if the file can't be read, isn't a regular file or isn't UTF-8.
 pub(crate) fn read(path: &Path, files: &Files) -> Result<String> {
     let why = match files.read(path, MOST) {
         Ok(bytes) => match String::from_utf8(bytes) {
@@ -40,12 +41,14 @@ pub(crate) fn read(path: &Path, files: &Files) -> Result<String> {
         Err(error) => error.to_string(),
     };
     let message = format!("can't read the UI file at {}: {why}", path.display());
-    Err(Error::new("engine.bad_ui", message))
+    Err(Error::new(codes::UI_UNREADABLE, message))
 }
 
 /// `found`, what's wrong with the files of UI or theme `what`, as one error of the first's code.
 pub(crate) fn refused(what: &str, found: &[Diagnostic]) -> Error {
-    let code = found.first().map_or("ui.syntax", |first| first.code);
+    let code = found
+        .first()
+        .map_or(gg_ui::codes::UI_SYNTAX.as_str(), |first| first.code);
     let mut message = format!("{what} can't be read");
     for one in found.iter().take(MOST_TOLD) {
         message += &format!("\n  {one}");
@@ -88,7 +91,7 @@ impl Disk<'_> {
         let refused = match own(key).map(|own| read(&self.at(own), self.files)) {
             Some(Ok(text)) => return Ok(text),
             Some(Err(error)) => error,
-            None => Error::new("engine.bad_ui", format!("{key} is the engine's own")),
+            None => Error::new(codes::UI_UNREADABLE, format!("{key} is the engine's own")),
         };
         if let Some(source) = engine_source(key)
             && let Ok(text) = read(&source, &Files::default())

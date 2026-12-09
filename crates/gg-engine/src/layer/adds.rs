@@ -19,6 +19,7 @@ use tracing::{debug, info, warn};
 use super::{Context, Loading};
 use crate::assets::{self, Assets};
 use crate::cells::ModelRead;
+use crate::codes;
 use crate::font::{self, Font};
 #[cfg(feature = "dev")]
 use crate::hot_reload::Asset as HotAsset;
@@ -104,7 +105,8 @@ impl Context {
                             "shader {name:?} at {} can't be read from the game's package",
                             path.display()
                         );
-                        Error::new("renderer.bad_shader", message).with_source(error)
+                        Error::new(gg_renderer::codes::RENDERER_BAD_SHADER, message)
+                            .with_source(error)
                     })?;
                 self.gpu.shaders.add_compiled(name, path, spirv, blend)?
             }
@@ -130,7 +132,7 @@ impl Context {
     /// Adding reads the file and its header, which gives the size, and hands out the handle.
     /// Pixels decode off the main thread, and frames stream them to the GPU within their budget.
     /// Until then the texture samples white (see [`loading`](Self::loading)). A file whose
-    /// header reads but whose pixels don't decode loads anyway: it warns `engine.bad_texture` as
+    /// header reads but whose pixels don't decode loads anyway: it warns `asset.bad_texture` as
     /// it decodes, and samples white. A run from a game's package reads the cooker's BC7
     /// compression.
     ///
@@ -150,7 +152,7 @@ impl Context {
     ///
     /// # Errors
     ///
-    /// - `engine.bad_texture` if the file can't be read, isn't a regular file, is over 1 GiB, isn't
+    /// - `asset.bad_texture` if the file can't be read, isn't a regular file, is over 1 GiB, isn't
     ///   a PNG or JPEG as far as its header shows, or has a side over 8,192 pixels, the most every
     ///   Vulkan 1.4 device takes.
     /// - `renderer.too_many_textures` past the 61,440 textures a renderer holds, the engine's white
@@ -226,7 +228,7 @@ impl Context {
                 Err(error) => {
                     let consequence = format!("it draws without its {map} map");
                     warn!(
-                        code = "asset.bad_sheet",
+                        code = codes::ASSET_BAD_SHEET.as_str(),
                         sheet = &*named,
                         "{error:#}; {consequence}"
                     );
@@ -255,7 +257,7 @@ impl Context {
                 Ok(bytes) => SheetCells::from_cooked(named, &bytes).map(Some),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
                 Err(error) => Err(Error::new(
-                    "asset.bad_sheet",
+                    codes::ASSET_BAD_SHEET,
                     format!("can't read sheet {named}"),
                 )
                 .with_source(error)),
@@ -267,7 +269,8 @@ impl Context {
                 return Ok(None);
             }
             let read = gg_api::Sheet::read(&file);
-            let sheet = read.map_err(|failure| Error::new("asset.bad_sheet", failure.message))?;
+            let sheet =
+                read.map_err(|failure| Error::new(codes::ASSET_BAD_SHEET, failure.message))?;
             Ok(Some(SheetCells::from_parts(
                 [sheet.size, sheet.cell],
                 (sheet.gutter, sheet.columns),
@@ -288,7 +291,7 @@ impl Context {
     /// texture reloads like `add_texture`'s, but only at its size, because its sprites have its
     /// cells. [`remove_texture`](Self::remove_texture) removes `sheet.texture`.
     ///
-    /// Fails like `add_texture`, and with `engine.bad_sprite_sheet` if a side of `cell` is 0
+    /// Fails like `add_texture`, and with `asset.bad_sheet_cells` if a side of `cell` is 0
     /// or more than the image's.
     pub fn add_sprite_sheet(
         &mut self,
@@ -455,7 +458,7 @@ impl Context {
     ///   KHR_materials_emissive_strength, KHR_materials_pbrSpecularGlossiness and
     ///   MSFT_texture_dds, or over 8 GiB to read (buffers, images as read and as decoded, vertices
     ///   and nodes).
-    /// - `engine.bad_model` for a file that can't be read, isn't a regular file or isn't glTF, as
+    /// - `asset.bad_model` for a file that can't be read, isn't a regular file or isn't glTF, as
     ///   far as reading checks: an accessor past its buffer view; an index past its vertices; a
     ///   skinned primitive without JOINTS_0 and WEIGHTS_0 or moved by a joint past its skin's; a
     ///   skin's joint outside the scene; animation times that don't go up from 0; a node with two
@@ -492,7 +495,7 @@ impl Context {
                 let (imported, files) = read.read?;
                 if !imported.ignored.is_empty() {
                     info!(
-                        code = "engine.model_ignored",
+                        code = codes::ENGINE_MODEL_IGNORED.as_str(),
                         model = name,
                         path = %path.display(),
                         "Model {name:?} draws without what the engine ignores of it: {}",
@@ -524,7 +527,7 @@ impl Context {
                 });
                 // Its images are still decoding, each logging as it's done.
                 info!(
-                    code = "asset.model_loaded",
+                    code = codes::ASSET_MODEL_LOADED.as_str(),
                     model = &*named,
                     meshes = made.meshes.len(),
                     images = made.images.len(),
@@ -762,7 +765,7 @@ impl Context {
     ///
     /// # Errors
     ///
-    /// - `engine.bad_font` if the file can't be read, isn't a regular file, is over 256 MiB, isn't
+    /// - `asset.bad_font` if the file can't be read, isn't a regular file, is over 256 MiB, isn't
     ///   a TrueType or OpenType font with outlines (a bitmap-only font isn't), or has glyphs over
     ///   8,192 texels across at 48 an em, or of over 8,388,608 texels together.
     /// - `renderer.too_many_textures` if the renderer hasn't room for its field.
@@ -805,7 +808,7 @@ impl Context {
                     self.project.loaded.fonts.insert(file, font);
                 }
                 info!(
-                    code = "asset.font_loaded",
+                    code = codes::ASSET_FONT_LOADED.as_str(),
                     font = &*named,
                     ?size,
                     ms = perf::millis(started.elapsed()),
@@ -874,7 +877,7 @@ impl Context {
     /// what changed (see [`PrefabRoot`]). That doesn't happen if the run is recorded, in a lockstep
     /// session or follows another.
     ///
-    /// Fails with `engine.bad_prefab` if the file can't be read, isn't a regular file, is over
+    /// Fails with `asset.bad_prefab` if the file can't be read, isn't a regular file, is over
     /// 16 MiB, isn't UTF-8, or isn't a scene's RON as far as its syntax and entity IDs go.
     pub fn add_prefab(&mut self, name: &str, path: impl AsRef<Path>) -> Result<Prefab> {
         // `ping` says the game is loading, so `gg run` gives the load longer than a hang.
@@ -911,7 +914,7 @@ impl Context {
                 // instances spawn.
                 let _ = self.load_scene_assets(&text);
                 info!(
-                    code = "asset.prefab_loaded",
+                    code = codes::ASSET_PREFAB_LOADED.as_str(),
                     prefab = &*named,
                     ms = perf::millis(started.elapsed()),
                     "Prefab loaded"
@@ -1025,7 +1028,7 @@ impl Context {
 /// like a test's or replay's context's loader, the pixels decoded within that time.
 fn texture_loaded(named: &str, size: [u32; 2], started: Instant) {
     debug!(
-        code = "asset.texture_loaded",
+        code = codes::ASSET_TEXTURE_LOADED.as_str(),
         texture = named,
         ?size,
         ms = perf::millis(started.elapsed()),
@@ -1058,12 +1061,12 @@ pub(super) fn add_sheet(
 /// Checks that cells `cell` pixels across and down fit sprite sheet `name`'s image, from `path`, of
 /// `size` pixels.
 ///
-/// Fails with `engine.bad_sprite_sheet` if a side of `cell` is 0 or more than the image's.
+/// Fails with `asset.bad_sheet_cells` if a side of `cell` is 0 or more than the image's.
 fn fits(name: &str, path: &Path, size: [u32; 2], cell: [u32; 2]) -> Result<()> {
     let [width, height] = size;
     if !(1..=width).contains(&cell[0]) || !(1..=height).contains(&cell[1]) {
         return Err(Error::new(
-            "engine.bad_sprite_sheet",
+            codes::ASSET_BAD_SHEET_CELLS,
             format!(
                 "sprite sheet {name:?} at {} is {width}x{height} pixels, but its cells are {}x{}, \
                  where each side is 1 pixel up to the image's",

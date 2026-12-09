@@ -15,6 +15,7 @@ use super::Edited;
 use super::{Asked, Commands, Context, Layer, Tick};
 #[cfg(feature = "dev")]
 use crate::DevUi;
+use crate::codes;
 use crate::edits::Edit;
 #[cfg(feature = "dev")]
 use crate::edits::{Authors, Done};
@@ -95,19 +96,19 @@ type Finds = fn(&World) -> Option<&'static str>;
 /// what in a world it finds that the step moves.
 const UNSTEPPED: [(&str, &str, &str, Finds); 3] = [
     (
-        "physics.unstepped",
+        codes::PHYSICS_UNSTEPPED.as_str(),
         "step_physics",
         "bodies and characters don't move, and casts and contacts find nothing",
         crate::physics::unstepped,
     ),
     (
-        "navigation.unstepped",
+        codes::NAVIGATION_UNSTEPPED.as_str(),
         "step_navigation",
         "agents don't move",
         crate::navigation::unstepped,
     ),
     (
-        "camera.unstepped",
+        codes::CAMERA_UNSTEPPED.as_str(),
         "step_cameras",
         "cameras don't follow or shake",
         crate::camera_rig::unstepped,
@@ -329,7 +330,7 @@ impl Stack {
                     taken[at] = true;
                 }
                 None => warn!(
-                    code = "snapshot.queue_refused",
+                    code = codes::SNAPSHOT_QUEUE_REFUSED.as_str(),
                     path = %snapshot.from,
                     layer,
                     "The snapshot holds commands layer {layer} queued for the world as edited's \
@@ -546,7 +547,7 @@ impl Stack {
                 });
                 match ticks {
                     Ok(ticks) => restored = Some(net.restored(ticks, &cx.world)),
-                    Err(error) if error.code() == "net.scripts_differ" => {
+                    Err(error) if error.code() == codes::NET_SCRIPTS_DIFFER => {
                         error!(code = error.code(), "{error:#}");
                         net.refuse(&error.to_string());
                     }
@@ -666,7 +667,7 @@ impl Stack {
         match &mut self.net {
             Some(Session::Peer(net)) => Offered::Later(net.offer(edit)),
             Some(Session::Client(_)) => Offered::Now(Err(Error::new(
-                "net.no_edit",
+                codes::NET_NO_EDIT,
                 "a client's world goes as its server's, whose next state would take an edit of \
                  it away: edit the server's world",
             ))),
@@ -833,7 +834,7 @@ impl Stack {
             _ => {
                 let why = "the run left its session before it said what the edit did: read the \
                            world to see whether it applied, and send it again if it didn't";
-                Some((0, Err(Error::new("net.ended", why))))
+                Some((0, Err(Error::new(codes::NET_ENDED, why))))
             }
         }
     }
@@ -1000,7 +1001,7 @@ impl Stack {
             #[cfg(not(feature = "dev"))]
             let why = "the build serves no tool API, whose `play` alone plays a stopped run";
             warn!(
-                code = "snapshot.plays",
+                code = codes::SNAPSHOT_PLAYS.as_str(),
                 path = %snapshot.from,
                 why,
                 "The snapshot's run was stopped, or held a world as edited, but this run plays \
@@ -1247,7 +1248,7 @@ impl Stack {
         }
         if let Some(sync_test) = &self.sync_test {
             info!(
-                code = "sync_test.matched",
+                code = codes::SYNC_TEST_MATCHED.as_str(),
                 ticks = sync_test.matched(),
                 "Each tick ran again on a copy of the world taken as it started, and left it as it \
                  left the world"
@@ -1362,7 +1363,7 @@ impl Stack {
         }
         let mods = crate::reflect::list(off);
         error!(
-            code = "net.mod_deadline",
+            code = codes::NET_MOD_DEADLINE.as_str(),
             "mod" = mods,
             "Left the session and plays on alone: {mods}'s calls in a tick ran past their deadline \
              by this run's clock, so its world and the other peer's have parted"
@@ -1466,7 +1467,7 @@ impl Stack {
                         // Only a development build's host watches scene files.
                         #[cfg(not(feature = "dev"))]
                         Outside::Scene { author, text } => Err(Error::new(
-                            "net.bad_command",
+                            codes::NET_BAD_COMMAND,
                             format!(
                                 "a peer sent {author}'s save, {} bytes, which only development \
                                  builds apply",
@@ -1872,7 +1873,7 @@ fn own_scripts(cx: &Context, scripts: &[(String, String)]) -> Result<()> {
          own scripts, so it leaves the host",
         crate::reflect::shown(&script)
     );
-    Err(Error::new("net.scripts_differ", message))
+    Err(Error::new(codes::NET_SCRIPTS_DIFFER, message))
 }
 
 /// Warns `net.scripts_differ` if `scripts` (path, text), a server's, differ from those `cx`'s
@@ -1884,7 +1885,7 @@ fn own_scripts(cx: &Context, scripts: &[(String, String)]) -> Result<()> {
 fn scripts_differ(cx: &Context, scripts: &[(String, String)]) {
     if let Some(script) = cx.script.hosts.differs(scripts) {
         warn!(
-            code = "net.scripts_differ",
+            code = codes::NET_SCRIPTS_DIFFER.as_str(),
             script,
             "The server's scripts differ from this client's files at {script}: the client runs its \
              own, and the server's states correct what it predicts"
@@ -1983,7 +1984,7 @@ fn requeue(queue: &mut dyn Commands, commands: &[Value], layer: &str) {
     for command in commands {
         if let Err(error) = queue.push(command) {
             warn!(
-                code = "engine.queue_refused",
+                code = codes::ENGINE_QUEUE_REFUSED.as_str(),
                 layer,
                 refused = error.code(),
                 "Layer {layer} refuses a command it queued for the world as edited's next tick, \

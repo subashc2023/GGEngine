@@ -8,6 +8,7 @@ use std::hash::BuildHasher;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
+use crate::codes;
 use gg_core::{Error, Result};
 use subsecond::JumpTable;
 use tracing::info;
@@ -107,14 +108,14 @@ pub(crate) fn apply(mut table: JumpTable, ticks: u64, restarts: bool) -> Result<
         Ok(Ok(())) => {}
         Ok(Err(error)) => {
             let message = format!("can't load the patch's library {}", library.display());
-            return Err(Error::new("api.patch", message).with_source(error));
+            return Err(Error::new(codes::API_PATCH, message).with_source(error));
         }
         Err(_) => {
             let message = format!(
                 "{} isn't a patch of this build: subsecond panicked on it",
                 library.display()
             );
-            return Err(Error::new("api.patch", message));
+            return Err(Error::new(codes::API_PATCH, message));
         }
     }
     // SAFETY: the table is read on the main thread, the only one that applies patches, just after
@@ -179,7 +180,7 @@ pub(crate) fn refusal(main: u64, table: &JumpTable) -> Option<Error> {
     } else {
         return None;
     };
-    Some(Error::new("api.patch", message))
+    Some(Error::new(codes::API_PATCH, message))
 }
 
 #[cfg(test)]

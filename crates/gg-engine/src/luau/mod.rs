@@ -16,9 +16,11 @@ use std::{io, ptr};
 #[cfg(feature = "dev")]
 use gg_api::StopReason;
 use gg_core::{Error, Result};
+use gg_diag::Code;
 use mlua::{Function, Lua, LuaString, Table};
 use tracing::{info, warn};
 
+use crate::codes;
 use crate::ecs::{ComponentId, Kind};
 use crate::grant::{Capability, Grant};
 use crate::reflect::{Ident, Shape, Type, Types, Value};
@@ -403,7 +405,7 @@ impl Held {
         if late {
             let deadline = self.deadline.get().unwrap_or(DEADLINE);
             warn!(
-                code = "mod.deadline",
+                code = codes::MOD_DEADLINE.as_str(),
                 "mod" = self.name,
                 tick,
                 "The mod's calls in tick {tick} ran past their deadline of {deadline:?}: the mod \
@@ -434,7 +436,7 @@ impl Held {
         let unprinted = self.unprinted.replace(0);
         if unprinted > 0 {
             warn!(
-                code = "mod.unprinted",
+                code = codes::MOD_UNPRINTED.as_str(),
                 "mod" = self.name,
                 unprinted,
                 "The mod printed more than {PRINTS} lines in a second of ticks: the {unprinted} \
@@ -1181,7 +1183,7 @@ impl Scripts {
             Some(text) => text,
             None => read(cx, path).map_err(|error| {
                 Error::new(
-                    "script.unreadable",
+                    codes::SCRIPT_UNREADABLE,
                     format!("can't read {}: {error}", path.display()),
                 )
             })?,
@@ -1237,7 +1239,7 @@ impl Scripts {
         cx.script.hosts.add(&self.host);
         let scripts = cx.files_in(folder, is_script).map_err(|error| {
             Error::new(
-                "script.unreadable",
+                codes::SCRIPT_UNREADABLE,
                 format!("can't read the scripts in {}: {error}", folder.display()),
             )
         })?;
@@ -1445,7 +1447,7 @@ impl Hosts {
     fn add_module(&self, world: &mut World, path: &str, text: String) -> Result<()> {
         let unknown = || {
             let what = format!("no layer loaded a script at {path}, nor a folder holding it");
-            Error::new("script.unknown", what)
+            Error::new(codes::SCRIPT_UNKNOWN, what)
         };
         let host = self.hosts().next().ok_or_else(unknown)?;
         self.store.borrow_mut().insert(path.to_owned(), text);
@@ -1551,7 +1553,7 @@ fn preload(cx: &mut Context, name: &str, path: &Path, text: &str, kept: bool) ->
                     "{name} requires `{spec}`, but {} can't be read: {error}",
                     at.display()
                 );
-                Error::new("script.no_module", what)
+                Error::new(codes::SCRIPT_NO_MODULE, what)
             })?,
         };
         // A snapshot's text in place of the file's: each VM forgets the module and those that
@@ -1661,13 +1663,13 @@ fn ungranted(capability: &str, what: &str) -> String {
 ///
 /// A tick's `script.error` names this error as its `cause`.
 fn denied(capability: &str, what: &str) -> mlua::Error {
-    fail("mod.ungranted", ungranted(capability, what))
+    fail(codes::MOD_UNGRANTED, ungranted(capability, what))
 }
 
 /// The engine's error of `code` saying `message`, which a script's call fails with.
 ///
 /// [`script_error`] writes it as `[code] message`.
-fn fail(code: &'static str, message: impl Into<String>) -> mlua::Error {
+fn fail(code: Code, message: impl Into<String>) -> mlua::Error {
     mlua::Error::external(Error::new(code, message))
 }
 

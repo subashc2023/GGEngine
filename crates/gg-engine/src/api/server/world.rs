@@ -4,12 +4,14 @@ use gg_api::asset::AssetKind;
 use gg_api::{AssetList, EntityList, Failure, Listed, ListedAsset, ListedOrphan, Touching};
 use gg_core::Error;
 use gg_core::math::DMat4;
+use gg_diag::About;
 use gg_renderer::Meshes;
 
 use super::connection::Reply;
 use super::failure;
 use super::parse::Among;
 use crate::api::json;
+use crate::codes;
 use crate::ecs::GlobalTransform;
 use crate::{Context, Entity, EntityId, Name, PrefabRoot, World};
 use crate::{bounds, physics};
@@ -54,7 +56,7 @@ impl Subject {
         match ids[..] {
             [] => {
                 let message = format!("no living entity is named `{name}`, and it isn't an ID");
-                Err(Error::new("ecs.no_entity", message))
+                Err(Error::new(codes::ECS_NO_ENTITY, message))
             }
             [id] => Ok(id),
             _ => {
@@ -64,7 +66,7 @@ impl Subject {
                     ids.len(),
                     listed.join(", ")
                 );
-                Err(Error::new("ecs.ambiguous_name", message))
+                Err(Error::new(codes::ECS_AMBIGUOUS_NAME, message))
             }
         }
     }
@@ -136,7 +138,7 @@ pub(super) fn list(
         for (component, path) in fields {
             let value = match world.get_field_listing_every(entity, component, path) {
                 Ok(value) => value,
-                Err(error) if error.code() == "reflect.missing_component" => continue,
+                Err(error) if error.code() == codes::REFLECT_MISSING_COMPONENT => continue,
                 Err(error) => return Err(about(error)),
             };
             let mut out = String::new();
@@ -173,13 +175,13 @@ pub(super) fn assets(
 ) -> Result<String, Failure> {
     let Some(root) = &cx.project.root else {
         let message = "the game names no asset root, which App::root or App::project gives it";
-        return Err(Failure::new("engine.no_root", message));
+        return Err(Failure::new(codes::ENGINE_NO_ROOT, message));
     };
     let root = root.display().to_string();
     let catalog = cx.catalog();
     if let Some(error) = catalog.unlisted() {
         let message = format!("can't scan the asset root, {root}: {error}");
-        return Err(Failure::new("asset.unlisted", message));
+        return Err(Failure::new(codes::ASSET_UNLISTED, message));
     }
     let of_kind = |of: AssetKind| kind.is_none_or(|kind| of == kind);
     let total = catalog
@@ -357,6 +359,6 @@ pub(super) fn field(
 fn found(world: &World, id: EntityId) -> Result<Entity, Failure> {
     world.entity(id).ok_or_else(|| {
         let message = format!("no living entity has ID {id}");
-        Failure::new("ecs.no_entity", message)
+        Failure::new(codes::ECS_NO_ENTITY, message).with_about(About::default().entity(id.get()))
     })
 }

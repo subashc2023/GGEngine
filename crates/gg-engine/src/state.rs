@@ -22,6 +22,7 @@ use std::time::Duration;
 
 use tracing::warn;
 
+use crate::codes;
 use crate::dirs;
 
 /// How often a file that can't be read is tried, and how long after the last time. Virus scanners
@@ -174,7 +175,7 @@ impl Files {
         while let Some((name, data)) = self.next() {
             if let Err(error) = self.write(&name, &data) {
                 warn!(
-                    code = "engine.state",
+                    code = codes::ENGINE_STATE.as_str(),
                     file = name,
                     "can't keep what the app keeps in {}: {error}",
                     self.path(&name).display()
@@ -218,7 +219,7 @@ impl Files {
         };
         if let Err(error) = copied {
             warn!(
-                code = "engine.state",
+                code = codes::ENGINE_STATE.as_str(),
                 "can't back up {}: {error}",
                 path.display()
             );
@@ -235,7 +236,7 @@ impl Files {
         match std::fs::rename(path, &aside) {
             Ok(()) => {
                 warn!(
-                    code = "engine.state",
+                    code = codes::ENGINE_STATE.as_str(),
                     "{} couldn't be read, so it's now {}",
                     path.display(),
                     aside.display()

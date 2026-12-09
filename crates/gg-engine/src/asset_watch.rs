@@ -18,6 +18,7 @@ use gg_api::asset::{self as asset_files, Scan};
 use gg_core::{Error, Result};
 
 use crate::assets::{self, Catalog, Prints};
+use crate::codes;
 
 /// How long the thread waits between scans while nothing changes.
 ///
@@ -89,7 +90,7 @@ impl AssetWatch {
             .spawn(move || watch(&mut watched, &asking, &woken, &back))
             .map_err(|error| {
                 let message = "can't start the thread that watches the asset root";
-                Error::new("engine.asset_watch", message).with_source(error)
+                Error::new(codes::ENGINE_ASSET_WATCH, message).with_source(error)
             })?;
         Ok(Self {
             asked,

@@ -22,6 +22,7 @@ use super::{Clock, HELLO, LOST, MAX_HELD, MAX_LINE, MAX_PACKET, MAX_WORLD};
 #[cfg(doc)]
 use super::{Lockstep, MAX_PACKET_TEXT};
 use crate::args::Conditions;
+use crate::codes;
 use crate::{Tick, api};
 
 /// How long a link through a relay waits for the relay to answer its socket's bind before binding
@@ -316,7 +317,7 @@ impl Link {
                         Err(error) => {
                             if error.kind() == ErrorKind::InvalidData {
                                 warn!(
-                                    code = "net.bad_line",
+                                    code = codes::NET_BAD_LINE.as_str(),
                                     "Dropping the connection of a peer, client or server: {error}"
                                 );
                             }
@@ -452,7 +453,7 @@ impl Link {
         match self.udp.send_to(&self.bind, relayed.relay) {
             Ok(_) => self.traffic.sent[RELAYED].add(self.bind.len()),
             Err(error) if !mem::replace(&mut self.unsendable, true) => warn!(
-                code = "net.link",
+                code = codes::NET_LINK.as_str(),
                 "Can't bind the link's socket at the relay, as its packets go: {error}"
             ),
             Err(_) => {}
@@ -523,7 +524,7 @@ impl Link {
         let trip_ms = self.trip.millis().map(|[mean, _]| mean);
         match change {
             Change::Direct(at) => info!(
-                code = "net.direct",
+                code = codes::NET_DIRECT.as_str(),
                 address = %at,
                 relayed_sent,
                 direct_sent,
@@ -533,7 +534,7 @@ impl Link {
                 "The link's packets go direct to the other end, at {at}, past the relay"
             ),
             Change::Stopped => info!(
-                code = "net.relayed",
+                code = codes::NET_RELAYED.as_str(),
                 relayed_sent,
                 direct_sent,
                 relayed_came,
@@ -545,7 +546,7 @@ impl Link {
                 path::PUNCH.as_secs()
             ),
             Change::Unpunched => info!(
-                code = "net.relayed",
+                code = codes::NET_RELAYED.as_str(),
                 relayed_sent,
                 direct_sent,
                 relayed_came,
@@ -764,7 +765,7 @@ impl Link {
                     let Some((_, mut text)) = fresh.filter(|(_, text)| !text.is_empty()) else {
                         if usual && !mem::replace(&mut self.forged, true) {
                             warn!(
-                                code = "net.forged",
+                                code = codes::NET_FORGED.as_str(),
                                 "Dropped a packet from the other end's address that doesn't \
                                  open under the link's keys, or came before: forged, changed on \
                                  the way or played again; those after are dropped unsaid"
@@ -813,7 +814,10 @@ impl Link {
                 // Windows' answer to a packet sent to a port nothing listens at.
                 Err(error) if error.kind() == ErrorKind::ConnectionReset => {}
                 Err(error) => {
-                    warn!(code = "net.link", "Can't read the peer's packets: {error}");
+                    warn!(
+                        code = codes::NET_LINK.as_str(),
+                        "Can't read the peer's packets: {error}"
+                    );
                     break;
                 }
             }
@@ -865,7 +869,7 @@ impl Link {
         match self.udp.send_to(&self.sealed, to) {
             Ok(_) => self.traffic.sent[way].add(self.sealed.len()),
             Err(error) if warned && !mem::replace(&mut self.unsendable, true) => warn!(
-                code = "net.link",
+                code = codes::NET_LINK.as_str(),
                 "Can't send the peer a packet, which is lost, as those after may be: {error}"
             ),
             Err(_) => {}
@@ -908,7 +912,7 @@ impl Link {
         let trip = self.trip.millis();
         let (trip_ms, trip_deviation_ms) = (trip.map(|[mean, _]| mean), trip.map(|[_, dev]| dev));
         info!(
-            code = "net.traffic",
+            code = codes::NET_TRAFFIC.as_str(),
             seconds,
             bytes_sent,
             bytes_taken,
@@ -1210,7 +1214,7 @@ fn draw(undrawn: &mut bool) -> Option<u64> {
         Err(error) => {
             if !mem::replace(undrawn, true) {
                 warn!(
-                    code = "net.link",
+                    code = codes::NET_LINK.as_str(),
                     "Can't draw a challenge to probe the other end's address with, so packets \
                      may stay on the relay, or be lost on a link without one: {error}"
                 );

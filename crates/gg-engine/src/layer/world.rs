@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use gg_core::{Error, Result};
+use gg_diag::About;
 #[cfg(doc)]
 use gg_renderer::{Circle, Sprite};
 use tracing::{debug, error, info, warn};
@@ -15,6 +16,7 @@ use super::Context;
 use super::{Layer, Stack};
 use crate::assets::{self, Asset};
 use crate::cells::WorldCellsInternal;
+use crate::codes;
 #[cfg(doc)]
 use crate::edits::Authors;
 use crate::edits::{Done, Edit};
@@ -93,10 +95,13 @@ impl Context {
         let mut loaded = self.world_mut().load_scene(&text);
         // This is seldom: a scene that names only what's loaded is read once.
         if loaded.as_ref().is_err_and(|error| {
-            matches!(
-                error.code(),
-                "asset.no_texture" | "asset.no_model" | "asset.no_font" | "asset.no_prefab"
-            )
+            let missing = [
+                codes::ASSET_NO_TEXTURE,
+                codes::ASSET_NO_MODEL,
+                codes::ASSET_NO_FONT,
+                codes::ASSET_NO_PREFAB,
+            ];
+            missing.iter().any(|&code| error.code() == code)
         }) {
             let refused = if self.session.follows {
                 self.project.refused.clone()
@@ -131,7 +136,7 @@ impl Context {
         self.scene.scenes.cache(file.clone());
         self.scene.scenes.loaded(file);
         info!(
-            code = "scene.loaded",
+            code = codes::SCENE_LOADED.as_str(),
             path = %path.display(),
             roots = roots.len(),
             ms = perf::millis(started.elapsed()),
@@ -158,7 +163,7 @@ impl Context {
         let Some(start) = self.project.start.clone() else {
             let message = "the game isn't a project's, which has a start scene: `App::project` \
                            makes it one";
-            return Err(Error::new("engine.no_project", message));
+            return Err(Error::new(codes::ENGINE_NO_PROJECT, message));
         };
         self.load_scene_file(start)
     }
@@ -171,7 +176,7 @@ impl Context {
     pub(crate) fn drop_untimely_scene(&mut self) {
         if let Some(scene) = self.world.take_asked_scene() {
             warn!(
-                code = "scene.not_in_tick",
+                code = codes::SCENE_NOT_IN_TICK.as_str(),
                 scene = &*scene,
                 "A layer asked for the scene {scene} outside its tick, where the world doesn't \
                  change, so it's dropped: a layer asks in its tick, as for a command it queued"
@@ -182,7 +187,7 @@ impl Context {
         let dropped = self.world.drop_deferred();
         if dropped > 0 {
             warn!(
-                code = "ecs.deferred_not_in_tick",
+                code = codes::ECS_DEFERRED_NOT_IN_TICK.as_str(),
                 edits = dropped,
                 "A layer queued {dropped} deferred edits outside its tick, so they're dropped: a \
                  layer queues them in its tick, or applies them with `World::apply_deferred`"
@@ -212,7 +217,7 @@ impl Context {
         let started = Instant::now();
         match self.change_scene(&scene) {
             Ok(roots) => debug!(
-                code = "scene.entered",
+                code = codes::SCENE_ENTERED.as_str(),
                 scene = &*scene,
                 roots,
                 ms = perf::millis(started.elapsed()),
@@ -258,7 +263,7 @@ impl Context {
                  none of them empty, `.` or `..`, nor holding `\\`, `:` or a control character, \
                  which a game names its scenes by on every OS and in its package alike"
             );
-            return Err(Error::new("scene.bad_path", message));
+            return Err(Error::new(codes::SCENE_BAD_PATH, message));
         }
         let text = self.scene_text(scene)?;
         self.load_assets_of(scene, &text)?;
@@ -294,7 +299,7 @@ impl Context {
                  its layers load",
                 asset.name()
             );
-            return Err(Error::new("net.no_scene_change", message));
+            return Err(Error::new(codes::NET_NO_SCENE_CHANGE, message));
         }
         Ok(())
     }
@@ -324,8 +329,8 @@ impl Context {
                 .find(|asset| !self.project.assets.has(asset))
             {
                 let (code, kind) = match asset {
-                    Asset::Model(_) => ("asset.no_model", "model"),
-                    _ => ("asset.no_prefab", "prefab"),
+                    Asset::Model(_) => (codes::ASSET_NO_MODEL, "model"),
+                    _ => (codes::ASSET_NO_PREFAB, "prefab"),
                 };
                 let message = format!(
                     "{}; a scene change stands in for no model or prefab, which would leave the \
@@ -383,14 +388,14 @@ impl Context {
         let packaged = files.packaged().is_some();
         let not_found = |within: &str| {
             let message = format!("there's no scene {scene} in {within}");
-            Error::new("scene.not_found", message)
+            Error::new(codes::SCENE_NOT_FOUND, message).with_about(About::default().path(scene))
         };
         let case = |found: &str| {
             let message = format!(
                 "the scene {scene} is {found}, in another case, which a package or a disk that \
                  tells case apart, as Linux's does, wouldn't find: name it as its file is named"
             );
-            Error::new("scene.case", message)
+            Error::new(codes::SCENE_CASE, message).with_about(About::default().path(scene))
         };
         if !packaged {
             let exactly = if named {
@@ -410,7 +415,7 @@ impl Context {
                      wouldn't hold",
                     file.display()
                 );
-                return Err(Error::new("asset.outside_root", message));
+                return Err(Error::new(codes::ASSET_OUTSIDE_ROOT, message));
             }
         }
         let bytes = match files.read(path, MOST + 1) {
@@ -431,16 +436,23 @@ impl Context {
             }
             Err(error) => {
                 let message = format!("can't read the scene {scene}");
-                return Err(Error::new("scene.file", message).with_source(error));
+                let about = About::default().path(scene);
+                return Err(Error::new(codes::SCENE_FILE, message)
+                    .with_about(about)
+                    .with_source(error));
             }
         };
         if bytes.len() as u64 > MOST {
             let message = format!("the scene {scene} is more than 16 MiB, which no change reads");
-            return Err(Error::new("scene.file", message));
+            let about = About::default().path(scene);
+            return Err(Error::new(codes::SCENE_FILE, message).with_about(about));
         }
         String::from_utf8(bytes).map_err(|error| {
             let message = format!("the scene {scene} isn't UTF-8 text");
-            Error::new("scene.file", message).with_source(error)
+            let about = About::default().path(scene);
+            Error::new(codes::SCENE_FILE, message)
+                .with_about(about)
+                .with_source(error)
         })
     }
 
@@ -568,7 +580,7 @@ impl Context {
             return;
         };
         info!(
-            code = "scene.replaced",
+            code = codes::SCENE_REPLACED.as_str(),
             scene = &*scene,
             changes,
             "The scene's entities took the place of the world's"
@@ -617,7 +629,7 @@ impl Context {
                          parts, none of them empty, `.` or `..`, nor holding `\\`, `:` or a control \
                          character, so no scene change could read the text kept for it"
                     );
-                    return Err(Error::new("scene.bad_path", message));
+                    return Err(Error::new(codes::SCENE_BAD_PATH, message));
                 }
                 // A cell that came in from another text no longer goes out as it came.
                 if let Some(cell) = self.world.cell_of_file(&path) {
@@ -641,7 +653,7 @@ impl Context {
                 self.scene.scenes.open.forget_released(&self.world, &kept);
                 if dropped > 0 {
                     warn!(
-                        code = "edits.history_cleared",
+                        code = codes::EDITS_HISTORY_CLEARED.as_str(),
                         dropped,
                         "Dropped the {dropped} edits the authors could undo or redo, as a lockstep \
                          joiner joined, or the peers' worlds were made the same again: no log of \
@@ -698,5 +710,5 @@ pub(super) fn no_root(scene: &str) -> Error {
         "there's no asset root to find the scene {scene} under: `App::root` or `App::project` \
          gives the game one"
     );
-    Error::new("scene.no_root", message)
+    Error::new(codes::SCENE_NO_ROOT, message)
 }

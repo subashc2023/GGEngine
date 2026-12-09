@@ -18,6 +18,7 @@ use tracing::warn;
 use super::cells::shade_of;
 use super::{CHUNK, Rect, Sand, SandMotion, chance, index_of, materials_digest, mix, solid_of};
 use crate::World;
+use crate::codes;
 use crate::ecs::Mut;
 
 /// Steps every [`Sand`] grid that isn't paused, once. It makes each grid that isn't made first.
@@ -168,7 +169,7 @@ impl Table {
         self.reach = super::reach(materials);
         if let Some(name) = unknown {
             warn!(
-                code = "sand.unknown_material",
+                code = codes::SAND_UNKNOWN_MATERIAL.as_str(),
                 material = name,
                 "a sand grid's material, reaction or decay names {name:?}, which none of its \
                  materials is; it keeps cells as they are, and decays into air"

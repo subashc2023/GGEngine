@@ -21,6 +21,7 @@ use gg_renderer::{
     Renderer, Streaming, Tonemapper, Uploads, Viewpoint, Viewport,
 };
 
+use crate::codes;
 #[cfg(feature = "dev")]
 use crate::viewports::Drawn;
 #[cfg(target_os = "windows")]
@@ -442,13 +443,13 @@ impl Extracted {
                     let message = "the game's view has no area, as while another panel's tab shows \
                                    over it, or shows pixels from elsewhere, as the editor shows a \
                                    game's";
-                    self.dev.captured = Some(Err(Error::new("api.no_view", message)));
+                    self.dev.captured = Some(Err(Error::new(codes::API_NO_VIEW, message)));
                 }
                 return (waited, Duration::ZERO);
             }
             Err(error) => {
                 if let Some(publish) = self.dev.publish.as_mut().filter(|publish| !publish.skip) {
-                    publish.failed = Some(Error::new("api.view", format!("{error:#}")));
+                    publish.failed = Some(Error::new(codes::API_VIEW, format!("{error:#}")));
                 }
                 if self.dev.capture {
                     self.dev.captured = Some(Err(error));
@@ -480,7 +481,7 @@ impl Extracted {
             fill,
         );
         let failed = match (published, copied) {
-            (Err(error), _) => Some(Error::new("api.view", error.to_string())),
+            (Err(error), _) => Some(Error::new(codes::API_VIEW, error.to_string())),
             (Ok(_), Err(error)) => Some(error),
             (Ok(_), Ok(())) => None,
         };
@@ -522,7 +523,7 @@ impl<R: Render> RenderThread<R> {
             .name("gg-render".to_owned())
             .spawn(move || serve(&handed, &back))
             .map_err(|error| {
-                Error::new("engine.render_thread", "can't start the render thread")
+                Error::new(codes::ENGINE_RENDER_THREAD, "can't start the render thread")
                     .with_source(error)
             })?;
         Ok(Self {

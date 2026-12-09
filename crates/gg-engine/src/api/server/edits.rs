@@ -12,6 +12,7 @@ use super::world::Subject;
 use super::{Api, failure};
 use crate::api::json;
 use crate::assets::Asset;
+use crate::codes;
 use crate::ecs::Operation;
 use crate::edits::Done;
 use crate::layer::{Offered, Stack};
@@ -107,7 +108,7 @@ pub(super) fn save_prefab(
     };
     if let Some(why) = why {
         let message = format!("the game can't save a prefab: {why}");
-        return Err(Error::new("api.no_scene", message));
+        return Err(Error::new(codes::API_NO_SCENE, message));
     }
     cx.save_prefab(id, path.as_deref())
 }

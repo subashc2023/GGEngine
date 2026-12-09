@@ -119,7 +119,7 @@ pub fn compile_shader(name: &str, path: &Path) -> Result<(Vec<u8>, Vec<std::path
 ///
 /// Its pixels are decoded too, so a package holds no texture a run would warn of.
 ///
-/// Fails as `add_texture` does for an unreadable header. Fails with `engine.bad_texture` for
+/// Fails as `add_texture` does for an unreadable header. Fails with `asset.bad_texture` for
 /// pixels that don't decode, where a run warns.
 pub fn read_image(name: &str, path: &Path) -> Result<Image> {
     let image = crate::image::load_image(name, path, &Files::default())?;
@@ -130,7 +130,7 @@ pub fn read_image(name: &str, path: &Path) -> Result<Image> {
 /// [`Context::add_model`](crate::Context::add_model) does: images in RGBA8, primitives of one
 /// level.
 ///
-/// Fails as `add_model` does for an unreadable model, and with `engine.bad_model` for an image
+/// Fails as `add_model` does for an unreadable model, and with `asset.bad_model` for an image
 /// that doesn't decode (a run warns).
 pub fn read_model(name: &str, path: &Path) -> Result<Imported> {
     let (mut imported, _) = crate::gltf::read_listing(name, path, &Files::default())?;
@@ -161,7 +161,7 @@ pub fn texels(model: &Imported, image: usize) -> Texels {
 /// Model `name`'s `primitive`: glTF vertices packed as a run packs them, with indices (`levels`
 /// among them). Meshlets are left to the cooker.
 ///
-/// Fails with `engine.bad_model`, as `add_model` does, for vertices that don't pack.
+/// Fails with `asset.bad_model`, as `add_model` does, for vertices that don't pack.
 pub fn pack(name: &str, primitive: &Primitive, levels: Vec<Lod>) -> Result<ModelMesh> {
     crate::model::pack(name, primitive, levels)
 }
@@ -191,7 +191,7 @@ pub fn levels(model: &Imported, image: usize) -> Vec<u8> {
 /// `images` (each one's KTX2, in order) replace `model`'s. Each primitive's mesh is as [`pack`]
 /// packed it and the cooker cut it.
 ///
-/// Fails with `engine.bad_model`, as `add_model` does, for a mesh that doesn't hold together.
+/// Fails with `asset.bad_model`, as `add_model` does, for a mesh that doesn't hold together.
 ///
 /// # Panics
 ///
@@ -209,7 +209,7 @@ pub fn model_bytes(name: &str, model: &Imported, images: &[Vec<u8>]) -> Result<V
 /// Model `name`'s cooked `bytes` read back as a run reads them (images decoded to BC7). This
 /// checks what the cooker wrote.
 ///
-/// Fails with `engine.bad_model` for bytes that aren't a cooked model or whose image doesn't
+/// Fails with `asset.bad_model` for bytes that aren't a cooked model or whose image doesn't
 /// decode.
 pub fn read_cooked_model(name: &str, bytes: &[u8]) -> Result<Imported> {
     let path = Path::new(name);

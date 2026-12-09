@@ -18,6 +18,7 @@ use tracing::{Level, debug, info, warn};
 use super::parse::{Call, WorldToScreenTarget, bad_params, parse, take};
 use super::{Incoming, Shared, failure};
 use crate::api::Waiting;
+use crate::codes;
 use crate::grant::{Capability, Grant};
 
 /// The edit author of a connection whose `hello` names no client.
@@ -142,7 +143,7 @@ impl Keyed {
                     "the game no longer keeps `{method}`'s answer for its key, so it did nothing: \
                      read what it changes before sending it anew"
                 );
-                reply.send(Err(Failure::new("api.forgotten", message)));
+                reply.send(Err(Failure::new(codes::API_FORGOTTEN, message)));
                 None
             }
             None => {
@@ -200,7 +201,10 @@ pub(super) fn accept(
         let stream = match stream {
             Ok(stream) => stream,
             Err(error) => {
-                debug!(code = "api.accept", "Can't accept a connection: {error}");
+                debug!(
+                    code = codes::API_ACCEPT.as_str(),
+                    "Can't accept a connection: {error}"
+                );
                 // A recurring error, such as out of handles, mustn't spin.
                 thread::sleep(Duration::from_millis(100));
                 continue;
@@ -210,7 +214,7 @@ pub(super) fn accept(
         if saying_hello.load(Ordering::Relaxed) >= MOST_SAYING_HELLO {
             if !mem::replace(&mut refusing, true) {
                 warn!(
-                    code = "api.too_many_hellos",
+                    code = codes::API_TOO_MANY_HELLOS.as_str(),
                     most = MOST_SAYING_HELLO,
                     "Refusing connections while {MOST_SAYING_HELLO} are saying hello, as one that \
                      never says it holds a thread until it's dropped"
@@ -227,7 +231,10 @@ pub(super) fn accept(
             .name("gg-api-read".to_owned())
             .spawn(move || connection(stream, &token, &welcome, &to_main, &shared, place));
         if let Err(error) = serving {
-            debug!(code = "api.accept", "Can't serve a connection: {error}");
+            debug!(
+                code = codes::API_ACCEPT.as_str(),
+                "Can't serve a connection: {error}"
+            );
         }
     }
 }
@@ -384,7 +391,7 @@ fn connection(
             let message = "the game is ending, and took nothing of the request";
             incoming
                 .reply
-                .send(Err(Failure::new("api.closed", message)));
+                .send(Err(Failure::new(gg_api::codes::API_CLOSED, message)));
             return;
         }
         shared.passed.fetch_add(1, Ordering::Release);
@@ -490,7 +497,7 @@ pub(super) fn granted(grant: &Grant, method: &str, needs: &[Capability]) -> Resu
     match needs.iter().find(|need| !grant.has(need)) {
         None => Ok(()),
         Some(need) => Err(Failure::new(
-            "api.ungranted",
+            gg_api::codes::API_UNGRANTED,
             format!(
                 "`{method}` needs `{need}`, which the connection isn't granted: its `hello` \
                  granted `{grant}`"
@@ -732,12 +739,20 @@ fn hello(
                 }
                 _ => format!("{first} (gg-api's Hello)"),
             };
-            return refuse(reader, hello.id, Failure::new("api.unauthorized", message));
+            return refuse(
+                reader,
+                hello.id,
+                Failure::new(gg_api::codes::API_UNAUTHORIZED, message),
+            );
         }
     };
     if !gg_api::is_nonce(&nonce) {
         let message = "`hello`'s nonce isn't 64 lowercase hex digits";
-        return refuse(reader, hello.id, Failure::new("api.bad_request", message));
+        return refuse(
+            reader,
+            hello.id,
+            Failure::new(codes::API_BAD_REQUEST, message),
+        );
     }
     let grant = match grant.map(Grant::parse) {
         None => Grant::all(),
@@ -748,7 +763,11 @@ fn hello(
         Ok(challenge) => challenge,
         Err(error) => {
             let message = format!("the game can't draw its nonce: {error}");
-            return refuse(reader, hello.id, Failure::new("api.no_random", message));
+            return refuse(
+                reader,
+                hello.id,
+                Failure::new(codes::API_NO_RANDOM, message),
+            );
         }
     };
     let answer = serde_json::to_string(&challenge).expect("a challenge serializes");
@@ -765,7 +784,11 @@ fn hello(
     if !proved {
         let message = "a connection's second request is `prove`, with the proof that the client \
                        holds the session file's token";
-        return refuse(reader, prove.id, Failure::new("api.unauthorized", message));
+        return refuse(
+            reader,
+            prove.id,
+            Failure::new(gg_api::codes::API_UNAUTHORIZED, message),
+        );
     }
     // The writer thread's answers may take long to write to a slow client.
     let _ = reader.get_ref().set_write_timeout(None);
@@ -802,7 +825,7 @@ pub(super) fn read_hello(reader: &mut BufReader<TcpStream>, deadline: Instant) -
         };
         if line.len() + taken - usize::from(whole) > gg_api::MAX_HELLO {
             debug!(
-                code = "api.bad_request",
+                code = codes::API_BAD_REQUEST.as_str(),
                 "A tool's hello is longer than {} bytes, so its connection closes",
                 gg_api::MAX_HELLO
             );
@@ -827,7 +850,7 @@ fn request(line: &[u8]) -> Option<Request> {
     serde_json::from_slice(line)
         .inspect_err(|error| {
             debug!(
-                code = "api.bad_request",
+                code = codes::API_BAD_REQUEST.as_str(),
                 "A tool sent what isn't a request, so its connection closes: {error}"
             );
         })

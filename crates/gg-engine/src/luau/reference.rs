@@ -176,17 +176,22 @@ fn docs_luau_names_each_diagnostic_code_a_script_or_a_mod_s_load_can_see() {
             .split("\n#[cfg(test)]\nmod tests")
             .next()
             .unwrap_or(source);
-        for (at, _) in source.match_indices('"') {
-            let rest = &source[at + 1..];
-            let Some(dot) = rest.find('.') else { continue };
-            let (prefix, rest) = (&rest[..dot], &rest[dot + 1..]);
-            if !["script", "mod", "grant"].contains(&prefix) {
+        // Each code of those areas whose constant the source names, as `codes::MOD_BAD`.
+        for &(code, _) in crate::codes::ALL {
+            let text = code.as_str();
+            let Some((area, _)) = text.split_once('.') else {
+                continue;
+            };
+            if !["script", "mod", "grant"].contains(&area) {
                 continue;
             }
-            let end = rest.find(|c: char| !(c.is_ascii_lowercase() || c == '_'));
-            let end = end.unwrap_or(rest.len());
-            if rest[end..].starts_with('"') && end > 0 {
-                codes.insert(format!("{prefix}.{}", &rest[..end]));
+            let constant = format!("codes::{}", text.to_uppercase().replace('.', "_"));
+            let named = source.match_indices(&constant).any(|(at, _)| {
+                let after = source[at + constant.len()..].chars().next();
+                !after.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+            });
+            if named {
+                codes.insert(text.to_owned());
             }
         }
     }

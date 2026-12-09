@@ -6,10 +6,13 @@ use std::mem;
 use std::sync::Arc;
 
 use gg_core::{Error, Result};
+use gg_diag::About;
+use gg_diag::Code;
 
 use super::Playback;
 use super::player::{AnimationPlayer, Play, SpareNames, named};
 use super::skeleton::Clip;
+use crate::codes;
 use crate::{Component, Entity, EntityId, ModelRoot, Reflect, Tick, World, reflect};
 
 /// A state machine driving a model root's [`AnimationPlayer`], before the animation player steps in
@@ -227,7 +230,7 @@ impl AnimationStates {
             // A parameter a script names shows by its first bytes.
             let name = reflect::shown(name);
             return Err(Error::new(
-                "animation.no_param",
+                codes::ANIMATION_NO_PARAM,
                 format!("the state machine has no parameter {name:?}: its parameters are {names}"),
             ));
         };
@@ -245,7 +248,7 @@ impl AnimationStates {
                     ParamValue::Bool(_) | ParamValue::Trigger(_) => "a bool",
                 };
                 return Err(Error::new(
-                    "animation.wrong_param",
+                    codes::ANIMATION_WRONG_PARAM,
                     format!(
                         "the state machine's parameter {name:?} is a {}, set to {takes}, not a {}",
                         held.kind(),
@@ -300,7 +303,7 @@ impl AnimationStates {
                 if !self.state.is_empty() {
                     let first = &self.states[0].name;
                     warnings.once(
-                        "animation.no_state",
+                        codes::ANIMATION_NO_STATE,
                         &self.state,
                         format_args!(
                             "is in state {:?}, which it hasn't: it enters its first, {first:?}",
@@ -334,7 +337,7 @@ impl AnimationStates {
                 Some(from) if from != name => {
                     if self.position(from).is_none() {
                         warnings.once(
-                            "animation.no_state",
+                            codes::ANIMATION_NO_STATE,
                             from,
                             format_args!("has a transition from state {from:?}, which it hasn't"),
                         );
@@ -347,7 +350,7 @@ impl AnimationStates {
             let to = &transition.to;
             let Some(to) = self.position(to) else {
                 warnings.once(
-                    "animation.no_state",
+                    codes::ANIMATION_NO_STATE,
                     to,
                     format_args!(
                         "has a transition to state {to:?}, which it hasn't: it never fires"
@@ -386,7 +389,7 @@ impl AnimationStates {
         let name = &condition.param;
         let Some(value) = self.param(name) else {
             warnings.once(
-                "animation.no_param",
+                codes::ANIMATION_NO_PARAM,
                 name,
                 format_args!("tests parameter {name:?}, which it hasn't: the test doesn't hold"),
             );
@@ -399,7 +402,7 @@ impl AnimationStates {
             (ParamTest::False, ParamValue::Bool(set) | ParamValue::Trigger(set)) => !set,
             (test, value) => {
                 warnings.once(
-                    "animation.wrong_param",
+                    codes::ANIMATION_WRONG_PARAM,
                     name,
                     format_args!(
                         "tests parameter {name:?}, a {}, {}: the test doesn't hold",
@@ -421,7 +424,7 @@ impl AnimationStates {
         };
         match (warnings, held) {
             (Some(warnings), Some(value)) => warnings.once(
-                "animation.wrong_param",
+                codes::ANIMATION_WRONG_PARAM,
                 param,
                 format_args!(
                     "blends along parameter {param:?}, a {}, where a blend takes a float: it \
@@ -430,7 +433,7 @@ impl AnimationStates {
                 ),
             ),
             (Some(warnings), None) => warnings.once(
-                "animation.no_param",
+                codes::ANIMATION_NO_PARAM,
                 param,
                 format_args!(
                     "blends along parameter {param:?}, which it hasn't: it blends as at 0"
@@ -537,7 +540,7 @@ impl AnimationStates {
             let (name, weight, clip) = clip_of(i);
             let Some(clip) = clip else {
                 warnings.once(
-                    "animation.no_clip",
+                    codes::ANIMATION_NO_CLIP,
                     name,
                     format_args!(
                         "plays clip {name:?} in state {:?}, which its model hasn't: it's left out",
@@ -688,8 +691,8 @@ struct Warned(Vec<(EntityId, &'static str, String)>);
 
 impl Warnings<'_> {
     /// Warns with `code` that the machine `what`, about `name`, unless it has before.
-    fn once(&mut self, code: &'static str, name: &str, what: fmt::Arguments<'_>) {
-        let id = self.id;
+    fn once(&mut self, code: Code, name: &str, what: fmt::Arguments<'_>) {
+        let (id, code) = (self.id, code.as_str());
         if self.world.resource::<Warned>().is_none() {
             self.world.insert_resource(Warned::default());
         }
@@ -760,15 +763,19 @@ pub(super) fn set_param(
 ) -> Result<()> {
     let Some(id) = world.id(entity) else {
         return Err(Error::new(
-            "ecs.no_entity",
+            codes::ECS_NO_ENTITY,
             "the entity isn't in the world: it was despawned, or is another world's",
         ));
     };
     let Some(machine) = world.get_mut::<AnimationStates>(entity) else {
+        let about = About::default()
+            .entity(id.get())
+            .component("AnimationStates");
         return Err(Error::new(
-            "reflect.missing_component",
+            codes::REFLECT_MISSING_COMPONENT,
             format!("entity {id} has no `AnimationStates`, whose parameters it would set"),
-        ));
+        )
+        .with_about(about));
     };
     machine.set_param(name, value).map_err(|error| {
         let message = format!("entity {id}: {error}");

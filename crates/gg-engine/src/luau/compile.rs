@@ -6,12 +6,14 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use gg_core::{Error, Result};
+use gg_diag::About;
 use mlua::chunk::Compiler;
 
 #[cfg(doc)]
 use super::Scripts;
 use super::host::bad;
 use super::{bytecode, hooks};
+use crate::codes;
 
 /// The `math` functions whose precision is the platform's. libm's functions replace them.
 ///
@@ -101,16 +103,17 @@ pub(super) fn compiled(path: &str, text: &str) -> Result<Compiled> {
         .map_err(|error| bad(path, &error))?;
     let bytecode::Scan { assigned, held } = bytecode::scan(&bytecode).map_err(|why| {
         let what = format!("{path}: the engine can't read Luau's bytecode: {why}");
-        Error::new("script.vm", what)
+        Error::new(codes::SCRIPT_VM, what)
     })?;
     if let Some(bytecode::Assigned { line, local }) = assigned {
         return Err(Error::new(
-            "script.state",
+            codes::SCRIPT_STATE,
             format!(
                 "{path}:{line}: a function assigns `{local}`, a local of the script's chunk, whose \
                  value no snapshot, reload or peer joining keeps: keep it in a component's fields"
             ),
-        ));
+        )
+        .with_about(About::default().path(path).line(line)));
     }
     Ok(Compiled { bytecode, held })
 }
@@ -170,7 +173,7 @@ pub(super) fn check(text: &str) -> Result<Vec<String>> {
                     && (hot.starts_with(b"optimize") || hot.starts_with(b"native"))
                 {
                     return Err(Error::new(
-                        "script.header",
+                        codes::SCRIPT_HEADER,
                         format!(
                             "{line}: `--!optimize` and `--!native` set how a script compiles, \
                              which the engine sets so that scripts run alike on every platform"

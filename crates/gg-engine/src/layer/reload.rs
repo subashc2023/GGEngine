@@ -14,6 +14,7 @@ use super::Context;
 use crate::World;
 use crate::assets;
 use crate::audio::{Music, Sound};
+use crate::codes;
 use crate::font::{self, Font};
 use crate::hot_reload::{Asset as HotAsset, HotReload, Reloaded, Source};
 use crate::image::Image;
@@ -201,7 +202,7 @@ impl Context {
             && self.project.loaded.sheets.contains(&texture)
         {
             warn!(
-                code = "asset.sheet_resized",
+                code = codes::ASSET_SHEET_RESIZED.as_str(),
                 texture = &*named,
                 "Texture `{named}` is {size:?} pixels across and down now, where it was {was:?}, \
                  but it's cut into a sprite sheet's cells, which a layer finds by its size as it \
@@ -308,7 +309,7 @@ impl Context {
         });
         if !whole && !kept.is_empty() {
             warn!(
-                code = "asset.model_changed",
+                code = codes::ASSET_MODEL_CHANGED.as_str(),
                 model = &*named,
                 "Model `{named}` reloaded its meshes and images, but its {} changed too, which the \
                  entities spawned from it keep as they were until the run starts again, as the run \
@@ -353,7 +354,7 @@ impl Context {
         let named = assets::name_of(self.project.root.as_deref(), path);
         if recorded || self.session.player.is_some() || self.session.follows {
             warn!(
-                code = "asset.prefab_changed",
+                code = codes::ASSET_PREFAB_CHANGED.as_str(),
                 prefab = &*named,
                 "Prefab `{named}` changed, which its instances keep as they were until the run \
                  starts again, as the run is recorded or in a lockstep session"

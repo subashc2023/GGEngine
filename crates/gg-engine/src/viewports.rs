@@ -27,6 +27,7 @@ use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 use winit::window::{Window, WindowAttributes, WindowId};
 
 use crate::chrome::Chrome;
+use crate::codes;
 use crate::render_thread::TextureChanges;
 use crate::window::Clipboard;
 
@@ -209,7 +210,7 @@ impl Viewports {
             if output.class == ViewportClass::Deferred && shared.warned.insert(id) {
                 let title = title(&output.builder);
                 warn!(
-                    code = "engine.viewport_deferred",
+                    code = codes::ENGINE_VIEWPORT_DEFERRED.as_str(),
                     window = title,
                     "egui's deferred viewport {title:?} doesn't open; show it with \
                      `show_viewport_immediate`"
@@ -409,7 +410,7 @@ impl Child {
             .create_window(owned_by(attributes, main))
             .map_err(|error| {
                 Error::new(
-                    "engine.viewport",
+                    codes::ENGINE_VIEWPORT,
                     format!(
                         "can't open window {:?} for a group of panels",
                         title(builder)

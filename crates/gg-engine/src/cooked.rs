@@ -65,6 +65,7 @@ use gg_renderer::{
 };
 
 use crate::animation::{Channel, Clip, Interpolation, Path as Moved, Skin};
+use crate::codes;
 use crate::gltf::{self, Imported, Material, Part, Primitive, Sampling};
 use crate::image::read_ktx2;
 use crate::model;
@@ -336,14 +337,14 @@ fn words(bytes: &mut Vec<u8>, words: &[u32]) {
 ///
 /// # Errors
 ///
-/// - `engine.bad_model`: the package doesn't hold the file as a cooked model.
+/// - `asset.bad_model`: the package doesn't hold the file as a cooked model.
 /// - Like [`decode`].
 pub(crate) fn read(name: &str, path: &Path, files: &Files) -> Result<Imported> {
     let zone = gg_core::zone!();
     zone.text(path.display());
     let bytes = (files.read_as(path, Kind::Model, u64::MAX)).map_err(|error| {
         let message = format!("model {name:?} at {} can't be read", path.display());
-        Error::new("engine.bad_model", message).with_source(error)
+        Error::new(codes::ASSET_BAD_MODEL, message).with_source(error)
     })?;
     decode(name, path, &bytes)
 }
@@ -361,12 +362,12 @@ pub(crate) fn read(name: &str, path: &Path, files: &Files) -> Result<Imported> {
 ///
 /// # Errors
 ///
-/// - `engine.bad_model`: something above doesn't hold, saying where.
+/// - `asset.bad_model`: something above doesn't hold, saying where.
 pub(crate) fn decode(name: &str, path: &Path, bytes: &[u8]) -> Result<Imported> {
     let bad = |problem: String| {
         let path = path.display();
         let message = format!("model {name:?} at {path} doesn't read as a cooked model: {problem}");
-        Error::new("engine.bad_model", message)
+        Error::new(codes::ASSET_BAD_MODEL, message)
     };
     let mut reader = Reader { bytes };
     let imported = reader.imported().map_err(bad)?;

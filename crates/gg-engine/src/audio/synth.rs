@@ -87,7 +87,7 @@
 //! Its takes are rendered one after another into one sound. Plays go round them in order, so a
 //! sound played twice in a row varies. Spectrograms show take 0.
 //!
-//! It fails with `engine.bad_sound` if it doesn't read, a number is out of its range, a recording
+//! It fails with `asset.bad_sound` if it doesn't read, a number is out of its range, a recording
 //! doesn't decode, or its takes come to more frames than a sound holds.
 
 use std::collections::HashMap;
@@ -107,6 +107,7 @@ use serde::{Deserialize, Deserializer};
 
 use super::decode::{Decoded, decode_bytes};
 use crate::Rng;
+use crate::codes;
 use crate::package::Files;
 
 /// The rate sound files render at, in frames a second.
@@ -143,7 +144,7 @@ pub(super) fn render(
     zone.text(path.display());
     let bad = |problem: &dyn fmt::Display| {
         let message = format!("sound {name:?} at {} {problem}", path.display());
-        Error::new("engine.bad_sound", message)
+        Error::new(codes::ASSET_BAD_SOUND, message)
     };
     let text = std::str::from_utf8(bytes).map_err(|_| bad(&"isn't UTF-8 text"))?;
     let options = ron::Options::default().with_default_extension(Extensions::IMPLICIT_SOME);
@@ -214,7 +215,7 @@ fn recording(name: &str, sound: &Path, path: &Path, files: &Files) -> Result<Arc
             sound.display(),
             path.display()
         );
-        Error::new("engine.bad_sound", message)
+        Error::new(codes::ASSET_BAD_SOUND, message)
     };
     if crate::assets::has_extension(path, &["sound"]) {
         return Err(bad(

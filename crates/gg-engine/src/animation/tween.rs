@@ -5,9 +5,11 @@ use std::mem;
 
 use gg_core::math::{DVec3, Quat, Vec2, Vec3, Vec4, libm};
 use gg_core::{Error, Result};
+use gg_diag::About;
 use tracing::warn;
 
 use super::Playback;
+use crate::codes;
 use crate::ecs::ComponentId;
 use crate::reflect::{self, Value};
 use crate::{Component, Entity, Reflect, Tick, World};
@@ -336,9 +338,10 @@ impl Target {
     fn find(world: &World, component: &str, field: &str) -> Result<Self> {
         let Some(id) = world.component_named(component) else {
             return Err(Error::new(
-                "reflect.unknown_type",
+                codes::REFLECT_UNKNOWN_TYPE,
                 format!("there's no component type `{component}`"),
-            ));
+            )
+            .with_about(About::default().component(component)));
         };
         let (name, part) = match field.split_once('.') {
             Some((name, part)) => (name, Some(part)),
@@ -348,9 +351,10 @@ impl Target {
         let Some(index) = fields.iter().position(|of| of.name == name) else {
             let names = reflect::list(fields.iter().map(|of| &of.name));
             return Err(Error::new(
-                "reflect.no_field",
+                codes::REFLECT_NO_FIELD,
                 format!("`{component}` has no field `{name}`; its fields are {names}"),
-            ));
+            )
+            .with_about(About::default().component(component).field(name)));
         };
         let part = match part {
             None => None,
@@ -366,12 +370,13 @@ impl Target {
                     .position(|&of| of == part);
                 Some(at.ok_or_else(|| {
                     Error::new(
-                        "reflect.no_field",
+                        codes::REFLECT_NO_FIELD,
                         format!(
                             "`{component}.{name}` has no component `{part}`: a tween eases one of \
                              a vector's, `x` to `w`, as many as it has"
                         ),
                     )
+                    .with_about(About::default().component(component).field(field))
                 })?)
             }
         };
@@ -485,7 +490,7 @@ fn unlike(held: &Value, part: Option<usize>, from: &TweenValue, to: &TweenValue)
         None => reflect::kind(held),
     };
     Error::new(
-        "reflect.wrong_kind",
+        codes::REFLECT_WRONG_KIND,
         format!(
             "the tween goes from a {} to a {}, where the field holds {holds}: a tween's ends are \
              a Number for a number, a Vec2, a Vec3 or a Vec4 for a vector of its size, and a Quat \
@@ -500,7 +505,7 @@ fn unlike(held: &Value, part: Option<usize>, from: &TweenValue, to: &TweenValue)
 pub(super) fn tween(world: &mut World, entity: Entity, tween: Tween) -> Result<()> {
     if tween.duration.is_nan() || tween.duration < 0.0 {
         return Err(Error::new(
-            "reflect.out_of_range",
+            codes::REFLECT_OUT_OF_RANGE,
             format!(
                 "a tween's duration is 0 or more seconds, not {}",
                 tween.duration
@@ -565,7 +570,7 @@ pub(super) fn step(world: &mut World) {
                 let id = world.id(entity).expect("listed alive");
                 let (component, field) = (&tween.component, &tween.field);
                 warn!(
-                    code = "tween.failed",
+                    code = codes::TWEEN_FAILED.as_str(),
                     entity = %id,
                     component,
                     field,

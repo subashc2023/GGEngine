@@ -21,6 +21,7 @@ use crate::camera::Camera;
 use crate::canvas::{self, Canvas};
 #[cfg(feature = "dev")]
 use crate::cells::{CellState, WorldCellsInternal};
+use crate::codes;
 #[cfg(feature = "dev")]
 use crate::debug_overlays::{self, Overlay};
 use crate::draw;
@@ -129,7 +130,7 @@ impl Context {
     /// Frames where no layer sets a viewpoint use the primary entity with a [`Camera`] and a
     /// [`Transform`], else [`Viewpoint::default`]. A projection that can't project (see
     /// [`Projection`]) is drawn as the last projection that could, or the default's, and warns
-    /// once (`engine.bad_projection`).
+    /// once (`camera.bad_projection`).
     pub fn set_viewpoint(&mut self, viewpoint: Viewpoint) {
         self.view.viewpoint = Some(viewpoint);
     }
@@ -1076,7 +1077,7 @@ impl Context {
             && !mem::replace(&mut self.view.fog_warned, true)
         {
             warn!(
-                code = "engine.bad_fog",
+                code = codes::FOG_NOT_FINITE.as_str(),
                 field,
                 "the world's fog has a {field} that isn't finite, {fog:?}: the view draws without \
                  fog"

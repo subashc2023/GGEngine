@@ -296,7 +296,7 @@ impl Game {
             (SceneAction::New, _) => Action::New,
             (SceneAction::Open, Some(path)) => Action::Open(path),
             (SceneAction::Save, path) => {
-                if failure.code == "scene.untitled" && path.is_none() {
+                if failure.code == gg_engine::codes::SCENE_UNTITLED && path.is_none() {
                     // A close clears what was to follow, so a Save followed by a close is the
                     // close prompt's Save.
                     if self.closing == Closing::No || self.then == Some(Action::Close) {

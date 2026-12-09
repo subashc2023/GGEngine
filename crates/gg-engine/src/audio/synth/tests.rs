@@ -28,7 +28,7 @@ fn refused(text: &str) -> String {
     match rendered_at(Path::new("test.sound"), text) {
         Ok(_) => panic!("{text} rendered"),
         Err(error) => {
-            assert_eq!(error.code(), "engine.bad_sound");
+            assert_eq!(error.code(), "asset.bad_sound");
             error.to_string()
         }
     }

@@ -19,6 +19,7 @@ use gg_renderer::{
     Uploads, ViewMode, Viewpoint, Viewport, Vulkan,
 };
 
+use crate::codes;
 use crate::gltf::Imported;
 use crate::loader::Loader;
 use crate::model::{self, Stores};
@@ -217,7 +218,7 @@ pub fn bake(models: &[&Path], bake: &Bake) -> Result<Baked> {
         let (imported, _) = gltf::read_listing(&name, path, &Files::default())?;
         if imported.parts.iter().any(|part| part.skin.is_some()) {
             let message = format!("{name} has a skin, which baking doesn't pose yet");
-            return Err(Error::new("bake.skinned", message));
+            return Err(Error::new(codes::BAKE_SKINNED, message));
         }
         read.push(Read {
             name,
@@ -261,7 +262,7 @@ fn check(models: usize, bake: &Bake) -> Result<()> {
         None
     };
     match problem {
-        Some(message) => Err(Error::new("bake.options", message)),
+        Some(message) => Err(Error::new(codes::BAKE_OPTIONS, message)),
         None => Ok(()),
     }
 }
@@ -559,7 +560,7 @@ impl Baker {
             }
             if placed.drawn.is_empty() || model.reach.is_nan() || model.reach <= 0.0 {
                 return Err(Error::new(
-                    "bake.empty",
+                    codes::BAKE_EMPTY,
                     format!("{} draws nothing", read.name),
                 ));
             }
@@ -703,7 +704,7 @@ impl Baker {
             loader.take(&mut drawing.textures);
             if frame == 1000 {
                 return Err(Error::new(
-                    "bake.streaming",
+                    codes::BAKE_STREAMING,
                     format!("{name} was still streaming after 1,000 frames"),
                 ));
             }
@@ -829,7 +830,7 @@ impl Layout {
                 "cells would be {}×{} pixels, past 1,024: take fewer pixels per metre",
                 cell[0], cell[1]
             );
-            return Err(Error::new("bake.too_big", message));
+            return Err(Error::new(codes::BAKE_TOO_BIG, message));
         }
         let models = models as u64;
         let columns = match u64::from(bake.columns) {
@@ -847,7 +848,7 @@ impl Layout {
                  pixels per metre",
                 size[0], size[1]
             );
-            return Err(Error::new("bake.too_big", message));
+            return Err(Error::new(codes::BAKE_TOO_BIG, message));
         }
         Ok(Self {
             cell,
@@ -1049,7 +1050,10 @@ impl Drawing {
         // would leave the last frame's image to read back.
         if !renderer.render(data)? {
             let message = "GPU memory has no room for a frame of the bake";
-            return Err(Error::new("gpu.out_of_memory", message));
+            return Err(Error::new(
+                gg_renderer::gpu_codes::GPU_OUT_OF_MEMORY,
+                message,
+            ));
         }
         Ok(())
     }

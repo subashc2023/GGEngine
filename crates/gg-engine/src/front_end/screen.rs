@@ -42,6 +42,7 @@ use super::{FrontEnd, Level, ask, boot, credits, first, levels, menu, pause, set
 use crate::asks::Goes;
 use crate::audio::own;
 use crate::canvas::CANVAS_HEIGHT;
+use crate::codes;
 use crate::game_ui::{GameUi, UiData, UiEvent, UiListWriter};
 use crate::layer::toggles_mode;
 use crate::{Align, Bus, Context, Event, Key, Music, PadButton, Panel, Sound, SoundOptions};
@@ -991,7 +992,7 @@ impl Shell {
             settings.picked_preset = Some(picked.to_owned());
         }
         info!(
-            code = "front_end.tuned",
+            code = codes::FRONT_END_TUNED.as_str(),
             ?timed,
             lower,
             "Timed the graphics of a first run"

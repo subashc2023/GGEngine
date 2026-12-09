@@ -365,6 +365,7 @@ mod watch {
 
     use super::{LOOK, SceneFile};
     use crate::cells::WorldCellsInternal;
+    use crate::codes;
     use crate::ecs::SceneEdit;
     use crate::edits::{Done, Edit};
     use crate::layer::Stack;
@@ -474,7 +475,7 @@ mod watch {
             None if let Some(file) = &mut cell => apply(cx, edit, file, text, true),
             None if cached => Ok(()),
             None => Err(Error::new(
-                "scene.not_watched",
+                codes::SCENE_NOT_WATCHED,
                 format!("no scene file the layers loaded is {author}"),
             )),
         };
@@ -518,8 +519,8 @@ mod watch {
             apply_save(cx, edit, author, text).err()
         });
         match refused.flatten() {
-            Some(error) if took && error.code() != "scene.not_watched" => warn!(
-                code = "play.not_kept",
+            Some(error) if took && error.code() != codes::SCENE_NOT_WATCHED => warn!(
+                code = codes::PLAY_NOT_KEPT.as_str(),
                 author,
                 refused = error.code(),
                 "the world as edited refuses the save of {author} the playing copy took, so a stop \
@@ -557,7 +558,7 @@ mod watch {
             Ok(()) => Some(file.text.clone()),
             Err(error) => {
                 warn!(
-                    code = "scene.old_text",
+                    code = codes::SCENE_OLD_TEXT.as_str(),
                     path = %path,
                     "{path}: the file as last applied no longer loads, so its save applies as it \
                      is, each field of its entities that the world holds otherwise set, and \
@@ -647,7 +648,7 @@ mod watch {
         match &applied {
             Ok(()) => {
                 info!(
-                    code = "scene.applied",
+                    code = codes::SCENE_APPLIED.as_str(),
                     path = %path,
                     operations,
                     left_out = left_out.len(),
@@ -717,6 +718,7 @@ mod open_scene {
 
     use super::{Open, SceneFile, same_file};
     use crate::cells::{Cell, CellState, MadeCells, WorldCellsInternal};
+    use crate::codes;
     use crate::ecs::Operation;
     use crate::ecs::{SceneEdit, text_digest};
     use crate::layer::Stack;
@@ -746,7 +748,7 @@ mod open_scene {
         let found = if existing {
             fs::canonicalize(&given).map_err(|error| {
                 let message = format!("can't read the scene from {}", given.display());
-                Error::new("scene.file", message).with_source(error)
+                Error::new(codes::SCENE_FILE, message).with_source(error)
             })
         } else {
             let (dir, name) = (given.parent(), given.file_name());
@@ -759,7 +761,7 @@ mod open_scene {
                          none",
                         given.display()
                     );
-                    let error = Error::new("scene.file", message);
+                    let error = Error::new(codes::SCENE_FILE, message);
                     Err(match dir {
                         Err(source) => error.with_source(source),
                         Ok(_) => error,
@@ -796,14 +798,14 @@ mod open_scene {
             path.display(),
             crate::reflect::list(named)
         );
-        Error::new("scene.bad_path", message)
+        Error::new(codes::SCENE_BAD_PATH, message)
     }
 
     /// The error for a game that isn't a project's. Such a game has no open scene.
     pub(crate) fn no_project() -> Error {
         let message = "the game isn't a project's, which has scenes to open and save: \
                        `App::project` makes it one";
-        Error::new("engine.no_project", message)
+        Error::new(codes::ENGINE_NO_PROJECT, message)
     }
 
     /// The author of the edited world's open scene file; `None` while untitled.
@@ -992,11 +994,11 @@ mod open_scene {
                  `/` between its parts, none of them empty, `.` or `..`, nor holding `\\`, `:` or \
                  a control character, so its cells' files would be written outside the root"
             );
-            return Err(Error::new("scene.bad_path", message));
+            return Err(Error::new(codes::SCENE_BAD_PATH, message));
         }
         let Some(root) = root else {
             let message = "there's no asset root to save the world's cells' files under";
-            return Err(Error::new("scene.no_root", message));
+            return Err(Error::new(codes::SCENE_NO_ROOT, message));
         };
         // Only the cells a save would write are refused, so a world unchanged stays saved.
         let found = fs::canonicalize(package::under(root, folder)).ok();
@@ -1033,7 +1035,7 @@ mod open_scene {
                          edit the game hasn't applied yet, or refused; saving would lose it",
                             path.display()
                         );
-                        Error::new("scene.changed", message)
+                        Error::new(codes::SCENE_CHANGED, message)
                     }),
                 None if fs::metadata(&path).is_ok() => {
                     let message = format!(
@@ -1042,7 +1044,7 @@ mod open_scene {
                          saving would lose what it holds: save again once it's in",
                         path.display()
                     );
-                    Some(Error::new("scene.cell_out", message))
+                    Some(Error::new(codes::SCENE_CELL_OUT, message))
                 }
                 None if !came && made.is_some_and(|made| made.makes(cell)) => {
                     let message = format!(
@@ -1050,7 +1052,7 @@ mod open_scene {
                          come in, as when it was refused, or a root was just moved into it; \
                          saving would lose what the game makes of it: save again once it's in"
                     );
-                    Some(Error::new("scene.cell_out", message))
+                    Some(Error::new(codes::SCENE_CELL_OUT, message))
                 }
                 None => None,
             };
@@ -1107,7 +1109,7 @@ mod open_scene {
         let (path, author, own) = match (to, file) {
             (None, None) => {
                 let message = "the open scene is untitled, as after `scene new`: save it to a path";
-                return Err(Error::new("scene.untitled", message));
+                return Err(Error::new(codes::SCENE_UNTITLED, message));
             }
             (None, Some(file)) => (file.path.clone(), file.author.clone(), true),
             (Some((path, _)), Some(file)) if same_file(&path, &file.path) => {
@@ -1123,7 +1125,7 @@ mod open_scene {
                          watches and sends both peers, not to {}",
                         path.display()
                     );
-                    return Err(Error::new("scene.watched", message));
+                    return Err(Error::new(codes::SCENE_WATCHED, message));
                 }
                 (path, author, false)
             }
@@ -1143,7 +1145,7 @@ mod open_scene {
                  game hasn't applied yet, or refused; saving would lose it",
                 path.display()
             );
-            return Err(Error::new("scene.changed", message));
+            return Err(Error::new(codes::SCENE_CHANGED, message));
         }
         let made = made_for(cx, world);
         let (mut owned, under) = held(world, files, (cached, made), open);
@@ -1163,7 +1165,7 @@ mod open_scene {
         for gone in gone {
             let (entity, component, to) = (gone.entity, &gone.component, gone.to);
             warn!(
-                code = "scene.gone_reference",
+                code = codes::SCENE_GONE_REFERENCE.as_str(),
                 path = %path.display(),
                 %entity,
                 component,
@@ -1175,7 +1177,7 @@ mod open_scene {
         }
         if sent {
             info!(
-                code = "scene.saved",
+                code = codes::SCENE_SAVED.as_str(),
                 path = %path.display(),
                 entities = owned.len(),
                 cells = cells.len(),
@@ -1217,7 +1219,7 @@ mod open_scene {
                 .map(|(cell, file)| (*cell, text_digest(&file.text))),
         );
         info!(
-            code = "scene.saved",
+            code = codes::SCENE_SAVED.as_str(),
             path = %saved.path.display(),
             entities,
             cells = cells.len(),
@@ -1249,7 +1251,7 @@ mod open_scene {
             other.path.display(),
             other.author
         );
-        Error::new("scene.watched", message)
+        Error::new(codes::SCENE_WATCHED, message)
     }
 
     /// Refuses `scene new` and `scene open` while the open scene has unsaved edits, unless
@@ -1264,7 +1266,7 @@ mod open_scene {
         }
         let message = "the open scene has unsaved edits, which this would lose: save it first, or \
                        discard them";
-        Err(Error::new("scene.unsaved", message))
+        Err(Error::new(gg_api::codes::SCENE_UNSAVED, message))
     }
 
     /// Empties the open scene (`scene new`) once a copy that played has stopped.
@@ -1288,7 +1290,7 @@ mod open_scene {
         cx.empty_cells();
         let closed = close(cx);
         info!(
-            code = "scene.new",
+            code = codes::SCENE_NEW.as_str(),
             path = closed.as_ref().map(|path| path.display().to_string()),
             entities,
             "Emptied the open scene, which is untitled now"
@@ -1356,7 +1358,7 @@ mod open_scene {
                  the game's own entity would give way to the file's",
                 path.display()
             );
-            return Err(Error::new("ecs.id_taken", message));
+            return Err(Error::new(codes::ECS_ID_TAKEN, message));
         }
         Ok(Opening {
             path,
@@ -1412,7 +1414,7 @@ mod open_scene {
         cx.scene.scenes.loaded(file);
         cx.scene.scenes.open.author = Some(author);
         info!(
-            code = "scene.opened",
+            code = codes::SCENE_OPENED.as_str(),
             path = %path.display(),
             entities,
             ms = perf::millis(started.elapsed()),

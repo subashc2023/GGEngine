@@ -11,6 +11,7 @@
 
 use gg_core::{Error, Result};
 
+use crate::codes;
 use crate::layer::Commands;
 use crate::recording::text;
 use crate::reflect::Value;
@@ -52,7 +53,7 @@ impl SyncTest {
                     "layer {layer}, {name}, queued `{command}`, which it wouldn't queue again, so \
                      that its tick can't run again, as rollback would run it: {error}"
                 );
-                self.refused = Some(Error::new("sync_test.bad_command", message));
+                self.refused = Some(Error::new(codes::SYNC_TEST_BAD_COMMAND, message));
             }
             self.commands.push((layer, value));
         }
@@ -108,7 +109,7 @@ impl SyncTest {
              again on it, {parted}: so the tick goes by something a copy of the world doesn't \
              hold, as what a layer keeps from one tick to the next"
         );
-        Err(Error::new("sync_test.diverged", message))
+        Err(Error::new(codes::SYNC_TEST_DIVERGED, message))
     }
 
     pub(crate) fn matched(&self) -> u64 {

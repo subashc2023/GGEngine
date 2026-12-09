@@ -14,6 +14,7 @@ use tracing::{debug, warn};
 
 use super::claims::Claims;
 use super::{Numbers, Reading, Source};
+use crate::codes;
 use crate::rumble::Motor;
 use crate::{PadButton, PadKind, Stick, Trigger};
 
@@ -77,7 +78,7 @@ impl Gil {
             Err(_) => "it panicked".to_owned(),
         };
         warn!(
-            code = "engine.gamepads",
+            code = codes::ENGINE_GAMEPADS.as_str(),
             "gilrs couldn't start, so the gamepads it would read are off: {problem}"
         );
         None
@@ -182,7 +183,7 @@ impl Gil {
     /// Disconnects its pads, as it's given up.
     fn lost(&self, numbers: &mut Numbers, read: &mut impl FnMut(Reading)) {
         warn!(
-            code = "engine.gamepads",
+            code = codes::ENGINE_GAMEPADS.as_str(),
             panics = MOST_PANICS,
             "gilrs panicked {MOST_PANICS} times reading gamepads, so those it reads are off"
         );

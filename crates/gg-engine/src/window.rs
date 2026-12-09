@@ -36,6 +36,7 @@ use crate::audio;
 use crate::awake::Awake;
 #[cfg(feature = "dev")]
 use crate::chrome::{self, Chrome};
+use crate::codes;
 use crate::dirs;
 #[cfg(feature = "dev")]
 use crate::dock::{self, Dock, Under};
@@ -81,7 +82,7 @@ pub(crate) fn run(
 ) -> Result<Ran> {
     let event_loop = EventLoop::new().map_err(|error| {
         Error::new(
-            "engine.window",
+            codes::ENGINE_WINDOW,
             "can't connect to the window system; run with --headless to render without a window",
         )
         .with_source(error)
@@ -159,13 +160,17 @@ pub(crate) fn run(
         panic::resume_unwind(panic);
     }
     ran.map_err(|error| {
-        Error::new("engine.window", "the window system's event loop failed").with_source(error)
+        Error::new(
+            codes::ENGINE_WINDOW,
+            "the window system's event loop failed",
+        )
+        .with_source(error)
     })?;
     match (handler.error, handler.ran) {
         (Some(error), _) => Err(error),
         (None, Some(ran)) => Ok(ran),
         (None, None) => Err(Error::new(
-            "engine.window",
+            codes::ENGINE_WINDOW,
             "the event loop ended before the window opened",
         )),
     }
@@ -346,7 +351,7 @@ impl Handler<'_> {
         #[cfg(feature = "dev")]
         let attributes = chrome::attributes(self.dev.chrome, attributes);
         let window = event_loop.create_window(attributes).map_err(|error| {
-            Error::new("engine.window", "can't create the window").with_source(error)
+            Error::new(codes::ENGINE_WINDOW, "can't create the window").with_source(error)
         })?;
         #[cfg(all(target_os = "windows", feature = "dev"))]
         if self.dev.chrome == Chrome::InWindowsFrame {
@@ -868,7 +873,7 @@ impl Handler<'_> {
                 .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined));
             if let Err(error) = held {
                 warn!(
-                    code = "engine.cursor_grab",
+                    code = codes::ENGINE_CURSOR_GRAB.as_str(),
                     "The cursor can't be grabbed: {error}; it's hidden, and the mouse's raw motion \
                      still comes"
                 );
@@ -1067,7 +1072,7 @@ impl Clipboard {
             match arboard::Clipboard::new() {
                 Ok(clipboard) => self.0 = Some(clipboard),
                 Err(error) => warn!(
-                    code = "ui.clipboard",
+                    code = codes::UI_CLIPBOARD.as_str(),
                     "Can't open the OS's clipboard: {error}"
                 ),
             }
@@ -1081,7 +1086,7 @@ impl Clipboard {
             Err(arboard::Error::ContentNotAvailable) => None,
             Err(error) => {
                 warn!(
-                    code = "ui.clipboard",
+                    code = codes::UI_CLIPBOARD.as_str(),
                     "Can't read the OS's clipboard: {error}"
                 );
                 None
@@ -1094,7 +1099,7 @@ impl Clipboard {
             && let Err(error) = clipboard.set_text(text)
         {
             warn!(
-                code = "ui.clipboard",
+                code = codes::UI_CLIPBOARD.as_str(),
                 "Can't write the OS's clipboard: {error}"
             );
         }
@@ -1475,7 +1480,7 @@ impl ApplicationHandler for Handler<'_> {
 fn window_icon(png: &[u8]) -> Result<Icon> {
     let failed = |why: String| {
         let message = format!("can't give the window its icon, which {why}; it opens without one");
-        Error::new("engine.icon", message)
+        Error::new(codes::ENGINE_ICON, message)
     };
     let image = crate::image::decode_png(png).map_err(failed)?;
     let [width, height] = image.size;

@@ -5,6 +5,7 @@ use gg_core::{Error, Result};
 use mlua::Lua;
 
 use super::{entities, fail, shared};
+use crate::codes;
 use crate::ecs::{Saved, mix64};
 use crate::{Rng, World};
 
@@ -39,7 +40,7 @@ impl Saved for Random {
             .filter(|_| text.len() == 16);
         state.map(|state| Self(Rng::new(state))).ok_or_else(|| {
             let message = format!("`{text}` isn't a random stream's state, 16 hex digits");
-            Error::new("snapshot.bad", message)
+            Error::new(codes::SNAPSHOT_BAD, message)
         })
     }
 }
@@ -79,12 +80,12 @@ pub(super) fn random(_: &Lua, (m, n): (Option<f64>, Option<f64>)) -> mlua::Resul
             (Some(least), Some(most)) => (whole(least)?, whole(most)?),
             (None, Some(_)) => {
                 let message = "`math.random`'s first bound is nil, beside a second";
-                return Err(fail("script.bad_argument", message));
+                return Err(fail(codes::SCRIPT_BAD_ARGUMENT, message));
             }
         };
         if least > most {
             let message = format!("`math.random` draws from {least} to {most}, which hold none");
-            return Err(fail("script.bad_argument", message));
+            return Err(fail(codes::SCRIPT_BAD_ARGUMENT, message));
         }
         // Within 2^54 + 1, so it fits.
         let span = (most - least) as u64 + 1;
@@ -104,7 +105,7 @@ fn whole(number: f64) -> mlua::Result<i64> {
     }
     let message =
         format!("`math.random`'s bounds are whole numbers within 2^53 of 0, not {number}");
-    Err(fail("script.bad_argument", message))
+    Err(fail(codes::SCRIPT_BAD_ARGUMENT, message))
 }
 
 #[cfg(test)]

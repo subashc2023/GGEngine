@@ -112,7 +112,7 @@ fn only_textures_models_and_sounds_are_drawn() {
     let bad = scratch.0.join("bad.png");
     fs::write(&bad, "not a PNG").expect("written");
     let error = thumbnails.of(&bad, 64).expect_err("not a PNG");
-    assert_eq!(error.code(), "engine.bad_texture");
+    assert_eq!(error.code(), "asset.bad_texture");
     let missing = thumbnails
         .of(&scratch.0.join("gone.png"), 64)
         .expect_err("no file");

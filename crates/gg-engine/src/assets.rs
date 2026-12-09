@@ -28,12 +28,15 @@ use std::time::{Duration, SystemTime};
 use gg_api::Failure;
 #[cfg(feature = "dev")]
 use gg_api::asset::{self as asset_files, AssetId, Meta, Orphan, Scan, Scanned, Stamp};
+use gg_diag::About;
 use gg_renderer::Texture;
 #[cfg(feature = "dev")]
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "dev")]
 use tracing::{info, warn};
 
+#[cfg(feature = "dev")]
+use crate::codes;
 #[cfg(feature = "dev")]
 use crate::dirs::{self, Kind};
 #[cfg(feature = "dev")]
@@ -83,6 +86,11 @@ pub(crate) fn name_of(root: Option<&Path>, path: &Path) -> Arc<str> {
     } else {
         text.replace(path::MAIN_SEPARATOR, "/").into()
     }
+}
+
+/// What a diagnostic about the file at `path` is about: the file, named as [`name_of`] names it.
+pub(crate) fn about_file(root: Option<&Path>, path: &Path) -> About {
+    About::default().path(&*name_of(root, path))
 }
 
 /// The files on the disk in `folder` and the folders inside it that `keep` takes, in no set order.
@@ -217,7 +225,7 @@ pub(crate) fn scanned<'f>(
     // Each ID file another run was writing as the scan read it, as read again.
     let bad = |scanned: &&Scanned| {
         let failure = scanned.meta.as_ref().and_then(|meta| meta.as_ref().err());
-        failure.is_some_and(|failure| failure.code == "asset.bad_meta")
+        failure.is_some_and(|failure| failure.code == gg_api::codes::ASSET_BAD_META)
     };
     let reread: HashMap<&str, Result<Meta, Failure>> = (found.assets.iter().filter(bad))
         .filter_map(|scanned| {
@@ -269,7 +277,7 @@ pub(crate) fn scanned<'f>(
     for orphan in found.orphans.iter().filter(left) {
         let path: Arc<str> = orphan.path.as_str().into();
         let asset = path.rsplit_once('.').map_or(&*path, |(asset, _)| asset);
-        let code = "asset.orphaned";
+        let code = codes::ASSET_ORPHANED.as_str();
         if once(&mut next.warned, code, &path) {
             match &orphan.meta {
                 Ok(Meta { id, .. }) => warn!(
@@ -296,7 +304,7 @@ pub(crate) fn scanned<'f>(
     next.orphans = orphans;
     for unread in &found.unread {
         let (path, error) = (&*unread.path, &*unread.error);
-        let code = "asset.unlisted";
+        let code = codes::ASSET_UNLISTED.as_str();
         if once(&mut next.warned, code, path) {
             warn!(
                 code,
@@ -334,7 +342,7 @@ fn identify(
     let meta = match meta {
         Some(meta) => meta,
         None if !writes => {
-            let code = "asset.no_id";
+            let code = codes::ASSET_NO_ID.as_str();
             let message = format!(
                 "{path} has no ID file, and this run writes none, serving no tool API or joining \
                  a lockstep session: `gg run` writes one, to commit beside {path}. Until then, \
@@ -350,7 +358,7 @@ fn identify(
             if let Some(id) = had
                 && let Some(holder) = held.get(&id)
             {
-                let code = "asset.duplicate_id";
+                let code = codes::ASSET_DUPLICATE_ID.as_str();
                 let message = format!(
                     "{path} has no ID file, and its ID this run, {id}, is in {holder} now: none is \
                      written for {path}, and the next run that writes ID files gives it a fresh one"
@@ -372,7 +380,7 @@ fn identify(
             written = match crate::dirs::create(&file, Meta::new(id).text().as_bytes()) {
                 Ok(()) => {
                     info!(
-                        code = "asset.id_written",
+                        code = codes::ASSET_ID_WRITTEN.as_str(),
                         path,
                         id = %id,
                         "Gave {path} the ID {id}, in its ID file {path}.meta, to commit with it"
@@ -384,7 +392,7 @@ fn identify(
                     rewritten(&file, pause).unwrap_or_else(|| Meta::read(&file))
                 }
                 Err(error) => {
-                    let code = "asset.unwritten";
+                    let code = codes::ASSET_UNWRITTEN.as_str();
                     let kept = match had {
                         Some(id) => {
                             format!("{path} keeps the ID {id} this run, which no file holds")
@@ -405,7 +413,7 @@ fn identify(
         Ok(meta) => match had {
             Some(had) if had == meta.id => (Some(had), None),
             Some(had) => {
-                let code = "asset.id_changed";
+                let code = codes::ASSET_ID_CHANGED.as_str();
                 let held = meta.id;
                 let message = format!(
                     "{path}.meta now holds {held}, but {path} keeps the ID {had} until the next \
@@ -436,7 +444,7 @@ fn identify(
                     next.assets.remove(&holder);
                     if !paired {
                         info!(
-                            code = "asset.renamed",
+                            code = codes::ASSET_RENAMED.as_str(),
                             path,
                             from = &*holder,
                             id = %id,
@@ -445,7 +453,7 @@ fn identify(
                     }
                     return (Some(id), None);
                 }
-                let code = "asset.duplicate_id";
+                let code = codes::ASSET_DUPLICATE_ID.as_str();
                 let message = if takes {
                     format!(
                         "{path}.meta holds {id}, {holder}'s ID this run: from the next run, {path} \
@@ -466,8 +474,8 @@ fn identify(
             }
         },
         Err(failure) => {
-            if failure.code == "asset.meta_case" {
-                let code = "asset.meta_case";
+            if failure.code == gg_api::codes::ASSET_META_CASE {
+                let code = gg_api::codes::ASSET_META_CASE.as_str();
                 let name = path.rsplit('/').next().unwrap_or(path);
                 let kept = match had {
                     Some(id) => format!("{path} keeps the ID {id} until the next run"),
@@ -483,7 +491,7 @@ fn identify(
                 }
                 (had, Some(Problem::new(code, message)))
             } else {
-                let code = "asset.bad_meta";
+                let code = gg_api::codes::ASSET_BAD_META.as_str();
                 let file = format!("{path}.{}", Meta::EXTENSION);
                 let kept = match had {
                     Some(id) => format!("its asset keeps the ID {id} until the next run"),
@@ -511,7 +519,7 @@ fn identify(
 /// [`Problem`], because the ID reads.
 #[cfg(feature = "dev")]
 fn unknown_settings(next: &mut Catalog, path: &str, meta: &Meta) {
-    let code = "asset.meta_unknown";
+    let code = codes::ASSET_META_UNKNOWN.as_str();
     let file = format!("{path}.{}", Meta::EXTENSION);
     if once(&mut next.warned, code, &file) {
         let (names, id) = (meta.unknown_names(), meta.id);
@@ -653,7 +661,7 @@ fn renamed<'f>(
         let (path, from, id) = (asset.path.as_str(), orphan.path.as_str(), meta.id);
         let was = from.rsplit_once('.').map_or(from, |(asset, _)| asset);
         info!(
-            code = "asset.renamed",
+            code = codes::ASSET_RENAMED.as_str(),
             path,
             from = was,
             id = %id,
@@ -679,12 +687,12 @@ fn respelled(found: &Scan) -> HashMap<&str, Result<Meta, Failure>> {
         };
         let name = misnamed.rsplit('/').next().unwrap_or(misnamed);
         let (from, to) = (scanned.file.with_file_name(name), Meta::path(&scanned.file));
-        if failure.code != "asset.meta_case" || dirs::respell(&from, &to).is_err() {
+        if failure.code != gg_api::codes::ASSET_META_CASE || dirs::respell(&from, &to).is_err() {
             continue;
         }
         let path = scanned.path.as_str();
         info!(
-            code = "asset.meta_renamed",
+            code = codes::ASSET_META_RENAMED.as_str(),
             path,
             from = &**misnamed,
             "Renamed {misnamed} {path}.meta, as {path} is spelled: their names differed in case or \
@@ -828,7 +836,7 @@ impl Prints {
             && !mem::replace(&mut self.unsaved, true)
         {
             warn!(
-                code = "asset.no_cache",
+                code = codes::ASSET_NO_CACHE.as_str(),
                 path = %cache.display(),
                 error = %error,
                 "Can't keep the assets' prints in {}: {error}; an asset renamed while no run \

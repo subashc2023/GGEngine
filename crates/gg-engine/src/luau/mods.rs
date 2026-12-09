@@ -14,6 +14,7 @@ use tracing::{info, warn};
 use super::compile::Compiles;
 use super::data::{self, Short, Staged};
 use super::{BUDGET, DEADLINE, Held, Host, SharedData};
+use crate::codes;
 use crate::grant::Grant;
 use crate::hang::{self, Region};
 use crate::mods_in_play::Record;
@@ -358,7 +359,7 @@ impl Set {
                 Err(_) => "a mod whose manifest doesn't read".to_owned(),
             };
             warn!(
-                code = "mod.bad",
+                code = codes::MOD_BAD.as_str(),
                 "{past} mods are past the most a load takes, {MOST_MODS}, from {first} on; the \
                  game runs without them"
             );
@@ -385,7 +386,7 @@ impl Set {
             for (manifest, _) in order.iter().filter(|(_, text)| !again.contains(text)) {
                 let name = &manifest.name;
                 let why = format!("{why} before it settled mod `{}`", shown(name));
-                refuse(name, &Error::new("mod.budget", why));
+                refuse(name, &Error::new(codes::MOD_BUDGET, why));
             }
             if !again.is_empty() {
                 return self.load(world, again, Vec::new());
@@ -502,7 +503,7 @@ impl Set {
         text: &ModText,
     ) -> Result<()> {
         let name = shown(&manifest.name);
-        let bad = |what: String| Error::new("mod.bad", format!("mod `{name}`: {what}"));
+        let bad = |what: String| Error::new(codes::MOD_BAD, format!("mod `{name}`: {what}"));
         if manifest.name.len() > MOST_NAME {
             return Err(bad(format!(
                 "its name is past the most a mod's may have, {MOST_NAME} bytes"
@@ -513,7 +514,7 @@ impl Set {
         }
         if manifest.game != self.game {
             return Err(Error::new(
-                "mod.wrong_game",
+                codes::MOD_WRONG_GAME,
                 format!(
                     "mod `{name}` is for `{}`, not `{}`",
                     shown(&manifest.game),
@@ -530,7 +531,7 @@ impl Set {
         let mut beyond = grant.beyond(&self.limits).peekable();
         if beyond.peek().is_some() {
             return Err(Error::new(
-                "mod.ungranted",
+                codes::MOD_UNGRANTED,
                 format!(
                     "mod `{name}` asks for {}, more than the game grants a mod, `{}`",
                     crate::reflect::list(beyond),
@@ -574,7 +575,7 @@ impl Set {
             .sum::<u64>();
         if taken + total > MOST_LOAD {
             return Err(Error::new(
-                "mod.budget",
+                codes::MOD_BUDGET,
                 format!(
                     "mod `{name}`: its files would take those of the mods the load takes past \
                      {MOST_LOAD} bytes, the most a load compiles"
@@ -715,7 +716,7 @@ fn ordered(mut read: Vec<(Manifest, ModText)>) -> Vec<(Manifest, ModText)> {
             }
             None => format!("mod `{shown_name}` depends on mods that depend back on it"),
         };
-        refuse(name, &Error::new("mod.dependency", why));
+        refuse(name, &Error::new(codes::MOD_DEPENDENCY, why));
     }
     placed
 }
@@ -747,7 +748,7 @@ fn without(order: &mut Vec<(Manifest, ModText)>, name: &str) -> bool {
             shown(&manifest.name),
             shown(dependency)
         );
-        refuse(&manifest.name, &Error::new("mod.dependency", why));
+        refuse(&manifest.name, &Error::new(codes::MOD_DEPENDENCY, why));
         data |= !manifest.data.is_empty();
         gone.push(manifest.name.clone());
         false
@@ -851,7 +852,7 @@ fn names<'a>(texts: impl IntoIterator<Item = &'a ModText>) -> Vec<String> {
 fn manifest(text: &str) -> Result<Manifest> {
     if text.len() as u64 > MOST_MANIFEST {
         return Err(Error::new(
-            "mod.bad",
+            codes::MOD_BAD,
             format!(
                 "a mod's `mod.ron` is past the most a manifest may have, {MOST_MANIFEST} bytes"
             ),
@@ -861,7 +862,7 @@ fn manifest(text: &str) -> Result<Manifest> {
         let error = error.to_string();
         let shown = &error[..error.floor_char_boundary(RON_SHOWN)];
         Error::new(
-            "mod.bad",
+            codes::MOD_BAD,
             format!("a mod's `mod.ron` doesn't read as one: {shown}"),
         )
     })?;
@@ -870,7 +871,7 @@ fn manifest(text: &str) -> Result<Manifest> {
             "mod `{}` lists more than {MOST_FILES} files, the most a mod's manifest lists",
             shown(&manifest.name)
         );
-        return Err(Error::new("mod.bad", what));
+        return Err(Error::new(codes::MOD_BAD, what));
     }
     // Compared by parts, because `s//x.luau` and `s/./x.luau` name `s/x.luau`. `s/x.luau/` has the
     // same parts, so it's refused beside it too.
@@ -880,7 +881,7 @@ fn manifest(text: &str) -> Result<Manifest> {
     if let Some(path) = twice {
         let (name, path) = (shown(&manifest.name), shown(path));
         let what = format!("mod `{name}` lists `{path}` twice");
-        return Err(Error::new("mod.bad", what));
+        return Err(Error::new(codes::MOD_BAD, what));
     }
     Ok(manifest)
 }
@@ -977,7 +978,9 @@ fn installed(dir: &Path, most: usize, mut left: u64, record: Option<&Record>) ->
     let read = |folder: &Path, left: &mut u64| -> Result<ModText> {
         let unreadable = |path: &Path, error: std::io::Error| {
             let what = format!("can't read {}", path.display());
-            Error::new("mod.unreadable", what).with_source(error)
+            Error::new(codes::MOD_UNREADABLE, what)
+                .with_about(crate::assets::about_file(None, path))
+                .with_source(error)
         };
         let at = folder.join("mod.ron");
         let text = read_text(&at, MOST_MANIFEST, &mut 0).map_err(|error| unreadable(&at, error))?;
@@ -990,7 +993,7 @@ fn installed(dir: &Path, most: usize, mut left: u64, record: Option<&Record>) ->
                 "mod `{}` ran as the game last ended badly, so this run starts without it",
                 shown(&listed.name)
             );
-            return Err(Error::new("mod.held", what));
+            return Err(Error::new(codes::MOD_HELD, what));
         }
         let within = fs::canonicalize(folder).map_err(|error| unreadable(folder, error))?;
         let past_most = || {
@@ -999,7 +1002,7 @@ fn installed(dir: &Path, most: usize, mut left: u64, record: Option<&Record>) ->
                  {MOST_MOD} bytes",
                 folder.display()
             );
-            Error::new("mod.unreadable", what)
+            Error::new(codes::MOD_UNREADABLE, what)
         };
         let past_left = || {
             let what = format!(
@@ -1007,7 +1010,7 @@ fn installed(dir: &Path, most: usize, mut left: u64, record: Option<&Record>) ->
                  {MOST_LOAD} bytes, the most a load compiles",
                 shown(&listed.name)
             );
-            Error::new("mod.budget", what)
+            Error::new(codes::MOD_BUDGET, what)
         };
         // Their sizes first, so scripts past what's left go unread.
         let (mut listed_files, mut sizes) = (Vec::new(), 0_u64);
@@ -1022,7 +1025,7 @@ fn installed(dir: &Path, most: usize, mut left: u64, record: Option<&Record>) ->
                     at.display(),
                     shown(&path)
                 );
-                return Err(Error::new("mod.bad", what));
+                return Err(Error::new(codes::MOD_BAD, what));
             }
             sizes = sizes.saturating_add(fs::metadata(&file).map_or(0, |file| file.len()));
             listed_files.push((path, file));
@@ -1062,7 +1065,7 @@ fn installed(dir: &Path, most: usize, mut left: u64, record: Option<&Record>) ->
     for (at, folder) in folders.iter().enumerate() {
         if mods.len() == most {
             warn!(
-                code = "mod.bad",
+                code = codes::MOD_BAD.as_str(),
                 "{} installed mods' folders are past the most a load takes, {MOST_MODS}, from {} \
                  on; the game runs without them",
                 folders.len() - at,

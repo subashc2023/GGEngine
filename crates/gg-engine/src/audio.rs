@@ -79,6 +79,7 @@ use kira::{
 };
 use tracing::{debug, warn};
 
+use crate::codes;
 use crate::sealed::Sealed;
 use crate::{Entity, MAX_TIME_SCALE, World};
 
@@ -906,7 +907,7 @@ impl Audio {
             while let Some(error) = handle.pop_error() {
                 let name = &*self.music[music.0 as usize].0;
                 warn!(
-                    code = "audio.music_failed",
+                    code = codes::AUDIO_MUSIC_FAILED.as_str(),
                     music = name,
                     "Music {name:?} failed as it played: {error}; it stops"
                 );
@@ -1116,7 +1117,7 @@ impl<B: Backend> Audio<B> {
         match mixer.manager.play(data) {
             Ok(handle) => self.listening = Some((handle, from)),
             Err(error) => warn!(
-                code = "audio.not_heard",
+                code = codes::AUDIO_NOT_HEARD.as_str(),
                 "The sound listened to can't play: {error}"
             ),
         }
@@ -1324,7 +1325,7 @@ impl<B: Backend> Audio<B> {
             let names: Vec<&str> = self.music.iter().map(|(held, _)| &**held).collect();
             let name = crate::cut(&name, NAME_SHOWN);
             warn!(
-                code = "audio.no_music",
+                code = codes::AUDIO_NO_MUSIC.as_str(),
                 music = &*name,
                 "No music was added as {name:?}, so it plays nothing: the music is {names:?}"
             );
@@ -1393,7 +1394,7 @@ impl<B: Backend> Audio<B> {
             let names: Vec<&str> = games.map(|held| &*held.name).collect();
             let name = crate::cut(name, NAME_SHOWN);
             warn!(
-                code = "audio.no_sound",
+                code = codes::AUDIO_NO_SOUND.as_str(),
                 sound = &*name,
                 "No sound was added as {name:?}, so it plays nothing: the sounds are {names:?}"
             );
@@ -1452,7 +1453,7 @@ impl<B: Backend> Audio<B> {
             Err(_) => {
                 if !mem::replace(full, true) {
                     warn!(
-                        code = "audio.full",
+                        code = codes::AUDIO_FULL.as_str(),
                         sound = &**name,
                         "The bus plays 128 sounds at once, the most it takes: {name:?} is left \
                          out, and those after it until one ends"
@@ -1547,7 +1548,7 @@ impl<B: Backend> Audio<B> {
             // A seek to where it starts failed, or the track is full.
             Err(error) => {
                 warn!(
-                    code = "audio.music_failed",
+                    code = codes::AUDIO_MUSIC_FAILED.as_str(),
                     music = &**name,
                     "Music {name:?} can't start: {error}"
                 );
@@ -1680,7 +1681,7 @@ impl<B: Backend> Audio<B> {
             }
             Err(error) => {
                 warn!(
-                    code = "audio.no_output",
+                    code = codes::AUDIO_NO_OUTPUT.as_str(),
                     "The sound's output can't start: {error}; the run plays no sound"
                 );
                 self.output = Output::Silent;

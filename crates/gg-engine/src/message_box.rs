@@ -108,7 +108,7 @@ fn show(title: &str, text: &str, question: bool) -> Option<bool> {
         Ok(_) => None,
         Err(error) => {
             tracing::warn!(
-                code = "engine.no_message_box",
+                code = crate::codes::ENGINE_NO_MESSAGE_BOX.as_str(),
                 "Can't show a message box, as `zenity` doesn't start: {error}"
             );
             None

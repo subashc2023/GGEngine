@@ -202,7 +202,7 @@
 //!   two sounds differ, and the answer says by how much ([`Compared`]). Fails with:
 //!   - `api.bad_params`: a `path` that isn't absolute, a size outside [`MOST_SPECTROGRAM`], or
 //!     `seconds` or `hz` not finite, in order and apart, with `hz` above 0;
-//!   - `engine.bad_sound`: a file that can't be read, is past 64 MiB, or doesn't decode as WAV,
+//!   - `asset.bad_sound`: a file that can't be read, is past 64 MiB, or doesn't decode as WAV,
 //!     Ogg Vorbis, FLAC or MP3 of at most some 6 minutes at 48 kHz;
 //!   - `api.capture_file`: a PNG it can't write.
 //! - `fit_sound`: decodes a recording whole, fits it with a sound file of tones and noise, and
@@ -210,7 +210,7 @@
 //!   with:
 //!   - `api.bad_params`: a `path` that doesn't end `.sound`, or `tones` and `bands` past
 //!     [`MOST_FIT_LAYERS`] together;
-//!   - `engine.bad_sound`: a recording that `spectrogram` couldn't read, or one longer than 30 s,
+//!   - `asset.bad_sound`: a recording that `spectrogram` couldn't read, or one longer than 30 s,
 //!     a sound file's longest;
 //!   - `api.sound_file`: a sound file it can't write.
 //! - `refine_sound`: searches a sound file's numbers for those that bring it nearest a recording,
@@ -218,7 +218,7 @@
 //!   comes before and after ([`Refined`]). Fails with:
 //!   - `api.bad_params`: a `sound` or `path` that doesn't end `.sound`, or `tries` of 0 or past
 //!     [`MOST_REFINE_TRIES`];
-//!   - `engine.bad_sound`: a sound file or recording that `spectrogram` couldn't read;
+//!   - `asset.bad_sound`: a sound file or recording that `spectrogram` couldn't read;
 //!   - `api.sound_file`: a sound file it can't write.
 //! - `frames`: captures frames of the view in a row, none skipped. A `frames` asked while another
 //!   captures waits. So does a `capture` that shows otherwise. Fails with:
@@ -405,7 +405,7 @@
 //!     top-level `tests`;
 //!   - `asset.exists`: a path where a file is, or where the ID file of a deleted file is. Scenes
 //!     may name that ID;
-//!   - `engine.bad_prefab`: a prefab's text over 16 MiB, which no load reads;
+//!   - `asset.bad_prefab`: a prefab's text over 16 MiB, which no load reads;
 //!   - and the codes saving a scene of the entity fails with, such as `scene.outside` for an
 //!     entity that refers outside its subtree.
 //! - `undo`, `redo`: `undo` undoes an author's last edit. The author is the client by default, or

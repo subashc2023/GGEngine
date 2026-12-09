@@ -10,6 +10,7 @@ use std::time::SystemTime;
 #[cfg(feature = "dev")]
 use gg_api::asset::AssetId;
 use gg_core::{Error, Result};
+use gg_diag::About;
 use gg_renderer::{Mipmaps, Texels, Texture};
 use tracing::{debug, warn};
 
@@ -20,6 +21,7 @@ use crate::World;
 use crate::assets::{self, Asset};
 #[cfg(doc)]
 use crate::assets::{Assets, Loaded};
+use crate::codes;
 use crate::font::Font;
 use crate::model::{Made, Nodes};
 use crate::recording::text::Text;
@@ -124,7 +126,7 @@ impl Context {
                         let message = format!(
                             "`{name}` names image {image} of model `{model}`, which hasn't it"
                         );
-                        Err(Error::new("asset.model_image", message))
+                        Err(Error::new(codes::ASSET_MODEL_IMAGE, message))
                     }
                 }
             });
@@ -402,7 +404,7 @@ impl Context {
                      and a joiner loads only those, so that both peers name it alike: name it \
                      through the host"
                 );
-                return Err(Error::new("asset.not_given", message));
+                return Err(Error::new(codes::ASSET_NOT_GIVEN, message));
             }
         }
         #[cfg(not(feature = "dev"))]
@@ -414,7 +416,7 @@ impl Context {
                     return Ok(path.into());
                 }
                 let message = format!("no asset in the game's package has the ID {name}");
-                return Err(Error::new("asset.unknown_id", message));
+                return Err(Error::new(codes::ASSET_UNKNOWN_ID, message));
             }
             #[cfg(feature = "dev")]
             {
@@ -430,7 +432,7 @@ impl Context {
                          in the project's directory, fetches it with its ID"
                     );
                 }
-                return Err(Error::new("asset.unknown_id", message));
+                return Err(Error::new(codes::ASSET_UNKNOWN_ID, message));
             }
             #[cfg(not(feature = "dev"))]
             {
@@ -438,7 +440,7 @@ impl Context {
                     "{name} is an asset ID, but a build without `dev` reads no ID file, so it finds \
                      a {kind} by its path alone, but in its game's package"
                 );
-                return Err(Error::new("asset.unknown_id", message));
+                return Err(Error::new(codes::ASSET_UNKNOWN_ID, message));
             }
         }
         let path = Path::new(name);
@@ -451,7 +453,8 @@ impl Context {
                 "`{name}` is an absolute path, which would name a file on this machine alone: a \
                  {kind} is named by its ID or by its path from the asset root"
             );
-            return Err(Error::new("asset.outside_root", message));
+            let about = About::default().path(name);
+            return Err(Error::new(codes::ASSET_OUTSIDE_ROOT, message).with_about(about));
         }
         Ok(name.into())
     }
@@ -533,7 +536,7 @@ impl Context {
                  from the asset root",
                 within.display()
             );
-            return Err(Error::new("asset.outside_root", message));
+            return Err(Error::new(codes::ASSET_OUTSIDE_ROOT, message));
         }
         Ok(())
     }
@@ -579,7 +582,7 @@ impl Context {
         // It never gives way to a file outside the asset root.
         #[cfg(feature = "dev")]
         match &file {
-            Some(_) if why.code() == "asset.outside_root" => {}
+            Some(_) if why.code() == codes::ASSET_OUTSIDE_ROOT => {}
             Some(file) => self.watch_texture(texture, name, file, SystemTime::now(), &named),
             None => self.watch_for(texture, name),
         }
@@ -589,7 +592,7 @@ impl Context {
         self.alias(texture, &name.into());
         self.added("texture", &path);
         warn!(
-            code = "asset.stand_in",
+            code = codes::ASSET_STAND_IN.as_str(),
             name,
             path = &*path,
             cause = why.code(),
@@ -619,7 +622,7 @@ impl Context {
         self.project.loaded.made.push(Made::default());
         self.added("model", &format!("{path} {}", model_types()));
         warn!(
-            code = "asset.stand_in",
+            code = codes::ASSET_STAND_IN.as_str(),
             name,
             path = &*path,
             cause = why.code(),
@@ -662,7 +665,7 @@ impl Context {
         };
         #[cfg(feature = "dev")]
         match &file {
-            Some(_) if why.code() == "asset.outside_root" => {}
+            Some(_) if why.code() == codes::ASSET_OUTSIDE_ROOT => {}
             Some(file) => self.watch_font(font, name, file, SystemTime::now(), &named),
             None => self.watch_font_for(font, name),
         }
@@ -675,7 +678,7 @@ impl Context {
         });
         self.added("font", &path);
         warn!(
-            code = "asset.stand_in",
+            code = codes::ASSET_STAND_IN.as_str(),
             name,
             path = &*path,
             cause = why.code(),
@@ -704,7 +707,7 @@ impl Context {
         });
         self.added("prefab", &path);
         warn!(
-            code = "asset.stand_in",
+            code = codes::ASSET_STAND_IN.as_str(),
             name,
             path = &*path,
             cause = why.code(),

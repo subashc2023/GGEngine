@@ -20,6 +20,7 @@ use gg_renderer::{Draws, Sampler, Sprite, Texture, Textures};
 
 use super::chunks::{CHUNK, Chunk, Chunks, Member};
 use super::{AT_HAND, Columns, depth, found};
+use crate::codes;
 use crate::ecs::Table;
 use crate::{EntityId, Tint, Transform, World, jobs};
 
@@ -99,7 +100,7 @@ impl Map {
                 Ok(page) => page,
                 Err(error) => {
                     tracing::warn!(
-                        code = "engine.no_map_page",
+                        code = codes::ENGINE_NO_MAP_PAGE.as_str(),
                         "the sprite map has {} pages and can't make another: {error:#}",
                         self.pages.len()
                     );

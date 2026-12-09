@@ -18,6 +18,7 @@ use gg_renderer::{
     add_map_mipmaps, widen_by_normals,
 };
 
+use crate::codes;
 use crate::gltf::{self, Imported, Primitive, Slot};
 use crate::image::{Format, Image};
 use crate::loader::Loader;
@@ -214,7 +215,7 @@ pub(crate) fn reload(
             count(had.0, "primitive"),
             count(had.1, "image"),
         );
-        return Err(Error::new("asset.model_changed", message));
+        return Err(Error::new(codes::ASSET_MODEL_CHANGED, message));
     }
     // A texture keeps what it holds. So an image holding something else now (colors where it held
     // a normal map) takes a texture of its own when the file is read afresh.
@@ -233,7 +234,7 @@ pub(crate) fn reload(
             gltf::holds(now),
             gltf::holds(held(was))
         );
-        return Err(Error::new("asset.model_changed", message));
+        return Err(Error::new(codes::ASSET_MODEL_CHANGED, message));
     }
     room(name, counts.1.saturating_sub(made.images.len()), textures)?;
     // Each mesh has one level, because a development run reads it again from files.
@@ -327,7 +328,7 @@ pub(crate) fn reload(
 fn room(name: &str, images: usize, textures: &Textures) -> Result<()> {
     if images > textures.room() as usize {
         return Err(Error::new(
-            "renderer.too_many_textures",
+            gg_renderer::codes::RENDERER_TOO_MANY_TEXTURES,
             format!(
                 "model {name:?} has {images} images, but the renderer holds {} more textures",
                 textures.room()
@@ -347,7 +348,7 @@ fn draws(made: &Made, materials: &Materials, shaders: &mut Shaders) -> Vec<MeshD
 /// Each of `primitives`' meshes ([`model_mesh`]) with the renderer's name for it.
 ///
 /// Each mesh is checked like one the renderer adds, so a model adds or replaces all of itself or
-/// nothing. Fails with `engine.bad_model` like `model_mesh` and [`check_mesh`].
+/// nothing. Fails with `asset.bad_model` like `model_mesh` and [`check_mesh`].
 fn model_meshes(name: &str, primitives: &[Primitive]) -> Result<Vec<(String, ModelMesh)>> {
     (primitives.iter())
         .map(|primitive| {
@@ -386,7 +387,7 @@ pub(crate) fn model_mesh(name: &str, primitive: &Primitive) -> Result<ModelMesh>
 /// the grid a run from its package does, which physics' surfaces need. The grid isn't stretched by
 /// unused vertices, as an accessor several primitives share has.
 ///
-/// Fails with `engine.bad_model`, naming the model and the mesh, for vertices that don't pack
+/// Fails with `asset.bad_model`, naming the model and the mesh, for vertices that don't pack
 /// ([`ModelMesh::pack`]): those spanning more than packed vertices reach with an f32.
 pub(crate) fn pack(
     name: &str,
@@ -438,7 +439,7 @@ fn used(primitive: &Primitive) -> (Vec<usize>, Vec<u32>) {
 
 /// Checks `mesh` like the renderer ([`ModelMesh::check`]).
 ///
-/// Fails with `engine.bad_model`, naming the model and the mesh, if the mesh doesn't hold together.
+/// Fails with `asset.bad_model`, naming the model and the mesh, if the mesh doesn't hold together.
 pub(crate) fn check_mesh(name: &str, primitive: &Primitive, mesh: &ModelMesh) -> Result<()> {
     let checked = mesh.check(&mesh_name(name, primitive));
     checked.map_err(|error| refused(name, &error))
@@ -448,10 +449,10 @@ fn mesh_name(name: &str, primitive: &Primitive) -> String {
     format!("{name} {}", primitive.name)
 }
 
-/// `engine.bad_model` for model `name`; `error` names the mesh the renderer refuses.
+/// `asset.bad_model` for model `name`; `error` names the mesh the renderer refuses.
 fn refused(name: &str, error: &Error) -> Error {
     let message = format!("model {name:?} has a mesh the renderer can't draw: {error}");
-    Error::new("engine.bad_model", message)
+    Error::new(codes::ASSET_BAD_MODEL, message)
 }
 
 fn vertices(primitive: &Primitive) -> Vec<ModelVertex> {
@@ -1178,7 +1179,7 @@ pub(crate) mod tests {
         let mut far = imported();
         far.primitives[1].positions[0] = [-f32::MAX, 0.0, 0.0];
         let refused = |error: Error| {
-            assert_eq!(error.code(), "engine.bad_model", "{error}");
+            assert_eq!(error.code(), "asset.bad_model", "{error}");
             let message = error.to_string();
             assert!(message.contains("model \"m\""), "{message}");
             assert!(message.contains("mesh \"m pair/1\""), "{message}");

@@ -91,7 +91,8 @@ impl Restart {
     /// - the snapshot can't be read.
     pub(crate) fn build(self, app: &mut App, ticks: u64, teardown_ms: u64) -> Result<Restored> {
         let _zone = gg_core::zone!();
-        let failed = |error: Error| Error::new("api.restart_failed", ENDED).with_source(error);
+        let failed =
+            |error: Error| Error::new(gg_api::codes::API_RESTART_FAILED, ENDED).with_source(error);
         let started = Instant::now();
         let loaded = patch::apply(self.table, ticks, true).map_err(failed)?;
         let apply_ms = millis(started);
@@ -104,7 +105,7 @@ impl Restart {
         let built = panic::catch_unwind(AssertUnwindSafe(|| HotFn::current(hot).call(())))
             .map_err(|_| {
                 let message = "the function that builds the app panicked, with the patch's code";
-                failed(Error::new("api.restart", message))
+                failed(Error::new(gg_api::codes::API_RESTART, message))
             })?;
         app.take_layers(built).map_err(failed)?;
         app.started = Some(self.started);
@@ -140,10 +141,10 @@ pub(crate) struct Restored {
 /// waiting for the answer to be written. Then it drops the API, which removes the session file.
 /// `gg run` then restarts the game from the snapshot.
 pub(crate) fn fail(api: &mut Option<Api>, error: Error, ticks: u64) -> ! {
-    let error = if error.code() == "api.restart_failed" {
+    let error = if error.code() == gg_api::codes::API_RESTART_FAILED {
         error
     } else {
-        Error::new("api.restart_failed", ENDED).with_source(error)
+        Error::new(gg_api::codes::API_RESTART_FAILED, ENDED).with_source(error)
     };
     error!(code = error.code(), "{error:#}");
     api::restarted(api, Err(error), ticks);

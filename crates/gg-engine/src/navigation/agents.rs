@@ -16,6 +16,7 @@ use super::mesh::NavMesh;
 use super::near::Grid;
 use super::path::Search;
 use super::{NavAgent, Navigation, to_nav, to_world};
+use crate::codes;
 use crate::ecs::mix64;
 use crate::{
     CharacterController2D, CharacterController3D, Entity, EntityId, RigidBody2D, RigidBody3D, Tick,
@@ -162,7 +163,7 @@ pub(super) fn step(navigation: &mut Navigation, world: &mut World) {
         if matches!(world.parent(entity), Ok(Some(_))) {
             if !children.contains(&entity) {
                 warn!(
-                    code = "navigation.child_agent",
+                    code = codes::NAVIGATION_CHILD_AGENT.as_str(),
                     entity = %id,
                     "Entity {id}'s NavAgent isn't moved: it's under a parent, whose space its \
                      transform is in"
@@ -207,7 +208,7 @@ pub(super) fn step(navigation: &mut Navigation, world: &mut World) {
         *alone = false;
     } else if let Some(id) = waiting.filter(|_| !*alone) {
         warn!(
-            code = "navigation.no_volume",
+            code = codes::NAVIGATION_NO_VOLUME.as_str(),
             entity = %id,
             "Entity {id}'s NavAgent has a destination, but the world has no NavMeshVolume or \
              NavMeshVolume2D to bake a navmesh from: its agents stand"
@@ -417,7 +418,7 @@ fn head(
         }
         if let (Some(false), true, Some(to)) = (found, afresh, agent.destination) {
             debug!(
-                code = "navigation.no_path",
+                code = codes::NAVIGATION_NO_PATH.as_str(),
                 entity = %id,
                 "Entity {id}'s NavAgent finds no path to {to}: it stands, searching again once \
                  the navmesh changes or it stands on another polygon"

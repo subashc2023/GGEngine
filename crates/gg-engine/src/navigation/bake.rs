@@ -29,6 +29,7 @@ use gg_core::math::{Vec2, Vec3, libm};
 use gg_core::{Error, Result};
 
 use super::mesh::{Cell, NavMesh, Polygon, Portal};
+use crate::codes;
 
 /// No span, open span or polygon, in a link.
 const NONE: u32 = u32::MAX;
@@ -124,12 +125,12 @@ impl Grid {
             .all(|&x| x >= 0.0);
         if !(min.is_finite() && max.is_finite() && finite.iter().all(|x| x.is_finite())) || !sized {
             let message = "its box and cells need sizes, and its agent's sizes numbers";
-            return Err(Error::new("navigation.bad_volume", message));
+            return Err(Error::new(codes::NAVIGATION_BAD_VOLUME, message));
         }
         if !positive {
             let message =
                 "its agent's radius, height, step height and slope are none of them negative";
-            return Err(Error::new("navigation.bad_volume", message));
+            return Err(Error::new(codes::NAVIGATION_BAD_VOLUME, message));
         }
         // Saturating, like a cast past the integer's range. The product saturates too.
         let cells = |extent: f32, size: f32| libm::ceilf(extent / size) as u64;
@@ -141,7 +142,7 @@ impl Grid {
                 "it holds {width} by {depth} columns of {levels} levels: more than {MAX_COLUMNS} \
                  columns or {MAX_LEVELS} levels, which larger cells would make fewer"
             );
-            return Err(Error::new("navigation.too_large", message));
+            return Err(Error::new(codes::NAVIGATION_TOO_LARGE, message));
         }
         Ok(Self {
             min,

@@ -15,6 +15,7 @@ use crate::asks::Asks;
 use crate::assets;
 use crate::audio::own::Own;
 use crate::audio::{self, Bus, Decoded, Music, Place, Sound, SoundOptions};
+use crate::codes;
 use crate::luau::saves;
 use crate::package::Files;
 use crate::{jobs, perf, rumble};
@@ -65,7 +66,7 @@ impl Context {
     /// One whose device goes warns `audio.output_failed` and moves to the next. Headless runs,
     /// replays and tests play none. The tool API's `pause` holds what plays, and `stop` stops it.
     ///
-    /// Fails with `engine.bad_sound` if the file can't be read, isn't a regular file, is over
+    /// Fails with `asset.bad_sound` if the file can't be read, isn't a regular file, is over
     /// 16 MiB, doesn't decode, or decodes past 2²⁴ frames (some 6 minutes at 48 kHz). A sound past
     /// that limit is refused as it passes it. Longer audio is music, which
     /// [`add_music`](Self::add_music) streams.
@@ -128,7 +129,7 @@ impl Context {
         }
         // Log at the debug level, because a game may add many.
         debug!(
-            code = "asset.sound_loaded",
+            code = codes::ASSET_SOUND_LOADED.as_str(),
             sound = &*assets::name_of(self.project.root.as_deref(), path),
             ms = read.ms,
             "Sound loaded"
@@ -221,7 +222,7 @@ impl Context {
         let (data, takes) = (rendered.data.clone(), rendered.takes.clone());
         let sound = self.output.audio.add_engines(own.name, data, takes);
         debug!(
-            code = "asset.sound_loaded",
+            code = codes::ASSET_SOUND_LOADED.as_str(),
             sound = own.name,
             ms,
             "Sound loaded"
@@ -239,7 +240,7 @@ impl Context {
     /// output. It logs `asset.music_loaded` instead, and a play crossfades to a changed file from
     /// where it was.
     ///
-    /// Fails with `engine.bad_music` if the file can't be read, isn't a regular file or is over
+    /// Fails with `asset.bad_music` if the file can't be read, isn't a regular file or is over
     /// 64 MiB. It also fails unless the file is WAV, Ogg Vorbis, FLAC or MP3 of one or two
     /// channels that states its rate and length and holds a frame whose first packet decodes.
     /// Later packets decode as it plays. A failure there warns `audio.music_failed` and stops it.
@@ -272,7 +273,7 @@ impl Context {
             self.project.loaded.music.insert(file, music);
         }
         info!(
-            code = "asset.music_loaded",
+            code = codes::ASSET_MUSIC_LOADED.as_str(),
             music = &*assets::name_of(self.project.root.as_deref(), path),
             ms,
             "Music loaded"
@@ -520,7 +521,7 @@ impl Context {
         if asked.save && self.session.took_world {
             if self.run.state.is_some() && !std::mem::replace(&mut self.run.told_unsaved, true) {
                 info!(
-                    code = "script.unsaved",
+                    code = codes::SCRIPT_UNSAVED.as_str(),
                     file = saves::FILE,
                     "The scripts saved, but this run writes no saves file: its world, saves \
                      included, came from a lockstep host or a server. The player's own file stays \

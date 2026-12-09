@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gg_core::{Error, Result};
+use gg_diag::About;
 use tracing::{debug, warn};
 
 use super::Context;
@@ -20,6 +21,7 @@ use crate::cells::{
 };
 #[cfg(doc)]
 use crate::cells::{CellRun, Preparing};
+use crate::codes;
 use crate::ecs::text_digest;
 use crate::package;
 use crate::perf;
@@ -87,7 +89,7 @@ impl Context {
         let tie = (count > 1).then_some((id, count));
         if tie.is_some() && tie != self.scene.cells.tie {
             warn!(
-                code = "cells.tie",
+                code = codes::CELLS_TIE.as_str(),
                 seen = %id,
                 count,
                 "{count} entities have Cells: the world streams by the one of the lowest ID, {id}"
@@ -96,9 +98,9 @@ impl Context {
         self.scene.cells.tie = tie;
         let size = cells.size;
         if !(size.is_finite() && size > 0.0) {
-            if self.scene.cells.first("cells.bad_size", id) {
+            if self.scene.cells.first(codes::CELLS_BAD_SIZE, id) {
                 warn!(
-                    code = "cells.bad_size",
+                    code = codes::CELLS_BAD_SIZE.as_str(),
                     entity = %id,
                     size,
                     "The Cells of entity {id} are {size} units on a side, which isn't finite and \
@@ -135,7 +137,7 @@ impl Context {
             let roots = of(&plan.leavers, cell);
             match self.world.keep_cell(cell, &roots, true) {
                 Ok(roots) => debug!(
-                    code = "cells.left",
+                    code = codes::CELLS_LEFT.as_str(),
                     cell = %cell,
                     roots,
                     ms = perf::millis(started.elapsed()),
@@ -156,10 +158,10 @@ impl Context {
         }
         self.world.note_coming(&plan.entering);
         self.world.forget_refused(&plan.forgotten);
-        if plan.full && self.scene.cells.first("cells.full", &folder) {
+        if plan.full && self.scene.cells.first(codes::CELLS_FULL, &folder) {
             let most = cells::MOST_CELLS;
             warn!(
-                code = "cells.full",
+                code = codes::CELLS_FULL.as_str(),
                 folder = &*folder,
                 most,
                 "More cells are near the streaming sources than the {most} a world holds at once: \
@@ -269,7 +271,7 @@ impl Context {
             self.world.forget_cell(cell, &roots);
             changed = true;
             debug!(
-                code = "cells.left",
+                code = codes::CELLS_LEFT.as_str(),
                 cell = %cell,
                 roots = roots.len(),
                 ms = perf::millis(started.elapsed()),
@@ -473,7 +475,7 @@ impl Context {
                     let file = file.filter(|_| filed);
                     (self.scene.cells.came).extend(file.map(|digest| (cell, digest)));
                     debug!(
-                        code = "cells.entered",
+                        code = codes::CELLS_ENTERED.as_str(),
                         cell = %cell,
                         roots,
                         prepared,
@@ -482,9 +484,9 @@ impl Context {
                     );
                 }
                 Err(error) => {
-                    if self.scene.cells.first("cells.refused", cell) {
+                    if self.scene.cells.first(codes::CELLS_REFUSED, cell) {
                         warn!(
-                            code = "cells.refused",
+                            code = codes::CELLS_REFUSED.as_str(),
                             cell = %cell,
                             refused = error.code(),
                             "{error:#}; the cell stays out until every streaming source has gone"
@@ -618,7 +620,8 @@ impl Context {
             Some(CellSource::Made(made)) => Ok((made.text)(cell)),
             None => {
                 let message = format!("there's no scene {path}, nor does the game make the cell");
-                Err(Error::new("scene.not_found", message))
+                let about = About::default().path(&*path);
+                Err(Error::new(codes::SCENE_NOT_FOUND, message).with_about(about))
             }
         }
     }
@@ -752,7 +755,7 @@ impl Context {
                 prep.stage = stage;
                 if let Stage::Ready(prepared) = &prep.stage {
                     debug!(
-                        code = "cells.prepared",
+                        code = codes::CELLS_PREPARED.as_str(),
                         cell = %cell,
                         refused = prepared.as_ref().err().map(Error::code),
                         ms = perf::millis(prep.started.elapsed()),
@@ -907,7 +910,7 @@ impl Context {
             (true, Some(since)) => {
                 preparing.waiting = None;
                 debug!(
-                    code = "cells.waited",
+                    code = codes::CELLS_WAITED.as_str(),
                     cells = coming.len(),
                     ms = perf::millis(since.elapsed()),
                     "A tick waited for the cells it brings in to be prepared"
@@ -921,9 +924,9 @@ impl Context {
 
     /// Warns, once a run, that cell `cell`'s roots couldn't be kept as text, with `error`.
     fn held(&mut self, cell: Cell, error: &Error) {
-        if self.scene.cells.first("cells.held", cell) {
+        if self.scene.cells.first(codes::CELLS_HELD, cell) {
             warn!(
-                code = "cells.held",
+                code = codes::CELLS_HELD.as_str(),
                 cell = %cell,
                 held = error.code(),
                 "{error:#}; the cell's streamed roots stay in the world"

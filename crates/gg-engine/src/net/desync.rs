@@ -6,6 +6,7 @@ use super::lockstep::Lockstep;
 use super::{AHEAD, REFUSED};
 use crate::World;
 use crate::cells::WorldCellsInternal;
+use crate::codes;
 use crate::ecs::Budget;
 
 /// The most copies of the world a peer keeps for ticks not yet compared.
@@ -37,7 +38,7 @@ impl Lockstep {
         }
         if self.hashes[0].len() >= MOST_UNCOMPARED {
             warn!(
-                code = "net.flooded",
+                code = codes::NET_FLOODED.as_str(),
                 tick,
                 most = MOST_UNCOMPARED,
                 "Dropping the lockstep peer: it sent no hash for the last {MOST_UNCOMPARED} \
@@ -92,7 +93,7 @@ impl Lockstep {
             let (_, other) = theirs.pop_first().expect("it has a first");
             if mine != other {
                 error!(
-                    code = "net.desync",
+                    code = codes::NET_DESYNC.as_str(),
                     tick = a,
                     "The peers' worlds went apart at tick {a}: this one's hashes {mine}, the \
                      other's {other}; the host sends its world again"
@@ -131,7 +132,7 @@ impl Lockstep {
             // A restart in place drops both peers' copies at the same tick. A peer past its
             // copies' most or budget keeps none of its own.
             (Some(tick), None) => warn!(
-                code = "net.desync_unnamed",
+                code = codes::NET_DESYNC_UNNAMED.as_str(),
                 tick,
                 "No copy of the world after tick {tick} is kept: a restart in place dropped the \
                  copies with the code that laid them out, or the copies kept to compare were at \
@@ -182,7 +183,7 @@ impl Lockstep {
                 log_parting(tick, &ours.world, &theirs);
                 if let Some((file, joiner, host)) = ours.world.cell_file_parted(&theirs) {
                     error!(
-                        code = "net.cell_file",
+                        code = codes::NET_CELL_FILE.as_str(),
                         tick,
                         file = &*file,
                         joiner = %format_args!("{joiner:016x}"),
@@ -214,7 +215,7 @@ impl Lockstep {
 fn log_parting(tick: u64, ours: &World, theirs: &World) {
     let Some(difference) = ours.difference(theirs) else {
         error!(
-            code = "net.desync_field",
+            code = codes::NET_DESYNC_FIELD.as_str(),
             tick,
             "After tick {tick} the peers' worlds hold the same content, so their layouts part, \
              where they hold their entities or their streams of IDs"
@@ -224,7 +225,7 @@ fn log_parting(tick: u64, ours: &World, theirs: &World) {
     let written = difference.written(ours, theirs);
     let (at, joiner, host) = (&written.at, &written.ours, &written.theirs);
     error!(
-        code = "net.desync_field",
+        code = codes::NET_DESYNC_FIELD.as_str(),
         tick,
         entity = %difference.entity,
         field = written.field.as_str(),

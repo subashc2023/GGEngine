@@ -17,6 +17,7 @@ use serde_json::Value as Json;
 use tracing::{debug, info, warn};
 
 use super::hooks::{self, Frame, Seen};
+use crate::codes;
 use crate::{Entity, World};
 
 /// How long a stop waits at a time for what to do.
@@ -121,7 +122,7 @@ impl Debugger {
                 String::new()
             };
             return Err(Error::new(
-                "script.not_stopped",
+                codes::SCRIPT_NOT_STOPPED,
                 format!(
                     "no script has stopped, so there's nothing to go on from: a breakpoint or a \
                      pause stops one{lapsed}"
@@ -273,7 +274,7 @@ impl Debugger {
                     place();
                     let lease = self.lock().lease.unwrap_or(LEASE).as_secs();
                     warn!(
-                        code = "script.unattended",
+                        code = codes::SCRIPT_UNATTENDED.as_str(),
                         script,
                         line,
                         "No client asked `debug` for {lease} s while a script waited at \

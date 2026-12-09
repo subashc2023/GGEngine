@@ -3,6 +3,7 @@
 use gg_core::math::{DVec3, Vec2};
 
 use super::*;
+use crate::codes;
 use crate::ecs::{Log, Operation};
 use crate::player_input::PlayerInput;
 use crate::{Entity, Transform};
@@ -359,7 +360,10 @@ fn a_joiner_s_copies_count_as_its_host_s() {
     // A table the name's row left, empty.
     host.insert(name, Transform::IDENTITY).expect("alive");
     host.remove::<Transform>(name).expect("alive");
-    let refused = gg_core::Error::new("scene.not_found", "no scene at /home/host/game/gone.ron");
+    let refused = gg_core::Error::new(
+        codes::SCENE_NOT_FOUND,
+        "no scene at /home/host/game/gone.ron",
+    );
     host.refuse_scene("scenes/gone.ron", &refused);
     let mut packed = Vec::new();
     host.save_packed(&mut packed, None, true).expect("saved");

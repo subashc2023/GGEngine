@@ -386,7 +386,7 @@ fn make(found: &Found, take: Take, exact: bool, root: &Path, theme: Option<&str>
 fn sheet(path: &str, file: &Path) -> Result<Vec<u8>> {
     let sheet = gg_api::Sheet::read(file).map_err(|failure| {
         Error::new(
-            "asset.bad_sheet",
+            gg_engine::codes::ASSET_BAD_SHEET,
             format!("sheet `{path}`: {}", failure.message),
         )
     })?;
@@ -421,9 +421,9 @@ fn find(
     package: &Package,
 ) -> Result<()> {
     let (code, what, held) = match kind {
-        UiAsset::Font => ("asset.no_font", "font", Kind::Font),
-        UiAsset::Texture => ("asset.no_texture", "texture", Kind::Texture),
-        UiAsset::Sound => ("asset.no_sound", "sound", Kind::File),
+        UiAsset::Font => (gg_engine::codes::ASSET_NO_FONT, "font", Kind::Font),
+        UiAsset::Texture => (gg_engine::codes::ASSET_NO_TEXTURE, "texture", Kind::Texture),
+        UiAsset::Sound => (gg_engine::codes::ASSET_NO_SOUND, "sound", Kind::File),
     };
     let refused = |why: String| {
         let message = format!("UI {ui} names the {what} `{name}`, which a run can't load: {why}");
@@ -568,7 +568,7 @@ fn ids(root: &Path) -> Result<(HashMap<String, u64>, BTreeSet<String>)> {
                          ID, so one's ID file must go, for a run to write it a fresh one",
                         scanned.path, meta.id
                     );
-                    return Err(Error::new("asset.duplicate_id", message));
+                    return Err(Error::new(gg_engine::codes::ASSET_DUPLICATE_ID, message));
                 }
                 if !meta.unknown.is_empty() {
                     let message = format!(
@@ -578,7 +578,7 @@ fn ids(root: &Path) -> Result<(HashMap<String, u64>, BTreeSet<String>)> {
                         scanned.path,
                         meta.unknown_names()
                     );
-                    return Err(Error::new("asset.meta_unknown", message));
+                    return Err(Error::new(gg_engine::codes::ASSET_META_UNKNOWN, message));
                 }
                 if meta.exact {
                     exact.insert(scanned.path.clone());
@@ -915,7 +915,7 @@ Targets fragment_main(Varyings input) {
         ) else {
             panic!("the bad sheet fails");
         };
-        assert_eq!(error.code(), "asset.bad_sheet");
+        assert_eq!(error.code(), gg_engine::codes::ASSET_BAD_SHEET);
     }
 
     /// A scene naming a built-in shape cooks as it is.
@@ -1197,7 +1197,11 @@ Targets fragment_main(Varyings input) {
             ("b.png", ""),
             ("b.png.meta", &twice),
         ];
-        refused("twice", &files, "asset.duplicate_id");
+        refused(
+            "twice",
+            &files,
+            gg_engine::codes::ASSET_DUPLICATE_ID.as_str(),
+        );
         let files = [("a.png", ""), ("a.png.meta", "(id: \"5f3c")];
         refused("unread", &files, gg_api::codes::ASSET_BAD_META.as_str());
         let newer = "(id: \"5f3c9a1e07b2d846\", mipmaps: false)";
@@ -1211,8 +1215,16 @@ Targets fragment_main(Varyings input) {
             &[("broken.slang", "not a shader")],
             "renderer.bad_shader",
         );
-        refused("undecoded", &[("a.png", "not a PNG")], "engine.bad_texture");
-        refused("unread_model", &[("a.gltf", "{}")], "engine.bad_model");
+        refused(
+            "undecoded",
+            &[("a.png", "not a PNG")],
+            gg_engine::codes::ASSET_BAD_TEXTURE.as_str(),
+        );
+        refused(
+            "unread_model",
+            &[("a.gltf", "{}")],
+            gg_engine::codes::ASSET_BAD_MODEL.as_str(),
+        );
         refused("unnamed", &[("menu.ui", "button \"Play\"")], "ui.bad_name");
         refused("old_ui", &[("menu.ui", "(nodes: [])")], "ui.old_format");
         // A UI naming what a run from the package couldn't load: a texture it doesn't hold, one
@@ -1337,7 +1349,7 @@ Targets fragment_main(Varyings input) {
         fixture.write("far.bin", &bin);
         let out = fixture.0.join("game.ggpk");
         let error = cook(&fixture.0, &out).expect_err("a model a run refuses");
-        assert_eq!(error.code(), "engine.bad_model", "{error:#}");
+        assert_eq!(error.code(), gg_engine::codes::ASSET_BAD_MODEL, "{error:#}");
         assert!(
             error.to_string().contains("mesh \"far.gltf 0/0\""),
             "{error:#}"

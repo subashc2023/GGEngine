@@ -47,6 +47,7 @@ use gg_core::{Error, Result};
 #[cfg(doc)]
 use super::MAX_WORLD;
 use crate::cells::{Cell, Seen, WorldCellsInternal};
+use crate::codes;
 use crate::ecs::WorldHash;
 use crate::{Parent, World};
 
@@ -225,7 +226,7 @@ impl States {
             })
             .map_err(|error| {
                 let message = "can't start the thread that writes the clients' states";
-                Error::new("net.start", message).with_source(error)
+                Error::new(codes::NET_START, message).with_source(error)
             })?;
         Ok(Self {
             jobs,
@@ -507,7 +508,7 @@ impl View {
             None => zstd::bulk::compress(text.as_bytes(), LEVEL),
         };
         let mut bytes = compressed.map_err(|error| {
-            Error::new("net.link", "can't compress a client's state").with_source(error)
+            Error::new(codes::NET_LINK, "can't compress a client's state").with_source(error)
         })?;
         // zstd gives a buffer of room for a text that doesn't compress, and a rebuild's text grows
         // by doubling. So both are cut to their lengths before they're kept.

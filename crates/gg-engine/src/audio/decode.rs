@@ -21,6 +21,7 @@ use symphonia::core::io::MediaSourceStream;
 use symphonia::core::units::Timestamp;
 use tracing::warn;
 
+use crate::codes;
 use crate::package::Files;
 
 /// The most bytes a sound's file may hold: some 90 seconds of CD-quality WAV, more than a game's
@@ -68,7 +69,7 @@ impl Decoded {
 /// Reads the sound's file at `path` from `files` for sound `name`, and decodes or renders it whole
 /// ([`Context::add_sound`]).
 ///
-/// Fails with `engine.bad_sound` if the file can't be read, isn't a regular file, is more than
+/// Fails with `asset.bad_sound` if the file can't be read, isn't a regular file, is more than
 /// 16 MiB, or [`decode_file`] fails.
 ///
 /// [`Context::add_sound`]: crate::Context::add_sound
@@ -77,7 +78,7 @@ pub(crate) fn decode(name: &str, path: &Path, files: &Files) -> Result<Decoded> 
     zone.text(path.display());
     let bad = |problem: String| {
         let message = format!("sound {name:?} at {} {problem}", path.display());
-        Error::new("engine.bad_sound", message)
+        Error::new(codes::ASSET_BAD_SOUND, message)
     };
     // One byte past the most, so a longer file is refused.
     let bytes = (files.read(path, MAX_SOUND + 1))
@@ -91,7 +92,7 @@ pub(crate) fn decode(name: &str, path: &Path, files: &Files) -> Result<Decoded> 
 /// Renders `text`, a sound file's, as sound `name`: one embedded in the engine, which reads no
 /// recording.
 ///
-/// Fails with `engine.bad_sound` if it doesn't render.
+/// Fails with `asset.bad_sound` if it doesn't render.
 pub(crate) fn render_text(name: &str, text: &str) -> Result<Decoded> {
     let path = PathBuf::from(format!("{name}.sound"));
     let files = Files::default();
@@ -103,7 +104,7 @@ pub(crate) fn render_text(name: &str, text: &str) -> Result<Decoded> {
 /// A sound file (`.sound`, in any case) renders ([`synth`](super::synth)), reading its recordings
 /// through `files`. Any other decodes as WAV, Ogg Vorbis, FLAC or MP3 ([`decode_bytes`]).
 ///
-/// Fails with `engine.bad_sound` if it doesn't decode or render, or comes to more than `most`
+/// Fails with `asset.bad_sound` if it doesn't decode or render, or comes to more than `most`
 /// frames.
 pub(crate) fn decode_file(
     name: &str,
@@ -135,7 +136,7 @@ pub(super) fn decode_bytes(
 ) -> Result<StaticSoundData> {
     let bad = |problem: String| {
         let message = format!("sound {name:?} at {} {problem}", path.display());
-        Error::new("engine.bad_sound", message)
+        Error::new(codes::ASSET_BAD_SOUND, message)
     };
     // Its text goes in the message, not as a source, because kira's error says its own source's.
     let undecoded = |error: FromFileError| {
@@ -183,7 +184,7 @@ pub(crate) struct Encoded {
 /// least a frame long, of one channel or two, with a first packet that decodes. The rest decodes
 /// only as it plays.
 ///
-/// Fails with `engine.bad_music` if the file can't be read, isn't a regular file, is more than
+/// Fails with `asset.bad_music` if the file can't be read, isn't a regular file, is more than
 /// 64 MiB, or isn't such audio.
 ///
 /// [`Context::add_music`]: crate::Context::add_music
@@ -192,7 +193,7 @@ pub(crate) fn read_music(name: &str, path: &Path, files: &Files) -> Result<Encod
     zone.text(path.display());
     let bad = |problem: String| {
         let message = format!("music {name:?} at {} {problem}", path.display());
-        Error::new("engine.bad_music", message)
+        Error::new(codes::ASSET_BAD_MUSIC, message)
     };
     // One byte past the most, so a longer file is refused.
     let bytes = (files.read(path, MAX_MUSIC + 1))
@@ -328,7 +329,7 @@ impl Stream {
             self.short = true;
             let (name, frames, at) = (&self.name, self.frames, self.at);
             warn!(
-                code = "audio.music_short",
+                code = codes::AUDIO_MUSIC_SHORT.as_str(),
                 music = &**name,
                 frames,
                 decoded = at,

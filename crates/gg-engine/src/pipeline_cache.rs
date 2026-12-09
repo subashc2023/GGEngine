@@ -14,6 +14,7 @@ use gg_core::Error;
 use gg_renderer::Renderer;
 use tracing::{debug, warn};
 
+use crate::codes;
 use crate::dirs::{self, Kind};
 
 /// The most a cache file may hold, because it's read whole before the renderer checks it. The
@@ -40,7 +41,7 @@ pub(crate) fn load(path: &Path) -> Vec<u8> {
         Err(error) => error.to_string(),
     };
     warn!(
-        code = "engine.pipeline_cache",
+        code = codes::ENGINE_PIPELINE_CACHE.as_str(),
         path = %path.display(),
         "can't load the pipeline cache from {}: {problem}; pipelines are made anew",
         path.display()
@@ -58,7 +59,9 @@ pub(crate) fn save(path: &Path, renderer: &Renderer) {
         };
         dirs::write(path, &data).map_err(|e| {
             let message = format!("can't save the pipeline cache to {}", path.display());
-            Error::new("engine.pipeline_cache", message).with_source(e)
+            Error::new(codes::ENGINE_PIPELINE_CACHE, message)
+                .with_about(crate::assets::about_file(None, path))
+                .with_source(e)
         })?;
         debug!(path = %path.display(), bytes = data.len(), "Pipeline cache saved");
         Ok(())

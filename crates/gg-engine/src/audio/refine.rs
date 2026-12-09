@@ -56,7 +56,7 @@ pub struct SoundRefined {
 ///
 /// # Errors
 ///
-/// - `engine.bad_sound`: the file doesn't render as written.
+/// - `asset.bad_sound`: the file doesn't render as written.
 pub fn refine_sound(
     path: &Path,
     text: &str,

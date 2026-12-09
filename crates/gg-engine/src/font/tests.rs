@@ -429,7 +429,7 @@ fn inter_of(units: u16) -> Vec<u8> {
     bytes
 }
 
-/// A font too large for a field is refused with `engine.bad_font` before any cell is made, saying
+/// A font too large for a field is refused with `asset.bad_font` before any cell is made, saying
 /// which.
 ///
 /// Too large means a cell larger than a field can be, or cells totaling more than one holds. Inter
@@ -441,7 +441,7 @@ fn a_font_too_large_for_a_field_is_refused_before_its_cells_are_made() {
     let path = Path::new("large.ttf");
     let refused = bake_bytes("large", path, inter_of(1).into());
     let error = refused.err().expect("refused");
-    assert_eq!(error.code(), "engine.bad_font");
+    assert_eq!(error.code(), "asset.bad_font");
     let message = error.to_string();
     let alone = "too large for a field of 8192 texels square: its cell, at 48 texels an em";
     assert!(message.contains(alone), "{message}");
@@ -465,7 +465,7 @@ fn what_isnt_a_font_of_outlines_is_refused() {
     );
     let path = Path::new("no such folder/title.ttf");
     let error = bake("title", path).err().expect("refused");
-    assert_eq!(error.code(), "engine.bad_font");
+    assert_eq!(error.code(), "asset.bad_font");
     assert!(error.to_string().contains("\"title\""), "{error}");
 }
 

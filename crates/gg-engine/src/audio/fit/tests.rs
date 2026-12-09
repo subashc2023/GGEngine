@@ -128,7 +128,7 @@ fn a_recording_past_30_seconds_does_not_fit() {
     frames.extend(vec![kira::Frame::ZERO; 48]);
     longer.data.frames = frames.into();
     let error = longer.fit(1, 1, "long.wav").expect_err("too long");
-    assert_eq!(error.code(), "engine.bad_sound");
+    assert_eq!(error.code(), "asset.bad_sound");
     assert!(error.to_string().contains("long.wav"), "{error}");
 }
 

@@ -14,6 +14,7 @@
 use std::collections::HashSet;
 
 use gg_core::math::Vec3;
+use gg_diag::About;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
@@ -25,6 +26,7 @@ use super::{
     BODY, Joint, MADE_JOINT, NAME, Physics, Rapier, Scale, ScaleArray, TURNS_ABOUT_AXIS, holds,
     in_space, vector,
 };
+use crate::codes;
 use crate::interpolation::DrawnTransforms;
 use crate::physics::{Finite, Link, Links, joined, lines_between, warn_unjoined};
 use crate::{Entity, Error, Reflect, Result, World};
@@ -203,9 +205,10 @@ pub(in crate::physics) fn load(
     entity: impl Fn(Option<u64>) -> Entity,
 ) -> Result<Links<Jointed>> {
     let refused = |entity: Entity, what: &str| {
-        let who = world.id(entity);
-        let who = who.map_or_else(|| "an entity gone".to_owned(), |id| format!("entity {id}"));
-        Error::new("physics.load", format!("{who}'s joint {what}"))
+        let id = world.id(entity);
+        let who = id.map_or_else(|| "an entity gone".to_owned(), |id| format!("entity {id}"));
+        let about = id.map_or_else(About::default, |id| About::default().entity(id.get()));
+        Error::new(codes::PHYSICS_LOAD, format!("{who}'s joint {what}")).with_about(about)
     };
     let mut joints = Vec::with_capacity(saved.len());
     let mut handles = HashSet::with_capacity(saved.len());
@@ -292,7 +295,7 @@ impl Physics {
             if !finite && !jointed.unfinite {
                 let id = world.id(entity).expect("found alive");
                 warn!(
-                    code = "physics.not_finite",
+                    code = codes::PHYSICS_NOT_FINITE.as_str(),
                     entity = %id,
                     component = NAME,
                     "Entity {id}'s {NAME} isn't finite, holding a NaN or an infinity: its joint \

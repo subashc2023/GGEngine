@@ -22,6 +22,7 @@ use super::{
     CapsuleCollider3D, MADE_CHARACTER, Physics3D, Rapier, RigidBody3D, at, groups, remove_body,
     replace, rotation, user_data, vector,
 };
+use crate::codes;
 use crate::ecs::{Hooks, Writable};
 use crate::physics::{Link, kept, unfinite};
 use crate::{Component, Entity, Reflect, Tick, Transform, World};
@@ -211,7 +212,7 @@ impl Physics3D {
                     if !warned.contains(&entity) {
                         let id = world.id(entity).expect("found alive");
                         warn!(
-                            code = "physics.not_character",
+                            code = codes::PHYSICS_NOT_CHARACTER.as_str(),
                             entity = %id,
                             "Entity {id}'s CharacterController3D doesn't move it: {why}"
                         );

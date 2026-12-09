@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use gg_core::math::{Quat, Vec2, Vec3, Vec4};
 use gg_core::{Error, Result};
+use gg_diag::Code;
 use mlua::{LightUserData, Lua, LuaString, Table, Value as Lua_, Vector};
 
 #[cfg(doc)]
@@ -16,6 +17,7 @@ use super::{
     Declaring, Field, FieldRef, Loading, Shared, denied, entities, fail, room, shared, shown,
     ungranted,
 };
+use crate::codes;
 use crate::ecs::{ComponentId, Kind, declaring_bytes, text_bytes};
 use crate::reflect::{Ident, Reflect, Type, Types, Value};
 use crate::{Entity, SandCells, World};
@@ -36,7 +38,7 @@ pub(super) fn bits(data: LightUserData) -> u64 {
 pub(super) fn entity_of(data: LightUserData) -> mlua::Result<Entity> {
     Entity::from_bits(bits(data)).ok_or_else(|| {
         let message = "that's a field's handle, not an entity, whose fields it reaches";
-        fail("reflect.wrong_kind", message)
+        fail(codes::REFLECT_WRONG_KIND, message)
     })
 }
 
@@ -63,7 +65,7 @@ pub(super) fn field_of<'f>(fields: &'f [FieldRef], key: &Lua_) -> mlua::Result<&
             other => format!("a {}", other.type_name()),
         };
         fail(
-            "script.bad_argument",
+            codes::SCRIPT_BAD_ARGUMENT,
             format!(
                 "an entity's fields are reached by handles, such as \
                  `entity[gg.component(\"Shard\").angle]`, not by {key}"
@@ -301,10 +303,13 @@ pub(super) fn component(lua: &Lua, name: LuaString) -> mlua::Result<Table> {
             let what = format!("`gg.component(\"{shown}\")`");
             let message = ungranted(&format!("read:{shown}` or `write:{shown}"), &what);
             if let Some(loading) = shared.loading.borrow_mut().as_mut() {
-                let error = Error::new("mod.ungranted", format!("{}: {message}", loading.shown()));
+                let error = Error::new(
+                    codes::MOD_UNGRANTED,
+                    format!("{}: {message}", loading.shown()),
+                );
                 loading.refused = Some(error);
             }
-            return Err(fail("mod.ungranted", message));
+            return Err(fail(codes::MOD_UNGRANTED, message));
         }
         let Some(id) = world.component_named(&name) else {
             let listed = (world.component_types())
@@ -313,7 +318,7 @@ pub(super) fn component(lua: &Lua, name: LuaString) -> mlua::Result<Table> {
             super::charge(lua, super::hooks::naming(listed))?;
             let names = crate::reflect::list(world.component_types());
             return Err(fail(
-                "reflect.unknown_type",
+                codes::REFLECT_UNKNOWN_TYPE,
                 format!(
                     "there's no component type `{}`; the component types are {names}. A Rust \
                      type registers before a script that names it loads (`World::register`)",
@@ -405,7 +410,7 @@ fn handles<'f>(
                 "`{component}`'s handles are by field name, a string, not a {}",
                 key.type_name()
             );
-            return Err(fail("reflect.no_field", message));
+            return Err(fail(codes::REFLECT_NO_FIELD, message));
         };
         let key = key.as_bytes();
         if hooks && super::HOOKS.iter().any(|hook| hook.as_bytes() == &*key) {
@@ -426,7 +431,7 @@ fn handles<'f>(
         } else {
             format!("`{component}` has no field `{key}`; its fields are {fields}")
         };
-        Err(fail("reflect.no_field", message))
+        Err(fail(codes::REFLECT_NO_FIELD, message))
     };
     let meta = lua.create_table()?;
     meta.raw_set("__index", super::hooks::function(lua, no_field)?)?;
@@ -455,7 +460,7 @@ pub(super) fn declare(
         };
         // Its errors name the script's names, and its path, by their first bytes.
         let named = shown(name.as_bytes()).into_owned();
-        let refuse = |loading: &mut Loading, code: &'static str, what: String| {
+        let refuse = |loading: &mut Loading, code: Code, what: String| {
             let error = Error::new(code, format!("{}: {what}", loading.shown()));
             let message = error.to_string();
             loading.refused = Some(error);
@@ -467,12 +472,12 @@ pub(super) fn declare(
                 "{module} declares `{named}`, but it's a module, which declares no component: a \
                  script declares one"
             );
-            return refuse(loading, "script.bad", what);
+            return refuse(loading, codes::SCRIPT_BAD, what);
         }
         if let Some(declaring) = &loading.declared {
             let declared = shown(declaring.component.as_bytes());
             let what = format!("it declares `{named}`, but `{declared}` already: a script is one");
-            return refuse(loading, "script.bad", what);
+            return refuse(loading, codes::SCRIPT_BAD, what);
         }
         if let Some(before) = loading.before.as_ref().filter(|before| **before != name) {
             let before = shown(before.as_bytes());
@@ -480,19 +485,19 @@ pub(super) fn declare(
                 "it declares `{named}`, where it declared `{before}`, which a reload doesn't \
                  rename: a run started afresh does"
             );
-            return refuse(loading, "script.renamed", what);
+            return refuse(loading, codes::SCRIPT_RENAMED, what);
         }
         let mut declared: Vec<(Ident, Kind, Value)> = Vec::new();
         for pair in fields.pairs::<Lua_, Lua_>() {
             let (field, default) = pair?;
             let Lua_::String(field) = field else {
                 let what = format!("`{named}` has a field named by a {}", field.type_name());
-                return refuse(loading, "script.bad", what);
+                return refuse(loading, codes::SCRIPT_BAD, what);
             };
             let field = field.to_str()?.to_owned();
             if super::HOOKS.contains(&&*field) {
                 let what = format!("`{named}.{field}` is the script's hook, not a field");
-                return refuse(loading, "script.bad", what);
+                return refuse(loading, codes::SCRIPT_BAD, what);
             }
             let (kind, default) = match default {
                 Lua_::Boolean(b) => (Kind::Bool, Value::Bool(b)),
@@ -508,7 +513,7 @@ pub(super) fn declare(
                         shown(field.as_bytes()),
                         other.type_name()
                     );
-                    return refuse(loading, "script.bad", what);
+                    return refuse(loading, codes::SCRIPT_BAD, what);
                 }
             };
             declared.push((field.into(), kind, default));
@@ -525,7 +530,7 @@ pub(super) fn declare(
                     let what = format!(
                         "`{named}`'s options are `on`, the name of the component type it rides on"
                     );
-                    return refuse(loading, "script.bad", what);
+                    return refuse(loading, codes::SCRIPT_BAD, what);
                 }
             }
         }
@@ -533,13 +538,13 @@ pub(super) fn declare(
             let shown_ridden = shown(ridden.as_bytes());
             if *ridden == name || shared.world.borrow().component_named(ridden).is_none() {
                 let what = format!("`{named}` rides on `{shown_ridden}`, which isn't another type");
-                return refuse(loading, "script.bad", what);
+                return refuse(loading, codes::SCRIPT_BAD, what);
             }
             if !shared.may(ridden).0 {
                 let what = format!("`{named}` riding on `{shown_ridden}`");
                 return refuse(
                     loading,
-                    "mod.ungranted",
+                    codes::MOD_UNGRANTED,
                     ungranted(&format!("read:{shown_ridden}"), &what),
                 );
             }
@@ -553,13 +558,13 @@ pub(super) fn declare(
             .map_or(0, |id| world.type_bytes(id));
         let more = declaring_bytes(&name, &declared).saturating_sub(held);
         if let Err(what) = room::declares(shared, &world, more) {
-            return refuse(loading, "script.world_full", what);
+            return refuse(loading, codes::SCRIPT_WORLD_FULL, what);
         }
         let (id, changed) = match world.component_named(&name) {
             // Another script's type. A mod's script would take it as its own.
             Some(id) if shared.held.is_some() && world.doc_of(id) != own_doc => {
                 let what = format!("`{named}` is another script's component type");
-                return refuse(loading, "reflect.name_taken", what);
+                return refuse(loading, codes::REFLECT_NAME_TAKEN, what);
             }
             None => match world.declare(&name, &own_doc, declared.clone()) {
                 Ok(id) => (id, false),
@@ -575,7 +580,7 @@ pub(super) fn declare(
                 Some(known) => (id, !known.declares(&declared)),
                 None => {
                     let what = format!("`{named}` is a Rust component type's name");
-                    return refuse(loading, "reflect.name_taken", what);
+                    return refuse(loading, codes::REFLECT_NAME_TAKEN, what);
                 }
             },
         };
@@ -624,7 +629,7 @@ pub(super) fn read(lua: &Lua, (entity, key): (LightUserData, Lua_)) -> mlua::Res
                 }
                 false => "it holds text that isn't a string, which scripts write but don't read",
             };
-            let error = Error::new("reflect.wrong_kind", message);
+            let error = Error::new(codes::REFLECT_WRONG_KIND, message);
             return Err(reaching(&world, entity, field, &error));
         }
         to_lua(lua, reached, field.ty)
@@ -719,7 +724,7 @@ pub(super) fn missing(field: &FieldRef) -> mlua::Result<ComponentId> {
             crate::reflect::shown(&field.component),
             crate::reflect::shown(&field.name)
         );
-        fail("reflect.unknown_type", message)
+        fail(codes::REFLECT_UNKNOWN_TYPE, message)
     })
 }
 
@@ -733,7 +738,7 @@ pub(super) fn reaching(
 ) -> mlua::Error {
     let (field, entity) = (shown_field(field), named(world, entity));
     let message = format!("can't reach `{field}` of entity {entity}: {error:#}");
-    fail(error.code(), message)
+    fail(error.code().into(), message)
 }
 
 /// `field` as errors name it, `Component.field`, each name by its first bytes, because a script
@@ -869,7 +874,7 @@ pub(super) fn value_of(ty: Field, value: &Lua_) -> Result<Value> {
             let n = number()?;
             if n.fract() != 0.0 || !n.is_finite() {
                 return Err(Error::new(
-                    "reflect.out_of_range",
+                    codes::REFLECT_OUT_OF_RANGE,
                     format!("{n} isn't an integer, which the field holds"),
                 ));
             }
@@ -879,7 +884,7 @@ pub(super) fn value_of(ty: Field, value: &Lua_) -> Result<Value> {
                 Value::UInt(n as u64)
             } else {
                 return Err(Error::new(
-                    "reflect.out_of_range",
+                    codes::REFLECT_OUT_OF_RANGE,
                     format!("{n} is negative, where the field holds no sign"),
                 ));
             }
@@ -908,7 +913,7 @@ pub(super) fn text_in(value: &Lua_, expected: &str) -> Result<String> {
     match text.to_str() {
         Ok(text) => Ok(text.to_owned()),
         Err(_) => Err(Error::new(
-            "reflect.wrong_kind",
+            codes::REFLECT_WRONG_KIND,
             format!("expected {expected}, got a string that isn't UTF-8"),
         )),
     }
@@ -917,7 +922,7 @@ pub(super) fn text_in(value: &Lua_, expected: &str) -> Result<String> {
 /// `reflect.wrong_kind`: `value` isn't `expected`.
 fn wrong(expected: &str, value: &Lua_) -> Error {
     Error::new(
-        "reflect.wrong_kind",
+        codes::REFLECT_WRONG_KIND,
         format!("expected {expected}, got a {}", value.type_name()),
     )
 }

@@ -58,7 +58,10 @@ impl Structs {
         let known = self.0.entry(TypeId::of::<T>()).or_insert_with(|| {
             let name = std::any::type_name::<T>();
             let fields = fields_of(T::describe).unwrap_or_else(|why| {
-                warn!(code = "ui.wrong_type", "{name} sets no UI's data: {why}");
+                warn!(
+                    code = gg_ui::codes::UI_WRONG_TYPE.as_str(),
+                    "{name} sets no UI's data: {why}"
+                );
                 Vec::new()
             });
             Struct { name, fields }
@@ -71,7 +74,7 @@ impl Structs {
             match &field.gives {
                 Gives::Nothing if std::mem::replace(&mut field.told, true) => {}
                 Gives::Nothing => warn!(
-                    code = "ui.wrong_type",
+                    code = gg_ui::codes::UI_WRONG_TYPE.as_str(),
                     "`{name}` of {} can't go in a UI's data, which takes flags, numbers, text, \
                      enums, colors and lists of structs: set it by itself",
                     known.name

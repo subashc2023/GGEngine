@@ -57,6 +57,7 @@ use tracing::{info, warn};
 use super::ViewMode;
 use super::json::{self, failure};
 use crate::cells::WorldCellsInternal;
+use crate::codes;
 use crate::ecs::Operation;
 use crate::edits::{Done, Edit};
 use crate::layer::Stack;
@@ -142,7 +143,7 @@ fn hand(
                          the camera, as `world_to_screen` says",
                         projected.point
                     );
-                    Failure::new("api.unseen", message)
+                    Failure::new(codes::API_UNSEEN, message)
                 })?;
                 made = vec![InputEvent::Cursor(at)];
                 &made[..]
@@ -314,7 +315,8 @@ impl Api {
         player: Option<u8>,
         project: Option<&Path>,
     ) -> Result<Self> {
-        let failed = |what: String| move |error| Error::new("api.start", what).with_source(error);
+        let failed =
+            |what: String| move |error| Error::new(codes::API_START, what).with_source(error);
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .map_err(failed("can't listen on the loopback".to_owned()))?;
         let address = listener
@@ -468,7 +470,7 @@ impl Api {
         let text = serde_json::to_string_pretty(&self.written).expect("a session serializes");
         if let Err(error) = crate::dirs::write_private(&self.session, text.as_bytes()) {
             warn!(
-                code = "api.session",
+                code = codes::API_SESSION.as_str(),
                 session = %self.session.display(),
                 "Can't write the session file again with the run's player: {error}"
             );
@@ -678,7 +680,7 @@ impl Api {
                     let message = "the game is quitting, as a request before this one asked, and \
                                    took nothing of it; a run `gg run` starts again takes requests \
                                    once it serves";
-                    reply.send(Err(Failure::new("api.quitting", message)));
+                    reply.send(Err(Failure::new(codes::API_QUITTING, message)));
                 }
                 Call::Step(_)
                 | Call::Input(_, Some(_))
@@ -692,7 +694,7 @@ impl Api {
                     let message = "frames have paused while the window is minimized, and steps, \
                                    holds, captures, picks and images run in frames; restore the \
                                    window first";
-                    reply.send(Err(Failure::new("api.paused", message)));
+                    reply.send(Err(Failure::new(codes::API_PAUSED, message)));
                 }
                 Call::Status
                 | Call::Pause
@@ -733,7 +735,7 @@ impl Api {
                 Call::Patch(_, Some(_)) if paused => {
                     let message = "the game can't restart in place: frames have paused while the \
                                    window is minimized, and it restarts between frames";
-                    reply.send(Err(Failure::new("api.restart", message)));
+                    reply.send(Err(Failure::new(gg_api::codes::API_RESTART, message)));
                 }
                 Call::Patch(..) | Call::Apply(..) | Call::SavePrefab { .. } | Call::Undo { .. } => {
                     self.answer_edit(cx, stack, stepper, call, &client, reply);
@@ -759,7 +761,7 @@ impl Api {
                 if stepper.stopped() =>
             {
                 let message = "the game is stopped, and runs no ticks until `play`";
-                reply.send(Err(Failure::new("api.stopped", message)));
+                reply.send(Err(Failure::new(codes::API_STOPPED, message)));
             }
             Call::Status => reply.result(&self.status(cx, stepper)),
             Call::Pause => {
@@ -784,7 +786,7 @@ impl Api {
             Call::Stop => match stack.refuses_stop() {
                 Some(why) => {
                     let message = format!("the game can't stop: {why}");
-                    reply.send(Err(Failure::new("api.no_stop", message)));
+                    reply.send(Err(Failure::new(codes::API_NO_STOP, message)));
                 }
                 None => {
                     if !stepper.stopped() {
@@ -992,7 +994,7 @@ impl Api {
                 Err(error) => {
                     let name = memory.unwrap_or_default();
                     let message = format!("can't open the view's memory {name:?}: {error}");
-                    reply.send(Err(Failure::new("api.view", message)));
+                    reply.send(Err(Failure::new(codes::API_VIEW, message)));
                 }
             },
             Call::Input(events, None) => {
@@ -1260,7 +1262,12 @@ impl Api {
             written: Some(written),
             ..taken
         };
-        let gone = || Failure::new("snapshot.file", "the thread writing snapshots has ended");
+        let gone = || {
+            Failure::new(
+                codes::SNAPSHOT_FILE,
+                "the thread writing snapshots has ended",
+            )
+        };
         if self.taken.send(taken).is_err() {
             return Some(gone());
         }
@@ -1366,7 +1373,7 @@ impl Api {
         let path = due.snapshot.clone();
         if let Some(failure) = self.write_now(taken(cx, stack, stepper, path, false, None)) {
             let error = Error::new(
-                "api.restart_failed",
+                gg_api::codes::API_RESTART_FAILED,
                 format!(
                     "the restart in place due before tick {} can't write its snapshot, so the \
                      game ends, as the other peer restarts: {}",
@@ -1397,7 +1404,7 @@ impl Api {
         let restart = self.restarting.take()?;
         let message = "the game restarted in place, with a patch whose types are laid out anew, \
                        and dropped what waited on its frames and input; ask again";
-        let failed = || Err(Failure::new("api.restarted", message));
+        let failed = || Err(Failure::new(codes::API_RESTARTED, message));
         for holding in self.holds.drain(..) {
             holding.reply.send(failed());
         }
@@ -1467,7 +1474,7 @@ impl Api {
             Call::Apply(_, _, true) if stepper.stopped() => {
                 let message = "the game is stopped, and its world is the world as edited: no copy \
                                plays for an edit to change alone until the `play` method";
-                reply.send(Err(Failure::new("api.stopped", message)));
+                reply.send(Err(Failure::new(codes::API_STOPPED, message)));
             }
             Call::Apply(given, gesture, play) => {
                 // Assets the edit's values name are loaded first, like a scene's are.
@@ -1551,13 +1558,13 @@ impl Api {
         stepper.stop();
         let message = "the game stopped before the ticks ran: its world is the world as edited";
         for (waiting, _) in self.steps.drain(..) {
-            waiting.send(Err(Failure::new("api.stopped", message)));
+            waiting.send(Err(Failure::new(codes::API_STOPPED, message)));
         }
         for holding in mem::take(&mut self.holds) {
             holding.let_go(cx, stack, &mut self.down);
             holding
                 .reply
-                .send(Err(Failure::new("api.stopped", message)));
+                .send(Err(Failure::new(codes::API_STOPPED, message)));
         }
         stepper.stop_before(None);
     }
@@ -1593,7 +1600,7 @@ impl Api {
         if cx.reads_package() {
             let message = "the game can't open, save or empty the open scene: it runs from its \
                            package, which holds no scene files to open or save";
-            return Err(Error::new("api.no_scene", message));
+            return Err(Error::new(codes::API_NO_SCENE, message));
         }
         let existing = scene.action == SceneAction::Open;
         let resolve = |path: &Path| scene_files::resolve(cx, path, existing);
@@ -1601,7 +1608,7 @@ impl Api {
         if scene.action == SceneAction::Save {
             if let Some(why) = stack.save_refusal() {
                 let message = format!("the game can't save the open scene: {why}");
-                return Err(Error::new("api.no_scene", message));
+                return Err(Error::new(codes::API_NO_SCENE, message));
             }
             return scene_files::save(cx, file, stack.is_peer());
         }
@@ -1614,7 +1621,7 @@ impl Api {
                 "the game can't {what} the open scene, which starts every author's edits afresh \
                  and stops a copy that plays, as this run can't: {why}"
             );
-            return Err(Error::new("api.no_scene", message));
+            return Err(Error::new(codes::API_NO_SCENE, message));
         }
         let (ticks, discard) = (stepper.ticks, scene.discard);
         let opening = match file {
@@ -1772,7 +1779,7 @@ fn unticked(cx: &Context, stepper: &Stepper) -> Option<Failure> {
         && (cx.dev.edited.as_ref()).is_none_or(|edited| edited.attached);
     let message = "the simulation hasn't ticked since the run started, and a snapshot before then \
                    would miss what the layers queued for its first tick; ask once it has";
-    unticked.then(|| Failure::new("api.not_ticked", message))
+    unticked.then(|| Failure::new(gg_api::codes::API_NOT_TICKED, message))
 }
 
 /// A snapshot of `cx`'s run, with `stack`'s layers' names, for the writing thread.
@@ -1827,7 +1834,7 @@ fn taken(
 /// The refusal of a restart in place, `api.restart`, saying `why` the run can't.
 fn no_restart(why: &str) -> Failure {
     let message = format!("the game can't restart in place: {why}");
-    Failure::new("api.restart", message)
+    Failure::new(gg_api::codes::API_RESTART, message)
 }
 
 #[cfg(test)]

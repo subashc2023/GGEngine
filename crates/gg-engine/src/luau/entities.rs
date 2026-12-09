@@ -28,10 +28,12 @@
 use std::cell::Cell;
 
 use gg_core::{Error, Result};
+use gg_diag::About;
 use mlua::{LightUserData, Lua, Table, Value as Lua_};
 
 use super::fields::{bits, handle, named, text_in, value_of};
 use super::{Field, Shared, fail, finding, hooks, room, shared, shown, ungranted};
+use crate::codes;
 use crate::ecs::{ComponentId, ENTITY_BYTES, Measured};
 use crate::grant::Capability;
 use crate::reflect::{Ident, Reflect, Type, Value, list};
@@ -87,7 +89,7 @@ fn spawn(lua: &Lua, (components, options): (Lua_, Lua_)) -> mlua::Result<Lua_> {
                 ("prefab", Lua_::String(name)) => prefab = Some(name.to_str()?.to_owned()),
                 _ => {
                     return Err(fail(
-                        "script.bad_option",
+                        codes::SCRIPT_BAD_OPTION,
                         "a spawn's options are `parent`, an entity, and `prefab`, a prefab's ID or \
                          path",
                     ));
@@ -98,7 +100,10 @@ fn spawn(lua: &Lua, (components, options): (Lua_, Lua_)) -> mlua::Result<Lua_> {
             let writes_any = held.grant.iter().any(|c| matches!(c, Capability::Write(_)));
             if !writes_any {
                 let what = "spawning an entity";
-                return Err(fail("mod.ungranted", ungranted("write:<a type>", what)));
+                return Err(fail(
+                    codes::MOD_UNGRANTED,
+                    ungranted("write:<a type>", what),
+                ));
             }
             let whole = if prefab.is_some() {
                 Some("spawning a prefab, whose components it gives,")
@@ -116,7 +121,7 @@ fn spawn(lua: &Lua, (components, options): (Lua_, Lua_)) -> mlua::Result<Lua_> {
                 let name = shown(name.as_bytes());
                 let what = format!("spawning an entity with `{name}`");
                 return Err(fail(
-                    "mod.ungranted",
+                    codes::MOD_UNGRANTED,
                     ungranted(&format!("write:{name}"), &what),
                 ));
             }
@@ -143,7 +148,7 @@ fn spawn(lua: &Lua, (components, options): (Lua_, Lua_)) -> mlua::Result<Lua_> {
             let about = |error: Error| {
                 let name = shown(name.as_bytes());
                 let message = format!("can't spawn an entity with `{name}`: {error:#}");
-                fail(error.code(), message)
+                fail(error.code().into(), message)
             };
             row.push((
                 name.clone().into(),
@@ -155,7 +160,7 @@ fn spawn(lua: &Lua, (components, options): (Lua_, Lua_)) -> mlua::Result<Lua_> {
             let Some(found) = assets.prefab(&prefab) else {
                 let message = assets.not_found("prefab", &prefab);
                 return Err(fail(
-                    "asset.no_prefab",
+                    codes::ASSET_NO_PREFAB,
                     format!("can't spawn it: {message}"),
                 ));
             };
@@ -170,7 +175,7 @@ fn spawn(lua: &Lua, (components, options): (Lua_, Lua_)) -> mlua::Result<Lua_> {
                 format!(" under entity {}", named(&world, parent))
             });
             let message = format!("can't spawn an entity{under}: {error:#}");
-            fail(error.code(), message)
+            fail(error.code().into(), message)
         })?;
         // What the spawn made past its count: a prefab's instance, whose entities are found only as
         // it spawns, the room its numbers call for, as a sand grid's size does, and the tables its
@@ -205,7 +210,7 @@ fn despawn(_: &Lua, entity: Lua_) -> mlua::Result<()> {
         let mut world = shared.world.borrow_mut();
         world.despawn(entity).map_err(|error| {
             let message = format!("can't despawn entity {}: {error:#}", named(&world, entity));
-            fail(error.code(), message)
+            fail(error.code().into(), message)
         })
     })
 }
@@ -238,7 +243,7 @@ fn add(lua: &Lua, (entity, component, fields): (Lua_, Lua_, Lua_)) -> mlua::Resu
             let entity = named(world, entity);
             let component = shown(component.as_bytes());
             let message = format!("can't give entity {entity} a `{component}`: {error:#}");
-            fail(error.code(), message)
+            fail(error.code().into(), message)
         };
         let value = made(&world, &component, &fields).map_err(|error| about(&world, error))?;
         let added = world.add_named(entity, &component, &value);
@@ -304,7 +309,7 @@ fn remove(lua: &Lua, (entity, component): (Lua_, Lua_)) -> mlua::Result<()> {
             let entity = named(&world, entity);
             let component = shown(component.as_bytes());
             let message = format!("can't take `{component}` away from entity {entity}: {error:#}");
-            fail(error.code(), message)
+            fail(error.code().into(), message)
         })
     })
 }
@@ -326,7 +331,7 @@ fn alive(_: &Lua, entity: Lua_) -> mlua::Result<bool> {
 /// `script.bad_argument`: argument `what` is `got`, not `expected`.
 pub(super) fn argument(what: &str, expected: &str, got: &Lua_) -> mlua::Error {
     let message = format!("{what} is {expected}, not a {}", got.type_name());
-    fail("script.bad_argument", message)
+    fail(codes::SCRIPT_BAD_ARGUMENT, message)
 }
 
 /// The number argument `what` is.
@@ -385,9 +390,12 @@ pub(super) fn ticking(shared: &Shared, does: &str) -> mlua::Result<()> {
         "a script {does} in its tick, not as its chunk runs, which runs again as a lockstep joiner \
          or a run restored from a snapshot loads it"
     );
-    let error = Error::new("script.loading", format!("{}: {message}", loading.shown()));
+    let error = Error::new(
+        codes::SCRIPT_LOADING,
+        format!("{}: {message}", loading.shown()),
+    );
     loading.refused = Some(error);
-    Err(fail("script.loading", message))
+    Err(fail(codes::SCRIPT_LOADING, message))
 }
 
 /// Fails with `mod.ungranted` unless the scripts may write `component`, for `what`.
@@ -398,7 +406,7 @@ fn writes(shared: &Shared, component: &str, what: &str) -> mlua::Result<()> {
     let component = shown(component.as_bytes());
     let what = format!("{what} `{component}`");
     Err(fail(
-        "mod.ungranted",
+        codes::MOD_UNGRANTED,
         ungranted(&format!("write:{component}"), &what),
     ))
 }
@@ -409,11 +417,11 @@ fn writes(shared: &Shared, component: &str, what: &str) -> mlua::Result<()> {
 fn target(data: LightUserData) -> mlua::Result<Entity> {
     if bits(data) == 0 {
         let message = "`gg.entity` is no entity, but a field's default of none";
-        return Err(fail("ecs.no_entity", message));
+        return Err(fail(codes::ECS_NO_ENTITY, message));
     }
     Entity::from_bits(bits(data)).ok_or_else(|| {
         let message = "that's a field's handle, not an entity";
-        fail("reflect.wrong_kind", message)
+        fail(codes::REFLECT_WRONG_KIND, message)
     })
 }
 
@@ -429,7 +437,7 @@ fn components_in(world: &World, components: Option<Table>) -> mlua::Result<Vec<(
                 "a spawn's components are named by their types' names, not by a {}",
                 name.type_name()
             );
-            return Err(fail("reflect.unknown_type", message));
+            return Err(fail(codes::REFLECT_UNKNOWN_TYPE, message));
         };
         let name = name.to_str()?.to_owned();
         let fields = match fields {
@@ -441,7 +449,7 @@ fn components_in(world: &World, components: Option<Table>) -> mlua::Result<Vec<(
                     shown(name.as_bytes()),
                     other.type_name()
                 );
-                return Err(fail("reflect.wrong_kind", message));
+                return Err(fail(codes::REFLECT_WRONG_KIND, message));
             }
         };
         given.push((name, fields));
@@ -476,7 +484,7 @@ fn fields_in(component: &str, fields: Option<Table>) -> mlua::Result<Fields> {
                 shown(component.as_bytes()),
                 name.type_name()
             );
-            return Err(fail("reflect.no_field", message));
+            return Err(fail(codes::REFLECT_NO_FIELD, message));
         };
         given.push((name.to_str()?.to_owned(), value));
     }
@@ -515,13 +523,15 @@ fn made(world: &World, component: &str, fields: &[(String, Lua_)]) -> Result<Val
     for (name, value) in fields {
         let shown_field = crate::reflect::shown(name);
         let Some(at) = found.place(name) else {
+            let about = About::default().component(shown_type).field(shown_field);
             return Err(Error::new(
-                "reflect.no_field",
+                codes::REFLECT_NO_FIELD,
                 format!(
                     "`{shown_type}` has no field `{shown_field}`; its fields are {}",
                     names()
                 ),
-            ));
+            )
+            .with_about(about));
         };
         let field = &described[at];
         let converted = if field.ty == Type::String {
@@ -533,13 +543,15 @@ fn made(world: &World, component: &str, fields: &[(String, Lua_)]) -> Result<Val
         } else {
             // An enum whose variants have no fields takes a variant's name, as a field write does.
             let Some(ty) = Field::of_in(&field.ty, world.types()) else {
+                let about = About::default().component(shown_type).field(shown_field);
                 return Err(Error::new(
-                    "reflect.wrong_kind",
+                    codes::REFLECT_WRONG_KIND,
                     format!(
                         "`{shown_type}.{shown_field}` holds what scripts don't reach, which takes \
                          its default"
                     ),
-                ));
+                )
+                .with_about(about));
             };
             value_of(ty, value).map_err(|error| {
                 let message = format!("`{shown_type}.{shown_field}`: {error:#}");
@@ -551,7 +563,7 @@ fn made(world: &World, component: &str, fields: &[(String, Lua_)]) -> Result<Val
     let mut value = match world.default_of(component) {
         Ok(value) => value,
         // A field has no default. The fields given may give it.
-        Err(error) if error.code() == "reflect.no_default" && !described.is_empty() => {
+        Err(error) if error.code() == codes::REFLECT_NO_DEFAULT && !described.is_empty() => {
             let mut own = Vec::with_capacity(described.len());
             let mut given = given
                 .into_iter()
@@ -560,11 +572,13 @@ fn made(world: &World, component: &str, fields: &[(String, Lua_)]) -> Result<Val
                 let value = match given.remove(&at) {
                     Some(value) => value,
                     None => world.types().field_default(field).map_err(|error| {
+                        let shown_field = crate::reflect::shown(&field.name);
                         let message = format!(
-                            "`{shown_type}.{}` has no default, so a script gives it: {error:#}",
-                            crate::reflect::shown(&field.name)
+                            "`{shown_type}.{shown_field}` has no default, so a script gives it: \
+                             {error:#}"
                         );
-                        Error::new("reflect.no_default", message)
+                        let about = About::default().component(shown_type).field(shown_field);
+                        Error::new(codes::REFLECT_NO_DEFAULT, message).with_about(about)
                     })?,
                 };
                 own.push((field.name.clone(), value));

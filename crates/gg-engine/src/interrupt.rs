@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
+use crate::codes;
 use tracing::{error, warn};
 
 /// How long a run has after stdin's end to end cleanly, before the process ends at once.
@@ -47,7 +48,7 @@ pub(crate) fn watch_stdin(wake: impl FnOnce() + Send + 'static) {
             // A clean end returns from `main` meanwhile, which ends this thread with the process.
             thread::sleep(GRACE);
             error!(
-                code = "engine.orphan_hung",
+                code = codes::ENGINE_ORPHAN_HUNG.as_str(),
                 grace_s = GRACE.as_secs(),
                 "Ending the process, as the run didn't end within {} s of stdin's end with its \
                  supervisor; a frame may be hung, or a modal loop holds the main thread",
@@ -58,7 +59,7 @@ pub(crate) fn watch_stdin(wake: impl FnOnce() + Send + 'static) {
         });
     if let Err(error) = watching {
         warn!(
-            code = "engine.supervised",
+            code = codes::ENGINE_SUPERVISED.as_str(),
             "Can't watch stdin, so the run outlives its supervisor: {error}"
         );
     }
@@ -114,7 +115,7 @@ pub(crate) fn watch() {
     };
     if !watched {
         warn!(
-            code = "engine.interrupt",
+            code = codes::ENGINE_INTERRUPT.as_str(),
             "Can't take Ctrl+C, which ends the process at once, without the run's end"
         );
     }

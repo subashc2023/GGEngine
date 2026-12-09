@@ -5,6 +5,7 @@
 use gg_core::math::Vec4;
 use tracing::warn;
 
+use crate::codes;
 use crate::ecs::{ComponentId, Writable, marked_since};
 use crate::happenings::{Happening, WorldHappenings};
 use crate::sleep::{Due, Wheel};
@@ -353,7 +354,7 @@ fn visit(world: &mut World, entity: Entity, now: u64, plan: Result<Plan, &'stati
             let id = world.id(entity).expect("due");
             let (kind, recipe) = (&machine.kind, &machine.recipe);
             warn!(
-                code = "machine.unknown",
+                code = codes::MACHINE_UNKNOWN.as_str(),
                 entity = %id,
                 kind = %kind,
                 recipe = %recipe,

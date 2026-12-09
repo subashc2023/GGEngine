@@ -32,6 +32,8 @@ use crate::Event;
 #[cfg(feature = "dev")]
 use crate::canvas::CANVAS_HEIGHT;
 #[cfg(feature = "dev")]
+use crate::codes;
+#[cfg(feature = "dev")]
 use crate::font::icons;
 use crate::package::Files;
 use crate::reflect::Reflect;
@@ -724,7 +726,8 @@ impl Uis {
         {
             let has = |state: &State| {
                 let found = state.ui.value(node).map_err(|error| error.code());
-                found != Err("ui.no_node") || self.writes(state.file, node)
+                !matches!(found, Err(code) if code == gg_ui::codes::UI_NO_NODE)
+                    || self.writes(state.file, node)
             };
             (self.states.iter()).any(|state| *state.name == *ui && has(state))
         }
@@ -1009,7 +1012,7 @@ impl Uis {
             && !self.has(ui)
         {
             let message = format!("no UI is named `{ui}`; `ui` lists them");
-            return fail("ui.no_ui", message);
+            return fail(codes::UI_NO_UI, message);
         }
         self.bring_up(lent);
         let asked = (self.states.iter()).filter(|state| ui.is_none_or(|ui| *state.name == *ui));
@@ -1026,14 +1029,14 @@ impl Uis {
                 Some(ui) => format!("UI `{ui}` has no node named `{node}`"),
                 None => format!("no UI has a node named `{node}`"),
             };
-            return fail("ui.no_node", message);
+            return fail(gg_ui::codes::UI_NO_NODE, message);
         };
         if let Some(also) = also {
             let message = format!(
                 "UIs `{}` and `{also}`, at least, have a node named `{node}`: give its UI",
                 state.name
             );
-            return fail("ui.ambiguous_node", message);
+            return fail(codes::UI_AMBIGUOUS_NODE, message);
         }
         let (name, found) = (&state.name, &nodes[*at]);
         if !found.kind.is_control() {
@@ -1042,7 +1045,7 @@ impl Uis {
                  widget",
                 found.kind.name()
             );
-            return fail("ui.wrong_kind", message);
+            return fail(gg_ui::codes::UI_WRONG_KIND, message);
         }
         let (Some(view), true) = (lent.view, state.takes_input(self.frames)) else {
             let why = match (state.input, state.ui.shown()) {
@@ -1050,7 +1053,10 @@ impl Uis {
                 (true, false) => "it's hidden",
                 (true, true) => "the last frame didn't draw it",
             };
-            return fail("ui.no_input", format!("UI `{name}` takes no input: {why}"));
+            return fail(
+                codes::UI_NO_INPUT,
+                format!("UI `{name}` takes no input: {why}"),
+            );
         };
         let open = |of: &&InspectedNode<'_>| {
             of.kind == Kind::Dropdown && of.states.contains(&"press") && of.name != Some(node)
@@ -1060,7 +1066,7 @@ impl Uis {
                 "the options of `{open}` in UI `{name}` are open, and take the click: press \
                  `{open}` again to close them, or choose one by the arrow keys and Enter"
             );
-            return fail("ui.covered", message);
+            return fail(codes::UI_COVERED, message);
         }
         let shows = shown_of(nodes, *at, units(Some(view)).0);
         let middle = shows.middle();
@@ -1076,11 +1082,11 @@ impl Uis {
                 }
             };
             let message = format!("node `{node}` of UI `{name}` doesn't show: {why}");
-            return fail("ui.hidden", message);
+            return fail(codes::UI_HIDDEN, message);
         }
         if found.states.contains(&"disabled") {
             let message = format!("node `{node}` of UI `{name}` is disabled");
-            return fail("ui.disabled", message);
+            return fail(codes::UI_DISABLED, message);
         }
         let scale = f64::from(view.size[1]) / f64::from(CANVAS_HEIGHT);
         let at = [f64::from(middle.x) * scale, f64::from(middle.y) * scale];

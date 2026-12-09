@@ -25,7 +25,7 @@ fn main() -> Result<(), gg_api::Failure> {
     let cargo = |name: &str| {
         env::var(name).map_err(|_| {
             let message = format!("cargo set no `{name}`, as it does for a build script");
-            gg_api::Failure::new("build.metadata", message)
+            gg_api::Failure::new(gg_api::codes::BUILD_METADATA, message)
         })
     };
     let var = |name: &str| {

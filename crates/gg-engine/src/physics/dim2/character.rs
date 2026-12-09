@@ -26,6 +26,7 @@ use super::{
     BoxCollider2D, CircleCollider2D, MADE_CHARACTER, Physics2D, Rapier, RigidBody2D, angle, at,
     groups, one_way_up, remove_body, replace, user_data,
 };
+use crate::codes;
 use crate::ecs::{Hooks, Writable};
 use crate::physics::{Link, kept, kept_collider, unfinite};
 use crate::{Component, Entity, Reflect, Tick, Transform, World};
@@ -696,7 +697,7 @@ impl Physics2D {
                     if !warned.contains(&entity) {
                         let id = world.id(entity).expect("found alive");
                         warn!(
-                            code = "physics.not_character",
+                            code = codes::PHYSICS_NOT_CHARACTER.as_str(),
                             entity = %id,
                             "Entity {id}'s CharacterController2D doesn't move it: {why}"
                         );

@@ -22,6 +22,7 @@ use winit::window::{CursorGrabMode, CursorIcon, CustomCursor, Window};
 
 #[cfg(doc)]
 use crate::App;
+use crate::codes;
 use crate::image::Image;
 use crate::{Context, Event, Pad, Stick};
 
@@ -311,7 +312,7 @@ fn decode(png: &[u8], hotspot: [u32; 2]) -> Result<(Image, [u32; 2])> {
         let message = format!(
             "can't show the app's pointer, which {why}; the engine's own shows in its place"
         );
-        Error::new("engine.pointer", message)
+        Error::new(codes::ENGINE_POINTER, message)
     };
     let image = crate::image::decode_png(png).map_err(failed)?;
     let [width, height] = image.size;
@@ -586,7 +587,7 @@ impl WindowPointer {
             match CustomCursor::from_rgba(made.pixels.to_vec(), width, height, x, y) {
                 Ok(source) => window.set_cursor(event_loop.create_custom_cursor(source)),
                 Err(error) => warn!(
-                    code = "engine.pointer",
+                    code = codes::ENGINE_POINTER.as_str(),
                     "The OS can't show the pointer: {error}; its own cursor shows"
                 ),
             }

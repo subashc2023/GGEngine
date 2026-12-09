@@ -46,6 +46,7 @@ mod imp {
     use super::super::link::{Linking, Picking, Play};
     use super::super::{Edit, Gesture, Inspector, Pass, Placement, Step, forcing};
     use crate::api::json::{self, Remote as Names};
+    use crate::codes;
     use crate::ecs::GlobalTransform;
     use crate::reflect::{Reflect, Type, Types, Value};
     use crate::{EntityId, Name, Transform};
@@ -434,7 +435,8 @@ mod imp {
         /// Takes in `answer`, to `ask`.
         fn answer(&mut self, ask: Ask, answer: Result<String, Failure>, inspector: &mut Inspector) {
             if let Err(failure) = &answer
-                && matches!(failure.code.as_str(), "api.closed" | "api.timeout")
+                && (failure.code == gg_api::codes::API_CLOSED
+                    || failure.code == gg_api::codes::API_TIMEOUT)
             {
                 self.state = Some(format!("{CLOSED}: {failure}"));
                 self.connection = None;
@@ -713,7 +715,7 @@ mod imp {
             let answered = match answer.and_then(|json| read::<Answered>(&json)) {
                 Ok(answered) => answered,
                 // Despawned.
-                Err(failure) if failure.code == "ecs.no_entity" => {
+                Err(failure) if failure.code == codes::ECS_NO_ENTITY => {
                     self.troubles[Of::Entity as usize] = None;
                     match other {
                         Some(at) => self.others[at].read = Some(None),
@@ -1512,7 +1514,7 @@ mod imp {
             .spawn(talking);
         if let Err(error) = thread {
             warn!(
-                code = "api.connect",
+                code = gg_api::codes::API_CONNECT.as_str(),
                 "Can't start the Inspector's connection: {error}"
             );
         }
@@ -1548,7 +1550,10 @@ mod imp {
     /// Fails with `api.protocol` if it isn't one.
     fn read<T: serde::de::DeserializeOwned>(json: &str) -> Result<T, Failure> {
         serde_json::from_str(json).map_err(|error| {
-            Failure::new("api.protocol", format!("an answer that isn't one: {error}"))
+            Failure::new(
+                gg_api::codes::API_PROTOCOL,
+                format!("an answer that isn't one: {error}"),
+            )
         })
     }
 
@@ -1708,7 +1713,7 @@ mod imp {
                 set(4, c, true),
                 set(5, c, false),
             ];
-            let other = Err(Failure::new("ecs.no_entity", "gone"));
+            let other = Err(Failure::new(codes::ECS_NO_ENTITY, "gone"));
             remote.entity(b, other, Some(a));
             let numbers = |remote: &Remote| -> Vec<u64> {
                 remote.waiting.iter().map(|set| set.number).collect()
@@ -1723,7 +1728,7 @@ mod imp {
                 1,
                 "the picked entity's alone"
             );
-            remote.entity(a, Err(Failure::new("ecs.no_entity", "gone")), Some(a));
+            remote.entity(a, Err(Failure::new(codes::ECS_NO_ENTITY, "gone")), Some(a));
             assert_eq!(remote.alive(a), Some(false), "despawned");
         }
 
@@ -1752,7 +1757,7 @@ mod imp {
             inspector.expanded.clear();
             remote.answer(Ask::Entity(id(2)), Ok(child), &mut inspector);
             assert!(inspector.expanded.is_empty(), "closed, and left so");
-            let gone = Err(Failure::new("ecs.no_entity", "gone"));
+            let gone = Err(Failure::new(codes::ECS_NO_ENTITY, "gone"));
             remote.entity(id(2), gone, Some(id(2)));
             link.pick(Some(id(2)));
             remote.update(&mut inspector);
@@ -2021,7 +2026,7 @@ mod imp {
             );
             remote.entity(b, answer(None), Some(a));
             assert!(remote.waiting.is_empty(), "shown by b's read");
-            let gone = Err(Failure::new("ecs.no_entity", "gone"));
+            let gone = Err(Failure::new(codes::ECS_NO_ENTITY, "gone"));
             remote.entity(b, gone, Some(a));
             assert_eq!(
                 ids(remote.along(&picks)),

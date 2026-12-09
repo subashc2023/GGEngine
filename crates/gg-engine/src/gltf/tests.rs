@@ -582,7 +582,7 @@ fn a_gltf_reads_buffers_and_images_from_data_uris_and_files_beside_it() {
         std::fs::rename(&bin, &outside).expect("moved out");
         symlink(&outside, &bin).expect("a link out");
         let error = read_listing("m", &model, &Files::default()).expect_err("a link out");
-        assert_eq!(error.code(), "engine.bad_model", "{error:#}");
+        assert_eq!(error.code(), "asset.bad_model", "{error:#}");
         let message = format!("{error:#}");
         assert!(message.contains("through a link"), "{message}");
     }
@@ -601,7 +601,7 @@ fn a_glb_that_doesnt_hold_together_is_refused() {
         file[at..at + 4].copy_from_slice(&word.to_le_bytes());
         file
     };
-    let (unsupported, bad) = ("engine.unsupported_model", "engine.bad_model");
+    let (unsupported, bad) = ("engine.unsupported_model", "asset.bad_model");
     let cases = [
         ("too short", whole[..10].to_vec(), bad, "too short"),
         (
@@ -870,7 +870,7 @@ fn a_skin_or_clip_that_doesnt_hold_together_is_refused() {
         let mut gltf = gltf.clone();
         change(&mut gltf);
         let error = read_glb(&glb(&gltf.to_string(), &bin)).expect_err(problem);
-        assert_eq!(error.code(), "engine.bad_model", "{problem}: {error}");
+        assert_eq!(error.code(), "asset.bad_model", "{problem}: {error}");
         assert!(error.to_string().contains(problem), "{problem}: {error}");
     }
 }
@@ -949,7 +949,7 @@ fn specular_glossiness_and_dds_images_read_as_their_extensions_say() {
     assert!(imported.ignored.is_empty(), "{:?}", imported.ignored);
     let bc1 = crate::image::tests::dds(71, [4, 4], &[vec![2; 8]]);
     let error = read(&gltf, &bc1).expect_err("BC1");
-    assert_eq!(error.code(), "engine.bad_model");
+    assert_eq!(error.code(), "asset.bad_model");
     let message = error.to_string();
     assert!(
         message.contains("image 3") && message.contains("DXGI format 71"),
@@ -1037,7 +1037,7 @@ type Refusal = (&'static str, &'static str, fn(&mut Value));
 fn what_the_engine_doesnt_draw_or_that_isnt_gltf_is_refused_with_its_code() {
     let (gltf, bin) = triangle();
     read_glb(&glb(&gltf.to_string(), &bin)).expect("a triangle");
-    let (unsupported, bad) = ("engine.unsupported_model", "engine.bad_model");
+    let (unsupported, bad) = ("engine.unsupported_model", "asset.bad_model");
     let cases: &[Refusal] = &[
         // What the engine doesn't draw.
         (unsupported, "glTF 1.0", |g| {
@@ -1329,7 +1329,7 @@ fn a_buffers_file_is_read_no_further_than_its_byte_length_or_the_memory_left() {
     // A file short of its byteLength.
     let (read, _) = read_with(&bin[..bin.len() - 1], MAX_MEMORY);
     let error = read.expect_err("a short file");
-    assert_eq!(error.code(), "engine.bad_model");
+    assert_eq!(error.code(), "asset.bad_model");
     let message = error.to_string();
     assert!(message.contains("short of its byteLength"), "{message}");
     // With a byteLength past the memory left once the JSON is counted, a byte past that memory

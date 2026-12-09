@@ -28,6 +28,7 @@ use super::view::{CAPTURE_WAIT, TRACE_WAIT};
 use super::world::{Subject, listed};
 use crate::api::Waiting;
 use crate::args::Net;
+use crate::codes;
 use crate::dirs::tests::Scratch;
 use crate::grant::Grant;
 use crate::grid::Plane;
@@ -1826,7 +1827,7 @@ fn an_edit_loads_the_textures_it_names() {
     applied.expect("set");
     assert_eq!(refused.code, "api.no_texture", "{}", refused.message);
     assert!(
-        refused.message.contains("engine.bad_texture"),
+        refused.message.contains("asset.bad_texture"),
         "{}",
         refused.message
     );
@@ -3066,7 +3067,7 @@ fn a_client_sees_a_sounds_spectrogram() {
     );
     let decoded = crate::decode_rgba8(fs::read(&png).expect("the PNG")).expect("a PNG");
     assert_eq!(decoded.0, [40, 30]);
-    assert_eq!(missing.code, "engine.bad_sound", "{missing:?}");
+    assert_eq!(missing.code, "asset.bad_sound", "{missing:?}");
     assert!(heard.compared.is_none());
     assert!((compared.facts.seconds - 0.05).abs() < 1e-9, "{compared:?}");
     let same = compared.compared.expect("compared");
@@ -3122,7 +3123,7 @@ fn a_client_fits_a_recording() {
     );
     assert!(fitted.compared.distance_db < 4.0, "{fitted:?}\n{text}");
     assert_eq!(fitted.compared.against.seconds, 0.25);
-    assert_eq!(missing.code, "engine.bad_sound", "{missing:?}");
+    assert_eq!(missing.code, "asset.bad_sound", "{missing:?}");
     assert!(!dir.0.join("gone.sound").exists());
 }
 
@@ -3371,7 +3372,7 @@ fn a_capture_rides_with_frames_until_one_brings_the_view_back() {
             if frame.dev.capture {
                 rides += 1;
                 frame.dev.captured = match rides {
-                    3 => Some(Err(Error::new("api.no_view", "the view has no area"))),
+                    3 => Some(Err(Error::new(codes::API_NO_VIEW, "the view has no area"))),
                     6 => Some(Ok(Shot {
                         size: [2, 1],
                         pixels: vec![255, 0, 0, 255, 0, 128, 255, 9],
