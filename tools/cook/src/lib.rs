@@ -630,6 +630,7 @@ fn within(root: &Path, file: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use gg_api::asset::{AssetId, Meta};
 
@@ -684,9 +685,15 @@ Targets fragment_main(Varyings input) {
     /// `files` are paths from the directory and their text. The directory is removed as this drops.
     struct Fixture(PathBuf);
 
+    /// Fixtures made so far in this process. Their count keeps each one's directory its own, even
+    /// when two tests running at once give the same name.
+    static FIXTURES: AtomicUsize = AtomicUsize::new(0);
+
     impl Fixture {
         fn new(name: &str, files: &[(&str, &str)]) -> Self {
-            let dir = std::env::temp_dir().join(format!("gg-cook-{name}-{}", std::process::id()));
+            let count = FIXTURES.fetch_add(1, Ordering::Relaxed);
+            let dir =
+                std::env::temp_dir().join(format!("gg-cook-{name}-{}-{count}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
             for (path, text) in files {
                 let path = dir.join(path);
