@@ -112,7 +112,9 @@ Each phase's milestones, and what each deferred, are in git history.
   turned, and the pointer as each player's input in Luau (2026-12-08); construction, hauls between
   stocks (`Haul`, `Stock`, `gg.post_haul`), as blueprints colonists supply and build and take-downs
   that refund (2026-12-08); rooms roofed, raised over their walls with eaves, and doors that open
-  as walkers pass, rooms read by `gg.room_at` (2026-12-09)
+  as walkers pass, rooms read by `gg.room_at` (2026-12-09); fields on tiles: temperature, gas,
+  liquid that runs down levels and fire that burns what matter says, traded with machines by their
+  prototypes, in the showcase's `fields.ron` (2026-12-09)
 - **A game's UI as files, and the front end**: gg-ui's language of nodes, styles, states, motion and
   themes; from launch to exit, the engine's mark, a title over a live scene, menus, settings that all
   work, rebinding, a pause, credits; HDR output; sound output, window surfaces and gamepads of the
@@ -174,17 +176,12 @@ and machines, belts, pipes and power, in a world made chunk by chunk.
 - "Billions" is tiles and per-tile fields, never entities: a billion entities at 32 bytes is 32 GB.
   Items on a belt are gaps along its line, and pipes and power are networks, as in Factorio.
 
-Milestones 1 to 14 are under Done.
+Milestones 1 to 15 are under Done.
 
 Its hooks, chosen 2026-12-03: a physical world, where heat, gas, liquid and fire live on every
 tile and act on materials, and mods written by players' own coding agents. What the engine still
 needs for them, each built as the game reaches it:
 
-15. **Fields on tiles**, beside temperature and gas
-    ([Fields on tiles](../ARCHITECTURE.md#fields-on-tiles)):
-    - liquid depth, flowing by its surface's height seen from above;
-    - fire, burning by heat what matter says burns;
-    - machines that take from fields as well as add, by what their prototypes' data says.
 16. **The fields drawn in 2D**: water, smoke, heat shimmer and firelight over the tile world's lit
     sprites.
 17. **Mods made by players' agents**:
@@ -411,6 +408,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Worlds made as explored: the map view, minimaps, fog of war and navigation bakes on tile worlds; `f64` points for `world_tile`, `set_world_tile`, `carve_tiles` and their Luau calls, exact only within 2^24 units today; a smaller scene form for many edits (5.7 MB for 10,000 chunks); culling them in tilted and perspective views | A game lights, maps or navigates a tile world, digs far from its origin from a script, or saves a much-dug world as a scene |
 | Colonies: paths in Luau; hauls the engine finds a source for, nearest of a kind; stockpile zones; stocks of several kinds | A mod or script moves colonists, or a game's hauls outgrow its scripts |
 | Fields: chunks stepped on the job system's threads, each tile's sum alike whatever the order; a tool call reading a field by tile, where `gg get` reads `TileFields`' chunks whole | Awake chunks show in a profile, or an agent debugs a field |
+| Fields' physics: liquid that carries heat and cools what it covers, fire that needs air, matter that heat changes past burning (ice that melts, water that boils), liquid that slows or drowns walkers; the showcase's water running down terraces, in a scene with a terrain generator | A game's fields need one, or someone looks for liquid on levels in the showcase |
 | Reflection: aliases for renames, undo across reloads that changed fields, field flags, opaque values inside lists and fields | A rename must keep values |
 | Scene files: a version, comments, names past ASCII, saved child order, partial loads, entities kept across levels | A format change, or a game needs it |
 | IDs traced to the session that drew them, a load refusing IDs no session drew | The API should refuse made-up IDs |

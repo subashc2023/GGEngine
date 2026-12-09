@@ -2861,6 +2861,117 @@ fn the_fields_scenes_stove_warms_its_room_and_an_opening_lets_it_out() {
     assert!(text.starts_with("The room is open"), "{text}");
 }
 
+/// The fields scene's basin and grove: the water poured at one end levels out between the walls,
+/// and the pump takes it down to its prototype's floor as it crafts. The lighter lights the near
+/// grove, which burns tree by tree to dirt, smoking, but not across the paved path. The right
+/// button lights the far grove.
+#[test]
+fn the_fields_scenes_basin_levels_and_drains_and_its_grove_burns_to_the_path() {
+    use gg_engine::{FieldKind, Machine, Name, Text, TileGen, TileWorld, WorldFields};
+
+    let (mut cx, mut showcase) = loaded();
+    let scene = dir().join("scenes").join("fields.ron");
+    cx.load_scene_file(&scene).expect("the scene loads");
+    let named = |cx: &Context, name: &str| {
+        let mut named = cx.world().query::<(gg_engine::Entity, &Name)>();
+        named.find(|(_, named)| named.0 == name).expect("named").0
+    };
+    let ground = named(&cx, "Ground");
+    let pump = named(&cx, "Pump");
+    let gauges = [named(&cx, "Basin gauge"), named(&cx, "Grove gauge")];
+    let mut ticks = (0..).map(|number| Tick { number });
+    let mut run = |showcase: &mut Showcase, cx: &mut Context, count: u32| {
+        for _ in 0..count {
+            cx.tick_layer(showcase, ticks.next().expect("ticks without end"));
+        }
+    };
+    let field = |cx: &Context, field, at| cx.world().tile_field(ground, field, at).expect("fields");
+    let tiles = |cx: &Context, columns: std::ops::RangeInclusive<i64>| -> String {
+        let tiles = cx.world().get::<TileWorld>(ground).expect("tiles");
+        let rows = (9..=12).flat_map(|row| columns.clone().map(move |column| [column, row]));
+        rows.map(|at| tiles.tile(None::<&TileGen>, at)).collect()
+    };
+    let texts = |cx: &Context| {
+        gauges.map(|gauge| cx.world().get::<Text>(gauge).expect("a text").text.clone())
+    };
+    let basin: Vec<[i64; 2]> = (2..4)
+        .flat_map(|row| (18..24).map(move |column| [column, row]))
+        .collect();
+    let depths = |cx: &Context| -> Vec<f64> {
+        basin
+            .iter()
+            .map(|&at| field(cx, FieldKind::Liquid, at))
+            .collect()
+    };
+    assert_eq!(
+        depths(&cx).iter().sum::<f64>(),
+        6.0,
+        "a level deep over 6 of its 12 tiles"
+    );
+    let near: Vec<[i64; 2]> = (17..19)
+        .flat_map(|column| (9..13).map(move |row| [column, row]))
+        .collect();
+    let (mut burning, mut hottest, mut smoke, mut beyond) = (0, 0.0f64, 0.0f64, 0.0f64);
+    for _ in 0..64 * 30 {
+        run(&mut showcase, &mut cx, 1);
+        let now = near
+            .iter()
+            .filter(|&&at| field(&cx, FieldKind::Fire, at) > 0.0);
+        burning = burning.max(now.count());
+        hottest = hottest.max(field(&cx, FieldKind::Temperature, [17, 10]));
+        smoke = smoke.max(field(&cx, FieldKind::Gas, [18, 10]));
+        beyond = beyond.max(field(&cx, FieldKind::Temperature, [22, 10]));
+    }
+    // Levelled, and taken down to the pump's floor of a quarter as it crafts, never past it.
+    let depths = depths(&cx);
+    let least = depths.iter().copied().fold(f64::INFINITY, f64::min);
+    let most = depths.iter().copied().fold(0.0, f64::max);
+    assert!(least >= 0.25 && most - least < 0.002, "{depths:?}");
+    let made = cx.world().get::<Machine>(pump).expect("a machine").made;
+    assert!(made >= 10, "crafted {made} times");
+    for at in [[16, 2], [17, 2], [24, 3], [20, 0], [20, 5]] {
+        assert_eq!(field(&cx, FieldKind::Liquid, at), 0.0, "held: {at:?}");
+    }
+    // The near grove burnt out, several trees at once, and the far one stands.
+    assert!(burning >= 4, "{burning} at once");
+    assert!(
+        hottest > 250.0 && smoke > 0.05,
+        "{hottest} degrees, {smoke} smoke"
+    );
+    assert!(beyond < 100.0, "across the path: {beyond} degrees");
+    assert_eq!(tiles(&cx, 17..=18), "x".repeat(8));
+    assert_eq!(tiles(&cx, 22..=24), "T".repeat(12));
+    assert!(
+        near.iter()
+            .all(|&at| field(&cx, FieldKind::Fire, at) == 0.0),
+        "out"
+    );
+    let [basin, grove] = texts(&cx);
+    assert!(basin.starts_with("Basin 0.250 to 0.25"), "{basin}");
+    assert_eq!(
+        grove,
+        "Grove: 0 burning, 8 burnt  ·  12 trees stand across the path"
+    );
+    // The right button lights a tree of the far grove, and it burns.
+    let _ = showcase.event(
+        &mut cx,
+        &Event::Pointed {
+            at: Vec2::new(23.5, -10.5),
+        },
+    );
+    for pressed in [true, false] {
+        let click = Event::MouseButton {
+            button: MouseButton::Right,
+            pressed,
+        };
+        let _ = showcase.event(&mut cx, &click);
+        run(&mut showcase, &mut cx, 1);
+    }
+    assert!(field(&cx, FieldKind::Fire, [23, 10]) > 0.0, "lit");
+    run(&mut showcase, &mut cx, 64 * 30);
+    assert_eq!(tiles(&cx, 22..=24), "x".repeat(12));
+}
+
 /// The sand scene: sand pours through the hourglass, oil rises through the water to float on it,
 /// the torch sets the wood burning to smoke, acid eats the shelf, and the crates rest on the cells.
 /// The mouse paints the brush and changes it. Two runs end alike.

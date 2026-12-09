@@ -205,13 +205,21 @@
 //!   storehouse (`Stock`, `Haul`, `scripts/pile.luau`), then build its frame over time (`Job`).
 //!   What's taken down comes back as its materials, piled on its tile (`scripts/construction.luau`).
 //!   `Walk` moves (`scripts/explorer.luau`).
-//! - `fields.ron`: temperature and smoke on a tile world's tiles (`TileFields`). A stove
-//!   (`FieldSource`) warms a stone room and fills it with smoke on a day of 5°. Its walls pass
-//!   little heat and no smoke, and its wooden door little of either, as the scene's `matter` says.
-//!   A colonist's errands (`scripts/errand.luau`) open the door, which lets both out, and the
-//!   outdoors takes them. `Dig` takes down a wall where the pointer is (`Point`), which opens the
-//!   room to the outdoors and vents it, or builds one back (`scripts/mason.luau`). The hint shows
-//!   the room's mean temperature and smoke (`scripts/thermometer.luau`).
+//! - `fields.ron`: temperature, smoke, water and fire on a tile world's tiles (`TileFields`), on a
+//!   day of 5°. Each is shown by numbers, until fields are drawn.
+//!   - A stove (`FieldSource`) warms a stone room and fills it with smoke. Its walls pass little
+//!     heat and no smoke or water, and its wooden door little of any, as the scene's `matter`
+//!     says. A colonist's errands (`scripts/errand.luau`) open the door, which lets heat and smoke
+//!     out, and the outdoors takes them. The hint shows the room's mean temperature and smoke
+//!     (`scripts/thermometer.luau`).
+//!   - A basin of stone walls holds water poured at one end, which levels out. A pump (`Machine`)
+//!     takes it down to a quarter of a level as it crafts, as its prototype in `mods/factory`
+//!     says. Its gauge shows the water's least and most depth (`scripts/basin.luau`).
+//!   - A grove of trees, matter with fuel, catches fire as the lighter heats a tree
+//!     (`scripts/lighter.luau`). It burns tree by tree to dirt, smoking, and stops at a paved path
+//!     that doesn't burn; its gauge counts the trees burning and burnt (`scripts/grove.luau`).
+//!   - `Dig` takes down a wall where the pointer is (`Point`), which vents the room or lets the
+//!     basin out, or builds one back (`scripts/mason.luau`). `Place` lights a fire there.
 //! - `colony.ron`: five colonists in a bedroom, a dining hall and a quarry, parted by doors
 //!   (`PathGrid`). They mine the quarry's ore from beside it (`Quarry`, `Job`), and it grows back.
 //!   Hunger and rest fall (`Needs`), and send them to the table's seats and the beds. Each walks
@@ -304,8 +312,8 @@ fn front_end() -> FrontEnd {
 
 /// What the keys, the pointer and a pad do: walk the walkers of `walk.luau`, have them jump, talk
 /// in `talk.ron`, rewind in `rewind.ron`, dig and place tiles in `caves.ron`, build in
-/// `building.ron` and `fields.ron`, paint in `sand.ron`, change the time scale in `village.ron`,
-/// and dash and roll in `climb.ron`.
+/// `building.ron` and `fields.ron`, light fires in `fields.ron`, paint in `sand.ron`, change the
+/// time scale in `village.ron`, and dash and roll in `climb.ron`.
 /// The layer shares them, so the scripts and motors read them by name (`gg.action`,
 /// `PlatformerMotor`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -700,7 +708,8 @@ impl Showcase {
                      digger's reach. In `sand.ron`, takes the next brush. In `building.ron`, takes \
                      down a layer on each tile of the rectangle from where it was pressed to the \
                      pointer's, as it's released: a building, else a wall or door, else a floor, \
-                     a blueprint before what's built. What comes down is piled as its materials";
+                     a blueprint before what's built. What comes down is piled as its materials. \
+                     In `fields.ron`, warms the tile where the pointer is, lighting it if it burns";
         actions.describe(Act::Place, place);
         let turn = "In `building.ron`, turns the building held a quarter clockwise, its columns \
                     and rows swapped";
