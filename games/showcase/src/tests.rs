@@ -255,7 +255,15 @@ fn the_crossing_replays_to_its_hashes() {
 fn every_prefab_loads_and_saves_as_it_is() {
     let buildings = ["bed", "furnace", "storehouse"];
     let turned = buildings.map(|stem| [1, 2, 3].map(|turn| format!("{stem}_{turn}")));
-    let names = ["lantern", "lamppost", "gem", "foe"].map(str::to_owned);
+    let names = [
+        "lantern",
+        "lamppost",
+        "gem",
+        "foe",
+        "stone_pile",
+        "wood_pile",
+    ]
+    .map(str::to_owned);
     let names = names.into_iter().chain(buildings.map(str::to_owned));
     for name in names.chain(turned.into_iter().flatten()) {
         let name = name.as_str();
@@ -2317,21 +2325,29 @@ fn the_caves_scenes_holes_stay_dug_as_their_chunks_go_and_come() {
     assert_eq!(run(), run(), "the same in every run");
 }
 
-/// The building scene's builder builds the tool `Talk` picks where the pointer is, and `Place`
-/// takes down what a drag covers.
+/// The building scene's builder plans the tool `Talk` picks where the pointer is, colonists build
+/// it, and `Place` takes down what a drag covers.
 ///
-/// - Walls go up along a line as `Dig` is released, the way the pointer went farther. Ghosts show
-///   the line: green where a wall fits and red over one already there.
-/// - A door goes between two walls, and turns to them, as it's pressed.
-/// - Floors go down over a rectangle, under the walls too.
-/// - A bed turned a quarter goes up whole, two tiles across, on open ground. Its ghost is red over
-///   the cabin's bed and green where it fits, and the other ghosts hide.
+/// - Walls are planned along a line as `Dig` is released, the way the pointer went farther. Ghosts
+///   show the line: green where a wall fits and red over one already planned.
+/// - A door goes between two walls, and turns to them, as it's pressed. Planned on a wall's
+///   blueprint, it takes the wall's place.
+/// - Floors are planned over a rectangle, under the walls too.
+/// - A bed turned a quarter is planned whole, two tiles across, on open ground. Its ghost is red
+///   over the cabin's bed and green where it fits, and the other ghosts hide.
+/// - Colonists haul each blueprint's materials from the piles and build it. What's built is what
+///   the builder once placed at once, and the piles are short by what it cost.
 /// - A dragged `Place` takes down a layer of each tile: the bed once, the door and walls, and the
-///   floors with no wall over them.
+///   floors with no wall over them. Each comes back as its materials, piled on its tile.
+/// - A frame taken down gives back what was brought to it.
 #[test]
-fn the_building_scenes_builder_builds_and_takes_down() {
-    use gg_engine::{Name, Sprite, Text, footprints_on, world_floor, world_tile};
+fn the_building_scenes_blueprints_are_built_and_take_downs_refund() {
+    use gg_engine::{
+        Entity, Name, Sprite, Stock, Text, Worker, footprints_on, world_floor, world_tile,
+    };
 
+    const STONE: u32 = 1;
+    const WOOD: u32 = 2;
     let (mut cx, mut showcase) = loaded();
     let scene = dir().join("scenes").join("building.ron");
     cx.load_scene_file(&scene).expect("the scene loads");
@@ -2372,6 +2388,10 @@ fn the_building_scenes_builder_builds_and_takes_down() {
     let color = |cx: &Context, ghost| cx.world().get::<Sprite>(ghost).expect("a sprite").color;
     let field = |cx: &Context, name| cx.world().get_field(builder, "Builder", name).ok();
     let [fits, misfits] = [[0.55, 1.0, 0.55, 0.6], [1.0, 0.35, 0.3, 0.6]].map(Vec4::from_array);
+    let tile_of = |world: &World, entity| {
+        let at = world.get::<Transform>(entity).expect("placed").translation;
+        [at.x.floor() as i32, (-at.y).floor() as i32]
+    };
     // The run's ghosts shown, by tile, and their colors.
     let ghosts = |cx: &Context| -> Vec<([i32; 2], Vec4)> {
         let world = cx.world();
@@ -2379,13 +2399,58 @@ fn the_building_scenes_builder_builds_and_takes_down() {
             .expect("a type")
             .filter_map(|ghost| {
                 let color = world.get::<Sprite>(ghost)?.color;
-                let at = world.get::<Transform>(ghost)?.translation;
-                let tile = [at.x.floor() as i32, (-at.y).floor() as i32];
-                (color.w > 0.0).then_some((tile, color))
+                (color.w > 0.0).then_some((tile_of(world, ghost), color))
             })
             .collect();
         shown.sort_by_key(|&(tile, _)| tile);
         shown
+    };
+    // The blueprints: each one's tile, what it plans and its entity, by tile.
+    let plans = |cx: &Context| -> Vec<([i32; 2], String, Entity)> {
+        let world = cx.world();
+        let found = world.entities(Some("Blueprint")).expect("a type");
+        let mut plans: Vec<_> = found
+            .map(|plan| {
+                let text = |name| match world.get_field(plan, "Blueprint", name) {
+                    Ok(Value::String(text)) => text,
+                    other => panic!("{other:?}"),
+                };
+                let planned = match text("layer").as_str() {
+                    "building" => text("prefab"),
+                    _ => text("symbol"),
+                };
+                (tile_of(world, plan), planned, plan)
+            })
+            .collect();
+        plans.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        plans
+    };
+    let planned = |cx: &Context| -> Vec<([i32; 2], String)> {
+        plans(cx)
+            .into_iter()
+            .map(|(at, what, _)| (at, what))
+            .collect()
+    };
+    // The piles, by tile and kind: each its count.
+    let piles = |cx: &Context| -> Vec<([i32; 2], u32, u32)> {
+        let world = cx.world();
+        let plans: Vec<Entity> = plans(cx).into_iter().map(|(.., plan)| plan).collect();
+        let mut piles: Vec<_> = (world.query::<(Entity, &Stock)>())
+            .filter(|(entity, _)| !plans.contains(entity))
+            .map(|(entity, stock)| (tile_of(world, entity), stock.kind, stock.count))
+            .collect();
+        piles.sort_unstable();
+        piles
+    };
+    let piled = |cx: &Context, kind: u32| -> u32 {
+        let piles = piles(cx).into_iter().filter(|&(_, of, _)| of == kind);
+        piles.map(|(.., count)| count).sum()
+    };
+    let pile_at = |cx: &Context, at: [i32; 2], kind: u32| -> u32 {
+        let found = piles(cx)
+            .into_iter()
+            .find(|&(on, of, _)| on == at && of == kind);
+        found.map_or(0, |(.., count)| count)
     };
     let next_tool = |showcase: &mut Showcase,
                      cx: &mut Context,
@@ -2411,16 +2476,36 @@ fn the_building_scenes_builder_builds_and_takes_down() {
         run(showcase, cx);
         shown
     };
+    // Ticks until `until` holds, at most `most` ticks.
+    let wait = |showcase: &mut Showcase,
+                cx: &mut Context,
+                run: &mut dyn FnMut(&mut Showcase, &mut Context),
+                most,
+                until: &dyn Fn(&Context) -> bool| {
+        for _ in 0..most {
+            run(showcase, cx);
+            if until(cx) {
+                return;
+            }
+        }
+        panic!("not so after {most} ticks");
+    };
 
     run(&mut showcase, &mut cx);
     let said = &cx.world().get::<Text>(hint).expect("a text").text;
-    assert!(said.starts_with("Building: stone wall."), "{said}");
+    assert!(said.starts_with("Building: stone wall, 2 stone."), "{said}");
+    assert_eq!([piled(&cx, STONE), piled(&cx, WOOD)], [40, 40]);
     // A line of walls, across because the pointer went farther across than down.
     let line = drag(&mut showcase, &mut cx, &mut run, left, [10, 14], [12, 15]);
     let row = |cx: &Context| [10, 11, 12].map(|column| tile(cx, [column, 14]));
     assert_eq!(line, [([10, 14], fits), ([11, 14], fits), ([12, 14], fits)]);
-    assert_eq!(row(&cx), [Some('#'); 3]);
-    // Down column 14, and over the line's first two walls, which stay as they are.
+    assert_eq!(row(&cx), [Some(' '); 3], "planned, not built");
+    let wall = |at| (at, "#".to_owned());
+    assert_eq!(
+        planned(&cx),
+        [wall([10, 14]), wall([11, 14]), wall([12, 14])]
+    );
+    // Down column 14, and over the line's first two walls, whose blueprints stay as they are.
     let down = drag(&mut showcase, &mut cx, &mut run, left, [14, 14], [15, 16]);
     assert_eq!(down.len(), 3);
     assert!(
@@ -2432,22 +2517,23 @@ fn the_building_scenes_builder_builds_and_takes_down() {
         over,
         [([9, 14], fits), ([10, 14], misfits), ([11, 14], misfits)]
     );
-    assert_eq!(field(&cx, "built"), Some(Value::F64(7.0)));
-    // A door in place of the middle wall, turned to the walls either side.
+    assert_eq!(field(&cx, "placed"), Some(Value::F64(7.0)));
+    // A door in place of the middle wall's blueprint, turned to the walls either side.
     next_tool(&mut showcase, &mut cx, &mut run);
     point(&mut showcase, &mut cx, [11, 14]);
     hand(&mut showcase, &mut cx, left(true));
     run(&mut showcase, &mut cx);
     hand(&mut showcase, &mut cx, left(false));
     run(&mut showcase, &mut cx);
-    assert_eq!(row(&cx), [Some('#'), Some('D'), Some('#')]);
+    let middles = planned(&cx).into_iter().filter(|(at, _)| *at == [11, 14]);
+    assert_eq!(middles.collect::<Vec<_>>(), [([11, 14], "D".to_owned())]);
     // Plank floors over a rectangle, under the walls too.
     next_tool(&mut showcase, &mut cx, &mut run);
     let rectangle = drag(&mut showcase, &mut cx, &mut run, left, [12, 16], [10, 14]);
     assert_eq!(rectangle.len(), 9);
-    let floors = [10, 11, 12].map(|column| [14, 15, 16].map(|row| floor(&cx, [column, row])));
-    assert_eq!(floors, [[Some('p'); 3]; 3]);
-    assert_eq!(field(&cx, "built"), Some(Value::F64(17.0)));
+    let floors = planned(&cx).into_iter().filter(|(_, what)| what == "p");
+    assert_eq!(floors.count(), 9);
+    assert_eq!(field(&cx, "placed"), Some(Value::F64(17.0)));
     // Paving, then the bed, turned a quarter.
     for _ in 0..2 {
         next_tool(&mut showcase, &mut cx, &mut run);
@@ -2457,7 +2543,7 @@ fn the_building_scenes_builder_builds_and_takes_down() {
     hand(&mut showcase, &mut cx, key(Key::KeyQ, false));
     let said = &cx.world().get::<Text>(hint).expect("a text").text;
     assert!(
-        said.starts_with("Building: bed, turned a quarter."),
+        said.starts_with("Building: bed, turned a quarter, 4 wood."),
         "{said}"
     );
     point(&mut showcase, &mut cx, [3, 4]);
@@ -2472,18 +2558,50 @@ fn the_building_scenes_builder_builds_and_takes_down() {
     run(&mut showcase, &mut cx);
     hand(&mut showcase, &mut cx, left(false));
     run(&mut showcase, &mut cx);
-    let standing = |cx: &Context| -> Vec<([i64; 2], [u32; 2])> {
+    let standing = |cx: &Context| -> Vec<([i64; 2], [u32; 2], bool)> {
         let standing = footprints_on(cx.world(), ground);
-        (standing.map(|(_, at, footprint)| (at, [footprint.columns, footprint.rows]))).collect()
+        let each = |(_, at, footprint): (_, _, gg_engine::Footprint)| {
+            (at, [footprint.columns, footprint.rows], footprint.solid)
+        };
+        standing.map(each).collect()
     };
-    assert_eq!(standing(&cx).len(), 4, "the scene's three and the bed");
-    assert!(
-        standing(&cx).contains(&([15, 15], [2, 1])),
-        "two tiles across"
+    assert_eq!(
+        standing(&cx).len(),
+        4,
+        "the scene's three and the bed's blueprint"
     );
-    assert_eq!(color(&cx, turned_ghost), misfits, "on the bed it built");
+    assert!(
+        standing(&cx).contains(&([15, 15], [2, 1], false)),
+        "two tiles across, walked through until it's built"
+    );
+    assert_eq!(color(&cx, turned_ghost), misfits, "on the bed it planned");
+    // The colonists haul and build: what's built is what was planned, and the piles are short by
+    // its cost: 6 walls of 2 stone, and a door of 2 wood, 9 floors of 1 and a bed of 4.
+    let carried = |cx: &Context| cx.world().query::<&Worker>().any(|worker| worker.load > 0);
+    wait(&mut showcase, &mut cx, &mut run, 2000, &carried);
+    wait(&mut showcase, &mut cx, &mut run, 12_000, &|cx| {
+        plans(cx).is_empty()
+    });
+    assert_eq!(row(&cx), [Some('#'), Some('D'), Some('#')]);
+    assert_eq!([14, 15, 16].map(|row| tile(&cx, [14, row])), [Some('#'); 3]);
+    assert_eq!(tile(&cx, [9, 14]), Some('#'));
+    let floors = [10, 11, 12].map(|column| [14, 15, 16].map(|row| floor(&cx, [column, row])));
+    assert_eq!(floors, [[Some('p'); 3]; 3]);
+    assert!(
+        standing(&cx).contains(&([15, 15], [2, 1], true)),
+        "the bed, solid once built"
+    );
+    assert_eq!(standing(&cx).len(), 4);
+    assert_eq!([piled(&cx, STONE), piled(&cx, WOOD)], [40 - 12, 40 - 15]);
+    let busy = cx
+        .world()
+        .query::<&Worker>()
+        .filter(|worker| worker.job.is_some());
+    assert_eq!(busy.count(), 0, "nothing left to do");
     // A drag takes down a layer of each tile: the bed once, the door, five walls and the floors
-    // under no wall. The wall left of the drag stays, and so do the floors under the walls.
+    // under no wall. The wall left of the drag stays, and so do the floors under the walls. Each
+    // comes back as its materials on its tile: a wall's 2 stone, the door's 2 wood, a floor's 1
+    // and the bed's 4, on its front left tile.
     let taken = drag(&mut showcase, &mut cx, &mut run, right, [10, 14], [16, 16]);
     assert_eq!(taken.len(), 14, "{taken:?}");
     assert!(taken.iter().all(|&(_, color)| color == misfits));
@@ -2495,10 +2613,44 @@ fn the_building_scenes_builder_builds_and_takes_down() {
     );
     assert_eq!(tile(&cx, [14, 16]), Some(' '));
     assert_eq!(tile(&cx, [9, 14]), Some('#'), "left of the drag");
-    assert_eq!(field(&cx, "built"), Some(Value::F64(18.0)));
+    assert_eq!(field(&cx, "placed"), Some(Value::F64(18.0)));
     assert_eq!(field(&cx, "taken"), Some(Value::F64(13.0)));
+    assert_eq!(pile_at(&cx, [14, 15], STONE), 2);
+    assert_eq!(pile_at(&cx, [11, 16], WOOD), 1);
+    assert_eq!(pile_at(&cx, [15, 15], WOOD), 4);
+    assert!(pile_at(&cx, [11, 14], WOOD) >= 2, "the door's");
+    assert_eq!([piled(&cx, STONE), piled(&cx, WOOD)], [40 - 2, 40 - 3]);
     run(&mut showcase, &mut cx);
     assert!(ghosts(&cx).is_empty(), "the ghosts hide");
+    // A wall's frame, its stone brought, taken down before it's built gives its stone back.
+    for _ in 0..3 {
+        next_tool(&mut showcase, &mut cx, &mut run);
+    }
+    drag(&mut showcase, &mut cx, &mut run, left, [16, 12], [16, 12]);
+    let framed = |cx: &Context| {
+        let plans = plans(cx);
+        let job = |plan| cx.world().get_field(plan, "Blueprint", "job").ok();
+        plans
+            .iter()
+            .any(|&(.., plan)| matches!(job(plan), Some(Value::Option(Some(_)))))
+    };
+    wait(&mut showcase, &mut cx, &mut run, 2000, &framed);
+    assert_eq!(tile(&cx, [16, 12]), Some(' '), "not yet built");
+    drag(&mut showcase, &mut cx, &mut run, right, [16, 12], [16, 12]);
+    assert!(plans(&cx).is_empty());
+    assert_eq!(pile_at(&cx, [16, 12], STONE), 2, "the stone brought to it");
+    assert_eq!(
+        piled(&cx, STONE),
+        40 - 2,
+        "the wall left of the first drag's"
+    );
+    let jobs = cx.world().query::<&gg_engine::Job>().count();
+    assert_eq!(jobs, 0, "its haul and job cancelled");
+    wait(&mut showcase, &mut cx, &mut run, 200, &|cx| {
+        cx.world()
+            .query::<&Worker>()
+            .all(|worker| worker.job.is_none())
+    });
 }
 
 /// The sand scene: sand pours through the hourglass, oil rises through the water to float on it,

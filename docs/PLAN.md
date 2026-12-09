@@ -109,7 +109,9 @@ Each phase's milestones, and what each deferred, are in git history.
   hashed, saved and joined at scale, in worlds made as explored, with colonists and mods
   (2026-12-03); terrain, `gg art`, roofs and caves (2026-12-04); floors and footprints (2026-12-05),
   built in the showcase's `building.ron`: walls dragged as lines, floors as rectangles, buildings
-  turned, and the pointer as each player's input in Luau (2026-12-08)
+  turned, and the pointer as each player's input in Luau (2026-12-08); construction, hauls between
+  stocks (`Haul`, `Stock`, `gg.post_haul`), as blueprints colonists supply and build and take-downs
+  that refund (2026-12-08)
 - **A game's UI as files, and the front end**: gg-ui's language of nodes, styles, states, motion and
   themes; from launch to exit, the engine's mark, a title over a live scene, menus, settings that all
   work, rebinding, a pause, credits; HDR output; sound output, window surfaces and gamepads of the
@@ -171,7 +173,7 @@ and machines, belts, pipes and power, in a world made chunk by chunk.
 - "Billions" is tiles and per-tile fields, never entities: a billion entities at 32 bytes is 32 GB.
   Items on a belt are gaps along its line, and pipes and power are networks, as in Factorio.
 
-Milestones 1 to 13, and 14's floors, footprints and placing, are under Done.
+Milestones 1 to 13, and 14's floors, footprints, placing and construction, are under Done.
 
 Its hooks, chosen 2026-12-03: a physical world, where heat, gas, liquid and fire live on every
 tile and act on materials, and mods written by players' own coding agents. What the engine still
@@ -179,8 +181,6 @@ needs for them, each built as the game reaches it:
 
 14. **Building**, as RimWorld builds, with Stardew's buildings placed whole: what players build is
     the grid's, so paths, rooms, roofs and later fields read it.
-    - Construction: blueprints colonists haul materials to and build, as frames that finish over
-      time; deconstruction refunds them; hauling.
     - Rooms roofed: roofs over the rooms the path grid floods, raised over their walls with eaves;
       doors that open as walkers pass.
 15. **Fields on tiles**: temperature, gas, liquid depth and fire per tile, flowing by data's rules
@@ -411,7 +411,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Simulation at scale: lines, sleep, networks and machines in `apps/player`'s tick; belts' items drawn between ticks; a copied line's reserved room kept | A mod or packaged game uses them, items stutter at high frame rates, or a profile asks |
 | The world's state at scale: tile maps and sand hashed by chunk; a failed row loading alone, not its whole table; snapshots written without copying the world's bytes; an ID index of our own (45 to 71 bytes an entity) and narrower change ticks; heap bytes for names, texts and tile maps; memory in `gg status` | A profile of a large world's tick, save or memory asks |
 | Worlds made as explored: the map view, minimaps, fog of war and navigation bakes on tile worlds; `f64` points for `world_tile`, `set_world_tile`, `carve_tiles` and their Luau calls, exact only within 2^24 units today; a smaller scene form for many edits (5.7 MB for 10,000 chunks); culling them in tilted and perspective views | A game lights, maps or navigates a tile world, digs far from its origin from a script, or saves a much-dug world as a scene |
-| Colonies: paths and rooms in Luau; hauling items to and from places | A mod or script moves colonists, or a game hauls |
+| Colonies: paths and rooms in Luau; hauls the engine finds a source for, nearest of a kind; stockpile zones; stocks of several kinds | A mod or script moves colonists, or a game's hauls outgrow its scripts |
 | Reflection: aliases for renames, undo across reloads that changed fields, field flags, opaque values inside lists and fields | A rename must keep values |
 | Scene files: a version, comments, names past ASCII, saved child order, partial loads, entities kept across levels | A format change, or a game needs it |
 | IDs traced to the session that drew them, a load refusing IDs no session drew | The API should refuse made-up IDs |

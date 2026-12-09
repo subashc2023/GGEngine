@@ -540,6 +540,8 @@
                 skip: None,
                 skip_until: 0,
                 done: 0,
+                load: 0,
+                load_kind: 0,
             ),
         ),
         "c0105e000000000e": (
@@ -619,6 +621,8 @@
                 skip: None,
                 skip_until: 0,
                 done: 0,
+                load: 0,
+                load_kind: 0,
             ),
         ),
         "c0105e000000000f": (
@@ -698,6 +702,8 @@
                 skip: None,
                 skip_until: 0,
                 done: 0,
+                load: 0,
+                load_kind: 0,
             ),
         ),
         "c0105e0000000010": (
@@ -777,6 +783,8 @@
                 skip: None,
                 skip_until: 0,
                 done: 0,
+                load: 0,
+                load_kind: 0,
             ),
         ),
         "c0105e0000000011": (
@@ -856,6 +864,8 @@
                 skip: None,
                 skip_until: 0,
                 done: 0,
+                load: 0,
+                load_kind: 0,
             ),
         ),
     },

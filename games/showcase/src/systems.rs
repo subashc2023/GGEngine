@@ -211,13 +211,17 @@ const DOING: [Vec4; 5] = [
 ];
 
 /// Runs `world`'s colonies: steps them, then has each [`Quarry`] dig what was mined, grow back
-/// what's due and post a job on each ore tile without one, and tints colonists by what they do.
+/// what's due and post a job on each ore tile without one. Where there's a quarry, as in
+/// `colony.ron`, it tints colonists by what they do.
 ///
 /// `tiles` is scratch.
 pub(crate) fn colony(world: &mut World, tick: Tick, tiles: &mut Vec<[i64; 2]>) {
     step_colony(world, tick);
     let quarries = world.query::<(Entity, &Quarry, &TileMap)>();
     let quarries: Vec<Entity> = quarries.map(|(entity, ..)| entity).collect();
+    if quarries.is_empty() {
+        return;
+    }
     for grid in quarries {
         quarry(world, grid, tick.number, tiles);
     }

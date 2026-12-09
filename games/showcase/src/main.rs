@@ -193,13 +193,16 @@
 //!   walking into another cave or a ruin lifts that roof instead. Rock and cliffs' feet stop it.
 //!   `Walk` moves (`scripts/explorer.luau`).
 //! - `building.ron`: walls dragged as lines, floors as rectangles, doors, and buildings of several
-//!   tiles placed whole and turned. A cabin and a workshop stand on floors laid under their walls (a
-//!   `TileWorld`'s `floors`), roofed until the explorer walks in; a bed, a furnace and a
-//!   storehouse are `Footprint`s it walks round. The pointer (`Point`) builds the tool `Talk`
-//!   picks, ghosts showing where it fits (`gg.fits`): `Dig` drags walls along a line and floors
-//!   over a rectangle, and places a door or a building, which `Turn` turns a quarter; `Place`
-//!   drags a rectangle to take down (`scripts/builder.luau`). `Walk` moves
-//!   (`scripts/explorer.luau`).
+//!   tiles placed whole and turned, which colonists build. A cabin and a workshop stand on floors
+//!   laid under their walls (a `TileWorld`'s `floors`), roofed until the explorer walks in; a bed,
+//!   a furnace and a storehouse are `Footprint`s it walks round. The pointer (`Point`) plans the
+//!   tool `Talk` picks, ghosts showing where it fits (`gg.fits`): `Dig` drags walls along a line
+//!   and floors over a rectangle, and places a door or a building, which `Turn` turns a quarter;
+//!   `Place` drags a rectangle to take down (`scripts/builder.luau`). Each plan is a blueprint
+//!   (`scripts/blueprint.luau`): three colonists haul its stone or wood from the piles by the
+//!   storehouse (`Stock`, `Haul`, `scripts/pile.luau`), then build its frame over time (`Job`).
+//!   What's taken down comes back as its materials, piled on its tile (`scripts/construction.luau`).
+//!   `Walk` moves (`scripts/explorer.luau`).
 //! - `colony.ron`: five colonists in a bedroom, a dining hall and a quarry, parted by doors
 //!   (`PathGrid`). They mine the quarry's ore from beside it (`Quarry`, `Job`), and it grows back.
 //!   Hunger and rest fall (`Needs`), and send them to the table's seats and the beds. Each walks
@@ -678,14 +681,16 @@ impl Showcase {
         actions.describe(Act::Rewind, rewind);
         let dig = "In `caves.ron`, held, digs out the tile where the pointer is (`Point`), within \
                    the digger's reach. In `sand.ron`, held, paints the brush where the pointer is. \
-                   In `building.ron`, builds the tool: a door or a building where the pointer is \
-                   as it's pressed; walls along a line and floors over a rectangle, from the tile \
-                   where it was pressed to the pointer's, as it's released";
+                   In `building.ron`, plans the tool for colonists to build: a door or a building \
+                   where the pointer is as it's pressed; walls along a line and floors over a \
+                   rectangle, from the tile where it was pressed to the pointer's, as it's \
+                   released";
         actions.describe(Act::Dig, dig);
         let place = "In `caves.ron`, places a torch where the pointer is, in open air within the \
                      digger's reach. In `sand.ron`, takes the next brush. In `building.ron`, takes \
                      down a layer on each tile of the rectangle from where it was pressed to the \
-                     pointer's, as it's released: a building, else a wall or door, else a floor";
+                     pointer's, as it's released: a building, else a wall or door, else a floor, \
+                     a blueprint before what's built. What comes down is piled as its materials";
         actions.describe(Act::Place, place);
         let turn = "In `building.ron`, turns the building held a quarter clockwise, its columns \
                     and rows swapped";
