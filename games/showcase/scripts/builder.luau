@@ -34,6 +34,9 @@ local BUILT = { ["#"] = true, ["D"] = true, ["E"] = true }
 local FITS = vector.create(0.55, 1, 0.55, 0.6)
 local MISFITS = vector.create(1, 0.35, 0.3, 0.6)
 local HIDDEN = vector.create(1, 1, 1, 0)
+-- How far nearer than its tile's middle a ghost stands, in tiles, so a building's ghost draws over
+-- a building on its tile: of two sprites standing at one place, either may draw last.
+local NEARER = 0.001
 
 -- The column and row of the tile holding `at`, and its middle.
 local function tile_of(at)
@@ -132,7 +135,7 @@ function Builder.tick(entity)
     local ghost = gg.find(tool.ghost)
     if ghost ~= nil then
         local z = ghost[Transform.translation].z
-        ghost[Transform.translation] = vector.create(at.x, at.y, z)
+        ghost[Transform.translation] = vector.create(at.x, at.y - NEARER, z)
         ghost[Sprite.color] = if fit then FITS else MISFITS
     end
     if entity[Builder.shown] ~= entity[Builder.tool] then
@@ -140,7 +143,7 @@ function Builder.tick(entity)
         local hint = gg.find(entity[Builder.hint])
         if hint ~= nil then
             hint[Text.text] = "Building: " .. tool.name .. ". The left button builds where the mouse points; "
-                .. "the right takes down. E takes the next tool. Walk into a room to lift its roof. Walk moves"
+                .. "the right takes down.\nE takes the next tool. Walk into a room to lift its roof."
         end
     end
 end

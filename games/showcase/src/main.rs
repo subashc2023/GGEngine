@@ -192,6 +192,12 @@
 //!   its roof lifted (`Peeks`); walking out through its mouth, the mountain closes over it, and
 //!   walking into another cave or a ruin lifts that roof instead. Rock and cliffs' feet stop it.
 //!   `Walk` moves (`scripts/explorer.luau`).
+//! - `building.ron`: walls, doors and floors built a tile at a time, and buildings of several
+//!   tiles placed whole. A cabin and a workshop stand on floors laid under their walls (a
+//!   `TileWorld`'s `floors`), roofed until the explorer walks in; a bed, a furnace and a
+//!   storehouse are `Footprint`s it walks round. The mouse builds the tool `Talk` picks, a ghost
+//!   showing where it fits (`gg.fits`): `Dig` builds, `Place` takes down
+//!   (`scripts/builder.luau`). `Walk` moves (`scripts/explorer.luau`).
 //! - `colony.ron`: five colonists in a bedroom, a dining hall and a quarry, parted by doors
 //!   (`PathGrid`). They mine the quarry's ore from beside it (`Quarry`, `Job`), and it grows back.
 //!   Hunger and rest fall (`Needs`), and send them to the table's seats and the beds. Each walks
@@ -283,8 +289,9 @@ fn front_end() -> FrontEnd {
 }
 
 /// What the keys and a pad do: walk the walkers of `walk.luau`, have them jump, talk in
-/// `talk.ron`, rewind in `rewind.ron`, dig and place tiles in `caves.ron`,
-/// paint in `sand.ron`, change the time scale in `village.ron`, and dash and roll in `climb.ron`.
+/// `talk.ron`, rewind in `rewind.ron`, dig and place tiles in `caves.ron`, build in
+/// `building.ron`, paint in `sand.ron`, change the time scale in `village.ron`, and dash and roll
+/// in `climb.ron`.
 /// The layer shares them, so the scripts and motors read them by name (`gg.action`,
 /// `PlatformerMotor`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -657,16 +664,19 @@ impl Showcase {
                     `bullets.ron`, held, fires the ship's gun";
         actions.describe(Act::Jump, jump);
         let talk = "In `talk.ron`, talks to the townsfolk within reach, and shows a line whole or \
-                    goes on to the next. `Jump` does the same there";
+                    goes on to the next. `Jump` does the same there. In `building.ron`, takes the \
+                    next tool";
         actions.describe(Act::Talk, talk);
         let rewind = "In `rewind.ron`, held, plays the last 10 seconds back a tick at a time \
                       (`Rewind`)";
         actions.describe(Act::Rewind, rewind);
         let dig = "In `caves.ron`, held, digs out the tile where the pointer is, within the \
-                   digger's reach. In `sand.ron`, held, paints the brush where the pointer is";
+                   digger's reach. In `sand.ron`, held, paints the brush where the pointer is. In \
+                   `building.ron`, builds the tool where the pointer is";
         actions.describe(Act::Dig, dig);
         let place = "In `caves.ron`, places a torch where the pointer is, in open air within the \
-                     digger's reach. In `sand.ron`, takes the next brush";
+                     digger's reach. In `sand.ron`, takes the next brush. In `building.ron`, \
+                     held, takes down what stands where the pointer is";
         actions.describe(Act::Place, place);
         let time = "In `village.ron`, a press halves the time scale (negative) or doubles it \
                     (positive), from a quarter to 4, so the clock and villagers run slower or \

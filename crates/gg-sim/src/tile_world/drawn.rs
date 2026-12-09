@@ -252,10 +252,12 @@ impl WorldsDrawn {
             self.walkers
                 .push(((key[1], slot, index as u32, down), drawn));
         }
-        (self.walkers).sort_unstable_by(|(a, _), (b, _)| {
+        // Sprites at one place draw in their IDs' order, so a tie's order holds from frame to frame.
+        (self.walkers).sort_unstable_by(|(a, drawn_a), (b, drawn_b)| {
             (a.0, a.1, a.2)
                 .cmp(&(b.0, b.1, b.2))
                 .then(a.3.total_cmp(&b.3))
+                .then(drawn_a.2.cmp(&drawn_b.2))
         });
         order(
             &keys,

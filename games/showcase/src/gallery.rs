@@ -173,6 +173,17 @@ const GROUPS: [Group; 7] = [
                 &[("Walk", "Walk")],
             ),
             (
+                "building",
+                "Building",
+                "Walls, doors and floors go up a tile at a time, and buildings whole.",
+                &[
+                    ("Walk", "Walk"),
+                    ("Talk", "Next tool"),
+                    ("Dig", "Build"),
+                    ("Place", "Take down"),
+                ],
+            ),
+            (
                 "village",
                 "Village",
                 "Five villagers keep their schedules through a three-minute day.",

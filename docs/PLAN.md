@@ -107,7 +107,8 @@ Each phase's milestones, and what each deferred, are in git history.
   lines; the Assets panel records (2026-12-03)
 - **Phase 23 so far, for Colony**: a million items and 100,000 machines ticking within 8 ms, drawn,
   hashed, saved and joined at scale, in worlds made as explored, with colonists and mods
-  (2026-12-03); terrain, `gg art`, roofs and caves (2026-12-04); floors and footprints (2026-12-05)
+  (2026-12-03); terrain, `gg art`, roofs and caves (2026-12-04); floors and footprints (2026-12-05),
+  built in the showcase's `building.ron` (2026-12-08)
 - **A game's UI as files, and the front end**: gg-ui's language of nodes, styles, states, motion and
   themes; from launch to exit, the engine's mark, a title over a live scene, menus, settings that all
   work, rebinding, a pause, credits; HDR output; sound output, window surfaces and gamepads of the
@@ -177,9 +178,6 @@ needs for them, each built as the game reaches it:
 
 14. **Building**, as RimWorld builds, with Stardew's buildings placed whole: what players build is
     the grid's, so paths, rooms, roofs and later fields read it.
-    - The showcase's `building.ron`: a cabin and a workshop on floors, and a bed, a furnace and a
-      storehouse placed whole by `scripts/builder.luau`. The art and the script are made; the
-      scene and its three prefabs aren't.
     - Placing: walls dragged as lines and floors as rectangles, quarter turns, and the pointer's
       tile in Luau, not through a game's layer as the showcase passes it.
     - Construction: blueprints colonists haul materials to and build, as frames that finish over
