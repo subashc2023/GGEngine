@@ -184,7 +184,7 @@ fn check(client: &mut Client) {
     // A viewport's cap spaces frames out, like a window's frame rate limit does. Once the cap is
     // given back, frames come as the client takes them again.
     let capping: ViewportState = client
-        .call_as("viewport", json!({"max_fps": 10}))
+        .call_as("viewport", json!({"max_fps": 25}))
         .expect("capped");
     // Takes frames up to the one that took the cap, then the next, which is due at once. The game
     // runs a frame ahead of its client, so a frame drawn before the cap can come between.
@@ -193,10 +193,10 @@ fn check(client: &mut Client) {
     });
     take_until(&mut reader, |_, _| true);
     // The cap holds the rate, not each gap: a frame that wakes late is followed by one due sooner
-    // (gg-engine's `frame_rate::next_due`). So the frames are a tenth of a second apart on average.
+    // (gg-engine's `frame_rate::next_due`). So the frames are 40 ms apart on average.
     let capped = mean_apart(&mut reader);
     assert!(
-        capped >= Duration::from_millis(90),
+        capped >= Duration::from_millis(34),
         "{capped:?} apart capped, on average"
     );
     client
@@ -242,14 +242,14 @@ fn shortest_apart(reader: &mut Reader) -> Duration {
     shortest
 }
 
-/// The mean time between the starts of the next 17 frames, by the run's clock, per frame the run
+/// The mean time between the starts of the next 9 frames, by the run's clock, per frame the run
 /// made between them.
 fn mean_apart(reader: &mut Reader) -> Duration {
     let (first, _) = take_until(reader, |_, _| true);
     let mut last = first;
-    for _ in 0..16 {
+    for _ in 0..8 {
         (last, _) = take_until(reader, |_, _| true);
     }
     let apart = Duration::from_nanos(last.started.saturating_sub(first.started));
-    apart / u32::try_from(last.number - first.number).expect("16 frames or so")
+    apart / u32::try_from(last.number - first.number).expect("8 frames or so")
 }

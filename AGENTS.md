@@ -149,7 +149,7 @@ beside the docs' build, where `cargo test` runs them one at a time. It prints a 
 test binary, then the verdict.
 
 The `tracy` feature changes only gg-core's `profile` module, and gg-gpu reads its `ENABLED`. So the
-gate checks those two, and CI's Linux job checks the whole workspace with it.
+gate checks those two.
 
 GPU tests render offscreen and compare with reference images, within a tolerance.
 

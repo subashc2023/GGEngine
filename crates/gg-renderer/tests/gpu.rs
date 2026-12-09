@@ -19464,7 +19464,8 @@ fn replaced_shaders_draw_from_the_next_frame() {
     const SIZE: u32 = 16;
     let mut renderer = renderer(SIZE, SIZE);
     let mut stores = Stores::default();
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replaced.slang");
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("replaced-{}.slang", std::process::id()));
     let write = |color: &str| fs::write(&path, REPLACED.replace("COLOR", color));
     write("float4(1.0, 0.0, 0.0, 1.0)").expect("the shader's file");
     let shader = (stores.shaders)
@@ -19507,6 +19508,7 @@ fn replaced_shaders_draw_from_the_next_frame() {
         }
     }
     shut_down(renderer);
+    let _ = fs::remove_file(&path);
 }
 
 /// A frame fills a pipeline cache, and a renderer started from the cache renders alike.
@@ -19666,7 +19668,7 @@ fn shut_down(renderer: Renderer) {
 /// Compares RGBA8 `pixels` with reference image `name`, allowing for GPUs.
 ///
 /// A pixel matches within 16 a channel, and 1 in 100 may not match. A mismatch writes
-/// `<name>.actual.png` in `CARGO_TARGET_TMPDIR`.
+/// `<name>-<process ID>.actual.png` in `CARGO_TARGET_TMPDIR`.
 fn compare(name: &str, width: u32, height: u32, pixels: &[u8]) {
     let reference = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/references")
@@ -19691,7 +19693,8 @@ fn compare(name: &str, width: u32, height: u32, pixels: &[u8]) {
         .count();
     let allowed = (width * height) as usize / 100;
     if mismatched > allowed {
-        let actual = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.actual.png"));
+        let actual = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("{name}-{}.actual.png", std::process::id()));
         write_png(&actual, width, height, pixels);
         panic!(
             "{mismatched} pixels differ from {name}'s reference, more than the {allowed} allowed; \

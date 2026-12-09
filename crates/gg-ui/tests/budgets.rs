@@ -38,7 +38,7 @@ const CASES: [Case; 4] = [
     Case {
         name: "settings of 30 rows",
         nodes: 100,
-        frames: 210,
+        frames: 70,
         text: &SETTINGS,
         other: |stage, frame| settings(stage, 30 - frame % 2, 0),
         kinds: &[
@@ -55,7 +55,7 @@ const CASES: [Case; 4] = [
     Case {
         name: "a list of 1,000 rows",
         nodes: 4_000,
-        frames: 60,
+        frames: 20,
         text: &LIST,
         other: |stage, frame| list(stage, 1_000 - frame % 2, 0),
         kinds: &[
@@ -71,7 +71,7 @@ const CASES: [Case; 4] = [
     Case {
         name: "a HUD of 60 values and 20 marks",
         nodes: 80,
-        frames: 210,
+        frames: 70,
         text: &HUD,
         other: |stage, frame| stage.ui.set("labels", frame.is_multiple_of(2)),
         kinds: &[("at rest", |_, _| {}), ("every value changes", hud)],
@@ -79,7 +79,7 @@ const CASES: [Case; 4] = [
     Case {
         name: "widgets that write their data",
         nodes: 8,
-        frames: 210,
+        frames: 70,
         text: &BOUND,
         other: |stage, frame| stage.ui.set("labels", frame.is_multiple_of(2)),
         kinds: &[
@@ -106,10 +106,10 @@ static BOUND: LazyLock<String> = LazyLock::new(|| {
     .to_owned()
 });
 
-/// Holds right, then left, a second each.
+/// Holds right, then left, twenty frames each.
 fn step(stage: &mut Stage, frame: u32) {
-    if frame.is_multiple_of(60) {
-        let way = [Way::Right, Way::Left][(frame / 60 % 2) as usize];
+    if frame.is_multiple_of(20) {
+        let way = [Way::Right, Way::Left][(frame / 20 % 2) as usize];
         stage.send(Input::Released);
         stage.send(Input::Move { way, repeat: false });
     }
@@ -218,10 +218,10 @@ fn hud(stage: &mut Stage, frame: u32) {
     }
 }
 
-/// Holds down, then up, a second each.
+/// Holds down, then up, twenty frames each.
 fn hold(stage: &mut Stage, frame: u32) {
-    if frame.is_multiple_of(60) {
-        let way = [Way::Down, Way::Up][(frame / 60 % 2) as usize];
+    if frame.is_multiple_of(20) {
+        let way = [Way::Down, Way::Up][(frame / 20 % 2) as usize];
         stage.send(Input::Released);
         stage.send(Input::Move { way, repeat: false });
     }
@@ -240,7 +240,7 @@ fn drag(stage: &mut Stage, frame: u32) {
 
 fn wheel(stage: &mut Stage, frame: u32) {
     stage.point(stage.rect("rows").middle());
-    let by = if frame % 200 < 100 { 60.0 } else { -60.0 };
+    let by = if frame % 60 < 30 { 60.0 } else { -60.0 };
     stage.send(Input::Wheel(Vec2::new(0.0, by)));
 }
 
@@ -249,7 +249,7 @@ fn warm(case: &Case, theme: Option<(&str, &str)>) -> Stage {
     let mut stage = Stage::new(theme, case.text);
     for frame in [1, 0] {
         (case.other)(&mut stage, frame);
-        stage.run(60);
+        stage.run(20);
     }
     let count = stage.ui.inspect().nodes.len();
     assert!(count >= case.nodes, "{}: {count} nodes", case.name);

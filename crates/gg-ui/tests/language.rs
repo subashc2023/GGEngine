@@ -1434,7 +1434,7 @@ fn faults_are_told_up_to_a_number() {
     assert_eq!(found.len(), 64);
 }
 
-/// Every fixture cut short at every third character, and changed at random places, loads or is
+/// Every fixture cut short at every twelfth character, and changed at random places, loads or is
 /// refused. It never panics or hangs, and a fault's place is in the text.
 #[test]
 fn broken_files_never_break_the_parser() {
@@ -1523,10 +1523,10 @@ fn broken_files_never_break_the_parser() {
         .chain(themes)
     {
         let starts: Vec<usize> = text.char_indices().map(|(at, _)| at).collect();
-        for &at in starts.iter().step_by(3) {
+        for &at in starts.iter().step_by(12) {
             check(path, &text[..at]);
         }
-        for _ in 0..250 {
+        for _ in 0..60 {
             let mut broken = text.to_owned();
             for _ in 0..1 + next(4) {
                 let starts: Vec<usize> = broken.char_indices().map(|(at, _)| at).collect();

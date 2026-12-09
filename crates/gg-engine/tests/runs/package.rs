@@ -10,11 +10,9 @@ use std::process::ExitCode;
 
 use gg_engine::App;
 
-#[path = "support/logs.rs"]
-mod run_log;
+use crate::run_log;
 
-#[test]
-fn an_app_that_runs_from_a_package_without_one_ends_as_it_starts() {
+pub(super) fn run() {
     let app = App::new("No Package").from_package();
     let status = gg_engine::run_with(app, ["--headless", "--frames", "1"]);
     assert_eq!(status, ExitCode::FAILURE);

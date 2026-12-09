@@ -1011,11 +1011,52 @@ Targets fragment_main(Varyings input) {
                 true,
             ),
         ];
+        let gltf = r#"{
+  "asset": { "version": "2.0" },
+  "scene": 0,
+  "scenes": [{ "nodes": [0] }],
+  "nodes": [{ "mesh": 0 }],
+  "meshes": [{
+    "primitives": [{ "attributes": { "POSITION": 0, "TEXCOORD_0": 1 }, "material": 0 }]
+  }],
+  "materials": [{ "pbrMetallicRoughness": { "baseColorTexture": { "index": 0 } } }],
+  "textures": [{ "source": 0 }],
+  "images": [{ "uri": "Texture.png" }],
+  "accessors": [
+    {
+      "bufferView": 0,
+      "componentType": 5126,
+      "count": 3,
+      "type": "VEC3",
+      "min": [0.0, 0.0, 0.0],
+      "max": [1.0, 1.0, 0.0]
+    },
+    {
+      "bufferView": 1,
+      "componentType": 5126,
+      "count": 3,
+      "type": "VEC2"
+    }
+  ],
+  "bufferViews": [
+    { "buffer": 0, "byteOffset": 0, "byteLength": 36 },
+    { "buffer": 0, "byteOffset": 36, "byteLength": 24 }
+  ],
+  "buffers": [{ "byteLength": 60, "uri": "Fox.bin" }]
+}"#;
+        let triangle: Vec<u8> = [
+            0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0,
+        ]
+        .into_iter()
+        .flat_map(f32::to_le_bytes)
+        .collect();
+        let texture = png([4, 4], [200, 120, 40, 255]);
         for (name, files, kept) in cases {
             let mut files = files.to_vec();
             for (path, text) in [
                 ("project.ron", PROJECT),
                 ("scenes/main.ron", SCENE),
+                ("models/fox/Fox.gltf", gltf),
                 ("models/fox/Texture.png.meta", &id),
             ] {
                 if !files.iter().any(|(given, _)| *given == path) {
@@ -1023,10 +1064,8 @@ Targets fragment_main(Varyings input) {
                 }
             }
             let fixture = Fixture::new(&format!("model_only_{name}"), &files);
-            for file in ["Fox.gltf", "Fox.bin", "Texture.png"] {
-                let bytes = fs::read(test_model(&format!("fox/{file}"))).unwrap();
-                fixture.write(&format!("models/fox/{file}"), &bytes);
-            }
+            fixture.write("models/fox/Fox.bin", &triangle);
+            fixture.write(image, &texture);
             let out = fixture.0.join("target/game.ggpk");
             let cook = cook(&fixture.0, &out).unwrap_or_else(|error| panic!("{name}: {error:#}"));
             let held = |path: &str| cook.cooked.iter().any(|cooked| cooked.path == path);

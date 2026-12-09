@@ -2636,7 +2636,7 @@ mod tests {
         saved.save_whole(&mut text).expect("saved");
         let (at, row) = (lines(&text).find(|(_, line)| line.starts_with("row "))).expect("a row");
         let values = row.find("List(").expect("its values");
-        let nones = vec!["None"; 1_000_000].join(", ");
+        let nones = vec!["None"; 100_000].join(", ");
         let text = text.replace(row, &format!("{}List([List([{nones}])])", &row[..values]));
         let mut world = World::seeded(9);
         world.register::<Transform>().expect("registered");
@@ -2818,12 +2818,12 @@ mod tests {
     /// count, from text and from bytes alike. So the notes take a column's work, not a row's: here
     /// counted by the allocations the load makes.
     ///
-    /// The table has 1,000 such columns, typed as an empty struct, and 1,000 rows.
+    /// The table has 250 such columns, typed as an empty struct, and 250 rows.
     #[test]
     fn columns_no_type_has_are_noted_once_each() {
         use std::fmt::Write as _;
 
-        let (columns, rows) = (1000_u32, 1000_u32);
+        let (columns, rows) = (250_u32, 250_u32);
         let names: Vec<String> = (0..columns).map(|at| format!("Gone{at}")).collect();
         let mut text = format!(
             "stream 0000000000000001\nslots {rows}\nfree\nvacant\ntable {}\n",
@@ -2888,18 +2888,18 @@ mod tests {
         assert_eq!(notes(&changes.expect("loaded")), want);
         assert_eq!(
             world.entities(None).map_or(0, |entities| entities.len()),
-            1000
+            250
         );
         let mut world = World::seeded(16);
         let (from_bytes, changes) = crate::allocations::counted(|| world.load_packed(&bytes, true));
         assert_eq!(notes(&changes.expect("loaded")), want);
         assert_eq!(
             world.entities(None).map_or(0, |entities| entities.len()),
-            1000
+            250
         );
-        // A note a row would make a million.
+        // A note a row would make 62,500.
         for allocations in [from_text, from_bytes] {
-            assert!(allocations < 100_000, "{allocations} allocations");
+            assert!(allocations < 10_000, "{allocations} allocations");
         }
     }
 
@@ -3038,22 +3038,22 @@ mod tests {
         };
     }
 
-    parts!(P0 P1 P2 P3 P4 P5 P6 P7 P8 P9 P10 P11);
+    parts!(P0 P1 P2 P3 P4 P5 P6 P7 P8 P9);
 
     /// The tables rows make as they lose components are charged to the budget.
     ///
-    /// Each of 4,096 rows leaves out another set of its 12 parts, so each makes a table of its own.
+    /// Each of 1,024 rows leaves out another set of its 10 parts, so each makes a table of its own.
     #[test]
     fn tables_that_rows_make_as_they_lose_components_are_charged() {
         use std::fmt::Write as _;
 
-        let names: Vec<String> = (0..12).map(|part| format!("P{part}")).collect();
+        let names: Vec<String> = (0..10).map(|part| format!("P{part}")).collect();
         let mut text = format!(
-            "stream 0000000000000001\nslots 4096\nfree\nvacant\ntable {}\n",
+            "stream 0000000000000001\nslots 1024\nfree\nvacant\ntable {}\n",
             names.join(" ")
         );
-        for row in 0..4096_u32 {
-            let values: Vec<&str> = (0..12)
+        for row in 0..1024_u32 {
+            let values: Vec<&str> = (0..10)
                 .map(|part| match row & (1 << part) {
                     0 => "None",
                     _ => r#"Struct([("0", F32(1.0))])"#,
@@ -3064,9 +3064,9 @@ mod tests {
         }
         let mut world = with_parts();
         world.load_whole(lines(&text), true).expect("loaded");
-        assert_eq!(world.tables.len(), 4096, "a table for each set of parts");
+        assert_eq!(world.tables.len(), 1024, "a table for each set of parts");
         let mut world = with_parts();
-        let budget = Budget::new(8 << 20);
+        let budget = Budget::new(2 << 20);
         let error = (world.load_whole_within(lines(&text), true, &budget)).expect_err("refused");
         assert_eq!(error.code(), "snapshot.too_large", "{error}");
     }

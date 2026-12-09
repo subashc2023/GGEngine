@@ -9,8 +9,7 @@ use std::time::{Duration, Instant};
 
 use gg_engine::{App, Context, Error, Grant, Layer, Mods, Tick, World};
 
-#[path = "support/logs.rs"]
-mod run_log;
+use crate::run_log;
 
 /// The server's folder of mods. Only the test's rerun has it set.
 const RUN: &str = "GG_HUNG_TEST_MODS";
@@ -36,8 +35,7 @@ impl Layer for Hangs {
     }
 }
 
-#[test]
-fn a_server_whose_tick_never_returns_ends_itself() {
+pub(super) fn run() {
     if let Some(mods) = std::env::var_os(RUN) {
         let app = App::new("Hung").hang_limit(1).layer(Hangs::default());
         let args = ["--serve", "127.0.0.1:0", "--mods"].map(Into::into);

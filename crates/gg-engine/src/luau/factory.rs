@@ -5,7 +5,7 @@
 //! what fields don't: a line's items, sleep, a job's tile, posting and cancelling jobs and hauls,
 //! and needs by name. Each needs `read` or `write` of the type it reaches, as a field would, and none
 //! allocates unless it spawns or fails. A mod's item, sleep and job count against the world's room
-//! before they're made ([`room`]).
+//! before they're made ([`room`]), and a job counts against the tick's spawns.
 
 use mlua::{Lua, LuaString, Table, Value as Lua_};
 
@@ -214,17 +214,19 @@ fn job_options(
     Ok(())
 }
 
-/// Spawns `components`, a job's, as a script's call does: refused past the world's room for a mod,
-/// and noted fresh. Returns the entity.
+/// Spawns `components`, a job's, as a script's call does: refused past the world's room or the
+/// tick's spawns for a mod, and noted fresh. Returns the entity.
 fn spawn_job<B: crate::Bundle>(
     shared: &Shared,
     components: B,
     bytes: impl FnOnce(&World, &mut Measured) -> u64,
 ) -> mlua::Result<Lua_> {
+    shared.can_spawn()?;
     room::adds(shared, &shared.world.borrow(), |world, kept| {
         ENTITY_BYTES.saturating_add(bytes(world, kept))
     })?;
     let spawned = shared.world.borrow_mut().spawn(components);
+    shared.spawned(1).expect("checked");
     shared.fresh.borrow_mut().insert((spawned, None));
     Ok(Lua_::LightUserData(handle(spawned.to_bits())))
 }

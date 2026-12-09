@@ -22,8 +22,10 @@
 //! A mod's spawns and adds count what they copy into the world before copying it, against the
 //! world's [`room`]: an entity, each component's default and the texts given. What they made past
 //! that count, such as a prefab's instance or the tables its entities make, is counted once made,
-//! and undone past the room. A mod's add or removal counts the table its entity would move to
-//! where none holds those types yet, so a removal that makes a table fails in a full world.
+//! and undone past the room. A mod's spawns also share [`SPAWNS`](super::SPAWNS) entities a tick,
+//! a prefab's whole tree included (`mod.spawns`). A mod's add or removal counts the table its
+//! entity would move to where none holds those types yet, so a removal that makes a table fails in
+//! a full world.
 
 use std::cell::Cell;
 
@@ -129,6 +131,7 @@ fn spawn(lua: &Lua, (components, options): (Lua_, Lua_)) -> mlua::Result<Lua_> {
         for (name, _) in &given {
             pay_made(lua, &shared.world.borrow(), name)?;
         }
+        shared.can_spawn()?;
         let linked = prefab.is_some();
         let counted = room::adds(shared, &shared.world.borrow(), |world, kept| {
             // A prefab's root gets a `Transform` and its `PrefabRoot` too.
@@ -185,6 +188,16 @@ fn spawn(lua: &Lua, (components, options): (Lua_, Lua_)) -> mlua::Result<Lua_> {
             tree.saturating_add(world.tables_bytes_from(tables))
         });
         if let Err(error) = made {
+            let undone = world.despawn(spawned);
+            undone.expect("an entity just spawned despawns");
+            return Err(error);
+        }
+        let count = if linked {
+            world.tree_entities(spawned)
+        } else {
+            1
+        };
+        if let Err(error) = shared.spawned(count) {
             let undone = world.despawn(spawned);
             undone.expect("an entity just spawned despawns");
             return Err(error);

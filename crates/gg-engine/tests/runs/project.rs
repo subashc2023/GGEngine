@@ -11,11 +11,9 @@ use std::process::ExitCode;
 
 use gg_engine::App;
 
-#[path = "support/logs.rs"]
-mod run_log;
+use crate::run_log;
 
-#[test]
-fn a_project_whose_manifest_doesnt_read_ends_the_run_as_it_starts() {
+pub(super) fn run() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("bad-project");
     fs::create_dir_all(&dir).expect("a directory");
     fs::write(dir.join("project.ron"), "(\n    game: \"bad\",\n)\n").expect("written");

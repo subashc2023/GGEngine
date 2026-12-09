@@ -11,7 +11,6 @@
 //! It needs a GPU and the validation layer, like the GPU tests do (lavapipe serves). It runs in a
 //! process of its own, because a process starts the log once. `GG_UPDATE_REFERENCES=1` writes the
 //! capture as the new reference instead of comparing.
-#![cfg(feature = "dev")]
 
 use std::fs;
 use std::panic::{self, AssertUnwindSafe};
@@ -24,12 +23,7 @@ use gg_api::{Captured, Client, UiList, UiNode, UiValue};
 use gg_engine::{App, Context, Error, Event, GameUi, Layer, UiEvent};
 use serde_json::{Value, json};
 
-#[path = "support/png.rs"]
-mod png_file;
-#[path = "support/reference.rs"]
-mod reference;
-#[path = "support/session.rs"]
-mod session;
+use crate::{png_file, reference, session};
 
 /// How long to wait before failing rather than hanging. A debug build under validation starts
 /// slowly.
@@ -147,8 +141,7 @@ impl Layer for Menu {
     }
 }
 
-#[test]
-fn a_ui_draws_as_its_reference_and_lists_where_it_draws() {
+pub(super) fn run() {
     if std::env::var_os("GG_SKIP_GPU_TESTS").is_some_and(|value| !value.is_empty()) {
         println!("skipped: GG_SKIP_GPU_TESTS is set");
         return;

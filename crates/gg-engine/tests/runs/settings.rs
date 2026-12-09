@@ -6,7 +6,6 @@
 //!
 //! The `ui` test says what it needs, why it's in a process of its own and how references are
 //! written.
-#![cfg(feature = "dev")]
 
 use std::fs;
 use std::panic::{self, AssertUnwindSafe};
@@ -19,12 +18,7 @@ use gg_api::{Captured, Client, ListedUi, UiList};
 use gg_engine::{App, Context, FrontEnd, GameSetting, GameSettingKind, Layer};
 use serde_json::{Value, json};
 
-#[path = "support/png.rs"]
-mod png_file;
-#[path = "support/reference.rs"]
-mod reference;
-#[path = "support/session.rs"]
-mod session;
+use crate::{reference, session};
 
 /// How long to wait before failing rather than hanging.
 const DEADLINE: Duration = Duration::from_secs(60);
@@ -49,15 +43,14 @@ impl Layer for Themed {
     }
 }
 
-#[test]
-fn the_display_tab_draws_as_its_reference_in_both_themes() {
+pub(super) fn run() {
     if std::env::var_os("GG_SKIP_GPU_TESTS").is_some_and(|value| !value.is_empty()) {
         println!("skipped: GG_SKIP_GPU_TESTS is set");
         return;
     }
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("settings");
     // The theme's sounds are the showcase's own.
-    let brutal: String = (include_str!("../../gg-ui/tests/files/poster.theme").lines())
+    let brutal: String = (include_str!("../../../gg-ui/tests/files/poster.theme").lines())
         .filter(|line| !line.starts_with("sound."))
         .map(|line| format!("{line}\n"))
         .collect();
@@ -179,16 +172,28 @@ impl Player<'_> {
 
     /// Compares the view, once everything on it rests, with the reference image `name`.
     fn compare(&mut self, name: &str) {
-        // Longer than any motion of the page's.
-        thread::sleep(Duration::from_millis(1_500));
-        self.frames(5);
+        if reference::updates() {
+            // Each frame steps UI motion by at most 100 ms, so step past every motion.
+            for _ in 0..20 {
+                thread::sleep(Duration::from_millis(80));
+                self.frames(1);
+            }
+        }
         let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.capture.png"));
-        let captured: Captured = (self.client)
-            .call_as("capture", json!({"own": true, "path": path}))
-            .expect("a capture");
-        assert_eq!([captured.width, captured.height], SIZE);
-        let (size, pixels) = reference::read_png(&path);
-        assert_eq!(size, SIZE);
-        reference::compare(name, SIZE, &pixels);
+        let start = Instant::now();
+        loop {
+            self.frames(2);
+            let captured: Captured = (self.client)
+                .call_as("capture", json!({"own": true, "path": path}))
+                .expect("a capture");
+            assert_eq!([captured.width, captured.height], SIZE);
+            let (size, pixels) = reference::read_png(&path);
+            assert_eq!(size, SIZE);
+            match reference::matches(name, SIZE, &pixels) {
+                Ok(()) if !captured.streaming => return,
+                Err(why) if start.elapsed() > DEADLINE => panic!("{why}"),
+                _ => thread::sleep(Duration::from_millis(40)),
+            }
+        }
     }
 }

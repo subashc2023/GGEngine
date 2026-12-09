@@ -977,10 +977,22 @@ pub(super) fn read_hello(reader: &mut BufReader<TcpStream>, deadline: Instant) -
         if left.is_zero() {
             return None;
         }
-        reader.get_ref().set_read_timeout(Some(left)).ok()?;
+        reader
+            .get_ref()
+            .set_read_timeout(Some(left.max(Duration::from_millis(1))))
+            .ok()?;
         let read = match reader.fill_buf() {
             Ok(read) => read,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::Interrupted
+                        | io::ErrorKind::WouldBlock
+                        | io::ErrorKind::TimedOut
+                ) =>
+            {
+                continue;
+            }
             Err(_) => return None,
         };
         if read.is_empty() {

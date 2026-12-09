@@ -10,7 +10,6 @@
 //! It needs a GPU and the validation layer, like the GPU tests do (lavapipe serves). It runs in a
 //! process of its own, because a process starts the log once. `GG_UPDATE_REFERENCES=1` writes the
 //! captures as the new references instead of comparing.
-#![cfg(feature = "dev")]
 
 use std::fs;
 use std::panic::{self, AssertUnwindSafe};
@@ -22,15 +21,10 @@ use std::time::{Duration, Instant};
 
 use gg_api::{Captured, Client, UiList};
 use gg_engine::{App, Context, Error, FrontEnd, GameUi, Layer};
-use reference::{matches, read_png, updates};
 use serde_json::{Value, json};
 
-#[path = "support/png.rs"]
-mod png_file;
-#[path = "support/reference.rs"]
-mod reference;
-#[path = "support/session.rs"]
-mod session;
+use crate::reference::{matches, read_png, updates};
+use crate::session;
 
 /// How long to wait before failing rather than hanging. A debug build under validation starts
 /// slowly.
@@ -43,7 +37,7 @@ const RESTS: Duration = Duration::from_secs(4);
 const SIZE: [u32; 2] = [960, 540];
 
 /// The theme that the showcase swaps the engine's look for, as gg-ui's tests have it.
-const BRUTAL: &str = include_str!("../../gg-ui/tests/files/poster.theme");
+const BRUTAL: &str = include_str!("../../../gg-ui/tests/files/poster.theme");
 
 /// What's behind the menus: bright at the right, where the shade ends.
 const BACKDROP: &str = "stack { width: fill; height: fill; fill: across #244a6b #b5703f }";
@@ -73,8 +67,7 @@ impl Layer for Backdrop {
     }
 }
 
-#[test]
-fn the_title_and_the_menu_draw_as_their_references() {
+pub(super) fn run() {
     if std::env::var_os("GG_SKIP_GPU_TESTS").is_some_and(|value| !value.is_empty()) {
         println!("skipped: GG_SKIP_GPU_TESTS is set");
         return;

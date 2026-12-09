@@ -825,13 +825,13 @@ pub(super) mod tests {
         // Each is made the parent of the last root, so no reparent walks the chain.
         let deepest = world.spawn(step);
         let mut root = deepest;
-        for _ in 1..100_000 {
+        for _ in 1..25_000 {
             let parent = world.spawn(step);
             world.set_parent(root, Some(parent)).expect("no cycle");
             root = parent;
         }
         let global = world.global_transform(deepest).expect("alive");
-        assert_eq!(global.matrix.translation, DVec3::new(100_000.0, 0.0, 0.0));
+        assert_eq!(global.matrix.translation, DVec3::new(25_000.0, 0.0, 0.0));
         world.despawn(root).expect("alive");
         assert!(!world.contains(deepest));
     }

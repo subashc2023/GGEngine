@@ -5,7 +5,6 @@
 //!
 //! Like `ui`, it needs a GPU and the validation layer, and runs in a process of its own.
 //! `GG_UPDATE_REFERENCES=1` writes the captures as the new references instead of comparing.
-#![cfg(feature = "dev")]
 
 use std::fs;
 use std::ops::ControlFlow;
@@ -20,15 +19,10 @@ use gg_engine::{
     Actions, App, Binding, Commands, Context, Controls, Error, Event, FrontEnd, GameUi, Key, Layer,
     Level, Reflect, Source, Tick, World,
 };
-use reference::{compare, read_png};
 use serde_json::{Value, json};
 
-#[path = "support/png.rs"]
-mod png_file;
-#[path = "support/reference.rs"]
-mod reference;
-#[path = "support/session.rs"]
-mod session;
+use crate::reference::{compare, read_png};
+use crate::session;
 
 /// How long to wait before failing rather than hanging. A debug build under validation starts
 /// slowly.
@@ -161,8 +155,7 @@ fn scene(name: &str) -> String {
     format!("scenes/{}.ron", name.to_lowercase().replace(' ', "_"))
 }
 
-#[test]
-fn the_list_of_levels_and_the_pause_draw_as_their_references() {
+pub(super) fn run() {
     if std::env::var_os("GG_SKIP_GPU_TESTS").is_some_and(|value| !value.is_empty()) {
         println!("skipped: GG_SKIP_GPU_TESTS is set");
         return;

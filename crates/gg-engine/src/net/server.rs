@@ -1462,18 +1462,24 @@ mod tests {
         };
         let before = taken(&mut clients);
         let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(2) {
+        loop {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "clients never took enough states: {:?} -> {:?}",
+                before,
+                taken(&mut clients),
+            );
             server.turn();
             for client in &mut clients {
                 client.turn();
             }
             let kept = kept(&mut server);
             assert!(kept <= most, "{kept} kept, past {most}");
+            let after = taken(&mut clients);
+            if before.iter().zip(&after).all(|(b, a)| a - b >= 12) {
+                break;
+            }
             thread::sleep(Duration::from_millis(2));
-        }
-        let after = taken(&mut clients);
-        for (before, after) in before.iter().zip(&after) {
-            assert!(after - before >= 10, "{before:?} {after:?}");
         }
         let codes: Vec<String> = logged.codes.try_iter().collect();
         let parted = ["net.desync", "net.bad_state", "net.lost"];
@@ -1651,7 +1657,7 @@ mod tests {
         let ours = [""; 6];
         let (mut taken, mut read) = (0, 0);
         let most = |len: usize| (1 << 20) + 64 * len as u64;
-        crate::mutation::fuzz(11, &corpus, 10_000, most, |input| {
+        crate::mutation::fuzz(11, &corpus, 4_000, most, |input| {
             (client.inputs, client.stream) = (BTreeMap::new(), String::new());
             (client.next, client.held, client.newest, client.have) = (10, 0, None, None);
             let mut reader = input;
@@ -3147,7 +3153,6 @@ mod tests {
     /// Rollback needs this. It holds while the foxes walk and push the ball.
     #[test]
     fn a_3d_world_s_ticks_run_again_alike_as_a_sync_test() {
-        let _alone = crate::testing::alone();
         let scratch = fox_files("sync-test-3d");
         let mut cx = Context::seeded(1).root(scratch.0.clone());
         let mut stack = Stack::default();

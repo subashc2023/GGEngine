@@ -475,6 +475,7 @@ the details.
     - a memory limit;
     - an interrupt budget per tick, and one for each stage of its load;
     - a deadline by the clock for its calls in a tick;
+    - 512 entities spawned a tick (`mod.spawns`);
     - a print rate;
     - what its scripts add to the world ([Trust](#trust)).
   - A load takes at most 64 mods, each listing at most 256 files, wherever they come from. It
@@ -1594,7 +1595,7 @@ what the budgets miss.
 |---|---|---|
 | The user's own processes | Trusted | They hold the tool API's token ([the tool API](#the-tool-api)'s Trust) |
 | A lockstep peer | A friend | A joiner runs its host's mods, held to its own grant. A development build's joiner runs its host's scripts too, as it takes its host's edits. A joiner without `dev` runs only its own scripts, and leaves a host whose scripts differ (`net.scripts_differ`). A joiner writes no saves file, nor does a run restored from a snapshot of its world. Only the host sends scripts, scene files and renewals |
-| A mod | A stranger | It's held to its grant, budget, deadline, prints and memory, and what it adds to the world ([Game code](#game-code)'s Mods) |
+| A mod | A stranger | It's held to its grant, budget, deadline, spawns, prints and memory, and what it adds to the world ([Game code](#game-code)'s Mods) |
 | A server and its clients | Strangers both ways | A client's commands steer only its player. A client runs its own scripts and writes no saves file, nor does a run restored from a snapshot of its world. It holds its server's mods to its own grant. A client holds the code but not the server's key, which the code names, so it can't pose as its server to other clients |
 | Anyone without the session's code, and the relay | Strangers | [Trust and transport](#trust-and-transport) |
 
@@ -3118,6 +3119,9 @@ it by numbers. It's not a mode games ship with.
   files.
 - Meshes and textures stream within 16 MiB a frame, so no frame waits for copies.
   - They stream through a transfer queue where there is one.
+  - A transfer queue of granularity (0, 0, 0) copies only whole images, not streamed rows. Uploads
+    then use free host image copies or the graphics queue instead of taking the compute queue's
+    family.
   - A texture shows a stand-in until it arrives.
   - A bindless set per frame in flight lets a slot change without waiting.
   - Past the driver's memory budget an asset waits. The oldest waiting asset still goes ahead

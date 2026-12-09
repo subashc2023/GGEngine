@@ -304,16 +304,27 @@ fn each_mistake_is_told_with_its_place() {
             "`;`",
         ),
     ];
-    for (text, place, says) in cases {
-        game.write("ui/hud.ui", text);
-        let checked = game.check(&["ui/hud.ui"]);
-        assert_eq!(checked.places(), [format!("ui/hud.ui:{place}")], "{text}");
-        assert!(checked.message().contains(says), "{}", checked.message());
-        let reference = checked.whole["reference"].as_str().expect("a reference");
-        assert!(reference.contains("gg-ui"), "{reference}");
+    let paths: Vec<String> = (0..cases.len())
+        .map(|at| format!("ui/m{at:02}.ui"))
+        .collect();
+    for (path, (text, ..)) in paths.iter().zip(cases) {
+        game.write(path, text);
     }
-    let source = game.check(&["ui/hud.ui"]).faults[0]["source"].clone();
-    assert_eq!(source, "text \"A\", text \"B\"");
+    let args: Vec<&str> = paths.iter().map(String::as_str).collect();
+    let checked = game.check(&args);
+    let places: Vec<String> = paths
+        .iter()
+        .zip(cases)
+        .map(|(path, (_, place, _))| format!("{path}:{place}"))
+        .collect();
+    assert_eq!(checked.places(), places);
+    for (fault, (text, _, says)) in checked.faults.iter().zip(cases) {
+        let message = fault["message"].as_str().expect("a message");
+        assert!(message.contains(says), "{text}: {message}");
+    }
+    let reference = checked.whole["reference"].as_str().expect("a reference");
+    assert!(reference.contains("gg-ui"), "{reference}");
+    assert_eq!(checked.faults[9]["source"], "text \"A\", text \"B\"");
 }
 
 /// What another file of the project has is told with how to reach it.

@@ -144,11 +144,10 @@ Each phase's milestones, and what each deferred, are in git history.
 
 ## Open
 
-**Phase 21** closes once two people on other networks, one on a phone's hotspot, play a match of a
-game's shipped builds through the rented relay.
+**Phase 21** closes once two people on other networks, one on a phone's hotspot, play a match of
+Shards' shipped builds through the rented relay (`--relay`, the host printing its code).
 
 - Its numbers are read from both ends' logs and the relay's, and what they call for is fixed.
-- Which game is an open question.
 
 **Phase 10** closes once the sandbox is checked by hand on Linux:
 
@@ -502,25 +501,3 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Paint: rectangles and stamps, a new map from the editor, painting through the game's camera, the legend edited from the palette, sheets decoded off the main thread | Someone builds levels in the editor |
 | Two views on one machine (split screen), a time scale per player | A game for two on one machine |
 | The demos' optional feel: topdown on 2D character controllers, camera shake in rts and fps, an fps hit-stop | A demo's feel is tuned |
-
-## Open questions
-
-- **Where uploads go on a device whose transfer queue copies only whole images** (granularity 0, 0,
-  0).
-  - Now: that queue is refused, so uploads take the compute queue's family and async compute is
-    off.
-  - Recommendation: upload on the graphics queue there, keeping async compute.
-  - Decide before a game targets such a device.
-- **Whether scripts' spawns get a limit of their own, a number a tick.**
-  - Now: only each call's interrupt budget caps them. So a game's script, or a mod granted `write`,
-    may spawn hundreds of thousands of entities a tick, which every peer simulates.
-  - Recommendation: no cap for a game's own scripts, as Rust has none. For mods, a few hundred a
-    tick beside their interrupt budget, failing as the budget does.
-  - Decide before mods that spawn ship.
-- **Which game Phase 21's match is played on.** The 3D demo, whose menu hosted and joined, is
-  deleted.
-  - The choices: Shards now, by its flags (`--relay`, the host printing its code), or a flagship
-    once two play it online.
-  - Recommendation: Shards, so the phase closes without waiting for a flagship. Delve, whose
-    menu hosted and joined, is retired.
-  - Decide before the match.

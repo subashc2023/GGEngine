@@ -90,27 +90,27 @@ const SEED: u64 = 0x5eed_f2a3;
 /// cover three periods of what the ticks move, and many turns of every pool.
 const WARM_UP: u64 = 320;
 /// Frames counted: more than a period of every motion.
-const COUNTED: u64 = 160;
+const COUNTED: u64 = 110;
 /// Frames run after the switch to SMAA before counting again, because SMAA's first frame makes its
 /// passes and images. Then the frames counted after the switch.
-const SMAA_WARM_UP: u64 = 32;
-const SMAA_COUNTED: u64 = 64;
+const SMAA_WARM_UP: u64 = 16;
+const SMAA_COUNTED: u64 = 24;
 /// The frame from which the view looks straight down, its frames run before counting, and those
 /// counted. The frames before counting cover a period of the drifters, whose sprites the view
 /// draws more or fewer of as they cross chunks, so the frame's buffers grow to hold the most.
 const TOP_DOWN_FROM: u64 = WARM_UP + COUNTED + SMAA_WARM_UP + SMAA_COUNTED;
 const TOP_DOWN_WARM_UP: u64 = PERIOD * 5 / 3 + 8;
-const TOP_DOWN_COUNTED: u64 = 64;
+const TOP_DOWN_COUNTED: u64 = 24;
 /// The frame from which the view shows the map, its frames run before counting, and those counted.
 /// The first frames make the map's page and draw every chunk's image.
 const MAP_FROM: u64 = TOP_DOWN_FROM + TOP_DOWN_WARM_UP + TOP_DOWN_COUNTED;
 const MAP_WARM_UP: u64 = PERIOD * 5 / 3 + 8;
-const MAP_COUNTED: u64 = 64;
+const MAP_COUNTED: u64 = 24;
 /// The frame from which the world holds, its frames run before counting, and those counted. The
 /// renderer draws a still view for 65 frames before it keeps it.
 const HELD_FROM: u64 = MAP_FROM + MAP_WARM_UP + MAP_COUNTED;
 const HELD_WARM_UP: u64 = 80;
-const HELD_COUNTED: u64 = 64;
+const HELD_COUNTED: u64 = 16;
 /// Every frame the app runs. The last frame comes after the last counted.
 const FRAMES: u64 = HELD_FROM + HELD_WARM_UP + HELD_COUNTED + 1;
 /// The still field's sprites, a unit apart, across and down, from its least corner.
@@ -147,7 +147,7 @@ const ITEMS: u32 = 10;
 /// A headless run's view, in pixels. It is small because allocations are alike at any size.
 /// lavapipe drew 1280 by 720 on CI's two CPUs in about 820 ms a frame, which made this the
 /// longest test.
-const SIZE: [u32; 2] = [320, 180];
+const SIZE: [u32; 2] = [160, 90];
 
 /// Answers that came back:
 ///

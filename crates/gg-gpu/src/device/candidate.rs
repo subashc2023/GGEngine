@@ -512,15 +512,28 @@ fn has_extension(extensions: &[vk::ExtensionProperties], name: &CStr) -> bool {
 /// - A transfer-only family is the GPU's copy engine.
 /// - Sparse binding and protected memory are features, not work, and don't count.
 /// - A family whose least image transfer granularity is (0, 0, 0) copies images only whole, a
-///   level at a time. So it takes no uploads, because textures stream by rows within a frame's
-///   budget (VUID-vkCmdCopyBufferToImage-imageOffset-07738).
+///   level at a time. It takes no uploads, because textures stream by rows within a frame's budget
+///   (VUID-vkCmdCopyBufferToImage-imageOffset-07738). Refusing it leaves [`compute_family`]'s
+///   choice for compute passes, so uploads use free host image copies or the graphics queue.
 fn transfer_family(families: &[vk::QueueFamilyProperties]) -> Option<u32> {
     let copies = vk::QueueFlags::TRANSFER | vk::QueueFlags::COMPUTE;
     let features = vk::QueueFlags::SPARSE_BINDING | vk::QueueFlags::PROTECTED;
+    let whole_only = families.iter().any(|family| {
+        let vk::Extent3D {
+            width,
+            height,
+            depth,
+        } = family.min_image_transfer_granularity;
+        family.queue_count > 0
+            && family.queue_flags.intersects(copies)
+            && !family.queue_flags.contains(vk::QueueFlags::GRAPHICS)
+            && (width == 0 || height == 0 || depth == 0)
+    });
+    let reserved = whole_only.then(|| compute_family(families, None)).flatten();
     families
         .iter()
         .zip(0u32..)
-        .filter(|(family, _)| {
+        .filter(|&(family, index)| {
             let vk::Extent3D {
                 width,
                 height,
@@ -532,6 +545,7 @@ fn transfer_family(families: &[vk::QueueFamilyProperties]) -> Option<u32> {
                 && width > 0
                 && height > 0
                 && depth > 0
+                && Some(index) != reserved
         })
         .min_by_key(|&(family, index)| {
             let mut work = family.queue_flags & !features;
@@ -851,14 +865,21 @@ mod tests {
         // Video before transfers only.
         let video = families(&[all, Q::TRANSFER | Q::VIDEO_DECODE_KHR, Q::TRANSFER]);
         assert_eq!(transfer_family(&video), Some(2));
-        // A whole-image-only family takes no uploads, because uploads stream by rows. The compute
-        // family takes them instead, and no compute passes run beside the graphics queue.
+        // Two spare compute families serve uploads and compute passes apart.
+        let two_compute = families(&[all, Q::COMPUTE, Q::COMPUTE]);
+        assert_eq!(transfer_family(&two_compute), Some(1));
+        assert_eq!(compute_family(&two_compute, Some(1)), Some(2));
+        // A whole-image-only family takes no uploads, because uploads stream by rows. Refusing it
+        // leaves a lone compute family for compute passes; a second compute family still serves
+        // uploads.
         let mut whole = families(&[all, Q::TRANSFER, Q::COMPUTE]);
         whole[1].min_image_transfer_granularity = vk::Extent3D::default();
-        assert_eq!(transfer_family(&whole), Some(2));
-        assert_eq!(compute_family(&whole, Some(2)), None);
-        whole[2].min_image_transfer_granularity = vk::Extent3D::default();
         assert_eq!(transfer_family(&whole), None);
+        assert_eq!(compute_family(&whole, None), Some(2));
+        let mut whole_with_spare = families(&[all, Q::TRANSFER, Q::COMPUTE, Q::COMPUTE]);
+        whole_with_spare[1].min_image_transfer_granularity = vk::Extent3D::default();
+        assert_eq!(transfer_family(&whole_with_spare), Some(3));
+        assert_eq!(compute_family(&whole_with_spare, Some(3)), Some(2));
     }
 
     #[test]

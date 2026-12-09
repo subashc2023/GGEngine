@@ -509,6 +509,21 @@ impl World {
         total
     }
 
+    /// How many living entities `root` and the entities under it are: 0 if `root` is dead.
+    #[doc(hidden)]
+    pub fn tree_entities(&self, root: Entity) -> u32 {
+        let mut count = 0u32;
+        let mut left = vec![root];
+        while let Some(entity) = left.pop() {
+            if self.location(entity).is_none() {
+                continue;
+            }
+            count = count.saturating_add(1);
+            left.extend(self.children(entity).into_iter().flatten());
+        }
+        count
+    }
+
     /// What `entity`'s component of type `id` measures, as [`measure`](Self::measure) counts it; 0
     /// if it has none.
     #[doc(hidden)]
@@ -980,4 +995,27 @@ pub(crate) fn value_bytes(value: &Value) -> u64 {
         _ => 0,
     };
     VALUE_BYTES.saturating_add(held)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tree_entities_counts_root_and_descendants() {
+        let mut world = World::default();
+        let root = world.spawn(());
+        assert_eq!(world.tree_entities(root), 1);
+        let left = world.spawn(());
+        let right = world.spawn(());
+        let leaf = world.spawn(());
+        world.set_parent(left, Some(root)).expect("alive");
+        world.set_parent(right, Some(root)).expect("alive");
+        world.set_parent(leaf, Some(left)).expect("alive");
+        assert_eq!(world.tree_entities(root), 4);
+        assert_eq!(world.tree_entities(left), 2);
+        assert_eq!(world.tree_entities(right), 1);
+        world.despawn(root).expect("alive");
+        assert_eq!(world.tree_entities(root), 0);
+    }
 }

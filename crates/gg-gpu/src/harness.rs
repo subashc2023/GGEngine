@@ -4,7 +4,8 @@
 //! Each crate runs its tests in one process with a main of its own. It [`begin`]s before any
 //! thread exists. Then it runs the tests one after another through [`Tests`]. It runs the tests
 //! whose names contain a non-flag argument, like libtest picks them, or all of them without one.
-//! Tests may share an [`instance`].
+//! `--shard <index>/<count>` runs one slice of those matched tests. Tests may share an
+//! [`instance`].
 
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -95,15 +96,45 @@ pub struct Tests {
     ///
     /// A test runs if its name contains one, or if there are none.
     filters: Vec<String>,
+    shard_index: usize,
+    shard_count: usize,
+    /// How many tests have matched `filters` so far, for sharding.
+    matched: usize,
     passed: usize,
     failed: usize,
 }
 
 impl Tests {
+    /// Reads test filters and `--shard <index>/<count>` from the process's arguments.
+    ///
+    /// # Panics
+    ///
+    /// - If `--shard` has no value, or its value isn't `<index>/<count>` with `index < count`.
     pub fn from_args() -> Self {
+        Self::from_iter(std::env::args().skip(1))
+    }
+
+    fn from_iter<I, S>(args: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
         let mut filters = Vec::new();
-        let mut args = std::env::args().skip(1);
+        let mut shard_index = 0;
+        let mut shard_count = 1;
+        let mut args = args.into_iter().map(|arg| arg.as_ref().to_owned());
         while let Some(arg) = args.next() {
+            if arg == "--shard" {
+                let value = args.next().unwrap_or_else(|| {
+                    panic!("--shard takes <index>/<count>, such as 0/4");
+                });
+                (shard_index, shard_count) = parse_shard(&value);
+                continue;
+            }
+            if let Some(value) = arg.strip_prefix("--shard=") {
+                (shard_index, shard_count) = parse_shard(value);
+                continue;
+            }
             let takes_value = matches!(
                 arg.as_str(),
                 "--test-threads"
@@ -122,12 +153,15 @@ impl Tests {
         }
         Self {
             filters,
+            shard_index,
+            shard_count,
+            matched: 0,
             passed: 0,
             failed: 0,
         }
     }
 
-    /// Runs `test` if the filters pick it, and prints whether it passed.
+    /// Runs `test` if the filters and shard pick it, and prints whether it passed.
     ///
     /// A failing test stops there and the log shows its panic, but later tests still run. A test
     /// also fails if validation reports anything through the shared [`instance`] while it runs.
@@ -135,6 +169,11 @@ impl Tests {
         let picked = self.filters.is_empty()
             || (self.filters.iter()).any(|filter| name.contains(filter.as_str()));
         if !picked {
+            return;
+        }
+        let current = self.matched;
+        self.matched += 1;
+        if current % self.shard_count != self.shard_index {
             return;
         }
         if let Some(validation) = shared_validation() {
@@ -233,4 +272,135 @@ pub fn limit_memory(device: &Device, headroom: u64) {
 /// in place of the engine's. The device is then hung.
 pub fn miss_a_signal(device: &Device, slice: Duration, deadline: Duration) -> gg_core::Result<()> {
     device.miss_a_signal(Watch::new(slice, Some(deadline)))
+}
+
+fn parse_shard(value: &str) -> (usize, usize) {
+    let parsed = value.split_once('/').and_then(|(index, count)| {
+        let index: usize = index.parse().ok()?;
+        let count: usize = count.parse().ok()?;
+        (index < count).then_some((index, count))
+    });
+    parsed.unwrap_or_else(|| {
+        panic!(
+            "bad --shard {value:?}: expected <index>/<count> with 0 <= index < count, such as 0/4"
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shard_parses_both_forms_and_leaves_filters_clean() {
+        let plain = Tests::from_iter(std::iter::empty::<&str>());
+        assert!(plain.filters.is_empty());
+        assert_eq!((plain.shard_index, plain.shard_count), (0, 1));
+
+        let split = Tests::from_iter(["--shard", "1/4"]);
+        assert!(split.filters.is_empty());
+        assert_eq!((split.shard_index, split.shard_count), (1, 4));
+
+        let joined = Tests::from_iter([
+            "--shard=2/4",
+            "picks",
+            "--test-threads",
+            "1",
+            "--nocapture",
+            "shadows",
+        ]);
+        assert_eq!(joined.filters, ["picks", "shadows"]);
+        assert_eq!((joined.shard_index, joined.shard_count), (2, 4));
+    }
+
+    #[test]
+    fn malformed_shard_panics() {
+        let bad: &[&[&str]] = &[
+            &["--shard"],
+            &["--shard", ""],
+            &["--shard", "0"],
+            &["--shard", "0/0"],
+            &["--shard", "4/4"],
+            &["--shard=5/4"],
+            &["--shard=-1/4"],
+            &["--shard=a/4"],
+            &["--shard=0/b"],
+            &["--shard=0/4/1"],
+        ];
+        for &args in bad {
+            let result = panic::catch_unwind(|| Tests::from_iter(args));
+            assert!(result.is_err(), "{args:?} did not panic");
+        }
+    }
+
+    #[test]
+    fn shards_partition_matched_tests_disjointly() {
+        let suite = [
+            "sprites_match",
+            "picks_answer",
+            "lit_spheres",
+            "shadows_fall",
+            "picks_wait",
+            "models_match",
+            "picks_see_through_the_grid",
+            "smaa_smooths",
+            "lit_spheres by meshlets",
+            "models_match by meshlets",
+            "picks_answer by meshlets",
+            "picks_extra",
+        ];
+
+        let mut unsharded = Tests::from_iter(std::iter::empty::<&str>());
+        let mut expected = Vec::new();
+        for &name in &suite {
+            unsharded.run(name, || expected.push(name));
+        }
+        assert_eq!(unsharded.passed, suite.len());
+
+        let mut all_ran = Vec::new();
+        let mut total_passed = 0;
+        for index in 0..4 {
+            let spec = format!("{index}/4");
+            let mut shard = Tests::from_iter(["--shard", spec.as_str()]);
+            let mut ran = Vec::new();
+            for &name in &suite {
+                shard.run(name, || ran.push(name));
+            }
+            assert_eq!(shard.passed, ran.len());
+            assert_eq!(shard.failed, 0);
+            total_passed += shard.passed;
+            all_ran.extend(ran);
+        }
+        assert_eq!(total_passed, unsharded.passed);
+        all_ran.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(all_ran, expected);
+
+        // Combining `--shard` with a name filter partitions only the matching tests.
+        let mut filtered_ran = Vec::new();
+        let mut filtered_passed = 0;
+        for index in 0..4 {
+            let spec = format!("--shard={index}/4");
+            let mut shard = Tests::from_iter([spec.as_str(), "picks"]);
+            let mut ran = Vec::new();
+            for &name in &suite {
+                shard.run(name, || ran.push(name));
+            }
+            let expected_len = 1 + usize::from(index == 0);
+            assert_eq!(ran.len(), expected_len, "shard {index}: {ran:?}");
+            filtered_passed += shard.passed;
+            filtered_ran.extend(ran);
+        }
+        assert_eq!(filtered_passed, 5);
+        assert_eq!(
+            filtered_ran,
+            [
+                "picks_answer",
+                "picks_extra",
+                "picks_wait",
+                "picks_see_through_the_grid",
+                "picks_answer by meshlets",
+            ]
+        );
+    }
 }

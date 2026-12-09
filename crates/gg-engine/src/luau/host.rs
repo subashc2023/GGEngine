@@ -567,7 +567,7 @@ impl Host {
             gone,
             ..
         } = self;
-        // A mod's calls this tick share one budget, and one deadline.
+        // A mod's calls this tick share one budget, one spawn cap and one deadline.
         shared.refill();
         if let Some(held) = &shared.held {
             held.starts();

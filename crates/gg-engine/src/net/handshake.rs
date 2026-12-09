@@ -976,17 +976,48 @@ mod tests {
         let listening = crate::args::Listen::at("127.0.0.1:0");
         let (accepted, at) = listen(&listening, "tests", secure::TESTED).expect("listening");
         let at = at.expect("an address");
-        for _ in 0..4 * PER_ADDRESS {
+        for _ in 0..PER_ADDRESS {
             drop(TcpStream::connect(at).expect("connected"));
         }
-        // Long enough for the accepting thread to take each connection, and for each handshake to
-        // end at its connection's close.
-        thread::sleep(Duration::from_secs(1));
-        let mut ended = 0;
-        while let Some(handshaken) = accepted.handshaken() {
-            assert!(handshaken.is_err(), "a closed connection shook");
-            ended += 1;
+        let start = Instant::now();
+        while accepted.under_way() != [PER_ADDRESS, 0] {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "the first connections never took their places"
+            );
+            thread::sleep(Duration::from_millis(2));
         }
+        let more: Vec<TcpStream> = (0..3 * PER_ADDRESS)
+            .map(|_| TcpStream::connect(at).expect("connected"))
+            .collect();
+        let refusals = |accepted: &Accepted| {
+            let held = lock(&accepted.shakes);
+            held.refusals.logged + held.refusals.unlogged
+        };
+        while refusals(&accepted) < (3 * PER_ADDRESS) as u64 {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "the later connections were never refused"
+            );
+            thread::sleep(Duration::from_millis(2));
+        }
+        drop(more);
+        let mut ended = 0;
+        while accepted.under_way() != [0, 0] {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "the closed connections' handshakes never ended"
+            );
+            while let Some(handshaken) = accepted.handshaken() {
+                assert!(handshaken.is_err(), "a closed connection shook");
+                ended += 1;
+            }
+            if accepted.under_way() != [0, 0] {
+                thread::sleep(Duration::from_millis(2));
+            }
+        }
+        thread::sleep(Duration::from_millis(15));
+        assert!(accepted.handshaken().is_none(), "no more ends waited");
         assert!(
             ended <= PER_ADDRESS,
             "{ended} ends waited, past the {PER_ADDRESS} places of an address"

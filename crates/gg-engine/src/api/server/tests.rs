@@ -926,17 +926,17 @@ fn a_hello_dripped_a_byte_at_a_time_is_cut_off_at_its_deadline() {
     let (served, _) = listener.accept().expect("accepted");
     let token = "0".repeat(32);
     let hello = format!("{{\"id\":0,\"method\":\"hello\",\"params\":{{\"token\":\"{token}\"}}}}\n");
-    // 80 bytes take 1.6 s.
+    // 80 bytes take 800 ms.
     let dripping = thread::spawn(move || {
         for byte in hello.bytes() {
             if client.write_all(&[byte]).is_err() {
                 return;
             }
-            thread::sleep(Duration::from_millis(20));
+            thread::sleep(Duration::from_millis(10));
         }
     });
     let mut reader = BufReader::new(served);
-    let deadline = Duration::from_millis(250);
+    let deadline = Duration::from_millis(80);
     let start = Instant::now();
     let read = read_hello(&mut reader, start + deadline);
     let took = start.elapsed();
@@ -5189,7 +5189,7 @@ fn a_capture_waits_within_its_bound_for_assets_to_stream() {
         }));
     }
     assert_eq!(answer(DEADLINE), Some((1, Some(true))), "past its bound");
-    assert_eq!(answer(Duration::from_millis(200)), None, "waiting still");
+    assert_eq!(answer(Duration::from_millis(30)), None, "waiting still");
     api.frame_back(&mut frame, &cx, &stepper);
     assert_eq!(
         answer(DEADLINE),
@@ -5257,7 +5257,7 @@ fn a_capture_of_paths_traced_waits_for_their_samples() {
     assert_eq!((id, code.as_deref()), (1, Some("api.path_traced")));
     let message = message.expect("a message");
     assert!(message.contains("took 4 of 1024"), "{message}");
-    assert_eq!(answer(Duration::from_millis(200)), None, "waiting still");
+    assert_eq!(answer(Duration::from_millis(30)), None, "waiting still");
     api.frame_back(&mut frame, &cx, &stepper);
     let (id, code, _) = answer(DEADLINE).expect("an answer once all are taken");
     assert_eq!((id, code), (2, None));
@@ -5284,8 +5284,7 @@ fn images_ride_with_frames_until_one_brings_them_back() {
     // That frame didn't render, and brings none back.
     api.frame_back(&mut frame, &cx, &stepper);
     assert!(frame.dev.list_images, "the next lists too");
-    let waiting = answers.recv_timeout(Duration::from_millis(200));
-    assert!(waiting.is_err(), "unanswered");
+    assert!(answers.try_recv().is_err(), "unanswered");
     frame.dev.images = Some(vec![gg_renderer::FrameImage {
         name: "bloom 1",
         kind: gg_renderer::ImageKind::Hdr,

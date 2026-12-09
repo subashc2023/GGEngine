@@ -7,8 +7,7 @@ use std::process::ExitCode;
 
 use gg_engine::{App, Context, Error, Layer};
 
-#[path = "support/logs.rs"]
-mod run_log;
+use crate::run_log;
 
 gg_engine::codes! {
     /// A layer that can't load.
@@ -28,8 +27,7 @@ impl Layer for Unloadable {
     }
 }
 
-#[test]
-fn a_layer_whose_load_fails_ends_the_run_as_it_starts() {
+pub(super) fn run() {
     if std::env::var_os("GG_SKIP_GPU_TESTS").is_some_and(|value| !value.is_empty()) {
         println!("skipped: GG_SKIP_GPU_TESTS is set");
         return;

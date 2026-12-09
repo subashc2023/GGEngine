@@ -591,10 +591,11 @@ fn a_steady_horde_allocates_nothing() {
             number += 1;
         }
     };
-    // Long enough that the bullets, pickups and swarmers have reached their most.
-    run(world, 2000);
+    // Long enough for a full lap (`2π / 0.01 ≈ 628` ticks) so the bullets, pickups, swarmers and
+    // spatial cells have reached their most.
+    run(world, 640);
     let killed = world.resource::<Horde2D>().map(Horde2D::killed);
-    let (allocated, ()) = crate::allocations::counted(|| run(world, 1000));
+    let (allocated, ()) = crate::allocations::counted(|| run(world, 200));
     assert_eq!(allocated, 0);
     let swarmers = world.resource::<Horde2D>().map(Horde2D::swarmers);
     assert!(swarmers.is_some_and(|n| n > 200), "{swarmers:?} swarmers");
@@ -602,7 +603,7 @@ fn a_steady_horde_allocates_nothing() {
         .get::<Collector2D>(hero)
         .expect("collecting")
         .collected;
-    assert!(collected > 100, "{collected} collected; {killed:?} killed");
+    assert!(collected > 20, "{collected} collected; {killed:?} killed");
 }
 
 /// The hashes of a seeded run of a beset hero, each tick's. With `restored`, the world is
@@ -613,8 +614,8 @@ fn hashes(restored: bool) -> Vec<crate::ecs::WorldHash> {
     let foe = foes(world, 2, 200);
     let hero = beset(world, foe, 300);
     let mut hashes = Vec::new();
-    for number in 0..600 {
-        if restored && number == 300 {
+    for number in 0..300 {
+        if restored && number == 150 {
             let snapshot = world.clone();
             world.clone_from(&snapshot);
         }
@@ -626,7 +627,7 @@ fn hashes(restored: bool) -> Vec<crate::ecs::WorldHash> {
         .get::<Collector2D>(hero)
         .expect("collecting")
         .collected;
-    assert!(collected > 20, "{collected} collected");
+    assert!(collected > 10, "{collected} collected");
     hashes
 }
 

@@ -17,10 +17,10 @@ const MOST_TOKENS: usize = 4096;
 const MOST_ALIASES: usize = 16;
 
 /// A `.theme` file, parsed.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Theme {
     pub(crate) source: Text,
-    tokens: Vec<Assign>,
+    tokens: Arc<[Assign]>,
 }
 
 impl Theme {
@@ -31,7 +31,10 @@ impl Theme {
             diags.add(&source, past.name.span, codes::UI_TOO_BIG, message);
             tokens.truncate(MOST_TOKENS);
         }
-        Self { source, tokens }
+        Self {
+            source,
+            tokens: tokens.into(),
+        }
     }
 
     /// Reports each of its tokens that nothing in `reads` is and that may stand for one of
@@ -42,7 +45,7 @@ impl Theme {
         let names: Vec<_> = (default.tokens.iter())
             .map(|token| &*token.name.text)
             .collect();
-        for Assign { name, .. } in &self.tokens {
+        for Assign { name, .. } in &*self.tokens {
             if names.contains(&&*name.text) || reads.contains(&*name.text) {
                 continue;
             }
@@ -65,8 +68,8 @@ impl Theme {
 }
 
 /// Every token of the run's theme over the default's, each the parts it stands for.
-#[derive(Debug, Default)]
-pub(crate) struct Tokens(HashMap<Arc<str>, Vec<Lit>>);
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Tokens(Arc<HashMap<Arc<str>, Vec<Lit>>>);
 
 impl Tokens {
     /// Resolves `over`'s tokens over `default`'s. A token of the default's that names another
@@ -79,7 +82,7 @@ impl Tokens {
         let mut written = HashMap::new();
         for theme in [Some(default), over].into_iter().flatten() {
             let mut given = HashMap::new();
-            for token in &theme.tokens {
+            for token in &*theme.tokens {
                 if diags.full() {
                     break;
                 }
@@ -100,7 +103,7 @@ impl Tokens {
         }
         let mut resolving = Resolving {
             written,
-            done: Self::default(),
+            done: HashMap::new(),
             failed: HashSet::new(),
             path: Vec::new(),
             told: alone.as_ref().map(|_| default),
@@ -108,13 +111,13 @@ impl Tokens {
         };
         // In the files' order, so a cycle is told at the same token each time.
         for theme in [Some(default), over].into_iter().flatten() {
-            for token in &theme.tokens {
+            for token in &*theme.tokens {
                 resolving.token(&token.name.text);
             }
         }
-        let tokens = resolving.done;
+        let tokens = Self(Arc::new(resolving.done));
         if let (Some(over), Some(alone)) = (over, &alone) {
-            for token in &over.tokens {
+            for token in &*over.tokens {
                 let name = &*token.name.text;
                 if let (Some(was), Some(is)) = (alone.get(name), tokens.get(name)) {
                     check_form(over, token, was, is, diags);
@@ -181,7 +184,7 @@ fn check_form(theme: &Theme, token: &Assign, was: &[Lit], is: &[Lit], diags: &mu
 /// Tokens being resolved, each once.
 struct Resolving<'a> {
     written: HashMap<&'a str, (&'a Theme, &'a Assign)>,
-    done: Tokens,
+    done: HashMap<Arc<str>, Vec<Lit>>,
     /// Those that can't be, as was reported, so a circle is told of once.
     failed: HashSet<&'a str>,
     /// The tokens that lead to the one being resolved.
@@ -195,7 +198,7 @@ struct Resolving<'a> {
 impl<'a> Resolving<'a> {
     /// Resolves token `name`, and those it names first. One that can't be is left out, reported.
     fn token(&mut self, name: &str) {
-        if self.done.0.contains_key(name) || self.failed.contains(name) {
+        if self.done.contains_key(name) || self.failed.contains(name) {
             return;
         }
         let Some((&name, &(theme, token))) = self.written.get_key_value(name) else {
@@ -241,7 +244,7 @@ impl<'a> Resolving<'a> {
             Some(told) if std::ptr::eq(told, theme) => &mut again,
             _ => &mut *self.diags,
         };
-        let flat = flatten(
+        let flat = flatten_map(
             &token.value,
             &theme.source,
             &self.done,
@@ -255,7 +258,7 @@ impl<'a> Resolving<'a> {
         match flat {
             Some(flat) => {
                 let lits = flat.into_iter().map(|flat| flat.lit).collect();
-                self.done.0.insert(name.into(), lits);
+                self.done.insert(name.into(), lits);
             }
             None => drop(self.failed.insert(name)),
         }
@@ -296,6 +299,16 @@ pub(crate) fn flatten(
     diags: &mut Diags,
     reads: &mut dyn FnMut(&Part, &mut Diags) -> Option<Lit>,
 ) -> Option<Vec<Flat>> {
+    flatten_map(parts, source, &tokens.0, diags, reads)
+}
+
+fn flatten_map(
+    parts: &[Part],
+    source: &Text,
+    tokens: &HashMap<Arc<str>, Vec<Lit>>,
+    diags: &mut Diags,
+    reads: &mut dyn FnMut(&Part, &mut Diags) -> Option<Lit>,
+) -> Option<Vec<Flat>> {
     let mut flat = Vec::new();
     let mut whole = true;
     for part in parts {
@@ -322,8 +335,8 @@ pub(crate) fn flatten(
                 None
             }
             What::Token(name, alpha) => {
-                let Some(lits) = tokens.get(name) else {
-                    let names = tokens.0.keys().map(|name| &**name);
+                let Some(lits) = tokens.get(name).map(Vec::as_slice) else {
+                    let names = tokens.keys().map(|name| &**name);
                     // The map's order is each run's own, so ties go by name.
                     let mut names: Vec<_> = names.collect();
                     names.sort_unstable();

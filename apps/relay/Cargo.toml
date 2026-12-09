@@ -11,6 +11,7 @@ publish.workspace = true
 name = "gg-relay"
 path = "src/main.rs"
 doc = false
+test = false
 
 [dependencies]
 gg-relay.workspace = true

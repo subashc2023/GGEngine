@@ -230,6 +230,8 @@ Errors are the engine's, with its codes, naming the entity and the component:
   field takes a string, and an enum field a variant's name.
 - `reflect.no_variant`: a variant's name the field's enum hasn't.
 - `reflect.no_default`: a field with no default that wasn't given.
+- `mod.spawns`: a mod's calls spawned past 512 entities in the tick, prefabs' trees and jobs
+  included ([the sandbox](#the-sandbox)).
 
 | Call | Returns | Does |
 | :- | :- | :- |
@@ -586,6 +588,8 @@ them through these calls and fields.
 - Places, reaches, kinds, counts, ticks and levels are whole numbers; another is
   `script.bad_argument`.
 - Calls that change the world are refused in a chunk (`script.loading`); the reads aren't.
+- A mod's `gg.post_job` and `gg.post_haul` count toward its 512 spawns a tick
+  ([the sandbox](#the-sandbox), `mod.spawns`).
 - A machine's, a line's, a job's and a network's other values are fields: `entity[Machine.made]`,
   `entity[Belt.wakes]`, `entity[Job.claimant]`, `network[PowerNetwork.satisfied]`.
 - Items are fields too: a stock's `entity[Stock.count]` and `entity[Stock.kind]`, a haul's
@@ -1210,6 +1214,11 @@ once its chunk has run.
   - A VM keeps each field's handle its scripts reach as long as it lives, with one copy of each
     field's name a type's handles share, and one list of each type's names for its tables of
     handles. These lower the limit as they're made.
+- **Spawns.** A mod's calls in a tick spawn at most 512 entities together across `gg.spawn`,
+  `gg.post_job` and `gg.post_haul` (`mod.spawns`). A game's own scripts have no spawn cap.
+  - A prefab's instance counts every entity in its tree. Where an instance would pass 512, the
+    whole instance is undone and no spawns remain for that tick.
+  - Calls refused before they spawn take none of the 512, and the next tick starts at 512 again.
 - **The world.** What a mod's scripts put in the world fails past 1 GiB of world, as
   `script.world_full`, the way a call past the budget fails. A game's own scripts put in what they
   like, as Rust code does.
@@ -1570,6 +1579,7 @@ Each has a stable `code` and names its subject. The scripts' own:
 | `script.unanimated` | warn, once a VM: scripts started a tween, a clip or a parameter change, and no layer has stepped the world's animation |
 | `mod.bad`, `mod.unreadable`, `mod.held`, `mod.wrong_game`, `mod.ungranted`, `mod.dependency`, `mod.budget` | a mod's refusals, as above |
 | `data.bad` | a mod's data stage: a data script failed or declared a component, or its data doesn't read, naming the mod and key |
+| `mod.spawns` | a mod's calls in a tick spawned past 512 entities ([the sandbox](#the-sandbox)). In a tick, it's the `cause` of the `script.error` |
 | `mod.unprinted` | warn: a mod printed past 32 lines in a second of ticks |
 | `mod.deadline` | warn: a mod's calls in a tick ran past their deadline by the clock, and the mod is off for the rest of the run. Carries `mod` and `tick` |
 | `grant.unknown` | a manifest asks for a capability there isn't |
@@ -1583,7 +1593,7 @@ can set it.
 
 The engine's errors that reach a script through a call keep their codes:
 
-- `ecs.no_entity`, `ecs.registered_late`, `asset.no_prefab`, `mod.ungranted` and
+- `ecs.no_entity`, `ecs.registered_late`, `asset.no_prefab`, `mod.ungranted`, `mod.spawns` and
   `script.world_full`;
 - `animation.no_clip`, and the other `animation.*` of `gg.tween`, `gg.play` and `gg.set_param`;
 - `reflect.*`: `reflect.wrong_kind`, `reflect.out_of_range`, `reflect.not_normalized`,

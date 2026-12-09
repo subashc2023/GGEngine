@@ -3604,6 +3604,9 @@ pub(super) fn called_within<R: mlua::FromLuaMulti>(
     super::host::lent(shared, world, || {
         shared.budget.set(budget);
         shared.turns.set(budget);
+        if let Some(held) = &shared.held {
+            held.spawns.set(SPAWNS);
+        }
         shared.room.start();
         lua.load(text).call(args)
     })
@@ -8050,4 +8053,176 @@ fn a_game_s_paths_see_its_own_moves_at_once() {
         let next: usize = called(&mut host, &mut world, &next, ()).expect("a path");
         assert!(next > 1, "{next} corners in the next pass");
     }
+}
+
+/// A game's own scripts spawn past a mod's 512 entities in one tick without error.
+#[test]
+fn game_scripts_spawn_past_a_mod_s_cap_in_one_tick() {
+    let logged = crate::testing::logged();
+    let mut cx = Context::seeded(1);
+    cx.world_mut().register::<Mover>().expect("described");
+    let mut host = Host::new(None).expect("Luau starts");
+    let script = "local Crowd = gg.declare(\"Crowd\", {})\n\
+                  function Crowd.tick()\n\
+                      for i = 1, 600 do gg.spawn({ Mover = {} }) end\n\
+                      for i = 1, 20 do gg.post_job(i, 0, 0) end\n\
+                  end\n\
+                  return Crowd";
+    host.load(cx.world_mut(), "scripts/crowd.luau", script.to_owned())
+        .expect("loads");
+    let driver = cx.world_mut().spawn(());
+    cx.world_mut().add_default(driver, "Crowd").expect("added");
+    let _ = logged.codes.try_iter().count();
+    host.run(cx.world_mut());
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    assert!(codes.is_empty(), "{codes:?}");
+    assert_eq!(cx.world_mut().query::<&Mover>().count(), 600);
+    assert_eq!(cx.world_mut().query::<&crate::Job>().count(), 20);
+}
+
+/// A mod's calls share 512 entity spawns a tick across `gg.spawn`, `gg.post_job` and
+/// `gg.post_haul`, failing past 512 with `mod.spawns`, and each tick starts at 512 again.
+/// Pre-checks that refuse a call before it spawns consume none of the 512.
+#[test]
+fn a_mod_spawns_at_most_512_entities_a_tick() {
+    use crate::grant::Grant;
+    use crate::{Job, Stock, Transform};
+
+    let mut cx = Context::seeded(1);
+    let world = cx.world_mut();
+    world.register::<Mover>().expect("described");
+    let from = world.spawn((Transform::from_xyz(0.5, -0.5, 0.0), Stock::default()));
+    let into = world.spawn((Transform::from_xyz(2.5, -0.5, 0.0), Stock::default()));
+    let bare = world.spawn(Transform::IDENTITY);
+
+    let held = Held::new("spawner".to_owned(), Grant::all());
+    let mut host = Host::new(Some((held, 1 << 26))).expect("Luau starts");
+    let tick = "local Cap = gg.declare(\"Cap\", {\n\
+                    from = gg.entity,\n\
+                    into = gg.entity,\n\
+                    bare = gg.entity,\n\
+                    made = 0,\n\
+                    last = \"\",\n\
+                })\n\
+                function Cap.tick(entity)\n\
+                    local from, into, bare = entity[Cap.from], entity[Cap.into], entity[Cap.bare]\n\
+                    -- Refused pre-checks take no spawns.\n\
+                    local ok, err = pcall(gg.spawn, {}, { prefab = \"missing.prefab\" })\n\
+                    assert(not ok and string.find(err, \"[asset.no_prefab]\", 1, true), err)\n\
+                    local ok2, err2 = pcall(gg.post_haul, bare, into, 1, 0)\n\
+                    assert(not ok2 and string.find(err2, \"[script.bad_argument]\", 1, true), err2)\n\
+                    local count = 0\n\
+                    for i = 1, 510 do\n\
+                        gg.spawn({ Mover = {} })\n\
+                        count += 1\n\
+                    end\n\
+                    gg.post_job(1, 2, 0)\n\
+                    gg.post_haul(from, into, 1, 0)\n\
+                    count += 2\n\
+                    for _, extra in {\n\
+                        function() gg.spawn({ Mover = {} }) end,\n\
+                        function() gg.post_job(3, 4, 0) end,\n\
+                        function() gg.post_haul(from, into, 1, 0) end,\n\
+                    } do\n\
+                        local pass, why = pcall(extra)\n\
+                        assert(not pass and string.find(why, \"[mod.spawns]\", 1, true), tostring(why))\n\
+                        entity[Cap.last] = why\n\
+                    end\n\
+                    entity[Cap.made] += count\n\
+                end\n\
+                return Cap";
+    host.load(world, "spawner/cap.luau", tick.to_owned())
+        .expect("loads");
+    let driver = world.spawn(());
+    world.add_default(driver, "Cap").expect("added");
+    for (field, target) in [("from", from), ("into", into), ("bare", bare)] {
+        let value = Value::Option(Some(Box::new(Value::Entity(target))));
+        world.set_field(driver, "Cap", field, &value).expect("set");
+    }
+
+    let logged = crate::testing::logged();
+    let _ = logged.codes.try_iter().count();
+    host.run(world);
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    assert!(codes.is_empty(), "first tick: {codes:?}");
+    assert_eq!(
+        world.get_field(driver, "Cap", "made").expect("made"),
+        Value::F64(512.0)
+    );
+    assert_eq!(world.query::<&Mover>().count(), 510);
+    assert_eq!(world.query::<&Job>().count(), 2);
+
+    // The next tick refills the mod's 512 spawns.
+    host.run(world);
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    assert!(codes.is_empty(), "second tick: {codes:?}");
+    assert_eq!(
+        world.get_field(driver, "Cap", "made").expect("made"),
+        Value::F64(1024.0)
+    );
+    assert_eq!(world.query::<&Mover>().count(), 1020);
+    assert_eq!(world.query::<&Job>().count(), 4);
+}
+
+/// A prefab whose tree would take a mod past 512 spawns in a tick is undone in full, leaves 0
+/// spawns for the rest of that tick so smaller spawns can't churn on, and spawns on the next tick.
+#[test]
+fn a_prefab_past_a_mod_s_spawn_cap_undoes_its_tree_and_ends_the_tick_s_spawns() {
+    use crate::Name;
+    use crate::grant::Grant;
+
+    let dir = Scratch::new("luau-mod-prefab-spawns");
+    let mut cx = Context::seeded(1).root(&dir.0);
+    cx.world_mut().register::<Mover>().expect("described");
+    let trio = "(entities: {\
+                \"0000000000000a01\": (Name: (\"Root\")), \
+                \"0000000000000a02\": (Name: (\"Mid\"), Parent: (\"0000000000000a01\")), \
+                \"0000000000000a03\": (Name: (\"Leaf\"), Parent: (\"0000000000000a02\"))\
+                })\n";
+    fs::create_dir_all(dir.0.join("prefabs")).expect("a directory");
+    let file = dir.0.join("prefabs").join("trio.prefab");
+    fs::write(&file, trio).expect("written");
+    cx.add_prefab("trio", &file).expect("loaded");
+
+    let held = Held::new("builder".to_owned(), Grant::all());
+    let mut host = Host::new(Some((held, 1 << 26))).expect("Luau starts");
+    let script = "local Build = gg.declare(\"Build\", { step = 0 })\n\
+                  function Build.tick(entity)\n\
+                      entity[Build.step] += 1\n\
+                      if entity[Build.step] == 1 then\n\
+                          -- 3 + 508 = 511 entities spawned: 1 spawn left, not enough for 3.\n\
+                          gg.spawn({}, { prefab = \"prefabs/trio.prefab\" })\n\
+                          for i = 1, 508 do gg.spawn({ Mover = {} }) end\n\
+                          local ok, err = pcall(gg.spawn, {}, { prefab = \"prefabs/trio.prefab\" })\n\
+                          assert(not ok and string.find(err, \"[mod.spawns]\", 1, true), tostring(err))\n\
+                          -- The failed prefab zeroed what remained, so a single spawn fails too.\n\
+                          gg.spawn({ Mover = {} })\n\
+                      else\n\
+                          gg.spawn({}, { prefab = \"prefabs/trio.prefab\" })\n\
+                      end\n\
+                  end\n\
+                  return Build";
+    let world = cx.world_mut();
+    host.load(world, "builder/build.luau", script.to_owned())
+        .expect("loads");
+    let driver = world.spawn(());
+    world.add_default(driver, "Build").expect("added");
+    let base = world.entities(None).expect("listed").count();
+
+    let logged = crate::testing::logged();
+    let _ = logged.codes.try_iter().count();
+    host.run(world);
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    assert_eq!(codes, ["script.error"], "uncaught 512th attempt failed");
+    // Only the first trio (3) and the 508 singles remain; the second trio was despawned whole.
+    assert_eq!(world.query::<&Name>().count(), 3);
+    assert_eq!(world.query::<&Mover>().count(), 508);
+    assert_eq!(world.entities(None).expect("listed").count(), base + 511);
+
+    // Next tick resets to 512, so the 3-entity prefab spawns cleanly.
+    host.run(world);
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    assert!(codes.is_empty(), "warned once until reload: {codes:?}");
+    assert_eq!(world.query::<&Name>().count(), 6);
+    assert_eq!(world.entities(None).expect("listed").count(), base + 514);
 }

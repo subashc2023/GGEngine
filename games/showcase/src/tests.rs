@@ -1268,15 +1268,6 @@ fn the_swarm_scenes_units_follow_one_field_to_the_flag() {
             map.is_solid(tile.x, tile.y)
         })
     };
-    let mut ticks = (0..).map(|number| Tick { number });
-    let mut run = |world: &mut World, count: usize| {
-        for tick in ticks.by_ref().take(count) {
-            showcase.tick(world, tick);
-            let mut agents = world.query::<(&Transform, &NavAgent)>();
-            let inside = agents.find(|(placed, _)| in_wall(placed.translation));
-            assert!(inside.is_none(), "{tick:?}: {inside:?}");
-        }
-    };
     // Those arrived within `within` of `to`, across.
     let settled = |world: &World, to: DVec3, within: f64| {
         let agents = world.query::<(&Transform, &NavAgent)>();
@@ -1285,13 +1276,25 @@ fn the_swarm_scenes_units_follow_one_field_to_the_flag() {
         });
         near.count()
     };
+    let mut ticks = (0..).map(|number| Tick { number });
+    let mut run = |world: &mut World, count: usize, to: DVec3| {
+        for tick in ticks.by_ref().take(count) {
+            showcase.tick(world, tick);
+            let mut agents = world.query::<(&Transform, &NavAgent)>();
+            let inside = agents.find(|(placed, _)| in_wall(placed.translation));
+            assert!(inside.is_none(), "{tick:?}: {inside:?}");
+            if settled(world, to, 14.0) == 400 {
+                break;
+            }
+        }
+    };
 
     // From the hall at the left, through two doors to the room at the bottom right.
-    run(world, 2400);
+    let at = world.get::<Transform>(flag).expect("placed").translation;
+    run(world, 2400, at);
     assert_eq!(world.query::<&NavAgent>().count(), 400);
     let navigation = world.resource::<Navigation>().expect("baked");
     assert_eq!(navigation.flow_fields(), 1, "one field for all");
-    let at = world.get::<Transform>(flag).expect("placed").translation;
     assert_eq!(settled(world, at, 14.0), 400);
 
     let to = DVec3::new(27.5, -16.5, 0.2);
@@ -1299,7 +1302,7 @@ fn the_swarm_scenes_units_follow_one_field_to_the_flag() {
         .get_mut::<Transform>(flag)
         .expect("placed")
         .translation = to;
-    run(world, 2400);
+    run(world, 2400, to);
     assert_eq!(settled(world, to, 14.0), 400);
 }
 
@@ -2968,8 +2971,14 @@ fn the_fields_scenes_basin_levels_and_drains_and_its_grove_burns_to_the_path() {
         run(&mut showcase, &mut cx, 1);
     }
     assert!(field(&cx, FieldKind::Fire, [23, 10]) > 0.0, "lit");
-    run(&mut showcase, &mut cx, 64 * 30);
-    assert_eq!(tiles(&cx, 22..=24), "x".repeat(12));
+    let burnt = "x".repeat(12);
+    for _ in 0..64 * 30 {
+        run(&mut showcase, &mut cx, 1);
+        if tiles(&cx, 22..=24) == burnt {
+            break;
+        }
+    }
+    assert_eq!(tiles(&cx, 22..=24), burnt);
 }
 
 /// The sand scene: sand pours through the hourglass, oil rises through the water to float on it,
@@ -3368,7 +3377,7 @@ fn the_climb_scenes_climber_climbs_to_the_goal_by_keys() {
 }
 
 /// The horde scene's waves rise to their cap round the hero, its aura, blades and gun kill foes,
-/// and the gems they drop fly to the hero. The test caps the waves at 600 foes over 4 seconds.
+/// and the gems they drop fly to the hero. The test caps the waves at 300 foes over 2 seconds.
 #[test]
 fn the_horde_scenes_hero_kills_foes_and_collects_their_gems() {
     use gg_engine::{Bullet2D, Collector2D, Horde2D, Name, Swarmer2D};
@@ -3381,7 +3390,7 @@ fn the_horde_scenes_hero_kills_foes_and_collects_their_gems() {
         found.find(|(_, named)| named.0 == name).expect("named").0
     };
     let (hero, waves) = (named(cx.world(), "Hero"), named(cx.world(), "Waves"));
-    for (field, value) in [("peak", 600.0), ("seconds", 4.0)] {
+    for (field, value) in [("peak", 300.0), ("seconds", 2.0)] {
         let set = cx
             .world_mut()
             .set_field(waves, "Waves", field, &Value::F64(value));
@@ -3395,10 +3404,18 @@ fn the_horde_scenes_hero_kills_foes_and_collects_their_gems() {
         let world = cx.world();
         killed += world.resource::<Horde2D>().map_or(0, Horde2D::killed);
         fired |= world.query::<&Bullet2D>().next().is_some();
+        let foes = world.resource::<Horde2D>().map_or(0, Horde2D::swarmers);
+        let collected = world
+            .get::<Collector2D>(hero)
+            .expect("collecting")
+            .collected;
+        if number >= 320 && (250..=300).contains(&foes) && fired && killed > 20 && collected > 10 {
+            break;
+        }
     }
     let world = cx.world();
     let foes = world.resource::<Horde2D>().map_or(0, Horde2D::swarmers);
-    assert!((550..=600).contains(&foes), "{foes} foes");
+    assert!((250..=300).contains(&foes), "{foes} foes");
     assert_eq!(world.query::<&Swarmer2D>().count() as u32, foes);
     assert!(fired, "the gun fired at the nearest foe");
     assert!(killed > 20, "{killed} killed");

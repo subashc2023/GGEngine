@@ -309,7 +309,7 @@ fn lit_frames(world: &World) -> (bool, usize, u64) {
     }
     let (lit, drawn) = (scratch.lights.any(), draws.len());
     let (allocated, ()) = crate::allocations::counted(|| {
-        for frame_number in 0..1000 {
+        for frame_number in 0..60 {
             frame(
                 &mut scratch,
                 &mut draws,

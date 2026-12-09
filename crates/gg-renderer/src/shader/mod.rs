@@ -6,7 +6,7 @@
 mod spirv;
 
 use std::any::type_name;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::hash::{BuildHasher, RandomState};
@@ -15,6 +15,7 @@ use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{Instant, SystemTime};
 
 use bytemuck::NoUninit;
@@ -864,10 +865,94 @@ pub fn compile_shader(name: &str, path: &Path) -> Result<(Vec<u8>, Vec<PathBuf>)
     compile(Path::new(SLANGC), name, path)
 }
 
+/// Compiled shaders kept by `(slangc, path)` while every file read holds the same bytes.
+static CACHE: LazyLock<Mutex<HashMap<(PathBuf, PathBuf), Cached>>> = LazyLock::new(Mutex::default);
+
+#[derive(Clone)]
+struct Cached {
+    inputs: Vec<(PathBuf, Vec<u8>)>,
+    spirv: Vec<u8>,
+    files: Vec<PathBuf>,
+    diagnostics: String,
+    #[cfg(test)]
+    hits: usize,
+}
+
+impl Cached {
+    fn capture(
+        path: &Path,
+        root_before: Option<&[u8]>,
+        files: &[PathBuf],
+        spirv: &[u8],
+        diagnostics: &str,
+    ) -> Option<Self> {
+        let root_before = root_before?;
+        let mut inputs = Vec::with_capacity(files.len() + 1);
+        if !files.iter().any(|file| file == path) {
+            let now = fs::read(path).ok()?;
+            if now != root_before {
+                return None;
+            }
+            inputs.push((path.to_path_buf(), now));
+        }
+        for file in files {
+            let now = fs::read(file).ok()?;
+            if file == path && now != root_before {
+                return None;
+            }
+            inputs.push((file.clone(), now));
+        }
+        (!inputs.is_empty()).then(|| Self {
+            inputs,
+            spirv: spirv.to_vec(),
+            files: files.to_vec(),
+            diagnostics: diagnostics.to_owned(),
+            #[cfg(test)]
+            hits: 0,
+        })
+    }
+
+    fn is_fresh(&self) -> bool {
+        !self.inputs.is_empty()
+            && (self.inputs.iter())
+                .all(|(file, saved)| fs::read(file).is_ok_and(|now| now == *saved))
+    }
+}
+
+fn warn_diagnostics(name: &str, path: &Path, diagnostics: &str) {
+    if !diagnostics.is_empty() {
+        warn!(
+            code = codes::RENDERER_SHADER_WARNING.as_str(),
+            shader = name,
+            path = %path.display(),
+            "{diagnostics}"
+        );
+    }
+}
+
 /// Compiles shader `name` at `path` with `slangc`, giving the files read too, its own first.
 fn compile(slangc: &Path, name: &str, path: &Path) -> Result<(Vec<u8>, Vec<PathBuf>)> {
     let zone = gg_core::zone!();
     zone.text(path.display());
+    let key = (slangc.to_path_buf(), path.to_path_buf());
+    let cached = {
+        let cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+        cache.get(&key).cloned()
+    };
+    if let Some(cached) = cached
+        && cached.is_fresh()
+    {
+        #[cfg(test)]
+        {
+            let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(entry) = cache.get_mut(&key) {
+                entry.hits += 1;
+            }
+        }
+        warn_diagnostics(name, path, &cached.diagnostics);
+        return Ok((cached.spirv, cached.files));
+    }
+    let root_before = fs::read(path).ok();
     let start = Instant::now();
     // slangc lists the files it read only beside SPIR-V it writes to a file.
     let written = Written::new().map_err(|error| {
@@ -931,14 +1016,7 @@ fn compile(slangc: &Path, name: &str, path: &Path) -> Result<(Vec<u8>, Vec<PathB
             ),
         ));
     }
-    if !diagnostics.is_empty() {
-        warn!(
-            code = codes::RENDERER_SHADER_WARNING.as_str(),
-            shader = name,
-            path = %path.display(),
-            "{diagnostics}"
-        );
-    }
+    warn_diagnostics(name, path, diagnostics);
     let unreadable = |file: &Path, error: io::Error| {
         Error::new(
             codes::RENDERER_SHADER_FILES,
@@ -961,6 +1039,11 @@ fn compile(slangc: &Path, name: &str, path: &Path) -> Result<(Vec<u8>, Vec<PathB
         return Err(unreadable(&written.depfile, listed));
     }
     let spirv = fs::read(&written.spirv).map_err(|error| unreadable(&written.spirv, error))?;
+    if let Some(entry) = Cached::capture(path, root_before.as_deref(), &files, &spirv, diagnostics)
+    {
+        let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+        cache.insert(key, entry);
+    }
     debug!(
         shader = name,
         path = %path.display(),
@@ -1737,5 +1820,95 @@ mod tests {
         let flat = fixture("flat_color.slang");
         let error = compile(Path::new("no-such-slangc"), "flat", &flat).expect_err("no slangc");
         assert_eq!(error.code(), codes::RENDERER_NO_SLANGC);
+    }
+
+    #[test]
+    fn unchanged_shaders_hit_the_cache_until_any_source_changes() {
+        let dir = Scratch::new("cache");
+        let deep = dir.0.join("deep.slang");
+        let part = dir.0.join("part.slang");
+        let main = dir.0.join("main.slang");
+        fs::write(&deep, "static const float SCALE = 0.5;\n").expect("deep");
+        fs::write(
+            &part,
+            "#include \"deep.slang\"\nfloat4 tint() { return float4(SCALE, 0.25, 0.75, 1.0); }\n",
+        )
+        .expect("part");
+        let root_source = |factor: &str| {
+            format!(
+                "#include \"part.slang\"\n\
+                 [shader(\"vertex\")]\n\
+                 float4 vertex_main(uint index: SV_VulkanVertexID) : SV_Position {{\n\
+                     float2 corner = float2((index << 1) & 2, index & 2);\n\
+                     return float4(corner * 2.0 - 1.0, 0.0, 1.0);\n\
+                 }}\n\
+                 struct Targets {{ float4 color : SV_Target0; uint2 id : SV_Target1; }};\n\
+                 [shader(\"fragment\")]\n\
+                 Targets fragment_main() {{\n\
+                     Targets out;\n\
+                     out.color = tint() * {factor};\n\
+                     out.id = uint2(0, 0);\n\
+                     return out;\n\
+                 }}\n"
+            )
+        };
+        fs::write(&main, root_source("1.0")).expect("main");
+
+        let hits = |path: &Path| {
+            let cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+            cache
+                .get(&(PathBuf::from(SLANGC), path.to_path_buf()))
+                .map(|entry| entry.hits)
+        };
+
+        let (first_spirv, first_files) = compile_shader("main", &main).expect("first compile");
+        assert_eq!(
+            names(&first_files),
+            [Some("main.slang"), Some("part.slang"), Some("deep.slang")]
+        );
+        assert_eq!(hits(&main), Some(0));
+
+        // Repeat compiles of unchanged files hit the cache without running slangc again.
+        let (cached_spirv, cached_files) = compile_shader("main", &main).expect("cached compile");
+        assert_eq!((&cached_spirv, &cached_files), (&first_spirv, &first_files));
+        assert_eq!(hits(&main), Some(1));
+        let mut shaders = Shaders::default();
+        (shaders.add::<[f32; 3], ()>("main", &main, Blend::Opaque)).expect("added from cache");
+        assert_eq!(hits(&main), Some(2));
+
+        // Editing a direct include invalidates the cache and recompiles.
+        fs::write(
+            &part,
+            "#include \"deep.slang\"\nfloat4 tint() { return float4(SCALE, 0.75, 0.25, 1.0); }\n",
+        )
+        .expect("part edited");
+        let (part_spirv, _) = compile_shader("main", &main).expect("include recompiled");
+        assert_ne!(part_spirv, first_spirv);
+        assert_eq!(hits(&main), Some(0));
+        assert_eq!(compile_shader("main", &main).expect("cached").0, part_spirv);
+        assert_eq!(hits(&main), Some(1));
+
+        // Editing a transitive include invalidates the cache and recompiles.
+        fs::write(&deep, "static const float SCALE = 0.125;\n").expect("deep edited");
+        let (deep_spirv, _) = compile_shader("main", &main).expect("transitive include recompiled");
+        assert_ne!(deep_spirv, part_spirv);
+        assert_eq!(hits(&main), Some(0));
+        assert_eq!(compile_shader("main", &main).expect("cached").0, deep_spirv);
+        assert_eq!(hits(&main), Some(1));
+
+        // Editing the root shader invalidates the cache and recompiles.
+        fs::write(&main, root_source("0.5")).expect("main edited");
+        let (root_spirv, _) = compile_shader("main", &main).expect("root recompiled");
+        assert_ne!(root_spirv, deep_spirv);
+        assert_eq!(hits(&main), Some(0));
+        assert_eq!(compile_shader("main", &main).expect("cached").0, root_spirv);
+        assert_eq!(hits(&main), Some(1));
+
+        // Failed compiles are never cached.
+        fs::write(&main, "broken").expect("main broken");
+        let err = compile_shader("main", &main).expect_err("broken shader");
+        assert_eq!(err.code(), codes::RENDERER_BAD_SHADER);
+        let err = compile_shader("main", &main).expect_err("still broken");
+        assert_eq!(err.code(), codes::RENDERER_BAD_SHADER);
     }
 }

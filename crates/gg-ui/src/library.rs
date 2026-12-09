@@ -4,7 +4,7 @@
 //! only if none of them has a fault. So a UI never sees a file that a save half broke.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use gg_diag::Code;
 
@@ -37,8 +37,11 @@ const FOLLOWS_FROM_SYNTAX: [Code; 6] = [
     codes::UI_WRONG_TYPE,
 ];
 
+/// The embedded [`LIBRARY`] and [`DEFAULT_THEME`], parsed and compiled once per process.
+static EMBEDDED: LazyLock<Library> = LazyLock::new(Library::embedded);
+
 /// Every file and theme loaded, parsed and checked.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Library {
     default: Theme,
     theme: Option<Theme>,
@@ -54,7 +57,7 @@ pub struct Library {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FileId(pub u32);
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Loaded {
     file: Arc<File>,
     /// Every path it reached through `use`, itself first and the library last.
@@ -94,8 +97,12 @@ impl Library {
     ///
     /// # Panics
     ///
-    /// If either has a fault, which this crate's tests rule out.
+    /// - Either embedded file has a fault, which this crate's tests rule out.
     pub fn new() -> Self {
+        EMBEDDED.clone()
+    }
+
+    fn embedded() -> Self {
         let mut diags = Diags::default();
         let default = include_str!("../assets/default.theme");
         let default = Theme::parse(text(DEFAULT_THEME, default), &mut diags);

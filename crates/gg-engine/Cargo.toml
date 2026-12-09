@@ -123,13 +123,18 @@ objc2-game-controller.workspace = true
 windows-sys = { workspace = true, features = ["Win32_System_LibraryLoader"] }
 
 # The allocation tests have mains of their own, so that no other test's threads allocate as they
-# count, and the job system's threads start once in their process, as in a run.
+# count, and the job system's threads start once in their process, as in a run. `runs` starts a
+# child process per whole-engine run test, so one binary links the engine for them all.
 [[test]]
 name = "ticks"
 harness = false
 
 [[test]]
 name = "frames"
+harness = false
+
+[[test]]
+name = "runs"
 harness = false
 
 [lints]

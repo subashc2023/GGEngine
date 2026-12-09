@@ -4,6 +4,15 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+autotests = false
+
+[[test]]
+name = "ui"
+path = "tests/ui.rs"
+
+[[test]]
+name = "budgets"
+path = "tests/budgets.rs"
 
 # Only gg-core, so `gg ui check` reads UI files without the engine.
 [dependencies]

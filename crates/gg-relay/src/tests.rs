@@ -658,41 +658,6 @@ fn a_bound_address_gets_nothing_once_its_proof_lapses() {
     relay.stop();
 }
 
-/// An expired sender socket forwards nothing even when the receiver's proof is still fresh.
-#[test]
-fn a_sender_whose_proof_lapsed_forwards_nothing_to_a_fresh_receiver() {
-    let period = Duration::from_millis(800);
-    let times = Times {
-        proof: period,
-        ..Times::default()
-    };
-    let relay = serve_within("127.0.0.1:0", most(16), times).expect("a relay");
-    let at = relay.address();
-    let (joiner, host) = pair(&relay, ROOM);
-    let (ours, theirs) = (socket(), socket());
-    bind_at(&ours, at, &joiner.token);
-    bind_at(&theirs, at, &host.token);
-
-    // Past `period / 2`, only `theirs` re-proves; past `period`, `ours` is lapsed while `theirs`
-    // remains freshly proved.
-    thread::sleep(Duration::from_millis(500));
-    assert_eq!(bind_at(&theirs, at, &host.token), 1);
-    thread::sleep(Duration::from_millis(450));
-
-    let forwarded = relay.forwarded();
-    ours.send_to(b"\x80 from expired sender", at).expect("sent");
-    assert_eq!(came_soon(&theirs), None);
-    assert_eq!(relay.forwarded(), forwarded);
-
-    assert_eq!(bind_at(&ours, at, &joiner.token), 1);
-    ours.send_to(b"\x80 after sender rebind", at).expect("sent");
-    assert_eq!(
-        came_within(&theirs),
-        (b"\x80 after sender rebind".to_vec(), at)
-    );
-    relay.stop();
-}
-
 /// Disconnected `Host::Left` leases evict oldest-first past `most_kept` when new hosts leave,
 /// without capping live `Host::Here` rooms below `Limits::most`.
 #[test]

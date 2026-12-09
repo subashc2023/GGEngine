@@ -342,6 +342,8 @@ gg_diag::codes! {
     MOD_DEPENDENCY = "mod.dependency";
     /// A mod ran as the game last ended badly, so the run starts without it.
     MOD_HELD = "mod.held";
+    /// A mod's calls spawned past a tick's 512 entities.
+    MOD_SPAWNS = "mod.spawns";
     /// A mod calls what its grant doesn't give it.
     MOD_UNGRANTED = "mod.ungranted";
     /// A mod printed past its most lines in a second of ticks.

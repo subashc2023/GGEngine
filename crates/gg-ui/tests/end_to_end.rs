@@ -4,15 +4,13 @@
 //! A menu, settings and a HUD each run 600 frames, in the engine's theme and in the showcase's
 //! brutalist one, whose `motion.slide` is `none`.
 
-mod stage;
-
+use crate::stage::{BRUTAL, DT, Files, Stage, said};
 use gg_core::math::libm::expf;
 use gg_core::math::{Vec2, Vec4, hex};
 use gg_ui::{
     By, Data, Edit, FontId, Input, InspectedData, InspectedNode, Key, Kind, Mods, Piece, Rect,
     UiEvent, UiValue, Way, key_of,
 };
-use stage::{BRUTAL, DT, Files, Stage, said};
 
 const MENU: &str = include_str!("files/menu.ui");
 const SETTINGS: &str = include_str!("files/settings.ui");

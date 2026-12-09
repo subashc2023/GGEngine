@@ -330,13 +330,16 @@ terminal, curl draws each download's progress on stderr.
             },
             Help {
                 name: "gates",
-                usage: "gates",
+                usage: "gates [--tests] [--locked]",
                 summary: "Run the engine's seven gates, the test binaries at once",
                 details: "\
 Runs the gates AGENTS.md lists, in the engine's workspace: fmt and the four clippy runs one after
-another, cargo's output on stderr; then builds every test binary and runs them all at once, each
-from its package's directory, while the docs build and the doc-tests run. Gives the same verdicts
-as the seven commands in about a third of the time (`gg.gates` outside the engine's workspace).
+another, cargo's output on stderr; then builds every test binary and runs them across the CPU's
+cores, sharding gg-renderer's GPU tests four ways, while the docs build and the doc-tests run, and
+runs gg-engine's `net::` tests alone after. Gives the same verdicts as the seven commands in about a
+third of the time (`gg.gates` outside the engine's workspace).
+  --tests   Build and run the test binaries and doc-tests alone, without fmt, clippy or `cargo doc`
+  --locked  Pass `--locked` to cargo
 Prints a line per gate, `gate` with `passed` and `seconds`; a line per test binary as it ends,
 `tests` with its counts, and for one that failed, the tests that did (`failures`) and its `log`,
 in the target directory's `gg/gates`; then one for them all, `gates` as `passed` or `failed`, with
@@ -1384,7 +1387,7 @@ enum Command {
     Ship(Ship),
     Fetch(Scope),
     Setup,
-    Gates,
+    Gates(gates::Gates),
     Art(art::Art),
     UiCheck(ui::Check),
     /// A new game's name, and the engine a game outside the workspace builds against.
@@ -1470,7 +1473,7 @@ fn main() -> ExitCode {
         Command::Ship(ship) => ship::ship(&ship).map(|()| true),
         Command::Fetch(scope) => fetch::fetch(&scope).map(|()| true),
         Command::Setup => setup::setup().map(|()| true),
-        Command::Gates => gates::gates(),
+        Command::Gates(asked) => gates::gates(asked),
         Command::Art(asked) => art::art(&asked).map(|done| {
             print(&done.to_string());
             true
@@ -1908,8 +1911,11 @@ fn parse(args: &[String]) -> Result<Command, Failure> {
             Command::Setup
         }
         "gates" => {
-            parsed.positional(0, 0, "gates")?;
-            Command::Gates
+            parsed.positional(0, 0, "gates [--tests] [--locked]")?;
+            Command::Gates(gates::Gates {
+                tests: parsed.switch("--tests"),
+                locked: parsed.switch("--locked"),
+            })
         }
         "art" => Command::Art(art::parse(&mut parsed)?),
         "ui" => ui_args(&mut parsed)?,
@@ -3622,6 +3628,20 @@ mod tests {
             panic!("logs");
         };
         assert_eq!((asked.code.as_deref(), asked.last), (Some("script."), 5));
+        let Ok(Command::Gates(default_gates)) = parsed(&["gates"]) else {
+            panic!("gates");
+        };
+        assert_eq!(default_gates, gates::Gates::default());
+        let Ok(Command::Gates(asked_gates)) = parsed(&["gates", "--tests", "--locked"]) else {
+            panic!("gates");
+        };
+        assert_eq!(
+            asked_gates,
+            gates::Gates {
+                tests: true,
+                locked: true
+            }
+        );
     }
 
     #[test]
@@ -3790,6 +3810,9 @@ mod tests {
             &["ship", "a", "b"],
             &["ship", "a", "--release"],
             &["ship", "a", "--", "--headless"],
+            &["gates", "now"],
+            &["gates", "--tests=yes"],
+            &["gates", "--locked=yes"],
             &["new"],
             &["new", "2probe"],
             &["new", "-probe"],

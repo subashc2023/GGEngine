@@ -301,12 +301,14 @@ struct Host {
 
 /// What a mod's scripts are held to ([`Mods`]).
 ///
-/// `own` holds the component types its scripts declared. `prints` counts the prints left this
-/// second of ticks, and `unprinted` the prints it went without.
+/// `own` holds the component types its scripts declared. `spawns` counts the entities its calls
+/// may still spawn this tick. `prints` counts the prints left this second of ticks, and
+/// `unprinted` the prints it went without.
 struct Held {
     name: String,
     grant: Grant,
     own: RefCell<BTreeSet<String>>,
+    spawns: Cell<u32>,
     prints: Cell<u32>,
     unprinted: Cell<u32>,
     ticks: Cell<u32>,
@@ -325,6 +327,9 @@ struct Held {
     told: Cell<bool>,
 }
 
+/// The most entities a mod's calls spawn in a tick.
+const SPAWNS: u32 = 512;
+
 /// The most lines a mod prints a second of ticks.
 const PRINTS: u32 = 32;
 
@@ -337,6 +342,7 @@ impl Held {
             name,
             grant,
             own: RefCell::new(BTreeSet::new()),
+            spawns: Cell::new(SPAWNS),
             prints: Cell::new(PRINTS),
             unprinted: Cell::new(0),
             ticks: Cell::new(0),
@@ -355,6 +361,7 @@ impl Held {
         self.until
             .set(deadline.map(|deadline| Instant::now() + deadline));
         self.look.set(BUDGET);
+        self.spawns.set(SPAWNS);
         CALLS_LEFT.set(0);
     }
 
@@ -635,6 +642,39 @@ impl Shared {
     fn refill(&self) {
         self.budget.set(self.whole);
         self.turns.set(BUDGET);
+        if let Some(held) = &self.held {
+            held.spawns.set(SPAWNS);
+        }
+    }
+
+    /// Fails with `mod.spawns` if a mod's calls have no spawns left this tick.
+    ///
+    /// Checked before a spawn measures room or resolves assets, without taking a spawn yet, so a
+    /// refused call takes none.
+    fn can_spawn(&self) -> mlua::Result<()> {
+        if let Some(held) = &self.held
+            && held.spawns.get() == 0
+        {
+            return Err(spawns_full());
+        }
+        Ok(())
+    }
+
+    /// Takes `count` entities from a mod's spawns left this tick.
+    ///
+    /// Past what's left, sets the spawns left to 0 so later calls in the tick can't churn smaller
+    /// spawns, and fails with `mod.spawns`.
+    fn spawned(&self, count: u32) -> mlua::Result<()> {
+        let Some(held) = &self.held else {
+            return Ok(());
+        };
+        let left = held.spawns.get();
+        if count <= left {
+            held.spawns.set(left - count);
+            return Ok(());
+        }
+        held.spawns.set(0);
+        Err(spawns_full())
     }
 
     /// Takes `interrupts` from the running call's budget, for work an engine call does on a
@@ -1678,6 +1718,14 @@ fn ungranted(capability: &str, what: &str) -> String {
 /// A tick's `script.error` names this error as its `cause`.
 fn denied(capability: &str, what: &str) -> mlua::Error {
     fail(codes::MOD_UNGRANTED, ungranted(capability, what))
+}
+
+/// The `mod.spawns` error for a mod's call spawning past [`SPAWNS`] entities in a tick.
+fn spawns_full() -> mlua::Error {
+    fail(
+        codes::MOD_SPAWNS,
+        format!("the mod's calls this tick spawned past their {SPAWNS} entities"),
+    )
 }
 
 /// The engine's error of `code` saying `message`, which a script's call fails with.

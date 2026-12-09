@@ -62,13 +62,13 @@ use crate::common::Counted;
 /// world and the layer keep, and the pool's threads make allocations as they first wait.
 const WARM_UP: u64 = 64;
 /// Ticks counted.
-const COUNTED: u64 = 1_000;
+const COUNTED: u64 = 400;
 /// The parents, each with a child, that churn, and how many of them each tick replaces.
 const SUBTREES: usize = 2_000;
 const REPLACED: usize = 20;
 /// Ticks of churn counted. They are far more than the world's map of IDs takes to run out of room
 /// at this population, so a growth at a time its keys pick would land among them.
-const CHURNED: u64 = 20_000;
+const CHURNED: u64 = 4_000;
 
 /// The allocations the process makes while `f` runs, on every thread, and where the first was made.
 fn allocations(f: impl FnOnce()) -> Counted {

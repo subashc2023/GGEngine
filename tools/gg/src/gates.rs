@@ -1,15 +1,12 @@
 //! `gg gates`: the seven gates AGENTS.md lists, run as `cargo test` can't: its test binaries at once.
 //!
 //! - fmt and the four clippy runs go one after another, because each takes cargo's build lock.
-//! - `cargo test --workspace --no-run` then builds every test binary. Each runs as a process of its
-//!   own, all at once, from its package's directory, as `cargo test` runs them one at a time. Each
-//!   keeps its own threads, so a binary's tests run as they do under `cargo test`.
-//! - Meanwhile the docs build, then the doc-tests run: cargo's lock is free once the binaries are
-//!   built.
+//! - `cargo test --workspace --no-run` then builds every test binary. Worker threads run the
+//!   binaries across the CPU's cores, heaviest first, sharding gg-renderer's GPU tests four ways,
+//!   while the docs build and the doc-tests run.
+//! - gg-engine's clock-paced `net::` tests run alone once the pool and doc-tests end.
+//! - `--tests` skips fmt, clippy and `cargo doc`; `--locked` passes `--locked` to cargo.
 //! - Each binary's output goes to a log in the target directory's `gg/gates`, named in its line.
-//!
-//! On an M5 Max, after an edit to gg-engine, `cargo test --workspace` ran its binaries in 270 s,
-//! and they run at once in about 60 s, the showcase's the longest.
 
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -17,6 +14,7 @@ use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use gg_api::Failure;
@@ -24,6 +22,18 @@ use serde_json::{Value, json};
 
 use crate::build::{cargo, metadata};
 use crate::codes;
+
+/// What `gg gates` runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Gates {
+    /// Skip fmt, clippy and `cargo doc`: build and run the tests alone.
+    pub(crate) tests: bool,
+    /// Pass `--locked` to cargo.
+    pub(crate) locked: bool,
+}
+
+/// How many shards `gg-renderer`'s `gpu` test binary splits into when GPU tests run.
+const GPU_SHARDS: usize = 4;
 
 /// The gates cargo runs one after another before the tests are built, as AGENTS.md lists them.
 const CHECKS: &[&[&str]] = &[
@@ -86,14 +96,24 @@ const DOC: &[&str] = &[
     "--document-private-items",
 ];
 
-/// A test binary `cargo test --no-run` built.
+/// A test binary run `cargo test --no-run` built.
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Binary {
     exe: PathBuf,
     /// Its package's directory, where cargo runs it.
     dir: PathBuf,
     package: String,
-    /// As `gg-engine lib` or `gg-engine test frames`.
+    /// As `gg-engine lib` or `gg-engine test frames`. Never holds `/`, because its log's name is
+    /// made from it.
     name: String,
+    args: Vec<String>,
+    envs: Vec<(String, String)>,
+}
+
+/// The test binary runs planned for the parallel pool and for the solo tail after it.
+struct Plan {
+    parallel: Vec<Binary>,
+    solo: Vec<Binary>,
 }
 
 /// What a run of tests said: the sums of its `test result` lines.
@@ -113,7 +133,7 @@ struct Counts {
 ///
 /// - `gg.gates`: the workspace isn't the engine's, or a gate or a test binary can't start.
 /// - `gg.cargo`: as [`metadata`].
-pub(crate) fn gates() -> Result<bool, Failure> {
+pub(crate) fn gates(asked: Gates) -> Result<bool, Failure> {
     let started = Instant::now();
     let workspace = metadata(false, None)?;
     let engine = (workspace["packages"].as_array().into_iter().flatten())
@@ -135,35 +155,68 @@ pub(crate) fn gates() -> Result<bool, Failure> {
     fs::create_dir_all(&logs).map_err(|error| failed(format!("can't make {logs:?}: {error}")))?;
 
     let mut passed = true;
-    for args in CHECKS {
-        passed &= check(root, args, &[])?;
+    if !asked.tests {
+        for args in CHECKS {
+            passed &= check(root, args, &[], asked.locked)?;
+        }
     }
-    let binaries = build(root)?;
-    let Some(binaries) = binaries else {
-        // The tests didn't build, as cargo said: the docs still say what they would.
-        check(root, DOC, &[("RUSTDOCFLAGS", "-D warnings")])?;
+    let cpus = std::thread::available_parallelism().map_or(4, usize::from);
+    let Some(Plan { parallel, solo }) = build(root, asked.locked, cpus)? else {
+        if !asked.tests {
+            // The tests didn't build, as cargo said: the docs still say what they would.
+            check(root, DOC, &[("RUSTDOCFLAGS", "-D warnings")], asked.locked)?;
+        }
         return Ok(finish(started, Counts::default(), false));
     };
     let library_path = library_path(root, Path::new(target))?;
     let counts = Mutex::new(Counts::default());
-    let mut docs = Ok(true);
-    let all_passed = std::thread::scope(|scope| {
+    let next = AtomicUsize::new(0);
+    let pool_passed = std::thread::scope(|scope| {
         let documents = scope.spawn(|| -> Result<bool, Failure> {
-            let documented = check(root, DOC, &[("RUSTDOCFLAGS", "-D warnings")])?;
-            let tested = doc_tests(root, &logs, &counts)?;
+            let documented = if asked.tests {
+                true
+            } else {
+                check(root, DOC, &[("RUSTDOCFLAGS", "-D warnings")], asked.locked)?
+            };
+            let tested = doc_tests(root, &logs, &counts, asked.locked)?;
             Ok(documented && tested)
         });
-        let runs: Vec<_> = (binaries.iter())
-            .map(|binary| scope.spawn(|| run(binary, &logs, &library_path, &counts)))
+        let workers = parallel.len().min(cpus);
+        let runs: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| -> Result<bool, Failure> {
+                    let mut ok = true;
+                    loop {
+                        let at = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(binary) = parallel.get(at) else {
+                            break;
+                        };
+                        ok &= run(binary, &logs, &library_path, &counts)?;
+                    }
+                    Ok(ok)
+                })
+            })
             .collect();
-        let mut all = true;
+        let mut all = Ok(true);
         for handle in runs {
-            all &= handle.join().unwrap_or(Ok(false))?;
+            match handle.join().unwrap_or(Ok(false)) {
+                Ok(ok) => {
+                    if let Ok(all) = &mut all {
+                        *all &= ok;
+                    }
+                }
+                Err(failure) if all.is_ok() => all = Err(failure),
+                Err(_) => {}
+            }
         }
-        docs = documents.join().unwrap_or(Ok(false));
-        Ok::<_, Failure>(all)
+        let docs = documents.join().unwrap_or(Ok(false));
+        Ok::<_, Failure>(all? && docs?)
     })?;
-    passed &= all_passed && docs?;
+    let mut solo_passed = true;
+    for binary in &solo {
+        solo_passed &= run(binary, &logs, &library_path, &counts)?;
+    }
+    passed &= pool_passed && solo_passed;
     let counts = counts
         .into_inner()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -172,6 +225,16 @@ pub(crate) fn gates() -> Result<bool, Failure> {
 
 fn failed(message: String) -> Failure {
     Failure::new(codes::GG_GATES, message)
+}
+
+/// `args` with `--locked` before any `--`, except for `fmt`, which takes none.
+fn cargo_args<'a>(args: &[&'a str], locked: bool) -> Vec<&'a str> {
+    let mut out = args.to_vec();
+    if locked && args.first() != Some(&"fmt") {
+        let at = out.iter().position(|&arg| arg == "--").unwrap_or(out.len());
+        out.insert(at, "--locked");
+    }
+    out
 }
 
 /// The last line: whether every gate passed, the tests' counts and the time it all took.
@@ -198,10 +261,11 @@ fn seconds(started: Instant) -> f64 {
 /// # Errors
 ///
 /// - `gg.gates`: cargo can't start.
-fn check(root: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<bool, Failure> {
+fn check(root: &Path, args: &[&str], env: &[(&str, &str)], locked: bool) -> Result<bool, Failure> {
     let started = Instant::now();
+    let args = cargo_args(args, locked);
     // On stderr, so that stdout holds gg's lines alone: fmt's differences go to stdout.
-    let status = (cargo(Some(root)).args(args).envs(env.iter().copied()))
+    let status = (cargo(Some(root)).args(&args).envs(env.iter().copied()))
         .stdout(std::io::stderr())
         .status()
         .map_err(|error| failed(format!("can't run cargo: {error}")))?;
@@ -216,17 +280,18 @@ fn check(root: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<bool, Failu
     Ok(status.success())
 }
 
-/// Builds every test binary, as `cargo test --workspace` would, and prints its line.
+/// Builds every test binary, as `cargo test --workspace` would, plans their parallel and solo
+/// runs, and prints its line.
 ///
 /// None where the build failed, which cargo says on stderr.
 ///
 /// # Errors
 ///
 /// - `gg.gates`: cargo can't start.
-fn build(root: &Path) -> Result<Option<Vec<Binary>>, Failure> {
+fn build(root: &Path, locked: bool, cpus: usize) -> Result<Option<Plan>, Failure> {
     let started = Instant::now();
-    let args = ["test", "--workspace", "--no-run"];
-    let mut child = (cargo(Some(root)).args(args))
+    let args = cargo_args(&["test", "--workspace", "--no-run"], locked);
+    let mut child = (cargo(Some(root)).args(&args))
         .arg("--message-format=json-render-diagnostics")
         .stdout(Stdio::piped())
         .spawn()
@@ -234,7 +299,9 @@ fn build(root: &Path) -> Result<Option<Vec<Binary>>, Failure> {
     let stdout = child.stdout.take().expect("piped");
     let lines = BufReader::new(stdout).lines().map_while(Result::ok);
     let messages = lines.filter_map(|line| serde_json::from_str::<Value>(&line).ok());
-    let binaries: Vec<Binary> = messages.filter_map(|message| binary(&message)).collect();
+    let skip_gpu = !std::env::var_os("GG_SKIP_GPU_TESTS").is_none_or(|value| value.is_empty());
+    let lp_threads_set = std::env::var_os("LP_NUM_THREADS").is_some();
+    let plan = schedule(messages, skip_gpu, lp_threads_set, cpus);
     let status = child
         .wait()
         .map_err(|error| failed(format!("can't wait for cargo: {error}")))?;
@@ -243,43 +310,144 @@ fn build(root: &Path) -> Result<Option<Vec<Binary>>, Failure> {
         json!({
             "gate": format!("cargo {}", args.join(" ")),
             "passed": status.success(),
-            "binaries": binaries.len(),
+            "binaries": plan.parallel.len() + plan.solo.len(),
             "seconds": seconds(started),
         })
     );
-    Ok(status.success().then_some(binaries))
+    Ok(status.success().then_some(plan))
 }
 
-/// The test binary a message of cargo's names, if it names one.
-fn binary(message: &Value) -> Option<Binary> {
-    if message["reason"] != "compiler-artifact" || message["profile"]["test"] != true {
-        return None;
+/// Plans cargo's compiler-artifact `messages` into the parallel pool (heaviest first) and the runs
+/// that go alone after it.
+fn schedule(
+    messages: impl IntoIterator<Item = Value>,
+    skip_gpu: bool,
+    lp_threads_set: bool,
+    cpus: usize,
+) -> Plan {
+    let mut parallel = Vec::new();
+    let mut solo = Vec::new();
+    for message in messages {
+        for (binary, alone) in binaries(&message, skip_gpu, lp_threads_set, cpus) {
+            if alone {
+                solo.push(binary);
+            } else {
+                parallel.push(binary);
+            }
+        }
     }
-    let exe = PathBuf::from(message["executable"].as_str()?);
-    let manifest = Path::new(message["manifest_path"].as_str()?);
+    parallel.sort_by(|a, b| (weight(a), &a.name).cmp(&(weight(b), &b.name)));
+    solo.sort_by(|a, b| a.name.cmp(&b.name));
+    Plan { parallel, solo }
+}
+
+/// Order heavy binaries first so long runs don't trail after the pool empties.
+fn weight(binary: &Binary) -> u8 {
+    match binary.name.as_str() {
+        name if name.starts_with("gg-renderer test gpu") => 0,
+        "gg-engine test frames" => 1,
+        "gg-engine lib" => 2,
+        "gg-engine test ticks" => 3,
+        "gg-engine test runs" => 4,
+        _ if binary.package == "showcase" => 5,
+        "gg-sim lib" => 6,
+        "gg-world lib" => 7,
+        _ if binary.package == "gg-ui" => 8,
+        _ if binary.package == "cook" => 9,
+        _ => 10,
+    }
+}
+
+/// The test binary runs a message of cargo's names, each paired with whether it runs alone.
+fn binaries(
+    message: &Value,
+    skip_gpu: bool,
+    lp_threads_set: bool,
+    cpus: usize,
+) -> Vec<(Binary, bool)> {
+    if message["reason"] != "compiler-artifact" || message["profile"]["test"] != true {
+        return Vec::new();
+    }
+    let Some(exe) = message["executable"].as_str().map(PathBuf::from) else {
+        return Vec::new();
+    };
+    let Some(dir) = message["manifest_path"]
+        .as_str()
+        .and_then(|path| Path::new(path).parent())
+        .map(Path::to_owned)
+    else {
+        return Vec::new();
+    };
     let target = &message["target"];
+    let Some(target_name) = target["name"].as_str() else {
+        return Vec::new();
+    };
     let kind = target["kind"][0].as_str().unwrap_or("lib");
     // A package's ID is its source then `#name@version`, or `#version` where its folder is named
     // for it.
     let id = message["package_id"].as_str().unwrap_or_default();
-    let package = (manifest.parent())
-        .and_then(|dir| dir.file_name())
+    let package = (dir.file_name())
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
     let package = id
         .rsplit_once('#')
         .and_then(|(_, named)| named.split_once('@'))
         .map_or(package, |(name, _)| name.to_owned());
+    if package == "gg-engine" && kind == "lib" {
+        let rest = Binary {
+            exe: exe.clone(),
+            dir: dir.clone(),
+            package: package.clone(),
+            name: "gg-engine lib".to_owned(),
+            args: vec!["--skip".to_owned(), "net::".to_owned()],
+            envs: Vec::new(),
+        };
+        let net = Binary {
+            exe,
+            dir,
+            package,
+            name: "gg-engine lib net".to_owned(),
+            args: vec!["net::".to_owned()],
+            envs: Vec::new(),
+        };
+        return vec![(rest, false), (net, true)];
+    }
+    if !skip_gpu && package == "gg-renderer" && kind == "test" && target_name == "gpu" {
+        let envs = if lp_threads_set {
+            Vec::new()
+        } else {
+            let threads = (cpus / GPU_SHARDS).max(1).to_string();
+            vec![("LP_NUM_THREADS".to_owned(), threads)]
+        };
+        return (0..GPU_SHARDS)
+            .map(|shard| {
+                let binary = Binary {
+                    exe: exe.clone(),
+                    dir: dir.clone(),
+                    package: package.clone(),
+                    name: format!("gg-renderer test gpu {}", shard + 1),
+                    args: vec!["--shard".to_owned(), format!("{shard}/{GPU_SHARDS}")],
+                    envs: envs.clone(),
+                };
+                (binary, false)
+            })
+            .collect();
+    }
     let name = match kind {
         "lib" | "proc-macro" => format!("{package} lib"),
-        kind => format!("{package} {kind} {}", target["name"].as_str()?),
+        kind => format!("{package} {kind} {target_name}"),
     };
-    Some(Binary {
-        exe,
-        dir: manifest.parent()?.to_owned(),
-        package,
-        name,
-    })
+    vec![(
+        Binary {
+            exe,
+            dir,
+            package,
+            name,
+            args: Vec::new(),
+            envs: Vec::new(),
+        },
+        false,
+    )]
 }
 
 /// The library path cargo gives what it runs: the target's `deps` and the toolchain's libraries,
@@ -332,10 +500,12 @@ fn run(
         .try_clone()
         .map_err(|error| failed(format!("can't share {log:?}: {error}")))?;
     let status = Command::new(&binary.exe)
+        .args(&binary.args)
         .current_dir(&binary.dir)
         .env(name, path)
         .env("CARGO_MANIFEST_DIR", &binary.dir)
         .env("CARGO_PKG_NAME", &binary.package)
+        .envs(binary.envs.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .stdout(file)
         .stderr(errors)
         .status()
@@ -368,12 +538,18 @@ fn run(
 /// # Errors
 ///
 /// - `gg.gates`: their log can't be made, or cargo can't start.
-fn doc_tests(root: &Path, logs: &Path, counts: &Mutex<Counts>) -> Result<bool, Failure> {
+fn doc_tests(
+    root: &Path,
+    logs: &Path,
+    counts: &Mutex<Counts>,
+    locked: bool,
+) -> Result<bool, Failure> {
     let started = Instant::now();
     let log = logs.join("doc-tests.log");
     let file =
         File::create(&log).map_err(|error| failed(format!("can't make {log:?}: {error}")))?;
-    let status = (cargo(Some(root)).args(["test", "--workspace", "--doc"]))
+    let args = cargo_args(&["test", "--workspace", "--doc"], locked);
+    let status = (cargo(Some(root)).args(&args))
         .stdout(file)
         .status()
         .map_err(|error| failed(format!("can't run cargo: {error}")))?;
@@ -469,6 +645,17 @@ impl Counts {
 mod tests {
     use super::*;
 
+    fn artifact(package: &str, kind: &str, name: &str, test: bool) -> Value {
+        json!({
+            "reason": "compiler-artifact",
+            "package_id": format!("path+file:///w/crates/{package}#0.1.0"),
+            "manifest_path": format!("/w/crates/{package}/Cargo.toml"),
+            "target": {"kind": [kind], "name": name},
+            "profile": {"test": test},
+            "executable": format!("/w/target/debug/deps/{name}-1"),
+        })
+    }
+
     #[test]
     fn counts_sum_libtests_and_the_gpu_harnesses_results() {
         let text = "\
@@ -508,22 +695,17 @@ test result: 36 passed; 0 failed
 
     #[test]
     fn a_test_binary_is_named_by_its_package_and_target() {
-        let message = |kind: &str, name: &str, test: bool| {
-            json!({
-                "reason": "compiler-artifact",
-                "package_id": "path+file:///w/crates/gg-engine#0.1.0",
-                "manifest_path": "/w/crates/gg-engine/Cargo.toml",
-                "target": {"kind": [kind], "name": name},
-                "profile": {"test": test},
-                "executable": "/w/target/debug/deps/frames-1",
-            })
-        };
-        let frames = binary(&message("test", "frames", true)).expect("a test binary");
-        assert_eq!(frames.name, "gg-engine test frames");
-        assert_eq!(frames.dir, Path::new("/w/crates/gg-engine"));
-        let lib = binary(&message("lib", "gg_engine", true)).expect("a test binary");
-        assert_eq!(lib.name, "gg-engine lib");
-        assert!(binary(&message("bin", "gg", false)).is_none());
+        let frames = &binaries(
+            &artifact("gg-engine", "test", "frames", true),
+            false,
+            false,
+            8,
+        );
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].0.name, "gg-engine test frames");
+        assert_eq!(frames[0].0.dir, Path::new("/w/crates/gg-engine"));
+        assert!(!frames[0].1);
+        assert!(binaries(&artifact("gg", "bin", "gg", false), false, false, 8).is_empty());
         let named = json!({
             "reason": "compiler-artifact",
             "package_id": "path+file:///w/apps/server#host@0.1.0",
@@ -532,10 +714,118 @@ test result: 36 passed; 0 failed
             "profile": {"test": true},
             "executable": "/w/target/debug/deps/gg_host-1",
         });
-        let named = binary(&named).expect("a test binary");
+        let named = &binaries(&named, false, false, 8)[0].0;
         assert_eq!(
             (named.package.as_str(), named.name.as_str()),
             ("host", "host bin gg-host")
         );
+    }
+
+    #[test]
+    fn locked_goes_before_double_dash_and_leaves_fmt_alone() {
+        assert_eq!(
+            cargo_args(&["fmt", "--all", "--check"], true),
+            ["fmt", "--all", "--check"]
+        );
+        assert_eq!(
+            cargo_args(&["clippy", "--workspace", "--", "-D", "warnings"], true),
+            ["clippy", "--workspace", "--locked", "--", "-D", "warnings"]
+        );
+        assert_eq!(
+            cargo_args(&["test", "--workspace", "--no-run"], true),
+            ["test", "--workspace", "--no-run", "--locked"]
+        );
+        assert_eq!(
+            cargo_args(&["test", "--workspace", "--no-run"], false),
+            ["test", "--workspace", "--no-run"]
+        );
+    }
+
+    #[test]
+    fn gg_engine_lib_splits_net_out_to_run_alone_after_the_pool() {
+        let split = binaries(
+            &artifact("gg-engine", "lib", "gg_engine", true),
+            false,
+            false,
+            4,
+        );
+        assert_eq!(split.len(), 2);
+        assert_eq!(
+            (&*split[0].0.name, &*split[0].0.args, split[0].1),
+            (
+                "gg-engine lib",
+                &["--skip".to_owned(), "net::".to_owned()][..],
+                false
+            )
+        );
+        assert_eq!(
+            (&*split[1].0.name, &*split[1].0.args, split[1].1),
+            ("gg-engine lib net", &["net::".to_owned()][..], true)
+        );
+    }
+
+    #[test]
+    fn gg_renderer_gpu_shards_four_ways_unless_skipped() {
+        let gpu = artifact("gg-renderer", "test", "gpu", true);
+        let sharded = binaries(&gpu, false, false, 12);
+        assert_eq!(sharded.len(), 4);
+        for (at, (binary, alone)) in sharded.iter().enumerate() {
+            assert!(!alone);
+            assert!(!binary.name.contains('/'));
+            assert_eq!(binary.name, format!("gg-renderer test gpu {}", at + 1));
+            assert_eq!(binary.args, ["--shard", &format!("{at}/4")]);
+            assert_eq!(binary.envs, [("LP_NUM_THREADS".to_owned(), "3".to_owned())]);
+        }
+        let two_vcpu = binaries(&gpu, false, false, 2);
+        assert_eq!(
+            two_vcpu[0].0.envs,
+            [("LP_NUM_THREADS".to_owned(), "1".to_owned())]
+        );
+        let caller_set = binaries(&gpu, false, true, 12);
+        assert!(caller_set[0].0.envs.is_empty());
+        let skipped = binaries(&gpu, true, false, 12);
+        assert_eq!(skipped.len(), 1);
+        assert_eq!(skipped[0].0.name, "gg-renderer test gpu");
+        assert!(skipped[0].0.args.is_empty());
+    }
+
+    #[test]
+    fn heavy_binaries_start_first_and_net_waits_in_solo() {
+        let messages = vec![
+            artifact("gg-core", "lib", "gg_core", true),
+            artifact("cook", "lib", "cook", true),
+            artifact("gg-ui", "test", "ui", true),
+            artifact("gg-world", "lib", "gg_world", true),
+            artifact("gg-sim", "lib", "gg_sim", true),
+            artifact("showcase", "bin", "gg-showcase", true),
+            artifact("gg-engine", "test", "runs", true),
+            artifact("gg-engine", "test", "ticks", true),
+            artifact("gg-engine", "lib", "gg_engine", true),
+            artifact("gg-engine", "test", "frames", true),
+            artifact("gg-renderer", "test", "gpu", true),
+        ];
+        let Plan { parallel, solo } = schedule(messages, false, true, 4);
+        let names: Vec<&str> = parallel.iter().map(|b| b.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "gg-renderer test gpu 1",
+                "gg-renderer test gpu 2",
+                "gg-renderer test gpu 3",
+                "gg-renderer test gpu 4",
+                "gg-engine test frames",
+                "gg-engine lib",
+                "gg-engine test ticks",
+                "gg-engine test runs",
+                "showcase bin gg-showcase",
+                "gg-sim lib",
+                "gg-world lib",
+                "gg-ui test ui",
+                "cook lib",
+                "gg-core lib",
+            ]
+        );
+        let solo_names: Vec<&str> = solo.iter().map(|b| b.name.as_str()).collect();
+        assert_eq!(solo_names, ["gg-engine lib net"]);
     }
 }
