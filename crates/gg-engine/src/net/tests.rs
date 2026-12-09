@@ -3947,11 +3947,12 @@ fn a_joiner_refused_at_the_cap_joins_once_places_free() {
 
 /// A flood of connections that close at once logs their refusals at a bounded rate.
 ///
-/// So connecting and closing in a loop can't grow the log to its end.
+/// So connecting and closing in a loop can't grow the log to its end. The count is the bucket's,
+/// because the thread that accepts logs the connections past [`PER_ADDRESS`], and this thread's
+/// capture holds none of those.
 #[test]
 fn a_flood_of_failed_handshakes_logs_within_a_rate() {
     let _real_time = crate::testing::real_time();
-    let logged = crate::testing::logged();
     let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
     let address = host.net().listening.expect("listening");
     let start = Instant::now();
@@ -3959,16 +3960,14 @@ fn a_flood_of_failed_handshakes_logs_within_a_rate() {
         drop(TcpStream::connect(address).expect("connected"));
         host.turn();
     }
-    let flooded = Instant::now();
-    while flooded.elapsed() < Duration::from_millis(500) {
-        host.turn();
-        thread::sleep(Duration::from_millis(1));
-    }
-    let refused = logged.codes.try_iter().filter(|code| code == "net.refused");
-    let refused = refused.count();
+    until_none_under_way(&mut host);
+    let refused = match &host.net().find {
+        super::lockstep::Find::Host(accepted) => accepted.refusals_logged() as usize,
+        super::lockstep::Find::Join { .. } => panic!("a host"),
+    };
     let most = 11 + start.elapsed().as_secs() as usize;
     assert!(
-        (1..=most).contains(&refused),
+        (10..=most).contains(&refused),
         "{refused} refusals logged, of at most {most}"
     );
     let mut joiner = Peer::joiner(&mut host);

@@ -596,6 +596,9 @@ pub(super) struct Warnings {
     filled: Option<Instant>,
     /// Warnings since the last one logged.
     unlogged: u64,
+    /// Warnings it let log, on every thread. A test's log capture holds only its own thread's.
+    #[cfg(test)]
+    logged: u64,
 }
 
 impl Default for Warnings {
@@ -604,6 +607,8 @@ impl Default for Warnings {
             tokens: WARNING_BURST,
             filled: None,
             unlogged: 0,
+            #[cfg(test)]
+            logged: 0,
         }
     }
 }
@@ -621,6 +626,10 @@ impl Warnings {
             return None;
         }
         self.tokens -= 1.0;
+        #[cfg(test)]
+        {
+            self.logged += 1;
+        }
         Some(mem::take(&mut self.unlogged))
     }
 }
@@ -672,6 +681,12 @@ impl Accepted {
     pub(super) fn under_way(&self) -> [usize; 2] {
         let held = lock(&self.shakes);
         [held.direct, held.relayed]
+    }
+
+    /// The refusals let log, by the thread that accepts and the main thread together.
+    #[cfg(test)]
+    pub(super) fn refusals_logged(&self) -> u64 {
+        lock(&self.shakes).refusals.logged
     }
 }
 
