@@ -148,9 +148,11 @@ fn hand(
                 made = vec![InputEvent::Cursor(at)];
                 &made[..]
             }
+            // A point's events are an aim, which goes through here as any other.
             InputEvent::Action { name, value } => {
-                made = actions::events(cx, stack, name, *value)?;
-                &made[..]
+                let made = actions::events(cx, stack, name, *value)?;
+                hand(cx, stack, &made, handed)?;
+                continue;
             }
             given => std::slice::from_ref(given),
         };

@@ -4159,13 +4159,19 @@ fn actions_are_listed_and_set_by_name_through_their_bindings() {
     );
 }
 
-/// A point lists the pointer as its source, and `input` sets it by aiming the cursor at it. A value
-/// that isn't a point is refused.
+/// A point lists the pointer as its source, and `input` sets it by aiming the cursor at it, as an
+/// aim does. A value that isn't a point is refused.
 #[test]
 fn a_point_is_listed_and_set_by_aiming_at_it() {
-    use gg_api::{ActionKind, ActionValue, Aimed, InputEvent};
+    use std::f32::consts::FRAC_PI_2;
 
-    let cx = Context::seeded(5);
+    use gg_api::{ActionKind, ActionValue, Aimed, InputEvent};
+    use gg_core::math::Quat;
+    use gg_renderer::Projection;
+
+    use super::parse::WorldToScreenTarget;
+
+    let mut cx = Context::seeded(5);
     let mut stack = Stack::default();
     let mut actions = crate::Actions::default();
     actions
@@ -4184,6 +4190,29 @@ fn a_point_is_listed_and_set_by_aiming_at_it() {
     let one = Some(ActionValue::Axis(1.0));
     let refused = super::actions::events(&cx, &stack, "Move", one).expect_err("not a point");
     assert_eq!(refused.code, "api.bad_params");
+    // Handed, the point's aim moves the cursor to where the view shows the point.
+    cx.set_viewpoint(Viewpoint {
+        position: DVec3::new(0.0, 0.0, 10.0),
+        rotation: Quat::IDENTITY,
+        projection: Projection::Perspective {
+            fov: FRAC_PI_2,
+            near: 0.1,
+        },
+    });
+    let view = Viewport {
+        origin: [10, 20],
+        size: [100, 50],
+    };
+    cx.extract(&mut Extracted::default(), view);
+    let point = WorldToScreenTarget::Point([3.5, -4.5, 0.0]);
+    let shown = super::view::world_to_screen(&cx, point).expect("projected");
+    let mut handed = Vec::new();
+    let action = InputEvent::Action {
+        name: "Move".to_owned(),
+        value: at,
+    };
+    super::hand(&mut cx, &mut stack, &[action], &mut handed).expect("handed");
+    assert_eq!(handed, [InputEvent::Cursor(shown.at.expect("in view"))]);
 }
 
 /// Hands its UI each event and keeps the buttons it pressed, like a game's menu.
