@@ -1268,11 +1268,11 @@ dependencies = [
  "gg-api",
  "gg-core",
  "gg-diag",
- "gg-macros",
  "gg-msdf",
  "gg-relay",
  "gg-renderer",
  "gg-ui",
+ "gg-world",
  "gilrs",
  "glam 0.33.12",
  "glamx",
@@ -1293,7 +1293,6 @@ dependencies = [
  "png",
  "rapier2d-f64",
  "rapier3d-f64",
- "rayon-core",
  "rfd",
  "ron",
  "safe_arch",
@@ -1385,6 +1384,22 @@ version = "0.1.0"
 dependencies = [
  "gg-core",
  "gg-diag",
+]
+
+[[package]]
+name = "gg-world"
+version = "0.1.0"
+dependencies = [
+ "gg-api",
+ "gg-core",
+ "gg-macros",
+ "gg-renderer",
+ "rayon-core",
+ "ron",
+ "serde",
+ "serde_json",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

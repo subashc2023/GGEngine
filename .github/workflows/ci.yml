@@ -131,15 +131,16 @@ jobs:
       - name: Check the shipping configuration
         if: matrix.part == 'shipping'
         run: cargo clippy -p player -p shards -p showcase --no-default-features --all-targets --locked -- -D warnings
-      # gg-engine without `dev`, its tests included, which the workspace's builds never compile: on
-      # one runner too, apart from the player, as its tests' dev-dependencies would merge into it.
-      - name: Check gg-engine without dev
+      # gg-world and gg-engine without `dev`, their tests included, which the workspace's builds
+      # never compile: on one runner too, apart from the player, as their tests' dev-dependencies
+      # would merge into it.
+      - name: Check gg-world and gg-engine without dev
         if: matrix.part == 'shipping'
-        run: cargo clippy -p gg-engine --all-targets --locked -- -D warnings
-      # Its unit tests without `dev`, which `cargo test --workspace` turns on for every crate.
-      - name: Test gg-engine without dev
+        run: cargo clippy -p gg-world -p gg-engine --all-targets --locked -- -D warnings
+      # Their unit tests without `dev`, which `cargo test --workspace` turns on for every crate.
+      - name: Test gg-world and gg-engine without dev
         if: matrix.part == 'shipping'
-        run: 'cargo test -p gg-engine --lib --locked -- --skip net::'
+        run: 'cargo test -p gg-world -p gg-engine --lib --locked -- --skip net::'
       # Its tests of sessions and links after the rest, as the gates' below.
       - name: Test gg-engine's sessions without dev
         if: matrix.part == 'shipping'

@@ -42,6 +42,7 @@ gg-msdf = { path = "crates/gg-msdf" }
 gg-relay = { path = "crates/gg-relay" }
 gg-sha256 = { path = "crates/gg-sha256" }
 gg-ui = { path = "crates/gg-ui" }
+gg-world = { path = "crates/gg-world" }
 gg-art = { path = "tools/art" }
 cook = { path = "tools/cook" }
 

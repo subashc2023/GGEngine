@@ -66,6 +66,8 @@ const CHECKS: &[&[&str]] = &[
     &[
         "clippy",
         "-p",
+        "gg-world",
+        "-p",
         "gg-engine",
         "--all-targets",
         "--",

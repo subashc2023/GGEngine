@@ -4,13 +4,12 @@
 //! of the world's cameras the view uses. The camera controllers steer a layer's own viewpoint from
 //! the keyboard, mouse and gamepads: an orthographic one for 2D games, and a flying one for 3D.
 
-use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+use std::f32::consts::{FRAC_PI_2, PI};
 use std::fmt::Display;
 use std::mem;
 use std::ops::ControlFlow;
 use std::time::Duration;
 
-use gg_core::Error;
 use gg_core::math::{self, DVec3, Quat, Vec2, Vec3};
 use gg_renderer::{Projection, Viewpoint};
 use tracing::warn;
@@ -20,10 +19,10 @@ use crate::ecs::Writable;
 use crate::interpolation::DrawnTransforms;
 use crate::interpolation::Past;
 use crate::placed::Placements;
-use crate::reflect::{self, Digest, Field, Meta, Reflect, Result, Shape, Show, Type, Types, Value};
+use crate::reflect::Reflect;
 use crate::{
-    Actions, Binding, Component, Context, Entity, EntityId, Event, Key, MouseButton, Owner, Source,
-    Stick, Transform, Trigger, World,
+    Actions, Binding, Component, Context, EntityId, Event, Key, MouseButton, Owner, Source, Stick,
+    Transform, Trigger, World,
 };
 
 /// The game's view, while [`primary`](Self::primary) and no layer sets a viewpoint.
@@ -144,178 +143,6 @@ impl PixelArt {
 pub(crate) fn pixel_art(world: &World, camera: EntityId) -> Option<PixelArt> {
     let entity = world.entity(camera)?;
     world.get::<PixelArt>(entity).copied()
-}
-
-/// An enum of `Orthographic { height, near, far }` and `Perspective { fov, near }`.
-///
-/// The field of view is in degrees. A projection is set whole. It refuses a projection that can't
-/// project (`camera.bad_projection`), so scenes, operations and the Inspector can't panic the
-/// render thread. Defaults are Hazel's scene camera's: 10 units high, 1 behind to 1 in front; 45°,
-/// from 0.01.
-impl Reflect for Projection {
-    fn describe(types: &mut Types) -> Result<Type> {
-        let field = |name: &'static str, show, default: f32, doc: &'static str| Field {
-            name: name.into(),
-            ty: Type::F32,
-            meta: Meta {
-                show,
-                doc: doc.into(),
-                ..Meta::default()
-            },
-            default: Some(default.to_value()),
-            aliases: &[],
-        };
-        let variants = vec![
-            reflect::Variant {
-                name: "Orthographic".into(),
-                fields: vec![
-                    field(
-                        "height",
-                        Show::Plain,
-                        10.0,
-                        "How much of the world the view spans from bottom to top: more than 0.",
-                    ),
-                    field(
-                        "near",
-                        Show::Plain,
-                        -1.0,
-                        "Where what it shows starts, in front of it; behind it, if negative.",
-                    ),
-                    field(
-                        "far",
-                        Show::Plain,
-                        1.0,
-                        "Where what it shows ends, in front of it, other than its near.",
-                    ),
-                ],
-                tuple: false,
-            },
-            reflect::Variant {
-                name: "Perspective".into(),
-                fields: vec![
-                    field(
-                        "fov",
-                        Show::Degrees,
-                        FRAC_PI_4,
-                        "How much the view spans from bottom to top: more than 0° and less than \
-                         180°.",
-                    ),
-                    field(
-                        "near",
-                        Show::Plain,
-                        0.01,
-                        "How far in front of it what it shows starts, more than 0; it shows all \
-                         beyond, however far.",
-                    ),
-                ],
-                tuple: false,
-            },
-        ];
-        let doc = "How a camera projects what's in front of it onto the view: without perspective, \
-                   as 2D games draw, or with it, as 3D games do.";
-        types.add::<Self>("Projection".into(), doc.into(), |_| {
-            Ok(Shape::Enum(variants))
-        })
-    }
-
-    fn to_value(&self) -> Value {
-        match *self {
-            Projection::Orthographic { height, near, far } => Value::Variant(
-                "Orthographic".into(),
-                vec![
-                    ("height".into(), height.to_value()),
-                    ("near".into(), near.to_value()),
-                    ("far".into(), far.to_value()),
-                ],
-            ),
-            Projection::Perspective { fov, near } => Value::Variant(
-                "Perspective".into(),
-                vec![
-                    ("fov".into(), fov.to_value()),
-                    ("near".into(), near.to_value()),
-                ],
-            ),
-        }
-    }
-
-    fn from_value(value: &Value) -> Result<Self> {
-        let (name, given) = reflect::variant(value)?;
-        let number = |value: &Value, name: &str| {
-            f32::from_value(value).map_err(|error| reflect::within(error, name))
-        };
-        let projection = match name {
-            "Orthographic" => {
-                let [height, near, far] = reflect::pick(given, ["height", "near", "far"])?;
-                Projection::Orthographic {
-                    height: number(height, "height")?,
-                    near: number(near, "near")?,
-                    far: number(far, "far")?,
-                }
-            }
-            "Perspective" => {
-                let [fov, near] = reflect::pick(given, ["fov", "near"])?;
-                Projection::Perspective {
-                    fov: number(fov, "fov")?,
-                    near: number(near, "near")?,
-                }
-            }
-            _ => return Err(reflect::no_variant(name, &["Orthographic", "Perspective"])),
-        };
-        if !projection.projects() {
-            let needs = match projection {
-                Projection::Orthographic { .. } => {
-                    "a camera sees a positive height of the world, between a near and a far that \
-                     differ"
-                }
-                Projection::Perspective { .. } => {
-                    "a camera with perspective sees more than nothing and less than a half turn \
-                     from bottom to top, from a near plane in front of it"
-                }
-            };
-            return Err(Error::new(
-                codes::CAMERA_BAD_PROJECTION,
-                format!("{needs}; got {projection:?}"),
-            ));
-        }
-        Ok(projection)
-    }
-
-    fn with_value(&self, value: &Value) -> Result<Self> {
-        Self::from_value(value)
-    }
-
-    fn set_value(&mut self, value: &Value) -> Result<()> {
-        *self = self.with_value(value)?;
-        Ok(())
-    }
-
-    fn part(&self, _: u32) -> Option<&dyn Reflect> {
-        None
-    }
-
-    fn part_mut(&mut self, _: u32) -> Option<&mut dyn Reflect> {
-        None
-    }
-
-    /// By its variant's index, then its fields.
-    fn digest(&self, to: &mut Digest<'_>) {
-        match *self {
-            Projection::Orthographic { height, near, far } => {
-                0u32.digest(to);
-                for field in [height, near, far] {
-                    field.digest(to);
-                }
-            }
-            Projection::Perspective { fov, near } => {
-                1u32.digest(to);
-                for field in [fov, near] {
-                    field.digest(to);
-                }
-            }
-        }
-    }
-
-    fn entities_mut(&mut self, _: &mut dyn FnMut(&mut Entity)) {}
 }
 
 /// Several primary cameras; the view uses the lowest ID.
@@ -756,6 +583,7 @@ impl FlyCameraController {
 mod tests {
     use crate::transform::from_origin;
 
+    use std::f32::consts::FRAC_PI_4;
     use std::panic;
 
     use gg_renderer::{Draws, Shaders, Sprite, Textures};
@@ -764,6 +592,7 @@ mod tests {
     use crate::draw::{Scratch, draw_world};
     use crate::ecs::{Log, Operation};
     use crate::font::Fonts;
+    use crate::reflect::{Result, Shape, Show, Value};
     use crate::{Entity, Name, Scroll};
 
     /// `height` tall, from 1 behind to 1 in front.

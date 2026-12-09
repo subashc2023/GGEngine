@@ -13,7 +13,7 @@ use super::*;
 use crate::codes;
 use crate::edits::Authors;
 use crate::reflect::Ident;
-use crate::reflect::tests::{Everything, Form, Inner, everything, same_snapshots, snapshot};
+use crate::reflect::fixtures::{Everything, Form, Inner, everything, same_snapshots, snapshot};
 use crate::{Camera, Component, Entity, Light, LightKind, Projection, Sprite, Tick, Transform};
 
 /// The command that creates an empty entity, the last of `parent`'s children or a root at the

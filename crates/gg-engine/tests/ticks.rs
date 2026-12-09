@@ -47,13 +47,13 @@ use gg_engine::math::{DVec2, DVec3, Quat, Vec3};
 use gg_engine::reflect::Value;
 use gg_engine::{
     AnimationParam, AnimationPlayer, AnimationState, AnimationStates, Asleep, Belt, BlendPoint,
-    BodyType, BoxCollider3D, Component, Context, Curve, Data, Entity, Flipbook, GameMod, Grant,
-    Job, Layer, Machine, Model, Mods, NavAgent, NavMeshVolume, Need, Needs, Neighbors,
-    ParamCondition, ParamTest, ParamValue, PathGrid, Pipe, Playback, Power, RigidBody3D, Script,
-    Scripts, Sprite, StateMotion, StateTransition, StreamingSource, Tick, Tile, TileGen, TileMap,
-    TileRule, TileRules, TileWorld, Transform, Tween, Walker, Worker, World, WorldAnimation,
-    WorldChunks, WorldInput, run_scripts, step_animation, step_belts, step_colony, step_machines,
-    step_navigation, step_networks, wake_due,
+    BodyType, BoxCollider3D, Component, Context, Curve, Data, DeferredSleep, Entity, Flipbook,
+    GameMod, Grant, Job, Layer, Machine, Model, Mods, NavAgent, NavMeshVolume, Need, Needs,
+    Neighbors, ParamCondition, ParamTest, ParamValue, PathGrid, Pipe, Playback, Power, RigidBody3D,
+    Script, Scripts, Sprite, StateMotion, StateTransition, StreamingSource, Tick, Tile, TileGen,
+    TileMap, TileRule, TileRules, TileWorld, Transform, Tween, Walker, Worker, World,
+    WorldAnimation, WorldChunks, WorldInput, run_scripts, step_animation, step_belts, step_colony,
+    step_machines, step_navigation, step_networks, wake_due,
 };
 
 use crate::common::Counted;

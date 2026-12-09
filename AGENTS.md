@@ -16,6 +16,7 @@ crates/
   gg-diag/        diagnostics' codes, declared in each crate's codes.rs, and what one is about
   gg-gpu/         Vulkan through ash, and the render graph: the only crate that touches Vulkan
   gg-renderer/    passes and materials; gets plain render data, never the scene
+  gg-world/       the ECS, reflection and the world's state, which gg-engine re-exports
   gg-engine/      what games use: main loop, window, input, scene, assets, hot reload, tool API;
                   vendor/luau0-src, Luau's C++ as the engine patches it
   gg-macros/      the derives gg-engine re-exports
@@ -34,8 +35,8 @@ tools/            gg/ (`cargo gg`), cook/ (the cooker of games' packages), art/ 
 docs/             PLAN.md (roadmap), DEFECTS.md (known defects), LUAU.md (the Luau API)
 ```
 
-Dependencies point down: apps → gg-engine → gg-renderer → gg-gpu → gg-core → gg-diag, and any
-crate may use gg-core and gg-diag. `cargo deny check bans` ([deny.toml](deny.toml)) catches
+Dependencies point down: apps → gg-engine → gg-world → gg-renderer → gg-gpu → gg-core → gg-diag,
+and any crate may use gg-core and gg-diag. gg-engine also uses gg-renderer, whose thread it runs. `cargo deny check bans` ([deny.toml](deny.toml)) catches
 skip-level edges and a crate using a library another crate owns (`ash`, `winit`, `rapier2d`…). It
 can't catch every layering rule in ARCHITECTURE.md: check the rest yourself.
 
@@ -45,7 +46,8 @@ A crate's docs are its root `//!` and its items' docs (`cargo doc --no-deps --op
 
 - What games use (`App`, `Layer`, `Context`, `DevUi`, the world, assets, input): [gg-engine's
   root](crates/gg-engine/src/lib.rs) and its `prelude`. Working in it: [its
-  AGENTS.md](crates/gg-engine/AGENTS.md).
+  AGENTS.md](crates/gg-engine/AGENTS.md). The world, the ECS and reflection: [gg-world's
+  root](crates/gg-world/src/lib.rs).
 - Rendering: [ARCHITECTURE.md's Rendering](ARCHITECTURE.md#rendering), [gg-renderer's
   root](crates/gg-renderer/src/lib.rs), and each shader's header in [its
   shaders](crates/gg-renderer/shaders). Vulkan: [gg-gpu's root](crates/gg-gpu/src/lib.rs).
@@ -134,7 +136,7 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo clippy -p gg-core -p gg-gpu --all-targets --features gg-core/tracy -- -D warnings
 cargo clippy -p player -p shards -p showcase --no-default-features --all-targets -- -D warnings
-cargo clippy -p gg-engine --all-targets -- -D warnings
+cargo clippy -p gg-world -p gg-engine --all-targets -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items
 cargo test --workspace
 ```

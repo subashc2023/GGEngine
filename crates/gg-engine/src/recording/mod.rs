@@ -1052,7 +1052,7 @@ mod tests {
     use crate::main_loop::Stepper;
     use crate::main_loop::tests::{Turner, red};
     use crate::player_input::WorldInputInternal;
-    use crate::reflect::tests::Handle;
+    use crate::reflect::fixtures::Handle;
     use crate::{
         Actions, Binding, Change, Component, Event, Key, Layer, Reflect, Source, Sprite, Transform,
         WorldInput, args, recording,

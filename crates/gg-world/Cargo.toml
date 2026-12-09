@@ -1,0 +1,33 @@
+[package]
+name = "gg-world"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gg-api = { workspace = true, optional = true }
+gg-core.workspace = true
+gg-macros.workspace = true
+gg-renderer.workspace = true
+rayon-core.workspace = true
+ron.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber = { workspace = true, optional = true }
+
+[dev-dependencies]
+tracing-subscriber.workspace = true
+
+[features]
+# Development tooling, which gg-engine's `dev` turns on: assets' ID files, through gg-api, and what
+# hot reload and the tool API's edits need of the world.
+dev = ["dep:gg-api"]
+# What gg-engine's tests share with the world's: the counting allocator, the codes logged, the lock
+# of clock-paced tests, reflection's fixtures, and the counters and checks of the world's internals.
+# gg-engine's dev-dependency and its `dev` turn it on. No shipping build has it.
+testing = ["dep:tracing-subscriber"]
+
+[lints]
+workspace = true

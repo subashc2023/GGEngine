@@ -1,8 +1,8 @@
-//! Tests of the world's modules that need what's above the world: layers, contexts, drawing,
+//! Tests of gg-world's modules that need what's above the world: layers, contexts, drawing,
 //! recordings, packages and the simulations.
 //!
-//! They stay in gg-engine when the world becomes a crate of its own, and reach the world only as
-//! the rest of the engine does.
+//! They reach the world only as the rest of the engine does, and its internals through gg-world's
+//! `testing`.
 
 mod deferred;
 mod hierarchy;

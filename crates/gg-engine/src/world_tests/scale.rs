@@ -44,7 +44,9 @@ use std::time::Instant;
 use gg_core::math::DVec3;
 
 use crate::ecs::*;
-use crate::{Asleep, Belt, Sprite, Tick, Transform, WorldSleep, jobs, step_belts, wake_due};
+use crate::{
+    Asleep, Belt, DeferredSleep, Sprite, Tick, Transform, WorldSleep, jobs, step_belts, wake_due,
+};
 
 /// A machine: it makes one of its product each time its progress reaches 1.
 #[derive(Clone, Copy, crate::Component)]

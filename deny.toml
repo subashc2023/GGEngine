@@ -12,11 +12,12 @@ all-features = true
 # Duplicate versions say nothing about layering.
 multiple-versions = "allow"
 deny = [
-    # No skip-level edges: each layer is reached only from the one above it, and the derives only
-    # through gg-engine's re-exports.
+    # No skip-level edges: each layer is reached only from the one above it, and the world and the
+    # derives only through gg-engine's re-exports.
     { crate = "gg-gpu", wrappers = ["gg-renderer"], reason = "the engine reaches the GPU only through gg-renderer" },
-    { crate = "gg-renderer", wrappers = ["gg-engine", "gg-renderer"], reason = "apps and games build on gg-engine; gg-renderer's tests name it to turn its `egui` on" },
-    { crate = "gg-macros", wrappers = ["gg-engine"], reason = "games derive through gg-engine's re-exports" },
+    { crate = "gg-renderer", wrappers = ["gg-engine", "gg-world", "gg-renderer"], reason = "apps and games build on gg-engine, which runs the renderer; gg-world reflects the renderer's components; gg-renderer's tests name it to turn its `egui` on" },
+    { crate = "gg-world", wrappers = ["gg-engine"], reason = "apps and games use the world through gg-engine's re-exports, at the same paths" },
+    { crate = "gg-macros", wrappers = ["gg-world"], reason = "games derive through gg-engine's re-exports of gg-world's" },
     { crate = "gg-msdf", wrappers = ["gg-engine"], reason = "gg-engine's font module bakes fonts' fields" },
     { crate = "gg-relay", wrappers = ["gg-engine", "relay"], reason = "games meet through a relay as gg-engine's net module has them, and the relay app runs one" },
     { crate = "gg-ui", wrappers = ["gg-engine", "gg"], reason = "games use UIs through gg-engine, and `gg ui check` checks their files" },
@@ -32,7 +33,7 @@ deny = [
     { crate = "gilrs-core", wrappers = ["gilrs"], reason = "gg-engine owns the window and input" },
     { crate = "objc2-game-controller", wrappers = ["gg-engine"], reason = "gg-engine owns the window and input" },
     { crate = "objc2-core-haptics", wrappers = ["gg-engine"], reason = "gg-engine owns the window and input, whose gamepads it shakes" },
-    { crate = "rayon-core", wrappers = ["gg-engine"], reason = "gg-engine's jobs module is the way into the pool" },
+    { crate = "rayon-core", wrappers = ["gg-world"], reason = "gg-world's jobs module is the way into the pool" },
     { crate = "rapier2d-f64", wrappers = ["gg-engine"], reason = "gg-engine's physics module is the way into rapier" },
     { crate = "rapier3d-f64", wrappers = ["gg-engine"], reason = "gg-engine's physics module is the way into rapier" },
     { crate = "harfrust", wrappers = ["gg-engine", "epaint"], reason = "gg-engine's font module shapes games' text, and egui's its own" },

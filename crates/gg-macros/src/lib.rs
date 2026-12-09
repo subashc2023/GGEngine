@@ -1,4 +1,5 @@
-//! The derives that `gg-engine` re-exports beside its traits of the same names.
+//! The derives that `gg-world` re-exports beside its traits of the same names, and `gg-engine`
+//! with them.
 //!
 //! `Reflect` describes a type to the engine's reflection. `Component` also makes the type a
 //! component that code changes. Either describes a struct of another crate through a mirror of it
@@ -6,7 +7,7 @@
 //!
 //! A derive must be a crate of its own. Games use these through `gg-engine`, such as
 //! `#[derive(Clone, gg_engine::Component)]`. So the code the derives write names everything through
-//! `::gg_engine`.
+//! `::gg_engine`, which `gg-world` names itself too.
 
 use proc_macro2::{Literal, Span, TokenStream, TokenTree};
 use quote::{ToTokens, format_ident, quote, quote_spanned};

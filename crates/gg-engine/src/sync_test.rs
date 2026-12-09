@@ -125,7 +125,7 @@ mod tests {
     use crate::dirs::tests::Scratch;
     use crate::layer::{Context, Layer, Stack};
     use crate::reflect::Reflect;
-    use crate::reflect::tests::Handle;
+    use crate::reflect::fixtures::Handle;
     use crate::testing::logged;
     use crate::{Component, Entity, Place, Sound, Transform, WorldAudio, WorldInput, audio};
 

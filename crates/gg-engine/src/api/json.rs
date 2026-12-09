@@ -942,7 +942,7 @@ mod tests {
 
     use super::*;
     use crate::Transform;
-    use crate::reflect::tests::{Everything, everything};
+    use crate::reflect::fixtures::{Everything, everything};
 
     #[test]
     fn values_write_as_json_with_their_fields_in_order() {

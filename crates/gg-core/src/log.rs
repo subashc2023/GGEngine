@@ -30,7 +30,7 @@ use tracing_subscriber::util::SubscriberInitExt;
 use crate::codes;
 
 /// The engine's crates, logged at debug in debug builds unless `RUST_LOG` says otherwise.
-const ENGINE_CRATES: [&str; 4] = ["gg_core", "gg_gpu", "gg_renderer", "gg_engine"];
+const ENGINE_CRATES: [&str; 5] = ["gg_core", "gg_gpu", "gg_renderer", "gg_world", "gg_engine"];
 
 /// The target panics log under.
 ///

@@ -646,7 +646,7 @@ mod tests {
     use super::*;
     use crate::cells::CellState;
     use crate::ecs::{Log, Operation, Saved};
-    use crate::reflect::tests::everything;
+    use crate::reflect::fixtures::everything;
     use crate::{Owner, Transform};
 
     /// A resource that saves itself.
@@ -798,7 +798,7 @@ mod tests {
     /// server's does.
     #[test]
     fn an_entity_put_back_has_the_rows_naming_it_written() {
-        use crate::reflect::tests::Everything;
+        use crate::reflect::fixtures::Everything;
 
         let mut world = World::seeded(1);
         let target = world.spawn(at(0.0));

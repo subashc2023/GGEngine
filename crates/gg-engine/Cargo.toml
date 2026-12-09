@@ -15,18 +15,17 @@ gilrs.workspace = true
 gg-api = { workspace = true, optional = true }
 gg-core.workspace = true
 gg-diag.workspace = true
-gg-macros.workspace = true
 gg-msdf.workspace = true
 gg-relay.workspace = true
 gg-renderer.workspace = true
 gg-ui.workspace = true
+gg-world.workspace = true
 harfrust.workspace = true
 kira.workspace = true
 mlua.workspace = true
 png.workspace = true
 rapier2d.workspace = true
 rapier3d.workspace = true
-rayon-core.workspace = true
 rfd = { workspace = true, optional = true }
 ron.workspace = true
 scoped-tls.workspace = true
@@ -66,8 +65,10 @@ gg-api.workspace = true
 # holds, and so that the build script can tell the patch in `vendor/` from crates.io's crate.
 luau0-src.workspace = true
 
-# Hot reload's tests wait for the warnings its thread logs.
+# Hot reload's tests wait for the warnings its thread logs. The tests share the world's helpers,
+# which `testing` exposes.
 [dev-dependencies]
+gg-world = { workspace = true, features = ["testing"] }
 tracing-subscriber.workspace = true
 
 [features]
@@ -80,7 +81,8 @@ tracy = ["gg-core/tracy"]
 # panel's UI. A build without it has no egui, and no `Layer::dev_ui`.
 #
 # zstd's defaults and zerocopy only match what the cooker builds them with (the root Cargo.toml says
-# why).
+# why), and gg-world's `testing` what the engine's tests build it with. Without it a build of one
+# game, such as `gg run`'s, would build gg-world, and so gg-engine, apart from the workspace's tests.
 dev = [
     "dep:egui",
     "dep:egui-winit",
@@ -89,6 +91,8 @@ dev = [
     "dep:subsecond",
     "dep:zerocopy",
     "gg-renderer/egui",
+    "gg-world/dev",
+    "gg-world/testing",
     "zstd/default",
 ]
 

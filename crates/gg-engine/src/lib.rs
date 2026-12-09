@@ -8,6 +8,8 @@
 //!   to `gg-renderer` on its own thread, a frame behind. The job system splits a query's rows
 //!   across threads.
 //! - Reflection describes component types so tools reach them by name. The Inspector edits them.
+//! - The world, its ECS, reflection and jobs are `gg-world`'s. This crate re-exports them at the
+//!   same paths ([`World`], [`ecs`], [`reflect`]), so games depend on gg-engine alone.
 //! - Scripts are components that act at ticks.
 //! - Physics, 2D and 3D, runs through rapier, and its state is a world resource.
 //!   [`World::cast_ray`](crate::WorldPhysics::cast_ray) and
@@ -310,21 +312,19 @@ mod windows_private;
 #[cfg(target_os = "windows")]
 #[allow(unsafe_code)]
 mod windows_wait;
-mod world;
 #[cfg(test)]
 mod world_tests;
 
-// The world's modules keep their paths at the root.
+// gg-world's modules keep their paths at the root.
 #[cfg(test)]
-use world::{allocations, test_support};
-use world::{
+use gg_world::{allocations, test_support};
+use gg_world::{
     asks, billboard, cell_state, environment, files, interpolation, light, models, name, owner,
-    placed, registry, rng, scene_change, sealed, sheet, skeleton, sky, tick, time_scale, tint,
-    transform,
+    placed, registry, rng, scene_change, sheet, skeleton, sky, tick, time_scale, tint, transform,
 };
-pub(crate) use world::{cut, cut_had};
+use gg_world::{cut, cut_had};
 #[doc(inline)]
-pub use world::{ecs, jobs, reflect};
+pub use gg_world::{ecs, jobs, reflect};
 
 use std::ffi::OsString;
 use std::panic::{self, AssertUnwindSafe};
@@ -477,7 +477,7 @@ pub use schedule::{Schedule, ScheduleArrived, ScheduleClip, ScheduleEntry, Spot}
 pub use script::{Script, run_scripts};
 pub use shape::Shape;
 pub use sky::Sky;
-pub use sleep::{Asleep, WorldSleep, wake_due};
+pub use sleep::{Asleep, DeferredSleep, WorldSleep, wake_due};
 use snapshot::Snapshot;
 pub use terrain::{Biome, Deposit, Site, Slope, TerrainGen};
 #[cfg(feature = "dev")]
@@ -501,6 +501,20 @@ pub use tint::{Emissive, Tint};
 /// "no spawn point")`. Info and above reach the log without `RUST_LOG`.
 pub use tracing;
 pub use transform::Transform;
+
+// Counting a unit test's allocations takes the test binary's own global allocator.
+#[cfg(test)]
+#[global_allocator]
+static ALLOCATOR: allocations::Counting = allocations::Counting;
+
+/// Keeps the extension traits of `World` and `Deferred` (`WorldPhysics`, `DeferredSleep` and the
+/// like) to those types alone.
+mod sealed {
+    pub trait Sealed {}
+
+    impl Sealed for crate::World {}
+    impl Sealed for crate::Deferred {}
+}
 
 /// What most games name, for `use gg_engine::prelude::*;`.
 pub mod prelude {
@@ -528,6 +542,8 @@ pub mod prelude {
         WorldColony as _, WorldInput as _, WorldNavigation as _, WorldPhysics as _,
         WorldRumble as _, WorldSleep as _,
     };
+    // What the engine adds to `Deferred`: `deferred.sleep(..)` and `deferred.wake(..)`.
+    pub use crate::DeferredSleep as _;
 }
 
 const BUILD: &str = if cfg!(debug_assertions) {
