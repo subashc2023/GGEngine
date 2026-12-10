@@ -152,6 +152,10 @@ pub(crate) fn gates(asked: Gates) -> Result<bool, Failure> {
         return Err(failed(message.to_owned()));
     }
     let (root, logs) = (Path::new(root), Path::new(target).join("gg").join("gates"));
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the logs' folder is made next, and says what fails"
+    )]
     let _ = fs::remove_dir_all(&logs);
     fs::create_dir_all(&logs).map_err(|error| failed(format!("can't make {logs:?}: {error}")))?;
     let _aside = if cfg!(windows) {
@@ -246,6 +250,10 @@ struct Aside {
 impl Drop for Aside {
     fn drop(&mut self) {
         if !self.exe.exists() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "drops an executable not moved back, and so missing: listed for review"
+            )]
             let _ = fs::rename(&self.aside, &self.exe);
         }
     }

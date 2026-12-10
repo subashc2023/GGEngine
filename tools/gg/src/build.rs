@@ -74,6 +74,10 @@ pub(crate) fn build_with(
         .map_err(|error| failed(format!("can't run cargo: {error}")))?;
     let messages = BufReader::new(child.stdout.take().expect("piped"));
     let said = read_messages(messages.lines().map_while(Result::ok), |rendered| {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a closed stderr leaves nowhere to report to"
+        )]
         let _ = io::stderr().lock().write_all(rendered.as_bytes());
     });
     let status = child

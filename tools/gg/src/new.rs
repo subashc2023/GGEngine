@@ -986,7 +986,7 @@ pub(crate) fn toml_string(text: &str) -> String {
             '"' => quoted.push_str("\\\""),
             '\\' => quoted.push_str("\\\\"),
             c if c.is_control() => {
-                let _ = write!(quoted, "\\u{:04X}", u32::from(c));
+                write!(quoted, "\\u{:04X}", u32::from(c)).expect("a string takes any text");
             }
             c => quoted.push(c),
         }

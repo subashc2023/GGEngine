@@ -437,7 +437,15 @@ impl Drop for Session {
             }
             thread::sleep(Duration::from_millis(20));
         }
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the child is being stopped, and it may have ended already"
+        )]
         let _ = self.child.kill();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the child is being stopped, and it may have ended already"
+        )]
         let _ = self.child.wait();
     }
 }

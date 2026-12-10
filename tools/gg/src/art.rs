@@ -840,6 +840,10 @@ fn cooked(mut command: std::process::Command) -> Result<Value, Failure> {
             match serde_json::from_str::<Value>(&line) {
                 Ok(value) if value.get("error").is_some() => error = Some(value["error"].clone()),
                 _ => {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "a closed stderr leaves nowhere to report to"
+                    )]
                     let _ = writeln!(std::io::stderr().lock(), "{line}");
                 }
             }
@@ -1076,6 +1080,10 @@ fn build_one(
                 })?;
             }
             // The apps refuse or ask before replacing a file.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the app that refuses to replace the file reports it"
+            )]
             let _ = std::fs::remove_file(path);
         }
         craft::run(&mut session, &steps).map_err(|failure| {

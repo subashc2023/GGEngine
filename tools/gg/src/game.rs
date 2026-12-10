@@ -152,6 +152,10 @@ fn connect_to(
     match Client::connect_granted(session, client, grant.map(<[String]>::to_vec), CONNECT) {
         Ok(client) => Ok(Some(client)),
         Err(failure) if failure.code == gg_api::codes::API_CONNECT.as_str() => {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a stale session file left behind is dropped next time"
+            )]
             let _ = fs::remove_file(path);
             Ok(None)
         }
@@ -413,6 +417,10 @@ impl Unanswered {
                 .and_then(|pid| pid.parse().ok())
                 .is_some_and(|pid| !live.contains(&pid));
             if ended && entry.path() != kept {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "a record of an ended process, dropped next time"
+                )]
                 let _ = fs::remove_file(entry.path());
             }
         }
@@ -461,6 +469,10 @@ pub(crate) fn retry(pick: &Pick) -> Result<Box<RawValue>, Failure> {
     };
     let answered = client.call_again(&kept.method, kept.params, &kept.key);
     if !answered.as_ref().is_err_and(unanswered) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a record left behind is retried under the same key"
+        )]
         let _ = fs::remove_file(&path);
     }
     answered.map_err(|failure| waits(pick, &kept.method, failure))

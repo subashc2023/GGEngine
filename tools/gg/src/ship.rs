@@ -383,7 +383,15 @@ pub(crate) fn ship(ship: &Ship) -> Result<(), Failure> {
         Ok((laid, symbols))
     });
     if shipped.is_err() {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the build's own error is returned, and a partial folder is replaced"
+        )]
         let _ = fs::remove_dir_all(&out);
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the build's own error is returned, and a partial folder is replaced"
+        )]
         let _ = fs::remove_dir_all(&symbols_out);
     }
     let (laid, symbols) = shipped?;

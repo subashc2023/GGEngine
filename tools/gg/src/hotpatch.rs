@@ -215,6 +215,10 @@ pub(crate) fn hotpatch(build: &Build, aslr_reference: u64) -> Result<Value, Fail
     let gg = std::env::current_exe()
         .and_then(fs::canonicalize)
         .map_err(|error| format!("can't find gg's own executable, rustc's linker: {error}"))?;
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a stale file is rewritten by the linker"
+    )]
     let _ = fs::remove_file(build.link_args);
 
     // Runs rustc like dx does: with only cargo's environment, the recorded arguments, and gg as
@@ -287,11 +291,23 @@ pub(crate) fn hotpatch(build: &Build, aslr_reference: u64) -> Result<Value, Fail
     if let Some(at) = linked.iter().position(|arg| arg == "-o")
         && let Some(out) = linked.get(at + 1)
     {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a file left behind is overwritten by the next patch"
+        )]
         let _ = fs::remove_file(out);
     }
     for object in &objects {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a file left behind is overwritten by the next patch"
+        )]
         let _ = fs::remove_file(object);
         for bitcode in ["bc", "no-opt.bc"] {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a file left behind is overwritten by the next patch"
+            )]
             let _ = fs::remove_file(object.with_extension(bitcode));
         }
     }
@@ -676,6 +692,10 @@ pub(crate) fn link() -> Option<ExitCode> {
         Ok(()) => Some(ExitCode::SUCCESS),
         Err(error) => {
             // rustc shows its linker's stderr in the error it gives.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a closed stderr leaves nowhere to report to"
+            )]
             let _ = writeln!(io::stderr(), "gg, as the linker of a patch: {error}");
             Some(ExitCode::FAILURE)
         }

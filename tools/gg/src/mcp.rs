@@ -134,6 +134,10 @@ pub(crate) fn serve(mut pick: Pick) -> Result<(), Failure> {
                         let answer = called(&pick, id, &params);
                         // A broken stdout ends the loop as it next writes or reads.
                         if lock().remove(&key) {
+                            #[expect(
+                                clippy::let_underscore_must_use,
+                                reason = "a broken stdout ends the loop as it next writes or reads"
+                            )]
                             let _ = written(&answer);
                         }
                     });

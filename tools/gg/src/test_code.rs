@@ -40,7 +40,15 @@ impl Running {
     /// Ends cargo. A rustc that cargo started may finish its crate on its own, because cargo
     /// doesn't stop its children.
     fn stop(mut self) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the child is being stopped, and it may have ended already"
+        )]
         let _ = self.child.kill();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the child is being stopped, and it may have ended already"
+        )]
         let _ = self.child.wait();
     }
 }

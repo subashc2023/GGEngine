@@ -271,6 +271,10 @@ fn fetch(pin: &Pinned, to: &Path) -> Result<(), Failure> {
         .map_err(|error| failed(format!("can't read {}: {error}", part.display())))?;
     let got = sha256(&data);
     if got != pin.sha256 {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a file left behind is harmless"
+        )]
         let _ = fs::remove_file(&part);
         return Err(failed(format!(
             "{}'s SHA-256 is {got}, not {}, as pinned",
@@ -349,6 +353,10 @@ fn slang(tools: &Path) -> Result<PathBuf, Failure> {
             .arg(&dir),
         "tar, unpacking Slang,",
     );
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a file left behind is harmless"
+    )]
     let _ = fs::remove_file(&archive);
     unpacked?;
     if !slangc_is(&exe, &pin.release) {
@@ -417,7 +425,15 @@ fn vulkan_sdk(tools: &Path) -> Result<Vec<(&'static str, PathBuf)>, Failure> {
             "the Vulkan SDK's installer",
         )
     });
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a file left behind is harmless"
+    )]
     let _ = fs::remove_file(&zip);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a file left behind is harmless"
+    )]
     let _ = fs::remove_dir_all(&unzipped);
     installed?;
     crate::print(&line("installed").to_string());
@@ -484,7 +500,15 @@ fn install_craft(tools: &Path, app: &App) -> Result<&'static str, Failure> {
             fs::rename(&top, &dir)
                 .map_err(|error| failed(format!("can't move {}: {error}", dir.display())))
         });
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a file left behind is harmless"
+    )]
     let _ = fs::remove_file(&zip);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a file left behind is harmless"
+    )]
     let _ = fs::remove_dir_all(&unzipped);
     installed?;
     if !craft_is(&exe, app) {

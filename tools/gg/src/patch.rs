@@ -679,6 +679,10 @@ impl Patches {
         for lib in &self.libs {
             let beside = ["lib", "exp", "pdb"].map(|extension| lib.with_extension(extension));
             for path in iter::once(lib.clone()).chain(beside) {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "a library left behind is harmless, and removed with the next patch"
+                )]
                 let _ = run::retrying(|| run::remove(&path));
             }
         }

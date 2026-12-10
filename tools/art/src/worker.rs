@@ -138,6 +138,10 @@ pub fn start(tag: Option<&str>) -> Result<Record, Failure> {
     let began = Instant::now();
     let port = loop {
         if let Ok(text) = fs::read_to_string(&port_file) {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a stale port file is harmless, and the next start rewrites it"
+            )]
             let _ = fs::remove_file(&port_file);
             match text.trim().parse::<u16>() {
                 Ok(port) => break port,
@@ -148,6 +152,10 @@ pub fn start(tag: Option<&str>) -> Result<Record, Failure> {
             return Err(failed(format!("Blender ended before listening, {status}")));
         }
         if began.elapsed() > START {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the worker is being given up on, and it may have ended already"
+            )]
             let _ = child.kill();
             return Err(failed("Blender didn't listen within 2 minutes".to_owned()));
         }
@@ -191,12 +199,20 @@ pub fn list() -> Result<Vec<(Record, State)>, Failure> {
         let Some(record) =
             (fs::read(&path).ok()).and_then(|bytes| serde_json::from_slice(&bytes).ok())
         else {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "an unreadable record is dropped, and a file left behind is dropped next time"
+            )]
             let _ = fs::remove_file(&path);
             continue;
         };
         match state(&record) {
             Some(state) => found.push((record, state)),
             None => {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "an unreadable record is dropped, and a file left behind is dropped next time"
+                )]
                 let _ = fs::remove_file(&path);
             }
         }
@@ -342,6 +358,10 @@ pub fn call(
         );
         Failure::new(codes::ART_CRASHED, message)
     };
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "drops a read timeout that isn't set, so a call may wait for ever: listed for review"
+    )]
     let _ = stream.set_read_timeout(timeout);
     let mut bytes = serde_json::to_vec(&request).expect("JSON");
     bytes.push(0);
@@ -388,6 +408,10 @@ pub fn call(
 ///
 /// - `art.unkillable`: it didn't quit and its start time is unknown, so it isn't killed.
 pub fn stop(record: &Record) -> Result<(), Failure> {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the worker may have gone, and then stop kills it"
+    )]
     let _ = call(record, json!({"op": "quit"}), Some(Duration::from_secs(2)));
     let began = Instant::now();
     while alive(record) && began.elapsed() < QUIT {
@@ -404,6 +428,10 @@ pub fn stop(record: &Record) -> Result<(), Failure> {
         }
         kill(record.pid);
     }
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a record left behind is dropped by the next listing, as its worker has ended"
+    )]
     let _ = fs::remove_file(records()?.join(format!("{}.json", record.port)));
     Ok(())
 }
@@ -430,10 +458,18 @@ fn write_record(dir: &Path, record: &Record) -> Result<(), Failure> {
         .map_err(|error| io_failure(&temp, &error));
     drop(file);
     if let Err(failure) = written {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the write's own error is returned, and a temp file left behind is harmless"
+        )]
         let _ = fs::remove_file(&temp);
         return Err(failure);
     }
     if let Err(error) = fs::rename(&temp, &path) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the rename's own error is returned, and a temp file left behind is harmless"
+        )]
         let _ = fs::remove_file(&temp);
         return Err(io_failure(&path, &error));
     }
@@ -492,6 +528,10 @@ fn start_in_stat(stat: &str) -> Option<String> {
 
 fn kill(pid: u32) {
     let pid = pid.to_string();
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "drops a worker that isn't killed, though its record is removed: listed for review"
+    )]
     let _ = if cfg!(windows) {
         Command::new("taskkill")
             .args(["/F", "/T", "/PID", &pid])

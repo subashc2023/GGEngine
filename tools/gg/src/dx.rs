@@ -121,6 +121,10 @@ impl Dx {
         let (_held, queued) = self.hold()?;
         let started = SystemTime::now();
         // dx makes the cache too, but says less if it can't.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "dx makes the cache too, and says what failed"
+        )]
         let _ = fs::create_dir_all(&self.cache);
         let args = ["build", "--fat-binary"];
         let mut child = self.command(&args).spawn().map_err(cant)?;
@@ -180,6 +184,10 @@ impl Dx {
     /// keys). dx reads the files only within the build. A patch takes the build's record on stdin.
     fn forget(&self) {
         for dir in fs::read_dir(&self.cache).into_iter().flatten().flatten() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "drops a record of rustc's arguments, which may hold secrets, left on disk: listed for review"
+            )]
             let _ = fs::remove_file(dir.path().join("rustc_wrapper_args.txt"));
         }
     }
@@ -203,6 +211,10 @@ impl Dx {
             Failure::new(codes::GG_BUILD, message)
         };
         if let Some(dir) = self.lock.parent() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "opening the lock file next reports a folder that can't be made"
+            )]
             let _ = fs::create_dir_all(dir);
         }
         let file = fs::OpenOptions::new()
@@ -256,6 +268,10 @@ impl Dx {
         }
         let (hash, _) = linked?;
         let records = self.lock.with_file_name("dx-archives");
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "writing the record next fails the same way, and then nothing is kept"
+        )]
         let _ = fs::create_dir_all(&records);
         fs::write(records.join(&self.package), &hash).ok()?;
         let kept: HashSet<String> = (fs::read_dir(&records).ok()?.flatten())
@@ -301,6 +317,10 @@ impl Dx {
             // Written while dx's output is read, so neither waits on a full pipe. dx reads stdin
             // to its end, so dropping stdin closes it.
             scope.spawn(move || {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "a dx that stopped reading has ended, and its status says why"
+                )]
                 let _ = stdin.write_all(fat.client.as_bytes());
             });
             // A patch builds one crate: no stages to print.

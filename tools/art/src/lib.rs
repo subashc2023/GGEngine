@@ -118,6 +118,10 @@ pub fn test_runs<T>(test: &str, skip: &str, find: impl FnOnce() -> Result<T, Fai
     let message = failure.message;
     assert!(!set("CI"), "{message}; {skip} skips it");
     // Past libtest's capture, which keeps a passing test's prints.
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a closed stderr leaves nowhere to report to"
+    )]
     let _ = writeln!(std::io::stderr(), "{test} skipped: {message}");
     false
 }

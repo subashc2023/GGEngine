@@ -60,6 +60,7 @@ fn main() -> ExitCode {
     }
     let [project, package] = <[_; 2]>::try_from(args).unwrap_or_else(|_| {
         let error = json!({"error": {"code": cook::codes::COOK_ARGS.as_str(), "message": "gg-cook takes a project's directory and a package's path; `gg-cook --help` says more"}});
+        #[expect(clippy::let_underscore_must_use, reason = "a closed stderr leaves nowhere to report to")]
         let _ = writeln!(std::io::stderr().lock(), "{error}");
         std::process::exit(2);
     });
@@ -73,6 +74,10 @@ fn main() -> ExitCode {
         Err(error) => {
             let error =
                 json!({"error": {"code": error.code().as_str(), "message": format!("{error:#}")}});
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a closed stderr leaves nowhere to report to"
+            )]
             let _ = writeln!(std::io::stderr().lock(), "{error}");
             return ExitCode::FAILURE;
         }
@@ -113,11 +118,19 @@ fn main() -> ExitCode {
 fn bake(args: &[std::ffi::OsString]) -> ExitCode {
     let bad = |message: String| {
         let error = json!({"error": {"code": cook::codes::COOK_ARGS.as_str(), "message": message}});
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a closed stderr leaves nowhere to report to"
+        )]
         let _ = writeln!(std::io::stderr().lock(), "{error}");
         ExitCode::from(2)
     };
     let failed = |code: &str, message: String| {
         let error = json!({"error": {"code": code, "message": message}});
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a closed stderr leaves nowhere to report to"
+        )]
         let _ = writeln!(std::io::stderr().lock(), "{error}");
         ExitCode::FAILURE
     };
@@ -286,5 +299,9 @@ fn bake(args: &[std::ffi::OsString]) -> ExitCode {
 
 /// Prints `line` on stdout, ignoring a stdout that's gone, as when piped into `head`.
 fn print(line: &str) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a closed stdout, as when piped into head, leaves nowhere to print"
+    )]
     let _ = writeln!(std::io::stdout().lock(), "{line}");
 }

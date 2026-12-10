@@ -98,6 +98,10 @@ fn fetch_with(
                 .map_err(|error| failed(format!("can't read {}: {error}", part.display())))?;
             let got = sha256(&data);
             if got != file.sha256 {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the mismatch is returned, and a file left behind is hashed again"
+                )]
                 let _ = fs::remove_file(&part);
                 return Err(failed(format!(
                     "{} came with the SHA-256 {got}, not the list's {}: the list's `from` \
@@ -172,10 +176,18 @@ impl Checked {
             return;
         };
         if let Some(parent) = path.parent() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the write after it fails the same way, and a lost record costs only a hash"
+            )]
             let _ = fs::create_dir_all(parent);
         }
         let part = path.with_added_extension("part");
         if fs::write(&part, text).is_ok() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a lost record costs only a hash"
+            )]
             let _ = fs::rename(&part, path);
         }
     }

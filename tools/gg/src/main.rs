@@ -1566,17 +1566,29 @@ fn main() -> ExitCode {
 
 /// Prints `line`, and ignores a closed stdout, such as under `| head`.
 fn print(line: &str) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a closed stdout, as when piped into head, leaves nowhere to print"
+    )]
     let _ = writeln!(std::io::stdout().lock(), "{line}");
 }
 
 fn report(failure: &Failure) {
     let error = json!({"error": failure});
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a closed stderr leaves nowhere to report to"
+    )]
     let _ = writeln!(std::io::stderr().lock(), "{error}");
 }
 
 fn warn(code: Code, message: &str, path: &Path) {
     let code = code.as_str();
     let warning = json!({"warning": {"code": code, "message": message, "path": path}});
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a closed stderr leaves nowhere to report to"
+    )]
     let _ = writeln!(std::io::stderr().lock(), "{warning}");
 }
 

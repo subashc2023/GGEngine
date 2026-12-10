@@ -387,6 +387,10 @@ impl Bench {
             let uis = uis.filter(|path| *path != OWN_LIBRARY).map(str::to_owned);
             for ui in uis.collect::<Vec<_>>() {
                 if let Ok(text) = self.files.read(&ui) {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "a file's faults are reported when that file is checked"
+                    )]
                     let _ = library.load(&ui, &text, &mut self.files);
                 }
             }

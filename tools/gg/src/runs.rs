@@ -323,6 +323,10 @@ impl Told {
         let at = quit_path(&self.path);
         let asked = fs::read_to_string(&at).is_ok_and(|gg| gg.trim() == self.gg.to_string());
         if asked {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a request left behind is taken by the next wait"
+            )]
             let _ = fs::remove_file(&at);
         }
         asked
@@ -344,6 +348,10 @@ impl Told {
             let at = rebuild_path(&self.path, fresh);
             let asked = fs::read_to_string(&at).is_ok_and(|gg| gg.trim() == self.gg.to_string());
             if asked {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "a request left behind is taken by the next wait"
+                )]
                 let _ = fs::remove_file(&at);
             }
             asked
@@ -372,13 +380,41 @@ impl Drop for Told {
     fn drop(&mut self) {
         self.wake(|wake| wake.ending = true);
         if let Some(thread) = self.thread.take() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a panicked thread has nothing more to tell"
+            )]
             let _ = thread.join();
         }
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a file left behind is harmless"
+        )]
         let _ = fs::remove_file(&self.path);
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a file left behind is harmless"
+        )]
         let _ = fs::remove_file(quit_path(&self.path));
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a file left behind is harmless"
+        )]
         let _ = fs::remove_file(rebuild_path(&self.path, false));
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a file left behind is harmless"
+        )]
         let _ = fs::remove_file(rebuild_path(&self.path, true));
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a file left behind is harmless"
+        )]
         let _ = fs::remove_file(hold_path(&self.path));
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a file left behind is harmless"
+        )]
         let _ = fs::remove_file(answered_path(&self.path));
     }
 }
@@ -419,6 +455,10 @@ fn write(path: &Path, told: &Value) {
     writing.push(".writing");
     let writing = PathBuf::from(writing);
     if fs::write(&writing, told.to_string()).is_ok() && fs::rename(&writing, path).is_err() {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a partial file left behind is replaced by the next write"
+        )]
         let _ = fs::remove_file(&writing);
     }
 }
@@ -532,6 +572,10 @@ pub(crate) fn quit(pick: &Pick, down: Failure) -> Result<Value, Failure> {
         }
         thread::sleep(WRITE);
     }
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the timeout is returned, and a request left behind is dropped later"
+    )]
     let _ = fs::remove_file(&request);
     let message = format!(
         "the `gg run` in process {gg} didn't end within {} s of being asked, as when a change \
@@ -748,6 +792,10 @@ pub(crate) fn rebuild(
             return wait(pick, timeout.saturating_sub(start.elapsed()));
         }
         if start.elapsed() >= timeout {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the timeout is returned, and a request left behind is dropped later"
+            )]
             let _ = fs::remove_file(&request);
             let phase = told["state"].as_str().unwrap_or_default();
             let message = format!(
@@ -821,6 +869,10 @@ pub(crate) fn hold(pick: &Pick, release: bool, timeout: Duration) -> Result<Valu
         }
         if start.elapsed() >= timeout {
             if !release {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the timeout is returned, and a request left behind is dropped later"
+                )]
                 let _ = fs::remove_file(&request);
             }
             let message = format!(

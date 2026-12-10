@@ -272,6 +272,10 @@ pub(crate) fn run(run: &Run) -> Result<bool, Failure> {
     let restarts = run.restarts();
     if restarts {
         // A snapshot that can't be written says why.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a snapshot that can't be written says why"
+        )]
         let _ = fs::create_dir_all(&snapshots);
     }
     remove_leftovers(&exe, pid);
@@ -435,6 +439,10 @@ fn first_build(run: &Run, told: &Told, closed: Option<&AtomicBool>) -> Result<Fi
 /// - `gg.run` if the file can't be opened or locked
 fn lock(package: &str, dir: Option<&Path>) -> Result<(fs::File, PathBuf), Failure> {
     let target = build::target_dir(dir)?;
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "locking the file next fails the same way, and says why"
+    )]
     let _ = fs::create_dir_all(&target);
     let lock = lock_at(&target.join(format!("gg-run-{package}.lock")), package)?;
     Ok((lock, target))
@@ -717,6 +725,10 @@ impl Supervisor<'_> {
             if self.asked_to_quit(&games) {
                 event(&json!({"event": "quit", "why": QUIT_ASKED}));
                 for peer in &self.peers {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "a file left behind is harmless"
+                    )]
                     let _ = fs::remove_file(&peer.snapshot);
                 }
                 return Ok(true);
@@ -804,6 +816,10 @@ impl Supervisor<'_> {
                         // So a later restart can't take the old world back.
                         for them in &mut self.peers {
                             them.latest = None;
+                            #[expect(
+                                clippy::let_underscore_must_use,
+                                reason = "a file left behind is harmless"
+                            )]
                             let _ = fs::remove_file(&them.snapshot);
                         }
                     }
@@ -828,6 +844,10 @@ impl Supervisor<'_> {
                 Next::End(clean) => {
                     if clean {
                         for peer in &self.peers {
+                            #[expect(
+                                clippy::let_underscore_must_use,
+                                reason = "a file left behind is harmless"
+                            )]
                             let _ = fs::remove_file(&peer.snapshot);
                         }
                     }
@@ -1087,7 +1107,15 @@ impl Supervisor<'_> {
         }
         let stacks = self.exe.with_file_name(format!("hung-{}.txt", game.pid));
         let stacks = sample_stacks(game.pid, &stacks).then_some(stacks);
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the child is being stopped, and it may have ended already"
+        )]
         let _ = game.child.kill();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the child is being stopped, and it may have ended already"
+        )]
         let _ = game.child.wait();
         let (log, errors) = self.remains(peer, game);
         let hung = json!({
@@ -1164,6 +1192,10 @@ impl Supervisor<'_> {
     fn forget(&self, pid: u32) {
         for (path, session) in Session::list(&Session::dir(&self.dir)) {
             if session.pid == pid {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "a session file left behind is dropped next time"
+                )]
                 let _ = fs::remove_file(path);
             }
         }
@@ -1221,6 +1253,10 @@ impl Supervisor<'_> {
             Some(session) => match self.ask_to_end(peer, game, &session, snapshot) {
                 Ok(ended) => asked = ended,
                 Err(waiting) => {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "the child is being stopped, and it may have ended already"
+                    )]
                     let _ = game.child.kill();
                     // Its connection closes as it ends, which ends the snapshot in flight too.
                     if let Some(Ok(taken)) = game.landed() {
@@ -1234,6 +1270,10 @@ impl Supervisor<'_> {
                 }
             },
             None => {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the child is being stopped, and it may have ended already"
+                )]
                 let _ = game.child.kill();
             }
         }
@@ -1342,7 +1382,15 @@ impl Drop for Game {
     /// For example, the joiner can't start after the host has. A reaped process is left alone,
     /// because std signals none.
     fn drop(&mut self) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the child is being stopped, and it may have ended already"
+        )]
         let _ = self.child.kill();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the child is being stopped, and it may have ended already"
+        )]
         let _ = self.child.wait();
     }
 }
@@ -1531,6 +1579,10 @@ fn remove_leftovers(exe: &Path, pid: u32) {
         if let Some(theirs) = theirs.filter(|&theirs| theirs != pid)
             && (0..2).any(|peer| running_copy(exe, theirs, peer) == entry.path())
         {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a file left behind is harmless"
+            )]
             let _ = fs::remove_file(entry.path());
         }
     }
@@ -1553,6 +1605,10 @@ fn remove_snapshots_left(dir: &Path, package: &str, pid: u32) {
         if let Some(theirs) = theirs.filter(|&theirs| theirs != pid)
             && (0..2).any(|peer| dir.join(snapshot_name(package, theirs, peer)) == entry.path())
         {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a file left behind is harmless"
+            )]
             let _ = fs::remove_file(entry.path());
         }
     }
@@ -1620,6 +1676,10 @@ fn end(session: &Session, path: Option<&Path>) -> Option<Result<Snapshotted, Fai
     if !matches!(taken, Some(Ok(_)))
         && let Ok(mut client) = Client::connect(session, "gg", PULSE)
     {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the game may have gone, and stop kills it if it stays"
+        )]
         let _ = client.call("quit", Value::Null);
     }
     taken
@@ -1967,6 +2027,10 @@ fn sample_stacks(pid: u32, path: &Path) -> bool {
         return false;
     };
     let Ok(mut sampler) = command.stdin(Stdio::null()).stderr(Stdio::null()).spawn() else {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a file left behind is harmless"
+        )]
         let _ = fs::remove_file(path);
         return false;
     };
@@ -1976,7 +2040,15 @@ fn sample_stacks(pid: u32, path: &Path) -> bool {
             Ok(Some(status)) => break status.success(),
             Ok(None) if started.elapsed() < SAMPLING => thread::sleep(Duration::from_millis(50)),
             _ => {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the child is being stopped, and it may have ended already"
+                )]
                 let _ = sampler.kill();
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the child is being stopped, and it may have ended already"
+                )]
                 let _ = sampler.wait();
                 break false;
             }
@@ -1984,6 +2056,10 @@ fn sample_stacks(pid: u32, path: &Path) -> bool {
     };
     let written = done && fs::metadata(path).is_ok_and(|file| file.len() > 0);
     if !written {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a file left behind is harmless"
+        )]
         let _ = fs::remove_file(path);
     }
     written
