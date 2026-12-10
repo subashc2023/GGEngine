@@ -6825,7 +6825,7 @@ fn dark_shades_have_no_bands() {
 }
 
 /// How many frames draw a still blurred view before it's kept: `SETTLED` in src/kept_view.rs.
-const SETTLED: u64 = 64;
+const SETTLED: u64 = 128;
 
 /// A world for the tests of kept views: a ball over a floor of mirrors, in a sun's shadow, with a
 /// burst of particles, and everything that accumulates over frames.

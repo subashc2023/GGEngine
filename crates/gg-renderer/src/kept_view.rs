@@ -23,10 +23,12 @@ use crate::{
 
 /// How many frames in a row draw the view from the same inputs before it's kept.
 ///
-/// Antialiasing takes 4% of each frame where a pixel is still. So 7% is left of what its history
-/// held before them, and the blur averages that over its width. Ambient occlusion settles sooner.
-/// So do the exposure and an image sky's sun, read back two frames later.
-pub(crate) const SETTLED: u32 = 64;
+/// Antialiasing takes 4% of each frame where a pixel is still. A reflected pixel settles through
+/// two such stages in a row, because the rays read the view as the last frame resolved it. So after
+/// `n` frames, `0.96^n + n * 0.04 * 0.96^(n - 1)` of the old color is left: 27% at 64 frames and
+/// 3.4% at 128, where one stage left 7% at 64. The blur averages that over its width. Ambient
+/// occlusion settles sooner. So do the exposure and an image sky's sun, read back two frames later.
+pub(crate) const SETTLED: u32 = 128;
 
 /// What the view's colors are drawn from, besides the lights, the draws and the uploads.
 ///

@@ -2524,14 +2524,14 @@ those after it. Sponza at 3840×2160 goes from 11.5 ms a frame to 0.2 on an M5 M
   to what the view is drawn from draws it again at once, such as a layer that still draws.
   - The settings are compared each frame. The draws are compared only once the time stands still,
     against a copy. So a view blurred over a running world costs nothing more.
-- It's kept once 64 frames drew it alike. Until then antialiasing, ambient occlusion and reflections
+- It's kept once 128 frames drew it alike. Until then antialiasing, ambient occlusion and reflections
   settle.
 - A sharp view is always drawn, because it would show the noise of the frame it stopped at. So a
   page of graphics settings shows what each setting does.
 - What's kept is the blurred view's own image, before tonemapping. So the display's settings, HDR
   and the canvas change over it.
 - The graph holds every other image and buffer meanwhile. What accumulates over frames counts only
-  the frames that drew. So the game goes on without a hitch, as if the pause had been 64 frames.
+  the frames that drew. So the game goes on without a hitch, as if the pause had been 128 frames.
 
 - Colors are linear 16-bit floats, which games' pipelines are made for.
   - A shader's float can be infinite. So passes that read colors treat NaN as 0 and infinity as

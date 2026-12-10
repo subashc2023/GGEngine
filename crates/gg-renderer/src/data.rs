@@ -331,7 +331,7 @@ pub struct RenderData<'a> {
     /// its standard deviation is a 40th of the view's shorter side. Out of range clamps, and NaN is
     /// none. 0 costs nothing.
     ///
-    /// A blurred view is kept once nothing it's drawn from has changed for 64 frames, as behind a
+    /// A blurred view is kept once nothing it's drawn from has changed for 128 frames, as behind a
     /// menu that holds the world. Later frames show it as it was, and draw only the canvas. They
     /// draw it again from the first frame that changes something, picks, outlines, or shows a lit
     /// sprite on the canvas.
