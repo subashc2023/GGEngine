@@ -25,7 +25,7 @@ use crate::game_ui::GameUi;
 use crate::hang::{self, Region};
 #[cfg(feature = "dev")]
 use crate::net::Ticket;
-use crate::net::{Outside, Session, SessionStatus, Turn};
+use crate::net::{Merged, Outside, Session, SessionStatus, Turn};
 use crate::player_input::{PlayerInput, WorldInputInternal};
 use crate::recording::Recorder;
 use crate::reflect::Value;
@@ -1440,59 +1440,9 @@ impl Stack {
         if net.is_none() {
             cx.settle_asks(|_| true);
         }
-        let merged = match net.as_deref_mut() {
-            Some(net) => {
-                let merged = net.inputs(tick.number, cx);
-                for (ticket, input) in &merged.inputs {
-                    let done = match input {
-                        // A client's edit, on either peer.
-                        Outside::Edit(edit) => {
-                            let apply = |cx: &mut Context, edit: Edit| {
-                                if let Some(recorder) = recorder.as_mut() {
-                                    recorder.edited(&edit.to_value(), &cx.world);
-                                }
-                                cx.apply_edit(edit)
-                            };
-                            scene_files::client_edit(cx, edit.clone(), apply)
-                        }
-                        #[cfg(feature = "dev")]
-                        Outside::Scene { author, text } => {
-                            let mut edit = |cx: &mut Context, edit: Edit| {
-                                if let Some(recorder) = recorder.as_mut() {
-                                    recorder.edited(&edit.to_value(), &cx.world);
-                                }
-                                cx.apply_edit(edit)
-                            };
-                            crate::scene_files::apply_save(cx, &mut edit, author, text.clone())
-                        }
-                        // Only a development build's host watches scene files.
-                        #[cfg(not(feature = "dev"))]
-                        Outside::Scene { author, text } => Err(Error::new(
-                            codes::NET_BAD_COMMAND,
-                            format!(
-                                "a peer sent {author}'s save, {} bytes, which only development \
-                                 builds apply",
-                                text.len()
-                            ),
-                        )),
-                    };
-                    if let Some(ticket) = ticket {
-                        net.did(*ticket, tick.number, done);
-                    }
-                }
-                #[cfg(feature = "dev")]
-                for (ticket, table) in merged.patches.iter().cloned() {
-                    let patched = patched(recorder, table, tick.number);
-                    net.did(
-                        ticket,
-                        tick.number,
-                        patched.map(|()| Done::Applied(Vec::new())),
-                    );
-                }
-                Some(merged)
-            }
-            None => None,
-        };
+        let merged = net
+            .as_deref_mut()
+            .map(|net| Self::apply_session_inputs(net, recorder, cx, tick));
         if let Some(sync_test) = sync_test.as_mut() {
             sync_test.take(&cx.world);
         }
@@ -1502,10 +1452,98 @@ impl Stack {
                 recorder.cell_came(cell, digest);
             }
         }
-        // What players did goes in the world first, so every layer's tick reads it.
-        let mut player_input = mem::take(&mut cx.player.queued);
         let at = layers.len();
-        if let Some(merged) = &merged {
+        Self::queue_player_input(at, merged.as_ref(), recorder, sync_test, cx, tick);
+        Self::tick_layers(
+            layers,
+            names,
+            merged.as_ref(),
+            recorder,
+            sync_test,
+            cx,
+            tick,
+        );
+        cx.world.clear_player_input();
+        cx.stream_cells();
+        Self::play_queued(net.as_deref_mut(), final_tick, cx, tick);
+        cx.set_queued_ui();
+        Self::rerun_for_sync_test(layers, sync_test, cx, tick);
+        if final_tick {
+            cx.confirm_scene();
+        }
+        Self::end_tick(recorder, net, cx, tick)
+    }
+
+    /// Takes the session's inputs for the tick and applies the edits and patches among them, as
+    /// the recording keeps them. Tells the session what each did.
+    fn apply_session_inputs(
+        net: &mut Session,
+        recorder: &mut Option<Recorder>,
+        cx: &mut Context,
+        tick: Tick,
+    ) -> Merged {
+        let merged = net.inputs(tick.number, cx);
+        for (ticket, input) in &merged.inputs {
+            let done = match input {
+                // A client's edit, on either peer.
+                Outside::Edit(edit) => {
+                    let apply = |cx: &mut Context, edit: Edit| {
+                        if let Some(recorder) = recorder.as_mut() {
+                            recorder.edited(&edit.to_value(), &cx.world);
+                        }
+                        cx.apply_edit(edit)
+                    };
+                    scene_files::client_edit(cx, edit.clone(), apply)
+                }
+                #[cfg(feature = "dev")]
+                Outside::Scene { author, text } => {
+                    let mut edit = |cx: &mut Context, edit: Edit| {
+                        if let Some(recorder) = recorder.as_mut() {
+                            recorder.edited(&edit.to_value(), &cx.world);
+                        }
+                        cx.apply_edit(edit)
+                    };
+                    crate::scene_files::apply_save(cx, &mut edit, author, text.clone())
+                }
+                // Only a development build's host watches scene files.
+                #[cfg(not(feature = "dev"))]
+                Outside::Scene { author, text } => Err(Error::new(
+                    codes::NET_BAD_COMMAND,
+                    format!(
+                        "a peer sent {author}'s save, {} bytes, which only development builds \
+                         apply",
+                        text.len()
+                    ),
+                )),
+            };
+            if let Some(ticket) = ticket {
+                net.did(*ticket, tick.number, done);
+            }
+        }
+        #[cfg(feature = "dev")]
+        for (ticket, table) in merged.patches.iter().cloned() {
+            let patched = patched(recorder, table, tick.number);
+            net.did(
+                ticket,
+                tick.number,
+                patched.map(|()| Done::Applied(Vec::new())),
+            );
+        }
+        merged
+    }
+
+    /// Puts what players did in the world, at queue index `at` past the layers, so every layer's
+    /// tick reads it. Recordings and SyncTests keep it like a layer's commands.
+    fn queue_player_input(
+        at: usize,
+        merged: Option<&Merged>,
+        recorder: &mut Option<Recorder>,
+        sync_test: &mut Option<SyncTest>,
+        cx: &mut Context,
+        tick: Tick,
+    ) {
+        let mut player_input = mem::take(&mut cx.player.queued);
+        if let Some(merged) = merged {
             merged.fill(at, PLAYER_INPUT, &mut player_input, cx);
         }
         if let Some(recorder) = recorder.as_mut() {
@@ -1517,8 +1555,21 @@ impl Stack {
         cx.world.take_player_input(&mut player_input);
         cx.world.set_now(tick.number);
         cx.player.queued = player_input;
+    }
+
+    /// Ticks each layer, bottom up, after filling its command queue from the session's inputs and
+    /// giving the recording and SyncTest the queue.
+    fn tick_layers(
+        layers: &mut [Box<dyn Layer>],
+        names: &[&'static str],
+        merged: Option<&Merged>,
+        recorder: &mut Option<Recorder>,
+        sync_test: &mut Option<SyncTest>,
+        cx: &mut Context,
+        tick: Tick,
+    ) {
         for (index, layer) in layers.iter_mut().enumerate() {
-            if let Some(merged) = &merged
+            if let Some(merged) = merged
                 && let Some(queue) = layer.commands()
             {
                 merged.fill(index, names[index], queue, cx);
@@ -1537,8 +1588,11 @@ impl Stack {
             cx.change_asked_scene();
             cx.share_assets();
         }
-        cx.world.clear_player_input();
-        cx.stream_cells();
+    }
+
+    /// Plays the sounds and starts the rumbles the tick queued, or keeps them where the tick may
+    /// run again.
+    fn play_queued(mut net: Option<&mut Session>, final_tick: bool, cx: &mut Context, tick: Tick) {
         match net.as_deref_mut().and_then(|net| net.played(tick.number)) {
             Some(played) => {
                 cx.play_queued_again(&mut played.sounds);
@@ -1551,7 +1605,15 @@ impl Stack {
                 cx.rumble_queued();
             }
         }
-        cx.set_queued_ui();
+    }
+
+    /// Reruns the tick for a SyncTest. A failure ends the run and the SyncTest.
+    fn rerun_for_sync_test(
+        layers: &mut [Box<dyn Layer>],
+        sync_test: &mut Option<SyncTest>,
+        cx: &mut Context,
+        tick: Tick,
+    ) {
         if let Some(again) = sync_test.as_mut()
             && let Err(error) = Self::run_again(layers, again, cx, tick)
         {
@@ -1565,9 +1627,15 @@ impl Stack {
             cx.run.failed = true;
             *sync_test = None;
         }
-        if final_tick {
-            cx.confirm_scene();
-        }
+    }
+
+    /// Records the tick and the mods it turned off, and tells the session it ran. Returns the mods.
+    fn end_tick(
+        recorder: &mut Option<Recorder>,
+        net: Option<&mut Session>,
+        cx: &mut Context,
+        tick: Tick,
+    ) -> Vec<String> {
         // A rollback session's tick isn't recorded, because `--rollback` takes no `--record`.
         // Nor is a client's, because `--connect` takes none.
         let off = cx.script.mods.take_off();
