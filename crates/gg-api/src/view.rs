@@ -1117,6 +1117,11 @@ mod posix {
             let base = match made {
                 Ok(base) => base,
                 Err(error) => {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "the mapping's own error is returned; a name left behind is \
+                                  replaced by a later process given this ID"
+                    )]
                     let _ = shm::unlink(path(&name));
                     return Err(error.into());
                 }
@@ -1148,6 +1153,10 @@ mod posix {
         pub(super) fn unlink(&mut self) {
             if self.named {
                 self.named = false;
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "a name already gone needs no removing, and a drop can do no more"
+                )]
                 let _ = shm::unlink(path(&self.name));
             }
         }
@@ -1186,6 +1195,10 @@ mod posix {
             // SAFETY: the mapping was made as the memory was made or opened. Nothing refers to it
             // past `self`. It's unmapped once.
             unsafe {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "it fails only for a range never mapped, which the mapping rules out"
+                )]
                 let _ = munmap(self.base.as_ptr().cast(), self.len);
             }
         }
