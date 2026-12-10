@@ -15,6 +15,6 @@ gg_diag::codes! {
     RELAY_LIMITED = "relay.limited";
     /// A pair ended, with what the relay carried for each end.
     RELAY_ENDED = "relay.ended";
-    /// The relay can't read a datagram.
+    /// The relay can't read a datagram, or send a bind's answer.
     RELAY_DATAGRAMS = "relay.datagrams";
 }

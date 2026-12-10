@@ -1476,11 +1476,14 @@ fn forward(udp: &UdpSocket, datagrams: &Datagrams, shared: &Shared) {
             };
             // A bind has at least 78 bytes: `prove` has 47, and `bound` 62 at most.
             debug_assert!(answer.len() < size, "{answer:?}");
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "drops a bind answer that is not sent: listed for review"
-            )]
-            let _ = datagrams.send_to(&answer, from);
+            // The run binds again, as for an answer lost on the way. Debug, because anyone may send
+            // binds as fast as they like.
+            if let Err(error) = datagrams.send_to(&answer, from) {
+                debug!(
+                    code = codes::RELAY_DATAGRAMS.as_str(),
+                    "Can't send a bind's answer: {error}"
+                );
+            }
             continue;
         }
         let now = Instant::now();
