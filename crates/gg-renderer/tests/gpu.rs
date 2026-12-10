@@ -7045,10 +7045,18 @@ fn apart(a: &[u8], b: &[u8]) -> u8 {
 ///
 /// - Each frame kept shows within 3 levels of the one drawn.
 /// - Once the world goes on, sharp, the first frame and those after are within 1 level of the
-///   shorter pause's. So what accumulates over frames goes on as if the frames kept hadn't been.
+///   shorter pause's, but for a few pixels. So what accumulates over frames goes on as if the
+///   frames kept hadn't been. A kept view holds its exposure's last metered mean, where a drawn one
+///   re-meters its jittered frames, and antialiasing turns that difference of about 1e-5 into a few
+///   levels on a few edge pixels.
 /// - The frames kept let go of no memory, and those after take no more.
 fn a_still_blurred_view_is_kept_and_goes_on_as_if_drawn() {
     const PLAYED: u32 = 24;
+    // After the resume, the pixels that may be off by more than 1 level, and by how much: no more
+    // than a kept frame. On an RTX 4090 at most 2 pixels are off, by at most 3 levels. A resume
+    // that loses what accumulates moves thousands of pixels.
+    const RESUME_OFF: usize = 16;
+    const RESUME_MOST: u8 = 3;
     // Past the frames after which a graph frees images left undeclared. Odd, because the images
     // that frames write and read by turns must go on in turn.
     const KEPT: u64 = 129;
@@ -7090,8 +7098,15 @@ fn a_still_blurred_view_is_kept_and_goes_on_as_if_drawn() {
         frame.at += 1;
         assert!(!keeping.keeps(frame), "kept, though the world goes on");
         shorter.render(frame);
-        let most = apart(&keeping.pixels(), &shorter.pixels());
-        assert!(most <= 1, "{most} levels off in frame {after} after");
+        let (kept, drawn) = (keeping.pixels(), shorter.pixels());
+        let most = apart(&kept, &drawn);
+        let off = (kept.chunks(4).zip(drawn.chunks(4)))
+            .filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 1))
+            .count();
+        assert!(
+            off <= RESUME_OFF && most <= RESUME_MOST,
+            "frame {after} after: {off} pixels off by more than 1, the most {most} levels"
+        );
         assert_eq!(keeping.renderer.transient_bytes(), bytes, "memory");
     }
     for world in [keeping, drawing, shorter] {
