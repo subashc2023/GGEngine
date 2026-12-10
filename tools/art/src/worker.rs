@@ -34,6 +34,8 @@ const START: Duration = Duration::from_secs(120);
 const PING: Duration = Duration::from_millis(1500);
 /// How long a worker asked to quit has to end before it's killed.
 const QUIT: Duration = Duration::from_secs(10);
+/// How long a killed worker has to end.
+const KILLED: Duration = Duration::from_secs(5);
 
 /// A worker, as its record holds it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -330,6 +332,10 @@ pub fn run(
 /// - `art.crashed`: the worker closed the connection without a reply, as Blender does when it
 ///   crashes. The message has its log's last lines.
 /// - `art.refused`: the worker refused the request, as for a wrong token.
+///
+/// # Panics
+///
+/// - If `timeout` is zero, which callers refuse before.
 pub fn call(
     record: &Record,
     mut request: Value,
@@ -358,11 +364,8 @@ pub fn call(
         );
         Failure::new(codes::ART_CRASHED, message)
     };
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "drops a read timeout that isn't set, so a call may wait for ever: listed for review"
-    )]
-    let _ = stream.set_read_timeout(timeout);
+    // Only a zero timeout is refused. Without one set, the call would wait for good.
+    stream.set_read_timeout(timeout).expect("a timeout above 0");
     let mut bytes = serde_json::to_vec(&request).expect("JSON");
     bytes.push(0);
     stream
@@ -402,11 +405,12 @@ pub fn call(
 }
 
 /// Stops `record`'s worker: asks it to quit, and kills it if it hasn't within 10 s, as when it's
-/// running a request. Forgets its record.
+/// running a request. Forgets its record once it has ended.
 ///
 /// # Errors
 ///
-/// - `art.unkillable`: it didn't quit and its start time is unknown, so it isn't killed.
+/// - `art.unkillable`: it didn't quit, and its start time is unknown, so it isn't killed. Or it
+///   outlived a kill, and the message says what the kill answered.
 pub fn stop(record: &Record) -> Result<(), Failure> {
     #[expect(
         clippy::let_underscore_must_use,
@@ -426,7 +430,26 @@ pub fn stop(record: &Record) -> Result<(), Failure> {
             );
             return Err(Failure::new(codes::ART_UNKILLABLE, message));
         }
-        kill(record.pid);
+        let killed = kill(record.pid);
+        let began = Instant::now();
+        while alive(record) && began.elapsed() < KILLED {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if alive(record) {
+            let answer = match killed {
+                Ok(output) => {
+                    let said = String::from_utf8_lossy(&output.stderr);
+                    format!("{}: {}", output.status, said.trim())
+                }
+                Err(error) => format!("it didn't run: {error}"),
+            };
+            let message = format!(
+                "the worker on port {} didn't quit, and outlived a kill of its pid {}, which \
+                 answered {answer}",
+                record.port, record.pid
+            );
+            return Err(Failure::new(codes::ART_UNKILLABLE, message));
+        }
     }
     #[expect(
         clippy::let_underscore_must_use,
@@ -526,19 +549,16 @@ fn start_in_stat(stat: &str) -> Option<String> {
     fields.split_whitespace().nth(19).map(str::to_owned)
 }
 
-fn kill(pid: u32) {
+/// Kills process `pid`, and on Windows what it started, and returns the kill's output.
+fn kill(pid: u32) -> io::Result<std::process::Output> {
     let pid = pid.to_string();
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "drops a worker that isn't killed, though its record is removed: listed for review"
-    )]
-    let _ = if cfg!(windows) {
+    if cfg!(windows) {
         Command::new("taskkill")
             .args(["/F", "/T", "/PID", &pid])
             .output()
     } else {
         Command::new("kill").args(["-KILL", &pid]).output()
-    };
+    }
 }
 
 /// The last lines of the log at `path`, as a message's end, or nothing.

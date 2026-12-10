@@ -23,7 +23,7 @@ gg_diag::codes! {
     ART_CRASHED = "art.crashed";
     /// A worker refused its token.
     ART_REFUSED = "art.refused";
-    /// A worker didn't quit, and its process's start time is unknown, so it isn't killed.
+    /// A worker didn't quit, and isn't killed: its start time is unknown, or it outlived a kill.
     ART_UNKILLABLE = "art.unkillable";
     /// A worker's files can't be read or written.
     ART_IO = "art.io";
