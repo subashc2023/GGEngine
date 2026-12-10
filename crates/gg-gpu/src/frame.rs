@@ -1233,6 +1233,10 @@ impl Drop for Frames {
         // submits of the frame's other batches. Those batches run past the last frame submitted,
         // because the frame timeline's signal is in the frame's last batch.
         if self.failed || waited.is_err() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a hang is logged and marks the device hung, which is checked next"
+            )]
             let _ = self.device.wait_idle();
         }
         // A hung GPU may still use what the frames made, so it's leaked. So are the resources

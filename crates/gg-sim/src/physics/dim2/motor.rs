@@ -501,6 +501,10 @@ pub(crate) fn step(world: &mut World) {
     drive(world, &mut motors);
     for &(entity, name, event) in &motors.events {
         // Alive: the tick's motors despawn nothing.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "drops a motor event if its entity is not alive: listed for review"
+        )]
         let _ = world.send(entity, name, &event);
     }
     match world.resource_mut::<Motors>() {

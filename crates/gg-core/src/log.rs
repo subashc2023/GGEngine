@@ -421,7 +421,9 @@ impl Filed {
         }
         self.written = self.most;
         let mut time = String::new();
-        let _ = SystemTime.format_time(&mut Writer::new(&mut time));
+        SystemTime
+            .format_time(&mut Writer::new(&mut time))
+            .expect("a string takes any text");
         let full = format!(
             "{{\"timestamp\":\"{time}\",\"level\":\"WARN\",\"code\":\"{code}\",\"message\":\"The \
              log's file has taken its most, {} bytes: later events go only to the console and to \
@@ -562,7 +564,9 @@ fn stem(name: &str) -> String {
 fn create(name: &str, dir: &Path) -> Result<(PathBuf, File), (PathBuf, io::Error)> {
     let mut time = String::new();
     // `2026-10-21T00:16:49.123456Z` becomes `20261021T001649`.
-    let _ = SystemTime.format_time(&mut Writer::new(&mut time));
+    SystemTime
+        .format_time(&mut Writer::new(&mut time))
+        .expect("a string takes any text");
     let time: String = time
         .chars()
         .take(19)
@@ -575,6 +579,10 @@ fn create(name: &str, dir: &Path) -> Result<(PathBuf, File), (PathBuf, io::Error
             // Where the lock can't be taken, as on some network disks, only the minute since its
             // last write spares the file.
             #[cfg(unix)]
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "without the lock, the file is spared by its last write only"
+            )]
             let _ = file.try_lock();
             Ok((path, file))
         }

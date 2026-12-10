@@ -994,6 +994,7 @@ impl Device {
                 let info = vk::DebugUtilsObjectNameInfoEXT::default()
                     .object_handle(queue.idle)
                     .object_name(&name);
+                #[expect(clippy::let_underscore_must_use, reason = "a name only aids debugging")]
                 // SAFETY: the semaphore is live. A name is a debugging aid, so a failure is
                 // ignored.
                 let _ = unsafe { debug_utils.set_debug_utils_object_name(&info) };
@@ -1529,6 +1530,7 @@ impl Device {
         let info = vk::DebugUtilsObjectNameInfoEXT::default()
             .object_handle(handle)
             .object_name(name);
+        #[expect(clippy::let_underscore_must_use, reason = "a name only aids debugging")]
         // SAFETY: the caller guarantees the handle. Names are a debugging aid, so a failure to
         // set one is ignored.
         let _ = unsafe { debug_utils.set_debug_utils_object_name(&info) };

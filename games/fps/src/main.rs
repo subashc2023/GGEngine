@@ -456,7 +456,7 @@ fn write_clock(out: &mut String, seconds: f32) {
     // Rounded to whole hundredths first, so 59.996 reads `1:00.00`, not `0:60.00`.
     let hundredths = (seconds.max(0.0) * 100.0).round() as u64;
     let (minutes, seconds) = (hundredths / 6000, hundredths / 100 % 60);
-    let _ = write!(out, "{minutes}:{seconds:02}.{:02}", hundredths % 100);
+    write!(out, "{minutes}:{seconds:02}.{:02}", hundredths % 100).expect("a string takes any text");
 }
 
 impl Layer for Game {
@@ -579,7 +579,7 @@ impl Layer for Game {
         let style = text(56.0, color, [Align::End, Align::End]);
         let at = Mat4::from_translation(Vec3::new(-48.0, 44.0, 0.0));
         line.clear();
-        let _ = write!(line, "{} / {}", player.ammo, player.magazine);
+        write!(line, "{} / {}", player.ammo, player.magazine).expect("a string takes any text");
         corner.draw_text(at, line, &style);
     }
 

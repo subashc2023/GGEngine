@@ -253,26 +253,28 @@ impl Project {
         let (game, assets, start) = (&self.game, &self.assets, &self.start);
         let mut text = format!("(\n    game: \"{game}\",\n");
         if let Some(identifier) = &self.identifier {
-            let _ = writeln!(text, "    identifier: Some(\"{identifier}\"),");
+            writeln!(text, "    identifier: Some(\"{identifier}\"),")
+                .expect("a string takes any text");
         }
-        let _ = writeln!(text, "    assets: \"{assets}\",\n    scenes: [");
+        writeln!(text, "    assets: \"{assets}\",\n    scenes: [")
+            .expect("a string takes any text");
         for scene in &self.scenes {
-            let _ = writeln!(text, "        \"{scene}\",");
+            writeln!(text, "        \"{scene}\",").expect("a string takes any text");
         }
-        let _ = writeln!(text, "    ],\n    start: \"{start}\",");
+        writeln!(text, "    ],\n    start: \"{start}\",").expect("a string takes any text");
         if let Some(theme) = &self.theme {
-            let _ = writeln!(text, "    theme: Some(\"{theme}\"),");
+            writeln!(text, "    theme: Some(\"{theme}\"),").expect("a string takes any text");
         }
         if let Some(relay) = &self.relay {
-            let _ = writeln!(text, "    relay: Some(\"{relay}\"),");
+            writeln!(text, "    relay: Some(\"{relay}\"),").expect("a string takes any text");
         }
         if let Some(icon) = &self.icon {
-            let _ = writeln!(text, "    icon: Some(\"{icon}\"),");
+            writeln!(text, "    icon: Some(\"{icon}\"),").expect("a string takes any text");
         }
         if !self.textures.is_empty() {
             text.push_str("    textures: [\n");
             for texture in &self.textures {
-                let _ = writeln!(text, "        \"{texture}\",");
+                writeln!(text, "        \"{texture}\",").expect("a string takes any text");
             }
             text.push_str("    ],\n");
         }

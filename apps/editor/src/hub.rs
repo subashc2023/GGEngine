@@ -894,6 +894,10 @@ fn make(mut command: Command) -> Receiver<Result<PathBuf, String>> {
         let result = output
             .map_err(|error| format!("can't run `gg new`: {error}"))
             .and_then(|output| made(&output));
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the hub may have closed, and then nothing waits for the result"
+        )]
         let _ = send.send(result);
     });
     made_it

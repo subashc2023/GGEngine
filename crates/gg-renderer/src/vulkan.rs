@@ -66,6 +66,10 @@ impl Drop for Vulkan {
     fn drop(&mut self) {
         if let Some(Ok(loading)) = self.0.take() {
             // The run is ending for another reason, which it reports in place of this one's.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the run is ending for another reason, which it reports"
+            )]
             let _ = loading.join();
         }
     }

@@ -1221,6 +1221,10 @@ pub(crate) fn listed<T: fmt::Display>(names: impl IntoIterator<Item = T>, room: 
     for name in names.by_ref() {
         let mut cut = Cut(String::new());
         // Past `NAME_SHOWN` bytes the write fails, which ends it: what was written is the start.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the write fails past the cut on purpose, and what was written stays"
+        )]
         let _ = fmt::write(&mut cut, format_args!("{name}"));
         bytes = bytes.saturating_add(cut.0.len() + 4);
         if bytes > room {

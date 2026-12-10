@@ -625,6 +625,10 @@ impl Relay {
     /// relays until the process ends.
     pub fn wait(self) {
         for thread in self.accepting.into_iter().chain(self.forwarding) {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a panicked thread has already reported its panic"
+            )]
             let _ = thread.join();
         }
     }
@@ -639,6 +643,10 @@ impl Relay {
                 IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
                 ip => ip,
             };
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the wake only ends a blocked accept, and a refused connect needs none"
+            )]
             let _ = TcpStream::connect_timeout(&SocketAddr::new(ip, address.port()), ANSWER);
         }
         #[expect(
@@ -646,6 +654,10 @@ impl Relay {
             reason = "each connection shuts apart from the others"
         )]
         for stream in self.shared.lock().open.values() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a connection that is already closed needs no shutdown"
+            )]
             let _ = stream.shutdown(Shutdown::Both);
         }
         self.wait();
@@ -828,9 +840,21 @@ fn accept(listener: TcpListener, shared: &Arc<Shared>, close: &SyncSender<TcpStr
         let open = match admitted {
             Ok(open) => open,
             Err(why) => {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the refusal is a courtesy, and the connection closes next"
+                )]
                 let _ = stream.write_all(format!("refused {why}\n").as_bytes());
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "a connection that is already closed needs no shutdown"
+                )]
                 let _ = stream.shutdown(Shutdown::Write);
                 // Closed at once if `close` is full.
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "a full queue drops the stream, which closes it"
+                )]
                 let _ = close.try_send(stream);
                 continue;
             }
@@ -883,7 +907,15 @@ fn drain(stream: &mut TcpStream, within: Duration) {
 /// The first line is due within [`ANSWER`]. Closes `stream` as it ends, and `open` with it.
 fn serve_connection(mut stream: TcpStream, open: Open) {
     let within = open.shared.times.answer;
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a failed option only costs latency"
+    )]
     let _ = stream.set_nodelay(true);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a socket that fails here is closed, and its next write fails too"
+    )]
     let _ = stream.set_write_timeout(Some(within));
     let line = match answer(&mut stream, within) {
         Ok(line) => line,
@@ -957,6 +989,10 @@ fn refuse(stream: &mut TcpStream, shared: &Shared, why: &str) {
         ),
     }
     if write_line(stream, &format!("refused {why}")).is_ok() {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a connection that is already closed needs no shutdown"
+        )]
         let _ = stream.shutdown(Shutdown::Write);
         drain(stream, shared.times.answer);
     }
@@ -1078,6 +1114,10 @@ fn host(mut stream: TcpStream, open: &Open, room: Room, lease: Option<Lease>) {
         }
     }
     drop(state);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a connection that is already closed needs no shutdown"
+    )]
     let _ = stream.shutdown(Shutdown::Both);
 }
 
@@ -1091,6 +1131,10 @@ fn write_tickets(mut stream: TcpStream, tickets: &Receiver<Ticket>) {
             Err(RecvTimeoutError::Disconnected) => return,
         };
         if written.is_err() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a connection that is already closed needs no shutdown"
+            )]
             let _ = stream.shutdown(Shutdown::Both);
             return;
         }
@@ -1139,7 +1183,15 @@ fn join(mut stream: TcpStream, open: Open, room: Room) {
         told
     };
     if !told {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the joiner may have left, and the connection closes next"
+        )]
         let _ = write_line(&mut stream, "none");
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a connection that is already closed needs no shutdown"
+        )]
         let _ = stream.shutdown(Shutdown::Write);
         return;
     }
@@ -1234,7 +1286,15 @@ fn take(mut stream: TcpStream, open: Open, ticket: &Ticket) {
     let told = write_line(&mut joiner, &format!("paired {}", tokens[0]))
         .and_then(|()| write_line(&mut stream, &format!("paired {}", tokens[1])));
     if told.is_err() {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a connection that is already closed needs no shutdown"
+        )]
         let _ = joiner.shutdown(Shutdown::Both);
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a connection that is already closed needs no shutdown"
+        )]
         let _ = stream.shutdown(Shutdown::Both);
     }
     // The joiner's thread copies the joiner's way, and counts the joiner's end.
@@ -1251,7 +1311,15 @@ fn take(mut stream: TcpStream, open: Open, ticket: &Ticket) {
 /// - Past the stream's rate, it stops reading, so that TCP holds the sender back as its buffers
 ///   fill.
 fn copy(mut from: TcpStream, mut to: TcpStream, open: &Open, number: u64, side: usize) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a socket that fails here is closed, and its next read fails too"
+    )]
     let _ = from.set_read_timeout(Some(IDLE));
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a socket that fails here is closed, and its next write fails too"
+    )]
     let _ = to.set_write_timeout(Some(IDLE));
     let rate = open.shared.limits.stream;
     let mut bucket = Bucket::full(rate, Instant::now());
@@ -1263,6 +1331,10 @@ fn copy(mut from: TcpStream, mut to: TcpStream, open: &Open, number: u64, side: 
             Ok(0) => {
                 // Passes on the end shutting its sending side. The other end reads all that came,
                 // then the end, and closes without a reset.
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "a connection that is already closed needs no shutdown"
+                )]
                 let _ = to.shutdown(Shutdown::Write);
                 break Ok(());
             }
@@ -1292,7 +1364,15 @@ fn copy(mut from: TcpStream, mut to: TcpStream, open: &Open, number: u64, side: 
         }
     };
     if ended.is_err() {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a connection that is already closed needs no shutdown"
+        )]
         let _ = from.shutdown(Shutdown::Both);
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a connection that is already closed needs no shutdown"
+        )]
         let _ = to.shutdown(Shutdown::Both);
     }
     end(&open.shared, number, side, bytes, held);
@@ -1396,6 +1476,10 @@ fn forward(udp: &UdpSocket, datagrams: &Datagrams, shared: &Shared) {
             };
             // A bind has at least 78 bytes: `prove` has 47, and `bound` 62 at most.
             debug_assert!(answer.len() < size, "{answer:?}");
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "drops a bind answer that is not sent: listed for review"
+            )]
             let _ = datagrams.send_to(&answer, from);
             continue;
         }

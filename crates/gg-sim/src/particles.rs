@@ -190,6 +190,10 @@ pub(crate) fn finish_emitters(world: &mut World) {
     }
     for entity in done.into_iter().flatten() {
         // A descendant despawned earlier in the loop is already gone.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "an entity an earlier despawn took is already gone"
+        )]
         let _ = world.despawn(entity);
     }
 }

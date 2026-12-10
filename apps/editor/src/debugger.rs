@@ -89,6 +89,10 @@ impl Debugger {
     fn reach(&mut self, link: Link) {
         self.disconnect();
         for (script, lines) in &self.breakpoints {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the game may have gone, and then nothing waits for the breakpoints"
+            )]
             let _ = link.asks.send(breakpoints(script, lines));
         }
         self.link = Some(link);
@@ -145,6 +149,10 @@ impl Debugger {
 
     fn ask(&self, params: Value) {
         if let Some(link) = &self.link {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the game may have gone, and then nothing waits for the answer"
+            )]
             let _ = link.asks.send(params);
         }
     }
@@ -425,6 +433,10 @@ fn connect(session: Session, client: String) -> Link {
         let mut client = match connected {
             Ok(client) => client,
             Err(failure) => {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the debugger may have gone, and then nothing waits for the answer"
+                )]
                 let _ = answer.send(Err(failure));
                 return;
             }

@@ -264,6 +264,10 @@ impl Brush {
             let (send, painted) = mpsc::channel();
             let (over, painting) = (sound.clone(), strokes.clone());
             thread::spawn(move || {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the panel may have moved on, and then nothing waits for the sound"
+                )]
                 let _ = send.send(over.painted(&painting));
             });
             self.painting = Some((strokes, painted));

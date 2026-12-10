@@ -121,6 +121,10 @@ impl Layer for Game {
             // A turn ends with the focus on End Turn. A second press there would waste the next.
             if std::mem::replace(&mut self.turn, fight.turn) != fight.turn {
                 // Once the fight is over there's no hand, and Play Again has the focus.
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "once the fight is over there is no hand to focus"
+                )]
                 let _ = ui.focus_first(&mut uis, "hand");
             }
         }

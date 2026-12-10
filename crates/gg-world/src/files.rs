@@ -65,6 +65,10 @@ pub fn write_whole(path: &Path, data: &[u8]) -> io::Result<()> {
     let (temporary, file) = create_beside(&target, open_new)?;
     let written = flush(file, data, permissions).and_then(|()| fs::rename(&temporary, &target));
     if written.is_err() {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the write error is returned, and a leftover temporary file is only clutter"
+        )]
         let _ = fs::remove_file(&temporary);
     }
     written

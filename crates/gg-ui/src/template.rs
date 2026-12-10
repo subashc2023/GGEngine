@@ -620,28 +620,29 @@ fn write_data(data: Data<'_>, format: Format, into: &mut String) {
     // Writing to a `String` never fails.
     let number = |number: f64, into: &mut String| match format {
         Format::Percent => {
-            let _ = write!(into, "{}%", whole(number * 100.0));
+            write!(into, "{}%", whole(number * 100.0)).expect("a string takes any text");
         }
         Format::Decimals(decimals) => {
-            let _ = write!(into, "{number:.*}", usize::from(decimals));
+            write!(into, "{number:.*}", usize::from(decimals)).expect("a string takes any text");
         }
         Format::Time => {
             let seconds = number.clamp(0.0, 1e9) as u64;
             let (minutes, seconds) = (seconds / 60, seconds % 60);
-            let _ = match minutes / 60 {
+            match minutes / 60 {
                 0 => write!(into, "{minutes:02}:{seconds:02}"),
                 hours => write!(into, "{hours}:{:02}:{seconds:02}", minutes % 60),
-            };
+            }
+            .expect("a string takes any text");
         }
         // An integer is several times as fast to write, and most numbers are whole.
         Format::Plain | Format::Upper | Format::Lower
             if number.fract() == 0.0 && number.abs() < 1e15 =>
         {
-            let _ = write!(into, "{}", whole(number));
+            write!(into, "{}", whole(number)).expect("a string takes any text");
         }
         Format::Plain | Format::Upper | Format::Lower => {
             let start = into.len();
-            let _ = write!(into, "{number:.3}");
+            write!(into, "{number:.3}").expect("a string takes any text");
             let kept = into[start..].trim_end_matches('0').trim_end_matches('.');
             let kept = if kept == "-0" { 0 } else { kept.len() };
             into.truncate(start + kept);

@@ -321,6 +321,10 @@ impl Spectrograms {
         let (send, decoded) = mpsc::channel();
         let read = path.clone();
         thread::spawn(move || {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the panel may have moved on, and then nothing waits for the sound"
+            )]
             let _ = send.send(read_sound(&read));
         });
         self.comparing = Some((path, decoded));
@@ -346,6 +350,10 @@ impl Spectrograms {
         let (send, drawn) = mpsc::channel();
         let read = path.clone();
         thread::spawn(move || {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the panel may have moved on, and then nothing waits for the sound"
+            )]
             let _ = send.send(decode(&read));
         });
         self.stop |= self.shown.is_some();
@@ -517,6 +525,10 @@ impl Looked {
         let (send, read) = mpsc::channel();
         let path = path.to_owned();
         thread::spawn(move || {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the panel may have moved on, and then nothing waits for the sound"
+            )]
             let _ = send.send(read_sound(&path));
         });
         self.reading = Some(read);
@@ -947,6 +959,10 @@ impl Looked {
                 Some(against) => Picture::Two(Box::new(sound.compare(&against, size, span))),
                 None => Picture::One(sound.draw(size, span)),
             };
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the panel may have moved on, and then nothing waits for the picture"
+            )]
             let _ = send.send(picture);
         });
         self.redrawing = Some(drawn);

@@ -1086,6 +1086,10 @@ impl Written {
 
 impl Drop for Written {
     fn drop(&mut self) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a temporary directory left behind is only clutter"
+        )]
         let _ = fs::remove_dir_all(&self.dir);
     }
 }

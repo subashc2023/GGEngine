@@ -26,7 +26,8 @@ pub(super) fn capture() -> String {
         if !text.is_empty() {
             text.push(' ');
         }
-        let _ = write!(text, "{}+{offset:#x}", module.as_deref().unwrap_or("?"));
+        write!(text, "{}+{offset:#x}", module.as_deref().unwrap_or("?"))
+            .expect("a string takes any text");
     }
     text
 }

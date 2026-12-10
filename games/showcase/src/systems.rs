@@ -78,6 +78,10 @@ impl Showcase {
                 ..Tween::new("Circle", "thickness", 1.0, RING, 0.6)
             };
             // A chime without a circle rings without one.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a chime without a circle rings without one"
+            )]
             let _ = world.tween(entity, flash);
         }
     }

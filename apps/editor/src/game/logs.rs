@@ -85,12 +85,13 @@ fn logged(event: &Value) -> (Level, String) {
         if PLACES.contains(&name.as_str()) || name.starts_with("log.") {
             continue;
         }
-        let _ = match value {
+        match value {
             Value::String(value) if !value.is_empty() && !value.contains(char::is_whitespace) => {
                 write!(text, "{separator}{name}={value}")
             }
             value => write!(text, "{separator}{name}={value}"),
-        };
+        }
+        .expect("a string takes any text");
         separator = " ";
     }
     (level, text)

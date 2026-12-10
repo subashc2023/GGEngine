@@ -822,6 +822,10 @@ impl Horde2D {
                 damage: swarmer.damage,
             };
             // The target is alive: it was placed this tick.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "drops a SwarmContact event if the target is not alive: listed for review"
+            )]
             let _ = world.send(target, "SwarmContact", &contact);
         }
     }
@@ -995,6 +999,10 @@ impl Horde2D {
                 .get::<Swarmer2D>(hit.swarmer)
                 .is_some_and(|s| s.events);
             if events && body.health > 0 {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "drops a SwarmHit event if the swarmer is not alive: listed for review"
+                )]
                 let _ = world.send(hit.swarmer, "SwarmHit", &hit);
             }
         }
@@ -1017,6 +1025,10 @@ impl Horde2D {
                 if let Some(&last) = last
                     && let Some(by) = last.by.filter(|&by| world.contains(by))
                 {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "drops a SwarmKill event if the killer is not alive: listed for review"
+                    )]
                     let _ = world.send(by, "SwarmKill", &last);
                 }
             }
@@ -1029,6 +1041,10 @@ impl Horde2D {
                     .map(|transform| transform.translation)
                     .filter(|at| at.is_finite())
             };
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "an entity an earlier despawn took is already gone"
+            )]
             let _ = world.despawn(body.entity);
             if let (Some(prefab), Some(at)) = (swarmer.drop, drop_at)
                 && self.drops(world, of, prefab)
@@ -1173,6 +1189,10 @@ impl Horde2D {
                 let collector = world.get_mut::<Collector2D>(by).expect("listed");
                 collector.collected = collector.collected.saturating_add(value);
             }
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "an entity an earlier despawn took is already gone"
+            )]
             let _ = world.despawn(entity);
         }
     }
@@ -1256,6 +1276,10 @@ pub fn strike_swarm(
             damage,
             push,
         };
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "drops a SwarmHit event if the swarmer is not alive: listed for review"
+        )]
         let _ = world.send(entity, "SwarmHit", &hit);
     }
     world.keep_list(children);

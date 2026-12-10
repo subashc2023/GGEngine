@@ -55,6 +55,10 @@ impl<S: Subscriber> Layer<S> for Codes {
     fn on_event(&self, event: &Event<'_>, _: layer::Context<'_, S>) {
         let mut code = Code::default();
         event.record(&mut code);
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the test may have ended, and then nothing reads the code"
+        )]
         let _ = self.0.send(code.0);
     }
 }
@@ -81,6 +85,10 @@ impl<S: Subscriber> Layer<S> for Bytes {
     fn on_event(&self, event: &Event<'_>, _: layer::Context<'_, S>) {
         let mut bytes = Counted(0);
         event.record(&mut bytes);
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the test may have ended, and then nothing reads the bytes"
+        )]
         let _ = self.0.send(bytes.0);
     }
 }
@@ -199,6 +207,10 @@ pub struct Scratch(pub PathBuf);
 impl Scratch {
     pub fn new(name: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("gg-{name}-{}", std::process::id()));
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a leftover directory is only clutter, and the test makes it again"
+        )]
         let _ = fs::remove_dir_all(&dir);
         Self(dir)
     }
@@ -206,6 +218,10 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a leftover temporary directory is only clutter"
+        )]
         let _ = fs::remove_dir_all(&self.0);
     }
 }

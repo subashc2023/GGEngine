@@ -24,7 +24,15 @@ pub struct Counting;
 /// Counts an allocation of `bytes`. A reallocation counts its new size whole.
 fn count(bytes: usize) {
     // A thread's locals can be gone as it ends. Its allocations then go uncounted.
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a thread whose locals are gone goes uncounted"
+    )]
     let _ = ALLOCATED.try_with(|allocated| allocated.set(allocated.get() + 1));
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a thread whose locals are gone goes uncounted"
+    )]
     let _ = BYTES.try_with(|total| total.set(total.get() + bytes as u64));
 }
 

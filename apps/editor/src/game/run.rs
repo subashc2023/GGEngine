@@ -638,6 +638,10 @@ impl Talker {
             let mut client = match connected {
                 Ok(client) => client,
                 Err(failure) => {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "the editor may have closed the run, and then nothing waits for the answer"
+                    )]
                     let _ = answer.send(("hello".to_owned(), Err(failure)));
                     return;
                 }
@@ -664,6 +668,10 @@ impl Talker {
 
     /// Sends request `method` with `params`. The answer comes back in `answers`.
     pub(super) fn ask(&self, method: &str, params: Value) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the game may have gone, and then nothing waits for the answer"
+        )]
         let _ = self.asks.send((method.to_owned(), params));
     }
 
@@ -672,6 +680,10 @@ impl Talker {
     /// `at` is in the view's pixels from its top left. The answer comes back in `picked` with
     /// `ticket`.
     pub(super) fn pick(&self, ticket: u64, at: [f64; 2], within: Option<EntityId>) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the game may have gone, and then nothing waits for the answer"
+        )]
         let _ = self.picks.send((ticket, at, within));
     }
 
@@ -679,6 +691,10 @@ impl Talker {
     ///
     /// The answer comes back in `pixels_read` with `ticket`.
     pub(super) fn read_pixel(&self, ticket: u64, at: [f64; 2]) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the game may have gone, and then nothing waits for the answer"
+        )]
         let _ = self.pixel_asks.send((ticket, at));
     }
 }

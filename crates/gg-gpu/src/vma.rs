@@ -566,6 +566,7 @@ unsafe extern "C" fn name_memory(
     let info = vk::DebugUtilsObjectNameInfoEXT::default()
         .object_handle(memory)
         .object_name(&name);
+    #[expect(clippy::let_underscore_must_use, reason = "a name only aids debugging")]
     // SAFETY: the memory was just allocated, so no other thread uses it yet. A failed name is
     // ignored: names only aid debugging.
     let _ = unsafe { debug_utils.set_debug_utils_object_name(&info) };

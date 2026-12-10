@@ -170,6 +170,10 @@ impl Game {
         let (child, mut stdin) = self.run.take()?;
         if discard {
             // A run that already ended has no stdin to write to.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a run that ended has no stdin, and then nothing needs the discard"
+            )]
             let _ = writeln!(stdin, "discard");
         }
         drop(stdin);

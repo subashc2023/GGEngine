@@ -137,10 +137,11 @@ pub(crate) fn mix(a: u64, b: u64) -> u64 {
 /// [`hash`].
 pub(crate) fn write_key(key: Key<'_>, into: &mut String) {
     // Writing to a `String` never fails.
-    let _ = match key {
+    match key {
         Key::Number(number) => write!(into, "{number}"),
         Key::Name(name) => write!(into, "{name}"),
-    };
+    }
+    .expect("a string takes any text");
 }
 
 /// A node of the tree.

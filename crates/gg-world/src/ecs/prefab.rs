@@ -759,6 +759,10 @@ impl World {
                 && self.parent(entity).expect("alive") == from
             {
                 // A parent code moved it under keeps it where it is.
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "drops a reparent that fails, such as one into a cycle: listed for review"
+                )]
                 let _ = self.set_parent(entity, Some(to));
             }
         }

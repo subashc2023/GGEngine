@@ -743,6 +743,10 @@ fn fight(world: &mut World, scratch: &mut Scratch) {
     }
     for &entity in &scratch.dead {
         // Fails only for an entity that's gone. A parent's removal may have taken it.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a parent removal may have taken the entity already"
+        )]
         let _ = world.despawn(entity);
     }
 }

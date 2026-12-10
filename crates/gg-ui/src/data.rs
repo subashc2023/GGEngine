@@ -649,6 +649,10 @@ impl Model {
         let mut text = mem::take(&mut self.scratch);
         text.clear();
         // A value that fails to write itself leaves what it wrote.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a value that fails to write itself leaves what it wrote"
+        )]
         let _ = text.write_fmt(value);
         text
     }

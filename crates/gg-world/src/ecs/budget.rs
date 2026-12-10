@@ -110,6 +110,10 @@ impl Budget {
     pub fn abort(&self) {
         if let Some(spent) = &self.0 {
             spent.aborted.store(true, Ordering::Relaxed);
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the first failure stays, and an abort after it adds nothing"
+            )]
             let _ = spent.over.set(ABORTED.to_owned());
         }
     }
@@ -139,6 +143,10 @@ impl Budget {
             if self.take(bytes) {
                 return Ok(());
             }
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the first failure stays, and `check` reports it next"
+            )]
             let _ = spent.over.set(format!(
                 "{}: loading the world takes more than {} bytes past what it reads, the most a \
                  world from another run may take",
@@ -185,6 +193,10 @@ impl Budget {
         let dropped = spent.dropped.fetch_add(bytes, Ordering::Relaxed);
         let most = spent.most_dropped.load(Ordering::Relaxed);
         if dropped.saturating_add(bytes) > most {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the first failure stays, and `check` reports it next"
+            )]
             let _ = spent.over.set(format!(
                 "{}: loading the world builds and drops more than {most} bytes on the way to its \
                  values, the most a world from another run of its length may",
@@ -339,6 +351,10 @@ impl Drop for Tally<'_> {
         let (unit, at) = (self.unit, self.at);
         let dropped = self.dropped.saturating_add(self.row);
         if dropped > 0 {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the failure is kept in the budget and reported at its next check"
+            )]
             let _ = self.budget.drop_built(dropped, || format!("{unit} {at}"));
         }
     }

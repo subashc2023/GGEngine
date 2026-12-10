@@ -884,6 +884,10 @@ impl Drop for Swapchain {
         // Frames in flight may still use the images and semaphores. A hung GPU may use them for
         // good, so they, the swapchain and its surface are leaked: destroying the surface while
         // the swapchain lives breaks VUID-vkDestroySurfaceKHR-surface-01266.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a hang is logged and marks the device hung, which is checked next"
+        )]
         let _ = self.device.wait_idle();
         if self.device.hung() {
             return;
