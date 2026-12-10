@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Once};
 
+use ash::prelude::VkResult;
 use ash::{ext, khr, vk};
 use gg_core::{Error, Result};
 use tracing::{debug, info, trace, warn};
@@ -147,18 +148,16 @@ impl Instance {
                 entry
                     .try_enumerate_instance_version()
                     .map_err(vk_failed("vkEnumerateInstanceVersion", "the Vulkan loader"))?,
-                entry
-                    .enumerate_instance_layer_properties()
-                    .map_err(vk_failed(
-                        "vkEnumerateInstanceLayerProperties",
-                        "the loader's layers",
-                    ))?,
-                entry
-                    .enumerate_instance_extension_properties(None)
-                    .map_err(vk_failed(
+                complete(|| entry.enumerate_instance_layer_properties()).map_err(vk_failed(
+                    "vkEnumerateInstanceLayerProperties",
+                    "the loader's layers",
+                ))?,
+                complete(|| entry.enumerate_instance_extension_properties(None)).map_err(
+                    vk_failed(
                         "vkEnumerateInstanceExtensionProperties",
                         "the loader's extensions",
-                    ))?,
+                    ),
+                )?,
             )
         };
         trace!(
@@ -184,13 +183,14 @@ impl Instance {
         };
         let debug_utils = has(vk::EXT_DEBUG_UTILS_NAME);
         // SAFETY: as above, and the layer's name is a valid string.
+        let layers_extensions =
+            || unsafe { entry.enumerate_instance_extension_properties(Some(VALIDATION_LAYER)) };
         let layer_settings = validating
-            && unsafe { entry.enumerate_instance_extension_properties(Some(VALIDATION_LAYER)) }
-                .is_ok_and(|extensions| {
-                    extensions.iter().any(|extension| {
-                        extension.extension_name_as_c_str() == Ok(vk::EXT_LAYER_SETTINGS_NAME)
-                    })
-                });
+            && complete(layers_extensions).is_ok_and(|extensions| {
+                extensions.iter().any(|extension| {
+                    extension.extension_name_as_c_str() == Ok(vk::EXT_LAYER_SETTINGS_NAME)
+                })
+            });
 
         // VK_KHR_portability_enumeration stays off, though ash's examples enable it on macOS.
         // KosmicKrisp needs no portability extensions, and leaving it off keeps MoltenVK out of
@@ -453,6 +453,24 @@ fn installed_loaders(os: &str, sdk: Option<&OsStr>) -> Vec<PathBuf> {
         .collect()
 }
 
+/// How many times [`complete`] asks.
+const ASKS: u32 = 4;
+
+/// `query`'s list, asked for again while the answer is `VK_INCOMPLETE`, [`ASKS`] times at most.
+///
+/// `VK_INCOMPLETE` says the list grew between its count and its fill, and to ask again. ash asks
+/// again only where the fill says it, not the count. The count of the loader's extensions has said
+/// it on Windows under load, out of spec: an implicit layer's or a driver's answer, not found which.
+fn complete<T>(mut query: impl FnMut() -> VkResult<T>) -> VkResult<T> {
+    let mut asked = 1;
+    loop {
+        match query() {
+            Err(vk::Result::INCOMPLETE) if asked < ASKS => asked += 1,
+            answer => return answer,
+        }
+    }
+}
+
 fn engine_version() -> u32 {
     let part = |number: &str| number.parse().unwrap_or(0);
     vk::make_api_version(
@@ -630,6 +648,38 @@ mod tests {
         ] {
             assert_eq!(bundled_loader(exe, os), None, "{} on {os}", exe.display());
         }
+    }
+
+    /// A list whose answer is `VK_INCOMPLETE` is asked for again, up to [`ASKS`] times, and any
+    /// other answer is kept.
+    #[test]
+    fn an_incomplete_list_is_asked_for_again() {
+        for (incomplete, answer) in [
+            (0, Ok(7)),
+            (ASKS - 1, Ok(7)),
+            (ASKS, Err(vk::Result::INCOMPLETE)),
+        ] {
+            let mut asked = 0;
+            let completed = complete(|| {
+                asked += 1;
+                if asked > incomplete {
+                    Ok(7)
+                } else {
+                    Err(vk::Result::INCOMPLETE)
+                }
+            });
+            assert_eq!(completed, answer, "{incomplete} incomplete");
+            assert_eq!(asked, ASKS.min(incomplete + 1), "{incomplete} incomplete");
+        }
+        let mut asked = 0;
+        let failed = complete(|| -> VkResult<u32> {
+            asked += 1;
+            Err(vk::Result::ERROR_INITIALIZATION_FAILED)
+        });
+        assert_eq!(
+            (failed, asked),
+            (Err(vk::Result::ERROR_INITIALIZATION_FAILED), 1)
+        );
     }
 
     /// On macOS, a loader the OS doesn't find by name is looked for where `VULKAN_SDK` says.
