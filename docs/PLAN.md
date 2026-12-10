@@ -30,117 +30,94 @@ Each phase's milestones, and what each deferred, are in git history.
   (2026-11-13)
 - **Phase 20, play across the internet**: codes, a relay, states by change, slow links (2026-11-13)
 - **Phase 21, a game shipped to players**: sessions from a game's menu and across OSes, a relay
-  for players, a shipped folder's name, icon, notices and symbols, round trips logged (2026-11-14);
-  its match is under Open
+  for players, a shipped folder's notices and symbols (2026-11-14); its match is under Open
 - **Phase 22, games of their own, and a sweep**: the engine reads no game's folder, `gg new`
   outside the workspace, Foxball deleted, the docs checked against the code (2026-11-15)
-- **A polish sweep**: a README, leaner docs and comments, crates untangled, a prelude and `gg new`'s
-  game, faster frames and tests, cheaper CI (2026-11-17)
-- **A reference path tracer**: ray queries over the models, shown and captured as `path_traced`;
-  the raster's light held to it; its tests on lavapipe (2026-11-18)
-- **Debug overlays** in place of games' panels: a bar under the key below Esc, stats, panels, lines
-  in the world, shading channels and passes, a game's own, `gg overlays` (2026-11-25)
-- **Games played by their controls**: `gg actions` listing each action's bindings; `gg input`
-  setting actions, pads and aims; four games played to their goals by agents (2026-11-26)
+- **A polish sweep**: a README, leaner docs and comments, crates untangled, a prelude, faster
+  frames and tests, cheaper CI (2026-11-17)
+- **A reference path tracer**: ray queries over the models, shown and captured as `path_traced`
+  (2026-11-18)
+- **Debug overlays** in place of games' panels: stats, panels, lines in the world, shading
+  channels and passes, `gg overlays` (2026-11-25)
+- **Games played by their controls**: `gg actions` and `gg input`; four games played to their goals
+  by agents (2026-11-26)
 - **Change by asking, tried**: six games grown by five requests each under `gg run`; play on a copy
-  of the world as edited (`gg set --play`); `gg wait` listing every outcome (2026-11-27)
+  of the world as edited (`gg set --play`); `gg wait` (2026-11-27)
 - **Restarts in place**: edits to a game's types, fields, components or modules restart it inside
-  its process from a snapshot (`App::hot`), about 2 s from save against 5 to 9 (2026-11-27)
-- **Saves answered in about 1 s**: gg builds patches itself on macOS; a body edit answers in 0.7 to
-  0.8 s and a restart in place in 1.0 to 1.1 (2026-11-27)
-- **A 3D game grown by asking**: five requests in one process, each code save restarting in place;
-  a layer type a restart added takes patches on macOS (2026-11-28)
-- **A networked game grown by asking**: Shards grown by five requests as two lockstep peers, no
-  desync; peers restart in place together, keeping their session, in 1.6 to 1.9 s (2026-11-28)
+  its process from a snapshot (`App::hot`) (2026-11-27)
+- **Saves answered in about 1 s**: gg builds patches itself on macOS (2026-11-27)
+- **A 3D game grown by asking**: five requests in one process, each code save restarting in place
+  (2026-11-28)
+- **A networked game grown by asking**: Shards grown by five requests as two lockstep peers, which
+  restart in place together, keeping their session (2026-11-28)
 - **A game grown through scripts and UI files**: a tower defense grown by five requests, script and
-  UI saves reloading in under 0.3 s; scripts find entities, play sounds, set UIs (2026-11-29)
+  UI saves reloading live (2026-11-29)
 - **Scripts read a game's UIs**: presses and changes are the engine's own input, recorded and sent
-  like commands; `gg.ui.pressed` and `gg.ui.changed` (2026-11-30)
+  like commands (2026-11-30)
 - **Scripts added without Rust**: games load a folder of scripts, and a script added there loads as
-  it's saved, through the edit a reload takes (2026-11-30)
+  it's saved (2026-11-30)
 - **Scripts read the player's actions**: a layer shares its actions' changes as the engine's own
-  input, and `gg.action` reads each player's values, presses and releases (2026-11-30)
-- **Scripts hear their components come and go**: `added` as a script first comes to an entity,
-  `removed` with the component's last fields and place after it leaves; every demo shares its
+  input, and `gg.action` reads them (2026-11-30)
+- **Scripts hear their components come and go**: `added` and `removed` hooks; every demo shares its
   actions (2026-11-30)
-- **Scripts receive events**: Rust code and scripts send an entity a named event with values, and
-  its scripts' `received` hook gets it in the next tick; the card demo logs its fights' ends so
-  (2026-11-30)
+- **Scripts receive events**: Rust code and scripts send an entity a named event, and its scripts'
+  `received` hook gets it in the next tick (2026-11-30)
 - **A game grown without Rust**: a game `gg new` made loads its `ui/` and `sounds/`, binds its
-  actions from `actions.ron` and steps animation, so its scripts show UIs, play sounds, tween and
-  read new keys; a tween nothing steps warns; UI files and sounds added to their folders load as
-  they're saved (2026-11-30)
+  actions from `actions.ron` and steps animation; files added to those folders load as saved
+  (2026-11-30)
 - **A game grown from files alone**: a survival game grown by five requests under `gg run` with no
-  Rust edit; `gg wait` lists UIs and sounds added, sounds reloaded and actions bound (2026-12-01)
+  Rust edit (2026-12-01)
 - **Script modules**: scripts share code through `require`, and a module's save reloads the
-  scripts that require it; a restart loads a script whose file fails as its snapshot held it
-  (2026-12-01)
-- **Scripts typed in editors**: luau-lsp types the engine's calls and a game's components, so a
-  misspelt field is an error in a strict script; `gg run` and `gg new` set it up (2026-12-01)
+  scripts that require it (2026-12-01)
+- **Scripts typed in editors**: luau-lsp types the engine's calls and a game's components; `gg run`
+  and `gg new` set it up (2026-12-01)
 - **Audit, first wave**: crashes and hangs reach `gg wait`; shipped games show fatal errors, pace
-  themselves and refuse peers' edits; scripts change scenes and name their mistakes; tool answers
-  sized for agents; one engine build per edit, with Luau optimized (2026-12-01)
+  themselves and refuse peers' edits; tool answers sized for agents (2026-12-01)
 - **Audit, second wave**: scripts carry a game alone, with strings, enums, timers, music and saves;
-  ticks read actions and UI presses; deferred edits, a time scale, camera rigs, 2D characters; the
-  editor's game restarts in place and offers lost edits back (2026-12-01)
-- **Delve, a dungeon crawler in Luau**: tile maps as text whose solid tiles collide, two floors of
-  foes, keys, doors and stairs, art and sounds generated by code, a thin Rust layer (2026-12-02)
-- **Tile painting in the editor**: a Paint tool draws, fills and erases the picked tile map's rows,
-  one edit a stroke, from a palette of its sheet's cells; the game's walls follow (2026-12-02)
-- **Sounds seen**: `gg spectrogram` and its MCP tool draw a sound's file and measure it, and the
-  editor's Assets panel shows a sound's spectrogram (2026-12-02)
-- **Delve together**: two players online from its menu, each with a hero, a camera and a HUD of its
-  own, a partner reviving the downed; the engine gained cameras owned by a player, `gg.ui.of` and
+  deferred edits, a time scale, camera rigs, 2D characters (2026-12-01)
+- **Delve, a dungeon crawler in Luau**: tile maps as text whose solid tiles collide, foes, keys,
+  doors and stairs, art and sounds generated by code (2026-12-02)
+- **Tile painting in the editor**: a Paint tool draws, fills and erases the picked tile map's rows
+  (2026-12-02)
+- **Sounds seen**: `gg spectrogram` and its MCP tool, and the Assets panel's spectrogram
+  (2026-12-02)
+- **Delve together**: two players online from its menu; cameras owned by a player, `gg.ui.of` and
   presses by player (2026-12-02)
 - **2D games through time**, a showcase scene each: paths, dialogue, platforms, bullets, parallax,
   hitboxes, flow fields, fog of war, a minimap, rewinding, carving, tile rules, isometric and lit
   sprites, dug worlds, tile light, schedules, a platformer motor, hordes, HD-2D, sand (2026-12-03)
 - **The play area framed in the editor**: through the game's camera the view shows the game's
-  window fitted and centered; Cmd+scroll or a pinch zooms about the cursor, and the readout fits it
-  again (2026-12-03)
-- **Asset thumbnails**: the editor's Assets panel shows textures shrunk, models lit from a corner
-  as the bake draws them and sounds' spectrograms, drawn on a thread and kept on disk until a file
-  changes (2026-12-03)
-- **Sound from outcomes**: `.sound` files of tones, noise and recordings rendered at load; `gg
-  spectrogram --against`, `gg fit-sound` and `gg refine-sound` bring a sound near a recording; the
-  editor's spectrogram window plays, zooms, compares and paints sounds, and drags a sound file's
-  lines; the Assets panel records (2026-12-03)
-- **Phase 23 so far, for Colony**: a million items and 100,000 machines ticking within 8 ms, drawn,
-  hashed, saved and joined at scale, in worlds made as explored, with colonists and mods
-  (2026-12-03); terrain, `gg art`, roofs and caves (2026-12-04); floors and footprints (2026-12-05),
-  built in the showcase's `building.ron`: walls dragged as lines, floors as rectangles, buildings
-  turned, and the pointer as each player's input in Luau (2026-12-08); construction, hauls between
-  stocks (`Haul`, `Stock`, `gg.post_haul`), as blueprints colonists supply and build and take-downs
-  that refund (2026-12-08); rooms roofed, raised over their walls with eaves, and doors that open
-  as walkers pass, rooms read by `gg.room_at` (2026-12-09); fields on tiles: temperature, gas,
-  liquid that runs down levels and fire that burns what matter says, traded with machines by their
-  prototypes, in the showcase's `fields.ron` (2026-12-09)
+  window fitted and centered (2026-12-03)
+- **Asset thumbnails**: the Assets panel shows textures, models and sounds' spectrograms, kept on
+  disk until a file changes (2026-12-03)
+- **Sound from outcomes**: `.sound` files of tones, noise and recordings rendered at load;
+  `gg spectrogram --against`, `gg fit-sound` and `gg refine-sound`; the editor's spectrogram window
+  (2026-12-03)
+- **Phase 23 so far, for Colony**: items and machines ticking at scale, drawn, hashed, saved and
+  joined, in worlds made as explored, with colonists and mods (2026-12-03); terrain, `gg art`, roofs
+  and caves (2026-12-04); floors and footprints (2026-12-05); building by walls, floors and
+  turning, with the pointer as each player's input in Luau (2026-12-08); construction and hauls
+  between stocks (`Haul`, `Stock`, `gg.post_haul`) (2026-12-08); rooms, roofs and doors, read by
+  `gg.room_at` (2026-12-09); fields on tiles, in the showcase's `fields.ron` (2026-12-09)
 - **A game's UI as files, and the front end**: gg-ui's language of nodes, styles, states, motion and
-  themes; from launch to exit, the engine's mark, a title over a live scene, menus, settings that all
-  work, rebinding, a pause, credits; HDR output; sound output, window surfaces and gamepads of the
-  engine's own (2026-12-07)
-- **The front end finished, and shipped games slimmed**: a pause that costs next to nothing, levels
-  that a tick opens behind the fade, pictures of buttons in prompts, a stick that stands in for the
-  mouse, a display kept awake, menus in every new game; glyph fields, KTX2, HDR and message boxes of
-  the engine's own, egui out of shipped games, packages compressed, a start 110 ms shorter
-  (2026-12-08)
-- **What a player comes back to**: the main menu's Continue, levels locked until they're reached,
-  and files that can't be read moved aside, never written over, with backups (2026-12-08)
+  themes; a title, menus, settings, rebinding, a pause and credits from launch to exit; HDR output;
+  sound output, window surfaces and gamepads of the engine's own (2026-12-07)
+- **The front end finished, and shipped games slimmed**: a cheap pause, levels opened behind the
+  fade, button pictures in prompts, glyph fields, KTX2, HDR and message boxes of the engine's own,
+  egui out of shipped games, packages compressed (2026-12-08)
+- **What a player comes back to**: the main menu's Continue, levels locked until reached, and
+  unreadable files moved aside with backups (2026-12-08)
 - **A game's first launch**: shipped games open fullscreen, Reset returns to the graphics picked for
-  the machine, V-sync turns off on every driver that can, files are written by a thread, and one
-  identifier names a game's saves and its bundle (2026-12-08)
-- **A fuller mix**: sounds that loop from their entities, sound files that loop without a seam, a
-  limiter over the mix, volume sliders that follow the ear, and a folder's sounds decoded at once
+  the machine, files are written by a thread, and one identifier names a game's saves and bundle
   (2026-12-08)
-- **Better low settings**: textures as sharp below full resolution as at it, and a shadow quality
-  that trades fineness for speed and memory (2026-12-08)
-- **HDR set by pictures**: a first run on an HDR display, and Settings' Calibrate display, set HDR,
-  the peak, the paper white and brightness a step at a time, each by a picture drawn through what
-  it changes; UI files draw in nits (`light`); a Mac's peak follows the screen's brightness
-  (2026-12-09)
-- **gg-engine split in three**: gg-world (the ECS, reflection, the world's state) and gg-sim (the
-  simulations) under gg-engine, every code declared in a `codes.rs`, games' own included, and
-  `Context` in parts by concern (2026-12-08)
+- **A fuller mix**: sounds that loop from their entities, seamless loops, a limiter, volume sliders
+  that follow the ear, a folder's sounds decoded at once (2026-12-08)
+- **Better low settings**: textures as sharp below full resolution, and a shadow quality that trades
+  fineness for speed and memory (2026-12-08)
+- **HDR set by pictures**: a first run on an HDR display, and Settings' Calibrate display; UI files
+  draw in nits (`light`) (2026-12-09)
+- **gg-engine split in three**: gg-world and gg-sim under gg-engine, every code declared in a
+  `codes.rs`, and `Context` in parts by concern (2026-12-08)
 
 ## Open
 
