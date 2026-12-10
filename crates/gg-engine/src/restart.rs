@@ -22,6 +22,7 @@ use tracing::{error, info};
 
 use crate::api::{self, Api};
 use crate::layer::{Context, Stack};
+use crate::main_loop::{Stepper, start};
 use crate::snapshot::Snapshot;
 use crate::{App, patch};
 
@@ -133,6 +134,41 @@ impl Restart {
 pub(crate) struct Restored {
     pub(crate) snapshot: Snapshot,
     pub(crate) stages: Stages,
+}
+
+impl Restored {
+    /// Starts the new layers on the snapshot in `cx`, the restored run's new context, and answers
+    /// with the stages, the restore having begun at `began`.
+    ///
+    /// The next frame's time leaves the restart out.
+    pub(crate) fn resume(
+        self,
+        app: &mut App,
+        cx: &mut Context,
+        stepper: &mut Stepper,
+        serves: bool,
+        began: Instant,
+    ) -> Result<gg_api::Restarted> {
+        let snapshot = Some(self.snapshot);
+        start(&mut app.stack, cx, stepper, snapshot, false, false, serves)?;
+        app.stack.restarted(cx);
+        cx.frame.paused = true;
+        Ok(self.stages.restored(millis(began)))
+    }
+}
+
+/// Answers the `patch` that asked for the restart, which took the stepper from `ticks` ticks to
+/// `now`. A failure ends the process ([`fail`]).
+pub(crate) fn answer(
+    api: &mut Option<Api>,
+    restored: Result<gg_api::Restarted>,
+    ticks: u64,
+    now: u64,
+) {
+    match restored {
+        Ok(restarted) => api::restarted(api, Ok(restarted), now),
+        Err(error) => fail(api, error, ticks),
+    }
 }
 
 /// Ends the process after a restart in place failed with its layers gone.

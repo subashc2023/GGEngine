@@ -535,28 +535,10 @@ impl Handler<'_> {
                 self.opens = self.app.opens(self.args, true);
                 self.start_context();
                 self.stepper = Stepper::default();
-                let snapshot = Some(restored.snapshot);
-                let (app, serves) = (&mut *self.app, self.api.is_some());
-                start(
-                    &mut app.stack,
-                    &mut self.cx,
-                    &mut self.stepper,
-                    snapshot,
-                    false,
-                    false,
-                    serves,
-                )?;
-                app.stack.restarted(&self.cx);
-                // So the next frame's time leaves the restart out.
-                self.cx.frame.paused = true;
-                Ok(restored
-                    .stages
-                    .restored(started.elapsed().as_millis() as u64))
+                let serves = self.api.is_some();
+                restored.resume(self.app, &mut self.cx, &mut self.stepper, serves, started)
             });
-        match restored {
-            Ok(restarted) => api::restarted(&mut self.api, Ok(restarted), self.stepper.ticks),
-            Err(error) => restart::fail(&mut self.api, error, ticks),
-        }
+        restart::answer(&mut self.api, restored, ticks, self.stepper.ticks);
     }
 
     fn frame(&mut self, event_loop: &ActiveEventLoop) {

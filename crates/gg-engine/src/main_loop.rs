@@ -170,26 +170,10 @@ pub(crate) fn run_headless(
                     api::debug(&api, &mut cx);
                     crate::debug_overlays::start(&mut cx, args.overlays.as_deref());
                     stepper = headless_stepper(app, real_time);
-                    let snapshot = Some(restored.snapshot);
                     let serves = api.is_some();
-                    start(
-                        &mut app.stack,
-                        &mut cx,
-                        &mut stepper,
-                        snapshot,
-                        false,
-                        false,
-                        serves,
-                    )?;
-                    app.stack.restarted(&cx);
-                    // So the next frame's time leaves the restart out.
-                    cx.frame.paused = true;
-                    Ok(restored.stages.restored(millis(started)))
+                    restored.resume(app, &mut cx, &mut stepper, serves, started)
                 });
-                match restored {
-                    Ok(restarted) => api::restarted(&mut api, Ok(restarted), stepper.ticks),
-                    Err(error) => restart::fail(&mut api, error, ticks),
-                }
+                restart::answer(&mut api, restored, ticks, stepper.ticks);
             }
             if embedded
                 && cx.exiting()
