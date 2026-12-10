@@ -1431,6 +1431,54 @@ fn run_args(
 
 /// [`run_args`] once the flags are parsed and the log, at `log`, has started.
 fn run_logged(mut app: App, started: Instant, args: &Args, log: Option<&Path>) -> ExitCode {
+    log_start(&app, args, log);
+    if let Err(code) = open(&mut app, started, args) {
+        return code;
+    }
+    // Vulkan loads while the jobs start and the window opens. A replay and a server render nothing.
+    let serves = matches!(args.net, Some(args::Net::Serve(_)));
+    let vulkan = (args.replay.is_none() && !serves).then(|| main_loop::load_vulkan(&app, args));
+    // Jobs start before the replay too, because the replay ticks on them like a run does.
+    if let Err(error) = jobs::start(args.threads) {
+        error!(code = error.code().as_str(), "{error:#}");
+        return ExitCode::FAILURE;
+    }
+    // SyncTest is set before the replay too, because the replay's ticks run again like a run's.
+    if args.sync_test {
+        app.stack.sync_test();
+    }
+    // The replay goes before any renderer, because a replay doesn't need one. A recording that
+    // can't be written would also keep the renderer from starting.
+    if let Some(path) = &args.replay {
+        return recording::replay(app, path, args.dump);
+    }
+    // The snapshot is read before the tool API starts. Tools treat a run serving the API as
+    // started, so a snapshot the run can't restore must end it first.
+    let snapshot = (args.restore.as_deref())
+        .map(|path| Snapshot::read(path, app.name))
+        .transpose();
+    let recorder = args
+        .record
+        .as_deref()
+        .map(|path| Recorder::create(path, app.name));
+    let ran = snapshot.and_then(|snapshot| {
+        if let Some(recorder) = recorder.transpose()? {
+            app.stack.record(recorder);
+        }
+        begin_session(&mut app, args)?;
+        run_started(&mut app, args, log, vulkan, snapshot)
+    });
+    match ran {
+        Ok(ran) => ran.report(started, args, app.stack.failed()),
+        Err(error) => {
+            error!(code = error.code().as_str(), "{error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Logs the flags and what the run is: the log's first lines.
+fn log_start(app: &App, args: &Args, log: Option<&Path>) {
     if args.ignored != (Vec::new(), 0) {
         let (names, others) = &args.ignored;
         warn!(
@@ -1474,122 +1522,107 @@ fn run_logged(mut app: App, started: Instant, args: &Args, log: Option<&Path>) -
         link = args.link.map(|link| format!("{link:?}")),
         "Options"
     );
+}
 
+/// Opens the project's package and mods, which the run starts from. A failure is logged and ends
+/// the run with its code.
+fn open(app: &mut App, started: Instant, args: &Args) -> std::result::Result<(), ExitCode> {
     if let Some(Err(error)) = &app.project {
         error!(code = error.code().as_str(), "{error:#}");
-        return ExitCode::FAILURE;
+        return Err(ExitCode::FAILURE);
     }
     // The package opens before the replay too, because the replay's layers load what they add
     // from it.
     if let Err(error) = app.open_package(args.package.as_deref()) {
         error!(code = error.code().as_str(), "{error:#}");
-        return ExitCode::FAILURE;
+        return Err(ExitCode::FAILURE);
     }
     app.mods.clone_from(&args.mods);
     if fatal::shown(args) {
         app.mods_in_play = app.record_mods(args.restarted).map(Rc::new);
     }
     app.started = Some(started);
-    // Vulkan loads while the jobs start and the window opens. A replay and a server render nothing.
-    let serves = matches!(args.net, Some(args::Net::Serve(_)));
-    let vulkan = (args.replay.is_none() && !serves).then(|| main_loop::load_vulkan(&app, args));
-    // Jobs start before the replay too, because the replay ticks on them like a run does.
-    if let Err(error) = jobs::start(args.threads) {
-        error!(code = error.code().as_str(), "{error:#}");
-        return ExitCode::FAILURE;
+    Ok(())
+}
+
+/// Joins the network session the flags name, and tells the tool API's sessions what the run is.
+fn begin_session(app: &mut App, args: &Args) -> Result<()> {
+    app.own_sessions.build.files = app.files.clone();
+    if let Some(net) = &args.net {
+        let settings = || app.user_dir(dirs::Kind::Data);
+        let key = (args.key.as_ref())
+            .map(|key| key.path(settings()))
+            .transpose()?;
+        let given = net::given(net, args.code, key.as_deref())?;
+        let (names, rollback) = (app.stack.names(), args.rollback);
+        let build = &app.own_sessions.build;
+        let session = net::Session::begin(net, given, app.name, build, names, rollback, args.link)?;
+        app.stack.session(session);
     }
-    // SyncTest is set before the replay too, because the replay's ticks run again like a run's.
-    if args.sync_test {
-        app.stack.sync_test();
-    }
-    // The replay goes before any renderer, because a replay doesn't need one. A recording that
-    // can't be written would also keep the renderer from starting.
-    if let Some(path) = &args.replay {
-        return recording::replay(app, path, args.dump);
-    }
-    // The snapshot is read before the tool API starts. Tools treat a run serving the API as
-    // started, so a snapshot the run can't restore must end it first.
-    let snapshot = (args.restore.as_deref())
-        .map(|path| Snapshot::read(path, app.name))
-        .transpose();
-    let recorder = args
-        .record
-        .as_deref()
-        .map(|path| Recorder::create(path, app.name));
-    let ran = snapshot.and_then(|snapshot| {
-        if let Some(recorder) = recorder.transpose()? {
-            app.stack.record(recorder);
+    let own = &mut app.own_sessions;
+    (own.app, own.layers) = (app.name, app.stack.names().to_vec());
+    own.relay = args.relay.clone().or_else(|| app.relay.clone());
+    own.link = args.link;
+    own.recorded = args.record.is_some();
+    Ok(())
+}
+
+/// Runs the app, once its session begins, as a server, headless, embedded or in a window.
+fn run_started(
+    app: &mut App,
+    args: &Args,
+    log: Option<&Path>,
+    vulkan: Option<gg_renderer::Vulkan>,
+    snapshot: Option<Snapshot>,
+) -> Result<main_loop::Ran> {
+    // A server renders nothing, so it serves no tool API: the API's tools look at frames.
+    let Some(vulkan) = vulkan else {
+        interrupt::watch();
+        if args.supervised {
+            interrupt::watch_stdin(|| {});
         }
-        app.own_sessions.build.files = app.files.clone();
-        if let Some(net) = &args.net {
-            let settings = || app.user_dir(dirs::Kind::Data);
-            let key = (args.key.as_ref())
-                .map(|key| key.path(settings()))
-                .transpose()?;
-            let given = net::given(net, args.code, key.as_deref())?;
-            let (names, rollback) = (app.stack.names(), args.rollback);
-            let build = &app.own_sessions.build;
-            let session =
-                net::Session::begin(net, given, app.name, build, names, rollback, args.link)?;
-            app.stack.session(session);
-        }
-        let own = &mut app.own_sessions;
-        (own.app, own.layers) = (app.name, app.stack.names().to_vec());
-        own.relay = args.relay.clone().or_else(|| app.relay.clone());
-        own.link = args.link;
-        own.recorded = args.record.is_some();
-        // A server renders nothing, so it serves no tool API: the API's tools look at frames.
-        let Some(vulkan) = vulkan else {
+        return main_loop::run_server(app, args, snapshot);
+    };
+    let api = start_api(app, args, log)?;
+    if args.headless || args.embedded {
+        // An embedded run's tool ends it.
+        if args.headless {
             interrupt::watch();
-            if args.supervised {
-                interrupt::watch_stdin(|| {});
-            }
-            return main_loop::run_server(&mut app, args, snapshot);
-        };
-        // The tool API starts before the renderer, so tools find a run that hangs starting.
-        let player = args.net.as_ref().and_then(|net| match net {
-            args::Net::Host(_) => Some(0),
-            args::Net::Join(_) => Some(1),
-            args::Net::Serve(_) | args::Net::Connect(_) => None,
-        });
-        let api = match api::start(
-            app.name,
-            app.restarts_in_place(args),
-            log,
-            player,
-            app.manifest().map(|manifest| manifest.path.as_path()),
-            args.api,
-        ) {
-            Ok(api) => api,
-            // An embedded run's tool reaches it only through the API, because its console is off.
-            // A stopped run plays only on the API's `play`. Either run ends, saying why, rather
-            // than running unseen or stopped for good.
-            Err(error) if args.embedded || args.stopped => return Err(error),
-            Err(error) => {
-                let consequence = "tools can't reach this run";
-                warn!(code = error.code().as_str(), "{error:#}; {consequence}");
-                None
-            }
-        };
-        if args.headless || args.embedded {
-            // An embedded run's tool ends it.
-            if args.headless {
-                interrupt::watch();
-            }
-            // Their frames go on without events, so they need no waking.
-            if args.supervised {
-                interrupt::watch_stdin(|| {});
-            }
-            run_headless(&mut app, args, vulkan, api, snapshot)
-        } else {
-            window::run(&mut app, args, vulkan, api, snapshot)
         }
+        // Their frames go on without events, so they need no waking.
+        if args.supervised {
+            interrupt::watch_stdin(|| {});
+        }
+        run_headless(app, args, vulkan, api, snapshot)
+    } else {
+        window::run(app, args, vulkan, api, snapshot)
+    }
+}
+
+/// Starts the tool API, before the renderer, so tools find a run that hangs starting.
+fn start_api(app: &App, args: &Args, log: Option<&Path>) -> Result<Option<api::Api>> {
+    let player = args.net.as_ref().and_then(|net| match net {
+        args::Net::Host(_) => Some(0),
+        args::Net::Join(_) => Some(1),
+        args::Net::Serve(_) | args::Net::Connect(_) => None,
     });
-    match ran {
-        Ok(ran) => ran.report(started, args, app.stack.failed()),
+    match api::start(
+        app.name,
+        app.restarts_in_place(args),
+        log,
+        player,
+        app.manifest().map(|manifest| manifest.path.as_path()),
+        args.api,
+    ) {
+        Ok(api) => Ok(api),
+        // An embedded run's tool reaches it only through the API, because its console is off.
+        // A stopped run plays only on the API's `play`. Either run ends, saying why, rather
+        // than running unseen or stopped for good.
+        Err(error) if args.embedded || args.stopped => Err(error),
         Err(error) => {
-            error!(code = error.code().as_str(), "{error:#}");
-            ExitCode::FAILURE
+            let consequence = "tools can't reach this run";
+            warn!(code = error.code().as_str(), "{error:#}; {consequence}");
+            Ok(None)
         }
     }
 }
