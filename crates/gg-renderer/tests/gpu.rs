@@ -305,6 +305,10 @@ fn main() -> ExitCode {
         a_scaled_view_samples_textures_as_at_its_own_size,
     );
     CUT_MESHLETS.store(false, Ordering::Relaxed);
+    // The rest take their names from what the GPU answers, and runners that skip have no driver.
+    if tests.skips() {
+        return tests.finish();
+    }
     // Through mesh shaders where the GPU has them, and through vertex shaders.
     for mesh_shaders in [true, false] {
         let settings = Settings {

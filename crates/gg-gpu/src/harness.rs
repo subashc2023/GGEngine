@@ -117,6 +117,14 @@ impl Tests {
         tests
     }
 
+    /// Whether picked tests are ignored instead of run, as `GG_SKIP_GPU_TESTS` asks.
+    ///
+    /// A main checks it before it asks the GPU anything outside [`Tests::run`]: the runners that
+    /// skip have no Vulkan driver, so [`instance`] panics there.
+    pub fn skips(&self) -> bool {
+        self.skip
+    }
+
     fn from_iter<I, S>(args: I) -> Self
     where
         I: IntoIterator<Item = S>,
