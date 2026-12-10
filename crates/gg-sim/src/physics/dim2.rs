@@ -1541,22 +1541,13 @@ mod tests {
         world.spawn((at, RigidBody2D::default(), BoxCollider2D::default()))
     }
 
-    pub(super) use super::super::tests::{step, transform};
+    pub(super) use super::super::tests::{rebuilt, step, transform};
 
     /// `entity`'s character controller.
     pub(super) fn controller(world: &World, entity: Entity) -> CharacterController2D {
         *world
             .get::<CharacterController2D>(entity)
             .expect("alive, with one")
-    }
-
-    /// `world` with its physics made again from its components, unbounded, as a host does as it
-    /// sends its world.
-    pub(super) fn rebuilt(world: &World) -> World {
-        let mut copy = world.clone();
-        let unbounded = Budget::default();
-        crate::physics::rebuild(&mut copy, &unbounded, None).expect("unbounded");
-        copy
     }
 
     /// Physics sent to another run holds only gravity, the speed cap and contacts. A client's

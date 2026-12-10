@@ -894,6 +894,15 @@ mod tests {
         }
     }
 
+    /// `world` with its physics made again from its components, unbounded, as a host does as it
+    /// sends its world.
+    pub(super) fn rebuilt(world: &World) -> World {
+        let mut copy = world.clone();
+        let unbounded = Budget::default();
+        rebuild(&mut copy, &unbounded, None).expect("unbounded");
+        copy
+    }
+
     /// What physics' bodies, colliders, characters and joints measure, pinned, with what rapier
     /// keeps for each beside its row.
     #[test]

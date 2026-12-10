@@ -1536,6 +1536,7 @@ mod tests {
         world.spawn((at, RigidBody3D::default(), BoxCollider3D::default()))
     }
 
+    use super::super::tests::rebuilt;
     pub(super) use super::super::tests::{step, transform};
 
     /// Whether `a` turns as `b` does, within about a tenth of a degree.
@@ -1847,15 +1848,6 @@ mod tests {
         step(&mut world, 60);
         step(&mut loaded, 60);
         assert_eq!(loaded.hash(), world.hash(), "stepped on");
-    }
-
-    /// `world` with its physics made again from its components, unbounded, as a host does as it
-    /// sends its world.
-    fn rebuilt(world: &World) -> World {
-        let mut copy = world.clone();
-        let unbounded = Budget::default();
-        crate::physics::rebuild(&mut copy, &unbounded, None).expect("unbounded");
-        copy
     }
 
     /// Physics sent to another run holds only gravity, the speed cap and contacts. A client's
