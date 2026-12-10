@@ -318,16 +318,33 @@ pub(super) fn held_name(release: &InputEvent) -> String {
 /// - `api.bad_params`: an invalid `viewport` ([`checked_viewport`]).
 /// - `api.bad_params`: an `input` with an unknown key, a stick past 1 or a trigger outside 0 to 1,
 ///   a `hold` or wait of 0, or the two past [`MOST_STEPS`] ticks together.
-/// - `api.bad_params`: a `press` of 0 or past [`MOST_STEPS`] ticks.
+/// - `api.bad_params`: a `step` or `press` of 0 or past [`MOST_STEPS`] ticks.
 /// - `api.bad_params`: a `world_to_screen` of neither or both of an entity and a finite point.
-/// - `api.bad_params`: an `entities` field without a type, or both `roots` and a `parent`.
-/// - `api.bad_params`: a `capture` `rect` of no area, or a `most_side` of 0.
+/// - `api.bad_params`: an `entities` field without a type, both `roots` and a `parent`, or a
+///   `take` past [`MOST_LISTED`].
+/// - `api.bad_params`: an `assets` `take` past [`MOST_LISTED`].
+/// - `api.bad_params`: a `snapshot` path that isn't absolute.
+/// - `api.bad_params`: a `patch` `table` that isn't a jump table, or whose `lib`, or a `restart`
+///   path, isn't absolute.
+/// - `api.bad_params`: an `apply` with a `gesture` and `play`, or with a `gesture` whose
+///   operations aren't sets of one component's one field with no two on one entity.
+/// - `api.bad_params`: an `overlays` request [`crate::debug_overlays::state::check`] refuses.
+/// - `api.bad_params`: a `capture` path that isn't absolute, an `at` not finite or negative, a
+///   `view_mode` [`checked_view_mode`] refuses, a `rect` of no area, or a `most_side` of 0.
+/// - `api.bad_params`: a `spectrogram` `seconds` or `hz` that isn't two finite numbers in
+///   increasing order (`hz` above 0), a path that isn't absolute, or a width or height outside
+///   [`gg_api::MOST_SPECTROGRAM`].
+/// - `api.bad_params`: a `fit_sound` `path` not `.sound`, or `tones` and `bands` past
+///   [`gg_api::MOST_FIT_LAYERS`] together.
+/// - `api.bad_params`: a `refine_sound` `sound` or `path` not `.sound`, or `tries` outside 1 to
+///   [`gg_api::MOST_REFINE_TRIES`].
 /// - `api.bad_params`: a `scene` path missing, unwanted or not `.ron`, or `discard` given to
 ///   `save`.
 /// - `api.bad_params`: a `save_prefab` path not `.prefab`.
 /// - `api.bad_params`: a `frames` `dir` not an absolute directory path, a `count` of 0 or past
-///   [`gg_api::MOST_FRAMES`], or invalid viewpoints or `rect` (no area).
-/// - `api.bad_request`: a second `hello`.
+///   [`gg_api::MOST_FRAMES`], invalid viewpoints, a `rect` of no area, or a `view_mode`
+///   [`checked_view_mode`] refuses.
+/// - `api.bad_request`: a `hello` or `prove` after a connection's first two requests.
 pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
     let method = request.method.as_str();
     let params = &request.params;
