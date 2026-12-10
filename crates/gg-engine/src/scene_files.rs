@@ -549,6 +549,10 @@ mod watch {
         let _zone = gg_core::zone!();
         // Load what the text names first, as a scene's load does. A text that doesn't load is
         // refused below.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a text that doesn't load is refused below"
+        )]
         let _ = cx.load_scene_assets(&text);
         let path = file.path.display();
         let author = || file.author.clone();
@@ -619,6 +623,7 @@ mod watch {
                         Ok(SceneEdit::Changes(rest)) => rest,
                         Ok(SceneEdit::Creates(_)) => unreachable!("every entity is made"),
                         Err(error) => {
+                            #[expect(clippy::let_underscore_must_use, reason = "drops an undo that fails after a refused scene edit: listed for review")]
                             let _ = edit(
                                 cx,
                                 Edit::Undo {
@@ -1341,6 +1346,10 @@ mod open_scene {
         }
         let text = crate::ecs::read_scene(&path)?;
         // Load what it names first, as a scene's load does.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a text that doesn't load is refused below"
+        )]
         let _ = cx.load_scene_assets(&text);
         let cached = cached_as_edited(cx);
         let (world, files, open) = as_edited(cx);

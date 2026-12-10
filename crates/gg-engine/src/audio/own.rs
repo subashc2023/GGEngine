@@ -83,6 +83,10 @@ pub(crate) fn warm() {
         if sound.rendered.get().is_none() {
             let thread = thread::Builder::new().name("gg-own-sounds".to_owned());
             // The thread's handle is let go: whoever needs the sound waits for it.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a sound whose thread can't start renders when first needed"
+            )]
             let _ = thread.spawn(|| sound.rendered());
         }
     }

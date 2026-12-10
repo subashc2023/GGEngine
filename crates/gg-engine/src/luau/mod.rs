@@ -630,6 +630,10 @@ impl Shared {
         // A limit of 0 would lift it.
         let limit = self.limit.get().saturating_sub(outside).max(1);
         // It fails only for a VM without mlua's allocator.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "fails only for a VM without mlua's allocator"
+        )]
         let _ = lua.set_memory_limit(limit);
     }
 
@@ -1554,6 +1558,10 @@ impl Hosts {
     /// keeps its own, because a server is a stranger (ARCHITECTURE.md's Trust).
     pub(crate) fn take(&self, world: &mut World, scripts: &[(String, String)]) {
         for (path, text) in scripts {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "`Hosts::reload` warns of each script that fails"
+            )]
             let _ = self.reload(world, path, text.clone());
         }
     }
@@ -1654,7 +1662,7 @@ fn script_error(error: &mlua::Error, at: Option<&str>, text: &mut String) {
     use std::fmt::Write as _;
     if let Some(engine) = error.downcast_ref::<Error>() {
         text.extend(at);
-        let _ = write!(text, "[{}] {engine:#}", engine.code());
+        write!(text, "[{}] {engine:#}", engine.code()).expect("a string takes any text");
         return;
     }
     match error {
@@ -1663,7 +1671,7 @@ fn script_error(error: &mlua::Error, at: Option<&str>, text: &mut String) {
         }
         mlua::Error::BadArgument { .. } | mlua::Error::FromLuaConversionError { .. } => {
             text.extend(at);
-            let _ = write!(text, "[script.bad_argument] {error}");
+            write!(text, "[script.bad_argument] {error}").expect("a string takes any text");
         }
         mlua::Error::RuntimeError(message) | mlua::Error::MemoryError(message) => {
             let message =
@@ -1675,7 +1683,7 @@ fn script_error(error: &mlua::Error, at: Option<&str>, text: &mut String) {
         }
         other => {
             text.extend(at);
-            let _ = write!(text, "{other}");
+            write!(text, "{other}").expect("a string takes any text");
         }
     }
 }

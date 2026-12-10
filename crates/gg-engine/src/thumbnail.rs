@@ -306,9 +306,13 @@ fn keep(key: &Path, png_path: &Path, thumbnail: &Thumbnail, side: u32) {
             return;
         };
         let (seconds, nanos) = (since.as_secs(), since.subsec_nanos());
-        let _ = writeln!(text, "{seconds}\t{nanos}\t{length}\t{path}");
+        writeln!(text, "{seconds}\t{nanos}\t{length}\t{path}").expect("a string takes any text");
     }
     let kept = (|| {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the key is written over next, and a failed write is logged"
+        )]
         let _ = fs::remove_file(key);
         dirs::write(png_path, &png(&thumbnail.pixels, thumbnail.size))?;
         dirs::write(key, text.as_bytes())

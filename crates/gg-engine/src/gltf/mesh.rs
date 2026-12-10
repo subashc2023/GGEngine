@@ -145,6 +145,10 @@ impl Primitive {
             tangents: vec![[1.0, 0.0, 0.0, 1.0]; count],
         };
         // Its error type has no values, so it never fails.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "its error type has no values, so it never fails"
+        )]
         let _ = bevy_mikktspace::generate_tangents::<_, Libm>(&mut corners);
         let Corners { tangents, .. } = corners;
         let mut placed: BTreeMap<(u32, [u32; 4]), u32> = BTreeMap::new();

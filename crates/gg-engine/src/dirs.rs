@@ -123,6 +123,10 @@ pub(crate) fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
     let (temporary, file) = create_beside(path, open_private)?;
     let written = flush(file, data, None).and_then(|()| fs::rename(&temporary, path));
     if written.is_err() {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: a file left behind harms nothing"
+        )]
         let _ = fs::remove_file(&temporary);
     }
     written
@@ -137,6 +141,10 @@ pub(crate) fn create_private(path: &Path, data: &[u8]) -> io::Result<()> {
     let (temporary, file) = create_beside(path, open_private)?;
     let created =
         flush(file, data, None).and_then(|()| place(&temporary, path, link, open_private));
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: a file left behind harms nothing"
+    )]
     let _ = fs::remove_file(&temporary);
     created
 }
@@ -184,6 +192,10 @@ fn open_private(path: &Path) -> io::Result<File> {
 pub(crate) fn create(path: &Path, data: &[u8]) -> io::Result<()> {
     let (temporary, file) = create_beside(path, open_new)?;
     let created = flush(file, data, None).and_then(|()| place(&temporary, path, link, open_new));
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: a file left behind harms nothing"
+    )]
     let _ = fs::remove_file(&temporary);
     created
 }
@@ -220,6 +232,10 @@ fn move_once_with(
         Err(_) => place(&claimed, from, &link, open_new),
     };
     if back.is_ok() {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: a file left behind harms nothing"
+        )]
         let _ = fs::remove_file(&claimed);
     }
     placed
@@ -270,6 +286,10 @@ fn place(
             let data = fs::read(temporary)?;
             let written = flush(open(path)?, &data, None);
             if written.is_err() {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "best-effort cleanup: a file left behind harms nothing"
+                )]
                 let _ = fs::remove_file(path);
             }
             written

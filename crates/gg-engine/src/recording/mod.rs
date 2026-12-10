@@ -814,6 +814,10 @@ impl Replay {
                 let message = format!("line {line}: an edit that isn't one: {error}");
                 Error::new(codes::REPLAY_BAD_COMMAND, message)
             })?;
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "an edit is refused where the run refused it, and the hash checks that"
+            )]
             let _ = self.cx.apply_edit(edit);
         }
         for command in &ticked.commands {

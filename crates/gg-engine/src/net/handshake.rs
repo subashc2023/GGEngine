@@ -291,6 +291,10 @@ impl Taker {
         let spawned = thread::Builder::new()
             .name("gg-net-handshake".to_owned())
             .spawn(move || {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the session may have ended, and then nothing waits for the result"
+                )]
                 let _ = shaken.send((handshake(), slot));
             });
         if let Err(error) = spawned
@@ -737,6 +741,10 @@ impl Drop for Hangup {
             Shutdown::Both
         };
         // Fails only once the connection has gone, which is what this is for.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "fails only once the connection has gone, which is what this is for"
+        )]
         let _ = self.stream.shutdown(how);
     }
 }
@@ -902,6 +910,10 @@ pub(super) fn connect(
                     }
                 };
                 if let Some(shaken) = shaken {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "the session may have ended, and then nothing waits for the result"
+                    )]
                     let _ = made.send(shaken);
                     return;
                 }

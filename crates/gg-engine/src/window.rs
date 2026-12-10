@@ -90,6 +90,10 @@ pub(crate) fn run(
     let proxy = event_loop.create_proxy();
     api::set_waker(&mut api, move || {
         // Fails only once the loop has ended, and then the run has ended too.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "fails only once the loop has ended, and then the run has ended too"
+        )]
         let _ = proxy.send_event(());
     });
     #[cfg(target_os = "macos")]
@@ -98,6 +102,10 @@ pub(crate) fn run(
         // Frames look for stdin's end, but no frame runs while the window is minimized.
         let proxy = event_loop.create_proxy();
         interrupt::watch_stdin(move || {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "fails only once the loop has ended, and then the run has ended too"
+            )]
             let _ = proxy.send_event(());
         });
     }
@@ -556,6 +564,10 @@ impl Handler<'_> {
         } = self;
         cx.player.devices.know(gamepads.kinds());
         gamepads.poll(|event| {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "which layer handled the event doesn't matter here"
+            )]
             let _ = dispatch(&mut app.stack, cx, &event);
         });
         self.take_pause();
@@ -864,6 +876,10 @@ impl Handler<'_> {
                 );
             }
         } else {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a window that can't grab the cursor holds no grab to release"
+            )]
             let _ = window.set_cursor_grab(winit::window::CursorGrabMode::None);
         }
         window.set_cursor_visible(!grab && !self.cx.player.pointers.hidden());
@@ -932,6 +948,10 @@ impl Handler<'_> {
             self.still();
             self.awake.keep(false);
             api::frames_paused(&mut self.api, &mut self.cx);
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "which layer handled the event doesn't matter here"
+            )]
             let _ = self.dispatch(&Event::Minimized);
         } else {
             debug!("Window restored; rendering resumes");
@@ -939,8 +959,16 @@ impl Handler<'_> {
                 gamepads, app, cx, ..
             } = self;
             gamepads.restored(|event| {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "which layer handled the event doesn't matter here"
+                )]
                 let _ = dispatch(&mut app.stack, cx, &event);
             });
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "which layer handled the event doesn't matter here"
+            )]
             let _ = self.dispatch(&Event::Restored);
         }
     }
@@ -965,6 +993,10 @@ impl Handler<'_> {
         #[cfg(not(feature = "dev"))]
         let presses = true;
         for event in self.modifiers.missing(self.cx.raw_input(), presses) {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "which layer handled the event doesn't matter here"
+            )]
             let _ = self.dispatch(&event);
         }
     }
@@ -1215,6 +1247,10 @@ impl ApplicationHandler for Handler<'_> {
                     return;
                 }
                 self.set_minimized(false);
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "which layer handled the event doesn't matter here"
+                )]
                 let _ = self.dispatch(&Event::Resized {
                     width: size.width,
                     height: size.height,
@@ -1272,6 +1308,10 @@ impl ApplicationHandler for Handler<'_> {
                         return;
                     }
                     Reach::MoveThen { x, y } => {
+                        #[expect(
+                            clippy::let_underscore_must_use,
+                            reason = "which layer handled the event doesn't matter here"
+                        )]
                         let _ = self.dispatch(&Event::CursorMoved { x, y });
                     }
                     Reach::Event => {}
@@ -1282,6 +1322,10 @@ impl ApplicationHandler for Handler<'_> {
                         gamepads, app, cx, ..
                     } = &mut *self;
                     gamepads.focus(focused, |event| {
+                        #[expect(
+                            clippy::let_underscore_must_use,
+                            reason = "which layer handled the event doesn't matter here"
+                        )]
                         let _ = dispatch(&mut app.stack, cx, &event);
                     });
                 }
@@ -1312,6 +1356,10 @@ impl ApplicationHandler for Handler<'_> {
                     && self.cx.raw_input().shortcut_down()
                     && let Some(pasted) = self.clipboard.paste()
                 {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "which layer handled the event doesn't matter here"
+                    )]
                     let _ = self.dispatch(&Event::Paste(&pasted));
                 }
             }),
@@ -1330,6 +1378,10 @@ impl ApplicationHandler for Handler<'_> {
         if self.view_reach(&event, false) == Reach::Nothing {
             return;
         }
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "which layer handled the event doesn't matter here"
+        )]
         let _ = self.dispatch(&event);
     }
 

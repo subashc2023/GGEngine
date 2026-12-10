@@ -295,6 +295,10 @@ impl Viewports {
             _ => {}
         }
         // Nothing else gets what egui doesn't keep.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "nothing else gets what egui doesn't keep"
+        )]
         let _ = child.input.on_window_event(&child.window, event);
     }
 }

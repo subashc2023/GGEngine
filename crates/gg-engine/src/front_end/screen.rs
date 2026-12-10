@@ -181,6 +181,10 @@ impl Here<'_> {
 
     /// Moves the focus, if the page's file has a node named `name`. A game's own file may not.
     pub(super) fn focus(&mut self, name: &str) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a game's own file may not have the node"
+        )]
         let _ = self.ui.focus(self.cx, name);
     }
 }

@@ -698,16 +698,17 @@ fn written(seconds: f64, tones: &[Tone], bands: &[Band], kept: &Kept, source: &s
     let plural = |count: usize, one: &str, many: &str| {
         format!("{count} {}", if count == 1 { one } else { many })
     };
-    let _ = writeln!(
+    writeln!(
         text,
         "// Fitted from {source}: {} and {}.",
         plural(tones.len(), "tone", "tones"),
         plural(bands.len(), "band of noise", "bands of noise"),
-    );
+    )
+    .expect("a string takes any text");
     text.push_str("Sound(\n");
     // Whole milliseconds, rounded up, so the fit covers the whole recording.
     let seconds = ((seconds * 1_000.0).ceil() / 1_000.0) as f32;
-    let _ = writeln!(text, "    seconds: {},", number(seconds, 3));
+    writeln!(text, "    seconds: {},", number(seconds, 3)).expect("a string takes any text");
     text.push_str("    layers: [\n");
     for tone in &tones {
         let first = tone.points[0].frame;
@@ -729,7 +730,7 @@ fn written(seconds: f64, tones: &[Tone], bands: &[Band], kept: &Kept, source: &s
         level.push((time(tone.last().frame) + hop, 0.0));
         text.push_str("        Tone(\n");
         if at > 0.0 {
-            let _ = writeln!(text, "            at: {},", number(at, 4));
+            writeln!(text, "            at: {},", number(at, 4)).expect("a string takes any text");
         }
         curve(&mut text, "hz", &pitch, Some(1));
         curve(&mut text, "level", &level, None);
@@ -741,12 +742,13 @@ fn written(seconds: f64, tones: &[Tone], bands: &[Band], kept: &Kept, source: &s
             .collect();
         let level = simplified(&level, Between::amplitudes(&level), NOISE_DB);
         text.push_str("        Noise(\n");
-        let _ = writeln!(
+        writeln!(
             text,
             "            filter: Band(low: {}, high: {}),",
             number(band.hz[0], 1),
             number(band.hz[1], 1)
-        );
+        )
+        .expect("a string takes any text");
         curve(&mut text, "level", &level, None);
         text.push_str("        ),\n");
     }
@@ -770,7 +772,7 @@ fn curve(text: &mut String, name: &str, points: &[(f32, f32)], decimals: Option<
         text.push('\n');
         return;
     }
-    let _ = writeln!(text, "{indent}{name}: Curve([");
+    writeln!(text, "{indent}{name}: Curve([").expect("a string takes any text");
     let inner = format!("{indent}    ");
     let mut line = inner.clone();
     for point in written {
@@ -784,7 +786,7 @@ fn curve(text: &mut String, name: &str, points: &[(f32, f32)], decimals: Option<
     }
     text.push_str(line.trim_end());
     text.push('\n');
-    let _ = writeln!(text, "{indent}]),");
+    writeln!(text, "{indent}]),").expect("a string takes any text");
 }
 
 /// `value` with at most `decimals` decimals, without trailing zeros.

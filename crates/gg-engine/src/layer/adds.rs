@@ -912,6 +912,10 @@ impl Context {
                 // Loads what its text names after it, like a scene's load, so that a restored
                 // run loads them in the same order. A text that doesn't load is refused as its
                 // instances spawn.
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "a text that doesn't load is refused as its instances spawn"
+                )]
                 let _ = self.load_scene_assets(&text);
                 info!(
                     code = codes::ASSET_PREFAB_LOADED.as_str(),

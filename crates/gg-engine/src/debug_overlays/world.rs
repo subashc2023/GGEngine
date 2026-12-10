@@ -599,7 +599,7 @@ fn label<'t>(named: Option<&'t str>, id: EntityId, text: &'t mut String) -> &'t 
     match named {
         Some(name) => name,
         None => {
-            let _ = write!(text, "{id}");
+            write!(text, "{id}").expect("a string takes any text");
             text
         }
     }

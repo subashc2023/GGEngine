@@ -373,6 +373,10 @@ pub(crate) fn run_server(app: &mut App, args: &Args, snapshot: Option<Snapshot>)
         // The level a tick asked for, which every client follows.
         front_end::go_at_once(&mut cx);
         if let Some(scene) = cx.ui.front.open.take() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "which layer handled the event doesn't matter here"
+            )]
             let _ = app.stack.event(&mut cx, &Event::OpenScene(&scene));
         }
         let ticked = start.elapsed();
@@ -536,9 +540,17 @@ pub(crate) fn run_frame(
     stack.take_asked(cx);
     // Before the ticks, so the layer's command is this frame's.
     if let Some(scene) = cx.ui.front.open.take() {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "which layer handled the event doesn't matter here"
+        )]
         let _ = stack.event(cx, &Event::OpenScene(&scene));
     }
     for event in front_end::given_back(cx) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "which layer handled the event doesn't matter here"
+        )]
         let _ = stack.event(cx, &event);
     }
     stack.steer(cx, dt);

@@ -369,6 +369,10 @@ impl Context {
         {
             return;
         }
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a text that doesn't load is refused below, and warned"
+        )]
         let _ = self.load_scene_assets(&text);
         let text: Arc<str> = text.into();
         // Find each world's refits before either takes them, so both take the text or neither.

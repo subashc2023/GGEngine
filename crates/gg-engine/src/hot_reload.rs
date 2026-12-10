@@ -525,6 +525,10 @@ impl HotReload {
     fn send(&self, message: Message) {
         if let Some(messages) = &self.messages {
             // The thread runs until this side drops or it panics (the log has that).
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the thread has ended only at shutdown or a panic the log records"
+            )]
             let _ = messages.send(message);
         }
     }
@@ -664,6 +668,10 @@ fn read(source: &Source, files: &mut Files, back: &Sender<Reloaded>) {
         Ok((reloaded, listed)) => {
             files.succeeded(&listed, stamp);
             // Fails only if the main thread's side has let go, which ends the thread next.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the main thread let go, which ends the thread next"
+            )]
             let _ = back.send(reloaded);
         }
         Err(error) => {

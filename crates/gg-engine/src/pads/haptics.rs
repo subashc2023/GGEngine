@@ -223,6 +223,10 @@ impl Drop for Shaker {
         let ended = waited.is_ok_and(|(wanted, _)| wanted.ended);
         if ended && let Some(thread) = self.thread.take() {
             // It's over, so this doesn't wait. If it panicked, that logged.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a panic of the thread was logged"
+            )]
             let _ = thread.join();
         }
     }
@@ -424,6 +428,10 @@ impl Drop for Core {
 /// Stops `player` now. One that has played to its end, or whose engine stopped, refuses, and is
 /// still all the same.
 fn halt(player: &ProtocolObject<dyn CHHapticPatternPlayer>) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a player that has stopped refuses, and is stopped all the same"
+    )]
     // SAFETY: time 0 is now. The player may have stopped already.
     let _ = unsafe { player.stopAtTime_error(0.0) };
 }

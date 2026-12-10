@@ -438,17 +438,17 @@ fn network_lines(net: Option<NetStats>) -> Vec<String> {
     match (net.trip, net.deviation) {
         (Some(trip), Some(deviation)) => {
             let [trip, deviation] = [trip, deviation].map(|seconds| seconds * 1000.0);
-            let _ = write!(head, "  rtt {trip:.1} ms +-{deviation:.1}");
+            write!(head, "  rtt {trip:.1} ms +-{deviation:.1}").expect("a string takes any text");
         }
         (Some(trip), None) => {
-            let _ = write!(head, "  rtt {:.1} ms", trip * 1000.0);
+            write!(head, "  rtt {:.1} ms", trip * 1000.0).expect("a string takes any text");
         }
         _ => head.push_str("  rtt n/a"),
     }
     if let Some(delay) = net.delay {
-        let _ = write!(head, "  delay {delay} ticks");
+        write!(head, "  delay {delay} ticks").expect("a string takes any text");
         if net.window > 0 {
-            let _ = write!(head, "  window {}", net.window);
+            write!(head, "  window {}", net.window).expect("a string takes any text");
         }
     }
     let mut tail = format!(
@@ -457,9 +457,10 @@ fn network_lines(net: Option<NetStats>) -> Vec<String> {
         size(net.bytes[1])
     );
     let [rollbacks, reran, most] = net.rolled;
-    let _ = write!(tail, "  waits {}", net.waits);
+    write!(tail, "  waits {}", net.waits).expect("a string takes any text");
     if net.window > 0 || matches!(net.role, NetRole::Client) {
-        let _ = write!(tail, "  rollbacks {rollbacks} (reran {reran}, most {most})");
+        write!(tail, "  rollbacks {rollbacks} (reran {reran}, most {most})")
+            .expect("a string takes any text");
     }
     vec![head, tail]
 }

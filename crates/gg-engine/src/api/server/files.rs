@@ -427,6 +427,10 @@ pub(super) fn write_snapshots(taken: &Receiver<Taken>, app: &str) {
             (_, None) => {}
         }
         if let Some(told) = told {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the waiter may have stopped waiting"
+            )]
             let _ = told.send(failed);
         }
     }
@@ -488,6 +492,10 @@ pub(super) fn prune(dir: &Path, extension: &str, keep: usize) {
     // Newest first; names break ties.
     files.sort_by(|a, b| b.cmp(a));
     for (_, path) in files.into_iter().skip(keep) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: a file left behind harms nothing"
+        )]
         let _ = fs::remove_file(path);
     }
 }

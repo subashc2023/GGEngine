@@ -122,6 +122,10 @@ pub(super) fn assets_named(world: &World, given: &[gg_api::Operation]) -> Vec<As
         world,
         missing: RefCell::default(),
     };
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "only the assets the read finds missing matter, not its result"
+    )]
     let _ = operations(world, &gathering, given.to_vec());
     gathering.missing.into_inner()
 }

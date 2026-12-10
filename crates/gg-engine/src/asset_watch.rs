@@ -105,6 +105,10 @@ impl AssetWatch {
         let look = self.asked.fetch_add(1, Ordering::AcqRel) + 1;
         if let Some(wake) = &self.wake {
             // The thread runs until this side drops or the thread panics. The log records a panic.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the thread has ended only at shutdown or a panic the log records"
+            )]
             let _ = wake.send(());
         }
         look

@@ -207,6 +207,10 @@ impl Context {
         }
         self.added("prefab", &path);
         // What its text names is loaded already, by the entities it was saved from.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the entities it was saved from loaded what it names"
+        )]
         let _ = self.load_scene_assets(&text);
         prefab
     }

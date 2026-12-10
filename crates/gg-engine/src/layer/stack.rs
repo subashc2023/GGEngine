@@ -763,6 +763,10 @@ impl Stack {
         match &mut self.net {
             Some(Session::Peer(net)) => net.offer_unanswered(edit),
             _ => {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "`Hosts::reload` warns of a script that fails"
+                )]
                 let _ = self.edit(cx, edit);
             }
         }
@@ -1145,6 +1149,10 @@ impl Stack {
         let mut log = crate::ecs::Log::default();
         if let Err(error) = apply(&mut cx.world, &mut log) {
             // Undo what applied before the refusal. A refusal of the log's own undoes it already.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "drops an undo that fails after a refused rewrite: listed for review"
+            )]
             let _ = log.undo(&mut cx.world);
             log.clear(&mut cx.world);
             return Err(error);
@@ -1857,6 +1865,10 @@ impl Stack {
     pub(crate) fn steer(&mut self, cx: &mut Context, dt: Duration) {
         if let Some(event) = cx.steer(dt) {
             cx.player.pointers.by_stick = true;
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "which layer handled the event doesn't matter here"
+            )]
             let _ = self.event(cx, &event);
             cx.player.pointers.by_stick = false;
         }
@@ -1866,6 +1878,10 @@ impl Stack {
     /// ([`Event::Pointed`]).
     pub(crate) fn point(&mut self, cx: &mut Context) {
         if let Some(event) = cx.pointed() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "which layer handled the event doesn't matter here"
+            )]
             let _ = self.event(cx, &event);
         }
     }
@@ -1876,6 +1892,10 @@ impl Stack {
     /// `dt` is real time. It's before the frame's ticks, which then read what the repeats changed.
     pub(crate) fn repeat_ui(&mut self, cx: &mut Context, dt: Duration) {
         for way in cx.ui.uis.start_frame(dt).into_iter().flatten() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "which layer handled the event doesn't matter here"
+            )]
             let _ = self.event(cx, &Event::UiRepeat { way });
         }
     }

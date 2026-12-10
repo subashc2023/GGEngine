@@ -165,6 +165,10 @@ fn hand(
                 continue;
             }
             let event = input_event(given, origin);
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "which layer handled the event doesn't matter here"
+            )]
             let _ = stack.event(cx, &event.expect("checked as it was read"));
         }
     }
@@ -1189,6 +1193,10 @@ impl Api {
                     reply,
                 };
                 // The thread runs until the API drops.
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the writing thread runs until the API drops"
+                )]
                 let _ = self.pngs.send(Writing::Spectrogram(hearing));
             }
             Call::FitSound {
@@ -1207,6 +1215,10 @@ impl Api {
                     reply,
                 };
                 // The thread runs until the API drops.
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the writing thread runs until the API drops"
+                )]
                 let _ = self.pngs.send(Writing::Fit(fitting));
             }
             Call::RefineSound {
@@ -1224,6 +1236,10 @@ impl Api {
                     reply,
                 };
                 // The thread runs until the API drops.
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the writing thread runs until the API drops"
+                )]
                 let _ = self.pngs.send(Writing::Refine(refining));
             }
             Call::Cells => reply.result(&cx.cells_read(stepper.stopped(), stepper.ticks)),
@@ -1279,6 +1295,10 @@ impl Api {
         let taken = taken(cx, stack, stepper, path, named, Some(reply));
         if !quits {
             // The thread runs until the API drops.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the writing thread runs until the API drops"
+            )]
             let _ = self.taken.send(taken);
             return false;
         }
@@ -1289,6 +1309,10 @@ impl Api {
         // The answer goes out before the run ends the thread that writes it. Otherwise a client
         // would treat the snapshot as a failure.
         if quit && let Some(landing) = landing {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a late landing only means the answer may not be out before quitting"
+            )]
             let _ = landing.recv_timeout(ANSWERING);
         }
         quit
@@ -1487,6 +1511,10 @@ impl Api {
             Err(error) => {
                 let landing = reply.landing();
                 reply.send(Err(failure(&error)));
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "a late landing only means the answer may not be out before quitting"
+                )]
                 let _ = landing.recv_timeout(ANSWERING);
             }
         }
@@ -1770,6 +1798,10 @@ impl Drop for Api {
     /// Removes the session file, so tools don't find an ended run. A crash or kill leaves the
     /// file, naming an address that refuses connections.
     fn drop(&mut self) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort: a session file left behind names a dead address"
+        )]
         let _ = fs::remove_file(&self.session);
     }
 }

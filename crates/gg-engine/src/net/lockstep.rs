@@ -630,6 +630,10 @@ impl Lockstep {
                         // refusal is written, so the link's threads end whatever it sends.
                         Ok((mut link, mut hangup)) => {
                             let why = "refused the session has its two players\n";
+                            #[expect(
+                                clippy::let_underscore_must_use,
+                                reason = "the peer is refused and its link closes, whether or not the line went"
+                            )]
                             let _ = link.send(why.to_owned());
                             hangup.refused = true;
                             drop(link);
@@ -1009,6 +1013,10 @@ impl Lockstep {
                     "Refused a lockstep peer: {why}"
                 );
                 if let Some(link) = &mut self.link {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "the peer is refused and its link closes, whether or not the line went"
+                    )]
                     let _ = link.send(format!("refused {why}\n"));
                 }
                 // The writing thread still writes the refusal, then shuts the sending side. Before

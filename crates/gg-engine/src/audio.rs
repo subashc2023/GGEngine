@@ -1226,6 +1226,10 @@ impl<B: Backend> Audio<B> {
         };
         let data = held.data.clone();
         // One that finds its track full is left out: another is heard there.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a full track leaves the sound out, and another is heard there"
+        )]
         let _ = match bus {
             Bus::Main => mixer.manager.play(data),
             Bus::Music => mixer.music.player.play(data),

@@ -318,6 +318,10 @@ impl Api {
                         reply,
                     };
                     // The thread runs until the API drops.
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "the writing thread runs until the API drops"
+                    )]
                     let _ = self.pngs.send(Writing::Capture(png));
                 }
             }
@@ -483,6 +487,10 @@ impl Api {
                 reply, dir, back, ..
             } = self.films.remove(0);
             // The thread runs until the API drops.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the writing thread runs until the API drops"
+            )]
             let _ = self.pngs.send(Writing::Frames {
                 dir,
                 shots: back,

@@ -69,6 +69,10 @@ impl Reply {
             guard.answer(&answer);
         }
         let line = gg_api::answer_line(self.id, answer.as_deref());
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the client may have gone, and then nobody reads the answer"
+        )]
         let _ = self.to.send((line, self.flight));
     }
 
@@ -368,6 +372,10 @@ impl Drop for Flight {
         *self.0.count.lock().expect("no thread panics holding it") -= 1;
         self.0.landed.notify_one();
         if let Some(landed) = self.1.take() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the waiter may have stopped waiting"
+            )]
             let _ = landed.send(());
         }
     }
@@ -418,6 +426,10 @@ fn connection(
     shared: &Shared,
     place: SayingHello,
 ) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a socket without no-delay only adds latency"
+    )]
     let _ = stream.set_nodelay(true);
     let mut reader = BufReader::new(stream);
     let Some((id, client, grant)) = hello(&mut reader, token, Instant::now() + HELLO_TIMEOUT)
@@ -425,6 +437,10 @@ fn connection(
         return;
     };
     drop(place);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a socket that can't take a timeout is dead, and its next I/O fails"
+    )]
     let _ = reader.get_ref().set_read_timeout(None);
     let Ok(writing) = reader.get_ref().try_clone() else {
         return;
@@ -875,6 +891,10 @@ fn hello(
     // So loopback buffers take it without the client reading. The timeout covers buffers that
     // don't, so a client that never reads can't keep its place among those saying hello.
     let write = |reader: &BufReader<TcpStream>, line: String| {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a socket that can't take a timeout is dead, and its next I/O fails"
+        )]
         let _ = reader.get_ref().set_write_timeout(Some(HELLO_TIMEOUT));
         reader.get_ref().write_all(line.as_bytes()).is_ok()
     };
@@ -958,6 +978,10 @@ fn hello(
         );
     }
     // The writer thread's answers may take long to write to a slow client.
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a socket that can't take a timeout is dead, and its next I/O fails"
+    )]
     let _ = reader.get_ref().set_write_timeout(None);
     Some((prove.id, client.as_deref().unwrap_or(UNNAMED).into(), grant))
 }

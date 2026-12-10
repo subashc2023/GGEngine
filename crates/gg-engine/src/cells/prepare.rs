@@ -223,6 +223,10 @@ impl Preparing {
             Workers::Inline(done) => done.push_back(job()),
             Workers::Threads(Some(threads)) => {
                 // Fails only once every thread has panicked. `take` resumes their panics.
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "fails only after every thread panicked, and `take` resumes the panic"
+                )]
                 let _ = threads.jobs.send(Box::new(job));
             }
             Workers::Threads(None) => unreachable!("started above, or inline"),

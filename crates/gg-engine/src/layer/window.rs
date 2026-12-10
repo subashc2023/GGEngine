@@ -98,6 +98,10 @@ impl Window {
     pub fn set_size(&self, size: [u32; 2]) {
         let [width, height] = size;
         debug!(width, height, "Window size asked");
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the system may give another size, and it isn't an error"
+        )]
         let _ = (self.raw).request_inner_size(winit::dpi::PhysicalSize::new(width, height));
     }
 

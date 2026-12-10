@@ -1487,11 +1487,19 @@ mod imp {
             let mut connection = match Client::connect(&session, &client, CONNECT) {
                 Ok(connection) => connection,
                 Err(failure) => {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "the inspector may have dropped the connection already"
+                    )]
                     let _ = hear.send(Heard::Failed(failure));
                     return;
                 }
             };
             if let Err(failure) = connection.set_timeout(None) {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the inspector may have dropped the connection already"
+                )]
                 let _ = hear.send(Heard::Failed(failure));
                 return;
             }

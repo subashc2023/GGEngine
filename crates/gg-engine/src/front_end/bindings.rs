@@ -99,6 +99,10 @@ impl Screen for Bindings {
         self.stop();
         self.write(here);
         // A game's own file may not have the list.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a game's own file may not have the list"
+        )]
         let _ = here.ui.focus_first(here.cx, "rows");
     }
 

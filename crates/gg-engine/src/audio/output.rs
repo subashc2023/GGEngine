@@ -78,6 +78,10 @@ impl Drop for DeviceOutput {
     fn drop(&mut self) {
         if let Some(tell) = &self.tell {
             // Fails only once the thread has ended.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the output's thread has ended, and nothing is left to tell"
+            )]
             let _ = tell.send(Told::End);
         }
     }
@@ -337,6 +341,10 @@ impl<D: Devices> Player<D> {
         let (tell, stream) = (self.tell.clone(), self.tries);
         let failed = Box::new(move |ends, error| {
             // Fails only once the output's thread has ended.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the output's thread has ended, and nothing is left to tell"
+            )]
             let _ = tell.send(Told::Error {
                 stream,
                 ends,

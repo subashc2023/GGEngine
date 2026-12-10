@@ -312,6 +312,10 @@ impl Host {
         }
         let _zone = gg_core::zone!();
         // It fails only if a finalizer fails, and scripts make none.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "fails only if a finalizer fails, and scripts make none"
+        )]
         let _ = self.lua.gc_collect();
         // A collection restarts Luau's own pacing.
         self.lua.gc_stop();

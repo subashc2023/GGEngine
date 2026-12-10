@@ -4250,6 +4250,10 @@ pub(super) fn code(lua: &Lua, function: &Function) -> mlua::Result<Code> {
 /// stepping.
 #[cfg(feature = "dev")]
 pub(super) fn singlestep(lua: &Lua, on: bool) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "drops a failed arming of Luau's single-step: listed for review"
+    )]
     // SAFETY: `exec_raw` runs the closure on `lua`'s state, from which `lua_mainthread` finds the
     // main thread. Both are set so a coroutine state is armed or disarmed alongside the main
     // thread.

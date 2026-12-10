@@ -474,6 +474,10 @@ impl Link {
         };
         self.said = Some(reflexive);
         // A failure loses the link at its next take, because the writing thread has stopped.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a failed write loses the link at its next take"
+        )]
         let _ = self.send(format!("at {reflexive} {local}\n"));
     }
 
@@ -796,6 +800,10 @@ impl Link {
                             if self.path.answer(challenge, now) {
                                 // A failure loses the link at its next take, because the writing
                                 // thread has stopped.
+                                #[expect(
+                                    clippy::let_underscore_must_use,
+                                    reason = "a failed write loses the link at its next take"
+                                )]
                                 let _ = self.send(format!("heard {challenge:016x}\n"));
                             }
                         }
@@ -1004,12 +1012,24 @@ fn write_from(
                         sealer.write(&mut out, b"k\n")
                     }
                     Err(RecvTimeoutError::Disconnected) => {
+                        #[expect(
+                            clippy::let_underscore_must_use,
+                            reason = "the connection is being closed, and may have gone"
+                        )]
                         let _ = out.stream.shutdown(Shutdown::Write);
                         return;
                     }
                 };
                 if let Err(error) = wrote {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "the link may have been dropped, and then nothing reads the error"
+                    )]
                     let _ = failed.send(error);
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "the connection is being closed, and may have gone"
+                    )]
                     let _ = out.stream.shutdown(Shutdown::Both);
                     return;
                 }

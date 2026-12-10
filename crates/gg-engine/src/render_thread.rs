@@ -664,6 +664,10 @@ impl<R: Render> RenderThread<R> {
         self.to = None;
         if let Some(thread) = self.thread.take() {
             // The thread panics only in frames, and those panics come back with the renderer.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the thread panics only in frames, and those come back with the renderer"
+            )]
             let _ = thread.join();
         }
     }

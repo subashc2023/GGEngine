@@ -205,6 +205,10 @@ impl Loader {
             } => {
                 self.pending.insert(texture.index());
                 // Fails only once every thread has panicked. `take` resumes their panics.
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "fails only after every thread panicked, and `take` resumes the panic"
+                )]
                 let _ = workers.jobs.send(job);
             }
             Kind::Inline => fill(textures, decode(job)),

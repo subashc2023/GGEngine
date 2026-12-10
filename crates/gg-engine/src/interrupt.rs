@@ -42,6 +42,10 @@ pub(crate) fn watch_stdin(wake: impl FnOnce() + Send + 'static) {
         .name("gg-stdin".to_owned())
         .spawn(move || {
             // A supervisor writes nothing, and a read that breaks counts as the end.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a read that fails counts as the supervisor's end, as a clean one does"
+            )]
             let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
             ORPHANED.store(true, Ordering::Relaxed);
             wake();

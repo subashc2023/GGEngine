@@ -443,6 +443,10 @@ impl Server {
                             code = codes::NET_REFUSED.as_str(),
                             "Refused a client: {why}"
                         );
+                        #[expect(
+                            clippy::let_underscore_must_use,
+                            reason = "the client is refused and its link closes, whether or not the line went"
+                        )]
                         let _ = clients[at].link.send(format!("refused {why}\n"));
                         clients[at].hangup.refused = true;
                         clients[at].owed = false;
@@ -614,6 +618,10 @@ impl Server {
                 player = client.player,
                 "Refused a client: {why}"
             );
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the client is refused and its link closes, whether or not the line went"
+            )]
             let _ = client.link.send(format!("refused {why}\n"));
             client.hangup.refused = true;
             client.ended();
@@ -947,6 +955,10 @@ impl Remote {
                         code = codes::NET_REFUSED.as_str(),
                         "Refused a client: {why}"
                     );
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "the client is refused and its link closes, whether or not the line went"
+                    )]
                     let _ = self.link.send(format!("refused {why}\n"));
                     self.hangup.refused = true;
                     Err(None)
