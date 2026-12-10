@@ -1324,8 +1324,10 @@ fn a_stop_no_client_asks_about_goes_on_with_its_breakpoints_cleared() {
     let client = move |mut client: Client| {
         let lines = json!({"script": "scripts/count.luau", "lines": [4]});
         let asked = json!({"breakpoints": lines, "wait_ms": 10_000});
-        let stopped = client.call_as("debug", asked).expect("an answer");
+        // Connected before the stop: a connection takes tens of ms on a loaded machine, and the
+        // lease runs from the `debug` answer.
         let mut pinged = Client::connect(&pinging, "pinger", DEADLINE).expect("it connects");
+        let stopped = client.call_as("debug", asked).expect("an answer");
         let pulse: Pulse = pinged.call_as("ping", ()).expect("a pulse");
         std::thread::sleep(Duration::from_millis(1_000));
         let later = pinged.call_as("ping", ()).expect("a pulse");
