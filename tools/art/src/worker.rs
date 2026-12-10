@@ -437,10 +437,10 @@ pub fn stop(record: &Record) -> Result<(), Failure> {
         }
         if alive(record) {
             let answer = match killed {
-                Ok(output) => {
-                    let said = String::from_utf8_lossy(&output.stderr);
-                    format!("{}: {}", output.status, said.trim())
-                }
+                Ok(output) => match String::from_utf8_lossy(&output.stderr).trim() {
+                    "" => output.status.to_string(),
+                    said => format!("{}: {said}", output.status),
+                },
                 Err(error) => format!("it didn't run: {error}"),
             };
             let message = format!(
@@ -550,14 +550,18 @@ fn start_in_stat(stat: &str) -> Option<String> {
 }
 
 /// Kills process `pid`, and on Windows what it started, and returns the kill's output.
+///
+/// Elsewhere it's the shell's `kill`, because systems without procps, such as Debian's container
+/// image, have no `kill` program.
 fn kill(pid: u32) -> io::Result<std::process::Output> {
-    let pid = pid.to_string();
     if cfg!(windows) {
         Command::new("taskkill")
-            .args(["/F", "/T", "/PID", &pid])
+            .args(["/F", "/T", "/PID", &pid.to_string()])
             .output()
     } else {
-        Command::new("kill").args(["-KILL", &pid]).output()
+        Command::new("sh")
+            .args(["-c", &format!("kill -KILL {pid}")])
+            .output()
     }
 }
 
