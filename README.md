@@ -88,23 +88,10 @@ skills, once you trust the project in it. Elsewhere, register the same command, 
 
 ## Layout
 
-```text
-crates/   gg-core (math, logging, profiling), gg-diag (diagnostics' codes),
-          gg-gpu (Vulkan, render graph), gg-renderer (passes, materials),
-          gg-world (the ECS, reflection, the world's state), gg-sim (physics, animation and the
-          other simulations), gg-ui (the language of games' UIs), gg-engine (what games use),
-          gg-macros (derives),
-          gg-msdf (glyphs' distance fields), gg-api (the tool API's protocol),
-          gg-sha256 (SHA-256 and HMAC), gg-relay (the relay sessions meet through)
-apps/     sandbox, editor, player, relay
-games/    the engine's demos: shards (2D, networked), showcase (a scene per feature), and six
-          one-file genre demos: cards, fps, platformer, rts, topdown, tps
-tools/    gg (`cargo gg`), cook (the asset cooker), art (`gg art`'s Blenders), blender (its Python)
-docs/     PLAN.md (roadmap), DEFECTS.md (known defects), LUAU.md (the scripting API)
-```
-
-Dependencies point down: apps → gg-engine → gg-sim → gg-world → gg-renderer → gg-gpu → gg-core.
-[deny.toml](deny.toml) enforces the layering.
+`crates/` holds the libraries, `apps/` the sandbox, editor, player and relay, `games/` the engine's
+demos, `tools/` `gg` and its helpers, and `docs/` the roadmap, defects and scripting API. The map of
+each crate is in [AGENTS.md](AGENTS.md#where-things-are), and the layering in
+[ARCHITECTURE.md](ARCHITECTURE.md#crates).
 
 ## Docs
 
@@ -118,9 +105,8 @@ Dependencies point down: apps → gg-engine → gg-sim → gg-world → gg-rende
 
 ## Contributing
 
-A change is done when the seven gates in [AGENTS.md](AGENTS.md#gates) pass: fmt, four clippy
-runs, rustdoc and `cargo test --workspace`. The tests include GPU tests against reference images.
-Without a GPU they run on lavapipe (Mesa 25.0 or later).
+A change is done when the gates in [AGENTS.md](AGENTS.md#gates) pass. Without a GPU, the GPU tests
+run on lavapipe.
 
 ## License
 
