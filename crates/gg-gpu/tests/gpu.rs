@@ -42,9 +42,7 @@ macro_rules! run {
 fn main() -> ExitCode {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("logs");
     // SAFETY: no other thread exists yet.
-    let Some(log) = (unsafe { harness::begin("gpu-tests", &dir) }) else {
-        return ExitCode::SUCCESS;
-    };
+    let log = unsafe { harness::begin("gpu-tests", &dir) };
 
     let mut tests = Tests::from_args();
     run!(

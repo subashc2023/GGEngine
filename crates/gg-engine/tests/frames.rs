@@ -974,6 +974,7 @@ fn main() {
     // on lavapipe.
     if std::env::var_os("GG_SKIP_GPU_TESTS").is_some_and(|value| !value.is_empty()) {
         println!("the frames test skipped: GG_SKIP_GPU_TESTS is set");
+        println!("test frames ... ignored");
         return;
     }
     // Overlays such as Steam's and OBS's load into every instance as implicit layers and can add

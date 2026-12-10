@@ -6,7 +6,8 @@
 //!   while the docs build and the doc-tests run.
 //! - gg-engine's clock-paced `net::` tests run alone once the pool and doc-tests end.
 //! - `--tests` skips fmt, clippy and `cargo doc`; `--locked` passes `--locked` to cargo.
-//! - Each binary's output goes to a log in the target directory's `gg/gates`, named in its line.
+//! - Each binary's output goes to a log in the target directory's `gg/gates`, named in its line. A
+//!   failing binary's failures also go to stderr, because CI's runners don't keep the logs.
 
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -578,6 +579,13 @@ fn run(
         line["log"] = json!(log);
     }
     println!("{line}");
+    if !passed {
+        eprintln!(
+            "{} failed; its log says:\n{}",
+            binary.name,
+            said_of_failures(&text)
+        );
+    }
     Ok(passed)
 }
 
@@ -619,7 +627,32 @@ fn doc_tests(
         line["log"] = json!(log);
     }
     println!("{line}");
+    if !status.success() {
+        eprintln!(
+            "doc-tests failed; their log says:\n{}",
+            said_of_failures(&text)
+        );
+    }
     Ok(status.success())
+}
+
+/// What a failed run's log says of its failures: libtest's sections from the first `---- NAME
+/// stdout ----` on, or else the log's last 40 lines, at most 200 lines either way.
+fn said_of_failures(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let first = lines
+        .iter()
+        .position(|line| line.starts_with("---- ") && line.ends_with(" ----"))
+        .unwrap_or(lines.len().saturating_sub(40));
+    let said = &lines[first..];
+    let mut out = said[..said.len().min(200)].join("\n");
+    if said.len() > 200 {
+        out.push_str(&format!(
+            "\n… and {} more lines in the log",
+            said.len() - 200
+        ));
+    }
+    out
 }
 
 /// The tests a run's output says failed: libtest's `test NAME ... FAILED` lines.
@@ -635,9 +668,9 @@ impl Counts {
     /// The sums of `text`'s `test result` lines: libtest's, as `test result: ok. 3 passed; 0
     /// failed; 1 ignored; …`, and the GPU harnesses', as `test result: 36 passed; 0 failed`.
     ///
-    /// A harness without them counts its `test … ok` and `test … FAILED` lines, as gg-core's
-    /// logging does. One without those either, as frames and ticks, is one test, which `passed`
-    /// says the result of.
+    /// A harness without them counts its `test … ok`, `test … FAILED` and `test … ignored` lines,
+    /// as gg-core's logging and a skipped frames test print. One without those either, as frames
+    /// and ticks, is one test, which `passed` says the result of.
     fn of(text: &str, passed: bool) -> Self {
         let mut counts = Self::default();
         let mut results = text
@@ -651,6 +684,8 @@ impl Counts {
                     counts.passed += 1;
                 } else if line.ends_with(" ... FAILED") {
                     counts.failed += 1;
+                } else if line.ends_with(" ... ignored") {
+                    counts.ignored += 1;
                 }
             }
             if counts == Self::default() {
@@ -726,6 +761,41 @@ test result: 36 passed; 0 failed
     }
 
     #[test]
+    fn a_failed_runs_failures_are_said_from_libtests_sections_or_the_logs_end() {
+        let libtest = "\
+running 2 tests
+test a ... ok
+test b ... FAILED
+
+failures:
+
+---- b stdout ----
+thread 'b' panicked at src/lib.rs:3:5:
+two isn't three
+
+failures:
+    b
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out
+";
+        let said = said_of_failures(libtest);
+        assert!(said.starts_with("---- b stdout ----\nthread 'b' panicked"));
+        assert!(said.ends_with(
+            "test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out"
+        ));
+
+        let harness: String = (0..50).map(|n| format!("line {n}\n")).collect();
+        let said = said_of_failures(&harness);
+        assert!(said.starts_with("line 10\n"));
+        assert!(said.ends_with("line 49"));
+
+        let long: String = std::iter::once("---- b stdout ----\n".to_owned())
+            .chain((0..300).map(|n| format!("line {n}\n")))
+            .collect();
+        assert!(said_of_failures(&long).ends_with("line 198\n… and 101 more lines in the log"));
+    }
+
+    #[test]
     fn a_harness_without_results_counts_its_lines_or_is_one_test() {
         let logging = "test a ... ok\ntest b ... FAILED\nnoise\n";
         let counted = |passed, failed| Counts {
@@ -739,6 +809,16 @@ test result: 36 passed; 0 failed
             counted(1, 0)
         );
         assert_eq!(Counts::of("", false), counted(0, 1));
+        let skipped =
+            "the frames test skipped: GG_SKIP_GPU_TESTS is set\ntest frames ... ignored\n";
+        assert_eq!(
+            Counts::of(skipped, true),
+            Counts {
+                passed: 0,
+                failed: 0,
+                ignored: 1
+            }
+        );
     }
 
     #[test]

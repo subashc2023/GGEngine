@@ -5,7 +5,8 @@
 //! thread exists. Then it runs the tests one after another through [`Tests`]. It runs the tests
 //! whose names contain a non-flag argument, like libtest picks them, or all of them without one.
 //! `--shard <index>/<count>` runs one slice of those matched tests. Tests may share an
-//! [`instance`].
+//! [`instance`]. `GG_SKIP_GPU_TESTS` makes every picked test ignored, as CI's runners without a GPU
+//! set it.
 
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -19,10 +20,7 @@ use crate::{Device, Instance, InstanceDesc, Validation};
 /// The instance [`instance`] gives, made by its first call. [`Tests::finish`] destroys it.
 static SHARED: Mutex<Option<Arc<Instance>>> = Mutex::new(None);
 
-/// Readies a run of `name`'s GPU tests, logging into `dir`.
-///
-/// Returns the JSON log's path, or `None` where the tests are skipped. It prints that they are
-/// skipped.
+/// Readies a run of `name`'s GPU tests, logging into `dir`, and returns the JSON log's path.
 ///
 /// # Safety
 ///
@@ -32,18 +30,12 @@ static SHARED: Mutex<Option<Arc<Instance>>> = Mutex::new(None);
 ///
 /// - With gg-core's `tracy` feature, because that starts Tracy's thread before main.
 /// - If the JSON log can't be made.
-pub unsafe fn begin(name: &str, dir: &Path) -> Option<PathBuf> {
+pub unsafe fn begin(name: &str, dir: &Path) -> PathBuf {
     if gg_core::profile::ENABLED {
         panic!(
             "the GPU tests set the environment before any other thread exists, and Tracy's start \
              before main; run them without the tracy feature"
         );
-    }
-    // CI runners without a GPU or a Vulkan driver set this: Windows' and macOS's. Linux CI runs
-    // the tests on lavapipe instead.
-    if std::env::var_os("GG_SKIP_GPU_TESTS").is_some_and(|value| !value.is_empty()) {
-        println!("GPU tests skipped: GG_SKIP_GPU_TESTS is set");
-        return None;
     }
     // The tests disable implicit layers. Overlays such as Steam's and OBS's load into every
     // instance as implicit layers and can add validation errors of their own. Apps keep implicit
@@ -58,7 +50,7 @@ pub unsafe fn begin(name: &str, dir: &Path) -> Option<PathBuf> {
             std::env::set_var("RUST_LOG", "warn,gg_gpu::vulkan::general=error");
         }
     }
-    Some(gg_core::log::init(name, Some(dir), true).expect("the tests read the JSON log"))
+    gg_core::log::init(name, Some(dir), true).expect("the tests read the JSON log")
 }
 
 /// An instance under validation for the tests to share.
@@ -100,18 +92,29 @@ pub struct Tests {
     shard_count: usize,
     /// How many tests have matched `filters` so far, for sharding.
     matched: usize,
+    /// Whether picked tests are ignored instead of run, as `GG_SKIP_GPU_TESTS` asks.
+    skip: bool,
     passed: usize,
     failed: usize,
+    ignored: usize,
 }
 
 impl Tests {
-    /// Reads test filters and `--shard <index>/<count>` from the process's arguments.
+    /// Reads test filters and `--shard <index>/<count>` from the process's arguments, and
+    /// `GG_SKIP_GPU_TESTS` from the environment.
     ///
     /// # Panics
     ///
     /// - If `--shard` has no value, or its value isn't `<index>/<count>` with `index < count`.
     pub fn from_args() -> Self {
-        Self::from_iter(std::env::args().skip(1))
+        let mut tests = Self::from_iter(std::env::args().skip(1));
+        // CI runners without a GPU or a Vulkan driver set this: Windows' and macOS's. Linux CI runs
+        // the tests on lavapipe instead.
+        tests.skip = std::env::var_os("GG_SKIP_GPU_TESTS").is_some_and(|value| !value.is_empty());
+        if tests.skip {
+            println!("GPU tests skipped: GG_SKIP_GPU_TESTS is set");
+        }
+        tests
     }
 
     fn from_iter<I, S>(args: I) -> Self
@@ -156,12 +159,15 @@ impl Tests {
             shard_index,
             shard_count,
             matched: 0,
+            skip: false,
             passed: 0,
             failed: 0,
+            ignored: 0,
         }
     }
 
-    /// Runs `test` if the filters and shard pick it, and prints whether it passed.
+    /// Runs `test` if the filters and shard pick it, and prints whether it passed, or that it was
+    /// ignored where GPU tests are skipped.
     ///
     /// A failing test stops there and the log shows its panic, but later tests still run. A test
     /// also fails if validation reports anything through the shared [`instance`] while it runs.
@@ -174,6 +180,11 @@ impl Tests {
         let current = self.matched;
         self.matched += 1;
         if current % self.shard_count != self.shard_index {
+            return;
+        }
+        if self.skip {
+            self.ignored += 1;
+            println!("test {name} ... ignored");
             return;
         }
         if let Some(validation) = shared_validation() {
@@ -194,12 +205,17 @@ impl Tests {
         }
     }
 
-    /// Destroys the shared [`instance`] and prints how many tests passed and failed.
+    /// Destroys the shared [`instance`] and prints how many tests passed, failed and were ignored.
     ///
     /// Fails the run if any test failed, or if validation reported anything as the instance was
     /// destroyed.
     pub fn finish(self) -> ExitCode {
-        let Self { passed, failed, .. } = self;
+        let Self {
+            passed,
+            failed,
+            ignored,
+            ..
+        } = self;
         let shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner).take();
         let destroyed_cleanly = shared.is_none_or(|instance| {
             let validation = instance.validation();
@@ -213,7 +229,7 @@ impl Tests {
                  says what"
             );
         }
-        println!("test result: {passed} passed; {failed} failed");
+        println!("test result: {passed} passed; {failed} failed; {ignored} ignored");
         if failed == 0 && destroyed_cleanly {
             ExitCode::SUCCESS
         } else {
@@ -331,6 +347,16 @@ mod tests {
             let result = panic::catch_unwind(|| Tests::from_iter(args));
             assert!(result.is_err(), "{args:?} did not panic");
         }
+    }
+
+    #[test]
+    fn skipping_ignores_each_picked_test_without_running_it() {
+        let mut tests = Tests::from_iter(["picks", "--shard", "0/2"]);
+        tests.skip = true;
+        for name in ["picks_a", "lit", "picks_b", "picks_c"] {
+            tests.run(name, || panic!("{name} ran"));
+        }
+        assert_eq!((tests.passed, tests.failed, tests.ignored), (0, 0, 2));
     }
 
     #[test]
