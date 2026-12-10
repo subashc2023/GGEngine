@@ -1200,8 +1200,9 @@ A snapshot is the world copied (`World` is `Clone`).
     go back: drawing's chunk index lets go of tables a rewind cut.
 - A snapshot file holds lines of text around the world's bytes, for a restart in another process
   ([snapshot.rs](crates/gg-engine/src/snapshot.rs)).
-  - The world is bytes, column by column ([packed.rs](crates/gg-world/src/ecs/packed.rs)), because
-    text spends its time formatting and parsing numbers and field names.
+  - The world is bytes, column by column ([packed.rs](crates/gg-world/src/ecs/packed.rs)): a
+    million entities write in about 20 ms and read in about 60, against about 1 s and 8 s as
+    text, which spends its time formatting and parsing numbers and field names.
   - A column whose type is as saved reads straight into its rows, chunks of 4,096 rows on the job
     system's threads. Rows start as copies of the first, so a type holding lists or strings reads
     each row's value whole. A column whose type changed goes through the text path's matching by
@@ -1220,7 +1221,7 @@ A snapshot is the world copied (`World` is `Clone`).
     ([hashed.rs](crates/gg-world/src/ecs/hashed.rs)). A hash computes again only values
     marked since the last hash, the digests of blocks whose rows moved, and terms that read what
     changed elsewhere: an entity that died or came back, or an asset's name. So it costs what
-    changed, not the world's size.
+    changed: a tick that changed 1% of a million rows hashes in about 0.3 ms, against 29 ms afresh.
   - It's kept by table row, not by chunk. Every row has change marks and a table, but not every
     entity has a place, and an entity crossing chunks would move its term between them.
   - A copy keeps its source's terms. A rewind hashes the snapshot, then marks the rows it puts
@@ -1296,6 +1297,8 @@ A game can also host and join sessions from its own UI, so its players need no f
 - `Context::session` says where the session stands, with its code, for the UI to show. `networked`
   and `player` follow it.
 - `App::rollback` makes such sessions predict each other's inputs and roll back misses.
+  - Over a 150 ms round trip, lockstep answered a player's own character some 160 ms late.
+  - Predicting answered in 31 ms.
 - A recorded run starts no session. A recording holds either a run outside any session or a session
   from its start.
 - A run with a mod off, past its deadline, starts no session either (`net.mod_off`), because the
@@ -1393,19 +1396,9 @@ A game can also host and join sessions from its own UI, so its players need no f
 - **The other players draw between the server's states**, about five ticks behind the latest.
   - So a collision with another player happens where the client predicted it, ahead of where it's
     drawn.
-- **A server holds what it keeps for its clients within bytes.**
-  - The states it keeps for clients' next states to be against hold at most 1 GiB together, a
-    state shared by clients counted once. Past it the oldest go, and their clients' next states
-    come whole.
-  - It writes no state past 64 MiB, which no client takes, nor new states past 1 GiB at once.
-    Those clients get no state that time (`net.state_too_large`), others each time. Its states
-    thread writes one view at a time.
-  - Clients that see alike as they join share one packed world. The worlds their links haven't
-    written hold at most 1 GiB together. A world that wouldn't fit waits, unless none is in
-    flight. A world past 1 GiB is refused (`net.refused`).
-  - A client has 10 s, and 10 s for each MiB packed, to take its world: its link must have written
-    it by then. Otherwise it's lost (`net.lost`), and its link lets go of the world. A relay's
-    default rate takes 8 s for each MiB.
+- **A server holds what it keeps for its clients within bytes.** The states it keeps, the worlds in
+  flight to joiners and a joiner's time to take its world are on
+  [the server's root](crates/gg-engine/src/net/server.rs).
 
 ### Trust and transport
 
@@ -1450,14 +1443,9 @@ A game can also host and join sessions from its own UI, so its players need no f
   - Why not a MAC only: it would leave a server's states readable on the path.
 - **A listening run holds each connection to one deadline, and caps the handshakes under way.**
   - A connection's handshake and first frame must end within 5 s together, whatever it sends.
-  - A run has at most 64 handshakes under way direct, 8 of them from one address, and 16 through
-    its relay. An IPv6 /64 counts as one address.
-  - A handshake keeps its place until the main thread takes its end, failed or not. A server's
-    link keeps it until its hello comes, because its clients are strangers too.
-  - Past a cap, the run closes a connection as it comes, or skips a joiner its relay sends.
-    Refused connections and handshakes log at a bounded rate (`net.refused`).
-  - So strangers without the code hold at most 80 threads and 10 MiB of a run, however many
-    connections they open, even while it draws no frames.
+  - The caps are by address and through the relay, and a handshake keeps its place until the main
+    thread takes its end. So strangers without the code hold bounded threads and memory, even while
+    the run draws no frames ([handshake.rs](crates/gg-engine/src/net/handshake.rs)).
   - A run shuts a link's connection as it drops the link: a server's to a client, a client's to
     its server, and a lockstep peer's to the other, refused ones included. So the link's threads
     end whatever the other end sends.
@@ -1497,25 +1485,15 @@ A game can also host and join sessions from its own UI, so its players need no f
     else, gets its datagrams for 30 s at most.
   - Why a proof the relay keeps nothing for: a flood of binds from forged sources costs it no
     memory.
-- **A room stays its host's for 30 s after its host's connection to the relay ends.**
-  - The relay gives the host a lease as it registers. Only the lease takes the room back meanwhile,
-    and a joiner finds no host.
-  - So a run with the room can't take it from a host that loses its relay for a moment, and keep
-    the joiners and clients that come meanwhile out. A host registers again within 15 s.
-  - A restarted host has no lease, so it waits up to 30 s for its room.
-  - Before its host registers, and 30 s after its host left, anyone with the room takes it. It
-    can't pose as the host, so it only keeps joiners out until it leaves
+- **A room stays its host's for a lease after its host's connection to the relay ends.** So a run
+  with the room can't take it from a host that loses its relay for a moment, and keep the joiners
+  and clients that come meanwhile out.
+  - Before its host registers, and after its lease ends, anyone with the room takes it. It can't
+    pose as the host, so it only keeps joiners out until it leaves
     ([DEFECTS.md](docs/DEFECTS.md)).
-  - A relay keeps at most 65,536 rooms for hosts that left, about 8 MiB. Past it, a room frees as
-    its host leaves.
 - **A relay holds each end to rates** (`relay.limited`), and caps connections, per address too
-  (`relay.refused`).
-  - The rates are token buckets, at three to four times the most that a 3D game's session of two
-    skinned characters and a ball sent.
-  - Datagrams past a rate drop, as on a lossy link.
-  - A stream past a rate is read more slowly. So TCP holds its sender back, and nothing is lost.
-  - A host's lines are read at a bounded rate too. A refused connection closes on one deadline,
-    and refusals log at info at a bounded rate, so neither a trickle nor a flood holds the relay.
+  (`relay.refused`). So neither a trickle nor a flood holds it. The lease, the rates and the room
+  limits are on [gg-relay's root](crates/gg-relay/src/lib.rs).
 - **A player's commands steer only that player.**
   - Each field `player` of a command that holds an integer must name the player whose inputs carry
     it. Otherwise every run refuses the command alike (`net.bad_command`).
@@ -1621,35 +1599,19 @@ The budgets on memory:
     the 1 GiB with the copies kept, and past it they go. So beside what DEFECTS.md lists, the
     ring's memory, spare slots and all, stays within about 5 times its count
     ([DEFECTS.md](docs/DEFECTS.md)'s Scripts).
-- A world from another run loads within 4 GiB past its bytes
-  ([budget.rs](crates/gg-world/src/ecs/budget.rs)).
+- A world from another run loads within a budget past its bytes, which
+  [budget.rs](crates/gg-world/src/ecs/budget.rs) holds with its charges (`snapshot.too_large`).
   - That holds a joiner's load of its host's world or parted world, and a client's of its server's
-    first world and of each state after. A client loads each state off the main thread, so a
-    state's load holds a frame at most 4 ms. Its decoding, at most 64 MiB, stays on the main
-    thread ([A server and its clients](#a-server-and-its-clients)).
-  - What the load builds and drops on the way to its values is bounded too: 4 GiB plus 64 bytes
-    for each byte read. It notes each change at most once for each part it reads, a column left
-    out once for all its rows, and each note keeps at most 1 KiB of text. So its time grows with
-    what it reads ([DEFECTS.md](docs/DEFECTS.md)'s Networking), except where making physics
-    again takes longer (its Physics).
-  - It matches a saved struct's fields to its type's once a column, and counts a note made again
-    without formatting it. So values of a narrow type that note changes load about as fast a byte
-    as values that don't. A wide type's take up to about 3 times as long a byte. The bounds above hold the worst, whatever the type.
+    first world and of each state after. A load past it changes nothing. A joiner leaves, and so
+    does a client refused its first world. A client refused a later state drops it.
+  - A client loads each state off the main thread ([A server and its
+    clients](#a-server-and-its-clients)).
+  - A game's loader that builds or keeps more than its charge passes the bound unseen
+    ([DEFECTS.md](docs/DEFECTS.md)'s Networking).
   - A restore warns of its load's first 16 changes one by one, and of the rest by their count
     (`snapshot.changed`).
-  - A count read from the bytes makes room for no more elements than the bytes left hold, a byte
-    each, because a large reservation commits memory on Windows.
-  - A loader's charge comes before it reads. A saved resource's text is charged at its type's
-    `Saved::GROWTH` bytes a byte, never given back, because the world keeps the resource. An
-    opaque component's state is charged 64 bytes a byte for what its load builds on the way, and
-    its length for what the component keeps. A game's loader that builds or keeps more passes the
-    bound unseen ([DEFECTS.md](docs/DEFECTS.md)'s Networking).
-  - Past it the load fails (`snapshot.too_large`), changing nothing. A joiner leaves, and so does
-    a client refused its first world. A client refused a later state drops it.
-  - Such a world's physics holds none of rapier's state, which nothing could check, so no run
-    steps another run's. The load makes physics again from the world's components, charging each
-    part before it's made: bodies, characters, joints and colliders, a tile map's chunk grid and
-    copy, and the tiles a tile world's footprints block ([Physics](#physics)).
+  - Such a world holds none of rapier's state. The load makes physics again from the components,
+    charging each part before it's made ([Physics](#physics)).
   - A host's or server's snapshot holds only what a run sends, in at most 2^20 lines, its scene
     files' texts at most 16 MiB ([snapshot.rs](crates/gg-engine/src/snapshot.rs)). So does each
     scene text its cells keep.
@@ -1676,11 +1638,8 @@ Diagnostics are data, so agents and tools can act on them as reliably as people 
   - A run prints readable lines to stderr. It keeps stdout for machine-readable output.
   - A run writes every event as a JSON line to a file, and logs the file's path as it starts
     ([log.rs](crates/gg-core/src/log.rs); for where, see `log_dir` in [gg-engine's
-    root](crates/gg-engine/src/lib.rs)). The file takes at most 1 GiB of lines, then ends with
-    `log.full`.
-  - As a run starts, it removes its app's earlier files, oldest first, past 1 GiB. It keeps the
-    newest, and any file written in the last minute or held by a live run. So an app's flood of
-    lines takes about 2 GiB of disk, and 1 GiB more for each other run of it still going.
+    root](crates/gg-engine/src/lib.rs)). The file's size, and how many earlier files a start keeps,
+    are bounded there.
   - A run's last events stay in memory for the tool API's `logs`.
   - An embedded run prints no lines, because its tool shows its events.
 - **Errors and warnings name their subject.** Each one carries:
@@ -2045,8 +2004,7 @@ Physics is rapier's, in gg-sim's `physics` module.
     load builds the shapes again from the map as the last step took it. So a world of 4,000 by
     1,200 tiles saves whole in 13 MB, not 46. rapier marks a collider whose shape is set as
     changed, which a step would take as new, so the swap goes through rapier's text with the mark
-    taken out ([world_tiles.rs](crates/gg-sim/src/physics/dim2/world_tiles.rs)). A file saved
-    before this keeps its shapes, and loads as it did.
+    taken out ([world_tiles.rs](crates/gg-sim/src/physics/dim2/world_tiles.rs)).
 - **A tile world's solid tiles are a collider per chunk near what moves.** Each step, before
   characters move, the chunks within a chunk of each body that isn't fixed, each bullet and each
   emitter get colliders, built as a tile map's chunks are, and the others lose theirs.
@@ -2326,11 +2284,8 @@ system a layer's tick runs: [chunk_index.rs](crates/gg-sim/src/chunk_index.rs),
 - **A world counts its own memory** (`World::memory`), by table and component, beside what it keeps
   for them ([memory.rs](crates/gg-world/src/ecs/memory.rs)). `engine.perf` logs its total as
   `world_bytes`, and the scale probes print it by part.
-  - A million of the scale probe's entities take about 380 bytes each. Values are 160 of them;
-    each row adds a change tick per column (38), its entity (9) and its hash's terms and blocks
-    (57).
-  - Each slot adds its place, links, generation and ID (40), and the ID index adds 45 to 71: its
-    map keeps twice the room it uses, so churn never grows it, in a power of two of buckets.
+  - The ID index's map keeps twice the room it uses, in a power of two of buckets, so churn never
+    grows it.
   - Values' heap memory counts only where a type says, through `Component::heap_bytes`, as
     `Belt` does for its items. Resources count only where they say, as chunk indexes do.
 
@@ -2505,9 +2460,9 @@ layer's tick runs after the colony's and the machines'.
   changed. Text and snapshot files write each chunk's runs of values, a field at a time.
 - **What a tick costs.** Each chunk awake: its 1,024 tiles' fires, and their sides for three
   fields. Each chunk beside one awake, for the sides and flames along their edge. A chunk's
-  matter, made once from its tiles until they change: a generator's chunk is made again. A look at the doors walkers pass and at the sources. A settled world pays those looks
-  and nothing a chunk. A tile changed finds outdoors again in every chunk held, a room's lookup
-  for each region.
+  matter, made once from its tiles until they change: a generator's chunk is made again. A look at
+  the doors walkers pass and at the sources. A settled world pays those looks and nothing a chunk.
+  A tile changed finds outdoors again in every chunk held, a room's lookup for each region.
 
 ## Rendering
 
@@ -2549,7 +2504,8 @@ way ([`Context::set_render_scale`](crates/gg-engine/src/layer/frame.rs), `--rend
   texels. IDs use the nearest texel.
 - Textures are sampled at the levels that the view's own size takes, so they blur once, not twice.
 - The canvas, tonemap, outline, picks and captures keep the view's own pixels.
-- Retina screens make it worth having.
+- Retina screens make it worth having. An M3 Pro renders Bistro full screen in 26 ms, and in 12 ms
+  at 0.5.
 - Antialiasing resolves at the scaled size. TAA that resolves into the view's size, like FSR 2,
   would keep more detail.
 
@@ -2562,7 +2518,7 @@ Every run starts at a render scale of 1, on high-density screens too.
 
 A blurred view that holds still is kept, as behind a pause menu
 ([`kept_view.rs`](crates/gg-renderer/src/kept_view.rs)). Frames then run only the canvas's pass and
-those after it.
+those after it. Sponza at 3840×2160 goes from 11.5 ms a frame to 0.2 on an M5 Max, the menu apart.
 
 - The renderer decides from the frame's data alone, so a menu or a game asks for nothing. Any change
   to what the view is drawn from draws it again at once, such as a layer that still draws.
@@ -2603,7 +2559,8 @@ those after it.
   - It dithers in the output's steps and rounds to one itself. Without a tonemapper, it dithers only
     what the canvas covers and a blurred view, and leaves 8-bit colors on an opaque canvas alone.
   - It writes the `view` image only when something reads it after: the outline, a capture, or a
-    UI that paints the view. Otherwise the frame's pass tonemaps the view as it shows it.
+    UI that paints the view. Otherwise the frame's pass tonemaps the view as it shows it, which
+    saves about 0.05 ms at 3024×1890 on an M5 Max.
 - Lit shading takes light in physical units, scaled by the exposure (EV100).
   - The scaling keeps a sunny day's light within half floats.
   - Emission, sprites, text and unlit materials draw their colors unchanged. So they show as
@@ -2735,10 +2692,10 @@ nothing.
 - **Batching.** Each run of consecutive draws of one mesh with one shader, drawing the same faces,
   is one instanced draw.
   - Nothing caps a run: the frame's arenas grow, rather than a fixed buffer splitting the run.
-  - A frame's draws, and its canvas, each keep 2^21 draws, 128 MiB of their parameters (64 bytes
-    a draw) and 2^20 skins' joints. Skinning moves at most 512 MiB of vertices.
-  - Past a cap, later draws and emitters don't draw, and skins that don't fit draw as bound. Each
-    cap warns `renderer.too_many_draws` once a run.
+  - A frame's draws, and its canvas, are capped in draws, parameters, skins' joints and skinned
+    vertices ([draws.rs](crates/gg-renderer/src/draws.rs)). Past a cap, later draws and emitters
+    don't draw, and skins that don't fit draw as bound. Each cap warns `renderer.too_many_draws`
+    once a run.
   - These caps, with the scene's, the culling's and the lights', keep each buffer a frame makes
     within the device's limits, each at least 1 GiB.
   - Text is capped before it's shaped ([font.rs](crates/gg-engine/src/font.rs)).
@@ -2813,16 +2770,16 @@ nothing.
     thread, and the GPU finishes two frames after that.
 - **The scene.** Each entity with a `Transform` and an opaque `MeshDraw` is a record in a GPU table.
   - A record is written only when it changes, so 16 Bistros cost the CPU about what one does.
-  - The table keeps 2^21 slots, an entity's slot each: an opaque mesh past entity slot 2,097,151
-    doesn't draw.
+  - The table keeps a slot for each entity slot, up to a cap
+    ([scene.rs](crates/gg-renderer/src/mesh/scene.rs)).
 - **Culling.** Instances are culled by their spheres for the view and each cascade.
   - A cascade keeps the instances whose shadows can fall on what the view sees, within the shadows'
     reach.
   - The view's first pass draws what the last frame found unhidden. A depth pyramid built from that
     pass culls the rest for the second pass.
   - What comes into view draws in the frame it comes into view.
-  - A frame culls at most 2^19 instances, and 68 MiB a view of their transforms, IDs and
-    parameters: 2^19 instances of 64 bytes of parameters.
+  - A frame culls at most so many instances, and so many bytes a view of their transforms, IDs and
+    parameters ([cull.rs](crates/gg-renderer/src/mesh/cull.rs)).
   - The scene's runs come first, each culled as far as it fits. Its instances past that draw
     nothing.
   - A run of the draws is culled whole if it fits. Otherwise it draws unculled, after what's
@@ -2960,7 +2917,8 @@ nothing.
     pipeline, games' too, would have to draw those images.
   - Rays sampled from GGX by roughness would need roughness before the trace, and a denoiser.
 - A model surface too rough to show a reflection traces no ray. The pass that finds the normals
-  reads its roughness and marks it.
+  reads its roughness and marks it. Sponza at 3840×2160 goes from 15 ms a frame to 10.5 on an M5
+  Max.
 - A ray hits between the depth and the nearest back faces behind it.
   - So closed meshes' hidden sides reflect, in their fronts' colors.
   - Rays go on past what they pass behind.
@@ -3156,8 +3114,7 @@ thread: what plays follows from the world, and never feeds it.
   - A sound file describes tones, noise and recordings as text, so an agent writes and edits it.
     [synth.rs](crates/gg-engine/src/audio/synth.rs) holds the format.
   - Rendered at load, it plays like any sound, so an agent's loop of target, file and distance
-    works now. Synthesis live on the audio thread, driven by a game's numbers (a tire's screech by
-    its slip), waits for a game that needs it.
+    works. Live synthesis is PLAN's Deferred.
   - It renders the same on every machine, through the engine's seeded `Rng` and libm.
   - Its ranges give variants: each take draws them anew, and plays go round the takes.
 - **The decoder is the engine's, over symphonia.**
@@ -3251,7 +3208,7 @@ Rendering runs on its own thread, `gg-render`, a frame behind.
 
 Vulkan loads on its own thread, `gg-vulkan`, while the job system starts and the window opens.
 
-- Loading the GPU's drivers and opening the window each take long enough to overlap.
+- Loading the GPU's drivers takes about 90 ms on an M5 Max, and opening the window about as long.
 - The window system isn't known yet, so the instance has the surface extension of each one the
   loader offers. A window's own system is checked as its surface is made.
 - The renderer starts by waiting for it, so its failures are reported where the renderer's are.
@@ -3313,10 +3270,9 @@ The engine vendors Luau's C++, luau0-src, in
   and caught errors by the calls they unwind. So a mod's call fails alike on every peer, in a
   session that goes on.
 - The patch computes `^` with libm's `pow`, in Luau's VM and its compiler, because the C library's
-  differs between platforms. Luau's C++ links to the engine's function, so no build can run without
-  it. It drops Luau's shortcuts for constant exponents: a cube by multiplication has other bits than
-  `pow`'s, so a constant moved into a variable would change a script's results.
-- The copy leaves out Luau's JIT. Scripts run only in the VM.
+  differs between platforms. It drops Luau's shortcuts for constant exponents, which have other bits
+  than `pow`'s. The copy leaves out Luau's JIT, so scripts run only in the VM. Each edit is listed
+  in [the vendored README](crates/gg-engine/vendor/luau0-src/README.md).
 - A mod's deadline can't replace the charges, because Luau reads no clock between interrupts. It
   ends what the patch undercharges, such as `table.move`'s growth of its destination
   ([DEFECTS.md](docs/DEFECTS.md)'s Scripts).
