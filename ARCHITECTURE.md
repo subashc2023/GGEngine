@@ -90,11 +90,11 @@ sandbox  editor   player       apps/: executables          gg  tools/: tools
          gg-diag               and gg-diag
 ```
 
-- **`gg-diag`:** diagnostics' codes and what a diagnostic is about ([Diagnostics](#diagnostics)).
-  - It's a crate of its own because `gg-api`, which doesn't use `gg-core`, declares codes too and
-    carries `About` on the wire.
-  - It uses no `gg-*` crate.
-- **`gg-core`:** math, logging, profiling, error types and base64.
+Each crate's root doc says what the crate owns. This list holds what the design needs beyond that:
+how crates depend on each other, and why each is a crate of its own.
+
+- **`gg-diag`:** a crate of its own because `gg-api`, which doesn't use `gg-core`, declares codes
+  too and carries `About` on the wire ([Diagnostics](#diagnostics)). It uses no `gg-*` crate.
 - **`gg-gpu`:** safe types over `ash`, including the render graph.
   - Safe code can't break the CPU side. Each type checks that its inputs came from its own device.
   - A leaked frame or pass fails the next call.
@@ -104,46 +104,34 @@ sandbox  editor   player       apps/: executables          gg  tools/: tools
     model material that fit what the run holds. Any other draws nothing. The first is warned of
     (`renderer.bad_draw`), except one whose shader or mesh was removed. What a game's shader's
     parameters name goes unchecked.
-- **`gg-renderer`:** the frame's passes, materials, lighting and post-processing. It owns the GPU
-  resources and hands out handles to them.
-- **`gg-world`:** the ECS, reflection and the world's state: transforms, assets' handles, lights,
-  environments and the tick ([its root](crates/gg-world/src/lib.rs)).
-  - It names nothing above it: no window, input, sound, physics or scripts. The simulation's
-    modules hook their types into the ECS ([ECS](#ecs)).
+- **`gg-renderer`:** owns the GPU resources and hands out handles to them.
+- **`gg-world`:** names nothing above it: no window, input, sound, physics or scripts. The
+  simulation's modules hook their types into the ECS ([ECS](#ecs)).
   - It uses `gg-renderer` only for the plain data its components hold, such as sprites and
     projections, which it reflects. `gg-renderer` still never sees the scene.
   - Games use it through `gg-engine`'s re-exports, at the same paths. The derives' code names
     `::gg_engine`, so `gg-world` gives itself that name too.
   - Its `testing` feature exposes what `gg-engine`'s tests share with its own, such as the
     counting allocator and reflection's fixtures. Only development and test builds turn it on.
-- **`gg-sim`:** the simulations that run on the world: physics through rapier, animation,
-  navigation, tile maps and their generators, falling sand, hordes, factories, colonies, fields on
-  tiles, the clock, and the players' input that ticks read ([its root](crates/gg-sim/src/lib.rs)).
-  - It names nothing above it: no layer, window, sound or scripts. Its tests that need those, or
-    a context, are `gg-engine`'s ([sim_tests](crates/gg-engine/src/sim_tests/mod.rs)).
+- **`gg-sim`:** names nothing above it: no layer, window, sound or scripts. Its tests that need
+  those, or a context, are `gg-engine`'s ([sim_tests](crates/gg-engine/src/sim_tests/mod.rs)).
   - Games use it through `gg-engine`'s re-exports, at the same paths. It names `gg-world` as
     `gg_engine`, so the derives' code resolves.
   - Making a whole map marks the run's watchdog's region of content through a hook the run sets
     (`tile_gen::mark_making`), as a map can take longer than a tick may.
   - Its `testing` feature exposes what `gg-engine`'s tests read of the simulations' internals.
     Only development and test builds turn it on.
-- **`gg-engine`:** what apps and games build on ([its root](crates/gg-engine/src/lib.rs)). It adds
-  hot reload and the tool API in development builds.
-  - It runs `gg-renderer` on the render thread, handing it the world's render data.
-- **`gg-macros`:** the `Reflect` and `Component` derives. They need a crate of their own because
-  Rust requires it. `gg-world` re-exports them beside its traits, and games use them through
-  `gg-engine`'s re-exports.
+- **`gg-engine`:** what apps and games build on. It adds hot reload and the tool API in development
+  builds, and runs `gg-renderer` on the render thread, handing it the world's render data.
+- **`gg-macros`:** a crate of its own because Rust requires it for derives. Games use the derives
+  through `gg-engine`'s re-exports.
   - A derive on a mirror (`#[reflect(remote = ..)]`) describes a struct of another crate, such as
     gg-renderer's ([ECS](#ecs)).
-- **`gg-msdf`:** a glyph's distance field from its outline, the method and what's the engine's own
-  in it ([its root](crates/gg-msdf/src/lib.rs)).
-  - It's a crate of its own so that development builds can optimize it without optimizing
-    `gg-engine`. They bake the fonts a game brings at each run's start.
-  - Of the `gg-*` crates, it uses only `gg-core`.
-- **`gg-ui`:** a game's UI ([its root](crates/gg-ui/src/lib.rs) is the language's reference): the
-  language of `.ui` files and themes, and each UI's tree, layout, motion and focus.
-  - It opens no window, file, font or sound. The engine lends it what it needs to know and draws the
-    shapes and texts it gives back ([A game's UI](#a-games-ui)).
+- **`gg-msdf`:** a crate of its own so that development builds can optimize it without optimizing
+  `gg-engine`. They bake the fonts a game brings at each run's start. Of the `gg-*` crates, it uses
+  only `gg-core`.
+- **`gg-ui`:** opens no window, file, font or sound. The engine lends it what it needs to know and
+  draws the shapes and texts it gives back ([A game's UI](#a-games-ui)).
   - Of the `gg-*` crates, it uses only `gg-core` and `gg-diag`. So `gg ui check` reads UI files
     without the engine.
 - **`gg-api`:** the [tool API](#agents-and-tools)'s protocol and client, and the text of projects'
@@ -154,14 +142,11 @@ sandbox  editor   player       apps/: executables          gg  tools/: tools
     development builds read a manifest or an ID file. Shipping builds start from cooked data.
   - `gg-engine`'s build script uses `gg-api` in every build, to check Luau's C++ flags and that
     Luau is the engine's patch of it ([Technology](#technology)).
-- **`gg-sha256`:** SHA-256 and HMAC-SHA-256, for `gg`'s downloads, `hello`'s proofs and the
-  relay's proofs of an address.
-  - It's a crate of its own so that development builds can optimize the hash without optimizing
-    its users.
-- **`gg-relay`:** the relay that a session's runs meet through when they can't connect directly
-  ([Networking](#networking)).
-  - It holds both ends of the relay's protocol, and the relay that the `relay` app runs.
-  - It has a systemd unit for a server ([gg-relay.service](apps/relay/gg-relay.service)).
+- **`gg-sha256`:** a crate of its own so that development builds can optimize the hash without
+  optimizing its users.
+- **`gg-relay`:** holds both ends of the relay's protocol, and the relay that the `relay` app runs
+  ([Networking](#networking)). It has a systemd unit for a server
+  ([gg-relay.service](apps/relay/gg-relay.service)).
   - Of the `gg-*` crates, it uses only `gg-core`, `gg-diag` and `gg-sha256`. So a relay runs on a
     server without Vulkan, sound or input libraries.
 - **`sandbox`:** the engine's development app and benchmark: 100,000 sprites and a scene file.
@@ -169,8 +154,7 @@ sandbox  editor   player       apps/: executables          gg  tools/: tools
   - The editor runs the project's game like an agent does, wherever the project is.
   - It uses `gg run --embedded`, run by the gg of the engine the editor is built from.
   - The game runs stopped at the world as edited. The editor shows the game's view in a panel of
-    its dock.
-  - The editor's panels and handles edit the game through the API.
+    its dock, and its panels and handles edit the game through the API.
   - Play and Simulate are the API's `play`. Stop is the API's `stop`.
   - A game's ticks are all its own code. So Simulate is Play seen through the editor's camera, with
     no input to the game.
@@ -2726,7 +2710,7 @@ nothing.
 | Picks | Reads the IDs at picked pixels, in a frame where a pick waits | `read ids` | `pick.rs` |
 | Tonemap | Into 8-bit sRGB, dithered, with the canvas over; only for the outline, a capture or a UI painting the view. For those of an HDR output, into 16-bit floats | `tonemap` (`view`), `tonemap hdr` (`view hdr`) | `tonemap.rs` |
 | Outline | Row distances, then band and glow | `outline distances`, `outline` | `view.rs` |
-| Frame | Shows the view under the UI, tonemapping it there unless the tonemap pass ran; the other windows' UI | `frame`, `window` | `frame.rs`, `ui.rs` |
+| Frame | Shows the view under the UI, tonemapping it there unless the tonemap pass ran; the other windows' UI | `frame`, `window` | `frame.rs` |
 
 ### The graph and the GPU
 
