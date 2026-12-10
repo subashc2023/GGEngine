@@ -193,6 +193,21 @@ impl Modifiers {
         }
         !pressed
     }
+
+    /// Whether the layers get `event` from the window, which also keeps the modifiers' state.
+    ///
+    /// A key event they don't take ([`takes`](Self::takes)) stops here. Losing focus forgets every
+    /// modifier, because no release comes for one let go in another window.
+    pub(crate) fn admits(&mut self, event: &Event<'_>) -> bool {
+        match *event {
+            Event::Key { key, pressed, .. } => self.takes(key, pressed),
+            Event::Focused(false) => {
+                *self = Self::default();
+                true
+            }
+            _ => true,
+        }
+    }
 }
 
 /// Adds `item` to `held` on press, and removes it on release.

@@ -1272,12 +1272,8 @@ impl ApplicationHandler for Handler<'_> {
             _ if kept => trace!(?event, "Event kept by the UI"),
             WindowEvent::CloseRequested => self.close(event_loop),
             other => event::convert(&other, self.modifiers.held(), |event| {
-                match event {
-                    Event::Key { key, pressed, .. } if !self.modifiers.takes(key, pressed) => {
-                        return;
-                    }
-                    Event::Focused(false) => self.modifiers = Modifiers::default(),
-                    _ => {}
+                if !self.modifiers.admits(&event) {
+                    return;
                 }
                 if let Event::Focused(focused) = event {
                     self.focused = focused;
