@@ -6835,6 +6835,8 @@ struct Held {
     ball: MeshDraw,
     /// What every frame picks.
     picks: &'static [PixelPick],
+    /// Whether frames meter their view for auto exposure. [`Held::stream`] turns it off.
+    metering: bool,
 }
 
 /// What a frame of [`Held`] shows.
@@ -6906,6 +6908,7 @@ impl Held {
             stores,
             ball,
             picks,
+            metering: true,
         }
     }
 
@@ -6970,7 +6973,7 @@ impl Held {
         let data = RenderData {
             tonemapper: Tonemapper::PbrNeutral,
             antialiasing: Antialiasing::Taa,
-            auto_exposure: Some(AutoExposure {
+            auto_exposure: self.metering.then(|| AutoExposure {
                 min: -4.0,
                 ..AutoExposure::default()
             }),
@@ -6991,6 +6994,25 @@ impl Held {
 
     fn render(&mut self, frame: HeldFrame) {
         self.render_over(frame, None, &[]);
+    }
+
+    /// Renders `frame` until everything is drawable, in a multiple of 8 frames, without metering.
+    ///
+    /// Frames before that draw no world, and how many they are depends on when the assets stream
+    /// in, which differs between worlds and runs. A world that metered them would start its
+    /// exposure from a different mean, and its cycles of 8 frames, the antialiasing's offsets and
+    /// the occlusion's noise, would start at a different frame. So the worlds of a test stream
+    /// first, and then meter and cycle alike.
+    fn stream(&mut self, frame: HeldFrame) {
+        self.metering = false;
+        for drawn in 1..=200 {
+            self.render(frame);
+            if drawn % 8 == 0 && self.renderer.streaming().is_empty() {
+                self.metering = true;
+                return;
+            }
+        }
+        panic!("the assets never streamed in");
     }
 
     /// Renders `frame`, and returns whether the view was kept for it.
@@ -7097,6 +7119,7 @@ fn a_kept_view_is_drawn_again_once_it_would_differ() {
         ..HeldFrame::first()
     };
     for world in [&mut keeping, &mut drawing] {
+        world.stream(HeldFrame { at: 0, ..frame });
         for at in 0..8 {
             world.render(HeldFrame { at, ..frame });
         }
