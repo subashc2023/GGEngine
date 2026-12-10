@@ -1867,6 +1867,18 @@ fn the_canvas_shows_its_colors_under_any_tonemapper() {
     );
     let viewport = filling([WIDTH, HEIGHT]);
     let [white, gray, half, world] = [[8, 16], [24, 16], [40, 16], [56, 16]];
+    // Until everything is drawable: the first frame draws no sprite whose texture still streams.
+    for _ in 0..200 {
+        let data = RenderData {
+            canvas: &canvas,
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        render_without_ui(&mut renderer, data);
+        if renderer.streaming().is_empty() {
+            break;
+        }
+    }
+    assert!(renderer.streaming().is_empty());
     for tonemapper in Tonemapper::ALL {
         for read_view in [false, true] {
             let data = RenderData {
