@@ -1,6 +1,7 @@
 //! What bodies do alike in the plane and in space: one source, compiled into each dimension's
 //! module, as checks.rs is.
 //!
+//! - rapier's state, [`Rapier`], and what a rebuild charges as it makes it.
 //! - The resource's life: a step adds it, and a rebuild makes it again.
 //! - rapier's step, and what comes just before and after it.
 //! - Colliders' groups, bodies' and colliders' removal, and contacts' entities.
@@ -8,8 +9,8 @@
 //!
 //! Each dimension's module names, as this module's parent:
 //!
-//! - Types: `Physics` (its resource), `Body` (its body component), `Rapier` (rapier's state), and
-//!   `rapier`, its rapier's prelude.
+//! - Types: `Physics` (its resource), `Body` (its body component), and `rapier`, its rapier's
+//!   prelude.
 //! - What differs: `HOOKS` (rapier's hooks for a step) and `needs_physics`. Development builds
 //!   also need `changed`, `changed_character`, `spatial` and `Changed::of`.
 //!
@@ -21,16 +22,65 @@ use gg_core::math::DVec3;
 
 #[cfg(feature = "dev")]
 use super::rapier::Pose;
+use serde::{Deserialize, Serialize};
+
 use super::rapier::{
-    ActiveCollisionTypes, Collider, ColliderBuilder, ColliderHandle, Group, InteractionGroups,
-    InteractionTestMode, RigidBodyHandle, RigidBodyType,
+    ActiveCollisionTypes, BroadPhaseBvh, CCDSolver, Collider, ColliderBuilder, ColliderHandle,
+    ColliderSet, Group, ImpulseJointSet, IntegrationParameters, InteractionGroups,
+    InteractionTestMode, IslandManager, MultibodyJointSet, NarrowPhase, RigidBodyHandle,
+    RigidBodySet, RigidBodyType, SoftBodySet,
 };
-use super::{Body, HOOKS, Physics, Rapier, needs_physics, vector};
+use super::{Body, HOOKS, Physics, checks, needs_physics, vector};
 #[cfg(feature = "dev")]
 use super::{changed, changed_character, spatial};
 use crate::ecs::Budget;
-use crate::physics::{BodyType, MADE_PHYSICS, normalized_speed};
+use crate::physics::{BodyType, MADE_PHYSICS, MAX_SPEED, normalized_speed};
 use crate::{Entity, Result, Transform, World};
+
+/// What rapier keeps from one step to the next.
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct Rapier {
+    pub(super) bodies: RigidBodySet,
+    pub(super) colliders: ColliderSet,
+    pub(super) islands: IslandManager,
+    pub(super) broad_phase: BroadPhaseBvh,
+    pub(super) narrow_phase: NarrowPhase,
+    pub(super) impulse_joints: ImpulseJointSet,
+    pub(super) multibody_joints: MultibodyJointSet,
+    pub(super) soft_bodies: SoftBodySet,
+    pub(super) ccd: CCDSolver,
+    pub(super) parameters: IntegrationParameters,
+    /// What a rebuild charges before it makes each part ([`rebuild`]): unbounded otherwise.
+    #[serde(skip)]
+    pub(super) charged: Budget,
+}
+
+impl Default for Rapier {
+    fn default() -> Self {
+        Self {
+            bodies: RigidBodySet::new(),
+            colliders: ColliderSet::new(),
+            islands: IslandManager::new(),
+            broad_phase: BroadPhaseBvh::new(),
+            narrow_phase: NarrowPhase::new(),
+            impulse_joints: ImpulseJointSet::new(),
+            multibody_joints: MultibodyJointSet::new(),
+            soft_bodies: SoftBodySet::new(),
+            ccd: CCDSolver::new(),
+            parameters: checks::parameters(MAX_SPEED),
+            charged: Budget::default(),
+        }
+    }
+}
+
+impl Rapier {
+    /// Charges `bytes` for what a rebuild makes next, and says whether they fit its budget.
+    ///
+    /// Once one doesn't fit, none does, and the rebuild fails: what it makes after is dropped.
+    pub(super) fn charge(&self, bytes: usize) -> bool {
+        crate::physics::charge(&self.charged, bytes)
+    }
+}
 
 /// `shape` with a collider's sensor flag and groups.
 ///

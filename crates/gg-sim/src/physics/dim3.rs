@@ -16,10 +16,9 @@ use rapier3d::dynamics::{RigidBody, RigidBodyPosition};
 use rapier3d::pipeline::PhysicsHooks;
 use rapier3d::prelude as rapier;
 use rapier3d::prelude::{
-    BroadPhaseBvh, CCDSolver, Collider, ColliderBuilder, ColliderHandle, ColliderSet, ImpulseJoint,
-    ImpulseJointSet, IntegrationParameters, IslandManager, MassProperties, MultibodyJointSet,
-    NarrowPhase, PhysicsPipeline, Pose, RigidBodyBuilder, RigidBodyHandle, RigidBodySet,
-    RigidBodyType, Rotation, SoftBodySet, TriMeshFlags, Vector,
+    Collider, ColliderBuilder, ColliderHandle, ImpulseJoint, IntegrationParameters, MassProperties,
+    MultibodyJointSet, PhysicsPipeline, Pose, RigidBodyBuilder, RigidBodyHandle, RigidBodyType,
+    Rotation, SoftBodySet, TriMeshFlags, Vector,
 };
 use serde::{Deserialize, Serialize};
 use tracing::warn;
@@ -30,7 +29,7 @@ use super::{
     kept_collider, max_speed, normalized_speed, unfinite,
 };
 use crate::codes;
-use crate::ecs::{Budget, Hooks, Saved, Writable};
+use crate::ecs::{Hooks, Saved, Writable};
 use crate::interpolation::DrawnTransforms;
 use crate::models::{ModelRoot, Surface};
 use crate::reflect::text;
@@ -54,7 +53,9 @@ mod query;
 
 #[cfg(feature = "dev")]
 use bodies::Changed;
-use bodies::{body_entity, body_type, groups, met, remove_body, replace, touching, user_data};
+use bodies::{
+    Rapier, body_entity, body_type, groups, met, remove_body, replace, touching, user_data,
+};
 #[cfg(feature = "dev")]
 pub(super) use bodies::{contact_points, touching_now};
 pub(super) use bodies::{rebuild, step};
@@ -577,33 +578,6 @@ pub struct Physics3D {
     pub(super) contacts: Contacts,
 }
 
-/// What rapier keeps from one step to the next.
-#[derive(Clone, Serialize, Deserialize)]
-struct Rapier {
-    bodies: RigidBodySet,
-    colliders: ColliderSet,
-    islands: IslandManager,
-    broad_phase: BroadPhaseBvh,
-    narrow_phase: NarrowPhase,
-    impulse_joints: ImpulseJointSet,
-    multibody_joints: MultibodyJointSet,
-    soft_bodies: SoftBodySet,
-    ccd: CCDSolver,
-    parameters: IntegrationParameters,
-    /// What a rebuild charges before it makes each part ([`rebuild`]): unbounded otherwise.
-    #[serde(skip)]
-    charged: Budget,
-}
-
-impl Rapier {
-    /// Charges `bytes` for what a rebuild makes next, and says whether they fit its budget.
-    ///
-    /// Once one doesn't fit, none does, and the rebuild fails: what it makes after is dropped.
-    fn charge(&self, bytes: usize) -> bool {
-        super::charge(&self.charged, bytes)
-    }
-}
-
 /// What a rebuild charges before it makes each part of physics, in bytes ([`rebuild`]).
 ///
 /// Each is rapier's part and the engine's link to it, twice for their sets' room to double, and
@@ -669,19 +643,7 @@ impl Default for Physics3D {
         Self {
             gravity: Vec3::new(0.0, -9.81, 0.0),
             max_speed: MAX_SPEED,
-            rapier: Rapier {
-                bodies: RigidBodySet::new(),
-                colliders: ColliderSet::new(),
-                islands: IslandManager::new(),
-                broad_phase: BroadPhaseBvh::new(),
-                narrow_phase: NarrowPhase::new(),
-                impulse_joints: ImpulseJointSet::new(),
-                multibody_joints: MultibodyJointSet::new(),
-                soft_bodies: SoftBodySet::new(),
-                ccd: CCDSolver::new(),
-                parameters: checks::parameters(MAX_SPEED),
-                charged: Budget::default(),
-            },
+            rapier: Rapier::default(),
             pipeline: PhysicsPipeline::new(),
             links: Links::default(),
             characters: Links::default(),
@@ -1547,6 +1509,7 @@ mod tests {
     use super::super::tests::edited;
     use super::*;
     use crate::WorldPhysics;
+    use crate::ecs::Budget;
     use crate::interpolation::Past;
     use crate::placed::Placements;
 

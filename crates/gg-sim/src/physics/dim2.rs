@@ -31,7 +31,7 @@ use super::{
     kept_collider, max_speed, normalized_speed, unfinite,
 };
 use crate::codes;
-use crate::ecs::{Budget, Hooks, Saved, Writable};
+use crate::ecs::{Hooks, Saved, Writable};
 use crate::interpolation::DrawnTransforms;
 use crate::reflect::text;
 use crate::{
@@ -61,7 +61,9 @@ mod world_tiles;
 
 #[cfg(feature = "dev")]
 use bodies::Changed;
-use bodies::{body_entity, body_type, groups, met, remove_body, replace, touching, user_data};
+use bodies::{
+    Rapier, body_entity, body_type, groups, met, remove_body, replace, touching, user_data,
+};
 #[cfg(feature = "dev")]
 pub(super) use bodies::{contact_points, touching_now};
 pub(super) use bodies::{rebuild, step};
@@ -386,31 +388,7 @@ pub struct Physics2D {
     near: Near,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
-struct Rapier {
-    bodies: RigidBodySet,
-    colliders: ColliderSet,
-    islands: IslandManager,
-    broad_phase: BroadPhaseBvh,
-    narrow_phase: NarrowPhase,
-    impulse_joints: ImpulseJointSet,
-    multibody_joints: MultibodyJointSet,
-    soft_bodies: SoftBodySet,
-    ccd: CCDSolver,
-    parameters: IntegrationParameters,
-    /// What a rebuild charges before it makes each part ([`rebuild`]): unbounded otherwise.
-    #[serde(skip)]
-    charged: Budget,
-}
-
 impl Rapier {
-    /// Charges `bytes` for what a rebuild makes next, and says whether they fit its budget.
-    ///
-    /// Once one doesn't fit, none does, and the rebuild fails: what it makes after is dropped.
-    fn charge(&self, bytes: usize) -> bool {
-        super::charge(&self.charged, bytes)
-    }
-
     /// [`charge`](Self::charge)s for a collider of `boxes` boxes, if it has any.
     fn charge_boxes(&self, boxes: usize) -> bool {
         boxes == 0 || self.charge(MADE_COLLIDER + boxes * MADE_PART)
@@ -467,19 +445,7 @@ impl Default for Physics2D {
         Self {
             gravity: Vec2::new(0.0, -9.81),
             max_speed: MAX_SPEED,
-            rapier: Rapier {
-                bodies: RigidBodySet::new(),
-                colliders: ColliderSet::new(),
-                islands: IslandManager::new(),
-                broad_phase: BroadPhaseBvh::new(),
-                narrow_phase: NarrowPhase::new(),
-                impulse_joints: ImpulseJointSet::new(),
-                multibody_joints: MultibodyJointSet::new(),
-                soft_bodies: SoftBodySet::new(),
-                ccd: CCDSolver::new(),
-                parameters: checks::parameters(MAX_SPEED),
-                charged: Budget::default(),
-            },
+            rapier: Rapier::default(),
             pipeline: PhysicsPipeline::new(),
             links: Links::default(),
             characters: Links::default(),
@@ -1548,6 +1514,7 @@ mod tests {
     use super::super::tests::edited;
     use super::*;
     use crate::WorldPhysics;
+    use crate::ecs::Budget;
     use crate::interpolation::Past;
     use crate::placed::Placements;
 
