@@ -623,7 +623,10 @@ mod watch {
                         Ok(SceneEdit::Changes(rest)) => rest,
                         Ok(SceneEdit::Creates(_)) => unreachable!("every entity is made"),
                         Err(error) => {
-                            #[expect(clippy::let_underscore_must_use, reason = "drops an undo that fails after a refused scene edit: listed for review")]
+                            #[expect(
+                                clippy::let_underscore_must_use,
+                                reason = "a refused undo warns `ops.dropped` itself"
+                            )]
                             let _ = edit(
                                 cx,
                                 Edit::Undo {

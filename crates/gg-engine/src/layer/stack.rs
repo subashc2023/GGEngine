@@ -1151,7 +1151,7 @@ impl Stack {
             // Undo what applied before the refusal. A refusal of the log's own undoes it already.
             #[expect(
                 clippy::let_underscore_must_use,
-                reason = "drops an undo that fails after a refused rewrite: listed for review"
+                reason = "a refused undo warns `ops.dropped` itself, and the caller gets the rewrite's refusal"
             )]
             let _ = log.undo(&mut cx.world);
             log.clear(&mut cx.world);
