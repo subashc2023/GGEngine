@@ -1037,6 +1037,37 @@ fn instances_take_what_their_prefab_changes_and_keep_the_rest() {
     assert_eq!(world.hash(), hash, "nothing changed");
 }
 
+/// An entity whose prefab's file now puts it under an entity code moved under it stays where it is,
+/// and the refit warns `ecs.parent_cycle`.
+#[cfg(feature = "dev")]
+#[test]
+fn a_refit_that_would_make_a_cycle_warns_and_leaves_the_entity() {
+    let shaded = LAMP.replace(
+        "    },\n)\n",
+        "        \"00000000000000c5\": (\n            Name: (\"shade\"),\n            \
+             Parent: (\"00000000000000a1\"),\n        ),\n    },\n)\n",
+    );
+    let (mut cx, [lamp]) = with([("lamp.prefab", &shaded)]);
+    let world = cx.world_mut();
+    let root = lamp.spawn(world, Transform::IDENTITY).expect("spawned");
+    let (bulb, shade) = (of(world, root, 0xb2), of(world, root, 0xc5));
+    world.set_parent(shade, Some(bulb)).expect("code may");
+    // The bulb's parent, which comes before the shade's, is the shade's now.
+    let swapped: Arc<str> = shaded
+        .replacen(
+            "Parent: (\"00000000000000a1\")",
+            "Parent: (\"00000000000000c5\")",
+            1,
+        )
+        .into();
+    let logged = crate::testing::logged();
+    world.refit_prefab(world.refits(lamp, &swapped).expect("loads"));
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    assert_eq!(codes, ["ecs.parent_cycle"]);
+    assert_eq!(world.parent(bulb).expect("alive"), Some(root));
+    assert_eq!(world.parent(shade).expect("alive"), Some(bulb));
+}
+
 /// A scene edit changing an instance's entity sets its field.
 ///
 /// A scene edit adding an instance first makes the root with its link and its prefab's

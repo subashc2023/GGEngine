@@ -652,7 +652,8 @@ impl World {
     /// - a newly given entity is spawned under its parent. An entity no longer given is despawned
     ///   with what's under it, under their IDs;
     /// - an entity still under its old prefab parent moves under the new one before the old
-    ///   parent goes, so it doesn't go with it;
+    ///   parent goes, so it doesn't go with it. One that would go under its own descendant, which
+    ///   code moved there, stays, warning `ecs.parent_cycle`;
     /// - models' nodes follow their roots' models.
     ///
     /// Instances inside others' prefabs take it through the outermost instance. So do instances
@@ -758,12 +759,15 @@ impl World {
                 && let Some(to) = to
                 && self.parent(entity).expect("alive") == from
             {
-                // A parent code moved it under keeps it where it is.
-                #[expect(
-                    clippy::let_underscore_must_use,
-                    reason = "drops a reparent that fails, such as one into a cycle: listed for review"
-                )]
-                let _ = self.set_parent(entity, Some(to));
+                // A parent code moved it under keeps it where it is. So does a move the hierarchy
+                // refuses: under an entity code moved under it.
+                if let Err(error) = self.set_parent(entity, Some(to)) {
+                    tracing::warn!(
+                        code = error.code().as_str(),
+                        entity = %id,
+                        "{error:#}; the prefab's file now puts it there, and it stays where it is"
+                    );
+                }
             }
         }
         for id in &old.ids[1..] {
