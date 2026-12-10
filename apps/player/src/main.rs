@@ -11,6 +11,10 @@
 // Release and shipping builds show no console on Windows. The JSON log still records the run, and
 // output piped to another process still arrives.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(
+    test,
+    allow(clippy::let_underscore_must_use, reason = "tests discard freely")
+)]
 
 use std::process::ExitCode;
 

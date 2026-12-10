@@ -6,6 +6,8 @@
 //! tool isn't found fails its test in CI and skips it elsewhere, saying so. `gg setup` installs
 //! them, and `GG_PHOTOCRAFT`, `GG_VECTORCRAFT` and `GG_ANICRAFT` name others.
 
+#![allow(clippy::let_underscore_must_use, reason = "tests discard freely")]
+
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 

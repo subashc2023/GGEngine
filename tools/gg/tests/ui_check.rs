@@ -1,5 +1,7 @@
 //! `gg ui check`, run as it's called: what it prints, and how it exits.
 
+#![allow(clippy::let_underscore_must_use, reason = "tests discard freely")]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;

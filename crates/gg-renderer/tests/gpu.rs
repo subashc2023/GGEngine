@@ -7,6 +7,7 @@
 
 // For setting the environment; see the SAFETY comment.
 #![allow(unsafe_code)]
+#![allow(clippy::let_underscore_must_use, reason = "tests discard freely")]
 
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, FRAC_PI_6, PI, SQRT_2};
 use std::fs::{self, File};

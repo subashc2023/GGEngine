@@ -8,6 +8,11 @@
 //! - Development builds (`dev`) add assets' ID files and what the tool API's edits need.
 //! - `testing` exposes what gg-engine's tests share with the world's own.
 
+#![cfg_attr(
+    test,
+    allow(clippy::let_underscore_must_use, reason = "tests discard freely")
+)]
+
 // For the derives' code, which names `::gg_engine`, as games have only gg-engine.
 extern crate self as gg_engine;
 

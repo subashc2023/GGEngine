@@ -3,6 +3,8 @@
 //! Each run starts logging and the job system once in its process. Running each in a child process
 //! keeps them apart while linking `gg-engine` once.
 
+#![allow(clippy::let_underscore_must_use, reason = "tests discard freely")]
+
 use std::io::Write as _;
 use std::process::{Command, ExitCode, Output};
 use std::sync::Mutex;

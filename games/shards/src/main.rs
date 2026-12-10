@@ -30,6 +30,10 @@
 // A build without `dev`, as it ships, opens no console on Windows. Its JSON log still records the
 // run, and output piped to a tool or CI still arrives.
 #![cfg_attr(not(feature = "dev"), windows_subsystem = "windows")]
+#![cfg_attr(
+    test,
+    allow(clippy::let_underscore_must_use, reason = "tests discard freely")
+)]
 
 mod components;
 mod systems;

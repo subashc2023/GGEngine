@@ -1408,7 +1408,7 @@ mod open_scene {
                     log.append(world, creates)?;
                     world.scene_edit(None, &text)?
                 }
-                changes => changes,
+                changes @ SceneEdit::Changes(_) => changes,
             };
             let SceneEdit::Changes(rest) = rest else {
                 unreachable!("every entity is made");

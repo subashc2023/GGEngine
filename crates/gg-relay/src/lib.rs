@@ -65,6 +65,11 @@
 //!
 //! Both ends read lines a byte at a time, so that no byte after `paired` is lost in a buffer.
 
+#![cfg_attr(
+    test,
+    allow(clippy::let_underscore_must_use, reason = "tests discard freely")
+)]
+
 /// The codes of the relay's log events.
 pub mod codes;
 mod relay;

@@ -9,6 +9,10 @@
 
 // Vulkan through ash is an unsafe API. Wrapping it in safe types is this crate's job.
 #![allow(unsafe_code)]
+#![cfg_attr(
+    test,
+    allow(clippy::let_underscore_must_use, reason = "tests discard freely")
+)]
 
 mod accel;
 mod bindless;

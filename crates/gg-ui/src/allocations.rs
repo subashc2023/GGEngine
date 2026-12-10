@@ -16,6 +16,10 @@ struct Counting;
 
 fn count() {
     // A thread's locals can be gone as it ends. Its allocations then go uncounted.
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a thread whose locals are gone goes uncounted"
+    )]
     let _ = ALLOCATED.try_with(|allocated| allocated.set(allocated.get() + 1));
 }
 

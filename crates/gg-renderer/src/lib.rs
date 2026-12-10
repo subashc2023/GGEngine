@@ -31,6 +31,11 @@
 //! IDs. Each frame's passes are a render graph, which places their barriers and makes the view's
 //! images and the shadow maps.
 
+#![cfg_attr(
+    test,
+    allow(clippy::let_underscore_must_use, reason = "tests discard freely")
+)]
+
 mod ao;
 mod atmosphere;
 mod bloom;

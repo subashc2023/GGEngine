@@ -6,6 +6,8 @@
 //! `GG_SKIP_GPU_TESTS` skips it, and so does `GG_SKIP_BLENDER_TESTS`, which CI's jobs set. Without
 //! that, a missing Blender fails it in CI and skips it elsewhere, saying so.
 
+#![allow(clippy::let_underscore_must_use, reason = "tests discard freely")]
+
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 

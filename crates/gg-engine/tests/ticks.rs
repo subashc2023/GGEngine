@@ -31,6 +31,7 @@
 // Unsafe code is for the allocator that counts, in `common`, and for reading whether a thread
 // sleeps on macOS. See their SAFETY comments.
 #![allow(unsafe_code)]
+#![allow(clippy::let_underscore_must_use, reason = "tests discard freely")]
 
 mod common;
 

@@ -6,6 +6,7 @@
 
 // For setting the environment, and for breaking a Vulkan rule on purpose: see the SAFETY comments.
 #![allow(unsafe_code)]
+#![allow(clippy::let_underscore_must_use, reason = "tests discard freely")]
 
 use std::mem;
 use std::panic::{self, AssertUnwindSafe};

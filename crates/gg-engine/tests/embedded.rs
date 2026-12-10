@@ -10,6 +10,7 @@
 //! The test needs a GPU and the validation layer, like the GPU tests do. It runs in a process of
 //! its own, because a process starts the log once.
 #![cfg(feature = "dev")]
+#![allow(clippy::let_underscore_must_use, reason = "tests discard freely")]
 
 use std::ops::ControlFlow;
 use std::panic::{self, AssertUnwindSafe};

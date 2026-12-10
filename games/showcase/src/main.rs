@@ -198,6 +198,11 @@
 //!   roofed, raised over its walls with eaves, until the explorer walks in (`RoomRoof`), and a
 //!   door opens as a colonist or the explorer passes (`OpenDoor`). A bed, a furnace and a
 //!   storehouse are `Footprint`s it walks round. The pointer (`Point`) plans the
+
+#![cfg_attr(
+    test,
+    allow(clippy::let_underscore_must_use, reason = "tests discard freely")
+)]
 //!   tool `Talk` picks, ghosts showing where it fits (`gg.fits`): `Dig` drags walls along a line
 //!   and floors over a rectangle, and places a door or a building, which `Turn` turns a quarter;
 //!   `Place` drags a rectangle to take down (`scripts/builder.luau`). Each plan is a blueprint

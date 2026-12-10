@@ -12,6 +12,11 @@
 //! Python runs only inside Blender. Everything here is Rust, and nothing links Blender or the Craft
 //! apps: both run as programs.
 
+#![cfg_attr(
+    test,
+    allow(clippy::let_underscore_must_use, reason = "tests discard freely")
+)]
+
 pub mod blender;
 /// The codes of gg-art's failures and lints.
 pub mod codes;

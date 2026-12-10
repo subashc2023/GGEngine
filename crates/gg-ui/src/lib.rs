@@ -198,6 +198,11 @@
 //! | `anchor` | where the node goes in its parent instead, written like `align` | none |
 //! | `clip` | `true` cuts children at its padding | `false` |
 //!
+
+#![cfg_attr(
+    test,
+    allow(clippy::let_underscore_must_use, reason = "tests discard freely")
+)]
 //! - In a `stack`, `align` is `center center` by default. One word of `align` or `anchor` is for
 //!   both ways.
 //! - `fill` shares out the room that a row's or a column's other children leave. The other way, and

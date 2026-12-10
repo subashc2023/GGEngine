@@ -4,6 +4,11 @@
 //! files. It talks to running games through the tool API, and makes new games. In a game's project,
 //! it builds and reaches only that project's games. It prints JSON, a line at a time.
 
+#![cfg_attr(
+    test,
+    allow(clippy::let_underscore_must_use, reason = "tests discard freely")
+)]
+
 #[cfg(test)]
 mod agents_md;
 mod art;

@@ -2,6 +2,11 @@
 //!
 //! [`game`] describes the editor. It takes the flags every app shares, and [`RELEASE_GAME`].
 
+#![cfg_attr(
+    test,
+    allow(clippy::let_underscore_must_use, reason = "tests discard freely")
+)]
+
 mod assets;
 mod camera;
 /// The codes of the editor's log events.

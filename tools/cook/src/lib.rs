@@ -5,6 +5,11 @@
 //! made ahead, as a run would make them. Textures and models are compressed and optimized to load
 //! and draw faster. [`cook()`] says what the package holds.
 
+#![cfg_attr(
+    test,
+    allow(clippy::let_underscore_must_use, reason = "tests discard freely")
+)]
+
 /// The codes of the cooker's errors and lines.
 pub mod codes;
 mod mesh;

@@ -3,6 +3,8 @@
 //! `GG_SKIP_BLENDER_TESTS` skips them, as CI's jobs set it. Without it, a missing Blender fails
 //! them in CI and skips them elsewhere, saying so.
 
+#![allow(clippy::let_underscore_must_use, reason = "tests discard freely")]
+
 use std::time::Duration;
 
 use gg_art::blender::Blender;

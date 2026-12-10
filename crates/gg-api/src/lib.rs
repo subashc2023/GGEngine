@@ -198,6 +198,11 @@
 //!   `most_side`. Fails with `api.bad_params` for an image name that `viewport` refuses, a `rect`
 //!   of no area or a `most_side` of 0. Fails with `api.no_view` for a `rect` with none of the view.
 //! - `spectrogram`: decodes a sound's file whole and writes its spectrogram as a PNG, off the main
+
+#![cfg_attr(
+    test,
+    allow(clippy::let_underscore_must_use, reason = "tests discard freely")
+)]
 //!   thread, and answers what it measured ([`SoundFacts`]). With `against`, the PNG shows where the
 //!   two sounds differ, and the answer says by how much ([`Compared`]). Fails with:
 //!   - `api.bad_params`: a `path` that isn't absolute, a size outside [`MOST_SPECTROGRAM`], or

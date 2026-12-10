@@ -131,6 +131,11 @@
 //! }
 //! ```
 
+#![cfg_attr(
+    test,
+    allow(clippy::let_underscore_must_use, reason = "tests discard freely")
+)]
+
 // For the derives' code, which names `::gg_engine`.
 extern crate self as gg_engine;
 

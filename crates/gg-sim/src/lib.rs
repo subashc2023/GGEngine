@@ -14,6 +14,11 @@
 //!   simulations.
 //! - `testing` exposes the helpers and counters gg-engine's tests read of the simulations.
 
+#![cfg_attr(
+    test,
+    allow(clippy::let_underscore_must_use, reason = "tests discard freely")
+)]
+
 // For the derives' code, which names `::gg_engine`, as games have only gg-engine.
 extern crate gg_world as gg_engine;
 
