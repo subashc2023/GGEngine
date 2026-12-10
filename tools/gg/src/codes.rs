@@ -11,6 +11,8 @@ gg_diag::codes! {
     GG_BUILD = "gg.build";
     /// The game's build failed, so the game runs its code as it was, or none runs.
     GG_BUILD_FAILED = "gg.build_failed";
+    /// A file of rustc's arguments, which may hold secrets, stays after a build: a warning.
+    GG_ARGS_LEFT = "gg.args_left";
     /// The game's test code doesn't build, though the game does.
     GG_TESTS_BROKEN = "gg.tests_broken";
     /// `gg run` can't lock its package, find a free port, or say what it did.
@@ -107,6 +109,8 @@ gg_diag::codes! {
     GG_UNSIGNED = "gg.unsigned";
     /// `gg gates` can't run a gate.
     GG_GATES = "gg.gates";
+    /// `gg gates` can't move gg's executable back after cargo, so gg is missing: a warning.
+    GG_ASIDE = "gg.aside";
     /// `gg art bake` finds no cooker to bake with.
     ART_NO_COOKER = "art.no_cooker";
     /// `gg art bake` can't make the sheets' folder, or the cooker fails.

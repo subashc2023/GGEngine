@@ -249,12 +249,15 @@ struct Aside {
 
 impl Drop for Aside {
     fn drop(&mut self) {
-        if !self.exe.exists() {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "drops an executable not moved back, and so missing: listed for review"
-            )]
-            let _ = fs::rename(&self.aside, &self.exe);
+        if !self.exe.exists()
+            && let Err(error) = fs::rename(&self.aside, &self.exe)
+        {
+            let message = format!(
+                "gg's executable can't move back from {}, so gg is missing until it's moved or \
+                 built again: {error}",
+                self.aside.display()
+            );
+            crate::warn(codes::GG_ASIDE, &message, &self.exe);
         }
     }
 }

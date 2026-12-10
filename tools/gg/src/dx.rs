@@ -182,13 +182,18 @@ impl Dx {
     ///
     /// Each file holds one rustc's arguments and environment, and these may hold secrets (API
     /// keys). dx reads the files only within the build. A patch takes the build's record on stdin.
+    /// One that can't be removed warns `gg.args_left`.
     fn forget(&self) {
         for dir in fs::read_dir(&self.cache).into_iter().flatten().flatten() {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "drops a record of rustc's arguments, which may hold secrets, left on disk: listed for review"
-            )]
-            let _ = fs::remove_file(dir.path().join("rustc_wrapper_args.txt"));
+            let path = dir.path().join("rustc_wrapper_args.txt");
+            match fs::remove_file(&path) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                    let message =
+                        format!("rustc's arguments, which may hold secrets, stay on disk: {error}");
+                    crate::warn(codes::GG_ARGS_LEFT, &message, &path);
+                }
+                _ => {}
+            }
         }
     }
 
