@@ -286,6 +286,25 @@ mod tests {
         }
     }
 
+    /// Alt-Tab sends no release of Alt, so losing focus must clear what the window said was held
+    /// and what the layers were given. Else the layers' Alt stays down.
+    #[test]
+    fn losing_focus_forgets_the_modifiers() {
+        let mut modifiers = Modifiers::default();
+        let mut input = Input::default();
+        modifiers.set(modifier_bit(Key::AltLeft).expect("a modifier"));
+        for event in modifiers.missing(&input, true).collect::<Vec<_>>() {
+            input.record(&event);
+        }
+        assert!(input.key_down(Key::AltLeft));
+        assert!(!modifiers.takes(Key::AltLeft, true), "given, so taken");
+
+        assert!(modifiers.admits(&Event::Focused(false)));
+        assert_eq!(modifiers.held(), 0);
+        assert!(modifiers.takes(Key::AltLeft, true), "no longer given");
+        assert!(modifiers.admits(&Event::Focused(true)));
+    }
+
     /// The layers are given a held modifier once, on its side, if they hold neither key of its
     /// family.
     ///
