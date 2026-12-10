@@ -7007,6 +7007,7 @@ impl Held {
         self.metering = false;
         for drawn in 1..=200 {
             self.render(frame);
+            self.pixels();
             if drawn % 8 == 0 && self.renderer.streaming().is_empty() {
                 self.metering = true;
                 return;
@@ -7059,6 +7060,7 @@ fn a_still_blurred_view_is_kept_and_goes_on_as_if_drawn() {
     let mut shorter = Held::new(PICK);
     let mut frame = HeldFrame::first();
     for world in [&mut keeping, &mut drawing, &mut shorter] {
+        world.stream(frame);
         for _ in 0..8 {
             world.render(frame);
         }
