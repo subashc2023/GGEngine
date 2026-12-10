@@ -331,16 +331,8 @@ fn resolve(world: &mut World, resolving: &mut Resolving) {
             }
         }
         // Both are alive: nothing despawns during the step.
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "drops a Hit event if the defender is not alive: listed for review"
-        )]
-        let _ = world.send(hit.defender, "Hit", hit);
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "drops a HitLanded event if the attacker is not alive: listed for review"
-        )]
-        let _ = world.send(hit.attacker, "HitLanded", hit);
+        world.send(hit.defender, "Hit", hit).expect("alive");
+        world.send(hit.attacker, "HitLanded", hit).expect("alive");
     }
 }
 

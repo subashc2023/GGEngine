@@ -467,13 +467,9 @@ impl Physics2D {
             }
         }
         for (struck, hit) in hits.drain(..) {
-            // A struck entity despawned by an earlier hit's script is gone only next tick, so
-            // each is alive here. A failed send would be a world without the entity.
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "drops a BulletHit event if the struck entity is not alive: listed for review"
-            )]
-            let _ = world.send(struck, "BulletHit", &hit);
+            // Each is alive: the step began by unlinking the bodies of entities gone, and a script
+            // that despawns one on a hit runs next tick.
+            world.send(struck, "BulletHit", &hit).expect("alive");
         }
         for entity in spent.drain(..) {
             #[expect(

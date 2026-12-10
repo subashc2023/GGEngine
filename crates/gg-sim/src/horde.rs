@@ -822,11 +822,7 @@ impl Horde2D {
                 damage: swarmer.damage,
             };
             // The target is alive: it was placed this tick.
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "drops a SwarmContact event if the target is not alive: listed for review"
-            )]
-            let _ = world.send(target, "SwarmContact", &contact);
+            world.send(target, "SwarmContact", &contact).expect("alive");
         }
     }
 
@@ -999,11 +995,7 @@ impl Horde2D {
                 .get::<Swarmer2D>(hit.swarmer)
                 .is_some_and(|s| s.events);
             if events && body.health > 0 {
-                #[expect(
-                    clippy::let_underscore_must_use,
-                    reason = "drops a SwarmHit event if the swarmer is not alive: listed for review"
-                )]
-                let _ = world.send(hit.swarmer, "SwarmHit", &hit);
+                world.send(hit.swarmer, "SwarmHit", &hit).expect("alive");
             }
         }
         for index in 0..self.bodies.len() {
@@ -1025,11 +1017,7 @@ impl Horde2D {
                 if let Some(&last) = last
                     && let Some(by) = last.by.filter(|&by| world.contains(by))
                 {
-                    #[expect(
-                        clippy::let_underscore_must_use,
-                        reason = "drops a SwarmKill event if the killer is not alive: listed for review"
-                    )]
-                    let _ = world.send(by, "SwarmKill", &last);
+                    world.send(by, "SwarmKill", &last).expect("alive");
                 }
             }
             let of = world.get::<PrefabRoot>(body.entity).map(|root| root.0);
@@ -1276,11 +1264,7 @@ pub fn strike_swarm(
             damage,
             push,
         };
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "drops a SwarmHit event if the swarmer is not alive: listed for review"
-        )]
-        let _ = world.send(entity, "SwarmHit", &hit);
+        world.send(entity, "SwarmHit", &hit).expect("alive");
     }
     world.keep_list(children);
     world.keep_list(evented);
