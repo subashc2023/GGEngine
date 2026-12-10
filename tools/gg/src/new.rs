@@ -77,6 +77,11 @@ too_long_first_doc_paragraph = "warn"
 # A hash map's order differs between runs, so a `for` over one that reaches the simulation or the
 # wire parts peers' worlds. A loop whose order can't matter says why in an `#[expect]`.
 iter_over_hash_type = "warn"
+# A `#[must_use]` value thrown away by `let _ =` hides a failure. A discard that is fine says why in
+# an `#[expect]`; tests discard freely, by an `allow` at the root of each crate whose tests do.
+let_underscore_must_use = "warn"
+# A `_` arm that stands for one variant names it, so a variant added later isn't taken unseen.
+match_wildcard_for_single_variants = "warn"
 
 "#;
 
