@@ -316,22 +316,12 @@ the details.
 
 - **Hot reload keeps the world.** `gg run` builds the game with Dioxus's `dx` and watches its
   sources.
-  - An edit inside function bodies of the game's crate becomes a `subsecond` patch, applied between
-    ticks.
-  - So does an edit to a constant only function bodies use, because rustc copies its value into
-    them.
   - A patch reaches calls made through `HotFn`. A development build calls each layer method through
     `HotFn`, so a patch reaches the systems and scripts those methods call.
-  - Code reached only through the game's own trait objects or function pointers waits for a
-    rebuild. `gg rebuild` asks for one.
-  - `HotFn` calls only methods a trait fixes. So a patch may also add, remove or re-sign other
-    functions, and change `use`s whose names only bodies use.
   - `gg run` follows calls by name across the game's modules to tell where an edit's code runs
     from.
 - **Other edits to the game's crate restart it in place**, if its app names the function that
   builds it (`App::hot`).
-  - These edits are: a type, a field or a component changed or added; a module declared or
-    removed; a constant a type uses; code only `load`, `restored` or that function reach.
   - A patch carries them all. The reason they restart instead is subsecond's one rule: no value old
     code laid out may reach new code.
   - A type keeps its `TypeId` as its fields change, so nothing would catch a breach of that rule.
@@ -367,14 +357,8 @@ the details.
   - A desync on a tick whose copy went can't name its field (`net.desync_unnamed`).
   - Rollback peers rebuild instead, because either peer may have run past that tick on predictions.
   - Servers, clients, and recorded and sync-tested runs rebuild too.
-- **The rest rebuilds** and restarts the game from a snapshot taken just before. These edits
-  rebuild:
-  - an edit to code only `main` reaches, because `main` runs once a process;
-  - an edit to a file outside the game's crate, such as an engine edit or a manifest;
-  - any change to a game that names no app function, or whose flags refuse a restart in place,
-    like rollback peers' flags.
-
-  More about rebuilds and what survives them:
+- **The rest rebuilds** and restarts the game from a snapshot taken just before, as the table says.
+  - A game's flags refuse a restart in place for rollback peers, for example.
   - A restore matches changed components by field name. A new field takes its default.
   - subsecond patches only the binary's crate. So a game's crate is a binary with no library.
   - The crate's statics start over at each patch. So a game keeps its state in the world.
@@ -382,7 +366,6 @@ the details.
     shows only once `gg rebuild --fresh` starts the game afresh.
   - `gg run` compares that `attach` code with the build that built the world. So the game warns of
     each such edit once (`gg.attach_changed`).
-  - Without `dx`, every change rebuilds and restarts the game.
   - `gg run` watches what each build read, as cargo's dep-info lists it.
 - **gg builds patches itself on macOS.** Linux and Windows still run dx.
   - gg runs rustc as the build recorded, with gg as the linker to take the link's arguments. Then
@@ -462,21 +445,11 @@ the details.
     - 512 entities spawned a tick (`mod.spawns`);
     - a print rate;
     - what its scripts add to the world ([Trust](#trust)).
-  - A load takes at most 64 mods, each listing at most 256 files, wherever they come from. It
-    compiles each file once, and keeps each mod's bytecode apart.
-  - A load compiles at most 16 MiB of files in all, the game's own mods' first. A mod whose files
-    would pass that is refused (`mod.budget`). An installed mod whose files' sizes pass what's left
-    is refused unread. Each byte read of an installed mod's files takes from what's left, though
-    the mod is refused. So a load reads at most 16 MiB of installed scripts, and a byte more of
-    each file that grows as the load reads it.
-  - A load runs again after each refusal of a mod with data scripts, without that mod. So broken
-    mods don't take working ones down.
-    - The reruns spend at most 16 budgets together, and the reads of the data after each mod with
-      data scripts share 16 full reads.
-    - Past either, the installed mods left are refused (`mod.budget`), and the game's own load again
-      without them, with whole pools.
-    - A refused mod's component types leave the world. So the run's mods and data are what a load
-      of those mods alone gives a replay.
+  - A load's limits on mods, files and bytes, and its reruns after a refusal, are on
+    [`Mods`](crates/gg-engine/src/luau/mods.rs). A refusal runs the load again without the mod, so
+    broken mods don't take working ones down.
+  - A refused mod's component types leave the world. So the run's mods and data are what a load of
+    those mods alone gives a replay.
   - A refused mod warns, and the game runs without it.
   - A mod past its deadline is off for the run (`mod.deadline`): its calls end there, and its hooks
     run no more.
@@ -512,10 +485,8 @@ the details.
   - The data stage reaches no world and is granted nothing. Reading data needs no capability:
     prototypes describe kinds of things, not entities, so a mod learns nothing it couldn't read in
     other mods' files.
-  - **What it costs.** Loading a mod of 1,000 recipes, items and 100 machines, its data stage
-    included, takes about 13 ms, once as mods load. A `crafted` hook costs about 170 ns a craft:
-    10,000 crafts a second take 0.03 ms of the 8 ms tick, and 640,000 take 1.7 ms. The mods probe
-    ([probe.rs](crates/gg-engine/src/luau/probe.rs)) measures it.
+  - **What it costs** is measured by the mods probe
+    ([probe.rs](crates/gg-engine/src/luau/probe.rs)).
   - [`Mods`](crates/gg-engine/src/luau/mods.rs) has the layout, limits and refusals.
 
 ## Agents and tools
@@ -706,12 +677,10 @@ draws sprites. `gg art` drives all three, from a shell or through `gg mcp`.
     sheet's description says what 255 stands for.
   - **Tint.** White where a material's glTF name ends `_tint`, any case, else clear. The game
     multiplies those pixels by a team's or a dye's color.
-  - **Packing.** A model is a column of cells, a cell per direction; models wrap after a number
-    of columns. Gutters round each cell repeat its edge pixels in every map, so mipmaps and a
-    linear sampler don't bleed. Cells are at most 1024 pixels a side, and sheets 8192.
-  - **Description.** `<name>.sheet` (RON) beside `<name>.png` and `<name>.<map>.png` says the
-    look, the models, the maps, the cell and gutter, the tile, the scale, the pivot and the glow's
-    peak.
+  - **Packing and description.** A model is a column of cells, a cell per direction. Gutters round
+    each cell repeat its edge pixels in every map, so mipmaps and a linear sampler don't bleed.
+    `<name>.sheet` (RON) beside the PNGs describes the sheet ([`Sheet`](crates/gg-api/src/sheet.rs)).
+    The size limits are on [`bake`](crates/gg-engine/src/bake.rs).
 - **The engine draws a baked sheet by its description.** A texture loaded with a `.sheet` beside
   it loads the normal and surface maps it names. A tile map's or tile world's sheet then needs no
   `columns` or `rows`.
@@ -1023,7 +992,6 @@ lines.
   - Wave function collapse runs on integer counts and hashes, so a site is the same on every
     platform. A solve that contradicts itself tries the next seed, 8 at most, then the site isn't
     built.
-  - A chunk of 32 by 32 tiles takes about 0.23 ms on one thread, and a site's solve about 0.8 ms.
 - **Tiles join their neighbors by data.** A legend's `Tile` says how it joins its neighbors
   (`Joins`), so coasts round and walls connect with no character per look. Joining is drawing
   alone: the world's state and physics read characters.
@@ -1066,7 +1034,7 @@ lines.
     corners, and `eaves` tiles beyond them. It draws as a ground on the dual grid, `height` tiles
     up, each piece after what stands on the nearer row. So past its eaves' depth, the front walls'
     faces show below it.
-  - Decided 2026-12-09: built houses are roofed by their rooms, so a room built is roofed and a
+  - Built houses are roofed by their rooms, so a room built is roofed and a
     floor outdoors isn't. The legend's roofs stay for caves and ruins, which have no path grid.
   - Drawing keeps its own regions and rooms of a roofed world, as it keeps its own chunks. So the
     world as edited is roofed, and none of it is the colony's. Only walls and doors bound them: a
@@ -1094,8 +1062,8 @@ lines.
   its art's: a walker rises over a deck by its own script (the showcase's `Crossing`). A deck's
   end lands on dry ground in its own row and the row in front of it, which shows below its foot.
   Across a diagonal river, that takes a tile more on the downstream bank.
-- **Building is RimWorld's grid with Stardew's buildings placed whole.** Decided 2026-12-04:
-  colonists build from blueprints, a creative mode places at once, and what's built is the grid's,
+- **Building is RimWorld's grid with Stardew's buildings placed whole.**
+  Colonists build from blueprints, a creative mode places at once, and what's built is the grid's,
   so today's sheets and the later 3D view draw the same data. A blueprint is the game's: an entity
   whose `Stock` hauls fill, then whose `Job` a colonist works over time
   ([Colonies](#colonies)).
@@ -1232,9 +1200,8 @@ A snapshot is the world copied (`World` is `Clone`).
     go back: drawing's chunk index lets go of tables a rewind cut.
 - A snapshot file holds lines of text around the world's bytes, for a restart in another process
   ([snapshot.rs](crates/gg-engine/src/snapshot.rs)).
-  - The world is bytes, column by column ([packed.rs](crates/gg-world/src/ecs/packed.rs)): a
-    million entities write in about 20 ms and read in about 60, against about 1 s and 8 s as
-    text, which spends its time formatting and parsing numbers and field names.
+  - The world is bytes, column by column ([packed.rs](crates/gg-world/src/ecs/packed.rs)), because
+    text spends its time formatting and parsing numbers and field names.
   - A column whose type is as saved reads straight into its rows, chunks of 4,096 rows on the job
     system's threads. Rows start as copies of the first, so a type holding lists or strings reads
     each row's value whole. A column whose type changed goes through the text path's matching by
@@ -1253,7 +1220,7 @@ A snapshot is the world copied (`World` is `Clone`).
     ([hashed.rs](crates/gg-world/src/ecs/hashed.rs)). A hash computes again only values
     marked since the last hash, the digests of blocks whose rows moved, and terms that read what
     changed elsewhere: an entity that died or came back, or an asset's name. So it costs what
-    changed: a tick that changed 1% of a million rows hashes in about 0.3 ms, against 29 ms afresh.
+    changed, not the world's size.
   - It's kept by table row, not by chunk. Every row has change marks and a table, but not every
     entity has a place, and an entity crossing chunks would move its term between them.
   - A copy keeps its source's terms. A rewind hashes the snapshot, then marks the rows it puts
@@ -1329,8 +1296,6 @@ A game can also host and join sessions from its own UI, so its players need no f
 - `Context::session` says where the session stands, with its code, for the UI to show. `networked`
   and `player` follow it.
 - `App::rollback` makes such sessions predict each other's inputs and roll back misses.
-  - Over a 150 ms round trip, lockstep answered a player's own character some 160 ms late.
-  - Predicting answered in 31 ms.
 - A recorded run starts no session. A recording holds either a run outside any session or a session
   from its start.
 - A run with a mod off, past its deadline, starts no session either (`net.mod_off`), because the
@@ -1669,9 +1634,7 @@ The budgets on memory:
     again takes longer (its Physics).
   - It matches a saved struct's fields to its type's once a column, and counts a note made again
     without formatting it. So values of a narrow type that note changes load about as fast a byte
-    as values that don't. A wide type's take up to about 3 times as long a byte: in a release
-    build, 31 ns against 19 for 48 fields, and 36 against 12.7 for list elements of 16 fields.
-    The bounds above hold the worst, whatever the type.
+    as values that don't. A wide type's take up to about 3 times as long a byte. The bounds above hold the worst, whatever the type.
   - A restore warns of its load's first 16 changes one by one, and of the rest by their count
     (`snapshot.changed`).
   - A count read from the bytes makes room for no more elements than the bytes left hold, a byte
@@ -2074,7 +2037,7 @@ Physics is rapier's, in gg-sim's `physics` module.
   - The map is text in its component, so a scene diff shows a room's edit, and a step takes in a
     changed map as it takes in a changed box.
   - A step compares each row with the map it last took and rebuilds only the chunks whose tiles
-    changed. So a dig in a world of 4,000 by 1,200 tiles costs a chunk, about 0.4 ms of a tick.
+    changed. So a dig costs a chunk, not the world.
   - Terrain is destroyed by carving and digging: `carve_tiles` and Luau's `gg.carve` replace the
     solid tiles within a radius of a point, and `set_world_tile` and `gg.set_tile` set one tile, in
     each map's space. A fine map, such as tiles a quarter unit wide, makes round craters.
@@ -2218,9 +2181,6 @@ Animation is gg-sim's `animation` module.
     rewind and the world's hash need only the cells.
   - Rolls hash the seed, the step count and the cell's place, as tile rules' do. Densities and
     chances compare as `f32` and 24-bit integers. So every platform, replay and peer steps alike.
-  - A grid of 512 by 512 cells, nearly all moving, steps in about 3 ms of a release build's tick on
-    one thread; settled, in about 5 µs. Rows of chunks on the job system's threads, a checkerboard
-    apart, are deferred until a game needs more.
 - **Determinism.**
   - Curves are libm's functions, rotations are glam's slerp, and the rest is `f32` arithmetic.
   - Three reference hashes in `animation/` check them on every platform. They cover tweens and
@@ -2444,9 +2404,8 @@ Colonists walk tile grids, claim jobs, tend needs and haul items, as RimWorld's 
 - **State is components; regions, rooms, the board and searches' memory are the `Colony`
   resource**, whose copy is empty. A restored world, a joiner or a replay makes them afresh, and
   looks at every walker's path once. What it finds follows from the tiles and components alone.
-- **What it costs.** On 2,048 by 2,048 tiles of rooms, 10,000 colonists take about 4 ms a tick on
-  one thread and 3 ms on 18 cores, at most 15 and 8 ms. A chunk's regions take 7 µs to make. The
-  colony probe ([probe.rs](crates/gg-sim/src/colony/probe.rs)) measures it.
+- **What it costs** is measured by the colony probe
+  ([probe.rs](crates/gg-sim/src/colony/probe.rs)).
 
 ## Fields on tiles
 
@@ -2546,8 +2505,7 @@ layer's tick runs after the colony's and the machines'.
   changed. Text and snapshot files write each chunk's runs of values, a field at a time.
 - **What a tick costs.** Each chunk awake: its 1,024 tiles' fires, and their sides for three
   fields. Each chunk beside one awake, for the sides and flames along their edge. A chunk's
-  matter, made once from its tiles until they change: a generator's chunk is made again, about
-  0.23 ms. A look at the doors walkers pass and at the sources. A settled world pays those looks
+  matter, made once from its tiles until they change: a generator's chunk is made again. A look at the doors walkers pass and at the sources. A settled world pays those looks
   and nothing a chunk. A tile changed finds outdoors again in every chunk held, a room's lookup
   for each region.
 
@@ -2591,8 +2549,7 @@ way ([`Context::set_render_scale`](crates/gg-engine/src/layer/frame.rs), `--rend
   texels. IDs use the nearest texel.
 - Textures are sampled at the levels that the view's own size takes, so they blur once, not twice.
 - The canvas, tonemap, outline, picks and captures keep the view's own pixels.
-- Retina screens make it worth having. An M3 Pro renders Bistro full screen in 26 ms, and in 12 ms
-  at 0.5.
+- Retina screens make it worth having.
 - Antialiasing resolves at the scaled size. TAA that resolves into the view's size, like FSR 2,
   would keep more detail.
 
@@ -2605,7 +2562,7 @@ Every run starts at a render scale of 1, on high-density screens too.
 
 A blurred view that holds still is kept, as behind a pause menu
 ([`kept_view.rs`](crates/gg-renderer/src/kept_view.rs)). Frames then run only the canvas's pass and
-those after it. Sponza at 3840×2160 goes from 11.5 ms a frame to 0.2 on an M5 Max, the menu apart.
+those after it.
 
 - The renderer decides from the frame's data alone, so a menu or a game asks for nothing. Any change
   to what the view is drawn from draws it again at once, such as a layer that still draws.
@@ -2646,8 +2603,7 @@ those after it. Sponza at 3840×2160 goes from 11.5 ms a frame to 0.2 on an M5 M
   - It dithers in the output's steps and rounds to one itself. Without a tonemapper, it dithers only
     what the canvas covers and a blurred view, and leaves 8-bit colors on an opaque canvas alone.
   - It writes the `view` image only when something reads it after: the outline, a capture, or a
-    UI that paints the view. Otherwise the frame's pass tonemaps the view as it shows it, which
-    saves about 0.05 ms at 3024×1890 on an M5 Max.
+    UI that paints the view. Otherwise the frame's pass tonemaps the view as it shows it.
 - Lit shading takes light in physical units, scaled by the exposure (EV100).
   - The scaling keeps a sunny day's light within half floats.
   - Emission, sprites, text and unlit materials draw their colors unchanged. So they show as
@@ -2940,7 +2896,7 @@ nothing.
     generator's surface and its highest edit, because a world has no top.
   - Light spreads a channel at a time by integer levels through a bucket queue, losing `falloff` a
     tile and more through solid tiles. It floods only the view and the farthest any light reaches
-    round it, so a world of 4,000 by 1,200 tiles lights in about 0.2 ms.
+    round it.
   - Each tile draws lit at its corners, each corner the mean of the four tiles round it, blended
     across the tile. So light falls off smoothly, without blocks. The sprite shader takes the
     corners in the texture slots an unlit sprite leaves unused, so the sprite stays 64 bytes.
@@ -3004,8 +2960,7 @@ nothing.
     pipeline, games' too, would have to draw those images.
   - Rays sampled from GGX by roughness would need roughness before the trace, and a denoiser.
 - A model surface too rough to show a reflection traces no ray. The pass that finds the normals
-  reads its roughness and marks it. Sponza at 3840×2160 goes from 15 ms a frame to 10.5 on an M5
-  Max.
+  reads its roughness and marks it.
 - A ray hits between the depth and the nearest back faces behind it.
   - So closed meshes' hidden sides reflect, in their fronts' colors.
   - Rays go on past what they pass behind.
@@ -3296,7 +3251,7 @@ Rendering runs on its own thread, `gg-render`, a frame behind.
 
 Vulkan loads on its own thread, `gg-vulkan`, while the job system starts and the window opens.
 
-- Loading the GPU's drivers takes about 90 ms on an M5 Max, and opening the window about as long.
+- Loading the GPU's drivers and opening the window each take long enough to overlap.
 - The window system isn't known yet, so the instance has the surface extension of each one the
   loader offers. A window's own system is checked as its surface is made.
 - The renderer starts by waiting for it, so its failures are reported where the renderer's are.
