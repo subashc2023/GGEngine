@@ -602,6 +602,46 @@ mod tests {
         assert_eq!((3..9).map(tick).sum::<u64>(), 0);
     }
 
+    /// A replay's tick applies what it set of the UIs and empties the queue, as a run's tick does.
+    #[test]
+    fn a_replays_ticks_apply_what_they_set_as_a_runs_do() {
+        struct Gilder;
+
+        impl crate::Layer for Gilder {
+            fn tick(&mut self, world: &mut World, tick: crate::Tick) {
+                let mut sets = world.set_ui_for(None, "hud");
+                sets.data("gold", (tick.number as f64).into());
+                sets.queue();
+            }
+        }
+
+        let mut shown = Vec::new();
+        for replayed in [false, true] {
+            let (mut cx, uis, _scratch) =
+                hud(["ui-sets-run", "ui-sets-replay"][usize::from(replayed)]);
+            let mut stack = crate::layer::Stack::default();
+            stack.push_layer(Gilder);
+            stack.attach(&mut cx).expect("loaded");
+            for number in 0..3 {
+                let tick = crate::Tick { number };
+                if replayed {
+                    stack
+                        .replay_tick(&mut cx, tick, |_, _, _| Ok(()))
+                        .expect("replayed");
+                } else {
+                    assert!(stack.tick(&mut cx, tick));
+                }
+                assert!(
+                    cx.world().ui_sets().is_empty(),
+                    "replayed {replayed}, tick {number}"
+                );
+            }
+            shown.push(drawn(&mut cx, uis));
+        }
+        assert!(shown[0].starts_with("GOLD 2"), "{shown:?}");
+        assert_eq!(shown[0], shown[1]);
+    }
+
     /// Sets that fail halfway are dropped, and set nothing. Those before them stay.
     #[test]
     fn sets_never_queued_set_nothing() {

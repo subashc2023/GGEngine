@@ -1770,6 +1770,7 @@ impl Stack {
         cx.stream_cells();
         cx.play_queued();
         cx.rumble_queued();
+        cx.set_queued_ui();
         if let Some(again) = sync_test.as_mut()
             && let Err(error) = Self::run_again(layers, again, cx, tick)
         {
