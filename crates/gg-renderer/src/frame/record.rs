@@ -106,7 +106,7 @@ impl Recorder<'_> {
         let born = (prepared
             .emitted
             .filter(|_| !view_mode::shading(data.view_mode)))
-        .map(|emitted| self.particles.draws(emitted, right, up));
+        .map(|emitted| self.passes.particles.draws(emitted, right, up));
         let lit = self.record_draws(
             frame,
             &view,
@@ -143,7 +143,7 @@ impl Recorder<'_> {
             let canvas_data = frame.upload(bytemuck::bytes_of(&shared))?.address();
             let mut pass =
                 (frame.render(canvas.pass)).expect("the graph's own images are always there");
-            let (meshes, size) = (&*self.meshes, viewing.view_size);
+            let (meshes, size) = (&self.passes.meshes, viewing.view_size);
             counts += draw_canvas(meshes, &mut pass, data, size, canvas_data, on_canvas)?;
         }
         self.record_finish(frame, &kept.finish, data, viewing, &shared)?;
@@ -164,7 +164,7 @@ impl Recorder<'_> {
             exposure,
             light_count: count,
             lights,
-            materials: self.meshes.materials_address(),
+            materials: self.passes.meshes.materials_address(),
             eye: data.viewpoint.eye(),
             sky: SkyData::default(),
             shadows: ShadowData::default(),
@@ -192,10 +192,10 @@ impl Recorder<'_> {
         exposure: f32,
     ) -> Result<Prepared> {
         let before = &view.before;
-        let (skinning, meshes) = (&self.skinning, &mut *self.meshes);
+        let (skinning, meshes) = (&self.passes.skinning, &mut self.passes.meshes);
         skinning.record(frame, before.skin.as_ref(), data.draws, meshes)?;
         let emitted = (before.particles.as_ref())
-            .map(|plan| self.particles.record(frame, plan, data.draws))
+            .map(|plan| self.passes.particles.record(frame, plan, data.draws))
             .transpose()?;
         // Every pass's instances, copied once, culled for the view and the cascades.
         let uploaded = MeshPass::upload_draws(frame, data.draws)?;
@@ -226,11 +226,11 @@ impl Recorder<'_> {
                     None => 0,
                 };
                 let cascades = &cascades[..count];
-                (self.meshes).cull(frame, plan, data.draws, uploaded, seen, cascades)?
+                (self.passes.meshes).cull(frame, plan, data.draws, uploaded, seen, cascades)?
             }
             None => false,
         };
-        let gpu_lights = self.lighting.lights();
+        let gpu_lights = self.passes.lighting.lights();
         let lights = if gpu_lights.is_empty() {
             0
         } else {
@@ -277,7 +277,7 @@ impl Recorder<'_> {
                 // Each cascade's slot is 1 past its index.
                 let cascade = runs(before.cull.as_ref(), 1 + i);
                 let way = Way::Shadows;
-                (self.meshes).draw(
+                (self.passes.meshes).draw(
                     &mut pass, clip, casting, map, draws, uploaded, cascade, way, None,
                 )?;
             }
@@ -285,7 +285,7 @@ impl Recorder<'_> {
         let aspect = data.viewport.aspect();
         let (binning, viewpoint) = (before.clusters.as_ref(), &data.viewpoint);
         let (view_lights, clusters) =
-            (self.lighting).bin(frame, binning, lights, viewpoint, aspect);
+            (self.passes.lighting).bin(frame, binning, lights, viewpoint, aspect);
         Ok(Prepared {
             emitted,
             uploaded,
@@ -339,7 +339,7 @@ impl Recorder<'_> {
         } = *prepared;
         let (before, drawn) = (&view.before, &view.drawn);
         let cull = before.cull.as_ref();
-        let meshes = &*self.meshes;
+        let meshes = &self.passes.meshes;
         // The view's data. Its shading pass samples the sky's light, the shadows' maps, the
         // ambient occlusion and the reflections through `sampled`'s indices.
         let early = drawn.early.as_ref();
@@ -403,7 +403,7 @@ impl Recorder<'_> {
                 },
             );
         // Records the occlusion and reflections `early` has, as the frame's next passes.
-        let (ao_pass, reflection_pass) = (self.ao, self.reflections);
+        let (ao_pass, reflection_pass) = (&self.passes.ao, &self.passes.reflections);
         let record_early = |frame: &mut Frame<'_>, early: &EarlyPasses| {
             if let (Some(plan), Some(seen)) = (&early.ao, &occlusion_seen) {
                 ao_pass.record(frame, plan, seen)?;
@@ -541,6 +541,7 @@ impl Recorder<'_> {
         let draws_sky = !view_mode::shading(data.view_mode);
         if draws_sky && let (Some(seen), Some(tables), Some(air)) = (&atmosphere, tables, air) {
             let made = self
+                .passes
                 .atmosphere
                 .as_ref()
                 .expect("made for an atmosphere to show");
@@ -556,7 +557,7 @@ impl Recorder<'_> {
             && lit.is_some()
             && let Some((Source::Image { sky, .. }, _)) = sky
         {
-            let drawn = self.sky.as_ref().expect("made for a sky to show");
+            let drawn = self.passes.sky.as_ref().expect("made for a sky to show");
             drawn.draw(&mut pass, &data.viewpoint, aspect, jitter, &sky, exposure);
         }
         let way = Way::Shaded {
@@ -599,7 +600,9 @@ impl Recorder<'_> {
         // own pass, and fogs itself.
         if let Some(fog) = &drawn.fog {
             drop(pass);
-            self.fog.record(frame, &fog.plan, view_projection, shared);
+            self.passes
+                .fog
+                .record(frame, &fog.plan, view_projection, shared);
             pass = (frame.render(fog.blended)).expect("the graph's own images are always there");
             let rest = match cull {
                 Some(plan) => Runs::Rest(plan),
@@ -664,42 +667,49 @@ impl Recorder<'_> {
             exposure,
         };
         if let Some(plan) = &post.taa {
-            self.taa.resolve(frame, plan, drawn)?;
+            self.passes.taa.resolve(frame, plan, drawn)?;
         }
         if let Some(plan) = &post.smaa {
             let smaa = self
+                .passes
                 .smaa
                 .as_ref()
                 .expect("made by the frame that planned it");
             smaa.record(frame, plan, data.tonemapper, &data.color_grading);
         }
         if let Some(keep) = &post.keep {
-            self.reflections.keep(frame, keep);
+            self.passes.reflections.keep(frame, keep);
         }
         if let (Some(plan), Some(auto_exposure)) = (&post.exposure, &data.auto_exposure) {
-            self.exposure.record(frame, plan, exposure, auto_exposure)?;
+            self.passes
+                .exposure
+                .record(frame, plan, exposure, auto_exposure)?;
         }
         if let Some(plan) = &post.focus {
-            self.depth_of_field.record(frame, plan);
+            self.passes.depth_of_field.record(frame, plan);
         }
         if let Some(plan) = &post.blur {
-            (self.motion_blur).record(frame, plan, drawn, viewing.number, data.cut)?;
+            (self.passes.motion_blur).record(frame, plan, drawn, viewing.number, data.cut)?;
         }
         if let Some(plan) = &post.bloom {
-            self.bloom
+            self.passes
+                .bloom
                 .record(frame, plan, data.bloom, &data.color_grading);
         }
         if let Some(plan) = &post.lens {
-            self.lens.record(frame, plan);
+            self.passes.lens.record(frame, plan);
         }
         if let Some(plan) = &post.defocus {
-            self.view_blur.record(frame, plan, self.bloom);
+            self.passes
+                .view_blur
+                .record(frame, plan, &self.passes.bloom);
         }
         let (size, view_size) = (viewing.size, viewing.view_size);
         if let Some(plan) = &post.upscale {
             let mut pass =
                 (frame.render(plan.pass)).expect("the graph's own images are always there");
             let upscale = self
+                .passes
                 .upscale
                 .as_ref()
                 .expect("made by the frame that planned it");
@@ -711,7 +721,7 @@ impl Recorder<'_> {
             let mut pass =
                 (frame.render(canvas.pass)).expect("the graph's own images are always there");
             let (canvas_data, on_canvas) = (lit.canvas_data, prepared.on_canvas);
-            let meshes = &*self.meshes;
+            let meshes = &self.passes.meshes;
             counts += draw_canvas(meshes, &mut pass, data, view_size, canvas_data, on_canvas)?;
         }
         Ok(counts)
@@ -730,6 +740,7 @@ impl Recorder<'_> {
     ) -> Result<()> {
         if let Some(plan) = &finish.view_mode {
             let pass = self
+                .passes
                 .view_mode
                 .as_ref()
                 .expect("made by the frame that planned it");
@@ -744,7 +755,7 @@ impl Recorder<'_> {
                 sky: sky_data(viewing, sampled).unwrap_or_default(),
                 ..*shared
             };
-            let trace = (self.trace.as_mut()).expect("made by the frame that planned it");
+            let trace = (self.passes.trace.as_mut()).expect("made by the frame that planned it");
             trace.record(frame, plan, traced_data)?;
         }
         if let Some(read) = finish.read_ids {
@@ -763,10 +774,10 @@ impl Recorder<'_> {
                 (frame.render(tonemap)).expect("the graph's own images are always there");
             let shown = pass.sampled(finish.shown);
             let canvas = finish.canvas.map(|canvas| pass.sampled(canvas));
-            (self.tonemap).draw(&mut pass, None, shown, canvas, finish.look, light);
+            (self.passes.tonemap).draw(&mut pass, None, shown, canvas, finish.look, light);
         }
         if let (Some(plan), Some(outline)) = (&finish.outline, data.outline) {
-            self.outline.record(frame, plan, outline)?;
+            self.passes.outline.record(frame, plan, outline)?;
         }
         if let Some(read) = finish.read_view {
             *self.view_read = frame.number();

@@ -69,6 +69,7 @@ mod packed;
 mod panel;
 mod parallel;
 mod particles;
+mod passes;
 mod pick;
 mod pipelines;
 mod reflections;
@@ -92,7 +93,6 @@ mod vulkan;
 
 use std::num::NonZeroU64;
 use std::sync::Arc;
-use std::thread;
 use std::time::Duration;
 
 use gg_core::math::DVec3;
@@ -159,32 +159,12 @@ pub use view_mode::{Channel, FrameImage, ViewMode};
 pub use viewpoint::{Projection, Viewpoint};
 pub use vulkan::Vulkan;
 
-use ao::AoPass;
-use atmosphere::AtmospherePass;
-use bloom::BloomPass;
-use cluster::Lighting;
-use depth_of_field::DepthOfFieldPass;
-use egui_frame::UiPass;
-use exposure::{Adapting, ExposurePass};
-use fog::FogPass;
+use exposure::Adapting;
 use frame::Carried;
 use kept_view::KeptView;
-use lens::LensPass;
-use mesh::MeshPass;
-use motion_blur::MotionBlurPass;
-use particles::ParticlePass;
+use passes::Passes;
 use pick::Picks;
-use reflections::ReflectionPass;
-use skin::Skinning;
-use sky::{SkyPass, SkySun};
-use smaa::SmaaPass;
-use taa::TaaPass;
-use tonemap::TonemapPass;
-use trace::TracePass;
-use upscale::UpscalePass;
-use view::{OutlinePass, ViewPass};
-use view_blur::ViewBlurPass;
-use view_mode::ViewModePass;
+use sky::SkySun;
 
 /// A headless renderer's image's debug name.
 const OFFSCREEN: &str = "offscreen color";
@@ -203,35 +183,17 @@ pub struct Renderer {
     /// The other windows' keys, in `windows`' order.
     window_keys: Vec<u64>,
     windows: Vec<Swapchain>,
-    meshes: MeshPass,
-    view: ViewPass,
-    bloom: BloomPass,
-    tonemap: TonemapPass,
-    outline: OutlinePass,
-    fog: FogPass,
-    taa: TaaPass,
-    /// Made by the first frame that uses SMAA.
-    smaa: Option<SmaaPass>,
-    /// Made by the first frame that renders the view below its size.
-    upscale: Option<UpscalePass>,
-    /// Made by the first frame that shows an image. `missing` is the last name the frame couldn't
-    /// find and warned of.
-    view_mode: Option<ViewModePass>,
+    passes: Passes,
+    /// The last image name the frame couldn't find and warned of.
     missing: Option<String>,
-    /// Made by the first frame that traces paths. `traced` is the paths a pixel took in the last
-    /// frame, if it traced. `no_ray_query` is whether frames asking to trace without ray queries
-    /// were warned of.
-    trace: Option<TracePass>,
+    /// The paths a pixel took in the last frame, if it traced.
     traced: Option<u32>,
+    /// Whether frames asking to trace without ray queries were warned of.
     no_ray_query: bool,
     /// What [`Renderer::images`] gives.
     images: Vec<FrameImage>,
-    /// Made by the first frame with a sky.
-    sky: Option<SkyPass>,
     /// An image sky's sun, as frames find it and read it back.
     sky_sun: SkySun,
-    /// Made by the first frame with an atmosphere.
-    atmosphere: Option<AtmospherePass>,
     /// The images frames carry from one to the next, kept apart from their passes.
     carried: Carried,
     /// The frame's lights: an atmosphere's sun dimmed by the air, or an image sky's sun in place of
@@ -248,7 +210,6 @@ pub struct Renderer {
     view_read: u64,
     /// From asked to answered.
     picks: Picks,
-    ui: UiPass,
     instance: Arc<Instance>,
     device: Arc<Device>,
     vsync: bool,
@@ -274,23 +235,11 @@ pub struct Renderer {
     /// Per frame in flight, by number: what it drew of the draws it didn't cull, and whether it
     /// culled any. The frame two later adds the culling's counts as they come back.
     counted: [(u64, DrawCounts, bool); 2],
-    /// The frame's lights as shaders read them, and their binning into the view's clusters.
-    lighting: Lighting,
-    skinning: Skinning,
-    /// Writes emitters' births before the frame draws, and draws the particles.
-    particles: ParticlePass,
-    ao: AoPass,
-    reflections: ReflectionPass,
-    /// Meters the view. `adapting` holds the game's view's exposure and a tool's look's, adapted
-    /// apart ([`RenderData::from_viewport`]). `exposed` is what lit shading multiplied light by in
-    /// the last frame, 0 before the first.
-    exposure: ExposurePass,
+    /// The game's view's exposure and a tool's look's, adapted apart
+    /// ([`RenderData::from_viewport`]).
     adapting: [Adapting; 2],
+    /// What lit shading multiplied light by in the last frame, 0 before the first.
     exposed: f32,
-    depth_of_field: DepthOfFieldPass,
-    motion_blur: MotionBlurPass,
-    lens: LensPass,
-    view_blur: ViewBlurPass,
     kept_view: KeptView,
 }
 
@@ -411,88 +360,43 @@ impl Renderer {
         if let Some(data) = settings.pipeline_cache {
             device.load_pipeline_cache(data, settings.pipeline_cache_file)?;
         }
-        let format = output.format();
-        let upload_budget = settings.upload_budget;
-        // Each pass makes its pipelines on a thread of its own, because drivers compile shaders as
-        // pipelines are made. On macOS, that's seconds of a first start.
-        thread::scope(|scope| {
-            let shaders = settings.shaders;
-            let meshes = parallel::make(scope, || MeshPass::new(device, upload_budget, shaders));
-            let view = parallel::make(scope, || ViewPass::new(device, format));
-            let bloom = parallel::make(scope, || BloomPass::new(device));
-            let tonemap = parallel::make(scope, || TonemapPass::new(device, format));
-            let outline = parallel::make(scope, || OutlinePass::new(device, ColorImage::FORMAT));
-            let fog = parallel::make(scope, || FogPass::new(device));
-            let taa = parallel::make(scope, || TaaPass::new(device));
-            let lighting = parallel::make(scope, || Lighting::new(device));
-            let skinning = parallel::make(scope, || Skinning::new(device));
-            let particles = parallel::make(scope, || ParticlePass::new(device));
-            let ao = parallel::make(scope, || AoPass::new(device));
-            let reflections = parallel::make(scope, || ReflectionPass::new(device));
-            let exposure = parallel::make(scope, || ExposurePass::new(device));
-            let depth_of_field = parallel::make(scope, || DepthOfFieldPass::new(device));
-            let motion_blur = parallel::make(scope, || MotionBlurPass::new(device));
-            let lens = parallel::make(scope, || LensPass::new(device));
-            let view_blur = parallel::make(scope, || ViewBlurPass::new(device));
-            Ok(Self {
-                frames: Frames::new(device)?,
-                output,
-                origin: DVec3::ZERO,
-                window_keys: Vec::new(),
-                windows: Vec::new(),
-                meshes: meshes.made()?,
-                view: view.made()?,
-                bloom: bloom.made()?,
-                tonemap: tonemap.made()?,
-                outline: outline.made()?,
-                fog: fog.made()?,
-                taa: taa.made()?,
-                smaa: None,
-                upscale: None,
-                view_mode: None,
-                missing: None,
-                trace: None,
-                traced: None,
-                no_ray_query: false,
-                images: Vec::new(),
-                sky: None,
-                sky_sun: SkySun::default(),
-                atmosphere: None,
-                carried: Carried::default(),
-                sunlit: Vec::new(),
-                graph: Graph::default(),
-                window_passes: Vec::new(),
-                pixels: None,
-                view_read: 0,
-                picks: Picks::default(),
-                ui: UiPass::new(device),
-                instance: instance.clone(),
-                device: device.clone(),
-                vsync: settings.vsync,
-                visibility_buffer: settings.visibility_buffer,
-                half_size_occlusion: settings.half_size_occlusion,
-                capture: settings.capture,
-                failed: false,
-                most_skipped: settings.most_skipped,
-                skips: 0,
-                waited: Duration::ZERO,
-                drawn: DrawCounts::default(),
-                capped: draws::Capped::default(),
-                counted: [(0, DrawCounts::default(), false); 2],
-                lighting: lighting.made()?,
-                skinning: skinning.made()?,
-                particles: particles.made()?,
-                ao: ao.made()?,
-                reflections: reflections.made()?,
-                exposure: exposure.made()?,
-                adapting: [Adapting::default(), Adapting::default()],
-                exposed: 0.0,
-                depth_of_field: depth_of_field.made()?,
-                motion_blur: motion_blur.made()?,
-                lens: lens.made()?,
-                view_blur: view_blur.made()?,
-                kept_view: KeptView::default(),
-            })
+        let frames = Frames::new(device)?;
+        let passes = Passes::new(device, output.format(), settings)?;
+        Ok(Self {
+            frames,
+            output,
+            origin: DVec3::ZERO,
+            window_keys: Vec::new(),
+            windows: Vec::new(),
+            passes,
+            missing: None,
+            traced: None,
+            no_ray_query: false,
+            images: Vec::new(),
+            sky_sun: SkySun::default(),
+            carried: Carried::default(),
+            sunlit: Vec::new(),
+            graph: Graph::default(),
+            window_passes: Vec::new(),
+            pixels: None,
+            view_read: 0,
+            picks: Picks::default(),
+            instance: instance.clone(),
+            device: device.clone(),
+            vsync: settings.vsync,
+            visibility_buffer: settings.visibility_buffer,
+            half_size_occlusion: settings.half_size_occlusion,
+            capture: settings.capture,
+            failed: false,
+            most_skipped: settings.most_skipped,
+            skips: 0,
+            waited: Duration::ZERO,
+            drawn: DrawCounts::default(),
+            capped: draws::Capped::default(),
+            counted: [(0, DrawCounts::default(), false); 2],
+            adapting: [Adapting::default(), Adapting::default()],
+            exposed: 0.0,
+            kept_view: KeptView::default(),
         })
     }
 
@@ -808,7 +712,7 @@ impl Renderer {
     /// What's still streaming after the last [`Renderer::render`]. Empty once every mesh and
     /// texture added is drawable or removed. A test renders until then.
     pub fn streaming(&self) -> Streaming {
-        self.meshes.streaming()
+        self.passes.meshes.streaming()
     }
 
     /// Answers that came in during the last [`Renderer::render`]: each pick's tag, and the ID read,
@@ -842,7 +746,7 @@ impl Renderer {
     #[cfg(feature = "egui")]
     #[doc(hidden)]
     pub fn ui_pipelines(&self) -> usize {
-        self.ui.pipelines()
+        self.passes.ui.pipelines()
     }
 
     /// How many frames have shown a blurred view as an earlier frame left it
