@@ -577,6 +577,15 @@ impl Navigation {
             }
             mix64(volume_hash(world, volume, flat) ^ self.statics.sum).max(1)
         });
+        if agents::probe() && (took || fingerprint != self.fingerprint) {
+            eprintln!(
+                "PROBE refresh serial={} took={took} fp={:x} -> {fingerprint:x} sum={:x} rebake={}",
+                world.serial(),
+                self.fingerprint,
+                self.statics.sum,
+                fingerprint != self.fingerprint
+            );
+        }
         if fingerprint != self.fingerprint {
             self.fingerprint = fingerprint;
             self.flat = volume.is_some_and(|(_, flat)| flat);

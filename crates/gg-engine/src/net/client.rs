@@ -330,6 +330,9 @@ impl Reader {
 fn read_state(copy: &mut World, text: &str, budget: &Budget) -> Result<WorldHash> {
     let _zone = gg_core::zone!();
     copy.load_whole_within((1..).zip(text.lines()), true, budget)?;
+    if std::env::var_os("GG_PROBE").is_some() {
+        eprintln!("PROBE read_state copy serial={}", copy.serial());
+    }
     // Keeps the navmesh up to date in the copy, because no state holds it. So the copy holds the
     // resources the client's world does. A world taken back to the copy copies them all, and a
     // dropped navmesh would be baked again at the next tick.
@@ -1020,6 +1023,20 @@ impl Client {
         self.played = self.played.split_off(&(tick + 1));
         let predicted = self.hashes.get(&tick) == Some(&state.hash);
         self.hashes = self.hashes.split_off(&(tick + 1));
+        if std::env::var_os("GG_PROBE").is_some() {
+            let what = if late || (predicted && tick < next) {
+                "none".to_owned()
+            } else if tick + 1 < next {
+                format!("rollback {}..{next}", tick + 1)
+            } else {
+                format!("rewind to {}", tick + 1)
+            };
+            eprintln!(
+                "PROBE settle player={:?} state={tick} next={next} predicted={predicted} \
+                 late={late} behind={} lead={:.2} -> {what}",
+                self.player, self.behind, self.lead
+            );
+        }
         if late || (predicted && tick < next) {
             return None;
         }
