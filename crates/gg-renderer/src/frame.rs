@@ -63,21 +63,20 @@ fn show_missing(missing: &mut Option<String>, name: &str, found: bool) {
 
 /// The most bytes a frame takes of its arena for what the world can grow, and 1 MiB for the rest.
 ///
-/// That is the scene's changes and the texture writes. If the frame renders the view or shows a
-/// kept one (`shows_view`), it's also the draws' and the canvas's arrays, the skins' joints, the
-/// lights and the emitters. If it renders the `view`, the culling's runs too. A frame that shows a
-/// kept view takes less, but leaves the room to the one that draws it again.
+/// That is the scene's changes and the texture writes. If the frame renders the `view` or shows a
+/// kept one, it's also the draws' and the canvas's arrays, the skins' joints, the lights and the
+/// emitters. If it renders the view, the culling's runs too. A frame that shows a kept view takes
+/// less, but leaves the room to the one that draws it again.
 fn arena_bytes(
     data: &RenderData<'_>,
-    view: Option<&ViewPasses>,
-    shows_view: bool,
+    view: &ViewPlan<'_>,
     meshes: &MeshPass,
     lighting: &Lighting,
     particles: &ParticlePass,
 ) -> u64 {
     let aligned = |bytes: usize| (bytes as u64).next_multiple_of(16);
     let mut bytes = meshes.upload_bytes(data.uploads) + (1 << 20);
-    if shows_view {
+    if let ViewPlan::View(_) | ViewPlan::Kept(_) = view {
         for draws in [data.draws, data.canvas] {
             bytes += aligned(size_of_val(draws.transforms.as_slice()))
                 + aligned(size_of_val(draws.ids.as_slice()))
@@ -87,7 +86,7 @@ fn arena_bytes(
             + aligned(size_of_val(lighting.lights()))
             + particles.upload_bytes();
     }
-    if let Some(view) = view {
+    if let ViewPlan::View(view) = view {
         bytes += (view.before.cull.as_ref()).map_or(0, CullPlan::upload_bytes);
     }
     bytes
@@ -169,6 +168,18 @@ struct ViewPasses {
 struct KeptPasses {
     canvas: Option<Canvas>,
     finish: Finish,
+}
+
+/// What a frame planned for the game's view, as [`Decided::shows`] says.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "made on the stack each frame: boxing the view's passes would allocate"
+)]
+enum ViewPlan<'a> {
+    Nothing,
+    Pixels(Pixels<'a>),
+    Kept(KeptPasses),
+    View(ViewPasses),
 }
 
 /// What comes before the view's first pass.
@@ -820,8 +831,8 @@ impl Renderer {
             sdr_kept: decided.sdr_kept,
             hdr_kept: decided.hdr_kept,
         };
-        let view = renders_view.then(|| {
-            plan::plan_view(
+        let planned = match decided.shows {
+            Shows::View => ViewPlan::View(plan::plan_view(
                 graph,
                 &self.passes.meshes,
                 &mut self.passes.skinning,
@@ -832,12 +843,24 @@ impl Renderer {
                 &mut self.images,
                 &data,
                 &viewing,
-            )
-        });
-        let kept_view =
-            shows_kept.then(|| plan::plan_kept(graph, &mut self.missing, &data, &viewing, scaled));
-        let finish = (view.as_ref().map(|view| &view.finish))
-            .or(kept_view.as_ref().map(|kept| &kept.finish));
+            )),
+            Shows::Kept => ViewPlan::Kept(plan::plan_kept(
+                graph,
+                &mut self.missing,
+                &data,
+                &viewing,
+                scaled,
+            )),
+            Shows::Pixels => {
+                ViewPlan::Pixels(pixels_shown.expect("the frame shows pixels only if they show"))
+            }
+            Shows::Nothing => ViewPlan::Nothing,
+        };
+        let finish = match &planned {
+            ViewPlan::View(view) => Some(&view.finish),
+            ViewPlan::Kept(kept) => Some(&kept.finish),
+            ViewPlan::Pixels(_) | ViewPlan::Nothing => None,
+        };
         let clear = light.cleared(data.clear_color);
         let window_passes = &mut self.window_passes;
         let frame_pass =
@@ -854,9 +877,7 @@ impl Renderer {
             &self.passes.lighting,
             &self.passes.particles,
         );
-        let shows_view = renders_view || shows_kept;
-        let view_passes = view.as_ref();
-        let bytes = arena_bytes(&data, view_passes, shows_view, meshes, lighting, particles);
+        let bytes = arena_bytes(&data, &planned, meshes, lighting, particles);
         self.frames.reserve(bytes);
         let target = match &mut self.output {
             Output::Window(swapchain) => Target::Swapchain(swapchain),
@@ -933,10 +954,13 @@ impl Renderer {
         // Whether the frame keeps the view's colors for the next frame's reflections, and whether
         // it accumulates its ambient occlusion for the next frame. Both are noted once it's
         // submitted.
-        let keeps = (view.as_ref()).is_some_and(|view| view.post.keep.is_some());
-        let accumulates = (view.as_ref())
-            .and_then(|view| view.drawn.opaque.early())
-            .is_some_and(|early| early.ao.is_some());
+        let (keeps, accumulates) = match &planned {
+            ViewPlan::View(view) => (
+                view.post.keep.is_some(),
+                (view.drawn.opaque.early()).is_some_and(|early| early.ao.is_some()),
+            ),
+            ViewPlan::Kept(_) | ViewPlan::Pixels(_) | ViewPlan::Nothing => (false, false),
+        };
         let recorder = Recorder {
             passes: &mut self.passes,
             view_read: &mut self.view_read,
@@ -944,8 +968,8 @@ impl Renderer {
         };
         // What the view shows, the area it covers, what its unculled draws drew, and whether the
         // frame culled any.
-        let (counts, view, culled) = match (view, kept_view, pixels_shown) {
-            (Some(view), ..) => {
+        let (counts, shown, culled) = match planned {
+            ViewPlan::View(view) => {
                 let shown = view.finish.shown_as();
                 let (counts, culled) = recorder.record_view(
                     &mut frame,
@@ -958,24 +982,23 @@ impl Renderer {
                 )?;
                 (counts, Some((shown, size)), culled)
             }
-            (None, Some(kept), _) => {
+            ViewPlan::Kept(kept) => {
                 let shown = kept.finish.shown_as();
                 let counts = recorder.record_kept(&mut frame, kept, &data, &viewing, exposure)?;
                 (counts, Some((shown, size)), false)
             }
-            (None, None, pixels) => {
+            ViewPlan::Pixels(pixels) => {
                 if data.read_picks {
                     self.picks.take(frame.number(), None);
                 }
-                let shown = match pixels {
-                    Some(pixels) => Some(show_pixels(&mut frame, &mut self.pixels, pixels)?),
-                    None => None,
-                };
-                (
-                    DrawCounts::default(),
-                    shown.zip(Some([width, height])),
-                    false,
-                )
+                let shown = show_pixels(&mut frame, &mut self.pixels, pixels)?;
+                (DrawCounts::default(), Some((shown, size)), false)
+            }
+            ViewPlan::Nothing => {
+                if data.read_picks {
+                    self.picks.take(frame.number(), None);
+                }
+                (DrawCounts::default(), None, false)
             }
         };
         // The GPU's counts come back with the frame two later, which adds them.
@@ -989,7 +1012,7 @@ impl Renderer {
             window_keys: &self.window_keys,
             window_passes: &self.window_passes,
         };
-        presenter.present(&mut frame, frame_pass, view, data.viewport, ui, windows)?;
+        presenter.present(&mut frame, frame_pass, shown, data.viewport, ui, windows)?;
         frame.submit()?;
         if renders_view {
             self.kept_view.drew();
