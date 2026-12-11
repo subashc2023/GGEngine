@@ -396,8 +396,9 @@ struct Tonemapped {
     look: Look,
 }
 
-/// What a frame decided about the game's view before planning its passes. Each field is the local
-/// of the same name in [`Renderer::render_frame`].
+/// What a frame decided about the game's view before planning its passes. A field without a doc
+/// is [`Renderer::render_frame`]'s local of its name, or the field of its name in [`Decided`],
+/// [`Effects`] or the renderer.
 #[derive(Clone, Copy)]
 struct Viewing<'a> {
     /// What the view renders at before upscaling: `view_size` by the render scale.
@@ -418,6 +419,7 @@ struct Viewing<'a> {
     view_projection: Mat4,
     jitter: Vec2,
     antialiased: bool,
+    /// Whether the view's antialiasing is SMAA.
     smaa: bool,
     image_shown: Option<&'a str>,
     /// Whether the view shows paths traced: `Some(true)` on a device with ray queries.
@@ -428,6 +430,7 @@ struct Viewing<'a> {
     tables: &'a Option<atmosphere::Plan>,
     plan: &'a Option<sky::Plan>,
     held: Option<SkyData>,
+    /// Whether the frame's fog shows.
     fogged: bool,
     visibility_buffer: bool,
     occluded: Option<AmbientOcclusion>,
@@ -435,8 +438,11 @@ struct Viewing<'a> {
     occlusion_size: [u32; 2],
     reflected: Option<Reflections>,
     traced: Option<(Reflections, (Mat4, f32))>,
+    /// TAA's first target ([`carried::Firsts::taa`]).
     resolved: usize,
+    /// [`carried::Firsts::reflections`].
     reflections_first: usize,
+    /// [`carried::Firsts::ao`].
     occlusion_first: usize,
     /// What the frame's output shows.
     light: OutputLight,
