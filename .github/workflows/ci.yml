@@ -1,6 +1,6 @@
 name: CI
 
-# The Windows trace branch's CI: only `a_server_s_clients_come_to_its_3d_world`, run several times
+# The Windows trace branch's CI: gg-engine's `net::` tests as `gg gates` runs them, several times,
 # with GG_PROBE's logging on both Windows runners. Not for main.
 on:
   push:
@@ -42,21 +42,20 @@ jobs:
       - name: Build gg-engine's unit tests
         shell: bash
         run: cargo test --locked -p gg-engine --features dev --lib --no-run
-      # Up to eight runs; prints every run's verdict, then the whole log of the first that failed,
-      # or of the first run if none did.
-      - name: Run the 3D server test with probes
+      # gg-engine's `net::` tests together, as `gg gates` runs them, up to six times. libtest keeps
+      # each test's probe lines and prints them for a test that fails. Prints every run's verdict,
+      # then the whole log of the first that failed, or the first run's verdicts if none did.
+      - name: Run gg-engine's net tests with probes
         shell: bash
         env:
           GG_PROBE: "1"
         run: |
           failed=""
-          for i in 1 2 3 4 5 6 7 8; do
-            if cargo test --locked -q -p gg-engine --features dev --lib -- --exact \
-              net::server::tests::a_server_s_clients_come_to_its_3d_world --nocapture \
-              > "run$i.log" 2>&1; then
+          for i in 1 2 3 4 5 6; do
+            if cargo test --locked -q -p gg-engine --features dev --lib -- net:: > "run$i.log" 2>&1; then
               echo "run $i: passed"
             else
-              echo "run $i: FAILED"
+              echo "run $i: FAILED: $(grep -E '^    net::' "run$i.log" | tr '\n' ' ')"
               if [ -z "$failed" ]; then failed=$i; fi
             fi
           done
