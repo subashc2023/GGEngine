@@ -190,6 +190,11 @@ struct OpenTracker {
     structural_error: bool,
     saved_set: gg_world::SavedSet,
     saved_ids_snapshot: Vec<EntityId>,
+    /// Whether `saved_set` saves the entities `baseline` holds, as of the last prepare.
+    ///
+    /// Both change only when the set is prepared again, which a new baseline forces. So a check
+    /// reads this instead of comparing every ID, which kept it linear in the scene's entities.
+    ids_match: bool,
     /// Change tick up to which all entities in `saved_set` are verified equal to `baseline`.
     /// Never advances on an early `true` return.
     clean_tick: u64,
@@ -2160,6 +2165,7 @@ mod open_scene {
                             self.clean_tick = 0;
                             self.dirty_witness = None;
                         }
+                        self.ids_match = baseline.saved_ids() == Some(self.saved_set.saved_ids());
                         self.serial = world.serial();
                         self.extra_owned = extra_owned;
                         self.excluded_under = excluded_under;
@@ -2174,12 +2180,7 @@ mod open_scene {
                 return true;
             }
 
-            let Some(expected_ids) = baseline.saved_ids() else {
-                self.checked_tick = now_tick;
-                self.last_answer = true;
-                return true;
-            };
-            if self.saved_set.saved_ids() != expected_ids {
+            if !self.ids_match {
                 self.checked_tick = now_tick;
                 self.last_answer = true;
                 return true;
