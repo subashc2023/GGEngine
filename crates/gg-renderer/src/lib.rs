@@ -167,6 +167,7 @@ use depth_of_field::DepthOfFieldPass;
 use egui_frame::UiPass;
 use exposure::{Adapting, ExposurePass};
 use fog::FogPass;
+use frame::Carried;
 use kept_view::KeptView;
 use lens::LensPass;
 use mesh::MeshPass;
@@ -175,7 +176,7 @@ use particles::ParticlePass;
 use pick::Picks;
 use reflections::ReflectionPass;
 use skin::Skinning;
-use sky::{SkyLight, SkyPass, SkySun};
+use sky::{SkyPass, SkySun};
 use smaa::SmaaPass;
 use taa::TaaPass;
 use tonemap::TonemapPass;
@@ -208,9 +209,7 @@ pub struct Renderer {
     tonemap: TonemapPass,
     outline: OutlinePass,
     fog: FogPass,
-    /// `history` is kept apart, because frames take its images as targets while recording.
     taa: TaaPass,
-    history: taa::History,
     /// Made by the first frame that uses SMAA.
     smaa: Option<SmaaPass>,
     /// Made by the first frame that renders the view below its size.
@@ -229,16 +228,12 @@ pub struct Renderer {
     images: Vec<FrameImage>,
     /// Made by the first frame with a sky.
     sky: Option<SkyPass>,
-    /// Kept apart from the sky's pipelines, because frames take its images as targets while
-    /// recording.
-    sky_light: SkyLight,
     /// An image sky's sun, as frames find it and read it back.
     sky_sun: SkySun,
     /// Made by the first frame with an atmosphere.
     atmosphere: Option<AtmospherePass>,
-    /// Kept apart from the atmosphere's pipelines, because frames take its tables as targets
-    /// while recording.
-    atmosphere_tables: atmosphere::Tables,
+    /// The images frames carry from one to the next, kept apart from their passes.
+    carried: Carried,
     /// The frame's lights: an atmosphere's sun dimmed by the air, or an image sky's sun in place of
     /// the directional lights. Kept across frames.
     sunlit: Vec<RenderLight>,
@@ -284,14 +279,8 @@ pub struct Renderer {
     skinning: Skinning,
     /// Writes emitters' births before the frame draws, and draws the particles.
     particles: ParticlePass,
-    /// `ao_history`, averaging the AO over frames, is kept apart, because frames take its images as
-    /// targets while recording.
     ao: AoPass,
-    ao_history: ao::History,
-    /// `reflected`, the images of the view's colors the pass traces into, is kept apart, because
-    /// frames take them as targets while recording.
     reflections: ReflectionPass,
-    reflected: reflections::Images,
     /// Meters the view. `adapting` holds the game's view's exposure and a tool's look's, adapted
     /// apart ([`RenderData::from_viewport`]). `exposed` is what lit shading multiplied light by in
     /// the last frame, 0 before the first.
@@ -458,7 +447,6 @@ impl Renderer {
                 outline: outline.made()?,
                 fog: fog.made()?,
                 taa: taa.made()?,
-                history: taa::History::default(),
                 smaa: None,
                 upscale: None,
                 view_mode: None,
@@ -468,10 +456,9 @@ impl Renderer {
                 no_ray_query: false,
                 images: Vec::new(),
                 sky: None,
-                sky_light: SkyLight::default(),
-                atmosphere_tables: atmosphere::Tables::default(),
                 sky_sun: SkySun::default(),
                 atmosphere: None,
+                carried: Carried::default(),
                 sunlit: Vec::new(),
                 graph: Graph::default(),
                 window_passes: Vec::new(),
@@ -496,9 +483,7 @@ impl Renderer {
                 skinning: skinning.made()?,
                 particles: particles.made()?,
                 ao: ao.made()?,
-                ao_history: ao::History::default(),
                 reflections: reflections.made()?,
-                reflected: reflections::Images::default(),
                 exposure: exposure.made()?,
                 adapting: [Adapting::default(), Adapting::default()],
                 exposed: 0.0,

@@ -190,6 +190,9 @@ fn reprojection(previous_clip_from_world: Mat4, world_from_view: Mat4) -> Mat4 {
     previous_clip_from_world * world_from_view * Mat4::from_scale(Vec3::new(1.0, 1.0, -1.0))
 }
 
+/// Frame targets a [`History`] takes, from [`AoPass::plan`]'s `first`.
+pub(crate) const TARGETS: usize = 2;
+
 /// The ambient occlusion's history, kept from frame to frame.
 ///
 /// - It holds two images of the occlusion's size ([`occlusion_size`]). They're remade when that
@@ -201,7 +204,7 @@ fn reprojection(previous_clip_from_world: Mat4, world_from_view: Mat4) -> Mat4 {
 /// It's apart from [`AoPass`] because a frame takes its images as targets while recording.
 #[derive(Default)]
 pub(crate) struct History {
-    images: Option<[StorageImage; 2]>,
+    images: Option<[StorageImage; TARGETS]>,
     last: Option<Accumulated>,
     /// Frames accumulated. The count picks each frame's noise among [`PHASES`].
     ///
@@ -309,10 +312,14 @@ impl History {
         });
     }
 
-    /// Its images as targets, at the indices [`AoPass::plan`] gives them. None before
-    /// [`prepare`](Self::prepare).
-    pub(crate) fn targets(&mut self) -> impl Iterator<Item = Target<'_>> {
-        (self.images.iter_mut()).flat_map(|images| images.iter_mut().map(Target::Storage))
+    /// Its images as targets, at the indices [`AoPass::plan`] gives them.
+    ///
+    /// # Panics
+    ///
+    /// - [`prepare`](Self::prepare) hasn't made them.
+    pub(crate) fn targets(&mut self) -> [Target<'_>; TARGETS] {
+        let images = (self.images.as_mut()).expect("a frame binds AO's history once it's prepared");
+        images.each_mut().map(Target::Storage)
     }
 }
 

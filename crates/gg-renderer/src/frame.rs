@@ -1,6 +1,5 @@
 //! A frame: which passes it runs, planned into its render graph, and their recording.
 
-use std::iter;
 use std::time::Duration;
 
 use gg_core::math::{Mat4, Vec2, Vec3, Vec4};
@@ -44,8 +43,12 @@ use crate::{
     motion_blur, reflections, sky, smaa, taa, view_blur, view_mode,
 };
 
+mod carried;
 mod plan;
 mod record;
+
+use carried::Bound;
+pub(crate) use carried::Carried;
 
 /// Warns that the view shows image `name`, unless the frame makes it (`found`).
 ///
@@ -673,14 +676,14 @@ impl Renderer {
         // reflections' below. History made again, or let go, holds none of the frame before. A
         // frame that doesn't begin leaves its number to the next, so TAA forgets that frame here.
         let (jitter, view_projection) = if antialiased {
-            if self.history.prepare(&self.device, rendered)? {
+            if self.carried.taa.prepare(&self.device, rendered)? {
                 self.taa.forget();
             }
             let jitter = taa::normalized(self.taa.offset(), rendered);
             (jitter, taa::jitter(jitter) * unjittered)
         } else {
             if renders_view {
-                self.history.release();
+                self.carried.taa.release();
                 self.taa.forget();
             }
             (Vec2::ZERO, unjittered)
@@ -735,7 +738,7 @@ impl Renderer {
         if atmosphere.is_some() && self.atmosphere.is_none() {
             self.atmosphere = Some(AtmospherePass::new(&self.device)?);
         } else if atmosphere.is_none() && renders_view {
-            self.atmosphere_tables.forget();
+            self.carried.tables.forget();
         }
         let effects = self.effects(&data, renders_view, sky.is_some(), rendered, drawing)?;
         // The image sky's sun, once read back, shadows as far as the brightest directional light
@@ -787,45 +790,42 @@ impl Renderer {
         graph.clear();
         let output = graph.target(0);
         let size = data.viewport.size;
-        // The antialiasing's resolve images are the targets after the windows'.
-        let resolved = 1 + windows_drawn;
-        let resolves = if antialiased { taa::TARGETS } else { 0 };
-        // The reflections' images are the targets after those, then the ambient occlusion's
-        // history's.
-        let reflections_first = resolved + resolves;
-        let reflects = if effects.reflected.is_some() { 3 } else { 0 };
-        let occlusion_first = reflections_first + reflects;
-        let occludes = if effects.occluded.is_some() { 2 } else { 0 };
-        // First come the atmosphere's tables, if the frame shows an atmosphere. The view samples
-        // the tables, and the sky's cube is made from them. They're the targets after the
-        // occlusion's history's.
-        let tables_first = occlusion_first + occludes;
+        // The sky's light is prefiltered in the first frame to render the view since a change. The
+        // change is the sky's texture coming to show its image, or the sky turning. For the
+        // atmosphere, it's the sun turning, or the viewer rising or falling past what the light
+        // holds. Other frames reuse the light.
+        let prefiltered = sky.filter(|(source, _)| !self.carried.sky_light.holds(source));
+        // The images frames carry, as the targets after the windows'. The atmosphere's tables are
+        // there if the frame shows an atmosphere: the view samples them, and the sky's cube is made
+        // from them.
+        let bound = Bound {
+            windows: windows_drawn,
+            taa: antialiased,
+            reflections: effects.reflected.is_some(),
+            ao: effects.occluded.is_some(),
+            tables: atmosphere.is_some(),
+            sky_light: prefiltered.is_some(),
+        };
+        let firsts = bound.firsts();
         let tables = match &atmosphere {
             Some(seen) => {
                 let ways = data.viewpoint.ways_from_clip(data.viewport.aspect());
                 let air = seen.data(ways);
-                let tables = &mut self.atmosphere_tables;
-                Some(tables.plan(&self.device, graph, tables_first, air)?)
+                let tables = &mut self.carried.tables;
+                Some(tables.plan(&self.device, graph, firsts.tables, air)?)
             }
             None => None,
         };
-        let tabled = if tables.is_some() { 4 } else { 0 };
-        // Then comes the sky's prefiltering, in the first frame to render the view since a change.
-        // The change is the sky's texture coming to show its image, or the sky turning. For the
-        // atmosphere, it's the sun turning, or the viewer rising or falling past what the light
-        // holds. The prefiltering's images are the targets after those. Other frames reuse the
-        // light.
-        let plan = match sky {
-            Some((source, _)) if !self.sky_light.holds(&source) => {
-                let first = tables_first + tabled;
+        let plan = match prefiltered {
+            Some((source, _)) => {
                 let sampled = tables.as_ref().map(atmosphere::Plan::sky_view);
-                let sky_light = &mut self.sky_light;
-                Some(sky_light.plan(&self.device, graph, first, source, sampled)?)
+                let sky_light = &mut self.carried.sky_light;
+                Some(sky_light.plan(&self.device, graph, firsts.sky_light, source, sampled)?)
             }
-            _ => None,
+            None => None,
         };
         let held = match (sky, &plan) {
-            (Some((source, luminance)), None) => self.sky_light.data(&source, luminance),
+            (Some((source, luminance)), None) => self.carried.sky_light.data(&source, luminance),
             _ => None,
         };
         let viewing = Viewing {
@@ -855,9 +855,9 @@ impl Renderer {
             occlusion_size: effects.occlusion_size,
             reflected: effects.reflected,
             traced: effects.traced,
-            resolved,
-            reflections_first,
-            occlusion_first,
+            resolved: firsts.taa,
+            reflections_first: firsts.reflections,
+            occlusion_first: firsts.ao,
             light,
             sdr_kept,
             hdr_kept,
@@ -913,27 +913,10 @@ impl Renderer {
         let others = (self.window_keys.iter().zip(&mut self.windows))
             .filter(|(key, _)| has_ui(key))
             .map(|(_, swapchain)| Target::Swapchain(swapchain));
-        let history = antialiased.then(|| self.history.targets());
-        let kept = effects
-            .reflected
-            .is_some()
-            .then(|| self.reflected.targets());
         // The noise the occlusion uses, from the history. It's read before the frame takes the
         // history's images.
-        let occlusion_noise = self.ao_history.noise(unjittered);
-        let accumulated = effects
-            .occluded
-            .is_some()
-            .then(|| self.ao_history.targets());
-        let aired = (tables.is_some()).then(|| self.atmosphere_tables.targets());
-        let lit = (plan.is_some()).then(|| self.sky_light.targets());
-        let targets = iter::once(target)
-            .chain(others)
-            .chain(history.into_iter().flatten())
-            .chain(kept.into_iter().flatten())
-            .chain(accumulated.into_iter().flatten())
-            .chain(aired.into_iter().flatten())
-            .chain(lit.into_iter().flatten());
+        let occlusion_noise = self.carried.ao.noise(unjittered);
+        let targets = self.carried.targets(bound, target, others);
         let mut frame = {
             // Taken apart whole, so a frame that failed to begin borrows the frames no more.
             let begun = self.frames.begin(targets, &self.graph);
@@ -1106,20 +1089,19 @@ impl Renderer {
             self.kept_view.showed();
         }
         if let Some(tables) = &tables {
-            self.atmosphere_tables.made(tables);
+            self.carried.tables.made(tables);
         }
         if let Some(plan) = &plan {
-            self.sky_light.prefiltered(plan);
+            self.carried.sky_light.prefiltered(plan);
             self.sky_sun.prefiltered(plan, number);
         }
         if keeps {
-            self.reflected
-                .kept(drawing, rendered, unjittered, self.exposed);
+            (self.carried.reflections).kept(drawing, rendered, unjittered, self.exposed);
         } else if data.view_mode.is_some() && effects.traced.is_some() {
-            self.reflected.carry(drawing);
+            self.carried.reflections.carry(drawing);
         }
         if accumulates {
-            (self.ao_history).accumulated(drawing, rendered, view_projection, unjittered);
+            (self.carried.ao).accumulated(drawing, rendered, view_projection, unjittered);
         }
         self.waited = self.frames.waited();
         Ok(true)
@@ -1138,8 +1120,8 @@ impl Renderer {
             self.meshes.moved(moved);
             self.particles.moved(moved);
             self.taa.moved(moved);
-            self.ao_history.moved(moved);
-            self.reflected.moved(moved);
+            self.carried.ao.moved(moved);
+            self.carried.reflections.moved(moved);
             self.motion_blur.moved(moved);
         }
         // TAA's history is of the view before the cut. It's forgotten even if this frame doesn't
@@ -1255,24 +1237,24 @@ impl Renderer {
         // the frame before accumulated, if it did at this size and the view isn't cut.
         let occlusion_size = ao::occlusion_size(rendered, self.half_size_occlusion);
         if occluded.is_some() {
-            self.ao_history.prepare(&self.device, occlusion_size)?;
+            self.carried.ao.prepare(&self.device, occlusion_size)?;
         } else if renders_view {
-            self.ao_history.forget();
+            self.carried.ao.forget();
         }
-        let occluded_against = (self.ao_history).against(number, rendered, data.cut);
+        let occluded_against = (self.carried.ao).against(number, rendered, data.cut);
         // Under a perspective, reflections trace through its depth against the colors the frame
         // before kept. Each reflecting frame keeps its colors for the next, in images of the view's
         // size. A frame rendering the view without reflections lets the images go.
         let reflected =
             (data.reflections).filter(|reflections| reflections.reflects() && skied && perspective);
         if reflected.is_some() {
-            self.reflected.prepare(&self.device, rendered)?;
+            self.carried.reflections.prepare(&self.device, rendered)?;
         } else if renders_view {
-            self.reflected.forget();
+            self.carried.reflections.forget();
         }
         // Reflections trace against the colors the frame before kept, if it kept them at this
         // size. They also take how that frame drew the colors.
-        let traced = reflected.zip(self.reflected.traced_against(number, rendered));
+        let traced = reflected.zip(self.carried.reflections.traced_against(number, rendered));
         Ok(Effects {
             occluded,
             occlusion_size,

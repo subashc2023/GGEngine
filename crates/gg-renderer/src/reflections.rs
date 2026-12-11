@@ -201,6 +201,9 @@ fn pyramid(size: [u32; 2]) -> (usize, [u32; MOST_LEVELS], u64) {
     (count, starts, start * 8)
 }
 
+/// Frame targets an [`Images`] takes, from [`ReflectionPass::plan`]'s `first`.
+pub(crate) const TARGETS: usize = 3;
+
 /// The reflections' images, kept from frame to frame.
 ///
 /// - The view's colors, as the last reflecting frame kept them.
@@ -211,7 +214,7 @@ fn pyramid(size: [u32; 2]) -> (usize, [u32; MOST_LEVELS], u64) {
 /// because a frame takes them as targets while recording.
 #[derive(Default)]
 pub(crate) struct Images {
-    images: Option<[StorageImage; 3]>,
+    images: Option<[StorageImage; TARGETS]>,
     last: Option<Kept>,
 }
 
@@ -301,9 +304,14 @@ impl Images {
     }
 
     /// Its images as targets, at the indices [`ReflectionPass::plan`] and
-    /// [`ReflectionPass::plan_keep`] give them. None before [`prepare`](Self::prepare).
-    pub(crate) fn targets(&mut self) -> impl Iterator<Item = Target<'_>> {
-        (self.images.iter_mut()).flat_map(|images| images.iter_mut().map(Target::Storage))
+    /// [`ReflectionPass::plan_keep`] give them.
+    ///
+    /// # Panics
+    ///
+    /// - [`prepare`](Self::prepare) hasn't made them.
+    pub(crate) fn targets(&mut self) -> [Target<'_>; TARGETS] {
+        let images = (self.images.as_mut()).expect("a frame binds the reflections once prepared");
+        images.each_mut().map(Target::Storage)
     }
 }
 

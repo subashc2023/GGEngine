@@ -520,6 +520,9 @@ impl AtmosphereData {
     }
 }
 
+/// Frame targets [`Tables`] take, from [`Tables::plan`]'s `first`.
+pub(crate) const TARGETS: usize = 4;
+
 /// The atmosphere's tables, kept from frame to frame in storage images.
 ///
 /// A frame remakes a table only as what it's made from changes, like the sky's light is
@@ -535,7 +538,7 @@ impl AtmosphereData {
 #[derive(Default)]
 pub(crate) struct Tables {
     /// Transmittance, multiple scattering, sky view and aerial perspective.
-    images: Option<[StorageImage; 4]>,
+    images: Option<[StorageImage; TARGETS]>,
     /// What the air's tables, the sky view and the aerial perspective were made from, as
     /// [`AtmosphereData::inputs`] gives it. `None` until a submitted frame made them.
     made: [Option<AtmosphereData>; 3],
@@ -609,9 +612,14 @@ impl Tables {
     }
 
     /// The images a frame that shows the atmosphere takes as targets, in [`Tables::plan`]'s
-    /// order. There are none before a plan has made them.
-    pub(crate) fn targets(&mut self) -> impl Iterator<Item = Target<'_>> {
-        (self.images.iter_mut()).flat_map(|images| images.iter_mut().map(Target::Storage))
+    /// order.
+    ///
+    /// # Panics
+    ///
+    /// - No plan has made them.
+    pub(crate) fn targets(&mut self) -> [Target<'_>; TARGETS] {
+        let images = (self.images.as_mut()).expect("a frame binds the tables its plan made");
+        images.each_mut().map(Target::Storage)
     }
 
     /// Notes that a frame made the tables by `plan`, once it's submitted.

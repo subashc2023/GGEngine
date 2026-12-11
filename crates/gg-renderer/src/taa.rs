@@ -202,10 +202,15 @@ impl History {
         self.images = None;
     }
 
-    /// Its images as a frame's targets, at the indices [`TaaPass::plan`] gives them. There are none
-    /// before [`prepare`](Self::prepare).
-    pub(crate) fn targets(&mut self) -> impl Iterator<Item = Target<'_>> {
-        (self.images.iter_mut()).flat_map(|images| images.iter_mut().map(Target::Storage))
+    /// Its images as a frame's targets, at the indices [`TaaPass::plan`] gives them.
+    ///
+    /// # Panics
+    ///
+    /// - [`prepare`](Self::prepare) hasn't made them.
+    pub(crate) fn targets(&mut self) -> [Target<'_>; TARGETS] {
+        let images =
+            (self.images.as_mut()).expect("a frame binds TAA's history once it's prepared");
+        images.each_mut().map(Target::Storage)
     }
 }
 

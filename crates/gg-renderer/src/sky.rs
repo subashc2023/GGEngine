@@ -523,6 +523,9 @@ impl Plan {
     }
 }
 
+/// Frame targets a [`SkyLight`] takes, from [`SkyLight::plan`]'s `first`.
+pub(crate) const TARGETS: usize = 4;
+
 /// The sky's prefiltered light, in storage images.
 ///
 /// Prefiltering frames write the images as targets, and later frames sample them. They're the cube,
@@ -662,7 +665,7 @@ impl SkyLight {
     /// # Panics
     ///
     /// - No plan has made them.
-    pub(crate) fn targets(&mut self) -> impl Iterator<Item = Target<'_>> {
+    pub(crate) fn targets(&mut self) -> [Target<'_>; TARGETS] {
         let made = "a plan makes the sky's images";
         [
             self.cube.as_mut().expect(made),
@@ -670,7 +673,6 @@ impl SkyLight {
             self.irradiance.as_mut().expect(made),
             self.table.as_mut().expect(made),
         ]
-        .into_iter()
         .map(Target::Storage)
     }
 
