@@ -1,0 +1,405 @@
+//! What a frame does with the game's view, decided from its data and what the renderer knows, with
+//! no effects.
+
+use crate::{Antialiasing, Outline, RenderData, ViewMode};
+
+/// What a frame shows as the game's view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Shows {
+    /// Nothing: the view has no area, or shows pixels that no frame has written at their size.
+    Nothing,
+    /// [`RenderData::pixels`], through a texture.
+    Pixels,
+    /// The blurred colors an earlier frame left ([`kept_view`](crate::kept_view)).
+    Kept,
+    /// The view, rendered.
+    View,
+}
+
+/// What the renderer knows before a frame decides, besides the frame's data.
+#[derive(Clone, Copy)]
+pub(super) struct Facts {
+    /// What the view renders at before upscaling (`upscale::rendered`). The caller works it out
+    /// first, because `kept_held` depends on the scale.
+    pub(super) rendered: [u32; 2],
+    /// The view has settled ([`KeptView::settled`](crate::kept_view::KeptView::settled)). It never
+    /// settles while pixels are asked for, which `decide` asserts in debug builds rather than
+    /// ranking a kept view against pixels.
+    pub(super) settled: bool,
+    /// The frames hold the kept view's colors, at the view's size and scale.
+    pub(super) kept_held: bool,
+    /// Picks wait for their IDs.
+    pub(super) picks_waiting: bool,
+    /// The pixels asked for come with the frame, or a frame wrote them at their size.
+    pub(super) pixels_shown: bool,
+    /// The UI paints the view among its shapes. The UI comes to the frame apart from its data.
+    pub(super) ui_paints_view: bool,
+    /// The GPU has ray queries.
+    pub(super) ray_query: bool,
+    /// The output shows HDR.
+    pub(super) hdr_output: bool,
+}
+
+/// What a frame does with the game's view.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Decided<'a> {
+    pub(super) shows: Shows,
+    /// Whether the view renders below its own size, so it's upscaled before its canvas.
+    pub(super) upscaled: bool,
+    /// TAA, SMAA or neither, as the data asks, where the view renders.
+    pub(super) antialiasing: Antialiasing,
+    /// Whether a pass after the canvas reads the view's IDs: the picks', the outline's or a view
+    /// mode's.
+    pub(super) ids_read: bool,
+    /// Whether the frame reads picks, because some wait.
+    pub(super) picks_read: bool,
+    /// The image the view shows in place of its light, if it renders.
+    pub(super) image_shown: Option<&'a str>,
+    /// How many paths a pixel takes, if the view renders paths traced.
+    pub(super) samples: Option<u32>,
+    /// Whether the view shows paths traced: `Some(true)` on a device with ray queries.
+    pub(super) path_traced: Option<bool>,
+    /// Whether the frame keeps the view tonemapped in 8-bit sRGB: for a read back, and for an SDR
+    /// output's outline, or UI that paints the view among its shapes.
+    pub(super) sdr_kept: bool,
+    /// Whether the frame keeps the view tonemapped in floats: for an HDR output's outline, or UI
+    /// that paints the view.
+    pub(super) hdr_kept: bool,
+}
+
+/// Decides what the frame does with the game's view from `data` and `facts`.
+pub(super) fn decide<'a>(data: &RenderData<'a>, facts: Facts) -> Decided<'a> {
+    debug_assert!(
+        !(facts.settled && data.pixels.is_some()),
+        "a view never settles while it shows pixels"
+    );
+    let [width, height] = data.viewport.size;
+    let has_view = width > 0 && height > 0;
+    let picks_read = data.read_picks && facts.picks_waiting;
+    let outlined = data.outline.as_ref().is_some_and(Outline::shows);
+    let ids_read = picks_read || outlined || data.view_mode.is_some() || data.list_images;
+    // A view showing its kept colors draws none of its own, so nothing it would draw may differ:
+    // no IDs read after the canvas, and no lit sprites on the canvas, which read the view's light.
+    let kept = facts.settled && !ids_read && !data.canvas.has_lit_sprites() && facts.kept_held;
+    let shows = if kept {
+        Shows::Kept
+    } else if has_view && data.pixels.is_none() {
+        Shows::View
+    } else if facts.pixels_shown {
+        Shows::Pixels
+    } else {
+        Shows::Nothing
+    };
+    let renders = shows == Shows::View;
+    let samples = match data.view_mode {
+        Some(ViewMode::PathTraced { samples }) if renders => Some(samples),
+        _ => None,
+    };
+    // The view's tonemapped image is kept only for what reads it after the tonemapping: the
+    // outline, a read back, and a UI painting the view among its shapes. Otherwise the frame pass
+    // tonemaps the view as it draws it. An HDR output shows the image in floats. A read back is
+    // SDR's, so there it has an image of its own, and what's shown stays HDR.
+    let composed = outlined || facts.ui_paints_view;
+    Decided {
+        shows,
+        upscaled: renders && facts.rendered != data.viewport.size,
+        antialiasing: if renders {
+            data.antialiasing
+        } else {
+            Antialiasing::None
+        },
+        ids_read,
+        picks_read,
+        image_shown: match data.view_mode {
+            Some(ViewMode::Image(name)) if renders => Some(name),
+            _ => None,
+        },
+        samples,
+        path_traced: samples.map(|_| facts.ray_query),
+        sdr_kept: data.read_view || (composed && !facts.hdr_output),
+        hdr_kept: composed && facts.hdr_output,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gg_core::math::{DVec3, Mat4, Vec4};
+
+    use super::*;
+    use crate::{
+        Channel, ColorGrading, DisplayOutput, Draws, Lens, Pixels, ShadowQuality, Sprite,
+        Tonemapper, Uploads, Viewpoint, Viewport,
+    };
+
+    /// A change to a frame's data.
+    type Change = for<'a> fn(RenderData<'a>) -> RenderData<'a>;
+
+    const SAME: Change = |data| data;
+
+    /// What the renderer knows of a frame that renders its view at its own size.
+    const DRAWN: Facts = Facts {
+        rendered: [64, 32],
+        settled: false,
+        kept_held: false,
+        picks_waiting: false,
+        pixels_shown: false,
+        ui_paints_view: false,
+        ray_query: true,
+        hdr_output: false,
+    };
+
+    /// The same of a frame whose view has settled, with its colors kept.
+    const SETTLED: Facts = Facts {
+        settled: true,
+        kept_held: true,
+        ..DRAWN
+    };
+
+    const OUTLINE: Outline<'static> = Outline {
+        ids: &[1],
+        color: Vec4::ONE,
+        width: 2.0,
+    };
+
+    /// A frame of `canvas` and no draws, in a view 64 by 32, antialiased temporally.
+    fn frame<'a>(uploads: &'a mut Uploads, draws: &'a Draws, canvas: &'a Draws) -> RenderData<'a> {
+        RenderData {
+            clear_color: [0.0; 4],
+            tonemapper: Tonemapper::None,
+            display: DisplayOutput::default(),
+            antialiasing: Antialiasing::Taa,
+            render_scale: 1.0,
+            exposure: 1.0,
+            auto_exposure: None,
+            from_viewport: false,
+            time: 1.0,
+            lights: &[],
+            sky: None,
+            atmosphere: None,
+            bloom: 0.0,
+            color_grading: ColorGrading::IDENTITY,
+            ambient_occlusion: None,
+            fog: None,
+            reflections: None,
+            depth_of_field: None,
+            motion_blur: None,
+            shadow_quality: ShadowQuality::default(),
+            lens: Lens::NONE,
+            view_blur: 1.0,
+            viewport: Viewport {
+                origin: [0, 0],
+                size: [64, 32],
+            },
+            viewpoint: Viewpoint::default(),
+            origin: DVec3::ZERO,
+            cut: false,
+            uploads,
+            draws,
+            canvas,
+            picks: &[],
+            read_picks: false,
+            outline: None,
+            read_view: false,
+            list_images: false,
+            pixels: None,
+            view_mode: None,
+        }
+    }
+
+    /// What `read` takes of what `facts` decide of [`frame`]'s data on `canvas`, as `change`
+    /// changes it.
+    fn decided<T>(
+        canvas: &Draws,
+        change: Change,
+        facts: Facts,
+        read: impl FnOnce(Decided<'_>) -> T,
+    ) -> T {
+        let (mut uploads, draws) = (Uploads::default(), Draws::default());
+        read(decide(&change(frame(&mut uploads, &draws, canvas)), facts))
+    }
+
+    /// What the view shows, its canvas empty.
+    fn shows(change: Change, facts: Facts) -> Shows {
+        decided(&Draws::default(), change, facts, |decided| decided.shows)
+    }
+
+    /// A view without an area.
+    fn flat(data: RenderData<'_>) -> RenderData<'_> {
+        let viewport = Viewport {
+            origin: [0, 0],
+            size: [64, 0],
+        };
+        RenderData { viewport, ..data }
+    }
+
+    /// A settled view shows its kept colors unless a pass after the canvas reads its IDs, its
+    /// canvas has lit sprites, or the frames no longer hold the colors.
+    #[test]
+    fn a_settled_view_shows_its_kept_colors_while_nothing_it_draws_could_differ() {
+        assert_eq!(shows(SAME, SETTLED), Shows::Kept);
+        assert_eq!(shows(SAME, DRAWN), Shows::View);
+        let unheld = Facts {
+            kept_held: false,
+            ..SETTLED
+        };
+        assert_eq!(shows(SAME, unheld), Shows::View);
+        // Lit sprites read the view's light.
+        let mut lit = Draws::default();
+        let sprite = Sprite {
+            lit: true,
+            ..Sprite::default()
+        };
+        lit.push_sprite(Mat4::IDENTITY, sprite);
+        assert_eq!(
+            decided(&lit, SAME, SETTLED, |decided| decided.shows),
+            Shows::View
+        );
+        let reads_ids: [Change; 3] = [
+            |data| RenderData {
+                outline: Some(OUTLINE),
+                ..data
+            },
+            |data| RenderData {
+                view_mode: Some(ViewMode::Shading(Channel::Normal)),
+                ..data
+            },
+            |data| RenderData {
+                list_images: true,
+                ..data
+            },
+        ];
+        for change in reads_ids {
+            assert_eq!(shows(change, SETTLED), Shows::View);
+        }
+        let picking: Change = |data| RenderData {
+            read_picks: true,
+            ..data
+        };
+        assert_eq!(shows(picking, SETTLED), Shows::Kept, "no picks wait");
+        let waiting = Facts {
+            picks_waiting: true,
+            ..SETTLED
+        };
+        let read = |decided: Decided<'_>| (decided.shows, decided.picks_read, decided.ids_read);
+        assert_eq!(
+            decided(&Draws::default(), picking, waiting, read),
+            (Shows::View, true, true)
+        );
+    }
+
+    /// A view without an area renders nothing, and pixels show in its place once there are some
+    /// to show.
+    #[test]
+    fn pixels_and_a_view_without_an_area_render_nothing() {
+        assert_eq!(shows(flat, DRAWN), Shows::Nothing);
+        let showing: Change = |data| RenderData {
+            pixels: Some(Pixels {
+                size: [2, 2],
+                bytes: None,
+                at: [0, 0],
+                shown: [2, 2],
+            }),
+            ..data
+        };
+        assert_eq!(shows(showing, DRAWN), Shows::Nothing, "none written");
+        let shown = Facts {
+            pixels_shown: true,
+            ..DRAWN
+        };
+        assert_eq!(shows(showing, shown), Shows::Pixels);
+    }
+
+    /// Only a view that renders is antialiased, upscaled, or shows an image or paths traced in
+    /// place of its light.
+    #[test]
+    fn only_a_view_that_renders_is_antialiased_upscaled_or_shown_otherwise() {
+        let none = Draws::default();
+        let antialiasing = |change, facts| decided(&none, change, facts, |d| d.antialiasing);
+        let smaa: Change = |data| RenderData {
+            antialiasing: Antialiasing::Smaa,
+            ..data
+        };
+        assert_eq!(antialiasing(SAME, DRAWN), Antialiasing::Taa);
+        assert_eq!(antialiasing(smaa, DRAWN), Antialiasing::Smaa);
+        assert_eq!(antialiasing(SAME, SETTLED), Antialiasing::None);
+        assert_eq!(antialiasing(smaa, SETTLED), Antialiasing::None);
+
+        let upscaled = |facts| decided(&none, SAME, facts, |d| d.upscaled);
+        let below = Facts {
+            rendered: [32, 16],
+            ..DRAWN
+        };
+        assert!(!upscaled(DRAWN));
+        assert!(upscaled(below));
+        assert!(!upscaled(Facts {
+            settled: true,
+            kept_held: true,
+            ..below
+        }));
+
+        let modes = |change, facts| {
+            decided(&none, change, facts, |d| {
+                (d.image_shown.map(str::to_owned), d.samples, d.path_traced)
+            })
+        };
+        const IMAGE: Change = |data| RenderData {
+            view_mode: Some(ViewMode::Image("view depth")),
+            ..data
+        };
+        const TRACED: Change = |data| RenderData {
+            view_mode: Some(ViewMode::PathTraced { samples: 4 }),
+            ..data
+        };
+        let no_queries = Facts {
+            ray_query: false,
+            ..DRAWN
+        };
+        assert_eq!(
+            modes(IMAGE, DRAWN),
+            (Some("view depth".to_owned()), None, None)
+        );
+        assert_eq!(modes(TRACED, DRAWN), (None, Some(4), Some(true)));
+        assert_eq!(modes(TRACED, no_queries), (None, Some(4), Some(false)));
+        assert_eq!(modes(SAME, DRAWN), (None, None, None));
+        let unseen: [Change; 2] = [|data| IMAGE(flat(data)), |data| TRACED(flat(data))];
+        for change in unseen {
+            assert_eq!(modes(change, DRAWN), (None, None, None));
+        }
+    }
+
+    /// The view is kept tonemapped only for what reads it after the tonemapping: in 8-bit sRGB for
+    /// a read back and an SDR output, in floats for an HDR output.
+    #[test]
+    fn the_tonemapped_view_is_kept_for_what_reads_it_after() {
+        let none = Draws::default();
+        let kept = |change, facts| decided(&none, change, facts, |d| (d.sdr_kept, d.hdr_kept));
+        let hdr = Facts {
+            hdr_output: true,
+            ..DRAWN
+        };
+        let read: Change = |data| RenderData {
+            read_view: true,
+            ..data
+        };
+        let outlined: Change = |data| RenderData {
+            outline: Some(OUTLINE),
+            ..data
+        };
+        let painted = Facts {
+            ui_paints_view: true,
+            ..DRAWN
+        };
+        let painted_hdr = Facts {
+            hdr_output: true,
+            ..painted
+        };
+        assert_eq!(kept(SAME, DRAWN), (false, false));
+        assert_eq!(kept(SAME, hdr), (false, false));
+        assert_eq!(kept(read, DRAWN), (true, false));
+        assert_eq!(kept(read, hdr), (true, false));
+        assert_eq!(kept(outlined, DRAWN), (true, false));
+        assert_eq!(kept(outlined, hdr), (false, true));
+        assert_eq!(kept(SAME, painted), (true, false));
+        assert_eq!(kept(SAME, painted_hdr), (false, true));
+    }
+}

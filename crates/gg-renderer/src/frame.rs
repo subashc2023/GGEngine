@@ -28,18 +28,20 @@ use crate::upscale::{self, UpscalePass};
 use crate::view::{OutlinePlan, View};
 use crate::view_mode::ViewModePass;
 use crate::{
-    AmbientOcclusion, Antialiasing, DrawCounts, Fog, Hdr, ImagePlacement, OFFSCREEN, Outline,
-    Output, Pixels, Projection, Reflections, RenderData, RenderLight, RenderLightKind, Renderer,
-    ViewMode, Viewport, ao, atmosphere, bloom, codes, depth_of_field, exposure, fog, lens, mesh,
-    motion_blur, reflections, sky, smaa, taa, view_blur, view_mode,
+    AmbientOcclusion, Antialiasing, DrawCounts, Fog, Hdr, ImagePlacement, OFFSCREEN, Output,
+    Pixels, Projection, Reflections, RenderData, RenderLight, RenderLightKind, Renderer, Viewport,
+    ao, atmosphere, bloom, codes, depth_of_field, exposure, fog, lens, mesh, motion_blur,
+    reflections, sky, smaa, taa, view_blur, view_mode,
 };
 
 mod carried;
+mod decide;
 mod plan;
 mod record;
 
 use carried::Bound;
 pub(crate) use carried::Carried;
+use decide::{Decided, Facts, Shows, decide};
 
 /// Warns that the view shows image `name`, unless the frame makes it (`found`).
 ///
@@ -458,15 +460,6 @@ fn shining<'a>(
     }
 }
 
-/// What the view shows besides paths traced or an image: whether it shows one, and how many
-/// samples a pixel paths take.
-struct Modes<'a> {
-    image_shown: Option<&'a str>,
-    samples: Option<u32>,
-    /// Whether the view shows paths traced: `Some(true)` on a device with ray queries.
-    path_traced: Option<bool>,
-}
-
 /// Ambient occlusion and reflections, as a frame takes them: see [`Viewing`]'s fields of the same
 /// names.
 struct Effects {
@@ -612,35 +605,50 @@ impl Renderer {
         // without an area draws nothing, so its aspect ratio doesn't matter.
         let [width, height] = data.viewport.size;
         let unjittered = data.viewpoint.view_projection(data.viewport.aspect());
-        // A view without an area renders nothing. Neither does a view showing pixels, or one kept
-        // from an earlier frame.
         let has_view = width > 0 && height > 0;
-        let (pixels, pixels_shown) = self.pixels_of(&data, has_view)?;
+        let pixels_shown = self.pixels_of(&data, has_view)?;
         // What the view renders at before it's upscaled to its own size.
         let rendered = upscale::rendered(data.viewport.size, data.render_scale);
         let scaled = rendered != data.viewport.size;
-        let picks_read = data.read_picks && self.picks.wait();
-        let ids_read = picks_read
-            || data.outline.as_ref().is_some_and(Outline::shows)
-            || data.view_mode.is_some()
-            || data.list_images;
-        let shows_kept = settled
-            && !ids_read
-            && !data.canvas.has_lit_sprites()
-            && (self.frames).holds(plan::blurred_view(scaled), data.viewport.size);
-        let renders_view = has_view && pixels.is_none() && !shows_kept;
-        let upscaled = renders_view && scaled;
-        if upscaled && self.passes.upscale.is_none() {
+        // Where the OS says what the display shows now, highlights roll off to that.
+        let peak = self.display_peak();
+        let hdr = (data.display.hdr).map(|hdr| hdr.with_peak(peak.unwrap_or(hdr.peak)));
+        match &mut self.output {
+            // What the swapchain presents from here on is what the frame's pipelines are made for.
+            Output::Window(swapchain) => swapchain.set_hdr(hdr.map(Hdr::light)),
+            Output::Offscreen(image, size, space) => {
+                if image.size() != *size || image.color_space() != *space {
+                    let [width, height] = *size;
+                    let device = &self.device;
+                    *image = ColorImage::in_color_space(device, width, height, *space, OFFSCREEN)?;
+                }
+            }
+        }
+        let light = OutputLight::new(self.output.color_space(), hdr);
+        let facts = Facts {
+            rendered,
+            settled,
+            kept_held: (self.frames).holds(plan::blurred_view(scaled), data.viewport.size),
+            picks_waiting: self.picks.wait(),
+            pixels_shown: pixels_shown.is_some(),
+            ui_paints_view: ui.is_some_and(EguiFrame::draws_view),
+            ray_query: self.device.ray_query(),
+            hdr_output: light.hdr(),
+        };
+        let decided = decide(&data, facts);
+        let renders_view = decided.shows == Shows::View;
+        let shows_kept = decided.shows == Shows::Kept;
+        if decided.upscaled && self.passes.upscale.is_none() {
             self.passes.upscale = Some(UpscalePass::new(&self.device)?);
         }
         // Antialiased temporally, the view except its canvas is drawn off by the frame's offset,
         // and culled as drawn. Antialiased by SMAA, the view is drawn as it is.
-        let antialiased = renders_view && data.antialiasing == Antialiasing::Taa;
-        let smaa = renders_view && data.antialiasing == Antialiasing::Smaa;
+        let antialiased = decided.antialiasing == Antialiasing::Taa;
+        let smaa = decided.antialiasing == Antialiasing::Smaa;
         if smaa && self.passes.smaa.is_none() {
             self.passes.smaa = Some(SmaaPass::new(&self.device)?);
         }
-        let modes = self.modes(&data, renders_view)?;
+        self.modes(&decided)?;
         // A frame rendering the view without antialiasing lets TAA's history go, as AO's and
         // reflections' below. History made again, or let go, holds none of the frame before. A
         // frame that doesn't begin leaves its number to the next, so TAA forgets that frame here.
@@ -657,33 +665,10 @@ impl Renderer {
             }
             (Vec2::ZERO, unjittered)
         };
-        // Where the OS says what the display shows now, highlights roll off to that.
-        let peak = self.display_peak();
-        let hdr = (data.display.hdr).map(|hdr| hdr.with_peak(peak.unwrap_or(hdr.peak)));
-        match &mut self.output {
-            // What the swapchain presents from here on is what the frame's pipelines are made for.
-            Output::Window(swapchain) => swapchain.set_hdr(hdr.map(Hdr::light)),
-            Output::Offscreen(image, size, space) => {
-                if image.size() != *size || image.color_space() != *space {
-                    let [width, height] = *size;
-                    let device = &self.device;
-                    *image = ColorImage::in_color_space(device, width, height, *space, OFFSCREEN)?;
-                }
-            }
-        }
-        let light = OutputLight::new(self.output.color_space(), hdr);
-        // The view's tonemapped image is kept only for what reads it after the tonemapping: the
-        // outline, a read back, and a UI painting the view among its shapes. Otherwise the frame
-        // pass tonemaps the view as it draws it. An HDR output shows the image in floats. A read
-        // back is SDR's, so there it has an image of its own, and what's shown stays HDR.
-        let composed = data.outline.as_ref().is_some_and(Outline::shows)
-            || ui.is_some_and(EguiFrame::draws_view);
-        let hdr_kept = composed && light.hdr();
-        let sdr_kept = data.read_view || (composed && !light.hdr());
         let format = self.output.format();
         self.passes.tonemap.prepare(format)?;
         self.passes.view.prepare(format)?;
-        if hdr_kept {
+        if decided.hdr_kept {
             self.passes.tonemap.prepare(Format::HDR)?;
             self.passes.outline.prepare(Format::HDR)?;
         }
@@ -800,17 +785,17 @@ impl Renderer {
         let viewing = Viewing {
             size: rendered,
             view_size: size,
-            upscaled,
-            ids_read,
-            picks_read,
+            upscaled: decided.upscaled,
+            ids_read: decided.ids_read,
+            picks_read: decided.picks_read,
             number: drawing,
             unjittered,
             view_projection,
             jitter,
             antialiased,
             smaa,
-            image_shown: modes.image_shown,
-            path_traced: modes.path_traced,
+            image_shown: decided.image_shown,
+            path_traced: decided.path_traced,
             atmosphere,
             shining,
             sky,
@@ -828,8 +813,8 @@ impl Renderer {
             reflections_first: firsts.reflections,
             occlusion_first: firsts.ao,
             light,
-            sdr_kept,
-            hdr_kept,
+            sdr_kept: decided.sdr_kept,
+            hdr_kept: decided.hdr_kept,
         };
         let view = renders_view.then(|| {
             plan::plan_view(
@@ -941,7 +926,7 @@ impl Renderer {
         debug_assert_eq!(number, frame.number(), "the frame begun is the one planned");
         self.passes.meshes.upload(&mut frame, data.uploads)?;
         if let (Some(samples), Some(true), Some(trace)) =
-            (modes.samples, modes.path_traced, &mut self.passes.trace)
+            (decided.samples, decided.path_traced, &mut self.passes.trace)
         {
             let seen = trace::Seen {
                 number,
@@ -1028,7 +1013,7 @@ impl Renderer {
         };
         // The GPU's counts come back with the frame two later, which adds them.
         self.counted[(number % 2) as usize] = (number, counts, culled);
-        self.traced = (modes.path_traced == Some(true))
+        self.traced = (decided.path_traced == Some(true))
             .then(|| self.passes.trace.as_ref().map(TracePass::taken))
             .flatten();
         let presenter = Presenter {
@@ -1095,8 +1080,8 @@ impl Renderer {
         }
     }
 
-    /// The pixels the view shows in place of its draws, if it has an area (`has_view`), then those
-    /// it shows of them.
+    /// The pixels the view shows in place of its draws, if it has an area (`has_view`) and there
+    /// are some to show.
     ///
     /// The pixels go into a texture of their size, remade as that size changes. Pixels to show
     /// again that no frame wrote at their size show nothing.
@@ -1104,7 +1089,7 @@ impl Renderer {
         &mut self,
         data: &RenderData<'a>,
         has_view: bool,
-    ) -> Result<(Option<Pixels<'a>>, Option<Pixels<'a>>)> {
+    ) -> Result<Option<Pixels<'a>>> {
         let pixels = data.pixels.filter(|_| has_view);
         if let Some(Pixels {
             size,
@@ -1124,30 +1109,21 @@ impl Renderer {
                 texture.size() == *size && (bytes.is_some() || *written)
             })
         });
-        Ok((pixels, shown))
+        Ok(shown)
     }
 
-    /// What the view shows in place of its light, as `data` asks, making the passes that show it.
+    /// Makes the passes that show the view in place of its light, as `decided` says.
     ///
-    /// Paths are traced on a device with ray queries. Otherwise the view shows black, warned of
-    /// once while frames ask.
-    fn modes<'a>(&mut self, data: &RenderData<'a>, renders_view: bool) -> Result<Modes<'a>> {
-        let image_shown = match data.view_mode {
-            Some(ViewMode::Image(name)) if renders_view => Some(name),
-            _ => None,
-        };
-        if image_shown.is_some() && self.passes.view_mode.is_none() {
+    /// Without ray queries, a view that shows paths traced shows black, warned of once while
+    /// frames ask.
+    fn modes(&mut self, decided: &Decided<'_>) -> Result<()> {
+        if decided.image_shown.is_some() && self.passes.view_mode.is_none() {
             self.passes.view_mode = Some(ViewModePass::new(&self.device)?);
         }
-        if image_shown.is_none() {
+        if decided.image_shown.is_none() {
             self.missing = None;
         }
-        let samples = match data.view_mode {
-            Some(ViewMode::PathTraced { samples }) if renders_view => Some(samples),
-            _ => None,
-        };
-        let ray_query = self.device.ray_query();
-        let path_traced = samples.map(|_| ray_query);
+        let path_traced = decided.path_traced;
         if path_traced == Some(false) {
             if !self.no_ray_query {
                 warn!(
@@ -1166,11 +1142,7 @@ impl Renderer {
         if path_traced == Some(true) && self.passes.trace.is_none() {
             self.passes.trace = Some(TracePass::new(&self.device)?);
         }
-        Ok(Modes {
-            image_shown,
-            samples,
-            path_traced,
-        })
+        Ok(())
     }
 
     /// The view's ambient occlusion and reflections, if it has a sky (`skied`), with the images
