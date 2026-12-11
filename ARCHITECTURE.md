@@ -2943,6 +2943,9 @@ it by numbers. It's not a mode games ship with.
     frame that doesn't trace costs nothing.
 - Paths use next-event estimation of the lights, which are deltas, and BSDF sampling of the sky.
   - The sky's sampling leaves out its sun, because the sun is a light.
+  - Where a triangle's face turns from a light its normals face, the shadow ray leaves the smooth
+    surface the normals describe, by Hanika's offset. From the face it would find the triangle, so
+    light would end in steps at triangles' edges.
   - Emission shows only on paths whose every bounce was specular, because the raster lights nothing
     by emission.
   - GGX's specular light scattered more than once is exact, by Heitz et al.'s random walk on the

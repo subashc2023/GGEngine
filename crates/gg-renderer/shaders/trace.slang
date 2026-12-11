@@ -214,7 +214,17 @@ struct Found {
     float3 emissive;
     float3 geometric;
     bool front;
+    // The point lifted onto the smooth surface its corners' normals describe, on the side the ray
+    // came from: onto each corner's tangent plane it lies under, weighted as the point is (Hanika,
+    // "Hacking the Shadow Terminator", Ray Tracing Gems II, 2021).
+    float3 lifted;
 };
+
+// How far `p` lies under the plane through `corner` square to unit `normal`, as a vector along
+// `normal`; 0 above it.
+float3 under(float3 p, float3 corner, float3 normal) {
+    return min(dot(p - corner, normal), 0.0) * normal;
+}
 
 Found found(Material* materials, Hit hit, float3 direction) {
     Traced traced = push.traced[hit.instance];
@@ -256,6 +266,10 @@ Found found(Material* materials, Hit hit, float3 direction) {
     // A mirroring transform reverses the winding the cross product follows.
     out.geometric = normalize(cross(wb - wa, wc - wa)) * ta.side;
     out.front = dot(out.geometric, direction) < 0.0;
+    float toward = out.front ? 1.0 : -1.0;
+    out.lifted = out.world - w.x * under(out.world, wa, normalize(ta.normal) * toward)
+        - w.y * under(out.world, wb, normalize(tb.normal) * toward)
+        - w.z * under(out.world, wc, normalize(tc.normal) * toward);
     return out;
 }
 
@@ -442,12 +456,17 @@ float3 path(Frame frame, RaytracingAccelerationStructure tlas, float3 origin, fl
             float n_dot_l = dot(lit.normal, to_light);
             // Lights out of range or cone skipped: under Bistro's 96 point lights, their shadow
             // rays and walks would be most of a path's cost.
-            if (n_dot_l <= 0.0 || dot(geometric, to_light) <= 0.0 || !any(arrived > 0.0)) {
+            if (n_dot_l <= 0.0 || !any(arrived > 0.0)) {
                 continue;
             }
+            // Where the triangle's face turns from the light before its normal does, a shadow ray
+            // leaving the face would find the triangle: light would end at triangles' edges, in
+            // steps along the terminator. It leaves the smooth surface instead.
+            float3 leaving =
+                dot(geometric, to_light) > 0.0 ? from : offset_ray(at.lifted, geometric);
             Light shining = frame.lights[i];
-            float reach = shining.kind == 0 ? FARTHEST : length(shining.position - from);
-            if (unoccluded(tlas, frame.materials, from, to_light, reach)) {
+            float reach = shining.kind == 0 ? FARTHEST : length(shining.position - leaving);
+            if (unoccluded(tlas, frame.materials, leaving, to_light, reach)) {
                 float3 l = float3(dot(to_light, t), dot(to_light, b), n_dot_l);
                 float3 later = scattered_later(v, l, lit.alpha2, lit.f0, random);
                 light += throughput * (brdf(lit, to_light, n_dot_l) * n_dot_l + later) * arrived;

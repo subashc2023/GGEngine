@@ -125,6 +125,7 @@ fn main() -> ExitCode {
         emissive_draws_add_to_their_emission_when_drawn_and_traced,
         path_traced_light_is_even_where_a_normal_map_turns_from_the_view,
         path_traced_light_is_even_off_a_mirror_after_a_rough_bounce,
+        path_traced_sunlight_fades_across_a_coarse_spheres_terminator,
         specular_glossiness_shades_as_its_metallic_roughness_equal,
         a_skys_sun_lights_once,
         a_skys_bright_cloud_isnt_its_sun,
@@ -11030,6 +11031,88 @@ fn path_traced_light_is_even_off_a_mirror_after_a_rough_bounce() {
             "on {floor:?}, the floor's brightest pixel is {brightest}, its median {median}"
         );
     }
+}
+
+/// Path-traced sunlight fades across a coarse sphere's terminator as its normals turn, in no steps.
+///
+/// A white diffuse sphere of 30-degree facets is seen head-on, orthographic, under a sun across the
+/// view and askew of the facets. Its normals are interpolated: at a point of a facet, the normal is
+/// that point over its distance from the center. So n·l there is a smooth sphere's, up to about 7%
+/// more. In the sphere's middle, each pixel where a smooth sphere's n·l is 0.02 to 0.3 shows at
+/// least 85% of it, measured against the light per n·l where n·l is over 0.3.
+///
+/// A facet's flat face turns from the sun before its normals do. A shadow ray leaving that face
+/// finds the facet, so such facets would show black, in steps along the terminator.
+fn path_traced_sunlight_fades_across_a_coarse_spheres_terminator() {
+    const SIZE: u32 = 128;
+    // The view's height in units; the sphere's radius is 1.
+    const VIEW: f32 = 2.4;
+    let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
+        return;
+    };
+    let mut stores = Stores::default();
+    let sphere = sphere(&mut stores.meshes, 1.0, 6, 12);
+    // Only diffuse: a specular color of 0 reflects nothing.
+    let white = Material {
+        base_color: Vec4::ONE,
+        workflow: Workflow::SpecularGlossiness {
+            specular: Vec3::ZERO,
+            glossiness: 0.0,
+        },
+        ..Material::default()
+    };
+    let white = stores.materials.add(&white);
+    let draw = MeshDraw::with_material(sphere, white, &stores.materials, &mut stores.shaders);
+    let mut draws = Draws::default();
+    draws.push_draw(Mat4::IDENTITY, &draw, 0);
+    let to_light = Vec3::new(1.0, 0.6, 0.0).normalize();
+    stores.lights = vec![RenderLight {
+        color: Vec3::splat(3.0),
+        ..sun(-to_light, None)
+    }];
+    let viewpoint = Viewpoint {
+        position: DVec3::new(0.0, 0.0, 5.0),
+        rotation: Quat::IDENTITY,
+        projection: Projection::Orthographic {
+            height: VIEW,
+            near: 1.0,
+            far: 10.0,
+        },
+    };
+    let viewport = filling([SIZE, SIZE]);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let frame = traced(&mut renderer, &mut stores, viewport, viewpoint, &draws, 16);
+    // Each pixel within 0.7 of the sphere's center: its light, and a smooth sphere's n·l there.
+    let half = SIZE as f32 / 2.0;
+    let middle: Vec<(f32, f32)> = (0..SIZE * SIZE)
+        .filter_map(|i| {
+            let [x, y] = [i % SIZE, i / SIZE];
+            let at = Vec2::new(x as f32 + 0.5 - half, half - y as f32 - 0.5) * (VIEW / SIZE as f32);
+            (at.length() < 0.7).then(|| {
+                let [r, g, b, _] = pixel_at(&frame, SIZE, [x, y]);
+                let light = luminance(Vec3::new(decoded(r), decoded(g), decoded(b)));
+                (light, at.dot(to_light.truncate()))
+            })
+        })
+        .collect();
+    let mut lit: Vec<f32> = (middle.iter())
+        .filter(|&&(_, n_dot_l)| n_dot_l > 0.3)
+        .map(|&(light, n_dot_l)| light / n_dot_l)
+        .collect();
+    lit.sort_by(f32::total_cmp);
+    let per_n_dot_l = lit[lit.len() / 2];
+    let dark: Vec<_> = (middle.iter())
+        .filter(|&&(light, n_dot_l)| {
+            (0.02..=0.3).contains(&n_dot_l) && light < 0.85 * per_n_dot_l * n_dot_l
+        })
+        .collect();
+    assert!(
+        dark.is_empty(),
+        "{} pixels by the terminator show under 85% of their light at {per_n_dot_l} per n·l, \
+         as (light, n·l): {:?}",
+        dark.len(),
+        &dark[..dark.len().min(8)]
+    );
 }
 
 /// Without ray queries, a view showing paths traced shows black.
