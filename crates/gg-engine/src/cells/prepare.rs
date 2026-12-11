@@ -114,7 +114,7 @@ pub(crate) enum Stage {
     /// Texts parsing on a thread.
     Parsing,
     /// Prepared, or why not, which the cell's coming in repeats.
-    Ready(Result<Prepared>),
+    Ready(Result<Box<Prepared>>),
 }
 
 /// What a thread finished.
@@ -125,14 +125,14 @@ pub(crate) enum Finished {
         number: u64,
         texts: Result<Texts>,
         missing: Vec<Asset<String>>,
-        parsed: Option<Result<Prepared>>,
+        parsed: Option<Result<Box<Prepared>>>,
     },
     /// A model's files read.
     Model { path: PathBuf, read: ModelRead },
     Parsed {
         cell: Cell,
         number: u64,
-        parsed: Result<Prepared>,
+        parsed: Result<Box<Prepared>>,
     },
 }
 
@@ -426,7 +426,7 @@ fn missing(world: &World, texts: &Texts) -> Result<Vec<Asset<String>>> {
 /// ([`came_as`](super::came_as)) if the cell brings only its file's text.
 ///
 /// Fails like `parse_scene`, with the cell's path first in the message.
-pub(crate) fn parse(world: &World, texts: &Texts) -> Result<Prepared> {
+pub(crate) fn parse(world: &World, texts: &Texts) -> Result<Box<Prepared>> {
     let parse = |text: &str| world.parse_scene(text).map_err(|e| texts.named(e));
     let file = (texts.file.as_ref())
         .map(|(text, digest)| Ok((*digest, parse(text)?)))
@@ -436,7 +436,7 @@ pub(crate) fn parse(world: &World, texts: &Texts) -> Result<Prepared> {
         Some((text, _)) if texts.kept.is_empty() => super::came_as(world, text),
         _ => None,
     };
-    Ok(Prepared {
+    Ok(Box::new(Prepared {
         file: texts.file.as_ref().map(|&(_, digest)| digest),
         made: texts.made,
         kept: texts.kept.iter().map(|&(_, digest)| digest).collect(),
@@ -445,5 +445,5 @@ pub(crate) fn parse(world: &World, texts: &Texts) -> Result<Prepared> {
             kept: kept.collect::<Result<_>>()?,
             came_as,
         },
-    })
+    }))
 }

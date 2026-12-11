@@ -4,6 +4,7 @@
 //! satisfaction, and puts the outputs on a line. [`step_machines`] steps them.
 
 use gg_core::math::Vec4;
+use gg_world::WorldInternal;
 use tracing::warn;
 
 use crate::codes;

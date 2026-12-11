@@ -220,7 +220,7 @@ impl fmt::Display for Operation {
 /// world restored from a snapshot is another world, which may have reissued them.
 ///
 /// - A delete's inverse, and an undone create's, keeps its entities' slots and IDs until applied
-///   or [released](World::release).
+///   or [released](crate::WorldInternal::release).
 /// - A set's inverse keeps its component until [settled](Self::settle), applied or released.
 pub struct Inverse {
     /// Its world's serial.
@@ -367,8 +367,7 @@ impl World {
     ///
     /// A create without an ID gets the one it drew. A refused operation changes nothing
     /// ([`Operation`]).
-    #[doc(hidden)]
-    pub fn apply(&mut self, operation: &mut Operation) -> Result<Inverse> {
+    pub(crate) fn apply(&mut self, operation: &mut Operation) -> Result<Inverse> {
         let _zone = gg_core::zone!();
         // A prefab's entities may come with exclusive fields true.
         let before = self
@@ -581,8 +580,7 @@ impl World {
     ///   `ecs.id_taken` for an ID a living entity has since (a scene load, say).
     /// - Resetting another entity's exclusive field: `ecs.no_entity` for the entity gone since;
     ///   `reflect.missing_component` for the component removed since.
-    #[doc(hidden)]
-    pub fn undo(&mut self, inverse: &mut Inverse) -> Result<()> {
+    pub(crate) fn undo(&mut self, inverse: &mut Inverse) -> Result<()> {
         let _zone = gg_core::zone!();
         self.check_world(inverse)?;
         let before = self.exclusive_trues();
@@ -599,8 +597,7 @@ impl World {
     /// back since. It restores exactly what was there, even what a set refuses (a rotation no
     /// longer a unit). It is refused only where the world has changed since. A
     /// settled set inverse sets its field back, checked, like `undo`.
-    #[doc(hidden)]
-    pub fn roll_back(&mut self, inverse: &mut Inverse) -> Result<()> {
+    pub(crate) fn roll_back(&mut self, inverse: &mut Inverse) -> Result<()> {
         let _zone = gg_core::zone!();
         self.check_world(inverse)?;
         self.revert(&mut inverse.undo, true)?;
@@ -907,16 +904,11 @@ impl World {
         })
     }
 
-    /// Drops `inverse`, never to be applied.
-    ///
-    /// If it is this world's, the slots it keeps are freed and their IDs let go, so its entities
-    /// are gone for good.
-    #[doc(hidden)]
-    pub fn release(&mut self, inverse: Inverse) {
+    /// [`release`](crate::WorldInternal::release)s an inverse of world `world` holding `undo`.
+    pub(super) fn release_inverse(&mut self, inverse: Inverse) {
         self.let_go_of(inverse.world, inverse.undo);
     }
 
-    /// [`release`](Self::release)s an inverse of world `world` holding `undo`.
     fn let_go_of(&mut self, world: u64, undo: Undo) {
         if world == self.serial {
             self.let_go(undo);

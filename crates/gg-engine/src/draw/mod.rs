@@ -1,8 +1,19 @@
 //! The engine's own system, drawing the world's entities.
 
 mod chunks;
+pub(crate) mod colliders;
 mod cut;
+pub(crate) mod fog;
+mod hitboxes;
 mod map;
+mod motor_juice;
+pub(crate) mod navigation;
+pub(crate) mod parallax;
+pub(crate) mod particles;
+mod sand;
+pub(crate) mod tile_light;
+pub(crate) mod tile_map;
+mod tile_world;
 
 use std::mem;
 use std::ops::Range;
@@ -11,28 +22,41 @@ use gg_core::math::{DVec3, Mat4, Quat, Vec2, Vec3, Vec4};
 use gg_renderer::{Circle, Draws, MeshDraw, Sampler, Shaders, Sprite, SpriteSlots};
 
 use self::chunks::{Chunks, Kept, ROWS, Still};
+pub(crate) use self::colliders::draw_colliders;
+use self::fog::Fogs;
+pub(crate) use self::hitboxes::draw_hitboxes;
 pub(crate) use self::map::Map;
+use self::motor_juice::Squashes;
+pub(crate) use self::navigation::draw_navigation;
+use self::parallax::Shifts;
+use self::particles::{Clock, Emitters};
+use self::sand::SandTextures;
+use self::tile_light::TileLights;
+use self::tile_map::Window;
+use self::tile_world::{Standing, WorldsDrawn};
 
+use crate::animation;
 use crate::ecs::{ComponentId, Table};
-use crate::fog_of_war::Fogs;
 use crate::font::Fonts;
 use crate::interpolation::{self, DrawnTransforms, Past};
 use crate::jobs;
-use crate::motor_juice::{self, Squashes};
 use crate::opaque::checked;
-use crate::parallax::Shifts;
-use crate::particles::{Clock, Emitters, ParticleEmitter};
 use crate::placed::Placements;
-use crate::sand::SandTextures;
-use crate::tile_light::{self, TileLights};
-use crate::tile_map::Window;
-use crate::tile_world::{Standing, WorldsDrawn};
 use crate::tint::Shade;
 use crate::transform::from_origin;
 use crate::{
-    BELT_STEPS, Belt, Billboard, Emissive, Entity, EntityId, Flipbook, MotorJuice, Parallax,
-    Parent, Peeks, Sand, Stands, Text, Tick, TileMap, TileWorld, Tint, Transform, World,
+    BELT_STEPS, Belt, Billboard, Emissive, Entity, EntityId, Flipbook, ItemLooks, MotorJuice,
+    Parallax, Parent, ParticleEmitter, Peeks, Sand, Stands, Text, Tick, TileMap, TileWorld, Tint,
+    Transform, World,
 };
+
+/// The world's [`ItemLooks`]: the one of least ID, if any.
+fn item_looks(world: &World) -> Option<&ItemLooks> {
+    world
+        .query::<(Entity, &ItemLooks)>()
+        .min_by_key(|&(entity, _)| world.id(entity))
+        .map(|(_, looks)| looks)
+}
 
 /// What drawing sorts and computes, kept between frames.
 ///
@@ -670,7 +694,7 @@ impl Scratch {
                     };
                     let mut sprite = sprites[row];
                     if let Some(flipbooks) = flipbooks {
-                        sprite.rect = flipbooks[row].shown(sprite.rect);
+                        sprite.rect = animation::shown(&flipbooks[row], sprite.rect);
                     }
                     sprite.color *= tints.map_or(Vec4::ONE, |tints| tints[row].0);
                     if lights.any()
@@ -783,7 +807,7 @@ impl Scratch {
                         let window = tile_light::shown(view, at).unwrap_or(Window::ALL);
                         let map = &maps[row];
                         let described = map.sheet.and_then(|sheet| world.assets().sheet(sheet));
-                        let tiles = map.sprites(at, (tint, described), seconds, window);
+                        let tiles = tile_map::sprites(map, at, (tint, described), seconds, window);
                         let id = item.id.get();
                         match lights.map(id) {
                             Some(lit) => {
@@ -861,7 +885,7 @@ impl Scratch {
                         let mut sprite = sprites[row];
                         // The flipbook's cell, which a tick would set. A stopped game has had none.
                         if let Some(flipbooks) = flipbooks {
-                            sprite.rect = flipbooks[row].shown(sprite.rect);
+                            sprite.rect = animation::shown(&flipbooks[row], sprite.rect);
                         }
                         sprite.color *= tinted(tints, drawn, row);
                         let at = turned(transforms, drawn, item, billboards);
@@ -895,7 +919,7 @@ impl Scratch {
                 }
                 Kind::Items => {
                     let belt = belt.expect("a table has lines");
-                    let looks = looks.get_or_insert_with(|| crate::belts::item_looks(world));
+                    let looks = looks.get_or_insert_with(|| item_looks(world));
                     let Some(looks) = *looks else {
                         continue;
                     };
@@ -1396,6 +1420,8 @@ mod tests {
     use std::f32::consts::{FRAC_PI_2, FRAC_PI_3, FRAC_PI_4};
     use std::iter;
     use std::path::Path;
+
+    use gg_world::WorldInternal;
 
     use gg_core::math::{Quat, Vec2, Vec3, Vec4};
     use gg_renderer::{AlphaMode, Blend, CutBefore, Mesh, Meshes, Shader, Shaders, Textures};
@@ -2976,7 +3002,7 @@ mod tests {
         want.draw_scene();
         let id = |entity: Entity| world.id(entity).expect("alive").get();
         let at = floor_at.matrix_from(DVec3::ZERO);
-        let tiles = floor.sprites(at, (Vec4::ONE, None), 0.0, Window::ALL);
+        let tiles = tile_map::sprites(&floor, at, (Vec4::ONE, None), 0.0, Window::ALL);
         want.extend_sprites(tiles.map(|(at, sprite, _)| (at, sprite, id(floor_entity))));
         for (entity, at, sprite) in standing {
             let turned = feet.turn(at.matrix_from(DVec3::ZERO), facing);

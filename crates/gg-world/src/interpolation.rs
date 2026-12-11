@@ -15,7 +15,7 @@ use gg_core::math::{DVec3, Mat4, Quat, Vec3};
 use crate::ecs::ComponentId;
 use crate::placed::Placements;
 use crate::transform::from_origin;
-use crate::{Entity, EntityId, Parent, Transform, World};
+use crate::{Entity, EntityId, Parent, Transform, World, WorldInternal};
 
 /// For a slot no row copied.
 const NONE: (u32, u32) = (u32::MAX, u32::MAX);

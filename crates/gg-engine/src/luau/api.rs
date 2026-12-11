@@ -397,6 +397,36 @@ pub(super) fn tile_at(_: &Lua, at: Vector) -> mlua::Result<(Option<f64>, Option<
     }))
 }
 
+/// `gg.tile_seen(at)`: the column and row of the tile drawn at `at`'s x and y on the
+/// [`TileWorld`](crate::TileWorld) of lowest entity ID as its levels raise it
+/// ([`TileWorld::tile_seen`](crate::TileWorld::tile_seen)), or [`tile_at`] where the world has no
+/// tile world.
+///
+/// It pays first for each tile world it looks among ([`tiles_placed`]), and where levels draw
+/// (`cliffs` or `ramps`), for the digest of the tile world's generator.
+pub(super) fn tile_seen(lua: &Lua, at: Vector) -> mlua::Result<(Option<f64>, Option<f64>)> {
+    shared(|shared| {
+        needs_tile_worlds(shared, false, "finding the tile drawn at a point")?;
+        let at = DVec2::new(f64::from(at.x()), f64::from(at.y()));
+        let world = shared.world.borrow();
+        tiles_placed(lua, &world, false, 1)?;
+        let tile = match crate::tile_world::lowest_local(&world, at) {
+            Some((entity, local)) => {
+                let tiles = world.get::<crate::TileWorld>(entity).expect("found");
+                if tiles.cliffs.is_some() || tiles.ramps.is_some() {
+                    let digested = crate::tile_world::digested_of(&world, entity);
+                    super::charge(lua, hooks::digested(digested))?;
+                }
+                tiles.tile_seen(crate::Generator::of(&world, entity), local)
+            }
+            None => crate::TileWorld::tile_at(at),
+        };
+        Ok(tile.map_or((None, None), |[column, row]| {
+            (Some(column as f64), Some(row as f64))
+        }))
+    })
+}
+
 /// `gg.tile_middle(column, row)`: the middle of the tile at `column` and `row`, as a tile world
 /// counts them ([`TileWorld::middle`](crate::TileWorld::middle)), as a vector of z 0.
 ///

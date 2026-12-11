@@ -1971,3 +1971,49 @@ mod tests {
         assert_eq!(preference, egui::ThemePreference::System);
     }
 }
+
+/// Engine-only lifecycle methods and fields stay hidden from crates depending on `gg-engine`.
+///
+/// ```no_run
+/// use gg_engine::{ecs::*, prelude::*, *};
+/// fn check(w: &mut World, _h: &mut Horde2D, _p: &mut Physics3D, _e: Entity) {
+///     w.clear();
+/// }
+/// ```
+///
+/// ```compile_fail,E0599
+/// use gg_engine::{ecs::*, prelude::*, *};
+/// fn bad(w: &mut World) { w.advance(); }
+/// ```
+///
+/// ```compile_fail,E0599
+/// use gg_engine::{ecs::*, prelude::*, *};
+/// fn bad(w: &mut World) { w.begin_tick(); }
+/// ```
+///
+/// ```compile_fail,E0599
+/// use gg_engine::{ecs::*, prelude::*, *};
+/// fn bad(w: &mut World) { let _ = w.assets_mut(); }
+/// ```
+///
+/// ```compile_fail,E0599
+/// use gg_engine::{ecs::*, prelude::*, *};
+/// fn bad(h: &mut Horde2D) { h.set_most_drops(None); }
+/// ```
+///
+/// ```compile_fail,E0616
+/// use gg_engine::{ecs::*, prelude::*, *};
+/// fn bad(h: &mut Horde2D) { h.most_drops = None; }
+/// ```
+///
+/// ```compile_fail,E0599
+/// use gg_engine::{ecs::*, prelude::*, *};
+/// fn bad(p: &mut Physics3D, e: Entity) { p.forget_surfaces(e); }
+/// ```
+///
+/// ```compile_fail,E0599
+/// use gg_engine::{ecs::*, prelude::*, *};
+/// fn bad(g: Generator<'_>) { let _ = g.levels(); }
+/// ```
+#[cfg(doctest)]
+struct SealedInternalBoundaries;

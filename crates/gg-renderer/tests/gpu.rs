@@ -7058,11 +7058,11 @@ fn apart(a: &[u8], b: &[u8]) -> u8 {
 /// - The frames kept let go of no memory, and those after take no more.
 fn a_still_blurred_view_is_kept_and_goes_on_as_if_drawn() {
     const PLAYED: u32 = 24;
-    // After the resume, the pixels that may be off by more than 1 level, and by how much: no more
-    // than a kept frame. On an RTX 4090 at most 2 pixels are off, by at most 3 levels. A resume
-    // that loses what accumulates moves thousands of pixels.
+    // After the resume, the pixels that may be off by more than 1 level, and by how much. On an
+    // RTX 4090 at most 2 pixels are off, by at most 3 levels (4 on an Apple M5 Max, by meshlets).
+    // A resume that loses what accumulates moves thousands of pixels.
     const RESUME_OFF: usize = 16;
-    const RESUME_MOST: u8 = 3;
+    const RESUME_MOST: u8 = 4;
     // Past the frames after which a graph frees images left undeclared. Odd, because the images
     // that frames write and read by turns must go on in turn.
     const KEPT: u64 = 129;

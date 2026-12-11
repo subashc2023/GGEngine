@@ -43,24 +43,6 @@ impl World {
         B::register(self)
     }
 
-    /// From now on, refuses a Rust type that hasn't registered, because mods load in the world.
-    #[doc(hidden)]
-    pub fn mods_loaded(&mut self) {
-        self.components.mods_loaded = true;
-    }
-
-    /// Forgets the types scripts declared since the world had `len` component types, such as a
-    /// refused mod's. No entity has had one, because a chunk changes no entity as it loads.
-    #[doc(hidden)]
-    pub fn forget_types(&mut self, len: usize) {
-        self.components.forget(len);
-        debug_assert!(
-            (self.tables.iter().flat_map(Table::components))
-                .all(|&id| self.components.name_of(id).is_some()),
-            "no table holds a forgotten type"
-        );
-    }
-
     /// The descriptions of the component types, and of the types of their fields.
     pub fn types(&self) -> &Types {
         self.components.types()
@@ -1433,6 +1415,59 @@ mod tests {
 
         fn entities_mut(&mut self, each: &mut dyn FnMut(&mut Entity)) {
             self.0.entities_mut(each);
+        }
+
+        fn variant_name(&self) -> Option<&'static str> {
+            self.0.variant_name()
+        }
+
+        fn option_value(&self) -> Option<&dyn Reflect> {
+            self.0.option_value()
+        }
+
+        fn text_measure(&self) -> Option<fn(&[u8]) -> u64> {
+            self.0.text_measure()
+        }
+
+        fn placeholder() -> Result<Self> {
+            T::placeholder().map(Self)
+        }
+
+        fn clone_reflected(&self) -> Result<Self> {
+            self.0.clone_reflected().map(Self)
+        }
+
+        fn copy_from_reflected(&mut self, source: &dyn Reflect) -> Result<()> {
+            let other = reflect::downcast_ref::<Self>(source)?;
+            self.0.copy_from_reflected(&other.0)
+        }
+
+        fn set_str(&mut self, text: &str) -> Result<usize> {
+            self.0.set_str(text)
+        }
+
+        fn set_none(&mut self) -> Result<()> {
+            self.0.set_none()
+        }
+
+        fn set_some(&mut self) -> Result<&mut dyn Reflect> {
+            self.0.set_some()
+        }
+
+        fn set_variant(&mut self, index: usize) -> Result<()> {
+            self.0.set_variant(index)
+        }
+
+        fn variant_part_mut(&mut self, index: u32) -> Option<&mut dyn Reflect> {
+            self.0.variant_part_mut(index)
+        }
+
+        fn as_list_mut(&mut self) -> Option<reflect::ListTarget<'_>> {
+            self.0.as_list_mut()
+        }
+
+        fn validate(&self) -> Result<()> {
+            self.0.validate()
         }
     }
 

@@ -359,6 +359,30 @@ thread_local! {
 const MOST_LEVELS: usize = 8;
 
 impl TerrainGen {
+    /// Checks that every site's example and wave stay within [`wfc`]'s bounds, and charges
+    /// `budget` for a solve's wave state on a load from another run.
+    pub(crate) fn check_loaded(
+        &self,
+        id: crate::EntityId,
+        budget: &crate::ecs::Budget,
+    ) -> gg_core::Result<()> {
+        for site in &self.sites {
+            let keep = one(&site.keep).unwrap_or('?');
+            let size = [site.across, site.down].map(|side| side.clamp(3, 256) as usize);
+            let bytes =
+                wfc::check_example(&site.example, site.turns, keep, size).map_err(|why| {
+                    gg_core::Error::new(
+                        gg_world::codes::SNAPSHOT_TOO_LARGE,
+                        format!("entity {id}'s TerrainGen isn't loaded: {why}"),
+                    )
+                })?;
+            budget.charge(bytes, || {
+                format!("entity {id}'s TerrainGen site wave function collapse")
+            })?;
+        }
+        Ok(())
+    }
+
     /// The highest level it makes: how many of its terraces count.
     pub(crate) fn highest(&self) -> u8 {
         self.terraces.len().min(MOST_LEVELS - 1) as u8

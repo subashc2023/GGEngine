@@ -641,6 +641,7 @@ impl<'t> Sections<'t> {
 #[cfg(test)]
 mod tests {
     use gg_core::math::DVec3;
+    use gg_world::WorldInternal;
 
     use super::super::MAX_WORLD;
     use super::*;

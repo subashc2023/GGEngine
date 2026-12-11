@@ -23,25 +23,34 @@
 
 use std::any::{TypeId, type_name};
 use std::collections::{BTreeMap, HashMap};
+use std::fmt;
+use std::marker::PhantomData;
 use std::num::NonZeroU32;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use gg_core::math::Quat;
 use gg_core::{Error, Result};
 use gg_diag::About;
+use ron::Options;
+use ron::extensions::Extensions;
+use serde::de::{
+    self, DeserializeSeed, Deserializer, EnumAccess, SeqAccess, VariantAccess, Visitor,
+};
 
 use super::MAX_DEPTH;
-use super::budget::{Budget, OPAQUE_LOAD, Tally, most_inline};
+use super::budget::{Budget, OPAQUE_LOAD, Tally};
 use super::hierarchy::Links;
 use super::id::IdStream;
 use super::packed::{Columns, Schema};
 use super::scene::NO_HINTS;
-use super::table::ComponentId;
-use super::{Component, Deferred, Entity, EntityId, Meta, Parent, World, next_serial};
+use super::table::{AnyColumn, ComponentId};
+use super::{Component, Deferred, Entity, EntityId, Location, Meta, Parent, World, next_serial};
 use crate::cell_state::Seen;
 use crate::codes;
-use crate::reflect::text::Text;
-use crate::reflect::{Field, Ident, Meta as Hints, Shape, Type, Value};
+use crate::reflect::text::{Id, Text};
+use crate::reflect::{
+    Field, ListTarget, Meta as Hints, Reflect, Shape, Type, Types, Value, within,
+};
 
 /// What a load changed to match the types as they are: each change once, with its count.
 ///
@@ -61,6 +70,9 @@ pub struct Changes {
     unit: &'static str,
     at: usize,
     memo: Memo,
+    /// Deferred notes while streaming a tentative alias field before knowing whether the canonical
+    /// field name follows later in the same struct.
+    recording: Option<Vec<(u32, Note)>>,
     /// How many notes were formatted.
     #[cfg(test)]
     pub(super) formatted: u64,
@@ -122,32 +134,46 @@ struct Part {
     elements: Option<u32>,
     /// How the last struct value here gave its fields.
     matched: Option<Matched>,
-    /// Its default, as its field or element takes it.
-    default: Option<Value>,
 }
 
 /// How a struct value's fields given matched its type's fields, by name.
 #[derive(Debug)]
 struct Matched {
-    /// The type's fields it's of, by address and count, and the names given in order.
-    of: (usize, usize),
-    given: Vec<Box<str>>,
-    /// For each of the type's fields: the place among those given of the first of its name, and
-    /// its path.
-    slots: Vec<Option<usize>>,
-    paths: Vec<u32>,
-    /// The places among the changes of the notes each value matched so makes.
-    notes: Vec<usize>,
+    plan: Arc<MatchedPlan>,
     /// What it's charged.
     bytes: u64,
+}
+
+/// Cached per-struct field resolution plan, shared via [`Arc`] so streaming a struct's fields
+/// borrows nothing from [`Changes`] while child structs update [`Memo`].
+#[derive(Debug)]
+pub(super) struct MatchedPlan {
+    /// The type's fields it's of, by address and count, and the names given in order.
+    pub(super) of: (usize, usize),
+    pub(super) given: Vec<Box<str>>,
+    /// For each saved field `place` in `0..given.len()`: which target field `at` it writes into,
+    /// or `None` if dropped or shadowed by an earlier duplicate or canonical name.
+    pub(super) actions: Vec<Option<usize>>,
+    /// Non-opaque target field indices `at` that no saved field gave, needing defaults.
+    pub(super) missing: Vec<usize>,
+    /// Path of each target field `0..fields.len()`.
+    pub(super) paths: Vec<u32>,
+    /// The places among the changes of the notes each value matched so makes.
+    pub(super) notes: Vec<usize>,
+    /// Whether any given name matched a field alias (taken or shadowed).
+    pub(super) used_alias: bool,
 }
 
 /// The bytes a [`Memo`]'s entry takes beside what it holds: its place in a map, with room.
 const ENTRY: usize = 64;
 
+/// Transient bytes charged per skipped [`Text`] or binary node when discarding an unknown column,
+/// dropped field, or mismatched subtree.
+pub(super) const SKIP_WORK: usize = size_of::<Text>();
+
 /// What a note is of a value's part, which with the part's path names the note without its text.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-enum Note {
+pub(super) enum Note {
     /// A field its value didn't give, at its default.
     Added,
     /// A field given that its type no longer has.
@@ -164,7 +190,7 @@ enum Note {
     Failed(Why, Then),
 }
 
-/// Why [`migrate`] gives no value.
+/// Why in-place value migration gives no value.
 ///
 /// What it names of what the load read, it names by a path. So a note of it made again needn't
 /// be formatted.
@@ -192,7 +218,7 @@ pub(super) enum Why {
 
 /// What a part takes when its value gives none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Then {
+pub(super) enum Then {
     /// An option's: none.
     Nothing,
     /// A list's element: dropped.
@@ -348,13 +374,12 @@ impl Changes {
             children: HashMap::new(),
             elements: None,
             matched: None,
-            default: None,
         });
         path
     }
 
     /// The path of `path`'s part `name`: a field, a variant, or an asset a value names.
-    fn child(&mut self, path: u32, name: &str) -> u32 {
+    pub(super) fn child(&mut self, path: u32, name: &str) -> u32 {
         let part = &self.memo.paths[path as usize];
         if let Some(&child) = part.children.get(name) {
             return child;
@@ -368,7 +393,7 @@ impl Changes {
     }
 
     /// The path of the elements of `path`, a list or array.
-    fn elements(&mut self, path: u32) -> u32 {
+    pub(super) fn elements(&mut self, path: u32) -> u32 {
         let part = &self.memo.paths[path as usize];
         if let Some(elements) = part.elements {
             return elements;
@@ -380,7 +405,11 @@ impl Changes {
     }
 
     /// Notes `note` of the part at `path` once more.
-    fn note_at(&mut self, world: &World, path: u32, note: Note) {
+    pub(super) fn note_at(&mut self, world: &World, path: u32, note: Note) {
+        if let Some(buf) = &mut self.recording {
+            buf.push((path, note));
+            return;
+        }
         if let Some(at) = self.note_place(world, path, note) {
             self.counts[at] += 1;
         }
@@ -446,58 +475,73 @@ impl Changes {
         }
     }
 
-    /// Matches the fields `given` of a struct value at `path` to its type's `fields` by name, and
-    /// notes again what that match notes: fields added, fields dropped, and fields given in
-    /// another order.
-    ///
-    /// A value that gives the same names as the last at `path` takes that value's match, found by
-    /// comparing the names in order. Another matches anew, in time that grows with its fields'
-    /// names, and becomes the last.
-    fn match_fields(
-        &mut self,
-        world: &World,
-        fields: &[Field],
-        given: &[(String, Text)],
-        path: u32,
-    ) {
+    /// The cached field-matching plan at `path` if it was built for `fields`.
+    pub(super) fn cached_plan(&self, path: u32, fields: &[Field]) -> Option<Arc<MatchedPlan>> {
         let of = (fields.as_ptr().addr(), fields.len());
-        let part = &self.memo.paths[path as usize];
-        let same = part.matched.as_ref().is_some_and(|matched| {
-            matched.of == of
-                && matched.given.len() == given.len()
-                && (matched.given.iter().zip(given)).all(|(theirs, (name, _))| **theirs == **name)
-        });
-        if !same {
-            self.match_anew(world, fields, given, path);
-        }
-        let Self { memo, counts, .. } = self;
-        let matched = memo.paths[path as usize].matched.as_ref();
-        for &at in &matched.expect("matched").notes {
-            counts[at] += 1;
+        let matched = self.memo.paths[path as usize].matched.as_ref()?;
+        (matched.plan.of == of).then(|| Arc::clone(&matched.plan))
+    }
+
+    /// Bumps the note counts recorded in `plan`.
+    pub(super) fn bump_plan(&mut self, plan: &MatchedPlan) {
+        for &at in &plan.notes {
+            self.counts[at] += 1;
         }
     }
 
-    /// [`match_fields`](Self::match_fields)'s match, made anew.
+    /// Matches the field names `given` of a struct value at `path` to its type's `fields` by name,
+    /// noting fields added, dropped, or given in another order, and returns the cached plan.
+    pub(super) fn match_names(
+        &mut self,
+        world: &World,
+        fields: &[Field],
+        given: &[&str],
+        path: u32,
+    ) -> Arc<MatchedPlan> {
+        if let Some(plan) = self.cached_plan(path, fields)
+            && plan.given.len() == given.len()
+            && plan.given.iter().zip(given).all(|(a, b)| &**a == *b)
+        {
+            self.bump_plan(&plan);
+            return plan;
+        }
+        let plan = self.match_anew(world, fields, given, path);
+        self.bump_plan(&plan);
+        plan
+    }
+
+    /// [`match_names`](Self::match_names)'s match, made anew.
     ///
     /// A value given under a field's [alias](Field::aliases) is the field's, unless the field's
     /// own name is given too. Then the alias's value is dropped.
-    fn match_anew(&mut self, world: &World, fields: &[Field], given: &[(String, Text)], path: u32) {
+    fn match_anew(
+        &mut self,
+        world: &World,
+        fields: &[Field],
+        given: &[&str],
+        path: u32,
+    ) -> Arc<MatchedPlan> {
         let types = world.components.types();
-        // Each field by its name, and by its aliases where no field has that name.
         let aliased = (fields.iter().enumerate())
             .flat_map(|(at, field)| field.aliases.iter().map(move |&alias| (alias, (at, true))));
         let named = (fields.iter().enumerate()).map(|(at, field)| (&*field.name, (at, false)));
         let by_name: HashMap<&str, (usize, bool)> = aliased.chain(named).collect();
         let mut slots = vec![None; fields.len()];
-        // The fields of the names given that the type has, in their order given.
+        let mut actions = vec![None; given.len()];
         let (mut theirs, mut dropped) = (Vec::new(), Vec::new());
-        for (place, (name, _)) in given.iter().enumerate() {
-            match by_name.get(name.as_str()) {
-                Some(&(at, true)) if given.iter().any(|(name, _)| *name == fields[at].name) => {
+        let mut used_alias = false;
+        for (place, &name) in given.iter().enumerate() {
+            match by_name.get(name) {
+                Some(&(at, true)) if given.contains(&&*fields[at].name) => {
+                    used_alias = true;
                     dropped.push(place);
                 }
-                Some(&(at, _)) => {
-                    slots[at].get_or_insert(place);
+                Some(&(at, is_alias)) => {
+                    used_alias |= is_alias;
+                    if slots[at].is_none() {
+                        slots[at] = Some(place);
+                        actions[place] = Some(at);
+                    }
                     theirs.push(at);
                 }
                 None => dropped.push(place),
@@ -507,61 +551,50 @@ impl Changes {
             .map(|field| self.child(path, &field.name))
             .collect();
         let mut notes = Vec::new();
+        let mut missing = Vec::new();
         for (at, field) in fields.iter().enumerate() {
             if slots[at].is_none() && !field.ty.is_opaque(types) {
+                missing.push(at);
                 notes.extend(self.note_place(world, paths[at], Note::Added));
             }
         }
         for place in dropped {
-            let child = self.child(path, &given[place].0);
+            let child = self.child(path, given[place]);
             notes.extend(self.note_place(world, child, Note::Dropped));
         }
-        // Notes the fields both have in another order, because the hash digests them otherwise.
         let in_order = given.len() == fields.len()
-            && (given.iter().zip(fields)).all(|((name, _), field)| *name == field.name);
+            && (given.iter().zip(fields)).all(|(&name, field)| name == field.name);
         let ours = (0..fields.len()).filter(|&at| slots[at].is_some());
         if !in_order && !theirs.iter().copied().eq(ours) {
             notes.extend(self.note_place(world, path, Note::Order));
         }
-        let given: Vec<Box<str>> = given.iter().map(|(name, _)| name.as_str().into()).collect();
+        let given: Vec<Box<str>> = given.iter().map(|&name| name.into()).collect();
         let names: usize = given
             .iter()
             .map(|name| name.len() + size_of::<Box<str>>())
             .sum();
-        let room =
-            size_of::<(Option<usize>, u32)>() * fields.len() + size_of::<usize>() * notes.len();
-        let bytes = self.keep(names + room + size_of::<Matched>());
-        let matched = Matched {
+        let room = size_of::<Option<usize>>() * actions.len()
+            + size_of::<usize>() * (missing.len() + notes.len())
+            + size_of::<u32>() * paths.len();
+        let bytes = self.keep(names + room + size_of::<MatchedPlan>() + size_of::<Matched>());
+        let plan = Arc::new(MatchedPlan {
             of: (fields.as_ptr().addr(), fields.len()),
             given,
-            slots,
+            actions,
+            missing,
             paths,
             notes,
+            used_alias,
+        });
+        let matched = Matched {
+            plan: Arc::clone(&plan),
             bytes,
         };
         if let Some(last) = self.memo.paths[path as usize].matched.replace(matched) {
             self.budget.give_back(last.bytes);
             self.memo.charged -= last.bytes;
         }
-    }
-
-    /// Which of the values given its `at`th field takes, and the field's path, as the last match at
-    /// `path` found ([`match_fields`](Self::match_fields)).
-    fn slot(&self, path: u32, at: usize) -> (Option<usize>, u32) {
-        let matched = self.memo.paths[path as usize].matched.as_ref();
-        let matched = matched.expect("matched before its fields are read");
-        (matched.slots[at], matched.paths[at])
-    }
-
-    /// The default `make` makes of the part at `path`, made the first time and kept.
-    fn default_at(&mut self, path: u32, make: impl FnOnce() -> Result<Value>) -> Result<Value> {
-        if let Some(value) = &self.memo.paths[path as usize].default {
-            return Ok(value.clone());
-        }
-        let value = make()?;
-        self.keep(heap(&value) + size_of::<Value>());
-        self.memo.paths[path as usize].default = Some(value.clone());
-        Ok(value)
+        plan
     }
 }
 
@@ -591,19 +624,12 @@ const TABLE: usize = 512;
 const TABLE_COLUMN: usize = 256;
 
 /// The bytes a row takes in its table beside its values: its entity, its ticks and its hash's
-/// state, with room to double.
-const ROW: usize = 2 * (size_of::<Entity>() + 4 * size_of::<u64>());
+/// state, pre-reserved to exact table length.
+const ROW: usize = size_of::<Entity>() + 4 * size_of::<u64>();
 
-/// The bytes each of a row's values takes beside its room: its tick and its hash's term, with room
-/// to double, and a place among the opaque state left out.
-const COLUMN: usize = 4 * size_of::<u64>() + size_of::<(Entity, ComponentId, &'static str)>();
-
-/// The most bytes the trees of a row's values take for each byte of their text, room for their
-/// lists included.
-///
-/// A list of `None,` takes 48 bytes for every 5. As its room doubles and moves, it holds up to
-/// three times that.
-const TEXT: usize = 32;
+/// The bytes each of a row's values takes beside its room: its tick and its hash's term, and a
+/// place among the opaque state left out.
+const COLUMN: usize = 2 * size_of::<u64>() + size_of::<(Entity, ComponentId, &'static str)>();
 
 /// A world as a load reads it from text or bytes, before it's built ([`World::build_world`]).
 pub(super) struct Read<'t> {
@@ -628,6 +654,9 @@ pub(super) struct ReadTable<'t> {
     pub(super) line: usize,
     pub(super) types: Vec<&'t str>,
     pub(super) rows: Vec<ReadRow<'t>>,
+    /// Opaque state lines `(row_index, column, text)` in row order, kept once per table so rows
+    /// without opaque components pay zero per-row `Vec` overhead.
+    pub(super) opaque: Vec<(u32, usize, &'t str)>,
     /// Its rows column by column, if read from bytes.
     pub(super) packed: Option<Columns<'t>>,
 }
@@ -658,18 +687,16 @@ pub(super) struct Built<'c, 't> {
     pub(super) budget: &'c Budget,
 }
 
-/// A row as a load reads it: its values' text, and opaque state by column place.
+/// A row of text as a load reads it (`40` bytes on 64-bit).
 pub(super) struct ReadRow<'t> {
-    /// Where it is: its line, or the byte where its first value starts.
+    /// Its line number in the snapshot text.
     pub(super) line: usize,
-    pub(super) slot: u32,
     pub(super) id: EntityId,
-    /// Its values in table order, as a list's text, read as the row is built. It's empty for a row
-    /// read from bytes, whose values come with it.
+    /// Its values in table order, as a list's text, streamed as the row is built.
     pub(super) values: &'t str,
+    pub(super) slot: u32,
     /// The column of its line where `values` starts, for errors.
-    pub(super) from: usize,
-    pub(super) opaque: Vec<(usize, &'t str)>,
+    pub(super) from: u32,
 }
 
 impl World {
@@ -961,6 +988,7 @@ impl World {
                         line,
                         types,
                         rows: Vec::new(),
+                        opaque: Vec::new(),
                         packed: None,
                     };
                     tally.push(&mut tables, table)?;
@@ -977,11 +1005,10 @@ impl World {
                         .ok_or_else(|| syntax(line, "a row before a table"))?;
                     let row = ReadRow {
                         line,
-                        slot: number(slot)?,
                         id: id(entity)?,
                         values,
-                        from: text.len() - values.len() + 1,
-                        opaque: Vec::new(),
+                        slot: number(slot)?,
+                        from: u32::try_from(text.len() - values.len() + 1).unwrap_or(u32::MAX),
                     };
                     tally.push(&mut table.rows, row)?;
                 }
@@ -989,9 +1016,12 @@ impl World {
                     let (at, state) = rest
                         .split_once(' ')
                         .ok_or_else(|| syntax(line, "not a column and its state"))?;
-                    let row = tables.last_mut().and_then(|table| table.rows.last_mut());
-                    let row = row.ok_or_else(|| syntax(line, "opaque state before a row"))?;
-                    tally.push(&mut row.opaque, (number(at)? as usize, state))?;
+                    let table = tables
+                        .last_mut()
+                        .filter(|table| !table.rows.is_empty())
+                        .ok_or_else(|| syntax(line, "opaque state before a row"))?;
+                    let row_idx = (table.rows.len() - 1) as u32;
+                    tally.push(&mut table.opaque, (row_idx, number(at)? as usize, state))?;
                 }
                 "children" => {
                     let mut ids = rest.split_whitespace();
@@ -1106,6 +1136,9 @@ impl World {
             version: 0,
             change_tick: self.change_tick.clone(),
             lives: self.lives,
+            slot_lived: Vec::new(),
+            life_runs: Vec::new(),
+            life_tick: self.change_tick.now(),
             hashes: Mutex::default(),
             ticks_begun: self.ticks_begun,
             tables: Vec::new(),
@@ -1178,8 +1211,8 @@ impl World {
             if signature.windows(2).any(|pair| pair[0] == pair[1]) {
                 return Err(bad(table.line, "a table has a type twice".to_owned()));
             }
-            world.table(&signature);
-            mapped.push(ids);
+            let into = world.table(&signature);
+            mapped.push((ids, into));
         }
         let mut built = Built {
             changes: &mut changes,
@@ -1187,9 +1220,9 @@ impl World {
             opaque,
             budget,
         };
-        for (table, ids) in tables.iter().zip(&mapped) {
+        for (table, (ids, into)) in tables.iter().zip(&mapped) {
             // What its rows take in their table before any is placed: their values' room in their
-            // chunks too, and room for the table's vectors to double.
+            // chunks too, and room for narrower fallback tables' vectors to double.
             tally.at(table.line);
             let columns = ids.iter().flatten();
             let room: usize = columns
@@ -1204,18 +1237,11 @@ impl World {
                 let note = format!("`{name}`: left out, since no type has its name");
                 built.changes.note_times(note, table.len() as u64);
             }
-            for row in &table.rows {
-                // Its values' trees, before they're parsed.
-                tally.at(row.line);
-                built.changes.at(row.line);
-                tally.charge(row.values.len().saturating_mul(TEXT))?;
-                let values = row_values(row, table.types.len())?;
-                world.build_row(table, ids, row, &values, &mut built, &mut tally)?;
-                drop(values);
-                tally.built()?;
+            if !table.rows.is_empty() {
+                world.build_text_table(table, ids, *into, &mut built, &mut tally)?;
             }
             if let Some(packed) = &table.packed {
-                world.build_packed(table, ids, packed, &schema, &mut built)?;
+                world.build_packed(table, ids, *into, packed, &schema, &mut built)?;
             }
             built.changes.forget();
         }
@@ -1286,9 +1312,10 @@ impl World {
                 changes.note(format!("resource `{name}`: {why}"));
                 continue;
             };
-            // What its load builds as it reads, and in the resource, before it reads. The charge
-            // stays while the resource does: to the load's end.
-            tally.keep(state.len().saturating_mul(saved.growth))?;
+            // What its load builds as it reads, and in the resource, before it reads. Transient
+            // parse slack is given back once `kept_bytes` measures what the resource retained.
+            let pre_charge = state.len().saturating_mul(saved.growth);
+            tally.keep(pre_charge)?;
             let load = if budget.bounded() {
                 saved.load_sent
             } else {
@@ -1296,8 +1323,18 @@ impl World {
             };
             let loaded = load(state, &world);
             match loaded {
-                Ok(resource) => world.resources.restore(saved.type_id, resource),
+                Ok(resource) => {
+                    if let Some(actual) = (saved.kept_bytes)(&*resource)
+                        && actual < pre_charge
+                    {
+                        tally.release_kept(pre_charge - actual);
+                        tally.built()?;
+                    }
+                    world.resources.restore(saved.type_id, resource);
+                }
                 Err(error) => {
+                    tally.release_kept(pre_charge);
+                    tally.built()?;
                     let why = format!("line {line}: {error:#}, so it's left out");
                     changes.note(format!("resource `{name}`: {why}"));
                 }
@@ -1342,76 +1379,171 @@ impl World {
         Ok(changes)
     }
 
-    /// Places `row`, a row of `table` whose values are `values`, and whose component types are
-    /// `ids`.
-    ///
-    /// A component whose value can't be given is left out and noted in `built`'s changes. One
-    /// whose type is gone is left out too, which [`build_world`](Self::build_world) notes once for
-    /// the table's rows. Opaque state left out goes in its `unnamed`. What the values build is
-    /// charged to `tally`.
-    ///
-    /// Fails with `snapshot.too_large` once the load is past its budget.
-    pub(super) fn build_row<'t>(
+    /// Streams `table.rows` directly into pre-reserved `into` columns, moving a partial row to a
+    /// narrower table only when a component is left out.
+    fn build_text_table<'t>(
         &mut self,
         table: &ReadTable<'t>,
         ids: &[Option<ComponentId>],
-        row: &ReadRow<'t>,
-        values: &[Text],
+        into: u32,
         built: &mut Built<'_, 't>,
         tally: &mut Tally<'_>,
     ) -> Result<()> {
-        let entity = Entity {
-            index: row.slot,
-            generation: self.meta[row.slot as usize].generation,
-        };
-        // Room for the types it has, which the run registered: no more than the run's types.
-        let registered = ids.iter().flatten().count();
-        let mut columns = Vec::with_capacity(registered);
-        for (at, (&name, id)) in table.types.iter().zip(ids).enumerate() {
-            // Left out, as its table's notes say.
-            let Some(id) = *id else {
-                continue;
-            };
-            let mut column = self.components.new_column(id);
-            let ty = self.components.ty(id);
-            let said = |error: Error| Why::Said(format!("{error:#}").into());
-            let made = if ty.is_opaque(self.components.types()) {
-                let state = row.opaque.iter().find(|&&(column, _)| column == at);
-                match state {
-                    Some((_, state)) if built.opaque => {
-                        charge_opaque(state, tally)?;
-                        column.push_opaque(state).map_err(said)
-                    }
-                    Some(_) => {
-                        built.unnamed.push((entity, id, name));
-                        continue;
-                    }
-                    None => Err(Why::Said("it's opaque, and keeps nothing".into())),
-                }
-            } else {
-                let changes = &mut *built.changes;
-                let root = changes.root(name);
-                let value = migrate(self, &ty, &NO_HINTS, &values[at], root, changes, tally);
-                value.and_then(|value| column.push_value(&value).map_err(said))
-            };
-            match made {
-                Ok(()) => columns.push((id, column)),
-                Err(why) => {
-                    let root = built.changes.root(name);
-                    let left_out = Note::Failed(why, Then::LeftOut);
-                    built.changes.note_at(self, root, left_out);
-                }
+        self.tables[into as usize].reserve_exact(table.rows.len());
+        let registered = self.tables[into as usize].components().len();
+        let types = self.components.types();
+        let plans: Vec<Option<(ComponentId, usize, Type, bool)>> = ids
+            .iter()
+            .map(|id| {
+                let id = (*id)?;
+                let pos = self.tables[into as usize]
+                    .position(id)
+                    .expect("its table holds its type");
+                let ty = self.components.ty(id);
+                let is_opaque = ty.is_opaque(types);
+                Some((id, pos, ty, is_opaque))
+            })
+            .collect();
+        let mut scratch_cols: Vec<Option<Box<dyn AnyColumn>>> = plans
+            .iter()
+            .map(|plan| {
+                plan.as_ref()
+                    .map(|&(id, ..)| self.components.new_column(id))
+            })
+            .collect();
+        let options = Options::default().with_recursion_limit(7 * (MAX_DEPTH as usize + 1) + 16);
+        let mut pushed = vec![false; registered];
+        let mut opaque_cursor = 0usize;
+        for (row_idx, row) in table.rows.iter().enumerate() {
+            let opaque_start = opaque_cursor;
+            while let Some(&(at_row, _, _)) = table.opaque.get(opaque_cursor)
+                && at_row as usize == row_idx
+            {
+                opaque_cursor += 1;
             }
+            let row_opaque = &table.opaque[opaque_start..opaque_cursor];
+            tally.at(row.line);
+            built.changes.at(row.line);
+            pushed.fill(false);
+            let entity = Entity {
+                index: row.slot,
+                generation: self.meta[row.slot as usize].generation,
+            };
+            let syntax = |column: usize, what: &dyn fmt::Display| {
+                let column = (row.from as usize) + column - 1;
+                Error::new(
+                    codes::SNAPSHOT_SYNTAX,
+                    format!("line {}: column {column}: {what}", row.line),
+                )
+            };
+            let mut deserializer = ron::Deserializer::from_str_with_options(row.values, &options)
+                .map_err(|error| syntax(error.span.end.col, &error.code))?;
+            if deserializer.extensions() != Extensions::empty() {
+                return Err(syntax(1, &"a recording enables none of RON's extensions"));
+            }
+            let mut wrong_list = false;
+            let mut actual_count = 0usize;
+            let seed = TextRowSeed {
+                world: self,
+                table,
+                into,
+                plans: &plans,
+                scratch_cols: &mut scratch_cols,
+                row_opaque,
+                entity,
+                built,
+                tally,
+                pushed: &mut pushed,
+                wrong_list: &mut wrong_list,
+                actual_count: &mut actual_count,
+            };
+            let parsed = seed
+                .deserialize(&mut deserializer)
+                .and_then(|()| deserializer.end());
+            if let Err(err) = parsed {
+                for (pos, &was_pushed) in pushed.iter().enumerate() {
+                    if was_pushed {
+                        self.tables[into as usize].column_raw_mut(pos).pop();
+                    }
+                }
+                tally.check()?;
+                built.budget.check()?;
+                let span_err = deserializer.span_error(err);
+                return Err(syntax(span_err.span.end.col, &span_err.code));
+            }
+            if wrong_list {
+                return Err(Error::new(
+                    codes::SNAPSHOT_SYNTAX,
+                    format!("line {}: a row's values are a list", row.line),
+                ));
+            }
+            if actual_count != table.types.len() {
+                for (pos, &was_pushed) in pushed.iter().enumerate() {
+                    if was_pushed {
+                        self.tables[into as usize].column_raw_mut(pos).pop();
+                    }
+                }
+                let what = format!(
+                    "line {}: {actual_count} values for {} types",
+                    row.line,
+                    table.types.len()
+                );
+                return Err(Error::new(codes::SNAPSHOT_BAD, what));
+            }
+            self.finish_streamed_row(into, entity, &pushed, tally)?;
+            tally.built()?;
         }
-        columns.sort_unstable_by_key(|&(id, _)| id);
-        // A row that lost a component may make a table of its own, which no read table paid for.
-        if columns.len() < registered {
-            let signature: Vec<ComponentId> = columns.iter().map(|&(id, _)| id).collect();
+        Ok(())
+    }
+
+    /// Commits a row whose kept columns were pushed onto `into`, moving them to a narrower table
+    /// if any registered column was left out.
+    pub(super) fn finish_streamed_row(
+        &mut self,
+        into: u32,
+        entity: Entity,
+        pushed: &[bool],
+        tally: &mut Tally<'_>,
+    ) -> Result<()> {
+        let tick = self.change_tick.now();
+        let target_table = if pushed.iter().all(|&ok| ok) {
+            into
+        } else {
+            let full_components = self.tables[into as usize].components();
+            let signature: Vec<ComponentId> = full_components
+                .iter()
+                .zip(pushed)
+                .filter_map(|(&id, &ok)| ok.then_some(id))
+                .collect();
             if !self.by_signature.contains_key(&signature[..]) {
                 tally.keep(TABLE + signature.len() * TABLE_COLUMN)?;
             }
-        }
-        self.place(entity, row.id, columns);
+            let narrow = self.table(&signature);
+            debug_assert_ne!(narrow, into);
+            let [from_table, to_table] = self
+                .tables
+                .get_disjoint_mut([into as usize, narrow as usize])
+                .expect("distinct tables");
+            let mut narrow_pos = 0usize;
+            for (full_pos, &ok) in pushed.iter().enumerate() {
+                if ok {
+                    let from_col = from_table.column_raw_mut(full_pos);
+                    let last = from_col.len() - 1;
+                    to_table.push_from_row(narrow_pos, from_col, last);
+                    narrow_pos += 1;
+                }
+            }
+            narrow
+        };
+        let table_ref = &mut self.tables[target_table as usize];
+        let row_at = table_ref.entities().len() as u32;
+        table_ref.push_entity(entity, tick);
+        self.meta[entity.index as usize].location = Some(Location {
+            table: target_table,
+            row: row_at,
+        });
+        self.lives += 1;
+        self.version += 1;
         tally.check()
     }
 
@@ -1426,333 +1558,2117 @@ impl World {
     #[doc(hidden)]
     pub fn component_from_text<T: Component>(&self, text: &str) -> Result<T> {
         let changed = |why: String| Error::new(codes::SNAPSHOT_CHANGED, why);
-        let parsed = Text::parse(text, 1)
-            .map_err(|error| Error::new(codes::SNAPSHOT_SYNTAX, format!("{error:#}")))?;
-        let id = self.components.get(TypeId::of::<T>());
-        let id = id.ok_or_else(|| changed(format!("`{}` isn't registered", type_name::<T>())))?;
-        let name = self.components.name(id);
-        let ty = self.components.ty(id);
+        let syntax = |column: usize, what: &dyn fmt::Display| {
+            Error::new(codes::SNAPSHOT_SYNTAX, format!("column {column}: {what}"))
+        };
+        let options = Options::default().with_recursion_limit(7 * MAX_DEPTH as usize + 16);
+        let mut deserializer = ron::Deserializer::from_str_with_options(text, &options)
+            .map_err(|error| syntax(error.span.end.col, &error.code))?;
+        if deserializer.extensions() != Extensions::empty() {
+            return Err(syntax(1, &"a recording enables none of RON's extensions"));
+        }
         let unbounded = Budget::default();
         let mut tally = Tally::new(&unbounded, "column");
+        let Some(id) = self.components.get(TypeId::of::<T>()) else {
+            let skipped = SkipTextSeed {
+                tally: &mut tally,
+                depth: 1,
+            }
+            .deserialize(&mut deserializer)
+            .and_then(|()| deserializer.end());
+            if let Err(err) = skipped {
+                let span_err = deserializer.span_error(err);
+                return Err(syntax(span_err.span.end.col, &span_err.code));
+            }
+            return Err(changed(format!("`{}` isn't registered", type_name::<T>())));
+        };
+        let name = self.components.name(id);
+        let ty = self.components.ty(id);
+        let mut target = match T::base() {
+            Some(base) => base,
+            None => {
+                let skipped = SkipTextSeed {
+                    tally: &mut tally,
+                    depth: 1,
+                }
+                .deserialize(&mut deserializer)
+                .and_then(|()| deserializer.end());
+                return match T::placeholder() {
+                    Ok(placeholder) => {
+                        // Re-stream into `placeholder` now that syntax and placeholder both hold.
+                        let mut d2 =
+                            ron::Deserializer::from_str_with_options(text, &options).expect("ok");
+                        let mut out = placeholder;
+                        let changes = &mut Changes::default();
+                        let root = changes.root(name);
+                        let res = TextValueSeed {
+                            world: self,
+                            ty: &ty,
+                            hints: &NO_HINTS,
+                            target: RowTarget::Reflect(&mut out),
+                            path: root,
+                            depth: 1,
+                            changes,
+                            tally: &mut tally,
+                        }
+                        .deserialize(&mut d2)
+                        .and_then(|r| {
+                            d2.end()?;
+                            Ok(r)
+                        })
+                        .map_err(|err| {
+                            let span_err = d2.span_error(err);
+                            syntax(span_err.span.end.col, &span_err.code)
+                        })?;
+                        match res {
+                            Ok(()) => Ok(out),
+                            Err(err) => Err(changed(err.said(self, changes))),
+                        }
+                    }
+                    Err(err) => match skipped {
+                        Ok(()) => Err(changed(format!("{err:#}"))),
+                        Err(syn) => {
+                            let span_err = deserializer.span_error(syn);
+                            Err(syntax(span_err.span.end.col, &span_err.code))
+                        }
+                    },
+                };
+            }
+        };
         let changes = &mut Changes::default();
         let root = changes.root(name);
-        let value = migrate(self, &ty, &NO_HINTS, &parsed, root, changes, &mut tally);
-        let value = value.map_err(|why| changed(changes.said(self, &why)))?;
-        let made = T::base().map_or_else(|| T::from_value(&value), |base| base.with_value(&value));
-        made.map_err(|error| changed(format!("{error:#}")))
+        let res = TextValueSeed {
+            world: self,
+            ty: &ty,
+            hints: &NO_HINTS,
+            target: RowTarget::Reflect(&mut target),
+            path: root,
+            depth: 1,
+            changes,
+            tally: &mut tally,
+        }
+        .deserialize(&mut deserializer)
+        .and_then(|r| {
+            deserializer.end()?;
+            Ok(r)
+        })
+        .map_err(|err| {
+            let span_err = deserializer.span_error(err);
+            syntax(span_err.span.end.col, &span_err.code)
+        })?;
+        match res {
+            Ok(()) => Ok(target),
+            Err(err) => Err(changed(err.said(self, changes))),
+        }
     }
 }
 
-/// The value of type `ty` (under its field's `hints`) that `text` gives as the type is now.
-///
-/// `text` was written for the type as it was. It is matched like [`World::load_whole_within`]
-/// does, in `world`, whose entities are all there. Each change is noted in `changes` at `path`, a
-/// path its [`root`](Changes::root) begins. A note names the value's kind, never the value, and
-/// list or array elements share `[..]`. So one change to a type is noted once, however many values
-/// it changed. Values alike match once ([`Memo`]).
-///
-/// It charges `tally` for the value's tree, given back once its row is built, and keeps a charge
-/// for the strings and list elements a component built from it holds.
-///
-/// Fails, saying why, where `text` gives no value, such as for a variant the type no longer has.
-/// It also fails past the budget, which then fails the load.
-pub(super) fn migrate(
-    world: &World,
-    ty: &Type,
-    hints: &Hints,
-    text: &Text,
-    path: u32,
-    changes: &mut Changes,
-    tally: &mut Tally<'_>,
-) -> Result<Value, Why> {
-    if tally.over() {
-        return Err(Why::Over);
+/// Destination for streaming a reflected component row or nested field in place.
+pub(super) enum RowTarget<'a> {
+    Column {
+        column: &'a mut dyn AnyColumn,
+        row: usize,
+    },
+    Reflect(&'a mut dyn Reflect),
+}
+
+impl RowTarget<'_> {
+    pub(super) fn reflect_mut(&mut self) -> Option<&mut dyn Reflect> {
+        match self {
+            Self::Column { column, row } => column.row_mut(*row),
+            Self::Reflect(target) => Some(*target),
+        }
     }
-    let types = world.components.types();
-    let unheld = || Why::Unheld;
-    let over = |_: Error| Why::Over;
-    // A number taken as another kind hashes differently, so it's noted. Then a restore that is
-    // otherwise equal isn't mistaken for a lossy one.
-    let mut converted = |to: &'static str| {
-        changes.note_at(world, path, Note::Converted(text.kind(), to));
-    };
-    let value = match (ty, text) {
-        (Type::Opaque, _) => Value::Opaque,
-        (&Type::Named(index), _) if matches!(types.info(index).shape, Shape::Opaque) => {
-            Value::Opaque
-        }
-        (Type::Bool, &Text::Bool(b)) => Value::Bool(b),
-        (
-            &Type::Int { bits, signed },
-            Text::Int(_) | Text::UInt(_) | Text::F32(_) | Text::F64(_),
-        ) => {
-            let n = match *text {
-                Text::Int(n) => Some(i128::from(n)),
-                Text::UInt(n) => Some(i128::from(n)),
-                Text::F32(x) => whole(f64::from(x)),
-                Text::F64(x) => whole(x),
-                _ => None,
-            };
-            let (least, most) = match signed {
-                true => (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1),
-                false => (0, (1i128 << bits) - 1),
-            };
-            let n = n
-                .filter(|n| (least..=most).contains(n))
-                .ok_or_else(unheld)?;
-            if let Text::F32(_) | Text::F64(_) = text {
-                converted("an integer");
-            }
-            if signed {
-                Value::Int(n as i64)
-            } else {
-                Value::UInt(n as u64)
-            }
-        }
-        (Type::F32, &Text::F32(x)) => Value::F32(x),
-        (Type::F64, &Text::F64(x)) => Value::F64(x),
-        // Compared in `i128`, because it holds every 64-bit integer and a float's cast back. So a
-        // saturating cast isn't taken for exact.
-        (Type::F32, Text::F64(_) | Text::Int(_) | Text::UInt(_)) => {
-            let x = match *text {
-                Text::F64(x) if x.is_nan() || f64::from(x as f32) == x => Some(x as f32),
-                Text::Int(n) if n as f32 as i128 == i128::from(n) => Some(n as f32),
-                Text::UInt(n) if n as f32 as i128 == i128::from(n) => Some(n as f32),
-                _ => None,
-            };
-            let x = x.ok_or_else(unheld)?;
-            converted("an `F32`");
-            Value::F32(x)
-        }
-        (Type::F64, Text::F32(_) | Text::Int(_) | Text::UInt(_)) => {
-            let x = match *text {
-                Text::F32(x) => Some(f64::from(x)),
-                Text::Int(n) if n as f64 as i128 == i128::from(n) => Some(n as f64),
-                Text::UInt(n) if n as f64 as i128 == i128::from(n) => Some(n as f64),
-                _ => None,
-            };
-            let x = x.ok_or_else(unheld)?;
-            converted("an `F64`");
-            Value::F64(x)
-        }
-        (Type::String, Text::String(text)) => {
-            tally.charge(text.len()).map_err(over)?;
-            tally.keep(text.len()).map_err(over)?;
-            Value::String(text.clone())
-        }
-        (Type::Vec2, &Text::Vec2(x, y)) => Value::Vec2([x, y].into()),
-        (Type::Vec3, &Text::Vec3(x, y, z)) => Value::Vec3([x, y, z].into()),
-        (Type::Vec4, &Text::Vec4(x, y, z, w)) => Value::Vec4([x, y, z, w].into()),
-        (Type::DVec3, &Text::DVec3(x, y, z)) => Value::DVec3([x, y, z].into()),
-        // Like a translation was before it was `f64`, widened exactly.
-        (Type::DVec3, &Text::Vec3(x, y, z)) => {
-            converted("a `DVec3`");
-            Value::DVec3([x, y, z].map(f64::from).into())
-        }
-        (Type::Quat, &Text::Quat(x, y, z, w)) => {
-            let rotation = Quat::from_xyzw(x, y, z, w);
-            let length = rotation.length();
-            if rotation.is_normalized() {
-                Value::Quat(rotation)
-            } else if length.is_finite() && length > 0.0 {
-                // Rounding takes a rotation off unit length as it's multiplied tick after tick.
-                // A rotation can't be set to such a value.
-                changes.note_at(world, path, Note::Normalized);
-                Value::Quat(rotation / length)
-            } else {
-                return Err(Why::NoRotation);
-            }
-        }
-        (Type::Entity, Text::Entity(id)) => {
-            Value::Entity(world.entity(id.0).unwrap_or(Entity::DEAD))
-        }
-        (Type::Entity, Text::Dead) => Value::Entity(Entity::DEAD),
-        (Type::Texture, Text::Texture(at)) => match world.assets().texture(at) {
-            Some(texture) => Value::Texture(texture),
-            None => return Err(Why::NoAsset("texture", changes.child(path, at))),
-        },
-        (Type::Model, Text::Model(at)) => match world.assets().model(at) {
-            Some(model) => Value::Model(model),
-            None => return Err(Why::NoAsset("model", changes.child(path, at))),
-        },
-        (Type::Font, Text::Font(at)) => match world.assets().font(at) {
-            Some(font) => Value::Font(font),
-            None => return Err(Why::NoAsset("font", changes.child(path, at))),
-        },
-        (Type::Prefab, Text::Prefab(at)) => match world.assets().prefab(at) {
-            Some(prefab) => Value::Prefab(prefab),
-            None => return Err(Why::NoAsset("prefab", changes.child(path, at))),
-        },
-        (Type::Option(_), Text::None) => Value::Option(None),
-        (Type::Option(inner), Text::Some(text)) => {
-            tally.charge(size_of::<Value>()).map_err(over)?;
-            match migrate(world, inner, hints, text, path, changes, tally) {
-                Ok(value) => Value::Option(Some(Box::new(value))),
-                Err(why) => {
-                    changes.note_at(world, path, Note::Failed(why, Then::Nothing));
-                    Value::Option(None)
-                }
-            }
-        }
-        (Type::List(inner), Text::List(items)) => {
-            let count = items.len();
-            tally
-                .charge(count.saturating_mul(size_of::<Value>()))
-                .map_err(over)?;
-            let room = count.saturating_mul(most_inline(inner, types));
-            tally.keep(room).map_err(over)?;
-            let at = changes.elements(path);
-            let mut values = Vec::with_capacity(count);
-            for item in items {
-                match migrate(world, inner, hints, item, at, changes, tally) {
-                    Ok(value) => values.push(value),
-                    Err(why) => changes.note_at(world, at, Note::Failed(why, Then::Dropped)),
-                }
-            }
-            Value::List(values)
-        }
-        (&Type::Array(ref inner, len), Text::List(items)) => {
-            if items.len() != len as usize {
-                changes.note_at(world, path, Note::Elements(items.len(), len));
-            }
-            let room = (len as usize).saturating_mul(size_of::<Value>());
-            tally.charge(room).map_err(over)?;
-            let at = changes.elements(path);
-            let mut values = Vec::with_capacity(len as usize);
-            for i in 0..len as usize {
-                let value = items
-                    .get(i)
-                    .map(|item| migrate(world, inner, hints, item, at, changes, tally));
-                // Defaults are under the field's bounds, like a new component's elements.
-                let made = || types.default_value(inner, hints);
-                let value = match value {
-                    Some(Ok(value)) => value,
-                    Some(Err(why)) => {
-                        changes.note_at(world, at, Note::Failed(why, Then::Default));
-                        default(changes, at, made, tally)?
-                    }
-                    None => default(changes, at, made, tally)?,
-                };
-                values.push(value);
-            }
-            Value::List(values)
-        }
-        (&Type::Named(index), Text::Struct(given)) => match &types.info(index).shape {
-            Shape::Struct { fields, .. } => {
-                Value::Struct(fields_of(world, fields, given, path, changes, tally)?)
-            }
-            _ => return Err(Why::NotStruct),
-        },
-        (&Type::Named(index), Text::Variant(name, given)) => match &types.info(index).shape {
-            Shape::Enum(variants) => {
-                let path = changes.child(path, name);
-                let Some(variant) = variants.iter().find(|variant| variant.name == *name) else {
-                    return Err(Why::NoVariant(path));
-                };
-                let fields = fields_of(world, &variant.fields, given, path, changes, tally)?;
-                Value::Variant(variant.name.clone(), fields)
-            }
-            _ => return Err(Why::NotEnum),
-        },
-        _ => return Err(Why::Kind(text.kind())),
-    };
-    Ok(value)
-}
 
-/// The values of `fields` that `given` gives, matched by name like [`migrate`] does, which charges
-/// `tally` alike.
-///
-/// Each field `given` lacks, or whose value gives none, takes its default. A value that gives the
-/// same names as the last at `path` matches as that one did ([`Changes::match_fields`]).
-///
-/// Fails, saying why, if such a field has no default, or past the budget.
-fn fields_of(
-    world: &World,
-    fields: &[Field],
-    given: &[(String, Text)],
-    path: u32,
-    changes: &mut Changes,
-    tally: &mut Tally<'_>,
-) -> Result<Vec<(Ident, Value)>, Why> {
-    let types = world.components.types();
-    let room = fields.len().saturating_mul(size_of::<(Ident, Value)>());
-    tally.charge(room).map_err(|_| Why::Over)?;
-    changes.match_fields(world, fields, given, path);
-    let mut values = Vec::with_capacity(fields.len());
-    for (at, field) in fields.iter().enumerate() {
-        let (slot, path) = changes.slot(path, at);
-        let (ty, meta) = (&field.ty, &field.meta);
-        let made = || types.field_default(field);
-        let value = match slot {
-            _ if ty.is_opaque(types) => Value::Opaque,
-            Some(slot) => match migrate(world, ty, meta, &given[slot].1, path, changes, tally) {
-                Ok(value) => value,
-                Err(why) => {
-                    changes.note_at(world, path, Note::Failed(why, Then::Default));
-                    default(changes, path, made, tally)?
-                }
-            },
-            // The match noted it added.
-            None => default(changes, path, made, tally)?,
-        };
-        values.push((field.name.clone(), value));
+    pub(super) fn part_mut(&mut self, index: u32) -> Option<&mut dyn Reflect> {
+        match self {
+            Self::Column { column, row } => column.part_mut(*row, index),
+            Self::Reflect(target) => target.part_mut(index),
+        }
     }
-    Ok(values)
+
+    pub(super) fn field_part_mut(
+        &mut self,
+        is_variant: bool,
+        index: u32,
+    ) -> Option<&mut dyn Reflect> {
+        if is_variant {
+            self.reflect_mut()?.variant_part_mut(index)
+        } else {
+            self.part_mut(index)
+        }
+    }
+
+    pub(super) fn set_value(&mut self, value: &Value) -> Result<()> {
+        match self {
+            Self::Column { column, row } => column.set_value(*row, value),
+            Self::Reflect(target) => target.set_value(value),
+        }
+    }
+
+    pub(super) fn set_none(&mut self) -> Result<()> {
+        self.reflect_mut()
+            .expect("an option target is a Rust Reflect value")
+            .set_none()
+    }
+
+    pub(super) fn set_some(&mut self) -> Result<&mut dyn Reflect> {
+        self.reflect_mut()
+            .expect("an option target is a Rust Reflect value")
+            .set_some()
+    }
+
+    pub(super) fn set_variant(&mut self, index: usize) -> Result<()> {
+        self.reflect_mut()
+            .expect("an enum target is a Rust Reflect value")
+            .set_variant(index)
+    }
+
+    pub(super) fn as_list_mut(&mut self) -> Option<ListTarget<'_>> {
+        self.reflect_mut()?.as_list_mut()
+    }
+
+    pub(super) fn validate(&mut self) -> Result<()> {
+        match self.reflect_mut() {
+            Some(target) => target.validate(),
+            None => Ok(()),
+        }
+    }
 }
 
-/// The default of the part at `path`, which `made` makes the first time
-/// ([`Changes::default_at`]). `tally` is charged for its tree, and for what a component built from
-/// it keeps.
-fn default(
-    changes: &mut Changes,
-    path: u32,
-    made: impl FnOnce() -> Result<Value>,
-    tally: &mut Tally<'_>,
-) -> Result<Value, Why> {
-    let value = changes.default_at(path, made);
-    let value = value.map_err(|error| Why::Said(format!("{error:#}").into()))?;
-    let held = heap(&value);
-    let charged = tally.charge(held).and_then(|()| tally.keep(held));
-    charged.map_err(|_| Why::Over)?;
-    Ok(value)
+/// Outcome of migrating a single value or subtree in place.
+pub(super) enum MigrateError {
+    /// Value-level mismatch handled by enclosing `Option`, `List`, `Array`, field, or component.
+    Why(Why),
+    /// The load exceeded its budget.
+    Over,
+    /// Post-migration `Reflect` validation failed (such as `Projection` or `SandCells`), leaving
+    /// the whole component out.
+    Invalid(Error),
 }
 
-/// Why [`migrate`] gives no value past the budget, which fails the load.
+impl MigrateError {
+    pub(super) fn into_why(self) -> Why {
+        match self {
+            Self::Why(why) => why,
+            Self::Over => Why::Over,
+            Self::Invalid(err) => Why::Said(format!("{err:#}").into()),
+        }
+    }
+
+    fn said(self, world: &World, changes: &Changes) -> String {
+        let why = self.into_why();
+        changes.said(world, &why)
+    }
+
+    pub(super) fn within_step(self, step: &str) -> Self {
+        match self {
+            Self::Invalid(err) => Self::Invalid(within(err, step)),
+            other => other,
+        }
+    }
+}
+
+/// Why in-place value migration stops past the budget, which fails the load.
 const OVER: &str = "the load is past its budget";
 
-/// The bytes `value` holds on the heap: its strings, and the room of its lists, options, structs
-/// and variants, theirs included.
-fn heap(value: &Value) -> usize {
-    match value {
-        Value::String(text) => text.len(),
-        Value::Option(Some(value)) => size_of::<Value>() + heap(value),
-        Value::List(items) => (items.iter())
-            .map(|item| size_of::<Value>() + heap(item))
-            .sum(),
-        Value::Struct(fields) | Value::Variant(_, fields) => (fields.iter())
-            .map(|(_, value)| size_of::<(Ident, Value)>() + heap(value))
-            .sum(),
-        _ => 0,
+pub(super) fn set_migrated_value(
+    target: &mut RowTarget<'_>,
+    value: Value,
+) -> std::result::Result<(), MigrateError> {
+    target.set_value(&value).map_err(MigrateError::Invalid)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "an integer conversion checks target width/sign, source value, and notes at path"
+)]
+pub(super) fn set_migrated_int(
+    world: &World,
+    target: &mut RowTarget<'_>,
+    bits: u8,
+    signed: bool,
+    kind: &'static str,
+    n: Option<i128>,
+    from_float: bool,
+    path: u32,
+    changes: &mut Changes,
+) -> std::result::Result<(), MigrateError> {
+    let (least, most) = match signed {
+        true => (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1),
+        false => (0, (1i128 << bits) - 1),
+    };
+    let n = n
+        .filter(|n| (least..=most).contains(n))
+        .ok_or(MigrateError::Why(Why::Unheld))?;
+    if from_float {
+        changes.note_at(world, path, Note::Converted(kind, "an integer"));
+    }
+    let value = if signed {
+        Value::Int(n as i64)
+    } else {
+        Value::UInt(n as u64)
+    };
+    set_migrated_value(target, value)
+}
+
+pub(super) fn set_migrated_f32_int(
+    world: &World,
+    target: &mut RowTarget<'_>,
+    kind: &'static str,
+    n: i64,
+    path: u32,
+    changes: &mut Changes,
+) -> std::result::Result<(), MigrateError> {
+    if n as f32 as i128 != i128::from(n) {
+        return Err(MigrateError::Why(Why::Unheld));
+    }
+    changes.note_at(world, path, Note::Converted(kind, "an `F32`"));
+    set_migrated_value(target, Value::F32(n as f32))
+}
+
+pub(super) fn set_migrated_f32_uint(
+    world: &World,
+    target: &mut RowTarget<'_>,
+    kind: &'static str,
+    n: u64,
+    path: u32,
+    changes: &mut Changes,
+) -> std::result::Result<(), MigrateError> {
+    if n as f32 as i128 != i128::from(n) {
+        return Err(MigrateError::Why(Why::Unheld));
+    }
+    changes.note_at(world, path, Note::Converted(kind, "an `F32`"));
+    set_migrated_value(target, Value::F32(n as f32))
+}
+
+pub(super) fn set_migrated_f32_f64(
+    world: &World,
+    target: &mut RowTarget<'_>,
+    kind: &'static str,
+    x: f64,
+    path: u32,
+    changes: &mut Changes,
+) -> std::result::Result<(), MigrateError> {
+    if !(x.is_nan() || f64::from(x as f32) == x) {
+        return Err(MigrateError::Why(Why::Unheld));
+    }
+    changes.note_at(world, path, Note::Converted(kind, "an `F32`"));
+    set_migrated_value(target, Value::F32(x as f32))
+}
+
+pub(super) fn set_migrated_f64_int(
+    world: &World,
+    target: &mut RowTarget<'_>,
+    kind: &'static str,
+    n: i64,
+    path: u32,
+    changes: &mut Changes,
+) -> std::result::Result<(), MigrateError> {
+    if n as f64 as i128 != i128::from(n) {
+        return Err(MigrateError::Why(Why::Unheld));
+    }
+    changes.note_at(world, path, Note::Converted(kind, "an `F64`"));
+    set_migrated_value(target, Value::F64(n as f64))
+}
+
+pub(super) fn set_migrated_f64_uint(
+    world: &World,
+    target: &mut RowTarget<'_>,
+    kind: &'static str,
+    n: u64,
+    path: u32,
+    changes: &mut Changes,
+) -> std::result::Result<(), MigrateError> {
+    if n as f64 as i128 != i128::from(n) {
+        return Err(MigrateError::Why(Why::Unheld));
+    }
+    changes.note_at(world, path, Note::Converted(kind, "an `F64`"));
+    set_migrated_value(target, Value::F64(n as f64))
+}
+
+pub(super) fn set_migrated_str(
+    target: &mut RowTarget<'_>,
+    text: &str,
+    tally: &mut Tally<'_>,
+) -> std::result::Result<(), MigrateError> {
+    let reflect = target
+        .reflect_mut()
+        .expect("a String field or component has a Reflect target");
+    let pre = reflect.text_measure().map_or(text.len(), |measure| {
+        (measure(text.as_bytes()) as usize).max(text.len())
+    });
+    tally.keep(pre).map_err(|_| MigrateError::Over)?;
+    let actual = reflect.set_str(text).map_err(MigrateError::Invalid)?;
+    if actual > pre {
+        tally.keep(actual - pre).map_err(|_| MigrateError::Over)?;
+    }
+    Ok(())
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a quaternion migration checks normalization, notes at path, and sets target"
+)]
+pub(super) fn set_migrated_quat(
+    world: &World,
+    target: &mut RowTarget<'_>,
+    x: f32,
+    y: f32,
+    z: f32,
+    w: f32,
+    path: u32,
+    changes: &mut Changes,
+) -> std::result::Result<(), MigrateError> {
+    let rotation = Quat::from_xyzw(x, y, z, w);
+    let length = rotation.length();
+    if rotation.is_normalized() {
+        set_migrated_value(target, Value::Quat(rotation))
+    } else if length.is_finite() && length > 0.0 {
+        changes.note_at(world, path, Note::Normalized);
+        set_migrated_value(target, Value::Quat(rotation / length))
+    } else {
+        Err(MigrateError::Why(Why::NoRotation))
     }
 }
 
-/// The values of `row`, a row of text of a table of `types` types.
-///
-/// Fails with `snapshot.syntax` for values that aren't a list, and `snapshot.bad` for a list of
-/// another length.
-fn row_values(row: &ReadRow<'_>, types: usize) -> Result<Vec<Text>> {
-    let line = row.line;
-    let syntax = |what: &str| Error::new(codes::SNAPSHOT_SYNTAX, format!("line {line}: {what}"));
-    let values = Text::parse(row.values, row.from);
-    let values = values.map_err(|error| syntax(&format!("{error:#}")))?;
-    let Text::List(values) = values else {
-        return Err(syntax("a row's values are a list"));
-    };
-    if values.len() != types {
-        let what = format!("line {line}: {} values for {types} types", values.len());
-        return Err(Error::new(codes::SNAPSHOT_BAD, what));
+pub(super) fn set_default_at(
+    types: &Types,
+    target: &mut dyn Reflect,
+    ty: &Type,
+    hints: &Hints,
+    tally: &mut Tally<'_>,
+) -> std::result::Result<(), MigrateError> {
+    let kept = types
+        .set_default_in_place(target, ty, hints)
+        .map_err(|error| MigrateError::Why(Why::Said(format!("{error:#}").into())))?;
+    tally.keep(kept).map_err(|_| MigrateError::Over)
+}
+
+pub(super) fn set_field_default_at(
+    types: &Types,
+    target: &mut dyn Reflect,
+    field: &Field,
+    tally: &mut Tally<'_>,
+) -> std::result::Result<(), MigrateError> {
+    let kept = types
+        .set_field_default_in_place(target, field)
+        .map_err(|error| MigrateError::Why(Why::Said(format!("{error:#}").into())))?;
+    tally.keep(kept).map_err(|_| MigrateError::Over)
+}
+
+/// Variant names of [`Text`], for zero-tree `DeserializeSeed` streaming.
+const TEXT_VARIANTS: &[&str] = &[
+    "Bool", "Int", "UInt", "F32", "F64", "String", "Vec2", "Vec3", "Vec4", "DVec3", "Quat",
+    "Entity", "Dead", "Texture", "Model", "Font", "Prefab", "None", "Some", "List", "Struct",
+    "Variant", "Opaque",
+];
+
+#[derive(Clone, Copy)]
+enum TextTag {
+    Bool,
+    Int,
+    UInt,
+    F32,
+    F64,
+    String,
+    Vec2,
+    Vec3,
+    Vec4,
+    DVec3,
+    Quat,
+    Entity,
+    Dead,
+    Texture,
+    Model,
+    Font,
+    Prefab,
+    None,
+    Some,
+    List,
+    Struct,
+    Variant,
+    Opaque,
+}
+
+impl TextTag {
+    fn kind(self) -> &'static str {
+        match self {
+            Self::Bool => "Bool",
+            Self::Int => "Int",
+            Self::UInt => "UInt",
+            Self::F32 => "F32",
+            Self::F64 => "F64",
+            Self::String => "String",
+            Self::Vec2 => "Vec2",
+            Self::Vec3 => "Vec3",
+            Self::Vec4 => "Vec4",
+            Self::DVec3 => "DVec3",
+            Self::Quat => "Quat",
+            Self::Entity => "Entity",
+            Self::Dead => "Dead",
+            Self::Texture => "Texture",
+            Self::Model => "Model",
+            Self::Font => "Font",
+            Self::Prefab => "Prefab",
+            Self::None => "None",
+            Self::Some => "Some",
+            Self::List => "List",
+            Self::Struct => "Struct",
+            Self::Variant => "Variant",
+            Self::Opaque => "Opaque",
+        }
     }
-    Ok(values)
+}
+
+struct TextTagSeed;
+
+impl<'de> DeserializeSeed<'de> for TextTagSeed {
+    type Value = TextTag;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_identifier(self)
+    }
+}
+
+impl Visitor<'_> for TextTagSeed {
+    type Value = TextTag;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a `Text` variant")
+    }
+
+    fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+        Ok(match v {
+            "Bool" => TextTag::Bool,
+            "Int" => TextTag::Int,
+            "UInt" => TextTag::UInt,
+            "F32" => TextTag::F32,
+            "F64" => TextTag::F64,
+            "String" => TextTag::String,
+            "Vec2" => TextTag::Vec2,
+            "Vec3" => TextTag::Vec3,
+            "Vec4" => TextTag::Vec4,
+            "DVec3" => TextTag::DVec3,
+            "Quat" => TextTag::Quat,
+            "Entity" => TextTag::Entity,
+            "Dead" => TextTag::Dead,
+            "Texture" => TextTag::Texture,
+            "Model" => TextTag::Model,
+            "Font" => TextTag::Font,
+            "Prefab" => TextTag::Prefab,
+            "None" => TextTag::None,
+            "Some" => TextTag::Some,
+            "List" => TextTag::List,
+            "Struct" => TextTag::Struct,
+            "Variant" => TextTag::Variant,
+            "Opaque" => TextTag::Opaque,
+            _ => return Err(de::Error::unknown_variant(v, TEXT_VARIANTS)),
+        })
+    }
+}
+
+struct WithStrSeed<F>(F);
+
+impl<'de, R, F: FnOnce(&str) -> std::result::Result<R, &'static str>> DeserializeSeed<'de>
+    for WithStrSeed<F>
+{
+    type Value = R;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_str(self)
+    }
+}
+
+impl<R, F: FnOnce(&str) -> std::result::Result<R, &'static str>> Visitor<'_> for WithStrSeed<F> {
+    type Value = R;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a string")
+    }
+
+    fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+        (self.0)(v).map_err(de::Error::custom)
+    }
+}
+
+struct ChargeStrSeed<'a, 'b> {
+    tally: &'a mut Tally<'b>,
+}
+
+impl<'de> DeserializeSeed<'de> for ChargeStrSeed<'_, '_> {
+    type Value = ();
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        deserializer.deserialize_str(WithStrSeed(|s: &str| {
+            self.tally.charge(s.len()).map_err(|_| OVER)
+        }))
+    }
+}
+
+struct TupleFloats<T, const N: usize>(PhantomData<T>);
+
+impl<'de, T: serde::Deserialize<'de> + Copy + Default, const N: usize> Visitor<'de>
+    for TupleFloats<T, N>
+{
+    type Value = [T; N];
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "a tuple of {N} floats")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        let mut out = [T::default(); N];
+        for (i, slot) in out.iter_mut().enumerate() {
+            *slot = seq
+                .next_element()?
+                .ok_or_else(|| de::Error::invalid_length(i, &self))?;
+        }
+        Ok(out)
+    }
+}
+
+/// Validates and skips a [`Text`] value without allocating `Text` or `String` nodes, charging
+/// [`SKIP_WORK`] transient bytes per skipped node.
+struct SkipTextSeed<'a, 'b> {
+    tally: &'a mut Tally<'b>,
+    depth: u32,
+}
+
+impl<'de> DeserializeSeed<'de> for SkipTextSeed<'_, '_> {
+    type Value = ();
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        if self.depth > MAX_DEPTH {
+            return Err(de::Error::custom(format!(
+                "a value nests deeper than {MAX_DEPTH}"
+            )));
+        }
+        self.tally
+            .charge(SKIP_WORK)
+            .map_err(|_| de::Error::custom(OVER))?;
+        deserializer.deserialize_enum("Text", TEXT_VARIANTS, self)
+    }
+}
+
+impl<'de> Visitor<'de> for SkipTextSeed<'_, '_> {
+    type Value = ();
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a `Text` value")
+    }
+
+    fn visit_enum<A: EnumAccess<'de>>(self, data: A) -> Result<(), A::Error> {
+        let (tag, variant) = data.variant_seed(TextTagSeed)?;
+        skip_variant_body(tag, variant, self.tally, self.depth)
+    }
+}
+
+fn skip_variant_body<'de, V: VariantAccess<'de>>(
+    tag: TextTag,
+    variant: V,
+    tally: &mut Tally<'_>,
+    depth: u32,
+) -> Result<(), V::Error> {
+    match tag {
+        TextTag::Dead | TextTag::None | TextTag::Opaque => variant.unit_variant(),
+        TextTag::Bool => variant.newtype_variant::<bool>().map(drop),
+        TextTag::Int => variant.newtype_variant::<i64>().map(drop),
+        TextTag::UInt => variant.newtype_variant::<u64>().map(drop),
+        TextTag::F32 => variant.newtype_variant::<f32>().map(drop),
+        TextTag::F64 => variant.newtype_variant::<f64>().map(drop),
+        TextTag::String | TextTag::Texture | TextTag::Model | TextTag::Font | TextTag::Prefab => {
+            variant.newtype_variant_seed(ChargeStrSeed { tally })
+        }
+        TextTag::Entity => variant.newtype_variant::<Id>().map(drop),
+        TextTag::Vec2 => variant
+            .tuple_variant(2, TupleFloats::<f32, 2>(PhantomData))
+            .map(drop),
+        TextTag::Vec3 => variant
+            .tuple_variant(3, TupleFloats::<f32, 3>(PhantomData))
+            .map(drop),
+        TextTag::Vec4 | TextTag::Quat => variant
+            .tuple_variant(4, TupleFloats::<f32, 4>(PhantomData))
+            .map(drop),
+        TextTag::DVec3 => variant
+            .tuple_variant(3, TupleFloats::<f64, 3>(PhantomData))
+            .map(drop),
+        TextTag::Some => variant.newtype_variant_seed(SkipTextSeed {
+            tally,
+            depth: depth + 1,
+        }),
+        TextTag::List => variant.newtype_variant_seed(SkipTextListSeed {
+            tally,
+            depth: depth + 1,
+        }),
+        TextTag::Struct => variant.newtype_variant_seed(SkipTextFieldsSeed {
+            tally,
+            depth: depth + 1,
+        }),
+        TextTag::Variant => variant.tuple_variant(
+            2,
+            SkipTextVariantTuple {
+                tally,
+                depth: depth + 1,
+            },
+        ),
+    }
+}
+
+struct SkipTextListSeed<'a, 'b> {
+    tally: &'a mut Tally<'b>,
+    depth: u32,
+}
+
+impl<'de> DeserializeSeed<'de> for SkipTextListSeed<'_, '_> {
+    type Value = ();
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        deserializer.deserialize_seq(self)
+    }
+}
+
+impl<'de> Visitor<'de> for SkipTextListSeed<'_, '_> {
+    type Value = ();
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a list of `Text` values")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+        while seq
+            .next_element_seed(SkipTextSeed {
+                tally: self.tally,
+                depth: self.depth,
+            })?
+            .is_some()
+        {}
+        Ok(())
+    }
+}
+
+struct SkipTextFieldsSeed<'a, 'b> {
+    tally: &'a mut Tally<'b>,
+    depth: u32,
+}
+
+impl<'de> DeserializeSeed<'de> for SkipTextFieldsSeed<'_, '_> {
+    type Value = ();
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        deserializer.deserialize_seq(self)
+    }
+}
+
+impl<'de> Visitor<'de> for SkipTextFieldsSeed<'_, '_> {
+    type Value = ();
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a list of `(field, Text)` pairs")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+        while seq
+            .next_element_seed(SkipTextFieldPairSeed {
+                tally: self.tally,
+                depth: self.depth,
+            })?
+            .is_some()
+        {}
+        Ok(())
+    }
+}
+
+struct SkipTextFieldPairSeed<'a, 'b> {
+    tally: &'a mut Tally<'b>,
+    depth: u32,
+}
+
+impl<'de> DeserializeSeed<'de> for SkipTextFieldPairSeed<'_, '_> {
+    type Value = ();
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        deserializer.deserialize_tuple(2, self)
+    }
+}
+
+impl<'de> Visitor<'de> for SkipTextFieldPairSeed<'_, '_> {
+    type Value = ();
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a `(field, Text)` pair")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+        seq.next_element_seed(ChargeStrSeed { tally: self.tally })?
+            .ok_or_else(|| de::Error::invalid_length(0, &self))?;
+        seq.next_element_seed(SkipTextSeed {
+            tally: self.tally,
+            depth: self.depth,
+        })?
+        .ok_or_else(|| de::Error::invalid_length(1, &self))
+    }
+}
+
+struct SkipTextVariantTuple<'a, 'b> {
+    tally: &'a mut Tally<'b>,
+    depth: u32,
+}
+
+impl<'de> Visitor<'de> for SkipTextVariantTuple<'_, '_> {
+    type Value = ();
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a variant name and fields")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+        seq.next_element_seed(ChargeStrSeed { tally: self.tally })?
+            .ok_or_else(|| de::Error::invalid_length(0, &self))?;
+        seq.next_element_seed(SkipTextFieldsSeed {
+            tally: self.tally,
+            depth: self.depth,
+        })?
+        .ok_or_else(|| de::Error::invalid_length(1, &self))
+    }
+}
+
+/// Top-level `List([col_0, col_1, ...])` seed for a text snapshot row.
+struct TextRowSeed<'a, 't, 'c, 'b> {
+    world: &'a mut World,
+    table: &'a ReadTable<'t>,
+    into: u32,
+    plans: &'a [Option<(ComponentId, usize, Type, bool)>],
+    scratch_cols: &'a mut [Option<Box<dyn AnyColumn>>],
+    row_opaque: &'a [(u32, usize, &'t str)],
+    entity: Entity,
+    built: &'a mut Built<'c, 't>,
+    tally: &'a mut Tally<'b>,
+    pushed: &'a mut [bool],
+    wrong_list: &'a mut bool,
+    actual_count: &'a mut usize,
+}
+
+impl<'de> DeserializeSeed<'de> for TextRowSeed<'_, '_, '_, '_> {
+    type Value = ();
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        deserializer.deserialize_enum("Text", TEXT_VARIANTS, self)
+    }
+}
+
+impl<'de> Visitor<'de> for TextRowSeed<'_, '_, '_, '_> {
+    type Value = ();
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a row's `List([...])`")
+    }
+
+    fn visit_enum<A: EnumAccess<'de>>(self, data: A) -> Result<(), A::Error> {
+        let (tag, variant) = data.variant_seed(TextTagSeed)?;
+        match tag {
+            TextTag::List => variant.newtype_variant_seed(TextRowElementsSeed(self)),
+            other => {
+                *self.wrong_list = true;
+                skip_variant_body(other, variant, self.tally, 1)
+            }
+        }
+    }
+}
+
+struct TextRowElementsSeed<'a, 't, 'c, 'b>(TextRowSeed<'a, 't, 'c, 'b>);
+
+impl<'de> DeserializeSeed<'de> for TextRowElementsSeed<'_, '_, '_, '_> {
+    type Value = ();
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        deserializer.deserialize_seq(self)
+    }
+}
+
+impl<'de> Visitor<'de> for TextRowElementsSeed<'_, '_, '_, '_> {
+    type Value = ();
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a row's component values")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+        let s = self.0;
+        let expected = s.table.types.len();
+        loop {
+            let at = *s.actual_count;
+            if at >= expected {
+                if seq
+                    .next_element_seed(SkipTextSeed {
+                        tally: s.tally,
+                        depth: 1,
+                    })?
+                    .is_none()
+                {
+                    break;
+                }
+                *s.actual_count += 1;
+                continue;
+            }
+            let name = s.table.types[at];
+            match &s.plans[at] {
+                None => {
+                    if seq
+                        .next_element_seed(SkipTextSeed {
+                            tally: s.tally,
+                            depth: 1,
+                        })?
+                        .is_none()
+                    {
+                        break;
+                    }
+                }
+                Some((id, pos, _, true)) => {
+                    let (id, pos) = (*id, *pos);
+                    if seq
+                        .next_element_seed(SkipTextSeed {
+                            tally: s.tally,
+                            depth: 1,
+                        })?
+                        .is_none()
+                    {
+                        break;
+                    }
+                    let state = s.row_opaque.iter().find(|&&(_, col, _)| col == at);
+                    match state {
+                        Some(&(_, _, state)) if s.built.opaque => {
+                            charge_opaque(state, s.tally).map_err(|_| de::Error::custom(OVER))?;
+                            let col = s.world.tables[s.into as usize].column_raw_mut(pos);
+                            match col.push_opaque(state) {
+                                Ok(()) => s.pushed[pos] = true,
+                                Err(error) => {
+                                    let root = s.built.changes.root(name);
+                                    let why = Why::Said(format!("{error:#}").into());
+                                    s.built.changes.note_at(
+                                        s.world,
+                                        root,
+                                        Note::Failed(why, Then::LeftOut),
+                                    );
+                                }
+                            }
+                        }
+                        Some(_) => s.built.unnamed.push((s.entity, id, name)),
+                        None => {
+                            let root = s.built.changes.root(name);
+                            let why = Why::Said("it's opaque, and keeps nothing".into());
+                            s.built.changes.note_at(
+                                s.world,
+                                root,
+                                Note::Failed(why, Then::LeftOut),
+                            );
+                        }
+                    }
+                }
+                Some((_, pos, ty, false)) => {
+                    let pos = *pos;
+                    let pushed_row = s.world.tables[s.into as usize]
+                        .column_raw_mut(pos)
+                        .push_placeholder();
+                    match pushed_row {
+                        Err(error) => {
+                            if seq
+                                .next_element_seed(SkipTextSeed {
+                                    tally: s.tally,
+                                    depth: 1,
+                                })?
+                                .is_none()
+                            {
+                                break;
+                            }
+                            let root = s.built.changes.root(name);
+                            let why = Why::Said(format!("{error:#}").into());
+                            s.built.changes.note_at(
+                                s.world,
+                                root,
+                                Note::Failed(why, Then::LeftOut),
+                            );
+                        }
+                        Ok(target_row) => {
+                            let root = s.built.changes.root(name);
+                            // Temporarily swap the target column out of the table so `&World` is
+                            // freely borrowed for asset/entity/type lookups while writing into it.
+                            let temp_col = s.scratch_cols[at].as_mut().expect("scratch column");
+                            s.world.tables[s.into as usize].replace_column(pos, temp_col);
+                            let next = seq.next_element_seed(TextValueSeed {
+                                world: s.world,
+                                ty,
+                                hints: &NO_HINTS,
+                                target: RowTarget::Column {
+                                    column: &mut **temp_col,
+                                    row: target_row,
+                                },
+                                path: root,
+                                depth: 1,
+                                changes: s.built.changes,
+                                tally: s.tally,
+                            });
+                            s.world.tables[s.into as usize].replace_column(pos, temp_col);
+                            match next {
+                                Ok(None) => {
+                                    s.world.tables[s.into as usize].column_raw_mut(pos).pop();
+                                    break;
+                                }
+                                Ok(Some(Ok(()))) => s.pushed[pos] = true,
+                                Ok(Some(Err(MigrateError::Over))) => {
+                                    s.world.tables[s.into as usize].column_raw_mut(pos).pop();
+                                    return Err(de::Error::custom(OVER));
+                                }
+                                Ok(Some(Err(err))) => {
+                                    s.world.tables[s.into as usize].column_raw_mut(pos).pop();
+                                    let why = err.into_why();
+                                    s.built.changes.note_at(
+                                        s.world,
+                                        root,
+                                        Note::Failed(why, Then::LeftOut),
+                                    );
+                                }
+                                Err(de_err) => {
+                                    s.world.tables[s.into as usize].column_raw_mut(pos).pop();
+                                    return Err(de_err);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            *s.actual_count += 1;
+        }
+        Ok(())
+    }
+}
+
+/// Streams a single RON [`Text`] value directly into `target`, migrating changed types in place.
+struct TextValueSeed<'a, 't, 'b> {
+    world: &'a World,
+    ty: &'a Type,
+    hints: &'a Hints,
+    target: RowTarget<'t>,
+    path: u32,
+    depth: u32,
+    changes: &'a mut Changes,
+    tally: &'a mut Tally<'b>,
+}
+
+impl<'de> DeserializeSeed<'de> for TextValueSeed<'_, '_, '_> {
+    type Value = std::result::Result<(), MigrateError>;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        if self.tally.over() {
+            return Err(de::Error::custom(OVER));
+        }
+        if self.depth > MAX_DEPTH {
+            return Err(de::Error::custom(format!(
+                "a value nests deeper than {MAX_DEPTH}"
+            )));
+        }
+        if self.ty.is_opaque(self.world.components.types()) {
+            SkipTextSeed {
+                tally: self.tally,
+                depth: self.depth,
+            }
+            .deserialize(deserializer)?;
+            return Ok(Ok(()));
+        }
+        deserializer.deserialize_enum("Text", TEXT_VARIANTS, self)
+    }
+}
+
+impl<'de> Visitor<'de> for TextValueSeed<'_, '_, '_> {
+    type Value = std::result::Result<(), MigrateError>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a `Text` value")
+    }
+
+    fn visit_enum<A: EnumAccess<'de>>(mut self, data: A) -> Result<Self::Value, A::Error> {
+        let (tag, variant) = data.variant_seed(TextTagSeed)?;
+        let types = self.world.components.types();
+        match tag {
+            TextTag::Bool => {
+                let b: bool = variant.newtype_variant()?;
+                match self.ty {
+                    Type::Bool => Ok(set_migrated_value(&mut self.target, Value::Bool(b))),
+                    _ => Ok(Err(MigrateError::Why(Why::Kind("Bool")))),
+                }
+            }
+            TextTag::Int => {
+                let n: i64 = variant.newtype_variant()?;
+                match self.ty {
+                    &Type::Int { bits, signed } => Ok(set_migrated_int(
+                        self.world,
+                        &mut self.target,
+                        bits,
+                        signed,
+                        "Int",
+                        Some(i128::from(n)),
+                        false,
+                        self.path,
+                        self.changes,
+                    )),
+                    Type::F32 => Ok(set_migrated_f32_int(
+                        self.world,
+                        &mut self.target,
+                        "Int",
+                        n,
+                        self.path,
+                        self.changes,
+                    )),
+                    Type::F64 => Ok(set_migrated_f64_int(
+                        self.world,
+                        &mut self.target,
+                        "Int",
+                        n,
+                        self.path,
+                        self.changes,
+                    )),
+                    _ => Ok(Err(MigrateError::Why(Why::Kind("Int")))),
+                }
+            }
+            TextTag::UInt => {
+                let n: u64 = variant.newtype_variant()?;
+                match self.ty {
+                    &Type::Int { bits, signed } => Ok(set_migrated_int(
+                        self.world,
+                        &mut self.target,
+                        bits,
+                        signed,
+                        "UInt",
+                        Some(i128::from(n)),
+                        false,
+                        self.path,
+                        self.changes,
+                    )),
+                    Type::F32 => Ok(set_migrated_f32_uint(
+                        self.world,
+                        &mut self.target,
+                        "UInt",
+                        n,
+                        self.path,
+                        self.changes,
+                    )),
+                    Type::F64 => Ok(set_migrated_f64_uint(
+                        self.world,
+                        &mut self.target,
+                        "UInt",
+                        n,
+                        self.path,
+                        self.changes,
+                    )),
+                    _ => Ok(Err(MigrateError::Why(Why::Kind("UInt")))),
+                }
+            }
+            TextTag::F32 => {
+                let x: f32 = variant.newtype_variant()?;
+                match self.ty {
+                    Type::F32 => Ok(set_migrated_value(&mut self.target, Value::F32(x))),
+                    Type::F64 => {
+                        self.changes.note_at(
+                            self.world,
+                            self.path,
+                            Note::Converted("F32", "an `F64`"),
+                        );
+                        Ok(set_migrated_value(
+                            &mut self.target,
+                            Value::F64(f64::from(x)),
+                        ))
+                    }
+                    &Type::Int { bits, signed } => Ok(set_migrated_int(
+                        self.world,
+                        &mut self.target,
+                        bits,
+                        signed,
+                        "F32",
+                        whole(f64::from(x)),
+                        true,
+                        self.path,
+                        self.changes,
+                    )),
+                    _ => Ok(Err(MigrateError::Why(Why::Kind("F32")))),
+                }
+            }
+            TextTag::F64 => {
+                let x: f64 = variant.newtype_variant()?;
+                match self.ty {
+                    Type::F64 => Ok(set_migrated_value(&mut self.target, Value::F64(x))),
+                    Type::F32 => Ok(set_migrated_f32_f64(
+                        self.world,
+                        &mut self.target,
+                        "F64",
+                        x,
+                        self.path,
+                        self.changes,
+                    )),
+                    &Type::Int { bits, signed } => Ok(set_migrated_int(
+                        self.world,
+                        &mut self.target,
+                        bits,
+                        signed,
+                        "F64",
+                        whole(x),
+                        true,
+                        self.path,
+                        self.changes,
+                    )),
+                    _ => Ok(Err(MigrateError::Why(Why::Kind("F64")))),
+                }
+            }
+            TextTag::String => match self.ty {
+                Type::String => {
+                    let res =
+                        variant.newtype_variant_seed(WithStrSeed(
+                            |s: &str| match set_migrated_str(&mut self.target, s, self.tally) {
+                                Err(MigrateError::Over) => Err(OVER),
+                                other => Ok(other),
+                            },
+                        ))?;
+                    Ok(res)
+                }
+                _ => {
+                    variant.newtype_variant_seed(ChargeStrSeed { tally: self.tally })?;
+                    Ok(Err(MigrateError::Why(Why::Kind("String"))))
+                }
+            },
+            TextTag::Vec2 => {
+                let [x, y] = variant.tuple_variant(2, TupleFloats::<f32, 2>(PhantomData))?;
+                match self.ty {
+                    Type::Vec2 => Ok(set_migrated_value(
+                        &mut self.target,
+                        Value::Vec2([x, y].into()),
+                    )),
+                    _ => Ok(Err(MigrateError::Why(Why::Kind("Vec2")))),
+                }
+            }
+            TextTag::Vec3 => {
+                let [x, y, z] = variant.tuple_variant(3, TupleFloats::<f32, 3>(PhantomData))?;
+                match self.ty {
+                    Type::Vec3 => Ok(set_migrated_value(
+                        &mut self.target,
+                        Value::Vec3([x, y, z].into()),
+                    )),
+                    Type::DVec3 => {
+                        self.changes.note_at(
+                            self.world,
+                            self.path,
+                            Note::Converted("Vec3", "a `DVec3`"),
+                        );
+                        Ok(set_migrated_value(
+                            &mut self.target,
+                            Value::DVec3([x, y, z].map(f64::from).into()),
+                        ))
+                    }
+                    _ => Ok(Err(MigrateError::Why(Why::Kind("Vec3")))),
+                }
+            }
+            TextTag::Vec4 => {
+                let [x, y, z, w] = variant.tuple_variant(4, TupleFloats::<f32, 4>(PhantomData))?;
+                match self.ty {
+                    Type::Vec4 => Ok(set_migrated_value(
+                        &mut self.target,
+                        Value::Vec4([x, y, z, w].into()),
+                    )),
+                    _ => Ok(Err(MigrateError::Why(Why::Kind("Vec4")))),
+                }
+            }
+            TextTag::DVec3 => {
+                let [x, y, z] = variant.tuple_variant(3, TupleFloats::<f64, 3>(PhantomData))?;
+                match self.ty {
+                    Type::DVec3 => Ok(set_migrated_value(
+                        &mut self.target,
+                        Value::DVec3([x, y, z].into()),
+                    )),
+                    _ => Ok(Err(MigrateError::Why(Why::Kind("DVec3")))),
+                }
+            }
+            TextTag::Quat => {
+                let [x, y, z, w] = variant.tuple_variant(4, TupleFloats::<f32, 4>(PhantomData))?;
+                match self.ty {
+                    Type::Quat => Ok(set_migrated_quat(
+                        self.world,
+                        &mut self.target,
+                        x,
+                        y,
+                        z,
+                        w,
+                        self.path,
+                        self.changes,
+                    )),
+                    _ => Ok(Err(MigrateError::Why(Why::Kind("Quat")))),
+                }
+            }
+            TextTag::Entity => {
+                let id: Id = variant.newtype_variant()?;
+                match self.ty {
+                    Type::Entity => {
+                        let e = self.world.entity(id.0).unwrap_or(Entity::DEAD);
+                        Ok(set_migrated_value(&mut self.target, Value::Entity(e)))
+                    }
+                    _ => Ok(Err(MigrateError::Why(Why::Kind("Entity")))),
+                }
+            }
+            TextTag::Dead => {
+                variant.unit_variant()?;
+                match self.ty {
+                    Type::Entity => Ok(set_migrated_value(
+                        &mut self.target,
+                        Value::Entity(Entity::DEAD),
+                    )),
+                    _ => Ok(Err(MigrateError::Why(Why::Kind("Dead")))),
+                }
+            }
+            TextTag::Texture | TextTag::Model | TextTag::Font | TextTag::Prefab => {
+                let res = variant.newtype_variant_seed(WithStrSeed(|at: &str| {
+                    let out = match (self.ty, tag) {
+                        (Type::Texture, TextTag::Texture) => {
+                            match self.world.assets().texture(at) {
+                                Some(t) => set_migrated_value(&mut self.target, Value::Texture(t)),
+                                None => Err(MigrateError::Why(Why::NoAsset(
+                                    "texture",
+                                    self.changes.child(self.path, at),
+                                ))),
+                            }
+                        }
+                        (Type::Model, TextTag::Model) => match self.world.assets().model(at) {
+                            Some(m) => set_migrated_value(&mut self.target, Value::Model(m)),
+                            None => Err(MigrateError::Why(Why::NoAsset(
+                                "model",
+                                self.changes.child(self.path, at),
+                            ))),
+                        },
+                        (Type::Font, TextTag::Font) => match self.world.assets().font(at) {
+                            Some(f) => set_migrated_value(&mut self.target, Value::Font(f)),
+                            None => Err(MigrateError::Why(Why::NoAsset(
+                                "font",
+                                self.changes.child(self.path, at),
+                            ))),
+                        },
+                        (Type::Prefab, TextTag::Prefab) => match self.world.assets().prefab(at) {
+                            Some(p) => set_migrated_value(&mut self.target, Value::Prefab(p)),
+                            None => Err(MigrateError::Why(Why::NoAsset(
+                                "prefab",
+                                self.changes.child(self.path, at),
+                            ))),
+                        },
+                        _ => {
+                            self.tally.charge(at.len()).map_err(|_| OVER)?;
+                            Err(MigrateError::Why(Why::Kind(tag.kind())))
+                        }
+                    };
+                    Ok(out)
+                }))?;
+                Ok(res)
+            }
+            TextTag::None => {
+                variant.unit_variant()?;
+                match self.ty {
+                    Type::Option(_) => Ok(self.target.set_none().map_err(MigrateError::Invalid)),
+                    _ => Ok(Err(MigrateError::Why(Why::Kind("None")))),
+                }
+            }
+            TextTag::Opaque => {
+                variant.unit_variant()?;
+                Ok(Err(MigrateError::Why(Why::Kind("Opaque"))))
+            }
+            TextTag::Some => match self.ty {
+                Type::Option(inner) => match self.target.set_some() {
+                    Err(err) => {
+                        skip_variant_body(TextTag::Some, variant, self.tally, self.depth)?;
+                        Ok(Err(MigrateError::Invalid(err)))
+                    }
+                    Ok(dst) => {
+                        let res = variant.newtype_variant_seed(TextValueSeed {
+                            world: self.world,
+                            ty: inner,
+                            hints: self.hints,
+                            target: RowTarget::Reflect(dst),
+                            path: self.path,
+                            depth: self.depth + 1,
+                            changes: self.changes,
+                            tally: self.tally,
+                        })?;
+                        match res {
+                            Ok(()) => Ok(Ok(())),
+                            Err(MigrateError::Why(why)) => {
+                                self.changes.note_at(
+                                    self.world,
+                                    self.path,
+                                    Note::Failed(why, Then::Nothing),
+                                );
+                                Ok(self.target.set_none().map_err(MigrateError::Invalid))
+                            }
+                            Err(other) => Ok(Err(other)),
+                        }
+                    }
+                },
+                _ => {
+                    skip_variant_body(TextTag::Some, variant, self.tally, self.depth)?;
+                    Ok(Err(MigrateError::Why(Why::Kind("Some"))))
+                }
+            },
+            TextTag::List => match self.ty {
+                Type::List(inner) => variant.newtype_variant_seed(TextListSeed {
+                    world: self.world,
+                    inner,
+                    hints: self.hints,
+                    target: self.target,
+                    path: self.path,
+                    depth: self.depth + 1,
+                    changes: self.changes,
+                    tally: self.tally,
+                }),
+                &Type::Array(ref inner, len) => variant.newtype_variant_seed(TextArraySeed {
+                    world: self.world,
+                    inner,
+                    len,
+                    hints: self.hints,
+                    target: self.target,
+                    path: self.path,
+                    depth: self.depth + 1,
+                    changes: self.changes,
+                    tally: self.tally,
+                }),
+                _ => {
+                    skip_variant_body(TextTag::List, variant, self.tally, self.depth)?;
+                    Ok(Err(MigrateError::Why(Why::Kind("List"))))
+                }
+            },
+            TextTag::Struct => match self.ty {
+                &Type::Named(index) => match &types.info(index).shape {
+                    Shape::Struct { fields, .. } => {
+                        let res = variant.newtype_variant_seed(TextFieldsSeed {
+                            world: self.world,
+                            fields,
+                            is_variant: false,
+                            target: &mut self.target,
+                            path: self.path,
+                            depth: self.depth + 1,
+                            changes: self.changes,
+                            tally: self.tally,
+                        })?;
+                        if let Err(err) = res {
+                            return Ok(Err(err));
+                        }
+                        Ok(self.target.validate().map_err(MigrateError::Invalid))
+                    }
+                    _ => {
+                        skip_variant_body(TextTag::Struct, variant, self.tally, self.depth)?;
+                        Ok(Err(MigrateError::Why(Why::NotStruct)))
+                    }
+                },
+                _ => {
+                    skip_variant_body(TextTag::Struct, variant, self.tally, self.depth)?;
+                    Ok(Err(MigrateError::Why(Why::Kind("Struct"))))
+                }
+            },
+            TextTag::Variant => variant.tuple_variant(
+                2,
+                TextVariantTupleSeed {
+                    world: self.world,
+                    ty: self.ty,
+                    target: self.target,
+                    path: self.path,
+                    depth: self.depth + 1,
+                    changes: self.changes,
+                    tally: self.tally,
+                },
+            ),
+        }
+    }
+}
+
+struct TextListSeed<'a, 't, 'b> {
+    world: &'a World,
+    inner: &'a Type,
+    hints: &'a Hints,
+    target: RowTarget<'t>,
+    path: u32,
+    depth: u32,
+    changes: &'a mut Changes,
+    tally: &'a mut Tally<'b>,
+}
+
+impl<'de> DeserializeSeed<'de> for TextListSeed<'_, '_, '_> {
+    type Value = std::result::Result<(), MigrateError>;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_seq(self)
+    }
+}
+
+impl<'de> Visitor<'de> for TextListSeed<'_, '_, '_> {
+    type Value = std::result::Result<(), MigrateError>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a list of `Text` elements")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(mut self, mut seq: A) -> Result<Self::Value, A::Error> {
+        let Some(mut list) = self.target.as_list_mut() else {
+            while seq
+                .next_element_seed(SkipTextSeed {
+                    tally: self.tally,
+                    depth: self.depth,
+                })?
+                .is_some()
+            {}
+            return Ok(Err(MigrateError::Why(Why::Kind("List"))));
+        };
+        list.begin(0);
+        let elem_bytes = list.element_bytes();
+        let at = self.changes.elements(self.path);
+        let mut idx = 0usize;
+        let mut first_invalid: Option<MigrateError> = None;
+        loop {
+            if first_invalid.is_some() {
+                if seq
+                    .next_element_seed(SkipTextSeed {
+                        tally: self.tally,
+                        depth: self.depth,
+                    })?
+                    .is_none()
+                {
+                    break;
+                }
+                continue;
+            }
+            self.tally
+                .keep(elem_bytes)
+                .map_err(|_| de::Error::custom(OVER))?;
+            let elem = match list.push() {
+                Ok(elem) => elem,
+                Err(err) => {
+                    self.tally.release_kept(elem_bytes);
+                    first_invalid =
+                        Some(MigrateError::Invalid(err).within_step(&format!("[{idx}]")));
+                    continue;
+                }
+            };
+            let next = seq.next_element_seed(TextValueSeed {
+                world: self.world,
+                ty: self.inner,
+                hints: self.hints,
+                target: RowTarget::Reflect(elem),
+                path: at,
+                depth: self.depth,
+                changes: self.changes,
+                tally: self.tally,
+            })?;
+            match next {
+                None => {
+                    list.pop();
+                    self.tally.release_kept(elem_bytes);
+                    break;
+                }
+                Some(Ok(())) => {
+                    if let Err(err) = list.end_element() {
+                        first_invalid =
+                            Some(MigrateError::Invalid(err).within_step(&format!("[{idx}]")));
+                    }
+                }
+                Some(Err(MigrateError::Why(why))) => {
+                    list.pop();
+                    self.changes
+                        .note_at(self.world, at, Note::Failed(why, Then::Dropped));
+                }
+                Some(Err(MigrateError::Over)) => return Err(de::Error::custom(OVER)),
+                Some(Err(err)) => {
+                    list.pop();
+                    first_invalid = Some(err.within_step(&format!("[{idx}]")));
+                }
+            }
+            idx += 1;
+        }
+        if let Some(err) = first_invalid {
+            return Ok(Err(err));
+        }
+        Ok(list.finish().map_err(MigrateError::Invalid))
+    }
+}
+
+struct TextArraySeed<'a, 't, 'b> {
+    world: &'a World,
+    inner: &'a Type,
+    len: u32,
+    hints: &'a Hints,
+    target: RowTarget<'t>,
+    path: u32,
+    depth: u32,
+    changes: &'a mut Changes,
+    tally: &'a mut Tally<'b>,
+}
+
+impl<'de> DeserializeSeed<'de> for TextArraySeed<'_, '_, '_> {
+    type Value = std::result::Result<(), MigrateError>;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_seq(self)
+    }
+}
+
+impl<'de> Visitor<'de> for TextArraySeed<'_, '_, '_> {
+    type Value = std::result::Result<(), MigrateError>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("an array of `Text` elements")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(mut self, mut seq: A) -> Result<Self::Value, A::Error> {
+        let types = self.world.components.types();
+        let at = self.changes.elements(self.path);
+        let mut given_count = 0usize;
+        let mut first_err: Option<MigrateError> = None;
+        loop {
+            if first_err.is_some() || given_count >= self.len as usize {
+                if seq
+                    .next_element_seed(SkipTextSeed {
+                        tally: self.tally,
+                        depth: self.depth,
+                    })?
+                    .is_none()
+                {
+                    break;
+                }
+                given_count += 1;
+                continue;
+            }
+            let i = given_count as u32;
+            let elem = self
+                .target
+                .part_mut(i)
+                .expect("an array has parts for each element");
+            let next = seq.next_element_seed(TextValueSeed {
+                world: self.world,
+                ty: self.inner,
+                hints: self.hints,
+                target: RowTarget::Reflect(elem),
+                path: at,
+                depth: self.depth,
+                changes: self.changes,
+                tally: self.tally,
+            })?;
+            match next {
+                None => break,
+                Some(Ok(())) => {}
+                Some(Err(MigrateError::Why(why))) => {
+                    self.changes
+                        .note_at(self.world, at, Note::Failed(why, Then::Default));
+                    let elem = self.target.part_mut(i).expect("array element");
+                    match set_default_at(types, elem, self.inner, self.hints, self.tally) {
+                        Ok(()) => {}
+                        Err(MigrateError::Over) => return Err(de::Error::custom(OVER)),
+                        Err(err) => first_err = Some(err),
+                    }
+                }
+                Some(Err(MigrateError::Over)) => return Err(de::Error::custom(OVER)),
+                Some(Err(err)) => first_err = Some(err.within_step(&format!("[{i}]"))),
+            }
+            given_count += 1;
+        }
+        if given_count != self.len as usize {
+            self.changes
+                .note_at(self.world, self.path, Note::Elements(given_count, self.len));
+        }
+        if let Some(err) = first_err {
+            return Ok(Err(err));
+        }
+        for i in given_count..self.len as usize {
+            let elem = self.target.part_mut(i as u32).expect("array element");
+            match set_default_at(types, elem, self.inner, self.hints, self.tally) {
+                Ok(()) => {}
+                Err(MigrateError::Over) => return Err(de::Error::custom(OVER)),
+                Err(err) => return Ok(Err(err)),
+            }
+        }
+        Ok(Ok(()))
+    }
+}
+
+struct TextVariantTupleSeed<'a, 't, 'b> {
+    world: &'a World,
+    ty: &'a Type,
+    target: RowTarget<'t>,
+    path: u32,
+    depth: u32,
+    changes: &'a mut Changes,
+    tally: &'a mut Tally<'b>,
+}
+
+impl<'de> Visitor<'de> for TextVariantTupleSeed<'_, '_, '_> {
+    type Value = std::result::Result<(), MigrateError>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a variant name and fields")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(mut self, mut seq: A) -> Result<Self::Value, A::Error> {
+        let mut variant_name = String::new();
+        seq.next_element_seed(WithStrSeed(|s: &str| {
+            self.tally.charge(s.len()).map_err(|_| OVER)?;
+            variant_name = s.to_owned();
+            Ok(())
+        }))?
+        .ok_or_else(|| de::Error::invalid_length(0, &self))?;
+        let types = self.world.components.types();
+        let &Type::Named(index) = self.ty else {
+            seq.next_element_seed(SkipTextFieldsSeed {
+                tally: self.tally,
+                depth: self.depth,
+            })?
+            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+            return Ok(Err(MigrateError::Why(Why::Kind("Variant"))));
+        };
+        let Shape::Enum(variants) = &types.info(index).shape else {
+            seq.next_element_seed(SkipTextFieldsSeed {
+                tally: self.tally,
+                depth: self.depth,
+            })?
+            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+            return Ok(Err(MigrateError::Why(Why::NotEnum)));
+        };
+        let v_path = self.changes.child(self.path, &variant_name);
+        let Some(vi) = variants.iter().position(|v| v.name == variant_name) else {
+            seq.next_element_seed(SkipTextFieldsSeed {
+                tally: self.tally,
+                depth: self.depth,
+            })?
+            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+            return Ok(Err(MigrateError::Why(Why::NoVariant(v_path))));
+        };
+        if let Err(err) = self.target.set_variant(vi) {
+            seq.next_element_seed(SkipTextFieldsSeed {
+                tally: self.tally,
+                depth: self.depth,
+            })?
+            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+            return Ok(Err(MigrateError::Invalid(err)));
+        }
+        let res = seq
+            .next_element_seed(TextFieldsSeed {
+                world: self.world,
+                fields: &variants[vi].fields,
+                is_variant: true,
+                target: &mut self.target,
+                path: v_path,
+                depth: self.depth,
+                changes: self.changes,
+                tally: self.tally,
+            })?
+            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+        if let Err(err) = res {
+            return Ok(Err(err));
+        }
+        Ok(self.target.validate().map_err(MigrateError::Invalid))
+    }
+}
+
+/// Streams `[("field", Text), ...]` into `target` using [`MatchedPlan`] when cached, or building
+/// a new plan on the first row without allocating [`Text`] trees.
+struct TextFieldsSeed<'a, 'm, 't, 'b> {
+    world: &'a World,
+    fields: &'a [Field],
+    is_variant: bool,
+    target: &'m mut RowTarget<'t>,
+    path: u32,
+    depth: u32,
+    changes: &'a mut Changes,
+    tally: &'a mut Tally<'b>,
+}
+
+impl<'de> DeserializeSeed<'de> for TextFieldsSeed<'_, '_, '_, '_> {
+    type Value = std::result::Result<(), MigrateError>;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_seq(self)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SeenField {
+    Empty,
+    Alias,
+    Canonical,
+}
+
+impl<'de> Visitor<'de> for TextFieldsSeed<'_, '_, '_, '_> {
+    type Value = std::result::Result<(), MigrateError>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a list of `(field, Text)` pairs")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        let types = self.world.components.types();
+        let cached = self
+            .changes
+            .cached_plan(self.path, self.fields)
+            .filter(|plan| !plan.used_alias);
+        let mut plan_active = cached;
+        let mut given_names: Vec<String> = Vec::new();
+        let mut seen: Vec<SeenField> = Vec::new();
+        let mut alias_notes: Vec<Vec<(u32, Note)>> = Vec::new();
+        let mut alias_failed: Vec<Option<MigrateError>> = Vec::new();
+        let mut place = 0usize;
+        let mut first_err: Option<MigrateError> = None;
+
+        loop {
+            if first_err.is_some() {
+                if seq
+                    .next_element_seed(SkipTextFieldPairSeed {
+                        tally: self.tally,
+                        depth: self.depth,
+                    })?
+                    .is_none()
+                {
+                    break;
+                }
+                continue;
+            }
+            let step = seq.next_element_seed(TextFieldPairSeed {
+                world: self.world,
+                fields: self.fields,
+                is_variant: self.is_variant,
+                target: self.target,
+                parent_path: self.path,
+                depth: self.depth,
+                changes: self.changes,
+                tally: self.tally,
+                plan_active: &mut plan_active,
+                given_names: &mut given_names,
+                seen: &mut seen,
+                alias_notes: &mut alias_notes,
+                alias_failed: &mut alias_failed,
+                place,
+            })?;
+            match step {
+                None => break,
+                Some(Ok(())) => place += 1,
+                Some(Err(MigrateError::Over)) => return Err(de::Error::custom(OVER)),
+                Some(Err(err)) => {
+                    first_err = Some(err);
+                    place += 1;
+                }
+            }
+        }
+
+        if let Some(err) = first_err {
+            return Ok(Err(err));
+        }
+
+        // If `plan_active` ended shorter than `plan.given.len()`, fall back to `match_names` on
+        // the prefix actually given.
+        if let Some(plan) = &plan_active
+            && place != plan.given.len()
+        {
+            given_names = plan.given[..place]
+                .iter()
+                .map(|s| (**s).to_owned())
+                .collect();
+            plan_active = None;
+        }
+
+        if let Some(plan) = plan_active {
+            self.changes.bump_plan(&plan);
+            for &at in &plan.missing {
+                let field = &self.fields[at];
+                let part = self
+                    .target
+                    .field_part_mut(self.is_variant, at as u32)
+                    .expect("non-opaque field has a part");
+                match set_field_default_at(types, part, field, self.tally) {
+                    Ok(()) => {}
+                    Err(MigrateError::Over) => return Err(de::Error::custom(OVER)),
+                    Err(err) => return Ok(Err(err)),
+                }
+            }
+            return Ok(Ok(()));
+        }
+
+        // Flush deferred alias notes / failures for aliases that were NOT shadowed by canonical.
+        for (at, &state) in seen.iter().enumerate() {
+            if state == SeenField::Alias {
+                if let Some(notes) = alias_notes.get_mut(at) {
+                    for (p, note) in notes.drain(..) {
+                        self.changes.note_at(self.world, p, note);
+                    }
+                }
+                if let Some(err) = alias_failed.get_mut(at).and_then(Option::take) {
+                    let field = &self.fields[at];
+                    match err {
+                        MigrateError::Why(why) => {
+                            let field_path = self.changes.child(self.path, &field.name);
+                            self.changes.note_at(
+                                self.world,
+                                field_path,
+                                Note::Failed(why, Then::Default),
+                            );
+                            let part = self
+                                .target
+                                .field_part_mut(self.is_variant, at as u32)
+                                .expect("non-opaque field has a part");
+                            match set_field_default_at(types, part, field, self.tally) {
+                                Ok(()) => {}
+                                Err(MigrateError::Over) => return Err(de::Error::custom(OVER)),
+                                Err(err) => return Ok(Err(err)),
+                            }
+                        }
+                        MigrateError::Over => return Err(de::Error::custom(OVER)),
+                        other @ MigrateError::Invalid(_) => {
+                            return Ok(Err(other.within_step(&field.name)));
+                        }
+                    }
+                }
+            }
+        }
+
+        let refs: Vec<&str> = given_names.iter().map(String::as_str).collect();
+        let plan = self
+            .changes
+            .match_names(self.world, self.fields, &refs, self.path);
+        for &at in &plan.missing {
+            let field = &self.fields[at];
+            let part = self
+                .target
+                .field_part_mut(self.is_variant, at as u32)
+                .expect("non-opaque field has a part");
+            match set_field_default_at(types, part, field, self.tally) {
+                Ok(()) => {}
+                Err(MigrateError::Over) => return Err(de::Error::custom(OVER)),
+                Err(err) => return Ok(Err(err)),
+            }
+        }
+        Ok(Ok(()))
+    }
+}
+
+struct TextFieldPairSeed<'a, 'm, 't, 'b> {
+    world: &'a World,
+    fields: &'a [Field],
+    is_variant: bool,
+    target: &'m mut RowTarget<'t>,
+    parent_path: u32,
+    depth: u32,
+    changes: &'a mut Changes,
+    tally: &'a mut Tally<'b>,
+    plan_active: &'m mut Option<Arc<MatchedPlan>>,
+    given_names: &'m mut Vec<String>,
+    seen: &'m mut Vec<SeenField>,
+    alias_notes: &'m mut Vec<Vec<(u32, Note)>>,
+    alias_failed: &'m mut Vec<Option<MigrateError>>,
+    place: usize,
+}
+
+impl<'de> DeserializeSeed<'de> for TextFieldPairSeed<'_, '_, '_, '_> {
+    type Value = std::result::Result<(), MigrateError>;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_tuple(2, self)
+    }
+}
+
+impl<'de> Visitor<'de> for TextFieldPairSeed<'_, '_, '_, '_> {
+    type Value = std::result::Result<(), MigrateError>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a `(field, Text)` pair")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        let types = self.world.components.types();
+        // Fast path: check key against `plan_active` without allocating a `String` when it hits!
+        let mut hit_action: Option<(Option<usize>, u32)> = None;
+        let mut missed_key: Option<String> = None;
+        seq.next_element_seed(WithStrSeed(|key: &str| {
+            if let Some(plan) = &*self.plan_active
+                && self.place < plan.given.len()
+                && &*plan.given[self.place] == key
+            {
+                let act = plan.actions[self.place];
+                let f_path = act.map_or(0, |at| plan.paths[at]);
+                hit_action = Some((act, f_path));
+                return Ok(());
+            }
+            self.tally.charge(key.len()).map_err(|_| OVER)?;
+            missed_key = Some(key.to_owned());
+            Ok(())
+        }))?
+        .ok_or_else(|| de::Error::invalid_length(0, &self))?;
+
+        if let Some((action, field_path)) = hit_action {
+            let Some(at) = action else {
+                seq.next_element_seed(SkipTextSeed {
+                    tally: self.tally,
+                    depth: self.depth,
+                })?
+                .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                return Ok(Ok(()));
+            };
+            let field = &self.fields[at];
+            if field.ty.is_opaque(types) {
+                seq.next_element_seed(SkipTextSeed {
+                    tally: self.tally,
+                    depth: self.depth,
+                })?
+                .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                return Ok(Ok(()));
+            }
+            let part = self
+                .target
+                .field_part_mut(self.is_variant, at as u32)
+                .expect("non-opaque field has a part");
+            let res = seq
+                .next_element_seed(TextValueSeed {
+                    world: self.world,
+                    ty: &field.ty,
+                    hints: &field.meta,
+                    target: RowTarget::Reflect(part),
+                    path: field_path,
+                    depth: self.depth,
+                    changes: self.changes,
+                    tally: self.tally,
+                })?
+                .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+            return match res {
+                Ok(()) => Ok(Ok(())),
+                Err(MigrateError::Why(why)) => {
+                    self.changes
+                        .note_at(self.world, field_path, Note::Failed(why, Then::Default));
+                    let part = self
+                        .target
+                        .field_part_mut(self.is_variant, at as u32)
+                        .expect("non-opaque field has a part");
+                    Ok(set_field_default_at(types, part, field, self.tally))
+                }
+                Err(MigrateError::Over) => Err(de::Error::custom(OVER)),
+                Err(err) => Ok(Err(err.within_step(&field.name))),
+            };
+        }
+
+        // Uncached (row 0) or cache miss: transition out of `plan_active` if needed.
+        if let Some(plan) = self.plan_active.take() {
+            self.seen.resize(self.fields.len(), SeenField::Empty);
+            *self.given_names = plan.given[..self.place]
+                .iter()
+                .map(|s| (**s).to_owned())
+                .collect();
+            for &act in &plan.actions[..self.place] {
+                if let Some(at) = act {
+                    self.seen[at] = SeenField::Canonical;
+                }
+            }
+        } else if self.seen.is_empty() && !self.fields.is_empty() {
+            self.seen.resize(self.fields.len(), SeenField::Empty);
+        }
+
+        let key = missed_key.expect("missed key recorded");
+        let found = self
+            .fields
+            .iter()
+            .enumerate()
+            .find(|(_, f)| *f.name == key)
+            .map(|(at, _)| (at, false))
+            .or_else(|| {
+                self.fields
+                    .iter()
+                    .enumerate()
+                    .find(|(_, f)| f.aliases.contains(&key.as_str()))
+                    .map(|(at, _)| (at, true))
+            });
+        self.given_names.push(key);
+
+        let Some((at, is_alias)) = found else {
+            seq.next_element_seed(SkipTextSeed {
+                tally: self.tally,
+                depth: self.depth,
+            })?
+            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+            return Ok(Ok(()));
+        };
+
+        let should_write = match (self.seen[at], is_alias) {
+            (SeenField::Empty, _) => true,
+            (SeenField::Alias, false) => true,
+            (SeenField::Alias, true) | (SeenField::Canonical, _) => false,
+        };
+        if !should_write || self.fields[at].ty.is_opaque(types) {
+            if !is_alias && self.seen[at] == SeenField::Alias {
+                self.seen[at] = SeenField::Canonical;
+            }
+            seq.next_element_seed(SkipTextSeed {
+                tally: self.tally,
+                depth: self.depth,
+            })?
+            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+            return Ok(Ok(()));
+        }
+
+        let field = &self.fields[at];
+        let field_path = self.changes.child(self.parent_path, &field.name);
+        let prev_recording = if is_alias {
+            self.changes.recording.replace(Vec::new())
+        } else {
+            None
+        };
+        let part = self
+            .target
+            .field_part_mut(self.is_variant, at as u32)
+            .expect("non-opaque field has a part");
+        let next = seq.next_element_seed(TextValueSeed {
+            world: self.world,
+            ty: &field.ty,
+            hints: &field.meta,
+            target: RowTarget::Reflect(part),
+            path: field_path,
+            depth: self.depth,
+            changes: self.changes,
+            tally: self.tally,
+        });
+        let recorded = if is_alias {
+            let notes = self.changes.recording.take().unwrap_or_default();
+            self.changes.recording = prev_recording;
+            notes
+        } else {
+            Vec::new()
+        };
+        let res = next?.ok_or_else(|| de::Error::invalid_length(1, &self))?;
+
+        if is_alias {
+            self.seen[at] = SeenField::Alias;
+            if self.alias_notes.len() < self.fields.len() {
+                self.alias_notes.resize_with(self.fields.len(), Vec::new);
+                self.alias_failed.resize_with(self.fields.len(), || None);
+            }
+            self.alias_notes[at] = recorded;
+            return match res {
+                Ok(()) => Ok(Ok(())),
+                Err(MigrateError::Over) => Err(de::Error::custom(OVER)),
+                Err(err) => {
+                    self.alias_failed[at] = Some(err);
+                    Ok(Ok(()))
+                }
+            };
+        }
+
+        self.seen[at] = SeenField::Canonical;
+        match res {
+            Ok(()) => Ok(Ok(())),
+            Err(MigrateError::Why(why)) => {
+                self.changes
+                    .note_at(self.world, field_path, Note::Failed(why, Then::Default));
+                let part = self
+                    .target
+                    .field_part_mut(self.is_variant, at as u32)
+                    .expect("non-opaque field has a part");
+                Ok(set_field_default_at(types, part, field, self.tally))
+            }
+            Err(MigrateError::Over) => Err(de::Error::custom(OVER)),
+            Err(err) => Ok(Err(err.within_step(&field.name))),
+        }
+    }
 }
 
 /// Charges `tally`, before an opaque component's load reads `state`, for what the load takes.
@@ -1768,7 +3684,7 @@ pub(super) fn charge_opaque(state: &str, tally: &mut Tally<'_>) -> Result<()> {
 }
 
 /// `x` as an integer, if it's exactly one. A cast that rounds or saturates gives another integer.
-fn whole(x: f64) -> Option<i128> {
+pub(super) fn whole(x: f64) -> Option<i128> {
     let n = x as i128;
     (n as f64 == x).then_some(n)
 }
@@ -3242,5 +5158,359 @@ mod tests {
             codes::SNAPSHOT_TOO_DEEP,
         ];
         assert_eq!(codes, want.map(Some));
+    }
+
+    #[derive(Clone, Debug, PartialEq, crate::Component)]
+    struct BytesBag {
+        bytes: Vec<u8>,
+    }
+
+    #[derive(Clone, Reflect)]
+    #[reflect(opaque)]
+    struct LargeOpaque(usize);
+
+    impl Component for LargeOpaque {
+        fn save_opaque(&self) -> Option<String> {
+            Some("a".repeat(self.0))
+        }
+
+        fn load_opaque(text: &str) -> Result<Self> {
+            Ok(Self(text.len()))
+        }
+    }
+
+    impl Writable for LargeOpaque {}
+
+    /// Loading 100,000 entities from text and packed bytes streams directly into pre-reserved
+    /// columns without building intermediate `Text` or `Value` trees.
+    #[test]
+    fn a_large_world_loads_from_text_and_bytes_with_low_peak_memory() {
+        const ENTITIES: u32 = 100_000;
+        let mut saved = World::seeded(31);
+        for i in 0..ENTITIES {
+            let at = Transform::from_translation(DVec3::new(f64::from(i), 0.0, 0.0));
+            saved.spawn((at, Sprite::default()));
+        }
+        let mut text = String::new();
+        saved.save_whole(&mut text).expect("saved");
+        let mut bytes = Vec::new();
+        saved.save_packed(&mut bytes, None, false).expect("saved");
+
+        let make_world = || {
+            let mut world = World::seeded(32);
+            world.register::<Transform>().expect("registered");
+            world.register::<Sprite>().expect("registered");
+            world
+        };
+
+        let mut from_text = make_world();
+        let (text_peak, loaded_text) =
+            crate::allocations::peak_bytes(|| from_text.load_whole(lines(&text), true));
+        loaded_text.expect("loaded");
+        assert_eq!(from_text.hash(), saved.hash());
+        assert!(
+            text_peak < 32 << 20,
+            "100k load_whole peak live bytes {text_peak} exceeded 32 MiB"
+        );
+
+        let mut from_bytes = make_world();
+        let (bytes_peak, loaded_bytes) =
+            crate::allocations::peak_bytes(|| from_bytes.load_packed(&bytes, true));
+        loaded_bytes.expect("loaded");
+        assert_eq!(from_bytes.hash(), saved.hash());
+        assert!(
+            bytes_peak < 32 << 20,
+            "100k load_packed peak live bytes {bytes_peak} exceeded 32 MiB"
+        );
+    }
+
+    /// A component holding a large `Vec<u8>` charges 1 byte per element rather than 32 bytes per
+    /// text byte or 48 bytes per `Value`, even when a drifted rotation forces row-at-a-time
+    /// fallback.
+    #[test]
+    fn a_large_byte_list_loads_within_a_tight_budget_across_text_bytes_and_fallback() {
+        let mut saved = World::seeded(33);
+        saved.spawn((
+            BytesBag {
+                bytes: vec![7; 200_000],
+            },
+            Turn(Quat::IDENTITY),
+        ));
+        saved.spawn((
+            BytesBag {
+                bytes: vec![3; 200_000],
+            },
+            Turn(Quat::from_xyzw(0.0, 0.0, 0.0, 2.0)),
+        ));
+        let mut text = String::new();
+        saved.save_whole(&mut text).expect("saved");
+        let mut bytes = Vec::new();
+        saved.save_packed(&mut bytes, None, false).expect("saved");
+
+        let make_world = || {
+            let mut world = World::seeded(34);
+            world.register::<BytesBag>().expect("registered");
+            world.register::<Turn>().expect("registered");
+            world
+        };
+
+        // 2 MiB fits two 200 KiB byte vectors comfortably, whereas the old 32x text / 48 B Value /
+        // 144 B fallback charges took > 50 MiB.
+        let text_budget = Budget::new(2 << 20);
+        let mut from_text = make_world();
+        from_text
+            .load_whole_within(lines(&text), true, &text_budget)
+            .expect("text loaded within 2 MiB");
+
+        let packed_budget = Budget::new(2 << 20);
+        let mut from_bytes = make_world();
+        let changes = from_bytes
+            .load_packed_within(&bytes, true, &packed_budget)
+            .expect("packed fallback loaded within 2 MiB");
+        assert_eq!(from_bytes.hash(), from_text.hash());
+        assert!(
+            changes
+                .iter()
+                .any(|(note, count)| count == 1 && note.contains("unit quaternion"))
+        );
+    }
+
+    /// An opaque column in a table that falls back to row-at-a-time loading is charged
+    /// `OPAQUE_LOAD` once, because reflected columns decode before opaque columns.
+    #[test]
+    fn an_opaque_column_in_a_fallback_table_is_charged_once() {
+        let mut saved = World::seeded(35);
+        saved.spawn((Turn(Quat::IDENTITY), LargeOpaque(128 << 10)));
+        saved.spawn((
+            Turn(Quat::from_xyzw(0.0, 0.0, 0.0, 2.0)),
+            LargeOpaque(128 << 10),
+        ));
+        let mut bytes = Vec::new();
+        saved.save_packed(&mut bytes, None, false).expect("saved");
+
+        let mut world = World::seeded(36);
+        world.register::<Turn>().expect("registered");
+        world.register::<LargeOpaque>().expect("registered");
+        // Two 128 KiB opaque states drop 16 MiB (`256 KiB * 64`). `most_dropped` here is
+        // `9 MiB + ~256 KiB * 64 ≈ 25 MiB`: enough for one pass (16 MiB), not double (32 MiB).
+        let budget = Budget::new(9 << 20);
+        let changes = world
+            .load_packed_within(&bytes, true, &budget)
+            .expect("charged OPAQUE_LOAD once");
+        assert!(
+            changes
+                .iter()
+                .any(|(note, count)| count == 1 && note.contains("unit quaternion"))
+        );
+    }
+
+    /// Declared components with large default strings do not clone uncharged defaults into every
+    /// row's placeholder, and `String::set_str` releases excess capacity from large defaults.
+    #[test]
+    fn a_declared_component_with_a_large_default_string_charges_only_present_values() {
+        use super::super::Kind;
+
+        #[derive(Clone, crate::Component)]
+        struct BigDefault {
+            #[reflect(default = "d".repeat(65_536))]
+            label: String,
+        }
+
+        let declare_big = |world: &mut World| {
+            world
+                .declare(
+                    "BigDeclared",
+                    "test",
+                    vec![(
+                        "label".into(),
+                        Kind::Text,
+                        Value::String("x".repeat(65_536)),
+                    )],
+                )
+                .expect("declared")
+        };
+
+        let mut saved = World::seeded(40);
+        declare_big(&mut saved);
+        saved.register::<BigDefault>().expect("registered");
+        for _ in 0..128 {
+            let e = saved.spawn(BigDefault {
+                label: String::new(),
+            });
+            saved.add_default(e, "BigDeclared").expect("added");
+            saved
+                .set_field(e, "BigDeclared", "label", &Value::String(String::new()))
+                .expect("cleared");
+        }
+        let mut text = String::new();
+        saved.save_whole(&mut text).expect("saved");
+        let mut bytes = Vec::new();
+        saved.save_packed(&mut bytes, None, false).expect("saved");
+
+        let make_world = || {
+            let mut world = World::seeded(41);
+            declare_big(&mut world);
+            world.register::<BigDefault>().expect("registered");
+            world
+        };
+
+        // 128 * 64 KiB would be 8 MiB per component (16 MiB total) if placeholders cloned or kept
+        // default strings; 512 KiB easily fits 128 empty-string rows.
+        let budget = Budget::new(512 << 10);
+        let mut from_text = make_world();
+        from_text
+            .load_whole_within(lines(&text), true, &budget)
+            .expect("text loaded within 512 KiB");
+        for row in from_text.query::<&BigDefault>() {
+            assert_eq!(row.label.capacity(), 0);
+        }
+
+        let packed_budget = Budget::new(512 << 10);
+        let mut from_bytes = make_world();
+        from_bytes
+            .load_packed_within(&bytes, true, &packed_budget)
+            .expect("packed loaded within 512 KiB");
+        assert_eq!(from_bytes.hash(), from_text.hash());
+    }
+
+    /// `TextFieldsSeed` handles Row 0 alias plans followed by Row 1 canonical overrides, and
+    /// defers post-migration `Reflect::validate` errors on tentative aliases until checking
+    /// whether a canonical field shadows them.
+    #[test]
+    fn aliased_fields_handle_mid_struct_cache_misses_and_shadowed_invalid_aliases() {
+        use crate::reflect::{Digest, Reflect, Shape};
+
+        #[derive(Clone, Debug, Default, PartialEq)]
+        struct Positive(f32);
+
+        impl Reflect for Positive {
+            fn describe(types: &mut Types) -> Result<Type> {
+                types.add::<Self>("Positive".into(), "".into(), |_| {
+                    Ok(Shape::Struct {
+                        tuple: true,
+                        fields: vec![Field {
+                            name: "0".into(),
+                            aliases: &[],
+                            ty: Type::F32,
+                            default: Some(Value::F32(1.0)),
+                            meta: Default::default(),
+                        }],
+                    })
+                })
+            }
+
+            fn to_value(&self) -> Value {
+                Value::Struct(vec![("0".into(), Value::F32(self.0))])
+            }
+
+            fn from_value(value: &Value) -> Result<Self> {
+                let Value::Struct(fields) = value else {
+                    return Err(Error::new(codes::SNAPSHOT_BAD, "not struct"));
+                };
+                let v = f32::from_value(&fields[0].1)?;
+                let me = Self(v);
+                me.validate()?;
+                Ok(me)
+            }
+
+            fn with_value(&self, value: &Value) -> Result<Self> {
+                Self::from_value(value)
+            }
+
+            fn set_value(&mut self, value: &Value) -> Result<()> {
+                *self = Self::from_value(value)?;
+                Ok(())
+            }
+
+            fn part(&self, index: u32) -> Option<&dyn Reflect> {
+                (index == 0).then_some(&self.0 as &dyn Reflect)
+            }
+
+            fn part_mut(&mut self, index: u32) -> Option<&mut dyn Reflect> {
+                (index == 0).then_some(&mut self.0 as &mut dyn Reflect)
+            }
+
+            fn digest(&self, to: &mut Digest<'_>) {
+                self.0.digest(to);
+            }
+
+            fn entities_mut(&mut self, _: &mut dyn FnMut(&mut Entity)) {}
+
+            fn placeholder() -> Result<Self> {
+                Ok(Self(1.0))
+            }
+
+            fn clone_reflected(&self) -> Result<Self> {
+                Ok(self.clone())
+            }
+
+            fn copy_from_reflected(&mut self, source: &dyn Reflect) -> Result<()> {
+                let any: &dyn std::any::Any = source;
+                *self = any.downcast_ref::<Self>().expect("Positive").clone();
+                Ok(())
+            }
+
+            fn validate(&self) -> Result<()> {
+                if self.0 > 0.0 {
+                    Ok(())
+                } else {
+                    Err(Error::new(codes::SNAPSHOT_BAD, "must be positive"))
+                }
+            }
+        }
+
+        #[derive(Clone, Debug, PartialEq, crate::Component)]
+        struct Mover {
+            #[reflect(alias = "vel", default = 1.0)]
+            speed: f32,
+            #[reflect(default = 5.0)]
+            mass: f32,
+            #[reflect(alias = "old_gain")]
+            gain: Positive,
+        }
+
+        // Row 0 uses unshadowed alias `vel` + `mass`; Row 1 gives `[vel, speed]` + shadowed
+        // invalid `old_gain` followed by valid canonical `gain`; Row 2 gives unshadowed invalid
+        // `old_gain` (leaving `Mover` out of Row 2).
+        let snap = "\
+stream 0000000000000010
+slots 3
+free
+vacant
+table Mover
+row 0 0000000000000001 List([Struct([(\"vel\", F32(10)), (\"mass\", F32(2)), (\"gain\", Struct([(\"0\", F32(3))]))])])
+row 1 0000000000000002 List([Struct([(\"vel\", F32(10)), (\"speed\", F32(99)), (\"old_gain\", Struct([(\"0\", F32(-5))])), (\"gain\", Struct([(\"0\", F32(7))]))])])
+row 2 0000000000000003 List([Struct([(\"speed\", F32(4)), (\"old_gain\", Struct([(\"0\", F32(-9))]))])])
+";
+        let mut world = World::seeded(42);
+        world.register::<Mover>().expect("registered");
+        let changes = world.load_whole(lines(snap), true).expect("loaded");
+
+        let e0 = world.entity(EntityId::new(1).unwrap()).expect("e0");
+        let e1 = world.entity(EntityId::new(2).unwrap()).expect("e1");
+        let e2 = world.entity(EntityId::new(3).unwrap()).expect("e2");
+        assert_eq!(
+            world.get::<Mover>(e0),
+            Some(&Mover {
+                speed: 10.0,
+                mass: 2.0,
+                gain: Positive(3.0),
+            })
+        );
+        assert_eq!(
+            world.get::<Mover>(e1),
+            Some(&Mover {
+                speed: 99.0,
+                mass: 5.0,
+                gain: Positive(7.0),
+            })
+        );
+        assert_eq!(world.get::<Mover>(e2), None);
+        assert!(
+            changes
+                .iter()
+                .any(|(note, count)| count == 1 && note.contains("must be positive")),
+            "unshadowed invalid alias noted once: {changes:?}"
+        );
     }
 }

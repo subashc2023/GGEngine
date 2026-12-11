@@ -162,6 +162,23 @@ impl Reflect for BeltItems {
     fn entities_mut(&mut self, each: &mut dyn FnMut(&mut Entity)) {
         self.0.entities_mut(each);
     }
+
+    fn placeholder() -> gg_core::Result<Self> {
+        Ok(Self::default())
+    }
+
+    fn clone_reflected(&self) -> gg_core::Result<Self> {
+        Ok(self.clone())
+    }
+
+    fn copy_from_reflected(&mut self, source: &dyn Reflect) -> gg_core::Result<()> {
+        let other = crate::reflect::downcast_ref::<Self>(source)?;
+        self.0.copy_from_reflected(&other.0)
+    }
+
+    fn as_list_mut(&mut self) -> Option<crate::reflect::ListTarget<'_>> {
+        self.0.as_list_mut()
+    }
 }
 
 impl Component for Belt {
@@ -361,17 +378,6 @@ impl Default for ItemLooks {
             sprites: vec![Sprite::default()],
         }
     }
-}
-
-/// The world's [`ItemLooks`]: the one of least ID, if any.
-///
-/// It's public because drawing, above the simulation, reads it.
-pub fn item_looks(world: &World) -> Option<&ItemLooks> {
-    let looks = world.query::<(Entity, &ItemLooks)>();
-    let id = |entity| world.id(entity);
-    looks
-        .min_by_key(|&(entity, _)| id(entity))
-        .map(|(_, looks)| looks)
 }
 
 /// Steps every [`Belt`] once: moves each line's items, then hands each item at rest at a front to

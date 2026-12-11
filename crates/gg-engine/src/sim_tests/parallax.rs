@@ -3,6 +3,7 @@
 use gg_core::math::{DVec3, Vec2, Vec3};
 use gg_renderer::{Draws, Shaders, Sprite, Textures};
 
+use crate::draw::parallax::shift as parallax_shift;
 use crate::draw::{Scratch, draw_world};
 use crate::font::Fonts;
 use crate::interpolation::Past;
@@ -43,7 +44,7 @@ fn a_layer_scrolls_by_its_share_of_the_views_movement() {
             anchor: Vec2::new(2.0, 0.0),
             ..Parallax::default()
         };
-        parallax.shift(Vec3::new(5.0, -1.0, 0.5), view, DVec3::ZERO)
+        parallax_shift(&parallax, Vec3::new(5.0, -1.0, 0.5), view, DVec3::ZERO)
     };
     assert_eq!(shift(Vec2::ONE), Vec3::ZERO, "with the world");
     assert_eq!(shift(Vec2::ZERO), Vec3::new(8.0, 4.0, 0.0), "with the view");
@@ -56,7 +57,7 @@ fn a_layer_scrolls_by_its_share_of_the_views_movement() {
         };
         let origin = DVec3::new(origin, 0.0, 0.0);
         let at = |x: f64| (DVec3::new(x, 0.0, 0.0) - origin).as_vec3();
-        parallax.shift(at(5.0), at(10.0), origin)
+        parallax_shift(&parallax, at(5.0), at(10.0), origin)
     };
     assert_eq!(
         from_origin(64.0),
@@ -72,7 +73,7 @@ fn a_repeating_layer_stays_within_half_a_repeat_of_the_view() {
         repeat: Vec2::new(8.0, 0.0),
         anchor: Vec2::ZERO,
     };
-    let shift = |view| parallax.shift(Vec3::ZERO, view, DVec3::ZERO);
+    let shift = |view| parallax_shift(&parallax, Vec3::ZERO, view, DVec3::ZERO);
     let drawn_x = |x: f32| shift(Vec3::new(x, 20.0, 0.0)).x;
     assert_eq!(drawn_x(3.0), 1.5, "within half a repeat, as without one");
     assert_eq!(drawn_x(20.0), 18.0, "a repeat on");

@@ -110,8 +110,8 @@ Installs, without admin rights, and keeps what's already there:
 - slangc, of the Slang release CI pins, checked against its digest, in the tools folder;
 - on macOS, the Vulkan SDK `gg ship` bundles (loader, KosmicKrisp, validation layer), checked
   against its digest, in the tools folder, without the SDK's system-wide install;
-- dx, of the workspace's subsecond release, for patches (on macOS, Homebrew's `openssl@3` first, if
-  missing, for its build);
+- on Linux and Windows, dx of the workspace's subsecond release, for patches (on macOS, gg builds
+  both patchable executables and patches itself);
 - cargo-about 0.9.2, for `gg ship`'s notices.
 The tools folder is `~/Library/Application Support/GGEngine/tools` on macOS,
 `%LOCALAPPDATA%\\GGEngine\\tools` on Windows, else `~/.local/share/ggengine/tools`. Setup writes
@@ -188,14 +188,16 @@ whatever its status; as a game that never served the API ends; and, with restart
 (`--snapshot 0`, or `--record`, `--replay` or `--no-api` in ARGS), as the game ends at all. While it
 waits with no game, as after a failed build, `gg quit` ends it (`quit`).
 
-Patches need dx (Dioxus's tool) on the PATH, of the root Cargo.toml's `subsecond` release. They're
-off with `--no-patch`, `--release`, restarts off, or a library beside PACKAGE's binary, which no
-patch reaches (`patches_off` says why). gg builds with `dx build --fat-binary`, printing each stage
-and, while compiling, the crates done of dx's count, every 5 s at most (`building`). One such build
-runs at a time in a target directory, as two of dx's links at once can fail: the others are
-`queued`, and their `build_ms` leaves that wait out, `queued_ms` beside it. After each, it removes
-dx's archives of libraries, about 1 GB each, that no package's last build links against
-(`pruned`). It watches PACKAGE's modules, the workspace's manifest and lock file, and the
+On macOS, gg builds both patchable executables and patches itself; elsewhere, or with
+`GG_DX_PATCHES=1`, patches need dx (Dioxus's tool) on the PATH, of the root Cargo.toml's `subsecond`
+release. They're off with `--no-patch`, `--release`, restarts off, or a library beside PACKAGE's
+binary, which no patch reaches (`patches_off` says why). gg builds the patchable executable (with
+`cargo rustc` on macOS, else `dx build --fat-binary`), printing each stage and, while compiling,
+progress every 5 s at most (`building`). One such build runs at a time in a target directory, as two
+fat links at once can contend on the shared archive: the others are `queued`, and their `build_ms`
+leaves that wait out, `queued_ms` beside it. After each, it removes archives of libraries, about
+1 GB each, that no package's last build links against (`pruned`). It watches PACKAGE's modules, the
+workspace's manifest and lock file, and the
 path packages it builds with: the workspace's, and an engine by path (`watching`). Once a build
 ends, it watches what the build read instead of those packages, as cargo's dep-info file beside
 the executable lists it (`watching` again, with `dep_info`): each path package's compiled modules,
@@ -236,7 +238,7 @@ line declares it. Then:
   can't: each edit restarts in place. A restart that fails after the layers ended ends the game,
   which then rebuilds from that snapshot, as does a crash or hang after a restart in place, since
   its build lays out its types as before: peers both, the joiner rejoining its host;
-- the rest rebuilds with dx (`rebuilding`, with the file and why, then `rebuilt` or
+- the rest rebuilds (`rebuilding`, with the file and why, then `rebuilt` or
   `rebuild_failed`): an edit to `main` or the functions only it reaches; to a file outside
   PACKAGE's modules; any change a restart in place carries, for a game that can't take one (it
   names no app function, or its flags refuse one, as rollback peers', its `why` saying so) or
@@ -1447,7 +1449,10 @@ enum Command {
 }
 
 fn main() -> ExitCode {
-    // When gg runs as rustc's linker for a patch, it does nothing else.
+    // When gg runs as rustc's wrapper or linker for a patch or its base build, it does nothing else.
+    if let Some(wrapped) = hotpatch::wrap_rustc() {
+        return wrapped;
+    }
     if let Some(linked) = hotpatch::link() {
         return linked;
     }

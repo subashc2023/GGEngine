@@ -48,6 +48,7 @@ use crate::ecs::{Budget, WorldHash};
 use crate::layer::Commands;
 use crate::recording::text;
 use crate::{Entity, EntityId, Owner, Tick, Transform, World, interpolation};
+use gg_world::WorldInternal;
 
 /// How many ticks before the server runs their tick the client's inputs aim to come: 31.25 ms.
 ///
@@ -110,7 +111,8 @@ pub(crate) struct Client {
     /// What `--link` has the link do, and the state of the random numbers it draws.
     pub(super) conditions: Option<Conditions>,
     pub(super) random: u64,
-    link: Option<Link>,
+    pub(super) time: Clock,
+    pub(super) link: Option<Link>,
     /// What shuts the link's connection ([`Hangup`]). It drops after `link`, so the link's threads
     /// end whatever the server does.
     hangup: Option<Hangup>,
@@ -118,7 +120,7 @@ pub(crate) struct Client {
     /// world came.
     hello: Option<Instant>,
     trip: Duration,
-    came: Instant,
+    pub(super) came: Instant,
     /// The server's world as it comes: its tick, its text's bytes, and its packed lines so far.
     coming: Option<(u64, usize, String)>,
     pub(super) player: Option<u8>,
@@ -164,7 +166,7 @@ pub(crate) struct Client {
     reader: Reader,
     reading: Option<Reading>,
     reads: u64,
-    wait: Duration,
+    pub(super) wait: Duration,
     /// What the next read waits on before it starts, so a test sees it in flight.
     #[cfg(test)]
     gate: Option<Receiver<()>>,
@@ -349,6 +351,8 @@ impl Client {
         build: &str,
         layers: &[&str],
     ) -> Result<Self> {
+        let time = Clock::default();
+        let came = time.now();
         Ok(Self {
             endpoint: endpoint.clone(),
             code,
@@ -360,11 +364,12 @@ impl Client {
             data: "-".to_owned(),
             conditions: None,
             random: 0,
+            time,
             link: None,
             hangup: None,
             hello: None,
             trip: Duration::ZERO,
-            came: Instant::now(),
+            came,
             coming: None,
             player: None,
             since: 0,
@@ -427,7 +432,7 @@ impl Client {
     /// that runs ends the stall.
     pub(crate) fn waited(&mut self) {
         if self.joined() {
-            self.stalls.waited(Instant::now());
+            self.stalls.waited(self.time.now());
         }
     }
 
@@ -440,7 +445,7 @@ impl Client {
     /// - Sends its packets again a tick's time after it last did.
     /// - Logs the server lost or refusing.
     pub(crate) fn turn(&mut self) -> Turn {
-        let now = Instant::now();
+        let now = self.time.now();
         self.find(now);
         let (lines, packets, lost) = match &mut self.link {
             Some(link) => link.take(&mut self.buffer, self.conditions, &mut self.random, now),
@@ -533,7 +538,7 @@ impl Client {
                 shaken.keys,
                 false,
                 shaken.relayed,
-                Clock::default(),
+                self.time.clone(),
                 Reads::PEER,
             )?;
             link.send(hello(&link))?;
@@ -697,7 +702,7 @@ impl Client {
         queues: impl Iterator<Item = (usize, &'q mut dyn Commands)>,
         world: &World,
     ) {
-        self.stalls.end(Instant::now());
+        self.stalls.end(self.time.now());
         let mut inputs = Inputs::default();
         self.edits.clear();
         for (layer, queue) in queues {
@@ -1167,6 +1172,7 @@ impl Client {
     /// latest has them. None draw before a state has come.
     pub(crate) fn interpolate(&mut self, dt: Duration) -> &[(EntityId, Transform)] {
         let Self {
+            time,
             samples,
             arrived,
             clock,
@@ -1178,7 +1184,8 @@ impl Client {
             return drawn.as_slice();
         };
         let ticks = |time: Duration| time.as_secs_f64() / Tick::DT.as_secs_f64();
-        let target = latest.tick as f64 + ticks(arrived.elapsed()) - INTERPOLATION;
+        let since = time.now().saturating_duration_since(arrived);
+        let target = latest.tick as f64 + ticks(since) - INTERPOLATION;
         let at = match *clock {
             Some(at) => {
                 let on = at + ticks(dt);
@@ -1256,7 +1263,7 @@ impl Client {
             packet.push_str(&lines);
         }
         link.send_packet(packet.as_bytes());
-        self.sent = Some(Instant::now());
+        self.sent = Some(self.time.now());
     }
 
     /// Loses the server for `why`, logging the link ([`Link::ended`]) and ending any stall.
@@ -1269,7 +1276,7 @@ impl Client {
             link.ended("the server");
         }
         self.hangup = None;
-        self.stalls.end(Instant::now());
+        self.stalls.end(self.time.now());
         self.coming = None;
         self.hello = None;
     }

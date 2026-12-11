@@ -278,6 +278,25 @@ impl Contacts {
         contacts.sort_sides();
         contacts
     }
+
+    /// The heap bytes held by its contact and event vectors.
+    pub(super) fn kept_bytes(&self) -> usize {
+        self.touching
+            .capacity()
+            .saturating_mul(mem::size_of::<Pair>())
+            .saturating_add(
+                self.events
+                    .capacity()
+                    .saturating_mul(mem::size_of::<(Pair, bool)>()),
+            )
+            .saturating_add(
+                self.touching_sides
+                    .capacity()
+                    .saturating_add(self.event_sides.capacity())
+                    .saturating_mul(mem::size_of::<Side>()),
+            )
+            .saturating_add(self.found.capacity().saturating_mul(mem::size_of::<Pair>()))
+    }
 }
 
 /// [`Contacts`] in a snapshot file.

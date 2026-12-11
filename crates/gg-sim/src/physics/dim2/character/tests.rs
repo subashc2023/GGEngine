@@ -2,6 +2,7 @@
 //! because rapier2d's own controller treats them unlike.
 
 use gg_core::math::{DVec2, DVec3, Quat, libm, to_radians};
+use gg_world::WorldInternal;
 
 use super::super::tests::{controller, crate_at, step, transform};
 use super::*;

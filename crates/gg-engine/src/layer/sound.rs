@@ -6,6 +6,7 @@ use std::time::SystemTime;
 use std::time::{Duration, Instant};
 
 use gg_core::Result;
+use gg_world::WorldInternal;
 use tracing::{debug, info};
 
 use super::Context;

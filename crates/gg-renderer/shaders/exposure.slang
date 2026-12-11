@@ -31,8 +31,9 @@ static const uint GROUP = 16;
 struct Push {
     // Each bin's count of the view's pixels.
     uint* bins;
-    // What the meter found: the counted pixels' mean log2 luminance, and how many it counted.
-    float* metered;
+    // What the meter found: the counted pixels' mean log2 luminance, and how many it counted, as
+    // two 32-bit float bit patterns.
+    uint* metered;
     // The view's size in pixels, and its colors, a bindless texture.
     uint2 size;
     uint colors;
@@ -111,9 +112,12 @@ void average_main(uint3 thread: SV_DispatchThreadID) {
         }
         GroupMemoryBarrierWithGroupSync();
     }
-    if (bin == 0) {
-        float2 sum = sums[0];
-        push.metered[0] = sum.y > 0.0 ? sum.x / sum.y : 0.0;
-        push.metered[1] = sum.y;
-    }
+    // Every thread exchanges one of the two words without branching: AMD's driver (25.10.30.02)
+    // drops a pushed pointer stored behind `if (bin == 0)` under slangc 2026.20, writing to
+    // address 0. Every thread targeting a word writes the same bits.
+    float2 sum = sums[0];
+    float mean = select(sum.y > 0.0, sum.x / max(sum.y, 1e-20), 0.0);
+    uint slot = bin & 1;
+    uint old;
+    InterlockedExchange(push.metered[slot], asuint(select(slot == 0, mean, sum.y)), old);
 }

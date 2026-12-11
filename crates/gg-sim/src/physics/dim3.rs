@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::f64::consts::FRAC_PI_4;
 use std::sync::Arc;
 
-use gg_core::math::{DVec3, Mat4, Quat, Vec3, Vec4};
+use gg_core::math::{DVec3, Quat, Vec3, Vec4};
 use gg_diag::About;
 use rapier3d::control::CharacterCollision;
 use rapier3d::dynamics::{RigidBody, RigidBodyPosition};
@@ -25,12 +25,11 @@ use tracing::warn;
 
 use super::contacts::{Contacts, SavedContacts};
 use super::{
-    BodyType, Contact, ContactEvent, Finite, Link, Links, MAX_SPEED, Outline, Sent, kept,
-    kept_collider, max_speed, normalized_speed, unfinite,
+    BodyType, Contact, ContactEvent, Finite, Link, Links, MAX_SPEED, Sent, kept, kept_collider,
+    max_speed, normalized_speed, unfinite,
 };
 use crate::codes;
 use crate::ecs::{Hooks, Saved, Writable};
-use crate::interpolation::DrawnTransforms;
 use crate::models::{ModelRoot, Surface};
 use crate::reflect::text;
 use crate::{Component, Entity, EntityId, Error, Reflect, Result, Tick, Transform, World};
@@ -62,7 +61,6 @@ pub(super) use bodies::{rebuild, step};
 use character::Character;
 pub use character::CharacterController3D;
 use checks::Claim;
-pub(super) use joint::joint_lines;
 pub use joint::{Joint3D, JointKind3D};
 use joint::{Jointed, SavedJoint};
 pub use query::{CastShape, Hit3D, Ray};
@@ -628,10 +626,18 @@ impl Physics3D {
         let linked = self.links.get(entity)?;
         Some((linked.colliders[3].is_some(), linked.surfaces.is_some()))
     }
+}
 
+#[cfg(any(test, feature = "testing"))]
+#[doc(hidden)]
+pub trait Physics3DInternal: crate::sealed::Sealed {
     /// Forgets `entity`'s model's surfaces, as a load finds them while the model loads.
-    #[doc(hidden)]
-    pub fn forget_surfaces(&mut self, entity: Entity) {
+    fn forget_surfaces(&mut self, entity: Entity);
+}
+
+#[cfg(any(test, feature = "testing"))]
+impl Physics3DInternal for Physics3D {
+    fn forget_surfaces(&mut self, entity: Entity) {
         if let Some(linked) = self.links.get_mut(entity) {
             linked.surfaces = None;
         }
@@ -852,6 +858,14 @@ impl Saved for Physics3D {
             contacts: Contacts::load(sent.contacts, world),
             ..Self::default()
         })
+    }
+
+    fn kept_bytes(&self) -> Option<usize> {
+        let sent_only = self.links.linked.is_empty()
+            && self.characters.linked.is_empty()
+            && self.rapier.bodies.is_empty()
+            && self.rapier.colliders.is_empty();
+        sent_only.then(|| size_of::<Self>().saturating_add(self.contacts.kept_bytes()))
     }
 
     fn load(text: &str, world: &World) -> Result<Self> {
@@ -1423,68 +1437,6 @@ fn drive(body: &RigidBody, to: Pose, cap: f64) -> Option<(Vector, Vector)> {
     (reached && linvel.is_finite() && angvel.is_finite()).then_some((linvel, angvel))
 }
 
-/// Gives `each` the outline and entity ID of each [`BoxCollider3D`], [`SphereCollider3D`] and
-/// [`CapsuleCollider3D`] on an entity with a [`Transform`], by table, then row.
-///
-/// An outline sits where the entity draws this frame per `drawn_transforms`: between ticks, carried
-/// by ancestors. It is shaped like physics shapes the collider. A collider is outlined whether or
-/// not physics moves the entity (no [`RigidBody3D`], or under a parent), so what's being made
-/// shows.
-pub(super) fn outlines(
-    world: &World,
-    drawn_transforms: &DrawnTransforms<'_>,
-    each: &mut impl FnMut(Outline, u64),
-) {
-    let (Some(transform), boxed, round, capsuled) = (
-        world.component::<Transform>(),
-        world.component::<BoxCollider3D>(),
-        world.component::<SphereCollider3D>(),
-        world.component::<CapsuleCollider3D>(),
-    ) else {
-        return;
-    };
-    for (index, table) in world.tables().iter().enumerate() {
-        let boxes = boxed.and_then(|id| table.column::<BoxCollider3D>(id));
-        let spheres = round.and_then(|id| table.column::<SphereCollider3D>(id));
-        let capsules = capsuled.and_then(|id| table.column::<CapsuleCollider3D>(id));
-        if boxes.is_none() && spheres.is_none() && capsules.is_none() || !table.has(transform) {
-            continue;
-        }
-        for (row, &entity) in table.entities().iter().enumerate() {
-            let matrix = drawn_transforms.matrix(index, row);
-            let id = world.id(entity).expect("a table's rows are alive").get();
-            if let Some(boxes) = boxes {
-                let BoxCollider3D { offset, size, .. } = boxes[row];
-                let placed = matrix * Mat4::from_translation(offset) * Mat4::from_scale(size);
-                each(Outline::Cuboid(placed), id);
-            }
-            let (scales, rotation, _) = matrix.to_scale_rotation_translation();
-            if let Some(spheres) = spheres {
-                let SphereCollider3D { offset, radius, .. } = spheres[row];
-                let middle = matrix.transform_point3(offset);
-                let radius = radius * scales.abs().max_element();
-                let placed =
-                    Mat4::from_scale_rotation_translation(Vec3::splat(radius), rotation, middle);
-                each(Outline::Sphere(placed), id);
-            }
-            if let Some(capsules) = capsules {
-                let capsule = capsules[row];
-                let middle = matrix.transform_point3(capsule.offset);
-                let (radius, half) = capsule.shape(scales);
-                let placed = Mat4::from_rotation_translation(rotation, middle);
-                each(
-                    Outline::Capsule {
-                        placed,
-                        radius,
-                        half,
-                    },
-                    id,
-                );
-            }
-        }
-    }
-}
-
 /// `rotation` as rapier's, normalized so its shapes keep their sizes. No turn if it has no length.
 fn rotation(rotation: Quat) -> Rotation {
     let unit = Vec4::from(rotation).try_normalize();
@@ -1504,14 +1456,13 @@ pub(super) fn at(v: DVec3) -> Vector {
 
 #[cfg(test)]
 mod tests {
+    use gg_world::WorldInternal;
     use rapier3d::prelude::FixedJointBuilder;
 
     use super::super::tests::edited;
     use super::*;
     use crate::WorldPhysics;
     use crate::ecs::Budget;
-    use crate::interpolation::Past;
-    use crate::placed::Placements;
 
     /// A floor 10 units across and deep and a unit tall, its top at y 0.5, static.
     pub(super) fn floor(world: &mut World) -> Entity {
@@ -2496,95 +2447,6 @@ mod tests {
         assert_eq!(physics.links.linked.len(), 1);
         assert_eq!(physics.rapier.bodies.len(), 1);
         assert_eq!(physics.links.children, [child], "warned once");
-    }
-
-    /// Outlines go where their entity draws, with its ID.
-    ///
-    /// - A box is sized and offset by the scale.
-    /// - A sphere is around its scaled offset, with its radius times the largest scale.
-    /// - A capsule is around its scaled offset, turned with the entity. Its height scales along Y,
-    ///   and its radius by the larger of X and Z.
-    /// - An entity with all three gets all three, in that order.
-    #[test]
-    fn colliders_outline_where_their_entities_draw() {
-        let mut world = World::default();
-        let turned = Quat::from_rotation_x(0.4) * Quat::from_rotation_y(0.7);
-        let stretched = Transform {
-            translation: DVec3::new(1.0, 2.0, 0.5),
-            rotation: turned,
-            scale: Vec3::new(2.0, 0.5, 1.5),
-        };
-        let boxed = BoxCollider3D {
-            offset: Vec3::new(0.25, -0.5, 0.5),
-            size: Vec3::new(1.5, 2.0, 0.5),
-            ..BoxCollider3D::default()
-        };
-        let round = SphereCollider3D {
-            offset: Vec3::new(0.5, 1.0, -1.0),
-            radius: 0.75,
-            ..SphereCollider3D::default()
-        };
-        let capsuled = CapsuleCollider3D {
-            offset: Vec3::new(0.0, 1.0, 0.0),
-            height: 6.0,
-            radius: 0.5,
-            ..CapsuleCollider3D::default()
-        };
-        let all = world.spawn((stretched, boxed, round, capsuled));
-        world.spawn(boxed);
-        let past = Past::default();
-        let placed = Placements::of(&world, &past, 1.0);
-        let drawn_transforms =
-            DrawnTransforms::new(&world, &past, &placed, 1.0, DVec3::ZERO).expect("transforms");
-        let mut found = Vec::new();
-        outlines(&world, &drawn_transforms, &mut |outline, id| {
-            found.push((outline, id))
-        });
-        let id = world.id(all).expect("alive").get();
-        let [
-            (Outline::Cuboid(cube), first),
-            (Outline::Sphere(sphere), second),
-            (
-                Outline::Capsule {
-                    placed: capsule,
-                    radius,
-                    half,
-                },
-                third,
-            ),
-        ] = found[..]
-        else {
-            panic!("{found:?}");
-        };
-        assert_eq!([first, second, third], [id; 3]);
-        let near = |a: Vec3, b: Vec3| a.abs_diff_eq(b, 1e-5);
-        let entitys = stretched.matrix();
-        // The box's corner: offset plus half its size, in the entity's space.
-        let corner = cube.transform_point3(Vec3::splat(0.5));
-        let want = entitys.transform_point3(DVec3::new(1.0, 0.5, 0.75));
-        assert!(near(corner, want.as_vec3()), "{corner} {want}");
-        // The sphere's middle, and its surface 0.75 times 2 from it.
-        let middle = sphere.transform_point3(Vec3::ZERO);
-        assert!(near(
-            middle,
-            entitys.transform_point3(round.offset.as_dvec3()).as_vec3()
-        ));
-        for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
-            let reach = sphere.transform_point3(axis).distance(middle);
-            assert!((reach - 1.5).abs() < 1e-5, "{reach}");
-        }
-        // The capsule's middle, its radius 0.5 times 2, and its segment along its entity's Y, as
-        // far each way as half of 6 times 0.5, less its radius.
-        let middle = capsule.transform_point3(Vec3::ZERO);
-        assert!(near(
-            middle,
-            entitys
-                .transform_point3(capsuled.offset.as_dvec3())
-                .as_vec3()
-        ));
-        assert!((radius - 1.0).abs() < 1e-6 && (half - 0.5).abs() < 1e-6);
-        let along = capsule.transform_vector3(Vec3::Y);
-        assert!(near(along, turned * Vec3::Y), "{along}");
     }
 
     fn events(world: &mut World, ticks: u32) -> Vec<Vec<ContactEvent>> {

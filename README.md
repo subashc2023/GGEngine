@@ -47,13 +47,12 @@ which sets the variables the build and runs find them by.
   [CI's action](.github/actions/slangc/action.yml) pins, whose SPIR-V the reference images expect.
   The build uses `SLANGC`, then the Vulkan SDK's, then the first on the `PATH`.
 - A C and C++ compiler, for VMA, Luau, zstd and meshoptimizer.
-- On macOS, for dx: [Homebrew](https://brew.sh).
 - On Linux: `pkgconf`, `libudev-dev`, `libasound2-dev` and, for dx's build, `libssl-dev` (Debian
   names).
-- † For edits that patch into a running game: `dx`, dioxus-cli at the release of the workspace's
-  `subsecond`. Without it, `cargo gg run` rebuilds and restarts the game for every edit. On macOS
-  its build needs Homebrew's `openssl@3`, which setup installs. Setup goes on without dx where its
-  build can't run, and says why.
+- † On Linux and Windows, for edits that patch into a running game: `dx`, dioxus-cli at the
+  release of the workspace's `subsecond` (on macOS, `gg` builds patchable executables and patches
+  itself). Without it there, `cargo gg run` rebuilds and restarts the game for every edit. Setup
+  goes on without dx where its build can't run, and says why.
 - On macOS, for quick restarts: your terminal, or the app running your agent, under System
   Settings › Privacy & Security › Developer Tools. Otherwise macOS scans each new build as it
   first launches: about 3 s a restart for a game's 200 MB debug executable, and 2.4 s more for a

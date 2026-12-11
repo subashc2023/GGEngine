@@ -227,16 +227,16 @@ const RUNTIME_ARCH: &str = if cfg!(target_arch = "aarch64") {
 /// - Before building: `gg.ship` if the manifest names no license ([`licensed`]); `gg.notices` if
 ///   cargo-about can't run; on Windows, see [`redist`] and [`runtime`]; on macOS, see [`sdk`];
 ///   `gg.ship` if the icon can't be read.
-/// - `gg.build`: the package is missing, has no binary or doesn't build, as with a `Cargo.lock`
-///   that needs updating.
+/// - `gg.build`: the package is missing, has no binary or doesn't build.
 /// - `gg.cook`: its project doesn't cook.
-/// - `gg.cargo`: cargo can't say what the workspace holds.
+/// - `gg.cargo`: cargo can't say what the workspace holds, as with a `Cargo.lock` that needs
+///   updating.
 /// - See [`licenses`]; `gg.symbols` ([`pdb`], [`strip`], [`dsym`]); `gg.ship`: a folder can't be
 ///   laid out; see `sign`.
 pub(crate) fn ship(ship: &Ship) -> Result<(), Failure> {
     let dir = ship.project.as_ref().map(Scope::dir);
     run::check_game(&ship.package, ship.project.as_ref())?;
-    let package = build::package(&ship.package, dir)?;
+    let package = build::package_locked(&ship.package, dir)?;
     let project_dir = package.manifest.parent().unwrap_or(Path::new("."));
     let project = Project::read(project_dir)?;
     if project.game != ship.package {

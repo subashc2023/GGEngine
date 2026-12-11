@@ -12,6 +12,7 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
 use gg_core::Result;
+use gg_world::WorldInternal;
 
 use crate::ecs::{ComponentId, Deferred, marked_since};
 use crate::sealed::Sealed;

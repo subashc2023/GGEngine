@@ -221,6 +221,7 @@ mod tests {
     use std::fs;
     use std::time::{Duration, Instant};
 
+    use gg_world::WorldInternal;
     use mlua::Value as Lua_;
 
     use super::super::fields::handle;

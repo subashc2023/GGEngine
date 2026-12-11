@@ -418,6 +418,7 @@ fn draw_images(
 mod tests {
     use gg_core::math::{DVec3, Quat, Vec2, Vec3, Vec4};
     use gg_renderer::{Draws, Shaders, Sprite, Textures};
+    use gg_world::WorldInternal;
 
     use super::super::{Scratch, draw_world};
     use super::{BYTES, SIDE, texels};

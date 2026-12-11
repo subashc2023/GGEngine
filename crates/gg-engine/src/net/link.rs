@@ -193,7 +193,7 @@ pub(super) struct Link {
     /// Which way packets go, and the probes that prove where ([`Path`]).
     ///
     /// `undrawn` is whether a probe's challenge couldn't be drawn, warned once a link.
-    path: Path,
+    pub(super) path: Path,
     undrawn: bool,
     pub(super) traffic: Traffic,
     /// The handshake's keys, for the threads' stream frames and the main thread's packets.

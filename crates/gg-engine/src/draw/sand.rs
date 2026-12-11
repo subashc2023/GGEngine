@@ -1,4 +1,4 @@
-//! Grids' textures: a pixel a cell, written where cells changed since the last frame.
+//! Sand grids' textures: a pixel a cell, written where cells changed since the last frame.
 //!
 //! It's drawing's alone, outside the world: a texture follows whatever world a frame draws,
 //! rewound, restored or another, by comparing its cells with those it last wrote.
@@ -6,9 +6,10 @@
 use gg_core::math::libm::powf;
 use gg_renderer::{Texture, Textures};
 
-use super::{CHUNK, Sand, SandMaterial};
 use crate::codes;
-use crate::{Entity, EntityId, World};
+use crate::sand::{CHUNK, raw_cells};
+use crate::tile_gen::mix;
+use crate::{Entity, EntityId, Sand, SandMaterial, World};
 
 /// The textures the frames draw grids with, kept from frame to frame.
 ///
@@ -17,7 +18,7 @@ use crate::{Entity, EntityId, World};
 /// grid gone leaves its texture for the next grid of its size, because a renderer never reuses a
 /// texture's slot.
 #[derive(Default)]
-pub struct SandTextures {
+pub(crate) struct SandTextures {
     shown: Vec<Shown>,
     /// Textures no grid shows, with their sizes.
     spare: Vec<(Texture, [u32; 2])>,
@@ -48,7 +49,7 @@ const SHADES: usize = 8;
 impl SandTextures {
     /// Writes into `textures` what changed of each of `world`'s grids since the last frame, making
     /// a texture for a grid that has none.
-    pub fn prepare(&mut self, world: &World, textures: &mut Textures) {
+    pub(crate) fn prepare(&mut self, world: &World, textures: &mut Textures) {
         if world.component::<Sand>().is_none() && self.shown.is_empty() {
             return;
         }
@@ -58,7 +59,7 @@ impl SandTextures {
             let Some(id) = world.id(entity) else {
                 continue;
             };
-            let size = [sand.cells.width, sand.cells.height];
+            let size = [sand.cells.width(), sand.cells.height()];
             if size.contains(&0) {
                 continue;
             }
@@ -93,7 +94,7 @@ impl SandTextures {
     }
 
     /// The texture grid `id` draws with, and its size in cells.
-    pub fn texture(&self, id: EntityId) -> Option<(Texture, [u32; 2])> {
+    pub(super) fn texture(&self, id: EntityId) -> Option<(Texture, [u32; 2])> {
         let shown = self.shown.iter().find(|shown| shown.id == id)?;
         Some((shown.texture, shown.size))
     }
@@ -101,12 +102,12 @@ impl SandTextures {
     /// Shows grid `id` of `sand`, in a spare texture of its size or a new one, and returns where
     /// it is among those shown. `None` if the renderer has no room.
     fn show(&mut self, id: EntityId, sand: &Sand, textures: &mut Textures) -> Option<usize> {
-        let size = [sand.cells.width, sand.cells.height];
+        let size = [sand.cells.width(), sand.cells.height()];
         let mut shown = Shown {
             id,
             texture: Texture::WHITE,
             size,
-            cells: sand.cells.cells.clone(),
+            cells: raw_cells(&sand.cells).to_vec(),
             palette: Vec::new(),
             colors: 0,
             seen: self.frame,
@@ -147,7 +148,7 @@ impl Shown {
     fn write(&mut self, sand: &Sand, textures: &mut Textures, pixels: &mut Vec<u8>) {
         let repainted = self.paint(&sand.materials);
         let [width, height] = self.size;
-        let cells = &sand.cells.cells;
+        let cells = raw_cells(&sand.cells);
         let (across, down) = (width.div_ceil(CHUNK), height.div_ceil(CHUNK));
         for cy in 0..down {
             for cx in 0..across {
@@ -179,9 +180,9 @@ impl Shown {
         let mut digest = 0x6a09_e667_f3bc_c909u64;
         for material in materials.iter().take(256) {
             for word in material.color.to_array().map(f32::to_bits) {
-                digest = super::mix(digest ^ u64::from(word));
+                digest = mix(digest ^ u64::from(word));
             }
-            digest = super::mix(digest ^ u64::from(material.shade.to_bits()));
+            digest = mix(digest ^ u64::from(material.shade.to_bits()));
         }
         if digest == self.colors && !self.palette.is_empty() {
             return false;

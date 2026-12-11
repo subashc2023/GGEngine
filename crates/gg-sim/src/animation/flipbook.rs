@@ -104,11 +104,7 @@ impl Flipbook {
 
     /// The shown cell's part of the sheet as a sprite whose `rect` is `was` shows it: flipped
     /// where `was` is flipped.
-    ///
-    /// Drawing uses it too, so a sprite shows its cell before any tick has set its `rect`, as in a
-    /// stopped game.
-    #[doc(hidden)]
-    pub fn shown(&self, was: [Vec2; 2]) -> [Vec2; 2] {
+    pub(super) fn shown(&self, was: [Vec2; 2]) -> [Vec2; 2] {
         let [mut min, mut max] = self.rect();
         let [was_min, was_max] = was;
         if was_min.x > was_max.x {

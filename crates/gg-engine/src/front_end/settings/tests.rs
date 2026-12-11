@@ -319,7 +319,7 @@ fn acted_on(bench: &mut Bench, setting: Setting) -> String {
             let camera = world.id(camera).expect("its ID");
             let moved = |strength: f32| {
                 let still = Viewpoint::default();
-                let seen = crate::camera_rig::shaken(&world, camera, still, 0.31, strength);
+                let seen = crate::camera::shaken(&world, camera, still, 0.31, strength);
                 (seen.position - still.position).length()
             };
             let share = moved(cx.player_settings().camera_shake) / moved(1.0);

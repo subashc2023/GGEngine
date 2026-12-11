@@ -10,7 +10,8 @@ use std::any::Any;
 use gg_core::math::{DVec3, Quat, Vec2, Vec3, Vec4};
 
 use super::{
-    Angle, Color, Digest, Error, Ranged, Reflect, Result, Type, Types, Value, within, wrong_kind,
+    Angle, Color, Digest, Error, ListTarget, Ranged, Reflect, ReflectList, Result, Type, Types,
+    Value, downcast_ref, within, wrong_kind,
 };
 use crate::codes;
 use crate::{Entity, Font, Model, Prefab};
@@ -74,6 +75,19 @@ macro_rules! integers {
 
             fn entities_mut(&mut self, _: &mut dyn FnMut(&mut Entity)) {}
 
+            fn placeholder() -> Result<Self> {
+                Ok(0)
+            }
+
+            fn clone_reflected(&self) -> Result<Self> {
+                Ok(*self)
+            }
+
+            fn copy_from_reflected(&mut self, source: &dyn Reflect) -> Result<()> {
+                *self = *downcast_ref::<Self>(source)?;
+                Ok(())
+            }
+
             whole!();
         }
 
@@ -88,7 +102,7 @@ integers! {
 
 /// Types that each map directly to one [`Value`] variant: `bool` is `Value::Bool`, `Type::Bool`.
 macro_rules! plain {
-    ($($T:ty => $Variant:ident $digest:ident,)*) => {$(
+    ($($T:ty => $Variant:ident $digest:ident $placeholder:expr,)*) => {$(
         impl Reflect for $T {
             fn describe(_: &mut Types) -> Result<Type> {
                 Ok(Type::$Variant)
@@ -121,20 +135,33 @@ macro_rules! plain {
                 }
             }
 
+            fn placeholder() -> Result<Self> {
+                Ok($placeholder)
+            }
+
+            fn clone_reflected(&self) -> Result<Self> {
+                Ok(*self)
+            }
+
+            fn copy_from_reflected(&mut self, source: &dyn Reflect) -> Result<()> {
+                *self = *downcast_ref::<Self>(source)?;
+                Ok(())
+            }
+
             whole!();
         }
     )*};
 }
 
 plain! {
-    bool => Bool bool,
-    f32 => F32 f32,
-    f64 => F64 f64,
-    Entity => Entity entity,
-    Texture => Texture texture,
-    Model => Model model,
-    Font => Font font,
-    Prefab => Prefab prefab,
+    bool => Bool bool false,
+    f32 => F32 f32 0.0,
+    f64 => F64 f64 0.0,
+    Entity => Entity entity Entity::DEAD,
+    Texture => Texture texture Texture::WHITE,
+    Model => Model model Model::new(0),
+    Font => Font font Font::new(0),
+    Prefab => Prefab prefab Prefab::new(0),
 }
 
 impl Reflect for String {
@@ -162,6 +189,28 @@ impl Reflect for String {
     }
 
     fn entities_mut(&mut self, _: &mut dyn FnMut(&mut Entity)) {}
+
+    fn placeholder() -> Result<Self> {
+        Ok(Self::new())
+    }
+
+    fn clone_reflected(&self) -> Result<Self> {
+        Ok(self.clone())
+    }
+
+    fn copy_from_reflected(&mut self, source: &dyn Reflect) -> Result<()> {
+        self.clone_from(downcast_ref::<Self>(source)?);
+        Ok(())
+    }
+
+    fn set_str(&mut self, text: &str) -> Result<usize> {
+        self.clear();
+        self.push_str(text);
+        if self.capacity() > self.len() {
+            self.shrink_to_fit();
+        }
+        Ok(self.capacity())
+    }
 
     whole!();
 }
@@ -216,6 +265,19 @@ macro_rules! vectors {
             }
 
             fn entities_mut(&mut self, _: &mut dyn FnMut(&mut Entity)) {}
+
+            fn placeholder() -> Result<Self> {
+                Ok(Self::ZERO)
+            }
+
+            fn clone_reflected(&self) -> Result<Self> {
+                Ok(*self)
+            }
+
+            fn copy_from_reflected(&mut self, source: &dyn Reflect) -> Result<()> {
+                *self = *downcast_ref::<Self>(source)?;
+                Ok(())
+            }
         }
 
         impl Ranged for $T {}
@@ -269,6 +331,33 @@ impl Reflect for Quat {
 
     fn entities_mut(&mut self, _: &mut dyn FnMut(&mut Entity)) {}
 
+    fn placeholder() -> Result<Self> {
+        Ok(Self::IDENTITY)
+    }
+
+    fn clone_reflected(&self) -> Result<Self> {
+        Ok(*self)
+    }
+
+    fn copy_from_reflected(&mut self, source: &dyn Reflect) -> Result<()> {
+        *self = *downcast_ref::<Self>(source)?;
+        Ok(())
+    }
+
+    fn validate(&self) -> Result<()> {
+        if self.is_normalized() {
+            Ok(())
+        } else {
+            Err(Error::new(
+                codes::REFLECT_NOT_NORMALIZED,
+                format!(
+                    "a rotation is a unit quaternion, but {self} is {} long",
+                    self.length()
+                ),
+            ))
+        }
+    }
+
     whole!();
 }
 
@@ -315,6 +404,44 @@ impl<T: Reflect> Reflect for Option<T> {
         if let Some(value) = self {
             value.entities_mut(each);
         }
+    }
+
+    fn placeholder() -> Result<Self> {
+        Ok(None)
+    }
+
+    fn clone_reflected(&self) -> Result<Self> {
+        match self {
+            Some(value) => value.clone_reflected().map(Some),
+            None => Ok(None),
+        }
+    }
+
+    fn copy_from_reflected(&mut self, source: &dyn Reflect) -> Result<()> {
+        let other = downcast_ref::<Self>(source)?;
+        match (&mut *self, other) {
+            (Some(ours), Some(theirs)) => ours.copy_from_reflected(theirs),
+            (ours, Some(theirs)) => {
+                *ours = Some(theirs.clone_reflected()?);
+                Ok(())
+            }
+            (ours, None) => {
+                *ours = None;
+                Ok(())
+            }
+        }
+    }
+
+    fn set_none(&mut self) -> Result<()> {
+        *self = None;
+        Ok(())
+    }
+
+    fn set_some(&mut self) -> Result<&mut dyn Reflect> {
+        if self.is_none() {
+            *self = Some(T::placeholder()?);
+        }
+        Ok(self.as_mut().expect("just set to Some"))
     }
 
     whole!();
@@ -429,6 +556,96 @@ impl<T: Reflect> Reflect for Vec<T> {
             item.entities_mut(each);
         }
     }
+
+    fn placeholder() -> Result<Self> {
+        Ok(Self::new())
+    }
+
+    fn clone_reflected(&self) -> Result<Self> {
+        self.iter().map(Reflect::clone_reflected).collect()
+    }
+
+    fn copy_from_reflected(&mut self, source: &dyn Reflect) -> Result<()> {
+        let other = downcast_ref::<Self>(source)?;
+        let shared = self.len().min(other.len());
+        for (ours, theirs) in self[..shared].iter_mut().zip(&other[..shared]) {
+            ours.copy_from_reflected(theirs)?;
+        }
+        if self.len() > other.len() {
+            self.truncate(other.len());
+        } else if other.len() > shared {
+            self.reserve(other.len() - shared);
+            for item in &other[shared..] {
+                self.push(item.clone_reflected()?);
+            }
+        }
+        Ok(())
+    }
+
+    fn as_list_mut(&mut self) -> Option<ListTarget<'_>> {
+        if self.is_empty() {
+            Some(ListTarget::Direct(self))
+        } else {
+            let base = std::mem::take(self).into_iter();
+            Some(ListTarget::Boxed(Box::new(VecWithBase {
+                target: self,
+                base,
+            })))
+        }
+    }
+}
+
+impl<T: Reflect> ReflectList for Vec<T> {
+    fn begin(&mut self, hint: usize) {
+        self.clear();
+        if hint > 0 {
+            self.reserve_exact(hint);
+        }
+    }
+
+    fn element_bytes(&self) -> usize {
+        size_of::<T>()
+    }
+
+    fn push(&mut self) -> Result<&mut dyn Reflect> {
+        self.push(T::placeholder()?);
+        Ok(self.last_mut().expect("just pushed"))
+    }
+
+    fn pop(&mut self) {
+        Self::pop(self);
+    }
+}
+
+struct VecWithBase<'a, T> {
+    target: &'a mut Vec<T>,
+    base: std::vec::IntoIter<T>,
+}
+
+impl<T: Reflect> ReflectList for VecWithBase<'_, T> {
+    fn begin(&mut self, hint: usize) {
+        self.target.clear();
+        if hint > 0 {
+            self.target.reserve_exact(hint);
+        }
+    }
+
+    fn element_bytes(&self) -> usize {
+        size_of::<T>()
+    }
+
+    fn push(&mut self) -> Result<&mut dyn Reflect> {
+        let next = match self.base.next() {
+            Some(existing) => existing,
+            None => T::placeholder()?,
+        };
+        self.target.push(next);
+        Ok(self.target.last_mut().expect("just pushed"))
+    }
+
+    fn pop(&mut self) {
+        self.target.pop();
+    }
 }
 
 impl<T: Ranged> Ranged for Vec<T> {}
@@ -489,6 +706,29 @@ impl<T: Reflect, const N: usize> Reflect for [T; N] {
         for item in self {
             item.entities_mut(each);
         }
+    }
+
+    fn placeholder() -> Result<Self> {
+        let items = (0..N)
+            .map(|i| T::placeholder().map_err(|e| within(e, &index(i))))
+            .collect::<Result<Vec<_>>>()?;
+        array(items)
+    }
+
+    fn clone_reflected(&self) -> Result<Self> {
+        let items = self
+            .iter()
+            .map(Reflect::clone_reflected)
+            .collect::<Result<Vec<_>>>()?;
+        array(items)
+    }
+
+    fn copy_from_reflected(&mut self, source: &dyn Reflect) -> Result<()> {
+        let other = downcast_ref::<Self>(source)?;
+        for (ours, theirs) in self.iter_mut().zip(other) {
+            ours.copy_from_reflected(theirs)?;
+        }
+        Ok(())
     }
 }
 

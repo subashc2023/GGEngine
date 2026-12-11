@@ -777,6 +777,7 @@ mod tests {
 
     use gg_core::math::DVec3;
     use gg_renderer::Sprite;
+    use gg_world::WorldInternal;
 
     use super::*;
     use crate::gltf::Part;

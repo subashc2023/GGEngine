@@ -285,3 +285,163 @@ fn skip_long(bytes: &[u8], at: usize, level: usize, line: &mut usize) -> usize {
     }
     bytes.len()
 }
+
+/// Scans `text` for a literal `gg.declare("<Name>"` and literal `gg.component("<Other>"` /
+/// `on = "<Other>"` references, skipping comments and strings, so a folder's scripts can run in
+/// dependency order.
+pub(super) fn scan_components(text: &str) -> (Option<String>, Vec<String>) {
+    let bytes = text.as_bytes();
+    let mut declares = None;
+    let mut uses = Vec::new();
+    let mut line = 1usize;
+    let mut i = 0usize;
+    let mut nested: Vec<u32> = Vec::new();
+    let mut quoted = false;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if c == b'\n' {
+            line += 1;
+        }
+        if quoted {
+            match c {
+                b'\\' => i += 1,
+                b'`' => quoted = false,
+                b'{' => {
+                    nested.push(0);
+                    quoted = false;
+                }
+                _ => {}
+            }
+            i += 1;
+            continue;
+        }
+        if c == b'g' {
+            if declares.is_none()
+                && let Some(name) = gg_call_at(bytes, i, b"declare")
+            {
+                declares = Some(name);
+            } else if let Some(other) = gg_call_at(bytes, i, b"component") {
+                uses.push(other);
+            }
+        } else if c == b'o'
+            && let Some(ridden) = on_option_at(bytes, i)
+        {
+            uses.push(ridden);
+        }
+        match c {
+            b'-' if bytes.get(i + 1) == Some(&b'-') => {
+                i += 2;
+                if let Some(level) = long_bracket(bytes, i) {
+                    i = skip_long(bytes, i, level, &mut line);
+                    continue;
+                }
+                let end = bytes[i..].iter().position(|&b| b == b'\n');
+                i += end.unwrap_or(bytes.len() - i);
+                continue;
+            }
+            b'[' => {
+                if let Some(level) = long_bracket(bytes, i) {
+                    i = skip_long(bytes, i, level, &mut line);
+                    continue;
+                }
+            }
+            b'"' | b'\'' => {
+                i += 1;
+                while i < bytes.len() && bytes[i] != c && bytes[i] != b'\n' {
+                    if bytes[i] == b'\\' {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+            }
+            b'`' => quoted = true,
+            b'{' => {
+                if let Some(open) = nested.last_mut() {
+                    *open += 1;
+                }
+            }
+            b'}' => match nested.last_mut() {
+                Some(0) => {
+                    nested.pop();
+                    quoted = true;
+                }
+                Some(open) => *open -= 1,
+                None => {}
+            },
+            _ => {}
+        }
+        i += 1;
+    }
+    (declares, uses)
+}
+
+fn gg_call_at(bytes: &[u8], at: usize, method: &[u8]) -> Option<String> {
+    let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let before = at.checked_sub(1).map(|i| bytes[i]);
+    if !bytes[at..].starts_with(b"gg")
+        || before.is_some_and(|c| word(c) || c == b'.' || c == b':')
+        || bytes.get(at + 2).copied().is_some_and(word)
+    {
+        return None;
+    }
+    let mut i = at + 2;
+    let skip = |i: &mut usize| {
+        while bytes.get(*i).is_some_and(u8::is_ascii_whitespace) {
+            *i += 1;
+        }
+    };
+    skip(&mut i);
+    if bytes.get(i) != Some(&b'.') {
+        return None;
+    }
+    i += 1;
+    skip(&mut i);
+    if !bytes[i..].starts_with(method) || bytes.get(i + method.len()).copied().is_some_and(word) {
+        return None;
+    }
+    i += method.len();
+    skip(&mut i);
+    if bytes.get(i) == Some(&b'(') {
+        i += 1;
+        skip(&mut i);
+    }
+    string_literal_at(bytes, i)
+}
+
+fn on_option_at(bytes: &[u8], at: usize) -> Option<String> {
+    let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let before = at.checked_sub(1).map(|i| bytes[i]);
+    if !bytes[at..].starts_with(b"on")
+        || before.is_some_and(|c| word(c) || c == b'.' || c == b':')
+        || bytes.get(at + 2).copied().is_some_and(word)
+    {
+        return None;
+    }
+    let mut i = at + 2;
+    let skip = |i: &mut usize| {
+        while bytes.get(*i).is_some_and(u8::is_ascii_whitespace) {
+            *i += 1;
+        }
+    };
+    skip(&mut i);
+    if bytes.get(i) != Some(&b'=') || bytes.get(i + 1) == Some(&b'=') {
+        return None;
+    }
+    i += 1;
+    skip(&mut i);
+    string_literal_at(bytes, i)
+}
+
+fn string_literal_at(bytes: &[u8], at: usize) -> Option<String> {
+    let quote = *bytes
+        .get(at)
+        .filter(|&&c| matches!(c, b'"' | b'\'' | b'`'))?;
+    let rest = &bytes[at + 1..];
+    let end = rest
+        .iter()
+        .position(|&c| c == quote || c == b'\\' || c == b'\n' || c == b'{')?;
+    if rest[end] != quote {
+        return None;
+    }
+    String::from_utf8(rest[..end].to_vec()).ok()
+}

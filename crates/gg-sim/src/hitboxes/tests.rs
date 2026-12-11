@@ -2,10 +2,11 @@
 //! per swing, hit-stop, and runs that go alike.
 
 use gg_core::math::{DVec3, Quat, Vec3};
+use gg_world::WorldInternal;
 
 use super::*;
 use crate::reflect::Value;
-use crate::{Playback, step_animation, step_physics};
+use crate::{Playback, Transform, step_animation, step_physics};
 
 /// A tick of what hits read: animation, then physics, which resolves hits last.
 fn tick(world: &mut World) {

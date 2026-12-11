@@ -469,6 +469,7 @@ fn unknown(component: &str, error: &Error) -> mlua::Error {
 #[cfg(test)]
 mod tests {
     use gg_core::math::DVec3;
+    use gg_world::WorldInternal;
     use mlua::LightUserData;
 
     use super::super::tests::{called, code_of};

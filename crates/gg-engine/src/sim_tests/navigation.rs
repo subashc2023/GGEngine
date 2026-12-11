@@ -3,6 +3,7 @@
 use gg_core::math::{Quat, Vec3};
 use gg_renderer::Viewport;
 
+use crate::draw::navigation::outlines_of;
 use crate::navigation::*;
 use crate::render_thread::Extracted;
 use crate::{BodyType, BoxCollider3D, Context, Entity, RigidBody3D, Transform, World};

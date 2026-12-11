@@ -70,12 +70,82 @@ pub use time_scale::{MAX_TIME_SCALE, MIN_TIME_SCALE};
 pub use tint::{Emissive, Tint};
 pub use transform::Transform;
 
-/// Keeps the world's extension traits of `World` (`WorldCells`) to `World` alone.
+/// Keeps the world's extension traits of `World` (`WorldCells`, `WorldInternal`) to `World` alone.
 mod sealed {
     pub trait Sealed {}
 
     impl Sealed for crate::World {}
 }
+
+/// Methods on [`World`] that only `gg-sim` and `gg-engine` call.
+#[doc(hidden)]
+pub trait WorldInternal: sealed::Sealed {
+    /// Moves the change tick on.
+    fn advance(&mut self);
+    /// Counts a tick begun, as each tick takes its input.
+    fn begin_tick(&mut self);
+    /// Turns the events sent since the last tick began into the ones scripts receive.
+    fn turn_events(&mut self);
+    /// Drops the edits queued, and returns how many there were.
+    fn drop_deferred(&mut self) -> usize;
+    /// Like [`clear`](World::clear), but keeps the entities.
+    fn renew(&mut self);
+    /// Applies `operation` and returns its inverse.
+    fn apply(&mut self, operation: &mut ecs::Operation) -> gg_core::Result<ecs::Inverse>;
+    /// Undoes or redoes `inverse`.
+    fn undo(&mut self, inverse: &mut ecs::Inverse) -> gg_core::Result<()>;
+    /// Restores `inverse`'s kept component whole and unchecked.
+    fn roll_back(&mut self, inverse: &mut ecs::Inverse) -> gg_core::Result<()>;
+    /// Drops `inverse`, never to be applied.
+    fn release(&mut self, inverse: ecs::Inverse);
+    /// Shares the context's `assets` unless it does already.
+    fn share_assets(&mut self, assets: &std::sync::Arc<registry::Assets>);
+    /// Mutable access to the world's assets, for tests.
+    #[cfg(any(test, feature = "testing"))]
+    fn assets_mut(&mut self) -> &mut registry::Assets;
+    /// From now on, refuses a Rust type that hasn't registered, because mods load in the world.
+    fn mods_loaded(&mut self);
+    /// Forgets the types scripts declared since the world had `len` component types.
+    fn forget_types(&mut self, len: usize);
+    /// Takes what the ticks asked since the last time.
+    fn take_asks(&mut self) -> asks::Asks;
+    /// Takes the scene a tick asked for, by path from the asset root.
+    fn take_asked_scene(&mut self) -> Option<String>;
+    /// The revision of the world's registered and declared component types.
+    fn types_revision(&self) -> u64;
+    /// Moves the change tick on through shared access and returns the tick before.
+    fn take_change_tick(&self) -> u64;
+    /// Whether any table has a row that joined or changed after `tick`.
+    fn any_changed_since(&self, tick: u64) -> bool;
+    /// Whether any table holding `T` has a row that joined or changed after `tick`.
+    fn component_tables_changed<T: Component>(&self, tick: u64) -> bool;
+    /// Whether living `entity` joined its table or changed any component after `tick`.
+    fn entity_changed_since(&self, entity: Entity, tick: u64) -> bool;
+    /// Fills `out` with every living entity that joined a table or changed a component after `tick`.
+    fn entities_changed_since(&self, tick: u64, out: &mut Vec<Entity>);
+    /// Whether any entity spawned, came back or left the world after `tick`.
+    fn lived_since(&self, tick: u64) -> bool;
+    /// Whether any 64-slot block marked in `slot_mask` saw an entity spawn, come back or leave
+    /// after `tick`.
+    fn any_slot_lived_since(&self, slot_mask: &[u64], tick: u64) -> bool;
+    /// Builds `set` for `owned` as [`World::save_entities`] collects and claims saved entities.
+    #[cfg(feature = "dev")]
+    fn prepare_saved_set(&self, owned: &[Entity], set: &mut SavedSet) -> gg_core::Result<()>;
+    /// Whether `entity` (with `id` in `set`) serializes to `expected` under `set`'s claims.
+    #[cfg(feature = "dev")]
+    fn entity_matches_baseline(
+        &self,
+        set: &mut SavedSet,
+        id: EntityId,
+        entity: Entity,
+        expected: &str,
+        scratch_out: &mut String,
+    ) -> bool;
+}
+
+#[cfg(feature = "dev")]
+#[doc(hidden)]
+pub use ecs::scene::{SavedSet, SceneBaseline};
 
 /// `text`, cut to its first `most` bytes where it's longer, at a character's start, with how many
 /// bytes it had: `[cut at 64 bytes of 1048576]`.

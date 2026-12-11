@@ -19,7 +19,6 @@ local Sprite = gg.component("Sprite")
 local Text = gg.component("Text")
 local Name = gg.component("Name")
 local Stock = gg.component("Stock")
--- `blueprint.luau` declares it: scripts load in their paths' order, so it loads before this one.
 local Blueprint = gg.component("Blueprint")
 
 -- What a drag does, in `dragging`: 0 is none.
@@ -374,7 +373,7 @@ function Builder.tick(entity)
     if point == nil then
         return
     end
-    local column, row = gg.tile_at(point)
+    local column, row = gg.tile_seen(point)
     local here = vector.create(column, row, 0)
     local standing, planned = footprints(), plans()
     local dug, placed = gg.action.pressed("Dig") ~= nil, gg.action.pressed("Place") ~= nil

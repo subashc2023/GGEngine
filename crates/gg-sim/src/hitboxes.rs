@@ -3,21 +3,12 @@
 
 use std::mem;
 
-use gg_core::math::{DAffine3, DVec2, Mat4, Vec2, Vec4};
-use gg_renderer::{Draws, Shaders};
+use gg_core::math::{DAffine3, DVec2, Vec2};
 
-use crate::interpolation::DrawnTransforms;
-use crate::{Component, Entity, EntityId, Flipbook, Reflect, Sprite, Tick, Transform, World};
+use crate::{Component, Entity, EntityId, Flipbook, Reflect, Sprite, Tick, World};
 
 #[cfg(test)]
 mod tests;
-
-/// Hurt boxes' outlines, linear: blue.
-const HURT: Vec4 = Vec4::new(0.2, 0.55, 1.0, 1.0);
-/// Attack boxes' outlines, linear: red.
-const ATTACK: Vec4 = Vec4::new(1.0, 0.12, 0.12, 1.0);
-/// How wide outlines draw, in points, like colliders' outlines.
-const WIDTH: f32 = 2.0;
 
 /// The most hits a tick resolves, so fighters a mod piles on one spot send a tick's events and a
 /// swing's `struck` within a most.
@@ -333,50 +324,5 @@ fn resolve(world: &mut World, resolving: &mut Resolving) {
         // Both are alive: nothing despawns during the step.
         world.send(hit.defender, "Hit", hit).expect("alive");
         world.send(hit.attacker, "HitLanded", hit).expect("alive");
-    }
-}
-
-/// Draws the boxes out of each [`Hitboxes`] whose entity has a [`Transform`], where it draws:
-/// hurt boxes in blue and attack boxes in red, 2 points wide like colliders' outlines.
-///
-/// `scale` is the window's points to pixels. A pick of an outline finds its entity.
-pub fn draw(
-    world: &World,
-    drawn_transforms: &DrawnTransforms<'_>,
-    scale: f32,
-    draws: &mut Draws,
-    shaders: &mut Shaders,
-) {
-    let (Some(transform), Some(component)) = (
-        world.component::<Transform>(),
-        world.component::<Hitboxes>(),
-    ) else {
-        return;
-    };
-    let _zone = gg_core::zone!();
-    for (table, rows) in world.tables().iter().enumerate() {
-        let Some(column) = rows.column::<Hitboxes>(component) else {
-            continue;
-        };
-        if !rows.has(transform) {
-            continue;
-        }
-        for (row, (&entity, hitboxes)) in rows.entities().iter().zip(column).enumerate() {
-            let matrix = drawn_transforms.matrix(table, row);
-            let placed = DAffine3::from_mat4(matrix.as_dmat4());
-            let (cell, flipped) = shown(world, entity);
-            let id = world.id(entity).expect("a table's rows are alive").get();
-            for hitbox in hitboxes.out_on(cell) {
-                let [min, max] = hitbox.bounds(&placed, flipped);
-                let middle = ((min + max) * 0.5).as_vec2().extend(matrix.w_axis.z);
-                let size = (max - min).as_vec2().extend(1.0);
-                let rect = Mat4::from_translation(middle) * Mat4::from_scale(size);
-                let color = match hitbox.kind {
-                    HitboxKind::Hurt => HURT,
-                    HitboxKind::Attack => ATTACK,
-                };
-                draws.push_rect(shaders, rect, color, WIDTH * scale, id);
-            }
-        }
     }
 }

@@ -239,6 +239,7 @@ pub(crate) fn lights(
 
 #[cfg(test)]
 mod tests {
+    use crate::WorldInternal;
     use gg_core::math::Quat;
 
     use super::*;

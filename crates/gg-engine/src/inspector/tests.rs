@@ -7,6 +7,7 @@ use std::rc::Rc;
 use egui::PointerButton::{Primary, Secondary};
 use egui::ecolor::Hsva;
 use gg_core::math::{self, DVec3, EulerRot, Quat, Vec2, Vec3, Vec4};
+use gg_world::WorldInternal;
 
 use super::entities::{Tree, row_label};
 use super::*;

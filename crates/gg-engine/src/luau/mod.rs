@@ -499,6 +499,8 @@ struct Shared {
     /// a pass.
     navigated: Cell<bool>,
     loading: RefCell<Option<Loading>>,
+    /// Deferred `gg.component` tables and `{ on = ... }` checks while [`Scripts::load_files`] runs.
+    batch: RefCell<Option<Batch>>,
     /// What `budget` starts with: [`GAME_BUDGET`] for a game's call, or [`BUDGET`] for a mod's
     /// calls in a tick.
     whole: u32,
@@ -524,7 +526,8 @@ struct Shared {
     index: RefCell<finding::Index>,
     /// The serial of the world a field's write last looked `Name`'s type up in, and that type, once
     /// registered ([`Shared::name_type`]). A world's Rust types keep their ids while its serial
-    /// stays. Those scripts declare may not ([`World::forget_types`]).
+    /// stays. Those scripts declare may not
+    /// ([`World::forget_types`](gg_world::WorldInternal::forget_types)).
     name_id: Cell<Option<(u64, ComponentId)>>,
     /// The UIs' nodes and the actions the scripts read, each queued once for the run to check.
     read: RefCell<ui::Read>,
@@ -1063,6 +1066,7 @@ impl Heard {
     }
 }
 
+#[derive(Clone)]
 struct Loaded {
     /// Its path from the project's root. A reload names it by this path.
     path: String,
@@ -1126,6 +1130,12 @@ impl Loading {
     fn shown(&self) -> &str {
         crate::reflect::shown(&self.path)
     }
+}
+
+struct Batch {
+    will_declare: HashSet<String>,
+    components: Vec<(String, String, Table)>,
+    riders: Vec<(String, String, String)>,
 }
 
 /// The component type a loading script declared.
@@ -1320,17 +1330,101 @@ impl Scripts {
         cx: &mut Context,
         paths: impl IntoIterator<Item = impl AsRef<Path>>,
     ) -> Result<Vec<String>> {
-        let mut components = Vec::new();
+        struct PendingFile {
+            path: std::path::PathBuf,
+            name: String,
+            declares: Option<String>,
+            uses: Vec<String>,
+        }
+        struct ClearBatch(Rc<RefCell<Host>>);
+        impl Drop for ClearBatch {
+            fn drop(&mut self) {
+                self.0.borrow().clear_batch();
+            }
+        }
+
+        let mut files = Vec::new();
         for path in paths {
             let path = cx.resolve_path(path);
-            // A module a script before it required.
-            let name = crate::assets::name_of(cx.project.root.as_deref(), &path);
-            if cx.script.hosts.store.borrow().contains_key(&*name) {
+            let name = crate::assets::name_of(cx.project.root.as_deref(), &path).to_string();
+            if cx.script.hosts.store.borrow().contains_key(&name) {
                 continue;
             }
-            components.extend(self.load_any(cx, &path, true)?);
+            let (declares, uses) = read(cx, &path)
+                .ok()
+                .or_else(|| cx.script.hosts.kept.get(&name).cloned())
+                .map_or((None, Vec::new()), |text| compile::scan_components(&text));
+            files.push(PendingFile {
+                path,
+                name,
+                declares,
+                uses,
+            });
         }
-        Ok(components)
+        if files.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let scanned: Vec<(Option<String>, Vec<String>)> = files
+            .iter()
+            .map(|f| (f.declares.clone(), f.uses.clone()))
+            .collect();
+        let (order, will_declare) = order_script_batch(&scanned);
+
+        cx.script.hosts.add(&self.host);
+        let base_types = cx.world().component_types().len();
+        let prev_scripts = self.host.borrow().scripts.clone();
+        #[cfg(feature = "dev")]
+        let prev_hooked = self.host.borrow().shared.hooked.snapshot();
+        let prev_store = cx.script.hosts.store.borrow().clone();
+        #[cfg(feature = "dev")]
+        let prev_watched = cx.dev.scripts.snapshot();
+
+        self.host.borrow().begin_batch(will_declare);
+        let _guard = ClearBatch(Rc::clone(&self.host));
+        let result = (|| -> Result<Vec<String>> {
+            let mut declared_at: Vec<Option<String>> = vec![None; files.len()];
+            for idx in order {
+                let file = &files[idx];
+                if cx.script.hosts.store.borrow().contains_key(&file.name) {
+                    continue;
+                }
+                declared_at[idx] = self.load_any(cx, &file.path, true)?;
+            }
+            self.host.borrow_mut().finish_batch(cx.world_mut())?;
+            Ok(declared_at.into_iter().flatten().collect())
+        })();
+        if result.is_err() {
+            let added_modules: Vec<String> = cx
+                .script
+                .hosts
+                .store
+                .borrow()
+                .keys()
+                .filter(|key| !prev_store.contains_key(*key))
+                .cloned()
+                .collect();
+            *cx.script.hosts.store.borrow_mut() = prev_store;
+            for peer in cx.script.hosts.hosts() {
+                for module in &added_modules {
+                    peer.borrow().forget(module);
+                }
+            }
+            {
+                let mut host = self.host.borrow_mut();
+                for module in &added_modules {
+                    host.forget(module);
+                }
+                host.scripts = prev_scripts;
+                #[cfg(feature = "dev")]
+                host.shared.hooked.restore(prev_hooked);
+            }
+            gg_world::WorldInternal::forget_types(cx.world_mut(), base_types);
+            self.host.borrow_mut().migrate(cx.world_mut());
+            #[cfg(feature = "dev")]
+            cx.dev.scripts.restore(prev_watched);
+        }
+        result
     }
 
     /// Runs each script's tick once per entity with its component, as [`Scripts`] says. A failing
@@ -1557,12 +1651,99 @@ impl Hosts {
     /// without `dev` leaves a host whose scripts differ from its own before this. A server's client
     /// keeps its own, because a server is a stranger (ARCHITECTURE.md's Trust).
     pub(crate) fn take(&self, world: &mut World, scripts: &[(String, String)]) {
-        for (path, text) in scripts {
+        if scripts.is_empty() {
+            return;
+        }
+        struct ClearHostsBatch(Vec<Rc<RefCell<Host>>>);
+        impl Drop for ClearHostsBatch {
+            fn drop(&mut self) {
+                for host in &self.0 {
+                    host.borrow().clear_batch();
+                }
+            }
+        }
+        let mut module_order = Vec::new();
+        let mut script_indices = Vec::new();
+        let mut script_scanned = Vec::new();
+        for (idx, (_, text)) in scripts.iter().enumerate() {
+            let (declares, uses) = compile::scan_components(text);
+            if declares.is_none() {
+                module_order.push(idx);
+            } else {
+                script_indices.push(idx);
+                script_scanned.push((declares, uses));
+            }
+        }
+        let (script_order, will_declare) = order_script_batch(&script_scanned);
+        let order: Vec<usize> = module_order
+            .into_iter()
+            .chain(script_order.into_iter().map(|i| script_indices[i]))
+            .collect();
+        let prev_store = self.store.borrow().clone();
+        let hosts: Vec<Rc<RefCell<Host>>> = self.hosts().collect();
+        let prev_scripts: Vec<Vec<Loaded>> = hosts
+            .iter()
+            .map(|host| host.borrow().scripts.clone())
+            .collect();
+        #[cfg(feature = "dev")]
+        let prev_chunks: Vec<Vec<(String, Function)>> = hosts
+            .iter()
+            .map(|host| host.borrow().shared.hooked.snapshot())
+            .collect();
+        for host in &hosts {
+            host.borrow().begin_batch(will_declare.clone());
+        }
+        let _guard = ClearHostsBatch(hosts.clone());
+        for idx in order {
+            let (path, text) = &scripts[idx];
             #[expect(
                 clippy::let_underscore_must_use,
                 reason = "`Hosts::reload` warns of each script that fails"
             )]
             let _ = self.reload(world, path, text.clone());
+        }
+        let mut failed_modules = Vec::new();
+        for (idx, host) in hosts.iter().enumerate() {
+            for module in host.borrow_mut().finish_take_batch(
+                world,
+                &prev_scripts[idx],
+                #[cfg(feature = "dev")]
+                &prev_chunks[idx],
+            ) {
+                if !failed_modules.contains(&module) {
+                    failed_modules.push(module);
+                }
+            }
+        }
+        for module in failed_modules {
+            let had_before = match prev_store.get(&module) {
+                Some(before) => {
+                    self.store
+                        .borrow_mut()
+                        .insert(module.clone(), before.clone());
+                    true
+                }
+                None => {
+                    self.store.borrow_mut().remove(&module);
+                    false
+                }
+            };
+            for host in &hosts {
+                host.borrow().forget(&module);
+            }
+            for (idx, host) in hosts.iter().enumerate() {
+                if had_before {
+                    host.borrow_mut().reload_requiring(world, &module);
+                } else {
+                    host.borrow_mut().rollback_requiring_removed_module(
+                        world,
+                        &module,
+                        &prev_scripts[idx],
+                        #[cfg(feature = "dev")]
+                        &prev_chunks[idx],
+                    );
+                }
+            }
         }
     }
 
@@ -1581,6 +1762,56 @@ impl Hosts {
             |path: &&str| ours.get(*path).map(String::as_str) != theirs.get(path).copied();
         paths.into_iter().find(differs).map(str::to_owned)
     }
+}
+
+/// Orders a multi-file script batch topologically by declared/used component dependencies, breaking
+/// ties in input order and appending any mutual cycles after acyclic dependencies.
+fn order_script_batch(items: &[(Option<String>, Vec<String>)]) -> (Vec<usize>, HashSet<String>) {
+    let mut declarer: HashMap<&str, usize> = HashMap::new();
+    let mut will_declare = HashSet::new();
+    for (idx, (declares, _)) in items.iter().enumerate() {
+        if let Some(declared) = declares.as_deref() {
+            declarer.entry(declared).or_insert(idx);
+            will_declare.insert(declared.to_owned());
+        }
+    }
+    let n = items.len();
+    let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut in_degree = vec![0usize; n];
+    for (idx, (_, uses)) in items.iter().enumerate() {
+        let mut seen = HashSet::new();
+        for used in uses {
+            if let Some(&dep) = declarer.get(used.as_str())
+                && dep != idx
+                && seen.insert(dep)
+            {
+                dependents[dep].push(idx);
+                in_degree[idx] += 1;
+            }
+        }
+    }
+    let mut ready: std::collections::BinaryHeap<std::cmp::Reverse<usize>> = (0..n)
+        .filter(|&idx| in_degree[idx] == 0)
+        .map(std::cmp::Reverse)
+        .collect();
+    let mut order = Vec::with_capacity(n);
+    let mut placed = vec![false; n];
+    while let Some(std::cmp::Reverse(idx)) = ready.pop() {
+        placed[idx] = true;
+        order.push(idx);
+        for &next in &dependents[idx] {
+            in_degree[next] -= 1;
+            if in_degree[next] == 0 {
+                ready.push(std::cmp::Reverse(next));
+            }
+        }
+    }
+    for (idx, &done) in placed.iter().enumerate() {
+        if !done {
+            order.push(idx);
+        }
+    }
+    (order, will_declare)
 }
 
 /// The text of the file at `path`, which is UTF-8.
@@ -1635,9 +1866,15 @@ fn preload(cx: &mut Context, name: &str, path: &Path, text: &str, kept: bool) ->
     Ok(())
 }
 
-/// Whether the file at `path` is a script: its extension is `luau`, in any case.
+/// Whether the file at `path` is a script: its extension is `luau`, in any case, and it isn't a
+/// `.d.luau` definitions file for luau-lsp.
 fn is_script(path: &Path) -> bool {
-    crate::assets::has_extension(path, &["luau"])
+    let definitions = path.file_name().is_some_and(|name| {
+        let bytes = name.as_encoded_bytes();
+        bytes.len() >= b".d.luau".len()
+            && bytes[bytes.len() - b".d.luau".len()..].eq_ignore_ascii_case(b".d.luau")
+    });
+    !definitions && crate::assets::has_extension(path, &["luau"])
 }
 
 /// The first [`NAME_SHOWN`](crate::reflect::NAME_SHOWN) bytes of `text`, a script's string, as an

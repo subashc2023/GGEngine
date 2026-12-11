@@ -87,6 +87,7 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use gg_core::Result;
+use gg_world::WorldInternal;
 use tracing::{info, warn};
 
 use super::handshake::{Hangup, Slot, Warnings};
@@ -167,6 +168,7 @@ pub(crate) struct Server {
     /// What `--link` has the links do, and the state of the random numbers it draws.
     pub(super) conditions: Option<Conditions>,
     pub(super) random: u64,
+    pub(super) time: Clock,
     clients: Vec<Remote>,
     /// How many clients have connected. It numbers each client.
     numbered: u64,
@@ -283,6 +285,7 @@ impl Server {
             data: "-".to_owned(),
             conditions: None,
             random: 0,
+            time: Clock::default(),
             clients: Vec::new(),
             numbered: 0,
             ours: Vec::new(),
@@ -319,7 +322,7 @@ impl Server {
     /// world in its time ([`JOIN`]).
     pub(crate) fn turn(&mut self, next: u64) -> Turn {
         self.send_written(None);
-        let now = Instant::now();
+        let now = self.time.now();
         while let Some(handshaken) = self.accepted.handshaken() {
             let shaken = match handshaken {
                 Ok(shaken) => shaken,
@@ -337,6 +340,7 @@ impl Server {
             crate::hang::stranger();
             let number = self.numbered;
             self.numbered += 1;
+            let clock = self.time.clone();
             let made = Hangup::of(&shaken.stream).and_then(|hangup| {
                 let link = Link::new(
                     shaken.stream,
@@ -344,7 +348,7 @@ impl Server {
                     shaken.keys,
                     true,
                     shaken.relayed,
-                    Clock::default(),
+                    clock,
                     CLIENT_READS,
                 )?;
                 Ok((link, hangup))
@@ -565,7 +569,7 @@ impl Server {
         let packed = Arc::new(packed);
         let mebibytes = packed.len() as f64 / f64::from(1 << 20);
         let time = self.join + self.join_per_mib.mul_f64(mebibytes);
-        let now = Instant::now();
+        let now = self.time.now();
         let sent = (self.clients.iter_mut()).filter(|client| alike.contains(&client.number));
         for client in sent {
             let player = client.player.expect("an owed client's");
@@ -808,7 +812,7 @@ impl Server {
         let [large, over] = skipped;
         // A job that skipped a client names the first's player.
         if let Some(player) = first
-            && let Some(unlogged) = self.skips.log(Instant::now())
+            && let Some(unlogged) = self.skips.log(self.time.now())
         {
             let (state, kept) = (self.most_state, self.most_kept);
             warn!(
@@ -1122,11 +1126,12 @@ mod tests {
         TEST_GATE = "test.gate";
     }
 
-    /// A run of a [`Game`] over [`SLOW`], stepping ticks in real time.
+    /// A run of a [`Game`] over [`SLOW`], stepping ticks by its clock.
     struct Node {
         stack: Stack,
         cx: Context,
         stepper: Stepper,
+        clock: Clock,
         last: Instant,
     }
 
@@ -1135,7 +1140,16 @@ mod tests {
             Self::of(net, cx, Game::default())
         }
 
-        fn of(net: &Net, mut cx: Context, layer: impl crate::Layer + 'static) -> Self {
+        fn of(net: &Net, cx: Context, layer: impl crate::Layer + 'static) -> Self {
+            Self::driven(net, cx, layer, Clock::default())
+        }
+
+        fn driven(
+            net: &Net,
+            mut cx: Context,
+            layer: impl crate::Layer + 'static,
+            clock: Clock,
+        ) -> Self {
             let mut stack = Stack::default();
             stack.push_layer(layer);
             let names = stack.names();
@@ -1143,30 +1157,42 @@ mod tests {
                 Session::start(net, TESTED.into(), "Tested", &Build::default(), names)
                     .expect("started");
             session.condition(SLOW);
+            session.set_clock(clock.clone());
             stack.session(session);
             stack.attach(&mut cx).expect("loaded");
             let stepper = Stepper::default();
-            let last = Instant::now();
+            let last = clock.now();
             Self {
                 stack,
                 cx,
                 stepper,
+                clock,
                 last,
             }
         }
 
         fn turn(&mut self) {
-            let now = Instant::now();
+            let now = self.clock.now();
             let dt = now - mem::replace(&mut self.last, now);
             if let Some(ticks) = self.stack.net_turn(&mut self.cx, self.stepper.ticks) {
                 self.stepper.jump_to(ticks);
             }
             let owed = self.stack.paced(dt);
             let Self {
-                stack, cx, stepper, ..
+                stack,
+                cx,
+                stepper,
+                clock,
+                ..
             } = self;
             let tick = |tick: crate::Tick| !stack.net_waits(tick.number) && stack.tick(cx, tick);
-            stepper.step(owed, tick, || now.elapsed());
+            stepper.step(owed, tick, || clock.now().saturating_duration_since(now));
+            if self.clock.is_driven()
+                && let Some(Session::Server(server)) = self.stack.session_mut()
+                && !server.states.idle()
+            {
+                server.send_written(Some(Instant::now() + Duration::from_secs(5)));
+            }
         }
 
         fn queue(&mut self, command: Command) {
@@ -1507,17 +1533,38 @@ mod tests {
         clients: &mut [Node],
         mut done: impl FnMut(&mut Node, &mut [Node]) -> bool,
     ) {
-        let start = Instant::now();
+        let start = server.clock.now();
+        let wall = Instant::now();
         while !done(server, clients) {
             assert!(
-                start.elapsed() < Duration::from_secs(10),
+                server.clock.now().saturating_duration_since(start) < Duration::from_secs(10)
+                    && wall.elapsed() < Duration::from_secs(30),
                 "they never got there"
             );
-            server.turn();
-            for client in &mut *clients {
-                client.turn();
+            if server.clock.is_driven() {
+                let direct = clients.iter().all(Node::joined)
+                    && (server.server().clients.iter()).all(|c| c.link.path.hears_direct())
+                    && clients.iter_mut().all(|c| {
+                        (c.client().link.as_ref()).is_some_and(|link| link.path.hears_direct())
+                    });
+                let step = if direct { 2 } else { 1 };
+                server.clock.advance(Duration::from_millis(step));
+                server.turn();
+                for client in &mut *clients {
+                    client.turn();
+                }
+                if direct {
+                    thread::yield_now();
+                } else {
+                    thread::sleep(Duration::from_millis(1));
+                }
+            } else {
+                server.turn();
+                for client in &mut *clients {
+                    client.turn();
+                }
+                thread::sleep(Duration::from_millis(2));
             }
-            thread::sleep(Duration::from_millis(2));
         }
     }
 
@@ -3225,12 +3272,13 @@ mod tests {
         let _alone = crate::testing::alone();
         let logged = crate::testing::logged();
         let scratch = fox_files("server-3d");
+        let clock = Clock::driven();
         // The server's hashes, then each client's, by seed.
         let hashes: [Hashes; 3] = Default::default();
         let node = |net: &Net, seed: u64| {
             let cx = Context::seeded(seed).root(scratch.0.clone());
             let kept = Rc::clone(&hashes[seed as usize - 1]);
-            Node::of(net, cx, Arena::new(&scratch.0, kept))
+            Node::driven(net, cx, Arena::new(&scratch.0, kept), clock.clone())
         };
         let mut server = node(&Net::Serve(crate::args::Listen::at("127.0.0.1:0")), 1);
         let address = match server.stack.session_mut() {
@@ -3245,10 +3293,11 @@ mod tests {
         let ball = ball_at(server.cx.world());
         // For 1.5 s, player 0's fox walks into the ball and player 1's turns about every quarter
         // second. The other client can't predict the turns.
-        let start = Instant::now();
+        let start = clock.now();
         let mut next = 0;
         until(&mut server, &mut clients, |_, clients| {
-            let turn = start.elapsed().as_millis() / 250;
+            let elapsed = clock.now().saturating_duration_since(start);
+            let turn = elapsed.as_millis() / 250;
             if turn >= next {
                 for client in clients.iter_mut() {
                     let player = client.cx.player().expect("a player");
@@ -3258,7 +3307,7 @@ mod tests {
                 }
                 next = turn + 1;
             }
-            start.elapsed() >= Duration::from_millis(1500)
+            elapsed >= Duration::from_millis(1500)
         });
         for client in &mut clients {
             let player = client.cx.player().expect("a player");

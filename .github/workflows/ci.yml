@@ -455,9 +455,9 @@ jobs:
           tool: cargo-deny@0.20.2
       - run: cargo deny --locked check bans licenses sources
         if: ${{ !cancelled() && matrix.lint == 'all' }}
-      # A build of one package, such as `gg run`'s, resolves each crate's features as the
-      # workspace's builds do, so that an edit compiles gg-engine once: the root Cargo.toml declares
-      # the features any dependency asks for. Builds of gg-renderer alone still differ.
+      # A build of one package, such as `gg run`'s or `-p gg-renderer`, resolves each crate's
+      # features as the workspace's builds do, so that an edit compiles shared crates once: the root
+      # Cargo.toml and crates' dev-dependencies declare the features any dependency asks for.
       - name: Check that builds of one package resolve features as the workspace's do
         if: ${{ !cancelled() && matrix.lint == 'all' }}
         shell: bash
@@ -467,7 +467,7 @@ jobs:
               | sed -E 's/ \(\*\)$//; s/ \(proc-macro\)//; s/ \([^)]*\)//' | sort -u
           }
           features --workspace > "$RUNNER_TEMP/workspace.txt"
-          for flags in "-p sandbox" "-p shards" "-p gg-engine --features dev"; do
+          for flags in "-p sandbox" "-p shards" "-p gg-engine --features dev" "-p gg-renderer"; do
             # Split into words, as the flags they are.
             features $flags | comm -13 "$RUNNER_TEMP/workspace.txt" - > "$RUNNER_TEMP/apart.txt"
             if [ -s "$RUNNER_TEMP/apart.txt" ]; then

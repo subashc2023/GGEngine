@@ -976,6 +976,7 @@ tuple_query!(Rows8; A a 0, B b 1, C c 2, D d 3, E e 4, F f 5, G g 6, H h 7);
 
 #[cfg(test)]
 mod tests {
+    use crate::WorldInternal;
     use std::panic::{self, AssertUnwindSafe};
     use std::sync::Mutex;
 

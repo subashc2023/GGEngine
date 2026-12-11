@@ -3,9 +3,12 @@
 
 use gg_core::math::{DVec3, Mat4, Quat, Vec3, Vec4};
 use gg_renderer::{Circle, Draws, Line, Shaders, Sprite, Viewport};
+#[cfg(feature = "dev")]
+use gg_world::WorldInternal;
 
 #[cfg(feature = "dev")]
 use crate::ModelRoot;
+use crate::draw::colliders::OUTLINE;
 use crate::ecs::{Budget, Saved};
 use crate::physics::*;
 use crate::render_thread::Extracted;

@@ -6,6 +6,7 @@
 //! by default: run it with `cargo test -p gg --test hotpatch -- --ignored --nocapture`.
 
 #![cfg(target_os = "macos")]
+#![allow(clippy::let_underscore_must_use, reason = "tests discard freely")]
 
 use std::fs;
 use std::io::{BufRead as _, BufReader};
@@ -60,8 +61,8 @@ fn printed(dir: &Path, args: &[&str]) -> String {
 }
 
 #[test]
-#[ignore = "builds a `gg new` game and every engine crate with dx's flags, for minutes, and \
-            needs macOS, dx and a Vulkan driver"]
+#[ignore = "builds a `gg new` game and every engine crate from scratch, for minutes, and needs \
+            macOS and a Vulkan driver"]
 fn a_body_edit_is_patched_in_and_the_world_keeps_a_value_set_before_it() {
     let started = Instant::now();
     // Outside the engine's workspace, so the game is a workspace of its own.

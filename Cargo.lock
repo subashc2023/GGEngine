@@ -1350,15 +1350,28 @@ dependencies = [
 name = "gg-renderer"
 version = "0.1.0"
 dependencies = [
+ "ahash",
+ "arrayvec",
+ "bitflags 2.13.2",
  "bytemuck",
  "egui",
+ "either",
  "epaint",
  "gg-core",
  "gg-diag",
  "gg-gpu",
  "gg-renderer",
+ "hashbrown 0.17.1",
+ "parking_lot",
  "png",
+ "profiling",
+ "serde_json",
+ "smallvec",
+ "syn 3.0.9",
+ "thiserror 2.0.21",
  "tracing",
+ "uuid",
+ "zerocopy",
 ]
 
 [[package]]

@@ -8,7 +8,7 @@ use gg_core::{Error, Result};
 
 use crate::Entity;
 use crate::codes;
-use crate::reflect::{Digest, Reflect, Type, Types, Value};
+use crate::reflect::{Digest, ListTarget, Reflect, ReflectList, Type, Types, Value, downcast_ref};
 use crate::tile_gen::mix;
 use crate::tile_world::{AREA, ChunkKey, TileEdits};
 
@@ -255,48 +255,58 @@ impl FieldCells {
     /// Fails with `tile_fields.cells` for a chunk given twice, or a field's runs of an odd count,
     /// a count below 1, or counts that don't add up to the chunk's 1,024 places.
     pub(crate) fn read(written: &[FieldChunk]) -> Result<Self> {
-        let refused = |chunk: &FieldChunk, why: &str| {
-            let message = format!("chunk {}, {}'s fields {why}", chunk.x, chunk.y);
-            Error::new(codes::TILE_FIELDS_CELLS, message)
-        };
         let mut cells = Self::default();
         let mut chunks = BTreeMap::new();
         for chunk in written {
-            let mut values = Values::ZERO;
-            let written = [&chunk.temperature, &chunk.gas, &chunk.liquid, &chunk.fire];
-            for (runs, field) in written.into_iter().zip(&mut values.fields) {
-                if runs.is_empty() {
-                    continue;
-                }
-                if !runs.len().is_multiple_of(2) {
-                    return Err(refused(chunk, "have a run without its value"));
-                }
-                let mut at = 0usize;
-                for &[count, value] in runs.as_chunks::<2>().0 {
-                    let count = usize::try_from(count).unwrap_or(0);
-                    if count == 0 || at + count > AREA {
-                        return Err(refused(chunk, "have a run below 1 or past the chunk"));
-                    }
-                    field[at..at + count].fill(value);
-                    at += count;
-                }
-                if at != AREA {
-                    return Err(refused(chunk, "have runs short of the chunk"));
-                }
-            }
-            let key = [chunk.x, chunk.y];
-            values.digest = digest(key, &values.fields);
-            if values.digest == 0 {
-                continue;
-            }
-            cells.sum = cells.sum.wrapping_add(values.digest);
-            cells.held += 1;
-            if chunks.insert(Ordered::of(key), Arc::new(values)).is_some() {
-                return Err(refused(chunk, "are given twice"));
-            }
+            Self::insert_chunk(&mut chunks, &mut cells.sum, &mut cells.held, chunk)?;
         }
         cells.chunks = Arc::new(chunks);
         Ok(cells)
+    }
+
+    fn insert_chunk(
+        chunks: &mut BTreeMap<Ordered, Arc<Values>>,
+        sum: &mut u64,
+        held: &mut usize,
+        chunk: &FieldChunk,
+    ) -> Result<()> {
+        let refused = |why: &str| {
+            let message = format!("chunk {}, {}'s fields {why}", chunk.x, chunk.y);
+            Error::new(codes::TILE_FIELDS_CELLS, message)
+        };
+        let mut values = Values::ZERO;
+        let written = [&chunk.temperature, &chunk.gas, &chunk.liquid, &chunk.fire];
+        for (runs, field) in written.into_iter().zip(&mut values.fields) {
+            if runs.is_empty() {
+                continue;
+            }
+            if !runs.len().is_multiple_of(2) {
+                return Err(refused("have a run without its value"));
+            }
+            let mut at = 0usize;
+            for &[count, value] in runs.as_chunks::<2>().0 {
+                let count = usize::try_from(count).unwrap_or(0);
+                if count == 0 || at + count > AREA {
+                    return Err(refused("have a run below 1 or past the chunk"));
+                }
+                field[at..at + count].fill(value);
+                at += count;
+            }
+            if at != AREA {
+                return Err(refused("have runs short of the chunk"));
+            }
+        }
+        let key = [chunk.x, chunk.y];
+        values.digest = digest(key, &values.fields);
+        if values.digest == 0 {
+            return Ok(());
+        }
+        *sum = sum.wrapping_add(values.digest);
+        *held += 1;
+        if chunks.insert(Ordered::of(key), Arc::new(values)).is_some() {
+            return Err(refused("are given twice"));
+        }
+        Ok(())
     }
 }
 
@@ -369,4 +379,85 @@ impl Reflect for FieldCells {
     }
 
     fn entities_mut(&mut self, _: &mut dyn FnMut(&mut Entity)) {}
+
+    fn placeholder() -> Result<Self> {
+        Ok(Self::default())
+    }
+
+    fn clone_reflected(&self) -> Result<Self> {
+        Ok(self.clone())
+    }
+
+    fn copy_from_reflected(&mut self, source: &dyn Reflect) -> Result<()> {
+        self.clone_from(downcast_ref::<Self>(source)?);
+        Ok(())
+    }
+
+    fn as_list_mut(&mut self) -> Option<ListTarget<'_>> {
+        Some(ListTarget::Boxed(Box::new(FieldCellsList {
+            target: self,
+            chunks: BTreeMap::new(),
+            sum: 0,
+            held: 0,
+            scratch: FieldChunk::default(),
+        })))
+    }
+}
+
+struct FieldCellsList<'a> {
+    target: &'a mut FieldCells,
+    chunks: BTreeMap<Ordered, Arc<Values>>,
+    sum: u64,
+    held: usize,
+    scratch: FieldChunk,
+}
+
+impl ReflectList for FieldCellsList<'_> {
+    fn begin(&mut self, _hint: usize) {
+        self.chunks.clear();
+        self.sum = 0;
+        self.held = 0;
+        *self.target = FieldCells::default();
+    }
+
+    fn element_bytes(&self) -> usize {
+        size_of::<(Ordered, Arc<Values>)>() + size_of::<Values>() + 32
+    }
+
+    fn push(&mut self) -> Result<&mut dyn Reflect> {
+        self.scratch.x = 0;
+        self.scratch.y = 0;
+        self.scratch.temperature.clear();
+        self.scratch.gas.clear();
+        self.scratch.liquid.clear();
+        self.scratch.fire.clear();
+        Ok(&mut self.scratch)
+    }
+
+    fn end_element(&mut self) -> Result<()> {
+        FieldCells::insert_chunk(
+            &mut self.chunks,
+            &mut self.sum,
+            &mut self.held,
+            &self.scratch,
+        )
+    }
+
+    fn pop(&mut self) {
+        self.scratch.temperature.clear();
+        self.scratch.gas.clear();
+        self.scratch.liquid.clear();
+        self.scratch.fire.clear();
+    }
+
+    fn finish(&mut self) -> Result<()> {
+        *self.target = FieldCells {
+            chunks: Arc::new(std::mem::take(&mut self.chunks)),
+            sum: self.sum,
+            held: self.held,
+            awake: Vec::new(),
+            seen: None,
+        };
+        Ok(())
+    }
 }

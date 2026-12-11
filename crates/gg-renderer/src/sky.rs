@@ -23,7 +23,7 @@ use tracing::{info, warn};
 use crate::atmosphere::{self, Lit};
 use crate::{RenderLight, RenderLightKind, Texture, Viewpoint, codes, taa};
 
-static PREFILTER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/prefilter.spv"));
+pub(crate) static PREFILTER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/prefilter.spv"));
 static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sky.spv"));
 
 /// The cube's most and fewest texels a side.
@@ -55,7 +55,7 @@ const TABLE_SAMPLES: u32 = 512;
 /// Threads across and down per workgroup: `prefilter.slang`'s `numthreads`.
 const GROUP: u32 = 8;
 
-/// The buffer an image sky's prefiltering finds its sun into, and its size: `Sun` in
+/// The buffer an image sky's prefiltering finds its sun into, and its size: 12 32-bit words in
 /// `shaders/prefilter.slang`.
 const SUN: &str = "sky sun";
 const SUN_BYTES: u64 = 48;

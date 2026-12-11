@@ -7,25 +7,20 @@
 //! - The resources that hold rapier's state. Snapshots copy it, and snapshot files hold it. A world
 //!   sent to another run holds none of it: that run makes it again ([`rebuild`]), through the
 //!   `HOOKS` its types bring.
-//! - Colliders' outlines and joints' lines, drawn where their entities draw.
 //!
 //! rapier's builds are its `f64` ones, `rapier2d-f64` and `rapier3d-f64`. The manifests name them
 //! `rapier2d` and `rapier3d`. Bodies' positions go into rapier and come back whole, as `f64`s.
 //! Velocities, sizes, offsets and gravity stay their components' `f32`s.
 
-use std::f32::consts::TAU;
-
 use gg_core::Result;
 #[cfg(feature = "dev")]
 use gg_core::math::DVec3;
-use gg_core::math::{DVec2, Mat4, Quat, Vec3, Vec4, libm};
-use gg_renderer::{Draws, Line, Shaders};
+use gg_core::math::{DVec2, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
 use crate::codes;
 use crate::ecs::{Budget, Hooks};
-use crate::interpolation::DrawnTransforms;
 use crate::sealed::Sealed;
 use crate::{Component, Entity, Reflect, Transform, World};
 
@@ -38,6 +33,9 @@ pub use dim2::{
     BoxCollider2D, Bullet2D, BulletEmitter2D, BulletHit, CharacterController2D, CircleCollider2D,
     Fired, Joint2D, JointKind2D, MotorEvent, Physics2D, PlatformerMotor, RigidBody2D,
 };
+#[cfg(any(test, feature = "testing"))]
+#[doc(hidden)]
+pub use dim3::Physics3DInternal;
 pub use dim3::{
     BoxCollider3D, CapsuleCollider3D, CastShape, CharacterController3D, Hit3D, Joint3D,
     JointKind3D, MeshCollider3D, Physics3D, Ray, RigidBody3D, SphereCollider3D,
@@ -636,122 +634,10 @@ fn warn_unjoined(
     *warned = Some(why);
 }
 
-/// The color of colliders' outlines, linear: a light green, apart from the grid's darker axis.
-pub const OUTLINE: Vec4 = Vec4::new(0.3, 1.0, 0.3, 1.0);
-
-/// The color of joints' lines, linear: an orange, apart from the colliders' green.
-const JOINT: Vec4 = Vec4::new(1.0, 0.55, 0.1, 1.0);
-
-/// How wide colliders' outlines draw, in points: pixels of a window at a scale of 1.
-const OUTLINE_WIDTH: f32 = 2.0;
-
-/// Lines in a circle's outline, and in each ring of a sphere's or capsule's. They're round to
-/// within a pixel up to some 800 pixels across.
-const SEGMENTS: usize = 64;
-
-/// A unit circle around the origin in the XY plane, from +X counterclockwise and back.
-type Ring = [Vec3; SEGMENTS + 1];
-
-fn ring() -> Ring {
-    std::array::from_fn(|i| {
-        let (sin, cos) = libm::sincosf(TAU * i as f32 / SEGMENTS as f32);
-        Vec3::new(cos, sin, 0.0)
-    })
-}
-
-/// A collider's outline, as the matrix that places its shape.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Outline {
-    /// A [`BoxCollider2D`]'s: the unit square around the origin in its XY plane.
-    Rect(Mat4),
-    /// A [`CircleCollider2D`]'s: the unit circle in its XY plane.
-    Circle(Mat4),
-    /// A [`BoxCollider3D`]'s: the unit cube around the origin.
-    Cuboid(Mat4),
-    /// A [`SphereCollider3D`]'s: the unit sphere around the origin.
-    Sphere(Mat4),
-    /// A [`CapsuleCollider3D`]'s: what's within `radius` of the segment along Y from `-half` to
-    /// `half`, which `placed` turns and moves.
-    Capsule {
-        placed: Mat4,
-        radius: f32,
-        half: f32,
-    },
-}
-
-impl Outline {
-    /// Whether it holds `point`, in the space its matrix places it in: a 2D shape holds none.
-    fn holds(&self, point: Vec3) -> bool {
-        let local = |placed: &Mat4| placed.inverse().transform_point3(point);
-        match *self {
-            Self::Rect(_) | Self::Circle(_) => false,
-            Self::Cuboid(placed) => local(&placed).abs().max_element() <= 0.5,
-            Self::Sphere(placed) => local(&placed).length() <= 1.0,
-            Self::Capsule {
-                placed,
-                radius,
-                half,
-            } => {
-                let at = local(&placed);
-                (at - Vec3::Y * at.y.clamp(-half, half)).length() <= radius
-            }
-        }
-    }
-}
-
-/// Draws into `draws` the outline of each 2D and 3D collider in `world` whose entity has a
-/// [`Transform`], then each joint's lines.
-///
-/// - Outlines are 2 points wide in a window of `scale` pixels a point. They draw where
-///   `drawn_transforms` draws their entity, with the entity's ID so a pick finds it. 2D colliders
-///   come first.
-/// - Each joint's `lines_between` draw next, with its own entity's ID. 2D joints come first.
-/// - Lines use the engine's line shader, which `shaders` adds the first time any draw.
-///
-/// They draw over the view except where an opaque mesh is nearer. They aren't nudged toward the
-/// camera. Sprites test depth without writing it, so an outline shows from behind a sprite like
-/// from in front. A joint inside its bodies' meshes shows only where the meshes don't hide it.
-///
-/// A 3D collider holding `eye` is left out. `eye` is where a viewpoint with perspective is, from
-/// the drawn_transforms' origin. Seen from inside, such as a first-person player's own collider,
-/// the collider would span the view.
-pub fn draw_colliders(
-    world: &World,
-    drawn_transforms: &DrawnTransforms<'_>,
-    scale: f32,
-    eye: Option<Vec3>,
-    draws: &mut Draws,
-    shaders: &mut Shaders,
-) {
-    let _zone = gg_core::zone!();
-    let width = OUTLINE_WIDTH * scale;
-    let ring = ring();
-    let mut each = |outline: Outline, id| match outline {
-        _ if eye.is_some_and(|eye| outline.holds(eye)) => {}
-        Outline::Rect(placed) => draws.push_rect(shaders, placed, OUTLINE, width, id),
-        outline => lines(outline, &ring, |placed, from, to| {
-            let line = Line {
-                from,
-                to,
-                color: OUTLINE,
-                width,
-            };
-            draws.push_line(shaders, placed, line, id);
-        }),
-    };
-    dim2::outlines(world, drawn_transforms, &mut each);
-    dim3::outlines(world, drawn_transforms, &mut each);
-    let mut joined = |from, to, id| {
-        let line = Line {
-            from,
-            to,
-            color: JOINT,
-            width,
-        };
-        draws.push_line(shaders, Mat4::IDENTITY, line, id);
-    };
-    dim2::joint_lines(world, drawn_transforms, &mut joined);
-    dim3::joint_lines(world, drawn_transforms, &mut joined);
+/// `capsule`'s radius for `scale`, and how far its segment reaches each way from its middle.
+#[doc(hidden)]
+pub fn capsule_shape(capsule: &CapsuleCollider3D, scale: Vec3) -> (f32, f32) {
+    capsule.shape(scale)
 }
 
 /// The entities `entity` touches, alive and each once by ID. The tool API's `entity` answers them.
@@ -782,105 +668,6 @@ pub fn touching(world: &World, entity: Entity) -> Vec<(Entity, bool)> {
 pub fn contact_points(world: &World, each: &mut impl FnMut(Option<Entity>, DVec3, DVec3)) {
     dim2::contact_points(world, each);
     dim3::contact_points(world, each);
-}
-
-/// Gives `each` a joint's lines in the world's space, with `id`, its entity's.
-///
-/// The lines go from where `drawn_transforms` draws its first body to its first anchor, second
-/// anchor, and second body. `anchors` are in each body's space. There are no lines where either
-/// body is gone or has no [`Transform`].
-fn lines_between(
-    world: &World,
-    drawn_transforms: &DrawnTransforms<'_>,
-    bodies: [Option<Entity>; 2],
-    anchors: [Vec3; 2],
-    id: u64,
-    each: &mut impl FnMut(Vec3, Vec3, u64),
-) {
-    let transform = world.component::<Transform>();
-    let matrix = |body: Option<Entity>| {
-        let (table, row) = world.table_row(body?)?;
-        let (table, row) = (table as usize, row as usize);
-        world.tables()[table]
-            .has(transform?)
-            .then(|| drawn_transforms.matrix(table, row))
-    };
-    let (Some(a), Some(b)) = (matrix(bodies[0]), matrix(bodies[1])) else {
-        return;
-    };
-    let points = [
-        a.transform_point3(Vec3::ZERO),
-        a.transform_point3(anchors[0]),
-        b.transform_point3(anchors[1]),
-        b.transform_point3(Vec3::ZERO),
-    ];
-    for pair in points.windows(2) {
-        each(pair[0], pair[1], id);
-    }
-}
-
-/// Gives `each` the lines `outline` draws with: the placing matrix and the ends in its space.
-///
-/// A rect has none, because it draws as one rect. A sphere is three rings. A capsule has rings
-/// where the caps meet the side, the side's lines along X and Z, and the caps' arcs across them.
-fn lines(outline: Outline, ring: &Ring, mut each: impl FnMut(Mat4, Vec3, Vec3)) {
-    // A line from each of `points` to the next, each where `at` puts it.
-    let mut join = |placed: Mat4, points: &[Vec3], at: &dyn Fn(Vec3) -> Vec3| {
-        for pair in points.windows(2) {
-            each(placed, at(pair[0]), at(pair[1]));
-        }
-    };
-    let same = |point| point;
-    match outline {
-        Outline::Rect(_) => {}
-        Outline::Circle(placed) => join(placed, ring, &same),
-        Outline::Cuboid(placed) => {
-            // Each corner is named by its bits, X's the lowest. An edge joins corners differing in
-            // one bit.
-            let corner = |bits: usize| {
-                let half = |bit: usize| if bits & bit == 0 { -0.5 } else { 0.5 };
-                Vec3::new(half(1), half(2), half(4))
-            };
-            for bit in [1, 2, 4] {
-                for bits in (0..8).filter(|bits| bits & bit == 0) {
-                    join(placed, &[corner(bits), corner(bits | bit)], &same);
-                }
-            }
-        }
-        Outline::Sphere(placed) => {
-            join(placed, ring, &same);
-            join(placed, ring, &|p| Vec3::new(0.0, p.x, p.y));
-            join(placed, ring, &|p| Vec3::new(p.y, 0.0, p.x));
-        }
-        Outline::Capsule {
-            placed,
-            radius,
-            half,
-        } => {
-            for y in [-half, half] {
-                join(placed, ring, &|p| Vec3::new(p.x * radius, y, p.y * radius));
-            }
-            for side in [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z] {
-                let side = side * radius;
-                join(
-                    placed,
-                    &[side - Vec3::Y * half, side + Vec3::Y * half],
-                    &same,
-                );
-            }
-            // The ring's upper half, from +X round to -X, arcs over the top. Its lower half arcs
-            // over the bottom.
-            let middle = SEGMENTS / 2;
-            for (arc, y) in [(&ring[..=middle], half), (&ring[middle..], -half)] {
-                join(placed, arc, &|p| {
-                    Vec3::new(p.x * radius, y + p.y * radius, 0.0)
-                });
-                join(placed, arc, &|p| {
-                    Vec3::new(0.0, y + p.y * radius, p.x * radius)
-                });
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -996,53 +783,6 @@ mod tests {
         };
         let end = start + text[start..].find(ends).expect("an end");
         format!("{}{value}{}", &text[..start], &text[end..])
-    }
-
-    /// The lines of a shape's outline, in the space its matrix places them in.
-    fn drawn(outline: Outline) -> Vec<(Vec3, Vec3)> {
-        let mut found = Vec::new();
-        lines(outline, &ring(), |placed, from, to| {
-            assert_eq!(placed, Mat4::IDENTITY);
-            found.push((from, to));
-        });
-        found
-    }
-
-    /// A cube's outline is its 12 unit edges between corners. A sphere's is three rings about its
-    /// axes, every point a unit from the middle. A capsule's is two rings, four side lines and
-    /// four cap arcs, every point a radius from its segment, every side reached. A rect has none.
-    #[test]
-    fn outlines_draw_as_their_shapes_lines() {
-        let near = |a: f32, b: f32| (a - b).abs() < 1e-5;
-        let cube = drawn(Outline::Cuboid(Mat4::IDENTITY));
-        assert_eq!(cube.len(), 12);
-        for (from, to) in &cube {
-            assert!(near(from.distance(*to), 1.0), "{from} {to}");
-            for end in [from, to] {
-                assert_eq!(end.abs(), Vec3::splat(0.5), "a corner: {end}");
-            }
-        }
-        let sphere = drawn(Outline::Sphere(Mat4::IDENTITY));
-        assert_eq!(sphere.len(), 3 * SEGMENTS);
-        for end in sphere.iter().flat_map(|(from, to)| [from, to]) {
-            assert!(near(end.length(), 1.0), "{end}");
-        }
-        let (radius, half) = (0.5, 0.75);
-        let capsule = Outline::Capsule {
-            placed: Mat4::IDENTITY,
-            radius,
-            half,
-        };
-        let capsule = drawn(capsule);
-        assert_eq!(capsule.len(), 2 * SEGMENTS + 4 + 4 * SEGMENTS / 2);
-        let mut reach = [f32::MAX, f32::MIN];
-        for end in capsule.iter().flat_map(|(from, to)| [from, to]) {
-            let on_segment = Vec3::new(0.0, end.y.clamp(-half, half), 0.0);
-            assert!(near(end.distance(on_segment), radius), "{end}");
-            reach = [reach[0].min(end.y), reach[1].max(end.y)];
-        }
-        assert!(near(reach[0], -1.25) && near(reach[1], 1.25), "{reach:?}");
-        assert!(drawn(Outline::Rect(Mat4::IDENTITY)).is_empty());
     }
 
     /// A joint naming one body twice joins nothing (`physics.joint_one_body`). It's found only by

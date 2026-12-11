@@ -4,7 +4,7 @@
 //! What joints do is `common`'s, one source with 3D's (physics/joints.rs). This module names the
 //! plane's types and what differs.
 
-use gg_core::math::{Vec2, Vec3};
+use gg_core::math::Vec2;
 use rapier2d::prelude as rapier;
 use rapier2d::prelude::{JointAxesMask, RigidBodyHandle};
 
@@ -165,11 +165,6 @@ fn holds(kind: JointKind2D) -> Holds {
     }
 }
 
-/// A point in a body's space, in space: z 0.
-fn in_space(at: Vec2) -> Vec3 {
-    at.extend(0.0)
-}
-
 impl Physics2D {
     /// The body of `entity`, a body's or a character's, and its scale across and up as this step
     /// took it in.
@@ -191,11 +186,12 @@ impl Physics2D {
 mod common;
 
 use common::Holds;
-pub(in crate::physics) use common::{Jointed, SavedJoint, joint_lines, load, save};
+pub(in crate::physics) use common::{Jointed, SavedJoint, load, save};
 
 #[cfg(test)]
 mod tests {
     use super::super::tests::{crate_at, step, transform};
+    use gg_core::math::Vec3;
 
     use super::*;
     use crate::{BodyType, BoxCollider2D, RigidBody2D, Transform, World};

@@ -1655,6 +1655,20 @@ mod tests {
         assert!(frame > 0, "the model shader's frame holds addresses");
     }
 
+    /// Single-workgroup reductions write their buffer results from the block that returns, without
+    /// a `thread == 0` branch around the store, which drops the pushed pointer on AMD 25.10.30.02
+    /// under slangc 2026.20.
+    #[test]
+    fn the_reduction_shaders_store_without_branching() {
+        for (name, spirv, entry) in [
+            ("exposure", crate::exposure::SPIRV, "average_main"),
+            ("sky sun", crate::sky::PREFILTER, "sun_main"),
+        ] {
+            let (stores, returning, returns) = spirv::buffer_stores_in_return_block(spirv, entry);
+            assert_eq!((stores, returning, returns), (1, 1, 1), "{name}");
+        }
+    }
+
     #[test]
     fn a_shader_compiled_again_lists_its_files_and_replaces_itself() {
         let dir = Scratch::new("compiled-again");

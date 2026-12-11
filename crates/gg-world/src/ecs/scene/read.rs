@@ -2,14 +2,13 @@
 //! descriptions.
 //!
 //! It never uses `ron`'s own values, which can't tell a struct from a map or an `f32` from an
-//! `f64`. It checks everything a load could refuse before anything changes, and builds each
-//! component as it ends. To locate a refusal, the parse numbers each key and value it enters. It
-//! then parses again and stops as it enters the refused one, with `ron`'s cursor at its first
-//! character.
+//! `f64`. It streams components directly into one typed column per component type in [`Staging`],
+//! checking everything a load could refuse before anything in the world changes. To locate a
+//! refusal, the parse numbers each key and value it enters. It then parses again and stops as it
+//! enters the refused one, with `ron`'s cursor at its first character.
 
 use std::collections::HashMap;
 use std::fmt;
-use std::mem;
 
 use gg_core::math::{DVec3, Quat, Vec2, Vec3, Vec4};
 use gg_core::{Error, Result};
@@ -26,53 +25,396 @@ use super::{MAX_DEPTH, NO_HINTS};
 use crate::codes;
 use crate::ecs::by_name::about;
 use crate::ecs::id::Named;
-use crate::ecs::table::{AnyColumn, ComponentId, Row};
+use crate::ecs::table::{AnyColumn, ComponentId, Components as WorldComponents, Row, Table};
 use crate::ecs::{Entity, EntityId, Parent, World};
-use crate::reflect::{self, Field, Ident, Meta, Shape, Type, Types, Value, Variant};
+use crate::reflect::{self, Field, ListTarget, Meta, Reflect, Shape, Type, Types, Value, Variant};
 use crate::registry::Asset;
-use crate::{Font, Model, ModelNode, Prefab, PrefabRoot, Reflect, Transform};
+use crate::{Component, Font, Model, ModelNode, Prefab, PrefabRoot, Transform};
 use gg_renderer::Texture;
 
-/// A scene's entity, as the parse reads it.
+/// A parsed scene before commit: columnar component staging and entities in first-named order.
+pub(super) struct ParsedScene {
+    pub(super) staging: Staging,
+    pub(super) entities: Vec<Loaded>,
+    /// For entities spawned by an expanded multi-entity prefab instance: `(spawner_idx, local_id)`.
+    pub(super) spawned: HashMap<u32, (usize, EntityId)>,
+}
+
+/// Columnar staging for a scene's components: one typed column per [`ComponentId`], plus a flat
+/// arena of entity-component placements.
+#[derive(Default)]
+pub(super) struct Staging {
+    /// Indexed by `ComponentId.0 as usize`.
+    columns: Vec<Option<StagingColumn>>,
+    /// Every staged `(entity, component)` placement in the scene (`16` bytes each).
+    pub(super) entries: Vec<StagedEntry>,
+    /// Per-entity contiguous slices (`Loaded.entries_start..entries_start + entries_len`) into
+    /// `entries`, sorted by `ComponentId` once `resolve` finishes.
+    pub(super) entity_entries: Vec<u32>,
+    /// Item index per entry during `parse`/`resolve`; cleared once `resolve` finishes.
+    items: Vec<u32>,
+    /// Cold side-maps for >64-field structs and deferred opaque errors; cleared after `resolve`.
+    wide_masks: HashMap<u32, Box<[u64]>>,
+    unmakeable: HashMap<u32, Error>,
+}
+
+struct StagingColumn {
+    column: Box<dyn AnyColumn>,
+    /// Index in `Staging::entries` currently occupying each row of `column`.
+    owners: Vec<u32>,
+}
+
+/// One component placement in [`Staging`] (`16` bytes).
+pub(super) struct StagedEntry {
+    given: u64,
+    pub(super) component: ComponentId,
+    pub(super) row: u32,
+}
+
+/// Bitset of fields explicitly given in RON: inline up to 64 fields, heap-allocated above 64.
+enum FieldMask {
+    Inline(u64),
+    Heap(Box<[u64]>),
+}
+
+impl FieldMask {
+    fn new(len: usize) -> Self {
+        if len <= 64 {
+            Self::Inline(0)
+        } else {
+            Self::Heap(vec![0u64; len.div_ceil(64)].into_boxed_slice())
+        }
+    }
+
+    fn get(&self, index: usize) -> bool {
+        match self {
+            Self::Inline(bits) => index < 64 && (*bits >> index) & 1 != 0,
+            Self::Heap(words) => (words[index / 64] >> (index % 64)) & 1 != 0,
+        }
+    }
+
+    /// Marks `index` as given and returns whether it was already set.
+    fn set(&mut self, index: usize) -> bool {
+        match self {
+            Self::Inline(bits) => {
+                let mask = 1u64 << index;
+                let was = (*bits & mask) != 0;
+                *bits |= mask;
+                was
+            }
+            Self::Heap(words) => {
+                let word = &mut words[index / 64];
+                let mask = 1u64 << (index % 64);
+                let was = (*word & mask) != 0;
+                *word |= mask;
+                was
+            }
+        }
+    }
+}
+
+impl Staging {
+    pub(super) fn entity_slice(&self, entity: &Loaded) -> &[u32] {
+        let start = entity.entries_start as usize;
+        &self.entity_entries[start..start + entity.entries_len as usize]
+    }
+
+    fn ensure_column(
+        &mut self,
+        component: ComponentId,
+        components: &WorldComponents,
+    ) -> &mut StagingColumn {
+        let idx = component.0 as usize;
+        if self.columns.len() <= idx {
+            self.columns.resize_with(idx + 1, || None);
+        }
+        self.columns[idx].get_or_insert_with(|| StagingColumn {
+            column: components.new_column(component),
+            owners: Vec::new(),
+        })
+    }
+
+    fn push_placeholder_row(
+        &mut self,
+        component: ComponentId,
+        components: &WorldComponents,
+    ) -> (u32, Option<Error>) {
+        let sc = self.ensure_column(component, components);
+        match sc.column.push_placeholder() {
+            Ok(row) => (
+                u32::try_from(row).expect("fewer than 2^32 rows per component"),
+                None,
+            ),
+            Err(error) => (u32::MAX, Some(error)),
+        }
+    }
+
+    fn column(&self, component: ComponentId) -> &dyn AnyColumn {
+        &*self.columns[component.0 as usize]
+            .as_ref()
+            .expect("staged column exists")
+            .column
+    }
+
+    fn column_mut(&mut self, component: ComponentId) -> &mut dyn AnyColumn {
+        &mut *self.columns[component.0 as usize]
+            .as_mut()
+            .expect("staged column exists")
+            .column
+    }
+
+    fn push_entry(
+        &mut self,
+        component: ComponentId,
+        row: u32,
+        item: u32,
+        given: FieldMask,
+        unmakeable: Option<Error>,
+    ) -> u32 {
+        let entry_idx =
+            u32::try_from(self.entries.len()).expect("fewer than 2^32 staged components");
+        let inline = match given {
+            FieldMask::Inline(bits) => bits,
+            FieldMask::Heap(words) => {
+                self.wide_masks.insert(entry_idx, words);
+                0
+            }
+        };
+        if let Some(err) = unmakeable {
+            self.unmakeable.insert(entry_idx, err);
+        }
+        self.entries.push(StagedEntry {
+            given: inline,
+            component,
+            row,
+        });
+        self.items.push(item);
+        entry_idx
+    }
+
+    fn field_given(&self, entry_idx: usize, field_index: usize) -> bool {
+        if let Some(words) = self.wide_masks.get(&(entry_idx as u32)) {
+            (words[field_index / 64] >> (field_index % 64)) & 1 != 0
+        } else {
+            field_index < 64 && (self.entries[entry_idx].given >> field_index) & 1 != 0
+        }
+    }
+
+    fn push_copied(
+        &mut self,
+        components: &WorldComponents,
+        component: ComponentId,
+        from: &dyn AnyColumn,
+        from_row: usize,
+        item: u32,
+    ) -> u32 {
+        let sc = self.ensure_column(component, components);
+        let row = u32::try_from(sc.column.len()).expect("fewer than 2^32 rows per component");
+        sc.column.push_copy(from, from_row);
+        self.push_entry(component, row, item, FieldMask::Inline(0), None)
+    }
+
+    fn push_typed<T: Component>(
+        &mut self,
+        components: &WorldComponents,
+        component: ComponentId,
+        value: T,
+        item: u32,
+    ) -> u32 {
+        let sc = self.ensure_column(component, components);
+        let vec = sc.column.vec_mut::<T>();
+        let row = u32::try_from(vec.len()).expect("fewer than 2^32 rows per component");
+        vec.push(value);
+        self.push_entry(component, row, item, FieldMask::Inline(0), None)
+    }
+
+    /// Populates `StagingColumn::owners` lazily only for columns that move individual rows rather
+    /// than direct-swapping in `World::commit`.
+    fn ensure_owners(&mut self, component: ComponentId) {
+        let sc = self.columns[component.0 as usize]
+            .as_mut()
+            .expect("staged column exists");
+        if sc.owners.len() == sc.column.len() {
+            return;
+        }
+        sc.owners.resize(sc.column.len(), 0);
+        for (e_idx, entry) in self.entries.iter().enumerate() {
+            if entry.component == component && (entry.row as usize) < sc.owners.len() {
+                sc.owners[entry.row as usize] = e_idx as u32;
+            }
+        }
+    }
+
+    pub(super) fn column_len(&self, component: ComponentId) -> usize {
+        self.columns
+            .get(component.0 as usize)
+            .and_then(Option::as_ref)
+            .map_or(0, |sc| sc.column.len())
+    }
+
+    /// Swaps a completed homogeneous column directly into `into` at `position` without copying.
+    pub(super) fn swap_column_into_table(
+        &mut self,
+        component: ComponentId,
+        into: &mut Table,
+        position: usize,
+    ) {
+        let sc = self.columns[component.0 as usize]
+            .as_mut()
+            .expect("staged column exists");
+        let len = sc.column.len();
+        sc.column.shrink_to(len);
+        sc.owners = Vec::new();
+        into.replace_column(position, &mut sc.column);
+    }
+
+    /// Releases parse-only side tables and excess column capacity once `resolve` completes.
+    fn finish_resolve(&mut self) {
+        self.items = Vec::new();
+        self.wide_masks = HashMap::new();
+        self.unmakeable = HashMap::new();
+        for sc in self.columns.iter_mut().flatten() {
+            let len = sc.column.len();
+            sc.column.shrink_to(len);
+            sc.owners.shrink_to_fit();
+        }
+        self.entries.shrink_to_fit();
+        self.entity_entries.shrink_to_fit();
+    }
+
+    fn retarget_entry(&mut self, entry_idx: u32, each: &mut dyn FnMut(&mut Entity)) {
+        let entry = &self.entries[entry_idx as usize];
+        let (component, row) = (entry.component, entry.row as usize);
+        self.column_mut(component).entities_mut(row, each);
+    }
+
+    /// Retargets every entity handle across all staged columns.
+    pub(super) fn retarget_all(&mut self, each: &mut dyn FnMut(&mut Entity)) {
+        for sc in self.columns.iter_mut().flatten() {
+            for row in 0..sc.column.len() {
+                sc.column.entities_mut(row, each);
+            }
+        }
+    }
+
+    /// Moves `entry_idx`'s row onto `into` at `position`, updating the swapped owner's row index.
+    pub(super) fn move_entry_into_table(
+        &mut self,
+        entry_idx: u32,
+        into: &mut Table,
+        position: usize,
+    ) {
+        let component = self.entries[entry_idx as usize].component;
+        self.ensure_owners(component);
+        let row = self.entries[entry_idx as usize].row as usize;
+        let sc = self.columns[component.0 as usize]
+            .as_mut()
+            .expect("staged column exists");
+        into.push_from_row(position, &mut *sc.column, row);
+        sc.owners.swap_remove(row);
+        if let Some(&moved) = sc.owners.get(row) {
+            self.entries[moved as usize].row = row as u32;
+        }
+    }
+
+    /// Extracts an entity's components into one-row columns for [`super::Template`], skipping
+    /// `skip_component`.
+    pub(super) fn take_entity_row(
+        &mut self,
+        entity: &Loaded,
+        skip_component: Option<ComponentId>,
+        components: &WorldComponents,
+    ) -> Row {
+        let start = entity.entries_start as usize;
+        let end = start + entity.entries_len as usize;
+        let mut out = Vec::with_capacity(end - start);
+        for pos in start..end {
+            let entry_idx = self.entity_entries[pos];
+            let component = self.entries[entry_idx as usize].component;
+            if Some(component) == skip_component {
+                continue;
+            }
+            self.ensure_owners(component);
+            let row = self.entries[entry_idx as usize].row as usize;
+            let mut one = components.new_column(component);
+            let sc = self.columns[component.0 as usize]
+                .as_mut()
+                .expect("staged column exists");
+            sc.column.move_row(row, &mut *one);
+            sc.owners.swap_remove(row);
+            if let Some(&moved) = sc.owners.get(row) {
+                self.entries[moved as usize].row = row as u32;
+            }
+            out.push((component, one));
+        }
+        out
+    }
+
+    /// Inserts `Parent(parent_entity)` into any root entity (`entity.parent_index().is_none()`)
+    /// before `World::commit` resolves archetype signatures.
+    pub(super) fn add_parent_to_roots(
+        &mut self,
+        components: &WorldComponents,
+        parent_id: ComponentId,
+        parent_entity: Entity,
+        entities: &mut [Loaded],
+    ) {
+        if !entities.iter().any(|e| e.parent_index().is_none()) {
+            return;
+        }
+        let mut rebuilt = Vec::with_capacity(self.entity_entries.len() + 1);
+        for entity in entities.iter_mut() {
+            let old_start = entity.entries_start as usize;
+            let old_end = old_start + entity.entries_len as usize;
+            let new_start = rebuilt.len() as u32;
+            if entity.parent_index().is_none() {
+                let mut inserted = false;
+                for i in old_start..old_end {
+                    let e_idx = self.entity_entries[i];
+                    if !inserted && self.entries[e_idx as usize].component > parent_id {
+                        let p_idx =
+                            self.push_typed(components, parent_id, Parent(parent_entity), 0);
+                        rebuilt.push(p_idx);
+                        inserted = true;
+                    }
+                    rebuilt.push(e_idx);
+                }
+                if !inserted {
+                    let p_idx = self.push_typed(components, parent_id, Parent(parent_entity), 0);
+                    rebuilt.push(p_idx);
+                }
+            } else {
+                rebuilt.extend_from_slice(&self.entity_entries[old_start..old_end]);
+            }
+            entity.entries_start = new_start;
+            entity.entries_len = rebuilt.len() as u32 - new_start;
+        }
+        self.entity_entries = rebuilt;
+    }
+}
+
+/// A scene's entity, as the parse reads it (`32` bytes on 64-bit).
 pub(super) struct Loaded {
     pub(super) id: EntityId,
     /// The handle it takes as it's spawned.
     pub(super) handle: Entity,
-    /// Components as the text gives them, until the parse builds them into `row`.
-    given: Vec<Given>,
-    pub(super) row: Row,
-    /// Its parent's index among the scene's entities, and the item its `Parent` is. For an
-    /// instance's entity placed by its prefab, that item is its root's `PrefabRoot` item.
-    pub(super) parent: Option<(usize, u32)>,
-    /// For an entity an instance's prefab gives: the index of the instance's root (or of the inner
-    /// instance's root whose prefab gives it), and its ID in that prefab. That ID mixes from that
-    /// root's. `None` for the text's own entities.
-    pub(super) spawned: Option<(usize, EntityId)>,
-    /// The item its key is, once read.
-    key: Option<u32>,
-    /// The item it's first named at, as a key or reference.
-    first: u32,
+    /// Start and length of its component entry indices in [`Staging::entity_entries`].
+    pub(super) entries_start: u32,
+    pub(super) entries_len: u32,
+    /// Its parent's index among the scene's entities, or `u32::MAX` for a root.
+    parent_idx: u32,
+    /// The item its map key is, or `0` before its key is read.
+    key_item: u32,
 }
 
-/// A component as the text gives it: type, value item and value. It's built once the parse knows
-/// whether its entity is an instance's.
-struct Given {
-    component: ComponentId,
-    item: u32,
-    value: Partial,
-}
-
-/// A component's value as the text gives it.
-///
-/// It's either a struct of named fields or another type's value, whole. For an instance's entity,
-/// the struct's missing fields come from the prefab.
-enum Partial {
-    Fields(Vec<Option<Value>>),
-    Whole(Value),
+impl Loaded {
+    pub(super) fn parent_index(&self) -> Option<usize> {
+        (self.parent_idx != u32::MAX).then_some(self.parent_idx as usize)
+    }
 }
 
 /// The scene `text`'s entities in the order it first names them, then the instances' entities it
-/// leaves out.
+/// leaves out, alongside their columnar component [`Staging`].
 ///
 /// The entities take handles in that order. With `prefab`, the text is a prefab's: its IDs are its
 /// own and it has one root. An instance's entities are its prefab's (`expanding` makes the
@@ -83,16 +425,17 @@ pub(super) fn parse(
     text: &str,
     prefab: bool,
     expanding: &mut Expanding,
-) -> Result<Vec<Loaded>> {
+) -> Result<ParsedScene> {
     let mut load = Load::new(world, prefab, None, false);
+    let mut staging = Staging::default();
     let mut deserializer = deserializer(text)?;
-    if let Err(error) = run(&mut load, &mut deserializer) {
+    if let Err(error) = run(&mut load, &mut staging, &mut deserializer) {
         return Err(match load.refused.take() {
             Some((item, refusal)) => locate(world, text, prefab, false, item, refusal),
             None => syntax(&error),
         });
     }
-    resolve(world, text, load, expanding)
+    resolve(world, text, load, staging, expanding)
 }
 
 /// The textures, models, fonts and prefabs scene `text` names that no loaded one has.
@@ -105,13 +448,15 @@ pub(super) fn parse(
 /// parse to refuse.
 pub(super) fn assets(world: &World, text: &str) -> Result<Vec<Asset<String>>> {
     let mut load = Load::new(world, false, None, true);
+    let mut staging = Staging::default();
     let mut reading = deserializer(text)?;
-    if let Err(error) = run(&mut load, &mut reading) {
+    if let Err(error) = run(&mut load, &mut staging, &mut reading) {
         return Err(match load.refused.take() {
             Some((item, refusal)) => locate(world, text, false, true, item, refusal),
             None => syntax(&error),
         });
     }
+    drop(staging);
     let mut missing = load.missing.unwrap_or_default();
     // Each prefab once, through those that the loaded prefabs name.
     let mut seen = load.prefabs;
@@ -121,10 +466,11 @@ pub(super) fn assets(world: &World, text: &str) -> Result<Vec<Asset<String>>> {
             continue;
         };
         let mut load = Load::new(world, true, None, true);
+        let mut staging = Staging::default();
         let Ok(mut reading) = deserializer(text) else {
             continue;
         };
-        if run(&mut load, &mut reading).is_err() {
+        if run(&mut load, &mut staging, &mut reading).is_err() {
             continue;
         }
         for asset in load.missing.unwrap_or_default() {
@@ -143,46 +489,52 @@ pub(super) fn assets(world: &World, text: &str) -> Result<Vec<Asset<String>>> {
 }
 
 /// The rest of [`parse`]: finds each instance's entities by its prefab's template, adds those the
-/// text leaves out, builds components from the text and prefab, and checks the hierarchy.
+/// text leaves out, fills missing fields from prefabs or defaults, and checks the hierarchy.
 fn resolve(
     world: &World,
     text: &str,
     load: Load<'_>,
+    mut staging: Staging,
     expanding: &mut Expanding,
-) -> Result<Vec<Loaded>> {
+) -> Result<ParsedScene> {
     let Load {
         prefab,
         mut slots,
         mut entities,
         mut by_id,
+        first_items,
+        mut parent_items,
         map,
         ..
     } = load;
+    let mut spawned: HashMap<u32, (usize, EntityId)> = HashMap::new();
     let refuse = |item, error| Err(locate(world, text, prefab, false, item, error));
     let linked = world.component::<PrefabRoot>();
     // Each instance's root, by its index, its prefab, and the item its `PrefabRoot` is.
     let mut roots = Vec::new();
-    for (i, entity) in entities.iter().enumerate() {
-        let mut given = entity.given.iter();
-        let Some(link) = given.find(|given| Some(given.component) == linked) else {
-            continue;
-        };
-        let Partial::Whole(Value::Struct(fields)) = &link.value else {
-            unreachable!("a `PrefabRoot` is a tuple struct");
-        };
-        let Some((_, Value::Prefab(of))) = fields.first() else {
-            unreachable!("a `PrefabRoot` holds a prefab");
-        };
-        let of = *of;
-        if prefab && entity.parent.is_none() {
-            let error = Error::new(
-                codes::SCENE_PREFAB_VARIANT,
-                "a prefab's root links no prefab: link it from an entity under the root, or place \
-                 the other prefab's entities in this one",
-            );
-            return refuse(link.item, error);
+    if let Some(linked_id) = linked {
+        for (i, entity) in entities.iter().enumerate() {
+            let found = staging
+                .entity_slice(entity)
+                .iter()
+                .copied()
+                .find(|&e_idx| staging.entries[e_idx as usize].component == linked_id);
+            let Some(e_idx) = found else {
+                continue;
+            };
+            let link = &staging.entries[e_idx as usize];
+            let link_item = staging.items[e_idx as usize];
+            let of = staging.column(linked_id).vec::<PrefabRoot>()[link.row as usize].0;
+            if prefab && entity.parent_index().is_none() {
+                let error = Error::new(
+                    codes::SCENE_PREFAB_VARIANT,
+                    "a prefab's root links no prefab: link it from an entity under the root, or place \
+                     the other prefab's entities in this one",
+                );
+                return refuse(link_item, error);
+            }
+            roots.push((i, of, link_item));
         }
-        roots.push((i, of, link.item));
     }
     // Each instance's template and entity IDs. Also each entity an instance gives, by ID, with the
     // instance and its place in the template.
@@ -239,8 +591,9 @@ fn resolve(
     }
     let unknown = entities
         .iter()
-        .find(|entity| entity.key.is_none() && !claims.contains_key(&entity.id));
-    if let Some(unknown) = unknown {
+        .enumerate()
+        .find(|(_, entity)| entity.key_item == 0 && !claims.contains_key(&entity.id));
+    if let Some((u_idx, unknown)) = unknown {
         let error = Error::new(
             codes::SCENE_UNKNOWN_ID,
             format!(
@@ -250,121 +603,173 @@ fn resolve(
             ),
         )
         .with_about(About::default().entity(unknown.id.get()));
-        return refuse(unknown.first, error);
+        return refuse(first_items[u_idx], error);
     }
-    // The instances' entities the text names nowhere take the handles after its own.
-    for (r, (_, ids)) in instances.iter().enumerate() {
-        for &id in &ids[1..] {
-            if by_id.contains_key(&id) {
-                continue;
-            }
-            by_id.insert(id, entities.len());
-            entities.push(Loaded {
-                id,
-                handle: slots.next().expect("there's always another slot"),
-                given: Vec::new(),
-                row: Vec::new(),
-                parent: None,
-                spawned: None,
-                key: None,
-                first: roots[r].2,
-            });
-        }
-    }
-    // Each template entity's handle in it, mapped to the instance's handle. This map retargets the
-    // entity's references.
-    let handles: Vec<HashMap<Entity, Entity>> = (instances.iter())
-        .map(|(template, ids)| {
-            let parts = template.parts.iter().zip(ids);
-            let handle = |id: &EntityId| entities[by_id[id]].handle;
-            parts.map(|(part, id)| (part.handle, handle(id))).collect()
-        })
-        .collect();
-    let parent_type = world.component::<Parent>();
-    let parent_type = parent_type.expect("every world has registered `Parent`");
-    let transform = world.component::<Transform>();
-    for i in 0..entities.len() {
-        let id = entities[i].id;
-        let base = match roots.iter().position(|&(root, ..)| root == i) {
-            Some(r) => Some((r, 0)),
-            None => claims.get(&id).copied(),
-        };
-        let given = mem::take(&mut entities[i].given);
-        let named: Vec<ComponentId> = given.iter().map(|given| given.component).collect();
-        let mut row: Row = Vec::with_capacity(given.len());
-        let (template, ids, handles) = match base {
-            Some((r, _)) => (
-                Some(&*instances[r].0),
-                &instances[r].1[..],
-                Some(&handles[r]),
-            ),
-            None => (None, &[][..], None),
-        };
-        let part = base.and_then(|(_, part)| Some(&template?.parts[part]));
-        let retarget = |column: &mut dyn AnyColumn| {
-            let handles = handles.expect("a template's column is an instance's");
-            column.entities_mut(0, &mut |entity| {
-                *entity = handles.get(entity).copied().unwrap_or(Entity::DEAD);
-            });
-        };
-        // A root's transform is its own and takes nothing of its prefab's.
-        let rooted =
-            |component| base.is_some_and(|(_, at)| at == 0) && Some(component) == transform;
-        for given in given {
-            let from = part.filter(|_| !rooted(given.component)).and_then(|part| {
-                let column = part.row.iter().find(|&&(of, _)| of == given.component);
-                column.map(|(_, column)| column)
-            });
-            let value = match given.value {
-                Partial::Whole(value) => Ok(value),
-                Partial::Fields(fields) => {
-                    let base = from.map(|column| {
-                        let mut column = column.cloned();
-                        retarget(&mut *column);
-                        column.value(0)
-                    });
-                    let base = match &base {
-                        Some(Value::Struct(base)) => Some(&base[..]),
-                        _ => None,
-                    };
-                    let of = named_fields(world, given.component);
-                    fill(world.types(), of, fields, base).map(Value::Struct)
+
+    if instances.is_empty() {
+        drop(by_id);
+        // Fast path for scenes without prefab instances: fill missing struct defaults in place and
+        // sort each entity's component slice without allocating a new entry list.
+        let types = world.types();
+        for entity in &entities {
+            let start = entity.entries_start as usize;
+            let end = start + entity.entries_len as usize;
+            for pos in start..end {
+                let e_idx = staging.entity_entries[pos] as usize;
+                if let Err((item, error)) =
+                    fill_entry(world, types, &mut staging, e_idx, None, None)
+                {
+                    return refuse(item, error);
                 }
-            };
-            let mut column = world.components.new_column(given.component);
-            let built = value.and_then(|value| column.push_value(&value));
-            if let Err(error) = built {
-                return refuse(given.item, error);
             }
-            row.push((given.component, column));
+            staging.entity_entries[start..end]
+                .sort_unstable_by_key(|&e_idx| staging.entries[e_idx as usize].component);
         }
-        if let (Some(part), Some((r, at))) = (part, base) {
-            for (component, column) in &part.row {
-                let own = *component == parent_type || (at == 0 && Some(*component) == transform);
-                if own || named.contains(component) {
+    } else {
+        // The instances' entities the text names nowhere take the handles after its own.
+        let mut first_items = first_items;
+        for (r, (_, ids)) in instances.iter().enumerate() {
+            for &id in &ids[1..] {
+                if by_id.contains_key(&id) {
                     continue;
                 }
-                let mut column = column.cloned();
-                retarget(&mut *column);
-                row.push((*component, column));
-            }
-            if at > 0 {
-                entities[i].spawned = Some(match part.spawner {
-                    None => (roots[r].0, part.id),
-                    Some((spawner, local)) => (by_id[&ids[spawner]], local),
+                by_id.insert(id, entities.len());
+                entities.push(Loaded {
+                    id,
+                    handle: slots.next().expect("there's always another slot"),
+                    entries_start: 0,
+                    entries_len: 0,
+                    parent_idx: u32::MAX,
+                    key_item: 0,
                 });
-            }
-            if let (true, None, Some(up)) = (at > 0, entities[i].parent, part.parent) {
-                let up = by_id[&ids[up]];
-                let column: Box<dyn AnyColumn> = Box::new(vec![Parent(entities[up].handle)]);
-                row.push((parent_type, column));
-                entities[i].parent = Some((up, roots[r].2));
+                first_items.push(roots[r].2);
             }
         }
-        row.sort_unstable_by_key(|&(component, _)| component);
-        entities[i].row = row;
+        // Each template entity's handle in it, mapped to the instance's handle.
+        let handles: Vec<HashMap<Entity, Entity>> = (instances.iter())
+            .map(|(template, ids)| {
+                let parts = template.parts.iter().zip(ids);
+                let handle = |id: &EntityId| entities[by_id[id]].handle;
+                parts.map(|(part, id)| (part.handle, handle(id))).collect()
+            })
+            .collect();
+        let parent_type = world
+            .component::<Parent>()
+            .expect("every world has registered `Parent`");
+        let transform = world.component::<Transform>();
+        let types = world.types();
+        let mut rebuilt = Vec::with_capacity(staging.entity_entries.len());
+        for i in 0..entities.len() {
+            let id = entities[i].id;
+            let base = match roots.iter().position(|&(root, ..)| root == i) {
+                Some(r) => Some((r, 0)),
+                None => claims.get(&id).copied(),
+            };
+            let (template, ids, handle_map) = match base {
+                Some((r, _)) => (
+                    Some(&*instances[r].0),
+                    &instances[r].1[..],
+                    Some(&handles[r]),
+                ),
+                None => (None, &[][..], None),
+            };
+            let part = base.and_then(|(_, part)| Some(&template?.parts[part]));
+            let rooted =
+                |component| base.is_some_and(|(_, at)| at == 0) && Some(component) == transform;
+
+            let old_start = entities[i].entries_start as usize;
+            let old_end = old_start + entities[i].entries_len as usize;
+            let new_start = rebuilt.len() as u32;
+            for pos in old_start..old_end {
+                let e_idx = staging.entity_entries[pos];
+                rebuilt.push(e_idx);
+                let component = staging.entries[e_idx as usize].component;
+                let from = part.filter(|_| !rooted(component)).and_then(|part| {
+                    part.row
+                        .iter()
+                        .find(|&&(of, _)| of == component)
+                        .map(|(_, column)| &**column)
+                });
+                if let Err((item, error)) =
+                    fill_entry(world, types, &mut staging, e_idx as usize, from, handle_map)
+                {
+                    return refuse(item, error);
+                }
+            }
+            if let (Some(part), Some((r, at))) = (part, base) {
+                let hmap = handle_map.expect("a template's column is an instance's");
+                for (component, column) in &part.row {
+                    let own =
+                        *component == parent_type || (at == 0 && Some(*component) == transform);
+                    let already = rebuilt[new_start as usize..]
+                        .iter()
+                        .any(|&e_idx| staging.entries[e_idx as usize].component == *component);
+                    if own || already {
+                        continue;
+                    }
+                    let e_idx = staging.push_copied(
+                        &world.components,
+                        *component,
+                        &**column,
+                        0,
+                        roots[r].2,
+                    );
+                    staging.retarget_entry(e_idx, &mut |entity| {
+                        *entity = hmap.get(entity).copied().unwrap_or(Entity::DEAD);
+                    });
+                    rebuilt.push(e_idx);
+                }
+                if at > 0 {
+                    spawned.insert(
+                        i as u32,
+                        match part.spawner {
+                            None => (roots[r].0, part.id),
+                            Some((spawner, local)) => (by_id[&ids[spawner]], local),
+                        },
+                    );
+                }
+                if let (true, None, Some(up)) = (at > 0, entities[i].parent_index(), part.parent) {
+                    let up = by_id[&ids[up]];
+                    let e_idx = staging.push_typed(
+                        &world.components,
+                        parent_type,
+                        Parent(entities[up].handle),
+                        roots[r].2,
+                    );
+                    rebuilt.push(e_idx);
+                    entities[i].parent_idx = up as u32;
+                    parent_items.insert(i as u32, roots[r].2);
+                }
+            }
+            rebuilt[new_start as usize..]
+                .sort_unstable_by_key(|&e_idx| staging.entries[e_idx as usize].component);
+            entities[i].entries_start = new_start;
+            entities[i].entries_len = rebuilt.len() as u32 - new_start;
+        }
+        drop(by_id);
+        staging.entity_entries = rebuilt;
+        if let Some(item) = cycle(&entities, &parent_items) {
+            let error = Error::new(
+                codes::ECS_PARENT_CYCLE,
+                "it makes the entity its own ancestor, but an entity is never its own ancestor",
+            );
+            return refuse(item, error);
+        }
+        if prefab {
+            check_prefab_roots(&entities, &first_items, map, &refuse)?;
+        }
+        drop(first_items);
+        drop(parent_items);
+        staging.finish_resolve();
+        entities.shrink_to_fit();
+        return Ok(ParsedScene {
+            staging,
+            entities,
+            spawned,
+        });
     }
-    if let Some(item) = cycle(&entities) {
+
+    if let Some(item) = cycle(&entities, &parent_items) {
         let error = Error::new(
             codes::ECS_PARENT_CYCLE,
             "it makes the entity its own ancestor, but an entity is never its own ancestor",
@@ -372,30 +777,153 @@ fn resolve(
         return refuse(item, error);
     }
     if prefab {
-        let mut roots: Vec<&Loaded> = entities.iter().filter(|e| e.parent.is_none()).collect();
-        roots.sort_unstable_by_key(|root| root.key);
-        match roots[..] {
-            [_] => {}
-            [] => {
-                let error = Error::new(
-                    codes::SCENE_PREFAB_ROOTS,
-                    "a prefab is an entity and its descendants, but this one has no entities",
-                );
-                return refuse(map, error);
-            }
-            [first, second, ..] => {
-                let error = Error::new(
-                    codes::SCENE_PREFAB_ROOTS,
-                    format!(
-                        "a prefab has one root, but entities {} and {} have no parent",
-                        first.id, second.id
-                    ),
-                );
-                return refuse(second.key.unwrap_or(second.first), error);
-            }
+        check_prefab_roots(&entities, &first_items, map, &refuse)?;
+    }
+    drop(first_items);
+    drop(parent_items);
+    staging.finish_resolve();
+    entities.shrink_to_fit();
+    Ok(ParsedScene {
+        staging,
+        entities,
+        spawned,
+    })
+}
+
+fn check_prefab_roots(
+    entities: &[Loaded],
+    first_items: &[u32],
+    map: u32,
+    refuse: &dyn Fn(u32, Error) -> Result<ParsedScene>,
+) -> Result<()> {
+    let mut roots: Vec<(usize, &Loaded)> = entities
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.parent_index().is_none())
+        .collect();
+    roots.sort_unstable_by_key(|(_, root)| (root.key_item == 0, root.key_item));
+    match roots[..] {
+        [_] => Ok(()),
+        [] => {
+            let error = Error::new(
+                codes::SCENE_PREFAB_ROOTS,
+                "a prefab is an entity and its descendants, but this one has no entities",
+            );
+            refuse(map, error).map(drop)
+        }
+        [(_, first), (s_idx, second), ..] => {
+            let error = Error::new(
+                codes::SCENE_PREFAB_ROOTS,
+                format!(
+                    "a prefab has one root, but entities {} and {} have no parent",
+                    first.id, second.id
+                ),
+            );
+            let item = if second.key_item != 0 {
+                second.key_item
+            } else {
+                first_items[s_idx]
+            };
+            refuse(item, error).map(drop)
         }
     }
-    Ok(entities)
+}
+
+/// Completes a staged top-level component entry: fills ungiven named-struct fields from `from` (a
+/// prefab template's one-row column) or `types.set_field_default_in_place`, checks deferred
+/// `unmakeable` opaque errors, and validates the whole value.
+fn fill_entry(
+    world: &World,
+    types: &Types,
+    staging: &mut Staging,
+    entry_idx: usize,
+    from: Option<&dyn AnyColumn>,
+    handles: Option<&HashMap<Entity, Entity>>,
+) -> std::result::Result<(), (u32, Error)> {
+    let component = staging.entries[entry_idx].component;
+    let item = staging.items[entry_idx];
+    let row = staging.entries[entry_idx].row as usize;
+    let unmakeable = staging.unmakeable.remove(&(entry_idx as u32));
+    let ty = world.components.ty(component);
+    let fields = match ty {
+        Type::Named(index) => match &types.info(index).shape {
+            Shape::Struct {
+                fields,
+                tuple: false,
+            } => &fields[..],
+            _ => {
+                if let Some(error) = unmakeable {
+                    return Err((item, error));
+                }
+                return Ok(());
+            }
+        },
+        _ => {
+            if let Some(error) = unmakeable {
+                return Err((item, error));
+            }
+            return Ok(());
+        }
+    };
+
+    for (f, field) in fields.iter().enumerate() {
+        if staging.field_given(entry_idx, f) || field.ty.is_opaque(types) {
+            continue;
+        }
+        if unmakeable.is_some() {
+            if from.is_none() {
+                types.field_default(field).map_err(|error| {
+                    (
+                        item,
+                        Error::new(
+                            codes::REFLECT_MISSING_FIELD,
+                            format!(
+                                "field `{}` isn't given, and has no default to start from: {error}",
+                                field.name
+                            ),
+                        ),
+                    )
+                })?;
+            }
+            continue;
+        }
+        let dst = staging
+            .column_mut(component)
+            .part_mut(row, f as u32)
+            .expect("a non-opaque struct field has a part");
+        if let Some(from_col) = from
+            && let Some(src) = from_col.part(0, f as u32)
+        {
+            dst.copy_from_reflected(src)
+                .map_err(|error| (item, reflect::within(error, &field.name)))?;
+            let hmap = handles.expect("a template's column is an instance's");
+            dst.entities_mut(&mut |entity| {
+                *entity = hmap.get(entity).copied().unwrap_or(Entity::DEAD);
+            });
+        } else {
+            types
+                .set_field_default_in_place(dst, field)
+                .map_err(|error| {
+                    (
+                        item,
+                        Error::new(
+                            codes::REFLECT_MISSING_FIELD,
+                            format!(
+                                "field `{}` isn't given, and has no default to start from: {error}",
+                                field.name
+                            ),
+                        ),
+                    )
+                })?;
+        }
+    }
+    if let Some(error) = unmakeable {
+        return Err((item, error));
+    }
+    if let Some(whole) = staging.column_mut(component).row_mut(row) {
+        whole.validate().map_err(|error| (item, error))?;
+    }
+    Ok(())
 }
 
 /// The entity IDs of scene `text`, read from its syntax only, without the world's types.
@@ -475,22 +1003,23 @@ pub fn cells_folders(text: &str) -> Result<Vec<String>> {
 }
 
 /// The `Parent` item of an entity that would be its own ancestor, if any.
-fn cycle(entities: &[Loaded]) -> Option<u32> {
+fn cycle(entities: &[Loaded], parent_items: &HashMap<u32, u32>) -> Option<u32> {
+    if parent_items.is_empty() {
+        return None;
+    }
     const NEW: u8 = 0;
     const WALKED: u8 = 1;
     const DONE: u8 = 2;
     let mut state = vec![NEW; entities.len()];
-    let up = |at: usize| entities[at].parent.map(|(up, _)| up);
+    let up = |at: usize| entities[at].parent_index();
     for start in 0..entities.len() {
-        // Up from each to a root or an entity walked before. Reaching one walked on this walk is
-        // a cycle.
         let mut at = Some(start);
         while let Some(i) = at.filter(|&i| state[i] == NEW) {
             state[i] = WALKED;
             at = up(i);
         }
         if let Some(i) = at.filter(|&i| state[i] == WALKED) {
-            return entities[i].parent.map(|(_, item)| item);
+            return parent_items.get(&(i as u32)).copied();
         }
         let mut at = Some(start);
         while let Some(i) = at.filter(|&i| state[i] == WALKED) {
@@ -533,8 +1062,12 @@ fn deserializer(text: &str) -> Result<ron::Deserializer<'_>> {
     Ok(deserializer)
 }
 
-fn run(load: &mut Load<'_>, deserializer: &mut ron::Deserializer<'_>) -> Result<(), SpannedError> {
-    let parsed = Scene(load).deserialize(&mut *deserializer);
+fn run(
+    load: &mut Load<'_>,
+    staging: &mut Staging,
+    deserializer: &mut ron::Deserializer<'_>,
+) -> Result<(), SpannedError> {
+    let parsed = Scene { load, staging }.deserialize(&mut *deserializer);
     let parsed = parsed.and_then(|()| deserializer.end());
     parsed.map_err(|error| deserializer.span_error(error))
 }
@@ -571,8 +1104,10 @@ fn locate(
     refusal: Error,
 ) -> Error {
     let mut load = Load::new(world, prefab, Some((item, refusal)), collect);
+    let mut staging = Staging::default();
     let mut deserializer = deserializer(text).expect("the text parsed this far before");
-    let stopped = run(&mut load, &mut deserializer).expect_err("the parse stops at the item");
+    let stopped =
+        run(&mut load, &mut staging, &mut deserializer).expect_err("the parse stops at the item");
     let refusal = load
         .carried
         .take()
@@ -592,6 +1127,10 @@ struct Load<'w> {
     entities: Vec<Loaded>,
     /// Each entity's index in `entities`; looked up, never iterated.
     by_id: HashMap<EntityId, usize>,
+    /// The item each entity was first named at, parallel to `entities`.
+    first_items: Vec<u32>,
+    /// The `Parent` item of each entity that has a parent, keyed by entity index.
+    parent_items: HashMap<u32, u32>,
     /// The entity the last reference named: what a `Parent` names.
     referenced: usize,
     /// The count of keys and values entered so far, which numbers each.
@@ -619,6 +1158,8 @@ impl<'w> Load<'w> {
             slots: Box::new(world.next_slots()),
             entities: Vec::new(),
             by_id: HashMap::new(),
+            first_items: Vec::new(),
+            parent_items: HashMap::new(),
             referenced: 0,
             items: 0,
             map: 0,
@@ -628,6 +1169,11 @@ impl<'w> Load<'w> {
             missing: collect.then(Vec::new),
             prefabs: Vec::new(),
         }
+    }
+
+    /// Whether component column storage should be skipped (`assets` scan or `locate` pass).
+    fn skip_storage(&self) -> bool {
+        self.missing.is_some() || self.stop.is_some()
     }
 
     /// Enters the next item and returns its number. When locating, it stops at the refusal's item.
@@ -666,20 +1212,19 @@ impl<'w> Load<'w> {
         self.entities.push(Loaded {
             id,
             handle: self.slots.next().expect("there's always another slot"),
-            given: Vec::new(),
-            row: Vec::new(),
-            parent: None,
-            spawned: None,
-            key: None,
-            first: item,
+            entries_start: 0,
+            entries_len: 0,
+            parent_idx: u32::MAX,
+            key_item: 0,
         });
+        self.first_items.push(item);
         self.by_id.insert(id, index);
         index
     }
 
     fn key(&mut self, id: EntityId, item: u32) -> Result<usize> {
         let index = self.named(id, item);
-        if self.entities[index].key.is_some() {
+        if self.entities[index].key_item != 0 {
             return Err(Error::new(
                 codes::SCENE_DUPLICATE_ID,
                 format!("entity {id} is given twice, but a scene gives each entity once"),
@@ -696,7 +1241,7 @@ impl<'w> Load<'w> {
             )
             .with_about(About::default().entity(id.get())));
         }
-        self.entities[index].key = Some(item);
+        self.entities[index].key_item = item;
         Ok(index)
     }
 
@@ -744,19 +1289,31 @@ impl<'de, F: FnOnce() -> Error> DeserializeSeed<'de> for Extra<'_, '_, F> {
 }
 
 /// `(entities: {...})`.
-struct Scene<'a, 'w>(&'a mut Load<'w>);
+struct Scene<'a, 'w> {
+    load: &'a mut Load<'w>,
+    staging: &'a mut Staging,
+}
 
 impl<'de> DeserializeSeed<'de> for Scene<'_, '_> {
     type Value = ();
 
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
-        let item = self.0.enter()?;
-        deserializer.deserialize_struct("", &[], SceneFields { load: self.0, item })
+        let item = self.load.enter()?;
+        deserializer.deserialize_struct(
+            "",
+            &[],
+            SceneFields {
+                load: self.load,
+                staging: self.staging,
+                item,
+            },
+        )
     }
 }
 
 struct SceneFields<'a, 'w> {
     load: &'a mut Load<'w>,
+    staging: &'a mut Staging,
     item: u32,
 }
 
@@ -777,7 +1334,10 @@ impl<'de> Visitor<'de> for SceneFields<'_, '_> {
                 );
                 return Err(self.load.refuse(key, error));
             }
-            map.next_value_seed(EntityMap(&mut *self.load))?;
+            map.next_value_seed(EntityMap {
+                load: &mut *self.load,
+                staging: &mut *self.staging,
+            })?;
             given = true;
         }
         if !given {
@@ -814,13 +1374,16 @@ impl<'de> DeserializeSeed<'de> for SceneKey<'_, '_> {
 }
 
 /// The map of entities, by ID.
-struct EntityMap<'a, 'w>(&'a mut Load<'w>);
+struct EntityMap<'a, 'w> {
+    load: &'a mut Load<'w>,
+    staging: &'a mut Staging,
+}
 
 impl<'de> DeserializeSeed<'de> for EntityMap<'_, '_> {
     type Value = ();
 
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
-        self.0.map = self.0.enter()?;
+        self.load.map = self.load.enter()?;
         deserializer.deserialize_map(self)
     }
 }
@@ -834,9 +1397,10 @@ impl<'de> Visitor<'de> for EntityMap<'_, '_> {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
-        while let Some(index) = map.next_key_seed(EntityKey(&mut *self.0))? {
+        while let Some(index) = map.next_key_seed(EntityKey(&mut *self.load))? {
             let components = Components {
-                load: &mut *self.0,
+                load: &mut *self.load,
+                staging: &mut *self.staging,
                 index,
             };
             map.next_value_seed(components)?;
@@ -862,6 +1426,7 @@ impl<'de> DeserializeSeed<'de> for EntityKey<'_, '_> {
 /// An entity's components, by name.
 struct Components<'a, 'w> {
     load: &'a mut Load<'w>,
+    staging: &'a mut Staging,
     index: usize,
 }
 
@@ -883,9 +1448,13 @@ impl<'de> Visitor<'de> for Components<'_, '_> {
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
         let id = self.load.entities[self.index].id;
-        let parent = self.load.world.component::<Parent>();
-        let parent = parent.expect("every world has registered `Parent`");
-        let mut given: Vec<Given> = Vec::new();
+        let parent = self
+            .load
+            .world
+            .component::<Parent>()
+            .expect("every world has registered `Parent`");
+        let start = u32::try_from(self.staging.entity_entries.len())
+            .expect("fewer than 2^32 staged components");
         loop {
             let key = ComponentKey {
                 load: &mut *self.load,
@@ -895,7 +1464,10 @@ impl<'de> Visitor<'de> for Components<'_, '_> {
                 break;
             };
             let about = |error| about(error, "load", Named::Id(id), name, "");
-            if given.iter().any(|given| given.component == component) {
+            let duplicate = self.staging.entity_entries[start as usize..]
+                .iter()
+                .any(|&e_idx| self.staging.entries[e_idx as usize].component == component);
+            if duplicate {
                 let error = Error::new(
                     codes::REFLECT_DUPLICATE_COMPONENT,
                     "it's given twice, but an entity has one of each component",
@@ -904,21 +1476,23 @@ impl<'de> Visitor<'de> for Components<'_, '_> {
             }
             let read = Top {
                 load: &mut *self.load,
+                staging: &mut *self.staging,
                 component,
             };
-            let read = map.next_value_seed(read);
-            let (value, item) = read.inspect_err(|_| self.load.wrap(about))?;
+            let (entry_idx, value_item) = map
+                .next_value_seed(read)
+                .inspect_err(|_| self.load.wrap(about))?;
             if component == parent {
                 let up = self.load.referenced;
-                self.load.entities[self.index].parent = Some((up, item));
+                self.load.entities[self.index].parent_idx = up as u32;
+                self.load.parent_items.insert(self.index as u32, value_item);
             }
-            given.push(Given {
-                component,
-                item,
-                value,
-            });
+            self.staging.entity_entries.push(entry_idx);
         }
-        self.load.entities[self.index].given = given;
+        let end = u32::try_from(self.staging.entity_entries.len())
+            .expect("fewer than 2^32 staged components");
+        self.load.entities[self.index].entries_start = start;
+        self.load.entities[self.index].entries_len = end - start;
         Ok(())
     }
 }
@@ -968,22 +1542,30 @@ impl<'de, 'w> DeserializeSeed<'de> for ComponentKey<'_, 'w> {
     }
 }
 
-/// A component's value with its item.
-///
-/// A struct of named fields is read field by field. The parse fills it in and builds it once it
-/// knows whether its entity is an instance's. Another type's value is read whole.
+/// A component's value streamed directly into [`Staging`], returning `(entry_index, item)`.
 struct Top<'a, 'w> {
     load: &'a mut Load<'w>,
+    staging: &'a mut Staging,
     component: ComponentId,
 }
 
 impl<'de> DeserializeSeed<'de> for Top<'_, '_> {
-    type Value = (Partial, u32);
+    type Value = (u32, u32);
 
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
         let item = self.load.enter()?;
         let world = self.load.world;
         let ty = world.components.ty(self.component);
+        let entry_idx =
+            u32::try_from(self.staging.entries.len()).expect("fewer than 2^32 staged components");
+        let skip = self.load.skip_storage();
+        let (row, mut unmakeable) = if skip {
+            (u32::MAX, None)
+        } else {
+            self.staging
+                .push_placeholder_row(self.component, &world.components)
+        };
+
         if let Type::Named(index) = ty
             && let Shape::Struct {
                 fields,
@@ -992,50 +1574,110 @@ impl<'de> DeserializeSeed<'de> for Top<'_, '_> {
         {
             // Entered like `Read` enters it, a level deep.
             self.load.enter()?;
-            let fields = Fields {
+            let mut target = if skip || unmakeable.is_some() {
+                PartsTarget::Sink
+            } else {
+                PartsTarget::Column(self.staging.column_mut(self.component), row as usize)
+            };
+            let seed = Fields {
                 load: &mut *self.load,
+                target: &mut target,
                 fields,
                 depth: 1,
             };
-            let given = deserializer.deserialize_struct("", &[], fields)?;
-            return Ok((Partial::Fields(given), item));
+            let given = deserializer.deserialize_struct("", &[], seed)?;
+            let pushed_idx = self
+                .staging
+                .push_entry(self.component, row, item, given, unmakeable);
+            debug_assert_eq!(pushed_idx, entry_idx);
+            return Ok((entry_idx, item));
         }
-        let read = Read {
+
+        let target = if skip || unmakeable.is_some() {
+            None
+        } else {
+            self.staging
+                .column_mut(self.component)
+                .row_mut(row as usize)
+        };
+        Read {
             load: &mut *self.load,
+            target,
             ty: &ty,
             meta: &NO_HINTS,
             depth: 1,
+        }
+        .deserialize(deserializer)?;
+        // A whole value takes none of a prefab's fields, so an unmakeable opaque type is refused
+        // where it's read.
+        if let Some(error) = unmakeable.take() {
+            return Err(self.load.refuse(item, error));
+        }
+        let pushed_idx =
+            self.staging
+                .push_entry(self.component, row, item, FieldMask::Inline(0), None);
+        debug_assert_eq!(pushed_idx, entry_idx);
+        Ok((entry_idx, item))
+    }
+}
+
+/// Destination for a struct's or enum variant's fields in place.
+enum PartsTarget<'a> {
+    Column(&'a mut dyn AnyColumn, usize),
+    Struct(&'a mut dyn Reflect),
+    Variant(&'a mut dyn Reflect),
+    Sink,
+}
+
+impl PartsTarget<'_> {
+    fn part_mut(&mut self, index: u32) -> Option<&mut dyn Reflect> {
+        match self {
+            Self::Column(column, row) => column.part_mut(*row, index),
+            Self::Struct(target) => target.part_mut(index),
+            Self::Variant(target) => target.variant_part_mut(index),
+            Self::Sink => None,
+        }
+    }
+}
+
+/// Fills any non-opaque fields not marked in `given` with their field defaults at `item`.
+fn set_missing_defaults<E: de::Error>(
+    load: &mut Load<'_>,
+    item: u32,
+    fields: &[Field],
+    given: &FieldMask,
+    mut target: PartsTarget<'_>,
+) -> Result<(), E> {
+    let types = load.types;
+    for (i, field) in fields.iter().enumerate() {
+        if given.get(i) || field.ty.is_opaque(types) {
+            continue;
+        }
+        let result = match target.part_mut(i as u32) {
+            Some(part) => types.set_field_default_in_place(part, field).map(drop),
+            None => types.field_default(field).map(drop),
         };
-        let value = read.deserialize(deserializer)?;
-        // Built as it's read. A whole value takes none of a prefab's fields, so a value its type
-        // refuses is refused where it's read.
-        let mut column = world.components.new_column(self.component);
-        let built = column.push_value(&value);
-        built.map_err(|error| self.load.refuse(item, error))?;
-        Ok((Partial::Whole(value), item))
+        if let Err(error) = result {
+            let missing = Error::new(
+                codes::REFLECT_MISSING_FIELD,
+                format!(
+                    "field `{}` isn't given, and has no default to start from: {error}",
+                    field.name
+                ),
+            );
+            return Err(load.refuse(item, missing));
+        }
     }
+    Ok(())
 }
 
-/// The fields of struct component type `component`.
-///
-/// # Panics
-///
-/// - `component` isn't a struct type.
-fn named_fields(world: &World, component: ComponentId) -> &[Field] {
-    let Type::Named(index) = world.components.ty(component) else {
-        unreachable!("a struct's fields are given for a struct");
-    };
-    match &world.types().info(index).shape {
-        Shape::Struct { fields, .. } => fields,
-        _ => unreachable!("a struct's fields are given for a struct"),
-    }
-}
-
-/// A value of type `ty`, `depth` levels deep, with the hints `meta` of its field.
-struct Read<'a, 'w> {
-    load: &'a mut Load<'w>,
-    ty: &'a Type,
-    meta: &'a Meta,
+/// A value of type `ty`, `depth` levels deep, with the hints `meta` of its field, written in place
+/// into `target`.
+struct Read<'m, 't, 'f, 'w> {
+    load: &'m mut Load<'w>,
+    target: Option<&'t mut dyn Reflect>,
+    ty: &'f Type,
+    meta: &'f Meta,
     depth: u32,
 }
 
@@ -1043,12 +1685,13 @@ struct Read<'a, 'w> {
 static F32: Type = Type::F32;
 static F64: Type = Type::F64;
 
-impl<'de> DeserializeSeed<'de> for Read<'_, '_> {
-    type Value = Value;
+impl<'de> DeserializeSeed<'de> for Read<'_, '_, '_, '_> {
+    type Value = ();
 
-    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Value, D::Error> {
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
         let Self {
             load,
+            mut target,
             ty,
             meta,
             depth,
@@ -1075,6 +1718,7 @@ impl<'de> DeserializeSeed<'de> for Read<'_, '_> {
             | Type::Prefab => {
                 let leaf = Leaf {
                     load,
+                    target,
                     item,
                     ty,
                     meta,
@@ -1085,13 +1729,13 @@ impl<'de> DeserializeSeed<'de> for Read<'_, '_> {
                     Type::Int { .. } => deserializer.deserialize_u64(leaf),
                     Type::F32 => deserializer.deserialize_f32(leaf),
                     Type::F64 => deserializer.deserialize_f64(leaf),
-                    Type::String => deserializer.deserialize_string(leaf),
                     _ => deserializer.deserialize_str(leaf),
                 }
             }
             Type::Vec2 | Type::Vec3 | Type::Vec4 | Type::DVec3 | Type::Quat => {
                 let vector = Vector {
                     load,
+                    target,
                     item,
                     ty,
                     meta,
@@ -1101,6 +1745,8 @@ impl<'de> DeserializeSeed<'de> for Read<'_, '_> {
             }
             Type::Option(inner) => deserializer.deserialize_option(Optional {
                 load,
+                target,
+                item,
                 inner,
                 meta,
                 depth,
@@ -1112,6 +1758,7 @@ impl<'de> DeserializeSeed<'de> for Read<'_, '_> {
                 };
                 deserializer.deserialize_seq(List {
                     load,
+                    target,
                     item,
                     inner,
                     meta,
@@ -1124,31 +1771,53 @@ impl<'de> DeserializeSeed<'de> for Read<'_, '_> {
                     fields,
                     tuple: false,
                 } => {
+                    let mut parts_target = match target.as_deref_mut() {
+                        Some(t) => PartsTarget::Struct(t),
+                        None => PartsTarget::Sink,
+                    };
                     let named = Fields {
                         load: &mut *load,
+                        target: &mut parts_target,
                         fields,
                         depth,
                     };
                     let given = deserializer.deserialize_struct("", &[], named)?;
-                    assemble(load, item, fields, given).map(Value::Struct)
+                    set_missing_defaults(load, item, fields, &given, parts_target)?;
+                    if let Some(t) = target
+                        && let Err(error) = t.validate()
+                    {
+                        return Err(load.refuse(item, error));
+                    }
+                    Ok(())
                 }
                 Shape::Struct {
                     fields,
                     tuple: true,
                 } => {
                     let len = saved(types, fields).count();
+                    let parts_target = match target.as_deref_mut() {
+                        Some(t) => PartsTarget::Struct(t),
+                        None => PartsTarget::Sink,
+                    };
                     let parts = Parts {
-                        load,
+                        load: &mut *load,
+                        target: parts_target,
                         item,
                         fields,
                         depth,
                     };
-                    let read = deserializer.deserialize_tuple_struct("", len, parts);
-                    read.map(Value::Struct)
+                    deserializer.deserialize_tuple_struct("", len, parts)?;
+                    if let Some(t) = target
+                        && let Err(error) = t.validate()
+                    {
+                        return Err(load.refuse(item, error));
+                    }
+                    Ok(())
                 }
                 Shape::Enum(variants) => {
                     let choice = Choice {
                         load,
+                        target,
                         item,
                         variants,
                         depth,
@@ -1175,75 +1844,29 @@ fn saved<'f>(types: &Types, fields: &'f [Field]) -> impl Iterator<Item = (usize,
     saved.filter(move |(_, field)| !field.ty.is_opaque(types))
 }
 
-/// The fields `given` of `fields` in description order, for a struct or variant at `item`.
-///
-/// - Saved fields come from the scene.
-/// - Opaque ones are [`Value::Opaque`].
-/// - Any other the scene leaves out takes its default, such as in a scene saved before its type
-///   had the field.
-fn assemble<E: de::Error>(
-    load: &mut Load<'_>,
-    item: u32,
-    fields: &[Field],
-    given: Vec<Option<Value>>,
-) -> Result<Vec<(Ident, Value)>, E> {
-    fill(load.types, fields, given, None).map_err(|error| load.refuse(item, error))
-}
-
-/// Like [`assemble`], but a non-opaque field left out is taken from `base` (the instance's
-/// prefab's component fields) where it has one, before its default.
-///
-/// Fails with `reflect.missing_field` for a field left out that has no default.
-fn fill(
-    types: &Types,
-    fields: &[Field],
-    given: Vec<Option<Value>>,
-    base: Option<&[(Ident, Value)]>,
-) -> Result<Vec<(Ident, Value)>> {
-    let mut parts = Vec::with_capacity(fields.len());
-    for (field, value) in fields.iter().zip(given) {
-        let from_base = || {
-            let base = base?.iter().find(|(name, _)| *name == field.name);
-            base.map(|(_, value)| value.clone())
-        };
-        let value = match value {
-            Some(value) => value,
-            None if field.ty.is_opaque(types) => Value::Opaque,
-            None => match from_base() {
-                Some(value) => value,
-                None => types.field_default(field).map_err(|error| {
-                    Error::new(
-                        codes::REFLECT_MISSING_FIELD,
-                        format!(
-                            "field `{}` isn't given, and has no default to start from: {error}",
-                            field.name
-                        ),
-                    )
-                })?,
-            },
-        };
-        parts.push((field.name.clone(), value));
-    }
-    Ok(parts)
-}
-
 /// A number, bool, string or reference.
-struct Leaf<'a, 'w> {
-    load: &'a mut Load<'w>,
+struct Leaf<'m, 't, 'f, 'w> {
+    load: &'m mut Load<'w>,
+    target: Option<&'t mut dyn Reflect>,
     item: u32,
-    ty: &'a Type,
-    meta: &'a Meta,
+    ty: &'f Type,
+    meta: &'f Meta,
 }
 
-impl Leaf<'_, '_> {
-    fn bounded<E: de::Error>(self, value: Value) -> Result<Value, E> {
-        match reflect::check(self.load.types, self.ty, self.meta, &value) {
-            Ok(()) => Ok(value),
-            Err(error) => Err(self.load.refuse(self.item, error)),
+impl Leaf<'_, '_, '_, '_> {
+    fn write_scalar<E: de::Error>(self, value: Value) -> Result<(), E> {
+        if let Err(error) = reflect::check(self.load.types, self.ty, self.meta, &value) {
+            return Err(self.load.refuse(self.item, error));
         }
+        if let Some(target) = self.target
+            && let Err(error) = target.set_value(&value)
+        {
+            return Err(self.load.refuse(self.item, error));
+        }
+        Ok(())
     }
 
-    fn integer<E: de::Error>(self, n: i128, value: Value) -> Result<Value, E> {
+    fn integer<E: de::Error>(self, n: i128, value: Value) -> Result<(), E> {
         let &Type::Int { bits, signed } = self.ty else {
             unreachable!("an integer is read for an integer's type");
         };
@@ -1258,43 +1881,55 @@ impl Leaf<'_, '_> {
             );
             return Err(self.load.refuse(self.item, error));
         }
-        self.bounded(value)
+        self.write_scalar(value)
     }
 }
 
-impl Visitor<'_> for Leaf<'_, '_> {
-    type Value = Value;
+impl Visitor<'_> for Leaf<'_, '_, '_, '_> {
+    type Value = ();
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "a value of {:?}", self.ty)
     }
 
-    fn visit_bool<E: de::Error>(self, b: bool) -> Result<Value, E> {
-        Ok(Value::Bool(b))
+    fn visit_bool<E: de::Error>(self, b: bool) -> Result<(), E> {
+        if let Some(target) = self.target
+            && let Err(error) = target.set_value(&Value::Bool(b))
+        {
+            return Err(self.load.refuse(self.item, error));
+        }
+        Ok(())
     }
 
-    fn visit_i64<E: de::Error>(self, n: i64) -> Result<Value, E> {
+    fn visit_i64<E: de::Error>(self, n: i64) -> Result<(), E> {
         self.integer(n.into(), Value::Int(n))
     }
 
-    fn visit_u64<E: de::Error>(self, n: u64) -> Result<Value, E> {
+    fn visit_u64<E: de::Error>(self, n: u64) -> Result<(), E> {
         self.integer(n.into(), Value::UInt(n))
     }
 
-    fn visit_f32<E: de::Error>(self, x: f32) -> Result<Value, E> {
-        self.bounded(Value::F32(x))
+    fn visit_f32<E: de::Error>(self, x: f32) -> Result<(), E> {
+        self.write_scalar(Value::F32(x))
     }
 
-    fn visit_f64<E: de::Error>(self, x: f64) -> Result<Value, E> {
-        self.bounded(Value::F64(x))
+    fn visit_f64<E: de::Error>(self, x: f64) -> Result<(), E> {
+        self.write_scalar(Value::F64(x))
     }
 
-    fn visit_str<E: de::Error>(self, text: &str) -> Result<Value, E> {
+    fn visit_str<E: de::Error>(self, text: &str) -> Result<(), E> {
         match self.ty {
             Type::Entity => {
-                let id = text.parse::<EntityId>();
-                let id = id.map_err(|error| self.load.refuse(self.item, error))?;
-                Ok(Value::Entity(self.load.reference(id, self.item)))
+                let id = text
+                    .parse::<EntityId>()
+                    .map_err(|error| self.load.refuse(self.item, error))?;
+                let handle = self.load.reference(id, self.item);
+                if let Some(target) = self.target
+                    && let Err(error) = target.set_value(&Value::Entity(handle))
+                {
+                    return Err(self.load.refuse(self.item, error));
+                }
+                Ok(())
             }
             Type::Texture | Type::Model | Type::Font | Type::Prefab => {
                 let assets = self.load.world.assets();
@@ -1316,26 +1951,26 @@ impl Visitor<'_> for Leaf<'_, '_> {
                         (found, Asset::Font(text), codes::ASSET_NO_FONT)
                     }
                 };
-                match (found, &mut self.load.missing) {
+                let value = match (found, &mut self.load.missing) {
                     (Some(value), _) => {
                         if let &Value::Prefab(prefab) = &value
                             && !self.load.prefabs.contains(&prefab)
                         {
                             self.load.prefabs.push(prefab);
                         }
-                        Ok(value)
+                        value
                     }
                     (None, Some(missing)) => {
                         if !missing.iter().any(|named| named.as_deref() == asset) {
                             missing.push(asset.owned());
                         }
                         // Placeholders: a read that gathers names builds nothing.
-                        Ok(match asset {
+                        match asset {
                             Asset::Texture(_) => Value::Texture(Texture::WHITE),
                             Asset::Model(_) => Value::Model(Model::new(0)),
                             Asset::Font(_) => Value::Font(Font::new(0)),
                             Asset::Prefab(_) => Value::Prefab(Prefab::new(0)),
-                        })
+                        }
                     }
                     (None, None) => {
                         let kind = asset.kind();
@@ -1349,33 +1984,42 @@ impl Visitor<'_> for Leaf<'_, '_> {
                         }
                         let about = crate::registry::about_asset(text);
                         let error = Error::new(code, message).with_about(about);
-                        Err(self.load.refuse(self.item, error))
+                        return Err(self.load.refuse(self.item, error));
                     }
+                };
+                if let Some(target) = self.target
+                    && let Err(error) = target.set_value(&value)
+                {
+                    return Err(self.load.refuse(self.item, error));
                 }
+                Ok(())
             }
-            _ => Ok(Value::String(text.to_owned())),
+            _ => {
+                if let Some(target) = self.target
+                    && let Err(error) = target.set_str(text)
+                {
+                    return Err(self.load.refuse(self.item, error));
+                }
+                Ok(())
+            }
         }
     }
 
-    fn visit_string<E: de::Error>(self, text: String) -> Result<Value, E> {
-        match self.ty {
-            Type::Entity | Type::Texture | Type::Model | Type::Font | Type::Prefab => {
-                self.visit_str(&text)
-            }
-            _ => Ok(Value::String(text)),
-        }
+    fn visit_string<E: de::Error>(self, text: String) -> Result<(), E> {
+        self.visit_str(&text)
     }
 }
 
-struct Vector<'a, 'w> {
-    load: &'a mut Load<'w>,
+struct Vector<'m, 't, 'f, 'w> {
+    load: &'m mut Load<'w>,
+    target: Option<&'t mut dyn Reflect>,
     item: u32,
-    ty: &'a Type,
-    meta: &'a Meta,
+    ty: &'f Type,
+    meta: &'f Meta,
     depth: u32,
 }
 
-impl Vector<'_, '_> {
+impl Vector<'_, '_, '_, '_> {
     fn len(&self) -> usize {
         match self.ty {
             Type::Vec2 => 2,
@@ -1385,14 +2029,14 @@ impl Vector<'_, '_> {
     }
 }
 
-impl<'de> Visitor<'de> for Vector<'_, '_> {
-    type Value = Value;
+impl<'de> Visitor<'de> for Vector<'_, '_, '_, '_> {
+    type Value = ();
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} components", self.len())
     }
 
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
         let len = self.len();
         let what = match self.ty {
             Type::Vec2 => "a Vec2",
@@ -1401,31 +2045,64 @@ impl<'de> Visitor<'de> for Vector<'_, '_> {
             Type::DVec3 => "a DVec3",
             _ => "a quaternion",
         };
-        // Each is read as the f32 or f64 it is, so that an f32's text rounds once.
-        let wide = *self.ty == Type::DVec3;
-        let mut xs = [0.0; 4];
-        for (i, x) in xs[..len].iter_mut().enumerate() {
-            let read = Read {
-                load: &mut *self.load,
-                ty: if wide { &F64 } else { &F32 },
-                meta: self.meta,
-                depth: self.depth,
-            };
-            let step = reflect::COMPONENTS[i];
-            match seq
-                .next_element_seed(read)
-                .inspect_err(within!(self.load, step))?
-            {
-                Some(Value::F32(component)) => *x = f64::from(component),
-                Some(Value::F64(component)) => *x = component,
-                Some(_) => unreachable!("a float is read as one"),
-                None => {
+        if *self.ty == Type::DVec3 {
+            let mut xs = [0.0f64; 3];
+            for (i, x) in xs.iter_mut().enumerate() {
+                let read = Read {
+                    load: &mut *self.load,
+                    target: Some(x),
+                    ty: &F64,
+                    meta: self.meta,
+                    depth: self.depth,
+                };
+                let step = reflect::COMPONENTS[i];
+                if seq
+                    .next_element_seed(read)
+                    .inspect_err(within!(self.load, step))?
+                    .is_none()
+                {
                     let error = Error::new(
                         codes::REFLECT_WRONG_LENGTH,
                         format!("{what} has {len} components, but it's given {i}"),
                     );
                     return Err(self.load.refuse(self.item, error));
                 }
+            }
+            seq.next_element_seed(Extra(&mut *self.load, || {
+                Error::new(
+                    codes::REFLECT_WRONG_LENGTH,
+                    format!("{what} has {len} components, but it's given more"),
+                )
+            }))?;
+            if let Some(target) = self.target
+                && let Err(error) = target.set_value(&Value::DVec3(DVec3::from_array(xs)))
+            {
+                return Err(self.load.refuse(self.item, error));
+            }
+            return Ok(());
+        }
+
+        // Read directly as f32 so each component's text rounds once.
+        let mut xs = [0.0f32; 4];
+        for (i, x) in xs[..len].iter_mut().enumerate() {
+            let read = Read {
+                load: &mut *self.load,
+                target: Some(x),
+                ty: &F32,
+                meta: self.meta,
+                depth: self.depth,
+            };
+            let step = reflect::COMPONENTS[i];
+            if seq
+                .next_element_seed(read)
+                .inspect_err(within!(self.load, step))?
+                .is_none()
+            {
+                let error = Error::new(
+                    codes::REFLECT_WRONG_LENGTH,
+                    format!("{what} has {len} components, but it's given {i}"),
+                );
+                return Err(self.load.refuse(self.item, error));
             }
         }
         seq.next_element_seed(Extra(&mut *self.load, || {
@@ -1434,118 +2111,224 @@ impl<'de> Visitor<'de> for Vector<'_, '_> {
                 format!("{what} has {len} components, but it's given more"),
             )
         }))?;
-        // An f32's components went through f64 exactly.
-        let narrow = xs.map(|x| x as f32);
         let value = match self.ty {
-            Type::Vec2 => Value::Vec2(Vec2::new(narrow[0], narrow[1])),
-            Type::Vec3 => Value::Vec3(Vec3::new(narrow[0], narrow[1], narrow[2])),
-            Type::Vec4 => Value::Vec4(Vec4::from_array(narrow)),
-            Type::DVec3 => Value::DVec3(DVec3::new(xs[0], xs[1], xs[2])),
-            _ => Value::Quat(Quat::from_array(narrow)),
+            Type::Vec2 => Value::Vec2(Vec2::new(xs[0], xs[1])),
+            Type::Vec3 => Value::Vec3(Vec3::new(xs[0], xs[1], xs[2])),
+            Type::Vec4 => Value::Vec4(Vec4::from_array(xs)),
+            _ => Value::Quat(Quat::from_array(xs)),
         };
         if let Value::Quat(_) = value
             && let Err(error) = Quat::from_value(&value)
         {
             return Err(self.load.refuse(self.item, error));
         }
-        Ok(value)
+        if let Some(target) = self.target
+            && let Err(error) = target.set_value(&value)
+        {
+            return Err(self.load.refuse(self.item, error));
+        }
+        Ok(())
     }
 }
 
-struct Optional<'a, 'w> {
-    load: &'a mut Load<'w>,
-    inner: &'a Type,
-    meta: &'a Meta,
+struct Optional<'m, 't, 'f, 'w> {
+    load: &'m mut Load<'w>,
+    target: Option<&'t mut dyn Reflect>,
+    item: u32,
+    inner: &'f Type,
+    meta: &'f Meta,
     depth: u32,
 }
 
-impl<'de> Visitor<'de> for Optional<'_, '_> {
-    type Value = Value;
+impl<'de> Visitor<'de> for Optional<'_, '_, '_, '_> {
+    type Value = ();
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("`None` or `Some(..)`")
     }
 
-    fn visit_none<E: de::Error>(self) -> Result<Value, E> {
-        Ok(Value::Option(None))
+    fn visit_none<E: de::Error>(self) -> Result<(), E> {
+        if let Some(target) = self.target
+            && let Err(error) = target.set_none()
+        {
+            return Err(self.load.refuse(self.item, error));
+        }
+        Ok(())
     }
 
-    fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<Value, D::Error> {
-        let read = Read {
-            load: self.load,
+    fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        let mut unmakeable = None;
+        let inner_target = match self.target {
+            Some(target) => match target.set_some() {
+                Ok(inner) => Some(inner),
+                Err(error) => {
+                    unmakeable = Some(error);
+                    None
+                }
+            },
+            None => None,
+        };
+        let next_item = self.load.items + 1;
+        Read {
+            load: &mut *self.load,
+            target: inner_target,
             ty: self.inner,
             meta: self.meta,
             depth: self.depth + 1,
-        };
-        let value = read.deserialize(deserializer)?;
-        Ok(Value::Option(Some(Box::new(value))))
+        }
+        .deserialize(deserializer)?;
+        if let Some(error) = unmakeable {
+            return Err(self.load.refuse(next_item, error));
+        }
+        Ok(())
     }
 }
 
 /// A list's elements, or an array's `len`.
-struct List<'a, 'w> {
-    load: &'a mut Load<'w>,
+struct List<'m, 't, 'f, 'w> {
+    load: &'m mut Load<'w>,
+    target: Option<&'t mut dyn Reflect>,
     item: u32,
-    inner: &'a Type,
-    meta: &'a Meta,
+    inner: &'f Type,
+    meta: &'f Meta,
     depth: u32,
     len: Option<u32>,
 }
 
-impl<'de> Visitor<'de> for List<'_, '_> {
-    type Value = Value;
+impl<'de> Visitor<'de> for List<'_, '_, '_, '_> {
+    type Value = ();
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("a list, `[...]`")
     }
 
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
-        let mut items = Vec::new();
+    fn visit_seq<A: SeqAccess<'de>>(mut self, mut seq: A) -> Result<(), A::Error> {
+        if let Some(expected) = self.len {
+            let mut count = 0usize;
+            loop {
+                let elem_target = if count < expected as usize {
+                    self.target
+                        .as_deref_mut()
+                        .and_then(|t| t.part_mut(count as u32))
+                } else {
+                    None
+                };
+                let read = Read {
+                    load: &mut *self.load,
+                    target: elem_target,
+                    ty: self.inner,
+                    meta: self.meta,
+                    depth: self.depth + 1,
+                };
+                match seq
+                    .next_element_seed(read)
+                    .inspect_err(within!(self.load, &format!("[{count}]")))?
+                {
+                    Some(()) => count += 1,
+                    None => break,
+                }
+            }
+            if count != expected as usize {
+                let error = Error::new(
+                    codes::REFLECT_WRONG_LENGTH,
+                    format!("an array of {expected} is given {count} elements"),
+                );
+                return Err(self.load.refuse(self.item, error));
+            }
+            return Ok(());
+        }
+
+        let mut list = self.target.and_then(Reflect::as_list_mut);
+        if let Some(list) = &mut list {
+            list.begin(0);
+        }
+        let mut i = 0usize;
         loop {
-            let read = Read {
+            let seed = ListElement {
                 load: &mut *self.load,
+                list: list.as_mut(),
+                list_item: self.item,
                 ty: self.inner,
                 meta: self.meta,
                 depth: self.depth + 1,
             };
-            let i = items.len();
             match seq
-                .next_element_seed(read)
+                .next_element_seed(seed)
                 .inspect_err(within!(self.load, &format!("[{i}]")))?
             {
-                Some(item) => items.push(item),
+                Some(()) => i += 1,
                 None => break,
             }
         }
-        if let Some(len) = self.len
-            && items.len() != len as usize
-        {
-            let error = Error::new(
-                codes::REFLECT_WRONG_LENGTH,
-                format!("an array of {len} is given {} elements", items.len()),
-            );
-            return Err(self.load.refuse(self.item, error));
+        if let Some(mut list) = list {
+            list.finish()
+                .map_err(|error| self.load.refuse(self.item, error))?;
         }
-        Ok(Value::List(items))
+        Ok(())
     }
 }
 
-/// Named fields: each given value at its place among `fields`. [`assemble`] fills in the rest.
-struct Fields<'a, 'w> {
-    load: &'a mut Load<'w>,
-    fields: &'a [Field],
+struct ListElement<'m, 'l, 't, 'f, 'w> {
+    load: &'m mut Load<'w>,
+    list: Option<&'l mut ListTarget<'t>>,
+    list_item: u32,
+    ty: &'f Type,
+    meta: &'f Meta,
     depth: u32,
 }
 
-impl<'de> Visitor<'de> for Fields<'_, '_> {
-    type Value = Vec<Option<Value>>;
+impl<'de> DeserializeSeed<'de> for ListElement<'_, '_, '_, '_, '_> {
+    type Value = ();
+
+    fn deserialize<D: Deserializer<'de>>(mut self, deserializer: D) -> Result<(), D::Error> {
+        let mut push_err = None;
+        let elem_target = match self.list.as_deref_mut() {
+            Some(list) => match list.push() {
+                Ok(target) => Some(target),
+                Err(error) => {
+                    push_err = Some(error);
+                    None
+                }
+            },
+            None => None,
+        };
+        let next_item = self.load.items + 1;
+        Read {
+            load: &mut *self.load,
+            target: elem_target,
+            ty: self.ty,
+            meta: self.meta,
+            depth: self.depth,
+        }
+        .deserialize(deserializer)?;
+        if let Some(error) = push_err {
+            return Err(self.load.refuse(next_item, error));
+        }
+        if let Some(list) = self.list {
+            list.end_element()
+                .map_err(|error| self.load.refuse(self.list_item, error))?;
+        }
+        Ok(())
+    }
+}
+
+/// Named fields written directly into `target`, returning a bitset of which fields were given.
+struct Fields<'m, 'b, 't, 'f, 'w> {
+    load: &'m mut Load<'w>,
+    target: &'b mut PartsTarget<'t>,
+    fields: &'f [Field],
+    depth: u32,
+}
+
+impl<'de> Visitor<'de> for Fields<'_, '_, '_, '_, '_> {
+    type Value = FieldMask;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("fields by name, `(name: value)`")
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-        let mut given = vec![None; self.fields.len()];
+        let mut given = FieldMask::new(self.fields.len());
         loop {
             let key = FieldKey {
                 load: &mut *self.load,
@@ -1555,7 +2338,7 @@ impl<'de> Visitor<'de> for Fields<'_, '_> {
                 break;
             };
             let field = &self.fields[i];
-            if given[i].is_some() {
+            if given.set(i) {
                 // An alias counts as the field's name.
                 let by = match field.aliases {
                     [] => String::new(),
@@ -1572,12 +2355,13 @@ impl<'de> Visitor<'de> for Fields<'_, '_> {
             }
             let read = Read {
                 load: &mut *self.load,
+                target: self.target.part_mut(i as u32),
                 ty: &field.ty,
                 meta: &field.meta,
                 depth: self.depth + 1,
             };
-            let value = map.next_value_seed(read);
-            given[i] = Some(value.inspect_err(within!(self.load, &field.name))?);
+            map.next_value_seed(read)
+                .inspect_err(within!(self.load, &field.name))?;
         }
         Ok(given)
     }
@@ -1625,27 +2409,29 @@ impl<'de> DeserializeSeed<'de> for FieldKey<'_, '_> {
     }
 }
 
-/// Tuple fields, by position.
-struct Parts<'a, 'w> {
-    load: &'a mut Load<'w>,
+/// Tuple fields, by position, written directly into `target`.
+struct Parts<'m, 't, 'f, 'w> {
+    load: &'m mut Load<'w>,
+    target: PartsTarget<'t>,
     item: u32,
-    fields: &'a [Field],
+    fields: &'f [Field],
     depth: u32,
 }
 
-impl<'de> Visitor<'de> for Parts<'_, '_> {
-    type Value = Vec<(Ident, Value)>;
+impl<'de> Visitor<'de> for Parts<'_, '_, '_, '_> {
+    type Value = ();
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("fields by position, `(value, value)`")
     }
 
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+    fn visit_seq<A: SeqAccess<'de>>(mut self, mut seq: A) -> Result<(), A::Error> {
         let types = self.load.types;
-        let mut given = vec![None; self.fields.len()];
+        let mut given = FieldMask::new(self.fields.len());
         for (i, field) in saved(types, self.fields) {
             let read = Read {
                 load: &mut *self.load,
+                target: self.target.part_mut(i as u32),
                 ty: &field.ty,
                 meta: &field.meta,
                 depth: self.depth + 1,
@@ -1654,9 +2440,19 @@ impl<'de> Visitor<'de> for Parts<'_, '_> {
                 .next_element_seed(read)
                 .inspect_err(within!(self.load, &field.name))?
             {
-                Some(value) => given[i] = Some(value),
+                Some(()) => {
+                    given.set(i);
+                }
                 // Those left out take their defaults, like a struct's fields.
-                None => return assemble(self.load, self.item, self.fields, given),
+                None => {
+                    return set_missing_defaults(
+                        self.load,
+                        self.item,
+                        self.fields,
+                        &given,
+                        self.target,
+                    );
+                }
             }
         }
         let fields = self.fields;
@@ -1667,54 +2463,82 @@ impl<'de> Visitor<'de> for Parts<'_, '_> {
                 format!("it's given more than its fields, {names}"),
             )
         }))?;
-        assemble(self.load, self.item, self.fields, given)
+        set_missing_defaults(self.load, self.item, self.fields, &given, self.target)
     }
 }
 
-struct Choice<'a, 'w> {
-    load: &'a mut Load<'w>,
+struct Choice<'m, 't, 'f, 'w> {
+    load: &'m mut Load<'w>,
+    target: Option<&'t mut dyn Reflect>,
     item: u32,
-    variants: &'a [Variant],
+    variants: &'f [Variant],
     depth: u32,
 }
 
-impl<'de> Visitor<'de> for Choice<'_, '_> {
-    type Value = Value;
+impl<'de> Visitor<'de> for Choice<'_, '_, '_, '_> {
+    type Value = ();
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("a variant, by name")
     }
 
-    fn visit_enum<A: EnumAccess<'de>>(self, data: A) -> Result<Value, A::Error> {
+    fn visit_enum<A: EnumAccess<'de>>(mut self, data: A) -> Result<(), A::Error> {
         let key = VariantKey {
             load: &mut *self.load,
             variants: self.variants,
         };
         let (i, access) = data.variant_seed(key)?;
+        let mut unmakeable = None;
+        if let Some(target) = self.target.as_deref_mut()
+            && let Err(error) = target.set_variant(i)
+        {
+            unmakeable = Some(error);
+        }
         let variant = &self.variants[i];
         let len = saved(self.load.types, &variant.fields).count();
         let fields = &variant.fields;
-        let given = if len == 0 {
+        let parts_target = match (self.target.as_deref_mut(), &unmakeable) {
+            (Some(target), None) => PartsTarget::Variant(target),
+            _ => PartsTarget::Sink,
+        };
+        if len == 0 {
             access.unit_variant()?;
-            assemble(self.load, self.item, fields, vec![None; fields.len()])?
+            set_missing_defaults(
+                self.load,
+                self.item,
+                fields,
+                &FieldMask::new(fields.len()),
+                parts_target,
+            )?;
         } else if variant.tuple {
             let parts = Parts {
-                load: self.load,
+                load: &mut *self.load,
+                target: parts_target,
                 item: self.item,
                 fields,
                 depth: self.depth,
             };
-            access.tuple_variant(len, parts)?
+            access.tuple_variant(len, parts)?;
         } else {
+            let mut target = parts_target;
             let named = Fields {
                 load: &mut *self.load,
+                target: &mut target,
                 fields,
                 depth: self.depth,
             };
             let given = access.struct_variant(&[], named)?;
-            assemble(self.load, self.item, fields, given)?
-        };
-        Ok(Value::Variant(variant.name.clone(), given))
+            set_missing_defaults(self.load, self.item, fields, &given, target)?;
+        }
+        if let Some(error) = unmakeable {
+            return Err(self.load.refuse(self.item, error));
+        }
+        if let Some(target) = self.target
+            && let Err(error) = target.validate()
+        {
+            return Err(self.load.refuse(self.item, error));
+        }
+        Ok(())
     }
 }
 

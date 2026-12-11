@@ -117,6 +117,31 @@ impl CellRun {
         self.listed.push((folder.to_owned(), Arc::clone(&listed)));
         listed
     }
+
+    /// Replaces `folder`'s cached cell listing with `listed`.
+    #[cfg(feature = "dev")]
+    pub(crate) fn set_listed(&mut self, folder: &str, listed: Arc<[Cell]>) {
+        match self.listed.iter_mut().find(|(kept, _)| kept == folder) {
+            Some((_, was)) => *was = listed,
+            None => self.listed.push((folder.to_owned(), listed)),
+        }
+    }
+
+    /// Inserts `added` into `folder`'s cached cell listing if `folder` has already been listed.
+    #[cfg(feature = "dev")]
+    pub(crate) fn insert_listed(&mut self, folder: &str, added: impl IntoIterator<Item = Cell>) {
+        let Some((_, was)) = self.listed.iter_mut().find(|(kept, _)| kept == folder) else {
+            return;
+        };
+        let mut next: Vec<Cell> = was.iter().copied().collect();
+        let prev_len = next.len();
+        next.extend(added);
+        next.sort_unstable();
+        next.dedup();
+        if next.len() != prev_len {
+            *was = next.into();
+        }
+    }
 }
 
 /// The cells whose files `folder` holds, in order.

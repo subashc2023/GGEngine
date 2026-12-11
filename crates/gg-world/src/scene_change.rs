@@ -163,8 +163,7 @@ impl World {
     }
 
     /// Takes the scene a tick asked for, by path from the asset root.
-    #[doc(hidden)]
-    pub fn take_asked_scene(&mut self) -> Option<String> {
+    pub(crate) fn take_asked_scene_internal(&mut self) -> Option<String> {
         self.resource_mut::<Asked>()
             .and_then(|Asked(asked)| asked.take())
     }

@@ -688,6 +688,7 @@ impl Character {
 #[cfg(test)]
 pub(super) mod tests {
     use gg_core::math::{libm, to_radians};
+    use gg_world::WorldInternal;
 
     use super::super::BoxCollider3D;
     use super::super::tests::{crate_at, floor, step, transform};

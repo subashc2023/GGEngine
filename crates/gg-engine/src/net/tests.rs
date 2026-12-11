@@ -4775,9 +4775,9 @@ fn offered_edits_and_scene_saves_apply_on_both_peers() {
     file.insert(a, moved).expect("alive");
     let saved = file.save_scene(&[a]).expect("saved");
     fs::write(&path, &saved).expect("written");
-    crate::scene_files::look(&mut joiner.cx, &mut joiner.stack);
+    crate::scene_files::look_now(&mut joiner.cx, &mut joiner.stack);
     assert!(joiner.net().offered.is_empty());
-    crate::scene_files::look(&mut host.cx, &mut host.stack);
+    crate::scene_files::look_now(&mut host.cx, &mut host.stack);
     assert_eq!(host.net().offered.len(), 1);
     let at = |peer: &Peer| *peer.cx.world().query::<&Transform>().next().expect("one");
     until(&mut host, &mut joiner, |host, joiner| {
@@ -4787,7 +4787,7 @@ fn offered_edits_and_scene_saves_apply_on_both_peers() {
     meet(&mut host, &mut joiner, met);
     assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
     for peer in [&host, &joiner] {
-        assert_eq!(peer.cx.scene.scenes.files[0].text, saved);
+        assert_eq!(&*peer.cx.scene.scenes.files[0].text, saved);
         let logs = peer.cx.scene.authors.logs(peer.cx.world());
         let authors: Vec<&str> = logs.map(|(author, _)| author).collect();
         assert!(authors.contains(&"scenes/level.ron"), "{authors:?}");

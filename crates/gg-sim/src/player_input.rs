@@ -29,6 +29,8 @@
 
 use std::fmt::{self, Debug, Write as _};
 
+use gg_world::WorldInternal;
+
 use gg_core::math::Vec2;
 use gg_core::{Error, Result};
 use gg_ui::{key_of, number_of};
@@ -331,9 +333,10 @@ pub trait WorldInputInternal {
     /// Takes `inputs` as the tick's input, after any it holds, and empties `inputs`.
     ///
     /// It's called as each tick begins, so it also makes the events sent since the last tick began
-    /// the ones scripts receive in this one ([`World::turn_events`]), and likewise what happened
-    /// ([`WorldHappenings::turn_happenings`]). It counts the tick begun ([`World::begin_tick`])
-    /// too.
+    /// the ones scripts receive in this one
+    /// ([`World::turn_events`](gg_world::WorldInternal::turn_events)), and likewise what happened
+    /// ([`WorldHappenings::turn_happenings`]). It counts the tick begun
+    /// ([`World::begin_tick`](gg_world::WorldInternal::begin_tick)) too.
     ///
     /// Each action's change applies to [`Acting`] as it comes. Once the world has held as many
     /// inputs and actions, it allocates nothing.

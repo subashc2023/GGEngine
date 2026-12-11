@@ -1,22 +1,21 @@
 //! Worlds of tiles made as they're explored: chunks made from a seed where something needs them,
 //! and only the tiles changed since kept.
 
-mod drawn;
 mod edits;
 mod made;
-mod roofed;
 #[cfg(test)]
 mod tests;
 
 use gg_core::math::{DVec2, Vec4};
 use gg_renderer::{Sampler, Texture};
 
-pub use drawn::{Standing, WorldsDrawn};
 use edits::{CHUNK_BYTES, TILE_BYTES};
 pub use edits::{ChunkEdits, TileEdits};
 pub use made::TileChunks;
+pub(crate) use made::added;
 pub use made::{Made, stream};
-pub(crate) use made::{added, around, local_tile};
+#[doc(hidden)]
+pub use made::{around, local_tile};
 
 use crate::ecs::Writable;
 use crate::tile_gen::{Generator, Maker};
@@ -25,10 +24,19 @@ use crate::{Component, Entity, EntityId, Reflect, Slope, Tile, World};
 
 /// Tiles across and down a chunk: physics' chunk of a [`TileMap`](crate::TileMap) too, and at a
 /// scale of 1, drawing's and the simulation's [`CHUNK`](crate::CHUNK) of units.
-pub(crate) const SIDE: u32 = 32;
+#[doc(hidden)]
+pub const SIDE: u32 = 32;
 
 /// Tiles a chunk holds.
-pub(crate) const AREA: usize = (SIDE * SIDE) as usize;
+#[doc(hidden)]
+pub const AREA: usize = (SIDE * SIDE) as usize;
+
+/// Each changed chunk's key and changed tiles in rows of chunks up to `y`, `y`'s included, in
+/// order of rows of chunks, then columns.
+#[doc(hidden)]
+pub fn rows_to(edits: &TileEdits, y: i32) -> impl Iterator<Item = (ChunkKey, &[(u16, char)])> + '_ {
+    edits.rows_to(y)
+}
 
 /// A chunk's key: its column of chunks, then its row of chunks, down. Chunk `x`, `y` holds the
 /// columns from `32 x` and the rows from `32 y`.
@@ -525,31 +533,42 @@ impl TileWorld {
     }
 }
 
-/// The tile world of lowest entity ID with the tile holding `at`, in the world, if any: its ID,
-/// entity and the tile's column and row. Every tile world reaches every point.
-pub(crate) fn lowest_at(world: &World, at: DVec2) -> Option<(EntityId, Entity, [i64; 2])> {
+/// The tile world of lowest entity ID, if any, and `at` in its local space.
+#[doc(hidden)]
+pub fn lowest_local(world: &World, at: DVec2) -> Option<(Entity, DVec2)> {
     world.component::<TileWorld>()?;
-    let mut found: Option<(EntityId, Entity, [i64; 2])> = None;
+    let mut found: Option<(EntityId, Entity, DVec2)> = None;
     for (entity, _) in world.query::<(Entity, &TileWorld)>() {
         let Ok(placed) = world.global_transform(entity) else {
             continue;
         };
-        let local = (placed.matrix.inverse()).transform_point3(at.extend(0.0));
-        let Some(tile) = TileWorld::tile_at(local.truncate()) else {
+        let local = (placed.matrix.inverse())
+            .transform_point3(at.extend(0.0))
+            .truncate();
+        if TileWorld::tile_at(local).is_none() {
             continue;
-        };
+        }
         let id = world.id(entity).expect("alive");
         if found.is_none_or(|(lowest, ..)| id < lowest) {
-            found = Some((id, entity, tile));
+            found = Some((id, entity, local));
         }
     }
-    found
+    found.map(|(_, entity, local)| (entity, local))
+}
+
+/// The tile world of lowest entity ID with the tile holding `at`, in the world, if any: its ID,
+/// entity and the tile's column and row. Every tile world reaches every point.
+pub(crate) fn lowest_at(world: &World, at: DVec2) -> Option<(EntityId, Entity, [i64; 2])> {
+    let (entity, local) = lowest_local(world, at)?;
+    let tile = TileWorld::tile_at(local)?;
+    Some((world.id(entity).expect("alive"), entity, tile))
 }
 
 /// The words a call digests as it makes the maker of `entity`'s generator, if it has one
 /// ([`Generator::digested`]). It reads lengths alone: a script's call pays for the digest so
 /// first.
-pub(crate) fn digested_of(world: &World, entity: Entity) -> u64 {
+#[doc(hidden)]
+pub fn digested_of(world: &World, entity: Entity) -> u64 {
     Generator::of(world, entity).map_or(0, Generator::digested)
 }
 

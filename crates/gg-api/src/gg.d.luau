@@ -211,6 +211,8 @@ declare gg: {
     set_tile: (at: vector, symbol: string) -> boolean,
     --- The column and row of the tile holding `at`, as a tile world counts them: rows down from y 0. Nils past 2^53 tiles.
     tile_at: (at: vector) -> (number?, number?),
+    --- The column and row of the tile drawn at `at` on the tile world of the lowest entity ID as its levels raise it (`gg.tile_at` without one).
+    tile_seen: (at: vector) -> (number?, number?),
     --- The middle of the tile at a whole `column` and `row`, as a tile world counts them.
     tile_middle: (column: number, row: number) -> vector,
     --- The floor laid at `at` on the tile world of the lowest entity ID; nil where none is laid.

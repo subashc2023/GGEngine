@@ -2,6 +2,7 @@
 //! arriving, turning mid-walk, failing, and ticks that allocate nothing.
 
 use gg_core::math::{DVec3, Vec2, Vec3};
+use gg_world::WorldInternal;
 
 use super::*;
 use crate::reflect::Value;

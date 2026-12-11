@@ -6,6 +6,8 @@ use gg_core::math::Vec3;
 
 use std::sync::Arc;
 
+use gg_world::WorldInternal;
+
 #[cfg(feature = "dev")]
 use crate::MeshDraw;
 use crate::ecs::check_ids;

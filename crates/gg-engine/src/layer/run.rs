@@ -6,6 +6,7 @@ use std::sync::{Arc, LazyLock};
 
 use gg_core::{Error, Result};
 use gg_renderer::{Circle, Sprite};
+use gg_world::WorldInternal;
 use tracing::{error, warn};
 
 use super::{

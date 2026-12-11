@@ -191,7 +191,8 @@ fn serving<T: Send + 'static>(
     let start = Instant::now();
     while !client.is_finished() {
         assert!(start.elapsed() < DEADLINE, "the client never finished");
-        crate::scene_files::look(cx, stack);
+        cx.take_reloaded(stack.records());
+        crate::scene_files::sync_watch(cx, stack);
         api.serve(cx, stack, stepper);
         stepper.step(Tick::DT, |_| true, || Duration::ZERO);
         frame(api, cx, stepper);

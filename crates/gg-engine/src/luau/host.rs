@@ -17,7 +17,7 @@ use super::api::{
     add_field, carve, cast_box, cast_capsule, cast_ray, cast_sphere, change_scene, field_at,
     find_path, fits, floor, hex, nearest_swarmer, paint_sand, play, play_music, play_sound, print,
     room_at, room_field, rumble, sand, set_floor, set_param, set_tile, set_time_scale, set_volume,
-    srgb, strike, tile, tile_at, tile_middle, time_scale, tween, unit_axis, written,
+    srgb, strike, tile, tile_at, tile_middle, tile_seen, time_scale, tween, unit_axis, written,
 };
 use super::bytecode::Assigned;
 use super::clock;
@@ -25,13 +25,14 @@ use super::compile::{Compiled, compiled, compiler};
 #[cfg(feature = "dev")]
 use super::debugger;
 use super::fields::{
-    component, declare, describe, handle, quat_of, read, vec3_of, vector_of, vector3_of, write,
+    component, declare, describe, fill_handles, handle, quat_of, read, unknown_type, vec3_of,
+    vector_of, vector3_of, write,
 };
 use super::hooks::Code;
 use super::{
-    BUDGET, Chunk, Declaring, Field, GAME_BUDGET, Heard, Held, Host, Loaded, Loading, SHARED,
-    Shared, action, contacts, data, entities, events, factory, finding, hooks, levels, modules,
-    random, room, saves, ui,
+    BUDGET, Batch, Chunk, Declaring, Field, GAME_BUDGET, Heard, Held, Host, Loaded, Loading,
+    SHARED, Shared, action, contacts, data, entities, events, factory, finding, hooks, levels,
+    modules, random, room, saves, ui,
 };
 #[cfg(doc)]
 use super::{Hosts, Scripts};
@@ -107,6 +108,7 @@ impl Host {
                 handled: RefCell::default(),
                 navigated: Cell::new(false),
                 loading: RefCell::new(None),
+                batch: RefCell::new(None),
                 whole,
                 budget: Cell::new(whole),
                 turns: Cell::new(BUDGET),
@@ -248,6 +250,7 @@ impl Host {
         gg.raw_set("tile", hooks::function(&lua, tile)?)?;
         gg.raw_set("set_tile", hooks::function(&lua, set_tile)?)?;
         gg.raw_set("tile_at", hooks::function(&lua, tile_at)?)?;
+        gg.raw_set("tile_seen", hooks::function(&lua, tile_seen)?)?;
         gg.raw_set("tile_middle", hooks::function(&lua, tile_middle)?)?;
         gg.raw_set("floor", hooks::function(&lua, floor)?)?;
         gg.raw_set("set_floor", hooks::function(&lua, set_floor)?)?;
@@ -1032,6 +1035,235 @@ impl Host {
             script.on_id = (script.on.as_deref()).and_then(|on| world.component_named(on));
         }
         self.resolved = Some((world.serial(), world.types_revision()));
+    }
+
+    /// Starts a multi-file batch whose scripts will declare `will_declare`, allowing mutual
+    /// `gg.component` and `{ on = ... }` references among them to resolve in [`Self::finish_batch`].
+    pub(super) fn begin_batch(&self, will_declare: HashSet<String>) {
+        *self.shared.batch.borrow_mut() = Some(Batch {
+            will_declare,
+            components: Vec::new(),
+            riders: Vec::new(),
+        });
+    }
+
+    /// Aborts any active multi-file batch without resolving deferred handles.
+    pub(super) fn clear_batch(&self) {
+        self.shared.batch.borrow_mut().take();
+    }
+
+    /// Resolves any deferred `gg.component` tables and `{ on = ... }` riders after a batch loads.
+    pub(super) fn finish_batch(&mut self, world: &mut World) -> Result<()> {
+        let Some(batch) = self.shared.batch.borrow_mut().take() else {
+            return Ok(());
+        };
+        for (script_path, declared, ridden) in batch.riders {
+            if world.component_named(&ridden).is_none() {
+                let path_shown = crate::reflect::shown(&script_path);
+                let what = format!(
+                    "{path_shown}: `{}` rides on `{}`, which isn't another type",
+                    super::shown(declared.as_bytes()),
+                    super::shown(ridden.as_bytes()),
+                );
+                return Err(Error::new(codes::SCRIPT_BAD, what)
+                    .with_about(About::default().path(script_path)));
+            }
+        }
+        if !batch.components.is_empty() {
+            let (lua, shared) = (&self.lua, &self.shared);
+            let resolved = lent(shared, world, || -> Result<()> {
+                calling(shared);
+                for (script_path, name, table) in batch.components {
+                    let world_ref = shared.world.borrow();
+                    let Some(id) = world_ref.component_named(&name) else {
+                        let err = match unknown_type(lua, &world_ref, &name) {
+                            Ok(err) | Err(err) => err,
+                        };
+                        return Err(bad(&script_path, &err));
+                    };
+                    let fields = (world_ref.fields_of(id).iter())
+                        .map(|field| (&field.name, field.ty.clone()));
+                    table.set_readonly(false);
+                    let filled = fill_handles(
+                        lua,
+                        shared,
+                        &table,
+                        &name,
+                        id,
+                        fields,
+                        Some(world_ref.types()),
+                    );
+                    table.set_readonly(true);
+                    filled.map_err(|error| bad(&script_path, &error))?;
+                }
+                Ok(())
+            });
+            resolved?;
+            self.resolve(world);
+            self.collect(true);
+        } else {
+            self.resolve(world);
+        }
+        Ok(())
+    }
+
+    /// Resolves deferred `gg.component` tables and `{ on = ... }` riders after [`Hosts::take`],
+    /// warning and restoring any individual script whose deferred target failed to materialize, and
+    /// returning any module paths whose deferred target failed.
+    pub(super) fn finish_take_batch(
+        &mut self,
+        world: &mut World,
+        prev_scripts: &[Loaded],
+        #[cfg(feature = "dev")] prev_chunks: &[(String, Function)],
+    ) -> Vec<String> {
+        let Some(batch) = self.shared.batch.borrow_mut().take() else {
+            return Vec::new();
+        };
+        fn record_fail(failed: &mut Vec<(String, Error)>, path: String, err: Error) {
+            if !failed.iter().any(|(seen, _)| *seen == path) {
+                failed.push((path, err));
+            }
+        }
+        let mut failed: Vec<(String, Error)> = Vec::new();
+        for (script_path, declared, ridden) in batch.riders {
+            if world.component_named(&ridden).is_none() {
+                let path_shown = crate::reflect::shown(&script_path);
+                let what = format!(
+                    "{path_shown}: `{}` rides on `{}`, which isn't another type",
+                    super::shown(declared.as_bytes()),
+                    super::shown(ridden.as_bytes()),
+                );
+                let err = Error::new(codes::SCRIPT_BAD, what)
+                    .with_about(About::default().path(script_path.clone()));
+                record_fail(&mut failed, script_path, err);
+            }
+        }
+        if !batch.components.is_empty() {
+            let (lua, shared) = (&self.lua, &self.shared);
+            lent(shared, world, || {
+                calling(shared);
+                for (script_path, name, table) in batch.components {
+                    if failed.iter().any(|(seen, _)| *seen == script_path) {
+                        continue;
+                    }
+                    let world_ref = shared.world.borrow();
+                    let Some(id) = world_ref.component_named(&name) else {
+                        let err = match unknown_type(lua, &world_ref, &name) {
+                            Ok(err) | Err(err) => err,
+                        };
+                        record_fail(&mut failed, script_path.clone(), bad(&script_path, &err));
+                        continue;
+                    };
+                    let fields = (world_ref.fields_of(id).iter())
+                        .map(|field| (&field.name, field.ty.clone()));
+                    table.set_readonly(false);
+                    let filled = fill_handles(
+                        lua,
+                        shared,
+                        &table,
+                        &name,
+                        id,
+                        fields,
+                        Some(world_ref.types()),
+                    );
+                    table.set_readonly(true);
+                    if let Err(error) = filled {
+                        record_fail(&mut failed, script_path.clone(), bad(&script_path, &error));
+                    }
+                }
+            });
+        }
+        let mut failed_modules = Vec::new();
+        if !failed.is_empty() {
+            let mut scripts_changed = false;
+            for (path, error) in failed {
+                let is_script = self.scripts.iter().any(|loaded| loaded.path == path)
+                    || prev_scripts.iter().any(|loaded| loaded.path == path);
+                let then = if is_script {
+                    "the script runs as it did"
+                } else {
+                    "the module, and the scripts that require it, run as they did"
+                };
+                warn!(
+                    code = error.code().as_str(),
+                    script = path,
+                    "{error:#}; {then}"
+                );
+                if is_script {
+                    scripts_changed = true;
+                    self.restore_script_entry(
+                        &path,
+                        prev_scripts,
+                        #[cfg(feature = "dev")]
+                        prev_chunks,
+                    );
+                } else {
+                    failed_modules.push(path);
+                }
+            }
+            if scripts_changed {
+                self.migrate(world);
+            } else {
+                self.resolve(world);
+            }
+        } else {
+            self.resolve(world);
+        }
+        self.collect(true);
+        failed_modules
+    }
+
+    /// Restores any scripts requiring newly-added `module` back to `prev_scripts` when `module`
+    /// fails deferred batch resolution and had no prior version in the store.
+    pub(super) fn rollback_requiring_removed_module(
+        &mut self,
+        world: &mut World,
+        module: &str,
+        prev_scripts: &[Loaded],
+        #[cfg(feature = "dev")] prev_chunks: &[(String, Function)],
+    ) {
+        let affected: Vec<String> = self
+            .scripts
+            .iter()
+            .filter(|loaded| loaded.requires.iter().any(|m| m == module))
+            .map(|loaded| loaded.path.clone())
+            .collect();
+        if affected.is_empty() {
+            return;
+        }
+        for path in affected {
+            self.restore_script_entry(
+                &path,
+                prev_scripts,
+                #[cfg(feature = "dev")]
+                prev_chunks,
+            );
+        }
+        self.migrate(world);
+        self.collect(true);
+    }
+
+    fn restore_script_entry(
+        &mut self,
+        path: &str,
+        prev_scripts: &[Loaded],
+        #[cfg(feature = "dev")] prev_chunks: &[(String, Function)],
+    ) {
+        self.scripts.retain(|loaded| loaded.path != path);
+        if let Some(prev) = prev_scripts.iter().find(|loaded| loaded.path == path) {
+            let at = self
+                .scripts
+                .partition_point(|loaded| loaded.component < prev.component);
+            self.scripts.insert(at, prev.clone());
+        }
+        #[cfg(feature = "dev")]
+        {
+            let prev_chunk = prev_chunks
+                .iter()
+                .find(|(p, _)| *p == path)
+                .map(|(_, chunk)| chunk.clone());
+            self.shared.hooked.restore_script(path, prev_chunk);
+        }
     }
 }
 

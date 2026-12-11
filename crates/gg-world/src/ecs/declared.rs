@@ -53,6 +53,17 @@ impl Kind {
             Self::Text => Slot::Text(String::from_value(value)?),
         })
     }
+
+    /// An empty slot of this kind with no heap allocation, for streaming loads to fill in place.
+    pub(super) fn placeholder(self) -> Slot {
+        match self {
+            Self::Bool => Slot::Bool(false),
+            Self::Number => Slot::Number(0.0),
+            Self::Vector => Slot::Vector(Vec3::ZERO),
+            Self::Entity => Slot::Entity(None),
+            Self::Text => Slot::Text(String::new()),
+        }
+    }
 }
 
 /// A declared type: its name, and its fields' names, kinds and defaults, in order.
@@ -177,6 +188,38 @@ impl Column {
 }
 
 impl AnyColumn for Column {
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn reserve_exact(&mut self, additional: usize) {
+        self.slots
+            .reserve_exact(additional.saturating_mul(self.declared.fields.len()));
+    }
+
+    fn push_placeholder(&mut self) -> Result<usize> {
+        let row = self.len;
+        self.slots.extend(
+            self.declared
+                .fields
+                .iter()
+                .map(|(_, kind)| kind.placeholder()),
+        );
+        self.len += 1;
+        Ok(row)
+    }
+
+    fn pop(&mut self) {
+        if self.len > 0 {
+            self.len -= 1;
+            self.slots.truncate(self.len * self.declared.fields.len());
+        }
+    }
+
+    fn row_mut(&mut self, _row: usize) -> Option<&mut dyn Reflect> {
+        None
+    }
+
     fn swap_remove(&mut self, row: usize) {
         let width = self.declared.fields.len();
         let last = self.len - 1;

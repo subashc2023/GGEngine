@@ -286,6 +286,10 @@ impl Patches {
                     );
                     Some((codes::GG_NO_SUBSECOND.as_str().to_owned(), why))
                 }
+                Some(subsecond) if dx::own_patches() => {
+                    let _ = subsecond;
+                    None
+                }
                 Some(subsecond) => dx::check(subsecond)
                     .err()
                     .map(|failure| (failure.code, failure.message)),
@@ -311,8 +315,13 @@ impl Patches {
             let message = match &builder {
                 // The hint goes first, because dx's own failures follow pages of the linker's
                 // warnings.
-                Builder::Dx(_) => format!(
+                Builder::Dx(_) if !dx::own_patches() => format!(
                     "`--no-patch` builds with cargo, if dx fails where cargo doesn't; {}",
+                    failure.message
+                ),
+                Builder::Dx(_) => format!(
+                    "`--no-patch` builds without patch linking, if the patchable build fails \
+                     where cargo doesn't; {}",
                     failure.message
                 ),
                 Builder::Cargo { .. } => failure.message,
@@ -386,19 +395,24 @@ impl Patches {
             }
             Some(Job::Patch { .. }) => "patching",
             None if self.rebuilt.is_some() => "restarting",
-            None if games.is_empty() => "waiting",
             None if games.iter().any(|game| game.session.is_none()) => "starting",
-            None if self.holding => {
+            None if self.holding
+                && (!games.is_empty() || self.fresh || self.seen != self.looked) =>
+            {
                 state.why = Some(HOLDING.to_owned());
                 "held"
             }
+            None if !self.holding && (self.fresh || self.seen != self.looked) => "changed",
+            None if games.is_empty() => "waiting",
             None if self.held => {
                 state.why = Some(HELD.to_owned());
                 "changed"
             }
-            None if self.fresh || self.seen != self.looked => "changed",
             None => "running",
         };
+        if state.phase == "changed" {
+            state.error = None;
+        }
         state.current = Some(state.phase == "running" && self.failed.is_none());
         state.held = self.holding;
         state
@@ -1473,6 +1487,11 @@ impl Watcher {
             (self.seen, self.since, self.changed) = (stamps, now, true);
         }
         self.changed && now.duration_since(self.since) >= QUIET
+    }
+
+    /// Whether the sources changed since watching began, including while the change settles.
+    pub(crate) fn settling(&self) -> bool {
+        self.changed
     }
 }
 
@@ -3274,9 +3293,13 @@ mod tests {
         fs::write(&main, "fn main() { run(); }\n").expect("written");
         let at = start + QUIET * 3;
         let saving = watcher.changed(at);
+        let settling = watcher.settling();
         let saved = watcher.changed(at + QUIET);
         let _ = fs::remove_dir_all(&root);
-        assert_eq!([unchanged, saving, saved], [false, false, true]);
+        assert_eq!(
+            [unchanged, saving, settling, saved],
+            [false, false, true, true]
+        );
     }
 
     /// The patches of a game cargo builds, in `root`, whose process 7 runs the build of `sources`
@@ -3763,9 +3786,15 @@ mod tests {
         let looked = patches.looked.clone();
         patches.seen = Stamps::new();
         assert_eq!(told(&patches, &serving), ("changed", Some(false), false));
-        patches.seen = looked;
+        patches.seen = looked.clone();
         patches.failed = Some(Failure::new(codes::GG_BUILD, "error: expected `;`"));
         assert_eq!(told(&patches, &serving), ("running", Some(false), true));
+        assert_eq!(told(&patches, &[]), ("waiting", Some(false), true));
+        // While a fix settles, neither a running nor a waiting run reports the old failure.
+        patches.seen = Stamps::new();
+        assert_eq!(told(&patches, &serving), ("changed", Some(false), false));
+        assert_eq!(told(&patches, &[]), ("changed", Some(false), false));
+        patches.seen = looked;
         // A look finding the processes run what the sources hold, like when an edit is undone.
         patches.fresh = true;
         patches.look(&serving);

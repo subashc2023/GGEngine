@@ -50,8 +50,6 @@ gg_diag::codes! {
     MACHINE_UNKNOWN = "machine.unknown";
     /// A sand grid's cells' text that doesn't read.
     SAND_BAD_CELLS = "sand.bad_cells";
-    /// A sand grid's texture can't be made, so it draws nothing.
-    SAND_NO_TEXTURE = "sand.no_texture";
     /// A sand grid's material that none of its materials is.
     SAND_UNKNOWN_MATERIAL = "sand.unknown_material";
     /// An entity's schedule sends it to a place that no entity is named.

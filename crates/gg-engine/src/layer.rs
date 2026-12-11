@@ -743,6 +743,33 @@ pub(crate) struct ScriptPart {
     pub(crate) mods: crate::luau::RunMods,
 }
 
+impl ScriptPart {
+    /// Replaces the run's mods with `mods` and, when `scripts` is `Some`, its game scripts with
+    /// `scripts`.
+    ///
+    /// Replaced mod types are forgotten before game scripts declare theirs, and game-script types
+    /// declared after startup's [`crate::Mods::load`] are re-declared before the new mods record
+    /// their type baseline.
+    pub(crate) fn take(
+        &self,
+        world: &mut World,
+        scripts: Option<&[(String, String)]>,
+        mods: &[crate::luau::ModText],
+    ) {
+        if self.mods.differs(mods) {
+            self.mods.forget_loaded(world);
+            if let Some(scripts) = scripts {
+                self.hosts.take(world, scripts);
+            }
+            self.hosts.migrate(world);
+            self.mods.load_taken(world, mods);
+            self.hosts.migrate(world);
+        } else if let Some(scripts) = scripts {
+            self.hosts.take(world, scripts);
+        }
+    }
+}
+
 /// A [`Context`]'s part: the networked session the run takes part in, if any.
 #[derive(Default)]
 pub(crate) struct SessionPart {
@@ -857,7 +884,7 @@ pub(crate) struct Dev {
     ///
     /// Only a run that serves the tool API has it. [`start_assets`](Context::start_assets) starts
     /// it.
-    hot_reload: Option<HotReload>,
+    pub(crate) hot_reload: Option<HotReload>,
     /// The script files the layers loaded, which development builds watch.
     pub(crate) scripts: crate::luau::Files,
     /// The actions the layers share, to check those scripts read.

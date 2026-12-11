@@ -53,19 +53,10 @@ Colony adds what a colony and factory at scale needs:
 - 2D rendering at that scale: tiles by chunk, sprites culled on the GPU, a map view zoomed out;
 - mods, which such games live on.
 
-The rest is frozen:
-
-- networking past lockstep, except the relay Phase 21 needs;
-- skeletal animation and joints;
-- torn-off windows;
-- the renderer's 3D effects, as they are, with no new ones.
-
-Frozen code keeps its tests and its showcase scene.
-
-- It gets fixes only for crashes, validation errors and security.
-- Its features, its speed and its [DEFECTS.md](docs/DEFECTS.md) rows wait until a game needs them.
-
-The open milestones' checks still run.
+New feature work follows the active games rather than adding speculative 3D effects, skeletal
+animation, torn-off windows or networking modes before a game asks for them. Every subsystem stays
+malleable: no external compatibility rule freezes an interface when a cleaner design serves the
+engine better, as long as its tests, showcase scene and gates pass.
 
 ## Crates
 
@@ -113,8 +104,10 @@ how crates depend on each other, and why each is a crate of its own.
     `::gg_engine`, so `gg-world` gives itself that name too.
   - Its `testing` feature exposes what `gg-engine`'s tests share with its own, such as the
     counting allocator and reflection's fixtures. Only development and test builds turn it on.
-- **`gg-sim`:** names nothing above it: no layer, window, sound or scripts. Its tests that need
-  those, or a context, are `gg-engine`'s ([sim_tests](crates/gg-engine/src/sim_tests/mod.rs)).
+- **`gg-sim`:** names nothing above it: no layer, window, sound or scripts. Frame drawing and its
+  tests that need a context are `gg-engine`'s ([draw](crates/gg-engine/src/draw/mod.rs),
+  [sim_tests](crates/gg-engine/src/sim_tests/mod.rs)).
+  - Like `gg-world`, it uses `gg-renderer` only for the plain data its components hold.
   - Games use it through `gg-engine`'s re-exports, at the same paths. It names `gg-world` as
     `gg_engine`, so the derives' code resolves.
   - Making a whole map marks the run's watchdog's region of content through a hook the run sets
@@ -312,10 +305,10 @@ the details.
 | Code only the game's own trait objects or function pointers reach | Waits for a rebuild, which `gg rebuild` asks for | A patch reaches only calls made through `HotFn` |
 | Code only `attach` or `try_attach` reaches | Patched, but shows only after `gg rebuild --fresh` | Restarts start from snapshots |
 | Code only `main` reaches; a file outside the game's crate; any change to a game with no app function, or whose flags refuse a restart in place | Rebuild, then restart from a snapshot taken just before | `main` runs once a process |
-| Any change, without `dx` | Rebuild and restart | - |
+| Any change, without `dx` on Linux or Windows (or `--no-patch`) | Rebuild and restart | - |
 
-- **Hot reload keeps the world.** `gg run` builds the game with Dioxus's `dx` and watches its
-  sources.
+- **Hot reload keeps the world.** `gg run` builds a patchable executable (itself with `cargo rustc`
+  on macOS, or with Dioxus's `dx` on Linux and Windows) and watches its sources.
   - A patch reaches calls made through `HotFn`. A development build calls each layer method through
     `HotFn`, so a patch reaches the systems and scripts those methods call.
   - `gg run` follows calls by name across the game's modules to tell where an edit's code runs
@@ -367,9 +360,13 @@ the details.
   - `gg run` compares that `attach` code with the build that built the world. So the game warns of
     each such edit once (`gg.attach_changed`).
   - `gg run` watches what each build read, as cargo's dep-info lists it.
-- **gg builds patches itself on macOS.** Linux and Windows still run dx.
-  - gg runs rustc as the build recorded, with gg as the linker to take the link's arguments. Then
-    gg links the patch and makes subsecond's jump table.
+- **gg builds patchable executables and patches itself on macOS.** Linux and Windows still run dx.
+  - For a base build, gg runs `cargo rustc` in `target/debug` with itself as the binary crate's
+    wrapper and linker, then links the fat executable against a cached archive of its dependencies'
+    Rust objects. That avoids dx's ~2.1 s of stages and shares Cargo's cache with `cargo check` and
+    `cargo test`.
+  - For a patch, gg runs rustc as the build recorded, with gg as the linker to take the link's
+    arguments. Then gg links the patch and makes subsecond's jump table.
   - gg reads the executable's symbols once a build. `dx tools hotpatch` pays about 0.35 s a patch
     to start, load cargo's metadata and read the symbols again.
   - gg also reads the last restart in place's patch's symbols once, to map its functions.
@@ -2837,7 +2834,7 @@ nothing.
 - **Sand grids draw as a texture, written where cells changed.** Each grid has a texture of a pixel
   a cell, sampled nearest, drawn as one sprite. A frame compares each chunk's cells with those the
   texture shows and writes only the chunks that differ
-  ([sand/drawn.rs](crates/gg-sim/src/sand/drawn.rs)).
+  ([draw/sand.rs](crates/gg-engine/src/draw/sand.rs)).
   - It's drawing's alone, like tile light, so a texture follows whatever world a frame draws,
     rewound or restored.
   - gg-renderer's written textures (`Textures::add_written`, `Textures::write`) take the regions.

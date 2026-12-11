@@ -572,6 +572,365 @@ impl Types {
         Ok(Value::Variant(variant.name.clone(), fields))
     }
 
+    /// Writes the default of `ty` under `meta` directly into `target`, returning heap bytes kept.
+    ///
+    /// Fails with the same `reflect.no_default` errors as [`default_value`](Self::default_value),
+    /// without building intermediate [`Value`] trees.
+    pub(crate) fn set_default_in_place(
+        &self,
+        target: &mut dyn Reflect,
+        ty: &Type,
+        meta: &Meta,
+    ) -> Result<usize> {
+        self.set_default_inside(target, ty, meta, &mut Vec::new())
+    }
+
+    /// Writes `field`'s default directly into `target`, returning heap bytes kept.
+    pub(crate) fn set_field_default_in_place(
+        &self,
+        target: &mut dyn Reflect,
+        field: &Field,
+    ) -> Result<usize> {
+        self.set_field_inside(target, field, &mut Vec::new())
+    }
+
+    fn set_field_inside(
+        &self,
+        target: &mut dyn Reflect,
+        field: &Field,
+        named: &mut Vec<TypeIndex>,
+    ) -> Result<usize> {
+        match &field.default {
+            Some(default) => self.set_value_in_place(target, &field.ty, default),
+            None => self.set_default_inside(target, &field.ty, &field.meta, named),
+        }
+    }
+
+    fn set_fields_inside(
+        &self,
+        fields: &[Field],
+        named: &mut Vec<TypeIndex>,
+        mut part_at: impl FnMut(u32) -> Option<&'static str>,
+        mut with_part: impl FnMut(u32, &Field, &mut Vec<TypeIndex>, &Self) -> Result<usize>,
+    ) -> Result<usize> {
+        let _ = &mut part_at;
+        let mut bytes = 0usize;
+        for (i, field) in (0u32..).zip(fields) {
+            let added = with_part(i, field, named, self).map_err(|e| within(e, &field.name))?;
+            bytes = bytes.saturating_add(added);
+        }
+        Ok(bytes)
+    }
+
+    fn set_default_inside(
+        &self,
+        target: &mut dyn Reflect,
+        ty: &Type,
+        meta: &Meta,
+        named: &mut Vec<TypeIndex>,
+    ) -> Result<usize> {
+        let none = || no_number(self, ty, meta);
+        let component = || {
+            let x = nearest_zero(meta, Bound::as_f32, Bound::as_f32);
+            x.filter(|x| x.is_finite()).ok_or_else(none)
+        };
+        match ty {
+            Type::Bool => {
+                target.set_value(&Value::Bool(false))?;
+                Ok(0)
+            }
+            &Type::Int { bits, signed } => {
+                let (least, most) = if signed {
+                    (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
+                } else {
+                    (0, (1i128 << bits) - 1)
+                };
+                let n = nearest_zero(meta, ceiled, floored).filter(|n| (least..=most).contains(n));
+                let n = n.ok_or_else(none)?;
+                let value = if signed {
+                    Value::Int(n as i64)
+                } else {
+                    Value::UInt(n as u64)
+                };
+                target.set_value(&value)?;
+                Ok(0)
+            }
+            Type::F32 => {
+                target.set_value(&Value::F32(component()?))?;
+                Ok(0)
+            }
+            Type::F64 => {
+                let x = nearest_zero(meta, Bound::as_f64, Bound::as_f64);
+                target.set_value(&Value::F64(x.filter(|x| x.is_finite()).ok_or_else(none)?))?;
+                Ok(0)
+            }
+            Type::String => target.set_str(""),
+            Type::Vec2 => {
+                target.set_value(&Value::Vec2(Vec2::splat(component()?)))?;
+                Ok(0)
+            }
+            Type::Vec3 => {
+                target.set_value(&Value::Vec3(Vec3::splat(component()?)))?;
+                Ok(0)
+            }
+            Type::Vec4 => {
+                target.set_value(&Value::Vec4(Vec4::splat(component()?)))?;
+                Ok(0)
+            }
+            Type::DVec3 => {
+                let x = nearest_zero(meta, Bound::as_f64, Bound::as_f64);
+                let v = DVec3::splat(x.filter(|x| x.is_finite()).ok_or_else(none)?);
+                target.set_value(&Value::DVec3(v))?;
+                Ok(0)
+            }
+            Type::Quat => {
+                target.set_value(&Value::Quat(Quat::IDENTITY))?;
+                Ok(0)
+            }
+            Type::Entity | Type::Texture | Type::Model | Type::Font | Type::Prefab => {
+                self.default_inside(ty, meta, named).map(|_| 0)
+            }
+            Type::Option(_) => {
+                target.set_none()?;
+                Ok(0)
+            }
+            Type::List(_) => {
+                let mut list = target
+                    .as_list_mut()
+                    .ok_or_else(|| wrong_kind("List", &Value::Opaque))?;
+                list.begin(0);
+                list.finish()?;
+                Ok(0)
+            }
+            Type::Array(_, 0) => Ok(0),
+            Type::Array(inner, len) => {
+                let mut bytes = 0usize;
+                for i in 0..*len {
+                    let elem = target
+                        .part_mut(i)
+                        .ok_or_else(|| wrong_kind("List", &Value::Opaque))?;
+                    let added = self
+                        .set_default_inside(elem, inner, meta, named)
+                        .map_err(|error| within(error, "[0]"))?;
+                    bytes = bytes.saturating_add(added);
+                }
+                Ok(bytes)
+            }
+            Type::Named(index) => {
+                let info = self.info(*index);
+                if named.contains(index) {
+                    return Err(Error::new(
+                        codes::REFLECT_NO_DEFAULT,
+                        format!("`{0}`'s default holds a `{0}`, without end", info.name),
+                    ));
+                }
+                named.push(*index);
+                let result = match &info.shape {
+                    Shape::Struct { fields, .. } => {
+                        let bytes = self.set_fields_inside(
+                            fields,
+                            named,
+                            |_| None,
+                            |i, field, named, types| {
+                                if field.ty.is_opaque(types) {
+                                    return Ok(0);
+                                }
+                                let part = target
+                                    .part_mut(i)
+                                    .expect("a non-opaque struct field has a part");
+                                types.set_field_inside(part, field, named)
+                            },
+                        )?;
+                        target.validate()?;
+                        Ok(bytes)
+                    }
+                    Shape::Enum(variants) => match variants.first() {
+                        Some(first) => {
+                            target.set_variant(0)?;
+                            let bytes = self.set_fields_inside(
+                                &first.fields,
+                                named,
+                                |_| None,
+                                |i, field, named, types| {
+                                    if field.ty.is_opaque(types) {
+                                        return Ok(0);
+                                    }
+                                    let part = target
+                                        .variant_part_mut(i)
+                                        .expect("a non-opaque variant field has a part");
+                                    types.set_field_inside(part, field, named)
+                                },
+                            )?;
+                            target.validate()?;
+                            Ok(bytes)
+                        }
+                        None => Err(Error::new(
+                            codes::REFLECT_NO_DEFAULT,
+                            format!("`{}` has no variants, so it has no default", info.name),
+                        )),
+                    },
+                    Shape::Opaque => Ok(0),
+                };
+                named.pop();
+                result
+            }
+            Type::Opaque => Ok(0),
+        }
+    }
+
+    /// Writes `value` (such as a [`Field::default`]) into `target` in place without cloning nested
+    /// [`Value`] trees, returning heap bytes kept.
+    pub(crate) fn set_value_in_place(
+        &self,
+        target: &mut dyn Reflect,
+        ty: &Type,
+        value: &Value,
+    ) -> Result<usize> {
+        match value {
+            Value::String(text) => target.set_str(text),
+            Value::Option(None) => {
+                target.set_none()?;
+                Ok(0)
+            }
+            Value::Option(Some(inner)) => {
+                let Type::Option(inner_ty) = ty else {
+                    return Err(wrong_kind("Option", value));
+                };
+                let dst = target.set_some()?;
+                self.set_value_in_place(dst, inner_ty, inner)
+            }
+            Value::List(items) => match ty {
+                Type::List(inner_ty) => {
+                    let mut list = target
+                        .as_list_mut()
+                        .ok_or_else(|| wrong_kind("List", value))?;
+                    list.begin(items.len());
+                    let mut bytes = items.len().saturating_mul(list.element_bytes());
+                    for (i, item) in items.iter().enumerate() {
+                        let step = format!("[{i}]");
+                        let elem = list.push().map_err(|e| within(e, &step))?;
+                        let added = self
+                            .set_value_in_place(elem, inner_ty, item)
+                            .map_err(|e| within(e, &step))?;
+                        bytes = bytes.saturating_add(added);
+                        list.end_element().map_err(|e| within(e, &step))?;
+                    }
+                    list.finish()?;
+                    Ok(bytes)
+                }
+                Type::Array(inner_ty, len) => {
+                    if items.len() != *len as usize {
+                        return Err(Error::new(
+                            codes::REFLECT_WRONG_LENGTH,
+                            format!("an array of {len} is given {} elements", items.len()),
+                        ));
+                    }
+                    let mut bytes = 0usize;
+                    for (i, item) in items.iter().enumerate() {
+                        let step = format!("[{i}]");
+                        let elem = target
+                            .part_mut(i as u32)
+                            .ok_or_else(|| wrong_kind("List", value))?;
+                        let added = self
+                            .set_value_in_place(elem, inner_ty, item)
+                            .map_err(|e| within(e, &step))?;
+                        bytes = bytes.saturating_add(added);
+                    }
+                    Ok(bytes)
+                }
+                _ => Err(wrong_kind("List", value)),
+            },
+            Value::Struct(given) => {
+                let Type::Named(index) = ty else {
+                    return Err(wrong_kind("Struct", value));
+                };
+                let Shape::Struct { fields, .. } = &self.info(*index).shape else {
+                    return Err(wrong_kind("Struct", value));
+                };
+                let mut bytes = 0usize;
+                for (i, field) in fields.iter().enumerate() {
+                    let found = given
+                        .get(i)
+                        .filter(|(n, _)| *n == field.name)
+                        .or_else(|| given.iter().find(|(n, _)| *n == field.name));
+                    let Some((_, item)) = found else {
+                        return Err(Error::new(
+                            codes::REFLECT_MISSING_FIELD,
+                            format!("field `{}` isn't given, but each field is", field.name),
+                        ));
+                    };
+                    if field.ty.is_opaque(self) {
+                        if !matches!(item, Value::Opaque) {
+                            return Err(within(not_opaque(item), &field.name));
+                        }
+                        continue;
+                    }
+                    let part = target
+                        .part_mut(i as u32)
+                        .expect("a non-opaque struct field has a part");
+                    let added = self
+                        .set_value_in_place(part, &field.ty, item)
+                        .map_err(|e| within(e, &field.name))?;
+                    bytes = bytes.saturating_add(added);
+                }
+                target.validate()?;
+                Ok(bytes)
+            }
+            Value::Variant(vname, given) => {
+                let Type::Named(index) = ty else {
+                    return Err(wrong_kind("Variant", value));
+                };
+                let Shape::Enum(variants) = &self.info(*index).shape else {
+                    return Err(wrong_kind("Variant", value));
+                };
+                let Some(vi) = variants.iter().position(|v| v.name == *vname) else {
+                    let names: Vec<&str> = variants.iter().map(|v| &*v.name).collect();
+                    return Err(no_variant(vname, &names));
+                };
+                target.set_variant(vi)?;
+                let mut bytes = 0usize;
+                for (i, field) in variants[vi].fields.iter().enumerate() {
+                    let found = given
+                        .get(i)
+                        .filter(|(n, _)| *n == field.name)
+                        .or_else(|| given.iter().find(|(n, _)| *n == field.name));
+                    let Some((_, item)) = found else {
+                        return Err(Error::new(
+                            codes::REFLECT_MISSING_FIELD,
+                            format!("field `{}` isn't given, but each field is", field.name),
+                        ));
+                    };
+                    if field.ty.is_opaque(self) {
+                        if !matches!(item, Value::Opaque) {
+                            return Err(within(not_opaque(item), &field.name));
+                        }
+                        continue;
+                    }
+                    let part = target
+                        .variant_part_mut(i as u32)
+                        .expect("a non-opaque variant field has a part");
+                    let added = self
+                        .set_value_in_place(part, &field.ty, item)
+                        .map_err(|e| within(e, &field.name))?;
+                    bytes = bytes.saturating_add(added);
+                }
+                target.validate()?;
+                Ok(bytes)
+            }
+            Value::Opaque => {
+                if ty.is_opaque(self) {
+                    Ok(0)
+                } else {
+                    Err(wrong_kind("value", value))
+                }
+            }
+            _ => {
+                target.set_value(value)?;
+                Ok(0)
+            }
+        }
+    }
+
     #[cfg(feature = "dev")]
     /// Types another process described, as the tool API's `types` gives them: name and doc, in
     /// order.
@@ -935,6 +1294,163 @@ pub trait Reflect: std::any::Any + Send + Sync + Swap {
     /// each other. Unlike setting a value again, every other bit stays and nothing is re-checked.
     /// So what code stored that a set would refuse survives.
     fn entities_mut(&mut self, each: &mut dyn FnMut(&mut Entity));
+
+    /// Scratch initial value for in-place loading before fields or elements are written.
+    ///
+    /// Handle types return placeholders so containers can allocate storage before reading handles;
+    /// omitted fields are still checked against [`Types::set_field_default_in_place`]. Fails with
+    /// `reflect.opaque` only when `Self` holds unmakeable opaque state.
+    #[doc(hidden)]
+    fn placeholder() -> Result<Self>
+    where
+        Self: Sized;
+
+    /// Clones `self` through reflection without requiring a `Self: Clone` bound, so mirrors of
+    /// non-`Clone` types (`#[reflect(remote = ...)]`) work alongside components.
+    #[doc(hidden)]
+    fn clone_reflected(&self) -> Result<Self>
+    where
+        Self: Sized;
+
+    /// Copies `source` (of the same Rust type) into `*self` in place.
+    #[doc(hidden)]
+    fn copy_from_reflected(&mut self, source: &dyn Reflect) -> Result<()>;
+
+    /// Writes a [`Type::String`] target directly from `text`, returning the heap bytes `*self`
+    /// keeps (`String::len` or [`SandCells`]' cell buffer bytes).
+    #[doc(hidden)]
+    fn set_str(&mut self, _text: &str) -> Result<usize> {
+        Err(wrong_kind("String", &Value::Opaque))
+    }
+
+    /// Resets an `Option<T>` to `None`.
+    #[doc(hidden)]
+    fn set_none(&mut self) -> Result<()> {
+        Err(wrong_kind("Option", &Value::Opaque))
+    }
+
+    /// Ensures an `Option<T>` is `Some` (preserving an existing `Some` from [`Component::base`],
+    /// else [`placeholder`](Self::placeholder)) and returns a mutable reference to its inner value.
+    #[doc(hidden)]
+    fn set_some(&mut self) -> Result<&mut dyn Reflect> {
+        Err(wrong_kind("Option", &Value::Opaque))
+    }
+
+    /// Switches an enum to variant `index` in its [`Shape::Enum`] description (a no-op when
+    /// already at `index`, preserving any opaque fields in that variant).
+    #[doc(hidden)]
+    fn set_variant(&mut self, _index: usize) -> Result<()> {
+        Err(wrong_kind("Variant", &Value::Opaque))
+    }
+
+    /// Field `index` of an enum's active variant, to change.
+    #[doc(hidden)]
+    fn variant_part_mut(&mut self, _index: u32) -> Option<&mut dyn Reflect> {
+        None
+    }
+
+    /// Streaming list adapter for [`Type::List`] targets (`Vec<T>`, `FieldCells`, `TileEdits`).
+    #[doc(hidden)]
+    fn as_list_mut(&mut self) -> Option<ListTarget<'_>> {
+        None
+    }
+
+    /// Checks whole-value invariants after parts are written in place (`Quat`, `Projection`).
+    #[doc(hidden)]
+    fn validate(&self) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// Streams elements into a [`Type::List`] target in place without building [`Value::List`].
+#[doc(hidden)]
+pub enum ListTarget<'a> {
+    /// Direct borrow for an empty `Vec<T>` (zero heap allocation).
+    Direct(&'a mut dyn ReflectList),
+    /// Streaming adapter for chunked containers or a `Vec<T>` pre-populated by `Component::base()`.
+    Boxed(Box<dyn ReflectList + 'a>),
+}
+
+impl ListTarget<'_> {
+    pub fn begin(&mut self, hint: usize) {
+        match self {
+            Self::Direct(list) => list.begin(hint),
+            Self::Boxed(list) => list.begin(hint),
+        }
+    }
+
+    pub fn element_bytes(&self) -> usize {
+        match self {
+            Self::Direct(list) => list.element_bytes(),
+            Self::Boxed(list) => list.element_bytes(),
+        }
+    }
+
+    pub fn push(&mut self) -> Result<&mut dyn Reflect> {
+        match self {
+            Self::Direct(list) => list.push(),
+            Self::Boxed(list) => list.push(),
+        }
+    }
+
+    pub fn end_element(&mut self) -> Result<()> {
+        match self {
+            Self::Direct(list) => list.end_element(),
+            Self::Boxed(list) => list.end_element(),
+        }
+    }
+
+    pub fn pop(&mut self) {
+        match self {
+            Self::Direct(list) => list.pop(),
+            Self::Boxed(list) => list.pop(),
+        }
+    }
+
+    pub fn finish(&mut self) -> Result<()> {
+        match self {
+            Self::Direct(list) => list.finish(),
+            Self::Boxed(list) => list.finish(),
+        }
+    }
+}
+
+/// Operations for [`ListTarget`].
+#[doc(hidden)]
+pub trait ReflectList {
+    /// Clears the target and reserves up to `hint` elements when `hint > 0`.
+    fn begin(&mut self, hint: usize);
+
+    /// Inline byte cost kept per pushed element.
+    fn element_bytes(&self) -> usize;
+
+    /// Appends one placeholder element (reusing any same-index base element) and returns it.
+    fn push(&mut self) -> Result<&mut dyn Reflect>;
+
+    /// Commits the last pushed element.
+    fn end_element(&mut self) -> Result<()> {
+        Ok(())
+    }
+
+    /// Discards the last pushed element when migration drops an incompatible item.
+    fn pop(&mut self);
+
+    /// Finalizes the container after all elements have been read.
+    fn finish(&mut self) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// Downcasts `source` to `T`, failing with `reflect.wrong_kind` on mismatch; for the derives.
+#[doc(hidden)]
+pub fn downcast_ref<T: 'static>(source: &dyn Reflect) -> Result<&T> {
+    let any: &dyn std::any::Any = source;
+    any.downcast_ref::<T>().ok_or_else(|| {
+        Error::new(
+            codes::REFLECT_WRONG_KIND,
+            format!("expected `{}`, got another type", type_name::<T>()),
+        )
+    })
 }
 
 /// Swaps a value with another of its type through `dyn Reflect`, which no generic swap reaches.

@@ -17,16 +17,23 @@
 //! [`Context::load_scene_file`]: crate::Context::load_scene_file
 //! [`World::scene_edit`]: crate::World
 
+#[cfg(feature = "dev")]
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 #[cfg(feature = "dev")]
-use std::time::{Duration, Instant, SystemTime};
+use std::time::SystemTime;
 
 use gg_core::Result;
 
+#[cfg(feature = "dev")]
+use crate::cells::Cell;
 use crate::edits::{Done, Edit};
 use crate::package::Files;
 use crate::{Context, EntityId};
+#[cfg(feature = "dev")]
+use crate::{Entity, World};
 
 /// The text of the scene file at `path` from `files`, the disk or the game's package, whole.
 ///
@@ -44,8 +51,8 @@ pub(crate) struct SceneFile {
     pub(crate) path: PathBuf,
     /// Its path from the app's root, as assets are named. It is the author of the file's edits.
     pub(crate) author: String,
-    /// Its text as loaded, or as last applied since.
-    pub(crate) text: String,
+    /// Its text as loaded, or as last applied since, shared across copies and caches.
+    pub(crate) text: Arc<str>,
     /// What a development build's watch keeps of the file.
     #[cfg(feature = "dev")]
     dev: FileDev,
@@ -53,28 +60,56 @@ pub(crate) struct SceneFile {
 
 /// What a development build's watch keeps of a scene file.
 #[cfg(feature = "dev")]
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 struct FileDev {
-    /// Modified time and size at the last look; `None` before the first.
-    stamp: Option<(SystemTime, u64)>,
-    /// Its text as last read, which the next save is compared with.
-    ///
-    /// In a lockstep session a save applies at a tick to come. After that tick, `text` is what was
-    /// read.
-    read: String,
+    /// When this file's text was loaded or written by the run.
+    read_at: SystemTime,
+    /// Pending text read from disk while a lockstep save waits for its tick or a save was refused;
+    /// `None` while equal to `text`.
+    read: Option<Arc<str>>,
+}
+
+#[cfg(feature = "dev")]
+impl PartialEq for FileDev {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 impl SceneFile {
-    pub(crate) fn new(path: PathBuf, author: String, text: String) -> Self {
+    pub(crate) fn new(path: PathBuf, author: String, text: impl Into<Arc<str>>) -> Self {
         Self {
             path,
             author,
+            text: text.into(),
             #[cfg(feature = "dev")]
             dev: FileDev {
-                stamp: None,
-                read: text.clone(),
+                read_at: SystemTime::now(),
+                read: None,
             },
-            text,
+        }
+    }
+
+    #[cfg(feature = "dev")]
+    fn last_read(&self) -> &Arc<str> {
+        self.dev.read.as_ref().unwrap_or(&self.text)
+    }
+
+    #[cfg(feature = "dev")]
+    fn set_read(&mut self, text: Arc<str>) {
+        self.dev.read = Some(text);
+    }
+
+    #[cfg(feature = "dev")]
+    fn set_applied(&mut self, text: Arc<str>) {
+        self.text = text;
+        if self
+            .dev
+            .read
+            .as_ref()
+            .is_some_and(|read| **read == *self.text)
+        {
+            self.dev.read = None;
         }
     }
 }
@@ -102,26 +137,102 @@ pub(crate) struct SceneFiles {
 #[cfg(feature = "dev")]
 #[derive(Default)]
 pub(crate) struct ScenesDev {
-    looked: Option<Instant>,
-    /// When the last full look started, by the wall clock.
-    ///
-    /// A full look reads every file saved before it started.
-    pub(crate) looked_at: Option<SystemTime>,
     /// Whether the edited world's open scene differs from its file, as last found, and that
     /// world's ticks then.
     ///
     /// `None` once either may have changed.
     unsaved: Option<(u64, bool)>,
     /// The cells whose files a save would write, as last found with `unsaved`.
-    unsaved_cells: Vec<crate::cells::Cell>,
-    /// The open scene's file text as last applied, and its canonical form.
-    ///
-    /// The scene as it would be saved is compared with the canonical form. The form is `None` if
-    /// the text no longer loads.
-    canonical: Option<(String, Option<String>)>,
+    unsaved_cells: Vec<Cell>,
+    /// Incremental dirty-scene tracker for the open scene's own file.
+    open_tracker: OpenTracker,
+    /// Incremental dirty-cell tracker and canonical baseline cache for cellular worlds.
+    cells_tracker: CellsTracker,
+    /// Generation bumped whenever watched `.ron` scene files change, synced to `gg-watch`.
+    pub(crate) watch_gen: u64,
+    /// Scene file texts reread off the main thread by `gg-watch`, waiting for `sync_watch`.
+    pub(crate) reloaded: Vec<(String, Arc<str>)>,
+    /// Cells folder listing reread off the main thread by `gg-watch`, waiting for `sync_watch`.
+    pub(crate) reloaded_cells: Option<(String, Arc<[Cell]>)>,
     /// How many times the edited world or its open scene may have changed, as
     /// [`SceneFiles::changed`] counts.
     pub(crate) changes: u64,
+}
+
+#[cfg(feature = "dev")]
+impl ScenesDev {
+    /// Whether `cell` in `folder` currently matches its baseline `file` text, reusing cached
+    /// canonical cell baselines.
+    pub(crate) fn cell_is_clean(
+        &mut self,
+        world: &World,
+        folder: &str,
+        cell: Cell,
+        file: Option<&str>,
+        roots: &[Entity],
+    ) -> bool {
+        self.cells_tracker
+            .cell_is_clean(world, folder, cell, file, roots)
+    }
+}
+
+#[cfg(feature = "dev")]
+#[derive(Default)]
+struct OpenTracker {
+    file_text: Option<Arc<str>>,
+    baseline: Option<gg_world::SceneBaseline>,
+    types_rev: u64,
+    assets_rev: u64,
+    serial: u64,
+    extra_owned: Vec<EntityId>,
+    excluded_under: Vec<EntityId>,
+    missing_claimed: usize,
+    structural_error: bool,
+    saved_set: gg_world::SavedSet,
+    saved_ids_snapshot: Vec<EntityId>,
+    /// Change tick up to which all entities in `saved_set` are verified equal to `baseline`.
+    /// Never advances on an early `true` return.
+    clean_tick: u64,
+    checked_tick: u64,
+    last_answer: bool,
+    dirty_witness: Option<(EntityId, Entity, u64)>,
+    changed_buf: Vec<Entity>,
+    scratch_out: String,
+}
+
+#[cfg(feature = "dev")]
+#[derive(Default)]
+struct CellsTracker {
+    serial: u64,
+    types_rev: u64,
+    assets_rev: u64,
+    folder: String,
+    size_bits: u32,
+    made_ptr: usize,
+    checked_tick: u64,
+    baselines: BTreeMap<Cell, CellBaseline>,
+    made_texts: HashMap<(String, Cell), Arc<str>>,
+    evaluated: BTreeMap<Cell, CellEval>,
+    changed_buf: Vec<Entity>,
+}
+
+#[cfg(feature = "dev")]
+struct CellBaseline {
+    source: Arc<str>,
+    file_ids: Vec<EntityId>,
+    canonical: Option<Arc<str>>,
+    canonical_computed: bool,
+}
+
+#[cfg(feature = "dev")]
+struct CellEval {
+    roots: Vec<Entity>,
+    members: Vec<Entity>,
+    came: bool,
+    source: Option<Arc<str>>,
+    reads_entities: bool,
+    /// `Ok(false)` when clean, `Ok(true)` when dirty, `Err(())` when `save_cell_roots` failed.
+    state: Result<bool, ()>,
 }
 
 impl SceneFiles {
@@ -129,11 +240,19 @@ impl SceneFiles {
     pub(crate) fn loaded(&mut self, file: SceneFile) {
         self.files.retain(|kept| kept.path != file.path);
         self.files.push(file);
+        #[cfg(feature = "dev")]
+        {
+            self.dev.watch_gen += 1;
+        }
     }
 
     /// Keeps `file`'s text for scene changes, replacing one of the same author's.
     pub(crate) fn cache(&mut self, file: SceneFile) {
         cache(&mut self.cached, file);
+        #[cfg(feature = "dev")]
+        {
+            self.dev.watch_gen += 1;
+        }
     }
 
     /// Forgets what [`unsaved`] last found.
@@ -143,6 +262,7 @@ impl SceneFiles {
     pub(crate) fn changed(&mut self) {
         self.dev.unsaved = None;
         self.dev.changes += 1;
+        self.dev.watch_gen += 1;
     }
 }
 
@@ -150,7 +270,10 @@ fn cache(cached: &mut Vec<SceneFile>, file: SceneFile) {
     match cached.iter_mut().find(|kept| kept.author == file.author) {
         #[cfg(feature = "dev")]
         Some(kept) => {
-            kept.dev.read.clone_from(&file.text);
+            kept.dev = FileDev {
+                read_at: file.dev.read_at,
+                read: None,
+            };
             kept.text = file.text;
         }
         #[cfg(not(feature = "dev"))]
@@ -346,24 +469,18 @@ pub(crate) fn client_edit(
     done
 }
 
-/// How long a development build waits between looks at the scene files.
-///
-/// A save applies at most this long after it's made.
-#[cfg(feature = "dev")]
-const LOOK: Duration = Duration::from_millis(200);
-
 #[cfg(feature = "dev")]
 mod watch {
     use std::collections::HashSet;
-    use std::fs;
     use std::mem;
-    use std::time::{Instant, SystemTime};
+    use std::sync::Arc;
+    use std::time::SystemTime;
 
     use tracing::{info, warn};
 
     use gg_core::{Error, Result};
 
-    use super::{LOOK, SceneFile};
+    use super::SceneFile;
     use crate::cells::WorldCellsInternal;
     use crate::codes;
     use crate::ecs::SceneEdit;
@@ -371,76 +488,113 @@ mod watch {
     use crate::layer::Stack;
     use crate::{Context, EntityId, World};
 
-    /// Applies scene files saved since the last look, at a frame's start, between ticks.
-    ///
-    /// It looks at most once per [`LOOK`]. The edit goes from the file's text as last applied to
-    /// its text now, through `stack`, which records it. It logs `scene.applied`, naming the
-    /// entities whose changes it left out because the world has deleted them since
-    /// ([`World::scene_left_out`]).
-    ///
-    /// A file that doesn't load, or whose edit the world refuses, warns with the error's code and
-    /// changes nothing. The next save is compared with the file as last applied. In lockstep the
-    /// host offers each save for a tick, and both peers apply the save before that tick
-    /// ([`Stack::offer_save`]). A joiner doesn't look. Neither does a run reading a package, whose
-    /// scenes aren't files.
-    pub(crate) fn look(cx: &mut Context, stack: &mut Stack) {
-        let now = Instant::now();
-        if !stack.watches_files()
-            || cx.reads_package()
-            || (cx.scene.scenes.files.is_empty() && cx.scene.scenes.cached.is_empty())
-            || cx
-                .scene
-                .scenes
-                .dev
-                .looked
-                .is_some_and(|looked| now.duration_since(looked) < LOOK)
-        {
+    /// Applies `.ron` scene and cells-folder reloads sent back by `gg-watch` and synchronizes the
+    /// watched scene files and cells folder with `gg-watch`, at a frame's start, between ticks.
+    pub(crate) fn sync_watch(cx: &mut Context, stack: &mut Stack) {
+        let reloaded = mem::take(&mut cx.scene.scenes.dev.reloaded);
+        let reloaded_cells = cx.scene.scenes.dev.reloaded_cells.take();
+        if !stack.watches_files() || cx.reads_package() {
             return;
         }
-        cx.scene.scenes.dev.looked = Some(now);
-        let started = SystemTime::now();
-        let mut read_all = true;
-        let mut saves: Vec<(String, String)> = Vec::new();
-        // Files in the world first: a save of one takes its kept text too.
-        let scenes = &mut cx.scene.scenes;
-        for file in scenes.files.iter_mut().chain(&mut scenes.cached) {
-            let stamp = fs::metadata(&file.path)
-                .and_then(|meta| Ok((meta.modified()?, meta.len())))
-                .ok();
-            if stamp.is_none() || stamp == file.dev.stamp {
-                continue;
-            }
-            // The file is being written, or held by its writer. A later look reads it, because its
-            // kept stamp stays unchanged.
-            let Ok(text) = crate::ecs::read_scene(&file.path) else {
-                read_all = false;
-                continue;
-            };
-            file.dev.stamp = stamp;
-            if text != file.dev.read {
-                file.dev.read.clone_from(&text);
-                if !saves.iter().any(|(author, _)| *author == file.author) {
-                    saves.push((file.author.clone(), text));
+        for (author, text) in reloaded {
+            reloaded_scene(cx, stack, author, text);
+        }
+        if let Some((folder, listed)) = reloaded_cells
+            && stack.refuses_stop().is_none()
+        {
+            cx.scene.cells.set_listed(&folder, listed);
+        }
+        if cx.dev.hot_reload.is_none() {
+            return;
+        }
+        let watch_gen = cx.scene.scenes.dev.watch_gen;
+        let cells_watch = if stack.refuses_stop().is_none() {
+            match (cx.project.root.as_deref(), cx.world().world_cells()) {
+                (Some(root), Some((_, cells, _))) if super::scene_name(&cells.folder) => {
+                    let path = crate::package::under(root, &cells.folder);
+                    Some((cells.folder.clone(), root.to_owned(), path))
                 }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let (scenes, hot_reload) = (
+            &cx.scene.scenes,
+            cx.dev.hot_reload.as_mut().expect("checked"),
+        );
+        let desired = scenes
+            .files
+            .iter()
+            .chain(&scenes.cached)
+            .map(|file| (file.author.as_str(), file.path.as_path(), file.dev.read_at));
+        hot_reload.sync_scenes(watch_gen, desired);
+        let desired_cells = cells_watch.as_ref().map(|(folder, root, path)| {
+            (
+                folder.as_str(),
+                root.as_path(),
+                path.clone(),
+                SystemTime::now(),
+            )
+        });
+        hot_reload.sync_cells(desired_cells);
+    }
+
+    /// Offers a reread `.ron` scene file `text` for `author` when it differs from the file's last
+    /// read text.
+    pub(crate) fn reloaded_scene(
+        cx: &mut Context,
+        stack: &mut Stack,
+        author: String,
+        text: Arc<str>,
+    ) {
+        if !stack.watches_files() || cx.reads_package() {
+            return;
+        }
+        let scenes = &mut cx.scene.scenes;
+        let mut changed = false;
+        for file in scenes.files.iter_mut().chain(&mut scenes.cached) {
+            if file.author == author && **file.last_read() != *text {
+                file.set_read(Arc::clone(&text));
+                changed = true;
             }
         }
-        // After the loop, so a save finds its own file in place, applying now or later.
+        if changed {
+            stack.offer_save(cx, author, text.to_string());
+        }
+    }
+
+    /// Synchronous test look for contexts without a running `gg-watch` thread.
+    #[cfg(test)]
+    pub(crate) fn look_now(cx: &mut Context, stack: &mut Stack) {
+        sync_watch(cx, stack);
+        if !stack.watches_files() || cx.reads_package() {
+            return;
+        }
+        let mut saves: Vec<(String, Arc<str>)> = Vec::new();
+        let scenes = &cx.scene.scenes;
+        for file in scenes.files.iter().chain(&scenes.cached) {
+            if file.path.as_os_str().is_empty()
+                || saves.iter().any(|(author, _)| *author == file.author)
+            {
+                continue;
+            }
+            if let Ok(text) = crate::ecs::read_scene(&file.path)
+                && text != **file.last_read()
+            {
+                saves.push((file.author.clone(), text.into()));
+            }
+        }
         for (author, text) in saves {
-            stack.offer_save(cx, author, text);
+            reloaded_scene(cx, stack, author, text);
         }
-        if read_all {
-            cx.scene.scenes.dev.looked_at = Some(started);
-        }
-        // A cell's file may have been made or taken away since. Its cell then comes in from it,
-        // or no longer does. This doesn't happen in a run that can't stop, because its recording
-        // or session lists the cells once.
         if stack.refuses_stop().is_none() {
             cx.list_cells_again();
         }
     }
 
     /// Applies the save of the scene file with `author`, its text now `text`, through `edit`, as
-    /// [`look`] says.
+    /// [`reloaded_scene`] says.
     ///
     /// It also keeps the text through an edit, [`Edit::Scene`], so a replay and each lockstep peer
     /// keep it at the same tick. A file in the world keeps the text once applied. A kept-only file
@@ -505,15 +659,12 @@ mod watch {
         let scenes = &cx.scene.scenes;
         let mut files = scenes.files.iter().chain(&scenes.cached);
         let read = files.find(|file| file.author == author);
-        let read = read.map(|file| (file.dev.stamp, file.dev.read.clone()));
+        let read = read.and_then(|file| file.dev.read.clone());
         let refused = cx.in_edited(|cx| {
             let scenes = &mut cx.scene.scenes;
             let files = scenes.files.iter_mut().chain(&mut scenes.cached);
-            if let Some((stamp, read)) = &read {
-                for file in files.filter(|file| file.author == author) {
-                    file.dev.stamp = *stamp;
-                    file.dev.read.clone_from(read);
-                }
+            for file in files.filter(|file| file.author == author) {
+                file.dev.read.clone_from(&read);
             }
             let edit = &mut |cx: &mut Context, edit| cx.apply_edit(edit);
             apply_save(cx, edit, author, text).err()
@@ -531,8 +682,8 @@ mod watch {
         }
     }
 
-    /// Applies the edit from `file`'s text to `text`, its text now, through `edit`, as [`look`]
-    /// says.
+    /// Applies the edit from `file`'s text to `text`, its text now, through `edit`, as
+    /// [`apply_save`] says.
     ///
     /// For a cell's file, `cell`, each text's roots are given `Streamed` first. For the open
     /// scene's file, the scene owns from then on the entities the edit takes out of the text,
@@ -559,7 +710,7 @@ mod watch {
         // The file as last applied, unless it no longer loads (a rebuild took a field away). Then
         // the world's entities stand for it.
         let old = match cx.world().scene_loads(&file.text) {
-            Ok(()) => Some(file.text.clone()),
+            Ok(()) => Some(Arc::clone(&file.text)),
             Err(error) => {
                 warn!(
                     code = codes::SCENE_OLD_TEXT.as_str(),
@@ -590,7 +741,7 @@ mod watch {
         let (old, new) = match cell {
             true => {
                 let world = cx.world();
-                let old = old.and_then(|old| world.streamed_text(&old).ok());
+                let old = old.and_then(|old| world.streamed_text(&old).ok().map(Arc::<str>::from));
                 (old, world.streamed_text(&text))
             }
             false => (old, Ok(text.clone())),
@@ -663,7 +814,7 @@ mod watch {
                     "Applied the scene file's changes to the world{}",
                     left_out_told(&left_out)
                 );
-                file.text = text;
+                file.set_applied(text.into());
                 let made = &mut cx.scene.scenes.open.made;
                 made.extend(deleted);
                 made.sort_unstable();
@@ -708,8 +859,10 @@ mod watch {
     }
 }
 
+#[cfg(all(test, feature = "dev"))]
+pub(crate) use watch::look_now;
 #[cfg(feature = "dev")]
-pub(crate) use watch::{apply_save, look, pass_save};
+pub(crate) use watch::{apply_save, pass_save, sync_watch};
 
 #[cfg(feature = "dev")]
 mod open_scene {
@@ -718,8 +871,10 @@ mod open_scene {
     use std::fs;
     use std::mem;
     use std::path::{Path, PathBuf};
+    use std::sync::Arc;
     use std::time::Instant;
 
+    use gg_world::WorldInternal;
     use tracing::{info, warn};
 
     use gg_core::{Error, Result};
@@ -853,7 +1008,7 @@ mod open_scene {
     /// They are the IDs its file held as last applied, and those it made. The file's IDs are read
     /// only from the text's syntax, so a text that no longer loads still says what it holds.
     fn claimed(files: &[SceneFile], open: &Open) -> Vec<EntityId> {
-        let text = file_of(files, open).map(|file| file.text.as_str());
+        let text = file_of(files, open).map(|file| &*file.text);
         // A text as last applied loaded then, so it reads as a scene's RON.
         let mut ids = text.map_or_else(Vec::new, |text| World::scene_ids(text).unwrap_or_default());
         ids.extend(&open.made);
@@ -952,7 +1107,7 @@ mod open_scene {
     ) -> Option<Cow<'a, str>> {
         let author = format!("{folder}/{cell}.ron");
         match cached.iter().find(|file| file.author == author) {
-            Some(file) => Some(Cow::Borrowed(file.text.as_str())),
+            Some(file) => Some(Cow::Borrowed(&*file.text)),
             None => (made.filter(|made| made.makes(cell))).map(|made| (made.text)(cell).into()),
         }
     }
@@ -1146,7 +1301,7 @@ mod open_scene {
         }
         if let Some(file) = file.filter(|_| own)
             && let Ok(text) = crate::ecs::read_scene(&path)
-            && text != file.text
+            && text != *file.text
         {
             let message = format!(
                 "{} holds another text than the one the game last applied, as after an edit the \
@@ -1226,6 +1381,14 @@ mod open_scene {
                 .iter()
                 .map(|(cell, file)| (*cell, text_digest(&file.text))),
         );
+        if !cells.is_empty()
+            && let Some((_, world_cells, _)) = as_edited(cx).0.world_cells()
+        {
+            let folder = world_cells.folder.clone();
+            cx.scene
+                .cells
+                .insert_listed(&folder, cells.iter().map(|&(cell, _)| cell));
+        }
         info!(
             code = codes::SCENE_SAVED.as_str(),
             path = %saved.path.display(),
@@ -1484,6 +1647,7 @@ mod open_scene {
     /// file's path.
     fn close(cx: &mut Context) -> Option<PathBuf> {
         let author = mem::take(&mut cx.scene.scenes.open).author?;
+        cx.scene.scenes.dev.watch_gen += 1;
         let files = &mut cx.scene.scenes.files;
         let at = files.iter().position(|file| file.author == author)?;
         Some(files.remove(at).path)
@@ -1516,33 +1680,26 @@ mod open_scene {
             return unsaved;
         }
         let _zone = gg_core::zone!();
-        let mut canonical = mem::take(&mut cx.scene.scenes.dev.canonical);
+        let mut cells_tracker = mem::take(&mut cx.scene.scenes.dev.cells_tracker);
+        let mut open_tracker = mem::take(&mut cx.scene.scenes.dev.open_tracker);
         let cached = cached_as_edited(cx);
         let (world, files, open) = as_edited(cx);
-        let cached = (cached, made_for(cx, world));
-        let (mut owned, under) = held(world, files, cached, open);
-        owned.retain(|entity| !under.contains(entity));
-        let cells = cell_saves(world, cached, cx.project.root.as_deref(), &cx.dev.folders);
-        let cells_unsaved = cells.as_ref().map_or(true, |saves| !saves.is_empty());
-        // The cells it would write, or is refused. None where it fails, such as for a root it
-        // can't save.
-        let cells = cells.map(|saves| saves.into_iter().map(|(cell, _)| cell).collect());
-        let cells: Vec<Cell> = cells.unwrap_or_default();
+        let made = made_for(cx, world);
+        let root = cx.project.root.as_deref();
+        let now_tick = world.take_change_tick();
+        let mut cells = Vec::new();
+        let (cells_unsaved, streaming_filter) =
+            cells_tracker.check(world, (cached, made), root, now_tick, &mut cells);
         let unsaved = cells_unsaved
-            || match file_of(files, open) {
-                None => !owned.is_empty(),
-                Some(file) => {
-                    // Made again only as the text changes.
-                    if (canonical.as_ref()).is_none_or(|(text, _)| *text != file.text) {
-                        let loaded = world.scene_canonical(&file.text).ok();
-                        canonical = Some((file.text.clone(), loaded));
-                    }
-                    let loaded = canonical.as_ref().and_then(|(_, loaded)| loaded.as_ref());
-                    let saved = world.save_entities(&owned).ok();
-                    loaded.is_none() || saved.as_ref() != loaded
-                }
-            };
-        cx.scene.scenes.dev.canonical = canonical;
+            || open_tracker.check(
+                world,
+                file_of(files, open),
+                open,
+                streaming_filter.as_ref(),
+                now_tick,
+            );
+        cx.scene.scenes.dev.cells_tracker = cells_tracker;
+        cx.scene.scenes.dev.open_tracker = open_tracker;
         cx.scene.scenes.dev.unsaved = Some((ticks, unsaved));
         cx.scene.scenes.dev.unsaved_cells = cells;
         unsaved
@@ -1555,6 +1712,599 @@ mod open_scene {
     pub(crate) fn unsaved_cells(cx: &mut Context, ticks: u64) -> &[Cell] {
         unsaved(cx, ticks);
         &cx.scene.scenes.dev.unsaved_cells
+    }
+
+    pub(super) struct StreamingFilter {
+        under: HashSet<Entity>,
+        unstreamed_cell_ids: Vec<EntityId>,
+    }
+
+    fn opt_arc_eq(a: &Option<Arc<str>>, b: &Option<Arc<str>>) -> bool {
+        match (a, b) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b) || **a == **b,
+            _ => false,
+        }
+    }
+
+    impl super::CellsTracker {
+        pub(super) fn cell_is_clean(
+            &mut self,
+            world: &World,
+            folder: &str,
+            cell: Cell,
+            file: Option<&str>,
+            roots: &[Entity],
+        ) -> bool {
+            if roots.is_empty() && file.is_none() {
+                return true;
+            }
+            let types_rev = world.types_revision();
+            let assets_rev = world.assets().revision();
+            if self.types_rev != types_rev || self.assets_rev != assets_rev {
+                for base in self.baselines.values_mut() {
+                    base.canonical = None;
+                    base.canonical_computed = false;
+                }
+                self.types_rev = types_rev;
+                self.assets_rev = assets_rev;
+            }
+            if self.folder != folder {
+                self.baselines.clear();
+                self.folder.clear();
+                self.folder.push_str(folder);
+            }
+            let Ok((now, _)) = world.save_cell_roots(roots, None) else {
+                return false;
+            };
+            let Some(file) = file else {
+                return false;
+            };
+            let canonical = self.canonical_for_str(world, cell, file);
+            canonical.as_deref() == Some(now.as_str())
+        }
+
+        fn canonical_for_str(&mut self, world: &World, cell: Cell, file: &str) -> Option<Arc<str>> {
+            let needs_insert = self
+                .baselines
+                .get(&cell)
+                .is_none_or(|base| *base.source != *file);
+            if needs_insert {
+                let source: Arc<str> = file.into();
+                let mut file_ids = World::scene_ids(&source).unwrap_or_default();
+                file_ids.sort_unstable();
+                file_ids.dedup();
+                self.baselines.insert(
+                    cell,
+                    super::CellBaseline {
+                        source,
+                        file_ids,
+                        canonical: None,
+                        canonical_computed: false,
+                    },
+                );
+            }
+            let base = self.baselines.get_mut(&cell).expect("inserted");
+            if !base.canonical_computed {
+                base.canonical = world
+                    .cell_canonical(&base.source)
+                    .ok()
+                    .map(Arc::<str>::from);
+                base.canonical_computed = true;
+            }
+            base.canonical.clone()
+        }
+
+        fn baseline_of(&mut self, cell: Cell, source: &Arc<str>) -> &mut super::CellBaseline {
+            let needs_insert = self
+                .baselines
+                .get(&cell)
+                .is_none_or(|base| !Arc::ptr_eq(&base.source, source) && *base.source != **source);
+            if needs_insert {
+                let mut file_ids = World::scene_ids(source).unwrap_or_default();
+                file_ids.sort_unstable();
+                file_ids.dedup();
+                self.baselines.insert(
+                    cell,
+                    super::CellBaseline {
+                        source: Arc::clone(source),
+                        file_ids,
+                        canonical: None,
+                        canonical_computed: false,
+                    },
+                );
+            }
+            self.baselines.get_mut(&cell).expect("inserted")
+        }
+
+        fn applied_arc(
+            &mut self,
+            folder: &str,
+            cell: Cell,
+            cached: &[SceneFile],
+            made: Option<&MadeCells>,
+        ) -> Option<Arc<str>> {
+            let author = format!("{folder}/{cell}.ron");
+            if let Some(file) = cached.iter().find(|file| file.author == author) {
+                return Some(Arc::clone(&file.text));
+            }
+            let made = made.filter(|made| made.makes(cell))?;
+            let key = (folder.to_owned(), cell);
+            if let Some(text) = self.made_texts.get(&key) {
+                return Some(Arc::clone(text));
+            }
+            let text: Arc<str> = (made.text)(cell).into();
+            self.made_texts.insert(key, Arc::clone(&text));
+            Some(text)
+        }
+
+        pub(super) fn check(
+            &mut self,
+            world: &World,
+            (cached, made): (&[SceneFile], Option<&MadeCells>),
+            root: Option<&Path>,
+            now_tick: u64,
+            out_cells: &mut Vec<Cell>,
+        ) -> (bool, Option<StreamingFilter>) {
+            out_cells.clear();
+            let Some((folder, roots)) = streaming(world) else {
+                self.evaluated.clear();
+                return (false, None);
+            };
+            let serial = world.serial();
+            let types_rev = world.types_revision();
+            let assets_rev = world.assets().revision();
+            let size_bits = world.world_cells().map_or(0, |(_, c, _)| c.size.to_bits());
+            let made_ptr = made.map_or(0, |m| Arc::as_ptr(&m.text).addr());
+            if self.made_ptr != made_ptr {
+                self.made_texts.clear();
+                self.made_ptr = made_ptr;
+            }
+            if self.types_rev != types_rev || self.assets_rev != assets_rev {
+                for base in self.baselines.values_mut() {
+                    base.canonical = None;
+                    base.canonical_computed = false;
+                }
+            }
+            if self.folder != folder {
+                self.baselines.clear();
+            }
+            let world_reset = self.serial != serial
+                || self.types_rev != types_rev
+                || self.assets_rev != assets_rev
+                || self.folder != folder
+                || self.size_bits != size_bits;
+            if world_reset {
+                self.evaluated.clear();
+                self.serial = serial;
+                self.types_rev = types_rev;
+                self.assets_rev = assets_rev;
+                self.folder.clear();
+                self.folder.push_str(folder);
+                self.size_bits = size_bits;
+                self.checked_tick = 0;
+            }
+            let bad_folder = !super::scene_name(folder) || root.is_none();
+            let empty = CellState::default();
+            let state = world.resource::<CellState>().unwrap_or(&empty);
+            let under_set = under(world, &roots);
+            let mut unstreamed_cell_ids = Vec::new();
+            for &cell in state
+                .cells_in
+                .iter()
+                .filter(|cell| state.files.contains_key(cell))
+            {
+                if let Some(source) = self.applied_arc(folder, cell, cached, made) {
+                    let base = self.baseline_of(cell, &source);
+                    for &id in &base.file_ids {
+                        if let Some(entity) = world.entity(id)
+                            && !under_set.contains(&entity)
+                        {
+                            unstreamed_cell_ids.push(id);
+                        }
+                    }
+                }
+            }
+            unstreamed_cell_ids.sort_unstable();
+            unstreamed_cell_ids.dedup();
+            let filter = Some(StreamingFilter {
+                under: under_set,
+                unstreamed_cell_ids,
+            });
+            if bad_folder {
+                self.checked_tick = now_tick;
+                return (true, filter);
+            }
+
+            let any_changed = world_reset || world.any_changed_since(self.checked_tick);
+            let any_lived = world_reset || world.lived_since(self.checked_tick);
+            if any_changed && !world_reset {
+                world.entities_changed_since(self.checked_tick, &mut self.changed_buf);
+            } else {
+                self.changed_buf.clear();
+            }
+            let mut touched_roots = HashSet::new();
+            for &entity in &self.changed_buf {
+                let mut top = entity;
+                while let Some(up) = world.parent(top).expect("alive") {
+                    top = up;
+                }
+                touched_roots.insert(top);
+            }
+
+            let rooted = roots.iter().map(|&(cell, ..)| cell);
+            let mut cells: Vec<Cell> = state.cells_in.iter().copied().chain(rooted).collect();
+            cells.sort_unstable();
+            cells.dedup();
+            self.evaluated
+                .retain(|cell, _| cells.binary_search(cell).is_ok());
+
+            let mut any_error = false;
+            for &cell in &cells {
+                let start = roots.partition_point(|&(at, ..)| at < cell);
+                let end = roots.partition_point(|&(at, ..)| at <= cell);
+                let ours: Vec<Entity> = roots[start..end].iter().map(|&(.., root)| root).collect();
+                let came = state.files.contains_key(&cell);
+                let source = came
+                    .then(|| self.applied_arc(folder, cell, cached, made))
+                    .flatten();
+
+                let reuse = !world_reset
+                    && self.evaluated.get(&cell).is_some_and(|eval| {
+                        eval.roots == ours
+                            && eval.came == came
+                            && opt_arc_eq(&eval.source, &source)
+                            && !(any_lived
+                                && (eval.reads_entities
+                                    || eval.members.iter().any(|&m| !world.contains(m))))
+                            && (self.changed_buf.is_empty()
+                                || (!ours.iter().any(|r| touched_roots.contains(r))
+                                    && !self.changed_buf.iter().any(|e| eval.members.contains(e))))
+                    });
+                let eval_state = if reuse {
+                    self.evaluated.get(&cell).expect("checked").state
+                } else if ours.is_empty() && source.is_none() {
+                    let eval = super::CellEval {
+                        roots: ours,
+                        members: Vec::new(),
+                        came,
+                        source,
+                        reads_entities: false,
+                        state: Ok(false),
+                    };
+                    self.evaluated.insert(cell, eval);
+                    Ok(false)
+                } else {
+                    let mut members = self
+                        .evaluated
+                        .remove(&cell)
+                        .map_or_else(Vec::new, |eval| eval.members);
+                    let eval_state = match world.save_cell_roots(&ours, Some(&mut members)) {
+                        Err(_) => (false, Err(())),
+                        Ok((now, reads_entities)) => {
+                            let dirty = match &source {
+                                None => true,
+                                Some(src) => {
+                                    let base = self.baseline_of(cell, src);
+                                    if !base.canonical_computed {
+                                        base.canonical = world
+                                            .cell_canonical(&base.source)
+                                            .ok()
+                                            .map(Arc::<str>::from);
+                                        base.canonical_computed = true;
+                                    }
+                                    base.canonical.as_deref() != Some(now.as_str())
+                                }
+                            };
+                            (reads_entities, Ok(dirty))
+                        }
+                    };
+                    let (reads_entities, state) = eval_state;
+                    self.evaluated.insert(
+                        cell,
+                        super::CellEval {
+                            roots: ours,
+                            members,
+                            came,
+                            source,
+                            reads_entities,
+                            state,
+                        },
+                    );
+                    state
+                };
+
+                match eval_state {
+                    Ok(true) => out_cells.push(cell),
+                    Ok(false) => {}
+                    Err(()) => any_error = true,
+                }
+            }
+            self.checked_tick = now_tick;
+            if any_error {
+                out_cells.clear();
+                (true, filter)
+            } else {
+                (!out_cells.is_empty(), filter)
+            }
+        }
+    }
+
+    impl super::OpenTracker {
+        pub(super) fn check(
+            &mut self,
+            world: &World,
+            file: Option<&SceneFile>,
+            open: &Open,
+            streaming_filter: Option<&StreamingFilter>,
+            now_tick: u64,
+        ) -> bool {
+            let Some(file) = file else {
+                let is_under = |e: Entity| streaming_filter.is_some_and(|f| f.under.contains(&e));
+                let any_made = open
+                    .made
+                    .iter()
+                    .any(|&id| world.entity(id).is_some_and(|e| !is_under(e)));
+                let any_cell = streaming_filter.is_some_and(|f| !f.unstreamed_cell_ids.is_empty());
+                return any_made || any_cell;
+            };
+
+            let types_rev = world.types_revision();
+            let assets_rev = world.assets().revision();
+            let same_text = self
+                .file_text
+                .as_ref()
+                .is_some_and(|was| Arc::ptr_eq(was, &file.text) || **was == *file.text);
+            let baseline_changed =
+                !same_text || self.types_rev != types_rev || self.assets_rev != assets_rev;
+            if self.types_rev != types_rev {
+                self.saved_set.clear_types_cache();
+            }
+            if baseline_changed {
+                self.file_text = Some(Arc::clone(&file.text));
+                self.baseline = Some(gg_world::SceneBaseline::build(world, &file.text));
+                self.types_rev = types_rev;
+                self.assets_rev = assets_rev;
+            }
+            let baseline = self.baseline.as_ref().expect("built");
+            if baseline.saved_ids().is_none() {
+                return true;
+            }
+
+            let mut extra_owned = open.made.clone();
+            let mut excluded_under = Vec::new();
+            if let Some(filter) = streaming_filter {
+                extra_owned.extend_from_slice(&filter.unstreamed_cell_ids);
+                extra_owned.sort_unstable();
+                extra_owned.dedup();
+                if !filter.under.is_empty() {
+                    for &id in baseline.file_ids().iter().chain(&extra_owned) {
+                        if let Some(entity) = world.entity(id)
+                            && filter.under.contains(&entity)
+                        {
+                            excluded_under.push(id);
+                        }
+                    }
+                    excluded_under.sort_unstable();
+                    excluded_under.dedup();
+                }
+            }
+
+            let world_reset = baseline_changed
+                || self.serial != world.serial()
+                || self.extra_owned != extra_owned
+                || self.excluded_under != excluded_under;
+            let any_changed = world_reset || world.any_changed_since(self.checked_tick);
+            let any_lived = world_reset || world.lived_since(self.checked_tick);
+            let need_rebuild_set = world_reset
+                || (self.structural_error && (any_changed || any_lived))
+                || world.any_slot_lived_since(self.saved_set.slot_mask(), self.checked_tick)
+                || (self.missing_claimed > 0 && any_lived)
+                || (self.saved_set.has_prefabs()
+                    && (any_lived
+                        || self
+                            .saved_set
+                            .prefab_roots()
+                            .iter()
+                            .any(|&r| world.get::<crate::PrefabRoot>(r).is_none())))
+                || (any_changed
+                    && (world.component_tables_changed::<crate::PrefabRoot>(self.checked_tick)
+                        || world.component_tables_changed::<crate::ModelNode>(self.checked_tick)));
+
+            if !need_rebuild_set && !any_changed && !any_lived {
+                self.checked_tick = now_tick;
+                return self.last_answer;
+            }
+
+            if need_rebuild_set {
+                let mut claimed_ids =
+                    Vec::with_capacity(baseline.file_ids().len() + extra_owned.len());
+                claimed_ids.extend_from_slice(baseline.file_ids());
+                claimed_ids.extend_from_slice(&extra_owned);
+                claimed_ids.sort_unstable();
+                claimed_ids.dedup();
+                let mut owned = Vec::with_capacity(claimed_ids.len());
+                let mut missing_claimed = 0;
+                for id in claimed_ids {
+                    if excluded_under.binary_search(&id).is_ok() {
+                        continue;
+                    }
+                    match world.entity(id) {
+                        Some(entity) => owned.push(entity),
+                        None => missing_claimed += 1,
+                    }
+                }
+                match world.prepare_saved_set(&owned, &mut self.saved_set) {
+                    Err(_) => {
+                        self.structural_error = true;
+                        self.serial = world.serial();
+                        self.extra_owned = extra_owned;
+                        self.excluded_under = excluded_under;
+                        self.missing_claimed = missing_claimed;
+                        self.clean_tick = 0;
+                        self.dirty_witness = None;
+                        self.checked_tick = now_tick;
+                        self.last_answer = true;
+                        return true;
+                    }
+                    Ok(()) => {
+                        let was_error = self.structural_error;
+                        self.structural_error = false;
+                        if world_reset
+                            || was_error
+                            || self.saved_ids_snapshot != self.saved_set.saved_ids()
+                        {
+                            self.saved_ids_snapshot.clear();
+                            self.saved_ids_snapshot
+                                .extend_from_slice(self.saved_set.saved_ids());
+                            self.clean_tick = 0;
+                            self.dirty_witness = None;
+                        }
+                        self.serial = world.serial();
+                        self.extra_owned = extra_owned;
+                        self.excluded_under = excluded_under;
+                        self.missing_claimed = missing_claimed;
+                    }
+                }
+            }
+
+            if self.structural_error {
+                self.checked_tick = now_tick;
+                self.last_answer = true;
+                return true;
+            }
+
+            let Some(expected_ids) = baseline.saved_ids() else {
+                self.checked_tick = now_tick;
+                self.last_answer = true;
+                return true;
+            };
+            if self.saved_set.saved_ids() != expected_ids {
+                self.checked_tick = now_tick;
+                self.last_answer = true;
+                return true;
+            }
+
+            if let Some((w_id, w_entity, w_tick)) = self.dirty_witness {
+                if self.saved_set.contains_entity(w_id, w_entity) {
+                    let needs_recheck = world.entity_changed_since(w_entity, w_tick)
+                        || (world.lived_since(w_tick) && self.saved_set.is_entity_ref(w_id));
+                    if !needs_recheck {
+                        self.checked_tick = now_tick;
+                        self.last_answer = true;
+                        return true;
+                    }
+                    let expected = baseline
+                        .block_of(w_id)
+                        .expect("saved_ids matched expected_ids");
+                    if !world.entity_matches_baseline(
+                        &mut self.saved_set,
+                        w_id,
+                        w_entity,
+                        expected,
+                        &mut self.scratch_out,
+                    ) {
+                        self.dirty_witness = Some((w_id, w_entity, now_tick));
+                        self.checked_tick = now_tick;
+                        self.last_answer = true;
+                        return true;
+                    }
+                }
+                self.dirty_witness = None;
+            }
+
+            if self.clean_tick == 0 {
+                let len = self.saved_set.saved().len();
+                for at in 0..len {
+                    let (id, entity) = self.saved_set.saved()[at];
+                    let expected = baseline
+                        .block_of(id)
+                        .expect("saved_ids matched expected_ids");
+                    if !world.entity_matches_baseline(
+                        &mut self.saved_set,
+                        id,
+                        entity,
+                        expected,
+                        &mut self.scratch_out,
+                    ) {
+                        self.dirty_witness = Some((id, entity, now_tick));
+                        self.checked_tick = now_tick;
+                        self.last_answer = true;
+                        return true;
+                    }
+                }
+                self.clean_tick = now_tick;
+                self.checked_tick = now_tick;
+                self.last_answer = false;
+                return false;
+            }
+
+            let refs_need_check =
+                world.lived_since(self.clean_tick) && !self.saved_set.entity_refs().is_empty();
+            if !world.any_changed_since(self.clean_tick) && !refs_need_check {
+                self.clean_tick = now_tick;
+                self.checked_tick = now_tick;
+                self.last_answer = false;
+                return false;
+            }
+
+            if world.any_changed_since(self.clean_tick) {
+                world.entities_changed_since(self.clean_tick, &mut self.changed_buf);
+                for at in 0..self.changed_buf.len() {
+                    let entity = self.changed_buf[at];
+                    if !self.saved_set.contains_slot(entity) {
+                        continue;
+                    }
+                    let Some(id) = world.id(entity) else {
+                        continue;
+                    };
+                    if !self.saved_set.contains_entity(id, entity) {
+                        continue;
+                    }
+                    let expected = baseline
+                        .block_of(id)
+                        .expect("saved_ids matched expected_ids");
+                    if !world.entity_matches_baseline(
+                        &mut self.saved_set,
+                        id,
+                        entity,
+                        expected,
+                        &mut self.scratch_out,
+                    ) {
+                        self.dirty_witness = Some((id, entity, now_tick));
+                        self.checked_tick = now_tick;
+                        self.last_answer = true;
+                        return true;
+                    }
+                }
+            }
+
+            if refs_need_check {
+                let refs: Vec<(EntityId, Entity)> = self.saved_set.entity_refs().to_vec();
+                for (id, entity) in refs {
+                    let expected = baseline
+                        .block_of(id)
+                        .expect("saved_ids matched expected_ids");
+                    if !world.entity_matches_baseline(
+                        &mut self.saved_set,
+                        id,
+                        entity,
+                        expected,
+                        &mut self.scratch_out,
+                    ) {
+                        self.dirty_witness = Some((id, entity, now_tick));
+                        self.checked_tick = now_tick;
+                        self.last_answer = true;
+                        return true;
+                    }
+                }
+            }
+
+            self.clean_tick = now_tick;
+            self.checked_tick = now_tick;
+            self.last_answer = false;
+            false
+        }
     }
 }
 

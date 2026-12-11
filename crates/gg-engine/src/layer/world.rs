@@ -9,6 +9,7 @@ use gg_core::{Error, Result};
 use gg_diag::About;
 #[cfg(doc)]
 use gg_renderer::{Circle, Sprite};
+use gg_world::WorldInternal;
 use tracing::{debug, error, info, warn};
 
 use super::Context;
@@ -361,14 +362,14 @@ impl Context {
     /// [`App::root`]: crate::App::root
     pub(crate) fn scene_text(&mut self, scene: &str) -> Result<String> {
         if let Some(file) = (self.scene.scenes.cached.iter()).find(|file| file.author == scene) {
-            return Ok(file.text.clone());
+            return Ok(file.text.to_string());
         }
         let Some(root) = self.project.root.clone() else {
             return Err(no_root(scene));
         };
         let path = package::under(&root, scene);
         let text = Self::read_scene_text(&self.project.files, &root, scene, &path, true)?;
-        (self.scene.scenes).cache(SceneFile::new(path, scene.to_owned(), text.clone()));
+        (self.scene.scenes).cache(SceneFile::new(path, scene.to_owned(), text.as_str()));
         Ok(text)
     }
 

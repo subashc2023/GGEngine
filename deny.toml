@@ -15,7 +15,7 @@ deny = [
     # No skip-level edges: each layer is reached only from the one above it, and the world, the
     # simulations and the derives only through gg-engine's re-exports.
     { crate = "gg-gpu", wrappers = ["gg-renderer"], reason = "the engine reaches the GPU only through gg-renderer" },
-    { crate = "gg-renderer", wrappers = ["gg-engine", "gg-sim", "gg-world", "gg-renderer"], reason = "apps and games build on gg-engine, which runs the renderer; gg-sim and gg-world name the renderer's components and draws; gg-renderer's tests name it to turn its `egui` on" },
+    { crate = "gg-renderer", wrappers = ["gg-engine", "gg-sim", "gg-world", "gg-renderer"], reason = "apps and games build on gg-engine, which runs the renderer; gg-sim and gg-world name the renderer's components; gg-renderer's tests name it to turn its `egui` on" },
     { crate = "gg-world", wrappers = ["gg-engine", "gg-sim"], reason = "apps and games use the world through gg-engine's re-exports, at the same paths; the simulations run on it" },
     { crate = "gg-sim", wrappers = ["gg-engine"], reason = "apps and games use the simulations through gg-engine's re-exports, at the same paths" },
     { crate = "gg-macros", wrappers = ["gg-world"], reason = "games derive through gg-engine's re-exports of gg-world's" },

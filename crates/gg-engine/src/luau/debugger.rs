@@ -437,6 +437,69 @@ impl Hooked {
         self.count();
     }
 
+    pub(super) fn snapshot(&self) -> Vec<(String, Function)> {
+        self.chunks
+            .borrow()
+            .iter()
+            .map(|c| (c.path.clone(), c.chunk.clone()))
+            .collect()
+    }
+
+    pub(super) fn restore(&self, prev: Vec<(String, Function)>) {
+        let mut chunks = self.chunks.borrow_mut();
+        for chunked in chunks.iter() {
+            for &line in &chunked.lines {
+                hooks::breakpoint(&self.lua, &chunked.chunk, line, false);
+            }
+        }
+        let removed: Vec<String> = chunks
+            .iter()
+            .filter(|c| !prev.iter().any(|(path, _)| *path == c.path))
+            .map(|c| c.path.clone())
+            .collect();
+        *chunks = prev
+            .into_iter()
+            .map(|(path, chunk)| Chunked {
+                path,
+                chunk,
+                lines: Vec::new(),
+            })
+            .collect();
+        if let Some(debugger) = self.debugger.get() {
+            if !removed.is_empty() {
+                let mut state = debugger.lock();
+                for path in &removed {
+                    state.scripts.remove(path);
+                }
+            }
+            for chunked in chunks.iter_mut() {
+                self.place_in(debugger, chunked);
+            }
+        }
+        drop(chunks);
+        self.count();
+    }
+
+    pub(super) fn restore_script(&self, path: &str, prev: Option<Function>) {
+        match prev {
+            Some(chunk) => self.loaded(path, chunk),
+            None => {
+                let mut chunks = self.chunks.borrow_mut();
+                if let Some(at) = chunks.iter().position(|c| c.path == path) {
+                    let old = chunks.remove(at);
+                    for &line in &old.lines {
+                        hooks::breakpoint(&self.lua, &old.chunk, line, false);
+                    }
+                }
+                if let Some(debugger) = self.debugger.get() {
+                    debugger.lock().scripts.remove(path);
+                }
+                drop(chunks);
+                self.count();
+            }
+        }
+    }
+
     /// Places the breakpoints again if they've changed since last placed.
     pub(super) fn place(&self) {
         let Some(debugger) = self.debugger.get() else {

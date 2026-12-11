@@ -267,6 +267,10 @@ struct SavedKept {
 impl Saved for CellState {
     const NAME: &'static str = "cells";
 
+    /// Covers JSON deserialization into [`SavedCells`] and conversion into [`CellState`] before
+    /// [`kept_bytes`](Saved::kept_bytes) releases the transient parse slack.
+    const GROWTH: usize = 32;
+
     fn save(&self, _: &World) -> Result<String> {
         let cells = |cells: &BTreeSet<Cell>| cells.iter().map(|cell| cell.0.to_array()).collect();
         let digests = |digests: &BTreeMap<Cell, u64>| {
@@ -302,7 +306,11 @@ impl Saved for CellState {
         })?;
         let cell = |at: [i32; 3]| Cell(IVec3::from_array(at));
         let kept = saved.kept.into_iter().map(|kept| {
-            let texts = kept.texts.iter().map(|text| KeptText::new(text)).collect();
+            let texts = kept
+                .texts
+                .into_iter()
+                .map(|text| KeptText::new(&text))
+                .collect();
             (cell(kept.cell), Kept { texts })
         });
         let digests = |digests: Vec<([i32; 3], u64)>| {
@@ -336,6 +344,37 @@ impl Saved for CellState {
             return Err(Error::new(codes::SNAPSHOT_TOO_LARGE, message));
         }
         Ok(state)
+    }
+
+    fn kept_bytes(&self) -> Option<usize> {
+        const BTREE_ENTRY: usize = 64;
+        const ARC_HEADER: usize = 2 * size_of::<usize>();
+        let entries = self
+            .cells_in
+            .len()
+            .saturating_add(self.coming.len())
+            .saturating_add(self.files.len())
+            .saturating_add(self.came_as.len())
+            .saturating_add(self.kept.len())
+            .saturating_add(self.refused.len());
+        let texts: usize = self
+            .kept
+            .values()
+            .map(|kept| {
+                let vec_room = kept.texts.capacity().saturating_mul(size_of::<KeptText>());
+                let strings: usize = kept
+                    .texts
+                    .iter()
+                    .map(|kept| ARC_HEADER.saturating_add(kept.text.len()))
+                    .sum();
+                vec_room.saturating_add(strings)
+            })
+            .sum();
+        Some(
+            size_of::<Self>()
+                .saturating_add(entries.saturating_mul(BTREE_ENTRY))
+                .saturating_add(texts),
+        )
     }
 }
 
@@ -558,6 +597,17 @@ pub trait WorldCellsInternal {
     /// in, so a save of the file applies.
     #[cfg(feature = "dev")]
     fn filed_cell_in(&self, author: &str) -> Option<Cell>;
+
+    /// Saves `roots` and their descendants directly without [`Streamed`] on the roots, optionally
+    /// writing the saved entities into `members`, and returns `(canonical_text, reads_entities)`.
+    ///
+    /// Fails like [`save_scene`](World::save_scene) for `roots`.
+    #[cfg(feature = "dev")]
+    fn save_cell_roots(
+        &self,
+        roots: &[Entity],
+        members: Option<&mut Vec<Entity>>,
+    ) -> Result<(String, bool)>;
 
     /// What a cell's file should be written as, if that differs from `file`.
     ///
@@ -943,11 +993,20 @@ impl WorldCellsInternal for World {
     }
 
     #[cfg(feature = "dev")]
+    fn save_cell_roots(
+        &self,
+        roots: &[Entity],
+        members: Option<&mut Vec<Entity>>,
+    ) -> Result<(String, bool)> {
+        crate::ecs::save_cell_roots(self, roots, members)
+    }
+
+    #[cfg(feature = "dev")]
     fn cell_written(&self, file: Option<&str>, roots: &[Entity]) -> Result<Option<String>> {
         if roots.is_empty() && file.is_none() {
             return Ok(None);
         }
-        let now = self.cell_canonical(&self.save_scene(roots)?)?;
+        let (now, _) = self.save_cell_roots(roots, None)?;
         let was = file.map(|file| self.cell_canonical(file));
         Ok((!matches!(was, Some(Ok(was)) if was == now)).then_some(now))
     }
@@ -1101,5 +1160,36 @@ mod tests {
         own.load_whole((1..).zip(text.lines()), true)
             .expect("loaded");
         assert_eq!(own.resource::<CellState>(), Some(&cells));
+    }
+
+    /// Loading `CellState` from another run pre-charges `GROWTH` while parsing JSON and releases
+    /// the transient slack down to the retained bytes once `load_sent` completes.
+    #[test]
+    fn cell_state_releases_transient_growth_slack_after_loading() {
+        let world = |seed| {
+            let mut world = World::seeded(seed);
+            world.register_saved::<CellState>().expect("saved");
+            world
+        };
+        let mut saved = world(11);
+        let mut cells = CellState::default();
+        let kept = Kept {
+            texts: vec![KeptText::new(&"x".repeat(256 << 10))],
+        };
+        cells.kept.insert(Cell(IVec3::ZERO), kept);
+        saved.insert_resource(cells.clone());
+        let mut text = String::new();
+        saved.save_whole(&mut text).expect("saved");
+
+        let mut sent = world(12);
+        let budget = crate::ecs::Budget::new(10 << 20);
+        sent.load_whole_within((1..).zip(text.lines()), true, &budget)
+            .expect("loaded within 10 MiB");
+        assert_eq!(sent.resource::<CellState>(), Some(&cells));
+        assert!(
+            budget.used() < 1 << 20,
+            "retained charge {} bytes did not release transient parse slack",
+            budget.used()
+        );
     }
 }

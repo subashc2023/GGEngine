@@ -186,6 +186,9 @@ pub struct Assets {
     /// A serial no other assets' names have had, taken anew as names change. Two with one serial
     /// name each asset both hold alike, so the world's hash keeps terms that read them.
     names: u64,
+    /// A serial bumped whenever an asset is added, removed, aliased, renamed or given new prefab
+    /// text or model nodes.
+    revision: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -291,11 +294,21 @@ impl Default for Assets {
             #[cfg(feature = "dev")]
             catalog: Catalog::default(),
             names: crate::ecs::next_serial(),
+            revision: crate::ecs::next_serial(),
         }
     }
 }
 
 impl Assets {
+    /// A serial bumped whenever assets, their names, prefab texts or model nodes change.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Bumps [`revision`](Self::revision).
+    pub fn bump_revision(&mut self) {
+        self.revision = crate::ecs::next_serial();
+    }
     /// What was added and removed, in order, as the `added` field says.
     pub fn added(&self) -> &[Arc<str>] {
         &self.added
@@ -361,6 +374,7 @@ impl Assets {
         let named = self.textures.get_mut(texture.index() as usize);
         let named = named.and_then(Option::as_mut);
         named.expect("a texture of a file is named").removed = true;
+        self.bump_revision();
     }
 
     /// How many of each kind of asset there are ([`Counts`]).
@@ -437,6 +451,7 @@ impl Assets {
     /// already.
     pub fn alias_prefab(&mut self, prefab: Prefab, path: Arc<str>) {
         self.prefab_names.entry(path).or_insert(prefab);
+        self.bump_revision();
     }
 
     /// Like [`add_prefab`](Self::add_prefab), with `text` the run just wrote to a new file at
@@ -452,6 +467,7 @@ impl Assets {
     #[cfg(feature = "dev")]
     pub fn set_prefab_text(&mut self, prefab: Prefab, text: Arc<str>) {
         self.prefabs[prefab.index()].text = Some(text);
+        self.bump_revision();
     }
 
     /// The name of `font`.
@@ -480,12 +496,14 @@ impl Assets {
         self.font_names.entry(name.clone()).or_insert(font);
         self.font_names.entry(path.clone()).or_insert(font);
         self.fonts.push((name, path));
+        self.bump_revision();
     }
 
     /// Makes `path`, another path to `font`'s file, name it too, unless `path` names a font
     /// already.
     pub fn alias_font(&mut self, font: Font, path: Arc<str>) {
         self.font_names.entry(path).or_insert(font);
+        self.bump_revision();
     }
 
     /// The name of `model`.
@@ -524,6 +542,7 @@ impl Assets {
     /// Keeps its name, path and what its root spawns.
     pub fn remove_model(&mut self, model: Model) {
         self.models[model.index()].removed = true;
+        self.bump_revision();
     }
 
     /// What `model`'s root spawns. `None` for a model another context added.
@@ -554,12 +573,14 @@ impl Assets {
         if models[entry.index()].removed {
             *entry = model;
         }
+        self.bump_revision();
     }
 
     /// Sets what `model`'s root spawns, from its file read again.
     #[cfg(feature = "dev")]
     pub fn set_nodes(&mut self, model: Model, nodes: Nodes) {
         self.models[model.index()].nodes = nodes;
+        self.bump_revision();
     }
 
     /// Adds `texture`, the next added, named `name`, from the file `path` names. Both `name` and
@@ -617,6 +638,7 @@ impl Assets {
         if named.is_some_and(|named| named.removed) {
             *entry = texture;
         }
+        self.bump_revision();
     }
 
     /// The refusal of text that names a `kind` of asset `name` that no asset has.
@@ -666,6 +688,7 @@ impl Assets {
     #[cfg(feature = "dev")]
     pub fn rename(&mut self, names: &HashMap<Arc<str>, Arc<str>>) {
         self.names = crate::ecs::next_serial();
+        self.revision = self.names;
         let Self {
             textures,
             by_name,

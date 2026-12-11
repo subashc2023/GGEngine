@@ -71,13 +71,21 @@ impl Made {
     }
 
     /// What makes its chunks, if there's a generator.
-    pub(crate) fn maker(&self) -> Option<&Maker> {
+    #[doc(hidden)]
+    pub fn maker(&self) -> Option<&Maker> {
         self.maker.as_ref()
     }
 
     /// How many chunks it holds.
-    pub(crate) fn len(&self) -> usize {
+    #[doc(hidden)]
+    pub fn len(&self) -> usize {
         self.index.len()
+    }
+
+    /// Whether it holds no chunks.
+    #[doc(hidden)]
+    pub fn is_empty(&self) -> bool {
+        self.index.is_empty()
     }
 
     /// The bytes it holds.
@@ -88,7 +96,8 @@ impl Made {
     }
 
     /// Chunk `key`'s layers, if it's made.
-    pub(crate) fn get(&self, key: ChunkKey) -> Option<&[u8; AREA]> {
+    #[doc(hidden)]
+    pub fn get(&self, key: ChunkKey) -> Option<&[u8; AREA]> {
         let slot = *self.index.get(&key)?;
         Some(&self.slots[slot as usize].layers)
     }
@@ -161,7 +170,8 @@ impl Made {
     }
 
     /// Drops every chunk last asked for before `pass`.
-    pub(crate) fn drop_before(&mut self, pass: u64) {
+    #[doc(hidden)]
+    pub fn drop_before(&mut self, pass: u64) {
         for (index, slot) in (0..).zip(&mut self.slots) {
             if slot.held && slot.seen < pass {
                 slot.held = false;
@@ -337,14 +347,16 @@ impl TileChunks {
 
 /// Where `point`, in the world, is in the tile space whose inverse is `inverse`: the column and row,
 /// fractional.
-pub(crate) fn local_tile(inverse: &DAffine3, point: DVec2) -> DVec2 {
+#[doc(hidden)]
+pub fn local_tile(inverse: &DAffine3, point: DVec2) -> DVec2 {
     let local = inverse.transform_point3(point.extend(0.0));
     DVec2::new(local.x, -local.y)
 }
 
 /// Pushes onto `keys` each chunk whose nearest tile edge is within `radius` tiles of `at`, a column
 /// and row, at most [`MOST_REACH`] chunks each way from `at`'s chunk, rows first.
-pub(crate) fn around(at: DVec2, radius: f64, keys: &mut Vec<ChunkKey>) {
+#[doc(hidden)]
+pub fn around(at: DVec2, radius: f64, keys: &mut Vec<ChunkKey>) {
     if !(at.is_finite() && radius.is_finite() && radius >= 0.0) {
         return;
     }

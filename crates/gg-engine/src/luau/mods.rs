@@ -8,6 +8,7 @@ use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use gg_core::{Error, Result};
+use gg_world::WorldInternal;
 use serde::Deserialize;
 use tracing::{info, warn};
 
@@ -192,6 +193,8 @@ struct Set {
     game: String,
     limits: Grant,
     mods: Vec<Loaded>,
+    /// How many component types the world had before this set loaded its mods.
+    base_types: usize,
     /// The context's, which its hosts read.
     data: SharedData,
     /// How long each mod's calls in a tick may take, if they have a deadline ([`Held::deadline`]).
@@ -208,7 +211,7 @@ struct Loaded {
 /// A run's mods, kept in its context.
 ///
 /// It holds where the mods come from, and the [`Mods`] its layers loaded. A lockstep joiner's
-/// [`take`](Self::take) reaches the loaded ones.
+/// [`load_taken`](Self::load_taken) reaches the loaded ones.
 #[derive(Default)]
 pub(crate) struct RunMods {
     /// The game's name, which a mod's manifest must name.
@@ -289,15 +292,18 @@ impl Mods {
         };
         // A replay's ticks and a SyncTest's reruns must go as the ticks went, however long they
         // take here.
-        let timed = cx.script.mods.recorded.is_none() && !cx.script.mods.sync_tested;
+        let as_ordered = cx.script.mods.recorded.is_some();
+        let timed = !as_ordered && !cx.script.mods.sync_tested;
+        let base_types = cx.world().component_types().len();
         let mut set = Set {
             game: cx.script.mods.game.clone(),
             limits,
             mods: Vec::new(),
+            base_types,
             data: cx.script.hosts.data.clone(),
             deadline: timed.then_some(DEADLINE),
         };
-        set.load(cx.world_mut(), own, others);
+        set.load_ordered(cx.world_mut(), own, others, as_ordered);
         let set = Rc::new(RefCell::new(set));
         cx.script.mods.sets.retain(|kept| kept.strong_count() > 0);
         cx.script.mods.sets.push(Rc::downgrade(&set));
@@ -329,18 +335,26 @@ impl Mods {
 impl Set {
     /// Loads the game's `own` mods and `others`, as [`Mods::load`] says, in place of those it held.
     ///
-    /// Where that stops at a pool, it loads `own` again without `others`. That load is afresh, its
-    /// checks and order too, because an own mod may have been refused over what one of `others`
-    /// did. A recording's mods and another run's are all `others`: they loaded together there.
-    fn load(&mut self, world: &mut World, own: Vec<ModText>, others: Vec<ModText>) {
+    /// When `as_ordered` is false, `own` mods load before `others` (dependencies first, then by
+    /// name). A recording's mods and another run's pass `as_ordered` true: they're already in the
+    /// settled load order of the run they came from. Where a load stops at a pool, it loads `own`
+    /// again without `others`.
+    fn load_ordered(
+        &mut self,
+        world: &mut World,
+        own: Vec<ModText>,
+        others: Vec<ModText>,
+        as_ordered: bool,
+    ) {
         world.mods_loaded();
         self.mods.clear();
         let types = world.component_types().len();
         let beside = !others.is_empty();
-        let past = (own.len() + others.len()).saturating_sub(MOST_MODS);
-        let mut texts = own.iter().cloned().chain(others);
-        let mut read: Vec<(Manifest, ModText)> = Vec::new();
-        for text in texts.by_ref().take(MOST_MODS) {
+        let own_len = own.len();
+        let past = (own_len + others.len()).saturating_sub(MOST_MODS);
+        let mut texts = own.iter().cloned().chain(others).enumerate();
+        let mut read: Vec<(usize, Manifest, ModText)> = Vec::new();
+        for (at, text) in texts.by_ref().take(MOST_MODS) {
             let manifest = match manifest(&text.manifest) {
                 Ok(manifest) => manifest,
                 Err(error) => {
@@ -351,12 +365,17 @@ impl Set {
                     continue;
                 }
             };
+            let rank = if as_ordered {
+                at
+            } else {
+                usize::from(at >= own_len)
+            };
             match self.check(&read, &manifest, &text) {
-                Ok(()) => read.push((manifest, text)),
+                Ok(()) => read.push((rank, manifest, text)),
                 Err(error) => refuse(&manifest.name, &error),
             }
         }
-        if let Some(first) = texts.next() {
+        if let Some((_, first)) = texts.next() {
             let first = match manifest(&first.manifest) {
                 Ok(manifest) => format!("mod `{}`", shown(&manifest.name)),
                 Err(_) => "a mod whose manifest doesn't read".to_owned(),
@@ -392,7 +411,7 @@ impl Set {
                 refuse(name, &Error::new(codes::MOD_BUDGET, why));
             }
             if !again.is_empty() {
-                return self.load(world, again, Vec::new());
+                return self.load_ordered(world, again, Vec::new(), false);
             }
         }
         for loaded in &self.mods {
@@ -501,7 +520,7 @@ impl Set {
     /// ([`shown`]): a stranger's manifest holds up to 1 MiB.
     fn check(
         &self,
-        read: &[(Manifest, ModText)],
+        read: &[(usize, Manifest, ModText)],
         manifest: &Manifest,
         text: &ModText,
     ) -> Result<()> {
@@ -512,7 +531,7 @@ impl Set {
                 "its name is past the most a mod's may have, {MOST_NAME} bytes"
             )));
         }
-        if read.iter().any(|(other, _)| other.name == manifest.name) {
+        if read.iter().any(|(_, other, _)| other.name == manifest.name) {
             return Err(bad("another mod of its name has loaded".to_owned()));
         }
         if manifest.game != self.game {
@@ -573,7 +592,7 @@ impl Set {
             )));
         }
         // A load compiles the files of each mod it takes, the game's own first.
-        let taken = (read.iter().flat_map(|(_, text)| &text.files))
+        let taken = (read.iter().flat_map(|(_, _, text)| &text.files))
             .map(|(_, script)| script.len() as u64)
             .sum::<u64>();
         if taken + total > MOST_LOAD {
@@ -659,8 +678,12 @@ fn refuse(name: &str, error: &Error) {
 ///
 /// Refuses (`mod.dependency`), with a warning, each mod whose dependency isn't among them or is
 /// refused, and each mod of a cycle.
-fn ordered(mut read: Vec<(Manifest, ModText)>) -> Vec<(Manifest, ModText)> {
-    read.sort_by(|(a, _), (b, _)| a.name.cmp(&b.name));
+fn ordered(mut read: Vec<(usize, Manifest, ModText)>) -> Vec<(Manifest, ModText)> {
+    read.sort_by(|(a_rank, a, _), (b_rank, b, _)| (a_rank, &a.name).cmp(&(b_rank, &b.name)));
+    let read: Vec<(Manifest, ModText)> = read
+        .into_iter()
+        .map(|(_, manifest, text)| (manifest, text))
+        .collect();
     let names: BTreeSet<String> = (read.iter())
         .map(|(manifest, _)| manifest.name.clone())
         .collect();
@@ -819,20 +842,42 @@ impl RunMods {
         mods > 0 && timed == 0
     }
 
+    /// Whether any of the run's [`Mods`] loaded other mods than `mods`.
+    pub(crate) fn differs(&self, mods: &[ModText]) -> bool {
+        let sets: Vec<_> = self.sets.iter().filter_map(Weak::upgrade).collect();
+        !(sets.iter()).all(|set| set.borrow().mods.iter().map(|loaded| &loaded.text).eq(mods))
+    }
+
+    /// Forgets the component types declared since the first [`Mods`] loaded.
+    pub(crate) fn forget_loaded(&self, world: &mut World) {
+        if let Some(first) = self.sets.iter().find_map(Weak::upgrade) {
+            world.forget_types(first.borrow().base_types);
+        }
+    }
+
+    /// Loads `mods`, in settled order, into each of the run's [`Mods`].
+    pub(crate) fn load_taken(&self, world: &mut World, mods: &[ModText]) {
+        let _region = hang::region(Region::Mods);
+        let sets: Vec<_> = self.sets.iter().filter_map(Weak::upgrade).collect();
+        hang::mods(&names(mods));
+        for set in sets {
+            let mut set = set.borrow_mut();
+            set.base_types = world.component_types().len();
+            set.load_ordered(world, Vec::new(), mods.to_vec(), true);
+        }
+    }
+
     /// Has each of the run's [`Mods`] run `mods` in place of those it loaded, unless they're the
     /// same.
     ///
-    /// A lockstep joiner or a server's client calls this, because the other run's mods come with
-    /// its world. Their data stage runs again, so the run's data becomes the other run's.
+    /// A lockstep joiner or a server's client calls this through [`crate::layer::ScriptPart::take`],
+    /// because the other run's mods come with its world. Their data stage runs again, so the run's
+    /// data becomes the other run's.
+    #[cfg(test)]
     pub(crate) fn take(&self, world: &mut World, mods: &[ModText]) {
-        let _region = hang::region(Region::Mods);
-        for set in self.sets.iter().filter_map(Weak::upgrade) {
-            let mut set = set.borrow_mut();
-            if set.mods.iter().map(|loaded| &loaded.text).eq(mods) {
-                continue;
-            }
-            hang::mods(&names(mods));
-            set.load(world, Vec::new(), mods.to_vec());
+        if self.differs(mods) {
+            self.forget_loaded(world);
+            self.load_taken(world, mods);
         }
     }
 }
@@ -907,6 +952,12 @@ fn inside(path: &str) -> bool {
 /// The most bytes of a mod's manifest.
 const MOST_MANIFEST: u64 = 1 << 20;
 
+/// The most folders in the installed mods directory a load inspects.
+const MOST_FOLDERS: usize = 256;
+
+/// The most bytes of `mod.ron` manifests one load reads across installed folders.
+const MOST_MANIFESTS: u64 = 64 << 20;
+
 /// The most bytes of RON's error that a refusal of a manifest shows.
 ///
 /// RON's error quotes what the manifest gives, such as a field's name, which may fill the
@@ -970,7 +1021,18 @@ thread_local! {
 /// `most`th mod, which it doesn't read.
 ///
 /// Warns `mod.held` of a mod that `record` holds, whose scripts it doesn't read.
-fn installed(dir: &Path, most: usize, mut left: u64, record: Option<&Record>) -> Vec<ModText> {
+fn installed(dir: &Path, most: usize, left: u64, record: Option<&Record>) -> Vec<ModText> {
+    installed_within(dir, most, MOST_FOLDERS, MOST_MANIFESTS, left, record)
+}
+
+fn installed_within(
+    dir: &Path,
+    most: usize,
+    most_folders: usize,
+    most_manifests: u64,
+    mut left: u64,
+    record: Option<&Record>,
+) -> Vec<ModText> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -978,7 +1040,7 @@ fn installed(dir: &Path, most: usize, mut left: u64, record: Option<&Record>) ->
         .filter(|path| path.is_dir())
         .collect();
     folders.sort();
-    let read = |folder: &Path, left: &mut u64| -> Result<ModText> {
+    let read = |folder: &Path, manifests_left: &mut u64, left: &mut u64| -> Result<ModText> {
         let unreadable = |path: &Path, error: std::io::Error| {
             let what = format!("can't read {}", path.display());
             Error::new(codes::MOD_UNREADABLE, what)
@@ -986,7 +1048,19 @@ fn installed(dir: &Path, most: usize, mut left: u64, record: Option<&Record>) ->
                 .with_source(error)
         };
         let at = folder.join("mod.ron");
-        let text = read_text(&at, MOST_MANIFEST, &mut 0).map_err(|error| unreadable(&at, error))?;
+        let cap = MOST_MANIFEST.min(*manifests_left);
+        let mut manifest_read = 0;
+        let text = read_text(&at, cap, &mut manifest_read);
+        *manifests_left = manifests_left.saturating_sub(manifest_read);
+        if manifest_read > cap && cap < MOST_MANIFEST {
+            let what = format!(
+                "{}: reading it passed the most bytes of manifests a load reads, {most_manifests} \
+                 bytes",
+                at.display()
+            );
+            return Err(Error::new(codes::MOD_BUDGET, what));
+        }
+        let text = text.map_err(|error| unreadable(&at, error))?;
         let listed = manifest(&text).map_err(|error| {
             let message = format!("{}: {error}", at.display());
             error.with_message(message)
@@ -1065,6 +1139,7 @@ fn installed(dir: &Path, most: usize, mut left: u64, record: Option<&Record>) ->
         })
     };
     let mut mods = Vec::new();
+    let mut manifests_left = most_manifests;
     for (at, folder) in folders.iter().enumerate() {
         if mods.len() == most {
             warn!(
@@ -1076,7 +1151,27 @@ fn installed(dir: &Path, most: usize, mut left: u64, record: Option<&Record>) ->
             );
             break;
         }
-        match read(folder, &mut left) {
+        if at == most_folders {
+            warn!(
+                code = codes::MOD_BAD.as_str(),
+                "{} installed mods' folders are past the most a load inspects, {most_folders}, \
+                 from {} on; the game runs without them",
+                folders.len() - at,
+                folder.display()
+            );
+            break;
+        }
+        if manifests_left == 0 {
+            warn!(
+                code = codes::MOD_BUDGET.as_str(),
+                "{} installed mods' folders go unread, from {} on: reading manifests passed \
+                 {most_manifests} bytes, the most a load reads; the game runs without them",
+                folders.len() - at,
+                folder.display()
+            );
+            break;
+        }
+        match read(folder, &mut manifests_left, &mut left) {
             Ok(text) => mods.push(text),
             Err(error) => warn!(
                 code = error.code().as_str(),
@@ -1253,7 +1348,7 @@ mod tests {
         // objects more of one size can move it by a page.
         assert_eq!(
             held(&mods).1,
-            562_992,
+            579_352,
             "the memory the mod's VM holds as it has loaded"
         );
         let counts = |cx: &Context| {
@@ -1477,7 +1572,10 @@ mod tests {
         fs::remove_file(dir.0.join("b/b.luau")).expect("removed");
         let _mods = Mods::load_with(&mut cx, Grant::all(), &many[..MOST_MODS - 1]);
         let names = names(&cx);
-        assert_eq!((names.len(), &names[0]), (MOST_MODS, &"a".to_owned()));
+        assert_eq!(
+            (names.len(), names.last()),
+            (MOST_MODS, Some(&"a".to_owned()))
+        );
         assert_eq!(codes(&logged), ["mod.bad"]);
     }
 
@@ -1698,12 +1796,13 @@ mod tests {
         ];
         let (mut cx, counters) = modded(&dir.0, 1);
         let mut mods = Mods::load_with(&mut cx, Grant::all(), &own);
-        // `a-own`'s refusal runs the load again too, so the reruns' data spends 6.3 and 5.4
-        // budgets, and the third rerun's runs out.
+        // `a-good`'s refusal (its name is taken by `a-own`, which loads first) runs the load
+        // again too, so the reruns' data spends 6.3 and 5.4 budgets, and the third rerun's runs
+        // out with 5 installed mods left.
         let expected = [
             ["reflect.name_taken"].as_slice(),
             &["script.bad"; 2],
-            &["mod.budget"; 6],
+            &["mod.budget"; 5],
         ];
         assert_eq!(codes(&logged), expected.concat());
         assert_loads_again(&cx, &mods, &["a-own", "z-own"], 2);
@@ -2278,7 +2377,7 @@ mod tests {
             files: &[],
         }];
         let _mods = Mods::load_with(&mut cx, Grant::all(), &own);
-        assert_eq!(names(&cx), ["good", "own"]);
+        assert_eq!(names(&cx), ["own", "good"]);
         let codes = codes(&logged);
         assert_eq!(codes[..2], ["mod.held", "mod.dependency"], "{codes:?}");
         drop(cx);
@@ -2692,5 +2791,135 @@ mod tests {
             .expect("three");
         let (cut, _) = turns(Some(took / 10));
         assert!(cut < whole / 2, "{cut} of {whole} in {took:?}");
+    }
+
+    /// Broken mod folders stop at the load's folder cap and manifest byte pool, instead of
+    /// parsing unbounded `mod.ron` files.
+    #[test]
+    fn broken_mod_folders_stop_at_the_folder_and_manifest_caps() {
+        let logged = crate::testing::logged();
+        let dir = Scratch::new("mods-manifest-pool");
+        for at in 0..8 {
+            let folder = dir.0.join(format!("m{at:02}"));
+            fs::create_dir_all(&folder).expect("a directory");
+            let broken = format!("({}", " ".repeat(4096));
+            fs::write(folder.join("mod.ron"), broken).expect("written");
+        }
+        let read = || READ_BYTES.with(std::cell::Cell::get);
+        let before = read();
+        let mods = installed_within(&dir.0, MOST_MODS, 16, 10 << 10, MOST_LOAD, None);
+        assert!(mods.is_empty());
+        assert!(
+            read() - before <= (10 << 10) + 1,
+            "{} bytes read",
+            read() - before
+        );
+        assert_eq!(
+            codes(&logged),
+            ["mod.bad", "mod.bad", "mod.budget", "mod.budget"]
+        );
+
+        let dir = Scratch::new("mods-folder-cap");
+        for at in 0..6 {
+            let folder = dir.0.join(format!("f{at:02}"));
+            fs::create_dir_all(&folder).expect("a directory");
+            fs::write(folder.join("mod.ron"), "(").expect("written");
+        }
+        let mods = installed_within(&dir.0, MOST_MODS, 4, MOST_MANIFESTS, MOST_LOAD, None);
+        assert!(mods.is_empty());
+        assert_eq!(codes(&logged), ["mod.bad"; 5]);
+    }
+
+    /// A game's own mod loads before installed mods even when its name sorts after theirs, and
+    /// `RunMods::take` forgets the replaced mods' declared types even after entities used them.
+    #[test]
+    fn own_mods_load_first_and_take_forgets_replaced_mod_types() {
+        let logged = crate::testing::logged();
+        let dir = Scratch::new("mods-own-first");
+        let both = "\"read:Counter\", \"write:Counter\"";
+        install(
+            &dir.0,
+            "a-installed",
+            "Modded",
+            both,
+            &counting_by("Shared", "10"),
+        );
+        let own_manifest = format!(
+            "(name: \"z-own\", version: \"1.0.0\", game: \"Modded\", capabilities: [{both}], \
+             scripts: [\"z.luau\"])"
+        );
+        let own_script = counting_by("Shared", "1");
+        let own = [GameMod {
+            manifest: &own_manifest,
+            files: &[("z.luau", &own_script)],
+        }];
+        let (mut host_cx, host_counters) = modded(&dir.0, 1);
+        let mut host_mods = Mods::load_with(&mut host_cx, Grant::all(), &own);
+        assert_eq!(codes(&logged), ["reflect.name_taken"]);
+        assert_loads_again(&host_cx, &host_mods, &["z-own"], 0);
+        host_mods.run(host_cx.world_mut());
+        assert_eq!(
+            host_cx
+                .world()
+                .get::<Counter>(host_counters[0])
+                .expect("one")
+                .count,
+            1
+        );
+
+        // Joiner starts with its own installed mod `a-installed` declaring `Shared`, and ticks it
+        // so entities and tables hold `Shared`, then takes the host's mod `host-shared` declaring
+        // `Shared`.
+        let (mut joiner_cx, joiner_counters) = modded(&dir.0, 1);
+        let mut joiner_mods = Mods::load(&mut joiner_cx, Grant::all());
+        joiner_cx
+            .world_mut()
+            .add_default(joiner_counters[0], "Shared")
+            .expect("declared by joiner");
+        joiner_mods.run(joiner_cx.world_mut());
+        let host_mod = [ModText {
+            manifest: format!(
+                "(name: \"host-shared\", version: \"1.0.0\", game: \"Modded\", \
+                 capabilities: [{both}], scripts: [\"h.luau\"])"
+            ),
+            files: vec![("h.luau".to_owned(), counting_by("Shared", "7"))],
+        }];
+        let run_mods = std::mem::take(&mut joiner_cx.script.mods);
+        run_mods.take(joiner_cx.world_mut(), &host_mod);
+        joiner_cx.script.mods = run_mods;
+        assert_eq!(names(&joiner_cx), ["host-shared"]);
+        assert!(codes(&logged).is_empty());
+
+        // A game script declared after `Mods::load` stays declared across `ScriptPart::take`, and a
+        // host game script taking a name the joiner's replaced mod held succeeds.
+        let project_dir = Scratch::new("mods-peer-project");
+        let (mut peer_cx, _) = modded(&dir.0, 1);
+        peer_cx.project.root = Some(project_dir.0.clone());
+        let scripts_dir = project_dir.0.join("scripts");
+        fs::create_dir_all(&scripts_dir).expect("scripts dir");
+        fs::write(scripts_dir.join("late.luau"), counting_by("LateGame", "3")).expect("late");
+        let _peer_mods = Mods::load(&mut peer_cx, Grant::all());
+        let mut peer_scripts = crate::Scripts::new().expect("Luau");
+        peer_scripts
+            .load_folder(&mut peer_cx, &scripts_dir)
+            .expect("late script");
+        assert!(peer_cx.world().component_named("Shared").is_some());
+        assert!(peer_cx.world().component_named("LateGame").is_some());
+
+        let host_scripts = vec![
+            ("scripts/late.luau".to_owned(), counting_by("LateGame", "3")),
+            ("scripts/shared.luau".to_owned(), counting_by("Shared", "5")),
+        ];
+        let (mut world, script) = (
+            std::mem::take(peer_cx.world_mut()),
+            std::mem::take(&mut peer_cx.script),
+        );
+        script.take(&mut world, Some(&host_scripts), &[]);
+        *peer_cx.world_mut() = world;
+        peer_cx.script = script;
+        let seen = codes(&logged);
+        assert!(seen.is_empty(), "{seen:?}");
+        assert!(peer_cx.world().component_named("LateGame").is_some());
+        assert!(peer_cx.world().component_named("Shared").is_some());
     }
 }

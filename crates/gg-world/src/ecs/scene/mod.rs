@@ -49,15 +49,18 @@ use std::path::Path;
 use gg_core::{Error, Result};
 
 use super::id::{self, EntityId};
-use super::table::AnyColumn;
 use super::{Entity, Parent, World};
 use crate::ModelRoot;
 use crate::codes;
 use crate::reflect::{Meta, Show};
 use crate::registry::Asset;
-use read::Loaded;
+use read::{Loaded, ParsedScene};
 pub(super) use template::{Expanding, Template};
 pub(crate) use write::Gone;
+#[cfg(feature = "dev")]
+pub use write::{SavedSet, SceneBaseline};
+#[cfg(feature = "dev")]
+pub(crate) use write::{entity_matches_baseline, prepare_saved_set, save_cell_roots};
 pub use write::{float, quote};
 
 /// The most levels a scene's values nest.
@@ -235,7 +238,7 @@ impl World {
         }
         let (text, _) = write::save(self, &[root], true)?;
         let mut scratch = self.scratch();
-        let entities = read::parse(&scratch, &text, true, &mut Expanding::default())?;
+        let parsed = read::parse(&scratch, &text, true, &mut Expanding::default())?;
         let held = self.id(root).expect("alive");
         let unmixable = |id: EntityId| {
             let message = format!(
@@ -244,8 +247,10 @@ impl World {
             );
             Error::new(codes::ECS_BAD_ID, message)
         };
-        let ids = (0..entities.len())
-            .map(|at| local_id(&entities, held, at).ok_or_else(|| unmixable(entities[at].id)));
+        let ids = (0..parsed.entities.len()).map(|at| {
+            local_id(&parsed.entities, &parsed.spawned, held, at)
+                .ok_or_else(|| unmixable(parsed.entities[at].id))
+        });
         let ids: Vec<EntityId> = ids.collect::<Result<_>>()?;
         let distinct: std::collections::HashSet<EntityId> = ids.iter().copied().collect();
         if distinct.len() != ids.len() {
@@ -255,7 +260,7 @@ impl World {
             );
             return Err(Error::new(codes::ECS_BAD_ID, message));
         }
-        let roots = scratch.commit(entities, ids, None);
+        let roots = scratch.commit(parsed, Some(ids), None);
         if scratch.get::<crate::Transform>(roots[0]).is_some() {
             let identity = crate::reflect::Reflect::to_value(&crate::Transform::IDENTITY);
             scratch.set_field(roots[0], "Transform", "", &identity)?;
@@ -322,9 +327,8 @@ impl World {
     /// path if it's about one.
     pub fn load_scene(&mut self, text: &str) -> Result<Vec<Entity>> {
         let _zone = gg_core::zone!();
-        let entities = read::parse(self, text, false, &mut Expanding::default())?;
-        let ids = entities.iter().map(|entity| entity.id).collect();
-        Ok(self.commit(entities, ids, None))
+        let parsed = read::parse(self, text, false, &mut Expanding::default())?;
+        Ok(self.commit(parsed, None, None))
     }
 
     /// Parses scene `text` like [`load_scene`](Self::load_scene), spawning nothing.
@@ -336,8 +340,8 @@ impl World {
     #[doc(hidden)]
     pub fn parse_scene(&self, text: &str) -> Result<Parsed> {
         let _zone = gg_core::zone!();
-        let entities = read::parse(self, text, false, &mut Expanding::default())?;
-        Ok(Parsed { entities })
+        let parsed = read::parse(self, text, false, &mut Expanding::default())?;
+        Ok(Parsed(parsed))
     }
 
     /// Spawns `parsed` like [`load_scene`](Self::load_scene) would have, and returns its roots.
@@ -349,8 +353,9 @@ impl World {
     /// Fails, spawning nothing, with `ecs.id_taken` for an entity whose ID a living entity has.
     pub(crate) fn commit_scene(&mut self, parsed: Parsed) -> Result<Vec<Entity>> {
         let _zone = gg_core::zone!();
-        let Parsed { mut entities } = parsed;
-        if let Some(taken) = entities
+        let Parsed(mut parsed) = parsed;
+        if let Some(taken) = parsed
+            .entities
             .iter()
             .find(|entity| self.entity(entity.id).is_some())
         {
@@ -365,23 +370,21 @@ impl World {
         let handles: HashMap<Entity, Entity> = {
             let mut slots = self.next_slots();
             let mut next = || slots.next().expect("there's always another slot");
-            entities
+            parsed
+                .entities
                 .iter()
                 .map(|entity| (entity.handle, next()))
                 .collect()
         };
-        for entity in &mut entities {
+        for entity in &mut parsed.entities {
             entity.handle = handles[&entity.handle];
-            for (_, column) in &mut entity.row {
-                column.entities_mut(0, &mut |held| {
-                    if let Some(&handle) = handles.get(held) {
-                        *held = handle;
-                    }
-                });
-            }
         }
-        let ids = entities.iter().map(|entity| entity.id).collect();
-        Ok(self.commit(entities, ids, None))
+        parsed.staging.retarget_all(&mut |held| {
+            if let Some(&handle) = handles.get(held) {
+                *held = handle;
+            }
+        });
+        Ok(self.commit(parsed, None, None))
     }
 
     /// The textures, models, fonts and prefabs scene `text` names that no loaded one has.
@@ -431,11 +434,11 @@ impl World {
         if let Some(parent) = parent {
             self.locate(parent)?;
         }
-        let entities = read::parse(self, text, true, &mut Expanding::default())?;
+        let parsed = read::parse(self, text, true, &mut Expanding::default())?;
         // Drawn once the prefab is known to be placed, so that a refusal draws nothing.
         let ids = loop {
             let instance = self.stream.draw();
-            let mixed = copied_ids(&entities, instance);
+            let mixed = copied_ids(&parsed.entities, &parsed.spawned, instance);
             let free = |ids: &Vec<EntityId>| ids.iter().all(|&id| !self.reserved(id));
             match mixed.filter(free) {
                 Some(ids) => break ids,
@@ -449,57 +452,151 @@ impl World {
                 }
             }
         };
-        let roots = self.commit(entities, ids, parent);
+        let roots = self.commit(parsed, Some(ids), parent);
         Ok(roots[0])
     }
 
-    /// Spawns `entities`, which a parse checked, with `ids`, and returns the roots in ID order.
+    /// Spawns `parsed`, which a parse checked, with `ids` (or `entity.id` when `None`), and
+    /// returns the roots in ID order.
     ///
-    /// Each entity goes under its parent, and the roots go under `parent`. Exclusive fields they
-    /// hold true are made false on the world's others. It can't fail, because the parse checked
-    /// everything and predicted the handles.
+    /// Columns move or swap out of `parsed.staging` first so staging drops before entity/table
+    /// metadata reserves room.
     fn commit(
         &mut self,
-        entities: Vec<Loaded>,
-        ids: Vec<EntityId>,
+        mut parsed: ParsedScene,
+        ids: Option<Vec<EntityId>>,
         parent: Option<Entity>,
     ) -> Vec<Entity> {
         let parent_id = self
             .component::<Parent>()
             .expect("every world has registered `Parent`");
-        let handles: Vec<Entity> = entities.iter().map(|entity| entity.handle).collect();
-        // Each child's ID, slot and parent's slot.
+        if let Some(parent_entity) = parent {
+            parsed.staging.add_parent_to_roots(
+                &self.components,
+                parent_id,
+                parent_entity,
+                &mut parsed.entities,
+            );
+        }
+        let n = parsed.entities.len();
+        let mut target_tables = Vec::with_capacity(n);
+        let mut table_counts: Vec<usize> = vec![0; self.tables.len()];
+        let mut signature = mem::take(&mut self.scratch);
+        for entity in &parsed.entities {
+            signature.clear();
+            for &entry_idx in parsed.staging.entity_slice(entity) {
+                signature.push(parsed.staging.entries[entry_idx as usize].component);
+            }
+            let table = self.table(&signature);
+            if table as usize >= table_counts.len() {
+                table_counts.resize(table as usize + 1, 0);
+            }
+            table_counts[table as usize] += 1;
+            target_tables.push(table);
+        }
+        self.scratch = signature;
+
+        // Check which `(table, pos)` columns already hold rows `0..count` in exact commit order in
+        // an empty target table, so they can swap in O(1) without allocating a second column.
+        let mut direct_swap: Vec<Vec<bool>> = table_counts
+            .iter()
+            .enumerate()
+            .map(|(t_idx, &count)| {
+                let tbl = &self.tables[t_idx];
+                if count == 0 || !tbl.entities().is_empty() {
+                    return vec![false; tbl.components().len()];
+                }
+                tbl.components()
+                    .iter()
+                    .map(|&comp| parsed.staging.column_len(comp) == count)
+                    .collect()
+            })
+            .collect();
+        let mut seen_in_table: Vec<usize> = vec![0; table_counts.len()];
+        for (entity, &table) in parsed.entities.iter().zip(&target_tables) {
+            let t_idx = table as usize;
+            let expected_row = seen_in_table[t_idx];
+            seen_in_table[t_idx] = expected_row + 1;
+            let swaps = &mut direct_swap[t_idx];
+            for (pos, &entry_idx) in parsed.staging.entity_slice(entity).iter().enumerate() {
+                if swaps[pos]
+                    && parsed.staging.entries[entry_idx as usize].row as usize != expected_row
+                {
+                    swaps[pos] = false;
+                }
+            }
+        }
+
+        for (t_idx, &count) in table_counts.iter().enumerate() {
+            if count == 0 {
+                continue;
+            }
+            for (pos, &swap) in direct_swap[t_idx].iter().enumerate() {
+                if swap {
+                    let comp = self.tables[t_idx].components()[pos];
+                    parsed
+                        .staging
+                        .swap_column_into_table(comp, &mut self.tables[t_idx], pos);
+                } else {
+                    self.tables[t_idx].column_raw_mut(pos).reserve_exact(count);
+                }
+            }
+        }
+        for (entity, &table) in parsed.entities.iter().zip(&target_tables) {
+            let t_idx = table as usize;
+            let swaps = &direct_swap[t_idx];
+            if swaps.iter().all(|&s| s) {
+                continue;
+            }
+            let start = entity.entries_start as usize;
+            let len = entity.entries_len as usize;
+            for (pos, &swapped) in swaps.iter().enumerate().take(len) {
+                if !swapped {
+                    let entry_idx = parsed.staging.entity_entries[start + pos];
+                    parsed
+                        .staging
+                        .move_entry_into_table(entry_idx, &mut self.tables[t_idx], pos);
+                }
+            }
+        }
+        drop(parsed.staging);
+        drop(parsed.spawned);
+        drop(direct_swap);
+        drop(seen_in_table);
+
+        self.reserve_slots(n);
+        for (table_idx, &count) in table_counts.iter().enumerate() {
+            if count > 0 {
+                self.tables[table_idx].reserve_meta_exact(count);
+            }
+        }
+        drop(table_counts);
+
+        let handles: Vec<Entity> = parsed.entities.iter().map(|entity| entity.handle).collect();
         let mut children = Vec::new();
         let mut roots = Vec::new();
-        for (entity, id) in entities.into_iter().zip(ids) {
-            let Loaded {
-                handle,
-                mut row,
-                parent: up,
-                ..
-            } = entity;
+        let mut custom_ids = ids.map(Vec::into_iter);
+        for (entity, table) in parsed.entities.into_iter().zip(target_tables) {
+            let up = entity.parent_index();
+            let handle = entity.handle;
+            let id = custom_ids
+                .as_mut()
+                .and_then(Iterator::next)
+                .unwrap_or(entity.id);
             match (up, parent) {
-                (Some((up, _)), _) => children.push((id, handle.index, handles[up].index)),
+                (Some(up), _) => children.push((id, handle.index, handles[up].index)),
                 (None, Some(parent)) => {
-                    let at = row.partition_point(|&(component, _)| component < parent_id);
-                    let column: Box<dyn AnyColumn> = Box::new(vec![Parent(parent)]);
-                    row.insert(at, (parent_id, column));
                     children.push((id, handle.index, parent.index));
                     roots.push((id, handle));
                 }
                 (None, None) => roots.push((id, handle)),
             }
-            // In the order the parse first named them. That is the order it predicted their
-            // handles in.
-            self.spawn_built(id, row, handle);
+            self.spawn_staged(id, handle, table, |_| {});
         }
-        // So that each parent's children are in the order of their IDs, at any order in the text.
         children.sort_unstable_by_key(|&(id, ..)| id);
         for (_, child, parent) in children {
             self.append(parent, child);
         }
-        // Each model's nodes go after its children. The text leaves the nodes out and gave the
-        // children.
         for &handle in &handles {
             if self.get::<ModelRoot>(handle).is_some() {
                 self.fit_nodes(handle, None);
@@ -516,19 +613,17 @@ impl World {
 ///
 /// The entities are under the handles of the world that parsed them.
 #[doc(hidden)]
-pub struct Parsed {
-    entities: Vec<Loaded>,
-}
+pub struct Parsed(ParsedScene);
 
 /// The IDs of the copy of a prefab's `entities`, placed as `instance`.
-///
-/// They are as [`place_prefab`](World::place_prefab) gives them. Each of the prefab's own entities
-/// gets an ID mixed from the copy's and its own, like [`id::placed`] mixes it. Each entity that an
-/// instance in the prefab gives gets an ID mixed from its root's copy's. The result is `None` where
-/// one mixes to zero.
-fn copied_ids(entities: &[Loaded], instance: EntityId) -> Option<Vec<EntityId>> {
+fn copied_ids(
+    entities: &[Loaded],
+    spawned: &HashMap<u32, (usize, EntityId)>,
+    instance: EntityId,
+) -> Option<Vec<EntityId>> {
     fn id_of(
         entities: &[Loaded],
+        spawned: &HashMap<u32, (usize, EntityId)>,
         instance: EntityId,
         at: usize,
         ids: &mut [Option<EntityId>],
@@ -536,28 +631,29 @@ fn copied_ids(entities: &[Loaded], instance: EntityId) -> Option<Vec<EntityId>> 
         if let Some(id) = ids[at] {
             return Some(id);
         }
-        let id = match entities[at].spawned {
+        let id = match spawned.get(&(at as u32)) {
             None => id::placed(instance, entities[at].id)?,
-            Some((by, local)) => id::linked(id_of(entities, instance, by, ids)?, local)?,
+            Some(&(by, local)) => id::linked(id_of(entities, spawned, instance, by, ids)?, local)?,
         };
         ids[at] = Some(id);
         Some(id)
     }
     let mut ids = vec![None; entities.len()];
     (0..entities.len())
-        .map(|at| id_of(entities, instance, at, &mut ids))
+        .map(|at| id_of(entities, spawned, instance, at, &mut ids))
         .collect()
 }
 
 /// The ID in a prefab of the entity at `at` among `entities`, as [`World::save_prefab`] gives it.
-///
-/// `entities` is a subtree whose root's ID is `root`. The ID is the local ID that the instance
-/// whose root is `root` mixes to its ID, as [`id::unlinked`] finds it. An instance's entity's ID is
-/// mixed from its root's in the prefab. The result is `None` where one would be 0.
 #[cfg(feature = "dev")]
-fn local_id(entities: &[Loaded], root: EntityId, at: usize) -> Option<EntityId> {
-    match entities[at].spawned {
+fn local_id(
+    entities: &[Loaded],
+    spawned: &HashMap<u32, (usize, EntityId)>,
+    root: EntityId,
+    at: usize,
+) -> Option<EntityId> {
+    match spawned.get(&(at as u32)) {
         None => id::unlinked(root, entities[at].id),
-        Some((by, local)) => id::linked(local_id(entities, root, by)?, local),
+        Some(&(by, local)) => id::linked(local_id(entities, spawned, root, by)?, local),
     }
 }

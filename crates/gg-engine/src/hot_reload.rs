@@ -21,6 +21,7 @@
 //! asset ID, so it's watched where it was loaded from. A removed texture or model is watched no
 //! more.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -119,6 +120,17 @@ pub(crate) enum Source {
         path: PathBuf,
         read_at: SystemTime,
     },
+    Scene {
+        author: String,
+        path: PathBuf,
+        read_at: SystemTime,
+    },
+    Cells {
+        folder: String,
+        root: PathBuf,
+        path: PathBuf,
+        read_at: SystemTime,
+    },
 }
 
 impl Source {
@@ -132,6 +144,8 @@ impl Source {
             | Self::Ui { name, .. }
             | Self::Sound { name, .. }
             | Self::Music { name, .. } => name,
+            Self::Scene { author, .. } => author,
+            Self::Cells { folder, .. } => folder,
         }
     }
 
@@ -144,7 +158,9 @@ impl Source {
             | Self::Prefab { path, .. }
             | Self::Ui { path, .. }
             | Self::Sound { path, .. }
-            | Self::Music { path, .. } => path,
+            | Self::Music { path, .. }
+            | Self::Scene { path, .. }
+            | Self::Cells { path, .. } => path,
         }
     }
 
@@ -155,7 +171,9 @@ impl Source {
             | Self::Font { path, .. }
             | Self::Prefab { path, .. }
             | Self::Ui { path, .. }
-            | Self::Music { path, .. } => slice::from_ref(path),
+            | Self::Music { path, .. }
+            | Self::Scene { path, .. }
+            | Self::Cells { path, .. } => slice::from_ref(path),
             Self::Model { files, .. } | Self::Sound { files, .. } => files,
         }
     }
@@ -169,7 +187,9 @@ impl Source {
             | Self::Prefab { read_at, .. }
             | Self::Ui { read_at, .. }
             | Self::Sound { read_at, .. }
-            | Self::Music { read_at, .. } => *read_at,
+            | Self::Music { read_at, .. }
+            | Self::Scene { read_at, .. }
+            | Self::Cells { read_at, .. } => *read_at,
         }
     }
 
@@ -182,6 +202,8 @@ impl Source {
             Self::Font { font, .. } => Some(Asset::Font(*font)),
             Self::Prefab { prefab, .. } => Some(Asset::Prefab(*prefab)),
             Self::Ui { ui, .. } => Some(Asset::Ui(*ui)),
+            Self::Scene { author, .. } => Some(Asset::Scene(author.clone())),
+            Self::Cells { folder, .. } => Some(Asset::Cells(folder.clone())),
         }
     }
 
@@ -277,12 +299,31 @@ impl Source {
                 };
                 Ok((reloaded, vec![path.clone()]))
             }
+            Self::Scene { author, path, .. } => {
+                let text: Arc<str> = crate::ecs::read_scene(path)?.into();
+                let reloaded = Reloaded::Scene {
+                    author: author.clone(),
+                    text,
+                };
+                Ok((reloaded, vec![path.clone()]))
+            }
+            Self::Cells {
+                folder, root, path, ..
+            } => {
+                let listed =
+                    crate::cells::list_cells(Some(root), &package::Files::default(), folder)?;
+                let reloaded = Reloaded::Cells {
+                    folder: folder.clone(),
+                    listed,
+                };
+                Ok((reloaded, vec![path.clone()]))
+            }
         }
     }
 }
 
-/// An asset by the main thread's key: handle (texture, font, prefab), a watch's number (UI) or the
-/// file a model resolved to.
+/// An asset by the main thread's key: handle (texture, font, prefab), a watch's number (UI), the
+/// file a model resolved to, a scene's author or a cells folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Asset {
     Texture(Texture),
@@ -290,6 +331,8 @@ pub(crate) enum Asset {
     Font(Font),
     Prefab(Prefab),
     Ui(usize),
+    Scene(String),
+    Cells(String),
 }
 
 /// An asset reread from `path`, for the main thread to put in place of the one loaded.
@@ -331,6 +374,14 @@ pub(crate) enum Reloaded {
         path: PathBuf,
         encoded: Encoded,
     },
+    Scene {
+        author: String,
+        text: Arc<str>,
+    },
+    Cells {
+        folder: String,
+        listed: Arc<[crate::cells::Cell]>,
+    },
 }
 
 /// What the main thread sends the thread.
@@ -354,6 +405,12 @@ pub(crate) struct HotReload {
     seen: Arc<Seen>,
     /// What [`taken_up_to`](Self::taken_up_to) last noted.
     looked_at: Option<SystemTime>,
+    /// Last synced [`ScenesDev::watch_gen`](crate::scene_files::ScenesDev::watch_gen).
+    scenes_gen: u64,
+    /// Watched `.ron` scene files by author.
+    watched_scenes: BTreeMap<String, PathBuf>,
+    /// Watched cells folder `(folder, path)`.
+    watched_cells: Option<(String, PathBuf)>,
 }
 
 /// When the look began before which the thread has sent every file's change, in ms since the Unix
@@ -403,6 +460,9 @@ impl HotReload {
             followed: Vec::new(),
             seen,
             looked_at: None,
+            scenes_gen: 0,
+            watched_scenes: BTreeMap::new(),
+            watched_cells: None,
         })
     }
 
@@ -518,6 +578,73 @@ impl HotReload {
         self.send(Message::Unwatch(asset));
     }
 
+    /// Synchronizes watched `.ron` scene files when `watch_gen` has advanced.
+    pub(crate) fn sync_scenes<'a>(
+        &mut self,
+        watch_gen: u64,
+        desired: impl Iterator<Item = (&'a str, &'a Path, SystemTime)>,
+    ) {
+        if self.scenes_gen == watch_gen {
+            return;
+        }
+        self.scenes_gen = watch_gen;
+        let mut next: BTreeMap<String, (PathBuf, SystemTime)> = BTreeMap::new();
+        for (author, path, read_at) in desired {
+            if !path.as_os_str().is_empty() && !next.contains_key(author) {
+                next.insert(author.to_owned(), (path.to_owned(), read_at));
+            }
+        }
+        let mut to_remove = Vec::new();
+        for (author, old_path) in &self.watched_scenes {
+            if next
+                .get(author)
+                .is_none_or(|(new_path, _)| new_path != old_path)
+            {
+                to_remove.push(author.clone());
+            }
+        }
+        for author in to_remove {
+            self.watched_scenes.remove(&author);
+            self.send(Message::Unwatch(Asset::Scene(author)));
+        }
+        for (author, (path, read_at)) in next {
+            if !self.watched_scenes.contains_key(&author) {
+                self.watched_scenes.insert(author.clone(), path.clone());
+                self.send(Message::Watch(Source::Scene {
+                    author,
+                    path,
+                    read_at,
+                }));
+            }
+        }
+    }
+
+    /// Synchronizes the watched cells directory `(folder, root, path)`, or unwatches when `None`.
+    pub(crate) fn sync_cells(&mut self, desired: Option<(&str, &Path, PathBuf, SystemTime)>) {
+        let same = match (&self.watched_cells, &desired) {
+            (None, None) => true,
+            (Some((old_folder, old_path)), Some((folder, _, path, _))) => {
+                old_folder == folder && old_path == path
+            }
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        if let Some((old_folder, _)) = self.watched_cells.take() {
+            self.send(Message::Unwatch(Asset::Cells(old_folder)));
+        }
+        if let Some((folder, root, path, read_at)) = desired {
+            self.watched_cells = Some((folder.to_owned(), path.clone()));
+            self.send(Message::Watch(Source::Cells {
+                folder: folder.to_owned(),
+                root: root.to_owned(),
+                path,
+                read_at,
+            }));
+        }
+    }
+
     pub(crate) fn take(&self) -> Option<Reloaded> {
         self.reloaded.try_recv().ok()
     }
@@ -560,14 +687,14 @@ fn watch(messages: &Receiver<Message>, back: &Sender<Reloaded>, seen: &Seen) {
     loop {
         match messages.recv_timeout(LOOK) {
             Ok(message) => {
-                take(message, &mut watched);
+                take(message, &mut watched, &mut before);
                 continue;
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
         let began = SystemTime::now();
-        if !look(messages, &mut watched, back) {
+        if !look(messages, &mut watched, back, &mut before) {
             return;
         }
         let since = before.and_then(|before| before.duration_since(SystemTime::UNIX_EPOCH).ok());
@@ -590,6 +717,7 @@ fn look(
     messages: &Receiver<Message>,
     watched: &mut Vec<Option<(Source, Files)>>,
     back: &Sender<Reloaded>,
+    before: &mut Option<SystemTime>,
 ) -> bool {
     let _zone = gg_core::zone!("look at assets' files");
     for at in 0..watched.len() {
@@ -599,7 +727,7 @@ fn look(
         if !files.look(stamp) {
             continue;
         }
-        if !take_all(messages, watched) {
+        if !take_all(messages, watched, before) {
             return false;
         }
         if let Some((source, files)) = &mut watched[at] {
@@ -611,12 +739,19 @@ fn look(
 }
 
 /// Applies `message` to `watched`. Unwatching leaves `None`.
-fn take(message: Message, watched: &mut Vec<Option<(Source, Files)>>) {
+fn take(
+    message: Message,
+    watched: &mut Vec<Option<(Source, Files)>>,
+    before: &mut Option<SystemTime>,
+) {
     match message {
         Message::Watch(source) => {
             let _zone = gg_core::zone!("watch an asset");
             let files = Files::new(source.files(), source.read_at(), stamp);
             watched.push(Some((source, files)));
+            // A newly watched file needs two full looks before pre-watch edits are guaranteed
+            // read and sent back.
+            *before = None;
         }
         Message::Moved(asset, path) => {
             let found = (watched.iter_mut().flatten())
@@ -631,7 +766,9 @@ fn take(message: Message, watched: &mut Vec<Option<(Source, Files)>>) {
                     | Source::Prefab { path: was, .. }
                     | Source::Ui { path: was, .. }
                     | Source::Sound { path: was, .. }
-                    | Source::Music { path: was, .. } => *was = path,
+                    | Source::Music { path: was, .. }
+                    | Source::Scene { path: was, .. }
+                    | Source::Cells { path: was, .. } => *was = path,
                 }
             }
         }
@@ -647,10 +784,14 @@ fn take(message: Message, watched: &mut Vec<Option<(Source, Files)>>) {
 }
 
 /// Takes what was sent since the last look. False once the main thread's side has let go.
-fn take_all(messages: &Receiver<Message>, watched: &mut Vec<Option<(Source, Files)>>) -> bool {
+fn take_all(
+    messages: &Receiver<Message>,
+    watched: &mut Vec<Option<(Source, Files)>>,
+    before: &mut Option<SystemTime>,
+) -> bool {
     loop {
         match messages.try_recv() {
-            Ok(message) => take(message, watched),
+            Ok(message) => take(message, watched, before),
             Err(TryRecvError::Empty) => return true,
             Err(TryRecvError::Disconnected) => return false,
         }
@@ -734,6 +875,18 @@ fn read(source: &Source, files: &mut Files, back: &Sender<Reloaded>) {
                     music = name,
                     path = %path,
                     "{why}; the music plays as it did"
+                ),
+                Source::Scene { author, .. } if news => warn!(
+                    code,
+                    scene = author,
+                    path = %path,
+                    "{why}; the scene stays as it was"
+                ),
+                Source::Cells { folder, .. } if news => warn!(
+                    code,
+                    folder,
+                    path = %path,
+                    "{why}; the cells' listing stays as it was"
                 ),
                 _ => debug!(code, asset = source.name(), path = %path, "Fails as it did"),
             }
@@ -1473,11 +1626,15 @@ mod tests {
         let (back, reloaded) = mpsc::channel();
         fs::write(dir.join("changed.png"), png(2, 7)).expect("an edit");
         // A look sees it change, and the next look reads it, because it holds.
-        assert!(look(&to_watch, &mut watched, &back));
+        let mut before = None;
+        assert!(look(&to_watch, &mut watched, &back, &mut before));
         assert!(reloaded.try_recv().is_err(), "read once it holds");
         let gone = Message::Unwatch(Asset::Texture(handles[0]));
         messages.send(gone).expect("sent");
-        assert!(look(&to_watch, &mut watched, &back), "the look goes on");
+        assert!(
+            look(&to_watch, &mut watched, &back, &mut before),
+            "the look goes on"
+        );
         let Ok(Reloaded::Texture { texture, image, .. }) = reloaded.try_recv() else {
             panic!("the changed texture read again");
         };

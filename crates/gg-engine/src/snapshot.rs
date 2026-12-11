@@ -86,6 +86,8 @@ use std::sync::{Arc, Mutex};
 
 use gg_core::{Error, Result};
 use gg_diag::Code;
+#[cfg(feature = "dev")]
+use gg_world::WorldInternal;
 use tracing::{info, warn};
 
 use crate::assets::Asset;

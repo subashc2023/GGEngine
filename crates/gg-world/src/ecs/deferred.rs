@@ -268,14 +268,13 @@ impl World {
         // No edit queues another as it applies, so the queue taken out holds them all.
         self.deferred = deferred;
     }
+}
 
-    /// Drops the edits queued, and returns how many there were.
-    #[doc(hidden)]
-    pub fn drop_deferred(&mut self) -> usize {
-        let count = self.deferred.len();
-        self.deferred.clear();
-        count
-    }
+/// Drops the edits queued on `world`, and returns how many there were.
+pub(super) fn drop_deferred(world: &mut World) -> usize {
+    let count = world.deferred.len();
+    world.deferred.clear();
+    count
 }
 
 #[cfg(test)]

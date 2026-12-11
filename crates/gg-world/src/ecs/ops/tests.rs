@@ -2,6 +2,7 @@ use gg_core::math::{DVec3, Quat};
 use gg_renderer::{Mipmaps, Texture, Textures};
 
 use super::*;
+use crate::WorldInternal;
 use crate::ecs::hierarchy::tests::check_links;
 use crate::ecs::id::check_ids;
 use crate::ecs::scene::tests::unchanged;

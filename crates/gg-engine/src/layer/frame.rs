@@ -8,6 +8,7 @@ use gg_renderer::{
     Antialiasing, Circle, ColorGrading, Lens, Line, MAX_PICKS, MIN_RENDER_SCALE, Mesh, Projection,
     Shader, Shaders, Sprite, Tonemapper, Viewpoint, Viewport,
 };
+use gg_world::WorldInternal;
 use tracing::warn;
 
 #[cfg(feature = "dev")]
@@ -32,10 +33,8 @@ use crate::font::{Align, TextStyle};
 use crate::game_ui::{self, GameUi};
 use crate::grid::{self, Plane};
 use crate::interpolation::DrawnTransforms;
-use crate::navigation;
 #[cfg(doc)]
 use crate::navigation::{NavAgent, NavMeshVolume, NavMeshVolume2D};
-use crate::physics;
 #[cfg(doc)]
 use crate::physics::{
     BoxCollider3D, CapsuleCollider3D, CircleCollider2D, RigidBody3D, SphereCollider3D,
@@ -759,7 +758,7 @@ impl Context {
         );
         let strength = self.ui.front.settings.camera_shake;
         let shaken = |(id, seen)| {
-            let seen = crate::camera_rig::shaken(world, id, seen, time, strength);
+            let seen = camera::shaken(world, id, seen, time, strength);
             (id, seen)
         };
         self.drawing.seen = self.drawing.seen.map(shaken);
@@ -851,7 +850,7 @@ impl Context {
             let (over, shaders) = (&mut self.frame.over, &mut self.gpu.shaders);
             if colliders {
                 let _before = over.len();
-                physics::draw_colliders(world, &drawn_transforms, scale, eye, over, shaders);
+                draw::draw_colliders(world, &drawn_transforms, scale, eye, over, shaders);
                 #[cfg(feature = "dev")]
                 {
                     drew[Overlay::Colliders as usize] = count(_before, over.len());
@@ -859,7 +858,7 @@ impl Context {
             }
             if navmesh {
                 let _before = over.len();
-                navigation::draw_navigation(world, &drawn_transforms, scale, over, shaders);
+                draw::draw_navigation(world, &drawn_transforms, scale, over, shaders);
                 #[cfg(feature = "dev")]
                 {
                     drew[Overlay::Navigation as usize] = count(_before, over.len());
@@ -867,7 +866,7 @@ impl Context {
             }
             if hitboxes {
                 let _before = over.len();
-                crate::hitboxes::draw(world, &drawn_transforms, scale, over, shaders);
+                draw::draw_hitboxes(world, &drawn_transforms, scale, over, shaders);
                 #[cfg(feature = "dev")]
                 {
                     drew[Overlay::Hitboxes as usize] = count(_before, over.len());

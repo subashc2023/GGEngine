@@ -3,6 +3,7 @@
 use gg_core::math::{DVec3, Mat4};
 use gg_renderer::{Draws, Particles, Shaders, Textures};
 
+use crate::draw::particles::{Clock, Emitters};
 use crate::draw::{self, Scratch};
 use crate::font::Fonts;
 use crate::interpolation::Past;

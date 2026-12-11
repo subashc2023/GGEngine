@@ -195,8 +195,9 @@ pub(crate) fn debug(api: &Option<Api>, cx: &mut Context) {
 ///
 /// - Applies the edits the game's own Inspector made in the frame before ([`Stack::author`]).
 /// - Takes the asset database (`Context::take_assets`) and the assets read again
-///   (`Context::take_reloaded`).
-/// - Applies the scene files ([`scene_files::look`]) and scripts (`luau::look`) saved since, and
+///   (`Context::take_reloaded`), including watched `.ron` scene files
+///   ([`scene_files::sync_watch`]).
+/// - Applies scripts (`luau::look`) saved since, and
 ///   the UIs and sounds saved to the layers' folders of them (`Context::look_folders`).
 /// - Places the scripts' breakpoints again if they changed.
 /// - Answers the waiting requests ([`Api::serve`]).
@@ -204,7 +205,7 @@ pub(crate) fn debug(api: &Option<Api>, cx: &mut Context) {
 /// The run's first frame answers no request. Requests wait for the second frame, after the layers'
 /// first update and UI ([`Api::serve_first`]). Returns whether a request asked the run to end.
 ///
-/// [`scene_files::look`]: crate::scene_files
+/// [`scene_files::sync_watch`]: crate::scene_files
 pub(crate) fn serve(
     api: &mut Option<Api>,
     cx: &mut Context,
@@ -219,7 +220,7 @@ pub(crate) fn serve(
     }
     #[cfg(feature = "dev")]
     {
-        crate::scene_files::look(cx, stack);
+        crate::scene_files::sync_watch(cx, stack);
         // Before the scripts, so a script saved with a UI, sound or prefab it names finds it.
         cx.look_folders(stack.records());
         crate::luau::look(cx, stack);
@@ -296,7 +297,7 @@ pub(crate) fn serve_paused(
     }
     #[cfg(feature = "dev")]
     {
-        crate::scene_files::look(cx, stack);
+        crate::scene_files::sync_watch(cx, stack);
         // Before the scripts, so a script saved with a UI, sound or prefab it names finds it.
         cx.look_folders(stack.records());
         crate::luau::look(cx, stack);

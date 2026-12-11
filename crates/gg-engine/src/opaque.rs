@@ -291,6 +291,7 @@ mod tests {
 
     use gg_core::math::{DAffine3, Mat4, Vec3, Vec4};
     use gg_renderer::{AlphaMode, Blend, Uploads};
+    use gg_world::WorldInternal;
 
     use super::*;
     use crate::interpolation::{self, Past};

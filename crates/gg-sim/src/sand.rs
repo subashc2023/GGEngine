@@ -2,7 +2,6 @@
 //! each tick.
 
 mod cells;
-mod drawn;
 mod step;
 #[cfg(test)]
 mod tests;
@@ -11,7 +10,6 @@ use gg_core::math::{UVec2, Vec2, Vec4};
 
 pub(crate) use cells::Rect;
 pub use cells::SandCells;
-pub use drawn::SandTextures;
 pub use step::step;
 
 use crate::ecs::{ComponentId, Hooks, Mut, Writable};
@@ -21,7 +19,14 @@ use crate::{Component, Entity, EntityId, Reflect, World};
 /// Cells across and down a chunk. Settled chunks cost a step nothing, and physics rebuilds the
 /// collider of each chunk whose solid cells changed. It's a word's bits, so a chunk's row of solid
 /// cells is one word.
-pub(crate) const CHUNK: u32 = 64;
+#[doc(hidden)]
+pub const CHUNK: u32 = 64;
+
+/// `cells`' raw `u16` words, row by row, for frame texture upload.
+#[doc(hidden)]
+pub fn raw_cells(cells: &SandCells) -> &[u16] {
+    &cells.cells
+}
 
 /// A grid of cells, each a material that falls, flows, burns or stays: a falling-sand world, as
 /// Noita's.

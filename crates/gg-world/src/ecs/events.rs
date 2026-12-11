@@ -164,37 +164,6 @@ impl World {
             .map_or(0, |events| events.received.len())
     }
 
-    /// Turns the events sent since the last tick began into the ones scripts receive, as a tick
-    /// begins. Allocates nothing once the world has held as many.
-    #[doc(hidden)]
-    pub fn turn_events(&mut self) {
-        if let Some(events) = self.resource_mut::<Events>() {
-            let received: u64 = events.received.iter().map(|sent| sent.bytes).sum();
-            events.bytes = events.bytes.saturating_sub(received);
-            events.received.clear();
-            mem::swap(&mut events.received, &mut events.sending);
-            // Kept in the order sent, by moving down those still waiting.
-            let mut kept = 0;
-            for at in 0..events.waiting.len() {
-                if events.waiting[at].0 == 1 {
-                    let (_, sent) = &mut events.waiting[at];
-                    let sent = Sent {
-                        to: sent.to,
-                        name: mem::take(&mut sent.name),
-                        event: mem::replace(&mut sent.event, Value::Bool(false)),
-                        bytes: sent.bytes,
-                    };
-                    events.received.push(sent);
-                } else {
-                    events.waiting[at].0 -= 1;
-                    events.waiting.swap(kept, at);
-                    kept += 1;
-                }
-            }
-            events.waiting.truncate(kept);
-        }
-    }
-
     /// Forgets every event, as a clear despawns every entity they're sent to.
     pub(super) fn forget_events(&mut self) {
         if let Some(events) = self.resource_mut::<Events>() {
@@ -206,8 +175,38 @@ impl World {
     }
 }
 
-/// The turns of [`World::turn_events`] until a delay of `seconds` passes: rounded to the nearest
-/// tick, at least 1, at most `u32::MAX`. Not a number is 1.
+/// Turns the events sent since the last tick began into the ones scripts receive, as a tick
+/// begins. Allocates nothing once the world has held as many.
+pub(super) fn turn_events(world: &mut World) {
+    if let Some(events) = world.resource_mut::<Events>() {
+        let received: u64 = events.received.iter().map(|sent| sent.bytes).sum();
+        events.bytes = events.bytes.saturating_sub(received);
+        events.received.clear();
+        mem::swap(&mut events.received, &mut events.sending);
+        // Kept in the order sent, by moving down those still waiting.
+        let mut kept = 0;
+        for at in 0..events.waiting.len() {
+            if events.waiting[at].0 == 1 {
+                let (_, sent) = &mut events.waiting[at];
+                let sent = Sent {
+                    to: sent.to,
+                    name: mem::take(&mut sent.name),
+                    event: mem::replace(&mut sent.event, Value::Bool(false)),
+                    bytes: sent.bytes,
+                };
+                events.received.push(sent);
+            } else {
+                events.waiting[at].0 -= 1;
+                events.waiting.swap(kept, at);
+                kept += 1;
+            }
+        }
+        events.waiting.truncate(kept);
+    }
+}
+
+/// The turns of [`World::turn_events`](crate::WorldInternal::turn_events) until a delay of
+/// `seconds` passes: rounded to the nearest tick, at least 1, at most `u32::MAX`. Not a number is 1.
 fn ticks_in(seconds: f64) -> u32 {
     let ticks = (seconds / Tick::DT.as_secs_f64()).round();
     if ticks >= f64::from(u32::MAX) {

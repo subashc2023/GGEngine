@@ -261,7 +261,13 @@ impl Context {
             let source = self.scene.cells.source(&folder, &listed, cell);
             let file = came.then(|| self.source_text(&folder, cell, source));
             let same = match file.transpose() {
-                Ok(file) => matches!(self.world.cell_written(file.as_deref(), &roots), Ok(None)),
+                Ok(file) => (self.scene.scenes.dev).cell_is_clean(
+                    &self.world,
+                    &folder,
+                    cell,
+                    file.as_deref(),
+                    &roots,
+                ),
                 Err(_) => false,
             };
             if !same {
@@ -389,7 +395,7 @@ impl Context {
     ///
     /// A file made since brings its cell in, and a file taken away no longer does. A folder that
     /// can't be listed keeps its cells. Its first listing has warned (`cells.listing`).
-    #[cfg(feature = "dev")]
+    #[cfg(all(feature = "dev", test))]
     pub(crate) fn list_cells_again(&mut self) {
         let Some((_, cells, _)) = self.world.world_cells() else {
             return;
@@ -518,7 +524,7 @@ impl Context {
             Some(Prep {
                 stage: Stage::Ready(Ok(prepared)),
                 ..
-            }) => Some(prepared),
+            }) => Some(*prepared),
             _ => None,
         };
         let state = self.world.resource::<CellState>();
@@ -616,7 +622,7 @@ impl Context {
         let cached = (self.scene.scenes.cached.iter()).find(|file| file.author == path);
         match source {
             Some(CellSource::File) => self.scene_text(&path),
-            Some(CellSource::Made(_)) if let Some(file) = cached => Ok(file.text.clone()),
+            Some(CellSource::Made(_)) if let Some(file) = cached => Ok(file.text.to_string()),
             Some(CellSource::Made(made)) => Ok((made.text)(cell)),
             None => {
                 let message = format!("there's no scene {path}, nor does the game make the cell");
@@ -645,7 +651,7 @@ impl Context {
         let made = matches!(source, Some(CellSource::Made(_)));
         let read = source.map(|source| {
             let cached = (self.scene.scenes.cached.iter()).find(|file| file.author == path);
-            let cached: Option<Arc<str>> = cached.map(|file| file.text.as_str().into());
+            let cached: Option<Arc<str>> = cached.map(|file| Arc::clone(&file.text));
             let (root, files, scene) = (
                 self.project.root.clone(),
                 self.project.files.clone(),

@@ -27,8 +27,15 @@ const CELLS: usize = N * N;
 /// Solves tried before a rectangle is given up on.
 pub(crate) const ATTEMPTS: u64 = 8;
 
-/// The most patterns a model keeps: an index fits in a `u16`.
-const MOST_PATTERNS: usize = u16::MAX as usize;
+/// The most padded cells an example may hold: 256 by 256.
+pub(crate) const MOST_EXAMPLE_CELLS: usize = 65_536;
+
+/// The most patterns a model keeps: an index fits in a `u16`, and `beside` compares every pair
+/// four times.
+pub(crate) const MOST_PATTERNS: usize = 4_096;
+
+/// The most `windows * patterns` a solve allocates: about 72 MiB at 9 bytes each.
+pub(crate) const MOST_WAVE: usize = 8 << 20;
 
 /// Left, down, right and up, a column and a row away: `d` and `(d + 2) % 4` are opposite.
 const STEPS: [(isize, isize); 4] = [(-1, 0), (0, 1), (1, 0), (0, -1)];
@@ -50,16 +57,17 @@ impl Model {
     /// The model of `example`, its rows top first, mirrored and turned as well if `turns`. Rows
     /// shorter than the longest are filled out with `fill`.
     ///
-    /// `None` for an example of fewer than 3 rows or columns, or of more than 256 characters or
-    /// 65,535 patterns.
+    /// `None` for an example of fewer than 3 rows or columns, of more than [`MOST_EXAMPLE_CELLS`]
+    /// padded cells, or of more than 256 characters or [`MOST_PATTERNS`] patterns.
     pub(crate) fn learn(example: &[String], turns: bool, fill: char) -> Option<Self> {
         let width = example.iter().map(|row| row.chars().count()).max()?;
         let height = example.len();
-        if width < N || height < N {
+        let cells = width.checked_mul(height)?;
+        if width < N || height < N || cells > MOST_EXAMPLE_CELLS {
             return None;
         }
         let mut palette: Vec<char> = Vec::new();
-        let mut grid = Vec::with_capacity(width * height);
+        let mut grid = Vec::with_capacity(cells);
         for row in example {
             let filled = row.chars().chain(std::iter::repeat(fill));
             for symbol in filled.take(width) {
@@ -89,17 +97,18 @@ impl Model {
                 };
                 let count = if turns { 8 } else { 1 };
                 for look in &looks[..count] {
+                    let next = patterns.len();
                     let index = *found.entry(*look).or_insert_with(|| {
                         patterns.push(*look);
                         weights.push(0);
-                        patterns.len() - 1
+                        next
                     });
+                    if patterns.len() > MOST_PATTERNS {
+                        return None;
+                    }
                     weights[index] += 1;
                 }
             }
-        }
-        if patterns.len() > MOST_PATTERNS {
-            return None;
         }
         let beside = std::array::from_fn(|step| {
             let (dx, dy) = STEPS[step];
@@ -141,8 +150,8 @@ impl Model {
     /// A rectangle of `width` by `height` tiles, row by row, as indices of the
     /// [`palette`](Self::palette), made from `seed`, its border all `border` if given.
     ///
-    /// `None` if it's smaller than 3 by 3, if `border` isn't in the example, or if
-    /// [`ATTEMPTS`] solves all end in contradictions.
+    /// `None` if it's smaller than 3 by 3, if its `windows * patterns` passes [`MOST_WAVE`], if
+    /// `border` isn't in the example, or if [`ATTEMPTS`] solves all end in contradictions.
     pub(crate) fn solve(
         &self,
         [width, height]: [usize; 2],
@@ -150,6 +159,13 @@ impl Model {
         border: Option<char>,
     ) -> Option<Vec<u8>> {
         if width < N || height < N || self.patterns.is_empty() {
+            return None;
+        }
+        let windows = (width - N + 1).checked_mul(height - N + 1)?;
+        if windows
+            .checked_mul(self.patterns.len())
+            .is_none_or(|wave| wave > MOST_WAVE)
+        {
             return None;
         }
         let border = match border {
@@ -164,6 +180,87 @@ impl Model {
             solved.then(|| wave.tiles(self, [width, height]))
         })
     }
+}
+
+/// Checks that `example` and a solve of `[across, down]` tiles stay within [`MOST_EXAMPLE_CELLS`],
+/// [`MOST_PATTERNS`] and [`MOST_WAVE`], and returns the bytes a solve's wave allocates.
+pub(crate) fn check_example(
+    example: &[String],
+    turns: bool,
+    fill: char,
+    [across, down]: [usize; 2],
+) -> Result<u64, String> {
+    let Some(width) = example.iter().map(|row| row.chars().count()).max() else {
+        return Ok(0);
+    };
+    let height = example.len();
+    if width < N || height < N {
+        return Ok(0);
+    }
+    let Some(cells) = width
+        .checked_mul(height)
+        .filter(|&cells| cells <= MOST_EXAMPLE_CELLS)
+    else {
+        return Err(format!(
+            "a site's example is {width} by {height} cells, past the most a load takes, \
+             {MOST_EXAMPLE_CELLS}"
+        ));
+    };
+    let mut palette: Vec<char> = Vec::new();
+    let mut grid = Vec::with_capacity(cells);
+    for row in example {
+        let filled = row.chars().chain(std::iter::repeat(fill));
+        for symbol in filled.take(width) {
+            let index = match palette.iter().position(|&it| it == symbol) {
+                Some(index) => index,
+                None => {
+                    palette.push(symbol);
+                    palette.len() - 1
+                }
+            };
+            let Ok(byte) = u8::try_from(index) else {
+                return Ok(0);
+            };
+            grid.push(byte);
+        }
+    }
+    let mut found: HashMap<[u8; CELLS], ()> = HashMap::new();
+    for y in 0..=height - N {
+        for x in 0..=width - N {
+            let mut window = [0; CELLS];
+            for (cell, at) in window.iter_mut().enumerate() {
+                *at = grid[(y + cell / N) * width + x + cell % N];
+            }
+            let looks = if turns {
+                symmetries(window)
+            } else {
+                [window; 8]
+            };
+            let count = if turns { 8 } else { 1 };
+            for look in &looks[..count] {
+                found.insert(*look, ());
+                if found.len() > MOST_PATTERNS {
+                    return Err(format!(
+                        "a site's example has more than {MOST_PATTERNS} patterns, the most a load \
+                         takes"
+                    ));
+                }
+            }
+        }
+    }
+    let windows = (across.saturating_sub(N - 1)).saturating_mul(down.saturating_sub(N - 1));
+    let states = windows.saturating_mul(found.len());
+    if states > MOST_WAVE {
+        return Err(format!(
+            "a site of {across} by {down} tiles with {} patterns takes {states} wave states, past \
+             the most a load takes, {MOST_WAVE}",
+            found.len()
+        ));
+    }
+    let patterns = found.len() as u64;
+    let model_bytes = patterns * patterns * 8 + patterns * 109;
+    let wave_bytes = (states as u64) * 17 + (windows as u64) * 8;
+    Ok(model_bytes + wave_bytes)
 }
 
 /// Whether pattern `b`, `dx` columns and `dy` rows from `a`, agrees with it where they overlap.

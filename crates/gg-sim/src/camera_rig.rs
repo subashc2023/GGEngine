@@ -11,7 +11,7 @@ use gg_renderer::Viewpoint;
 
 use crate::ecs::mix64 as mix;
 use crate::physics::{CastShape, Ray};
-use crate::{Component, Entity, EntityId, Look, Tick, Transform, World, WorldPhysics};
+use crate::{Component, Entity, Look, Tick, Transform, World, WorldPhysics};
 
 /// Moves its entity, a camera, after a target at each tick, smoothly.
 ///
@@ -284,32 +284,6 @@ fn looking(way: DVec3) -> Option<Quat> {
     Some(Quat::from_mat3(&Mat3::from_cols(right, up, -forward)).normalize())
 }
 
-/// The view `world`'s camera `camera` sees, shaken by its [`CameraShake`] at `seconds` of the
-/// world's time, at `strength` of it, from 0 to 1, as the player set. A camera without one sees
-/// `viewpoint`.
-pub fn shaken(
-    world: &World,
-    camera: EntityId,
-    viewpoint: Viewpoint,
-    seconds: f32,
-    strength: f32,
-) -> Viewpoint {
-    let shake = world
-        .entity(camera)
-        .and_then(|entity| world.get::<CameraShake>(entity));
-    match shake {
-        Some(&shake) => {
-            let shake = CameraShake {
-                amplitude: shake.amplitude * strength,
-                roll: shake.roll * strength,
-                ..shake
-            };
-            shake.shake(viewpoint, camera.get(), f64::from(seconds))
-        }
-        None => viewpoint,
-    }
-}
-
 /// Smooth noise from -1 to 1 at `t`: a random value at each whole `t`, eased between.
 fn noise(seed: u64, t: f64) -> f32 {
     if !t.is_finite() {
@@ -522,19 +496,25 @@ mod tests {
         shake.add(0.5);
         assert_eq!(shake.trauma, 1.0);
         let camera = world.spawn((Transform::IDENTITY, shake));
-        let id = world.id(camera).expect("alive");
+        let id = world.id(camera).expect("alive").get();
         let viewpoint = Viewpoint {
             position: DVec3::new(1.0, 2.0, 3.0),
             rotation: Quat::IDENTITY,
             ..Viewpoint::default()
         };
-        let seen = shaken(&world, id, viewpoint, 0.37, 1.0);
+        let shake_at = |world: &World, t: f32| {
+            world
+                .get::<CameraShake>(camera)
+                .expect("alive")
+                .shake(viewpoint, id, f64::from(t))
+        };
+        let seen = shake_at(&world, 0.37);
         let moved = seen.position - viewpoint.position;
         assert!(moved.length() > 0.0 && moved.length() <= 0.3 * 2f64.sqrt());
         assert_eq!(moved.z, 0.0);
-        assert_eq!(shaken(&world, id, viewpoint, 0.37, 1.0), seen);
+        assert_eq!(shake_at(&world, 0.37), seen);
         // A millisecond later, a little further.
-        let later = shaken(&world, id, viewpoint, 0.371, 1.0);
+        let later = shake_at(&world, 0.371);
         assert!(later.position.distance(seen.position) < 0.05);
         for _ in 0..32 {
             step_cameras(&mut world);
@@ -545,7 +525,7 @@ mod tests {
             step_cameras(&mut world);
         }
         assert_eq!(world.get::<CameraShake>(camera).expect("alive").trauma, 0.0);
-        assert_eq!(shaken(&world, id, viewpoint, 0.37, 1.0), viewpoint);
+        assert_eq!(shake_at(&world, 0.37), viewpoint);
         assert_eq!(world.get::<Transform>(camera), Some(&Transform::IDENTITY));
     }
 

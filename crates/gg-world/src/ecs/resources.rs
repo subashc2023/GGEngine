@@ -87,6 +87,14 @@ pub trait Saved: Resource {
         Self::load(text, world)
     }
 
+    /// The bytes this resource keeps after [`load_sent`](Self::load_sent) finishes, so transient
+    /// parse slack in [`GROWTH`](Self::GROWTH) is given back and counted as dropped. `None` keeps
+    /// the full `GROWTH` charge.
+    #[doc(hidden)]
+    fn kept_bytes(&self) -> Option<usize> {
+        None
+    }
+
     /// What its module does beside the ECS as a world saves, loads or clears ([`Hooks`]). A world
     /// that registers it ([`World::register_saved`]) keeps them. `None` by default.
     fn hooks() -> Option<&'static Hooks> {
@@ -137,6 +145,8 @@ pub(super) struct SavedType {
     pub(super) load: Load,
     /// [`Saved::load_sent`].
     pub(super) load_sent: Load,
+    /// [`Saved::kept_bytes`].
+    pub(super) kept_bytes: fn(&dyn AnyResource) -> Option<usize>,
     /// [`Saved::GROWTH`].
     pub(super) growth: usize,
 }
@@ -173,6 +183,11 @@ fn load_as<T: Saved>(text: &str, world: &World) -> Result<Box<dyn AnyResource>> 
 
 fn load_sent_as<T: Saved>(text: &str, world: &World) -> Result<Box<dyn AnyResource>> {
     Ok(Box::new(T::load_sent(text, world)?))
+}
+
+fn kept_bytes_as<T: Saved>(resource: &dyn AnyResource) -> Option<usize> {
+    let resource: &dyn Any = resource;
+    resource.downcast_ref::<T>().and_then(T::kept_bytes)
 }
 
 /// `None` while [`World::resource_scope`] has the resource out, or after it was removed.
@@ -396,6 +411,7 @@ impl World {
             save_sent: save_sent_as::<T>,
             load: load_as::<T>,
             load_sent: load_sent_as::<T>,
+            kept_bytes: kept_bytes_as::<T>,
             growth: T::GROWTH,
         });
         if let Some(hooks) = T::hooks() {

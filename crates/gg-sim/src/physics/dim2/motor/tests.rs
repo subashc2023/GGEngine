@@ -1,6 +1,7 @@
 //! Platformer motors, driven tick by tick by their actions as a layer shares them.
 
 use gg_core::math::{DVec2, Vec2};
+use gg_world::WorldInternal;
 
 use super::*;
 use crate::physics::dim2::tests::controller;

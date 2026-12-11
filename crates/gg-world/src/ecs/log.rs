@@ -10,6 +10,7 @@ use tracing::{debug, warn};
 use super::World;
 use super::authored::{self, Field, Mark, Reach};
 use super::ops::{self, Inverse, Operation};
+use crate::WorldInternal;
 use crate::codes;
 use crate::reflect::Value;
 

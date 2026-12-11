@@ -3,8 +3,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::{AREA, ChunkKey, SIDE, chunk_corner, chunk_of};
 use crate::colony::{GridRooms, RoomAt, RoomId, RoomsAsked};
+use crate::tile_world::{AREA, ChunkKey, SIDE, chunk_corner, chunk_of};
 use crate::{Entity, RoomRoof, World};
 
 /// A tile under the roof: a room's, its walls', or its eaves'.

@@ -28,18 +28,18 @@ mod path;
 #[cfg(test)]
 mod tests;
 
-use std::f32::consts::FRAC_PI_4;
 use std::sync::Arc;
 use std::time::Instant;
 
+use std::f32::consts::FRAC_PI_4;
+
 use gg_core::math::{Mat4, Quat, Vec2, Vec3, Vec4};
-use gg_renderer::{Draws, Line, Shaders};
+use gg_world::WorldInternal;
 use tracing::{info, warn};
 
 use crate::codes;
 use crate::ecs::ComponentId;
 use crate::ecs::mix64;
-use crate::interpolation::DrawnTransforms;
 use crate::models::{Model, ModelRoot, Surface};
 use crate::sealed::Sealed;
 use crate::{
@@ -1061,7 +1061,8 @@ pub(super) fn to_nav(at: Vec3) -> Vec3 {
 }
 
 /// A point of a flat navmesh's space in the 2D world, at z 0. It undoes [`to_nav`].
-pub(super) fn to_world(at: Vec3) -> Vec3 {
+#[doc(hidden)]
+pub fn to_world(at: Vec3) -> Vec3 {
     Vec3::new(at.x, at.z, 0.0)
 }
 
@@ -1206,255 +1207,123 @@ pub fn navmesh_of(world: &World) -> Option<usize> {
     Some(Arc::as_ptr(mesh) as usize)
 }
 
-/// The polygons of the navmesh `world` holds, and the lines that outline them, as
-/// [`draw_navigation`] draws them, for tests of what draws.
-#[cfg(feature = "testing")]
-pub fn outlines_of(world: &World) -> Option<(usize, usize)> {
-    let mesh = world.resource::<Navigation>()?.mesh.as_ref()?;
-    let mut lines = 0;
-    for polygon in 0..mesh.polygons.len() as u32 {
-        outline(mesh, polygon, |_, _| lines += 1);
-    }
-    Some((mesh.polygons.len(), lines))
+/// Read-only view of a world's [`Navigation`] state for `gg-engine`'s navmesh overlay.
+#[doc(hidden)]
+pub struct NavView<'a> {
+    navigation: &'a Navigation,
 }
 
-/// Polygons' linear color: sky blue, apart from colliders' green.
-const POLYGONS: Vec4 = Vec4::new(0.1, 0.55, 1.0, 1.0);
-
-/// Paths' linear color: amber, over the blue.
-const PATHS: Vec4 = Vec4::new(1.0, 0.5, 0.05, 1.0);
-
-/// Line width in points, like colliders' outlines.
-const WIDTH: f32 = 2.0;
-
-/// How far above floors lines draw, to show over their meshes.
-const LIFT: Vec3 = Vec3::new(0.0, 0.04, 0.0);
-
-/// How far each way of a destination its mark reaches, in units.
-const MARK: f32 = 0.2;
-
-/// Flow fields' linear color: mint, apart from paths' amber.
-const FIELDS: Vec4 = Vec4::new(0.2, 1.0, 0.6, 1.0);
-
-/// At most about how many arrows a flow field draws: it draws every few cells past it.
-const ARROWS: u32 = 2500;
-
-/// Draws the navmesh and each agent's path.
-///
-/// - The navmesh is each polygon's outline along its cells' floors, picked as the volume's entity.
-///   A 2D navmesh's lie in the XY plane, a little toward the camera.
-/// - Each flow field agents followed at the last step is arrows down it, every few cells, also
-///   picked as the volume's entity.
-/// - An agent's path runs from where `drawn_transforms` has the agent through the corners it has
-///   left. Its destination is marked by a diamond. The path is picked as the agent.
-///
-/// Lines are `WIDTH` points wide at `scale` pixels a point, a little above the floor. `shaders`
-/// adds the line shader on first use.
-pub fn draw_navigation(
-    world: &World,
-    drawn_transforms: &DrawnTransforms<'_>,
-    scale: f32,
-    draws: &mut Draws,
-    shaders: &mut Shaders,
-) {
-    let _zone = gg_core::zone!();
-    let Some(navigation) = world.resource::<Navigation>() else {
-        return;
-    };
-    let width = WIDTH * scale;
-    let from_origin = Mat4::from_translation(-drawn_transforms.origin().as_vec3());
-    let flat = navigation.flat;
-    // A 2D navmesh's lines lie in the XY plane, toward the camera from the sprites at z 0.
-    let lift = if flat {
-        Vec3::new(0.0, 0.0, LIFT.y)
-    } else {
-        LIFT
-    };
-    let mut line = |from: Vec3, to: Vec3, color: Vec4, id: u64| {
-        let line = Line {
-            from: from + lift,
-            to: to + lift,
-            color,
-            width,
-        };
-        // The navmesh is the world's, in `f32`, drawn from the frame's origin.
-        draws.push_line(shaders, from_origin, line, id);
-    };
-    let Some(mesh) = navigation.mesh.as_deref() else {
-        return;
-    };
-    let volume = navigation.volume.map_or(0, EntityId::get);
-    for polygon in 0..mesh.polygons.len() as u32 {
-        outline(mesh, polygon, |from, to| {
-            let (from, to) = if flat {
-                (to_world(from), to_world(to))
-            } else {
-                (from, to)
-            };
-            line(from, to, POLYGONS, volume);
-        });
-    }
-    for field in &navigation.fields.fields {
-        arrows(mesh, field, |from, to| {
-            let (from, to) = if flat {
-                (to_world(from), to_world(to))
-            } else {
-                (from, to)
-            };
-            line(from, to, FIELDS, volume);
-        });
-    }
-    let (Some(transform), Some(agents)) = (
-        world.component::<Transform>(),
-        world.component::<NavAgent>(),
-    ) else {
-        return;
-    };
-    for (index, table) in world.tables().iter().enumerate() {
-        let Some(column) = table.column::<NavAgent>(agents) else {
-            continue;
-        };
-        if !table.has(transform) {
-            continue;
-        }
-        for (row, (&entity, agent)) in table.entities().iter().zip(column).enumerate() {
-            let left = agent
-                .corners
-                .get(agent.corner as usize..)
-                .unwrap_or_default();
-            let (Some(first), Some(&last)) = (left.first(), left.last()) else {
-                continue;
-            };
-            let id = world.id(entity).expect("a table's rows are alive").get();
-            let (at, _) = drawn_transforms.position_rotation(index, row);
-            let at = at.as_vec3();
-            let mut from = if flat {
-                Vec3::new(at.x, at.y, 0.0)
-            } else {
-                Vec3::new(at.x, mesh.floor_under(at).unwrap_or(first.y), at.z)
-            };
-            for &corner in left {
-                line(from, corner, PATHS, id);
-                from = corner;
-            }
-            let ways = if flat {
-                [Vec3::X, Vec3::Y, Vec3::NEG_X, Vec3::NEG_Y]
-            } else {
-                [Vec3::X, Vec3::Z, Vec3::NEG_X, Vec3::NEG_Z]
-            };
-            let ways = ways.map(|way| last + way * MARK);
-            for (i, &point) in ways.iter().enumerate() {
-                line(point, ways[(i + 1) % ways.len()], PATHS, id);
-            }
-        }
-    }
+/// `world`'s [`Navigation`] state, if any, for `gg-engine`'s navmesh overlay.
+#[doc(hidden)]
+pub fn view(world: &World) -> Option<NavView<'_>> {
+    world
+        .resource::<Navigation>()
+        .map(|navigation| NavView { navigation })
 }
 
-/// Gives `each` the lines of `field`'s arrows: one every few cells, down the field, on each floor
-/// the field reaches there.
-///
-/// Cells are taken so there are at most about [`ARROWS`] places. Each arrow is centered on its
-/// cell and reaches most of the way to the next place.
-fn arrows(mesh: &NavMesh, field: &flow::Field, mut each: impl FnMut(Vec3, Vec3)) {
-    if field.goal.is_none() {
-        return;
+impl<'a> NavView<'a> {
+    /// Whether the navmesh lies flat in the XY plane.
+    #[doc(hidden)]
+    pub fn flat(&self) -> bool {
+        self.navigation.flat
     }
-    let places = u64::from(mesh.width) * u64::from(mesh.depth);
-    let mut stride = 1;
-    while places / u64::from(stride * stride) > u64::from(ARROWS) {
-        stride += 1;
-    }
-    let length = stride as f32 * mesh.cell_size * 0.7;
-    for z in (stride / 2..mesh.depth).step_by(stride as usize) {
-        for x in (stride / 2..mesh.width).step_by(stride as usize) {
-            for cell in mesh.column(x, z) {
-                let middle = Vec3::new(
-                    mesh.min.x + (x as f32 + 0.5) * mesh.cell_size,
-                    mesh.height_of(cell.floor),
-                    mesh.min.z + (z as f32 + 0.5) * mesh.cell_size,
-                );
-                let flow::Way::Down(way) = field.way(mesh, middle) else {
-                    continue;
-                };
-                let way = Vec3::new(way.x, 0.0, way.y) * length;
-                let (tail, head) = (middle - way * 0.5, middle + way * 0.5);
-                each(tail, head);
-                let side = Vec3::new(-way.z, 0.0, way.x) * 0.25;
-                each(head, head - way * 0.35 + side);
-                each(head, head - way * 0.35 - side);
-            }
-        }
-    }
-}
 
-/// Gives `each` the lines outlining polygon `polygon`.
-///
-/// The lines run along each edge from grid corner to grid corner, at the cells' floors. Between two
-/// cells, a line is halfway between their floors. A run rising evenly, such as a flat floor or
-/// ramp, is one line.
-fn outline(mesh: &NavMesh, polygon: u32, mut each: impl FnMut(Vec3, Vec3)) {
-    let rect = mesh.polygons[polygon as usize];
-    let floor = |x: u32, z: u32| {
-        let cells = mesh.column(x, z).iter();
-        let floor = cells
+    /// The volume entity's ID, or 0 without one.
+    #[doc(hidden)]
+    pub fn volume(&self) -> u64 {
+        self.navigation.volume.map_or(0, EntityId::get)
+    }
+
+    /// Whether a baked navmesh is held.
+    #[doc(hidden)]
+    pub fn has_mesh(&self) -> bool {
+        self.navigation.mesh.is_some()
+    }
+
+    /// The heightfield's lowest corner, cell width, cell height, and columns along X and Z.
+    #[doc(hidden)]
+    pub fn grid(&self) -> Option<(Vec3, f32, f32, u32, u32)> {
+        let mesh = self.navigation.mesh.as_deref()?;
+        Some((
+            mesh.min,
+            mesh.cell_size,
+            mesh.cell_height,
+            mesh.width,
+            mesh.depth,
+        ))
+    }
+
+    /// Polygons in the baked navmesh.
+    #[doc(hidden)]
+    pub fn polygons(&self) -> usize {
+        self.navigation
+            .mesh
+            .as_deref()
+            .map_or(0, |mesh| mesh.polygons.len())
+    }
+
+    /// Polygon `polygon`'s `[x, z, width, depth]` in columns.
+    #[doc(hidden)]
+    pub fn polygon(&self, polygon: u32) -> [u32; 4] {
+        let rect = self.navigation.mesh.as_deref().expect("has_mesh").polygons[polygon as usize];
+        [rect.x, rect.z, rect.width, rect.depth]
+    }
+
+    /// Polygon `polygon`'s cell floor in column `(x, z)`.
+    #[doc(hidden)]
+    pub fn polygon_floor(&self, polygon: u32, x: u32, z: u32) -> i32 {
+        let mesh = self.navigation.mesh.as_deref().expect("has_mesh");
+        let floor = mesh
+            .column(x, z)
+            .iter()
             .filter(|cell| cell.polygon == polygon)
-            .map(|cell| cell.floor);
-        i32::from(
-            floor
-                .min()
-                .expect("a polygon holds a cell in each of its columns"),
-        )
-    };
-    let (x, z, width, depth) = (rect.x, rect.z, rect.width, rect.depth);
-    // Each edge, -X, +Z, +X and -Z: its length in cells, and its cell and grid corner at a step.
-    for edge in 0..4 {
-        let length = if edge % 2 == 0 { depth } else { width };
-        let cell = |k: u32| match edge {
-            0 => (x, z + k),
-            1 => (x + k, z + depth - 1),
-            2 => (x + width - 1, z + k),
-            _ => (x + k, z),
+            .map(|cell| cell.floor)
+            .min()
+            .expect("a polygon holds a cell in each of its columns");
+        i32::from(floor)
+    }
+
+    /// Grid corner `corner`'s X and Z in the world.
+    #[doc(hidden)]
+    pub fn corner(&self, corner: [u32; 2]) -> Vec2 {
+        self.navigation
+            .mesh
+            .as_deref()
+            .expect("has_mesh")
+            .corner(corner)
+    }
+
+    /// The floor height under `point` on the navmesh, if any.
+    #[doc(hidden)]
+    pub fn floor_under(&self, point: Vec3) -> Option<f32> {
+        self.navigation.mesh.as_deref()?.floor_under(point)
+    }
+
+    /// Calls `each` with `(middle, way)` for every cell every `stride` columns of each active
+    /// flow field where the field sends an agent down `way`.
+    #[doc(hidden)]
+    pub fn for_each_field_way(&self, stride: u32, mut each: impl FnMut(Vec3, Vec2)) {
+        let Some(mesh) = self.navigation.mesh.as_deref() else {
+            return;
         };
-        let corner = |k: u32| match edge {
-            0 => [x, z + k],
-            1 => [x + k, z + depth],
-            2 => [x + width, z + k],
-            _ => [x + k, z],
-        };
-        // Twice the floor at each grid corner along the edge, in levels, so halves are whole.
-        let twice = |k: u32| {
-            let below = |k: u32| {
-                let (x, z) = cell(k);
-                floor(x, z)
-            };
-            match k {
-                0 => 2 * below(0),
-                k if k == length => 2 * below(length - 1),
-                k => below(k - 1) + below(k),
+        for field in &self.navigation.fields.fields {
+            if field.goal.is_none() {
+                continue;
             }
-        };
-        let point = |k: u32, twice: i32| {
-            let across = mesh.corner(corner(k));
-            let y = mesh.min.y + twice as f32 * 0.5 * mesh.cell_height;
-            Vec3::new(across.x, y, across.y)
-        };
-        let (mut start, mut start_twice) = (0, twice(0));
-        let mut last = start_twice;
-        let mut rise = None;
-        for k in 1..=length {
-            let height = twice(k);
-            let step = height - last;
-            match rise {
-                None => rise = Some(step),
-                Some(rise_by) if rise_by == step => {}
-                Some(_) => {
-                    each(point(start, start_twice), point(k - 1, last));
-                    (start, start_twice) = (k - 1, last);
-                    rise = Some(step);
+            for z in (stride / 2..mesh.depth).step_by(stride as usize) {
+                for x in (stride / 2..mesh.width).step_by(stride as usize) {
+                    for cell in mesh.column(x, z) {
+                        let middle = Vec3::new(
+                            mesh.min.x + (x as f32 + 0.5) * mesh.cell_size,
+                            mesh.height_of(cell.floor),
+                            mesh.min.z + (z as f32 + 0.5) * mesh.cell_size,
+                        );
+                        if let flow::Way::Down(way) = field.way(mesh, middle) {
+                            each(middle, way);
+                        }
+                    }
                 }
             }
-            last = height;
         }
-        each(point(start, start_twice), point(length, last));
     }
 }

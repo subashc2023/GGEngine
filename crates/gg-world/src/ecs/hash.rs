@@ -707,6 +707,7 @@ impl World {
 
 #[cfg(test)]
 mod tests {
+    use crate::WorldInternal;
     use gg_core::math::{Quat, Vec3};
     use gg_renderer::{Mipmaps, Textures};
 

@@ -161,7 +161,7 @@ use crate::{Context, Rumble, Sound, World};
 use handshake::{Accepted, Handshaken, Looking, connect, engine, hello, listen, port_of};
 use link::Link;
 
-/// The clock a lockstep peer and its link read.
+/// The clock a session and its links read.
 ///
 /// It is the OS's clock, or in a test a clock the test drives. A driven clock keeps a busy
 /// machine's late frames from changing what the session measures and paces by.
@@ -893,6 +893,21 @@ impl Session {
             Self::Peer(net) => net.condition(conditions),
             Self::Server(server) => (server.conditions, server.random) = (Some(conditions), random),
             Self::Client(client) => (client.conditions, client.random) = (Some(conditions), random),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_clock(&mut self, clock: Clock) {
+        match self {
+            Self::Peer(net) => net.clock = clock,
+            Self::Server(server) => server.time = clock,
+            Self::Client(client) => {
+                client.came = clock.now();
+                if clock.is_driven() {
+                    client.wait = Duration::from_secs(5);
+                }
+                client.time = clock;
+            }
         }
     }
 

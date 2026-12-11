@@ -23,11 +23,34 @@ tracing.workspace = true
 # egui's UI over the frame and in windows of its own, which gg-engine's `dev` turns on.
 egui = ["dep:epaint"]
 
+# Unused: named so that `-p gg-renderer` builds host proc-macro syn with `full`, as workspace builds
+# on macOS do.
+[build-dependencies]
+syn.workspace = true
+
 [dev-dependencies]
 egui.workspace = true
 # The crate itself, so that its tests have `egui` in a build of this package alone.
 gg-renderer = { workspace = true, features = ["egui"] }
 png.workspace = true
+# Unused: named so that `cargo test -p gg-renderer` resolves the crates beneath egui, epaint and
+# tracing-subscriber with the features workspace builds turn on, avoiding a second build of gg-core,
+# gg-gpu and gg-renderer.
+arrayvec.workspace = true
+bitflags.workspace = true
+either.workspace = true
+hashbrown.workspace = true
+parking_lot.workspace = true
+profiling.workspace = true
+serde_json.workspace = true
+smallvec.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+zerocopy.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# Unused: winit turns on ahash's default RNG on Linux.
+ahash.workspace = true
 
 # The GPU tests have a main of their own, like gg-gpu's: it sets the Vulkan loader's
 # environment before any thread exists, then runs the tests one at a time in one process.

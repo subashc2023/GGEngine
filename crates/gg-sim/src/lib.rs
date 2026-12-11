@@ -6,8 +6,8 @@
 //!   [`step_physics`] or [`step_animation`]. Their state is the world's, so snapshots, hashes,
 //!   recordings and peers carry it.
 //! - It names nothing above it: no layer, window, sound or scripts. Code that needs them stays in
-//!   gg-engine, and so do this crate's tests that need them. What a frame draws of a simulation,
-//!   such as colliders' outlines or tile light, is the simulation's, which gg-engine's frame calls.
+//!   gg-engine, and so do frame drawing and this crate's tests that need them. This crate names
+//!   gg-renderer only for plain component data.
 //! - Games use it through gg-engine, which re-exports it at the same paths:
 //!   `gg_engine::RigidBody2D`, `gg_engine::step_physics`.
 //! - Development builds (`dev`) add what the tool API's edits and the debug overlays read of the
@@ -60,8 +60,6 @@ pub mod tile_world;
 // gg-world's modules and items keep their paths at the root, as in gg-engine.
 #[cfg(any(test, doc))]
 use gg_world::Tint;
-#[cfg(any(test, feature = "testing"))]
-use gg_world::placed;
 #[cfg(doc)]
 use gg_world::{Billboard, Resource};
 use gg_world::{
@@ -70,7 +68,7 @@ use gg_world::{
 };
 #[cfg(test)]
 use gg_world::{allocations, test_support as testing};
-use gg_world::{ecs, interpolation, jobs, models, reflect, sheet, skeleton, transform};
+use gg_world::{ecs, jobs, models, reflect, skeleton};
 
 use gg_core::{Error, Result};
 #[cfg(doc)]
@@ -149,4 +147,8 @@ mod sealed {
 
     impl Sealed for crate::World {}
     impl Sealed for crate::Deferred {}
+    #[cfg(any(test, feature = "testing"))]
+    impl Sealed for crate::Horde2D {}
+    #[cfg(any(test, feature = "testing"))]
+    impl Sealed for crate::Physics3D {}
 }

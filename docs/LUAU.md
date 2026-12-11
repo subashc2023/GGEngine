@@ -46,8 +46,9 @@ Lifecycle, in order:
    - It must call `gg.declare` once and return the result, else `script.bad`.
    - It may read, and call `gg.component`, `gg.declare`, `gg.quat`, `gg.srgb`, `gg.hex` and
      `require` ([Modules](#modules)).
-   - `gg.component` finds only types already registered. So a game registers its Rust component
-     types before it loads a script that names them, else `script.bad`.
+   - `gg.component` finds types already registered, plus types sibling scripts declare in the same
+     `Scripts::load_folder` or `Scripts::load_files` batch. Register Rust component types before
+     loading a script that names them, else `script.bad`.
    - The chunk runs again where its changes are already made. So these fail in it with
      `script.loading`, refusing the script: `gg.spawn`, `gg.despawn`, `gg.send`, `gg.add`,
      `gg.remove`, `gg.tween`, `gg.play`, `gg.set_param`, `gg.play_sound`, `gg.rumble`,
@@ -192,7 +193,7 @@ as a string, by its name.
 Reading a handle a table lacks, such as a misspelt `Player.nitro`, fails with `reflect.no_field`,
 naming the type's fields. So does a field of a kind scripts can't reach, such as a list, which has
 no handle. In `gg.declare`'s table, a hook not yet assigned reads as nil.
-| `gg.entity` | | Not a function: the entity-valued "none". Use it as a field's default, or as a cast's `exclude` for none. `gg.alive` says it's dead. `gg.despawn` refuses it (`ecs.no_entity`). |
+| `gg.entity` | | Not a function: the entity-valued "none". Use it as a field's default, to clear an optional entity field (like `nil`), or as a cast's `exclude` for none. `gg.alive` says it's dead. `gg.despawn` refuses it (`ecs.no_entity`). |
 
 `entity[handle]` reads that field of that entity, and `entity[handle] = value` writes it. A write
 is checked against the field's description first, so a refused write changes nothing:
@@ -460,6 +461,7 @@ These calls need 2D or 3D physics to have stepped. They read the world as the la
 | `gg.tile(at)` | string or nil | The character at `at`'s x and y on the `TileMap` whose rows reach it or the `TileWorld`, which reaches everywhere: of several, the one of the lowest entity ID. A space past a map's row's end, and nil where no map's rows reach and there's no tile world. Reads the tiles as they are now. `at` is 32-bit, so it names a tile exactly only within 16,777,216 units of the origin. |
 | `gg.set_tile(at, symbol)` | boolean | Digs or builds: puts `symbol`, one character, at `at` on the map or tile world `gg.tile` reads, and returns whether it changed. A short row fills out with spaces as far as the map's widest. Physics takes the change in at its next step, rebuilding only the colliders of the 32-tile chunks it changed. Needs no step. |
 | `gg.tile_at(at)` | number, number | The column and row of the tile holding `at`'s x and y, as a tile world counts them: columns right from x 0, rows down from y 0, so the tile at column 3 and row 4 runs from x 3 to 4 and y -4 to -5. Two nils past 2^53 tiles or for a point that isn't a number. Reads nothing of the world. |
+| `gg.tile_seen(at)` | number, number | The column and row of the tile drawn at `at`'s x and y on the `TileWorld` of the lowest entity ID as its levels raise it (Rust's `TileWorld::tile_seen`), or `gg.tile_at(at)` where the world has no tile world. |
 | `gg.tile_middle(column, row)` | vector | The middle of the tile at `column` and `row`, as `gg.tile_at` counts them, at z 0: where `gg.tile`, `gg.set_tile` and the others read that tile. A column or row that isn't a whole number within 2^53 is `script.bad_argument`. Reads nothing of the world. |
 | `gg.floor(at)` | string or nil | The floor laid at `at`'s x and y on the `TileWorld` of the lowest entity ID, or nil where none is laid. Floors are ground laid over a tile world's tiles, under its walls and furniture: `TileWorld`'s docs. |
 | `gg.set_floor(at, symbol?)` | boolean | Lays `symbol`, one character, as the floor at `at` on the tile world `gg.floor` reads, or takes the floor up for nil, and returns whether it changed. Drawing reads floors; collision and paths don't. Needs no step. |
@@ -945,7 +947,7 @@ the `actions.ron` of a game `gg new` made, and names each action by the file's s
   - A press and its release between two ticks give both `pressed` and `released` in the next.
 - A point's action is bound to the pointer (Rust's `Binding::Pointer`, an actions file's
   `kind: point, bindings: [[pointer]]`). It's where the cursor meets the plane z = 0 through the
-  view: `gg.tile_at` gives its tile.
+  view: `gg.tile_seen` gives the tile drawn there, and `gg.tile_at` the tile on the ground plane.
   - The engine reads it as each frame starts, before the frame's ticks, so a camera moving under a
     still cursor moves it too. A stick standing in for the mouse moves it (Rust's
     `Context::set_stick_as_mouse`).
@@ -976,7 +978,7 @@ function Walk.tick(entity, dt)
     -- Builds a wall on the tile under the pointer.
     local at = gg.action.point("Point")
     if at and gg.action.pressed("Build") then
-        gg.set_tile(gg.tile_middle(gg.tile_at(at)), "#")
+        gg.set_tile(gg.tile_middle(gg.tile_seen(at)), "#")
     end
 end
 
@@ -1507,6 +1509,7 @@ What a mod's scripts need:
 | `gg.tile` | `read:TileMap`, and `read:TileWorld` in a world with a `TileWorld` |
 | `gg.set_tile` | `write:TileMap`, and `write:TileWorld` in a world with a `TileWorld` |
 | `gg.tile_at`, `gg.tile_middle` | nothing: they read nothing of the world |
+| `gg.tile_seen` | `read:TileWorld` in a world with a `TileWorld` |
 | `gg.floor` | `read:TileWorld` in a world with a `TileWorld` |
 | `gg.set_floor` | `write:TileWorld` in a world with a `TileWorld` |
 | `gg.fits` | `read:TileMap`, and `read:TileWorld` in a world with a `TileWorld` |

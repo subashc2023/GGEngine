@@ -11,7 +11,7 @@ use std::f64::consts::FRAC_PI_4;
 
 #[cfg(feature = "dev")]
 use gg_core::math::DVec3;
-use gg_core::math::{DVec2, Mat4, Quat, Vec2, Vec3, libm};
+use gg_core::math::{DVec2, Quat, Vec2, Vec3, libm};
 use gg_diag::About;
 use rapier2d::control::CharacterCollision;
 use rapier2d::dynamics::{RigidBody, RigidBodyPosition};
@@ -27,12 +27,11 @@ use serde::{Deserialize, Serialize};
 
 use super::contacts::{Contacts, SavedContacts};
 use super::{
-    BodyType, Contact, ContactEvent, Finite, Link, Links, MAX_SPEED, Outline, Sent, kept,
-    kept_collider, max_speed, normalized_speed, unfinite,
+    BodyType, Contact, ContactEvent, Finite, Link, Links, MAX_SPEED, Sent, kept, kept_collider,
+    max_speed, normalized_speed, unfinite,
 };
 use crate::codes;
 use crate::ecs::{Hooks, Saved, Writable};
-use crate::interpolation::DrawnTransforms;
 use crate::reflect::text;
 use crate::{
     Component, Entity, EntityId, Error, Reflect, Result, Sand, Tick, TileMap, TileWorld, Transform,
@@ -71,7 +70,6 @@ pub use bullet::{Bullet2D, BulletEmitter2D, BulletHit, Fired};
 use character::Character;
 pub use character::CharacterController2D;
 use checks::Claim;
-pub(super) use joint::joint_lines;
 pub use joint::{Joint2D, JointKind2D};
 use joint::{Jointed, SavedJoint};
 pub(super) use motor::step as step_motors;
@@ -748,6 +746,14 @@ impl Saved for Physics2D {
             contacts: Contacts::load(sent.contacts, world),
             ..Self::default()
         })
+    }
+
+    fn kept_bytes(&self) -> Option<usize> {
+        let sent_only = self.links.linked.is_empty()
+            && self.characters.linked.is_empty()
+            && self.rapier.bodies.is_empty()
+            && self.rapier.colliders.is_empty();
+        sent_only.then(|| size_of::<Self>().saturating_add(self.contacts.kept_bytes()))
     }
 
     fn load(text: &str, world: &World) -> Result<Self> {
@@ -1427,67 +1433,6 @@ fn tiles_collider(map: &TileMap, scale: Vec3) -> Option<Collider> {
     tiles::boxes_collider(&map.solid_rects(), scale, [map.membership, map.filter])
 }
 
-/// Gives `each` the outline and entity ID of each [`BoxCollider2D`], [`CircleCollider2D`] and
-/// [`TileMap`]'s solid rectangle on an entity with a [`Transform`], by table, then row.
-///
-/// An outline sits where the entity draws this frame per `drawn_transforms`: between ticks, carried
-/// by ancestors. It is shaped like physics shapes the collider. A collider is outlined whether or
-/// not physics moves the entity (no [`RigidBody2D`], or under a parent), so what's being made
-/// shows.
-pub(super) fn outlines(
-    world: &World,
-    drawn_transforms: &DrawnTransforms<'_>,
-    each: &mut impl FnMut(Outline, u64),
-) {
-    let (Some(transform), boxed, round, tiled) = (
-        world.component::<Transform>(),
-        world.component::<BoxCollider2D>(),
-        world.component::<CircleCollider2D>(),
-        world.component::<TileMap>(),
-    ) else {
-        return;
-    };
-    for (index, table) in world.tables().iter().enumerate() {
-        let boxes = boxed.and_then(|id| table.column::<BoxCollider2D>(id));
-        let circles = round.and_then(|id| table.column::<CircleCollider2D>(id));
-        let maps = tiled.and_then(|id| table.column::<TileMap>(id));
-        if boxes.is_none() && circles.is_none() && maps.is_none() || !table.has(transform) {
-            continue;
-        }
-        for (row, &entity) in table.entities().iter().enumerate() {
-            let matrix = drawn_transforms.matrix(index, row);
-            let id = world.id(entity).expect("a table's rows are alive").get();
-            if let Some(boxes) = boxes {
-                let BoxCollider2D { offset, size, .. } = boxes[row];
-                let placed = matrix
-                    * Mat4::from_translation(offset.extend(0.0))
-                    * Mat4::from_scale(size.extend(1.0));
-                each(Outline::Rect(placed), id);
-            }
-            if let Some(circles) = circles {
-                let CircleCollider2D { offset, radius, .. } = circles[row];
-                let (scales, rotation, _) = matrix.to_scale_rotation_translation();
-                let middle = matrix.transform_point3(offset.extend(0.0));
-                let radius = radius * scales.truncate().abs().max_element();
-                let placed = Mat4::from_scale_rotation_translation(
-                    Vec3::new(radius, radius, 1.0),
-                    rotation,
-                    middle,
-                );
-                each(Outline::Circle(placed), id);
-            }
-            if let Some(maps) = maps {
-                for (middle, size) in maps[row].solid_boxes(Vec3::ONE) {
-                    let placed = matrix
-                        * Mat4::from_translation(middle.extend(0.0))
-                        * Mat4::from_scale(size.extend(1.0));
-                    each(Outline::Rect(placed), id);
-                }
-            }
-        }
-    }
-}
-
 /// How far `rotation` turns +X about Z, counterclockwise from +Z.
 ///
 /// This is an entity's turn in the XY plane, as 2D physics has it, in `f64` like rapier's.
@@ -1508,6 +1453,7 @@ fn at(v: DVec2) -> Vector {
 #[cfg(test)]
 mod tests {
     use gg_core::math::{DVec3, Vec4};
+    use gg_world::WorldInternal;
     use rapier2d::prelude::FixedJointBuilder;
 
     use super::super::MADE_PHYSICS;
@@ -1515,8 +1461,6 @@ mod tests {
     use super::*;
     use crate::WorldPhysics;
     use crate::ecs::Budget;
-    use crate::interpolation::Past;
-    use crate::placed::Placements;
 
     /// A floor 10 units wide and a unit tall, its top at y 0.5, static.
     fn floor(world: &mut World) -> Entity {
@@ -2874,81 +2818,6 @@ mod tests {
         step(&mut world, 240);
         let on_box = transform(&world, body).translation.y;
         assert!((on_box - 1.0).abs() < 0.02, "on its box: {on_box}");
-    }
-
-    /// Outlines go where their entity draws, with its ID.
-    ///
-    /// - A box is sized and offset by the scale.
-    /// - A circle is around its scaled offset, with its radius times the larger scale.
-    /// - An entity with both gets both, box first.
-    /// - One under a parent is carried by the parent.
-    /// - An entity without a transform gets none.
-    #[test]
-    fn colliders_outline_where_their_entities_draw() {
-        let mut world = World::default();
-        let stretched = Transform {
-            translation: DVec3::new(1.0, 2.0, 0.5),
-            rotation: Quat::from_rotation_z(0.4),
-            scale: Vec3::new(2.0, 0.5, 1.0),
-        };
-        let boxed = BoxCollider2D {
-            offset: Vec2::new(0.25, -0.5),
-            size: Vec2::new(1.5, 2.0),
-            ..BoxCollider2D::default()
-        };
-        let round = CircleCollider2D {
-            offset: Vec2::new(0.5, 1.0),
-            radius: 0.75,
-            ..CircleCollider2D::default()
-        };
-        let both = world.spawn((stretched, boxed, round));
-        let parent = world.spawn(Transform {
-            translation: DVec3::new(-3.0, 0.0, 0.0),
-            ..Transform::IDENTITY
-        });
-        let child = world.spawn((Transform::IDENTITY, round));
-        world.set_parent(child, Some(parent)).expect("no cycle");
-        world.spawn(boxed);
-        let past = Past::default();
-        let placed = Placements::of(&world, &past, 1.0);
-        let drawn_transforms =
-            DrawnTransforms::new(&world, &past, &placed, 1.0, DVec3::ZERO).expect("transforms");
-        let mut found = Vec::new();
-        outlines(&world, &drawn_transforms, &mut |outline, id| {
-            found.push((outline, id))
-        });
-        let id = |entity| world.id(entity).expect("alive").get();
-        let [
-            (Outline::Rect(boxy), first),
-            (Outline::Circle(ring), second),
-            (Outline::Circle(carried), third),
-        ] = found[..]
-        else {
-            panic!("{found:?}");
-        };
-        assert_eq!([first, second, third], [id(both), id(both), id(child)]);
-        let near = |a: Vec3, b: Vec3| a.abs_diff_eq(b, 1e-5);
-        // The box's top-right corner: offset plus half its size, in the entity's space.
-        let corner = boxy.transform_point3(Vec3::new(0.5, 0.5, 0.0));
-        let entitys = stretched.matrix();
-        assert!(near(
-            corner,
-            (entitys.transform_point3(DVec3::new(1.0, 0.5, 0.0))).as_vec3()
-        ));
-        // The circle's middle, and its edge 0.75 times 2 from it.
-        let middle = ring.transform_point3(Vec3::ZERO);
-        assert!(near(
-            middle,
-            (entitys.transform_point3(DVec3::new(0.5, 1.0, 0.0))).as_vec3()
-        ));
-        for axis in [Vec3::X, Vec3::Y] {
-            let reach = ring.transform_point3(axis).distance(middle);
-            assert!((reach - 1.5).abs() < 1e-5, "{reach}");
-        }
-        let middle = carried.transform_point3(Vec3::ZERO);
-        assert!(near(middle, Vec3::new(-2.5, 1.0, 0.0)), "{middle}");
-        let reach = carried.transform_point3(Vec3::X).distance(middle);
-        assert!((reach - 0.75).abs() < 1e-5, "{reach}");
     }
 
     /// A body goes with its entity, or when it loses its `RigidBody2D`. What rested on it falls,

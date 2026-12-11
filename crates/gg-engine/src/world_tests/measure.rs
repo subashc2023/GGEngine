@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use gg_world::WorldInternal;
+
 use crate::Prefab;
 use crate::ecs::*;
 use crate::reflect::{Ident, Value};

@@ -407,6 +407,10 @@ fn first_build(run: &Run, told: &Told, closed: Option<&AtomicBool>) -> Result<Fi
             error: Some(failure),
             ..State::new("waiting")
         };
+        let changing = State {
+            current: Some(false),
+            ..State::new("changed")
+        };
         loop {
             let (now, looked) = (Instant::now(), runs::now_ms());
             if closed.is_some_and(|closed| closed.load(Ordering::Relaxed)) {
@@ -419,7 +423,12 @@ fn first_build(run: &Run, told: &Told, closed: Option<&AtomicBool>) -> Result<Fi
             if asked.is_some() || watcher.changed(now) {
                 break;
             }
-            told.tell(&waiting, looked);
+            let state = if watcher.settling() {
+                &changing
+            } else {
+                &waiting
+            };
+            told.tell(state, looked);
             thread::sleep(Duration::from_millis(100));
         }
         told.tell(&State::new("building"), runs::now_ms());

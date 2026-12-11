@@ -127,13 +127,28 @@ impl Component for TileGen {
 impl Writable for TileGen {}
 
 /// What maps' generators do beside the ECS, which [`TileGen`] and [`TerrainGen`] bring: a scene
-/// saves a generated map without its tiles ([`saved`]).
+/// saves a generated map without its tiles ([`saved`]), and a load from another run checks site
+/// examples ([`rebuild`]).
 pub(crate) static HOOKS: Hooks = Hooks {
     name: "tile_gen",
     saved: Some(saved),
-    rebuild: None,
+    rebuild: Some(rebuild),
     cleared: None,
 };
+
+fn rebuild(
+    world: &mut World,
+    budget: &crate::ecs::Budget,
+    _before: Option<&World>,
+) -> gg_core::Result<()> {
+    if world.component::<TerrainGen>().is_some() {
+        for (entity, generator) in world.query::<(Entity, &TerrainGen)>() {
+            let id = world.id(entity).expect("found alive");
+            generator.check_loaded(id, budget)?;
+        }
+    }
+    Ok(())
+}
 
 /// The most tiles a generator makes.
 const MOST: u64 = 1 << 26;
@@ -159,9 +174,10 @@ pub(crate) fn map_bytes(width: u32, height: u32) -> u64 {
 const TUNNEL: f32 = 0.03;
 
 /// What a side view's generator makes at a place. [`SideMaker::symbol`] gives its character.
+#[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
-pub(crate) enum Layer {
+pub enum Layer {
     Air,
     Grass,
     Dirt,
@@ -238,11 +254,18 @@ impl<'g> Generator<'g> {
     }
 }
 
+/// The highest level `generator` makes: 0 in a side view.
+#[doc(hidden)]
+pub fn levels(generator: Generator<'_>) -> u8 {
+    generator.levels()
+}
+
 /// What makes a generator's tiles one at a time, at any column and row `i64` holds, as bytes a
 /// chunk holds one of per tile.
 ///
 /// A tile depends on the seed, the generator's numbers, and its own column and row alone. So tiles
 /// made in any order, a chunk at a time or a map at a time, are alike.
+#[doc(hidden)]
 #[derive(Clone, Debug)]
 pub enum Maker {
     Side(SideMaker),
@@ -251,11 +274,13 @@ pub enum Maker {
 
 /// What a column's tiles share, as [`Maker::profile`] gives it: a side view's surface row and
 /// dirt's last row.
-pub(crate) type Profile = (i64, i64);
+#[doc(hidden)]
+pub type Profile = (i64, i64);
 
 impl Maker {
     /// The character of the tile whose byte is `byte`, as [`square`](Self::square) writes it.
-    pub(crate) fn symbol_of(&self, byte: u8) -> char {
+    #[doc(hidden)]
+    pub fn symbol_of(&self, byte: u8) -> char {
         match self {
             Self::Side(maker) => maker.symbol_of(byte),
             Self::Terrain(maker) => maker.symbol_of(byte),
@@ -263,7 +288,8 @@ impl Maker {
     }
 
     /// The character at `column` of `row`.
-    pub(crate) fn symbol_at(&self, column: i64, row: i64) -> char {
+    #[doc(hidden)]
+    pub fn symbol_at(&self, column: i64, row: i64) -> char {
         match self {
             Self::Side(maker) => maker.symbol_at(column, row),
             Self::Terrain(maker) => maker.symbol_at(column, row),
@@ -271,7 +297,8 @@ impl Maker {
     }
 
     /// The highest level it makes: 0 in a side view.
-    pub(crate) fn levels(&self) -> u8 {
+    #[doc(hidden)]
+    pub fn levels(&self) -> u8 {
         match self {
             Self::Side(_) => 0,
             Self::Terrain(maker) => maker.highest(),
@@ -279,7 +306,8 @@ impl Maker {
     }
 
     /// The level of the tile whose byte is `byte`: 0 in a side view.
-    pub(crate) fn level_of(&self, byte: u8) -> u8 {
+    #[doc(hidden)]
+    pub fn level_of(&self, byte: u8) -> u8 {
         match self {
             Self::Side(_) => 0,
             Self::Terrain(maker) => maker.level_of(byte),
@@ -287,7 +315,8 @@ impl Maker {
     }
 
     /// The slope of the tile whose byte is `byte`: flat in a side view.
-    pub(crate) fn slope_of(&self, byte: u8) -> Slope {
+    #[doc(hidden)]
+    pub fn slope_of(&self, byte: u8) -> Slope {
         match self {
             Self::Side(_) => Slope::Flat,
             Self::Terrain(_) => TerrainMaker::slope_of(byte),
@@ -301,7 +330,8 @@ impl Maker {
     }
 
     /// The tile at `column` of `row`, as a byte.
-    pub(crate) fn byte_at(&self, column: i64, row: i64) -> u8 {
+    #[doc(hidden)]
+    pub fn byte_at(&self, column: i64, row: i64) -> u8 {
         match self {
             Self::Side(maker) => maker.layer(column, row, maker.column(column)) as u8,
             Self::Terrain(maker) => maker.byte_at(column, row),
@@ -309,7 +339,8 @@ impl Maker {
     }
 
     /// What `column`'s tiles share, for [`symbol_in`](Self::symbol_in).
-    pub(crate) fn profile(&self, column: i64) -> Profile {
+    #[doc(hidden)]
+    pub fn profile(&self, column: i64) -> Profile {
         match self {
             Self::Side(maker) => maker.column(column),
             Self::Terrain(_) => (0, 0),
@@ -318,7 +349,8 @@ impl Maker {
 
     /// The character at `column` of `row`, whose column's [`profile`](Self::profile) is
     /// `profile`.
-    pub(crate) fn symbol_in(&self, column: i64, row: i64, profile: Profile) -> char {
+    #[doc(hidden)]
+    pub fn symbol_in(&self, column: i64, row: i64, profile: Profile) -> char {
         match self {
             Self::Side(maker) => maker.symbol(maker.layer(column, row, profile)),
             Self::Terrain(maker) => maker.symbol_at(column, row),
@@ -326,7 +358,8 @@ impl Maker {
     }
 
     /// The sky's character: a space, seen from above.
-    pub(crate) fn air(&self) -> char {
+    #[doc(hidden)]
+    pub fn air(&self) -> char {
         match self {
             Self::Side(maker) => maker.symbol(Layer::Air),
             Self::Terrain(_) => ' ',
@@ -344,6 +377,7 @@ impl Maker {
 }
 
 /// A [`TileGen`] ready to make tiles one at a time, at any column and row `i64` holds.
+#[doc(hidden)]
 #[derive(Clone, Debug)]
 pub struct SideMaker {
     seeds: [u64; 6],
@@ -360,7 +394,8 @@ pub struct SideMaker {
 
 impl SideMaker {
     /// `column`'s surface row and dirt's last row.
-    pub(crate) fn column(&self, column: i64) -> (i64, i64) {
+    #[doc(hidden)]
+    pub fn column(&self, column: i64) -> (i64, i64) {
         let broad = noise1(self.seeds[0], column, 48) * 2.0 - 1.0;
         let fine = noise1(self.seeds[1], column, 12) * 2.0 - 1.0;
         let hills = self.hills;
@@ -372,7 +407,8 @@ impl SideMaker {
 
     /// The layer at `column` of `row`, whose column's surface and dirt's last row are `profile`,
     /// as [`column`](Self::column) gives them.
-    pub(crate) fn layer(&self, column: i64, row: i64, (surface, dirt_to): (i64, i64)) -> Layer {
+    #[doc(hidden)]
+    pub fn layer(&self, column: i64, row: i64, (surface, dirt_to): (i64, i64)) -> Layer {
         if row < surface {
             return Layer::Air;
         }
@@ -392,12 +428,14 @@ impl SideMaker {
     }
 
     /// `layer`'s character.
-    pub(crate) fn symbol(&self, layer: Layer) -> char {
+    #[doc(hidden)]
+    pub fn symbol(&self, layer: Layer) -> char {
         self.symbols[layer as usize]
     }
 
     /// The first row whose caves are lava.
-    pub(crate) fn lava_from(&self) -> i64 {
+    #[doc(hidden)]
+    pub fn lava_from(&self) -> i64 {
         self.lava_from
     }
 

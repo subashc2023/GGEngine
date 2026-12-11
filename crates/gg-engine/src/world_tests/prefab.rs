@@ -1,6 +1,7 @@
 //! Prefabs' instances in a world of a context, beside its models and joints.
 
 use gg_core::math::{DVec3, Vec3, Vec4};
+use gg_world::WorldInternal;
 
 #[cfg(feature = "dev")]
 use std::sync::Arc;

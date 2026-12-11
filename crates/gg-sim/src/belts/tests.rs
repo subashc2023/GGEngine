@@ -1,5 +1,6 @@
 use super::*;
 use crate::{Asleep, Transform};
+use gg_world::WorldInternal;
 
 /// A line of `length` steps holding items of `kinds` at `places`, front first.
 fn line(length: u32, places: &[(u32, u32)]) -> Belt {

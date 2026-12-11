@@ -205,6 +205,17 @@ impl Hashed {
         self.blocks.shrink_to(rows.div_ceil(BLOCK));
     }
 
+    /// Reserves room for `additional` more rows without doubling slack.
+    pub(super) fn reserve_exact(&mut self, additional: usize) {
+        self.terms
+            .reserve_exact(additional.saturating_mul(self.columns));
+        self.held.reserve_exact(additional);
+        let blocks = (self.held.len().saturating_add(additional)).div_ceil(BLOCK);
+        if blocks > self.blocks.len() {
+            self.blocks.reserve_exact(blocks - self.blocks.len());
+        }
+    }
+
     /// A row pushed. Its term is 0 until the next hash, which finds it by its join's mark.
     pub(super) fn push(&mut self) {
         let row = self.held.len();

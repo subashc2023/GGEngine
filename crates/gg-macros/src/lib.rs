@@ -207,6 +207,8 @@ fn opaque(name: &str, doc: &str, hint: Span) -> TokenStream {
     // Spanned at the hint, so that a type that isn't `Clone` is reported there.
     let at = Span::call_site().located_at(hint);
     let keep = quote_spanned!(at=> ::gg_engine::reflect::keep(self, __value));
+    let cloned = quote_spanned!(at=> ::core::clone::Clone::clone(self));
+    let copy_from = quote_spanned!(at=> ::core::clone::Clone::clone_from(self, __other));
     quote! {
         fn describe(__types: &mut #r::Types) -> #r::Result<#r::Type> {
             __types.add::<Self>(
@@ -242,6 +244,20 @@ fn opaque(name: &str, doc: &str, hint: Span) -> TokenStream {
         fn digest(&self, _: &mut #r::Digest<'_>) {}
 
         fn entities_mut(&mut self, _: &mut dyn ::core::ops::FnMut(&mut ::gg_engine::Entity)) {}
+
+        fn placeholder() -> #r::Result<Self> {
+            #r::make_opaque(&#r::Value::Opaque)
+        }
+
+        fn clone_reflected(&self) -> #r::Result<Self> {
+            ::std::result::Result::Ok(#cloned)
+        }
+
+        fn copy_from_reflected(&mut self, __source: &dyn #r::Reflect) -> #r::Result<()> {
+            let __other = #r::downcast_ref::<Self>(__source)?;
+            #copy_from;
+            ::std::result::Result::Ok(())
+        }
     }
 }
 
@@ -325,6 +341,15 @@ fn structure(
         let Field { member, ty, .. } = field;
         quote_spanned!(at_type(ty)=> <#ty as #r::Reflect>::entities_mut(&mut self.#member, __each))
     });
+    let placeholders = fields.iter().map(Field::placeholder);
+    let cloned = fields.iter().map(|field| {
+        let member = &field.member;
+        field.clone_field(&quote!(&self.#member))
+    });
+    let copied = fields.iter().map(|field| {
+        let member = &field.member;
+        field.copy_field(&quote!(&mut self.#member), &quote!(&__other.#member))
+    });
     Ok(quote! {
         fn describe(__types: &mut #r::Types) -> #r::Result<#r::Type> {
             __types.add::<Self>(
@@ -381,6 +406,21 @@ fn structure(
         ) {
             #(#reached;)*
         }
+
+        fn placeholder() -> #r::Result<Self> {
+            ::std::result::Result::Ok(Self { #(#members: #placeholders),* })
+        }
+
+        fn clone_reflected(&self) -> #r::Result<Self> {
+            ::std::result::Result::Ok(Self { #(#members: #cloned),* })
+        }
+
+        fn copy_from_reflected(&mut self, __source: &dyn #r::Reflect) -> #r::Result<()> {
+            let __other = #r::downcast_ref::<Self>(__source)?;
+            let _ = __other;
+            #(#copied;)*
+            ::std::result::Result::Ok(())
+        }
     })
 }
 
@@ -418,6 +458,12 @@ fn enumeration(
     let mut digested = Vec::new();
     let mut reached = Vec::new();
     let mut called = Vec::new();
+    let mut set_variants = Vec::new();
+    let mut variant_parts = Vec::new();
+    let mut cloned_arms = Vec::new();
+    let mut copy_arms = Vec::new();
+    let mut first_placeholder = None;
+    let mut fallback_placeholder = None;
     for (index, variant) in (0u32..).zip(variants) {
         no_hints(
             &variant.attrs,
@@ -437,6 +483,27 @@ fn enumeration(
         let members: Vec<_> = fields.iter().map(|field| &field.member).collect();
         let bindings: Vec<_> = fields.iter().map(|field| &field.binding).collect();
         let field_names: Vec<_> = fields.iter().map(|field| &field.name).collect();
+
+        let placeholders: Vec<_> = fields.iter().map(Field::placeholder).collect();
+        let variant_placeholder = quote! {
+            ::std::result::Result::Ok(Self::#ident { #(#members: #placeholders),* })
+        };
+        if fallback_placeholder.is_none() {
+            fallback_placeholder = Some(variant_placeholder.clone());
+        }
+        if first_placeholder.is_none() && fields.iter().all(|f| f.hints.opaque.is_none()) {
+            first_placeholder = Some(variant_placeholder);
+        }
+
+        let variant_index = Literal::usize_unsuffixed(index as usize);
+        set_variants.push(quote! {
+            #variant_index => {
+                if !::core::matches!(self, Self::#ident { .. }) {
+                    *self = Self::#ident { #(#members: #placeholders),* };
+                }
+                ::std::result::Result::Ok(())
+            }
+        });
 
         let fields_described = fields.iter().map(Field::describe);
         described.push(quote! {
@@ -483,13 +550,16 @@ fn enumeration(
             }
         });
 
-        let patterns_mut = fields.iter().map(|field| match field.hints.opaque {
-            Some(_) => quote!(_),
-            None => {
-                let binding = &field.binding;
-                quote!(ref mut #binding)
-            }
-        });
+        let patterns_mut: Vec<_> = fields
+            .iter()
+            .map(|field| match field.hints.opaque {
+                Some(_) => quote!(_),
+                None => {
+                    let binding = &field.binding;
+                    quote!(ref mut #binding)
+                }
+            })
+            .collect();
         let fields_reached = fields
             .iter()
             .filter(|field| field.hints.opaque.is_none())
@@ -499,6 +569,35 @@ fn enumeration(
         reached.push(quote! {
             Self::#ident { #(#members: #patterns_mut),* } => {
                 #(#fields_reached;)*
+            }
+        });
+
+        let readable: Vec<_> = (0u32..)
+            .zip(&fields)
+            .filter(|(_, field)| field.hints.opaque.is_none())
+            .collect();
+        let read_indices = readable.iter().map(|(i, _)| Literal::u32_unsuffixed(*i));
+        let read_parts_mut = readable.iter().map(|(_, field)| {
+            let binding = &field.binding;
+            quote_spanned!(at_type(field.ty)=> #binding as &mut dyn #r::Reflect)
+        });
+        variant_parts.push(quote! {
+            Self::#ident { #(#members: #patterns_mut),* } => match __index {
+                #(#read_indices => ::std::option::Option::Some(#read_parts_mut),)*
+                _ => ::std::option::Option::None,
+            },
+        });
+
+        let all_ref_patterns = fields.iter().map(|field| {
+            let binding = &field.binding;
+            quote!(ref #binding)
+        });
+        let cloned_fields = fields
+            .iter()
+            .map(|field| field.clone_field(&field.binding.to_token_stream()));
+        cloned_arms.push(quote! {
+            Self::#ident { #(#members: #all_ref_patterns),* } => {
+                ::std::result::Result::Ok(Self::#ident { #(#members: #cloned_fields),* })
             }
         });
 
@@ -524,9 +623,21 @@ fn enumeration(
                     ::std::result::Result::Ok(Self::#ident { #(#members: #keeping),* })
                 }
             });
+            let copying = fields.iter().zip(&current).map(|(field, current)| {
+                field.copy_field(&current.to_token_stream(), &field.binding.to_token_stream())
+            });
+            copy_arms.push(quote! {
+                (Self::#ident { #(#members: #current),* }, Self::#ident { #(#members: #bindings),* }) => {
+                    #(#copying;)*
+                    ::std::result::Result::Ok(())
+                }
+            });
         }
         names.push(name);
     }
+    let placeholder_body = first_placeholder
+        .or(fallback_placeholder)
+        .unwrap_or_else(|| quote!(::std::result::Result::Err(#r::no_variant("", &[]))));
     let with_value = if kept.is_empty() {
         quote!(<Self as #r::Reflect>::from_value(__value))
     } else {
@@ -594,6 +705,46 @@ fn enumeration(
         ) {
             match *self {
                 #(#reached)*
+            }
+        }
+
+        fn placeholder() -> #r::Result<Self> {
+            #placeholder_body
+        }
+
+        fn clone_reflected(&self) -> #r::Result<Self> {
+            match *self {
+                #(#cloned_arms)*
+            }
+        }
+
+        fn copy_from_reflected(&mut self, __source: &dyn #r::Reflect) -> #r::Result<()> {
+            let __other = #r::downcast_ref::<Self>(__source)?;
+            match (self, __other) {
+                #(#copy_arms)*
+                (__ours, __theirs) => {
+                    *__ours = <Self as #r::Reflect>::clone_reflected(__theirs)?;
+                    ::std::result::Result::Ok(())
+                }
+            }
+        }
+
+        fn set_variant(&mut self, __variant: ::core::primitive::usize) -> #r::Result<()> {
+            match __variant {
+                #(#set_variants)*
+                _ => ::std::result::Result::Err(#r::no_variant(
+                    &::std::string::ToString::to_string(&__variant),
+                    &[#(#names),*],
+                )),
+            }
+        }
+
+        fn variant_part_mut(
+            &mut self,
+            __index: ::core::primitive::u32,
+        ) -> ::std::option::Option<&mut dyn #r::Reflect> {
+            match *self {
+                #(#variant_parts)*
             }
         }
     })
@@ -769,6 +920,46 @@ impl<'a> Field<'a> {
             None => quote!(<#ty as #r::Reflect>::with_value(#place, #binding)),
         };
         quote!(#kept.map_err(|__error| #r::within(__error, #name))?)
+    }
+
+    /// Makes a scratch placeholder for in-place deserialization.
+    fn placeholder(&self) -> TokenStream {
+        let r = reflect();
+        let Self { name, ty, .. } = self;
+        let made = match self.hints.opaque {
+            Some(_) => quote!(#r::make_opaque(&#r::Value::Opaque)),
+            None => quote_spanned!(at_type(ty)=> <#ty as #r::Reflect>::placeholder()),
+        };
+        quote!(#made.map_err(|__error| #r::within(__error, #name))?)
+    }
+
+    /// Clones `place` through reflection (or `Clone` when `opaque`).
+    fn clone_field(&self, place: &TokenStream) -> TokenStream {
+        let r = reflect();
+        let ty = self.ty;
+        match self.hints.opaque {
+            Some(_) => {
+                let place = respanned(place.clone(), ty.span());
+                quote_spanned!(at_type(ty)=> ::core::clone::Clone::clone(#place))
+            }
+            None => quote_spanned!(at_type(ty)=> <#ty as #r::Reflect>::clone_reflected(#place)?),
+        }
+    }
+
+    /// Copies `src` into `dst` through reflection (or `Clone::clone_from` when `opaque`).
+    fn copy_field(&self, dst: &TokenStream, src: &TokenStream) -> TokenStream {
+        let r = reflect();
+        let ty = self.ty;
+        match self.hints.opaque {
+            Some(_) => {
+                let dst = respanned(dst.clone(), ty.span());
+                let src = respanned(src.clone(), ty.span());
+                quote_spanned!(at_type(ty)=> ::core::clone::Clone::clone_from(#dst, #src))
+            }
+            None => {
+                quote_spanned!(at_type(ty)=> <#ty as #r::Reflect>::copy_from_reflected(#dst, #src)?)
+            }
+        }
     }
 }
 

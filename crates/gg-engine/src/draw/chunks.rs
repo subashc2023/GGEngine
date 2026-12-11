@@ -545,6 +545,7 @@ fn find_moved(
 mod tests {
     use gg_core::math::{DVec3, Quat, Vec2, Vec3, Vec4};
     use gg_renderer::{Circle, Draws, Shaders, Sprite, Textures};
+    use gg_world::WorldInternal;
 
     use super::super::{Scratch, draw_world};
     use super::{CHUNK, REACH};

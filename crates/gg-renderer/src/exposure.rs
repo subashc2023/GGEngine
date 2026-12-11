@@ -13,7 +13,7 @@ use gg_core::math::libm::{exp2f, log2f};
 use gg_core::{Result, label};
 use gg_gpu::{BufferId, ComputePipeline, Device, Frame, Graph, ImageId, PassId};
 
-static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/exposure.spv"));
+pub(crate) static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/exposure.spv"));
 
 /// The histogram's bins, the bins per stop, and the first bin's log2 luminance (2^-12 cd/m²):
 /// `BINS`, `PER_STOP` and `LOWEST` in `shaders/exposure.slang`. Only the tests read the last two.

@@ -51,8 +51,7 @@ impl World {
     }
 
     /// Takes what the ticks asked since the last time.
-    #[doc(hidden)]
-    pub fn take_asks(&mut self) -> Asks {
+    pub(crate) fn take_asks_internal(&mut self) -> Asks {
         self.resource_mut::<Asks>()
             .map_or_else(Asks::default, std::mem::take)
     }

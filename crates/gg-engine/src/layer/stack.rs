@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 
 use gg_core::{Error, Result};
 #[cfg(feature = "dev")]
+use gg_world::WorldInternal;
+#[cfg(feature = "dev")]
 use subsecond::HotFn;
 use tracing::{error, info, warn};
 
@@ -540,10 +542,11 @@ impl Stack {
                     // run's mods replace the run's own, held to its own grant.
                     if client {
                         scripts_differ(cx, &snapshot.scripts);
+                        cx.script.take(&mut cx.world, None, &snapshot.mods);
                     } else {
-                        cx.script.hosts.take(&mut cx.world, &snapshot.scripts);
+                        cx.script
+                            .take(&mut cx.world, Some(&snapshot.scripts), &snapshot.mods);
                     }
-                    cx.script.mods.take(&mut cx.world, &snapshot.mods);
                     self.restore_in_place(cx, &snapshot)
                 });
                 match ticks {
@@ -954,10 +957,9 @@ impl Stack {
         #[cfg(not(feature = "dev"))]
         let in_place = false;
         if self.joins() || in_place {
-            if !matches!(self.net, Some(Session::Client(_))) {
-                cx.script.hosts.take(&mut cx.world, &snapshot.scripts);
-            }
-            cx.script.mods.take(&mut cx.world, &snapshot.mods);
+            let scripts = (!matches!(self.net, Some(Session::Client(_))))
+                .then_some(snapshot.scripts.as_slice());
+            cx.script.take(&mut cx.world, scripts, &snapshot.mods);
         }
         #[cfg(feature = "dev")]
         if in_place && !self.joins() {
@@ -1109,6 +1111,7 @@ impl Stack {
         cx.scene.scenes.files = edited.scenes;
         cx.scene.scenes.cached = edited.cached;
         cx.scene.scenes.open = edited.open;
+        cx.scene.scenes.changed();
         // The seen scene is the world as edited's, like its scene files and open scene.
         cx.seen_scene();
         // Migrate its scripts' components to how their scripts declare them now, because the
@@ -1131,7 +1134,8 @@ impl Stack {
     /// This is for the tool API's `scene open` and `scene new`. Then every author's edits start
     /// afresh, because no author could undo past the change:
     ///
-    /// - the world is [renewed](World::renew), refusing every log's earlier entries;
+    /// - the world is [renewed](gg_world::WorldInternal::renew), refusing every log's earlier
+    ///   entries;
     /// - the authors' logs go;
     /// - each layer's queue empties, because what it held was for the world before;
     /// - each layer picks up from the world, bottom up, like [`stop`](Self::stop), so the game's

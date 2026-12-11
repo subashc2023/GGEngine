@@ -65,12 +65,36 @@ pub(super) fn save(
     roots: &[Entity],
     descendants: bool,
 ) -> Result<(String, Vec<Gone>)> {
+    let mut saved = Vec::new();
+    let claims = collect_saved(world, roots, descendants, &mut saved)?;
+    let mut writer = Writer {
+        world,
+        types: world.types(),
+        saved: &saved,
+        claims: &claims,
+        skip_on_roots: None,
+        out: String::new(),
+        built: HashMap::new(),
+        at: None,
+        gone: Vec::new(),
+        bare: None,
+    };
+    writer.scene()?;
+    Ok((writer.out, writer.gone))
+}
+
+fn collect_saved(
+    world: &World,
+    roots: &[Entity],
+    descendants: bool,
+    saved: &mut Vec<(EntityId, Entity)>,
+) -> Result<Claims> {
     for &root in roots {
         world.locate(root)?;
         world.not_a_node(root)?;
     }
     // Each once.
-    let mut saved = Vec::new();
+    saved.clear();
     let mut seen = HashSet::new();
     let mut next = roots.to_vec();
     while let Some(entity) = next.pop() {
@@ -86,14 +110,29 @@ pub(super) fn save(
             }
         }
     }
-    let claims = instances(world, &mut saved)?;
+    let claims = instances(world, saved)?;
     // In the order of their IDs.
     saved.sort_unstable_by_key(|&(id, _)| id);
+    Ok(claims)
+}
+
+/// Saves cell `roots` and their descendants directly without [`crate::Streamed`] on the roots,
+/// returning the canonical text and whether any saved entity holds entity references.
+#[cfg(feature = "dev")]
+pub(crate) fn save_cell_roots(
+    world: &World,
+    roots: &[Entity],
+    members: Option<&mut Vec<Entity>>,
+) -> Result<(String, bool)> {
+    let mut saved = Vec::new();
+    let claims = collect_saved(world, roots, true, &mut saved)?;
+    let skip_on_roots = world.component::<crate::Streamed>().map(|id| (id, roots));
     let mut writer = Writer {
         world,
         types: world.types(),
         saved: &saved,
         claims: &claims,
+        skip_on_roots,
         out: String::new(),
         built: HashMap::new(),
         at: None,
@@ -101,7 +140,299 @@ pub(super) fn save(
         bare: None,
     };
     writer.scene()?;
-    Ok((writer.out, writer.gone))
+    let mut entity_types = HashMap::new();
+    let reads_entities = saved
+        .iter()
+        .any(|&(_, entity)| entity_reads_entities(world, entity, &mut entity_types));
+    if let Some(out_members) = members {
+        out_members.clear();
+        out_members.extend(saved.iter().map(|&(_, entity)| entity));
+    }
+    if !writer.gone.is_empty() && !claims.instances.is_empty() {
+        let text = crate::cell_state::WorldCellsInternal::cell_canonical(world, &writer.out)?;
+        return Ok((text, reads_entities));
+    }
+    Ok((writer.out, reads_entities))
+}
+
+#[cfg(feature = "dev")]
+fn type_has_entity(types: &Types, ty: &Type, seen: &mut Vec<reflect::TypeIndex>) -> bool {
+    match ty {
+        Type::Entity => true,
+        Type::Option(inner) | Type::List(inner) | Type::Array(inner, _) => {
+            type_has_entity(types, inner, seen)
+        }
+        &Type::Named(index) => {
+            if seen.contains(&index) {
+                return false;
+            }
+            seen.push(index);
+            match &types.info(index).shape {
+                Shape::Struct { fields, .. } => fields
+                    .iter()
+                    .any(|f| !f.ty.is_opaque(types) && type_has_entity(types, &f.ty, seen)),
+                Shape::Enum(variants) => variants.iter().any(|v| {
+                    v.fields
+                        .iter()
+                        .any(|f| !f.ty.is_opaque(types) && type_has_entity(types, &f.ty, seen))
+                }),
+                Shape::Opaque => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+#[cfg(feature = "dev")]
+fn entity_reads_entities(
+    world: &World,
+    entity: Entity,
+    cache: &mut HashMap<ComponentId, (u64, bool)>,
+) -> bool {
+    let at = world.location(entity).expect("a saved entity is alive");
+    let table = &world.tables[at.table as usize];
+    let parent = world.component::<Parent>();
+    let rev = world.components.revision();
+    let types = world.types();
+    for &component in table.components() {
+        if Some(component) == parent {
+            continue;
+        }
+        let ty = world.components.ty(component);
+        if ty.is_opaque(types) {
+            continue;
+        }
+        let has = match cache.get(&component) {
+            Some(&(at_rev, has)) if at_rev == rev => has,
+            _ => {
+                let has = type_has_entity(types, &ty, &mut Vec::new());
+                cache.insert(component, (rev, has));
+                has
+            }
+        };
+        if has {
+            return true;
+        }
+    }
+    false
+}
+
+/// Per-entity canonical blocks and syntactic IDs of an open scene file's baseline text.
+#[cfg(feature = "dev")]
+#[doc(hidden)]
+pub struct SceneBaseline {
+    file_ids: Vec<EntityId>,
+    loaded: Option<LoadedBaseline>,
+}
+
+#[cfg(feature = "dev")]
+struct LoadedBaseline {
+    saved_ids: Vec<EntityId>,
+    blocks: Vec<Box<str>>,
+}
+
+#[cfg(feature = "dev")]
+impl SceneBaseline {
+    /// Parses `text`'s syntactic IDs and builds per-entity canonical blocks in a scratch world.
+    pub fn build(world: &World, text: &str) -> Self {
+        let mut file_ids = super::read::ids(text).unwrap_or_default();
+        file_ids.sort_unstable();
+        file_ids.dedup();
+        let loaded = (|| -> Result<LoadedBaseline> {
+            let mut scratch = world.scratch();
+            let roots = scratch.load_scene(text)?;
+            let mut saved = Vec::new();
+            let claims = collect_saved(&scratch, &roots, true, &mut saved)?;
+            let mut writer = Writer {
+                world: &scratch,
+                types: scratch.types(),
+                saved: &saved,
+                claims: &claims,
+                skip_on_roots: None,
+                out: String::new(),
+                built: HashMap::new(),
+                at: None,
+                gone: Vec::new(),
+                bare: None,
+            };
+            let mut saved_ids = Vec::with_capacity(saved.len());
+            let mut blocks = Vec::with_capacity(saved.len());
+            for &(id, entity) in &saved {
+                writer.out.clear();
+                writer.entity(id, entity)?;
+                saved_ids.push(id);
+                blocks.push(writer.out.as_str().into());
+            }
+            Ok(LoadedBaseline { saved_ids, blocks })
+        })()
+        .ok();
+        Self { file_ids, loaded }
+    }
+
+    /// Sorted, deduplicated syntactic entity IDs from `text`.
+    pub fn file_ids(&self) -> &[EntityId] {
+        &self.file_ids
+    }
+
+    /// Sorted entity IDs of the loaded canonical scene, including instanced prefab entities.
+    pub fn saved_ids(&self) -> Option<&[EntityId]> {
+        self.loaded
+            .as_ref()
+            .map(|loaded| loaded.saved_ids.as_slice())
+    }
+
+    /// The canonical block written for `id` (`""` for an unmodified instanced prefab child).
+    pub fn block_of(&self, id: EntityId) -> Option<&str> {
+        let loaded = self.loaded.as_ref()?;
+        let at = loaded.saved_ids.binary_search(&id).ok()?;
+        Some(&loaded.blocks[at])
+    }
+}
+
+/// Cached saved-entity membership, prefab claims, slot mask and scratch columns for incremental
+/// [`WorldInternal::entity_matches_baseline`](crate::WorldInternal::entity_matches_baseline)
+/// checks.
+#[cfg(feature = "dev")]
+#[derive(Default)]
+#[doc(hidden)]
+pub struct SavedSet {
+    saved: Vec<(EntityId, Entity)>,
+    saved_ids: Vec<EntityId>,
+    claims: Claims,
+    slot_mask: Vec<u64>,
+    entity_refs: Vec<(EntityId, Entity)>,
+    prefab_roots: Vec<Entity>,
+    built: HashMap<ComponentId, Box<dyn AnyColumn>>,
+    entity_types: HashMap<ComponentId, (u64, bool)>,
+}
+
+#[cfg(feature = "dev")]
+impl SavedSet {
+    /// Sorted `(id, entity)` pairs in this saved set.
+    pub fn saved(&self) -> &[(EntityId, Entity)] {
+        &self.saved
+    }
+
+    /// Sorted entity IDs in this saved set.
+    pub fn saved_ids(&self) -> &[EntityId] {
+        &self.saved_ids
+    }
+
+    /// 64-slot bitmask of all entities in `saved`.
+    pub fn slot_mask(&self) -> &[u64] {
+        &self.slot_mask
+    }
+
+    /// Whether `entity`'s slot bit is set in `slot_mask`.
+    pub fn contains_slot(&self, entity: Entity) -> bool {
+        let slot = entity.slot();
+        self.slot_mask
+            .get(slot / 64)
+            .is_some_and(|&mask| mask & (1u64 << (slot % 64)) != 0)
+    }
+
+    /// Whether `(id, entity)` is currently in `saved`.
+    pub fn contains_entity(&self, id: EntityId, entity: Entity) -> bool {
+        self.saved
+            .binary_search_by_key(&id, |&(k, _)| k)
+            .is_ok_and(|at| self.saved[at].1 == entity)
+    }
+
+    /// Entities in `saved` whose components hold `Entity` references (excluding `Parent`).
+    pub fn entity_refs(&self) -> &[(EntityId, Entity)] {
+        &self.entity_refs
+    }
+
+    /// Whether `id` is currently in `entity_refs`.
+    pub fn is_entity_ref(&self, id: EntityId) -> bool {
+        self.entity_refs
+            .binary_search_by_key(&id, |&(k, _)| k)
+            .is_ok()
+    }
+
+    /// Entities in `saved` that had [`PrefabRoot`] when this set was prepared.
+    pub fn prefab_roots(&self) -> &[Entity] {
+        &self.prefab_roots
+    }
+
+    /// Whether any [`PrefabRoot`] instance was claimed when this set was prepared.
+    pub fn has_prefabs(&self) -> bool {
+        !self.prefab_roots.is_empty()
+    }
+
+    /// Clears cached per-type columns and entity-reference flags after a type revision change.
+    pub fn clear_types_cache(&mut self) {
+        self.built.clear();
+        self.entity_types.clear();
+    }
+}
+
+#[cfg(feature = "dev")]
+pub(crate) fn prepare_saved_set(world: &World, owned: &[Entity], set: &mut SavedSet) -> Result<()> {
+    set.saved.clear();
+    set.saved_ids.clear();
+    set.entity_refs.clear();
+    set.prefab_roots.clear();
+    set.slot_mask.fill(0);
+    set.claims = collect_saved(world, owned, false, &mut set.saved)?;
+    let blocks = world.slots().div_ceil(64);
+    if set.slot_mask.len() < blocks {
+        set.slot_mask.resize(blocks, 0);
+    }
+    for &(id, entity) in &set.saved {
+        let slot = entity.slot();
+        set.slot_mask[slot / 64] |= 1u64 << (slot % 64);
+        set.saved_ids.push(id);
+        if world.get::<PrefabRoot>(entity).is_some() {
+            set.prefab_roots.push(entity);
+        }
+        if entity_reads_entities(world, entity, &mut set.entity_types) {
+            set.entity_refs.push((id, entity));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "dev")]
+pub(crate) fn entity_matches_baseline(
+    world: &World,
+    set: &mut SavedSet,
+    id: EntityId,
+    entity: Entity,
+    expected: &str,
+    scratch_out: &mut String,
+) -> bool {
+    let reads = entity_reads_entities(world, entity, &mut set.entity_types);
+    match set.entity_refs.binary_search_by_key(&id, |&(k, _)| k) {
+        Ok(at) if !reads => {
+            set.entity_refs.remove(at);
+        }
+        Ok(at) => {
+            set.entity_refs[at].1 = entity;
+        }
+        Err(at) if reads => {
+            set.entity_refs.insert(at, (id, entity));
+        }
+        Err(_) => {}
+    }
+    scratch_out.clear();
+    let built = mem::take(&mut set.built);
+    let mut writer = Writer {
+        world,
+        types: world.types(),
+        saved: &set.saved,
+        claims: &set.claims,
+        skip_on_roots: None,
+        out: mem::take(scratch_out),
+        built,
+        at: None,
+        gone: Vec::new(),
+        bare: None,
+    };
+    let ok = writer.entity(id, entity).is_ok();
+    set.built = writer.built;
+    *scratch_out = writer.out;
+    ok && scratch_out == expected
 }
 
 /// The instances whose roots are among `saved`, each claimed by the outermost instance.
@@ -193,6 +524,8 @@ struct Writer<'w> {
     saved: &'w [(EntityId, Entity)],
     /// The instances whose roots are saved, and the entities they give.
     claims: &'w Claims,
+    /// Component omitted on roots without a saved parent, as [`save_cell_roots`] omits `Streamed`.
+    skip_on_roots: Option<(ComponentId, &'w [Entity])>,
     out: String,
     /// A column per component type saved. Each component is made again in it like a load makes
     /// it, then taken out.
@@ -260,8 +593,21 @@ impl<'w> Writer<'w> {
                 return Err(error.with_about(Named::Id(id).about()));
             }
         }
+        let is_skipped_root = self.skip_on_roots.is_some_and(|(_, roots)| {
+            roots.contains(&entity)
+                && world
+                    .parent(entity)
+                    .expect("a saved entity is alive")
+                    .is_none_or(|up| !self.is_saved(up))
+        });
         let given = instance.map_or_else(Vec::new, |(of, part)| of.components(world, part));
-        if let Some(&gone) = given.iter().find(|&&component| !table.has(component)) {
+        if let Some(&gone) = given.iter().find(|&&component| {
+            !table.has(component)
+                || is_skipped_root
+                    && self
+                        .skip_on_roots
+                        .is_some_and(|(skip, _)| component == skip)
+        }) {
             let name = world.components.name(gone);
             let error = Error::new(
                 codes::SCENE_PREFAB_MISSING,
@@ -274,6 +620,13 @@ impl<'w> Writer<'w> {
         }
         let mut components = Vec::new();
         for (column, &component) in table.components().iter().enumerate() {
+            if is_skipped_root
+                && self
+                    .skip_on_roots
+                    .is_some_and(|(skip, _)| component == skip)
+            {
+                continue;
+            }
             if world.components.ty(component).is_opaque(self.types) {
                 continue;
             }

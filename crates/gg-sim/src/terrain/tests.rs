@@ -218,13 +218,81 @@ fn wave_function_collapse_keeps_to_its_example() {
     assert!(walls.count() > 10);
 }
 
-/// An example too small to learn, and a border it lacks, solve to nothing.
+/// An example too small or too large to learn, a solve whose wave passes its cap, and a border it
+/// lacks solve to nothing, and a load from another run refuses oversized site examples.
 #[test]
 fn wave_function_collapse_refuses_what_it_cant() {
     assert!(Model::learn(&["ab".to_owned(), "ba".to_owned()], false, '?').is_none());
     let model =
         Model::learn(&["#=#", "#=#", "#=#"].map(str::to_owned), false, '?').expect("learns");
     assert!(model.solve([5, 5], 1, Some('?')).is_none());
+
+    // A ragged example of 1,024 columns beside 128 empty rows asks for 131,072 padded cells, past
+    // `MOST_EXAMPLE_CELLS`, and fails before building its grid.
+    let mut ragged = vec!["#".repeat(1024)];
+    ragged.resize(128, String::new());
+    assert!(Model::learn(&ragged, false, '?').is_none());
+
+    let mut host = crate::World::seeded(1);
+    host.register::<TerrainGen>().expect("registers");
+    let bad_cells = TerrainGen {
+        sites: vec![super::Site {
+            example: ragged,
+            ..super::Site::default()
+        }],
+        ..TerrainGen::default()
+    };
+    let entity = host.spawn(bad_cells);
+    let mut text = String::new();
+    host.save_whole(&mut text).expect("saved");
+
+    let mut client = crate::World::seeded(2);
+    client.register::<TerrainGen>().expect("registers");
+    let budget = crate::ecs::Budget::another_run();
+    let refused = client
+        .load_whole_within((1..).zip(text.lines()), true, &budget)
+        .expect_err("ragged site example past MOST_EXAMPLE_CELLS");
+    assert_eq!(refused.code(), "snapshot.too_large", "{refused:#}");
+
+    // A 256 by 256 site (64,516 windows) with > 130 patterns exceeds `MOST_WAVE`.
+    let mut dense = Vec::new();
+    for y in 0..24u32 {
+        let row: String = (0..24u32)
+            .map(|x| char::from_u32(b'a' as u32 + ((x * 7 + y * 13 + x * y) % 19)).expect("ascii"))
+            .collect();
+        dense.push(row);
+    }
+    let learned = Model::learn(&dense, true, '?').expect("within MOST_PATTERNS");
+    assert!(learned.patterns() > 131, "{}", learned.patterns());
+    assert!(learned.solve([256, 256], 1, None).is_none());
+    let small_heavy = super::Site {
+        example: dense.clone(),
+        across: 3,
+        down: 3,
+        ..super::Site::default()
+    };
+    host.get_mut::<TerrainGen>(entity).expect("alive").sites = vec![small_heavy; 1024];
+    text.clear();
+    host.save_whole(&mut text).expect("saved");
+    let budget = crate::ecs::Budget::another_run();
+    let refused = client
+        .load_whole_within((1..).zip(text.lines()), true, &budget)
+        .expect_err("retained Model::beside tables across many sites exceed Budget");
+    assert_eq!(refused.code(), "snapshot.too_large", "{refused:#}");
+
+    host.get_mut::<TerrainGen>(entity).expect("alive").sites = vec![super::Site {
+        example: dense,
+        across: 256,
+        down: 256,
+        ..super::Site::default()
+    }];
+    text.clear();
+    host.save_whole(&mut text).expect("saved");
+    let budget = crate::ecs::Budget::another_run();
+    let refused = client
+        .load_whole_within((1..).zip(text.lines()), true, &budget)
+        .expect_err("wave states past MOST_WAVE");
+    assert_eq!(refused.code(), "snapshot.too_large", "{refused:#}");
 }
 
 /// Levels take the shares of heights their terraces say, every tile below a higher one is at a

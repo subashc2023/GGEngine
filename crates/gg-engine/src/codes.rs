@@ -580,4 +580,6 @@ gg_diag::codes! {
     NAVIGATION_UNSTEPPED = "navigation.unstepped";
     /// No layer steps physics, so bodies don't move and casts find nothing.
     PHYSICS_UNSTEPPED = "physics.unstepped";
+    /// A sand grid's texture can't be made, so it draws nothing.
+    SAND_NO_TEXTURE = "sand.no_texture";
 }

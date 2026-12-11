@@ -289,6 +289,19 @@ impl Reflect for Sprite {
     }
 
     fn entities_mut(&mut self, _: &mut dyn FnMut(&mut Entity)) {}
+
+    fn placeholder() -> Result<Self> {
+        Ok(Self::default())
+    }
+
+    fn clone_reflected(&self) -> Result<Self> {
+        Ok(*self)
+    }
+
+    fn copy_from_reflected(&mut self, source: &dyn Reflect) -> Result<()> {
+        self.clone_from(reflect::downcast_ref::<Self>(source)?);
+        Ok(())
+    }
 }
 
 const SPRITE_FIELDS: [&str; 9] = [
@@ -444,6 +457,19 @@ impl Reflect for Circle {
     }
 
     fn entities_mut(&mut self, _: &mut dyn FnMut(&mut Entity)) {}
+
+    fn placeholder() -> Result<Self> {
+        Ok(Self::default())
+    }
+
+    fn clone_reflected(&self) -> Result<Self> {
+        Ok(*self)
+    }
+
+    fn copy_from_reflected(&mut self, source: &dyn Reflect) -> Result<()> {
+        *self = *reflect::downcast_ref::<Self>(source)?;
+        Ok(())
+    }
 }
 
 const CIRCLE_FIELDS: [&str; 3] = ["color", "thickness", "fade"];
@@ -619,6 +645,19 @@ impl Reflect for Fog {
     }
 
     fn entities_mut(&mut self, _: &mut dyn FnMut(&mut Entity)) {}
+
+    fn placeholder() -> Result<Self> {
+        Ok(Self::default())
+    }
+
+    fn clone_reflected(&self) -> Result<Self> {
+        Ok(*self)
+    }
+
+    fn copy_from_reflected(&mut self, source: &dyn Reflect) -> Result<()> {
+        *self = *reflect::downcast_ref::<Self>(source)?;
+        Ok(())
+    }
 }
 
 const FOG_FIELDS: [&str; 9] = [
@@ -710,12 +749,42 @@ impl Reflect for Sampler {
         None
     }
 
+    fn variant_name(&self) -> Option<&'static str> {
+        Some(sampler_name(*self))
+    }
+
     /// Digests its index, which is its variant's index in its description.
     fn digest(&self, to: &mut Digest<'_>) {
         self.index().digest(to);
     }
 
     fn entities_mut(&mut self, _: &mut dyn FnMut(&mut Entity)) {}
+
+    fn placeholder() -> Result<Self> {
+        Ok(Sampler::ALL[0])
+    }
+
+    fn clone_reflected(&self) -> Result<Self> {
+        Ok(*self)
+    }
+
+    fn copy_from_reflected(&mut self, source: &dyn Reflect) -> Result<()> {
+        *self = *reflect::downcast_ref::<Self>(source)?;
+        Ok(())
+    }
+
+    fn set_variant(&mut self, index: usize) -> Result<()> {
+        match Sampler::ALL.get(index) {
+            Some(&sampler) => {
+                *self = sampler;
+                Ok(())
+            }
+            None => Err(reflect::no_variant(
+                &index.to_string(),
+                &Sampler::ALL.map(sampler_name),
+            )),
+        }
+    }
 }
 
 /// A tonemapper's variant name.
@@ -781,12 +850,42 @@ impl Reflect for Tonemapper {
         None
     }
 
+    fn variant_name(&self) -> Option<&'static str> {
+        Some(tonemapper_name(*self))
+    }
+
     /// Digests its index, which is its variant's index in its description.
     fn digest(&self, to: &mut Digest<'_>) {
         self.index().digest(to);
     }
 
     fn entities_mut(&mut self, _: &mut dyn FnMut(&mut Entity)) {}
+
+    fn placeholder() -> Result<Self> {
+        Ok(Tonemapper::ALL[0])
+    }
+
+    fn clone_reflected(&self) -> Result<Self> {
+        Ok(*self)
+    }
+
+    fn copy_from_reflected(&mut self, source: &dyn Reflect) -> Result<()> {
+        *self = *reflect::downcast_ref::<Self>(source)?;
+        Ok(())
+    }
+
+    fn set_variant(&mut self, index: usize) -> Result<()> {
+        match Tonemapper::ALL.get(index) {
+            Some(&tonemapper) => {
+                *self = tonemapper;
+                Ok(())
+            }
+            None => Err(reflect::no_variant(
+                &index.to_string(),
+                &Tonemapper::ALL.map(tonemapper_name),
+            )),
+        }
+    }
 }
 
 /// An antialiasing's variant name, like [`tonemapper_name`].
@@ -849,6 +948,10 @@ impl Reflect for Antialiasing {
         None
     }
 
+    fn variant_name(&self) -> Option<&'static str> {
+        Some(antialiasing_name(*self))
+    }
+
     /// Digests its index, which is its variant's index in its description.
     fn digest(&self, to: &mut Digest<'_>) {
         let index = Antialiasing::ALL.iter().position(|way| way == self);
@@ -856,6 +959,32 @@ impl Reflect for Antialiasing {
     }
 
     fn entities_mut(&mut self, _: &mut dyn FnMut(&mut Entity)) {}
+
+    fn placeholder() -> Result<Self> {
+        Ok(Antialiasing::ALL[0])
+    }
+
+    fn clone_reflected(&self) -> Result<Self> {
+        Ok(*self)
+    }
+
+    fn copy_from_reflected(&mut self, source: &dyn Reflect) -> Result<()> {
+        *self = *reflect::downcast_ref::<Self>(source)?;
+        Ok(())
+    }
+
+    fn set_variant(&mut self, index: usize) -> Result<()> {
+        match Antialiasing::ALL.get(index) {
+            Some(&antialiasing) => {
+                *self = antialiasing;
+                Ok(())
+            }
+            None => Err(reflect::no_variant(
+                &index.to_string(),
+                &Antialiasing::ALL.map(antialiasing_name),
+            )),
+        }
+    }
 }
 
 /// Taken apart whole, like a sprite. Defaults are the identity's.
@@ -1074,6 +1203,19 @@ impl Reflect for ColorGrading {
     }
 
     fn entities_mut(&mut self, _: &mut dyn FnMut(&mut Entity)) {}
+
+    fn placeholder() -> Result<Self> {
+        Ok(ColorGrading::IDENTITY)
+    }
+
+    fn clone_reflected(&self) -> Result<Self> {
+        Ok(*self)
+    }
+
+    fn copy_from_reflected(&mut self, source: &dyn Reflect) -> Result<()> {
+        *self = *reflect::downcast_ref::<Self>(source)?;
+        Ok(())
+    }
 }
 
 const COLOR_GRADING_FIELDS: [&str; 7] = [
@@ -1178,6 +1320,19 @@ impl Reflect for AmbientOcclusion {
     }
 
     fn entities_mut(&mut self, _: &mut dyn FnMut(&mut Entity)) {}
+
+    fn placeholder() -> Result<Self> {
+        Ok(Self::default())
+    }
+
+    fn clone_reflected(&self) -> Result<Self> {
+        Ok(*self)
+    }
+
+    fn copy_from_reflected(&mut self, source: &dyn Reflect) -> Result<()> {
+        *self = *reflect::downcast_ref::<Self>(source)?;
+        Ok(())
+    }
 }
 
 const AMBIENT_OCCLUSION_FIELDS: [&str; 2] = ["radius", "strength"];
@@ -1285,6 +1440,19 @@ impl Reflect for Reflections {
     }
 
     fn entities_mut(&mut self, _: &mut dyn FnMut(&mut Entity)) {}
+
+    fn placeholder() -> Result<Self> {
+        Ok(Self::default())
+    }
+
+    fn clone_reflected(&self) -> Result<Self> {
+        Ok(*self)
+    }
+
+    fn copy_from_reflected(&mut self, source: &dyn Reflect) -> Result<()> {
+        *self = *reflect::downcast_ref::<Self>(source)?;
+        Ok(())
+    }
 }
 
 const REFLECTIONS_FIELDS: [&str; 3] = ["distance", "thickness", "max_roughness"];
@@ -1390,6 +1558,19 @@ impl Reflect for MeshDraw {
     fn digest(&self, _: &mut Digest<'_>) {}
 
     fn entities_mut(&mut self, _: &mut dyn FnMut(&mut Entity)) {}
+
+    fn placeholder() -> Result<Self> {
+        reflect::make_opaque(&Value::Opaque)
+    }
+
+    fn clone_reflected(&self) -> Result<Self> {
+        Ok(*self)
+    }
+
+    fn copy_from_reflected(&mut self, source: &dyn Reflect) -> Result<()> {
+        self.clone_from(reflect::downcast_ref::<Self>(source)?);
+        Ok(())
+    }
 }
 
 /// An enum of `Orthographic { height, near, far }` and `Perspective { fov, near }`.
@@ -1507,22 +1688,7 @@ impl Reflect for Projection {
             }
             _ => return Err(reflect::no_variant(name, &["Orthographic", "Perspective"])),
         };
-        if !projection.projects() {
-            let needs = match projection {
-                Projection::Orthographic { .. } => {
-                    "a camera sees a positive height of the world, between a near and a far that \
-                     differ"
-                }
-                Projection::Perspective { .. } => {
-                    "a camera with perspective sees more than nothing and less than a half turn \
-                     from bottom to top, from a near plane in front of it"
-                }
-            };
-            return Err(Error::new(
-                codes::CAMERA_BAD_PROJECTION,
-                format!("{needs}; got {projection:?}"),
-            ));
-        }
+        check_projection(&projection)?;
         Ok(projection)
     }
 
@@ -1541,6 +1707,13 @@ impl Reflect for Projection {
 
     fn part_mut(&mut self, _: u32) -> Option<&mut dyn Reflect> {
         None
+    }
+
+    fn variant_name(&self) -> Option<&'static str> {
+        match self {
+            Projection::Orthographic { .. } => Some("Orthographic"),
+            Projection::Perspective { .. } => Some("Perspective"),
+        }
     }
 
     /// By its variant's index, then its fields.
@@ -1562,6 +1735,91 @@ impl Reflect for Projection {
     }
 
     fn entities_mut(&mut self, _: &mut dyn FnMut(&mut Entity)) {}
+
+    fn placeholder() -> Result<Self> {
+        Ok(Projection::Orthographic {
+            height: 10.0,
+            near: -1.0,
+            far: 1.0,
+        })
+    }
+
+    fn clone_reflected(&self) -> Result<Self> {
+        Ok(*self)
+    }
+
+    fn copy_from_reflected(&mut self, source: &dyn Reflect) -> Result<()> {
+        *self = *reflect::downcast_ref::<Self>(source)?;
+        Ok(())
+    }
+
+    fn set_variant(&mut self, index: usize) -> Result<()> {
+        match index {
+            0 => {
+                if !matches!(self, Projection::Orthographic { .. }) {
+                    *self = Projection::Orthographic {
+                        height: 10.0,
+                        near: -1.0,
+                        far: 1.0,
+                    };
+                }
+                Ok(())
+            }
+            1 => {
+                if !matches!(self, Projection::Perspective { .. }) {
+                    *self = Projection::Perspective {
+                        fov: FRAC_PI_4,
+                        near: 0.01,
+                    };
+                }
+                Ok(())
+            }
+            _ => Err(reflect::no_variant(
+                &index.to_string(),
+                &["Orthographic", "Perspective"],
+            )),
+        }
+    }
+
+    fn variant_part_mut(&mut self, index: u32) -> Option<&mut dyn Reflect> {
+        match self {
+            Projection::Orthographic { height, near, far } => match index {
+                0 => Some(height),
+                1 => Some(near),
+                2 => Some(far),
+                _ => None,
+            },
+            Projection::Perspective { fov, near } => match index {
+                0 => Some(fov),
+                1 => Some(near),
+                _ => None,
+            },
+        }
+    }
+
+    fn validate(&self) -> Result<()> {
+        check_projection(self)
+    }
+}
+
+fn check_projection(projection: &Projection) -> Result<()> {
+    if projection.projects() {
+        return Ok(());
+    }
+    let needs = match projection {
+        Projection::Orthographic { .. } => {
+            "a camera sees a positive height of the world, between a near and a far that \
+             differ"
+        }
+        Projection::Perspective { .. } => {
+            "a camera with perspective sees more than nothing and less than a half turn \
+             from bottom to top, from a near plane in front of it"
+        }
+    };
+    Err(Error::new(
+        codes::CAMERA_BAD_PROJECTION,
+        format!("{needs}; got {projection:?}"),
+    ))
 }
 
 /// An emitter shape's variant names, in the order its description lists them.
@@ -1677,6 +1935,15 @@ impl Reflect for EmitterShape {
         None
     }
 
+    fn variant_name(&self) -> Option<&'static str> {
+        match self {
+            EmitterShape::Point => Some("Point"),
+            EmitterShape::Sphere { .. } => Some("Sphere"),
+            EmitterShape::Box { .. } => Some("Box"),
+            EmitterShape::Cone { .. } => Some("Cone"),
+        }
+    }
+
     /// Digests its variant's index in its description, then its fields in order.
     fn digest(&self, to: &mut Digest<'_>) {
         match *self {
@@ -1698,6 +1965,65 @@ impl Reflect for EmitterShape {
     }
 
     fn entities_mut(&mut self, _: &mut dyn FnMut(&mut Entity)) {}
+
+    fn placeholder() -> Result<Self> {
+        Ok(EmitterShape::Point)
+    }
+
+    fn clone_reflected(&self) -> Result<Self> {
+        Ok(*self)
+    }
+
+    fn copy_from_reflected(&mut self, source: &dyn Reflect) -> Result<()> {
+        *self = *reflect::downcast_ref::<Self>(source)?;
+        Ok(())
+    }
+
+    fn set_variant(&mut self, index: usize) -> Result<()> {
+        match index {
+            0 => {
+                *self = EmitterShape::Point;
+                Ok(())
+            }
+            1 => {
+                if !matches!(self, EmitterShape::Sphere { .. }) {
+                    *self = EmitterShape::Sphere { radius: 0.0 };
+                }
+                Ok(())
+            }
+            2 => {
+                if !matches!(self, EmitterShape::Box { .. }) {
+                    *self = EmitterShape::Box {
+                        half_extents: Vec3::ZERO,
+                    };
+                }
+                Ok(())
+            }
+            3 => {
+                if !matches!(self, EmitterShape::Cone { .. }) {
+                    *self = EmitterShape::Cone {
+                        angle: 0.0,
+                        radius: 0.0,
+                    };
+                }
+                Ok(())
+            }
+            _ => Err(reflect::no_variant(&index.to_string(), &EMITTER_SHAPES)),
+        }
+    }
+
+    fn variant_part_mut(&mut self, index: u32) -> Option<&mut dyn Reflect> {
+        match self {
+            EmitterShape::Point => None,
+            EmitterShape::Sphere { radius } => (index == 0).then_some(radius),
+            EmitterShape::Box { half_extents } => (index == 0).then_some(half_extents),
+            EmitterShape::Cone { angle, radius } => match index {
+                0 => Some(angle),
+                1 => Some(radius),
+                _ => None,
+            },
+        }
+    }
 }
 
 #[cfg(test)]

@@ -471,3 +471,47 @@ fn bodies_rest_on_footprints() {
     tick(&mut world, 60);
     assert!(height(&world) < top - 1.0, "fell: {}", height(&world));
 }
+
+/// A point picks the tile drawn there: a raised tile where it's drawn, not the tile beneath.
+#[test]
+fn picks_read_levels() {
+    let grounds = "~w.dgT^Mick";
+    let legend = (grounds.chars().zip(0..))
+        .map(|(symbol, cell)| Tile::new(symbol, cell).joined(crate::Joins::Dual, "", ""))
+        .collect();
+    let tiles = TileWorld {
+        legend,
+        cliffs: Some(Tile::new(' ', 48).joined(crate::Joins::Dual, "", "")),
+        ramps: Some(Tile::new(' ', 64)),
+        ..TileWorld::default()
+    };
+    let generator = crate::TerrainGen {
+        seed: 4,
+        ..crate::TerrainGen::default()
+    };
+    let maker = Generator::from(&generator).world_maker();
+    let highest = maker.levels();
+    let level = |[x, y]: [i64; 2]| maker.level_of(maker.byte_at(x, y));
+    // A tile on level 1 or more with nothing in front drawn over it.
+    let raised = (0..128 * 128)
+        .map(|at| [at % 128, at / 128])
+        .filter(|&[x, y]| (2..30).contains(&(x % 32)) && (2..30).contains(&(y % 32)))
+        .find(|&[x, y]| {
+            let here = level([x, y]);
+            here >= 1
+                && (here + 1..=highest)
+                    .all(|up| level([x, y - i64::from(here) + i64::from(up)]) < up)
+        })
+        .expect("found");
+    let up = f64::from(level(raised));
+    let point = TileWorld::middle(raised) + DVec2::new(0.0, up);
+    assert_eq!(tiles.tile_seen(Some(&generator), point), Some(raised));
+    let flat = TileWorld {
+        cliffs: None,
+        ramps: None,
+        ..tiles
+    };
+    let beneath = TileWorld::tile_at(point);
+    assert_eq!(flat.tile_seen(Some(&generator), point), beneath);
+    assert_ne!(beneath, Some(raised));
+}

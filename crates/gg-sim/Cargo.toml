@@ -39,8 +39,8 @@ gg-world = { workspace = true, features = ["testing"] }
 # Development tooling, which gg-engine's `dev` turns on: what the tool API's edits and the debug
 # overlays need of the simulations.
 dev = ["gg-world/dev"]
-# What gg-engine's tests of the simulations share with gg-sim's: helpers that read what the world
-# draws. gg-engine's dev-dependency and its `dev` turn it on. No shipping build has it.
+# Helpers and counters gg-engine's tests read of the simulations. gg-engine's dev-dependency and
+# its `dev` turn it on. No shipping build has it.
 testing = []
 
 [lints]

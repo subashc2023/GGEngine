@@ -38,7 +38,7 @@ mod packed;
 mod prefab;
 mod query;
 mod resources;
-mod scene;
+pub(crate) mod scene;
 mod snapshot;
 mod table;
 
@@ -84,6 +84,7 @@ pub use measure::{ENTITY_BYTES, FIELD_BYTES, Measured, VALUE_BYTES, declaring_by
 pub use measure::{instances_loaded, makes_and_walks};
 pub use memory::{Memory, TableMemory, map_bytes};
 pub use nodes::node_id;
+pub(crate) use ops::Inverse;
 pub use ops::Operation;
 #[cfg(all(any(test, feature = "testing"), feature = "dev"))]
 pub use prefab::Overrides;
@@ -91,7 +92,10 @@ pub use query::{Mut, Query, QueryIter, QueryIterMut, ReadOnlyQuery, RowMut, With
 use resources::Resources;
 pub use resources::{Measure, Resource, Saved};
 #[cfg(feature = "dev")]
+#[doc(hidden)]
 pub use scene::cells_folders;
+#[cfg(feature = "dev")]
+pub(crate) use scene::save_cell_roots;
 pub use scene::{MAX_DEPTH, MOST_SCENE, Parsed, float, quote, read_scene, scene_text, write_scene};
 use table::{AnyColumn, Components, Row};
 pub use table::{ComponentId, RUN, Table, marked_since};
@@ -404,18 +408,24 @@ pub struct World {
     version: u64,
     /// What each table marks changed rows with (see [`Changed`](table::Changed)).
     ///
-    /// The engine moves it on (see [`advance`](Self::advance)), and so does each hash. So drawing
-    /// finds what changed since it last drew, a server finds what changed since a client's state,
-    /// and a hash finds what changed since the last. Neither it nor the marks are hashed, saved or
-    /// recorded.
+    /// The engine moves it on (see [`advance`](crate::WorldInternal::advance)), and so does each
+    /// hash. So drawing finds what changed since it last drew, a server finds what changed since a
+    /// client's state, and a hash finds what changed since the last. Neither it nor the marks are
+    /// hashed, saved or recorded.
     change_tick: Ticks,
     /// How many times an entity died or came back under its handle. A kept hash term that read an
     /// entity's ID may read 0 now, or the ID again. Not hashed, saved or recorded.
     lives: u64,
+    /// Per-slot change tick of the last spawn, return or departure, indexed by `slot`.
+    slot_lived: Vec<u64>,
+    /// Latest change tick at which any slot in each 64-slot block spawned, came back or left.
+    life_runs: Vec<u64>,
+    /// Latest change tick at which any entity spawned, came back or left.
+    life_tick: u64,
     /// What the world's hash keeps beside its tables' ([`hash::Hashes`]).
     hashes: Mutex<hash::Hashes>,
-    /// How many ticks have begun on it ([`begin_tick`](Self::begin_tick)), counting a copy's from
-    /// its source's.
+    /// How many ticks have begun on it ([`begin_tick`](crate::WorldInternal::begin_tick)),
+    /// counting a copy's from its source's.
     ///
     /// A log appends to an edit only while no tick has begun since ([`Log::append`]). It only
     /// grows, like `change_tick`, and nothing hashes, saves or records it.
@@ -526,7 +536,8 @@ pub struct Location {
 /// The most components a bundle has.
 const MOST: usize = 8;
 
-/// Ticks from one trim of the tables' room to the next ([`World::begin_tick`]).
+/// Ticks from one trim of the tables' room to the next
+/// ([`World::begin_tick`](crate::WorldInternal::begin_tick)).
 const TRIMMED: u64 = 8;
 
 /// The bytes of room the tables' rows keep together past which a trim gives room back: 64 MiB, a
@@ -555,6 +566,9 @@ impl World {
             version: 0,
             change_tick: Ticks::new(1),
             lives: 0,
+            slot_lived: Vec::new(),
+            life_runs: Vec::new(),
+            life_tick: 0,
             hashes: Mutex::default(),
             ticks_begun: 0,
             tables: Vec::new(),
@@ -578,25 +592,6 @@ impl World {
     #[doc(hidden)]
     pub fn shared_assets(&self) -> &Arc<Assets> {
         &self.assets
-    }
-
-    /// Copies from before don't see the change.
-    #[cfg(any(test, feature = "testing"))]
-    #[doc(hidden)]
-    pub fn assets_mut(&mut self) -> &mut Assets {
-        Arc::make_mut(&mut self.assets)
-    }
-
-    /// Shares the context's `assets` unless it does already.
-    ///
-    /// The world may be a replacement that names other assets, a new one that names none, or a
-    /// copy from before an asset was added. The context's assets hold all the layers added, and
-    /// they only grow.
-    #[doc(hidden)]
-    pub fn share_assets(&mut self, assets: &Arc<Assets>) {
-        if !Arc::ptr_eq(&self.assets, assets) {
-            self.assets.clone_from(assets);
-        }
     }
 
     /// Makes an entity with `components`.
@@ -644,6 +639,7 @@ impl World {
         components.push(into, ids);
         into.push_entity(entity, self.change_tick.now());
         self.meta[entity.index as usize].location = Some(Location { table, row });
+        self.note_slot_life(entity.index);
         self.version += 1;
         entity
     }
@@ -687,9 +683,25 @@ impl World {
         self.by_id.contains_key(&id) || self.kept.contains_key(&id)
     }
 
-    /// Spawns an entity with ID `id` (no living entity has it) and the components a scene built in
-    /// `row`. The entity is `expected`, as [`next_slots`](Self::next_slots) predicted.
-    fn spawn_built(&mut self, id: EntityId, row: Row, expected: Entity) {
+    /// Reserves slot and ID capacity for `count` entities about to be spawned.
+    pub(super) fn reserve_slots(&mut self, count: usize) {
+        let new_slots = count.saturating_sub(self.free.len());
+        if new_slots > 0 {
+            self.meta.reserve(new_slots);
+            self.entity_ids.reserve(new_slots);
+        }
+        self.by_id.reserve(count);
+    }
+
+    /// Spawns an entity with ID `id` (no living entity has it) directly into pre-resolved `table`
+    /// via `push_columns`. The entity is `expected`, as [`next_slots`](Self::next_slots) predicted.
+    pub(super) fn spawn_staged(
+        &mut self,
+        id: EntityId,
+        expected: Entity,
+        table: u32,
+        push_columns: impl FnOnce(&mut Table),
+    ) {
         let entity = self.take_slot();
         assert_eq!(
             entity, expected,
@@ -700,7 +712,16 @@ impl World {
             given.is_none(),
             "a scene gives ID {id}, which a living entity has"
         );
-        self.place(entity, id, row);
+        self.entity_ids[entity.index as usize] = Some(id);
+        self.lives += 1;
+        self.lived(entity.index);
+        self.note_slot_life(entity.index);
+        let into = &mut self.tables[table as usize];
+        let row_at = into.entities().len() as u32;
+        push_columns(into);
+        into.push_entity(entity, self.change_tick.now());
+        self.meta[entity.index as usize].location = Some(Location { table, row: row_at });
+        self.version += 1;
     }
 
     /// An empty list in memory kept by [`keep_list`](Self::keep_list).
@@ -732,6 +753,7 @@ impl World {
         // It may come back under a handle values hold, as an undone delete does.
         self.lives += 1;
         self.lived(entity.index);
+        self.note_slot_life(entity.index);
         let into = &mut self.tables[table as usize];
         let row_at = into.entities().len() as u32;
         for (position, (_, mut from)) in row.into_iter().enumerate() {
@@ -936,35 +958,6 @@ impl World {
         self.forget_by_hooks();
     }
 
-    /// Like [`clear`](Self::clear), but keeps the entities.
-    ///
-    /// Each slot a log kept for a deleted entity is freed under its next
-    /// generation, and its ID is let go. The world becomes another and refuses every earlier log
-    /// entry. So drop any log of it for a fresh history, like after the tool API's `scene open`
-    /// and `scene new`, and on a lockstep host sending its joiner its world.
-    ///
-    /// Slots are freed in slot order, after the free ones, like a load of the world's text frees
-    /// those it names vacant. So a host and its joiner give the same slots to later spawns, which
-    /// code ordering by [`Entity`] needs. A retired slot stays retired.
-    #[doc(hidden)]
-    pub fn renew(&mut self) {
-        let mut free = vec![false; self.meta.len()];
-        for &index in &self.free {
-            free[index as usize] = true;
-        }
-        // Vacant or retired; a retired slot stays so.
-        for (index, free) in (0..).zip(free) {
-            if !free && self.meta[index as usize].location.is_none() {
-                self.free_slot(index);
-            }
-        }
-        self.kept.clear();
-        self.forget_all_marks();
-        self.serial = next_serial();
-        // Its rows changed, as the serial says too.
-        self.version += 1;
-    }
-
     /// The entities with every component `Q` reads, table by table, such as
     /// `world.query::<(Entity, &Transform)>()`. It's read-only. [`query_mut`](Self::query_mut)
     /// may change components.
@@ -1027,39 +1020,11 @@ impl World {
     }
 
     /// The change tick, from 1 on. Tables mark changed rows with it (see
-    /// `Changed`). Only [`advance`](Self::advance) moves it, so later marks are
+    /// `Changed`). Only [`advance`](crate::WorldInternal::advance) moves it, so later marks are
     /// past earlier ones.
     #[doc(hidden)]
     pub fn change_tick(&self) -> u64 {
         self.change_tick.now()
-    }
-
-    /// Moves the change tick on.
-    ///
-    /// It moves on as each tick starts and each frame has drawn the world, so drawing sees what
-    /// changed since it last looked. A server's world draws nothing, so it advances as each tick
-    /// ends. So each client's state sees what changed since its tick.
-    #[doc(hidden)]
-    pub fn advance(&mut self) {
-        self.change_tick.advance();
-    }
-
-    /// Counts a tick begun, as each tick takes its input (`World::take_player_input`).
-    ///
-    /// Each `TRIMMED` ticks, where the tables' rows' room passes `TRIM_ROOM` together, each
-    /// table gives back room its rows left (`Table::trim`). So room a mod's
-    /// rows left lasts at most twice that, and a world of less room trims nothing, so its tables
-    /// allocate nothing as their rows come and go.
-    #[doc(hidden)]
-    pub fn begin_tick(&mut self) {
-        self.ticks_begun += 1;
-        if self.ticks_begun.is_multiple_of(TRIMMED) {
-            let tables = self.tables.iter();
-            let room: usize = tables.map(|table| table.room_bytes(&self.components)).sum();
-            for table in &mut self.tables {
-                table.trim(room > TRIM_ROOM);
-            }
-        }
     }
 
     /// How many ticks have begun on it, counting a copy's from its source's.
@@ -1205,8 +1170,26 @@ impl World {
         self.version += 1;
         self.lives += 1;
         self.lived(index);
+        self.note_slot_life(index);
         self.meta[index as usize].location = None;
         id
+    }
+
+    /// Marks `slot` and its 64-slot block as having spawned, come back or left at the current
+    /// change tick.
+    fn note_slot_life(&mut self, slot: u32) {
+        let tick = self.change_tick.now();
+        self.life_tick = tick;
+        let at = slot as usize;
+        if self.slot_lived.len() <= at {
+            self.slot_lived.resize(at + 1, 0);
+        }
+        self.slot_lived[at] = tick;
+        let block = at / RUN;
+        if self.life_runs.len() <= block {
+            self.life_runs.resize(block + 1, 0);
+        }
+        self.life_runs[block] = tick;
     }
 
     /// Releases one vacant slot's keeping of `id`, when its entity comes back or the slot is freed.
@@ -1270,6 +1253,9 @@ impl World {
             version: self.version + 1,
             change_tick: self.change_tick.clone(),
             lives: self.lives,
+            slot_lived: Vec::new(),
+            life_runs: Vec::new(),
+            life_tick: self.change_tick.now(),
             hashes: Mutex::default(),
             ticks_begun: self.ticks_begun,
             tables: Vec::new(),
@@ -1410,6 +1396,236 @@ tuple_bundle!(A 0, B 1, C 2, D 3, E 4, F 5);
 tuple_bundle!(A 0, B 1, C 2, D 3, E 4, F 5, G 6);
 tuple_bundle!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7);
 
+impl World {
+    /// Frees vacant deleted-entity slots, drops kept undo values, and advances the world's serial
+    /// and version so earlier inverses can no longer apply.
+    fn retire_inverses(&mut self) {
+        let mut free = vec![false; self.meta.len()];
+        for &index in &self.free {
+            free[index as usize] = true;
+        }
+        // Vacant or retired; a retired slot stays so.
+        for (index, free) in (0..).zip(free) {
+            if !free && self.meta[index as usize].location.is_none() {
+                self.free_slot(index);
+            }
+        }
+        self.kept.clear();
+        self.serial = next_serial();
+        self.version += 1;
+    }
+}
+
+impl crate::WorldInternal for World {
+    fn advance(&mut self) {
+        self.change_tick.advance();
+    }
+
+    fn begin_tick(&mut self) {
+        self.ticks_begun += 1;
+        if self.ticks_begun.is_multiple_of(TRIMMED) {
+            let tables = self.tables.iter();
+            let room: usize = tables.map(|table| table.room_bytes(&self.components)).sum();
+            for table in &mut self.tables {
+                table.trim(room > TRIM_ROOM);
+            }
+        }
+    }
+
+    fn turn_events(&mut self) {
+        events::turn_events(self);
+    }
+
+    fn drop_deferred(&mut self) -> usize {
+        deferred::drop_deferred(self)
+    }
+
+    fn renew(&mut self) {
+        self.forget_all_marks();
+        self.slot_lived.clear();
+        self.life_runs.clear();
+        self.life_tick = 0;
+        self.retire_inverses();
+    }
+
+    fn apply(&mut self, operation: &mut ops::Operation) -> Result<Inverse> {
+        World::apply(self, operation)
+    }
+
+    fn undo(&mut self, inverse: &mut Inverse) -> Result<()> {
+        World::undo(self, inverse)
+    }
+
+    fn roll_back(&mut self, inverse: &mut Inverse) -> Result<()> {
+        World::roll_back(self, inverse)
+    }
+
+    fn release(&mut self, inverse: Inverse) {
+        self.release_inverse(inverse);
+    }
+
+    fn share_assets(&mut self, assets: &Arc<Assets>) {
+        if !Arc::ptr_eq(&self.assets, assets) {
+            self.assets.clone_from(assets);
+        }
+    }
+
+    #[cfg(any(test, feature = "testing"))]
+    fn assets_mut(&mut self) -> &mut Assets {
+        Arc::make_mut(&mut self.assets)
+    }
+
+    fn mods_loaded(&mut self) {
+        self.components.mods_loaded = true;
+    }
+
+    fn forget_types(&mut self, len: usize) {
+        let forgotten = |id: &ComponentId| id.0 as usize >= len;
+        if (self.tables.iter()).any(|table| table.components().iter().any(forgotten)) {
+            let mut strip = Vec::new();
+            for table in &self.tables {
+                let ids: Vec<ComponentId> = table
+                    .components()
+                    .iter()
+                    .copied()
+                    .filter(forgotten)
+                    .collect();
+                if !ids.is_empty() {
+                    for &entity in table.entities() {
+                        for &id in &ids {
+                            strip.push((entity, id));
+                        }
+                    }
+                }
+            }
+            for (entity, id) in strip {
+                if let Some(at) = self.location(entity)
+                    && self.tables[at.table as usize].has(id)
+                {
+                    drop(self.take_out(entity, at, id));
+                }
+            }
+            let mut remap = vec![u32::MAX; self.tables.len()];
+            let mut kept = Vec::with_capacity(self.tables.len());
+            for (old, table) in self.tables.drain(..).enumerate() {
+                if table.components().iter().any(forgotten) {
+                    debug_assert!(
+                        table.entities().is_empty(),
+                        "stripped every entity of forgotten types"
+                    );
+                } else {
+                    remap[old] = kept.len() as u32;
+                    kept.push(table);
+                }
+            }
+            self.tables = kept;
+            self.by_signature.retain(|signature, index| {
+                let keep = !signature.iter().any(forgotten);
+                if keep {
+                    *index = remap[*index as usize];
+                }
+                keep
+            });
+            for slot in &mut self.meta {
+                if let Some(at) = &mut slot.location {
+                    at.table = remap[at.table as usize];
+                }
+            }
+            self.retire_inverses();
+        }
+        self.components.forget(len);
+        debug_assert!(
+            (self.tables.iter().flat_map(Table::components))
+                .all(|&id| self.components.name_of(id).is_some()),
+            "no table holds a forgotten type"
+        );
+    }
+
+    fn take_asks(&mut self) -> crate::asks::Asks {
+        self.take_asks_internal()
+    }
+
+    fn take_asked_scene(&mut self) -> Option<String> {
+        self.take_asked_scene_internal()
+    }
+
+    fn types_revision(&self) -> u64 {
+        self.components.revision()
+    }
+
+    fn take_change_tick(&self) -> u64 {
+        self.change_tick.take()
+    }
+
+    fn any_changed_since(&self, tick: u64) -> bool {
+        self.tables.iter().any(|table| table.changed_since(tick))
+    }
+
+    fn component_tables_changed<T: Component>(&self, tick: u64) -> bool {
+        let Some(id) = self.component::<T>() else {
+            return false;
+        };
+        self.tables
+            .iter()
+            .any(|table| table.has(id) && table.changed_since(tick))
+    }
+
+    fn entity_changed_since(&self, entity: Entity, tick: u64) -> bool {
+        self.location(entity).is_some_and(|at| {
+            self.tables[at.table as usize].row_changed_since(at.row as usize, tick)
+        })
+    }
+
+    fn entities_changed_since(&self, tick: u64, out: &mut Vec<Entity>) {
+        out.clear();
+        for table in &self.tables {
+            table.push_changed_since(tick, out);
+        }
+    }
+
+    fn lived_since(&self, tick: u64) -> bool {
+        self.life_tick > tick
+    }
+
+    fn any_slot_lived_since(&self, slot_mask: &[u64], tick: u64) -> bool {
+        if self.life_tick <= tick {
+            return false;
+        }
+        for (block, &mask) in slot_mask.iter().enumerate() {
+            if mask == 0 || self.life_runs.get(block).is_none_or(|&t| t <= tick) {
+                continue;
+            }
+            let base = block * RUN;
+            let mut bits = mask;
+            while bits != 0 {
+                let bit = bits.trailing_zeros() as usize;
+                if self.slot_lived.get(base + bit).is_some_and(|&t| t > tick) {
+                    return true;
+                }
+                bits &= bits - 1;
+            }
+        }
+        false
+    }
+
+    #[cfg(feature = "dev")]
+    fn prepare_saved_set(&self, owned: &[Entity], set: &mut scene::SavedSet) -> Result<()> {
+        scene::prepare_saved_set(self, owned, set)
+    }
+
+    #[cfg(feature = "dev")]
+    fn entity_matches_baseline(
+        &self,
+        set: &mut scene::SavedSet,
+        id: EntityId,
+        entity: Entity,
+        expected: &str,
+        scratch_out: &mut String,
+    ) -> bool {
+        scene::entity_matches_baseline(self, set, id, entity, expected, scratch_out)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
@@ -1420,6 +1636,7 @@ mod tests {
     use super::id::{check_ids, vacated};
     use super::ops::tests::fixture;
     use super::*;
+    use crate::WorldInternal;
     use crate::reflect::Value;
 
     #[derive(Clone, Copy, Debug, PartialEq, Component)]

@@ -570,6 +570,78 @@ pub(super) fn buffer_structs_holding_pointers(spirv: &[u8]) -> usize {
         .count()
 }
 
+/// How many stores through a buffer pointer `entry` in `spirv` makes, and how many of them sit in a
+/// block that returns rather than branching into a merge block.
+#[cfg(test)]
+pub(super) fn buffer_stores_in_return_block(spirv: &[u8], entry: &str) -> (usize, usize, usize) {
+    const OP_COPY_MEMORY: u32 = 63;
+    const OP_COPY_MEMORY_SIZED: u32 = 64;
+    const OP_LABEL: u32 = 248;
+    let words = words(spirv).expect("SPIR-V");
+    let mut target = None;
+    let mut buffer_pointers = HashSet::new();
+    let mut types = HashMap::new();
+    let mut in_entry = false;
+    let mut block_stores = 0;
+    let (mut total, mut returning, mut returns) = (0, 0, 0);
+    for instruction in instructions(&words) {
+        let (_, opcode, operands) = instruction.expect("an instruction that can be read");
+        match (opcode, operands) {
+            (OP_ENTRY_POINT, &[_, function, ref rest @ ..]) => {
+                if string(rest).is_some_and(|(name, _)| name == entry) {
+                    target = Some(function);
+                }
+            }
+            (OP_TYPE_POINTER, &[id, PHYSICAL_STORAGE_BUFFER, _]) => {
+                buffer_pointers.insert(id);
+            }
+            (OP_VARIABLE, &[ty, id, ..]) => {
+                types.insert(id, ty);
+            }
+            (OP_FUNCTION, &[_, id, ..]) => {
+                in_entry = Some(id) == target;
+                block_stores = 0;
+            }
+            (OP_FUNCTION_END, _) => {
+                in_entry = false;
+            }
+            (OP_LABEL, _) if in_entry => {
+                block_stores = 0;
+            }
+            (
+                OP_STORE | OP_ATOMIC_STORE | OP_COPY_MEMORY | OP_COPY_MEMORY_SIZED,
+                &[pointer, ..],
+            ) if in_entry => {
+                if types
+                    .get(&pointer)
+                    .is_some_and(|ty| buffer_pointers.contains(ty))
+                {
+                    total += 1;
+                    block_stores += 1;
+                }
+            }
+            (_, &[_, _, pointer, ..]) if in_entry && is_atomic(opcode) => {
+                if types
+                    .get(&pointer)
+                    .is_some_and(|ty| buffer_pointers.contains(ty))
+                {
+                    total += 1;
+                    block_stores += 1;
+                }
+            }
+            (OP_RETURN, _) if in_entry => {
+                returning += block_stores;
+                returns += 1;
+            }
+            (_, &[ty, id, ..]) if MAKES_VALUES.contains(&opcode) => {
+                types.insert(id, ty);
+            }
+            _ => {}
+        }
+    }
+    (total, returning, returns)
+}
+
 #[cfg(test)]
 mod tests {
     use std::mem::offset_of;

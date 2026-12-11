@@ -25,11 +25,7 @@ pub(crate) fn save(path: &Path, text: &str, later: u64) {
     file.set_modified(at).expect("stamped");
 }
 
-/// Looks at `cx`'s scene files at once, without waiting a [`LOOK`].
-pub(crate) fn look_now(cx: &mut Context, stack: &mut Stack) {
-    cx.scene.scenes.dev.looked = None;
-    look(cx, stack);
-}
+pub(crate) use super::look_now;
 
 /// Writes a project's manifest in `dir`.
 ///
@@ -194,15 +190,8 @@ fn a_scene_file_saved_applies_as_an_edit_of_its_own() {
     let roots = cx.load_scene_file(&path).expect("loaded");
     assert_eq!(roots.len(), 1);
     let mut stack = Stack::default();
-    let look = |cx: &mut Context, stack: &mut Stack| {
-        cx.scene.scenes.dev.looked = None;
-        look(cx, stack);
-    };
-    // A first look sees it as loaded, and says when it looked. `status` gives that time.
-    assert_eq!(cx.scene.scenes.dev.looked_at, None);
-    let before = SystemTime::now();
-    look(&mut cx, &mut stack);
-    assert!(cx.scene.scenes.dev.looked_at.is_some_and(|at| at >= before));
+    // A first look sees it as loaded, applying nothing.
+    look_now(&mut cx, &mut stack);
     assert_eq!(cx.scene.authors.logs(cx.world()).count(), 0);
     let moved = Transform {
         translation: DVec3::new(1.0, 2.0, 3.0),
@@ -211,7 +200,7 @@ fn a_scene_file_saved_applies_as_an_edit_of_its_own() {
     file.insert(a, moved).expect("alive");
     let new = file.save_scene(&[a]).expect("saved");
     save(&path, &new, 2);
-    look(&mut cx, &mut stack);
+    look_now(&mut cx, &mut stack);
     let at = |cx: &Context| *cx.world().get::<Transform>(roots[0]).expect("one");
     assert_eq!(at(&cx), moved);
     let logs: Vec<&str> = cx
@@ -221,7 +210,7 @@ fn a_scene_file_saved_applies_as_an_edit_of_its_own() {
         .map(|(author, _)| author)
         .collect();
     assert_eq!(logs, ["scenes/level.ron"]);
-    assert_eq!(cx.scene.scenes.files[0].text, new);
+    assert_eq!(&*cx.scene.scenes.files[0].text, new);
     let undo = Edit::Undo {
         author: "scenes/level.ron".to_owned(),
         force: false,
@@ -231,16 +220,16 @@ fn a_scene_file_saved_applies_as_an_edit_of_its_own() {
     // Broken, it changes nothing. Fixed, it's compared with the file as last applied, which the
     // undo didn't change. So the world stays as it is except for what the save changes.
     save(&path, "(entities: {", 4);
-    look(&mut cx, &mut stack);
+    look_now(&mut cx, &mut stack);
     assert_eq!(at(&cx), Transform::IDENTITY);
-    assert_eq!(cx.scene.scenes.files[0].text, new);
+    assert_eq!(&*cx.scene.scenes.files[0].text, new);
     let turned = Transform {
         scale: Vec3::splat(2.0),
         ..moved
     };
     file.insert(a, turned).expect("alive");
     save(&path, &file.save_scene(&[a]).expect("saved"), 6);
-    look(&mut cx, &mut stack);
+    look_now(&mut cx, &mut stack);
     assert_eq!(
         at(&cx),
         Transform {
@@ -275,7 +264,7 @@ fn a_save_changing_what_the_game_deleted_applies_nothing_and_is_logged() {
     save(&dir.0.join("scenes").join("main.ron"), &text, 2);
     look_now(&mut cx, &mut stack);
     assert!(authors(&cx).is_empty(), "nothing to apply");
-    assert_eq!(cx.scene.scenes.files[0].text, text, "applied");
+    assert_eq!(&*cx.scene.scenes.files[0].text, text, "applied");
     let codes: Vec<String> = logged.codes.try_iter().collect();
     assert!(
         codes.iter().any(|code| code == "scene.applied"),
@@ -320,11 +309,7 @@ fn a_scene_file_saved_while_a_copy_plays_applies_to_both_worlds() {
     let mut cx = Context::seeded(2).root(&dir.0);
     let roots = cx.load_scene_file(&path).expect("loaded");
     let mut stack = Stack::default();
-    let look = |cx: &mut Context, stack: &mut Stack| {
-        cx.scene.scenes.dev.looked = None;
-        look(cx, stack);
-    };
-    look(&mut cx, &mut stack);
+    look_now(&mut cx, &mut stack);
     stack.play(&mut cx, 0);
     let moved = Transform {
         translation: DVec3::new(1.0, 2.0, 3.0),
@@ -332,12 +317,12 @@ fn a_scene_file_saved_while_a_copy_plays_applies_to_both_worlds() {
     };
     file.insert(a, moved).expect("alive");
     save(&path, &file.save_scene(&[a]).expect("saved"), 2);
-    look(&mut cx, &mut stack);
+    look_now(&mut cx, &mut stack);
     let at = |cx: &Context| *cx.world().get::<Transform>(roots[0]).expect("one");
     assert_eq!(at(&cx), moved, "the copy");
     assert_eq!(stack.stop(&mut cx), Some(0));
     assert_eq!(at(&cx), moved, "the world as edited");
-    look(&mut cx, &mut stack);
+    look_now(&mut cx, &mut stack);
     assert_eq!(at(&cx), moved, "the world as edited");
     let logs = cx.scene.authors.logs(cx.world());
     let edits: Vec<(&str, usize)> = logs
@@ -878,20 +863,16 @@ fn a_file_put_back_before_its_save_applies_applies_as_put_back() {
     let net = Net::Host(crate::args::Listen::at("127.0.0.1:0"));
     let code = crate::net::TESTED;
     stack.lockstep(Lockstep::start(&net, code, "Tested", crate::net::BUILD, &[]).expect("hosting"));
-    let look = |cx: &mut Context, stack: &mut Stack| {
-        cx.scene.scenes.dev.looked = None;
-        look(cx, stack);
-    };
-    look(&mut cx, &mut stack);
+    look_now(&mut cx, &mut stack);
     let moved = Transform {
         translation: DVec3::new(1.0, 2.0, 3.0),
         ..Transform::IDENTITY
     };
     file.insert(a, moved).expect("alive");
     save(&path, &file.save_scene(&[a]).expect("saved"), 2);
-    look(&mut cx, &mut stack);
+    look_now(&mut cx, &mut stack);
     save(&path, &old, 4);
-    look(&mut cx, &mut stack);
+    look_now(&mut cx, &mut stack);
     for number in 0..=DELAY {
         assert!(stack.tick(&mut cx, Tick { number }));
     }
@@ -899,7 +880,7 @@ fn a_file_put_back_before_its_save_applies_applies_as_put_back() {
         *cx.world().get::<Transform>(roots[0]).expect("one"),
         Transform::IDENTITY
     );
-    assert_eq!(cx.scene.scenes.files[0].text, old);
+    assert_eq!(&*cx.scene.scenes.files[0].text, old);
 }
 
 /// The open scene owns its file's entities and those clients make into it.
@@ -1057,7 +1038,7 @@ fn a_save_writes_what_the_open_scene_owns_which_the_watch_applies_nothing_of() {
     let text = crate::ecs::read_scene(&path).expect("read");
     let d = cx.world().entity(made[0]).expect("alive");
     assert_eq!(text, cx.world().save_entities(&[a, d]).expect("saved"));
-    assert_eq!(cx.scene.scenes.files[0].text, text);
+    assert_eq!(&*cx.scene.scenes.files[0].text, text);
     let mut loaded = World::seeded(5);
     loaded.register::<Transform>().expect("registered");
     loaded.load_scene(&text).expect("loaded");
@@ -1182,10 +1163,13 @@ fn a_sent_save_writes_the_file_alone_for_the_watch_to_apply() {
     open_scene::save(&mut cx, None, true).expect("saved");
     let main = dir.0.join("scenes").join("main.ron");
     let text = crate::ecs::read_scene(&main).expect("read");
-    assert_ne!(text, applied);
+    assert_ne!(text.as_str(), &*applied);
     assert_eq!(cx.scene.scenes.files[0].text, applied, "kept nothing");
     look_now(&mut cx, &mut stack);
-    assert_eq!(cx.scene.scenes.files[0].text, text, "applied by the watch");
+    assert_eq!(
+        &*cx.scene.scenes.files[0].text, text,
+        "applied by the watch"
+    );
     assert_eq!(x(cx.world(), ids[0]), 9.0);
     let to = open_scene::resolve(&cx, Path::new("scenes/copy.ron"), false).expect("a path");
     let refused = open_scene::save(&mut cx, Some(to), true).expect_err("not watched");
@@ -1219,7 +1203,7 @@ fn a_save_while_a_copy_plays_writes_the_world_as_edited() {
     loaded.load_scene(&text).expect("loaded");
     assert_eq!(x(&loaded, ids[0]), 7.0, "the world as edited's");
     assert_eq!(
-        cx.scene.scenes.files[0].text, text,
+        &*cx.scene.scenes.files[0].text, text,
         "the copy's file follows"
     );
     look_now(&mut cx, &mut stack);
@@ -1807,7 +1791,7 @@ fn unsaved_compares_canonically_and_is_kept_until_the_world_as_edited_changes() 
         !open_scene::unsaved(&mut cx, 1),
         "found again at another tick"
     );
-    cx.scene.scenes.files[0].text = format!("(entities: {{\"{id}\": (Gone: ())}})\n");
+    cx.scene.scenes.files[0].text = format!("(entities: {{\"{id}\": (Gone: ())}})\n").into();
     cx.scene.scenes.changed();
     assert!(
         open_scene::unsaved(&mut cx, 1),
@@ -1885,7 +1869,7 @@ fn edited_is_set_by_authors_edits_alone_and_cleared_by_saves() {
     open_scene::save(&mut cx, None, false).expect("saved");
     apply(&mut cx, &mut stack, "agent", vec![set_x(ids[0], 6.0)]);
     assert!(cx.scene.scenes.open.edited);
-    let text = cx.scene.scenes.files[0].text.clone();
+    let text = cx.scene.scenes.files[0].text.to_string();
     let applied = super::apply_save(
         &mut cx,
         &mut |cx, edit| cx.apply_edit(edit),
@@ -2273,4 +2257,291 @@ fn a_cell_s_file_saved_applies_to_its_cell_in() {
     assert_eq!(x(cx.world(), id_of(1)), 18.0, "the world as edited");
     look_now(&mut cx, &mut stack);
     assert_eq!(x(cx.world(), id_of(1)), 18.0, "the world as edited");
+}
+
+/// Multi-author edits, creates, deletes and no-ops undone back to the saved state report
+/// `unsaved == false` both stopped and while a copy plays.
+#[test]
+fn multi_author_edits_and_undos_return_unsaved_to_false() {
+    let dir = Scratch::new("open-scene-multi-author-undo");
+    let (_, ids) = project(&dir.0, 4);
+    let mut cx = started(&dir.0);
+    let mut stack = Stack::default();
+    assert!(!open_scene::unsaved(&mut cx, 0));
+
+    let undo = |cx: &mut Context, stack: &mut Stack, author: &str| {
+        client(
+            cx,
+            stack,
+            Edit::Undo {
+                author: author.to_owned(),
+                force: false,
+            },
+        );
+    };
+
+    // Stopped: interleaved edits by four authors.
+    apply(&mut cx, &mut stack, "alice", vec![set_x(ids[0], 3.0)]);
+    assert!(open_scene::unsaved(&mut cx, 0), "alice's edit");
+    apply(&mut cx, &mut stack, "bob", vec![set_x(ids[1], 7.0)]);
+    assert!(open_scene::unsaved(&mut cx, 0), "bob's edit behind alice's");
+    // No-op edit on ids[2] (already 0.0).
+    apply(&mut cx, &mut stack, "carol", vec![set_x(ids[2], 0.0)]);
+    assert!(open_scene::unsaved(&mut cx, 0));
+    // Undoing alice's witness must still see bob's dirty entity!
+    undo(&mut cx, &mut stack, "alice");
+    assert!(
+        open_scene::unsaved(&mut cx, 0),
+        "bob's edit still makes the scene unsaved"
+    );
+    // Create + undo, delete + undo while bob's edit is active.
+    apply(&mut cx, &mut stack, "dave", vec![create()]);
+    assert!(open_scene::unsaved(&mut cx, 0));
+    undo(&mut cx, &mut stack, "dave");
+    assert!(open_scene::unsaved(&mut cx, 0));
+    apply(
+        &mut cx,
+        &mut stack,
+        "dave",
+        vec![Operation::Delete { entity: ids[3] }],
+    );
+    assert!(open_scene::unsaved(&mut cx, 0));
+    undo(&mut cx, &mut stack, "dave");
+    assert!(open_scene::unsaved(&mut cx, 0));
+
+    // Once bob undoes, every entity matches baseline again.
+    undo(&mut cx, &mut stack, "bob");
+    assert!(
+        !open_scene::unsaved(&mut cx, 0),
+        "undone back to saved state"
+    );
+    assert!(cx.scene.scenes.open.edited, "edited flag stays true");
+
+    // Playing copy: pass-through edits + copy-only tick mutations.
+    stack.play(&mut cx, 10);
+    assert!(!open_scene::unsaved(&mut cx, 10));
+    let copy_entity = cx.world().entity(ids[0]).expect("alive");
+    cx.world_mut()
+        .insert(
+            copy_entity,
+            Transform {
+                translation: DVec3::splat(99.0),
+                ..Transform::IDENTITY
+            },
+        )
+        .expect("alive");
+    assert!(
+        !open_scene::unsaved(&mut cx, 11),
+        "copy's tick mutations don't dirty the world as edited"
+    );
+    apply(&mut cx, &mut stack, "alice", vec![set_x(ids[1], 11.0)]);
+    assert!(open_scene::unsaved(&mut cx, 12));
+    apply(&mut cx, &mut stack, "bob", vec![set_x(ids[2], 22.0)]);
+    assert!(open_scene::unsaved(&mut cx, 13));
+    undo(&mut cx, &mut stack, "alice");
+    assert!(open_scene::unsaved(&mut cx, 14), "bob's pass-through stays");
+    undo(&mut cx, &mut stack, "bob");
+    assert!(
+        !open_scene::unsaved(&mut cx, 15),
+        "all pass-through edits undone"
+    );
+}
+
+/// While playing from start (`edited == None`) on a 50,000-entity scene, steady-state `unsaved`
+/// checks run in O(1) (`< 50 µs` in release, `< 500 µs` in unoptimized debug) both when dynamic
+/// game entities spawn/move/despawn and when all 50,000 owned entities mutate each tick.
+#[test]
+fn playing_from_start_checks_50000_entities_in_microseconds() {
+    use gg_world::WorldInternal;
+    use std::time::Instant;
+
+    let dir = Scratch::new("open-scene-50k-bench");
+    let (_, ids) = project(&dir.0, 50_000);
+    let mut cx = started(&dir.0);
+    assert!(cx.dev.edited.is_none());
+    // Initial baseline build.
+    assert!(!open_scene::unsaved(&mut cx, 0));
+
+    let budget = if cfg!(debug_assertions) {
+        Duration::from_micros(500)
+    } else {
+        Duration::from_micros(50)
+    };
+
+    // Case 1: 50,000 static owned entities + dynamic bullets spawning, moving and despawning.
+    let mut bullets = Vec::new();
+    let mut samples_clean = Vec::new();
+    for tick in 1..=17 {
+        cx.world_mut().advance();
+        for gone in bullets.drain(..) {
+            cx.world_mut().despawn(gone).expect("alive");
+        }
+        for i in 0..32 {
+            let b = cx.world_mut().spawn(Transform {
+                translation: DVec3::new(f64::from(i), f64::from(tick as u32), 0.0),
+                ..Transform::IDENTITY
+            });
+            bullets.push(b);
+        }
+        let t0 = Instant::now();
+        let dirty = open_scene::unsaved(&mut cx, tick);
+        samples_clean.push(t0.elapsed());
+        assert!(!dirty, "dynamic game spawns aren't owned");
+    }
+    samples_clean.sort_unstable();
+    let median_clean = samples_clean[samples_clean.len() / 2];
+    assert!(
+        median_clean < budget,
+        "50k clean playing check took {median_clean:?} (budget {budget:?})"
+    );
+
+    // Case 2: all 50,000 owned entities mutating every tick; dirty witness short-circuits in O(1).
+    let mut samples_dirty = Vec::new();
+    for tick in 18..=34 {
+        cx.world_mut().advance();
+        let offset = tick as f64;
+        cx.world_mut()
+            .query_mut::<&mut Transform>()
+            .for_each(|t| t.translation.x = offset);
+        let t0 = Instant::now();
+        let dirty = open_scene::unsaved(&mut cx, tick);
+        samples_dirty.push(t0.elapsed());
+        assert!(dirty);
+    }
+    samples_dirty.sort_unstable();
+    let median_dirty = samples_dirty[samples_dirty.len() / 2];
+    assert!(
+        median_dirty < budget,
+        "50k dirty playing check took {median_dirty:?} (budget {budget:?})"
+    );
+    let _ = ids;
+}
+
+/// Editing individual cells in a many-cell world marks only the touched cells unsaved and clears
+/// them as each author undoes.
+#[test]
+fn editing_individual_cells_among_many_tracks_and_undoes_only_touched_cells() {
+    use crate::cells::Cell;
+    use gg_core::math::IVec3;
+
+    let dir = Scratch::new("open-scene-many-cells");
+    world_project(&dir.0);
+    let mut cx = started(&dir.0);
+    let [from, to] = [3, 60].map(|x| Cell(IVec3::new(x, 0, 0)));
+    cx.make_cells("scenes/cells", from, to, |cell| {
+        let x = cell.0.x;
+        cells_scene(&[(0x200 + x as u64, x as f32 * 10.0 + 5.0)])
+    });
+    let mut stack = Stack::default();
+    stack.attach(&mut cx).expect("loaded");
+    look_at(&mut cx, 250.0);
+    cx.stream_stopped();
+    cx.stream_stopped();
+    assert!(xs(cx.world()).len() >= 50);
+    assert!(!open_scene::unsaved(&mut cx, 0));
+    assert!(open_scene::unsaved_cells(&mut cx, 0).is_empty());
+
+    let c12 = EntityId::new(0x200 + 12).expect("an ID");
+    let c37 = EntityId::new(0x200 + 37).expect("an ID");
+    apply(&mut cx, &mut stack, "alice", vec![set_x(c37, 376.0)]);
+    assert_eq!(
+        open_scene::unsaved_cells(&mut cx, 0),
+        [Cell(IVec3::new(37, 0, 0))]
+    );
+    apply(&mut cx, &mut stack, "bob", vec![set_x(c12, 126.0)]);
+    assert_eq!(
+        open_scene::unsaved_cells(&mut cx, 0),
+        [Cell(IVec3::new(12, 0, 0)), Cell(IVec3::new(37, 0, 0))]
+    );
+    client(
+        &mut cx,
+        &mut stack,
+        Edit::Undo {
+            author: "alice".to_owned(),
+            force: false,
+        },
+    );
+    assert_eq!(
+        open_scene::unsaved_cells(&mut cx, 0),
+        [Cell(IVec3::new(12, 0, 0))]
+    );
+    client(
+        &mut cx,
+        &mut stack,
+        Edit::Undo {
+            author: "bob".to_owned(),
+            force: false,
+        },
+    );
+    assert!(!open_scene::unsaved(&mut cx, 0));
+    assert!(open_scene::unsaved_cells(&mut cx, 0).is_empty());
+}
+
+/// `gg-watch` (`HotReload`) watches `.ron` scene files and cells folders off the main thread while
+/// `SceneFile` shares a single `Arc<str>` allocation across `files`, `cached` and `Edited`.
+#[test]
+fn hot_reload_watches_ron_scenes_and_cells_with_single_shared_text() {
+    use std::sync::Arc;
+    use std::thread;
+    use std::time::Instant;
+
+    let dir = Scratch::new("open-scene-hot-reload-ron");
+    let scenes = world_project(&dir.0);
+    let mut cx = started(&dir.0);
+    let mut stack = Stack::default();
+    bring_cells_in(&mut cx);
+
+    // Single-copy text across `files`, `cached` and `Edited`.
+    let main_file = &cx.scene.scenes.files[0];
+    let main_cached = cx
+        .scene
+        .scenes
+        .cached
+        .iter()
+        .find(|file| file.author == main_file.author)
+        .expect("cached");
+    assert!(Arc::ptr_eq(&main_file.text, &main_cached.text));
+    stack.play(&mut cx, 0);
+    let edited = cx.dev.edited.as_ref().expect("playing copy");
+    assert!(Arc::ptr_eq(
+        &cx.scene.scenes.files[0].text,
+        &edited.scenes[0].text
+    ));
+    stack.stop(&mut cx);
+
+    cx.start_assets(true, false);
+    sync_watch(&mut cx, &mut stack);
+
+    // Edit `scenes/cells/1_0_0.ron` and add `scenes/cells/3_0_0.ron` on disk; let `gg-watch`
+    // pick up both without calling `look_now`.
+    let one = scenes.join("cells/1_0_0.ron");
+    let three = scenes.join("cells/3_0_0.ron");
+    save(&one, &cells_scene(&[(id_of(1).get(), 19.0)]), 2);
+    save(&three, &cells_scene(&[(id_of(3).get(), 35.0)]), 2);
+    let written_at = SystemTime::now();
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        cx.take_reloaded(false);
+        sync_watch(&mut cx, &mut stack);
+        let applied_cell = (x(cx.world(), id_of(1)) - 19.0).abs() < f64::EPSILON;
+        let listed_three = cx
+            .scene
+            .cells
+            .listed
+            .iter()
+            .find(|(folder, _)| folder == "scenes/cells")
+            .is_some_and(|(_, cells)| cells.iter().any(|cell| cell.0.x == 3));
+        if applied_cell && listed_three && cx.assets_looked().is_some_and(|at| at >= written_at) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "gg-watch didn't reload .ron scene and cells folder in time"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    cx.stream_stopped();
+    cx.stream_stopped();
+    assert_eq!(xs(cx.world()), [0, 1, 2, 3]);
 }

@@ -1,11 +1,9 @@
-//! Runs Dioxus's `dx` for `gg run`'s patches.
+//! Builds `gg run`'s patchable executables and patches.
 //!
-//! - Checks dx's release.
-//! - Builds the game to take patches, printing progress.
-//! - Builds patches.
-//! - Mends the patches' thunks on Windows on x86-64.
-//!
-//! On macOS, gg builds patches itself ([`hotpatch`]).
+//! - On macOS, gg builds both the patchable executable and its patches itself ([`hotpatch`]),
+//!   unless `GG_DX_PATCHES=1`.
+//! - Elsewhere, or with `GG_DX_PATCHES=1`, runs Dioxus's `dx`: checks dx's release, builds the
+//!   game with `dx build --fat-binary`, builds patches, and mends their thunks on Windows x86-64.
 
 use std::collections::HashSet;
 use std::env;
@@ -38,6 +36,7 @@ pub(crate) struct Dx {
     package: String,
     bin: String,
     root: PathBuf,
+    target: PathBuf,
     cache: PathBuf,
     /// The lock every package's build in the target directory holds across the build
     /// ([`Dx::hold`]).
@@ -100,6 +99,7 @@ impl Dx {
             package: name.to_owned(),
             bin: package.bin.clone(),
             root: package.root.clone(),
+            target: package.target.clone(),
             cache: package.target.join("gg").join("dx").join(name),
             lock: package.target.join("gg").join("dx.lock"),
             gcc_ld: Arc::default(),
@@ -118,6 +118,9 @@ impl Dx {
     ///
     /// [`hold`]: Self::hold
     pub(crate) fn build(&self) -> Result<Fat, Failure> {
+        if own_patches() {
+            return self.own_build();
+        }
         let (_held, queued) = self.hold()?;
         let started = SystemTime::now();
         // dx makes the cache too, but says less if it can't.
@@ -176,6 +179,54 @@ impl Dx {
             format!("{what}:\n\n{}", build::listed_errors(&said.errors))
         };
         Err(Failure::new(codes::GG_BUILD, message))
+    }
+
+    /// Builds a patchable executable in gg ([`hotpatch::base_build`]), without running `dx`.
+    fn own_build(&self) -> Result<Fat, Failure> {
+        let (_held, queued) = self.hold()?;
+        let started = SystemTime::now();
+        let mut progress = Progress::new(Instant::now());
+        let base = hotpatch::Base {
+            package: &self.package,
+            bin: &self.bin,
+            root: &self.root,
+            target: &self.target,
+            cache: &self.cache,
+        };
+        let built = hotpatch::base_build(&base, |stage| {
+            if let Some(building) = progress.take(stage, Instant::now()) {
+                event(&building);
+            }
+        });
+        self.forget();
+        let (exe, client) = built.map_err(|failed| {
+            let (package, bin) = (&self.package, &self.bin);
+            let what = format!("cargo's patchable build of -p {package} --bin {bin}");
+            let message = match failed {
+                Failed::Rustc(status, errors) if errors.is_empty() => {
+                    format!("{what} failed ({status}), saying no more")
+                }
+                Failed::Rustc(_, errors) => {
+                    format!("{what} failed:\n\n{}", build::listed_errors(&errors))
+                }
+                Failed::Other(why) => format!("{what}: {why}"),
+            };
+            Failure::new(codes::GG_BUILD, message)
+        })?;
+        let pruned = exe.parent().and_then(|dir| self.prune(dir, started));
+        if let Some((archives, bytes)) = pruned.filter(|&(archives, _)| archives > 0) {
+            let why = "no package's last build in this target directory links against them";
+            event(&json!({"event": "pruned", "archives": archives, "bytes": bytes, "why": why}));
+        }
+        let fat = Fat {
+            exe,
+            client,
+            queued,
+            symbols: Arc::default(),
+        };
+        let warming = fat.clone();
+        thread::spawn(move || warming.symbols().is_ok());
+        Ok(fat)
     }
 
     /// Removes the session cache's rustc wrapper files.
@@ -1022,6 +1073,7 @@ mod tests {
             package,
             bin,
             root,
+            target: cache.clone(),
             cache: cache.clone(),
             lock: cache.join("dx.lock"),
             gcc_ld: Arc::default(),
@@ -1044,6 +1096,7 @@ mod tests {
             package: name.to_owned(),
             bin: name.to_owned(),
             root: target.clone(),
+            target: target.clone(),
             cache: target.join("gg").join("dx").join(name),
             lock: target.join("gg").join("dx.lock"),
             gcc_ld: Arc::default(),
@@ -1096,6 +1149,7 @@ mod tests {
             package: "rts".to_owned(),
             bin: "rts".to_owned(),
             root: target.clone(),
+            target: target.clone(),
             cache: target.join("gg").join("dx").join("rts"),
             lock: target.join("gg").join("dx.lock"),
             gcc_ld: Arc::default(),

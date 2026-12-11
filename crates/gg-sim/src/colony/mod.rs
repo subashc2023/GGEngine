@@ -27,6 +27,7 @@
 
 pub(crate) mod grid;
 mod haul;
+use gg_world::WorldInternal;
 mod needs;
 #[cfg(test)]
 mod probe;
@@ -1206,12 +1207,14 @@ pub(crate) fn outdoors(world: &mut World, grid: Entity, chunks: &mut [(ChunkKey,
 /// the rooms walls and doors enclose, furniture and all, where
 /// [`World::room_at`](WorldColony::room_at)'s flood round solid footprints. Only a tile world's: a
 /// tile map's changes are found by change ticks, which drawing doesn't move on.
-pub(crate) struct GridRooms {
+#[doc(hidden)]
+pub struct GridRooms {
     state: GridState,
 }
 
 /// A grid's rooms as [`GridRooms::asking`] lends them: what's kept, and the tiles they're made from.
-pub(crate) struct RoomsAsked<'a, 'w> {
+#[doc(hidden)]
+pub struct RoomsAsked<'a, 'w> {
     rooms: &'a mut Rooms,
     regions: &'a mut Regions,
     source: Source<'w>,
@@ -1222,13 +1225,15 @@ pub(crate) struct RoomsAsked<'a, 'w> {
 
 impl RoomsAsked<'_, '_> {
     /// What `tile` is in, as [`World::room_at`](WorldColony::room_at) says.
-    pub(crate) fn room_at(&mut self, tile: [i64; 2]) -> RoomAt {
+    #[doc(hidden)]
+    pub fn room_at(&mut self, tile: [i64; 2]) -> RoomAt {
         (self.rooms).room_at(self.regions, &self.source, tile, self.most)
     }
 
     /// The tiles of the room `tile` is in, as [`World::room_tiles`](WorldColony::room_tiles)
     /// gives them, and what `tile` is in.
-    pub(crate) fn room_tiles(&mut self, tile: [i64; 2]) -> (RoomAt, &[[i64; 2]]) {
+    #[doc(hidden)]
+    pub fn room_tiles(&mut self, tile: [i64; 2]) -> (RoomAt, &[[i64; 2]]) {
         let at = self.rooms.tiles(
             self.regions,
             &self.source,
@@ -1241,7 +1246,8 @@ impl RoomsAsked<'_, '_> {
 
 impl GridRooms {
     /// The rooms of `grid`'s tile world, none made yet.
-    pub(crate) fn new(grid: Entity) -> Self {
+    #[doc(hidden)]
+    pub fn new(grid: Entity) -> Self {
         Self {
             state: GridState {
                 reads_footprints: false,
@@ -1253,7 +1259,8 @@ impl GridRooms {
     /// Brings its regions up to date with `world`'s tiles, forgetting the rooms a change reaches.
     /// Returns whether any room may have changed since it last did: tiles changed, or they're read
     /// another way, as by another world or legend.
-    pub(crate) fn sync(&mut self, world: &World) -> bool {
+    #[doc(hidden)]
+    pub fn sync(&mut self, world: &World) -> bool {
         self.state.regions.next_pass();
         // A tile world's sync never looks at a tile map, so the change tick needn't move on.
         let _ = self.state.sync(world);
@@ -1265,7 +1272,8 @@ impl GridRooms {
 
     /// Lends its rooms, made from `world`'s tiles, with `tiles` as scratch for a room's: `None`
     /// unless its grid is a path grid on a tile world.
-    pub(crate) fn asking<'a, 'w>(
+    #[doc(hidden)]
+    pub fn asking<'a, 'w>(
         &'a mut self,
         world: &'w World,
         tiles: &'a mut Vec<[i64; 2]>,
@@ -1285,7 +1293,8 @@ impl GridRooms {
     }
 
     /// Drops the chunks of regions least lately used past `most`, but those this pass used.
-    pub(crate) fn trim(&mut self, most: usize) {
+    #[doc(hidden)]
+    pub fn trim(&mut self, most: usize) {
         self.state.regions.trim(most);
     }
 }

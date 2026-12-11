@@ -6,10 +6,10 @@
 //! each allocation that grows with what it reads, and fails past it (`snapshot.too_large`),
 //! changing nothing. The run's own files and tests load unbounded.
 //!
-//! What a row builds on the way to its values, such as its text's trees, is given back once the
-//! row is built. The budget bounds those bytes too, all rows' together: its bound plus [`WORK`]
-//! bytes for each byte read. So bytes that make each row rebuild large trees, row after row, can't
-//! hold the run for hours: a load's time grows with what it reads.
+//! What a row builds on the way to its values, such as skipped subtrees or opaque loads, is given
+//! back once the row is built. The budget bounds those bytes too, all rows' together: its bound
+//! plus [`WORK`] bytes for each byte read. So bytes that make each row discard large subtrees, row
+//! after row, can't hold the run for hours: a load's time grows with what it reads.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -17,16 +17,14 @@ use std::sync::{Arc, OnceLock};
 use gg_core::{Error, Result};
 
 use crate::codes;
-use crate::reflect::{Field, Shape, Type, TypeIndex, Types};
 
 /// The bytes a load may build and drop on the way to its values for each byte it reads, beside its
 /// budget's bound.
 ///
-/// A row of text as a run writes it is charged about 40 a byte at most: 32 for its trees and 8 for
-/// its values. An opaque state's load is charged this for what it drops ([`OPAQUE_LOAD`]). A
-/// resource's charge stays with the resource ([`Saved::GROWTH`](super::Saved::GROWTH)), so it
-/// drops nothing. Bytes take 48 a value, so values of a byte or less draw on the budget's own
-/// bound. Only bytes made to build far more than themselves pass it.
+/// Matched values stream directly into their columns without intermediate trees. An opaque state's
+/// load is charged this for what it drops ([`OPAQUE_LOAD`]), and a resource releases its transient
+/// parse slack after loading ([`Saved::GROWTH`](super::Saved::GROWTH)). Skipped mismatched values
+/// take 48 bytes each, so only inputs made to build far more than themselves pass it.
 const WORK: u64 = 64;
 
 /// The bytes an opaque component's load may build on the way for each byte of its state's text
@@ -284,6 +282,16 @@ impl<'b> Tally<'b> {
         self.kept = 0;
     }
 
+    /// Moves up to `bytes` from what the world keeps to what the current item built and dropped.
+    ///
+    /// Call [`built`](Self::built) after to count them against what the load may drop and give
+    /// back excess room to the budget.
+    pub(crate) fn release_kept(&mut self, bytes: usize) {
+        let released = (bytes as u64).min(self.kept);
+        self.kept -= released;
+        self.row = self.row.saturating_add(released);
+    }
+
     /// Gives back what the row's trees took, once they're dropped, and counts them against what
     /// the load may drop.
     ///
@@ -291,6 +299,11 @@ impl<'b> Tally<'b> {
     pub(crate) fn built(&mut self) -> Result<()> {
         self.dropped = self.dropped.saturating_add(self.row);
         self.row = 0;
+        if self.charged > self.kept.saturating_add(BULK) {
+            let excess = self.charged - self.kept;
+            self.charged = self.kept;
+            self.budget.give_back(excess);
+        }
         if self.dropped < BULK {
             return self.check();
         }
@@ -356,62 +369,6 @@ impl Drop for Tally<'_> {
                 reason = "the failure is kept in the budget and reported at its next check"
             )]
             let _ = self.budget.drop_built(dropped, || format!("{unit} {at}"));
-        }
-    }
-}
-
-/// What alignment pads a field or an option's tag by, at most: the alignment of glam's `Vec4` and
-/// `Quat`, the largest a reflected type has.
-const PAD: usize = 16;
-
-/// The bytes taken as the room of a value whose type is opaque, which reflection doesn't size.
-///
-/// Values with opaque parts are never made from what a load reads, only kept from the layers'.
-const OPAQUE: usize = 64;
-
-/// The most bytes a value of `ty` takes in place, beside what it holds on the heap.
-///
-/// It bounds the size of any Rust type `ty` describes, at any layout. A list's or string's is its
-/// `Vec`'s, and an opaque type's is taken as [`OPAQUE`].
-pub(crate) fn most_inline(ty: &Type, types: &Types) -> usize {
-    inline(ty, types, &mut Vec::new())
-}
-
-/// [`most_inline`], within the named types `within`, which a type holding itself in place stops
-/// at.
-fn inline(ty: &Type, types: &Types, within: &mut Vec<TypeIndex>) -> usize {
-    let fields = |fields: &[Field], within: &mut Vec<TypeIndex>| -> usize {
-        let room = fields.iter().map(|field| inline(&field.ty, types, within));
-        room.map(|room| room.saturating_add(PAD)).sum()
-    };
-    match ty {
-        Type::Bool => 1,
-        &Type::Int { bits, .. } => usize::from(bits.div_ceil(8)).next_power_of_two(),
-        Type::F32 => 4,
-        Type::F64 | Type::Vec2 | Type::Entity => 8,
-        Type::Texture | Type::Model | Type::Font | Type::Prefab => 8,
-        Type::Vec3 => 12,
-        Type::Vec4 | Type::Quat => 16,
-        Type::DVec3 | Type::String | Type::List(_) => 24,
-        Type::Option(inner) => inline(inner, types, within).saturating_add(PAD),
-        Type::Array(inner, len) => inline(inner, types, within).saturating_mul(*len as usize),
-        Type::Opaque => OPAQUE,
-        &Type::Named(index) => {
-            if within.contains(&index) {
-                return OPAQUE;
-            }
-            within.push(index);
-            let room = match &types.info(index).shape {
-                Shape::Struct { fields: of, .. } => fields(of, within).saturating_add(PAD),
-                Shape::Enum(variants) => (variants.iter())
-                    .map(|variant| fields(&variant.fields, within))
-                    .max()
-                    .unwrap_or(0)
-                    .saturating_add(2 * PAD),
-                Shape::Opaque => OPAQUE,
-            };
-            within.pop();
-            room
         }
     }
 }

@@ -34,11 +34,11 @@
 //! - A struct is its fields in order; an enum, its variant's index and fields. Opaque fields and
 //!   types write nothing: their state, if they keep one, is the table's opaque state.
 //!
-//! A load reads a column whose type is as saved straight into its rows, chunks on the job
-//! system's threads. Each row starts as a copy of the first, so a type holding lists or strings
-//! reads each row's value whole instead. A column whose type changed goes through text's matching
-//! by name ([`migrate`]). If any of a table's rows would lose a component, the table loads a row at
-//! a time like text, so a load from bytes makes the world a load from text makes.
+//! A load reads a column whose type is as saved straight into pre-reserved chunk columns on the
+//! job system's threads, and migrates a column whose type changed directly from its schema's bytes
+//! in place. Opaque columns load after reflected columns succeed. If any of a table's rows would
+//! lose a component, the table loads a row at a time into its columns, so a load from bytes makes
+//! the world a load from text makes.
 
 use std::collections::HashMap;
 use std::num::NonZeroU32;
@@ -46,16 +46,20 @@ use std::num::NonZeroU32;
 use gg_core::math::{DVec3, Quat, Vec2, Vec3, Vec4};
 use gg_core::{Error, Result};
 
-use super::budget::{Budget, Tally, most_inline};
-use super::file::{Built, Changes, Read, ReadRow, ReadTable, charge_opaque, migrate};
+use super::budget::{Budget, Tally};
+use super::file::{
+    Built, Changes, MigrateError, Note, Read, ReadTable, RowTarget, SKIP_WORK, Then, Why,
+    charge_opaque, set_default_at, set_field_default_at, set_migrated_f32_f64,
+    set_migrated_f32_int, set_migrated_f32_uint, set_migrated_f64_int, set_migrated_f64_uint,
+    set_migrated_int, set_migrated_quat, set_migrated_str, set_migrated_value, whole,
+};
 use super::scene::NO_HINTS;
 use super::table::{AnyColumn, ComponentId};
 use super::{Entity, EntityId, Location, MAX_DEPTH, World};
 use crate::cell_state::Seen;
 use crate::codes;
 use crate::jobs;
-use crate::reflect::text::{Id, Text};
-use crate::reflect::{Field, Reflect, Shape, Type, TypeIndex, Types, Value};
+use crate::reflect::{Field, Meta as Hints, Reflect, Shape, Type, TypeIndex, Types, Value};
 
 /// The packed world's version: its first byte. A change to the layout bumps it.
 const VERSION: u8 = 1;
@@ -252,10 +256,10 @@ impl World {
     }
 
     /// Places the rows `packed` holds of `table`, whose component types are `ids`, like
-    /// [`build_row`](Self::build_row) places a row of text.
+    /// [`build_text_table`](Self::build_text_table) places rows of text.
     ///
-    /// Columns load on the job system's threads, straight into their rows where their types are as
-    /// saved. If a row would lose a component, every row loads like text instead, a row at a time.
+    /// Columns load on the job system's threads, straight into their rows. If a row would lose a
+    /// component, every row loads one at a time instead.
     ///
     /// Fails with `snapshot.syntax` for bytes that aren't values of their types, and with
     /// `snapshot.too_large` past `built`'s budget.
@@ -263,6 +267,7 @@ impl World {
         &mut self,
         table: &ReadTable<'t>,
         ids: &[Option<ComponentId>],
+        full_into: u32,
         packed: &Columns<'t>,
         schema: &Schema,
         built: &mut Built<'_, 't>,
@@ -281,39 +286,23 @@ impl World {
                         Mode::LeftOut
                     };
                 }
-                if !same(&column.ty, schema, &ty, types, &mut Vec::new()) {
-                    Mode::Migrate
-                } else if holds_opaque(&ty, types, &mut Vec::new())
-                    || !fixed(&ty, types, &mut Vec::new())
-                {
-                    Mode::Values
+                if same(&column.ty, schema, &ty, types, &mut Vec::new()) {
+                    Mode::Same
                 } else {
-                    Mode::Fast
+                    Mode::Migrate
                 }
             })
             .collect();
         let decoded = self.decode(table, ids, packed, schema, &modes, built.budget)?;
         let Some((columns, changes)) = decoded else {
-            let mut tally = Tally::new(built.budget, "byte");
-            let mut rows = packed.rows();
-            for _ in 0..packed.slots.len() {
-                let (row, values) = rows.next(table, schema, &mut tally)?;
-                tally.at(row.line);
-                built.changes.at(row.line);
-                self.build_row(table, ids, &row, &values, built, &mut tally)?;
-                drop(values);
-                tally.built()?;
-            }
-            return rows.done();
+            return self.build_packed_rows(table, ids, full_into, packed, schema, built);
         };
         built.changes.merge(changes);
         built.changes.at(table.line);
-        let entities: Vec<Entity> = (packed.slots.iter())
-            .map(|&index| Entity {
-                index,
-                generation: self.meta[index as usize].generation,
-            })
-            .collect();
+        let entity_at = |meta: &[super::Meta], index: u32| Entity {
+            index,
+            generation: meta[index as usize].generation,
+        };
         // Like text, a column left out is noted by what each row keeps: its state goes in
         // `unnamed`, and the rows that keep nothing are noted. The opaque state is in row and
         // column order, so one pass finds each row's, and a row's state given twice counts once.
@@ -324,11 +313,13 @@ impl World {
             if let (Mode::LeftOut, Some(id)) = (modes[at], ids[at])
                 && last != Some((row, at))
             {
-                built.unnamed.push((entities[row], id, table.types[at]));
+                let entity = entity_at(&self.meta, packed.slots[row]);
+                built.unnamed.push((entity, id, table.types[at]));
                 keeping[at] += 1;
             }
             last = Some((row, at));
         }
+        let total = packed.slots.len();
         let mut signature = Vec::new();
         for (at, ((&name, id), mode)) in table.types.iter().zip(ids).zip(&modes).enumerate() {
             match (mode, id) {
@@ -337,7 +328,7 @@ impl World {
                 (Mode::LeftOut, _) => {
                     let note =
                         format!("`{name}`: it's opaque, and keeps nothing, so it's left out");
-                    let rows = entities.len() as u64 - keeping[at];
+                    let rows = total as u64 - keeping[at];
                     built.changes.note_times(note, rows);
                 }
                 (_, &Some(id)) => signature.push(id),
@@ -353,32 +344,254 @@ impl World {
                 continue;
             };
             let position = rows.position(id).expect("its table holds its type");
-            for mut chunk in chunks {
-                rows.append(position, &mut *chunk);
+            let mut iter = chunks.into_iter();
+            if rows.column_raw_mut(position).is_empty() {
+                if let Some(mut first_chunk) = iter.next() {
+                    let rest = total.saturating_sub(first_chunk.len());
+                    if rest > 0 {
+                        first_chunk.reserve_exact(rest);
+                    }
+                    for mut chunk in iter {
+                        first_chunk.append(&mut *chunk);
+                    }
+                    rows.replace_column(position, &mut first_chunk);
+                }
+            } else {
+                rows.column_raw_mut(position).reserve_exact(total);
+                for mut chunk in iter {
+                    rows.append(position, &mut *chunk);
+                }
             }
         }
+        rows.reserve_meta_exact(total);
         let first = rows.entities().len();
-        for (row, &entity) in entities.iter().enumerate() {
+        for (row, &slot) in packed.slots.iter().enumerate() {
+            let entity = Entity {
+                index: slot,
+                generation: self.meta[slot as usize].generation,
+            };
             rows.push_entity(entity, tick);
             let at = Location {
                 table: into,
                 row: (first + row) as u32,
             };
-            self.meta[entity.index as usize].location = Some(at);
+            self.meta[slot as usize].location = Some(at);
         }
-        self.lives += entities.len() as u64;
+        self.lives += total as u64;
         self.version += 1;
         Ok(())
+    }
+
+    /// Streams `packed` row by row into `full_into` when a column lost or changed a row's value,
+    /// without building intermediate [`Text`](crate::reflect::text::Text) or [`Value`] trees.
+    fn build_packed_rows<'t>(
+        &mut self,
+        table: &ReadTable<'t>,
+        ids: &[Option<ComponentId>],
+        full_into: u32,
+        packed: &Columns<'t>,
+        schema: &Schema,
+        built: &mut Built<'_, 't>,
+    ) -> Result<()> {
+        let total = packed.slots.len();
+        self.tables[full_into as usize].reserve_exact(total);
+        let registered = self.tables[full_into as usize].components().len();
+        let types = self.components.types();
+        let plans: Vec<Option<(ComponentId, usize, Type, bool)>> = ids
+            .iter()
+            .map(|id| {
+                let id = (*id)?;
+                let pos = self.tables[full_into as usize]
+                    .position(id)
+                    .expect("its table holds its type");
+                let ty = self.components.ty(id);
+                let is_opaque = ty.is_opaque(types);
+                Some((id, pos, ty, is_opaque))
+            })
+            .collect();
+        let mut scratch_cols: Vec<Option<Box<dyn AnyColumn>>> = plans
+            .iter()
+            .map(|plan| {
+                plan.as_ref()
+                    .map(|&(id, ..)| self.components.new_column(id))
+            })
+            .collect();
+        let mut readers: Vec<(usize, Reader<'t>)> = packed
+            .columns
+            .iter()
+            .map(|column| {
+                let (base, bytes) = column.chunks.first().copied().unwrap_or((0, &[]));
+                (0, Reader::new(bytes, base))
+            })
+            .collect();
+        let mut opaque_cursor = 0usize;
+        let mut row_opaque: Vec<(usize, &'t str)> = Vec::new();
+        let mut pushed = vec![false; registered];
+        let mut tally = Tally::new(built.budget, "byte");
+
+        for row in 0..total {
+            pushed.fill(false);
+            let mut row_start = None;
+            for (column, (chunk, r)) in packed.columns.iter().zip(&mut readers) {
+                if row > 0 && row.is_multiple_of(CHUNK) {
+                    if !r.done() {
+                        return Err(r.fail("a chunk holds more than its rows"));
+                    }
+                    *chunk += 1;
+                    let (base, bytes) = column.chunks[*chunk];
+                    *r = Reader::new(bytes, base);
+                }
+                row_start.get_or_insert(r.base + r.at);
+            }
+            let row_line = row_start.unwrap_or(table.line);
+            row_opaque.clear();
+            while let Some(&(at_row, at, text)) = packed.opaque.get(opaque_cursor)
+                && at_row as usize == row
+            {
+                tally.at(row_line);
+                tally.charge(3 * size_of::<(usize, &str)>())?;
+                row_opaque.push((at as usize, text));
+                opaque_cursor += 1;
+            }
+            let entity = Entity {
+                index: packed.slots[row],
+                generation: self.meta[packed.slots[row] as usize].generation,
+            };
+
+            for (at, (column, (_, r))) in packed.columns.iter().zip(&mut readers).enumerate() {
+                let col_byte = r.base + r.at;
+                tally.at(col_byte);
+                built.changes.at(row_line);
+                let name = table.types[at];
+                match &plans[at] {
+                    None => {
+                        schema.skip(r, &column.ty, 1, &mut tally)?;
+                    }
+                    Some((id, pos, _, true)) => {
+                        let (id, pos) = (*id, *pos);
+                        schema.skip(r, &column.ty, 1, &mut tally)?;
+                        tally.at(row_line);
+                        let state = row_opaque.iter().find(|&&(col, _)| col == at);
+                        match state {
+                            Some((_, state)) if built.opaque => {
+                                charge_opaque(state, &mut tally)?;
+                                let col = self.tables[full_into as usize].column_raw_mut(pos);
+                                match col.push_opaque(state) {
+                                    Ok(()) => pushed[pos] = true,
+                                    Err(error) => {
+                                        let root = built.changes.root(name);
+                                        let why = Why::Said(format!("{error:#}").into());
+                                        built.changes.note_at(
+                                            self,
+                                            root,
+                                            Note::Failed(why, Then::LeftOut),
+                                        );
+                                    }
+                                }
+                            }
+                            Some(_) => built.unnamed.push((entity, id, name)),
+                            None => {
+                                let root = built.changes.root(name);
+                                let why = Why::Said("it's opaque, and keeps nothing".into());
+                                built
+                                    .changes
+                                    .note_at(self, root, Note::Failed(why, Then::LeftOut));
+                            }
+                        }
+                    }
+                    Some((_, pos, ty, false)) => {
+                        let pos = *pos;
+                        let pushed_row = self.tables[full_into as usize]
+                            .column_raw_mut(pos)
+                            .push_placeholder();
+                        match pushed_row {
+                            Err(error) => {
+                                schema.skip(r, &column.ty, 1, &mut tally)?;
+                                let root = built.changes.root(name);
+                                let why = Why::Said(format!("{error:#}").into());
+                                built
+                                    .changes
+                                    .note_at(self, root, Note::Failed(why, Then::LeftOut));
+                            }
+                            Ok(target_row) => {
+                                let root = built.changes.root(name);
+                                let temp_col = scratch_cols[at].as_mut().expect("scratch column");
+                                self.tables[full_into as usize].replace_column(pos, temp_col);
+                                let res = schema.migrate_into(
+                                    self,
+                                    r,
+                                    &column.ty,
+                                    ty,
+                                    &NO_HINTS,
+                                    RowTarget::Column {
+                                        column: &mut **temp_col,
+                                        row: target_row,
+                                    },
+                                    1,
+                                    root,
+                                    built.changes,
+                                    &mut tally,
+                                );
+                                self.tables[full_into as usize].replace_column(pos, temp_col);
+                                match res {
+                                    Ok(()) => pushed[pos] = true,
+                                    Err(MigrateBinaryError::Bytes(err)) => {
+                                        for (p, &was_pushed) in pushed.iter().enumerate() {
+                                            if was_pushed {
+                                                self.tables[full_into as usize]
+                                                    .column_raw_mut(p)
+                                                    .pop();
+                                            }
+                                        }
+                                        self.tables[full_into as usize].column_raw_mut(pos).pop();
+                                        return Err(err);
+                                    }
+                                    Err(MigrateBinaryError::Migrate(MigrateError::Over)) => {
+                                        for (p, &was_pushed) in pushed.iter().enumerate() {
+                                            if was_pushed {
+                                                self.tables[full_into as usize]
+                                                    .column_raw_mut(p)
+                                                    .pop();
+                                            }
+                                        }
+                                        self.tables[full_into as usize].column_raw_mut(pos).pop();
+                                        tally.check()?;
+                                        built.budget.check()?;
+                                        unreachable!("MigrateError::Over comes from budget failure")
+                                    }
+                                    Err(MigrateBinaryError::Migrate(err)) => {
+                                        self.tables[full_into as usize].column_raw_mut(pos).pop();
+                                        tally.check()?;
+                                        let why = err.into_why();
+                                        built.changes.at(row_line);
+                                        built.changes.note_at(
+                                            self,
+                                            root,
+                                            Note::Failed(why, Then::LeftOut),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            tally.at(row_line);
+            self.finish_streamed_row(full_into, entity, &pushed, &mut tally)?;
+            tally.built()?;
+        }
+
+        match readers.iter().find(|(_, r)| !r.done()) {
+            Some((_, r)) => Err(r.fail("a chunk holds more than its rows")),
+            None => Ok(()),
+        }
     }
 
     /// The columns of `packed` that `modes` keep, each in chunks, and what matching their types
     /// changed; `None` if a row would lose a component.
     ///
-    /// What each row's values build is charged to `budget`. With `None`, what the columns kept is
-    /// given back, because the rows load again one at a time.
-    ///
-    /// Fails with `snapshot.syntax` for bytes that aren't values of their types, and with
-    /// `snapshot.too_large` past the budget.
+    /// Reflected columns decode first, and opaque columns decode only once reflected columns
+    /// succeed, so a fallback table never double-charges [`OPAQUE_LOAD`](super::budget::OPAQUE_LOAD).
     fn decode(
         &self,
         table: &ReadTable<'_>,
@@ -389,120 +602,117 @@ impl World {
         budget: &Budget,
     ) -> Result<Option<Decoded>> {
         let rows = packed.slots.len();
+        // Verify that every `Mode::Opaque` column has an opaque entry for every row before running
+        // any chunk job.
+        for (at, mode) in modes.iter().enumerate() {
+            if matches!(mode, Mode::Opaque)
+                && !(0..rows).all(|row| packed.opaque(row, at).is_some())
+            {
+                return Ok(None);
+            }
+        }
         let decoder = Decoder {
             world: self,
             types: self.components.types(),
         };
-        // A row of each column read straight into rows, which each row starts as a copy of.
-        let mut templates: Vec<Option<Box<dyn AnyColumn>>> = Vec::with_capacity(modes.len());
-        let mut tally = Tally::new(budget, "byte");
-        for ((mode, id), column) in modes.iter().zip(ids).zip(&packed.columns) {
-            let (Mode::Fast, Some(id), Some(&(base, bytes))) = (mode, id, column.chunks.first())
-            else {
-                templates.push(None);
-                continue;
-            };
-            tally.at(base);
-            let mut template = self.components.new_column(*id);
-            let ty = self.components.ty(*id);
-            let made = (decoder.value(&mut Reader::new(bytes, base), &ty, 1, &mut tally))
-                .and_then(|value| template.push_value(&value).map_err(|_| Fail::Value));
-            tally.built()?;
-            match made {
-                Ok(()) => templates.push(Some(template)),
-                Err(Fail::Value) => return Ok(None),
-                Err(Fail::Bytes(error)) => return Err(error),
-            }
-        }
-        drop(tally);
-        let kept = |at: usize| {
-            matches!(
-                modes[at],
-                Mode::Fast | Mode::Values | Mode::Migrate | Mode::Opaque
-            )
-        };
-        let jobs: Vec<(usize, usize)> = (0..modes.len())
-            .filter(|&at| kept(at))
-            .flat_map(|at| (0..rows.div_ceil(CHUNK)).map(move |chunk| (at, chunk)))
-            .collect();
-        // Each chunk's column, what matching its types changed, and what it charged that the
-        // column keeps.
-        let chunk = |(at, chunk): (usize, usize)| -> Got<(Box<dyn AnyColumn>, Changes, u64)> {
-            let id = ids[at].expect("a kept column has a type");
-            let ty = self.components.ty(id);
-            let mut column = self.components.new_column(id);
-            let mut changes = Changes::within(budget, "byte");
-            let mut tally = Tally::new(budget, "byte");
-            let (base, bytes) = packed.columns[at].chunks[chunk];
-            let mut r = Reader::new(bytes, base);
-            let first = chunk * CHUNK;
-            // Where a changed type's values' notes go on from: one path for the chunk's rows.
-            let root = matches!(modes[at], Mode::Migrate).then(|| changes.root(table.types[at]));
-            let mut read = || -> Got<()> {
-                for row in first..rows.min(first + CHUNK) {
-                    tally.at(base + r.at);
-                    changes.at(base + r.at);
-                    match modes[at] {
-                        Mode::Fast => {
-                            let template = templates[at].as_deref();
-                            column.push_copy(template.expect("a fast column's template"), 0);
-                            decoder.row(&mut r, &ty, &mut *column, row - first, &mut tally)?;
+        let kept = |at: usize| matches!(modes[at], Mode::Same | Mode::Migrate | Mode::Opaque);
+        let reflected = |at: usize| matches!(modes[at], Mode::Same | Mode::Migrate);
+        let chunk_count = rows.div_ceil(CHUNK);
+
+        let decode_chunk =
+            |(at, chunk): (usize, usize)| -> Got<(Box<dyn AnyColumn>, Changes, u64)> {
+                let id = ids[at].expect("a kept column has a type");
+                let ty = self.components.ty(id);
+                let first = chunk * CHUNK;
+                let end = rows.min(first + CHUNK);
+                let mut column = self.components.new_column(id);
+                column.reserve_exact(end - first);
+                let mut changes = Changes::within(budget, "byte");
+                let mut tally = Tally::new(budget, "byte");
+                let (base, bytes) = packed.columns[at].chunks[chunk];
+                let mut r = Reader::new(bytes, base);
+                let root =
+                    matches!(modes[at], Mode::Migrate).then(|| changes.root(table.types[at]));
+                let mut read = || -> Got<()> {
+                    for row in first..end {
+                        tally.at(base + r.at);
+                        changes.at(base + r.at);
+                        match modes[at] {
+                            Mode::Same => {
+                                let target_row =
+                                    column.push_placeholder().map_err(|_| Fail::Value)?;
+                                decoder.row(&mut r, &ty, &mut *column, target_row, &mut tally)?;
+                            }
+                            Mode::Migrate => {
+                                let target_row =
+                                    column.push_placeholder().map_err(|_| Fail::Value)?;
+                                let saved = &packed.columns[at].ty;
+                                let root = root.expect("a changed type's path");
+                                let res = schema.migrate_into(
+                                    self,
+                                    &mut r,
+                                    saved,
+                                    &ty,
+                                    &NO_HINTS,
+                                    RowTarget::Column {
+                                        column: &mut *column,
+                                        row: target_row,
+                                    },
+                                    1,
+                                    root,
+                                    &mut changes,
+                                    &mut tally,
+                                );
+                                if let Err(err) = res {
+                                    column.pop();
+                                    match err {
+                                        MigrateBinaryError::Bytes(e) => return Err(Fail::Bytes(e)),
+                                        MigrateBinaryError::Migrate(_) => {
+                                            tally.check()?;
+                                            return Err(Fail::Value);
+                                        }
+                                    }
+                                }
+                            }
+                            Mode::Opaque => {
+                                let state = packed.opaque(row, at).ok_or(Fail::Value)?;
+                                charge_opaque(state, &mut tally)?;
+                                column.push_opaque(state).map_err(|_| Fail::Value)?;
+                            }
+                            Mode::Unknown | Mode::LeftOut => {
+                                unreachable!("only kept columns are read")
+                            }
                         }
-                        Mode::Values => {
-                            let value = decoder.value(&mut r, &ty, 1, &mut tally)?;
-                            column.push_value(&value).map_err(|_| Fail::Value)?;
-                        }
-                        Mode::Migrate => {
-                            let saved = &packed.columns[at].ty;
-                            let text = schema.text(&mut r, saved, 1, &mut tally)?;
-                            let root = root.expect("a changed type's path");
-                            let value = migrate(
-                                self,
-                                &ty,
-                                &NO_HINTS,
-                                &text,
-                                root,
-                                &mut changes,
-                                &mut tally,
-                            );
-                            // A value past the budget fails the load, not only its row.
-                            tally.check()?;
-                            let value = value.map_err(|_| Fail::Value)?;
-                            column.push_value(&value).map_err(|_| Fail::Value)?;
-                        }
-                        Mode::Opaque => {
-                            let state = packed.opaque(row, at).ok_or(Fail::Value)?;
-                            charge_opaque(state, &mut tally)?;
-                            column.push_opaque(state).map_err(|_| Fail::Value)?;
-                        }
-                        Mode::Unknown | Mode::LeftOut => unreachable!("only kept columns are read"),
+                        tally.built()?;
                     }
-                    tally.built()?;
+                    if !matches!(modes[at], Mode::Opaque) && !r.done() {
+                        return Err(r.fail("a chunk holds more than its rows").into());
+                    }
+                    Ok(())
+                };
+                match read() {
+                    Ok(()) => {
+                        let kept = tally.kept();
+                        Ok((column, changes, kept))
+                    }
+                    Err(fail) => {
+                        tally.drop_kept();
+                        Err(fail)
+                    }
                 }
-                // An opaque type's values were never read, even if its type wrote some.
-                if !matches!(modes[at], Mode::Opaque) && !r.done() {
-                    return Err(r.fail("a chunk holds more than its rows").into());
-                }
-                Ok(())
             };
-            match read() {
-                Ok(()) => {
-                    let kept = tally.kept();
-                    Ok((column, changes, kept))
-                }
-                Err(fail) => {
-                    // Its column goes, with what it kept.
-                    tally.drop_kept();
-                    Err(fail)
-                }
-            }
-        };
-        let decoded = jobs::in_order(jobs.clone(), &chunk);
+
+        // Stage 1: decode reflected (`Mode::Same | Mode::Migrate`) columns first.
+        let stage1_jobs: Vec<(usize, usize)> = (0..modes.len())
+            .filter(|&at| reflected(at))
+            .flat_map(|at| (0..chunk_count).map(move |chunk| (at, chunk)))
+            .collect();
+        let stage1_decoded = jobs::in_order(stage1_jobs.clone(), &decode_chunk);
         let mut columns: Vec<Option<Vec<Box<dyn AnyColumn>>>> =
             (0..modes.len()).map(|at| kept(at).then(Vec::new)).collect();
         let mut changes = Changes::within(budget, "byte");
-        let (mut lost, mut held) = (false, 0);
-        for ((at, _), decoded) in jobs.into_iter().zip(decoded) {
+        let (mut lost, mut held) = (false, 0u64);
+        for ((at, _), decoded) in stage1_jobs.into_iter().zip(stage1_decoded) {
             match decoded {
                 Ok((column, more, kept)) => {
                     columns[at].as_mut().expect("kept").push(column);
@@ -513,21 +723,45 @@ impl World {
                 Err(Fail::Bytes(error)) => return Err(error),
             }
         }
-        // A note past the budget fails the load, which no job did.
         budget.check()?;
         if lost {
-            // The columns go, and the rows load one at a time, charging what they keep again.
             budget.give_back(held);
             return Ok(None);
         }
+
+        // Stage 2: decode `Mode::Opaque` columns only after reflected columns succeeded.
+        let stage2_jobs: Vec<(usize, usize)> = (0..modes.len())
+            .filter(|&at| matches!(modes[at], Mode::Opaque))
+            .flat_map(|at| (0..chunk_count).map(move |chunk| (at, chunk)))
+            .collect();
+        if !stage2_jobs.is_empty() {
+            let stage2_decoded = jobs::in_order(stage2_jobs.clone(), &decode_chunk);
+            for ((at, _), decoded) in stage2_jobs.into_iter().zip(stage2_decoded) {
+                match decoded {
+                    Ok((column, more, kept)) => {
+                        columns[at].as_mut().expect("kept").push(column);
+                        changes.merge(more);
+                        held += kept;
+                    }
+                    Err(Fail::Value) => lost = true,
+                    Err(Fail::Bytes(error)) => return Err(error),
+                }
+            }
+            budget.check()?;
+            if lost {
+                budget.give_back(held);
+                return Ok(None);
+            }
+        }
+
         Ok(Some((columns, changes)))
     }
 }
 
-/// Each column a load keeps, in chunks, or `None`; and what matching types changed.
 /// A chunk of a column's rows written: their bytes, and their opaque state by row in the chunk.
 type Chunk = (Vec<u8>, Vec<(u32, String)>);
 
+/// Each column a load keeps, in chunks, or `None`; and what matching types changed.
 type Decoded = (Vec<Option<Vec<Box<dyn AnyColumn>>>>, Changes);
 
 /// How a load reads a table's column.
@@ -539,12 +773,9 @@ enum Mode {
     LeftOut,
     /// Opaque: each row from its opaque state.
     Opaque,
-    /// Its type is as saved and holds nothing opaque, nor any list or string: straight into rows
-    /// copied from the first.
-    Fast,
-    /// Its type is as saved, opaque parts, lists and strings and all: each row from its value.
-    Values,
-    /// Its type changed: each value matched to the type as it is, by name.
+    /// Its type is as saved: streamed straight into pre-reserved chunk rows in place.
+    Same,
+    /// Its type changed: migrated straight from its saved schema into chunk rows in place.
     Migrate,
 }
 
@@ -565,94 +796,6 @@ impl<'b> Columns<'b> {
             .opaque
             .binary_search_by_key(&key, |&(row, at, _)| (row, at));
         found.ok().map(|found| self.opaque[found].2)
-    }
-
-    /// Its rows as text reads them, a row at a time, for [`World::build_row`].
-    fn rows(&self) -> Rows<'_, 'b> {
-        let readers = (self.columns.iter())
-            .map(|column| {
-                let (base, bytes) = column.chunks.first().copied().unwrap_or((0, &[]));
-                (0, Reader::new(bytes, base))
-            })
-            .collect();
-        Rows {
-            columns: self,
-            readers,
-            row: 0,
-            opaque: 0,
-        }
-    }
-}
-
-/// A table's rows read from their columns' bytes a row at a time, as text reads them.
-///
-/// So a load that builds its rows as text does holds one row's values as trees at once.
-struct Rows<'c, 'b> {
-    columns: &'c Columns<'b>,
-    /// Each column's reader, and the chunk it reads.
-    readers: Vec<(usize, Reader<'b>)>,
-    /// The next row.
-    row: usize,
-    /// The next row's first opaque state among the table's.
-    opaque: usize,
-}
-
-impl<'b> Rows<'_, 'b> {
-    /// The next row of `table`, with its values, whose trees `tally` is charged for.
-    ///
-    /// Fails with `snapshot.syntax` for bytes that aren't values of their types, and with
-    /// `snapshot.too_large` past the budget.
-    fn next(
-        &mut self,
-        table: &ReadTable<'b>,
-        schema: &Schema,
-        tally: &mut Tally<'_>,
-    ) -> Result<(ReadRow<'b>, Vec<Text>)> {
-        let (row, columns) = (self.row, self.columns);
-        tally.charge(columns.columns.len().saturating_mul(size_of::<Text>()))?;
-        let mut values = Vec::with_capacity(columns.columns.len());
-        // Where its first value starts, which names the row; the table's byte without values.
-        let mut place = None;
-        for (column, (chunk, r)) in columns.columns.iter().zip(&mut self.readers) {
-            if row > 0 && row.is_multiple_of(CHUNK) {
-                if !r.done() {
-                    return Err(r.fail("a chunk holds more than its rows"));
-                }
-                *chunk += 1;
-                let (base, bytes) = column.chunks[*chunk];
-                *r = Reader::new(bytes, base);
-            }
-            tally.at(r.base + r.at);
-            place.get_or_insert(r.base + r.at);
-            values.push(schema.text(r, &column.ty, 1, tally)?);
-        }
-        let mut opaque = Vec::new();
-        while let Some(&(at_row, at, text)) = columns.opaque.get(self.opaque)
-            && at_row as usize == row
-        {
-            // As its room doubles and moves, it holds up to three times its states.
-            tally.charge(3 * size_of::<(usize, &str)>())?;
-            opaque.push((at as usize, text));
-            self.opaque += 1;
-        }
-        self.row += 1;
-        let read = ReadRow {
-            line: place.unwrap_or(table.line),
-            slot: columns.slots[row],
-            id: columns.ids[row],
-            values: "",
-            from: 0,
-            opaque,
-        };
-        Ok((read, values))
-    }
-
-    /// Fails with `snapshot.syntax` if a column's last chunk holds more than its rows.
-    fn done(&self) -> Result<()> {
-        match self.readers.iter().find(|(_, r)| !r.done()) {
-            Some((_, r)) => Err(r.fail("a chunk holds more than its rows")),
-            None => Ok(()),
-        }
     }
 }
 
@@ -760,6 +903,7 @@ fn read<'b>(bytes: &'b [u8], budget: &Budget) -> Result<Read<'b>> {
             line,
             types,
             rows: Vec::new(),
+            opaque: Vec::new(),
             packed: Some(Columns {
                 slots,
                 ids,
@@ -928,103 +1072,767 @@ impl Schema {
         read_type(r, self.named.len(), 0, tally)
     }
 
-    /// The text a value of type `ty` gives, for [`migrate`], at nesting `depth`.
-    ///
-    /// Its tree is charged to `tally`, before each part that grows with what's read.
-    ///
-    /// Fails with `snapshot.syntax` for bytes that aren't a value of `ty`, and with
-    /// `snapshot.too_large` past the budget.
-    fn text(
+    /// Consumes and validates a binary value of saved type `ty` at nesting `depth` without
+    /// allocating, charging [`SKIP_WORK`] transient bytes per skipped node.
+    fn skip(
         &self,
         r: &mut Reader<'_>,
         ty: &Saved,
         depth: u32,
         tally: &mut Tally<'_>,
-    ) -> Result<Text> {
+    ) -> Result<()> {
         if depth > MAX_DEPTH {
             return Err(r.fail(format!("a value nests deeper than {MAX_DEPTH}")));
         }
-        // Text of the tree's own, charged.
-        let owned = |text: &str, tally: &mut Tally<'_>| {
-            tally.charge(text.len())?;
-            Ok::<_, Error>(text.to_owned())
-        };
-        Ok(match ty {
-            Saved::Bool => Text::Bool(r.bool()?),
-            &Saved::Int { bits, signed } => match r.int(bits, signed)? {
-                Value::Int(n) => Text::Int(n),
-                Value::UInt(n) => Text::UInt(n),
-                _ => unreachable!("an integer is read as one"),
-            },
-            Saved::F32 => Text::F32(r.f32()?),
-            Saved::F64 => Text::F64(r.f64()?),
-            Saved::String => Text::String(owned(r.str()?, tally)?),
-            Saved::Vec2 => Text::Vec2(r.f32()?, r.f32()?),
-            Saved::Vec3 => Text::Vec3(r.f32()?, r.f32()?, r.f32()?),
-            Saved::Vec4 => Text::Vec4(r.f32()?, r.f32()?, r.f32()?, r.f32()?),
-            Saved::DVec3 => Text::DVec3(r.f64()?, r.f64()?, r.f64()?),
-            Saved::Quat => Text::Quat(r.f32()?, r.f32()?, r.f32()?, r.f32()?),
+        match ty {
+            Saved::Bool => r.bool().map(drop),
+            &Saved::Int { bits, signed } => r.int(bits, signed).map(drop),
+            Saved::F32 => r.f32().map(drop),
+            Saved::F64 => r.f64().map(drop),
+            Saved::String | Saved::Model | Saved::Font | Saved::Prefab => {
+                let s = r.str()?;
+                tally.charge(s.len())
+            }
+            Saved::Vec2 => {
+                r.f32()?;
+                r.f32().map(drop)
+            }
+            Saved::Vec3 => {
+                r.f32()?;
+                r.f32()?;
+                r.f32().map(drop)
+            }
+            Saved::Vec4 | Saved::Quat => {
+                r.f32()?;
+                r.f32()?;
+                r.f32()?;
+                r.f32().map(drop)
+            }
+            Saved::DVec3 => {
+                r.f64()?;
+                r.f64()?;
+                r.f64().map(drop)
+            }
             Saved::Entity => match r.u64()? {
-                0 => Text::Dead,
-                number => Text::Entity(Id(EntityId::new(number)
-                    .ok_or_else(|| r.fail(format!("{number:016x} isn't an entity's ID")))?)),
+                0 => Ok(()),
+                number => EntityId::new(number)
+                    .map(drop)
+                    .ok_or_else(|| r.fail(format!("{number:016x} isn't an entity's ID"))),
             },
             Saved::Texture => match r.texture()? {
-                Some(name) => Text::Texture(owned(name, tally)?),
-                None => Text::Opaque,
+                Some(name) => tally.charge(name.len()),
+                None => Ok(()),
             },
-            Saved::Model => Text::Model(owned(r.str()?, tally)?),
-            Saved::Font => Text::Font(owned(r.str()?, tally)?),
-            Saved::Prefab => Text::Prefab(owned(r.str()?, tally)?),
             Saved::Option(inner) => match r.u8()? {
-                0 => Text::None,
+                0 => Ok(()),
                 1 => {
-                    tally.charge(size_of::<Text>())?;
-                    Text::Some(Box::new(self.text(r, inner, depth + 1, tally)?))
+                    tally.charge(SKIP_WORK)?;
+                    self.skip(r, inner, depth + 1, tally)
                 }
-                tag => return Err(r.fail(format!("`{tag}` isn't an option's tag"))),
+                tag => Err(r.fail(format!("`{tag}` isn't an option's tag"))),
             },
             Saved::List(inner) | Saved::Array(inner, _) => {
                 let count = r.count()?;
-                tally.charge(count.saturating_mul(size_of::<Text>()))?;
-                let mut items = room_in(r, count);
+                tally.charge(count.saturating_mul(SKIP_WORK))?;
                 for _ in 0..count {
-                    let item = self.text(r, inner, depth + 1, tally)?;
-                    push_within(&mut items, count, item);
+                    self.skip(r, inner, depth + 1, tally)?;
                 }
-                Text::List(items)
+                Ok(())
             }
             &Saved::Named(at) => match &self.named[at as usize].1 {
-                SavedShape::Struct(fields) => Text::Struct(self.fields(r, fields, depth, tally)?),
+                SavedShape::Struct(fields) => self.skip_fields(r, fields, depth, tally),
                 SavedShape::Enum(variants) => {
                     let index = r.count()?;
                     let (name, fields) = variants
                         .get(index)
                         .ok_or_else(|| r.fail(format!("variant {index} of {}", variants.len())))?;
-                    let name = owned(name, tally)?;
-                    Text::Variant(name, self.fields(r, fields, depth, tally)?)
+                    tally.charge(name.len())?;
+                    self.skip_fields(r, fields, depth, tally)
                 }
-                SavedShape::Opaque => Text::Opaque,
+                SavedShape::Opaque => Ok(()),
             },
-            Saved::Opaque => Text::Opaque,
-        })
+            Saved::Opaque => Ok(()),
+        }
     }
 
-    fn fields(
+    fn skip_fields(
         &self,
         r: &mut Reader<'_>,
         fields: &[(String, Saved)],
         depth: u32,
         tally: &mut Tally<'_>,
-    ) -> Result<Vec<(String, Text)>> {
+    ) -> Result<()> {
         let names: usize = fields.iter().map(|(name, _)| name.len()).sum();
-        let room = fields.len().saturating_mul(size_of::<(String, Text)>());
-        tally.charge(room.saturating_add(names))?;
-        let mut read = Vec::with_capacity(fields.len());
-        for (name, ty) in fields {
-            read.push((name.clone(), self.text(r, ty, depth + 1, tally)?));
+        tally.charge(fields.len().saturating_mul(SKIP_WORK).saturating_add(names))?;
+        for (_, ty) in fields {
+            self.skip(r, ty, depth + 1, tally)?;
         }
-        Ok(read)
+        Ok(())
+    }
+
+    /// Migrates a binary value of `saved_ty` directly into `target` (of current type `ty` under
+    /// `hints`), without intermediate [`Text`](crate::reflect::text::Text) or [`Value`] trees.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "migrating binary values directly into a target threads schema, types, paths, and budget"
+    )]
+    fn migrate_into(
+        &self,
+        world: &World,
+        r: &mut Reader<'_>,
+        saved_ty: &Saved,
+        ty: &Type,
+        hints: &Hints,
+        mut target: RowTarget<'_>,
+        depth: u32,
+        path: u32,
+        changes: &mut Changes,
+        tally: &mut Tally<'_>,
+    ) -> std::result::Result<(), MigrateBinaryError> {
+        if tally.over() {
+            return Err(MigrateBinaryError::Migrate(MigrateError::Over));
+        }
+        if depth > MAX_DEPTH {
+            return Err(MigrateBinaryError::Bytes(
+                r.fail(format!("a value nests deeper than {MAX_DEPTH}")),
+            ));
+        }
+        let types = world.components.types();
+        if ty.is_opaque(types) {
+            self.skip(r, saved_ty, depth, tally)?;
+            return Ok(());
+        }
+        match saved_ty {
+            Saved::Bool => {
+                let b = r.bool()?;
+                match ty {
+                    Type::Bool => set_migrated_value(&mut target, Value::Bool(b))?,
+                    _ => return Err(MigrateError::Why(Why::Kind("Bool")).into()),
+                }
+            }
+            &Saved::Int { bits, signed } => {
+                let kind = if signed { "Int" } else { "UInt" };
+                match r.int(bits, signed)? {
+                    Value::Int(n) => match ty {
+                        &Type::Int {
+                            bits: tb,
+                            signed: ts,
+                        } => set_migrated_int(
+                            world,
+                            &mut target,
+                            tb,
+                            ts,
+                            kind,
+                            Some(i128::from(n)),
+                            false,
+                            path,
+                            changes,
+                        )?,
+                        Type::F32 => {
+                            set_migrated_f32_int(world, &mut target, kind, n, path, changes)?;
+                        }
+                        Type::F64 => {
+                            set_migrated_f64_int(world, &mut target, kind, n, path, changes)?;
+                        }
+                        _ => return Err(MigrateError::Why(Why::Kind(kind)).into()),
+                    },
+                    Value::UInt(n) => match ty {
+                        &Type::Int {
+                            bits: tb,
+                            signed: ts,
+                        } => set_migrated_int(
+                            world,
+                            &mut target,
+                            tb,
+                            ts,
+                            kind,
+                            Some(i128::from(n)),
+                            false,
+                            path,
+                            changes,
+                        )?,
+                        Type::F32 => {
+                            set_migrated_f32_uint(world, &mut target, kind, n, path, changes)?;
+                        }
+                        Type::F64 => {
+                            set_migrated_f64_uint(world, &mut target, kind, n, path, changes)?;
+                        }
+                        _ => return Err(MigrateError::Why(Why::Kind(kind)).into()),
+                    },
+                    _ => unreachable!("an integer is read as one"),
+                }
+            }
+            Saved::F32 => {
+                let x = r.f32()?;
+                match ty {
+                    Type::F32 => set_migrated_value(&mut target, Value::F32(x))?,
+                    Type::F64 => {
+                        changes.note_at(world, path, Note::Converted("F32", "an `F64`"));
+                        set_migrated_value(&mut target, Value::F64(f64::from(x)))?;
+                    }
+                    &Type::Int { bits, signed } => set_migrated_int(
+                        world,
+                        &mut target,
+                        bits,
+                        signed,
+                        "F32",
+                        whole(f64::from(x)),
+                        true,
+                        path,
+                        changes,
+                    )?,
+                    _ => return Err(MigrateError::Why(Why::Kind("F32")).into()),
+                }
+            }
+            Saved::F64 => {
+                let x = r.f64()?;
+                match ty {
+                    Type::F64 => set_migrated_value(&mut target, Value::F64(x))?,
+                    Type::F32 => {
+                        set_migrated_f32_f64(world, &mut target, "F64", x, path, changes)?;
+                    }
+                    &Type::Int { bits, signed } => set_migrated_int(
+                        world,
+                        &mut target,
+                        bits,
+                        signed,
+                        "F64",
+                        whole(x),
+                        true,
+                        path,
+                        changes,
+                    )?,
+                    _ => return Err(MigrateError::Why(Why::Kind("F64")).into()),
+                }
+            }
+            Saved::String => {
+                let s = r.str()?;
+                match ty {
+                    Type::String => set_migrated_str(&mut target, s, tally)?,
+                    _ => {
+                        tally.charge(s.len())?;
+                        return Err(MigrateError::Why(Why::Kind("String")).into());
+                    }
+                }
+            }
+            Saved::Vec2 => {
+                let (x, y) = (r.f32()?, r.f32()?);
+                match ty {
+                    Type::Vec2 => set_migrated_value(&mut target, Value::Vec2([x, y].into()))?,
+                    _ => return Err(MigrateError::Why(Why::Kind("Vec2")).into()),
+                }
+            }
+            Saved::Vec3 => {
+                let (x, y, z) = (r.f32()?, r.f32()?, r.f32()?);
+                match ty {
+                    Type::Vec3 => set_migrated_value(&mut target, Value::Vec3([x, y, z].into()))?,
+                    Type::DVec3 => {
+                        changes.note_at(world, path, Note::Converted("Vec3", "a `DVec3`"));
+                        set_migrated_value(
+                            &mut target,
+                            Value::DVec3([x, y, z].map(f64::from).into()),
+                        )?;
+                    }
+                    _ => return Err(MigrateError::Why(Why::Kind("Vec3")).into()),
+                }
+            }
+            Saved::Vec4 => {
+                let (x, y, z, w) = (r.f32()?, r.f32()?, r.f32()?, r.f32()?);
+                match ty {
+                    Type::Vec4 => {
+                        set_migrated_value(&mut target, Value::Vec4([x, y, z, w].into()))?;
+                    }
+                    _ => return Err(MigrateError::Why(Why::Kind("Vec4")).into()),
+                }
+            }
+            Saved::DVec3 => {
+                let (x, y, z) = (r.f64()?, r.f64()?, r.f64()?);
+                match ty {
+                    Type::DVec3 => set_migrated_value(&mut target, Value::DVec3([x, y, z].into()))?,
+                    _ => return Err(MigrateError::Why(Why::Kind("DVec3")).into()),
+                }
+            }
+            Saved::Quat => {
+                let (x, y, z, w) = (r.f32()?, r.f32()?, r.f32()?, r.f32()?);
+                match ty {
+                    Type::Quat => {
+                        set_migrated_quat(world, &mut target, x, y, z, w, path, changes)?;
+                    }
+                    _ => return Err(MigrateError::Why(Why::Kind("Quat")).into()),
+                }
+            }
+            Saved::Entity => match r.u64()? {
+                0 => match ty {
+                    Type::Entity => set_migrated_value(&mut target, Value::Entity(Entity::DEAD))?,
+                    _ => return Err(MigrateError::Why(Why::Kind("Dead")).into()),
+                },
+                number => {
+                    let id = EntityId::new(number)
+                        .ok_or_else(|| r.fail(format!("{number:016x} isn't an entity's ID")))?;
+                    match ty {
+                        Type::Entity => {
+                            let e = world.entity(id).unwrap_or(Entity::DEAD);
+                            set_migrated_value(&mut target, Value::Entity(e))?;
+                        }
+                        _ => return Err(MigrateError::Why(Why::Kind("Entity")).into()),
+                    }
+                }
+            },
+            Saved::Texture => match r.texture()? {
+                Some(name) => match ty {
+                    Type::Texture => match world.assets().texture(name) {
+                        Some(t) => set_migrated_value(&mut target, Value::Texture(t))?,
+                        None => {
+                            return Err(MigrateError::Why(Why::NoAsset(
+                                "texture",
+                                changes.child(path, name),
+                            ))
+                            .into());
+                        }
+                    },
+                    _ => {
+                        tally.charge(name.len())?;
+                        return Err(MigrateError::Why(Why::Kind("Texture")).into());
+                    }
+                },
+                None => return Err(MigrateError::Why(Why::Kind("Opaque")).into()),
+            },
+            Saved::Model => {
+                let name = r.str()?;
+                match ty {
+                    Type::Model => match world.assets().model(name) {
+                        Some(m) => set_migrated_value(&mut target, Value::Model(m))?,
+                        None => {
+                            return Err(MigrateError::Why(Why::NoAsset(
+                                "model",
+                                changes.child(path, name),
+                            ))
+                            .into());
+                        }
+                    },
+                    _ => {
+                        tally.charge(name.len())?;
+                        return Err(MigrateError::Why(Why::Kind("Model")).into());
+                    }
+                }
+            }
+            Saved::Font => {
+                let name = r.str()?;
+                match ty {
+                    Type::Font => match world.assets().font(name) {
+                        Some(f) => set_migrated_value(&mut target, Value::Font(f))?,
+                        None => {
+                            return Err(MigrateError::Why(Why::NoAsset(
+                                "font",
+                                changes.child(path, name),
+                            ))
+                            .into());
+                        }
+                    },
+                    _ => {
+                        tally.charge(name.len())?;
+                        return Err(MigrateError::Why(Why::Kind("Font")).into());
+                    }
+                }
+            }
+            Saved::Prefab => {
+                let name = r.str()?;
+                match ty {
+                    Type::Prefab => match world.assets().prefab(name) {
+                        Some(p) => set_migrated_value(&mut target, Value::Prefab(p))?,
+                        None => {
+                            return Err(MigrateError::Why(Why::NoAsset(
+                                "prefab",
+                                changes.child(path, name),
+                            ))
+                            .into());
+                        }
+                    },
+                    _ => {
+                        tally.charge(name.len())?;
+                        return Err(MigrateError::Why(Why::Kind("Prefab")).into());
+                    }
+                }
+            }
+            Saved::Option(saved_inner) => match r.u8()? {
+                0 => match ty {
+                    Type::Option(_) => target.set_none().map_err(MigrateError::Invalid)?,
+                    _ => return Err(MigrateError::Why(Why::Kind("None")).into()),
+                },
+                1 => match ty {
+                    Type::Option(inner) => match target.set_some() {
+                        Err(err) => {
+                            tally.charge(SKIP_WORK)?;
+                            self.skip(r, saved_inner, depth + 1, tally)?;
+                            return Err(MigrateError::Invalid(err).into());
+                        }
+                        Ok(dst) => {
+                            let res = self.migrate_into(
+                                world,
+                                r,
+                                saved_inner,
+                                inner,
+                                hints,
+                                RowTarget::Reflect(dst),
+                                depth + 1,
+                                path,
+                                changes,
+                                tally,
+                            );
+                            match res {
+                                Ok(()) => {}
+                                Err(MigrateBinaryError::Migrate(MigrateError::Why(why))) => {
+                                    changes.note_at(world, path, Note::Failed(why, Then::Nothing));
+                                    target.set_none().map_err(MigrateError::Invalid)?;
+                                }
+                                Err(other) => return Err(other),
+                            }
+                        }
+                    },
+                    _ => {
+                        tally.charge(SKIP_WORK)?;
+                        self.skip(r, saved_inner, depth + 1, tally)?;
+                        return Err(MigrateError::Why(Why::Kind("Some")).into());
+                    }
+                },
+                tag => return Err(r.fail(format!("`{tag}` isn't an option's tag")).into()),
+            },
+            Saved::List(saved_inner) | Saved::Array(saved_inner, _) => match ty {
+                Type::List(inner) => {
+                    let count = r.count()?;
+                    let Some(mut list) = target.as_list_mut() else {
+                        tally.charge(count.saturating_mul(SKIP_WORK))?;
+                        for _ in 0..count {
+                            self.skip(r, saved_inner, depth + 1, tally)?;
+                        }
+                        return Err(MigrateError::Why(Why::Kind("List")).into());
+                    };
+                    tally
+                        .keep(count.saturating_mul(list.element_bytes()))
+                        .map_err(|_| MigrateError::Over)?;
+                    list.begin(count.min(r.left()));
+                    let at = changes.elements(path);
+                    let mut first_invalid: Option<MigrateError> = None;
+                    for i in 0..count {
+                        if first_invalid.is_some() {
+                            self.skip(r, saved_inner, depth + 1, tally)?;
+                            continue;
+                        }
+                        let elem = match list.push() {
+                            Ok(elem) => elem,
+                            Err(err) => {
+                                self.skip(r, saved_inner, depth + 1, tally)?;
+                                first_invalid =
+                                    Some(MigrateError::Invalid(err).within_step(&format!("[{i}]")));
+                                continue;
+                            }
+                        };
+                        let res = self.migrate_into(
+                            world,
+                            r,
+                            saved_inner,
+                            inner,
+                            hints,
+                            RowTarget::Reflect(elem),
+                            depth + 1,
+                            at,
+                            changes,
+                            tally,
+                        );
+                        match res {
+                            Ok(()) => {
+                                if let Err(err) = list.end_element() {
+                                    first_invalid = Some(
+                                        MigrateError::Invalid(err).within_step(&format!("[{i}]")),
+                                    );
+                                }
+                            }
+                            Err(MigrateBinaryError::Migrate(MigrateError::Why(why))) => {
+                                list.pop();
+                                changes.note_at(world, at, Note::Failed(why, Then::Dropped));
+                            }
+                            Err(MigrateBinaryError::Migrate(MigrateError::Over)) => {
+                                return Err(MigrateError::Over.into());
+                            }
+                            Err(MigrateBinaryError::Migrate(err)) => {
+                                list.pop();
+                                first_invalid = Some(err.within_step(&format!("[{i}]")));
+                            }
+                            Err(MigrateBinaryError::Bytes(err)) => return Err(err.into()),
+                        }
+                    }
+                    if let Some(err) = first_invalid {
+                        return Err(err.into());
+                    }
+                    list.finish().map_err(MigrateError::Invalid)?;
+                }
+                &Type::Array(ref inner, len) => {
+                    let count = r.count()?;
+                    if count != len as usize {
+                        changes.note_at(world, path, Note::Elements(count, len));
+                    }
+                    let at = changes.elements(path);
+                    let mut first_err: Option<MigrateError> = None;
+                    for i in 0..count {
+                        if first_err.is_some() || i >= len as usize {
+                            self.skip(r, saved_inner, depth + 1, tally)?;
+                            continue;
+                        }
+                        let elem = target.part_mut(i as u32).expect("array element");
+                        let res = self.migrate_into(
+                            world,
+                            r,
+                            saved_inner,
+                            inner,
+                            hints,
+                            RowTarget::Reflect(elem),
+                            depth + 1,
+                            at,
+                            changes,
+                            tally,
+                        );
+                        match res {
+                            Ok(()) => {}
+                            Err(MigrateBinaryError::Migrate(MigrateError::Why(why))) => {
+                                changes.note_at(world, at, Note::Failed(why, Then::Default));
+                                let elem = target.part_mut(i as u32).expect("array element");
+                                match set_default_at(types, elem, inner, hints, tally) {
+                                    Ok(()) => {}
+                                    Err(MigrateError::Over) => {
+                                        return Err(MigrateError::Over.into());
+                                    }
+                                    Err(err) => first_err = Some(err),
+                                }
+                            }
+                            Err(MigrateBinaryError::Migrate(MigrateError::Over)) => {
+                                return Err(MigrateError::Over.into());
+                            }
+                            Err(MigrateBinaryError::Migrate(err)) => {
+                                first_err = Some(err.within_step(&format!("[{i}]")));
+                            }
+                            Err(MigrateBinaryError::Bytes(err)) => return Err(err.into()),
+                        }
+                    }
+                    if let Some(err) = first_err {
+                        return Err(err.into());
+                    }
+                    for i in count..len as usize {
+                        let elem = target.part_mut(i as u32).expect("array element");
+                        set_default_at(types, elem, inner, hints, tally)?;
+                    }
+                }
+                _ => {
+                    let count = r.count()?;
+                    tally.charge(count.saturating_mul(SKIP_WORK))?;
+                    for _ in 0..count {
+                        self.skip(r, saved_inner, depth + 1, tally)?;
+                    }
+                    return Err(MigrateError::Why(Why::Kind("List")).into());
+                }
+            },
+            &Saved::Named(saved_at) => match &self.named[saved_at as usize].1 {
+                SavedShape::Struct(saved_fields) => match ty {
+                    &Type::Named(index) => match &types.info(index).shape {
+                        Shape::Struct { fields, .. } => {
+                            self.migrate_fields(
+                                world,
+                                r,
+                                saved_fields,
+                                fields,
+                                false,
+                                &mut target,
+                                depth,
+                                path,
+                                changes,
+                                tally,
+                            )?;
+                            target.validate().map_err(MigrateError::Invalid)?;
+                        }
+                        _ => {
+                            self.skip_fields(r, saved_fields, depth, tally)?;
+                            return Err(MigrateError::Why(Why::NotStruct).into());
+                        }
+                    },
+                    _ => {
+                        self.skip_fields(r, saved_fields, depth, tally)?;
+                        return Err(MigrateError::Why(Why::Kind("Struct")).into());
+                    }
+                },
+                SavedShape::Enum(saved_variants) => {
+                    let v_idx = r.count()?;
+                    let (v_name, saved_fields) = saved_variants.get(v_idx).ok_or_else(|| {
+                        r.fail(format!("variant {v_idx} of {}", saved_variants.len()))
+                    })?;
+                    match ty {
+                        &Type::Named(index) => match &types.info(index).shape {
+                            Shape::Enum(variants) => {
+                                let v_path = changes.child(path, v_name);
+                                let Some(target_vi) =
+                                    variants.iter().position(|v| v.name == *v_name)
+                                else {
+                                    tally.charge(v_name.len())?;
+                                    self.skip_fields(r, saved_fields, depth, tally)?;
+                                    return Err(MigrateError::Why(Why::NoVariant(v_path)).into());
+                                };
+                                if let Err(err) = target.set_variant(target_vi) {
+                                    self.skip_fields(r, saved_fields, depth, tally)?;
+                                    return Err(MigrateError::Invalid(err).into());
+                                }
+                                self.migrate_fields(
+                                    world,
+                                    r,
+                                    saved_fields,
+                                    &variants[target_vi].fields,
+                                    true,
+                                    &mut target,
+                                    depth,
+                                    v_path,
+                                    changes,
+                                    tally,
+                                )?;
+                                target.validate().map_err(MigrateError::Invalid)?;
+                            }
+                            _ => {
+                                tally.charge(v_name.len())?;
+                                self.skip_fields(r, saved_fields, depth, tally)?;
+                                return Err(MigrateError::Why(Why::NotEnum).into());
+                            }
+                        },
+                        _ => {
+                            tally.charge(v_name.len())?;
+                            self.skip_fields(r, saved_fields, depth, tally)?;
+                            return Err(MigrateError::Why(Why::Kind("Variant")).into());
+                        }
+                    }
+                }
+                SavedShape::Opaque => return Err(MigrateError::Why(Why::Kind("Opaque")).into()),
+            },
+            Saved::Opaque => return Err(MigrateError::Why(Why::Kind("Opaque")).into()),
+        }
+        Ok(())
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "migrating struct or variant fields threads saved schema, target fields, and budget"
+    )]
+    fn migrate_fields(
+        &self,
+        world: &World,
+        r: &mut Reader<'_>,
+        saved_fields: &[(String, Saved)],
+        fields: &[Field],
+        is_variant: bool,
+        target: &mut RowTarget<'_>,
+        depth: u32,
+        path: u32,
+        changes: &mut Changes,
+        tally: &mut Tally<'_>,
+    ) -> std::result::Result<(), MigrateBinaryError> {
+        let types = world.components.types();
+        let plan = match changes.cached_plan(path, fields).filter(|plan| {
+            plan.given.len() == saved_fields.len()
+                && plan
+                    .given
+                    .iter()
+                    .zip(saved_fields)
+                    .all(|(a, (b, _))| **a == **b)
+        }) {
+            Some(plan) => {
+                changes.bump_plan(&plan);
+                plan
+            }
+            None => {
+                let names: Vec<&str> = saved_fields.iter().map(|(n, _)| n.as_str()).collect();
+                changes.match_names(world, fields, &names, path)
+            }
+        };
+
+        let mut first_err: Option<MigrateError> = None;
+        for (place, (_, saved_ty)) in saved_fields.iter().enumerate() {
+            if first_err.is_some() {
+                self.skip(r, saved_ty, depth + 1, tally)?;
+                continue;
+            }
+            let Some(at) = plan.actions[place] else {
+                self.skip(r, saved_ty, depth + 1, tally)?;
+                continue;
+            };
+            let field = &fields[at];
+            if field.ty.is_opaque(types) {
+                self.skip(r, saved_ty, depth + 1, tally)?;
+                continue;
+            }
+            let field_path = plan.paths[at];
+            let part = target
+                .field_part_mut(is_variant, at as u32)
+                .expect("non-opaque field has a part");
+            let res = self.migrate_into(
+                world,
+                r,
+                saved_ty,
+                &field.ty,
+                &field.meta,
+                RowTarget::Reflect(part),
+                depth + 1,
+                field_path,
+                changes,
+                tally,
+            );
+            match res {
+                Ok(()) => {}
+                Err(MigrateBinaryError::Migrate(MigrateError::Why(why))) => {
+                    changes.note_at(world, field_path, Note::Failed(why, Then::Default));
+                    let part = target
+                        .field_part_mut(is_variant, at as u32)
+                        .expect("non-opaque field has a part");
+                    match set_field_default_at(types, part, field, tally) {
+                        Ok(()) => {}
+                        Err(MigrateError::Over) => return Err(MigrateError::Over.into()),
+                        Err(err) => first_err = Some(err),
+                    }
+                }
+                Err(MigrateBinaryError::Migrate(MigrateError::Over)) => {
+                    return Err(MigrateError::Over.into());
+                }
+                Err(MigrateBinaryError::Migrate(err)) => {
+                    first_err = Some(err.within_step(&field.name));
+                }
+                Err(MigrateBinaryError::Bytes(err)) => return Err(err.into()),
+            }
+        }
+        if let Some(err) = first_err {
+            return Err(err.into());
+        }
+        for &at in &plan.missing {
+            let field = &fields[at];
+            let part = target
+                .field_part_mut(is_variant, at as u32)
+                .expect("non-opaque field has a part");
+            set_field_default_at(types, part, field, tally)?;
+        }
+        Ok(())
+    }
+}
+
+enum MigrateBinaryError {
+    Bytes(Error),
+    Migrate(MigrateError),
+}
+
+impl From<Error> for MigrateBinaryError {
+    fn from(err: Error) -> Self {
+        if err.code() == codes::SNAPSHOT_TOO_LARGE {
+            Self::Migrate(MigrateError::Over)
+        } else {
+            Self::Bytes(err)
+        }
+    }
+}
+
+impl From<MigrateError> for MigrateBinaryError {
+    fn from(err: MigrateError) -> Self {
+        Self::Migrate(err)
     }
 }
 
@@ -1148,58 +1956,6 @@ fn same(
                 }
         }
         _ => false,
-    }
-}
-
-/// Whether a value of `ty` holds anything opaque, which only a whole value's set keeps.
-fn holds_opaque(ty: &Type, types: &Types, seen: &mut Vec<TypeIndex>) -> bool {
-    match ty {
-        Type::Opaque => true,
-        Type::Option(inner) | Type::List(inner) | Type::Array(inner, _) => {
-            holds_opaque(inner, types, seen)
-        }
-        &Type::Named(index) => {
-            if seen.contains(&index) {
-                return false;
-            }
-            seen.push(index);
-            match &types.info(index).shape {
-                Shape::Struct { fields, .. } => fields
-                    .iter()
-                    .any(|field| holds_opaque(&field.ty, types, seen)),
-                Shape::Enum(variants) => (variants.iter())
-                    .flat_map(|variant| &variant.fields)
-                    .any(|field| holds_opaque(&field.ty, types, seen)),
-                Shape::Opaque => true,
-            }
-        }
-        _ => false,
-    }
-}
-
-/// Whether a value of `ty` holds no list or string, so a copy of one takes only its room.
-///
-/// Named types `seen` are taken as holding none, so a type that holds itself ends.
-fn fixed(ty: &Type, types: &Types, seen: &mut Vec<TypeIndex>) -> bool {
-    match ty {
-        Type::String | Type::List(_) => false,
-        Type::Option(inner) | Type::Array(inner, _) => fixed(inner, types, seen),
-        &Type::Named(index) => {
-            if seen.contains(&index) {
-                return true;
-            }
-            seen.push(index);
-            match &types.info(index).shape {
-                Shape::Struct { fields, .. } => {
-                    fields.iter().all(|field| fixed(&field.ty, types, seen))
-                }
-                Shape::Enum(variants) => (variants.iter())
-                    .flat_map(|variant| &variant.fields)
-                    .all(|field| fixed(&field.ty, types, seen)),
-                Shape::Opaque => true,
-            }
-        }
-        _ => true,
     }
 }
 
@@ -1528,17 +2284,17 @@ impl From<Error> for Fail {
 
 type Got<T> = std::result::Result<T, Fail>;
 
-/// Reads values of the types as they are, which are the types as saved.
+/// Reads values of the types as they are, which are the types as saved, directly in place.
 ///
-/// It charges a tally for the trees of the values it reads, given back once their row is built,
-/// and keeps a charge for the strings and list elements a component built from them holds.
+/// It charges `tally` for the strings and list elements a component keeps, with zero intermediate
+/// [`Value`] trees.
 struct Decoder<'w> {
     world: &'w World,
     types: &'w Types,
 }
 
 impl Decoder<'_> {
-    /// Reads row `row` of `column`, of type `ty`, into the row: a struct field by field.
+    /// Reads row `row` of `column`, of type `ty`, into the row in place.
     fn row(
         &self,
         r: &mut Reader<'_>,
@@ -1547,175 +2303,182 @@ impl Decoder<'_> {
         row: usize,
         tally: &mut Tally<'_>,
     ) -> Got<()> {
-        if let Some(fields) = self.fields_of(ty) {
-            for (index, field) in (0..).zip(fields) {
-                if field.ty.is_opaque(self.types) {
-                    continue;
-                }
-                let part = column.part_mut(row, index).ok_or(Fail::Value)?;
-                self.into(r, &field.ty, part, 2, tally)?;
-            }
-            return Ok(());
-        }
-        let value = self.value(r, ty, 1, tally)?;
-        column.set_value(row, &value).map_err(|_| Fail::Value)
+        self.into(r, ty, RowTarget::Column { column, row }, 1, tally)
     }
 
-    /// Reads a value of type `ty` at nesting `depth` into `target`: a struct field by field.
+    /// Reads a value of type `ty` at nesting `depth` into `target` in place.
+    ///
+    /// Fails with [`Fail::Value`] where text's matching would change the value: a rotation off
+    /// unit length, an asset not found, or an array of another length.
     fn into(
         &self,
         r: &mut Reader<'_>,
         ty: &Type,
-        target: &mut dyn Reflect,
+        mut target: RowTarget<'_>,
         depth: u32,
         tally: &mut Tally<'_>,
     ) -> Got<()> {
-        if let Some(fields) = self.fields_of(ty) {
-            for (index, field) in (0..).zip(fields) {
-                if field.ty.is_opaque(self.types) {
-                    continue;
-                }
-                let part = target.part_mut(index).ok_or(Fail::Value)?;
-                self.into(r, &field.ty, part, depth + 1, tally)?;
-            }
-            return Ok(());
-        }
-        let value = self.value(r, ty, depth, tally)?;
-        target.set_value(&value).map_err(|_| Fail::Value)
-    }
-
-    fn fields_of(&self, ty: &Type) -> Option<&[Field]> {
-        let &Type::Named(index) = ty else {
-            return None;
-        };
-        match &self.types.info(index).shape {
-            Shape::Struct { fields, .. } => Some(fields),
-            _ => None,
-        }
-    }
-
-    /// The value of type `ty` at nesting `depth` that `r` gives, charging `tally` for it.
-    ///
-    /// It fails with [`Fail::Value`] where text's matching would change the value: a rotation off
-    /// unit length, an asset not found, or an array of another length.
-    fn value(
-        &self,
-        r: &mut Reader<'_>,
-        ty: &Type,
-        depth: u32,
-        tally: &mut Tally<'_>,
-    ) -> Got<Value> {
         if depth > MAX_DEPTH {
             return Err(r
                 .fail(format!("a value nests deeper than {MAX_DEPTH}"))
                 .into());
         }
         let assets = self.world.assets();
-        Ok(match ty {
-            Type::Opaque => Value::Opaque,
-            &Type::Named(index) if matches!(self.types.info(index).shape, Shape::Opaque) => {
-                Value::Opaque
+        match ty {
+            Type::Opaque => Ok(()),
+            &Type::Named(index) if matches!(self.types.info(index).shape, Shape::Opaque) => Ok(()),
+            Type::Bool => {
+                let b = r.bool()?;
+                target.set_value(&Value::Bool(b)).map_err(|_| Fail::Value)
             }
-            Type::Bool => Value::Bool(r.bool()?),
-            &Type::Int { bits, signed } => r.int(bits, signed)?,
-            Type::F32 => Value::F32(r.f32()?),
-            Type::F64 => Value::F64(r.f64()?),
+            &Type::Int { bits, signed } => {
+                let v = r.int(bits, signed)?;
+                target.set_value(&v).map_err(|_| Fail::Value)
+            }
+            Type::F32 => {
+                let x = r.f32()?;
+                target.set_value(&Value::F32(x)).map_err(|_| Fail::Value)
+            }
+            Type::F64 => {
+                let x = r.f64()?;
+                target.set_value(&Value::F64(x)).map_err(|_| Fail::Value)
+            }
             Type::String => {
                 let text = r.str()?;
-                tally.charge(text.len())?;
-                tally.keep(text.len())?;
-                Value::String(text.to_owned())
+                let reflect = target.reflect_mut().ok_or(Fail::Value)?;
+                let pre = reflect.text_measure().map_or(text.len(), |measure| {
+                    (measure(text.as_bytes()) as usize).max(text.len())
+                });
+                tally.keep(pre)?;
+                let actual = reflect.set_str(text).map_err(|_| Fail::Value)?;
+                if actual > pre {
+                    tally.keep(actual - pre)?;
+                }
+                Ok(())
             }
-            Type::Vec2 => Value::Vec2(Vec2::new(r.f32()?, r.f32()?)),
-            Type::Vec3 => Value::Vec3(Vec3::new(r.f32()?, r.f32()?, r.f32()?)),
-            Type::Vec4 => Value::Vec4(Vec4::new(r.f32()?, r.f32()?, r.f32()?, r.f32()?)),
-            Type::DVec3 => Value::DVec3(DVec3::new(r.f64()?, r.f64()?, r.f64()?)),
+            Type::Vec2 => {
+                let v = Vec2::new(r.f32()?, r.f32()?);
+                target.set_value(&Value::Vec2(v)).map_err(|_| Fail::Value)
+            }
+            Type::Vec3 => {
+                let v = Vec3::new(r.f32()?, r.f32()?, r.f32()?);
+                target.set_value(&Value::Vec3(v)).map_err(|_| Fail::Value)
+            }
+            Type::Vec4 => {
+                let v = Vec4::new(r.f32()?, r.f32()?, r.f32()?, r.f32()?);
+                target.set_value(&Value::Vec4(v)).map_err(|_| Fail::Value)
+            }
+            Type::DVec3 => {
+                let v = DVec3::new(r.f64()?, r.f64()?, r.f64()?);
+                target.set_value(&Value::DVec3(v)).map_err(|_| Fail::Value)
+            }
             Type::Quat => {
                 let rotation = Quat::from_xyzw(r.f32()?, r.f32()?, r.f32()?, r.f32()?);
                 if !rotation.is_normalized() {
                     return Err(Fail::Value);
                 }
-                Value::Quat(rotation)
+                target
+                    .set_value(&Value::Quat(rotation))
+                    .map_err(|_| Fail::Value)
             }
-            Type::Entity => match r.u64()? {
-                0 => Value::Entity(Entity::DEAD),
-                number => {
-                    let id = EntityId::new(number);
-                    let id = id.ok_or_else(|| r.fail(format!("{number:016x} isn't an ID")))?;
-                    Value::Entity(self.world.entity(id).unwrap_or(Entity::DEAD))
-                }
-            },
+            Type::Entity => {
+                let entity = match r.u64()? {
+                    0 => Entity::DEAD,
+                    number => {
+                        let id = EntityId::new(number)
+                            .ok_or_else(|| r.fail(format!("{number:016x} isn't an ID")))?;
+                        self.world.entity(id).unwrap_or(Entity::DEAD)
+                    }
+                };
+                target
+                    .set_value(&Value::Entity(entity))
+                    .map_err(|_| Fail::Value)
+            }
             Type::Texture => {
                 let name = r.texture()?.ok_or(Fail::Value)?;
-                Value::Texture(assets.texture(name).ok_or(Fail::Value)?)
+                let tex = assets.texture(name).ok_or(Fail::Value)?;
+                target
+                    .set_value(&Value::Texture(tex))
+                    .map_err(|_| Fail::Value)
             }
-            Type::Model => Value::Model(assets.model(r.str()?).ok_or(Fail::Value)?),
-            Type::Font => Value::Font(assets.font(r.str()?).ok_or(Fail::Value)?),
-            Type::Prefab => Value::Prefab(assets.prefab(r.str()?).ok_or(Fail::Value)?),
+            Type::Model => {
+                let model = assets.model(r.str()?).ok_or(Fail::Value)?;
+                target
+                    .set_value(&Value::Model(model))
+                    .map_err(|_| Fail::Value)
+            }
+            Type::Font => {
+                let font = assets.font(r.str()?).ok_or(Fail::Value)?;
+                target
+                    .set_value(&Value::Font(font))
+                    .map_err(|_| Fail::Value)
+            }
+            Type::Prefab => {
+                let prefab = assets.prefab(r.str()?).ok_or(Fail::Value)?;
+                target
+                    .set_value(&Value::Prefab(prefab))
+                    .map_err(|_| Fail::Value)
+            }
             Type::Option(inner) => match r.u8()? {
-                0 => Value::Option(None),
+                0 => target.set_none().map_err(|_| Fail::Value),
                 1 => {
-                    tally.charge(size_of::<Value>())?;
-                    Value::Option(Some(Box::new(self.value(r, inner, depth + 1, tally)?)))
+                    let dst = target.set_some().map_err(|_| Fail::Value)?;
+                    self.into(r, inner, RowTarget::Reflect(dst), depth + 1, tally)
                 }
-                tag => return Err(r.fail(format!("`{tag}` isn't an option's tag")).into()),
+                tag => Err(r.fail(format!("`{tag}` isn't an option's tag")).into()),
             },
-            Type::List(inner) | Type::Array(inner, _) => {
+            Type::List(inner) => {
                 let count = r.count()?;
-                if let &Type::Array(_, len) = ty
-                    && count != len as usize
-                {
+                let mut list = target.as_list_mut().ok_or(Fail::Value)?;
+                tally.keep(count.saturating_mul(list.element_bytes()))?;
+                list.begin(count.min(r.left()));
+                for _ in 0..count {
+                    let elem = list.push().map_err(|_| Fail::Value)?;
+                    self.into(r, inner, RowTarget::Reflect(elem), depth + 1, tally)?;
+                    list.end_element().map_err(|_| Fail::Value)?;
+                }
+                list.finish().map_err(|_| Fail::Value)
+            }
+            &Type::Array(ref inner, len) => {
+                let count = r.count()?;
+                if count != len as usize {
                     return Err(Fail::Value);
                 }
-                tally.charge(count.saturating_mul(size_of::<Value>()))?;
-                // An array's elements are in its component's room; a list's are on the heap.
-                if let Type::List(_) = ty {
-                    tally.keep(count.saturating_mul(most_inline(inner, self.types)))?;
+                for i in 0..len {
+                    let elem = target.part_mut(i).ok_or(Fail::Value)?;
+                    self.into(r, inner, RowTarget::Reflect(elem), depth + 1, tally)?;
                 }
-                let mut items = room_in(r, count);
-                for _ in 0..count {
-                    let item = self.value(r, inner, depth + 1, tally)?;
-                    push_within(&mut items, count, item);
-                }
-                Value::List(items)
+                Ok(())
             }
             &Type::Named(index) => match &self.types.info(index).shape {
                 Shape::Struct { fields, .. } => {
-                    Value::Struct(self.fields(r, fields, depth, tally)?)
+                    for (i, field) in (0u32..).zip(fields) {
+                        if field.ty.is_opaque(self.types) {
+                            continue;
+                        }
+                        let part = target.part_mut(i).ok_or(Fail::Value)?;
+                        self.into(r, &field.ty, RowTarget::Reflect(part), depth + 1, tally)?;
+                    }
+                    target.validate().map_err(|_| Fail::Value)
                 }
                 Shape::Enum(variants) => {
                     let at = r.count()?;
                     let variant = variants
                         .get(at)
                         .ok_or_else(|| r.fail(format!("variant {at} of {}", variants.len())))?;
-                    Value::Variant(
-                        variant.name.clone(),
-                        self.fields(r, &variant.fields, depth, tally)?,
-                    )
+                    target.set_variant(at).map_err(|_| Fail::Value)?;
+                    for (i, field) in (0u32..).zip(&variant.fields) {
+                        if field.ty.is_opaque(self.types) {
+                            continue;
+                        }
+                        let part = target.field_part_mut(true, i).ok_or(Fail::Value)?;
+                        self.into(r, &field.ty, RowTarget::Reflect(part), depth + 1, tally)?;
+                    }
+                    target.validate().map_err(|_| Fail::Value)
                 }
                 Shape::Opaque => unreachable!("an opaque type reads as opaque"),
             },
-        })
-    }
-
-    fn fields(
-        &self,
-        r: &mut Reader<'_>,
-        fields: &[Field],
-        depth: u32,
-        tally: &mut Tally<'_>,
-    ) -> Got<Vec<(crate::reflect::Ident, Value)>> {
-        let room = size_of::<(crate::reflect::Ident, Value)>();
-        tally.charge(fields.len().saturating_mul(room))?;
-        let mut values = Vec::with_capacity(fields.len());
-        for field in fields {
-            let value = match field.ty.is_opaque(self.types) {
-                true => Value::Opaque,
-                false => self.value(r, &field.ty, depth + 1, tally)?,
-            };
-            values.push((field.name.clone(), value));
         }
-        Ok(values)
     }
 }
 

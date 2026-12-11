@@ -439,6 +439,7 @@ impl Placements {
 
 #[cfg(test)]
 mod tests {
+    use crate::WorldInternal;
     use gg_core::math::{Vec3, Vec4};
 
     use super::*;

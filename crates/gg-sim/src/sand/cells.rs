@@ -315,4 +315,22 @@ impl Reflect for SandCells {
     }
 
     fn entities_mut(&mut self, _: &mut dyn FnMut(&mut Entity)) {}
+
+    fn placeholder() -> Result<Self> {
+        Ok(Self::default())
+    }
+
+    fn clone_reflected(&self) -> Result<Self> {
+        Ok(self.clone())
+    }
+
+    fn copy_from_reflected(&mut self, source: &dyn Reflect) -> Result<()> {
+        self.clone_from(crate::reflect::downcast_ref::<Self>(source)?);
+        Ok(())
+    }
+
+    fn set_str(&mut self, text: &str) -> Result<usize> {
+        *self = Self::from_text(text)?;
+        Ok(self.cells.len() * size_of::<u16>())
+    }
 }

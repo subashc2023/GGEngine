@@ -6,14 +6,13 @@
 //! - Types: `Joint` (its component), `Scale` (its vector of floats), `ScaleArray` (that vector as
 //!   a snapshot file holds it) and `Physics` (its resource), and `rapier`, its rapier's prelude.
 //! - What differs: `NAME` and `BODY` (its joint's and body's component names), `holds` (what each
-//!   kind of joint locks), `TURNS_ABOUT_AXIS`, `in_space`, `MADE_JOINT` (what a rebuild charges
+//!   kind of joint locks), `TURNS_ABOUT_AXIS`, `MADE_JOINT` (what a rebuild charges
 //!   for a joint), and `Physics::body_and_scale`.
 //!
 //! So a fix to joints lands in both dimensions at once. Bodies and colliders stay apart.
 
 use std::collections::HashSet;
 
-use gg_core::math::Vec3;
 use gg_diag::About;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
@@ -24,11 +23,10 @@ use super::rapier::{
 };
 use super::{
     BODY, Joint, MADE_JOINT, NAME, Physics, Rapier, Scale, ScaleArray, TURNS_ABOUT_AXIS, holds,
-    in_space, vector,
+    vector,
 };
 use crate::codes;
-use crate::interpolation::DrawnTransforms;
-use crate::physics::{Finite, Link, Links, joined, lines_between, warn_unjoined};
+use crate::physics::{Finite, Link, Links, joined, warn_unjoined};
 use crate::{Entity, Error, Reflect, Result, World};
 
 /// What a kind of joint locks and frees. Each dimension's `holds` names one per kind.
@@ -376,20 +374,5 @@ fn recollide(rigid: &RigidBodySet, colliders: &mut ColliderSet, bodies: [RigidBo
                 collider.set_position_wrt_parent(at);
             }
         }
-    }
-}
-
-/// Gives `each` the [`lines_between`] of each joint in `world`, with its entity's ID, in query
-/// order.
-pub(in crate::physics) fn joint_lines(
-    world: &World,
-    drawn_transforms: &DrawnTransforms<'_>,
-    each: &mut impl FnMut(Vec3, Vec3, u64),
-) {
-    for (entity, joint) in world.query::<(Entity, &Joint)>() {
-        let id = world.id(entity).expect("found alive").get();
-        let bodies = [joint.body_a, joint.body_b];
-        let anchors = [in_space(joint.anchor_a), in_space(joint.anchor_b)];
-        lines_between(world, drawn_transforms, bodies, anchors, id, each);
     }
 }

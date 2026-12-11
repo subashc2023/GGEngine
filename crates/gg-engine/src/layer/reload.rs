@@ -104,6 +104,12 @@ impl Context {
                         "Music reloaded"
                     );
                 }
+                Reloaded::Scene { author, text } => {
+                    self.scene.scenes.dev.reloaded.push((author, text));
+                }
+                Reloaded::Cells { folder, listed } => {
+                    self.scene.scenes.dev.reloaded_cells = Some((folder, listed));
+                }
             }
         }
         if let Some(hot_reload) = &mut self.dev.hot_reload {

@@ -14,6 +14,7 @@ use gg_renderer::Meshes;
 use gg_renderer::{
     Blend, Mesh, Mipmaps, ModelParams, ModelVertex, Shader, SpriteSheet, Texels, Texture, Textures,
 };
+use gg_world::WorldInternal;
 use tracing::{debug, info, warn};
 
 use super::{Context, Loading};
@@ -1012,7 +1013,7 @@ impl Context {
     }
 
     /// Has the world share the assets again, if a layer put another world in its place (see
-    /// [`World::share_assets`]).
+    /// [`World::share_assets`](gg_world::WorldInternal::share_assets)).
     pub(crate) fn share_assets(&mut self) {
         self.world.share_assets(&self.project.assets);
     }

@@ -2,6 +2,7 @@ use std::fs;
 
 use gg_core::math::DVec3;
 use gg_core::math::{Quat, Vec3, libm};
+use gg_world::WorldInternal;
 use mlua::Value as Lua_;
 
 use super::api::{NAMES, PRINTED, printed};
@@ -408,6 +409,10 @@ fn a_folder_s_scripts_load_and_one_added_loads_through_an_edit() {
     // `Copy` names `Step`, so it loads second: `step.luau` sorts before `sub/`.
     fs::write(scripts.join("step.luau"), stepper(1, "by = 1")).expect("written");
     fs::write(scripts.join("sub/copy.LUAU"), COPY).expect("written");
+    fs::write(scripts.join("gg.d.luau"), "declare gg: any\n").expect("written");
+    fs::write(scripts.join("abé1.d.luau"), "declare y: number\n").expect("written");
+    fs::write(scripts.join("sub/types.D.LUAU"), "declare x: number\n").expect("written");
+    fs::write(scripts.join("abé1.txt"), "multibyte boundary\n").expect("written");
     fs::write(scripts.join("notes.txt"), "not a script").expect("written");
     let mut host = Scripts::new().expect("Luau starts");
     let declared = host.load_folder(&mut cx, &scripts).expect("loaded");
@@ -8225,4 +8230,354 @@ fn a_prefab_past_a_mod_s_spawn_cap_undoes_its_tree_and_ends_the_tick_s_spawns() 
     assert!(codes.is_empty(), "warned once until reload: {codes:?}");
     assert_eq!(world.query::<&Name>().count(), 6);
     assert_eq!(world.entities(None).expect("listed").count(), base + 514);
+}
+
+/// A folder's scripts may reference components declared in scripts whose paths sort later,
+/// including top-level field handles, `{ on = ... }` riders, and mutual cycles.
+#[test]
+fn script_folders_resolve_forward_and_mutual_component_references() {
+    let dir = Scratch::new("luau-order-free");
+    let (mut cx, _) = loaded(&dir, &[]);
+    let scripts = dir.0.join("scripts");
+    fs::create_dir_all(&scripts).expect("a directory");
+
+    // `a_builder.luau` sorts before `z_blueprint.luau`, reads a top-level handle `Blueprint.cost`,
+    // and rides on `Blueprint`.
+    fs::write(
+        scripts.join("a_builder.luau"),
+        "local Blueprint = gg.component(\"Blueprint\")\n\
+         local COST = Blueprint.cost\n\
+         local Builder = gg.declare(\"Builder\", { total = 0 }, { on = \"Blueprint\" })\n\
+         function Builder.tick(entity)\n\
+             entity[Builder.total] = entity[Blueprint.cost] + (if COST ~= nil then 10 else 0)\n\
+         end\n\
+         return Builder\n",
+    )
+    .expect("written");
+    fs::write(
+        scripts.join("z_blueprint.luau"),
+        "local Blueprint = gg.declare(\"Blueprint\", { cost = 7 })\n\
+         return Blueprint\n",
+    )
+    .expect("written");
+
+    // Mutual cycle: `m_ping.luau` and `n_pong.luau` call `gg.component` on each other.
+    fs::write(
+        scripts.join("m_ping.luau"),
+        "local Pong = gg.component(\"Pong\")\n\
+         local Ping = gg.declare(\"Ping\", { x = 3 })\n\
+         function Ping.tick(entity)\n\
+             if gg.has(entity, \"Pong\") then\n\
+                 entity[Ping.x] += entity[Pong.y]\n\
+             end\n\
+         end\n\
+         return Ping\n",
+    )
+    .expect("written");
+    fs::write(
+        scripts.join("n_pong.luau"),
+        "local Ping = gg.component(\"Ping\")\n\
+         local Pong = gg.declare(\"Pong\", { y = 4 })\n\
+         function Pong.tick(entity)\n\
+             if gg.has(entity, \"Ping\") then\n\
+                 entity[Pong.y] += entity[Ping.x]\n\
+             end\n\
+         end\n\
+         return Pong\n",
+    )
+    .expect("written");
+
+    let mut host = Scripts::new().expect("Luau starts");
+    let declared = host.load_folder(&mut cx, &scripts).expect("loaded");
+    assert_eq!(declared, ["Builder", "Ping", "Pong", "Blueprint"]);
+
+    let world = cx.world_mut();
+    let plan = world.spawn(());
+    world.add_default(plan, "Blueprint").expect("added");
+    let pair = world.spawn(());
+    world.add_default(pair, "Ping").expect("added");
+    world.add_default(pair, "Pong").expect("added");
+    host.run(world);
+
+    let builder_id = world.component_named("Builder").expect("declared");
+    assert!(world.has(plan, builder_id), "rider attached");
+    assert_eq!(
+        world
+            .field_at(plan, builder_id, 0)
+            .expect("total")
+            .to_value(),
+        crate::reflect::Value::F64(17.0)
+    );
+    let ping_id = world.component_named("Ping").expect("declared");
+    let pong_id = world.component_named("Pong").expect("declared");
+    assert_eq!(
+        world.field_at(pair, ping_id, 0).expect("x").to_value(),
+        crate::reflect::Value::F64(7.0)
+    );
+    assert_eq!(
+        world.field_at(pair, pong_id, 0).expect("y").to_value(),
+        crate::reflect::Value::F64(11.0)
+    );
+}
+
+/// Optional entity fields take `gg.entity` as none (like `nil`) in writes, `gg.spawn`, and
+/// `gg.add`.
+#[test]
+fn setting_an_optional_entity_field_to_gg_entity_clears_it() {
+    let mut world = World::default();
+    let mut host = Host::new(None).expect("Luau starts");
+    let script = "local Link = gg.declare(\"Link\", { target = gg.entity })\n\
+                  function Link.tick(entity)\n\
+                      local other = gg.spawn({ Link = { target = gg.entity } })\n\
+                      assert(other[Link.target] == nil)\n\
+                      entity[Link.target] = other\n\
+                      assert(entity[Link.target] == other)\n\
+                      entity[Link.target] = gg.entity\n\
+                      assert(entity[Link.target] == nil)\n\
+                      gg.despawn(other)\n\
+                  end\n\
+                  return Link\n";
+    host.load(&mut world, "scripts/link.luau", script.to_owned())
+        .expect("loads");
+    let e = world.spawn(());
+    world.add_default(e, "Link").expect("added");
+    let logged = crate::testing::logged();
+    let _ = logged.codes.try_iter().count();
+    host.run(&mut world);
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    assert!(codes.is_empty(), "no script.error: {codes:?}");
+    let link_id = world.component_named("Link").expect("declared");
+    assert_eq!(
+        world.field_at(e, link_id, 0).expect("target").to_value(),
+        crate::reflect::Value::Option(None)
+    );
+}
+
+/// `gg.tile_seen` finds the raised terrace tile drawn at a world-space point, requires
+/// `read:TileWorld` for mods when a `TileWorld` exists, and pays for the generator's digest.
+#[test]
+fn tile_seen_picks_raised_terraces_and_charges_generator_digest() {
+    use crate::grant::Grant;
+    use crate::{TerrainGen, Tile, TileWorld, Transform};
+    use gg_core::math::DVec3;
+
+    let mut world = World::default();
+    let terrain = TerrainGen {
+        terraces: vec![0.25, 0.5, 0.75],
+        ..TerrainGen::default()
+    };
+    let tiles = TileWorld {
+        cliffs: Some(Tile::new('^', 0)),
+        ..TileWorld::default()
+    };
+    let ground = world.spawn((
+        Transform::from_translation(DVec3::new(10.0, 20.0, 0.0)),
+        tiles,
+        terrain.clone(),
+    ));
+
+    // Find a column and row where the generator produces level >= 1 so `tile_seen` differs from
+    // `tile_at` at the raised screen position.
+    let mut raised = None;
+    'search: for col in -32..32 {
+        for row in -32..32 {
+            let (level, _) = world
+                .get::<TileWorld>(ground)
+                .expect("tiles")
+                .level(Some(&terrain), [col, row]);
+            if level >= 1 {
+                let drawn_local = TileWorld::middle([col, row])
+                    + gg_core::math::DVec2::new(0.0, f64::from(level));
+                let seen = world
+                    .get::<TileWorld>(ground)
+                    .expect("tiles")
+                    .tile_seen(Some(&terrain), drawn_local);
+                let flat = TileWorld::tile_at(drawn_local);
+                if seen != flat {
+                    raised = Some((drawn_local, seen.expect("seen"), flat.expect("flat")));
+                    break 'search;
+                }
+            }
+        }
+    }
+    let (drawn_local, seen_tile, flat_tile) = raised.expect("a raised terrace tile");
+    let world_pt = gg_core::math::Vec3::new(
+        (drawn_local.x + 10.0) as f32,
+        (drawn_local.y + 20.0) as f32,
+        0.0,
+    );
+
+    let mut host = Host::new(None).expect("Luau starts");
+    let code = format!(
+        "local p = vector.create({}, {}, 0)\n\
+         local sx, sy = gg.tile_seen(p)\n\
+         local fx, fy = gg.tile_at(vector.create({}, {}, 0))\n\
+         return sx, sy, fx, fy",
+        world_pt.x, world_pt.y, drawn_local.x as f32, drawn_local.y as f32
+    );
+    let (sx, sy, fx, fy) =
+        called::<(f64, f64, f64, f64)>(&mut host, &mut world, &code, ()).expect("called");
+    assert_eq!([sx as i64, sy as i64], seen_tile);
+    assert_eq!([fx as i64, fy as i64], flat_tile);
+
+    // Mod without `read:TileWorld` is refused when a `TileWorld` is in the world.
+    let ungranted = Held::new("blind".to_owned(), Grant::default());
+    let mut denied_host = Host::new(Some((ungranted, 1 << 24))).expect("Luau starts");
+    let denied = called::<(f64, f64)>(
+        &mut denied_host,
+        &mut world,
+        "return gg.tile_seen(vector.create(0, 0, 0))",
+        (),
+    );
+    assert_eq!(code_of(&denied), Some("mod.ungranted"));
+
+    // Mod with `read:TileWorld` succeeds and spends interrupts for `tiles_placed` + `digested`.
+    let granted = Held::new(
+        "seer".to_owned(),
+        Grant::parse(["read:TileWorld"]).expect("grant"),
+    );
+    let mut allowed_host = Host::new(Some((granted, 1 << 24))).expect("Luau starts");
+    let before = allowed_host.shared.budget.get();
+    let (mx, my) = called::<(f64, f64)>(
+        &mut allowed_host,
+        &mut world,
+        &format!(
+            "return gg.tile_seen(vector.create({}, {}, 0))",
+            world_pt.x, world_pt.y
+        ),
+        (),
+    )
+    .expect("granted");
+    let spent = before - allowed_host.shared.budget.get();
+    assert_eq!([mx as i64, my as i64], seen_tile);
+    assert!(spent >= 2, "paid placement and digest: {spent}");
+}
+
+/// `Hosts::take` resolves mutually-referencing scripts in a batch on a joiner lacking them on
+/// disk, and a failing `Scripts::load_files` batch rolls back earlier scripts, modules, and
+/// declared types cleanly.
+#[test]
+fn hosts_take_resolves_mutual_scripts_and_failed_load_files_rolls_back() {
+    let host_dir = Scratch::new("luau-take-host");
+    let (mut host_cx, _) = loaded(&host_dir, &[]);
+    let host_scripts_dir = host_dir.0.join("scripts");
+    fs::create_dir_all(&host_scripts_dir).expect("dir");
+    // Module `a_helpers.luau` calls `gg.component("Pong")` before `n_pong.luau` declares `"Pong"`,
+    // while `n_pong.luau` `require`s `./a_helpers` (so modules must stay ahead of scripts in
+    // `Hosts::take` on a diskless joiner).
+    fs::write(
+        host_scripts_dir.join("a_helpers.luau"),
+        "local Pong = gg.component(\"Pong\")\n\
+         return { read_y = function(entity) return entity[Pong.y] end }\n",
+    )
+    .expect("written");
+    fs::write(
+        host_scripts_dir.join("m_ping.luau"),
+        "local Pong = gg.component(\"Pong\")\n\
+         local Ping = gg.declare(\"Ping\", { x = 3 })\n\
+         function Ping.tick(entity)\n\
+             if gg.has(entity, \"Pong\") then\n\
+                 entity[Ping.x] += entity[Pong.y]\n\
+             end\n\
+         end\n\
+         return Ping\n",
+    )
+    .expect("written");
+    fs::write(
+        host_scripts_dir.join("n_pong.luau"),
+        "local helpers = require(\"./a_helpers\")\n\
+         local Ping = gg.component(\"Ping\")\n\
+         local Pong = gg.declare(\"Pong\", { y = 4 })\n\
+         function Pong.tick(entity)\n\
+             if gg.has(entity, \"Ping\") then\n\
+                 entity[Pong.y] = helpers.read_y(entity) + entity[Ping.x]\n\
+             end\n\
+         end\n\
+         return Pong\n",
+    )
+    .expect("written");
+
+    let mut host_scripts = Scripts::new().expect("Luau starts");
+    host_scripts
+        .load_folder(&mut host_cx, &host_scripts_dir)
+        .expect("host loaded");
+    let applied = host_cx.script.hosts.applied();
+
+    // Fresh joiner whose `scripts` folder exists on disk with zero files.
+    let joiner_dir = Scratch::new("luau-take-joiner");
+    let (mut joiner_cx, _) = loaded(&joiner_dir, &[]);
+    let joiner_scripts_dir = joiner_dir.0.join("scripts");
+    fs::create_dir_all(&joiner_scripts_dir).expect("dir");
+    let mut joiner_scripts = Scripts::new().expect("Luau starts");
+    assert!(
+        joiner_scripts
+            .load_folder(&mut joiner_cx, &joiner_scripts_dir)
+            .expect("empty folder")
+            .is_empty()
+    );
+    let mut world = std::mem::take(joiner_cx.world_mut());
+    joiner_cx.script.hosts.take(&mut world, &applied);
+    *joiner_cx.world_mut() = world;
+
+    let world = joiner_cx.world_mut();
+    let pair = world.spawn(());
+    world.add_default(pair, "Ping").expect("Ping declared");
+    world.add_default(pair, "Pong").expect("Pong declared");
+    joiner_scripts.run(world);
+    let ping_id = world.component_named("Ping").expect("Ping");
+    let pong_id = world.component_named("Pong").expect("Pong");
+    assert_eq!(
+        world.field_at(pair, ping_id, 0).expect("x").to_value(),
+        crate::reflect::Value::F64(7.0)
+    );
+    assert_eq!(
+        world.field_at(pair, pong_id, 0).expect("y").to_value(),
+        crate::reflect::Value::F64(11.0)
+    );
+
+    // Failed `load_files` batch rolls back earlier scripts, required modules, and declared types.
+    let bad_dir = Scratch::new("luau-rollback-batch");
+    let (mut bad_cx, _) = loaded(&bad_dir, &[]);
+    let bad_scripts_dir = bad_dir.0.join("scripts");
+    fs::create_dir_all(&bad_scripts_dir).expect("dir");
+    fs::write(bad_scripts_dir.join("helper.luau"), "return { step = 5 }\n").expect("written");
+    let good_path = bad_scripts_dir.join("a_good.luau");
+    fs::write(
+        &good_path,
+        "local helper = require(\"./helper\")\n\
+         local Missing = gg.component(\"MissingPeer\")\n\
+         local GoodBatch = gg.declare(\"GoodBatch\", { v = helper.step })\n\
+         return GoodBatch\n",
+    )
+    .expect("written");
+    let bad_path = bad_scripts_dir.join("b_broken.luau");
+    fs::write(
+        &bad_path,
+        "local MissingPeer = gg.declare(\"MissingPeer\", { v = 1 })\n\
+         error(\"boom\")\n\
+         return MissingPeer\n",
+    )
+    .expect("written");
+
+    let mut batch_scripts = Scripts::new().expect("Luau starts");
+    let err = batch_scripts
+        .load_files(&mut bad_cx, [&good_path, &bad_path])
+        .expect_err("failed");
+    assert_eq!(err.code().as_str(), "script.bad");
+    assert!(
+        bad_cx.world().component_named("GoodBatch").is_none(),
+        "GoodBatch rolled back"
+    );
+    assert!(
+        bad_cx.world().component_named("MissingPeer").is_none(),
+        "MissingPeer rolled back"
+    );
+    assert!(
+        bad_cx.script.hosts.store.borrow().is_empty(),
+        "preloaded module rolled back"
+    );
+    assert!(
+        batch_scripts.host.borrow().scripts.is_empty(),
+        "host scripts rolled back"
+    );
 }

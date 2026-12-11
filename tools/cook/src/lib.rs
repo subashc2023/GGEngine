@@ -67,9 +67,15 @@ enum Take {
 impl Take {
     /// What a file at `path` is taken as, by its extension in any case.
     ///
-    /// `None` for what no run loads, such as code, docs, or a model's buffers, which its model
-    /// holds.
+    /// `None` for what no run loads, such as code, docs, Luau `.d.luau` definitions, or a model's
+    /// buffers, which its model holds.
     fn of(path: &str) -> Option<Self> {
+        let bytes = Path::new(path).file_name()?.as_encoded_bytes();
+        if bytes.len() >= b".d.luau".len()
+            && bytes[bytes.len() - b".d.luau".len()..].eq_ignore_ascii_case(b".d.luau")
+        {
+            return None;
+        }
         let extension = Path::new(path).extension()?.to_str()?.to_ascii_lowercase();
         Some(match extension.as_str() {
             "wav" | "ogg" | "flac" | "mp3" | "sound" | "ron" | "prefab" | "luau" => Self::File,
@@ -781,7 +787,10 @@ Targets fragment_main(Varyings input) {
                 ("art/icon.png.meta", &icon),
                 ("shaders/flat.slang", FLAT),
                 ("shaders/common.slang", COMMON),
-                ("scripts/spin.luau", "return nil\n"),
+                ("scripts/spin.luau", "-- Résumé abé1.luau\nreturn nil\n"),
+                ("gg.d.luau", gg_api::luau::DEFINITIONS),
+                ("abé1.d.luau", "declare y: number\n"),
+                ("scripts/types.D.LUAU", "declare x: number\n"),
                 ("mods/rainbow/mod.ron", "()"),
                 ("mods/rainbow/rainbow.luau", "return nil\n"),
                 ("src/main.rs", "fn main() {}\n"),

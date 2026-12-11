@@ -1809,15 +1809,13 @@ impl Drop for Api {
 /// When the game last looked at every scene, script and asset file it watches, as [`Status`] gives
 /// it.
 ///
-/// It is the oldest look of the three kinds, among the kinds that have looked.
+/// It is the oldest look among the watchers that have looked.
 fn files_looked(cx: &Context) -> Option<u64> {
     let looks = cx
-        .scene
-        .scenes
         .dev
-        .looked_at
+        .scripts
+        .looked_at()
         .into_iter()
-        .chain(cx.dev.scripts.looked_at())
         .chain(cx.assets_looked());
     let since = |at: std::time::SystemTime| at.duration_since(std::time::UNIX_EPOCH).ok();
     let ms = |since: Duration| u64::try_from(since.as_millis()).unwrap_or(u64::MAX);

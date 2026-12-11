@@ -4,7 +4,7 @@
 //! |---|---|---|
 //! | slangc | Slang's that CI pins: the slangc action's `SLANG`, checked against its digest | The tools folder |
 //! | The Vulkan SDK, on macOS: the loader, KosmicKrisp and the validation layer | ship.yml's `SDK`, checked against its `DIGEST` | The tools folder, without the SDK's system-wide install |
-//! | dx, for patches | The workspace's subsecond | `cargo install` |
+//! | dx, for patches on Linux and Windows | The workspace's subsecond | `cargo install` |
 //! | cargo-about, for `gg ship`'s notices | [`ship::CARGO_ABOUT`] | `cargo install` |
 //! | The Craft apps' command-line tools, for `gg art craft`, on macOS | gg-art's [`craft::APPS`], checked against their digests | The tools folder's `craft` |
 //! | Blender, for `gg art`'s workers | 5.3 or later | Found, not installed: the user installs it |
@@ -23,8 +23,9 @@
 //!   because installing them takes admin rights.
 //! - Blender is a large app the user installs. Setup only says where it found one, or that it
 //!   found none, which leaves `gg art` alone unusable.
-//! - dx's build needs OpenSSL. On macOS, setup installs Homebrew's `openssl@3` if it's missing. On
-//!   Linux, it skips dx where pkg-config finds no OpenSSL, naming the packages to install.
+//! - On Linux, dx's build needs OpenSSL: setup skips dx where pkg-config finds no OpenSSL, naming
+//!   the packages to install. On macOS gg builds patchable executables and patches itself, so setup
+//!   installs dx there only when `GG_DX_PATCHES=1`.
 
 use std::ffi::OsString;
 use std::fs;
@@ -83,18 +84,19 @@ pub(crate) fn setup() -> Result<(), Failure> {
     }
     // Before the optional tools, so that one failing keeps what builds and runs need.
     let (sh, ps1) = write_env(&tools, &env)?;
-    let optional = [
-        (
+    let mut optional = Vec::new();
+    if !dx::own_patches() {
+        optional.push((
             "dx",
             subsecond(WORKSPACE).unwrap_or("?"),
             install_dx(&tools),
-        ),
-        (
-            "cargo_about",
-            ship::CARGO_ABOUT,
-            install_cargo_about(&tools),
-        ),
-    ];
+        ));
+    }
+    optional.push((
+        "cargo_about",
+        ship::CARGO_ABOUT,
+        install_cargo_about(&tools),
+    ));
     let mut skipped = Vec::new();
     for (tool, release, installed) in optional {
         if installed.is_err() {

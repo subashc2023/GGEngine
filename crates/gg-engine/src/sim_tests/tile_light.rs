@@ -4,6 +4,7 @@
 use gg_core::math::{DVec3, Quat, Vec2, Vec3, Vec4};
 use gg_renderer::{Draws, Shaders, Sprite, Textures};
 
+use crate::draw::tile_light::{light_at, light_from};
 use crate::draw::{Scratch, draw_world};
 use crate::font::Fonts;
 use crate::interpolation::Past;

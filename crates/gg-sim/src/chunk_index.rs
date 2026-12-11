@@ -20,6 +20,7 @@ use std::collections::HashMap;
 use std::marker::PhantomData;
 
 use gg_core::math::{DVec2, IVec2};
+use gg_world::WorldInternal;
 
 use crate::ecs::{ComponentId, RUN, Table, marked_since};
 use crate::sealed::Sealed;

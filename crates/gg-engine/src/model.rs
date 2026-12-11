@@ -606,6 +606,7 @@ pub(crate) fn widened_levels(
 pub(crate) mod tests {
     use gg_core::math::Quat;
     use gg_renderer::Workflow;
+    use gg_world::WorldInternal;
 
     use gg_core::math::DVec3;
 

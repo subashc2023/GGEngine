@@ -1,11 +1,9 @@
-//! Fog of war, tested: what sights explore, what a frame finds seen and hides, and the fog's runs.
+//! Fog of war, tested: what sights explore and clip.
 
 use gg_core::math::{DVec3, Vec2, Vec3};
 
 use super::*;
-use crate::interpolation::Past;
-use crate::placed::Placements;
-use crate::{Sprite, Tile};
+use crate::{Tile, Transform};
 
 /// A map `columns` by `rows` of floor at `transform`, fogged by `fog`.
 fn fogged(
@@ -25,19 +23,6 @@ fn fogged(
 
 fn at(x: f64, y: f64) -> Transform {
     Transform::from_translation(DVec3::new(x, y, 0.0))
-}
-
-/// What a frame of `world` finds of its fog, drawn as the tick left it.
-fn found(world: &World, shown: bool) -> Fogs {
-    let past = Past::default();
-    let placed = Placements::of(world, &past, 1.0);
-    let drawn = DrawnTransforms::new(world, &past, &placed, 1.0, DVec3::ZERO).expect("transforms");
-    let mut fogs = Fogs {
-        shown,
-        ..Fogs::default()
-    };
-    fogs.find(&drawn);
-    fogs
 }
 
 /// A sight explores the tiles whose middles are within its radius, in its groups alone, and a map
@@ -128,59 +113,6 @@ fn exploring_keeps_what_was_explored() {
     );
     explore(&mut world);
     assert_eq!(explored(&world), ["#  ", " # ", "# #"]);
-}
-
-/// A frame finds tiles seen where sights draw, dims those explored, hides [`HideInFog`] entities
-/// on tiles not seen with what they carry, and shows those off every map.
-#[test]
-fn frames_find_whats_seen_and_hide_the_rest() {
-    let mut world = World::seeded(1);
-    let fog = FogOfWar {
-        explored: vec!["##  ".into()],
-        ..FogOfWar::default()
-    };
-    let map = fogged(&mut world, 4, 1, at(0.0, 0.0), fog);
-    world.spawn((
-        at(0.5, -0.5),
-        Sight {
-            radius: 0.5,
-            groups: 1,
-        },
-    ));
-    let sprite = Sprite::default();
-    let near = world.spawn((at(0.5, -0.5), sprite, HideInFog));
-    let far = world.spawn((at(3.5, -0.5), sprite, HideInFog));
-    let carried = world.spawn((at(0.0, 0.0), sprite));
-    world.set_parent(carried, Some(far)).expect("alive");
-    let away = world.spawn((at(50.0, 50.0), sprite, HideInFog));
-    let fogs = found(&world, true);
-    assert!(!fogs.hides(near), "on a tile seen");
-    assert!(
-        fogs.hides(far) && fogs.hides(carried),
-        "on a tile unseen, with what it carries"
-    );
-    assert!(!fogs.hides(away), "on no map");
-    assert!(fogs.seen(Vec3::new(0.5, -0.5, 0.0)) && !fogs.seen(Vec3::new(1.5, -0.5, 0.0)));
-    let mut runs = Vec::new();
-    fogs.draw(|fogged, run, sprite| {
-        assert_eq!(fogged.id, world.id(map).expect("alive").get());
-        let middle = run.w_axis.truncate().truncate();
-        runs.push((middle, run.x_axis.x, sprite.color));
-    });
-    let fog = FogOfWar::default();
-    assert_eq!(
-        runs,
-        [
-            (Vec2::new(1.5, -0.5), 1.0, fog.remembered),
-            (Vec2::new(3.0, -0.5), 2.0, fog.hidden),
-        ],
-        "the seen tile draws no fog; the explored one dims; the rest are dark, as one run"
-    );
-    let stopped = found(&world, false);
-    assert!(
-        stopped.maps.is_empty() && !stopped.hides(far),
-        "a stopped game has no fog"
-    );
 }
 
 /// Marking clips at the map's edges, and a radius or place that isn't finite marks nothing.

@@ -27,7 +27,7 @@ use crate::reflect::{self, Ident, Meta, Reflect, Shape, Type, TypeIndex, TypeInf
 /// It is local to one world.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[doc(hidden)]
-pub struct ComponentId(u32);
+pub struct ComponentId(pub(super) u32);
 
 /// An entity's components taken out of their table.
 ///
@@ -758,6 +758,15 @@ impl Changed {
         self.runs.shrink_to(rows.div_ceil(RUN));
     }
 
+    /// Reserves room for `additional` more rows without doubling slack.
+    fn reserve_exact(&mut self, additional: usize) {
+        self.rows.reserve_exact(additional);
+        let runs = (self.rows.len().saturating_add(additional)).div_ceil(RUN);
+        if runs > self.runs.len() {
+            self.runs.reserve_exact(runs - self.runs.len());
+        }
+    }
+
     /// The bytes its rows' ticks take.
     pub(super) fn bytes(&self) -> usize {
         (self.rows.capacity() + self.runs.capacity()) * size_of::<u64>()
@@ -950,6 +959,31 @@ impl Table {
         self.joined.since(tick) || self.changed.iter().any(|changed| changed.since(tick))
     }
 
+    /// Whether row `row` joined or changed any column after `tick`.
+    pub(super) fn row_changed_since(&self, row: usize, tick: u64) -> bool {
+        self.joined.row(row) > tick || self.changed.iter().any(|changed| changed.row(row) > tick)
+    }
+
+    /// Appends every entity in this table whose row joined or changed any column after `tick`.
+    pub(super) fn push_changed_since(&self, tick: u64, out: &mut Vec<Entity>) {
+        if !self.changed_since(tick) {
+            return;
+        }
+        let len = self.entities.len();
+        for run in 0..len.div_ceil(RUN) {
+            if self.joined.run(run) <= tick
+                && self.changed.iter().all(|changed| changed.run(run) <= tick)
+            {
+                continue;
+            }
+            for row in run * RUN..len.min((run + 1) * RUN) {
+                if self.row_changed_since(row, tick) {
+                    out.push(self.entities[row]);
+                }
+            }
+        }
+    }
+
     /// Its columns, without their types, in its components' order.
     pub(super) fn columns(&self) -> &[Box<dyn AnyColumn>] {
         &self.columns
@@ -1024,6 +1058,42 @@ impl Table {
     /// [`push_entity`](Self::push_entity) makes, before or after.
     pub(super) fn push_from(&mut self, position: usize, from: &mut dyn AnyColumn) {
         from.move_row(0, &mut *self.columns[position]);
+    }
+
+    /// Moves `row` of `from` onto the column at `position`, for the row
+    /// [`push_entity`](Self::push_entity) makes, before or after.
+    pub(super) fn push_from_row(&mut self, position: usize, from: &mut dyn AnyColumn, row: usize) {
+        from.move_row(row, &mut *self.columns[position]);
+    }
+
+    /// Reserves room for `additional` more rows across entities, change ticks, and hash state,
+    /// without touching the component columns.
+    pub(super) fn reserve_meta_exact(&mut self, additional: usize) {
+        self.entities.reserve_exact(additional);
+        self.joined.reserve_exact(additional);
+        for changed in &mut self.changed {
+            changed.reserve_exact(additional);
+        }
+        self.hashed.reserve_exact(additional);
+    }
+
+    /// Reserves room for `additional` more rows across entities, change ticks, hash state, and
+    /// every column without doubling slack.
+    pub(super) fn reserve_exact(&mut self, additional: usize) {
+        self.reserve_meta_exact(additional);
+        for column in &mut self.columns {
+            column.reserve_exact(additional);
+        }
+    }
+
+    /// The untyped column at `position`, to push or stream into before [`push_entity`](Self::push_entity).
+    pub(super) fn column_raw_mut(&mut self, position: usize) -> &mut dyn AnyColumn {
+        &mut *self.columns[position]
+    }
+
+    /// Swaps `with` into the column at `position`, for a freshly loaded table.
+    pub(super) fn replace_column(&mut self, position: usize, with: &mut Box<dyn AnyColumn>) {
+        mem::swap(&mut self.columns[position], with);
     }
 
     /// Moves every row of `from`, a column of its type, onto the column at `position`, for the rows
@@ -1249,6 +1319,28 @@ impl Clone for Table {
 ///
 /// It serves changes that move rows of any type.
 pub trait AnyColumn: Any + Send + Sync {
+    /// How many rows the column currently holds.
+    fn len(&self) -> usize;
+
+    /// Whether the column holds no rows.
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Reserves room for `additional` more rows without doubling slack.
+    fn reserve_exact(&mut self, additional: usize);
+
+    /// Appends one initial row (`Component::base()` if any, else `Reflect::placeholder`, or a
+    /// declared type's field defaults) and returns its row index.
+    fn push_placeholder(&mut self) -> Result<usize>;
+
+    /// Drops the last row.
+    fn pop(&mut self);
+
+    /// `row`'s value as `&mut dyn Reflect` (for Rust types; `None` on declared types, whose fields
+    /// are reached via [`part_mut`](Self::part_mut)).
+    fn row_mut(&mut self, row: usize) -> Option<&mut dyn Reflect>;
+
     /// Drops `row`'s value, the last row taking its place.
     fn swap_remove(&mut self, row: usize);
 
@@ -1368,6 +1460,32 @@ pub trait AnyColumn: Any + Send + Sync {
 }
 
 impl<T: Component> AnyColumn for Vec<T> {
+    fn len(&self) -> usize {
+        Vec::len(self)
+    }
+
+    fn reserve_exact(&mut self, additional: usize) {
+        Vec::reserve_exact(self, additional);
+    }
+
+    fn push_placeholder(&mut self) -> Result<usize> {
+        let row = self.len();
+        if const { size_of::<T>() <= 32 << 10 } {
+            push_small_placeholder(self)?;
+        } else {
+            push_large_placeholder(self)?;
+        }
+        Ok(row)
+    }
+
+    fn pop(&mut self) {
+        Vec::pop(self);
+    }
+
+    fn row_mut(&mut self, row: usize) -> Option<&mut dyn Reflect> {
+        self.get_mut(row).map(|item| item as &mut dyn Reflect)
+    }
+
     fn swap_remove(&mut self, row: usize) {
         Vec::swap_remove(self, row);
     }
@@ -1518,4 +1636,34 @@ impl dyn AnyColumn {
         any.downcast_mut()
             .expect("a component's columns hold its type")
     }
+}
+
+#[inline(always)]
+fn push_small_placeholder<T: Component>(vec: &mut Vec<T>) -> Result<()> {
+    let value = match T::base() {
+        Some(base) => base,
+        None => T::placeholder()?,
+    };
+    vec.push(value);
+    Ok(())
+}
+
+/// Pushes a placeholder for large inline components (`> 32 KiB`, such as `[u64; 65536]`) on a
+/// sufficiently sized stack so unoptimized debug builds' by-value temporaries never overflow a
+/// 2 MiB test thread's stack.
+#[cold]
+#[inline(never)]
+fn push_large_placeholder<T: Component>(vec: &mut Vec<T>) -> Result<()> {
+    let stack = size_of::<T>().saturating_mul(32).max(16 << 20);
+    let mut out: Option<Result<()>> = None;
+    std::thread::scope(|scope| {
+        let built = std::thread::Builder::new()
+            .stack_size(stack)
+            .spawn_scoped(scope, || push_small_placeholder(vec));
+        out = Some(match built {
+            Ok(handle) => handle.join().expect("placeholder thread"),
+            Err(err) => Err(Error::new(codes::SNAPSHOT_TOO_LARGE, err.to_string())),
+        });
+    });
+    out.expect("joined")
 }

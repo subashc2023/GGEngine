@@ -224,6 +224,32 @@ pub(crate) fn checked<S: Display + PartialEq + Copy>(
     }
 }
 
+/// The view `world`'s camera `camera` sees, shaken by its [`CameraShake`](crate::CameraShake) at
+/// `seconds` of the world's time, at `strength` of it, from 0 to 1, as the player set. A camera
+/// without one sees `viewpoint`.
+pub(crate) fn shaken(
+    world: &World,
+    camera: EntityId,
+    viewpoint: Viewpoint,
+    seconds: f32,
+    strength: f32,
+) -> Viewpoint {
+    let shake = world
+        .entity(camera)
+        .and_then(|entity| world.get::<crate::CameraShake>(entity));
+    match shake {
+        Some(&shake) => {
+            let shake = crate::CameraShake {
+                amplitude: shake.amplitude * strength,
+                roll: shake.roll * strength,
+                ..shake
+            };
+            shake.shake(viewpoint, camera.get(), f64::from(seconds))
+        }
+        None => viewpoint,
+    }
+}
+
 /// Returns the ID and viewpoint of the camera the view sees through, for when no layer sets one.
 ///
 /// That's the camera `player` owns ([`Owner`]), the run's own player in a session. Without one,
@@ -1597,5 +1623,30 @@ mod tests {
         };
         let flat = seen(DVec3::new(0.013, 0.0, 0.0));
         assert_eq!(none.fitted(flat, [1280, 720]), flat);
+    }
+
+    /// `shaken` scales a camera's [`CameraShake`](crate::CameraShake) by the player's strength and
+    /// leaves a camera without one unmoved.
+    #[test]
+    fn shaken_scales_by_strength_and_skips_unshaken_cameras() {
+        let mut world = World::default();
+        let plain = world.spawn(Transform::IDENTITY);
+        let plain_id = world.id(plain).expect("alive");
+        let mut shake = crate::CameraShake::default();
+        shake.add(1.0);
+        let camera = world.spawn((Transform::IDENTITY, shake));
+        let id = world.id(camera).expect("alive");
+        let still = Viewpoint {
+            position: DVec3::new(1.0, 2.0, 3.0),
+            rotation: Quat::IDENTITY,
+            ..Viewpoint::default()
+        };
+        assert_eq!(shaken(&world, plain_id, still, 0.37, 1.0), still);
+        assert_eq!(shaken(&world, id, still, 0.37, 0.0), still);
+        let half = shaken(&world, id, still, 0.37, 0.5);
+        let full = shaken(&world, id, still, 0.37, 1.0);
+        let moved_half = (half.position - still.position).length();
+        let moved_full = (full.position - still.position).length();
+        assert!(moved_full > 0.0 && (moved_half * 2.0 - moved_full).abs() < 1e-6);
     }
 }

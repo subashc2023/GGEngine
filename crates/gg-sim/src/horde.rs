@@ -468,8 +468,21 @@ pub struct Horde2D {
     mosts: Vec<(Prefab, u32)>,
     /// A test's cap in place of `MOST_DROPS`.
     #[cfg(any(test, feature = "testing"))]
-    #[doc(hidden)]
-    pub most_drops: Option<u32>,
+    most_drops: Option<u32>,
+}
+
+#[cfg(any(test, feature = "testing"))]
+#[doc(hidden)]
+pub trait Horde2DInternal: crate::sealed::Sealed {
+    /// Caps a step's drop spawns across the world, in place of `MOST_DROPS`.
+    fn set_most_drops(&mut self, most: Option<u32>);
+}
+
+#[cfg(any(test, feature = "testing"))]
+impl Horde2DInternal for Horde2D {
+    fn set_most_drops(&mut self, most: Option<u32>) {
+        self.most_drops = most;
+    }
 }
 
 impl Clone for Horde2D {

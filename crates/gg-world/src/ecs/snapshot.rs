@@ -28,6 +28,9 @@ impl Clone for World {
             version,
             change_tick,
             lives,
+            slot_lived,
+            life_runs,
+            life_tick,
             hashes,
             ticks_begun,
             tables,
@@ -54,6 +57,9 @@ impl Clone for World {
             version: *version,
             change_tick: change_tick.clone(),
             lives: *lives,
+            slot_lived: slot_lived.clone(),
+            life_runs: life_runs.clone(),
+            life_tick: *life_tick,
             hashes: Mutex::new(
                 hashes
                     .lock()
@@ -92,6 +98,9 @@ impl Clone for World {
             version,
             change_tick,
             lives,
+            slot_lived,
+            life_runs,
+            life_tick,
             hashes,
             ticks_begun,
             tables,
@@ -140,6 +149,9 @@ impl Clone for World {
         // tables' kept hash keeps by `source`'s ticks, which this doesn't pass.
         self.change_tick.reach(change_tick.now());
         self.lives = *lives;
+        self.slot_lived.clone_from(slot_lived);
+        self.life_runs.clone_from(life_runs);
+        self.life_tick = *life_tick;
         let hashes = hashes.lock().unwrap_or_else(PoisonError::into_inner);
         (self
             .hashes
@@ -172,12 +184,24 @@ impl World {
     #[doc(hidden)]
     pub fn rewind(&mut self, snapshot: &World) {
         let (serial, version) = (self.serial, self.version.max(snapshot.version));
+        let prev_slots = self.meta.len();
         snapshot.hash();
         self.clone_from(snapshot);
         self.serial = serial;
         self.version = version + 1;
         self.change_tick.advance();
         let tick = self.change_tick.now();
+        let slots = prev_slots.max(self.meta.len());
+        if self.slot_lived.len() < slots {
+            self.slot_lived.resize(slots, 0);
+        }
+        self.slot_lived.fill(tick);
+        let blocks = slots.div_ceil(super::RUN);
+        if self.life_runs.len() < blocks {
+            self.life_runs.resize(blocks, 0);
+        }
+        self.life_runs.fill(tick);
+        self.life_tick = tick;
         for table in &mut self.tables {
             table.mark_all(tick);
             table.hashed_at(tick);

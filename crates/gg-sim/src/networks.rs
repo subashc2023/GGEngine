@@ -10,6 +10,7 @@
 use std::marker::PhantomData;
 
 use gg_core::math::DVec2;
+use gg_world::WorldInternal;
 
 use crate::ecs::{ComponentId, RUN, Table, Writable};
 use crate::{Component, Entity, EntityId, Parent, Reflect, Transform, World, WorldChunks};

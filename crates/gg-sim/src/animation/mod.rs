@@ -12,6 +12,12 @@ mod tween;
 
 pub use flipbook::Flipbook;
 pub use player::{AnimationPlayer, Play};
+
+/// `flipbook`'s shown cell's rectangle, flipped where `was` is flipped.
+#[doc(hidden)]
+pub fn shown(flipbook: &Flipbook, was: [gg_core::math::Vec2; 2]) -> [gg_core::math::Vec2; 2] {
+    flipbook.shown(was)
+}
 pub use player::{PLAY_BYTES, PLAYER_BYTES};
 pub use states::{
     AnimationParam, AnimationState, AnimationStates, BlendPoint, ParamCondition, ParamTest,

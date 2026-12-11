@@ -166,11 +166,6 @@ fn holds(kind: JointKind3D) -> Holds {
     }
 }
 
-/// A point in a body's space, as it is.
-fn in_space(at: Vec3) -> Vec3 {
-    at
-}
-
 impl Physics3D {
     /// The body of `entity`, a body's or a character's, and its scale as this step took it in.
     fn body_and_scale(&self, entity: Entity) -> Option<(RigidBodyHandle, Vec3)> {
@@ -190,7 +185,7 @@ impl Physics3D {
 mod common;
 
 use common::Holds;
-pub(in crate::physics) use common::{Jointed, SavedJoint, joint_lines, load, save};
+pub(in crate::physics) use common::{Jointed, SavedJoint, load, save};
 
 #[cfg(test)]
 mod tests {
@@ -198,9 +193,6 @@ mod tests {
 
     use super::super::tests::{crate_at, step, transform};
     use super::*;
-    use crate::interpolation::DrawnTransforms;
-    use crate::interpolation::Past;
-    use crate::placed::Placements;
     use crate::{BodyType, BoxCollider3D, RigidBody3D, Transform, World};
 
     fn post(world: &mut World, at: Vec3) -> Entity {
@@ -809,48 +801,6 @@ mod tests {
             copy.step_rapier();
             assert_eq!(bits(&physics), bits(&copy), "{tick} steps after");
         }
-    }
-
-    /// A joint's lines run from its first body to its anchor there, on to its second anchor, and
-    /// to its second body, with the joint's entity's ID. A joint naming a body gone has no lines.
-    #[test]
-    fn a_joints_lines_go_from_its_bodies_to_its_anchors() {
-        let mut world = World::default();
-        let a = post(&mut world, Vec3::new(0.0, 4.0, 0.0));
-        let b = crate_at(
-            &mut world,
-            Vec3::new(2.0, 1.0, 0.0),
-            Quat::from_rotation_z(0.5),
-        );
-        let joint = Joint3D {
-            anchor_a: Vec3::new(0.5, 0.0, 0.0),
-            anchor_b: Vec3::new(0.0, 0.5, 0.0),
-            ..Joint3D::default()
-        };
-        let jointed = join(&mut world, a, b, joint);
-        let gone = crate_at(&mut world, Vec3::ZERO, Quat::IDENTITY);
-        join(&mut world, a, gone, joint);
-        world.despawn(gone).expect("alive");
-        let past = Past::default();
-        let placed = Placements::of(&world, &past, 1.0);
-        let drawn_transforms =
-            DrawnTransforms::new(&world, &past, &placed, 1.0, DVec3::ZERO).expect("transforms");
-        let mut found = Vec::new();
-        joint_lines(&world, &drawn_transforms, &mut |from, to, id| {
-            found.push((from, to, id))
-        });
-        let id = world.id(jointed).expect("alive").get();
-        let points = [
-            Vec3::new(0.0, 4.0, 0.0),
-            Vec3::new(0.5, 4.0, 0.0),
-            anchored(&world, b, joint.anchor_b),
-            Vec3::new(2.0, 1.0, 0.0),
-        ];
-        let want: Vec<_> = points
-            .windows(2)
-            .map(|pair| (pair[0], pair[1], id))
-            .collect();
-        assert_eq!(found, want);
     }
 
     /// The world's hash after four seconds of the rig over a floor, its motors driving, and a

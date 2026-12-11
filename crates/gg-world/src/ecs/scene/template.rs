@@ -56,34 +56,42 @@ impl Template {
         }
     }
 
-    /// The template of a prefab from its parsed entities `loaded`; `parent_type` is [`Parent`]'s.
-    fn of(loaded: Vec<read::Loaded>, parent_type: ComponentId) -> Self {
-        let root = (loaded.iter())
-            .position(|entity| entity.parent.is_none())
+    /// The template of a prefab from its parsed entities `parsed`; `parent_type` is [`Parent`]'s,
+    /// and `components` creates each part's one-row columns.
+    fn of(
+        mut parsed: read::ParsedScene,
+        parent_type: ComponentId,
+        components: &crate::ecs::table::Components,
+    ) -> Self {
+        let root = (parsed.entities.iter())
+            .position(|entity| entity.parent_index().is_none())
             .expect("a prefab has a root");
-        let mut order: Vec<usize> = (0..loaded.len()).collect();
+        let mut order: Vec<usize> = (0..parsed.entities.len()).collect();
         order.swap(0, root);
-        let mut at = vec![0; loaded.len()];
+        let mut at = vec![0; parsed.entities.len()];
         for (place, &was) in order.iter().enumerate() {
             at[was] = place;
         }
-        let mut loaded: Vec<Option<read::Loaded>> = loaded.into_iter().map(Some).collect();
-        let parts = order.iter().map(|&was| {
+        let mut loaded: Vec<Option<read::Loaded>> = parsed.entities.into_iter().map(Some).collect();
+        let mut parts = Vec::with_capacity(order.len());
+        for &was in &order {
             let entity = loaded[was].take().expect("each once");
-            let parent = entity.parent.map(|(up, _)| at[up]);
-            let mut row = entity.row;
-            row.retain(|&(component, _)| component != parent_type);
-            Part {
+            let parent = entity.parent_index().map(|up| at[up]);
+            let row = parsed
+                .staging
+                .take_entity_row(&entity, Some(parent_type), components);
+            parts.push(Part {
                 id: entity.id,
                 handle: entity.handle,
-                spawner: entity.spawned.map(|(by, local)| (at[by], local)),
+                spawner: parsed
+                    .spawned
+                    .get(&(was as u32))
+                    .map(|&(by, local)| (at[by], local)),
                 parent,
                 row,
-            }
-        });
-        Self {
-            parts: parts.collect(),
+            });
         }
+        Self { parts }
     }
 
     /// Its parts' places, the root's first and each part's after its parent's. The parts' own order
@@ -179,7 +187,11 @@ impl Expanding {
         let loaded = read::parse(&scratch, text, true, self)?;
         let parent_type = world.component::<Parent>();
         let parent_type = parent_type.expect("every world has registered `Parent`");
-        Ok(Rc::new(Template::of(loaded, parent_type)))
+        Ok(Rc::new(Template::of(
+            loaded,
+            parent_type,
+            &world.components,
+        )))
     }
 
     /// `prefab`'s template, made on first request.
@@ -227,6 +239,7 @@ impl Expanding {
                 Template::of(
                     loaded,
                     parent_type.expect("every world has registered `Parent`"),
+                    &world.components,
                 )
             }
         };

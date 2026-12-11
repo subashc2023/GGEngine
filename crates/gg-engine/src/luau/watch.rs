@@ -26,7 +26,8 @@ pub(crate) struct Files {
     looked_at: Option<SystemTime>,
 }
 
-struct File {
+#[derive(Clone)]
+pub(crate) struct File {
     /// Its path from the project's root. Its edits name it by this path.
     name: String,
     path: PathBuf,
@@ -78,6 +79,14 @@ impl Files {
     /// Each of those scripts has reloaded since, or warned why not. `None` before such a look.
     pub(crate) fn looked_at(&self) -> Option<SystemTime> {
         self.looked_at
+    }
+
+    pub(crate) fn snapshot(&self) -> Vec<File> {
+        self.files.clone()
+    }
+
+    pub(crate) fn restore(&mut self, files: Vec<File>) {
+        self.files = files;
     }
 }
 

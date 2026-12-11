@@ -1,5 +1,6 @@
 use std::fs;
 
+use crate::WorldInternal;
 use gg_core::math::{DVec3, Quat, Vec2, Vec3, Vec4};
 use gg_renderer::{Mipmaps, Textures};
 
@@ -1545,4 +1546,30 @@ fn a_field_a_scene_leaves_out_takes_its_default() {
         Some(0)
     );
     assert_eq!(world.save_scene(&roots).expect("saved"), GOLDEN);
+}
+
+/// Loading 100,000 entities streams directly into columnar staging and exact-reserved tables
+/// without building reflection `Value` trees or per-entity one-row boxes.
+#[test]
+fn a_large_scene_streams_directly_into_columns_with_low_peak_memory() {
+    const ENTITIES: u32 = 100_000;
+    let mut saved = World::seeded(41);
+    let mut roots = Vec::with_capacity(ENTITIES as usize);
+    for i in 0..ENTITIES {
+        let at = Transform::from_translation(DVec3::new(f64::from(i), 0.0, 0.0));
+        roots.push(saved.spawn((at, Sprite::default())));
+    }
+    let text = saved.save_scene(&roots).expect("saved");
+
+    let mut loaded = World::seeded(42);
+    loaded.register::<Transform>().expect("registered");
+    loaded.register::<Sprite>().expect("registered");
+    let (peak, got) = crate::allocations::peak_bytes(|| loaded.load_scene(&text));
+    let got = got.expect("loaded");
+    assert_eq!(got.len(), ENTITIES as usize);
+    assert_eq!(loaded.hash().content, saved.hash().content);
+    assert!(
+        peak < 35 << 20,
+        "100k scene load peak live bytes {peak} exceeded 35 MiB"
+    );
 }

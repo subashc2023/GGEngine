@@ -8,7 +8,7 @@ use gg_core::{Error, Result};
 use super::{AREA, ChunkKey};
 use crate::Entity;
 use crate::codes;
-use crate::reflect::{Digest, Reflect, Type, Types, Value};
+use crate::reflect::{Digest, ListTarget, Reflect, ReflectList, Type, Types, Value, downcast_ref};
 use crate::tile_gen::mix;
 
 /// A chunk's changed tiles, as scenes and snapshot files write them.
@@ -281,52 +281,66 @@ impl TileEdits {
     /// Fails with `tile_world.edits` for a chunk given twice, runs out of order, overlapping or
     /// past the chunk, or a count of characters other than the runs'.
     pub(super) fn read(written: &[ChunkEdits]) -> Result<Self> {
-        let refused = |chunk: &ChunkEdits, why: &str| {
-            let message = format!("chunk {}, {}'s edits {why}", chunk.x, chunk.y);
-            Error::new(codes::TILE_WORLD_EDITS, message)
-        };
         let mut chunks = BTreeMap::new();
         let (mut sum, mut count) = (0u64, 0);
         for chunk in written {
-            if !chunk.runs.len().is_multiple_of(2) {
-                return Err(refused(chunk, "have a run without its length"));
-            }
-            let mut tiles = Vec::with_capacity(chunk.tiles.len());
-            let mut symbols = chunk.tiles.chars();
-            let mut next = 0usize;
-            for &run in chunk.runs.as_chunks::<2>().0 {
-                let [start, len] = run.map(usize::from);
-                if start < next || start + len > AREA {
-                    return Err(refused(chunk, "have runs out of order or past the chunk"));
-                }
-                for place in start..start + len {
-                    let Some(symbol) = symbols.next() else {
-                        return Err(refused(chunk, "have fewer characters than their runs"));
-                    };
-                    tiles.push((place as u16, symbol));
-                }
-                next = start + len;
-            }
-            if symbols.next().is_some() {
-                return Err(refused(chunk, "have more characters than their runs"));
-            }
-            if tiles.is_empty() {
-                continue;
-            }
-            let key = [chunk.x, chunk.y];
-            let digest = digest(key, &tiles);
-            count += tiles.len();
-            let delta = Arc::new(Delta { tiles, digest });
-            if chunks.insert(Ordered::of(key), delta).is_some() {
-                return Err(refused(chunk, "are given twice"));
-            }
-            sum = sum.wrapping_add(digest);
+            Self::insert_chunk(&mut chunks, &mut sum, &mut count, chunk)?;
         }
         Ok(Self {
-            chunks: Arc::new(chunks),
+            chunks: if chunks.is_empty() {
+                Arc::clone(&NONE)
+            } else {
+                Arc::new(chunks)
+            },
             sum,
             tiles: count,
         })
+    }
+
+    fn insert_chunk(
+        chunks: &mut BTreeMap<Ordered, Arc<Delta>>,
+        sum: &mut u64,
+        count: &mut usize,
+        chunk: &ChunkEdits,
+    ) -> Result<()> {
+        let refused = |why: &str| {
+            let message = format!("chunk {}, {}'s edits {why}", chunk.x, chunk.y);
+            Error::new(codes::TILE_WORLD_EDITS, message)
+        };
+        if !chunk.runs.len().is_multiple_of(2) {
+            return Err(refused("have a run without its length"));
+        }
+        let mut tiles = Vec::with_capacity(chunk.tiles.len());
+        let mut symbols = chunk.tiles.chars();
+        let mut next = 0usize;
+        for &run in chunk.runs.as_chunks::<2>().0 {
+            let [start, len] = run.map(usize::from);
+            if start < next || start + len > AREA {
+                return Err(refused("have runs out of order or past the chunk"));
+            }
+            for place in start..start + len {
+                let Some(symbol) = symbols.next() else {
+                    return Err(refused("have fewer characters than their runs"));
+                };
+                tiles.push((place as u16, symbol));
+            }
+            next = start + len;
+        }
+        if symbols.next().is_some() {
+            return Err(refused("have more characters than their runs"));
+        }
+        if tiles.is_empty() {
+            return Ok(());
+        }
+        let key = [chunk.x, chunk.y];
+        let digest = digest(key, &tiles);
+        *count += tiles.len();
+        let delta = Arc::new(Delta { tiles, digest });
+        if chunks.insert(Ordered::of(key), delta).is_some() {
+            return Err(refused("are given twice"));
+        }
+        *sum = sum.wrapping_add(digest);
+        Ok(())
     }
 }
 
@@ -384,4 +398,83 @@ impl Reflect for TileEdits {
     }
 
     fn entities_mut(&mut self, _: &mut dyn FnMut(&mut Entity)) {}
+
+    fn placeholder() -> Result<Self> {
+        Ok(Self::default())
+    }
+
+    fn clone_reflected(&self) -> Result<Self> {
+        Ok(self.clone())
+    }
+
+    fn copy_from_reflected(&mut self, source: &dyn Reflect) -> Result<()> {
+        self.clone_from(downcast_ref::<Self>(source)?);
+        Ok(())
+    }
+
+    fn as_list_mut(&mut self) -> Option<ListTarget<'_>> {
+        Some(ListTarget::Boxed(Box::new(TileEditsList {
+            target: self,
+            chunks: BTreeMap::new(),
+            sum: 0,
+            tiles: 0,
+            scratch: ChunkEdits::default(),
+        })))
+    }
+}
+
+struct TileEditsList<'a> {
+    target: &'a mut TileEdits,
+    chunks: BTreeMap<Ordered, Arc<Delta>>,
+    sum: u64,
+    tiles: usize,
+    scratch: ChunkEdits,
+}
+
+impl ReflectList for TileEditsList<'_> {
+    fn begin(&mut self, _hint: usize) {
+        self.chunks.clear();
+        self.sum = 0;
+        self.tiles = 0;
+        *self.target = TileEdits::default();
+    }
+
+    fn element_bytes(&self) -> usize {
+        size_of::<(Ordered, Arc<Delta>)>() + size_of::<Delta>() + 16
+    }
+
+    fn push(&mut self) -> Result<&mut dyn Reflect> {
+        self.scratch.x = 0;
+        self.scratch.y = 0;
+        self.scratch.runs.clear();
+        self.scratch.tiles.clear();
+        Ok(&mut self.scratch)
+    }
+
+    fn end_element(&mut self) -> Result<()> {
+        TileEdits::insert_chunk(
+            &mut self.chunks,
+            &mut self.sum,
+            &mut self.tiles,
+            &self.scratch,
+        )
+    }
+
+    fn pop(&mut self) {
+        self.scratch.runs.clear();
+        self.scratch.tiles.clear();
+    }
+
+    fn finish(&mut self) -> Result<()> {
+        *self.target = TileEdits {
+            chunks: if self.chunks.is_empty() {
+                Arc::clone(&NONE)
+            } else {
+                Arc::new(std::mem::take(&mut self.chunks))
+            },
+            sum: self.sum,
+            tiles: self.tiles,
+        };
+        Ok(())
+    }
 }

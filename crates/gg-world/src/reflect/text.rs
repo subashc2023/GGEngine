@@ -329,34 +329,6 @@ impl<'de> Deserialize<'de> for Id {
 }
 
 impl Text {
-    pub(crate) fn kind(&self) -> &'static str {
-        match self {
-            Self::Bool(_) => "Bool",
-            Self::Int(_) => "Int",
-            Self::UInt(_) => "UInt",
-            Self::F32(_) => "F32",
-            Self::F64(_) => "F64",
-            Self::String(_) => "String",
-            Self::Vec2(..) => "Vec2",
-            Self::Vec3(..) => "Vec3",
-            Self::Vec4(..) => "Vec4",
-            Self::DVec3(..) => "DVec3",
-            Self::Quat(..) => "Quat",
-            Self::Entity(_) => "Entity",
-            Self::Dead => "Dead",
-            Self::Texture(_) => "Texture",
-            Self::Model(_) => "Model",
-            Self::Font(_) => "Font",
-            Self::Prefab(_) => "Prefab",
-            Self::None => "None",
-            Self::Some(_) => "Some",
-            Self::List(_) => "List",
-            Self::Struct(_) => "Struct",
-            Self::Variant(..) => "Variant",
-            Self::Opaque => "Opaque",
-        }
-    }
-
     /// Adds the textures, models, fonts and prefabs it holds to `names`, in order.
     pub fn assets<'t>(&'t self, names: &mut Vec<Asset<&'t str>>) {
         let fields = |given: &'t [(String, Text)], names: &mut Vec<Asset<&'t str>>| {

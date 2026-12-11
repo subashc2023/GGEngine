@@ -410,11 +410,18 @@ fn read(path: &Path) -> Option<Option<String>> {
 ///
 /// - `gg.cargo`: cargo can't say, for example outside a workspace.
 pub(crate) fn metadata(deps: bool, dir: Option<&Path>) -> Result<Value, Failure> {
+    metadata_in(deps, false, dir)
+}
+
+fn metadata_in(deps: bool, locked: bool, dir: Option<&Path>) -> Result<Value, Failure> {
     let failed = |what: String| Failure::new(codes::GG_CARGO, what);
     let mut command = cargo(dir);
     command.args(["metadata", "--format-version", "1"]);
     if !deps {
         command.arg("--no-deps");
+    }
+    if locked {
+        command.arg("--locked");
     }
     let output = command
         .stderr(Stdio::inherit())
@@ -483,6 +490,11 @@ pub(crate) struct Package {
 /// - See [`package_in`].
 pub(crate) fn package(name: &str, dir: Option<&Path>) -> Result<Package, Failure> {
     package_in(&metadata(true, dir)?, name)
+}
+
+/// [`package`], refusing to update `Cargo.lock`.
+pub(crate) fn package_locked(name: &str, dir: Option<&Path>) -> Result<Package, Failure> {
+    package_in(&metadata_in(true, true, dir)?, name)
 }
 
 /// Checks that `scope`'s game is the package beside the project's manifest. A copied manifest
@@ -1016,5 +1028,37 @@ mod tests {
         );
         let game = package_in(&workspace(), "game").expect("the game");
         assert_eq!(game.engine, None);
+    }
+
+    /// Shipping's metadata lookup refuses a stale `Cargo.lock` without rewriting it.
+    #[test]
+    fn locked_package_lookup_refuses_a_stale_lockfile_without_updating_it() {
+        let root = std::env::temp_dir().join(format!(
+            "gg-build-locked-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("after epoch")
+                .as_nanos()
+        ));
+        let src = root.join("src");
+        fs::create_dir_all(&src).expect("temp crate");
+        fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"renamed\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .expect("manifest");
+        fs::write(src.join("main.rs"), "fn main() {}\n").expect("main");
+        let stale = "version = 4\n\n[[package]]\nname = \"before\"\nversion = \"0.1.0\"\n";
+        let lock = root.join("Cargo.lock");
+        fs::write(&lock, stale).expect("stale lock");
+
+        let err = match package_locked("renamed", Some(&root)) {
+            Ok(_) => panic!("stale lockfile should fail --locked metadata"),
+            Err(err) => err,
+        };
+        assert_eq!(err.code, codes::GG_CARGO);
+        assert_eq!(fs::read_to_string(&lock).expect("lock still there"), stale);
+        fs::remove_dir_all(&root).expect("cleaned");
     }
 }

@@ -116,8 +116,13 @@ Each phase's milestones, and what each deferred, are in git history.
   fineness for speed and memory (2026-12-08)
 - **HDR set by pictures**: a first run on an HDR display, and Settings' Calibrate display; UI files
   draw in nits (`light`) (2026-12-09)
-- **gg-engine split in three**: gg-world and gg-sim under gg-engine, every code declared in a
-  `codes.rs`, and `Context` in parts by concern (2026-12-08)
+- **gg-engine split in three**: gg-world and gg-sim under gg-engine, internal lifecycle calls
+  sealed, gg-sim's drawing halves in gg-engine's `draw`, every code declared in a `codes.rs`, and
+  `Context` in parts by concern (2026-12-11)
+- **Faster macOS rebuilds, columnar loading and script ergonomics**: gg builds patchable
+  executables itself on macOS without dx, direct columnar scene and snapshot loading without
+  `Value` trees, incremental dirty-scene checks, order-free script folders, `gg.tile_seen`, and
+  `gg.entity` field clears (2026-12-11)
 
 ## Open
 
@@ -135,7 +140,8 @@ Shards' shipped builds through the rented relay (`--relay`, the host printing it
 - swapchains rebuilt as windows resize;
 - on Wayland, whether the frame in flight after a maximize presents at its old size.
 
-What grows and what is frozen meanwhile is in [ARCHITECTURE.md's Goals](../ARCHITECTURE.md#goals).
+How new features are prioritized while every subsystem stays malleable is in
+[ARCHITECTURE.md's Goals](../ARCHITECTURE.md#goals).
 
 ## Roadmap
 
@@ -198,7 +204,6 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 
 | Deferred | Add when |
 |---|---|
-| gg making a patch's base build itself on macOS, in place of dx, whose own stages take 2.1 s of an 8.8 s rebuild | The tools are next worked on |
 | A coding agent built into the editor: the agent is Claude Code, through the user's subscription | One built in serves the user better |
 | Results as data: `gg build` and `gg test`, codes on dependencies' warnings, an error's entity and scene line as fields | An agent needs them unparsed |
 | MCP resources, prompts, progress and roots; tools for `hello`, `view`, `patch`, `note`, `quit`; `--grant` listing granted tools alone | An agent needs one |
@@ -218,7 +223,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | `gg run --peers 2` windows apart, through a relay or embedded; an app's name and run defaults in a manifest, the sandbox's too | Someone needs them |
 | `gg input` clicks that leave the OS cursor ungrabbed | An agent plays a game through it while someone works at the desk |
 | Restarts in place for rollback peers and for `gg rebuild --fresh`; one keeping the device, pipelines and textures | Rollback peers or fresh starts are edited often, or a restart's 130 ms grows |
-| gg building patches itself on Linux and Windows too, saving the 0.35 s `dx tools hotpatch` adds to each and patching a layer type a restart added (DEFECTS' Tools) | Someone works there to check it; CI patches only through dx, on Linux |
+| gg building patchable executables and patches itself on Linux and Windows too, saving dx's stages and patching a layer type a restart added (DEFECTS' Tools) | Someone works there to check it; CI patches only through dx, on Linux |
 | Through the API: `cast` of a shape | An agent needs one |
 | `gg status` reporting a crash or hang since the last `gg wait`; a held restart taken outside a frame while minimized, not after the window shows | Agents check status between waits, or games stay minimized while edited |
 | `entities` paged by the last ID listed, so pages hold while the game plays | An agent pages a playing game's entities |
@@ -377,7 +382,6 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 
 | Deferred | Add when |
 |---|---|
-| gg-sim's drawing halves (`Fogs`, `Emitters`, `TileLights`, `draw_colliders` and about 45 more public items) moved up into gg-engine's `draw` | gg-sim's public surface is trimmed |
 | `About` at the 350 or so error sites with no subject at hand, mostly asset decoders that hold an absolute path without the project's root | An agent needs the asset a decode error is about |
 | `Serialize` for `Code`, and the inner error's `About` kept where `snapshot.rs` rebuilds an error | The next change to either |
 | Deferred edits queued from `par_for_each`, applied in row order | A system spawns from a parallel loop |

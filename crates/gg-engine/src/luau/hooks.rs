@@ -922,6 +922,7 @@ static CALLS: &[(&str, Pays)] = &[
     ("carve", Pays::Texts(&[3])),
     ("tile", Pays::Nothing),
     ("tile_at", Pays::Nothing),
+    ("tile_seen", Pays::Nothing),
     ("tile_middle", Pays::Nothing),
     ("set_tile", Pays::Texts(&[2])),
     ("floor", Pays::Nothing),

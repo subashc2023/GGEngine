@@ -4,6 +4,7 @@
 use std::time::Instant;
 
 use gg_core::math::{DVec3, Vec2, Vec3, libm};
+use gg_world::WorldInternal;
 
 use crate::ecs::Bundle;
 use crate::horde::*;
@@ -510,7 +511,7 @@ fn drops_go_on_past_a_small_most_and_stop_at_their_cap() {
         let mut cx = context();
         let world = cx.world_mut();
         let mut horde = Horde2D::default();
-        horde.most_drops = cap;
+        horde.set_most_drops(cap);
         world.insert_resource(horde);
         let foe = foes(world, 1, 0);
         let spawner = SwarmSpawner2D {

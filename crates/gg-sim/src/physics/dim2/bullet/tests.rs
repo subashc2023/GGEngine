@@ -5,6 +5,7 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use std::time::Instant;
 
 use gg_core::math::{DVec3, Vec2, Vec3, libm};
+use gg_world::WorldInternal;
 
 use super::super::tests::{step, transform};
 use super::*;

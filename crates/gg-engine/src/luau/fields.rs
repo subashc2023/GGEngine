@@ -312,25 +312,66 @@ pub(super) fn component(lua: &Lua, name: LuaString) -> mlua::Result<Table> {
             return Err(fail(codes::MOD_UNGRANTED, message));
         }
         let Some(id) = world.component_named(&name) else {
-            let listed = (world.component_types())
-                .map(|name| name.len() as u64 + 4)
-                .sum::<u64>();
-            super::charge(lua, super::hooks::naming(listed))?;
-            let names = crate::reflect::list(world.component_types());
-            return Err(fail(
-                gg_world::codes::REFLECT_UNKNOWN_TYPE,
-                format!(
-                    "there's no component type `{}`; the component types are {names}. A Rust \
-                     type registers before a script that names it loads (`World::register`)",
-                    shown(name.as_bytes())
-                ),
-            ));
+            let deferred = shared.loading.borrow().as_ref().and_then(|loading| {
+                let batch = shared.batch.borrow();
+                batch
+                    .as_ref()
+                    .filter(|batch| batch.will_declare.contains(&*name))?;
+                Some(loading.modules.last().unwrap_or(&loading.path).clone())
+            });
+            if let Some(script_path) = deferred {
+                drop(world);
+                let table = lua.create_table()?;
+                let pending = name.to_owned();
+                let meta = lua.create_table()?;
+                let unready = move |_: &Lua, (_, key): (Table, Lua_)| -> mlua::Result<Lua_> {
+                    let key_shown = match &key {
+                        Lua_::String(key) => shown(&key.as_bytes()).into_owned(),
+                        other => other.type_name().to_owned(),
+                    };
+                    let message = format!(
+                        "`{}` hasn't declared its fields yet, as this chunk and its own name each \
+                         other: read `{}.{key_shown}` inside a hook",
+                        shown(pending.as_bytes()),
+                        shown(pending.as_bytes()),
+                    );
+                    Err(fail(codes::SCRIPT_BAD, message))
+                };
+                meta.raw_set("__index", super::hooks::function(lua, unready)?)?;
+                meta.set_readonly(true);
+                table.set_metatable(Some(meta))?;
+                shared
+                    .batch
+                    .borrow_mut()
+                    .as_mut()
+                    .expect("checked")
+                    .components
+                    .push((script_path, name.to_owned(), table.clone()));
+                return Ok(table);
+            }
+            return Err(unknown_type(lua, &world, &name)?);
         };
         let fields = (world.fields_of(id).iter()).map(|field| (&field.name, field.ty.clone()));
         let table = handles(lua, shared, &name, id, fields, Some(world.types()))?;
         table.set_readonly(true);
         Ok(table)
     })
+}
+
+pub(super) fn unknown_type(lua: &Lua, world: &World, name: &str) -> mlua::Result<mlua::Error> {
+    let listed = (world.component_types())
+        .map(|name| name.len() as u64 + 4)
+        .sum::<u64>();
+    super::charge(lua, super::hooks::naming(listed))?;
+    let names = crate::reflect::list(world.component_types());
+    Ok(fail(
+        gg_world::codes::REFLECT_UNKNOWN_TYPE,
+        format!(
+            "there's no component type `{}`; the component types are {names}. A Rust type \
+             registers before a script that names it loads (`World::register`)",
+            shown(name.as_bytes())
+        ),
+    ))
 }
 
 /// A table of the handles of `fields` (name and type) of component type `id`, named `name`.
@@ -360,6 +401,20 @@ fn handles<'f>(
     fields: impl Iterator<Item = (&'f Ident, Type)> + Clone,
     types: Option<&Types>,
 ) -> mlua::Result<Table> {
+    let table = lua.create_table()?;
+    fill_handles(lua, shared, &table, name, id, fields, types)?;
+    Ok(table)
+}
+
+pub(super) fn fill_handles<'f>(
+    lua: &Lua,
+    shared: &Shared,
+    table: &Table,
+    name: &str,
+    id: ComponentId,
+    fields: impl Iterator<Item = (&'f Ident, Type)> + Clone,
+    types: Option<&Types>,
+) -> mlua::Result<()> {
     let (count, bytes) = (fields.clone()).fold((0, name.len() as u64), |(count, bytes), field| {
         (count + 1, bytes + field.0.len() as u64)
     });
@@ -373,7 +428,6 @@ fn handles<'f>(
         .clone()
         .map(|(field, ty)| (field, reached_as(&ty).is_some()));
     let named = names(lua, shared, name, reaches);
-    let table = lua.create_table()?;
     let may = shared.may(name);
     let mut refs = shared.fields.borrow_mut();
     let mut by_type = shared.handled.borrow_mut();
@@ -437,7 +491,7 @@ fn handles<'f>(
     meta.raw_set("__index", super::hooks::function(lua, no_field)?)?;
     meta.set_readonly(true);
     table.set_metatable(Some(meta))?;
-    Ok(table)
+    Ok(())
 }
 
 /// `gg.declare(name, fields, options)`: declares the script loading's component type and returns
@@ -536,9 +590,26 @@ pub(super) fn declare(
         }
         if let Some(ridden) = &on {
             let shown_ridden = shown(ridden.as_bytes());
-            if *ridden == name || shared.world.borrow().component_named(ridden).is_none() {
+            if *ridden == name {
                 let what = format!("`{named}` rides on `{shown_ridden}`, which isn't another type");
                 return refuse(loading, codes::SCRIPT_BAD, what);
+            }
+            if shared.world.borrow().component_named(ridden).is_none() {
+                let deferred = (shared.batch.borrow().as_ref())
+                    .is_some_and(|batch| batch.will_declare.contains(ridden));
+                if deferred {
+                    shared
+                        .batch
+                        .borrow_mut()
+                        .as_mut()
+                        .expect("checked")
+                        .riders
+                        .push((loading.path.clone(), name.clone(), ridden.clone()));
+                } else {
+                    let what =
+                        format!("`{named}` rides on `{shown_ridden}`, which isn't another type");
+                    return refuse(loading, codes::SCRIPT_BAD, what);
+                }
             }
             if !shared.may(ridden).0 {
                 let what = format!("`{named}` riding on `{shown_ridden}`");
@@ -818,6 +889,7 @@ pub(super) fn set(
         Field::MaybeEntity => {
             let held = match value {
                 Lua_::Nil => None,
+                _ if is_no_entity(value) => None,
                 _ => Some(entity_in(value)?),
             };
             let any: &mut dyn Any = world.field_to_set(entity, id, index, None)?;
@@ -861,7 +933,8 @@ pub(super) fn value_of(ty: Field, value: &Lua_) -> Result<Value> {
     };
     let vector = || vector_in(value);
     Ok(match ty {
-        Field::MaybeEntity | Field::MaybeVec3 if value.is_nil() => Value::Option(None),
+        Field::MaybeEntity if value.is_nil() || is_no_entity(value) => Value::Option(None),
+        Field::MaybeVec3 if value.is_nil() => Value::Option(None),
         Field::MaybeEntity => Value::Option(Some(Box::new(Value::Entity(entity_in(value)?)))),
         Field::MaybeVec3 => Value::Option(Some(Box::new(Value::Vec3(vec3_of(vector()?))))),
         Field::Bool => match *value {
@@ -933,6 +1006,11 @@ fn vector_in(value: &Lua_) -> Result<Vector> {
         Lua_::Vector(v) => Ok(v),
         _ => Err(wrong("a vector", value)),
     }
+}
+
+/// Whether `value` is `gg.entity`, the entity-valued none (`bits == 0`).
+fn is_no_entity(value: &Lua_) -> bool {
+    matches!(*value, Lua_::LightUserData(data) if bits(data) == 0)
 }
 
 /// The entity `value` is.

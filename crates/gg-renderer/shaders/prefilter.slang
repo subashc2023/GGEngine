@@ -18,24 +18,17 @@
 [[vk::binding(1, 0)]] SamplerState samplers[];
 [[vk::binding(2, 0)]] [format("rgba16f")] RWTexture2DArray<float4> storage[];
 
-// An image sky's sun, as `sun_main` finds it: `SUN_BYTES` in src/sky.rs.
-struct Sun {
-    // The way to its brightest texel, round which its texels are left out; 1 if a sun was found.
-    float3 peak;
-    uint found;
-    // Its way: its texels' ways, weighted by what each adds over the sky round it.
-    float3 way;
-    // The median luminance of the sky round it, in the sky's units: what its texels are kept to.
-    float median;
-    // What its texels add over that, times their solid angles: its illuminance facing it, in the
-    // sky's units.
-    float3 color;
-    float unused;
-};
+// An image sky's sun, as `sun_main` writes its 12 words (`SUN_BYTES` in src/sky.rs):
+// - 0..3: the way to its brightest texel, round which its texels are left out;
+// - 3: 1 if a sun was found, else 0;
+// - 4..7: its way, its texels' ways weighted by what each adds over the sky round it;
+// - 7: the median luminance of the sky round it, in the sky's units, what its texels are kept to;
+// - 8..11: what its texels add over that, times their solid angles (its illuminance facing it);
+// - 11: 0.
 
 struct Push {
     // The image sky's sun, which `sun_main` writes and `cube_main` reads.
-    Sun* sun;
+    uint* sun;
     // The size read, in texels: the sky's width and height, or a cube's first level's side, twice.
     uint2 source_size;
     // What's read: the sky's texture, the cube's, or a level's storage slot.
@@ -206,17 +199,28 @@ void sun_main(uint3 id: SV_DispatchThreadID) {
         }
         GroupMemoryBarrierWithGroupSync();
     }
-    if (thread == 0) {
-        float3 way = weighted[0];
-        Sun sun;
-        sun.peak = peak;
-        sun.found = found ? 1 : 0;
-        sun.way = dot(way, way) > 0.0 ? normalize(way) : peak;
-        sun.median = median;
-        sun.color = added[0];
-        sun.unused = 0.0;
-        push.sun[0] = sun;
-    }
+    // Every thread exchanges one of the 12 words without branching: AMD's driver (25.10.30.02)
+    // drops `push.sun` behind `if (thread == 0)` under slangc 2026.20, writing to address 0.
+    // Every thread targeting a word writes the same bits.
+    float3 way = weighted[0];
+    bool has_way = dot(way, way) > 0.0;
+    way = select(bool3(has_way), normalize(select(bool3(has_way), way, float3(1.0, 0.0, 0.0))), peak);
+    float3 color = added[0];
+    uint slot = thread % 12;
+    uint word = 0;
+    word = select(slot == 0, asuint(peak.x), word);
+    word = select(slot == 1, asuint(peak.y), word);
+    word = select(slot == 2, asuint(peak.z), word);
+    word = select(slot == 3, select(found, 1u, 0u), word);
+    word = select(slot == 4, asuint(way.x), word);
+    word = select(slot == 5, asuint(way.y), word);
+    word = select(slot == 6, asuint(way.z), word);
+    word = select(slot == 7, asuint(median), word);
+    word = select(slot == 8, asuint(color.x), word);
+    word = select(slot == 9, asuint(color.y), word);
+    word = select(slot == 10, asuint(color.z), word);
+    uint old;
+    InterlockedExchange(push.sun[slot], word, old);
 }
 
 // The sky into a cube's first level: each texel the mean of four points of the image across it,
@@ -231,8 +235,9 @@ void cube_main(uint3 id: SV_DispatchThreadID) {
     }
     Texture2D sky = textures[push.source];
     SamplerState repeat = samplers[LINEAR_REPEAT];
-    Sun sun = push.sun[0];
-    bool leaves = sun.found != 0;
+    bool leaves = push.sun[3] != 0;
+    float3 sun_peak = asfloat(uint3(push.sun[0], push.sun[1], push.sun[2]));
+    float sun_median = asfloat(push.sun[7]);
     float turn_cos = cos(push.rotation);
     float turn_sin = sin(push.rotation);
     float3 sum = float3(0.0);
@@ -244,8 +249,8 @@ void cube_main(uint3 id: SV_DispatchThreadID) {
                                   turn_sin * world.x + turn_cos * world.z);
         float3 color = equirect(sky, repeat, float2(push.source_size), direction);
         float bright = luminance(color);
-        if (leaves && dot(direction, sun.peak) >= cos(SUN_REACH) && bright > sun.median) {
-            color *= sun.median / bright;
+        if (leaves && dot(direction, sun_peak) >= cos(SUN_REACH) && bright > sun_median) {
+            color *= sun_median / bright;
         }
         sum += color;
     }

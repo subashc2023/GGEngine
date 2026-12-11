@@ -47,17 +47,20 @@ gg-world = { path = "crates/gg-world" }
 gg-art = { path = "tools/art" }
 cook = { path = "tools/cook" }
 
+ahash = "0.8.12"
 ash = "0.38.0"
 # The OS's clipboard, which a game's text fields and egui paste from and copy to, in every build.
 # Without its default `image-data`, which pulls in the image crate's TIFF codecs, as both copy text
 # alone; on Linux through X11, which Wayland's sessions serve through XWayland.
 arboard = { version = "3.7.0", default-features = false }
+arrayvec = { version = "0.7.8", default-features = false, features = ["serde", "std"] }
 # Decodes BC7 and BC5 on the CPU, as GPUs do, for the cooker's tests of what it compressed: bcdec's
 # port, in safe Rust alone.
 bcdec_rs = "0.2.1"
 # MikkTSpace's tangents, as glTF asks for a model's normal map that comes without them: the
 # reference's port, in safe Rust alone, without std, its square roots and arccosines the engine's.
 bevy_mikktspace = { version = "1.0.0", default-features = false }
+bitflags = { version = "2.13.2", features = ["serde", "std"] }
 bytemuck = "1.25.2"
 # The blocks GameController calls back, and the queue it calls them on, for gg-engine's gamepads on
 # macOS. The versions objc2's framework crates build there already.
@@ -67,7 +70,7 @@ dispatch2 = { version = "0.3.1", default-features = false, features = ["alloc", 
 # rstar, has std, as the cooker's ddsfile asks, in builds without the cooker too. Otherwise those,
 # such as `gg run`'s, build parry, and so gg-sim and gg-engine, apart from the workspace's.
 byteorder = "1.5.0"
-cc = "1.9.0"
+cc = { version = "1.9.0", features = ["parallel"] }
 # The cooker's compression of games' textures, into KTX2 supercompressed with zstd: bc7enc_rdo's
 # encoder for BC7, perceptual for colors, and Intel's ISPC Texture Compressor for normal maps'
 # BC5, as ISPC objects the crates ship built for each OS and architecture CI builds on, so that no
@@ -78,7 +81,7 @@ ctt = { version = "0.6.1", default-features = false, features = [
     "ispc-prebuilt",
 ] }
 # The development UI, in no shipped game.
-egui = { version = "0.37.0", features = ["default_fonts"] }
+egui = { version = "0.37.0", features = ["bytemuck", "default_fonts"] }
 # Without its default `links`, which opens a clicked link in the browser: no UI shows one. Without
 # its `clipboard`, whose arboard asks for `image-data`: egui copies and pastes through the engine's
 # arboard (gg-engine's viewports.rs).
@@ -107,6 +110,7 @@ gilrs = "0.11.2"
 glam = { version = "=0.34.1", features = ["bytemuck", "scalar-math", "libm", "mint-05"] }
 # Shapes games' text. epaint's version, so that the two build once.
 harfrust = "0.12.0"
+hashbrown = { version = "0.17.1", default-features = false, features = ["default-hasher", "serde"] }
 # Sounds and music, mixed on cpal's audio thread, which allocates nothing as it plays.
 # Without its defaults, which raise that thread to a real-time priority, through D-Bus on Linux. Its
 # own decoders, of WAV, Ogg Vorbis, FLAC and MP3 alone, are for tests, which hold the engine's to
@@ -207,8 +211,10 @@ object = { version = "0.37.3", default-features = false, features = [
     "write_std",
 ] }
 # PNGs, as textures and models' images may be, decoded as development runs add them.
+parking_lot = { version = "0.12.5", features = ["arc_lock"] }
 png = "0.18.1"
 proc-macro2 = "1.0.107"
+profiling = "1.0.18"
 quote = "1.0.47"
 # 2D and 3D physics. enhanced-determinism, so that a step gives the same bits on every platform: its
 # own glam's scalar math and libm's functions, simba's libm, ordered maps in place of hashed ones,
@@ -252,17 +258,17 @@ ron = { version = "=0.12.1", features = ["integer128"] }
 # The release winit's Linux dependencies have, so that the two build once.
 rustix = "1.1.6"
 scoped-tls = "1.0.1"
-serde = { version = "1.0.229", features = ["derive"] }
-# Reads fonts' outlines and metrics for their fields. epaint's version, so that the two build once,
-# and so that its fonts are the ones harfrust reads.
-skrifa = "0.44.0"
+serde = { version = "1.0.229", features = ["alloc", "derive", "rc"] }
+# Reads fonts' outlines and metrics for their fields. epaint's version and features, so that the two
+# build once, and so that its fonts are the ones harfrust reads.
+skrifa = { version = "0.44.0", default-features = false, features = ["autohint_shaping", "std"] }
 # float_roundtrip, so that numbers parse to the float nearest them in every build: Cargo turns a
 # crate's features on across a build, and without it here, a build where another crate asked for
 # it would parse a model's transforms, which reach the world hash, to other bits than one where none
-# did.
-serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
+# did. raw_value, as gg-api asks.
+serde_json = { version = "1.0.157", features = ["float_roundtrip", "raw_value"] }
 # Unused, as either is.
-smallvec = { version = "1.16.3", features = ["const_new"] }
+smallvec = { version = "1.16.3", features = ["const_generics", "const_new", "union"] }
 # The Noise Protocol Framework, whose handshake keys a session's links by its code, and whose
 # ciphers seal what they carry. Without its defaults, whose `std` turns on ring, C and assembly:
 # RustCrypto's X25519, ChaCha20-Poly1305 and BLAKE2s alone, and the OS's randomness through
@@ -287,8 +293,9 @@ symphonia = { version = "0.6.1", default-features = false, features = [
     "vorbis",
     "wav",
 ] }
-# serde_derive's version, so that the two build once.
-syn = "3.0.9"
+# serde_derive's version, with `full` as macOS's foreign-types-macros asks, so that host derives
+# build once across `-p gg-renderer` and workspace builds.
+syn = { version = "3.0.9", features = ["full"] }
 # Unused, as either is.
 thiserror = "2.0.21"
 # Reads TOML, for gg, which holds a game's clippy.toml and rust-toolchain.toml against its engine's,
@@ -321,6 +328,7 @@ tracy-client = { version = "0.19.0", default-features = false, features = [
 # lets Tracy run on x86 VMs, whose clocks it otherwise refuses.
 tracy-client-sys = { version = "=0.30.1", default-features = false }
 # winit's version, so that the two build once.
+uuid = "1.28.0"
 windows-sys = "0.52.0"
 winit = "0.30.13"
 # Unused: gg-engine's `dev` names it so that epaint's zerocopy, beneath ahash, has its derives, as
