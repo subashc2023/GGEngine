@@ -1,13 +1,40 @@
 name: CI
 
-# The Windows trace branch's CI: gg-engine's `net::` tests as `gg gates` runs them, several times,
-# with GG_PROBE's logging on both Windows runners. Not for main.
+# Not for a change to the docs alone, except the Markdown that tests read: docs/LUAU.md, which a
+# test checks against the code; CLAUDE.md, the skills and the subagents, which `gg new` copies; and
+# the AGENTS.md files, whose links a test follows, with ARCHITECTURE.md and README.md, the headings
+# they link to. By hand too, for a push whose run GitHub never started.
 on:
+  workflow_dispatch:
   push:
+    paths:
+      - "**"
+      - "!**.md"
+      - "!docs/**"
+      - "docs/LUAU.md"
+      - "**/AGENTS.md"
+      - "ARCHITECTURE.md"
+      - "CLAUDE.md"
+      - ".claude/skills/**"
+      - ".claude/agents/**"
+      - "README.md"
+  pull_request:
+    paths:
+      - "**"
+      - "!**.md"
+      - "!docs/**"
+      - "docs/LUAU.md"
+      - "**/AGENTS.md"
+      - "ARCHITECTURE.md"
+      - "CLAUDE.md"
+      - ".claude/skills/**"
+      - ".claude/agents/**"
+      - "README.md"
 
 permissions:
   contents: read
 
+# A newer push to a branch cancels the run still going for it.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -16,53 +43,446 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # Named as main's job, so its dependency caches restore.
   gates:
-    name: ${{ matrix.name }} trace
-    timeout-minutes: 60
+    name: ${{ matrix.name }}
+    # A pull request from a branch of this repository was already checked when it was pushed.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    # About twice a run that compiles every crate afresh: a job that hangs holds its billed runner
+    # that long, rather than GitHub's 360 minutes. The job that ships the demos builds every crate a
+    # second time, in the shipping profile, and links each demo whole.
+    timeout-minutes: ${{ matrix.part == 'shipping' && 60 || 45 }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: Windows x86-64, runner: windows-2025 }
-          - { name: Windows ARM64, runner: windows-11-arm }
+          # Hosted runners have no GPU. On Linux x86-64 the GPU tests and the headless runs below
+          # run on lavapipe, Mesa's CPU Vulkan driver, from Debian trixie: Mesa 25.0, the first
+          # with Vulkan 1.4, and the validation layer 1.4.309. Elsewhere they're skipped: on ARM64
+          # too, as lavapipe takes most of a job's minutes, and the ARM64 jobs' tests check the
+          # simulations' hashes without it.
+          # `lint`: fmt, the clippies and the layering rules here alone, as they're alike on every
+          # platform but in code built for one; Windows x86-64 runs the plain clippy for its own.
+          # The other jobs only test: macOS's few lines of its own go unlinted, at 10x the minutes.
+          - { name: Linux x86-64, runner: ubuntu-24.04, container: "debian:trixie", lint: all }
+          # The steps that run on one runner alone, in parts beside Linux x86-64's gates rather than
+          # after them, each about as long as the gates: in one job they made the run's longest by
+          # far. A part runs none of the gates, and caches its own dependencies, which it builds
+          # with other features, in another profile, or, for hot reload, with dx's flags.
+          - { name: Linux x86-64 runs, runner: ubuntu-24.04, container: "debian:trixie", part: runs }
+          - { name: Linux x86-64 shipping, runner: ubuntu-24.04, container: "debian:trixie", part: shipping }
+          - { name: Linux x86-64 hot reload, runner: ubuntu-24.04, container: "debian:trixie", part: hot-reload }
+          - { name: Linux ARM64, runner: ubuntu-24.04-arm, container: "debian:trixie", skip-gpu-tests: "1" }
+          - { name: Windows x86-64, runner: windows-2025, skip-gpu-tests: "1", lint: clippy }
+          - { name: Windows ARM64, runner: windows-11-arm, skip-gpu-tests: "1" }
+          - { name: macOS ARM64, runner: macos-15, skip-gpu-tests: "1" }
     runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container }}
     env:
-      GG_SKIP_GPU_TESTS: "1"
+      GG_SKIP_GPU_TESTS: ${{ matrix.skip-gpu-tests }}
+      # No job installs Blender or the Craft apps, as packages cook the art committed. So gg-art's,
+      # gg's and the cooker's tests in a real Blender or Craft app skip, and without these they'd
+      # fail, as `CI` is set.
       GG_SKIP_BLENDER_TESTS: "1"
       GG_SKIP_CRAFT_TESTS: "1"
     steps:
+      # g++ builds gg-gpu's Vulkan Memory Allocator; gilrs, for gamepads, builds against libudev
+      # through pkg-config, and cpal, for sound, against ALSA.
+      - name: Install build tools, lavapipe and the validation layer
+        if: matrix.container
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl g++ gcc git libasound2-dev \
+            libc6-dev libudev-dev libvulkan1 mesa-vulkan-drivers pkgconf vulkan-validationlayers
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # gg-renderer's build compiles its shaders with slangc, which the Vulkan SDK ships, and games'
+      # shaders compile with it as they run: in the tests on every runner, and in the sandbox. CI
+      # takes it from Slang's release instead, checked against the release's digests, through an
+      # action of the repository's own, which ship.yml shares, so it comes after the checkout.
       - uses: ./.github/actions/slangc
+      # Installs the release rust-toolchain.toml pins, and caches dependencies.
       - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
         with:
+          # Clippy, among the gates below, already denies warnings.
           build-warnings: warn
-          cache-save-if: false
-          cache-key: ""
-      - name: Build gg-engine's unit tests
-        shell: bash
-        run: cargo test --locked -p gg-engine --features dev --lib --no-run
-      # gg-engine's `net::` tests together, as `gg gates` runs them, up to six times. libtest keeps
-      # each test's probe lines and prints them for a test that fails. Prints every run's verdict,
-      # then the whole log of the first that failed, or the first run's verdicts if none did.
-      - name: Run gg-engine's net tests with probes
+          # Only main saves its caches, which branches and pull requests restore: a branch's own
+          # would push main's out of the repository's 10 GB.
+          cache-save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Beside the job's: each part of Linux x86-64 caches what it builds, apart from the gates'.
+          cache-key: ${{ matrix.part }}
+      # AGENTS.md's gates, kept by --locked to the versions Cargo.lock pins.
+      - run: cargo fmt --all --check
+        if: matrix.lint == 'all'
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        if: matrix.lint
+      - run: cargo clippy -p gg-core -p gg-gpu --all-targets --locked --features gg-core/tracy -- -D warnings
+        if: matrix.lint == 'all'
+      # The shipping configuration, the player and the games without `dev`, whose gg-engine leaves it
+      # out: on one runner, as what `dev` leaves out is alike on every platform.
+      - name: Check the shipping configuration
+        if: matrix.part == 'shipping'
+        run: cargo clippy -p player -p shards -p showcase --no-default-features --all-targets --locked -- -D warnings
+      # gg-world, gg-sim and gg-engine without `dev`, their tests included, which the workspace's
+      # builds never compile: on one runner too, apart from the player, as their tests'
+      # dev-dependencies would merge into it.
+      - name: Check gg-world, gg-sim and gg-engine without dev
+        if: matrix.part == 'shipping'
+        run: cargo clippy -p gg-world -p gg-sim -p gg-engine --all-targets --locked -- -D warnings
+      # Their unit tests without `dev`, which `cargo test --workspace` turns on for every crate.
+      - name: Test gg-world, gg-sim and gg-engine without dev
+        if: matrix.part == 'shipping'
+        run: 'cargo test -p gg-world -p gg-sim -p gg-engine --lib --locked -- --skip net::'
+      # Its tests of sessions and links after the rest, as the gates' below.
+      - name: Test gg-engine's sessions without dev
+        if: matrix.part == 'shipping'
+        run: 'cargo test -p gg-engine --lib --locked -- net::'
+      # The docs, private items' included, without a warning: on one runner too, as they're alike
+      # on every platform but in code built for one alone.
+      - name: Check the docs
+        if: matrix.part == 'shipping'
+        run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items --locked
+      # `gg gates --tests` runs the test binaries at once across the runner's cores, shards
+      # gg-renderer's GPU tests, and runs gg-engine's clock-paced `net::` tests alone after.
+      - run: cargo run --locked -p gg -- gates --tests --locked
+        if: ${{ !matrix.part }}
+      # Whether the engine runs: rendering offscreen on lavapipe, under validation, it exits 0.
+      - name: Run the sandbox headless
+        if: matrix.part == 'runs'
+        run: cargo run -p sandbox --locked -- --headless --size 320x180 --frames 60
+      # Its frame times, which agents read from the log, before the run below adds a log of its own.
+      - name: Check that the run logged its frame times
+        if: matrix.part == 'runs'
+        run: grep -q '"code":"engine.perf"' target/debug/logs/sandbox-*.jsonl
+      # A tick of the simulation each frame, so that a headless run runs as many ticks anywhere.
+      - name: Check that the run ticked once a frame
+        if: matrix.part == 'runs'
+        run: grep -q '"ticks":60,' target/debug/logs/sandbox-*.jsonl
+      # Each frame handed to the render thread renders, the last as the run ends.
+      - name: Check that the run rendered once a frame
+        if: matrix.part == 'runs'
+        run: grep -q '"code":"engine.perf","frames":60,' target/debug/logs/sandbox-*.jsonl
+      # A run recorded as it goes replays without a GPU to the hashes it recorded, exiting 0: the
+      # flags' path, end to end, which the tests take from inside. Recorded on four threads, it
+      # replays on the default and on one too, since a tick goes the same way on any number.
+      - name: Record a headless run, and replay it
+        if: matrix.part == 'runs'
+        run: |
+          cargo run -p sandbox --locked -- --headless --size 320x180 --frames 60 --threads 4 --record target/run.recording
+          cargo run -p sandbox --locked -- --replay target/run.recording
+          cargo run -p sandbox --locked -- --replay target/run.recording --threads 1
+      # The demo's two peers in lockstep on the loopback, each exiting 0: the joiner starts from the
+      # host's world, and their worlds hash alike at every tick, as no `net.desync` in either log
+      # says; the host plays on alone once the joiner has gone. Each session's host here is given a
+      # key's file of its own, and its joiners the same file, as `gg run --peers 2` gives them; a
+      # host or a server given none makes a key and prints its code, as the relay's server does
+      # below. Pairs run in real time: at a tick a frame, a host on a fast GPU can spend its frames
+      # before the joiner has loaded.
+      - name: Run the demo as two lockstep peers
+        if: matrix.part == 'runs'
+        run: |
+          cargo build -p shards --locked
+          pair="--headless --size 320x180 --real-time"
+          printf '%064x\n' 7700 > target/7700.key
+          target/debug/gg-shards $pair --frames 600 --host 127.0.0.1:7700 --key target/7700.key &
+          host=$!
+          target/debug/gg-shards $pair --frames 300 --join 127.0.0.1:7700 --key target/7700.key
+          wait $host
+          grep -q '"message":"The joiner joined the lockstep session"' target/debug/logs/shards-*.jsonl
+          ! grep -q '"code":"net.desync"' target/debug/logs/shards-*.jsonl
+      # The demo's two peers under rollback, over a link that holds each packet 100 ms, and up to 20
+      # more, and loses 5% of them: each exits 0, the joiner joins, the host rolls back as its first
+      # commands come, and their worlds hash alike at every tick run on both peers' inputs.
+      - name: Run the demo as two rollback peers over a slow link
+        if: matrix.part == 'runs'
+        run: |
+          pair="--headless --size 320x180 --real-time --rollback --link 100,20,5"
+          printf '%064x\n' 7701 > target/7701.key
+          target/debug/gg-shards $pair --frames 600 --host 127.0.0.1:7701 --key target/7701.key &
+          host=$!
+          target/debug/gg-shards $pair --frames 300 --join 127.0.0.1:7701 --key target/7701.key
+          wait $host
+          test "$(grep -h '"message":"The joiner joined the lockstep session"' target/debug/logs/shards-*.jsonl | wc -l)" = 2
+          grep -q '"code":"net.rollback","rollbacks":[1-9]' target/debug/logs/shards-*.jsonl
+          ! grep -q '"code":"net.desync"' target/debug/logs/shards-*.jsonl
+      # The demo's server, without a GPU, and two clients, over links that hold each packet 100 ms,
+      # and up to 20 more, and lose 5% of them: each client exits 0, having joined as a player of its
+      # own and corrected its world toward the server's states, whose text reads as the server's
+      # hash says; and the server, sent Ctrl+C once they've gone, ends cleanly, exiting 0.
+      - name: Run the demo as a server and two clients over a slow link
+        if: matrix.part == 'runs'
+        run: |
+          printf '%064x\n' 7702 > target/7702.key
+          target/debug/gg-shards --serve 127.0.0.1:7702 --key target/7702.key --link 100,20,5 &
+          server=$!
+          target/debug/gg-shards --headless --size 320x180 --frames 300 --connect 127.0.0.1:7702 --key target/7702.key --link 100,20,5 &
+          client=$!
+          target/debug/gg-shards --headless --size 320x180 --frames 300 --connect 127.0.0.1:7702 --key target/7702.key --link 100,20,5
+          wait $client
+          kill -INT $server
+          wait $server
+          test "$(grep -h '"message":"Joined the server"' target/debug/logs/shards-*.jsonl | wc -l)" = 2
+          test "$(grep -h '"code":"net.corrected","corrections":[1-9]' target/debug/logs/shards-*.jsonl | wc -l)" = 2
+          grep -q '"message":"Ending the run, as Ctrl+C asks"' target/debug/logs/shards-*.jsonl
+          ! grep -q '"code":"net.desync"' target/debug/logs/shards-*.jsonl
+      # The demo's peers across the internet, as far as a runner can have it: a lockstep host and
+      # joiner, then a rollback pair, meeting through a relay, `gg-relay`, the host registered there
+      # alone and the joiner given the relay and its host's key's file alone, each in real time over
+      # a link of 75 ms each way, up to 30 more and 2% lost, for 300 ticks. Each joiner joins, the
+      # third and fourth to in these steps, every link's packets go direct once each end sees that
+      # way work, as no router stands between them here, their worlds hash alike, each logs what its
+      # link carried and how its delay went, and the relay logs the pairs. Then the demo's server,
+      # registered at the relay alone with a key it makes, and two clients given the relay and the
+      # code it printed alone, over the same link: each client joins as a player of its own, the
+      # third and fourth to, and takes the server's states, as each client of these steps does,
+      # each of the four links' ends goes direct, and the server, sent Ctrl+C, ends cleanly.
+      - name: Run the demo's peers, and its server and clients, through a relay, over a slow link
+        if: matrix.part == 'runs'
+        run: |
+          cargo build -p relay --locked
+          target/debug/gg-relay --listen 127.0.0.1:7800 &
+          relay=$!
+          slow="--headless --size 320x180 --real-time --relay 127.0.0.1:7800 --link 75,30,2"
+          printf '%064x\n' 7800 > target/7800.key
+          target/debug/gg-shards $slow --frames 420 --host --key target/7800.key &
+          host=$!
+          target/debug/gg-shards $slow --frames 300 --join --key target/7800.key
+          wait $host
+          printf '%064x\n' 7802 > target/7802.key
+          target/debug/gg-shards $slow --frames 420 --host --key target/7802.key --rollback &
+          host=$!
+          target/debug/gg-shards $slow --frames 300 --join --key target/7802.key --rollback
+          wait $host
+          target/debug/gg-shards --serve --relay 127.0.0.1:7800 --link 75,30,2 > target/7804.out &
+          server=$!
+          for _ in $(seq 100); do grep -q '^code ' target/7804.out && break; sleep 0.1; done
+          export GG_CODE="$(sed -n 's/^code //p' target/7804.out)"
+          test -n "$GG_CODE"
+          target/debug/gg-shards $slow --frames 300 --connect &
+          client=$!
+          target/debug/gg-shards $slow --frames 300 --connect
+          wait $client
+          kill -INT $server
+          wait $server
+          kill $relay
+          wait $relay || true
+          test "$(grep -h '"message":"The joiner joined the lockstep session"' target/debug/logs/shards-*.jsonl | wc -l)" = 4
+          test "$(grep -h '"message":"Joined the server"' target/debug/logs/shards-*.jsonl | wc -l)" = 4
+          test "$(grep -h '"code":"net.corrected".*"states":[1-9]' target/debug/logs/shards-*.jsonl | wc -l)" = 4
+          test "$(grep -h '"code":"net.direct"' target/debug/logs/shards-*.jsonl | wc -l)" = 8
+          grep -q '"code":"net.traffic"' target/debug/logs/shards-*.jsonl
+          grep -q '"code":"net.delay"' target/debug/logs/shards-*.jsonl
+          grep -q '"code":"relay.paired"' target/debug/logs/relay-*.jsonl
+          ! grep -q '"code":"net.desync"' target/debug/logs/shards-*.jsonl
+      # Each tick, run again on a copy of the world taken as it started, with the commands it
+      # applied, leaves the copy as it left the world, as rollback needs: the sandbox's and the
+      # demo's headless, and the demo's live recording replayed, which steers, dashes, collects and
+      # edits, each exiting 0 and saying so as it ends.
+      - name: Run each tick again, as a SyncTest
+        if: matrix.part == 'runs'
+        run: |
+          cargo run -p sandbox --locked -- --headless --size 320x180 --frames 120 --sync-test
+          target/debug/gg-shards --headless --size 320x180 --frames 300 --sync-test
+          target/debug/gg-shards --replay games/shards/tests/references/live.recording --sync-test
+          grep -q '"code":"sync_test.matched","ticks":120,' target/debug/logs/sandbox-*.jsonl
+          test "$(grep -h '"code":"sync_test.matched"' target/debug/logs/shards-*.jsonl | wc -l)" = 2
+      # Whether the editor runs, its view a panel that the UI draws among its own, exiting 0.
+      - name: Run the editor headless
+        if: matrix.part == 'runs'
+        run: cargo run -p editor --locked -- --headless --size 320x180 --frames 60
+      # With Tracy's client, which records into memory with no viewer and exits as usual. Hosted
+      # runners are VMs, whose clocks Tracy otherwise refuses on x86.
+      - name: Test gg-core with Tracy
+        if: matrix.part == 'runs'
+        run: cargo test -p gg-core --locked --features tracy
+        env:
+          TRACY_NO_INVARIANT_CHECK: "1"
+      # Which writes a shipped game's notices, as `gg ship` runs it.
+      - uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
+        if: matrix.part == 'shipping'
+        with:
+          tool: cargo-about@0.9.2
+      # The demos as they ship, as `gg ship` lays them out: built without `dev` in the shipping
+      # profile, beside the package the cooker writes, named after the game, with their notices and
+      # their symbols beside; each replays its live recording to every hash, exiting 0, and runs
+      # headless, from a directory of its own, with neither its project nor slangc where its build
+      # found them. Builds without `dev` log in the per-user state directory, here the job's own.
+      # ship.yml links releases with fat LTO; push CI checks `gg ship` with thin LTO so `shards`
+      # and `probe` share compiled crates across cores.
+      - name: Ship the demos, and run them as they ship
+        if: matrix.part == 'shipping'
+        # For the name's capital, which the container's sh, dash, can't make.
         shell: bash
         env:
-          GG_PROBE: "1"
+          CARGO_PROFILE_SHIPPING_LTO: thin
+          CARGO_PROFILE_SHIPPING_CODEGEN_UNITS: "16"
         run: |
-          failed=""
-          for i in 1 2 3 4 5 6; do
-            if cargo test --locked -q -p gg-engine --features dev --lib -- net:: > "run$i.log" 2>&1; then
-              echo "run $i: passed"
-            else
-              echo "run $i: FAILED: $(grep -E '^    net::' "run$i.log" | tr '\n' ' ')"
-              if [ -z "$failed" ]; then failed=$i; fi
+          export XDG_STATE_HOME="$RUNNER_TEMP/state"
+          for game in shards; do
+            name="$(echo "${game:0:1}" | tr '[:lower:]' '[:upper:]')${game:1}"
+            cargo gg ship "$game"
+            shipped="$RUNNER_TEMP/shipped-$game"
+            cp -R "target/ship/$game" "$shipped"
+            cp "games/$game/tests/references/live.recording" "$shipped"
+            mv "games/$game" "$RUNNER_TEMP/$game"
+            mv "$RUNNER_TEMP/slang" "$RUNNER_TEMP/slang-away"
+            "$shipped/$name" --replay "$shipped/live.recording"
+            "$shipped/$name" --headless --size 320x180 --frames 60
+            mv "$RUNNER_TEMP/slang-away" "$RUNNER_TEMP/slang"
+            mv "$RUNNER_TEMP/$game" "games/$game"
+            grep -q "Running from the game's package" "$XDG_STATE_HOME/ggengine/$name/logs/$game"-*.jsonl
+            # The notices name what's compiled in, Luau's C++ among it, and the symbols the build.
+            grep -q "Roblox Corporation" "$shipped/NOTICES.txt"
+            grep -q "^source [0-9a-f]\{16\}$" "target/ship/$game-symbols/build.txt"
+          done
+      # The reference player as it ships, a build of it alone, without `dev`: with the showcase cooked
+      # into its package beside it, in a directory of its own, it runs the showcase's scenes and Luau
+      # scripts headless, with neither the showcase's project nor slangc where its build found them,
+      # exiting 0, logs its load time and memory, and warns of nothing.
+      - name: Run the player as it ships
+        if: matrix.part == 'shipping'
+        run: |
+          export XDG_STATE_HOME="$RUNNER_TEMP/state"
+          cargo build -p player --locked
+          player="$RUNNER_TEMP/player"
+          mkdir "$player"
+          cp target/debug/gg-player "$player"
+          cargo run -p cook --locked -- games/showcase "$player/gg-player.ggpk"
+          mv games/showcase "$RUNNER_TEMP/showcase"
+          mv "$RUNNER_TEMP/slang" "$RUNNER_TEMP/slang-away"
+          "$player/gg-player" --headless --size 320x180 --frames 60
+          mv "$RUNNER_TEMP/slang-away" "$RUNNER_TEMP/slang"
+          mv "$RUNNER_TEMP/showcase" games/showcase
+          logs="$XDG_STATE_HOME/ggengine/Player/logs"
+          grep -q "Running from the game's package" "$logs"/player-*.jsonl
+          grep -q '"code":"engine.loaded"' "$logs"/player-*.jsonl
+          # Last, as `set -e` ignores a command that `!` inverts, and the step ends with this one's.
+          ! grep -qE '"level":"(WARN|ERROR)"' "$logs"/player-*.jsonl
+      # A game `gg new` makes ships as the demos do, its manifest naming the license its notices
+      # need. Last, as making it changes the lock file, which `--locked` refuses.
+      - name: Make a new game, and ship it
+        if: matrix.part == 'shipping'
+        env:
+          CARGO_PROFILE_SHIPPING_LTO: thin
+          CARGO_PROFILE_SHIPPING_CODEGEN_UNITS: "16"
+        run: |
+          cargo gg new probe
+          # It's refused under the identifier that a new game has, before it builds.
+          if cargo gg ship probe; then exit 1; fi
+          perl -pi -e 's/com\.example\./com.ggengine./' games/probe/project.ron
+          cargo gg ship probe
+      # Hot reload end to end, as an agent uses it: `gg run` serves a game `gg new` made, headless
+      # on lavapipe; an edit inside a function body patches in, a field added to its layer restarts
+      # it in place, and the world keeps an edit made before both. Then the same restart embedded,
+      # as the editor runs its game, gg's stdin open until the end. dx builds the patches on Linux.
+      - uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
+        if: matrix.part == 'hot-reload'
+        with:
+          # The release of the root Cargo.toml's `subsecond`, which `gg run` checks dx against.
+          tool: dioxus-cli@0.7.2
+      - name: Patch a running game, and restart it in place
+        if: matrix.part == 'hot-reload'
+        # For the process substitution, which the container's sh, dash, can't make.
+        shell: bash
+        run: |
+          cargo build -p gg --locked
+          cargo gg new probe
+          gg="$PWD/target/debug/gg"
+          main=games/probe/src/main.rs
+          log="$RUNNER_TEMP/run.jsonl"
+          "$gg" run probe -- --headless --real-time > >(tee "$log") &
+          run=$!
+          # dx's first build, every crate's with its flags, takes most of the job.
+          for _ in $(seq 1800); do
+            grep -q '"event":"serving"' "$log" && break
+            kill -0 "$run"
+            sleep 1
+          done
+          grep -q '"event":"serving"' "$log"
+          "$gg" set Player Player.speed 7
+          perl -pi -e 's/player\.speed \* Tick::SECONDS;/player.speed * Tick::SECONDS * 1.5;/' "$main"
+          # A substitution that no longer matches the template edits nothing: fail here, not at the wait.
+          grep -q 'Tick::SECONDS \* 1.5' "$main"
+          "$gg" wait | tee "$RUNNER_TEMP/patched.json"
+          grep -q '"event":"patched"' "$RUNNER_TEMP/patched.json"
+          perl -0pi -e 's/struct Game \{/struct Game {\n    _probe: u32,/; s/(uis: UiFolder::default\(\),)/$1\n            _probe: 0,/' "$main"
+          grep -q '_probe: 0,' "$main"
+          "$gg" wait | tee "$RUNNER_TEMP/restarted.json"
+          grep -q '"event":"restarted"' "$RUNNER_TEMP/restarted.json"
+          test "$("$gg" get Player Player.speed)" = 7.0
+          "$gg" quit
+          wait "$run"
+          embedded="$RUNNER_TEMP/embedded.jsonl"
+          "$gg" run probe --embedded < <(sleep 3600) > >(tee "$embedded") &
+          run=$!
+          for _ in $(seq 600); do
+            grep -q '"event":"serving"' "$embedded" && break
+            kill -0 "$run"
+            sleep 1
+          done
+          grep -q '"event":"serving"' "$embedded"
+          "$gg" set Player Player.speed 9
+          perl -0pi -e 's/    _probe: u32,/    _probe: u32,\n    _embedded: u32,/; s/(            _probe: 0,)/$1\n            _embedded: 0,/' "$main"
+          "$gg" wait | tee "$RUNNER_TEMP/embedded.json"
+          grep -q '"event":"restarted"' "$RUNNER_TEMP/embedded.json"
+          test "$("$gg" get Player Player.speed)" = 9.0
+          "$gg" quit
+          wait "$run"
+      # `gg new`'s games build against the engine as it is and run headless: nothing else compiles
+      # its templates. First a game of its own, outside the workspace, against this checkout by its
+      # path, made and checked with the gg built here, as an installed one does. It shares the
+      # workspace's target directory, whose dependencies it reuses; cargo builds the engine's crates
+      # again beside the workspace's, as it names them by their paths: about a minute. Then a member
+      # of the workspace, from the workspace and from inside its project, last, as it changes the
+      # lock file, which `--locked` refuses.
+      - name: Make new games, outside the workspace and in it, and check them
+        if: matrix.part == 'runs'
+        run: |
+          cargo build -p gg --locked
+          engine="$PWD"
+          gg="$engine/target/debug/gg"
+          cd "$RUNNER_TEMP"
+          "$gg" new outside --engine "$engine"
+          cd outside
+          CARGO_TARGET_DIR="$engine/target" "$gg" check -- --size 320x180
+          cd "$engine"
+          cargo gg new probe
+          cargo gg check probe -- --size 320x180
+          (cd games/probe && cargo gg check -- --size 320x180)
+      # The layering rules and the licenses deny.toml allows, last, and even after a gate failed,
+      # so that one run reports both.
+      - uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
+        if: ${{ !cancelled() && matrix.lint == 'all' }}
+        with:
+          tool: cargo-deny@0.20.2
+      - run: cargo deny --locked check bans licenses sources
+        if: ${{ !cancelled() && matrix.lint == 'all' }}
+      # A build of one package, such as `gg run`'s or `-p gg-renderer`, resolves each crate's
+      # features as the workspace's builds do, so that an edit compiles shared crates once: the root
+      # Cargo.toml and crates' dev-dependencies declare the features any dependency asks for.
+      - name: Check that builds of one package resolve features as the workspace's do
+        if: ${{ !cancelled() && matrix.lint == 'all' }}
+        shell: bash
+        run: |
+          features() {
+            cargo tree --locked "$@" -e normal,build,dev --prefix none -f '{p} [{f}]' \
+              | sed -E 's/ \(\*\)$//; s/ \(proc-macro\)//; s/ \([^)]*\)//' | sort -u
+          }
+          features --workspace > "$RUNNER_TEMP/workspace.txt"
+          for flags in "-p sandbox" "-p shards" "-p gg-engine --features dev" "-p gg-renderer"; do
+            # Split into words, as the flags they are.
+            features $flags | comm -13 "$RUNNER_TEMP/workspace.txt" - > "$RUNNER_TEMP/apart.txt"
+            if [ -s "$RUNNER_TEMP/apart.txt" ]; then
+              echo "$flags resolves these apart from --workspace:"
+              cat "$RUNNER_TEMP/apart.txt"
+              exit 1
             fi
           done
-          shown=${failed:-1}
-          echo "::group::run $shown's log"
-          echo "TRACE-LOG-BEGIN run=$shown failed=${failed:+yes}"
-          cat "run$shown.log"
-          echo "TRACE-LOG-END"
-          echo "::endgroup::"
-          if [ -n "$failed" ]; then exit 1; fi
+      # Games depend on the engine, never the other way round: no crate, app or tool reads a game's
+      # folder, its tests included, which keep what they read in their own `tests`. grep answers 1 if
+      # it finds nothing, and more if it fails. It isn't git's, which refuses the container's checkout
+      # as another user's.
+      - name: Check that nothing of the engine reads a game's folder
+        if: ${{ !cancelled() && matrix.lint == 'all' }}
+        run: |
+          found=0
+          grep -rnI '\.\./games/' crates apps tools || found=$?
+          [ "$found" = 1 ]

@@ -3103,27 +3103,6 @@ mod tests {
                     emitter.burst_count += 1;
                 }
             }
-            let probe = std::env::var_os("GG_PROBE").is_some();
-            if probe {
-                let node = Rc::as_ptr(&self.hashes) as usize & 0xffff;
-                let fox = world.query::<(&NavAgent, &Transform, &CharacterController3D)>().next();
-                if let Some((agent, at, character)) = fox {
-                    eprintln!(
-                        "PROBE begin node={node:x} serial={} tick={} pos={:?} vel={:?} grounded={} \
-                         dest={:?} planned={:x} corner={} n={} agent_vel={:?}",
-                        world.serial(),
-                        tick.number,
-                        at.translation,
-                        character.velocity,
-                        character.grounded,
-                        agent.destination,
-                        agent.planned,
-                        agent.corner,
-                        agent.corners.len(),
-                        agent.velocity,
-                    );
-                }
-            }
             step_navigation(world);
             let speeds: Vec<(Entity, f32)> = (world.query::<(Entity, &CharacterController3D)>())
                 .map(|(body, character)| (body, character.velocity.with_y(0.0).length()))
@@ -3147,20 +3126,6 @@ mod tests {
                 foxes,
                 ball: ball_at(world),
             };
-            if probe {
-                let node = Rc::as_ptr(&self.hashes) as usize & 0xffff;
-                let fox = world.query::<(&NavAgent, &Transform, &CharacterController3D)>().next();
-                if let Some((_, at, character)) = fox {
-                    eprintln!(
-                        "PROBE end node={node:x} tick={} pos={:?} vel={:?} grounded={} ball={:?}",
-                        tick.number,
-                        at.translation,
-                        character.velocity,
-                        character.grounded,
-                        ticked.ball,
-                    );
-                }
-            }
             self.hashes.borrow_mut().insert(tick.number, ticked);
         }
 
@@ -3315,11 +3280,6 @@ mod tests {
             let kept = Rc::clone(&hashes[seed as usize - 1]);
             Node::driven(net, cx, Arena::new(&scratch.0, kept), clock.clone())
         };
-        if std::env::var_os("GG_PROBE").is_some() {
-            for (i, h) in hashes.iter().enumerate() {
-                eprintln!("PROBE node {:x} is seed {}", Rc::as_ptr(h) as usize & 0xffff, i + 1);
-            }
-        }
         let mut server = node(&Net::Serve(crate::args::Listen::at("127.0.0.1:0")), 1);
         let address = match server.stack.session_mut() {
             Some(Session::Server(server)) => server.listening.expect("listening").to_string(),
@@ -3371,9 +3331,6 @@ mod tests {
         // least a quarter of the ticks run. A client on a loaded runner may catch up past many.
         let from = server.stepper.ticks + 30;
         let to = from + 120;
-        if std::env::var_os("GG_PROBE").is_some() {
-            eprintln!("PROBE window {from}..{to}");
-        }
         until(&mut server, &mut clients, |server, clients| {
             let past = |node: &Node| node.stepper.ticks > to;
             past(server) && clients.iter().all(past)
