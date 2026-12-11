@@ -2,7 +2,7 @@
 //! draws, the draws, the passes after them, and what the view shows.
 
 use gg_core::label;
-use gg_gpu::{ComputePass, Graph, ImageId, RenderPass};
+use gg_gpu::{ComputePass, Graph, ImageId, PassId, RenderPass};
 
 use super::{
     Before, Canvas, Drawn, EarlyPasses, Finish, FogPasses, KeptPasses, Post, ShadedPasses,
@@ -173,6 +173,34 @@ pub(super) fn plan_view(
         post,
         finish,
     }
+}
+
+/// Plans the frame's own passes into `graph`, and returns the first.
+///
+/// The first draws into `output`, cleared to `clear`: the view, sampling what `finish` shows, then
+/// the UI. Then come `windows` more, one into each other window that draws UI, in their order, as
+/// `window_passes` lists them.
+pub(super) fn plan_frame(
+    graph: &mut Graph,
+    output: ImageId,
+    clear: [f32; 4],
+    finish: Option<&Finish>,
+    windows: usize,
+    window_passes: &mut Vec<PassId>,
+) -> PassId {
+    let mut pass = graph.render(label!("frame")).clear(output, clear);
+    if let Some(finish) = finish {
+        pass = finish.shows().fold(pass, RenderPass::sample);
+    }
+    let pass = pass.add();
+    window_passes.clear();
+    let black = [0.0, 0.0, 0.0, 1.0];
+    // After the output's target, the windows' in their order.
+    for target in 1..=windows {
+        let target = graph.target(target);
+        window_passes.push(graph.render(label!("window")).clear(target, black).add());
+    }
+    pass
 }
 
 /// The name of the blurred view's colors at its own size, in the graph of a frame that draws it.

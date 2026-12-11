@@ -1,11 +1,14 @@
 //! The images frames carry from one to the next, and the order a frame binds them in.
 
 use std::iter;
+use std::sync::Arc;
 
-use gg_gpu::Target;
+use gg_core::Result;
+use gg_gpu::{Device, Graph, Target};
 
-use crate::sky::SkyLight;
-use crate::{ao, atmosphere, reflections, taa};
+use crate::atmosphere::AtmosphereData;
+use crate::sky::{SkyData, SkyLight, Source};
+use crate::{ao, atmosphere, reflections, sky, taa};
 
 /// The images frames carry from one to the next: TAA's history, the reflections' kept colors, the
 /// ambient occlusion's history, the atmosphere's tables and the sky's light.
@@ -65,7 +68,76 @@ impl Bound {
     }
 }
 
+/// What a frame plans of the sets it binds ([`Carried::plan`]).
+pub(super) struct Planned {
+    pub(super) bound: Bound,
+    pub(super) firsts: Firsts,
+    /// The atmosphere's tables, if the frame shows an atmosphere.
+    pub(super) tables: Option<atmosphere::Plan>,
+    /// The sky's prefiltering, if the frame prefilters it.
+    pub(super) plan: Option<sky::Plan>,
+    /// The sky's light as an earlier frame prefiltered it, in a frame that doesn't.
+    pub(super) held: Option<SkyData>,
+}
+
 impl Carried {
+    /// Whether a frame with `sky` prefilters the sky's light.
+    ///
+    /// It does in the first frame to render the view since a change. The change is the sky's
+    /// texture coming to show its image, or the sky turning. For the atmosphere, it's the sun
+    /// turning, or the viewer rising or falling past what the light holds. Other frames reuse the
+    /// light.
+    pub(super) fn prefilters(&self, sky: Option<(Source, f32)>) -> bool {
+        sky.is_some_and(|(source, _)| !self.sky_light.holds(&source))
+    }
+
+    /// Plans into `graph` the sets `bound` names that frames make: the atmosphere's tables from
+    /// `air`, and the sky's light from `sky`, which `bound` takes from [`Carried::prefilters`].
+    ///
+    /// The view samples the tables, and the sky's cube is made from them.
+    pub(super) fn plan(
+        &mut self,
+        device: &Arc<Device>,
+        graph: &mut Graph,
+        bound: Bound,
+        air: Option<AtmosphereData>,
+        sky: Option<(Source, f32)>,
+    ) -> Result<Planned> {
+        debug_assert_eq!(
+            bound.tables,
+            air.is_some(),
+            "the tables bind with an atmosphere"
+        );
+        debug_assert_eq!(
+            bound.sky_light,
+            self.prefilters(sky),
+            "the light binds to prefilter"
+        );
+        let firsts = bound.firsts();
+        let tables = match air {
+            Some(air) => Some(self.tables.plan(device, graph, firsts.tables, air)?),
+            None => None,
+        };
+        let (plan, held) = match sky {
+            Some((source, _)) if bound.sky_light => {
+                let sampled = tables.as_ref().map(atmosphere::Plan::sky_view);
+                let plan = self
+                    .sky_light
+                    .plan(device, graph, firsts.sky_light, source, sampled)?;
+                (Some(plan), None)
+            }
+            Some((source, luminance)) => (None, self.sky_light.data(&source, luminance)),
+            None => (None, None),
+        };
+        Ok(Planned {
+            bound,
+            firsts,
+            tables,
+            plan,
+            held,
+        })
+    }
+
     /// The frame's targets: `output`, the `windows`, then each set `bound` names, in order.
     ///
     /// Debug builds assert, as each set joins the chain, that it starts at the index

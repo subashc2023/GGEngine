@@ -3,9 +3,9 @@
 use std::time::Duration;
 
 use gg_core::math::{Mat4, Vec2, Vec3, Vec4};
-use gg_core::{Error, Result, label};
+use gg_core::{Error, Result};
 use gg_gpu::{
-    ColorImage, Format, Frame, Frames, ImageId, PassId, RenderPass, Target, Texture as GpuTexture,
+    ColorImage, Format, Frame, Frames, ImageId, PassId, Target, Texture as GpuTexture,
     TextureFormat,
 };
 use tracing::warn;
@@ -14,6 +14,7 @@ use crate::atmosphere::AtmospherePass;
 use crate::cluster::{ClusterPlan, Lighting};
 use crate::display::OutputLight;
 use crate::egui_frame::EguiFrame;
+use crate::exposure::Adapting;
 use crate::mesh::{CullPlan, MeshPass};
 use crate::particles::{ParticlePass, ParticlePlan};
 use crate::passes::Passes;
@@ -29,8 +30,8 @@ use crate::view::{OutlinePlan, View};
 use crate::view_mode::ViewModePass;
 use crate::{
     AmbientOcclusion, Antialiasing, DrawCounts, Fog, Hdr, ImagePlacement, OFFSCREEN, Output,
-    Pixels, Projection, Reflections, RenderData, RenderLight, RenderLightKind, Renderer, Viewport,
-    ao, atmosphere, bloom, codes, depth_of_field, exposure, fog, lens, mesh, motion_blur,
+    Pixels, Projection, Reflections, RenderData, RenderLight, RenderLightKind, Renderer, Viewpoint,
+    Viewport, ao, atmosphere, bloom, codes, depth_of_field, exposure, fog, lens, mesh, motion_blur,
     reflections, sky, smaa, taa, view_blur, view_mode,
 };
 
@@ -39,8 +40,8 @@ mod decide;
 mod plan;
 mod record;
 
-use carried::Bound;
 pub(crate) use carried::Carried;
+use carried::{Bound, Planned};
 use decide::{Decided, Facts, Shows, decide};
 
 /// Warns that the view shows image `name`, unless the frame makes it (`found`).
@@ -470,6 +471,61 @@ struct Effects {
     traced: Option<(Reflections, (Mat4, f32))>,
 }
 
+/// Reads what the frame two before `frame` found, which has finished: the IDs its `picks` asked
+/// for, what it drew of the draws it didn't cull and of those it culled, as `counted` noted, and
+/// what the meter found for the view it metered.
+fn read_back(
+    frame: &Frame<'_>,
+    picks: &mut Picks,
+    counted: &[(u64, DrawCounts, bool); 2],
+    drawn: &mut DrawCounts,
+    adapting: &mut [Adapting; 2],
+) {
+    picks.answer(frame.ids_read());
+    let (finished, read) = frame.buffer_read(mesh::COUNTS);
+    if let Some(&(_, counted, culled)) =
+        (counted.iter()).find(|&&(number, ..)| number == finished && finished > 0)
+    {
+        *drawn = counted;
+        if culled && let Some(culled) = mesh::counts(read) {
+            *drawn += culled;
+        }
+    }
+    // The game's view's or a viewport's.
+    for (adapting, name) in adapting.iter_mut().zip(exposure::METERED) {
+        if let Some((metered, mean)) = exposure::metered(frame.buffer_read(name)) {
+            adapting.meter(metered, mean);
+        }
+    }
+}
+
+/// Writes the `pixels` that come with the frame into their texture, which `texture` holds with
+/// whether a frame has written it. Returns how the frame shows them.
+fn show_pixels(
+    frame: &mut Frame<'_>,
+    texture: &mut Option<(GpuTexture, bool)>,
+    pixels: Pixels<'_>,
+) -> Result<Shown> {
+    let (texture, written) = texture.as_mut().expect("the pixels' texture was made");
+    if let Some(bytes) = pixels.bytes {
+        frame.write_texture(texture, [0, 0], pixels.size, bytes)?;
+        *written = true;
+    }
+    Ok(Shown::Texture(texture.index(), pixels.placed()))
+}
+
+/// What a frame made ready before it plans its passes ([`Renderer::ready`]).
+struct Ready {
+    /// The frame's offset for TAA, and its world-to-clip matrix off by it.
+    jitter: Vec2,
+    view_projection: Mat4,
+    /// The atmosphere shown in place of an image sky, if any.
+    atmosphere: Option<atmosphere::Seen>,
+    /// What the sky's light is prefiltered from, and what a texel of 1 stands for.
+    sky: Option<(Source, f32)>,
+    effects: Effects,
+}
+
 /// Records the atmosphere's tables, if the frame shows an atmosphere, and the sky's prefiltering,
 /// if the frame `plan`s it. Returns where the atmosphere's data is: the sky's draw and cube read
 /// that data too.
@@ -610,21 +666,7 @@ impl Renderer {
         // What the view renders at before it's upscaled to its own size.
         let rendered = upscale::rendered(data.viewport.size, data.render_scale);
         let scaled = rendered != data.viewport.size;
-        // Where the OS says what the display shows now, highlights roll off to that.
-        let peak = self.display_peak();
-        let hdr = (data.display.hdr).map(|hdr| hdr.with_peak(peak.unwrap_or(hdr.peak)));
-        match &mut self.output {
-            // What the swapchain presents from here on is what the frame's pipelines are made for.
-            Output::Window(swapchain) => swapchain.set_hdr(hdr.map(Hdr::light)),
-            Output::Offscreen(image, size, space) => {
-                if image.size() != *size || image.color_space() != *space {
-                    let [width, height] = *size;
-                    let device = &self.device;
-                    *image = ColorImage::in_color_space(device, width, height, *space, OFFSCREEN)?;
-                }
-            }
-        }
-        let light = OutputLight::new(self.output.color_space(), hdr);
+        let light = self.output_light(data.display.hdr)?;
         let facts = Facts {
             rendered,
             settled,
@@ -638,63 +680,14 @@ impl Renderer {
         let decided = decide(&data, facts);
         let renders_view = decided.shows == Shows::View;
         let shows_kept = decided.shows == Shows::Kept;
-        if decided.upscaled && self.passes.upscale.is_none() {
-            self.passes.upscale = Some(UpscalePass::new(&self.device)?);
-        }
-        // Antialiased temporally, the view except its canvas is drawn off by the frame's offset,
-        // and culled as drawn. Antialiased by SMAA, the view is drawn as it is.
         let antialiased = decided.antialiasing == Antialiasing::Taa;
-        let smaa = decided.antialiasing == Antialiasing::Smaa;
-        if smaa && self.passes.smaa.is_none() {
-            self.passes.smaa = Some(SmaaPass::new(&self.device)?);
-        }
-        self.modes(&decided)?;
-        // A frame rendering the view without antialiasing lets TAA's history go, as AO's and
-        // reflections' below. History made again, or let go, holds none of the frame before. A
-        // frame that doesn't begin leaves its number to the next, so TAA forgets that frame here.
-        let (jitter, view_projection) = if antialiased {
-            if self.carried.taa.prepare(&self.device, rendered)? {
-                self.passes.taa.forget();
-            }
-            let jitter = taa::normalized(self.passes.taa.offset(), rendered);
-            (jitter, taa::jitter(jitter) * unjittered)
-        } else {
-            if renders_view {
-                self.carried.taa.release();
-                self.passes.taa.forget();
-            }
-            (Vec2::ZERO, unjittered)
-        };
-        let format = self.output.format();
-        self.passes.tonemap.prepare(format)?;
-        self.passes.view.prepare(format)?;
-        if decided.hdr_kept {
-            self.passes.tonemap.prepare(Format::HDR)?;
-            self.passes.outline.prepare(Format::HDR)?;
-        }
-        // The atmosphere shown in place of an image sky, if any.
-        let atmosphere = (data.atmosphere.filter(|_| renders_view))
-            .map(|atmosphere| atmosphere::Seen::new(atmosphere, data.lights, &altitude));
-        // What the sky's light is prefiltered from, and what a texel of 1 stands for. The source is
-        // the atmosphere, for a sun of illuminance 1, or the image sky while its slot shows its own
-        // image. The image sky comes with that image's size and how many times the slot has
-        // changed image.
-        let sky = match &atmosphere {
-            Some(seen) => Some((Source::Atmosphere(seen.lit()), seen.illuminance())),
-            None => data.sky.filter(|_| renders_view).and_then(|sky| {
-                let (size, shown) = self.passes.meshes.texture_shown(sky.texture)?;
-                Some((Source::Image { sky, size, shown }, sky.luminance))
-            }),
-        };
-        if sky.is_some() && self.passes.sky.is_none() {
-            self.passes.sky = Some(SkyPass::new(&self.device)?);
-        }
-        if atmosphere.is_some() && self.passes.atmosphere.is_none() {
-            self.passes.atmosphere = Some(AtmospherePass::new(&self.device)?);
-        } else if atmosphere.is_none() && renders_view {
-            self.carried.tables.forget();
-        }
-        let effects = self.effects(&data, renders_view, sky.is_some(), rendered, drawing)?;
+        let Ready {
+            jitter,
+            view_projection,
+            atmosphere,
+            sky,
+            effects,
+        } = self.ready(&data, &decided, &altitude, unjittered, rendered, drawing)?;
         // The image sky's sun, once read back, shadows as far as the brightest directional light
         // would.
         let image_sun = sky.and_then(|(source, luminance)| {
@@ -724,7 +717,7 @@ impl Renderer {
         }
         // The UI's pipelines wait for a UI to draw, because most runs of a game draw none.
         if let Some(ui) = ui {
-            self.passes.ui.prepare(format, ui)?;
+            self.passes.ui.prepare(self.output.format(), ui)?;
         }
         for (key, swapchain) in self.window_keys.iter().zip(&self.windows) {
             if let Some((_, window)) = windows.iter().find(|(drawn, _)| drawn == key) {
@@ -744,44 +737,24 @@ impl Renderer {
         graph.clear();
         let output = graph.target(0);
         let size = data.viewport.size;
-        // The sky's light is prefiltered in the first frame to render the view since a change. The
-        // change is the sky's texture coming to show its image, or the sky turning. For the
-        // atmosphere, it's the sun turning, or the viewer rising or falling past what the light
-        // holds. Other frames reuse the light.
-        let prefiltered = sky.filter(|(source, _)| !self.carried.sky_light.holds(source));
-        // The images frames carry, as the targets after the windows'. The atmosphere's tables are
-        // there if the frame shows an atmosphere: the view samples them, and the sky's cube is made
-        // from them.
+        // The images frames carry, as the targets after the windows'.
         let bound = Bound {
             windows: windows_drawn,
             taa: antialiased,
             reflections: effects.reflected.is_some(),
             ao: effects.occluded.is_some(),
             tables: atmosphere.is_some(),
-            sky_light: prefiltered.is_some(),
+            sky_light: self.carried.prefilters(sky),
         };
-        let firsts = bound.firsts();
-        let tables = match &atmosphere {
-            Some(seen) => {
-                let ways = data.viewpoint.ways_from_clip(data.viewport.aspect());
-                let air = seen.data(ways);
-                let tables = &mut self.carried.tables;
-                Some(tables.plan(&self.device, graph, firsts.tables, air)?)
-            }
-            None => None,
-        };
-        let plan = match prefiltered {
-            Some((source, _)) => {
-                let sampled = tables.as_ref().map(atmosphere::Plan::sky_view);
-                let sky_light = &mut self.carried.sky_light;
-                Some(sky_light.plan(&self.device, graph, firsts.sky_light, source, sampled)?)
-            }
-            None => None,
-        };
-        let held = match (sky, &plan) {
-            (Some((source, luminance)), None) => self.carried.sky_light.data(&source, luminance),
-            _ => None,
-        };
+        let ways = || data.viewpoint.ways_from_clip(data.viewport.aspect());
+        let air = atmosphere.as_ref().map(|seen| seen.data(ways()));
+        let Planned {
+            bound,
+            firsts,
+            tables,
+            plan,
+            held,
+        } = self.carried.plan(&self.device, graph, bound, air, sky)?;
         let viewing = Viewing {
             size: rendered,
             view_size: size,
@@ -793,7 +766,7 @@ impl Renderer {
             view_projection,
             jitter,
             antialiased,
-            smaa,
+            smaa: decided.antialiasing == Antialiasing::Smaa,
             image_shown: decided.image_shown,
             path_traced: decided.path_traced,
             atmosphere,
@@ -832,22 +805,12 @@ impl Renderer {
         });
         let kept_view =
             shows_kept.then(|| plan::plan_kept(graph, &mut self.missing, &data, &viewing, scaled));
-        let clear = light.cleared(data.clear_color);
-        let mut frame_pass = graph.render(label!("frame")).clear(output, clear);
         let finish = (view.as_ref().map(|view| &view.finish))
             .or(kept_view.as_ref().map(|kept| &kept.finish));
-        if let Some(finish) = finish {
-            frame_pass = finish.shows().fold(frame_pass, RenderPass::sample);
-        }
-        let frame_pass = frame_pass.add();
-        self.window_passes.clear();
-        let black = [0.0, 0.0, 0.0, 1.0];
-        // After the output, the other windows that draw UI, in their order.
-        for target in 1..=windows_drawn {
-            let target = graph.target(target);
-            let pass = graph.render(label!("window")).clear(target, black).add();
-            self.window_passes.push(pass);
-        }
+        let clear = light.cleared(data.clear_color);
+        let window_passes = &mut self.window_passes;
+        let frame_pass =
+            plan::plan_frame(graph, output, clear, finish, windows_drawn, window_passes);
         // Room for what the world can grow is found before anything is acquired. So a frame that
         // GPU memory has no room for is skipped whole, rather than failing midway.
         if let Err(error) = self.passes.meshes.grow_scene() {
@@ -897,29 +860,13 @@ impl Renderer {
             frame
         };
         self.skips = 0;
-        // The frame two before has finished, and what it read with it.
-        self.picks.answer(frame.ids_read());
-        let (finished, read) = frame.buffer_read(mesh::COUNTS);
-        if let Some(&(_, counted, culled)) =
-            (self.counted.iter()).find(|&&(number, ..)| number == finished && finished > 0)
-        {
-            self.drawn = counted;
-            if culled && let Some(culled) = mesh::counts(read) {
-                self.drawn += culled;
-            }
-        }
-        // Reads what the meter found in that frame, for the view it metered: the game's or a
-        // viewport's. Then finds what lit shading multiplies light by in this frame, as its view's
-        // exposure adapts.
-        for (adapting, name) in self.adapting.iter_mut().zip(exposure::METERED) {
-            if let Some((metered, mean)) = exposure::metered(frame.buffer_read(name)) {
-                adapting.meter(metered, mean);
-            }
-        }
+        let (picks, adapting) = (&mut self.picks, &mut self.adapting);
+        read_back(&frame, picks, &self.counted, &mut self.drawn, adapting);
         // Reports the image sky's sun that frame found. That sun lights from the next frame on.
         if let (Some(sun), Some((_, luminance))) = (self.sky_sun.read(&frame), sky) {
             sky::report(sun, luminance, data.lights);
         }
+        // What lit shading multiplies light by in this frame, as its view's exposure adapts.
         let adapting = &mut self.adapting[usize::from(data.from_viewport)];
         let exposure = adapting.step(data.auto_exposure, data.exposure, number, data.time);
         self.exposed = exposure;
@@ -985,30 +932,19 @@ impl Renderer {
                 let counts = recorder.record_kept(&mut frame, kept, &data, &viewing, exposure)?;
                 (counts, Some((shown, size)), false)
             }
-            (None, None, Some(shown @ Pixels { size, bytes, .. })) => {
+            (None, None, pixels) => {
                 if data.read_picks {
                     self.picks.take(frame.number(), None);
                 }
-                let (texture, written) =
-                    (self.pixels.as_mut()).expect("the pixels' texture was made");
-                if let Some(bytes) = bytes {
-                    frame.write_texture(texture, [0, 0], size, bytes)?;
-                    *written = true;
-                }
+                let shown = match pixels {
+                    Some(pixels) => Some(show_pixels(&mut frame, &mut self.pixels, pixels)?),
+                    None => None,
+                };
                 (
                     DrawCounts::default(),
-                    Some((
-                        Shown::Texture(texture.index(), shown.placed()),
-                        [width, height],
-                    )),
+                    shown.zip(Some([width, height])),
                     false,
                 )
-            }
-            (None, None, None) => {
-                if data.read_picks {
-                    self.picks.take(frame.number(), None);
-                }
-                (DrawCounts::default(), None, false)
             }
         };
         // The GPU's counts come back with the frame two later, which adds them.
@@ -1046,6 +982,106 @@ impl Renderer {
         }
         self.waited = self.frames.waited();
         Ok(true)
+    }
+
+    /// The light the output shows, as the display's `hdr` asks. It sets the swapchain's HDR, or
+    /// makes the offscreen image again at its size and color space.
+    ///
+    /// Where the OS says what the display shows now, highlights roll off to that.
+    fn output_light(&mut self, hdr: Option<Hdr>) -> Result<OutputLight> {
+        let peak = self.display_peak();
+        let hdr = hdr.map(|hdr| hdr.with_peak(peak.unwrap_or(hdr.peak)));
+        match &mut self.output {
+            // What the swapchain presents from here on is what the frame's pipelines are made for.
+            Output::Window(swapchain) => swapchain.set_hdr(hdr.map(Hdr::light)),
+            Output::Offscreen(image, size, space) => {
+                if image.size() != *size || image.color_space() != *space {
+                    let [width, height] = *size;
+                    let device = &self.device;
+                    *image = ColorImage::in_color_space(device, width, height, *space, OFFSCREEN)?;
+                }
+            }
+        }
+        Ok(OutputLight::new(self.output.color_space(), hdr))
+    }
+
+    /// Makes what the frame needs before it plans its passes, as `decided` says.
+    ///
+    /// That is the passes made by the first frame that uses them, TAA's history and the frame's
+    /// offset, the pipelines of the output's format, the atmosphere and sky the view shows, and its
+    /// ambient occlusion and reflections. A frame rendering the view without some of these lets go
+    /// of what they keep. `altitude` is the world's viewpoint, which only the atmosphere reads.
+    fn ready(
+        &mut self,
+        data: &RenderData<'_>,
+        decided: &Decided<'_>,
+        altitude: &Viewpoint,
+        unjittered: Mat4,
+        rendered: [u32; 2],
+        drawing: u64,
+    ) -> Result<Ready> {
+        let renders_view = decided.shows == Shows::View;
+        if decided.upscaled && self.passes.upscale.is_none() {
+            self.passes.upscale = Some(UpscalePass::new(&self.device)?);
+        }
+        // Antialiased temporally, the view except its canvas is drawn off by the frame's offset,
+        // and culled as drawn. Antialiased by SMAA, the view is drawn as it is.
+        let smaa = decided.antialiasing == Antialiasing::Smaa;
+        if smaa && self.passes.smaa.is_none() {
+            self.passes.smaa = Some(SmaaPass::new(&self.device)?);
+        }
+        self.modes(decided)?;
+        // A frame rendering the view without antialiasing lets TAA's history go, as AO's and
+        // reflections' below. History made again, or let go, holds none of the frame before. A
+        // frame that doesn't begin leaves its number to the next, so TAA forgets that frame here.
+        let (jitter, view_projection) = if decided.antialiasing == Antialiasing::Taa {
+            if self.carried.taa.prepare(&self.device, rendered)? {
+                self.passes.taa.forget();
+            }
+            let jitter = taa::normalized(self.passes.taa.offset(), rendered);
+            (jitter, taa::jitter(jitter) * unjittered)
+        } else {
+            if renders_view {
+                self.carried.taa.release();
+                self.passes.taa.forget();
+            }
+            (Vec2::ZERO, unjittered)
+        };
+        let format = self.output.format();
+        self.passes.tonemap.prepare(format)?;
+        self.passes.view.prepare(format)?;
+        if decided.hdr_kept {
+            self.passes.tonemap.prepare(Format::HDR)?;
+            self.passes.outline.prepare(Format::HDR)?;
+        }
+        let atmosphere = (data.atmosphere.filter(|_| renders_view))
+            .map(|atmosphere| atmosphere::Seen::new(atmosphere, data.lights, altitude));
+        // The source is the atmosphere, for a sun of illuminance 1, or the image sky while its slot
+        // shows its own image. The image sky comes with that image's size and how many times the
+        // slot has changed image.
+        let sky = match &atmosphere {
+            Some(seen) => Some((Source::Atmosphere(seen.lit()), seen.illuminance())),
+            None => data.sky.filter(|_| renders_view).and_then(|sky| {
+                let (size, shown) = self.passes.meshes.texture_shown(sky.texture)?;
+                Some((Source::Image { sky, size, shown }, sky.luminance))
+            }),
+        };
+        if sky.is_some() && self.passes.sky.is_none() {
+            self.passes.sky = Some(SkyPass::new(&self.device)?);
+        }
+        if atmosphere.is_some() && self.passes.atmosphere.is_none() {
+            self.passes.atmosphere = Some(AtmospherePass::new(&self.device)?);
+        } else if atmosphere.is_none() && renders_view {
+            self.carried.tables.forget();
+        }
+        let effects = self.effects(data, renders_view, sky.is_some(), rendered, drawing)?;
+        Ok(Ready {
+            jitter,
+            view_projection,
+            atmosphere,
+            sky,
+            effects,
+        })
     }
 
     /// `data` relative to its origin, as the rest of the frame takes it: its draws, viewpoint and
