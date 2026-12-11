@@ -216,6 +216,15 @@ pub(super) fn step(navigation: &mut Navigation, world: &mut World) {
         *alone = true;
     }
     movers.sort_unstable_by_key(|mover| mover.id);
+    if probe() {
+        eprintln!(
+            "PROBE navstep serial={} fp={:x} movers={} mesh={:?}",
+            world.serial(),
+            *fingerprint,
+            movers.len(),
+            mesh.map(|mesh| mesh.polygons.len())
+        );
+    }
 
     fields.begin();
     for mover in movers.iter_mut() {
@@ -383,7 +392,48 @@ pub(super) const CORNERS: usize = 16;
 /// - none without a path.
 ///
 /// An agent coming over a corner on another floor (pushed off a platform) plans again next tick.
+/// Whether `GG_PROBE` is set: the Windows trace's logging. Not for main.
+pub(crate) fn probe() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("GG_PROBE").is_some())
+}
+
 fn head(
+    agent: &mut NavAgent,
+    mover: &Mover,
+    mesh: Option<&NavMesh>,
+    searching: (&mut Search, (&[Unreached], &mut Vec<Unreached>)),
+    fingerprint: u64,
+) -> Vec2 {
+    let was = (agent.planned, agent.corner, agent.corners.len());
+    let key = agent.destination.map_or(0, |to| plan_key(fingerprint, to));
+    let unreached = searching.1.0.len();
+    let preferred = head_inner(agent, mover, mesh, searching, fingerprint);
+    if probe() {
+        let first: Vec<Vec3> = agent.corners.iter().take(3).copied().collect();
+        let polygon = mesh
+            .and_then(|mesh| mesh.nearest(mover.position, mesh.height))
+            .map(|(polygon, _)| polygon);
+        eprintln!(
+            "PROBE head id={} pos={:?} dest={:?} fp={fingerprint:x} key={key:x} unreached={unreached} \
+             polygon={polygon:?} was=(planned {:x} corner {} n {}) -> planned={:x} corner={} n={} \
+             arrived={} pref={preferred:?} corners={first:?}",
+            mover.id,
+            mover.position,
+            agent.destination,
+            was.0,
+            was.1,
+            was.2,
+            agent.planned,
+            agent.corner,
+            agent.corners.len(),
+            agent.arrived,
+        );
+    }
+    preferred
+}
+
+fn head_inner(
     agent: &mut NavAgent,
     mover: &Mover,
     mesh: Option<&NavMesh>,
