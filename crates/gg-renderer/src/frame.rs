@@ -189,18 +189,55 @@ struct Drawn {
     /// How far what's opaque in the view moved in the world since the frame before.
     motion: ImageId,
     depth: ImageId,
-    /// Draws what the culling's first pass keeps, or everything if nothing is culled. It draws into
-    /// the visibility buffer if there is one.
-    first: PassId,
-    /// Draws the rest over the first pass's draws, if the frame culls. It draws into the visibility
-    /// buffer if there is one.
-    second: Option<PassId>,
-    /// Shades the view from its visibility buffer, if it has one, and draws the rest over that.
-    shaded: Option<ShadedPasses>,
-    /// Ambient occlusion and reflections, if it has either.
-    early: Option<EarlyPasses>,
+    opaque: Opaque,
     /// Fogs what's opaque, then draws what blends over it.
     fog: Option<FogPasses>,
+}
+
+/// How the game's view draws what's opaque, in a frame's graph.
+///
+/// Each way's first pass draws what the culling's first pass keeps, or everything if nothing is
+/// culled. Its second, where the view culls, draws what the culling's second pass keeps.
+enum Opaque {
+    /// The culled runs of the opaque and masked model shaders draw into a visibility buffer by their
+    /// meshlets, in the two passes. A compute pass then shades the view from it, and `rest` draws
+    /// everything else: the sky, culled runs drawn otherwise and what blends. Only a view that culls
+    /// by meshlets has one.
+    Visibility {
+        visibility: ImageId,
+        first: PassId,
+        second: PassId,
+        /// Ambient occlusion and reflections, if the view has either.
+        early: Option<EarlyPasses>,
+        shade: PassId,
+        rest: PassId,
+    },
+    /// The two passes draw only every culled run's depth, for the ambient occlusion and
+    /// reflections. Then `view` draws the view shaded. Only a view that culls and has either
+    /// draws so without a visibility buffer.
+    DepthFirst {
+        first: PassId,
+        second: PassId,
+        early: EarlyPasses,
+        view: PassId,
+    },
+    /// Shaded as drawn: one pass, or two where the view culls. Never with ambient occlusion or
+    /// reflections.
+    Forward {
+        first: PassId,
+        second: Option<PassId>,
+    },
+}
+
+impl Opaque {
+    /// The ambient occlusion and reflections, if the view has either.
+    fn early(&self) -> Option<&EarlyPasses> {
+        match self {
+            Self::Visibility { early, .. } => early.as_ref(),
+            Self::DepthFirst { early, .. } => Some(early),
+            Self::Forward { .. } => None,
+        }
+    }
 }
 
 /// The passes after the view's draws, in [`RenderData`]'s order, and the canvas.
@@ -295,16 +332,6 @@ struct Upscale {
     ids: ImageId,
 }
 
-/// The game's view's visibility buffer, in a frame's graph. The culled runs of the opaque and
-/// masked model shaders draw into it by their meshlets, in the view's two passes. A compute pass
-/// then shades the view from it, and the pass after draws everything else: the sky, culled runs
-/// drawn otherwise and what blends.
-struct ShadedPasses {
-    visibility: ImageId,
-    shade: PassId,
-    rest: PassId,
-}
-
 /// The game's view's ambient occlusion and reflections, in a frame's graph. They need the depth of
 /// what's opaque before any of it shades.
 ///
@@ -315,8 +342,7 @@ struct ShadedPasses {
 ///   these normals.
 /// - When reflecting, the culled runs draw the depth of their far sides
 ///   ([`Way::BackFaces`](crate::mesh::Way::BackFaces)).
-/// - Without a visibility buffer, the view's two passes draw only every culled run's depth, and a
-///   pass after draws the view shaded.
+/// - Without a visibility buffer, the view draws depth first ([`Opaque::DepthFirst`]).
 struct EarlyPasses {
     depth: Option<PassId>,
     normals: Option<(PassId, ImageId)>,
@@ -324,7 +350,6 @@ struct EarlyPasses {
     back: Option<(PassId, ImageId)>,
     ao: Option<ao::Plan>,
     reflections: Option<reflections::Plan>,
-    view: Option<PassId>,
 }
 
 impl EarlyPasses {
@@ -904,7 +929,7 @@ impl Renderer {
         // submitted.
         let keeps = (view.as_ref()).is_some_and(|view| view.post.keep.is_some());
         let accumulates = (view.as_ref())
-            .and_then(|view| view.drawn.early.as_ref())
+            .and_then(|view| view.drawn.opaque.early())
             .is_some_and(|early| early.ao.is_some());
         let recorder = Recorder {
             passes: &mut self.passes,

@@ -5,8 +5,8 @@ use gg_core::label;
 use gg_gpu::{ComputePass, Graph, ImageId, PassId, RenderPass};
 
 use super::{
-    Before, Canvas, Drawn, EarlyPasses, Finish, FogPasses, KeptPasses, Post, ShadedPasses,
-    ShadowPasses, Upscale, ViewPasses, Viewing, show_missing,
+    Before, Canvas, Drawn, EarlyPasses, Finish, FogPasses, KeptPasses, Opaque, Post, ShadowPasses,
+    Upscale, ViewPasses, Viewing, show_missing,
 };
 use crate::ao::AoPass;
 use crate::bloom::BloomPass;
@@ -477,40 +477,52 @@ fn plan_draws(
         let reflections = back.map(|(_, back)| {
             ReflectionPass::plan(graph, reflections_first, depths, back, found, size)
         });
-        let mut early = EarlyPasses {
+        EarlyPasses {
             depth: rest,
             normals,
             drawn_normals,
             back,
             ao,
             reflections,
-            view: None,
-        };
-        let sampled = early.sampled();
-        early.view = visibility.is_none().then(|| {
-            let view = reads.shading(graph.render(label!("view")), cull, sampled);
-            let view = view.clear(hdr, data.clear_color).ids(ids).motion(motion);
-            view.depth(depth).add()
-        });
-        early
-    });
-    let sampled_early = early.as_ref().map_or([None; 3], EarlyPasses::sampled);
-    let shaded = visibility.zip(cull).map(|(visibility, cull)| {
-        let shade = graph.compute(label!("view shading")).sample(visibility);
-        let shade = (reads.lit().chain(sampled_early.into_iter().flatten()))
-            .fold(shade, ComputePass::sample);
-        let shade = match reads.clusters {
-            Some(clusters) => shade.read_buffer(clusters.buffer),
-            None => shade,
-        };
-        let shade = cull.shaded(shade).overwrite(hdr).overwrite(motion).add();
-        let rest = shading(graph, label!("view rest"), Some(cull), sampled_early);
-        ShadedPasses {
-            visibility,
-            shade,
-            rest,
         }
     });
+    let sampled_early = early.as_ref().map_or([None; 3], EarlyPasses::sampled);
+    let opaque = match (visibility.zip(cull), second, early) {
+        (Some((visibility, cull)), Some(second), early) => {
+            let shade = graph.compute(label!("view shading")).sample(visibility);
+            let shade = (reads.lit().chain(sampled_early.into_iter().flatten()))
+                .fold(shade, ComputePass::sample);
+            let shade = match reads.clusters {
+                Some(clusters) => shade.read_buffer(clusters.buffer),
+                None => shade,
+            };
+            let shade = cull.shaded(shade).overwrite(hdr).overwrite(motion).add();
+            let rest = shading(graph, label!("view rest"), Some(cull), sampled_early);
+            Opaque::Visibility {
+                visibility,
+                first,
+                second,
+                early,
+                shade,
+                rest,
+            }
+        }
+        (None, Some(second), Some(early)) => {
+            let view = reads.shading(graph.render(label!("view")), cull, sampled_early);
+            let view = view.clear(hdr, data.clear_color).ids(ids).motion(motion);
+            let view = view.depth(depth).add();
+            Opaque::DepthFirst {
+                first,
+                second,
+                early,
+                view,
+            }
+        }
+        (None, second, None) => Opaque::Forward { first, second },
+        (_, None, _) => {
+            unreachable!("only a view that culls has a visibility buffer or early passes")
+        }
+    };
     let fog = fogged.then(|| {
         let sky_light = plan.iter().flat_map(sky::Plan::sampled);
         FogPasses {
@@ -523,10 +535,7 @@ fn plan_draws(
         ids,
         motion,
         depth,
-        first,
-        second,
-        shaded,
-        early,
+        opaque,
         fog,
     }
 }

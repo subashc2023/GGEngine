@@ -4,7 +4,9 @@ use gg_core::math::{Mat4, Vec3, Vec4, libm};
 use gg_core::{Error, Result};
 use gg_gpu::{Frame, ImageId, Pass};
 
-use super::{EarlyPasses, Finish, KeptPasses, Recorder, ViewPasses, Viewing, canvas_projection};
+use super::{
+    EarlyPasses, Finish, KeptPasses, Opaque, Recorder, ViewPasses, Viewing, canvas_projection,
+};
 use crate::atmosphere::AerialData;
 use crate::cluster::ClusterData;
 use crate::display::OutputLight;
@@ -342,7 +344,7 @@ impl Recorder<'_> {
         let meshes = &self.passes.meshes;
         // The view's data. Its shading pass samples the sky's light, the shadows' maps, the
         // ambient occlusion and the reflections through `sampled`'s indices.
-        let early = drawn.early.as_ref();
+        let early = drawn.opaque.early();
         let occlusion = early
             .and_then(|early| early.ao.as_ref())
             .map(ao::Plan::image);
@@ -445,96 +447,115 @@ impl Recorder<'_> {
                 Ok::<_, Error>(())
             };
         let mip_scale = upscale::mip_scale(viewing.size, viewing.view_size);
-        let shades = drawn.shaded.as_ref().zip(cull);
-        // With a visibility buffer, the passes run as ShadedPasses says. Otherwise, with ambient
-        // occlusion or reflections, they run as EarlyPasses says. Otherwise only the view's first
-        // pass runs, taking the culled runs it kept.
-        let (mut pass, shared, frame_data, lit) = if let Some((shaded, plan)) = shades {
-            let mut pass =
-                (frame.render(drawn.first)).expect("the graph's own images are always there");
-            let (draws, visible) = (data.draws, Way::Visibility);
-            let first = Runs::Culled(plan, FIRST);
-            let at = view_projection;
-            meshes.draw(
-                &mut pass, at, partial, size, draws, uploaded, first, visible, None,
-            )?;
-            drop(pass);
-            meshes.cull_second(frame, plan)?;
-            let second = drawn.second.expect("a view that culls has a second pass");
-            let mut pass = (frame.render(second)).expect("the graph's own images are always there");
-            let second = Runs::Culled(plan, plan.second());
-            meshes.draw(
-                &mut pass, at, partial, size, draws, uploaded, second, visible, None,
-            )?;
-            drop(pass);
-            if let Some(early) = &drawn.early {
-                if let Some(rest) = early.depth {
-                    let mut pass =
-                        (frame.render(rest)).expect("the graph's own images are always there");
-                    for slot in [FIRST, plan.second()] {
-                        draw_depth(&mut pass, Runs::Culled(plan, slot), true)?;
+        // Draws what's opaque as `Opaque` says, and opens the pass that draws the sky and the runs
+        // after: the view's rest, its pass after the occlusion and reflections, or, drawn forward,
+        // its first pass.
+        let (mut pass, shared, frame_data, lit) = match (&drawn.opaque, cull) {
+            (
+                &Opaque::Visibility {
+                    visibility,
+                    first,
+                    second,
+                    ref early,
+                    shade,
+                    rest,
+                },
+                Some(plan),
+            ) => {
+                let mut pass =
+                    (frame.render(first)).expect("the graph's own images are always there");
+                let (draws, visible) = (data.draws, Way::Visibility);
+                let first = Runs::Culled(plan, FIRST);
+                let at = view_projection;
+                meshes.draw(
+                    &mut pass, at, partial, size, draws, uploaded, first, visible, None,
+                )?;
+                drop(pass);
+                meshes.cull_second(frame, plan)?;
+                let mut pass =
+                    (frame.render(second)).expect("the graph's own images are always there");
+                let second = Runs::Culled(plan, plan.second());
+                meshes.draw(
+                    &mut pass, at, partial, size, draws, uploaded, second, visible, None,
+                )?;
+                drop(pass);
+                if let Some(early) = early {
+                    if let Some(depth) = early.depth {
+                        let mut pass =
+                            (frame.render(depth)).expect("the graph's own images are always there");
+                        for slot in [FIRST, plan.second()] {
+                            draw_depth(&mut pass, Runs::Culled(plan, slot), true)?;
+                        }
                     }
+                    if let Some((find, normals)) = early.normals {
+                        let mut pass = frame.compute(find);
+                        let view = Normals {
+                            clip_from_world: view_projection,
+                            size,
+                            mip_scale,
+                            visibility,
+                            normals,
+                            frame: partial,
+                        };
+                        meshes.find_normals(&mut pass, plan, &view)?;
+                    }
+                    draw_reflected(frame, early, plan, true)?;
+                    record_early(frame, early)?;
                 }
-                if let Some((find, normals)) = early.normals {
-                    let mut pass = frame.compute(find);
-                    let view = Normals {
-                        clip_from_world: view_projection,
-                        size,
-                        mip_scale,
-                        visibility: shaded.visibility,
-                        normals,
-                        frame: partial,
-                    };
-                    meshes.find_normals(&mut pass, plan, &view)?;
-                }
-                draw_reflected(frame, early, plan, true)?;
-                record_early(frame, early)?;
+                let mut shade = frame.compute(shade);
+                let (frame_data, lit) = view_data(&|image| shade.sampled(image));
+                let shared = shade.upload(bytemuck::bytes_of(&frame_data))?.address();
+                let seen = Shaded {
+                    clip_from_world: view_projection,
+                    clear: data.clear_color,
+                    size,
+                    mip_scale,
+                    visibility,
+                    colors: drawn.hdr,
+                    motion: drawn.motion,
+                    frame: shared,
+                };
+                meshes.shade(&mut shade, plan, &seen)?;
+                drop(shade);
+                let pass = (frame.render(rest)).expect("the graph's own images are always there");
+                (pass, shared, frame_data, lit)
             }
-            let mut shade = frame.compute(shaded.shade);
-            let (frame_data, lit) = view_data(&|image| shade.sampled(image));
-            let shared = shade.upload(bytemuck::bytes_of(&frame_data))?.address();
-            let seen = Shaded {
-                clip_from_world: view_projection,
-                clear: data.clear_color,
-                size,
-                mip_scale,
-                visibility: shaded.visibility,
-                colors: drawn.hdr,
-                motion: drawn.motion,
-                frame: shared,
-            };
-            meshes.shade(&mut shade, plan, &seen)?;
-            drop(shade);
-            let pass =
-                (frame.render(shaded.rest)).expect("the graph's own images are always there");
-            (pass, shared, frame_data, lit)
-        } else if let (Some(early), Some(plan)) = (&drawn.early, cull) {
-            let mut pass =
-                (frame.render(drawn.first)).expect("the graph's own images are always there");
-            draw_depth(&mut pass, Runs::Culled(plan, FIRST), false)?;
-            drop(pass);
-            meshes.cull_second(frame, plan)?;
-            let second = drawn.second.expect("a view that culls has a second pass");
-            let mut pass = (frame.render(second)).expect("the graph's own images are always there");
-            draw_depth(&mut pass, Runs::Culled(plan, plan.second()), false)?;
-            drop(pass);
-            draw_reflected(frame, early, plan, false)?;
-            record_early(frame, early)?;
-            let shading = early.view.expect(
-                "the view draws after the occlusion and the reflections without a \
-                 visibility buffer",
-            );
-            let mut pass =
-                (frame.render(shading)).expect("the graph's own images are always there");
-            let (frame_data, lit) = view_data(&|image| pass.sampled(image));
-            let shared = pass.upload(bytemuck::bytes_of(&frame_data))?.address();
-            (pass, shared, frame_data, lit)
-        } else {
-            let mut pass =
-                (frame.render(drawn.first)).expect("the graph's own images are always there");
-            let (frame_data, lit) = view_data(&|image| pass.sampled(image));
-            let shared = pass.upload(bytemuck::bytes_of(&frame_data))?.address();
-            (pass, shared, frame_data, lit)
+            (
+                &Opaque::DepthFirst {
+                    first,
+                    second,
+                    ref early,
+                    view,
+                },
+                Some(plan),
+            ) => {
+                let mut pass =
+                    (frame.render(first)).expect("the graph's own images are always there");
+                draw_depth(&mut pass, Runs::Culled(plan, FIRST), false)?;
+                drop(pass);
+                meshes.cull_second(frame, plan)?;
+                let mut pass =
+                    (frame.render(second)).expect("the graph's own images are always there");
+                draw_depth(&mut pass, Runs::Culled(plan, plan.second()), false)?;
+                drop(pass);
+                draw_reflected(frame, early, plan, false)?;
+                record_early(frame, early)?;
+                let mut pass =
+                    (frame.render(view)).expect("the graph's own images are always there");
+                let (frame_data, lit) = view_data(&|image| pass.sampled(image));
+                let shared = pass.upload(bytemuck::bytes_of(&frame_data))?.address();
+                (pass, shared, frame_data, lit)
+            }
+            (&Opaque::Forward { first, .. }, _) => {
+                let mut pass =
+                    (frame.render(first)).expect("the graph's own images are always there");
+                let (frame_data, lit) = view_data(&|image| pass.sampled(image));
+                let shared = pass.upload(bytemuck::bytes_of(&frame_data))?.address();
+                (pass, shared, frame_data, lit)
+            }
+            (_, None) => {
+                unreachable!("only a view that culls has a visibility buffer or early passes")
+            }
         };
         // Draws the atmosphere's sky or the image sky behind everything, in place of the clear
         // color, unless the view shows a part of shading.
@@ -561,7 +582,7 @@ impl Recorder<'_> {
             drawn.draw(&mut pass, &data.viewpoint, aspect, jitter, &sky, exposure);
         }
         let way = Way::Shaded {
-            beside_visibility: shades.is_some(),
+            beside_visibility: matches!(drawn.opaque, Opaque::Visibility { .. }),
         };
         let runs = |slot| runs(cull, slot);
         // In fog, a view that culls nothing has nothing opaque to draw before the fog except the
@@ -579,8 +600,12 @@ impl Recorder<'_> {
         // after the depth pyramid from the first pass's depth and the culling's second pass against
         // the pyramid. With a visibility buffer or after the ambient occlusion, it draws in the
         // same pass, because its culling has run.
-        if let (Some(plan), Some(second)) = (cull, drawn.second) {
-            if shades.is_none() && drawn.early.is_none() {
+        if let Some(plan) = cull {
+            if let Opaque::Forward {
+                second: Some(second),
+                ..
+            } = drawn.opaque
+            {
                 drop(pass);
                 meshes.cull_second(frame, plan)?;
                 pass = (frame.render(second)).expect("the graph's own images are always there");
