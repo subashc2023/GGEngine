@@ -2591,7 +2591,7 @@ nothing.
 
 | Pass | What it does | Labels (images) | Code |
 |---|---|---|---|
-| Writes and uploads | Before any pass: the material table, the scene's changed records, streamed meshes and textures. For tracing paths: BLASes, instances and the TLAS | `build BLAS`, `build TLAS` | `lib.rs`, `trace.rs`, gg-gpu `frame/upload.rs`, `frame/builds.rs` |
+| Writes and uploads | Before any pass: the material table, the scene's changed records, streamed meshes and textures. For tracing paths: BLASes, instances and the TLAS | `build BLAS`, `build TLAS` | `frame.rs`, `trace.rs`, gg-gpu `frame/upload.rs`, `frame/builds.rs` |
 | Atmosphere | Its tables, each as what it's made from changes: the air, then the sun and the viewer's height, then the view's way | `atmosphere transmittance`, `… multiple scattering`, `… sky view`, `… aerial perspective` | `atmosphere.rs` |
 | Sky light | Finds an image sky's sun and reads it back. Only as the sky changes, prefilters it into diffuse and specular cubes; makes the split sum's table once | `sky sun`, `read sky sun`, `sky cube`, `sky levels`, `sky light`, `split sum` | `sky.rs` |
 | Skin | Moves skinned meshes' vertices by their joints | `skin` (`skinned vertices`) | `skin.rs` |
@@ -2599,11 +2599,11 @@ nothing.
 | Cull | Gathers opaque instances, culls them for the view and each cascade, picks levels, culls meshlets; on the compute queue | `cull gather`, `cull choose`, `cull offsets`, `cull write`, `cull meshlets` | `mesh/cull.rs` |
 | Shadows | Casters' depth into four cascades, where something opaque draws | `shadow cascade 0`–`3` | `shadow.rs` |
 | Light clusters | Bins lights into the view's 16×9×24 clusters; on the compute queue, beside the shadows | `light clusters` | `cluster.rs` |
-| View, first pass | Draws what was unhidden last frame: into the visibility buffer, as depth only, or shaded | `view visibility`, `opaque depth` or `view` (`view visibility`, `view ids`, `view depth`, `view colors`, `view motion`) | `lib.rs`, `mesh.rs` |
+| View, first pass | Draws what was unhidden last frame: into the visibility buffer, as depth only, or shaded | `view visibility`, `opaque depth` or `view` (`view visibility`, `view ids`, `view depth`, `view colors`, `view motion`) | `frame/plan.rs`, `frame/record.rs`, `mesh.rs` |
 | Occlusion cull | Builds the depth pyramid from the first pass, culls the rest against it | `depth pyramid`, `cull choose second` … `cull meshlets second` | `mesh/cull.rs` |
-| View, second pass | Draws what came into view | `view visibility second`, `opaque depth second` or `view second` | `lib.rs` |
-| Early depth, normals | With a visibility buffer, the depth of what draws forward; normals for reflections, marked where the surface shows none | `opaque depth`, `view normals`, `opaque normals` | `lib.rs`, `mesh/visibility.rs` |
-| Back faces | For reflections, the depth of the far sides of what the view's passes kept | `opaque back faces` (`opaque back depth`) | `frame.rs`, `mesh/draw.rs` |
+| View, second pass | Draws what came into view | `view visibility second`, `opaque depth second` or `view second` | `frame/plan.rs`, `frame/record.rs` |
+| Early depth, normals | With a visibility buffer, the depth of what draws forward; normals for reflections, marked where the surface shows none | `opaque depth`, `view normals`, `opaque normals` | `frame/plan.rs`, `frame/record.rs`, `mesh/visibility.rs` |
+| Back faces | For reflections, the depth of the far sides of what the view's passes kept | `opaque back faces` (`opaque back depth`) | `frame/plan.rs`, `frame/record.rs`, `mesh/draw.rs` |
 | Ambient occlusion | XeGTAO from the depth, denoised, accumulated over frames; at half size past 1920×1080 pixels, upsampled by depth | `ambient occlusion prefilter`, `ambient occlusion`, `ambient occlusion denoise`, `ambient occlusion upsample` | `ao.rs` |
 | Reflections | Mirror rays traced through a pyramid of the nearest front and farthest back depths; levels of the reflections and their surfaces, by which shading blurs them | `reflections depth`, `reflections`, `reflections blur` | `reflections.rs` |
 | Shading | Shades the visibility buffer, then draws the rest: sky, other opaque runs, what blends. Without a buffer, the forward `view` pass | `view shading`, `view rest`, `view` | `mesh/visibility.rs`, `mesh.rs` |
