@@ -23,6 +23,9 @@ gg-ui.workspace = true
 gg-world.workspace = true
 harfrust.workspace = true
 kira.workspace = true
+# Optimizes models' meshes, builds their levels of detail and cuts their meshlets, for runs from
+# glTF and the cooker alike.
+meshopt.workspace = true
 mlua.workspace = true
 png.workspace = true
 rfd = { workspace = true, optional = true }

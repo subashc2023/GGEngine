@@ -1757,8 +1757,7 @@ fn a_run_loads_from_its_package_with_no_file_on_the_disk() {
                 error: 0.5,
             },
         ];
-        let mut mesh = crate::model::model_mesh("m", primitive).expect("a mesh");
-        mesh.lods.levels = levels;
+        let mesh = crate::model::pack_levels("m", primitive, levels).expect("a mesh");
         primitive.mesh = Some(mesh);
     }
     // Each image is compressed as its contents say, like the cooker does.

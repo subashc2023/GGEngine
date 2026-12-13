@@ -9,10 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use gg_core::Result;
-pub use gg_renderer::{
-    Lod, MAX_MESHLET_TRIANGLES, MAX_MESHLET_VERTICES, Map, Meshlet, Meshlets, Mipmaps, ModelMesh,
-    ModelVertex, Texels, mip_sizes,
-};
+pub use gg_renderer::{Map, Mipmaps, ModelMesh, Texels, mip_sizes};
 
 pub use crate::bake::{Bake, Baked, Frame, bake, png};
 use crate::game_ui;
@@ -158,12 +155,14 @@ pub fn texels(model: &Imported, image: usize) -> Texels {
     crate::model::texels(&model.primitives, image)
 }
 
-/// Model `name`'s `primitive`: glTF vertices packed as a run packs them, with indices (`levels`
-/// among them). Meshlets are left to the cooker.
+/// Model `name`'s `primitive` packed from its glTF vertices as a run packs it.
+///
+/// Its triangles are optimized in place, with levels of detail, and the levels are cut into
+/// meshlets, except where it blends or is skinned.
 ///
 /// Fails with `asset.bad_model`, as `add_model` does, for vertices that don't pack.
-pub fn pack(name: &str, primitive: &Primitive, levels: Vec<Lod>) -> Result<ModelMesh> {
-    crate::model::pack(name, primitive, levels)
+pub fn pack(name: &str, primitive: &mut Primitive) -> Result<ModelMesh> {
+    crate::model::pack(name, primitive)
 }
 
 /// Image `image` of `model`'s RGBA8 then the rest of its mip chain, smallest last, as a run makes
@@ -189,7 +188,7 @@ pub fn levels(model: &Imported, image: usize) -> Vec<u8> {
 /// `model` (named `name`) cooked, for a run from a package to read instead of its files.
 ///
 /// `images` (each one's KTX2, in order) replace `model`'s. Each primitive's mesh is as [`pack`]
-/// packed it and the cooker cut it.
+/// packed it.
 ///
 /// Fails with `asset.bad_model`, as `add_model` does, for a mesh that doesn't hold together.
 ///

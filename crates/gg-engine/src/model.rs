@@ -6,6 +6,8 @@
 //! builds read a model again as its file changes, and replace its meshes and textures under the
 //! same handles.
 
+mod optimize;
+
 use std::iter;
 use std::path::Path;
 use std::sync::Arc;
@@ -21,6 +23,7 @@ use gg_renderer::{
 use crate::codes;
 use crate::gltf::{self, Imported, Primitive, Slot};
 use crate::image::{Format, Image};
+use crate::jobs;
 use crate::loader::Loader;
 pub(crate) use crate::models::{Nodes, Surface};
 
@@ -75,7 +78,7 @@ pub(crate) fn add(
 ) -> Result<(Nodes, Made)> {
     let Imported {
         parts,
-        primitives,
+        mut primitives,
         images,
         skins,
         clips,
@@ -89,7 +92,7 @@ pub(crate) fn add(
     } = stores;
     // Checked first, so a model adds all of itself or nothing; nothing else can fail.
     room(name, images.len(), textures)?;
-    let packed = model_meshes(name, &primitives)?;
+    let packed = model_meshes(name, &mut primitives)?;
     let surfaces = Arc::new(packed.iter().map(|(_, mesh)| Surface::of(mesh)).collect());
     let skinned = skinned(&packed);
     shaders.add_model_shaders();
@@ -188,7 +191,7 @@ pub(crate) fn reload(
 ) -> Result<Reread> {
     let Imported {
         parts,
-        primitives,
+        mut primitives,
         images,
         skins,
         clips,
@@ -237,8 +240,7 @@ pub(crate) fn reload(
         return Err(Error::new(codes::ASSET_MODEL_CHANGED, message));
     }
     room(name, counts.1.saturating_sub(made.images.len()), textures)?;
-    // Each mesh has one level, because a development run reads it again from files.
-    let packed = model_meshes(name, &primitives)?;
+    let packed = model_meshes(name, &mut primitives)?;
     let surfaces = Arc::new(packed.iter().map(|(_, mesh)| Surface::of(mesh)).collect());
     let skinned = skinned(&packed);
     let read = primitives.iter().map(|primitive| primitive.material);
@@ -347,16 +349,16 @@ fn draws(made: &Made, materials: &Materials, shaders: &mut Shaders) -> Vec<MeshD
 
 /// Each of `primitives`' meshes ([`model_mesh`]) with the renderer's name for it.
 ///
-/// Each mesh is checked like one the renderer adds, so a model adds or replaces all of itself or
-/// nothing. Fails with `asset.bad_model` like `model_mesh` and [`check_mesh`].
-fn model_meshes(name: &str, primitives: &[Primitive]) -> Result<Vec<(String, ModelMesh)>> {
-    (primitives.iter())
-        .map(|primitive| {
-            let mesh = model_mesh(name, primitive)?;
-            check_mesh(name, primitive, &mesh)?;
-            Ok((mesh_name(name, primitive), mesh))
-        })
-        .collect()
+/// The primitives pack on the job system's threads. Each mesh is checked like one the renderer
+/// adds, so a model adds or replaces all of itself or nothing. Fails with `asset.bad_model` like
+/// `model_mesh` and [`check_mesh`].
+fn model_meshes(name: &str, primitives: &mut [Primitive]) -> Result<Vec<(String, ModelMesh)>> {
+    let packed = jobs::in_order(primitives.iter_mut().collect(), &|primitive| {
+        let mesh = model_mesh(name, primitive)?;
+        check_mesh(name, primitive, &mesh)?;
+        Ok((mesh_name(name, primitive), mesh))
+    });
+    packed.into_iter().collect()
 }
 
 /// Packs the meshes of model `name` that aren't, for its [`add`] to take. One that doesn't pack is
@@ -367,74 +369,89 @@ pub(crate) fn pack_ahead(name: &str, imported: &mut Imported) {
     }
 }
 
-/// `primitive`'s mesh as the cooker made it or [`pack_ahead`] did, else packed from glTF.
+/// Packs each of `imported`'s primitives whole, as built-in shape `name` draws: one level of all its
+/// indices, and no meshlets.
 ///
-/// A mesh packed from glTF has one level of all its indices, because a development run draws it
-/// whole.
+/// So shapes draw forward. A frame of a few large triangles shades faster that way than through
+/// the visibility buffer: the FPS demo's 17 shapes took 2.65 ms of GPU time a frame forward and
+/// 3.25 by meshlets, at 3024×1890 on an M5 Max.
 ///
-/// Fails like [`pack`].
-pub(crate) fn model_mesh(name: &str, primitive: &Primitive) -> Result<ModelMesh> {
-    match &primitive.mesh {
-        Some(mesh) => Ok(mesh.clone()),
-        None => pack(name, primitive, Vec::new()),
+/// # Panics
+///
+/// - If a primitive's vertices don't pack. A shape's do.
+pub(crate) fn pack_whole(name: &str, imported: &mut Imported) {
+    for primitive in &mut imported.primitives {
+        let mesh = pack_levels(name, primitive, Vec::new());
+        primitive.mesh = Some(mesh.expect("a shape's vertices pack"));
     }
 }
 
-/// Packs the vertices of model `name`'s `primitive`, with its indices.
+/// `primitive`'s mesh as the cooker made it or [`pack_ahead`] did, taken from it, else packed from
+/// glTF ([`pack`]).
 ///
-/// The indices hold `levels`, or one level of all of them if `levels` is empty. Only vertices its
-/// triangles use are kept, in their order, like the cooker keeps them. So a run from glTF packs on
-/// the grid a run from its package does, which physics' surfaces need. The grid isn't stretched by
-/// unused vertices, as an accessor several primitives share has.
+/// Fails like `pack`.
+pub(crate) fn model_mesh(name: &str, primitive: &mut Primitive) -> Result<ModelMesh> {
+    match primitive.mesh.take() {
+        Some(mesh) => Ok(mesh),
+        None => pack(name, primitive),
+    }
+}
+
+/// Packs model `name`'s `primitive` from its vertices and indices, as runs from glTF and the
+/// cooker both draw it.
+///
+/// - Its triangles are optimized in place, with levels of detail among them
+///   ([`optimize::optimize`]). They keep their order where its material blends.
+/// - Its vertices are packed with those indices ([`pack_levels`]).
+/// - Its levels are cut into meshlets ([`optimize::cut`]), except where it blends or is skinned.
+///   What blends draws its triangles in order, through its indices. What's skinned does too,
+///   because its joints would move it out of its meshlets' bounds.
+///
+/// Fails like `pack_levels`.
+pub(crate) fn pack(name: &str, primitive: &mut Primitive) -> Result<ModelMesh> {
+    let blends = primitive.blends();
+    let vertices = optimize::Vertices {
+        positions: &mut primitive.positions,
+        uvs: &mut primitive.uvs,
+        colors: &mut primitive.colors,
+        normals: &mut primitive.normals,
+        tangents: &mut primitive.tangents,
+        joints: &mut primitive.joints,
+        weights: &mut primitive.weights,
+    };
+    let levels = optimize::optimize(vertices, &mut primitive.indices, blends);
+    let mut mesh = pack_levels(name, primitive, levels)?;
+    if !blends && mesh.skin.is_empty() {
+        optimize::cut(&mut mesh);
+    }
+    Ok(mesh)
+}
+
+/// Packs the vertices of model `name`'s `primitive`, with its indices and `levels` among them.
+///
+/// Its triangles use each vertex, as [`pack`] leaves them. The packing's grid spans the vertices,
+/// so an unused one, as an accessor several primitives share has, would stretch it.
 ///
 /// Fails with `asset.bad_model`, naming the model and the mesh, for vertices that don't pack
 /// ([`ModelMesh::pack`]): those spanning more than packed vertices reach with an f32.
-pub(crate) fn pack(
+pub(crate) fn pack_levels(
     name: &str,
     primitive: &Primitive,
     levels: Vec<gg_renderer::Lod>,
 ) -> Result<ModelMesh> {
     let mesh = mesh_name(name, primitive);
-    let (kept, indices) = used(primitive);
-    let all = vertices(primitive);
-    let vertices: Vec<ModelVertex> = kept.iter().map(|&i| all[i]).collect();
+    let vertices = vertices(primitive);
+    let indices = primitive.indices.clone();
     let packed = match primitive.reach {
         Some(reach) if !primitive.joints.is_empty() => {
-            let skin = (kept.iter())
-                .map(|&i| SkinVertex::new(primitive.joints[i], primitive.weights[i]))
+            let skin = (primitive.joints.iter().zip(&primitive.weights))
+                .map(|(&joints, &weights)| SkinVertex::new(joints, weights))
                 .collect();
             ModelMesh::pack_skinned(&mesh, &vertices, indices, levels, skin, reach)
         }
         _ => ModelMesh::pack(&mesh, &vertices, indices, levels),
     };
     packed.map_err(|error| refused(name, &error))
-}
-
-/// Which of `primitive`'s vertices its triangles use, in their order, and its indices of them.
-///
-/// Gives all vertices if the triangles use each, or if there are no indices. A mesh of no indices
-/// packs as it did.
-fn used(primitive: &Primitive) -> (Vec<usize>, Vec<u32>) {
-    let count = primitive.positions.len();
-    let mut uses = vec![false; count];
-    for &index in &primitive.indices {
-        uses[index as usize] = true;
-    }
-    if primitive.indices.is_empty() || uses.iter().all(|&used| used) {
-        return ((0..count).collect(), primitive.indices.clone());
-    }
-    let mut moved = vec![u32::MAX; count];
-    let mut kept = Vec::new();
-    for (i, (used, to)) in uses.into_iter().zip(&mut moved).enumerate() {
-        if used {
-            *to = u32::try_from(kept.len()).expect("fewer than 2^32 vertices");
-            kept.push(i);
-        }
-    }
-    let indices = (primitive.indices.iter())
-        .map(|&index| moved[index as usize])
-        .collect();
-    (kept, indices)
 }
 
 /// Checks `mesh` like the renderer ([`ModelMesh::check`]).
@@ -798,7 +815,7 @@ pub(crate) mod tests {
             error,
         };
         let levels = vec![level(0, 6, 0.0), level(6, 3, 0.5)];
-        let mesh = pack("cooked", &cooked.primitives[0], levels).expect("packs");
+        let mesh = pack_levels("cooked", &cooked.primitives[0], levels).expect("packs");
         let primitive = &mut cooked.primitives[0];
         primitive.mesh = Some(mesh);
         primitive.positions.clear();

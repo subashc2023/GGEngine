@@ -47,7 +47,8 @@ pub struct Primitive {
     pub reach: Option<[Vec3; 2]>,
     /// Three for each triangle. 0..count where the primitive has none.
     pub indices: Vec<u32>,
-    /// Its mesh as the cooker made it: triangles optimized, with levels of detail and meshlets.
+    /// Its mesh, packed as runs and the cooker pack it: triangles optimized, with levels of detail
+    /// and meshlets.
     ///
     /// Its vertices are packed. A run from a package reads it instead of the vertices and indices
     /// above, which are then empty. None as read from glTF. A run packs it when it adds the

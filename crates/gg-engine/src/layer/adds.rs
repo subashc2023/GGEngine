@@ -568,7 +568,8 @@ impl Context {
                     textures: &mut self.gpu.textures,
                     materials: &mut self.gpu.materials,
                 };
-                let (path, imported) = (Path::new(name), shape.imported());
+                let (path, mut imported) = (Path::new(name), shape.imported());
+                model::pack_whole(name, &mut imported);
                 let added = model::add(name, path, imported, stores, &mut self.gpu.loader);
                 // It has no image to find room for, and its mesh packs.
                 let (nodes, made) = added.expect("a shape adds");

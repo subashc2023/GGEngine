@@ -2793,7 +2793,13 @@ nothing.
     nothing.
   - A run of the draws is culled whole if it fits. Otherwise it draws unculled, after what's
     culled. In a frame that culls anything, it casts no shadow.
-- **Meshlets.** Cooked opaque and masked meshes that aren't skinned draw by meshlets.
+- **Meshlets.** Opaque and masked meshes that aren't skinned draw by meshlets.
+  - A run from glTF optimizes each primitive, makes its levels of detail and cuts its meshlets as
+    it adds the model, on the job system's threads. The cooker packs through the same code, so a
+    run draws the same meshes from glTF as from its package.
+  - Built-in shapes draw whole and forward. A frame of a few large triangles shades faster that
+    way: the FPS demo's shapes took 0.6 ms more of a 3024×1890 frame through the visibility buffer
+    on an M5 Max.
   - They draw through mesh shaders where the device has them. Otherwise they draw as instances of a
     124-triangle vertex draw, as on AMD's iGPU.
   - The shadow cascades cull and draw by meshlets only through mesh shaders. Through vertex shaders,

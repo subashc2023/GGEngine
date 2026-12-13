@@ -12,7 +12,6 @@
 
 /// The codes of the cooker's errors and lines.
 pub mod codes;
-mod mesh;
 mod texture;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -21,7 +20,7 @@ use std::path::{Component, Path, PathBuf};
 
 use gg_api::asset::{self, Found};
 use gg_api::{Fetch, Project};
-use gg_engine::cook::{self, Compressed, Kind, Lod, Texels, UiAsset, Writer};
+use gg_engine::cook::{self, Compressed, Kind, Texels, UiAsset, Writer};
 use gg_engine::{Error, Result};
 
 /// What [`cook()`] wrote.
@@ -476,9 +475,8 @@ fn find(
 
 /// Model `path`'s file at `file`, cooked as a run from the package reads it.
 ///
-/// - Each primitive's triangles are optimized and given levels of detail. They keep their order
-///   where the primitive's material blends. Its vertices are packed as a run packs them. Its levels
-///   are cut into meshlets, except where it blends or is skinned.
+/// - Each primitive is packed as a run from glTF packs it ([`cook::pack`]), on the job system's
+///   threads: its triangles optimized, with levels of detail and meshlets.
 /// - Each image is compressed as what it holds says: BC7 of colors or values, or BC5 of a normal
 ///   map, with the full mip chain a run makes. A DDS image, as MSFT_texture_dds names one, keeps
 ///   its BC7 blocks and levels.
@@ -505,35 +503,11 @@ fn model(path: &str, file: &Path) -> Result<Vec<u8>> {
     };
     let images = cook::in_order(model.images.iter().enumerate().collect(), &compress);
     let images = images.into_iter().collect::<Result<Vec<_>>>()?;
-    for primitive in &mut model.primitives {
-        let blends = primitive.blends();
-        let lods = mesh::optimize(
-            mesh::Vertices {
-                positions: &mut primitive.positions,
-                uvs: &mut primitive.uvs,
-                colors: &mut primitive.colors,
-                normals: &mut primitive.normals,
-                tangents: &mut primitive.tangents,
-                joints: &mut primitive.joints,
-                weights: &mut primitive.weights,
-            },
-            &mut primitive.indices,
-            blends,
-        );
-        let levels = (lods.into_iter())
-            .map(|lod| Lod {
-                start: lod.start,
-                count: lod.count,
-                error: lod.error,
-            })
-            .collect();
-        let mut packed = cook::pack(path, primitive, levels)?;
-        // What blends draws its triangles in order, through its indices. What's skinned does too,
-        // because its joints would move it out of its meshlets' bounds.
-        if !blends && packed.skin.is_empty() {
-            mesh::cut(&mut packed);
-        }
-        primitive.mesh = Some(packed);
+    let packed = cook::in_order(model.primitives.iter_mut().collect(), &|primitive| {
+        cook::pack(path, primitive)
+    });
+    for (primitive, mesh) in model.primitives.iter_mut().zip(packed) {
+        primitive.mesh = Some(mesh?);
     }
     cook::model_bytes(path, &model, &images)
 }

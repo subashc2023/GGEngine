@@ -247,7 +247,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Culling shadow casters by what's hidden, spots by their cones, blended draws, the canvas, layers' own meshes | A profile shows them |
 | Less work a frame: lights that changed, rows that left tables, culling in place, IDs only when picked, a one-pass depth pyramid | A profile shows it |
 | The render scale in Luau; sharpening after its upscale | A script sets it, or a scale below 1 looks soft |
-| Visibility buffer for dev runs' models, skinned meshes, games' opaque shaders (and in the pyramid); shading by material | A profile shows the cost |
+| Visibility buffer for skinned meshes and games' opaque shaders (and in the pyramid); shading by material | A profile shows the cost |
 | Several views (split screen, the editor's beside the game's), a camera's own aspect, glTF's `zfar` | A game or the editor draws several |
 | Picks: the world point under the cursor, more than 64 a frame, answers a frame sooner | Placing at the cursor, many touches, or hover latency |
 | Depth modes: draws that ignore it, skyboxes that test it, decals | Each with its first user |
@@ -346,7 +346,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | IDs for shaders, scenes, sounds and music, for assets outside the root and through links | Each kind as something names it by ID |
 | A warning of a path whose case differs from its file's, and a check that a package holds every file code loads | A file fails from its package alone |
 | Loading assets that scene text names in a tick, for a lockstep joiner's API, and at a server's scene change (`net.no_scene_change`) | A game loads so |
-| Levels of detail: in dev runs, hysteresis, simplified by attributes, small parts pruned, shared borders locked | A pop, color shift or gap shows |
+| Levels of detail: hysteresis, simplified by attributes, small parts pruned, shared borders locked | A pop, color shift or gap shows |
 | Packages: meshes compressed, compression chosen per texture, one image compressed on several threads, bytes alike on every OS | Size, cook time, art or build caches need it |
 | Import settings in assets' ID files: a part a `.meta` file may add, which older files take the default of | An asset needs settings of its own |
 | Bakes: skinned models posed by their clips, normal maps loaded linear or as BC5 | A game's units walk |

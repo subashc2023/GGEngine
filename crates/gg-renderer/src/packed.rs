@@ -1,9 +1,9 @@
 //! Models' meshes as the GPU holds them.
 //!
 //! Each vertex packs into 8- and 16-bit fields: 24 bytes, where a [`ModelVertex`] takes 64. The
-//! model shaders unpack them. The cooker cuts a mesh's levels into meshlets of up to
-//! [`MAX_MESHLET_VERTICES`] vertices and [`MAX_MESHLET_TRIANGLES`] triangles. Each meshlet has a
-//! bounding sphere and a normal cone, and views cull it by them.
+//! model shaders unpack them. A model's mesh has its levels cut into meshlets of up to
+//! [`MAX_MESHLET_VERTICES`] vertices and [`MAX_MESHLET_TRIANGLES`] triangles as it's packed. Each
+//! meshlet has a bounding sphere and a normal cone, and views cull it by them.
 //!
 //! A mesh's buffer holds, in order, each part starting at a word:
 //!
@@ -188,7 +188,7 @@ pub struct Meshlet {
 
 /// A mesh's meshlets, each level cut into its own.
 ///
-/// A mesh drawn whole has none. A development run draws a model's primitives whole.
+/// A mesh drawn whole has none, such as a skinned one or one whose material blends.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Meshlets {
     pub meshlets: Vec<Meshlet>,
@@ -203,7 +203,7 @@ pub struct Meshlets {
 /// A model's mesh as the GPU draws it.
 ///
 /// It holds packed vertices, triangle indices, and levels of detail among them with the sphere
-/// round its vertices. It also holds meshlets if the cooker cut them. A skinned mesh has no
+/// round its vertices. It also holds meshlets if they were cut. A skinned mesh has no
 /// meshlets; it holds what moves each vertex instead.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModelMesh {
@@ -224,8 +224,8 @@ impl ModelMesh {
     /// Packs mesh `name`'s `vertices`, with `indices` and `levels` among them.
     ///
     /// Without `levels`, it packs one level of all the indices. The mesh gets the sphere round its
-    /// vertices as they unpack, and views cull it by that sphere. It gets no meshlets: the cooker
-    /// cuts those. Nothing else is checked: [`Meshes::add_model`] checks it.
+    /// vertices as they unpack, and views cull it by that sphere. It gets no meshlets, which are
+    /// cut after packing. Nothing else is checked: [`Meshes::add_model`] checks it.
     ///
     /// A coordinate that isn't finite packs as its axis's least finite one. A normal or tangent
     /// that isn't a finite vector of some length packs as +Z or +X. No mesh the engine reads has

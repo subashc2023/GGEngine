@@ -4,12 +4,13 @@
 //! - Triangles and vertices are ordered for the GPU's caches.
 //! - Coarser levels of detail share the same vertices. A draw picks a level by its size on screen.
 //!
-//! Once packed, each level is cut into meshlets, which views cull and draw apart.
+//! Once packed, each level is cut into meshlets, which views cull and draw apart. Runs from glTF
+//! and the cooker do both alike, so a run draws the same mesh from either.
 
 use std::ops::Range;
 
-use gg_engine::cook::{MAX_MESHLET_TRIANGLES, MAX_MESHLET_VERTICES, Meshlet, Meshlets, ModelMesh};
-use gg_engine::math::Vec3;
+use gg_core::math::Vec3;
+use gg_renderer::{Lod, MAX_MESHLET_TRIANGLES, MAX_MESHLET_VERTICES, Meshlet, Meshlets, ModelMesh};
 use meshopt::{
     SimplifyOptions, VertexDataAdapter, VertexStream, build_meshlets, compute_meshlet_bounds,
     generate_vertex_remap_multi, optimize_overdraw_in_place_decoder,
@@ -17,12 +18,13 @@ use meshopt::{
     remap_vertex_buffer, simplify_decoder, typed_to_bytes,
 };
 
-/// The most levels a chain holds, level 0 among them.
+/// The most levels a chain holds, level 0 among them: the renderer's
+/// [`MAX_LEVELS`](gg_renderer::MAX_LEVELS).
 ///
 /// Each level halves the triangles, so the coarsest has a 128th of level 0's: a million triangles
 /// to some eight thousand. Past that, an instance's fixed cost outweighs its triangles. Each
 /// further level is also one more for the renderer to sort instances into.
-const MAX_LEVELS: usize = 8;
+const MAX_LEVELS: usize = gg_renderer::MAX_LEVELS;
 
 /// The fewest triangles a level is simplified toward, and the most the last level can have.
 ///
@@ -40,51 +42,34 @@ const MIN_SHED: f32 = 0.1;
 /// 1.05 is up to 5%, meshoptimizer.h's example.
 const OVERDRAW_THRESHOLD: f32 = 1.05;
 
-/// A level of detail: a range of a primitive's indices, whole triangles, and how far their surface
-/// may stray from level 0's.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Lod {
-    /// Where its indices begin in the primitive's.
-    pub(crate) start: u32,
-    /// Three indices a triangle.
-    pub(crate) count: u32,
-    /// How far its surface may stray from level 0's, in the mesh's own units.
-    ///
-    /// The simplifier measures it. It's 0 for level 0, and no less than the level before's. It sums
-    /// each step's error from level 0, because each level strays from the one before.
-    pub(crate) error: f32,
+/// The level of the `count` indices from `start`, whose surface strays `error` from level 0's.
+///
+/// Panics if they pass what 32 bits count. No primitive the engine reads does.
+fn new_lod(start: usize, count: usize, error: f32) -> Lod {
+    let bits = |n: usize| u32::try_from(n).expect("a primitive's indices are counted in 32 bits");
+    Lod {
+        start: bits(start),
+        count: bits(count),
+        error,
+    }
 }
 
-impl Lod {
-    /// The level of the `count` indices from `start`.
-    ///
-    /// Panics if they pass what 32 bits count. No primitive the engine reads does.
-    fn new(start: usize, count: usize, error: f32) -> Self {
-        let bits =
-            |n: usize| u32::try_from(n).expect("a primitive's indices are counted in 32 bits");
-        Self {
-            start: bits(start),
-            count: bits(count),
-            error,
-        }
-    }
-
-    fn range(&self) -> Range<usize> {
-        let start = self.start as usize;
-        start..start + self.count as usize
-    }
+/// `lod`'s range of its primitive's indices.
+fn range(lod: &Lod) -> Range<usize> {
+    let start = lod.start as usize;
+    start..start + lod.count as usize
 }
 
 /// A primitive's vertices, an array per attribute.
-pub(crate) struct Vertices<'a> {
-    pub(crate) positions: &'a mut Vec<[f32; 3]>,
-    pub(crate) uvs: &'a mut Vec<[f32; 2]>,
-    pub(crate) colors: &'a mut Vec<[f32; 4]>,
-    pub(crate) normals: &'a mut Vec<[f32; 3]>,
-    pub(crate) tangents: &'a mut Vec<[f32; 4]>,
+pub(super) struct Vertices<'a> {
+    pub(super) positions: &'a mut Vec<[f32; 3]>,
+    pub(super) uvs: &'a mut Vec<[f32; 2]>,
+    pub(super) colors: &'a mut Vec<[f32; 4]>,
+    pub(super) normals: &'a mut Vec<[f32; 3]>,
+    pub(super) tangents: &'a mut Vec<[f32; 4]>,
     /// A skinned primitive's joints and weights, as many as its positions; none for the rest.
-    pub(crate) joints: &'a mut Vec<[u16; 4]>,
-    pub(crate) weights: &'a mut Vec<[f32; 4]>,
+    pub(super) joints: &'a mut Vec<[u16; 4]>,
+    pub(super) weights: &'a mut Vec<[f32; 4]>,
 }
 
 impl Vertices<'_> {
@@ -125,7 +110,7 @@ impl Vertices<'_> {
 ///
 /// Panics if the vertex arrays differ in length, or `indices` aren't whole triangles within them,
 /// which the glTF reader rules out. Also panics if all levels' indices pass what 32 bits count.
-pub(crate) fn optimize(
+pub(super) fn optimize(
     mut vertices: Vertices<'_>,
     indices: &mut Vec<u32>,
     keep_order: bool,
@@ -172,7 +157,7 @@ pub(crate) fn optimize(
         optimize_overdraw_in_place_decoder(indices, vertices.positions, OVERDRAW_THRESHOLD);
     }
 
-    let mut finer = Lod::new(0, indices.len(), 0.0);
+    let mut finer = new_lod(0, indices.len(), 0.0);
     let mut lods = vec![finer];
     while lods.len() < MAX_LEVELS {
         let triangles = finer.count as usize / 3;
@@ -188,7 +173,7 @@ pub(crate) fn optimize(
         // mesh stuck above the target. Without Prune, a mesh stuck in part sheds the rest.
         let mut step = 0.0;
         let mut level = simplify_decoder(
-            &indices[finer.range()],
+            &indices[range(&finer)],
             vertices.positions,
             (triangles / 2).max(MIN_TRIANGLES) * 3,
             f32::MAX,
@@ -205,7 +190,7 @@ pub(crate) fn optimize(
         if !keep_order {
             optimize_vertex_cache_in_place(&mut level, count);
         }
-        finer = Lod::new(indices.len(), level.len(), error);
+        finer = new_lod(indices.len(), level.len(), error);
         lods.push(finer);
         indices.extend(level);
     }
@@ -216,7 +201,7 @@ pub(crate) fn optimize(
     // that, and on any GPU, a distant instance's draw reads less memory.
     let mut by_use = Vec::with_capacity(indices.len());
     for lod in lods.iter().rev() {
-        by_use.extend_from_slice(&indices[lod.range()]);
+        by_use.extend_from_slice(&indices[range(lod)]);
     }
     let remap = optimize_vertex_fetch_remap(&by_use, count);
     // meshopt cuts the table to the vertices used. That's all of them, because level 0 uses each.
@@ -238,7 +223,7 @@ const CONE_WEIGHT: f32 = 0.25;
 /// A meshlet has at most [`MAX_MESHLET_VERTICES`] vertices and [`MAX_MESHLET_TRIANGLES`]
 /// triangles. It has the sphere round its vertices as they unpack (where they draw), and the cone
 /// its triangles face within. Each triangle is in one meshlet of its level.
-pub(crate) fn cut(mesh: &mut ModelMesh) {
+pub(super) fn cut(mesh: &mut ModelMesh) {
     let positions: Vec<[f32; 3]> = (mesh.positions().iter())
         .map(|position| position.to_array())
         .collect();
@@ -479,11 +464,11 @@ mod tests {
         let lods = faceted.optimize();
         check("faceted by normals", &faceted, &lods);
         assert_eq!(
-            faceted.triangles(&faceted.indices[lods[0].range()]),
+            faceted.triangles(&faceted.indices[range(&lods[0])]),
             triangles
         );
         for lod in &lods {
-            for triangle in faceted.indices[lod.range()].as_chunks::<3>().0 {
+            for triangle in faceted.indices[range(lod)].as_chunks::<3>().0 {
                 let normal = |i: u32| faceted.normals[i as usize];
                 assert!(
                     normal(triangle[0]) == normal(triangle[1])
@@ -522,7 +507,7 @@ mod tests {
             assert_eq!(lod.count % 3, 0, "{name}: whole triangles");
             next += lod.count;
             let mut used = vec![false; vertices];
-            for &index in &mesh.indices[lod.range()] {
+            for &index in &mesh.indices[range(lod)] {
                 used[index as usize] = true;
             }
             let distinct = used.iter().filter(|&&used| used).count();
@@ -556,7 +541,7 @@ mod tests {
             assert!(pair[1].count < pair[0].count, "{lods:?}");
             assert!(pair[1].error > pair[0].error, "{lods:?}");
         }
-        assert_eq!(mesh.triangles(&mesh.indices[lods[0].range()]), input);
+        assert_eq!(mesh.triangles(&mesh.indices[range(&lods[0])]), input);
     }
 
     /// A small grid's chain ends at the floor, before the cap.
@@ -642,13 +627,13 @@ mod tests {
         let keys = |mesh: &Mesh, indices: &[u32]| -> Vec<Key> {
             indices.iter().map(|&index| mesh.key(index)).collect()
         };
-        let finest = &mesh.indices[lods[0].range()];
+        let finest = &mesh.indices[range(&lods[0])];
         assert_eq!(keys(&mesh, finest), keys(&input, &input.indices));
         assert!(lods.len() > 1, "{lods:?}");
         // A mesh ordered for the GPU's caches changes its order.
         let mut ordered = input.clone();
         let lods = ordered.optimize();
-        let finest = &ordered.indices[lods[0].range()];
+        let finest = &ordered.indices[range(&lods[0])];
         assert_ne!(keys(&ordered, finest), keys(&input, &input.indices));
     }
 
@@ -693,7 +678,7 @@ mod tests {
         assert_eq!(mesh.positions.len(), vertices, "no seam welded");
         assert!(lods.len() > 1, "{lods:?}");
         for lod in &lods {
-            for triangle in mesh.indices[lod.range()].as_chunks::<3>().0 {
+            for triangle in mesh.indices[range(lod)].as_chunks::<3>().0 {
                 let face = |i: u32| mesh.uvs[i as usize][0].floor();
                 assert!(
                     face(triangle[0]) == face(triangle[1])
@@ -750,7 +735,7 @@ mod tests {
     fn cut_mesh(mut mesh: Mesh) -> ModelMesh {
         let lods = mesh.optimize();
         let vertices: Vec<_> = (0..mesh.positions.len())
-            .map(|i| gg_engine::cook::ModelVertex {
+            .map(|i| gg_renderer::ModelVertex {
                 position: mesh.positions[i].into(),
                 uv: mesh.uvs[i].into(),
                 color: mesh.colors[i].into(),
@@ -758,14 +743,7 @@ mod tests {
                 tangent: mesh.tangents[i].into(),
             })
             .collect();
-        let levels = (lods.iter())
-            .map(|lod| gg_engine::cook::Lod {
-                start: lod.start,
-                count: lod.count,
-                error: lod.error,
-            })
-            .collect();
-        let mut packed = ModelMesh::pack("cut", &vertices, mesh.indices, levels).expect("a mesh");
+        let mut packed = ModelMesh::pack("cut", &vertices, mesh.indices, lods).expect("a mesh");
         cut(&mut packed);
         packed
     }
