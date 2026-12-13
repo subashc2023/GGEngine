@@ -5,8 +5,8 @@ use std::fmt::Write as _;
 use gg_engine::prelude::*;
 use gg_engine::{
     AnimationStates, Curve, Data, Ease, EntityId, Job, Joint3D, MeshDraw, ParamValue,
-    ParticleEmitter, Pipe, PipeNetwork, Text, TileMap, Tween, Walker, Worker, step_belts,
-    step_colony, step_fields, step_machines, step_networks, turn_looks,
+    ParticleEmitter, Pipe, PipeNetwork, SoundOptions, Text, TileMap, Tween, Walker, Worker,
+    step_belts, step_colony, step_fields, step_machines, step_networks, turn_looks,
 };
 
 use crate::components::{
@@ -16,6 +16,13 @@ use crate::{Command, Play, Waves};
 
 /// The thickness a chime's ring thins back to after its flash.
 pub(crate) const RING: f32 = 0.12;
+
+/// A chime's volume, about -10.5 dB. The bell and the pluck are about -17 dBFS RMS, peaking near
+/// full scale: this brings them level with the menus' music, about -28.
+const CHIME: SoundOptions = SoundOptions {
+    volume: 0.3,
+    pitch: 1.0,
+};
 
 /// Applies `command` to `world`.
 pub(crate) fn apply(world: &mut World, command: &Command) {
@@ -69,7 +76,7 @@ impl Play {
             }
         }
         for (entity, tone) in self.rang.drain(..) {
-            world.play_sound(self.tones[tone as usize], Place::On(entity));
+            world.play_sound_with(self.tones[tone as usize], Place::On(entity), CHIME);
             let flash = Tween {
                 curve: Curve::Quad,
                 ease: Ease::Out,
