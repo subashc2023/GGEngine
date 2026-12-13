@@ -28,10 +28,10 @@ use gg_gpu::codes;
 use gg_gpu::harness::{self, Tests, check};
 use gg_gpu::{
     Arenas, Blend, COMPARISON_SAMPLER, ColorImage, ColorSpace, ComputePipeline, CopyRegion,
-    DepthImage, Device, Format, Frame, Frames, GpuBuffer, Graph, GraphicsDesc, ImageId, Instance,
-    InstanceDesc, MAX_READS, PLACED_TEXTURES, Pass, PassId, Pipeline, Sampler, StorageImage,
-    Target, Texture, TextureFormat, Tlas, TlasInstance, Triangles, UNDECLARED_FRAMES, UploadPath,
-    mip_sizes,
+    DepthImage, Device, Format, Frame, Frames, GpuBuffer, GpuChoice, Graph, GraphicsDesc, ImageId,
+    Instance, InstanceDesc, MAX_READS, PLACED_TEXTURES, Pass, PassId, Pipeline, Sampler,
+    StorageImage, Target, Texture, TextureFormat, Tlas, TlasInstance, Triangles, UNDECLARED_FRAMES,
+    UploadPath, mip_sizes,
 };
 
 /// Runs each test through `tests` by its name, with the arguments written after it, if any.
@@ -160,7 +160,8 @@ fn device() -> Arc<Device> {
 
 /// A device of the GPU that draws best, on `instance`.
 fn device_on(instance: &Arc<Instance>) -> Arc<Device> {
-    Device::new(instance, None, None, None, None, None).expect("a GPU that supports Vulkan 1.4")
+    Device::new(instance, GpuChoice::Best, None, None, None, None)
+        .expect("a GPU that supports Vulkan 1.4")
 }
 
 /// A point of a texture, and the color the GPU should read there.
@@ -2966,7 +2967,14 @@ fn frames_time_their_passes_on_the_gpu() {
 /// - A write to a texture whose slot shows a stand-in is refused before anything is recorded.
 fn streamed_textures_can_be_written_over_on_every_path() {
     for path in UploadPath::ALL {
-        let device = match Device::new(&harness::instance(), None, None, Some(path), None, None) {
+        let device = match Device::new(
+            &harness::instance(),
+            GpuChoice::Best,
+            None,
+            Some(path),
+            None,
+            None,
+        ) {
             Ok(device) => device,
             Err(error) => {
                 assert_eq!(error.code(), codes::GPU_NO_UPLOAD_PATH, "{error:#}");
@@ -3042,7 +3050,14 @@ fn streamed_textures_can_be_written_over_on_every_path() {
 fn bc7_textures_stream_and_decode_on_every_path() {
     let spirv = sampling_spirv();
     for path in UploadPath::ALL {
-        let device = match Device::new(&harness::instance(), None, None, Some(path), None, None) {
+        let device = match Device::new(
+            &harness::instance(),
+            GpuChoice::Best,
+            None,
+            Some(path),
+            None,
+            None,
+        ) {
             Ok(device) => device,
             Err(error) => {
                 assert_eq!(error.code(), codes::GPU_NO_UPLOAD_PATH, "{error:#}");
@@ -3132,7 +3147,14 @@ fn bc7_textures_stream_and_decode_on_every_path() {
 fn textures_refill_between_rgba8_and_bc7_on_every_path() {
     let spirv = sampling_spirv();
     for path in UploadPath::ALL {
-        let device = match Device::new(&harness::instance(), None, None, Some(path), None, None) {
+        let device = match Device::new(
+            &harness::instance(),
+            GpuChoice::Best,
+            None,
+            Some(path),
+            None,
+            None,
+        ) {
             Ok(device) => device,
             Err(error) => {
                 assert_eq!(error.code(), codes::GPU_NO_UPLOAD_PATH, "{error:#}");
@@ -3230,7 +3252,14 @@ fn textures_and_buffers_stream_by_parts_on_every_path() {
     const BUDGET: u64 = 4096;
     let spirv = sampling_spirv();
     for path in UploadPath::ALL {
-        let device = match Device::new(&harness::instance(), None, None, Some(path), None, None) {
+        let device = match Device::new(
+            &harness::instance(),
+            GpuChoice::Best,
+            None,
+            Some(path),
+            None,
+            None,
+        ) {
             Ok(device) => device,
             Err(error) => {
                 assert_eq!(error.code(), codes::GPU_NO_UPLOAD_PATH, "{error:#}");
@@ -4498,7 +4527,14 @@ mod appkit {
                     surface
                 })
                 .collect();
-            let device = Device::new(&instance, None, Some(&surfaces[0]), None, None, None);
+            let device = Device::new(
+                &instance,
+                GpuChoice::Best,
+                Some(&surfaces[0]),
+                None,
+                None,
+                None,
+            );
             let device = device.expect("a GPU that supports Vulkan 1.4");
             let mut swapchains: Vec<Swapchain> = (surfaces.into_iter())
                 .map(|surface| Swapchain::new(&device, surface, 1, 1, true).expect("a swapchain"))
@@ -4590,7 +4626,7 @@ mod appkit {
             let validation = instance.validation();
             let surface =
                 Surface::new(&instance, window.clone(), "hung window").expect("a surface");
-            let device = Device::new(&instance, None, Some(&surface), None, None, None)
+            let device = Device::new(&instance, GpuChoice::Best, Some(&surface), None, None, None)
                 .expect("a GPU that supports Vulkan 1.4");
             let swapchain = Swapchain::new(&device, surface, 64, 32, true).expect("a swapchain");
             let (slice, deadline) = (Duration::from_millis(20), Duration::from_millis(100));

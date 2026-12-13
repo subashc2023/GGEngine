@@ -23,7 +23,8 @@ use crate::pipeline_cache::{self, Identity, Refusal};
 use crate::vma::{Allocation, Allocator, Memory};
 use crate::wait::{self, Waited, Watch};
 use crate::{COLOR_RANGE, Instance, Surface, Version, vk_error, vk_failed};
-use candidate::{Candidate, pick};
+pub use candidate::GpuChoice;
+use candidate::{Candidate, pick, ranked};
 
 /// A resource dropped while frames, or copies on the transfer queue, that may use it could still
 /// be running on the GPU.
@@ -177,6 +178,8 @@ pub struct Device {
     physical: vk::PhysicalDevice,
     raw: ash::Device,
     name: String,
+    /// [`Device::gpus`].
+    gpus: Vec<String>,
     limits: vk::PhysicalDeviceLimits,
     /// The most bytes a buffer holds ([`Device::buffer_limit`]). Only the GPU tests lower it
     /// ([`Device::limit_buffers`]).
@@ -269,10 +272,11 @@ impl Queue {
 const MOST_SUBMITS: usize = 16;
 
 impl Device {
-    /// Opens the best GPU that supports Vulkan 1.4 and, given a surface, can present to it.
+    /// Opens the GPU `gpu` says among those that support Vulkan 1.4 and, given a surface, can
+    /// present to it ([`GpuChoice`]).
     ///
-    /// Given `gpu`, only GPUs whose names contain it, ignoring case, are considered. Discrete
-    /// GPUs come first, then integrated ones. Among equals, the one with the most memory wins.
+    /// The best is a discrete GPU before an integrated one. Among equals, the one with the most
+    /// memory wins.
     ///
     /// - It uploads by `uploads` if given, else by the GPU's best way.
     /// - It draws through mesh shaders as `mesh_shaders` says if given, else if the GPU has them.
@@ -290,7 +294,7 @@ impl Device {
     /// If `surface` was made by another instance.
     pub fn new(
         instance: &Arc<Instance>,
-        gpu: Option<&str>,
+        gpu: GpuChoice<'_>,
         surface: Option<&Surface>,
         uploads: Option<UploadPath>,
         mesh_shaders: Option<bool>,
@@ -559,6 +563,7 @@ impl Device {
             instance: instance.clone(),
             physical,
             name: chosen.name.clone(),
+            gpus: ranked(&candidates),
             limits: chosen.limits,
             buffer_limit: AtomicU64::new(chosen.buffer_limit),
             identity: chosen.identity,
@@ -607,6 +612,14 @@ impl Device {
     /// The GPU's name, such as `NVIDIA GeForce RTX 4090`. The device has it as its debug name.
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// The names of the GPUs a player may choose, as the device opened: the best first.
+    ///
+    /// They are those that can run the engine, of the best kind among them. So a discrete GPU
+    /// hides integrated ones, which `--gpu` can still name.
+    pub fn gpus(&self) -> &[String] {
+        &self.gpus
     }
 
     /// How the device uploads meshes and textures.

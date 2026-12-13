@@ -468,7 +468,7 @@ impl Baker {
     /// Starts a renderer for cells `cell` pixels square, as app `app_name`.
     pub(crate) fn new(app_name: &'static str, cell: u32) -> Result<Self> {
         let settings = Settings {
-            gpu: None,
+            gpu: gg_renderer::GpuChoice::Best,
             vsync: false,
             uploads: None,
             mesh_shaders: None,

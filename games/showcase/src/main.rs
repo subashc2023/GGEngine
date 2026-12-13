@@ -298,7 +298,7 @@ fn app() -> App {
         .front_end(front_end())
 }
 
-/// The title, the gallery and the credits, over [`START`].
+/// The launcher, the title, the gallery and the credits, over [`START`].
 fn front_end() -> FrontEnd {
     let fox = [
         "Fox by PixelMannen",
@@ -306,6 +306,7 @@ fn front_end() -> FrontEnd {
         "Made glTF by AsoboStudio and scurest, CC BY 4.0",
     ];
     FrontEnd::new("SHOWCASE")
+        .launcher()
         .levels(gallery::levels())
         .levels_called("Scene", "Scenes")
         .music("music/title.ogg")

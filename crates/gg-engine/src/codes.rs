@@ -170,6 +170,8 @@ gg_diag::codes! {
     AUDIO_OPENED = "audio.opened";
     /// The sound's output failed, so it goes on with the default device, or unheard.
     AUDIO_OUTPUT_FAILED = "audio.output_failed";
+    /// The output device the player chose isn't there, so the default one plays until it's back.
+    AUDIO_SPEAKERS_MISSING = "audio.speakers_missing";
     /// A recording can't start: no input device, or its stream fails.
     ENGINE_NO_MICROPHONE = "engine.no_microphone";
 

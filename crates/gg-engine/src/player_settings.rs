@@ -16,7 +16,8 @@ use gg_renderer::{Antialiasing, MIN_RENDER_SCALE, ShadowQuality};
 use serde::{Deserialize, Serialize};
 
 use crate::render_thread::Extracted;
-use crate::{Bus, ColorVision, Context, DisplayOutput, Hdr, Pointer, PointerKind, Tells};
+use crate::state::Kept;
+use crate::{Bus, ColorVision, Context, DisplayOutput, Hdr, PadKind, Pointer, PointerKind, Tells};
 
 /// The state file that keeps them ([`Context::save_state`]).
 const FILE: &str = "settings.ron";
@@ -49,6 +50,19 @@ pub enum ShadowChoice {
     /// Twice as fine, for a GPU with memory to spare. The first run lowers it on a slow machine.
     #[default]
     VeryHigh,
+}
+
+/// The graphics settings that a quality preset sets ([`PlayerSettings::custom`]).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Graphics {
+    pub antialiasing: AntialiasingChoice,
+    pub shadows: ShadowChoice,
+    pub ambient_occlusion: bool,
+    pub reflections: bool,
+    pub bloom: bool,
+    pub depth_of_field: bool,
+    pub motion_blur: bool,
+    pub lens_effects: bool,
 }
 
 /// Colors shifted for a kind of color blindness.
@@ -96,6 +110,10 @@ pub struct PlayerSettings {
     /// Shows the frame rate in a corner.
     pub show_fps: bool,
 
+    /// The GPU the run renders on, by its name. `None` for the engine's pick. It takes effect as the
+    /// next run starts, and `--gpu` overrides it. One that's gone or can't run the engine gives way
+    /// to the engine's pick.
+    pub gpu: Option<String>,
     /// The share of the view's pixels rendered across and down ([`Context::set_render_scale`]).
     /// A player's first run starts at 0.75 on a high-density display, of 2 or more physical pixels
     /// per logical pixel, such as a Retina display.
@@ -111,6 +129,11 @@ pub struct PlayerSettings {
     /// Vignette, chromatic aberration and film grain.
     pub lens_effects: bool,
 
+    /// Whether the run is heard at all. Off silences it and keeps the volumes.
+    pub sound: bool,
+    /// The output device the run plays on, by cpal's ID of it, which stays across runs. `None` for
+    /// the system's default. A device that's gone plays on the default until it's back.
+    pub speakers: Option<String>,
     /// Volumes from 0 to 1, over what the game sets of its buses. Each is heard as it reads: 0.5 is
     /// about half as loud, 10 dB down.
     pub main_volume: f32,
@@ -132,6 +155,9 @@ pub struct PlayerSettings {
     /// How strongly gamepads shake, from 0 to 1: what every [`Rumble`](crate::Rumble) is multiplied
     /// by.
     pub vibration: f32,
+    /// Whose buttons prompts show while a gamepad is in use. `None` for the pad's own
+    /// ([`Context::input_device`]).
+    pub prompts: Option<PadKind>,
     /// The engine draws the pointer with the frame, rather than the OS over it.
     pub software_pointer: bool,
     /// The pointer's size, from 1 to 3 times its usual.
@@ -140,6 +166,9 @@ pub struct PlayerSettings {
     pub confine_pointer: bool,
     /// Opens the pause menu when the window loses the focus.
     pub pause_in_background: bool,
+    /// Shows the launcher as the game starts, in a game that has one
+    /// ([`FrontEnd::launcher`](crate::FrontEnd::launcher)).
+    pub launcher: bool,
 
     pub color_filter: ColorFilter,
     /// How strongly [`CameraShake`](crate::CameraShake) shakes the view, from 0 to 1.
@@ -153,6 +182,9 @@ pub struct PlayerSettings {
     /// `Balanced`. The settings screen resets the graphics to it. `None` if the machine runs the
     /// highest.
     pub picked_preset: Option<String>,
+    /// The graphics of the player's own, kept as a preset was picked over them, which the quality
+    /// preset's Custom picks back. `None` until then.
+    pub custom: Option<Graphics>,
 
     /// The game's own settings, by name ([`FrontEnd::setting`](crate::FrontEnd::setting)): a
     /// toggle's 0 or 1, a choice's index, or a slider's value.
@@ -169,6 +201,7 @@ impl Default for PlayerSettings {
             peak: 1000.0,
             brightness: 1.0,
             show_fps: false,
+            gpu: None,
             render_scale: 1.0,
             antialiasing: AntialiasingChoice::Game,
             shadows: ShadowChoice::VeryHigh,
@@ -178,6 +211,8 @@ impl Default for PlayerSettings {
             depth_of_field: true,
             motion_blur: true,
             lens_effects: true,
+            sound: true,
+            speakers: None,
             main_volume: 1.0,
             music_volume: 1.0,
             sounds_volume: 1.0,
@@ -189,15 +224,18 @@ impl Default for PlayerSettings {
             stick_sensitivity: 1.0,
             invert_stick: false,
             vibration: 1.0,
+            prompts: None,
             software_pointer: false,
             pointer_size: 1.0,
             confine_pointer: true,
             pause_in_background: true,
+            launcher: true,
             color_filter: ColorFilter::Off,
             camera_shake: 1.0,
             reduce_motion: false,
             text_size: 1.0,
             picked_preset: None,
+            custom: None,
             game: BTreeMap::new(),
         }
     }
@@ -214,6 +252,33 @@ pub(crate) const POINTER: [f32; 2] = [1.0, 3.0];
 pub(crate) const TEXT: [f32; 2] = [1.0, 1.4];
 
 impl PlayerSettings {
+    /// Its graphics, which a quality preset sets.
+    pub(crate) fn graphics(&self) -> Graphics {
+        Graphics {
+            antialiasing: self.antialiasing,
+            shadows: self.shadows,
+            ambient_occlusion: self.ambient_occlusion,
+            reflections: self.reflections,
+            bloom: self.bloom,
+            depth_of_field: self.depth_of_field,
+            motion_blur: self.motion_blur,
+            lens_effects: self.lens_effects,
+        }
+    }
+
+    pub(crate) fn set_graphics(&mut self, graphics: Graphics) {
+        Graphics {
+            antialiasing: self.antialiasing,
+            shadows: self.shadows,
+            ambient_occlusion: self.ambient_occlusion,
+            reflections: self.reflections,
+            bloom: self.bloom,
+            depth_of_field: self.depth_of_field,
+            motion_blur: self.motion_blur,
+            lens_effects: self.lens_effects,
+        } = graphics;
+    }
+
     /// The settings with each number held to what it may be, and one that isn't finite at its
     /// default. A file edited by hand can't then black the picture out.
     fn sanitized(mut self) -> Self {
@@ -244,6 +309,10 @@ impl PlayerSettings {
         hold(&mut self.stick_sensitivity, LOOK, default.stick_sensitivity);
         hold(&mut self.pointer_size, POINTER, default.pointer_size);
         hold(&mut self.text_size, TEXT, default.text_size);
+        // Another maker's pad prints Xbox's names, which the choices have.
+        if self.prompts == Some(PadKind::Other) {
+            self.prompts = Some(PadKind::Xbox);
+        }
         self.game.retain(|_, value| value.is_finite());
         self
     }
@@ -261,6 +330,23 @@ impl PlayerSettings {
         let settings: Option<Self> = cx.kept(FILE, named, Some("Your settings"), read);
         let starting = || crate::front_end::starting_settings(cx);
         settings.unwrap_or_else(starting).sanitized()
+    }
+
+    /// The GPU the player chose ([`gpu`](Self::gpu)), as an earlier run of `app` kept it, read
+    /// before the renderer starts.
+    ///
+    /// `None` if none is kept, or if the file doesn't read and has no backup. The run warns of that
+    /// as it reads the settings in full ([`read`](Self::read)).
+    pub(crate) fn kept_gpu(app: &crate::App) -> Option<String> {
+        let store = crate::state::Store::new(app.user_dir(crate::dirs::Kind::Data)?);
+        let read = |bytes: &[u8]| {
+            let text = str::from_utf8(bytes).map_err(|error| error.to_string())?;
+            ron::from_str::<Self>(text).map_err(|error| error.to_string())
+        };
+        match store.load(FILE, read) {
+            Kept::Read(settings) | Kept::Bad(_, Some(settings)) => settings.gpu,
+            Kept::None | Kept::Bad(_, None) => None,
+        }
     }
 
     /// Leaves out of `frame` the effects that are off, draws shadows as chosen, and antialiases as
@@ -423,6 +509,7 @@ impl Context {
         if before.is_none_or(|before| before.render_scale != scale) {
             self.set_render_scale(scale);
         }
+        self.follow_speakers();
         self.apply_volumes();
         self.apply_output();
         self.set_pointer(pointer);
@@ -454,7 +541,7 @@ impl Context {
     fn apply_volumes(&mut self) {
         let settings = &self.ui.front.settings;
         let mono = settings.mono;
-        let silent = self.ui.front.away && settings.mute_in_background;
+        let silent = !settings.sound || self.ui.front.away && settings.mute_in_background;
         let volumes = [
             (Bus::Main, if silent { 0.0 } else { settings.main_volume }),
             (Bus::Music, settings.music_volume),

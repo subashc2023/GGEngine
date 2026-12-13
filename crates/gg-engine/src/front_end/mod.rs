@@ -15,9 +15,9 @@
 //!
 //! - [`flow`]: its stages, and the changes of scene between them.
 //! - [`screen`]: the shell that its pages stand in, and what a page is.
-//! - A page each: [`boot`], [`first`], [`calibrate`], [`menu`], [`levels`], [`settings`] and the
-//!   [`bindings`] it opens, [`credits`], [`pause`] and [`ask`]. Their UI files are in
-//!   `assets/front_end`.
+//! - A page each: the launcher ([`settings::launcher`]), [`boot`], [`first`], [`calibrate`],
+//!   [`menu`], [`levels`], [`settings`] and the [`bindings`] it opens, [`credits`], [`pause`] and
+//!   [`ask`]. Their UI files are in `assets/front_end`.
 //! - [`held_input`]: what the player still holds as the menus give the input back.
 //! - [`progress`]: how far the player has come, kept for the runs after.
 //! - [`tune`]: the graphics a first run picks by timing them.
@@ -108,9 +108,56 @@ pub(crate) struct Front {
     /// Whether the menus show the picture that the peak is set by
     /// ([`Context::set_peak_picture`](crate::Context::set_peak_picture)).
     pub(crate) peak_picture: bool,
+    pub(crate) gpus: Gpus,
+    /// How the game starts again, to render on the GPU the player chose. `None` where the run's
+    /// arguments aren't its executable's.
+    pub(crate) again: Option<crate::hang::Again>,
+    /// Whether the run started again, for a GPU the player chose or after a hang.
+    pub(crate) restarted: bool,
     /// The window of a test's run, which has none.
     #[cfg(test)]
     window: Option<rows::Screens>,
+}
+
+/// The GPUs the run could render on, as its renderer found them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Gpus {
+    /// The names of those a player may choose (`Renderer::gpus`), the engine's pick first. None
+    /// headless.
+    pub(crate) names: Vec<String>,
+    /// The name of the one in use.
+    pub(crate) in_use: String,
+    /// Whether `--gpu` named it, which the player's choice waits for.
+    pub(crate) named: bool,
+}
+
+impl Gpus {
+    /// Whether the GPU of `settings` isn't the one in use, so it takes the game's start.
+    pub(crate) fn restarts(&self, settings: &PlayerSettings) -> bool {
+        let there = |name: &&str| self.names.iter().any(|offered| offered == name);
+        let chosen = settings.gpu.as_deref().filter(there);
+        let wanted = chosen.or(self.names.first().map(String::as_str));
+        !self.named && wanted.is_some_and(|wanted| wanted != self.in_use)
+    }
+}
+
+/// Starts the game again in a process of its own, to render on the GPU the player chose. Returns
+/// whether it started, warning `engine.restart` if it couldn't.
+fn start_again(cx: &Context) -> bool {
+    let Some(again) = &cx.ui.front.again else {
+        return false;
+    };
+    match again.start() {
+        Ok(()) => true,
+        Err(error) => {
+            tracing::warn!(
+                code = crate::codes::ENGINE_RESTART.as_str(),
+                "Can't start the game again on the GPU the player chose: {error}; it takes it at \
+                 its next start"
+            );
+            false
+        }
+    }
 }
 
 /// How a run opens its front end.
@@ -313,6 +360,7 @@ pub struct FrontEnd {
     pub(crate) music: Option<String>,
     pub(crate) settings: Vec<GameSetting>,
     pub(crate) credits: Vec<Credit>,
+    pub(crate) launcher: bool,
 }
 
 impl FrontEnd {
@@ -329,7 +377,18 @@ impl FrontEnd {
             music: None,
             settings: Vec::new(),
             credits: Vec::new(),
+            launcher: false,
         }
+    }
+
+    /// Opens the game on a launcher, before the engine's mark: the window, V-Sync, the quality
+    /// preset, the GPU, the sound and its device, and the button prompts, then Play.
+    ///
+    /// It shows at each start until the player turns it off, which Settings turns back on. A run
+    /// that starts again, for the GPU the player chose, goes on past it.
+    pub fn launcher(mut self) -> Self {
+        self.launcher = true;
+        self
     }
 
     /// Adds a card of text after the engine's mark as the run opens, such as the studio's name.

@@ -6,6 +6,7 @@
 //!
 //! | Stage | Bottom page |
 //! |---|---|
+//! | `Launch` | [`Page::Launcher`] |
 //! | `Boot` | [`Page::Boot`] |
 //! | `Title`, `Menu` | [`Page::Menu`] |
 //! | `Pause` | [`Page::Pause`] |
@@ -36,7 +37,7 @@ use super::flow::{self, Cover, Flow, Happened, Stage};
 use super::held_input::HeldInput;
 use super::motion::Fade;
 use super::over_play::OverPlay;
-use super::rows::Preset;
+use super::rows;
 use super::tune::{Timed, Tune};
 use super::{
     FrontEnd, Level, ask, bindings, boot, calibrate, credits, first, levels, menu, pause, settings,
@@ -52,6 +53,8 @@ use crate::{Align, Bus, Context, Event, Key, Music, PadButton, Panel, Sound, Sou
 /// A page of the front end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Page {
+    /// What the player picks before the game starts ([`FrontEnd::launcher`]).
+    Launcher,
     /// The engine's mark, then the game's cards.
     Boot,
     /// What a first run asks before the title.
@@ -71,7 +74,8 @@ pub(super) enum Page {
 }
 
 impl Page {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
+        Self::Launcher,
         Self::Boot,
         Self::First,
         Self::Calibrate,
@@ -86,6 +90,7 @@ impl Page {
 
     fn screen(self) -> Box<dyn Screen> {
         match self {
+            Self::Launcher => Box::new(settings::Launcher::default()),
             Self::Boot => Box::new(boot::Boot::default()),
             Self::First => Box::new(first::First::default()),
             Self::Calibrate => Box::new(calibrate::Calibrate::default()),
@@ -102,6 +107,7 @@ impl Page {
     /// The page at the bottom in `stage`.
     fn under(stage: Stage) -> Option<Self> {
         match stage {
+            Stage::Launch => Some(Self::Launcher),
             Stage::Boot => Some(Self::Boot),
             Stage::Title | Stage::Menu => Some(Self::Menu),
             Stage::Pause => Some(Self::Pause),
@@ -122,6 +128,8 @@ pub(super) enum Go {
     Ask(Question),
     /// Answers the question asked, by the answer's place.
     Answer(usize),
+    /// Goes on to the boot, from the launcher.
+    Boot,
     /// Opens on the title once what's behind it has loaded, from the boot. Goes back to it, from
     /// the main menu.
     Title,
@@ -477,9 +485,14 @@ impl Shell {
             opened,
             game,
         };
-        shared.flow.open(cx.ui.front.opens, cx.world().scene());
-        // The scene behind the menus loads behind the mark.
-        if shared.stage() == Stage::Boot
+        // A run that started again was on its way past the launcher.
+        let launches = game_launches(cx) && !cx.ui.front.restarted;
+        shared
+            .flow
+            .open(cx.ui.front.opens, cx.world().scene(), launches);
+        // The scene behind the menus loads behind the mark. Its models are read behind the
+        // launcher, where it waits for the dark.
+        if matches!(shared.stage(), Stage::Launch | Stage::Boot)
             && let Some(home) = shared
                 .home
                 .clone()
@@ -586,8 +599,9 @@ impl Shell {
             }
             return ControlFlow::Break(());
         }
-        // In the dark there's nothing to choose by.
-        if self.shared.flow.covered() != Some(Cover::All) || self.stage == Stage::Boot {
+        // In the dark there's nothing to choose by. The launcher shows over a scene that waits for it.
+        let shows = matches!(self.stage, Stage::Launch | Stage::Boot);
+        if self.shared.flow.covered() != Some(Cover::All) || shows {
             self.give(cx, event);
         }
         ControlFlow::Break(())
@@ -827,6 +841,7 @@ impl Shell {
                 self.go(cx, go);
                 return;
             }
+            Go::Boot => flow.go(Stage::Boot),
             Go::Title if self.stage == Stage::Boot => flow.reveal(Stage::Title),
             Go::Title => flow.go(Stage::Title),
             Go::Menu => flow.go(Stage::Menu),
@@ -984,8 +999,9 @@ impl Shell {
             return;
         };
         // A first run's pages, whatever they ask on top.
-        let unseen = self.stage == Stage::Boot || self.stack.contains(&Page::First);
-        let now = Preset::of(cx.player_settings());
+        let opening = matches!(self.stage, Stage::Launch | Stage::Boot);
+        let unseen = opening || self.stack.contains(&Page::First);
+        let now = cx.player_settings().graphics();
         let players = *tune.preset.get_or_insert(now) != now;
         if !unseen || players {
             self.tune = None;
@@ -1008,10 +1024,10 @@ impl Shell {
         }
         let mut settings = cx.player_settings().clone();
         let lower = match timed {
-            Timed::TooMuch(_) => Preset::lower(&mut settings),
+            Timed::TooMuch(_) => rows::lower(&mut settings),
             _ => None,
         };
-        tune.preset = Some(Preset::of(&settings));
+        tune.preset = Some(settings.graphics());
         if let Some(picked) = lower {
             settings.picked_preset = Some(picked.to_owned());
         }
@@ -1090,6 +1106,12 @@ impl Shell {
         self.pages[Page::Boot as usize].ui.draw(cx);
         self.over_play.draw_above(cx, &self.shared, dt);
     }
+}
+
+/// Whether the game opens on its launcher, as the player has it ([`FrontEnd::launcher`]).
+fn game_launches(cx: &Context) -> bool {
+    let game = cx.ui.front.game.as_ref();
+    game.is_some_and(|game| game.launcher) && cx.player_settings().launcher
 }
 
 /// Darkens all that's drawn so far, from 0 for not at all to 1 for black, as evenly as it's seen.

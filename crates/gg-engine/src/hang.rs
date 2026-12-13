@@ -301,10 +301,12 @@ impl Shared {
     }
 }
 
-/// How the game starts again after a hang: its executable and arguments.
+/// How the game starts again, after a hang or as the player's settings ask: its executable and
+/// arguments.
 ///
 /// Both are gathered as the run starts, because the main thread may hang holding what finding them
 /// takes.
+#[derive(Clone, Debug)]
 pub(crate) struct Again {
     exe: PathBuf,
     args: Vec<OsString>,
@@ -321,7 +323,7 @@ impl Again {
 
     /// Starts the game in a process of its own, which outlives this one: without this one's
     /// console, pipes or process group.
-    fn start(&self) -> io::Result<()> {
+    pub(crate) fn start(&self) -> io::Result<()> {
         let mut command = Command::new(&self.exe);
         command
             .args(&self.args)

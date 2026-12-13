@@ -413,7 +413,7 @@ fn vulkan() -> Vulkan {
 /// Settings that upload by `uploads` if given, else by the GPU's best way.
 fn settings(uploads: Option<UploadPath>) -> Settings<'static> {
     Settings {
-        gpu: None,
+        gpu: gg_renderer::GpuChoice::Best,
         vsync: false,
         uploads,
         mesh_shaders: None,

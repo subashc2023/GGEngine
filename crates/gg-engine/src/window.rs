@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 #[cfg(feature = "dev")]
 use egui::ViewportId;
 use gg_core::{Error, Result};
-use gg_renderer::{Renderer, Settings, Viewport, Vulkan};
+use gg_renderer::{GpuChoice, Renderer, Settings, Viewport, Vulkan};
 use tracing::{debug, info, trace, warn};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
@@ -43,7 +43,7 @@ use crate::dock::{self, Dock, Under};
 #[cfg(feature = "dev")]
 use crate::egui_context;
 use crate::frame_rate::{self, Limiter};
-use crate::front_end::{self, Opens};
+use crate::front_end::{self, Gpus, Opens};
 use crate::input::Modifiers;
 use crate::interrupt;
 use crate::layer::Stack;
@@ -67,7 +67,7 @@ use crate::view_input::{Reach, ViewInput};
 use crate::viewports::{self, Viewports, WindowInput};
 #[cfg(all(target_os = "windows", feature = "dev"))]
 use crate::windows_frame::Frame;
-use crate::{App, Context, Event, event};
+use crate::{App, Context, Event, PlayerSettings, event};
 
 /// Runs `app` in a window until it closes or, under `--supervised`, stdin ends.
 ///
@@ -383,11 +383,16 @@ impl Handler<'_> {
         let pipelines = (self.pipelines.as_deref())
             .map(pipeline_cache::load)
             .unwrap_or_default();
-        let settings = Settings {
+        let mut settings = Settings {
             pipeline_cache: Some(&pipelines),
             pipeline_cache_file: self.pipelines.as_deref(),
             ..settings(self.app, self.args)
         };
+        // The player's GPU, where no flag names one.
+        let kept = (self.opens != Opens::Asleep).then(|| PlayerSettings::kept_gpu(self.app));
+        if let (GpuChoice::Best, Some(Some(kept))) = (settings.gpu, &kept) {
+            settings.gpu = GpuChoice::Preferred(kept);
+        }
         let vulkan = (self.vulkan.take()).expect("the window opens once");
         let PhysicalSize { width, height } = size;
         let renderer = Renderer::windowed(vulkan, &settings, window.clone(), width, height)?;
@@ -479,7 +484,13 @@ impl Handler<'_> {
             self.cx.set_display_peak(renderer.display_peak());
             self.cx.set_display_light(renderer.display_light());
             self.cx.set_vsync_forced(renderer.vsync_forced());
+            self.cx.ui.front.gpus = Gpus {
+                names: renderer.gpus().to_vec(),
+                in_use: renderer.gpu_name().to_owned(),
+                named: self.args.gpu.is_some(),
+            };
         }
+        self.cx.ui.front.restarted = self.args.restarted;
         api::debug(&self.api, &mut self.cx);
         crate::debug_overlays::start(&mut self.cx, self.args.overlays.as_deref());
     }

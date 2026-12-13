@@ -26,6 +26,8 @@ pub(super) enum Stage {
     /// No player opened the run: the front end does nothing.
     #[default]
     Asleep,
+    /// The game's launcher, before the boot, over the world kept dark.
+    Launch,
     /// The engine's mark, then the game's cards, on black.
     Boot,
     /// The game's title over the backdrop, until any button.
@@ -118,17 +120,21 @@ pub(super) struct Flow {
 }
 
 impl Flow {
-    /// Starts as the run opens, in `scene` if its world changed to one before.
-    pub(super) fn open(&mut self, opens: Opens, scene: Option<&str>) {
+    /// Starts as the run opens, in `scene` if its world changed to one before. A run on its menus
+    /// opens on the launcher if it `launches`.
+    pub(super) fn open(&mut self, opens: Opens, scene: Option<&str>, launches: bool) {
         let stage = match opens {
             Opens::Asleep => Stage::Asleep,
             Opens::InPlay => Stage::Play,
+            Opens::OnMenus if launches => Stage::Launch,
             Opens::OnMenus => Stage::Boot,
         };
+        let dark = |dark: bool| Fade::new(f32::from(u8::from(dark)));
         *self = Self {
             stage,
             // Black from the first frame, so the game's start scene never flashes by.
-            curtain: Fade::new(f32::from(u8::from(stage == Stage::Boot))),
+            curtain: dark(stage == Stage::Boot),
+            veil: dark(stage == Stage::Launch),
             scene: scene.map(str::to_owned),
             ..Self::default()
         };
@@ -176,6 +182,7 @@ impl Flow {
 
     /// Whether the world holds still:
     ///
+    /// - Behind the launcher, which nobody sees or hears it behind.
     /// - While paused, until a scene on its way in needs a tick. That's once it's dark, so a paused
     ///   picture fades out as it stands.
     /// - While a level loads in the dark, so that it doesn't play unseen. Its first ticks run,
@@ -183,6 +190,7 @@ impl Flow {
     /// - While the one after it is read in the dark, for the same reason.
     pub(super) fn holds(&self) -> bool {
         match (self.stage, self.travel.as_ref().map(|travel| travel.step)) {
+            (Stage::Launch, _) => true,
             (Stage::Pause, None | Some(Step::Closing { .. })) => true,
             (Stage::Play, Some(Step::Loading { frames, .. })) => frames >= SETTLING,
             (Stage::Play, Some(Step::Closing { .. })) => self.curtain.at() >= 1.0,
@@ -240,7 +248,10 @@ impl Flow {
             self.travel = None;
         }
         let covered = self.covered();
-        let all = covered == Some(Cover::All) || matches!(self.stage, Stage::Boot | Stage::Leaving);
+        // The launcher shows over the world kept dark: the scene that loads behind it waits.
+        let launch = self.stage == Stage::Launch;
+        let all = !launch
+            && (covered == Some(Cover::All) || matches!(self.stage, Stage::Boot | Stage::Leaving));
         let close = |on: bool| f32::from(u8::from(on));
         let (closing, opening) = times(Cover::All);
         let seconds = match (self.stage, all) {
@@ -249,7 +260,9 @@ impl Flow {
             (_, false) => opening,
         };
         self.curtain.step(close(all), seconds, dt);
-        let world = covered == Some(Cover::World);
+        // The world that's dark stays so until the whole picture is, so that it never shows between.
+        let under = all && self.veil.at() > 0.0 && self.curtain.at() < 1.0;
+        let world = covered == Some(Cover::World) || launch || under;
         let (closing, opening) = times(Cover::World);
         let seconds = if world { closing } else { opening };
         self.veil.step(close(world), seconds, dt);
@@ -369,7 +382,7 @@ mod tests {
     impl Game {
         fn new(opens: Opens) -> Self {
             let mut flow = Flow::default();
-            flow.open(opens, None);
+            flow.open(opens, None, false);
             Self {
                 cx: Context::seeded(1),
                 flow,
@@ -534,7 +547,7 @@ mod tests {
         assert_eq!((game.flow.scene(), game.asks), (Some("scenes/b.ron"), 0));
         assert_eq!(game.until(0.1), None, "once");
         let mut restored = Flow::default();
-        restored.open(Opens::InPlay, Some("scenes/b.ron"));
+        restored.open(Opens::InPlay, Some("scenes/b.ron"), false);
         assert_eq!(restored.update(&mut game.cx, FRAME), None);
     }
 

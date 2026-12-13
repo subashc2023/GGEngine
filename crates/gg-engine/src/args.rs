@@ -554,8 +554,8 @@ fn parse_with(
     Ok(Some(parsed))
 }
 
-/// The arguments a game starts again with after a hang, from `args`, those its run was given:
-/// `--restarted`, and all but these, with their values.
+/// The arguments a game starts again with, after a hang or as the player's settings ask, from
+/// `args`, those its run was given: `--restarted` once, and all but these, with their values.
 ///
 /// - A session's: the new run would go back to the host or server that hung this one.
 /// - `--restore`'s: so would a snapshot of its world.
@@ -570,7 +570,7 @@ pub(crate) fn again(args: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
             None => (text, false),
         };
         match flag {
-            "--rollback" => {}
+            "--rollback" | "--restarted" => {}
             // The address is left out where the next argument is another flag, as `parse` reads it.
             "--host" | "--join" | "--serve" | "--connect" | "--key" => {
                 let address = |next: &OsString| !next.to_string_lossy().starts_with('-');
@@ -1035,6 +1035,8 @@ mod tests {
                 &["--max-fps", "60"],
             ),
             (&["--record", "run.recording"], &[]),
+            // A run started again starts again with the flag once.
+            (&["--restarted", "--vsync"], &["--vsync"]),
             // A launcher's own, as a build without `dev` ignores them.
             (&["-epicapp=Game", "--host"], &["-epicapp=Game"]),
         ] {

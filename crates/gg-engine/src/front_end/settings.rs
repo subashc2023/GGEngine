@@ -8,13 +8,18 @@
 //! - What changes the window waits until the player stops stepping, so that going from one size to
 //!   another doesn't show those between.
 //! - What could leave the player without a picture asks to be kept, and goes back by itself.
+//! - The output devices are listed as the page opens and every [`LISTS`] seconds while it's open, on
+//!   the sound's thread, so one plugged in meanwhile shows.
 
+pub(super) mod launcher;
 #[cfg(test)]
 mod tests;
 
 use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::sync::Arc;
+
+pub(super) use launcher::Launcher;
 
 use super::bindings;
 use super::rows::{Lights, Screens, Setting, Shape, Tab, WindowAsk};
@@ -36,6 +41,9 @@ const FOLLOWS: f32 = 1.5;
 
 /// How long the player has to keep a display they changed, in seconds.
 const KEEPS: f32 = 15.0;
+
+/// How often the output devices are listed again while the page is open, in seconds.
+const LISTS: f32 = 2.0;
 
 /// The most steps of a slider that a held direction takes one at a time. It goes along a longer one
 /// as fast.
@@ -98,13 +106,15 @@ enum Asked {
     Window(WindowAsk),
     /// Whether to keep HDR on.
     Hdr,
+    /// Whether to start the game again, on the GPU chosen.
+    Restart,
 }
 
 #[derive(Default)]
 pub(super) struct Settings {
     tab: Tab,
-    /// The control that each tab was left on.
-    left: [Option<Arc<str>>; Tab::ALL.len()],
+    /// The control that each tab was left on, the launcher's too.
+    left: [Option<Arc<str>>; Tab::Launch as usize + 1],
     /// The control with the focus, and the row the panel is about. Over a tab that's still the row
     /// last focused.
     focused: Option<Arc<str>>,
@@ -113,8 +123,10 @@ pub(super) struct Settings {
     /// that's asked of it.
     screens: Screens,
     stepped: Option<(WindowAsk, f32)>,
-    /// The view's size and whether its display takes HDR, as `screens` was read.
-    seen: ([u32; 2], bool),
+    /// What [`seen`] said as `screens` was read.
+    seen: Seen,
+    /// How many seconds until the output devices are listed again.
+    listing: f32,
     /// How many seconds until `screens` is read again, after a window that was on its way.
     follows: Option<f32>,
     asked: Option<Asked>,
@@ -149,11 +161,7 @@ impl Screen for Settings {
             }
         }
         drop(tabs);
-        // A pad's Start may have closed the page as it stood.
-        self.leave(here);
-        (self.stepped, self.moved, self.asked) = (None, None, None);
-        self.look(here.cx);
-        self.show(here, self.tab, true);
+        self.open_rows(here);
     }
 
     fn on(&mut self, here: &mut Here<'_>, event: &UiEvent) -> Go {
@@ -197,6 +205,11 @@ impl Screen for Settings {
                 self.row = row;
             }
         }
+        self.listing -= dt;
+        if self.listing <= 0.0 {
+            here.cx.list_speakers();
+            self.listing = LISTS;
+        }
         let late = self.follows.take().map(|left| left - dt);
         let seen = seen(here.cx) != self.seen || late.is_some_and(|left| left <= 0.0);
         self.follows = late.filter(|&left| left > 0.0);
@@ -235,6 +248,13 @@ impl Screen for Settings {
                 here.cx.try_settings(settings);
                 here.cx.keep_settings();
             }
+            Some(Asked::Restart) if yes => {
+                // The next run reads the GPU from the settings as it starts.
+                here.cx.keep_settings();
+                if super::start_again(here.cx) {
+                    return Go::Quit;
+                }
+            }
             _ => {}
         }
         self.look(here.cx);
@@ -256,13 +276,28 @@ impl Screen for Settings {
     }
 }
 
-/// What says that the window may have changed, without asking the system.
-fn seen(cx: &Context) -> ([u32; 2], bool) {
+/// The view's size, whether its display takes HDR, and how many times the output devices were
+/// listed.
+type Seen = ([u32; 2], bool, u64);
+
+/// What says that the window or the devices may have changed, without asking the system.
+fn seen(cx: &Context) -> Seen {
     let size = cx.view().map_or([0; 2], |view| view.size);
-    (size, cx.hdr_supported())
+    (size, cx.hdr_supported(), cx.speakers_listed())
 }
 
 impl Settings {
+    /// Opens on the rows of its tab, as the page does and the launcher.
+    fn open_rows(&mut self, here: &mut Here<'_>) {
+        // A pad's Start may have closed the page as it stood.
+        self.leave(here);
+        (self.stepped, self.moved, self.asked) = (None, None, None);
+        here.cx.list_speakers();
+        self.listing = LISTS;
+        self.look(here.cx);
+        self.show(here, self.tab, true);
+    }
+
     /// Reads what the window and its displays are.
     fn look(&mut self, cx: &Context) {
         self.screens = Screens::read(cx);
@@ -391,6 +426,14 @@ impl Settings {
         if !changed {
             return Go::Stay;
         }
+        let restarts = row == Row::Setting(Setting::Gpu)
+            && self.screens.gpus.restarts(&settings)
+            && here.cx.ui.front.again.is_some();
+        if restarts {
+            self.change(here, settings);
+            self.asked = Some(Asked::Restart);
+            return Go::Ask(restarts_now());
+        }
         let tries_hdr = row == Row::Setting(Setting::Hdr) && settings.hdr;
         if tries_hdr {
             here.cx.try_settings(settings);
@@ -497,9 +540,11 @@ impl Settings {
         let (tab, text) = (self.tab, &mut self.text);
         let mut rows = here.list("rows");
         for (name, group) in tab.groups() {
-            rows.item(&format!("{}/{name}", tab.id()))
-                .set("label", *name)
-                .set("shape", "heading");
+            if !name.is_empty() {
+                rows.item(&format!("{}/{name}", tab.id()))
+                    .set("label", *name)
+                    .set("shape", "heading");
+            }
             for setting in group.iter().filter(|row| row.shows(&settings, &screens)) {
                 text.clear();
                 setting.write(&settings, &screens, text);
@@ -615,6 +660,9 @@ impl Settings {
                 let scale = cx.player_settings().render_scale;
                 let [width, height] = size.map(|side| (side as f32 * scale).round());
                 write!(text, "Renders at {width} × {height}.")
+            }
+            Setting::Gpu if !screens.gpus.in_use.is_empty() => {
+                write!(text, "In use: {}", screens.gpus.in_use)
             }
             Setting::Display => match screens.monitors.get(screens.monitor) {
                 Some(monitor) => {
@@ -735,6 +783,20 @@ pub(super) fn resets(text: &str) -> Question {
         title: "Reset to defaults?".to_owned(),
         text: text.to_owned(),
         answers: vec!["Reset".to_owned(), "Cancel".to_owned()],
+        first: 1,
+        back: 1,
+        wait: None,
+        quits: false,
+        picture: "",
+    }
+}
+
+/// Asks whether to start the game again now, to render on the GPU chosen. Its first answer does.
+pub(super) fn restarts_now() -> Question {
+    Question {
+        title: "Restart now?".to_owned(),
+        text: "The game uses the new GPU after a restart.".to_owned(),
+        answers: vec!["Restart".to_owned(), "Later".to_owned()],
         first: 1,
         back: 1,
         wait: None,

@@ -25,7 +25,7 @@ pub enum InputDevice {
 }
 
 /// Whose names a gamepad's buttons print, which [`Source::label`](crate::Source::label) writes.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PadKind {
     Xbox,
     PlayStation,
@@ -200,8 +200,16 @@ impl Context {
     /// stick or trigger half of the way, the wheel, or the mouse moved several pixels. A drifting
     /// stick or a nudged desk doesn't switch it. It's the keyboard and mouse until a gamepad is
     /// used. A pad that disconnects stays the last used until another device is.
+    ///
+    /// A pad's kind is the player's choice of prompts, if they made one
+    /// ([`PlayerSettings::prompts`](crate::PlayerSettings::prompts)).
     pub fn input_device(&self) -> InputDevice {
-        self.player.devices.device()
+        match self.player.devices.device() {
+            InputDevice::Pad(kind) => {
+                InputDevice::Pad(self.player_settings().prompts.unwrap_or(kind))
+            }
+            InputDevice::KeyboardMouse => InputDevice::KeyboardMouse,
+        }
     }
 }
 

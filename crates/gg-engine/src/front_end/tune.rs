@@ -5,7 +5,7 @@
 //! mark, and then behind the first run's page, which is black. The player sees what it picked on
 //! that page, and nothing is kept until they continue.
 
-use super::rows::Preset;
+use crate::Graphics;
 
 /// The longest the scene behind the title may take the GPU, in milliseconds: most of a frame at 60
 /// a second, with some left for levels that show more.
@@ -24,7 +24,7 @@ const TIMED: usize = 31;
 #[derive(Debug, Default)]
 pub(super) struct Tune {
     /// The one that's timed. Another in the settings is the player's choice.
-    pub(super) preset: Option<Preset>,
+    pub(super) preset: Option<Graphics>,
     /// The view's size in pixels, as it's timed.
     pub(super) size: [u32; 2],
     /// Frames since the preset was set.

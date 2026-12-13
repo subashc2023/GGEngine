@@ -1,11 +1,13 @@
-//! The way out for the run's sound: kira's mixer, played on the system's default output device.
+//! The way out for the run's sound: kira's mixer, played on the output device the player chose, else
+//! on the system's default.
 //!
 //! It takes the place of kira's own cpal backend, which stays silent for good once the only device
 //! goes, and panics if the next one doesn't open (kira's issue 169). A thread of its own opens the
 //! device and watches it, so a frame never waits for one.
 //!
-//! - A device that goes, or stops asking for sound, is replaced by the default one at once, and
-//!   [`RETRY`] after each try that fails.
+//! - A device that goes, or stops asking for sound, is replaced at once, and [`RETRY`] after each
+//!   try that fails. A chosen device that's gone is replaced by the default one, until a listing
+//!   finds it back.
 //! - While no device plays, the mix goes on unheard, at its pace. So sounds still end, music is
 //!   where it would have been, and nothing played meanwhile bursts out as a device comes back.
 //! - Before the first device opens the mix waits, so a sound played at once is heard from its
@@ -47,25 +49,52 @@ const MOST_UNHEARD: Duration = Duration::from_millis(500);
 /// The rate the mix starts at, until a device gives its own.
 const FIRST_RATE: u32 = 48_000;
 
-/// kira's backend on the system's default output device.
+/// An output device the system has.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Speaker {
+    /// cpal's ID of it, which stays across runs
+    /// ([`PlayerSettings::speakers`](crate::PlayerSettings::speakers)).
+    pub(crate) id: String,
+    pub(crate) name: String,
+}
+
+/// The output devices as last listed ([`DeviceOutput::list`]), and how many times they were.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Listed {
+    pub(crate) devices: Vec<Speaker>,
+    pub(crate) times: u64,
+}
+
+/// kira's backend on the output device of ID `speakers`, else on the system's default.
 #[derive(Default)]
 pub(crate) struct DeviceOutput {
     /// To its thread, once started.
     tell: Option<Sender<Told>>,
+    /// The device to start on, until the thread takes it.
+    speakers: Option<String>,
+    listed: Arc<Mutex<Listed>>,
 }
 
 impl Backend for DeviceOutput {
-    type Settings = ();
+    /// The ID of the device to play on. `None` for the system's default.
+    type Settings = Option<String>;
     /// The thread couldn't start. A device that can't open is no error: it's tried again.
     type Error = std::io::Error;
 
-    fn setup((): (), _: usize) -> Result<(Self, u32), Self::Error> {
-        Ok((Self::default(), FIRST_RATE))
+    fn setup(speakers: Option<String>, _: usize) -> Result<(Self, u32), Self::Error> {
+        let output = Self {
+            tell: None,
+            speakers,
+            listed: Arc::default(),
+        };
+        Ok((output, FIRST_RATE))
     }
 
     fn start(&mut self, renderer: Renderer) -> Result<(), Self::Error> {
         let (tell, told) = mpsc::channel();
-        let player = Player::new(System, renderer, tell.clone(), Instant::now());
+        let mut player = Player::new(System, renderer, tell.clone(), Instant::now());
+        player.speakers = self.speakers.take();
+        player.listed = Arc::clone(&self.listed);
         std::thread::Builder::new()
             .name("gg-sound-out".to_owned())
             .spawn(move || player.run(&told))?;
@@ -74,16 +103,37 @@ impl Backend for DeviceOutput {
     }
 }
 
-impl Drop for DeviceOutput {
-    fn drop(&mut self) {
+impl DeviceOutput {
+    /// Plays on the device of ID `speakers` from now on, or on the system's default.
+    pub(crate) fn set_speakers(&self, speakers: Option<String>) {
+        self.tell(Told::Speakers(speakers));
+    }
+
+    /// Has the thread list the output devices again, into [`listed`](Self::listed).
+    pub(crate) fn list(&self) {
+        self.tell(Told::List);
+    }
+
+    /// The output devices, as last listed.
+    pub(crate) fn listed(&self) -> Arc<Mutex<Listed>> {
+        Arc::clone(&self.listed)
+    }
+
+    fn tell(&self, told: Told) {
         if let Some(tell) = &self.tell {
             // Fails only once the thread has ended.
             #[expect(
                 clippy::let_underscore_must_use,
                 reason = "the output's thread has ended, and nothing is left to tell"
             )]
-            let _ = tell.send(Told::End);
+            let _ = tell.send(told);
         }
+    }
+}
+
+impl Drop for DeviceOutput {
+    fn drop(&mut self) {
+        self.tell(Told::End);
     }
 }
 
@@ -95,6 +145,10 @@ enum Told {
         ends: bool,
         error: String,
     },
+    /// Play on the device of this ID, or on the system's default.
+    Speakers(Option<String>),
+    /// List the output devices.
+    List,
     /// The run's sound is over.
     End,
 }
@@ -158,8 +212,17 @@ trait Devices {
     /// A device playing. It stops as this drops.
     type Stream;
 
-    /// Plays `shared`'s mix on the default device, at the device's rate. Fails with why it can't.
-    fn open(&mut self, shared: &Arc<Shared>, failed: Failed) -> Result<Self::Stream, String>;
+    /// Plays `shared`'s mix on the device of ID `speakers`, else on the default device, at the
+    /// device's rate. Returns whether the device of that ID was there. Fails with why it can't.
+    fn open(
+        &mut self,
+        speakers: Option<&str>,
+        shared: &Arc<Shared>,
+        failed: Failed,
+    ) -> Result<(Self::Stream, bool), String>;
+
+    /// The output devices there are.
+    fn list(&mut self) -> Vec<Speaker>;
 }
 
 /// The system's devices, through cpal.
@@ -168,8 +231,22 @@ struct System;
 impl Devices for System {
     type Stream = cpal::Stream;
 
-    fn open(&mut self, shared: &Arc<Shared>, mut failed: Failed) -> Result<Self::Stream, String> {
-        let device = (cpal::default_host().default_output_device())
+    fn open(
+        &mut self,
+        speakers: Option<&str>,
+        shared: &Arc<Shared>,
+        mut failed: Failed,
+    ) -> Result<(Self::Stream, bool), String> {
+        let host = cpal::default_host();
+        let chosen = speakers.and_then(|id| match id.parse::<cpal::DeviceId>() {
+            Ok(id) => host.device_by_id(&id),
+            Err(error) => {
+                debug!("The chosen output device's ID {id:?} doesn't read: {error}");
+                None
+            }
+        });
+        let found = speakers.is_none() || chosen.is_some();
+        let device = (chosen.or_else(|| host.default_output_device()))
             .ok_or_else(|| "there's no output device".to_owned())?;
         let config = device.default_output_config().map_err(describe)?.config();
         shared.with_mix(|mix| mix.set_rate(config.sample_rate));
@@ -187,7 +264,30 @@ impl Devices for System {
         );
         let stream = stream.map_err(describe)?;
         stream.play().map_err(describe)?;
-        Ok(stream)
+        Ok((stream, found))
+    }
+
+    fn list(&mut self) -> Vec<Speaker> {
+        let _zone = gg_core::zone!("list the sound's outputs");
+        let devices = match cpal::default_host().output_devices() {
+            Ok(devices) => devices,
+            Err(error) => {
+                debug!("The output devices can't be listed: {error}");
+                return Vec::new();
+            }
+        };
+        let speaker = |device: cpal::Device| {
+            let id = device.id().map_err(describe)?.to_string();
+            let name = device.description().map_err(describe)?.name().to_owned();
+            Ok::<_, String>(Speaker { id, name })
+        };
+        let listed = devices.map(speaker);
+        let listed = listed.inspect(|speaker| {
+            if let Err(error) = speaker {
+                debug!("An output device is left out of the list: {error}");
+            }
+        });
+        listed.filter_map(Result::ok).collect()
     }
 }
 
@@ -238,6 +338,11 @@ struct Player<D: Devices> {
     troubled: bool,
     /// What's mixed unheard.
     unheard: Vec<f32>,
+    /// The ID of the device to play on. `None` for the system's default.
+    speakers: Option<String>,
+    /// Whether that device was missing as one last opened, and warned of.
+    missing: bool,
+    listed: Arc<Mutex<Listed>>,
 }
 
 impl<D: Devices> Player<D> {
@@ -256,6 +361,9 @@ impl<D: Devices> Player<D> {
             mixed_to: None,
             troubled: false,
             unheard: Vec::new(),
+            speakers: None,
+            missing: false,
+            listed: Arc::default(),
         }
     }
 
@@ -269,6 +377,8 @@ impl<D: Devices> Player<D> {
                     ends,
                     error,
                 }) => self.hear(stream, ends, &error, Instant::now()),
+                Ok(Told::Speakers(speakers)) => self.switch(speakers, Instant::now()),
+                Ok(Told::List) => self.list(Instant::now()),
                 Ok(Told::End) | Err(RecvTimeoutError::Disconnected) => return,
                 Err(RecvTimeoutError::Timeout) => {}
             }
@@ -333,7 +443,39 @@ impl<D: Devices> Player<D> {
         }
     }
 
-    /// Tries the default device.
+    /// Plays on the device of ID `speakers` from now on, or on the default one.
+    fn switch(&mut self, speakers: Option<String>, now: Instant) {
+        if self.speakers != speakers {
+            self.speakers = speakers;
+            self.reopen(now);
+        }
+    }
+
+    /// Lists the output devices. If the chosen one was missing and is back, plays on it.
+    fn list(&mut self, now: Instant) {
+        let devices = self.devices.list();
+        let chosen = self.speakers.as_deref();
+        let back = self.missing && devices.iter().any(|device| Some(&*device.id) == chosen);
+        let mut listed = self.listed.lock().unwrap_or_else(PoisonError::into_inner);
+        listed.devices = devices;
+        listed.times += 1;
+        drop(listed);
+        if back {
+            self.reopen(now);
+        }
+    }
+
+    /// Lets the device that plays go, which didn't fail, and has the chosen one opened at once.
+    fn reopen(&mut self, now: Instant) {
+        self.missing = false;
+        // Some systems wait for the device's thread here.
+        if self.open.take().is_some() {
+            self.mixed_to = Some(now);
+        }
+        self.due = now;
+    }
+
+    /// Tries the chosen device, else the default one.
     fn open(&mut self, now: Instant) {
         let _zone = gg_core::zone!("open the sound's output");
         let started = Instant::now();
@@ -351,13 +493,24 @@ impl<D: Devices> Player<D> {
                 error,
             });
         });
-        match self.devices.open(&self.shared, failed) {
-            Ok(stream) => {
+        match self
+            .devices
+            .open(self.speakers.as_deref(), &self.shared, failed)
+        {
+            Ok((stream, found)) => {
                 debug!(
                     code = codes::AUDIO_OPENED.as_str(),
                     ms = crate::perf::millis(started.elapsed()),
                     "The sound's output opened"
                 );
+                let was = std::mem::replace(&mut self.missing, !found);
+                if !found && !was {
+                    warn!(
+                        code = codes::AUDIO_SPEAKERS_MISSING.as_str(),
+                        "The chosen output device isn't there; the sound plays on the default \
+                         device until it's back"
+                    );
+                }
                 self.open = Some(Open {
                     _stream: stream,
                     since: now,
@@ -437,6 +590,10 @@ mod tests {
         playing: Option<(Arc<Shared>, Failed)>,
         /// The last device let go, whose errors may still come.
         gone: Option<Failed>,
+        /// The devices to choose from, besides the default one, and those listed.
+        devices: Vec<Speaker>,
+        /// The device each open played on, by its ID: `None` for the default.
+        on: Vec<Option<String>>,
     }
 
     struct Fake(Rc<RefCell<World>>);
@@ -453,7 +610,12 @@ mod tests {
     impl Devices for Fake {
         type Stream = FakeStream;
 
-        fn open(&mut self, shared: &Arc<Shared>, failed: Failed) -> Result<FakeStream, String> {
+        fn open(
+            &mut self,
+            speakers: Option<&str>,
+            shared: &Arc<Shared>,
+            failed: Failed,
+        ) -> Result<(FakeStream, bool), String> {
             let mut world = self.0.borrow_mut();
             assert!(world.playing.is_none(), "one device plays at a time");
             let rate = world.rate;
@@ -461,7 +623,15 @@ mod tests {
             let rate = rate.ok_or("none plugged in")?;
             shared.with_mix(|mix| mix.set_rate(rate));
             world.playing = Some((Arc::clone(shared), failed));
-            Ok(FakeStream(Rc::clone(&self.0)))
+            let there = |id: &str| world.devices.iter().any(|device| device.id == id);
+            let found = speakers.is_none_or(there);
+            let on = speakers.filter(|_| found).map(str::to_owned);
+            world.on.push(on);
+            Ok((FakeStream(Rc::clone(&self.0)), found))
+        }
+
+        fn list(&mut self) -> Vec<Speaker> {
+            self.0.borrow().devices.clone()
         }
     }
 
@@ -499,13 +669,15 @@ mod tests {
             let end = self.now + time;
             loop {
                 while let Ok(told) = self.told.try_recv() {
-                    if let Told::Error {
-                        stream,
-                        ends,
-                        error,
-                    } = told
-                    {
-                        self.player.hear(stream, ends, &error, self.now);
+                    match told {
+                        Told::Error {
+                            stream,
+                            ends,
+                            error,
+                        } => self.player.hear(stream, ends, &error, self.now),
+                        Told::Speakers(speakers) => self.player.switch(speakers, self.now),
+                        Told::List => self.player.list(self.now),
+                        Told::End => {}
                     }
                 }
                 let wait = self.player.step(self.now);
@@ -540,6 +712,16 @@ mod tests {
 
         fn plays(&self) -> bool {
             self.world.borrow().playing.is_some()
+        }
+
+        /// Whether the device each open played on was, by its ID, each of `ids`.
+        fn on(&self, ids: &[Option<&str>]) -> bool {
+            let on = self.world.borrow();
+            on.on.iter().map(Option::as_deref).eq(ids.iter().copied())
+        }
+
+        fn tell(&self, told: Told) {
+            self.player.tell.send(told).expect("told");
         }
 
         /// Plays a sound of `seconds`.
@@ -682,6 +864,54 @@ mod tests {
         player.run(&told);
         let world = world.borrow();
         assert!(world.playing.is_none() && world.gone.is_some());
+    }
+
+    /// A chosen device plays at once. Once it's gone, the default one does until a listing finds
+    /// it back, and the player is warned once. The listing is shared, and counted.
+    #[test]
+    fn a_chosen_device_plays_and_one_gone_comes_back_by_a_listing() {
+        let speaker = |id: &str| Speaker {
+            id: id.to_owned(),
+            name: format!("Speakers {id}"),
+        };
+        let mut rig = Rig::new(Some(48_000));
+        rig.world.borrow_mut().devices = vec![speaker("a"), speaker("b")];
+        rig.go_ms(1_500);
+        rig.tell(Told::Speakers(Some("b".to_owned())));
+        rig.go_ms(50);
+        assert!(rig.on(&[None, Some("b")]), "at once");
+        rig.world.borrow_mut().devices.pop();
+        rig.fail(true);
+        rig.go_ms(2_500);
+        assert!(rig.on(&[None, Some("b"), None]));
+        assert!(rig.player.missing);
+        rig.tell(Told::List);
+        rig.go_ms(50);
+        assert!(rig.on(&[None, Some("b"), None]), "still gone");
+        let listed = rig.player.listed.lock().expect("listed").clone();
+        assert_eq!((listed.devices, listed.times), (vec![speaker("a")], 1));
+        rig.world.borrow_mut().devices.push(speaker("b"));
+        rig.tell(Told::List);
+        rig.go_ms(50);
+        assert!(rig.on(&[None, Some("b"), None, Some("b")]), "back");
+        assert!(!rig.player.missing);
+        rig.tell(Told::Speakers(None));
+        rig.go_ms(50);
+        assert!(rig.on(&[None, Some("b"), None, Some("b"), None]));
+        assert_eq!(rig.tries(), [true; 5], "none failed");
+        // Found again as the default one fails, it's no longer missing: a listing leaves it.
+        rig.tell(Told::Speakers(Some("b".to_owned())));
+        rig.world.borrow_mut().devices.pop();
+        rig.go_ms(50);
+        assert!(rig.player.missing);
+        rig.world.borrow_mut().devices.push(speaker("b"));
+        rig.fail(true);
+        rig.go_ms(2_500);
+        assert!(!rig.player.missing);
+        rig.tell(Told::List);
+        rig.go_ms(50);
+        let on = [None, Some("b"), None, Some("b"), None, None, Some("b")];
+        assert!(rig.on(&on), "{:?}", rig.world.borrow().on);
     }
 
     /// Errors that end no stream are told apart from those that do, and from those that may.

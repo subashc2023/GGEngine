@@ -50,7 +50,7 @@ pub use bindless::{COMPARISON_SAMPLER, PLACED_TEXTURES, SAMPLERS, Sampler, TEXTU
 pub use buffer::GpuBuffer;
 pub use capture::Capture;
 pub use color_space::{ColorSpace, HdrLight};
-pub use device::{Device, MemoryBudget, SHADER_CAPABILITIES, UploadPath};
+pub use device::{Device, GpuChoice, MemoryBudget, SHADER_CAPABILITIES, UploadPath};
 pub use display_light::DisplayLight;
 pub use frame::{
     Arenas, BufferId, Compute, ComputePass, CopyRegion, Frame, Frames, Graph, ImageId, ImageKind,

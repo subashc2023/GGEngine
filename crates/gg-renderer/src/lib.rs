@@ -123,8 +123,8 @@ pub use fog::Fog;
 /// it that can't name gg-gpu.
 pub use gg_gpu::codes as gpu_codes;
 pub use gg_gpu::{
-    Arenas, Blend, DisplayLight, ImageKind, ImageRead, MAX_TEXTURE_SIZE, MemoryBudget, Sampler,
-    UploadPath, Validation, Window, Wrap, mip_sizes,
+    Arenas, Blend, DisplayLight, GpuChoice, ImageKind, ImageRead, MAX_TEXTURE_SIZE, MemoryBudget,
+    Sampler, UploadPath, Validation, Window, Wrap, mip_sizes,
 };
 pub use grid::{Grid, GridLines};
 pub use kept_sprites::{KeptSprite, KeptSprites, MAX_KEPT_SPRITES, Pose};
@@ -811,6 +811,12 @@ impl Renderer {
     /// The GPU's name, such as `NVIDIA GeForce RTX 4090`.
     pub fn gpu_name(&self) -> &str {
         self.device.name()
+    }
+
+    /// The names of the GPUs a player may choose, as the renderer started: the best first
+    /// ([`Device::gpus`](gg_gpu::Device::gpus)).
+    pub fn gpus(&self) -> &[String] {
+        self.device.gpus()
     }
 
     /// How the renderer uploads meshes and textures.

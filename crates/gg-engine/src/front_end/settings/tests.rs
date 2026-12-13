@@ -54,6 +54,16 @@ fn window() -> Screens {
         light: crate::DisplayLight::default(),
         vsync_forced: false,
         dense: false,
+        speakers: vec![crate::audio::Speaker {
+            id: "wasapi:desk".to_owned(),
+            name: "Desk speakers".to_owned(),
+        }],
+        gpus: crate::front_end::Gpus {
+            names: vec!["Big GPU".to_owned(), "Small GPU".to_owned()],
+            in_use: "Big GPU".to_owned(),
+            named: false,
+        },
+        launcher: true,
     }
 }
 
@@ -153,7 +163,7 @@ fn every_setting_has_its_row() {
             seen += 1;
         }
     }
-    assert_eq!(seen, 39);
+    assert_eq!(seen, 44);
     for (name, kind) in [
         ("row:own0", Kind::Toggle),
         ("row:own1", Kind::Stepper),
@@ -262,7 +272,12 @@ fn acted_on(bench: &mut Bench, setting: Setting) -> String {
         | Setting::DepthOfField
         | Setting::MotionBlur
         | Setting::LensEffects => format!("{:?}", drawn(cx)),
-        Setting::MainVolume => cx.player_volume(Bus::Main).to_string(),
+        Setting::Sound | Setting::MainVolume => cx.player_volume(Bus::Main).to_string(),
+        Setting::Speakers => format!("{:?}", cx.chosen_speakers()),
+        // The next run reads it as it starts. `a_new_gpu_asks_to_restart` has the restart.
+        Setting::Gpu => format!("{:?}", cx.player_settings().gpu),
+        // So does it. `screen`'s tests have the launcher.
+        Setting::Launcher => cx.player_settings().launcher.to_string(),
         Setting::MusicVolume => cx.player_volume(Bus::Music).to_string(),
         Setting::SoundsVolume => cx.player_volume(Bus::Sounds).to_string(),
         Setting::InterfaceVolume => cx.player_volume(Bus::Interface).to_string(),
@@ -287,6 +302,10 @@ fn acted_on(bench: &mut Bench, setting: Setting) -> String {
             });
             cx.player.pointers.by_stick = false;
             format!("{moves:?}")
+        }
+        Setting::Prompts => {
+            bench.press_pad(PadButton::Select);
+            format!("{:?}", bench.cx.input_device())
         }
         Setting::Vibration => {
             // A button the page doesn't use, so that the pad's the last used.
@@ -479,7 +498,7 @@ fn tabs_turn_by_every_device() {
     bench.frames(3);
     assert_eq!(bench.focused().as_deref(), Some("tab:audio"));
     assert!(
-        bench.shows(Setting::MainVolume.help()),
+        bench.shows(Setting::Sound.help()),
         "the panel is about the tab's first row"
     );
     bench.click("next");
@@ -531,6 +550,27 @@ fn calibrate_display_sets_the_picture_again() {
     assert_eq!(bench.settings().brightness, 0.95);
     let kept = std::fs::read_to_string(bench.kept("settings.ron")).expect("kept");
     assert!(kept.contains("brightness: 0.95"), "{kept}");
+}
+
+/// A GPU other than the one in use asks whether to restart, where the game can start again. Later
+/// keeps it for the next start, and the one in use asks nothing.
+#[test]
+fn a_new_gpu_asks_to_restart() {
+    let mut bench = Bench::at_settings("settings-gpu");
+    bench.cx.ui.front.again = crate::hang::Again::new(Vec::new());
+    bench.go_to(Setting::Gpu);
+    bench.frames(1);
+    assert!(bench.shows("In use: Big GPU"));
+    bench.press(Key::ArrowRight);
+    assert_eq!(bench.page(), Some(Page::Settings), "the one in use");
+    assert_eq!(bench.settings().gpu.as_deref(), Some("Big GPU"));
+    bench.press(Key::ArrowRight);
+    assert_eq!(bench.page(), Some(Page::Ask));
+    assert!(bench.shows("Restart now?"));
+    bench.press(Key::Enter);
+    assert_eq!(bench.page(), Some(Page::Settings), "later");
+    assert_eq!(bench.settings().gpu.as_deref(), Some("Small GPU"));
+    assert_eq!(bench.stage(), Stage::Menu);
 }
 
 /// A changed window asks to be kept, once the player stops stepping it, and goes back by itself

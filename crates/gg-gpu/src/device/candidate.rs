@@ -4,6 +4,7 @@ use std::ffi::CStr;
 
 use ash::vk;
 use gg_core::{Error, Result};
+use tracing::warn;
 
 use super::{UploadPath, has_bindless};
 use crate::capture;
@@ -693,9 +694,71 @@ fn host_copy_support(
     }
 }
 
-/// Picks the GPU among those without a problem whose names contain `gpu`. The best-ranked kind
-/// wins, then the most memory, then the first the loader listed.
-pub(super) fn pick<'a>(candidates: &'a [Candidate], gpu: Option<&str>) -> Result<&'a Candidate> {
+/// Which GPU a device opens on ([`Device::new`](super::Device::new)).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GpuChoice<'a> {
+    /// The best of those that can run the engine.
+    #[default]
+    Best,
+    /// The best of those whose names contain this, ignoring case. If none can run the engine, the
+    /// device can't open.
+    Named(&'a str),
+    /// The one of this name if [`Device::gpus`](super::Device::gpus) lists it. Else the best,
+    /// warning `gpu.missing`: a player's choice of an earlier run.
+    Preferred(&'a str),
+}
+
+/// How a candidate ranks against another: the best-ranked kind, then the most memory, then the
+/// first the loader listed.
+fn ranking(a: &Candidate, b: &Candidate) -> std::cmp::Ordering {
+    (a.rank(), a.vram_mib, b.index).cmp(&(b.rank(), b.vram_mib, a.index))
+}
+
+/// The GPUs a player may choose, the best first: those that can run the engine, of the best kind
+/// among them.
+///
+/// So a PC with a discrete GPU offers no integrated one, and one with a GPU offers no CPU
+/// renderer, because those run games far slower.
+fn offered(candidates: &[Candidate]) -> Vec<&Candidate> {
+    let usable = || (candidates.iter()).filter(|candidate| candidate.problem.is_none());
+    let best = usable().map(Candidate::rank).max();
+    let mut offered: Vec<&Candidate> = usable()
+        .filter(|candidate| Some(candidate.rank()) == best)
+        .collect();
+    offered.sort_by(|a, b| ranking(b, a));
+    offered
+}
+
+/// The names of the GPUs a player may choose ([`offered`]), the best first.
+pub(super) fn ranked(candidates: &[Candidate]) -> Vec<String> {
+    (offered(candidates).into_iter())
+        .map(|candidate| candidate.name.clone())
+        .collect()
+}
+
+/// Picks the GPU `choice` says among those without a problem: the best-ranked ([`ranking`]) of
+/// those whose names contain the name it gives, or the one it prefers among those [`offered`].
+pub(super) fn pick<'a>(
+    candidates: &'a [Candidate],
+    choice: GpuChoice<'_>,
+) -> Result<&'a Candidate> {
+    let gpu = match choice {
+        GpuChoice::Best => None,
+        GpuChoice::Named(gpu) => Some(gpu),
+        GpuChoice::Preferred(name) => {
+            let named = (offered(candidates).into_iter()).find(|candidate| candidate.name == name);
+            if let Some(named) = named {
+                return Ok(named);
+            }
+            warn!(
+                code = codes::GPU_MISSING.as_str(),
+                gpu = name,
+                "The GPU {name:?} that the player chose isn't offered: it's gone, can't run the \
+                 engine, or a better kind is there; the engine picks another"
+            );
+            None
+        }
+    };
     let wanted = gpu.map(str::to_lowercase);
     let named: Vec<&Candidate> = candidates
         .iter()
@@ -708,7 +771,7 @@ pub(super) fn pick<'a>(candidates: &'a [Candidate], gpu: Option<&str>) -> Result
     let best = named
         .iter()
         .filter(|candidate| candidate.problem.is_none())
-        .max_by(|a, b| (a.rank(), a.vram_mib, b.index).cmp(&(b.rank(), b.vram_mib, a.index)));
+        .max_by(|a, b| ranking(a, b));
     if let Some(best) = best {
         return Ok(best);
     }
@@ -791,9 +854,48 @@ mod tests {
             candidate(3, "NVIDIA GeForce RTX 4090", Kind::DISCRETE_GPU, 24000),
             candidate(4, "llvmpipe", Kind::CPU, 0),
         ];
-        assert_eq!(pick(&candidates, None).unwrap().index, 3);
-        assert_eq!(pick(&candidates, Some("amd")).unwrap().index, 2);
-        assert_eq!(pick(&candidates, Some("LLVMPIPE")).unwrap().index, 4);
+        assert_eq!(pick(&candidates, GpuChoice::Best).unwrap().index, 3);
+        assert_eq!(pick(&candidates, GpuChoice::Named("amd")).unwrap().index, 2);
+        assert_eq!(
+            pick(&candidates, GpuChoice::Named("LLVMPIPE"))
+                .unwrap()
+                .index,
+            4
+        );
+    }
+
+    /// The GPUs offered are those of the best kind that can run the engine, the best first. A
+    /// player's GPU is picked by its whole name where it's offered, else the best.
+    #[test]
+    fn a_preferred_gpu_is_picked_where_it_is_offered() {
+        use vk::PhysicalDeviceType as Kind;
+        let mut old = candidate(0, "Old Discrete", Kind::DISCRETE_GPU, 32768);
+        old.problem = Some("supports Vulkan 1.3.0, not 1.4".to_owned());
+        let mut candidates = vec![
+            old,
+            candidate(1, "AMD Radeon(TM) Graphics", Kind::INTEGRATED_GPU, 512),
+            candidate(2, "llvmpipe", Kind::CPU, 0),
+        ];
+        let preferred = |candidates: &[Candidate], name| {
+            pick(candidates, GpuChoice::Preferred(name)).unwrap().index
+        };
+        // Without a discrete GPU, the integrated one is offered, and no CPU renderer beside it.
+        assert_eq!(ranked(&candidates), ["AMD Radeon(TM) Graphics"]);
+        assert_eq!(preferred(&candidates, "llvmpipe"), 1);
+        // A discrete GPU hides the others.
+        let discrete = |index, name, vram_mib| candidate(index, name, Kind::DISCRETE_GPU, vram_mib);
+        candidates.push(discrete(3, "NVIDIA GeForce RTX 4090", 24000));
+        candidates.push(discrete(4, "NVIDIA GeForce RTX 3050", 8192));
+        let offered = ["NVIDIA GeForce RTX 4090", "NVIDIA GeForce RTX 3050"];
+        assert_eq!(ranked(&candidates), offered);
+        assert_eq!(preferred(&candidates, "NVIDIA GeForce RTX 3050"), 4);
+        assert_eq!(preferred(&candidates, "AMD Radeon(TM) Graphics"), 3);
+        // It can't run the engine.
+        assert_eq!(preferred(&candidates, "Old Discrete"), 3);
+        assert_eq!(preferred(&candidates, "NVIDIA"), 3, "by its whole name");
+        assert_eq!(preferred(&candidates, "Gone GPU"), 3);
+        // `--gpu` still names a GPU that isn't offered.
+        assert_eq!(pick(&candidates, GpuChoice::Named("amd")).unwrap().index, 1);
     }
 
     #[test]
@@ -801,13 +903,15 @@ mod tests {
         let mut old = candidate(0, "Old GPU", vk::PhysicalDeviceType::DISCRETE_GPU, 4096);
         old.problem = Some("supports Vulkan 1.3.0, not 1.4".to_owned());
         let candidates = [old];
-        let error = pick(&candidates, None).err().expect("no GPU fits");
+        let error = pick(&candidates, GpuChoice::Best)
+            .err()
+            .expect("no GPU fits");
         assert_eq!(error.code(), codes::GPU_NO_DEVICE);
         assert!(
             error.to_string().contains("Old GPU supports Vulkan 1.3.0"),
             "{error}"
         );
-        let error = pick(&candidates, Some("nvidia"))
+        let error = pick(&candidates, GpuChoice::Named("nvidia"))
             .err()
             .expect("no GPU fits");
         assert!(

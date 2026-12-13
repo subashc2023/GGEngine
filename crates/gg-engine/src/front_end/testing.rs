@@ -155,14 +155,30 @@ impl Bench {
 
     /// The player's next run of the game, with what this one kept, past the boot and the title.
     pub(super) fn next_run(self, front_end: FrontEnd) -> Self {
-        Self::opening_in(self.scratch, front_end, Opens::OnMenus, played()).past_the_title()
+        let next = Self::opening_in(self.scratch, front_end, Opens::OnMenus, played(), |_| {});
+        next.past_the_title()
+    }
+
+    /// Like [`new`](Self::new), its context set up by `setup` before the menus open.
+    pub(super) fn set_up(
+        name: &str,
+        front_end: FrontEnd,
+        setup: impl FnOnce(&mut Context),
+    ) -> Self {
+        Self::opening_in(
+            Scratch::new(name),
+            front_end,
+            Opens::OnMenus,
+            played(),
+            setup,
+        )
     }
 
     /// Like [`at_menu`](Self::at_menu), of a game that binds no actions.
     pub(super) fn unbound(name: &str, front_end: FrontEnd) -> Self {
         let scratch = Scratch::new(name);
         let actions = Actions::default();
-        Self::opening_in(scratch, front_end, Opens::OnMenus, actions).past_the_title()
+        Self::opening_in(scratch, front_end, Opens::OnMenus, actions, |_| {}).past_the_title()
     }
 
     fn past_the_title(mut self) -> Self {
@@ -190,15 +206,17 @@ impl Bench {
     }
 
     fn opening(name: &str, front_end: FrontEnd, opens: Opens) -> Self {
-        Self::opening_in(Scratch::new(name), front_end, opens, played())
+        Self::opening_in(Scratch::new(name), front_end, opens, played(), |_| {})
     }
 
-    /// A run whose game and kept files are in `scratch`, and whose player does `actions`.
+    /// A run whose game and kept files are in `scratch`, and whose player does `actions`, its
+    /// context set up by `setup` before the menus open.
     fn opening_in(
         scratch: Scratch,
         front_end: FrontEnd,
         opens: Opens,
         actions: Actions<Act>,
+        setup: impl FnOnce(&mut Context),
     ) -> Self {
         let root = &scratch.0;
         fs::create_dir_all(root.join("scenes")).expect("a folder");
@@ -220,6 +238,7 @@ impl Bench {
             does: Arc::clone(&does),
         });
         stack.attach(&mut cx).expect("attached");
+        setup(&mut cx);
         let mut bench = Self {
             cx,
             stack,

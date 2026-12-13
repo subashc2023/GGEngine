@@ -390,6 +390,36 @@ impl Context {
         self.output.audio.set_mono(mono);
     }
 
+    /// Plays the run's sound on the output device the player chose, else on the system's default
+    /// ([`PlayerSettings::speakers`](crate::PlayerSettings::speakers)).
+    pub(crate) fn follow_speakers(&mut self) {
+        let chosen = self.ui.front.settings.speakers.as_deref();
+        self.output.audio.set_speakers(chosen);
+    }
+
+    /// Has the output devices listed again, on the sound's own thread
+    /// ([`speakers`](Self::speakers)).
+    pub(crate) fn list_speakers(&mut self) {
+        self.output.audio.list_speakers();
+    }
+
+    /// The output devices, as last listed. None in a run that plays no sound.
+    pub(crate) fn speakers(&self) -> crate::audio::Listed {
+        self.output.audio.speakers()
+    }
+
+    /// The ID of the output device the run plays on, as [`follow_speakers`](Self::follow_speakers)
+    /// last said.
+    #[cfg(test)]
+    pub(crate) fn chosen_speakers(&self) -> Option<&str> {
+        self.output.audio.chosen_speakers()
+    }
+
+    /// How many times the output devices have been listed, without allocating.
+    pub(crate) fn speakers_listed(&self) -> u64 {
+        self.output.audio.speakers_listed()
+    }
+
     /// What [`set_mono`](Self::set_mono) last said.
     #[cfg(test)]
     pub(crate) fn mono(&self) -> bool {

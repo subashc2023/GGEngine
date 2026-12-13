@@ -8,9 +8,10 @@ use gg_core::math::DVec3;
 
 use crate::{
     AmbientOcclusion, Antialiasing, Atmosphere, AutoExposure, ColorGrading, DepthOfField,
-    DisplayOutput, Draws, Fog, ImagePlacement, KeptSprite, KeptSprites, Lens, Materials, Meshes,
-    MotionBlur, Outline, PixelPick, Reflections, RenderLight, Scene, Shaders, ShadowQuality,
-    SkyImage, Textures, Tonemapper, UploadPath, ViewMode, Viewpoint, mesh, model, shader, texture,
+    DisplayOutput, Draws, Fog, GpuChoice, ImagePlacement, KeptSprite, KeptSprites, Lens, Materials,
+    Meshes, MotionBlur, Outline, PixelPick, Reflections, RenderLight, Scene, Shaders,
+    ShadowQuality, SkyImage, Textures, Tonemapper, UploadPath, ViewMode, Viewpoint, mesh, model,
+    shader, texture,
 };
 #[cfg(doc)]
 use crate::{MAX_PICKS, MIN_RENDER_SCALE, Renderer};
@@ -500,8 +501,8 @@ impl Tracing {
 
 /// How to set up a renderer.
 pub struct Settings<'a> {
-    /// Use the GPU whose name contains this, ignoring case.
-    pub gpu: Option<&'a str>,
+    /// Which GPU to render on.
+    pub gpu: GpuChoice<'a>,
     /// Present at the display's refresh rate, rather than as fast as frames are rendered. That
     /// tears where the driver has no way around it.
     pub vsync: bool,

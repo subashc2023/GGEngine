@@ -59,8 +59,8 @@ pub use refine::{SoundRefined, refine_sound};
 pub use spectrogram::{Comparison, DecodedSound, SoundImage, SoundSpan, spectrogram};
 
 use std::mem;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use gg_core::math::libm::{log2f, log10f};
@@ -89,6 +89,7 @@ use loops::{Audible, Looping};
 use mono::Mono;
 use muffle::Muffle;
 use output::DeviceOutput;
+pub(crate) use output::{Listed, Speaker};
 
 /// Panning of a sound at a side edge of the view.
 ///
@@ -599,6 +600,10 @@ pub(crate) struct Audio<B: Backend = DeviceOutput> {
     /// The digests of names queued that no music has, each warned of once.
     unknown_music: Vec<u64>,
     playback: Playback,
+    /// The ID of the output device to play on ([`Audio::set_speakers`]). `None` for the default.
+    speakers: Option<String>,
+    /// The output devices as the output's thread lists them, once it's open.
+    listed: Option<Arc<Mutex<Listed>>>,
     /// The sound a tool plays to listen to it ([`Audio::listen`]), and the second of the sound its
     /// play starts at.
     #[cfg(feature = "dev")]
@@ -624,6 +629,8 @@ impl<B: Backend> Default for Audio<B> {
             unknown: Vec::new(),
             unknown_music: Vec::new(),
             playback: Playback::default(),
+            speakers: None,
+            listed: None,
             #[cfg(feature = "dev")]
             listening: None,
         }
@@ -879,9 +886,55 @@ impl Audio {
     /// a thread of its own ([`DeviceOutput`]).
     pub(crate) fn open(&mut self) {
         if matches!(self.output, Output::Unopened) {
-            let made = Mixer::<DeviceOutput>::new((), &self.levels);
-            self.opened(made.map_err(|error| error.to_string()));
+            let made = Mixer::<DeviceOutput>::new(self.speakers.clone(), &self.levels);
+            let mut made = made.map_err(|error| error.to_string());
+            if let Ok(mixer) = &mut made {
+                self.listed = Some(mixer.manager.backend_mut().listed());
+            }
+            self.opened(made);
         }
+    }
+
+    /// Plays on the output device of ID `speakers` from now on, or on the system's default.
+    pub(crate) fn set_speakers(&mut self, speakers: Option<&str>) {
+        if self.speakers.as_deref() == speakers {
+            return;
+        }
+        self.speakers = speakers.map(str::to_owned);
+        if let Output::Open(mixer) = &mut self.output {
+            mixer
+                .manager
+                .backend_mut()
+                .set_speakers(self.speakers.clone());
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn chosen_speakers(&self) -> Option<&str> {
+        self.speakers.as_deref()
+    }
+
+    /// Has the output's thread list the output devices again ([`speakers`](Self::speakers)).
+    pub(crate) fn list_speakers(&mut self) {
+        if let Output::Open(mixer) = &mut self.output {
+            mixer.manager.backend_mut().list();
+        }
+    }
+
+    /// The output devices, as last listed. None while no output is open.
+    pub(crate) fn speakers(&self) -> Listed {
+        let listed = self.listed.as_ref().map(|listed| listed.lock());
+        listed.map_or_else(Listed::default, |listed| {
+            listed.unwrap_or_else(PoisonError::into_inner).clone()
+        })
+    }
+
+    /// How many times the output devices have been listed, which changes as they're listed again.
+    pub(crate) fn speakers_listed(&self) -> u64 {
+        let listed = self.listed.as_ref().map(|listed| listed.lock());
+        listed.map_or(0, |listed| {
+            listed.unwrap_or_else(PoisonError::into_inner).times
+        })
     }
 
     /// Pans and fades the sounds playing from a place, as the frame being handed off hears them.

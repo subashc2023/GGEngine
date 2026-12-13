@@ -8,10 +8,12 @@ use std::num::NonZeroU32;
 
 use gg_renderer::MIN_RENDER_SCALE;
 
+use super::Gpus;
+use crate::audio::Speaker;
 use crate::player_settings::{BRIGHTNESS, LOOK, PAPER_WHITE, PEAK, POINTER, TEXT};
 use crate::{
-    AntialiasingChoice, ColorFilter, Context, DisplayLight, GameSetting, GameSettingKind, Hdr,
-    Monitor, PlayerSettings, ShadowChoice, WindowMode,
+    AntialiasingChoice, ColorFilter, Context, DisplayLight, GameSetting, GameSettingKind, Graphics,
+    Hdr, Monitor, PadKind, PlayerSettings, ShadowChoice, WindowMode,
 };
 
 /// The settings screen's pages.
@@ -25,6 +27,9 @@ pub(super) enum Tab {
     Accessibility,
     /// The game's own settings, if it has any.
     Game,
+    /// The launcher's, a few of the others' ([`launcher`](super::settings::launcher)). Last, and
+    /// not among [`Tab::ALL`], those of the settings page.
+    Launch,
 }
 
 impl Tab {
@@ -46,6 +51,7 @@ impl Tab {
             Self::Controls => "controls",
             Self::Accessibility => "accessibility",
             Self::Game => "game",
+            Self::Launch => "launch",
         }
     }
 
@@ -57,11 +63,12 @@ impl Tab {
             Self::Controls => "Controls",
             Self::Accessibility => "Accessibility",
             Self::Game => "Game",
+            Self::Launch => "Launcher",
         }
     }
 
-    /// Its settings in their groups, each group's name first. Those that aren't there in this run
-    /// are left out as it's shown ([`Setting::shows`]).
+    /// Its settings in their groups, each group's name first, which an empty one has no heading
+    /// for. Those that aren't there in this run are left out as it's shown ([`Setting::shows`]).
     pub(super) fn groups(self) -> &'static [(&'static str, &'static [Setting])] {
         use Setting as S;
         match self {
@@ -73,6 +80,7 @@ impl Tab {
                         S::Display,
                         S::WindowSize,
                         S::PauseInBackground,
+                        S::Launcher,
                     ],
                 ),
                 ("Picture", &[S::Brightness, S::Hdr, S::PaperWhite, S::Peak]),
@@ -85,17 +93,21 @@ impl Tab {
                 ),
                 ("Lighting", &[S::AmbientOcclusion, S::Reflections, S::Bloom]),
                 ("Effects", &[S::DepthOfField, S::MotionBlur, S::LensEffects]),
+                ("Hardware", &[S::Gpu]),
             ],
-            Self::Audio => &[(
-                "Volume",
-                &[
-                    S::MainVolume,
-                    S::MusicVolume,
-                    S::SoundsVolume,
-                    S::InterfaceVolume,
-                    S::MuteInBackground,
-                ],
-            )],
+            Self::Audio => &[
+                ("Output", &[S::Sound, S::Speakers]),
+                (
+                    "Volume",
+                    &[
+                        S::MainVolume,
+                        S::MusicVolume,
+                        S::SoundsVolume,
+                        S::InterfaceVolume,
+                        S::MuteInBackground,
+                    ],
+                ),
+            ],
             Self::Controls => &[
                 ("Mouse", &[S::LookSensitivity, S::InvertLook]),
                 (
@@ -104,7 +116,12 @@ impl Tab {
                 ),
                 (
                     "Controller",
-                    &[S::StickSensitivity, S::InvertStick, S::Vibration],
+                    &[
+                        S::Prompts,
+                        S::StickSensitivity,
+                        S::InvertStick,
+                        S::Vibration,
+                    ],
                 ),
             ],
             Self::Accessibility => &[
@@ -113,6 +130,22 @@ impl Tab {
                 ("Audio", &[S::Mono]),
             ],
             Self::Game => &[],
+            // One group without a heading, so that the rows fit in the view.
+            Self::Launch => &[(
+                "",
+                &[
+                    S::WindowMode,
+                    S::Display,
+                    S::WindowSize,
+                    S::Vsync,
+                    S::Preset,
+                    S::Gpu,
+                    S::Sound,
+                    S::Speakers,
+                    S::Prompts,
+                    S::Launcher,
+                ],
+            )],
         }
     }
 
@@ -180,6 +213,7 @@ pub(super) enum Setting {
     WindowMode,
     Display,
     WindowSize,
+    Launcher,
     Vsync,
     MaxFps,
     Hdr,
@@ -187,6 +221,7 @@ pub(super) enum Setting {
     Peak,
     Brightness,
     ShowFps,
+    Gpu,
     Preset,
     RenderScale,
     Antialiasing,
@@ -197,6 +232,8 @@ pub(super) enum Setting {
     DepthOfField,
     MotionBlur,
     LensEffects,
+    Sound,
+    Speakers,
     MainVolume,
     MusicVolume,
     SoundsVolume,
@@ -204,6 +241,7 @@ pub(super) enum Setting {
     MuteInBackground,
     LookSensitivity,
     InvertLook,
+    Prompts,
     StickSensitivity,
     InvertStick,
     Vibration,
@@ -240,6 +278,11 @@ pub(super) struct Screens {
     pub(super) vsync_forced: bool,
     /// Whether the window's display is dense ([`DENSE`]).
     pub(super) dense: bool,
+    /// The output devices, as the sound's thread last listed them.
+    pub(super) speakers: Vec<Speaker>,
+    pub(super) gpus: Gpus,
+    /// Whether the game has a launcher ([`FrontEnd::launcher`](crate::FrontEnd::launcher)).
+    pub(super) launcher: bool,
 }
 
 /// Physical pixels per logical pixel from which a display is dense, as a Retina display is.
@@ -279,7 +322,7 @@ fn defaults(settings: &PlayerSettings, dense: bool, light: DisplayLight) -> Play
     }
     let picked = settings.picked_preset.as_deref();
     if let Some((_, preset)) = PRESETS.iter().find(|(name, _)| picked == Some(name)) {
-        preset.apply(&mut default);
+        default.set_graphics(*preset);
     }
     let shown = [
         (Setting::Peak, light.peak, &mut default.peak),
@@ -321,6 +364,9 @@ impl Screens {
             light: cx.display_light(),
             vsync_forced: cx.vsync_forced(),
             dense: dense(cx),
+            speakers: cx.speakers().devices,
+            gpus: cx.ui.front.gpus.clone(),
+            launcher: (cx.ui.front.game.as_ref()).is_some_and(|game| game.launcher),
         }
     }
 
@@ -446,6 +492,7 @@ macro_rules! flag {
     ($setting:expr, $settings:ident $(, $mut:tt)?) => {
         match $setting {
             Setting::Vsync => Some(&$($mut)? $settings.vsync),
+            Setting::Launcher => Some(&$($mut)? $settings.launcher),
             Setting::Hdr => Some(&$($mut)? $settings.hdr),
             Setting::ShowFps => Some(&$($mut)? $settings.show_fps),
             Setting::AmbientOcclusion => Some(&$($mut)? $settings.ambient_occlusion),
@@ -454,6 +501,7 @@ macro_rules! flag {
             Setting::DepthOfField => Some(&$($mut)? $settings.depth_of_field),
             Setting::MotionBlur => Some(&$($mut)? $settings.motion_blur),
             Setting::LensEffects => Some(&$($mut)? $settings.lens_effects),
+            Setting::Sound => Some(&$($mut)? $settings.sound),
             Setting::MuteInBackground => Some(&$($mut)? $settings.mute_in_background),
             Setting::InvertLook => Some(&$($mut)? $settings.invert_look),
             Setting::InvertStick => Some(&$($mut)? $settings.invert_stick),
@@ -471,87 +519,82 @@ macro_rules! flag {
 ///
 /// The last is the highest of every setting it sets, and the defaults are it. None sets the render
 /// scale, which starts by the display ([`defaults`]).
-const PRESETS: [(&str, Preset); 4] = [
+const PRESETS: [(&str, Graphics); 4] = [
     (
         "Performance",
-        Preset {
+        Graphics {
             antialiasing: AntialiasingChoice::Smaa,
             shadows: ShadowChoice::Low,
-            effects: [false, false, true, false, false, false],
+            ambient_occlusion: false,
+            reflections: false,
+            bloom: true,
+            depth_of_field: false,
+            motion_blur: false,
+            lens_effects: false,
         },
     ),
     (
         "Balanced",
-        Preset {
+        Graphics {
             antialiasing: AntialiasingChoice::Game,
             shadows: ShadowChoice::High,
-            effects: [true, false, true, true, false, true],
+            ambient_occlusion: true,
+            reflections: false,
+            bloom: true,
+            depth_of_field: true,
+            motion_blur: false,
+            lens_effects: true,
         },
     ),
     (
         "Quality",
-        Preset {
+        Graphics {
             antialiasing: AntialiasingChoice::Game,
             shadows: ShadowChoice::High,
-            effects: [true, true, true, true, false, true],
+            ambient_occlusion: true,
+            reflections: true,
+            bloom: true,
+            depth_of_field: true,
+            motion_blur: false,
+            lens_effects: true,
         },
     ),
     (
         "Cinematic",
-        Preset {
+        Graphics {
             antialiasing: AntialiasingChoice::Game,
             shadows: ShadowChoice::VeryHigh,
-            effects: [true; 6],
+            ambient_occlusion: true,
+            reflections: true,
+            bloom: true,
+            depth_of_field: true,
+            motion_blur: true,
+            lens_effects: true,
         },
     ),
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Preset {
-    antialiasing: AntialiasingChoice,
-    shadows: ShadowChoice,
-    /// Ambient occlusion, reflections, bloom, depth of field, motion blur and lens effects.
-    effects: [bool; 6],
+/// The preset of `graphics`, by its place among [`PRESETS`]. `None` for the player's own.
+fn preset_of(graphics: Graphics) -> Option<usize> {
+    PRESETS.iter().position(|(_, preset)| *preset == graphics)
 }
 
-impl Preset {
-    pub(super) fn of(settings: &PlayerSettings) -> Self {
-        Self {
-            antialiasing: settings.antialiasing,
-            shadows: settings.shadows,
-            effects: [
-                settings.ambient_occlusion,
-                settings.reflections,
-                settings.bloom,
-                settings.depth_of_field,
-                settings.motion_blur,
-                settings.lens_effects,
-            ],
-        }
+/// Keeps the graphics of `settings` as the player's own, if they're no preset's, before a preset
+/// takes their place.
+fn keep_custom(settings: &mut PlayerSettings) {
+    let graphics = settings.graphics();
+    if preset_of(graphics).is_none() {
+        settings.custom = Some(graphics);
     }
+}
 
-    /// Takes `settings` a preset down. Returns the name of that one. `None` at the lowest, and for
-    /// settings of the player's own.
-    pub(super) fn lower(settings: &mut PlayerSettings) -> Option<&'static str> {
-        let now = Self::of(settings);
-        let at = PRESETS.iter().position(|(_, preset)| *preset == now)?;
-        let (name, lower) = PRESETS[at.checked_sub(1)?];
-        lower.apply(settings);
-        Some(name)
-    }
-
-    fn apply(self, settings: &mut PlayerSettings) {
-        settings.antialiasing = self.antialiasing;
-        settings.shadows = self.shadows;
-        [
-            settings.ambient_occlusion,
-            settings.reflections,
-            settings.bloom,
-            settings.depth_of_field,
-            settings.motion_blur,
-            settings.lens_effects,
-        ] = self.effects;
-    }
+/// Takes `settings` a preset down. Returns the name of that one. `None` at the lowest, and for
+/// graphics of the player's own.
+pub(super) fn lower(settings: &mut PlayerSettings) -> Option<&'static str> {
+    let at = preset_of(settings.graphics())?;
+    let (name, lower) = PRESETS[at.checked_sub(1)?];
+    settings.set_graphics(lower);
+    Some(name)
 }
 
 const ANTIALIASING: [(AntialiasingChoice, &str); 4] = [
@@ -565,6 +608,13 @@ const SHADOWS: [(ShadowChoice, &str); 3] = [
     (ShadowChoice::Low, "Low"),
     (ShadowChoice::High, "High"),
     (ShadowChoice::VeryHigh, "Ultra"),
+];
+
+const PROMPTS: [(Option<PadKind>, &str); 4] = [
+    (None, "Auto"),
+    (Some(PadKind::Xbox), "Xbox"),
+    (Some(PadKind::PlayStation), "PlayStation"),
+    (Some(PadKind::Nintendo), "Nintendo"),
 ];
 
 const FILTERS: [(ColorFilter, &str); 4] = [
@@ -581,6 +631,7 @@ impl Setting {
             Self::WindowMode => "window_mode",
             Self::Display => "display",
             Self::WindowSize => "window_size",
+            Self::Launcher => "launcher",
             Self::Vsync => "vsync",
             Self::MaxFps => "max_fps",
             Self::Hdr => "hdr",
@@ -588,6 +639,7 @@ impl Setting {
             Self::Peak => "peak",
             Self::Brightness => "brightness",
             Self::ShowFps => "show_fps",
+            Self::Gpu => "gpu",
             Self::Preset => "preset",
             Self::RenderScale => "render_scale",
             Self::Antialiasing => "antialiasing",
@@ -598,6 +650,8 @@ impl Setting {
             Self::DepthOfField => "depth_of_field",
             Self::MotionBlur => "motion_blur",
             Self::LensEffects => "lens_effects",
+            Self::Sound => "sound",
+            Self::Speakers => "speakers",
             Self::MainVolume => "main_volume",
             Self::MusicVolume => "music_volume",
             Self::SoundsVolume => "sounds_volume",
@@ -605,6 +659,7 @@ impl Setting {
             Self::MuteInBackground => "mute_in_background",
             Self::LookSensitivity => "look_sensitivity",
             Self::InvertLook => "invert_look",
+            Self::Prompts => "prompts",
             Self::StickSensitivity => "stick_sensitivity",
             Self::InvertStick => "invert_stick",
             Self::Vibration => "vibration",
@@ -631,6 +686,7 @@ impl Setting {
             Self::WindowMode => "Window mode",
             Self::Display => "Monitor",
             Self::WindowSize => "Resolution",
+            Self::Launcher => "Show launcher",
             Self::Vsync => "V-Sync",
             Self::MaxFps => "Frame rate limit",
             Self::Hdr => "HDR",
@@ -638,6 +694,7 @@ impl Setting {
             Self::Peak => "Peak brightness",
             Self::Brightness => "Brightness",
             Self::ShowFps => "Show FPS",
+            Self::Gpu => "GPU",
             Self::Preset => "Quality preset",
             Self::RenderScale => "Render resolution",
             Self::Antialiasing => "Anti-aliasing",
@@ -648,6 +705,8 @@ impl Setting {
             Self::DepthOfField => "Depth of field",
             Self::MotionBlur => "Motion blur",
             Self::LensEffects => "Lens effects",
+            Self::Sound => "Sound",
+            Self::Speakers => "Output device",
             Self::MainVolume => "Master volume",
             Self::MusicVolume => "Music volume",
             Self::SoundsVolume => "Sound effects",
@@ -655,6 +714,7 @@ impl Setting {
             Self::MuteInBackground => "Mute in background",
             Self::LookSensitivity => "Mouse sensitivity",
             Self::InvertLook => "Invert mouse Y-axis",
+            Self::Prompts => "Button prompts",
             Self::StickSensitivity => "Controller sensitivity",
             Self::InvertStick => "Invert controller Y-axis",
             Self::Vibration => "Vibration",
@@ -676,6 +736,7 @@ impl Setting {
             Self::WindowMode => "Switches between borderless fullscreen and a window.",
             Self::Display => "Selects the monitor used in fullscreen.",
             Self::WindowSize => "Sets the window size. Drag its edges for other sizes.",
+            Self::Launcher => "Shows the launcher each time the game starts.",
             Self::Vsync => "Syncs frames to the display to prevent tearing. Off lowers input lag.",
             Self::MaxFps => "Caps frames per second. A steady cap looks smoother.",
             Self::Hdr => "Shows brighter highlights on an HDR display.",
@@ -683,6 +744,7 @@ impl Setting {
             Self::Peak => "Raise until the logo just disappears.",
             Self::Brightness => "Adjust until the logo is barely visible.",
             Self::ShowFps => "Shows the frame rate in the top-right corner.",
+            Self::Gpu => "Selects the graphics card the game renders on.",
             Self::Preset => "Sets every graphics option except render resolution.",
             Self::RenderScale => "Scales the 3D resolution. Lower values improve performance.",
             Self::Antialiasing => "Smooths jagged edges. TAA is smoothest; SMAA is sharpest.",
@@ -693,6 +755,8 @@ impl Setting {
             Self::DepthOfField => "Blurs objects outside the camera's focus.",
             Self::MotionBlur => "Blurs fast movement.",
             Self::LensEffects => "Adds film grain, vignetting and chromatic aberration.",
+            Self::Sound => "Turns all sound on or off. Volumes stay as set.",
+            Self::Speakers => "Selects the speakers or headphones to play on.",
             Self::MainVolume => "Sets the overall volume.",
             Self::MusicVolume => "Sets the music volume.",
             Self::SoundsVolume => "Sets the volume of game sounds.",
@@ -700,6 +764,7 @@ impl Setting {
             Self::MuteInBackground => "Mutes the game when it isn't in focus.",
             Self::LookSensitivity => "Sets how fast the mouse turns the camera.",
             Self::InvertLook => "Inverts vertical mouse look.",
+            Self::Prompts => "Sets the controller buttons shown in prompts.",
             Self::StickSensitivity => "Sets how fast the stick turns the camera.",
             Self::InvertStick => "Inverts vertical stick look.",
             Self::Vibration => "Sets controller vibration strength.",
@@ -723,6 +788,7 @@ impl Setting {
             Self::Hdr => screens.hdr,
             Self::PaperWhite => screens.hdr && settings.hdr,
             Self::Peak => screens.hdr && settings.hdr && screens.peak.is_none(),
+            Self::Launcher => screens.launcher,
             _ => true,
         }
     }
@@ -742,6 +808,9 @@ impl Setting {
             Self::WindowSize if !windowed => Some("Available in windowed mode only."),
             Self::ConfinePointer if windowed => Some("Available in fullscreen only."),
             Self::Vsync if screens.vsync_forced => Some("Your graphics driver forces V-Sync on."),
+            Self::Speakers if screens.speakers.is_empty() => Some("No output devices found."),
+            Self::Gpu if screens.gpus.named => Some("Set by the --gpu option."),
+            Self::Gpu if screens.gpus.names.len() < 2 => Some("Only one suitable GPU found."),
             _ => None,
         }
     }
@@ -836,11 +905,13 @@ impl Setting {
                 ),
                 None => (RATES.len(), RATES.len() + 1),
             },
+            // Custom follows the presets, once there are graphics of the player's own.
             Self::Preset => {
-                let now = Preset::of(settings);
-                place(
-                    PRESETS.iter().position(|(_, preset)| *preset == now),
-                    PRESETS.len(),
+                let at = preset_of(settings.graphics());
+                let custom = at.is_none() || settings.custom.is_some();
+                (
+                    at.unwrap_or(PRESETS.len()),
+                    PRESETS.len() + usize::from(custom),
                 )
             }
             Self::Antialiasing => {
@@ -852,6 +923,33 @@ impl Setting {
                 let now = settings.shadows;
                 let at = SHADOWS.iter().position(|&(choice, _)| choice == now);
                 place(at, SHADOWS.len())
+            }
+            // The engine's pick, then each GPU.
+            Self::Gpu => {
+                let names = &screens.gpus.names;
+                let at = match &settings.gpu {
+                    None => Some(0),
+                    Some(name) => {
+                        (names.iter().position(|offered| offered == name)).map(|at| at + 1)
+                    }
+                };
+                place(at, names.len() + 1)
+            }
+            // The system's default, then each device.
+            Self::Speakers => {
+                let devices = &screens.speakers;
+                let at = match &settings.speakers {
+                    None => Some(0),
+                    Some(id) => {
+                        (devices.iter().position(|device| device.id == *id)).map(|at| at + 1)
+                    }
+                };
+                place(at, devices.len() + 1)
+            }
+            Self::Prompts => {
+                let now = settings.prompts;
+                let at = PROMPTS.iter().position(|&(kind, _)| kind == now);
+                place(at, PROMPTS.len())
             }
             Self::SoftwarePointer => (usize::from(settings.software_pointer), 2),
             Self::ColorFilter => {
@@ -884,9 +982,24 @@ impl Setting {
             }
             Self::WindowSize => return screens.sizes().nth(at).map(WindowAsk::Size),
             Self::MaxFps => settings.max_fps = RATES.get(at).copied().and_then(NonZeroU32::new),
-            Self::Preset => PRESETS[at].1.apply(settings),
+            Self::Preset => {
+                keep_custom(settings);
+                match PRESETS.get(at) {
+                    Some(&(_, preset)) => settings.set_graphics(preset),
+                    None => settings.set_graphics(settings.custom.unwrap_or(settings.graphics())),
+                }
+            }
             Self::Antialiasing => settings.antialiasing = ANTIALIASING[at].0,
             Self::Shadows => settings.shadows = SHADOWS[at].0,
+            Self::Gpu => {
+                settings.gpu =
+                    (at.checked_sub(1)).and_then(|at| screens.gpus.names.get(at).cloned());
+            }
+            Self::Speakers => {
+                let device = at.checked_sub(1).and_then(|at| screens.speakers.get(at));
+                settings.speakers = device.map(|device| device.id.clone());
+            }
+            Self::Prompts => settings.prompts = PROMPTS[at].0,
             Self::SoftwarePointer => settings.software_pointer = at == 1,
             Self::ColorFilter => settings.color_filter = FILTERS[at].0,
             _ => {}
@@ -940,9 +1053,15 @@ impl Setting {
         } else {
             match self {
                 Self::MaxFps => settings.max_fps = default.max_fps,
-                Self::Preset => Preset::of(&default).apply(settings),
+                Self::Preset => {
+                    keep_custom(settings);
+                    settings.set_graphics(default.graphics());
+                }
                 Self::Antialiasing => settings.antialiasing = default.antialiasing,
                 Self::Shadows => settings.shadows = default.shadows,
+                Self::Gpu => settings.gpu = default.gpu,
+                Self::Speakers => settings.speakers = default.speakers,
+                Self::Prompts => settings.prompts = default.prompts,
                 Self::ColorFilter => settings.color_filter = default.color_filter,
                 _ => {}
             }
@@ -1002,6 +1121,19 @@ impl Setting {
             Self::Preset => into.write_str(PRESETS.get(at).map_or("Custom", |(name, _)| name)),
             Self::Antialiasing => into.write_str(ANTIALIASING[at].1),
             Self::Shadows => into.write_str(SHADOWS[at].1),
+            Self::Gpu => match at.checked_sub(1) {
+                None => into.write_str("Auto"),
+                Some(at) => into.write_str(
+                    (screens.gpus.names.get(at)).map_or("Not available", String::as_str),
+                ),
+            },
+            Self::Speakers => match at.checked_sub(1) {
+                None => into.write_str("System default"),
+                Some(at) => into.write_str(
+                    (screens.speakers.get(at)).map_or("Not connected", |device| &device.name),
+                ),
+            },
+            Self::Prompts => into.write_str(PROMPTS[at].1),
             Self::SoftwarePointer => into.write_str(["System", "In-game"][at.min(1)]),
             Self::ColorFilter => into.write_str(FILTERS[at].1),
             _ => Ok(()),
@@ -1171,6 +1303,16 @@ mod tests {
             light: DisplayLight::default(),
             vsync_forced: false,
             dense: false,
+            speakers: vec![Speaker {
+                id: "wasapi:desk".to_owned(),
+                name: "Desk speakers".to_owned(),
+            }],
+            gpus: Gpus {
+                names: vec!["Big GPU".to_owned(), "Small GPU".to_owned()],
+                in_use: "Big GPU".to_owned(),
+                named: false,
+            },
+            launcher: true,
         }
     }
 
@@ -1202,16 +1344,16 @@ mod tests {
             setting.write(&settings, &windowed, &mut value);
             assert!(!value.is_empty(), "{setting:?} shows no value");
         }
-        assert_eq!(labels.len(), 39);
+        assert_eq!(labels.len(), 44);
         // Without a window there's none to change, nor HDR.
         let none = Screens::default();
         let hidden = all().filter(|setting| !setting.shows(&settings, &none));
-        assert_eq!(hidden.count(), 3, "HDR's");
+        assert_eq!(hidden.count(), 4, "HDR's, and the launcher's without one");
         let locked = all().filter(|setting| setting.locked(&none).is_some());
         assert_eq!(
             locked.count(),
-            4,
-            "the window's three, and the pointer's hold"
+            6,
+            "the window's three, the pointer's hold, the speakers and the GPU"
         );
         // What changes only a window says why not in fullscreen, and the other way round.
         assert!(Setting::WindowSize.locked(&full).is_some());
@@ -1419,8 +1561,7 @@ mod tests {
         let (_, highest) = PRESETS[PRESETS.len() - 1];
         let shadows = SHADOWS.last().map(|(choice, _)| *choice);
         assert_eq!(Some(highest.shadows), shadows);
-        assert_eq!(highest.effects, [true; 6]);
-        assert_eq!(Preset::of(&PlayerSettings::default()), highest);
+        assert_eq!(highest, PlayerSettings::default().graphics());
     }
 
     /// A dense display starts at three quarters of the render scale. The presets, a first run's
@@ -1444,7 +1585,7 @@ mod tests {
         assert_eq!(name(&settings), "Cinematic");
         assert!(!Setting::RenderScale.changed(&settings, &dense));
         assert!(Setting::RenderScale.changed(&settings, &other));
-        assert_eq!(Preset::lower(&mut settings), Some("Quality"));
+        assert_eq!(lower(&mut settings), Some("Quality"));
         assert!(Setting::Preset.step(-1, false, &mut settings, &dense).0);
         assert_eq!(name(&settings), "Balanced");
         assert_eq!(settings.render_scale, 0.75);
@@ -1502,6 +1643,31 @@ mod tests {
         assert_eq!((settings.render_scale, settings.reflections), (1.0, false));
         assert!(Setting::Bloom.step(1, true, &mut settings, &none).0);
         assert_eq!(name(&settings), "Custom");
+    }
+
+    /// Graphics of the player's own stay as Custom once a preset is picked over them, and a reset
+    /// too, and Custom picks them back.
+    #[test]
+    fn custom_graphics_stay_pickable() {
+        let none = Screens::default();
+        let mut settings = PlayerSettings::default();
+        let name = |settings: &PlayerSettings| {
+            let mut value = String::new();
+            Setting::Preset.write(settings, &none, &mut value);
+            value
+        };
+        assert!(Setting::Bloom.step(1, true, &mut settings, &none).0);
+        let own = settings.graphics();
+        assert!(Setting::Preset.step(1, true, &mut settings, &none).0);
+        assert_eq!(name(&settings), "Performance", "round, from Custom");
+        assert_eq!(settings.custom, Some(own));
+        assert!(Setting::Preset.step(-1, true, &mut settings, &none).0);
+        assert_eq!((&*name(&settings), settings.graphics()), ("Custom", own));
+        assert!(Setting::Preset.reset(&mut settings, &none));
+        assert_eq!(name(&settings), "Cinematic");
+        let after = Setting::Preset.step(1, false, &mut settings, &none).0;
+        assert!(after, "Custom is after the last preset");
+        assert_eq!((&*name(&settings), settings.graphics()), ("Custom", own));
     }
 
     /// The game's own settings step, slide, show and read back as the engine's do.

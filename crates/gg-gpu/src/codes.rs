@@ -13,6 +13,8 @@ gg_diag::codes! {
     GPU_GENERAL = "gpu.general";
     /// No GPU can run the engine, each one's problem named.
     GPU_NO_DEVICE = "gpu.no_device";
+    /// The GPU the player chose isn't there or can't run the engine, so the engine picks another.
+    GPU_MISSING = "gpu.missing";
     /// Mesh shaders were asked for, but the device has none.
     GPU_NO_MESH_SHADERS = "gpu.no_mesh_shaders";
     /// Ray queries were asked for, but the device hasn't what they need.

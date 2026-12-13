@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use gg_core::Result;
 use gg_renderer::{
-    Arenas, MemoryBudget, Renderer, Settings, Tracing, Validation, Viewport, Vulkan,
+    Arenas, GpuChoice, MemoryBudget, Renderer, Settings, Tracing, Validation, Viewport, Vulkan,
 };
 use tracing::{debug, error, info, warn};
 
@@ -1109,7 +1109,10 @@ fn known_shaders(app: &App, args: &Args) -> &'static [&'static str] {
 
 pub(crate) fn settings<'a>(app: &'a App, args: &'a Args) -> Settings<'a> {
     Settings {
-        gpu: args.gpu.as_deref(),
+        gpu: args
+            .gpu
+            .as_deref()
+            .map_or(GpuChoice::Best, GpuChoice::Named),
         // Before the limit kept is read. If that's another, the first frame makes the swapchain
         // again.
         vsync: args.vsync

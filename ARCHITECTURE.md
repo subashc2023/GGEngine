@@ -1880,6 +1880,13 @@ needs no other code.
 - A shipped game first opens fullscreen, unless it asks for a window (`App::windowed`), and then as
   the player left it. So a first run times its graphics at the size they're played at. Development
   builds open windowed.
+- A game may open on a launcher before the mark (`FrontEnd::launcher`): the window, V-Sync, the
+  quality preset, the GPU, the sound and its output device, and the button prompts, then Play.
+  - It's a page in the game's window on the settings' own rows, so there's one UI and one
+    settings file, and a pad works it.
+  - It shows over the world held dark, at each start until the player turns it off in Settings.
+  - It offers no render API and no VR: the engine has one backend and no XR, and a choice that does
+    nothing would mislead.
 - It takes the player's input above every layer while it shows, and in the dark that a level loads
   in. The game then hears only what's let go, polls nothing held, and has no grab on the cursor.
   Once the input is the game's again, it hears what's still held.
@@ -1925,6 +1932,15 @@ The player's settings work in every game without its code
   (`Context::display_light`): on Windows, DXGI's peak and the SDR content brightness, to the
   sliders' steps. A first run takes them, and a reset goes back to them. So most players only
   confirm the steps.
+- The quality preset's Custom is the player's own graphics. Picking a preset over them keeps them,
+  and Custom picks them back.
+- The output device is kept by cpal's ID, which stays across runs and tells two devices of one name
+  apart. One that's gone plays on the default until a listing finds it back.
+- The GPU is kept by name, and read from the file before the renderer starts. A change takes the
+  game's start, so Settings asks to restart, and the launcher's Play restarts. One that's gone or
+  can't run the engine gives way to the engine's pick, and `--gpu` overrides it.
+- Only GPUs of the best kind present are offered. So a discrete GPU hides integrated ones, and any
+  GPU hides a CPU renderer: those run games far slower. `--gpu` still picks any that can run.
 - With V-sync off, frames don't wait for the display. They tear only on drivers that can't replace a
   frame that waits, such as macOS's. Where a driver always waits, the setting says so.
 - They lie over what the game asks for and don't replace it. A bus is heard at the game's volume

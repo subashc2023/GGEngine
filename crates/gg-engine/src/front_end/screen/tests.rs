@@ -1,4 +1,5 @@
 use super::*;
+use crate::front_end::Gpus;
 use crate::front_end::testing::{Bench, with_levels};
 use crate::pointer::Shown;
 use crate::{CursorGrab, DisplayLight, Key, Pad, PlayerSettings, Pointer, Stick, Tells};
@@ -54,6 +55,97 @@ fn a_skipped_mark_waits_for_the_scene_behind_it() {
     bench.seconds(0.6);
     assert_eq!(bench.stage(), Stage::Title);
     assert_eq!(bench.cx.world().scene(), Some("scenes/caves.ron"));
+}
+
+/// A game with a launcher opens on it, over its world held and dark. A row applies as it changes,
+/// and the tabs' keys turn to no other tab. Play goes on to the mark, behind which the backdrop
+/// loads.
+#[test]
+fn a_launcher_opens_first_and_play_goes_on_to_the_boot() {
+    let front_end = with_levels().backdrop("scenes/caves.ron").launcher();
+    let mut bench = Bench::new("front-launches", front_end);
+    assert_eq!(
+        (bench.stage(), bench.page()),
+        (Stage::Launch, Some(Page::Launcher))
+    );
+    bench.seconds(1.0);
+    assert!(bench.cx.world_held(), "nobody sees it");
+    let flow = &bench.shell().shared().flow;
+    assert_eq!((flow.veil(), flow.curtain()), (1.0, 0.0));
+    let backdrop = Some("scenes/caves.ron");
+    assert_ne!(bench.cx.world().scene(), backdrop, "it waits for the dark");
+    assert!(bench.says("GAME"));
+    assert_eq!(bench.focused().as_deref(), Some("play"));
+    bench.press(Key::KeyE);
+    assert!(bench.says("V-Sync"), "the same tab");
+    let vsync = bench.cx.player_settings().vsync;
+    bench.click("row:vsync");
+    assert_eq!(bench.cx.player_settings().vsync, !vsync);
+    assert_eq!(bench.cx.vsync(), !vsync, "applied");
+    bench.click("play");
+    assert_eq!(
+        (bench.stage(), bench.page()),
+        (Stage::Boot, Some(Page::Boot))
+    );
+    bench.press(Key::Space);
+    bench.seconds(1.0);
+    assert_eq!(bench.stage(), Stage::Title);
+    assert_eq!(bench.cx.world().scene(), backdrop);
+    assert!(!bench.cx.world_held());
+}
+
+/// The launcher shows only in a game that has one, while the player has it, and not in a run that
+/// started again. Quit on it ends the run.
+#[test]
+fn the_launcher_shows_while_the_player_has_it() {
+    let launches = || with_levels().launcher();
+    let off = Bench::set_up("front-launcher-off", launches(), |cx| {
+        cx.ui.front.settings.launcher = false;
+    });
+    assert_eq!(off.stage(), Stage::Boot);
+    let again = Bench::set_up("front-launcher-again", launches(), |cx| {
+        cx.ui.front.restarted = true;
+    });
+    assert_eq!(again.stage(), Stage::Boot);
+    assert_eq!(
+        Bench::new("front-no-launcher", with_levels()).stage(),
+        Stage::Boot
+    );
+    let mut quits = Bench::new("front-launcher-quits", launches());
+    quits.click("quit");
+    assert_eq!(quits.stage(), Stage::Leaving);
+}
+
+/// A GPU the player chose takes the game's start only if it isn't the one in use, and only one
+/// that can run the engine counts. One that `--gpu` named holds.
+#[test]
+fn only_another_gpu_takes_a_restart() {
+    let gpus = Gpus {
+        names: vec!["Big GPU".to_owned(), "Small GPU".to_owned()],
+        in_use: "Big GPU".to_owned(),
+        named: false,
+    };
+    let choosing = |gpu: Option<&str>| PlayerSettings {
+        gpu: gpu.map(str::to_owned),
+        ..PlayerSettings::default()
+    };
+    assert!(!gpus.restarts(&choosing(None)), "the engine's pick");
+    assert!(!gpus.restarts(&choosing(Some("Big GPU"))));
+    assert!(gpus.restarts(&choosing(Some("Small GPU"))));
+    assert!(
+        !gpus.restarts(&choosing(Some("Gone GPU"))),
+        "gives way to the pick"
+    );
+    let on_small = Gpus {
+        in_use: "Small GPU".to_owned(),
+        ..gpus.clone()
+    };
+    assert!(on_small.restarts(&choosing(None)));
+    let named = Gpus {
+        named: true,
+        ..on_small
+    };
+    assert!(!named.restarts(&choosing(None)));
 }
 
 /// A page opens on another, and closes back to it with its focus where it was.

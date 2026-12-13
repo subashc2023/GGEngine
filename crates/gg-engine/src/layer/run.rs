@@ -67,6 +67,7 @@ impl Context {
         cx.read_bindings();
         cx.player.pointers.give(app.pointer);
         cx.ui.front.game.clone_from(&app.front_end);
+        cx.ui.front.again.clone_from(&app.again);
         if aloud {
             cx.output.audio = Audio::aloud();
         }

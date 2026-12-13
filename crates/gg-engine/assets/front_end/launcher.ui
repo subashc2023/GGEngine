@@ -1,0 +1,83 @@
+// The launcher, before the game starts: a few settings on the left, and on the right what the focused
+// one does, with Play under it. It's on black, because the game's scene shows only once it starts.
+data {
+    game: "GAME"
+    tab: "launch"
+    clear: false                        // unused: the settings' code sets it
+
+    // A row's `shape` is a `SettingRow`'s, "heading" or "reset".
+    rows: [
+        { key: window_mode, label: "Window mode", shape: "choice", text: "Fullscreen", fraction: 0
+          on: false, enabled: true }
+        { key: vsync, label: "V-Sync", shape: "toggle", text: "On", on: true }
+        { key: reset-launch, label: "Reset to defaults", shape: "reset" }
+    ]
+
+    // The panel: the row's name, what it does, why it can't be changed or what came of a change,
+    // and what it comes to on this machine.
+    title: "Window mode"
+    help: "Switches between borderless fullscreen and a window."
+    why: ""
+    note: ""
+    preview: ""                         // unused: no row here has a picture to judge it by
+    peak: 1000; light_a: 345; light_b: 588; light_c: 1000   // unused, as `preview`
+
+    confirm: "Change"; alt: "Reset"
+}
+focus: play
+wasd: true
+
+// What scrolls only at large text in a narrow view, where what's cut says so.
+style unbarred { part bar { width: 0 } }
+
+style launcher.panel: unbarred {
+    width: fill; height: fill
+    gap: $space.m
+}
+
+style why: body { text.color: $color.text }
+
+style launcher.go: menu.item { width: 10em }
+
+column page {
+    width: fill; height: fill
+    padding: $margin.x $margin.y
+    gap: $space.l
+
+    text "{game}" { style: title.page; wrap: true }
+
+    row { width: fill; height: fill; gap: $space.xl; margin: 0 0 0 $space.l
+        // Down from the last row goes on to Play.
+        scroll rows { width: fill 3; max_width: 1100; height: fill; fade: 72
+            focus: group
+            highlight: MenuHighlight
+            stagger: 0.015
+            for row in rows {
+                if row.shape == "heading" {
+                    text "{row.label}" { style: group.heading }
+                } else if row.shape == "reset" {
+                    button row { style: setting.button; margin: 0 $space.l $space.s 0
+                        text "{row.label}" { style: setting.label; wrap: true }
+                    }
+                } else {
+                    SettingRow { ..row }
+                }
+            }
+        }
+
+        column { width: fill 2; height: fill; gap: $space.l; padding: 0 $space.l 0 0
+            scroll about { style: launcher.panel; watch: {title}
+                text "{title}" { style: head; wrap: true; lines: 4 }
+                text "{help}" { style: body; wrap: true; lines: 16; width: fill }
+                if why != "" { text "{why}" { style: why; wrap: true; width: fill } }
+                if note != "" { text "{note}" { style: small; wrap: true; width: fill } }
+            }
+            row { gap: $space.m; focus: group; highlight: MenuHighlight
+                button play "Play" { style: launcher.go }
+                button quit "Quit" { style: launcher.go }
+            }
+        }
+    }
+}
+
+Footer { confirm: {confirm}; alt: {alt} }

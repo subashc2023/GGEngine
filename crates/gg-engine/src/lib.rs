@@ -470,7 +470,9 @@ pub use physics::{
 };
 pub use physics::{MotorEvent, PlatformerMotor, WorldPhysics};
 pub use player_input::{ActionState, UiChange, WorldInput};
-pub use player_settings::{AntialiasingChoice, ColorFilter, PlayerSettings, ShadowChoice};
+pub use player_settings::{
+    AntialiasingChoice, ColorFilter, Graphics, PlayerSettings, ShadowChoice,
+};
 pub use pointer::{Pointer, PointerKind};
 use recording::Recorder;
 pub use reflect::Reflect;
@@ -636,6 +638,9 @@ pub struct App {
     hang_limit: Option<u32>,
     /// When [`run`] began. The run's load is timed from it.
     started: Option<Instant>,
+    /// How the game starts again, as the player's settings may ask: `None` where the run's
+    /// arguments aren't its executable's ([`run_with`]).
+    again: Option<hang::Again>,
     /// How sessions the layers host and join start ([`Context::host`]).
     ///
     /// The run's arguments fill it in, except [`rollback`](Self::rollback).
@@ -682,6 +687,7 @@ impl App {
             mods_in_play: None,
             hang_limit: None,
             started: None,
+            again: None,
             own_sessions: layer::OwnSessions::default(),
             embeds_game: false,
             #[cfg(feature = "dev")]
@@ -1394,7 +1400,7 @@ pub fn run_with(app: App, args: impl IntoIterator<Item = impl Into<OsString>>) -
 /// There, one that hangs starts the game again as it was given `own`, the executable's arguments,
 /// unless it was itself started so.
 fn run_args(
-    app: App,
+    mut app: App,
     started: Instant,
     program: &str,
     args: impl IntoIterator<Item = OsString>,
@@ -1427,6 +1433,7 @@ fn run_args(
     // event twice.
     let log = gg_core::log::init(app.name, Some(&log_dir(app.name)), !args.embedded);
     let name = app.name;
+    app.again = own.clone().and_then(hang::Again::new);
     let again = own.filter(|_| fatal::shown(&args) && !args.restarted);
     let _watching = hang::watch(app.hang_limit, again.and_then(hang::Again::new));
     let ran = panic::catch_unwind(AssertUnwindSafe(|| {

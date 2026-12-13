@@ -117,6 +117,8 @@ Each phase's milestones, and what each deferred, are in git history.
 - **HDR set by pictures**: a first run on an HDR display, and Settings' Calibrate display; UI files
   draw in nits (`light`) (2026-12-09); the peak and the paper white start from what Windows says of
   the display, which the peak's picture tells its own peak (2026-12-13)
+- **A launcher**: before the mark, in the game's window, with Settings' new rows: Custom picked back,
+  sound off, the output device, the GPU with a restart, and the button prompts (2026-12-13)
 - **gg-engine split in three**: gg-world and gg-sim under gg-engine, internal lifecycle calls
   sealed, gg-sim's drawing halves in gg-engine's `draw`, every code declared in a `codes.rs`, and
   `Context` in parts by concern (2026-12-11)
@@ -468,6 +470,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Asking the other player before a session's New match | Players start matches over each other's |
 | Shards' menu as a UI file | Shards' menu changes |
 | Entries of a game's own in the main menu and the pause | A game's menu needs one |
+| The launcher shown by Shift held at start, which needs the keys held as the window gains focus (event.rs drops them); a render API and VR offered there | A player turns it off and needs it back before the menus, or the engine gains another backend or XR |
 | Drops onto surfaces: picks read back depth and answer the world point; models and prefabs land there; End drops the picked onto the surface below | Someone places on tables and ledges by eye |
 | Assets: thumbnails of fonts, prefabs and UIs; New Folder, Rename, and New Script and Scene | Someone browses those, or files assets from the editor |
 | Paint: rectangles and stamps, a new map from the editor, painting through the game's camera, the legend edited from the palette, sheets decoded off the main thread | Someone builds levels in the editor |
