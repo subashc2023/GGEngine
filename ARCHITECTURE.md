@@ -1916,11 +1916,15 @@ The player's settings work in every game without its code
   | Setting | Its picture | Why it's exact |
   |---|---|---|
   | HDR | The mark at the paper white, then at three lights up to the peak | In SDR all four are one white |
-  | Peak brightness | The mark at the peak, on a field of 10,000 nits | Both are absolute, and the display clips them to one once the peak reaches its own |
+  | Peak brightness | The mark at the peak, on a field of 10,000 nits | Both are absolute, and the display clips them to one once the peak reaches its own. The display is told its own peak meanwhile, so one that tone-maps by what it's told clips there too |
   | Paper white | The interface's white, beside the mark at the peak | The paper white moves the first and not the second |
   | Brightness | A dark mark on black | Brightness bends every color below white, the canvas's too |
 
   The paper white scales the view's shadows too, so it's set before brightness.
+- The peak and the paper white start from what the OS says of the display, where it says
+  (`Context::display_light`): on Windows, DXGI's peak and the SDR content brightness, to the
+  sliders' steps. A first run takes them, and a reset goes back to them. So most players only
+  confirm the steps.
 - With V-sync off, frames don't wait for the display. They tear only on drivers that can't replace a
   frame that waits, such as macOS's. Where a driver always waits, the setting says so.
 - They lie over what the game asks for and don't replace it. A bus is heard at the game's volume
@@ -2571,6 +2575,8 @@ those after it. Sponza at 3840×2160 goes from 11.5 ms a frame to 0.2 on an M5 M
   - The peak is the player's, except where the OS says what the display shows now. macOS does, and
     it changes with the screen's brightness, so the frame reads it every frame and the player sets
     none. macOS has no absolute light either: 203 nits stand for the desktop's white.
+  - The display is told the peak as HDR metadata. While the peak's picture shows, it's told its own
+    instead, where the OS says (`Hdr::tells`).
   - The canvas's white is the paper white. Its light past white shows in HDR as bright as it's
     drawn, past the peak too, up to 10,000 nits. So a UI file can draw in absolute light (gg-ui's
     `light`), which the pictures that HDR is set by need.

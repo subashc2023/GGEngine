@@ -1,7 +1,7 @@
 use super::*;
 use crate::front_end::testing::{Bench, with_levels};
 use crate::pointer::Shown;
-use crate::{CursorGrab, Key, Pad, PlayerSettings, Pointer, Stick};
+use crate::{CursorGrab, DisplayLight, Key, Pad, PlayerSettings, Pointer, Stick, Tells};
 
 /// A run goes from the mark to the title to the menu, and any button moves it on.
 #[test]
@@ -685,7 +685,7 @@ fn an_hdr_display_s_first_run_sets_its_picture_in_steps() {
     }
     go_on(&mut bench);
     assert!(bench.says("Peak brightness") && bench.says("1000 nits"));
-    assert!(bench.says("Adjust until the logo is barely visible."));
+    assert!(bench.says("Raise until the logo just disappears."));
     bench.press(Key::ArrowRight);
     assert_eq!(bench.cx.player_settings().peak, 1050.0);
     bench.frames(1);
@@ -718,6 +718,38 @@ fn an_hdr_display_s_first_run_sets_its_picture_in_steps() {
     go_on(&mut bench);
     assert_eq!(bench.page(), Some(Page::Menu));
     assert!(bench.kept("settings.ron").exists());
+}
+
+/// A first run starts the peak and the paper white from what the OS says of the display, to the
+/// sliders' steps. The display is told its own peak while the peak's picture shows, and the frames'
+/// peak before and after.
+#[test]
+fn a_first_run_starts_hdr_from_what_the_os_says_of_the_display() {
+    let mut bench = first_run("front-first-light");
+    bench.cx.set_display_light(DisplayLight {
+        peak: Some(456.0),
+        sdr_white: Some(240.0),
+    });
+    bench.cx.set_hdr_supported(true);
+    bench.frames(2);
+    assert_eq!(bench.page(), Some(Page::Calibrate));
+    let settings = bench.cx.player_settings();
+    assert_eq!((settings.peak, settings.paper_white), (450.0, 240.0));
+    let tells = |bench: &Bench| bench.cx.display_output().hdr.map(|hdr| hdr.tells);
+    bench.press(Key::Enter);
+    bench.press(Key::ArrowUp);
+    bench.press(Key::Enter);
+    bench.frames(1);
+    assert_eq!(tells(&bench), Some(Tells::Peak));
+    go_on(&mut bench);
+    assert!(bench.says("Peak brightness") && bench.says("450 nits"));
+    assert_eq!(tells(&bench), Some(Tells::Display));
+    bench.press(Key::ArrowRight);
+    assert_eq!(bench.cx.player_settings().peak, 500.0);
+    assert_eq!(tells(&bench), Some(Tells::Display), "as the peak changes");
+    go_on(&mut bench);
+    assert!(bench.says("Paper white") && bench.says("240 nits"));
+    assert_eq!(tells(&bench), Some(Tells::Peak));
 }
 
 /// Where the OS says the display's peak, the steps have none for it, and the pictures' lights

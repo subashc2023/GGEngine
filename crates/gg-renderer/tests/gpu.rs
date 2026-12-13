@@ -6493,6 +6493,7 @@ fn hdr_keeps_sdrs_mid_tones_and_rolls_highlights_off_to_its_peak() {
     let dim = Hdr {
         paper_white: 300.0,
         peak: 600.0,
+        ..Hdr::default()
     };
     for hdr in [Hdr::default(), dim] {
         let headroom = hdr.peak / hdr.paper_white;
@@ -6750,6 +6751,7 @@ fn a_view_blur_is_a_soft_defocus() {
     let hdr = Hdr {
         paper_white: ColorSpace::SCRGB_ONE,
         peak: 1_000.0,
+        ..Hdr::default()
     };
     let display = DisplayOutput {
         hdr: Some(hdr),

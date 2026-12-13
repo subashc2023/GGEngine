@@ -22,6 +22,7 @@ mod capture;
 pub mod codes;
 mod color_space;
 mod device;
+mod display_light;
 mod frame;
 // Public only for the GPU tests' mains, gg-gpu's and gg-renderer's. A feature would have to be on
 // for gg-gpu's own tests, and Cargo does that only by skipping the tests while it's off.
@@ -50,6 +51,7 @@ pub use buffer::GpuBuffer;
 pub use capture::Capture;
 pub use color_space::{ColorSpace, HdrLight};
 pub use device::{Device, MemoryBudget, SHADER_CAPABILITIES, UploadPath};
+pub use display_light::DisplayLight;
 pub use frame::{
     Arenas, BufferId, Compute, ComputePass, CopyRegion, Frame, Frames, Graph, ImageId, ImageKind,
     ImageRead, Indices, MAX_BUFFER_READ, MAX_BUFFER_READS, MAX_READS, Pass, PassId, RenderPass,

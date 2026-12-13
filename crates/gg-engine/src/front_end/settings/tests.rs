@@ -51,6 +51,7 @@ fn window() -> Screens {
         size: [1280, 720],
         hdr: true,
         peak: None,
+        light: crate::DisplayLight::default(),
         vsync_forced: false,
         dense: false,
     }

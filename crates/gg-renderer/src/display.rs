@@ -71,6 +71,8 @@ pub struct Hdr {
     pub paper_white: f32,
     /// The display's peak, in nits. 1,000 by default.
     pub peak: f32,
+    /// What the display is told the frames' peak is.
+    pub tells: Tells,
 }
 
 impl Default for Hdr {
@@ -78,8 +80,24 @@ impl Default for Hdr {
         Self {
             paper_white: 203.0,
             peak: 1_000.0,
+            tells: Tells::Peak,
         }
     }
+}
+
+/// What an HDR display is told the frames' brightest light is ([`Hdr::tells`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tells {
+    /// [`Hdr::peak`], which the frames roll off to.
+    #[default]
+    Peak,
+    /// The display's own peak, where the OS says
+    /// ([`Renderer::display_light`](crate::Renderer::display_light)), else [`Hdr::peak`].
+    ///
+    /// It's for a picture to set the peak by, whose light passes any peak. A display that
+    /// tone-maps by what it's told then shows that light as it is up to its own peak, and clips it
+    /// past there.
+    Display,
 }
 
 impl Hdr {
@@ -88,13 +106,21 @@ impl Hdr {
         Self { peak, ..self }
     }
 
-    /// Its light, within range.
-    pub(crate) fn light(self) -> HdrLight {
+    /// Its light, within range. `display_peak` is the display's own peak, where the OS says.
+    pub(crate) fn light(self, display_peak: Option<f32>) -> HdrLight {
         let default = Self::default();
         let or = |value: f32, default| if value.is_finite() { value } else { default };
         let paper_white = or(self.paper_white, default.paper_white).clamp(1.0, MOST_NITS);
         let peak = or(self.peak, default.peak).clamp(paper_white, MOST_NITS);
-        HdrLight { paper_white, peak }
+        let told = match (self.tells, display_peak) {
+            (Tells::Display, Some(display)) if display.is_finite() => display.clamp(1.0, MOST_NITS),
+            _ => peak,
+        };
+        HdrLight {
+            paper_white,
+            peak,
+            told,
+        }
     }
 }
 
@@ -171,7 +197,9 @@ impl OutputLight {
 
     /// What a target of `color_space` shows, presenting `hdr` if it's HDR's.
     pub(crate) fn new(color_space: ColorSpace, hdr: Option<Hdr>) -> Self {
-        let HdrLight { paper_white, peak } = hdr.unwrap_or_default().light();
+        let HdrLight {
+            paper_white, peak, ..
+        } = hdr.unwrap_or_default().light(None);
         let (space, white) = match color_space {
             ColorSpace::Srgb => return Self::SDR,
             ColorSpace::ScRgb => (1, paper_white / ColorSpace::SCRGB_ONE),
@@ -236,11 +264,21 @@ mod tests {
     use super::*;
 
     /// Settings out of range clamp, those that aren't finite are the default's, and the peak is no
-    /// less than the paper white.
+    /// less than the paper white. The display is told the peak.
     #[test]
     fn settings_out_of_range_clamp() {
         let light = |paper_white, peak| {
-            let HdrLight { paper_white, peak } = Hdr { paper_white, peak }.light();
+            let hdr = Hdr {
+                paper_white,
+                peak,
+                tells: Tells::Peak,
+            };
+            let HdrLight {
+                paper_white,
+                peak,
+                told,
+            } = hdr.light(Some(456.0));
+            assert_eq!(told, peak);
             [paper_white, peak]
         };
         assert_eq!(light(203.0, 1_000.0), [203.0, 1_000.0]);
@@ -261,6 +299,24 @@ mod tests {
         assert_eq!(exponent(f32::NAN), 1.0);
     }
 
+    /// A display told its own peak is told the OS's, where the OS says, and the frames' elsewhere.
+    /// The frames' light stays as set.
+    #[test]
+    fn a_display_told_its_own_peak_is_told_the_oss() {
+        let hdr = Hdr {
+            tells: Tells::Display,
+            ..Hdr::default()
+        };
+        let light = hdr.light(Some(456.0));
+        assert_eq!(
+            [light.paper_white, light.peak, light.told],
+            [203.0, 1_000.0, 456.0]
+        );
+        assert_eq!(hdr.light(None).told, 1_000.0);
+        assert_eq!(hdr.light(Some(f32::NAN)).told, 1_000.0);
+        assert_eq!(hdr.light(Some(50_000.0)).told, MOST_NITS);
+    }
+
     /// The clear color round the view shows at the paper white in each HDR space, and black at 0.
     /// PQ's codes are ST 2084's own: 0.5081 at 100 nits.
     #[test]
@@ -268,6 +324,7 @@ mod tests {
         let hdr = Hdr {
             paper_white: 100.0,
             peak: 400.0,
+            tells: Tells::Peak,
         };
         let of = |space| OutputLight::new(space, Some(hdr));
         let gray = [0.5, 0.5, 0.5, 1.0];

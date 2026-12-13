@@ -16,7 +16,7 @@ use gg_renderer::{Antialiasing, MIN_RENDER_SCALE, ShadowQuality};
 use serde::{Deserialize, Serialize};
 
 use crate::render_thread::Extracted;
-use crate::{Bus, ColorVision, Context, DisplayOutput, Hdr, Pointer, PointerKind};
+use crate::{Bus, ColorVision, Context, DisplayOutput, Hdr, Pointer, PointerKind, Tells};
 
 /// The state file that keeps them ([`Context::save_state`]).
 const FILE: &str = "settings.ron";
@@ -80,9 +80,15 @@ pub struct PlayerSettings {
     pub hdr: bool,
     /// The brightness of SDR white under HDR, the view's and the interface's alike, in nits. On
     /// macOS, 203 is the desktop's white ([`Hdr`]).
+    ///
+    /// The front end's default is the system's SDR white, where the OS says
+    /// ([`Context::display_light`]).
     pub paper_white: f32,
     /// The display's brightest highlight under HDR, in nits. Unused where the OS says the
-    /// display's ([`Context::display_peak`]).
+    /// display's now ([`Context::display_peak`]).
+    ///
+    /// The front end's default is the display's peak, where the OS says
+    /// ([`Context::display_light`]).
     pub peak: f32,
     /// The picture's mid-tones, the view's and the interface's alike, from 0.5 darker to 1.5
     /// brighter. Black and white stay, and so does HDR's light past white.
@@ -199,7 +205,9 @@ impl Default for PlayerSettings {
 
 /// What each number may be.
 pub(crate) const PAPER_WHITE: [f32; 2] = [80.0, 480.0];
-pub(crate) const PEAK: [f32; 2] = [400.0, 4000.0];
+/// The peak's least is well below DisplayHDR 400 and True Black 400 panels' ~450 nits, so the mark
+/// that sets it shows there before it goes.
+pub(crate) const PEAK: [f32; 2] = [200.0, 4000.0];
 pub(crate) const BRIGHTNESS: [f32; 2] = [0.5, 1.5];
 pub(crate) const LOOK: [f32; 2] = [0.1, 4.0];
 pub(crate) const POINTER: [f32; 2] = [1.0, 3.0];
@@ -375,6 +383,14 @@ impl Context {
         }
     }
 
+    /// Notes whether the menus show the picture that the peak is set by, for which the display is
+    /// told its own peak ([`Tells::Display`]).
+    pub(crate) fn set_peak_picture(&mut self, shows: bool) {
+        if std::mem::replace(&mut self.ui.front.peak_picture, shows) != shows {
+            self.apply_output();
+        }
+    }
+
     /// Reads the settings an earlier run kept, and applies them, as a run with a front end opens.
     pub(crate) fn read_settings(&mut self) {
         self.ui.front.first_run = matches!(self.read_state(FILE), Ok(None));
@@ -389,19 +405,6 @@ impl Context {
     fn apply_settings(&mut self, before: Option<&PlayerSettings>) {
         let settings = &self.ui.front.settings;
         let (vsync, max_fps, scale) = (settings.vsync, settings.max_fps, settings.render_scale);
-        let output = DisplayOutput {
-            hdr: settings.hdr.then_some(Hdr {
-                paper_white: settings.paper_white,
-                peak: settings.peak,
-            }),
-            brightness: settings.brightness,
-            color_vision: match settings.color_filter {
-                ColorFilter::Off => ColorVision::Off,
-                ColorFilter::Protanopia => ColorVision::Protanopia,
-                ColorFilter::Deuteranopia => ColorVision::Deuteranopia,
-                ColorFilter::Tritanopia => ColorVision::Tritanopia,
-            },
-        };
         let kind = match settings.software_pointer {
             true => PointerKind::Software,
             false => PointerKind::Hardware,
@@ -421,8 +424,31 @@ impl Context {
             self.set_render_scale(scale);
         }
         self.apply_volumes();
-        self.set_display_output(output);
+        self.apply_output();
         self.set_pointer(pointer);
+    }
+
+    fn apply_output(&mut self) {
+        let front = &self.ui.front;
+        let settings = &front.settings;
+        let output = DisplayOutput {
+            hdr: settings.hdr.then_some(Hdr {
+                paper_white: settings.paper_white,
+                peak: settings.peak,
+                tells: match front.peak_picture {
+                    true => Tells::Display,
+                    false => Tells::Peak,
+                },
+            }),
+            brightness: settings.brightness,
+            color_vision: match settings.color_filter {
+                ColorFilter::Off => ColorVision::Off,
+                ColorFilter::Protanopia => ColorVision::Protanopia,
+                ColorFilter::Deuteranopia => ColorVision::Deuteranopia,
+                ColorFilter::Tritanopia => ColorVision::Tritanopia,
+            },
+        };
+        self.set_display_output(output);
     }
 
     fn apply_volumes(&mut self) {
@@ -571,6 +597,7 @@ mod tests {
         let wild = read("(brightness: 0.0, render_scale: 9.0, text_size: NaN, main_volume: -3.0)");
         assert_eq!((wild.brightness, wild.render_scale), (BRIGHTNESS[0], 1.0));
         assert_eq!((wild.text_size, wild.main_volume), (1.0, 0.0));
+        assert_eq!(read("(peak: 300.0)").peak, 300.0, "below a 450-nit panel's");
         assert_eq!(read("not settings"), PlayerSettings::default());
     }
 

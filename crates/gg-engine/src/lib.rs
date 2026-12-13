@@ -421,9 +421,9 @@ pub use gg_renderer::MeshDraw;
 /// - What's still streaming to the GPU ([`Context::loading`]).
 pub use gg_renderer::{
     AmbientOcclusion, Antialiasing, Atmosphere, AutoExposure, Blend, Circle, ColorGrading,
-    ColorVision, DepthOfField, DisplayOutput, Fog, Hdr, Lens, MIN_RENDER_SCALE, Mesh, MotionBlur,
-    Panel, Projection, Reflections, Sampler, Shader, Sprite, SpriteSheet, Streaming, Texture,
-    TiltShift, Tonemapper, Viewpoint, Viewport,
+    ColorVision, DepthOfField, DisplayLight, DisplayOutput, Fog, Hdr, Lens, MIN_RENDER_SCALE, Mesh,
+    MotionBlur, Panel, Projection, Reflections, Sampler, Shader, Sprite, SpriteSheet, Streaming,
+    Tells, Texture, TiltShift, Tonemapper, Viewpoint, Viewport,
 };
 #[doc(inline)]
 pub use grant::Grant;

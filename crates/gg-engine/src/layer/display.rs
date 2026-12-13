@@ -1,6 +1,6 @@
 //! How the game's view reaches the player's display, as a game's settings and menus set it.
 
-use gg_renderer::DisplayOutput;
+use gg_renderer::{DisplayLight, DisplayOutput};
 
 use super::Context;
 use crate::render_thread::Extracted;
@@ -13,6 +13,8 @@ pub(super) struct Display {
     hdr_supported: bool,
     /// [`Context::display_peak`].
     peak: Option<f32>,
+    /// [`Context::display_light`].
+    light: DisplayLight,
     vsync_forced: bool,
 }
 
@@ -74,6 +76,20 @@ impl Context {
 
     pub(crate) fn set_display_peak(&mut self, peak: Option<f32>) {
         self.view.display.peak = peak;
+    }
+
+    /// What the OS says of the light of the window's display, in nits. Only Windows says: nothing
+    /// elsewhere, and headless.
+    ///
+    /// The player's settings start from it: the peak from its peak, the paper white from its SDR
+    /// white. It can change as the window moves to another monitor, or as the player changes the
+    /// system's settings.
+    pub fn display_light(&self) -> DisplayLight {
+        self.view.display.light
+    }
+
+    pub(crate) fn set_display_light(&mut self, light: DisplayLight) {
+        self.view.display.light = light;
     }
 
     /// Whether the window presents at the display's refresh rate whatever

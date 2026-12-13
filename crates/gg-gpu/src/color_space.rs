@@ -50,6 +50,12 @@ pub struct HdrLight {
     pub paper_white: f32,
     /// The brightest.
     pub peak: f32,
+    /// What the display is told the brightest is: usually `peak`.
+    ///
+    /// Some displays tone-map by what they're told. Told more than their own peak, they dim the
+    /// light that sets the peak, which then never clips. Told their own, they show light as it is up
+    /// to there.
+    pub told: f32,
 }
 
 impl HdrLight {
@@ -62,10 +68,10 @@ impl HdrLight {
             .display_primary_green(xy(0.3, 0.6))
             .display_primary_blue(xy(0.15, 0.06))
             .white_point(xy(0.3127, 0.329))
-            .max_luminance(self.peak)
+            .max_luminance(self.told)
             .min_luminance(0.0)
-            .max_content_light_level(self.peak)
-            .max_frame_average_light_level(self.paper_white.min(self.peak))
+            .max_content_light_level(self.told)
+            .max_frame_average_light_level(self.paper_white.min(self.told))
     }
 }
 
@@ -184,19 +190,20 @@ mod tests {
         );
     }
 
-    /// A display is told the peak, and an average no brighter than it.
+    /// A display is told `told` as the peak, and an average no brighter than it.
     #[test]
-    fn the_metadata_says_the_peak_and_an_average_within_it() {
+    fn the_metadata_says_the_told_peak_and_an_average_within_it() {
         let light = HdrLight {
             paper_white: 203.0,
             peak: 1000.0,
+            told: 456.0,
         };
         let metadata = light.metadata();
-        assert_eq!(metadata.max_luminance, 1000.0);
-        assert_eq!(metadata.max_content_light_level, 1000.0);
+        assert_eq!(metadata.max_luminance, 456.0);
+        assert_eq!(metadata.max_content_light_level, 456.0);
         assert_eq!(metadata.max_frame_average_light_level, 203.0);
         let dim = HdrLight {
-            peak: 100.0,
+            told: 100.0,
             ..light
         };
         assert_eq!(dim.metadata().max_frame_average_light_level, 100.0);

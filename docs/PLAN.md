@@ -115,7 +115,8 @@ Each phase's milestones, and what each deferred, are in git history.
 - **Better low settings**: textures as sharp below full resolution, and a shadow quality that trades
   fineness for speed and memory (2026-12-08)
 - **HDR set by pictures**: a first run on an HDR display, and Settings' Calibrate display; UI files
-  draw in nits (`light`) (2026-12-09)
+  draw in nits (`light`) (2026-12-09); the peak and the paper white start from what Windows says of
+  the display, which the peak's picture tells its own peak (2026-12-13)
 - **gg-engine split in three**: gg-world and gg-sim under gg-engine, internal lifecycle calls
   sealed, gg-sim's drawing halves in gg-engine's `draw`, every code declared in a `codes.rs`, and
   `Context` in parts by concern (2026-12-11)
@@ -241,7 +242,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 |---|---|
 | The graph ordering passes by use and dropping unused ones; image passes on the compute queue; one submit a queue | Games add passes, or a profile shows them |
 | `*IndirectCount` draws, one a pipeline, none recorded a run; visibility kept per slot and meshlet across frames | The render thread outlasts the GPU |
-| HDR from the OS: the peak's default from Windows' `DXGI_OUTPUT_DESC1` and Wayland's color management, the paper white's from Windows' SDR white level, and HDR offered on Windows only with the display's HDR mode on (DEFECTS' Windows and the dock) | Someone can test on a Windows HDR display |
+| HDR from the OS: the peak's and the paper white's defaults from Wayland's color management, and HDR offered on Windows only with the display's HDR mode on (DEFECTS' Windows and the dock) | Someone can test on a Linux HDR display, or a player without HDR sees the setting |
 | Culling shadow casters by what's hidden, spots by their cones, blended draws, the canvas, layers' own meshes | A profile shows them |
 | Less work a frame: lights that changed, rows that left tables, culling in place, IDs only when picked, a one-pass depth pyramid | A profile shows it |
 | The render scale in Luau; sharpening after its upscale | A script sets it, or a scale below 1 looks soft |

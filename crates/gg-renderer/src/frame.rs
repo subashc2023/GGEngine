@@ -1166,9 +1166,10 @@ impl Renderer {
     fn output_light(&mut self, hdr: Option<Hdr>) -> Result<OutputLight> {
         let peak = self.display_peak();
         let hdr = hdr.map(|hdr| hdr.with_peak(peak.unwrap_or(hdr.peak)));
+        let display_peak = self.display_light().peak;
         match &mut self.output {
             // What the swapchain presents from here on is what the frame's pipelines are made for.
-            Output::Window(swapchain) => swapchain.set_hdr(hdr.map(Hdr::light)),
+            Output::Window(swapchain) => swapchain.set_hdr(hdr.map(|hdr| hdr.light(display_peak))),
             Output::Offscreen(image, size, space) => {
                 if image.size() != *size || image.color_space() != *space {
                     let [width, height] = *size;

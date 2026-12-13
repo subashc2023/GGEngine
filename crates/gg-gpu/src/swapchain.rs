@@ -13,7 +13,9 @@ use crate::color_space::{self, hdr_format, sdr_format};
 use crate::image::image_view;
 use crate::surface::Headroom;
 use crate::wait::{self, Watch};
-use crate::{COLOR_RANGE, ColorSpace, Device, HdrLight, Surface, vk_error, vk_failed};
+use crate::{
+    COLOR_RANGE, ColorSpace, Device, DisplayLight, HdrLight, Surface, vk_error, vk_failed,
+};
 
 /// The images a window presents, in turn.
 pub struct Swapchain {
@@ -31,6 +33,8 @@ pub struct Swapchain {
     shows_past_white: bool,
     /// How far past SDR's white the display shows now, where the OS says ([`Headroom::shown`]).
     headroom: Option<f32>,
+    /// As of the last [`Swapchain::check_display`].
+    light: DisplayLight,
     /// What the frames hold while HDR is asked for, whether or not the display takes it.
     hdr: Option<HdrLight>,
     /// As last asked ([`Swapchain::set_vsync`]).
@@ -146,6 +150,7 @@ impl Swapchain {
             formats,
             shows_past_white,
             headroom,
+            light: DisplayLight::default(),
             hdr: None,
             vsync,
             present_mode,
@@ -162,6 +167,7 @@ impl Swapchain {
             surface_lost: false,
             lost: false,
         };
+        swapchain.read_light();
         swapchain.rebuild()?;
         Ok(swapchain)
     }
@@ -208,11 +214,32 @@ impl Swapchain {
             self.shows_past_white = headroom.most > 1.0;
             self.headroom = Some(headroom.shown());
         }
+        self.read_light();
         match formats(&self.device, &self.surface) {
             Ok(formats) => self.formats = formats,
             Err(error) => debug!(code = error.code().as_str(), "{error:#}"),
         }
         self.choose_format();
+    }
+
+    /// What the OS says of the light of the window's display, as of the last
+    /// [`check_display`](Self::check_display). Only Windows says.
+    pub fn display_light(&self) -> DisplayLight {
+        self.light
+    }
+
+    /// Asks the OS again what light the window's display shows, and logs it as it changes.
+    fn read_light(&mut self) {
+        let light = self.surface.display_light();
+        if light != self.light {
+            self.light = light;
+            info!(
+                window = self.surface.name(),
+                peak = ?light.peak,
+                sdr_white = ?light.sdr_white,
+                "Display light"
+            );
+        }
     }
 
     /// Reads how far past SDR's white the display shows now, where the OS says
@@ -272,6 +299,13 @@ impl Swapchain {
             // SAFETY: the swapchain is live, and nothing else uses it meanwhile, because `self` is
             // borrowed mutably.
             unsafe { hdr_metadata_fn.set_hdr_metadata(&[self.raw], &[hdr.metadata()]) };
+            debug!(
+                window = self.surface.name(),
+                told = hdr.told,
+                peak = hdr.peak,
+                paper_white = hdr.paper_white,
+                "HDR metadata sent"
+            );
         }
     }
 

@@ -239,6 +239,12 @@ pub(super) trait Screen {
     fn rests(&self) -> bool {
         true
     }
+
+    /// Whether it shows the picture the peak is set by, for which the display is told its own peak
+    /// ([`Context::set_peak_picture`]).
+    fn shows_peak(&self) -> bool {
+        false
+    }
 }
 
 /// What every page reads.
@@ -1050,6 +1056,7 @@ impl Shell {
         let top = top.map(|&page| &*self.pages[page as usize].screen);
         let blurred = top.map_or(0.0, Screen::blur);
         let muffled = self.stage == Stage::Pause && !top.is_some_and(Screen::clear);
+        cx.set_peak_picture(top.is_some_and(Screen::shows_peak));
         self.blur.step(blurred, BLURRING, dt);
         let asks = (self.blur.eased(), muffled, self.shared.flow.holds());
         let asked = std::mem::replace(&mut self.asked, asks);

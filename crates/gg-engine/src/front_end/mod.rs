@@ -105,6 +105,9 @@ pub(crate) struct Front {
     pub(crate) unread: RefCell<Vec<(String, bool)>>,
     /// Whether another window has the focus.
     pub(crate) away: bool,
+    /// Whether the menus show the picture that the peak is set by
+    /// ([`Context::set_peak_picture`](crate::Context::set_peak_picture)).
+    pub(crate) peak_picture: bool,
     /// The window of a test's run, which has none.
     #[cfg(test)]
     window: Option<rows::Screens>,

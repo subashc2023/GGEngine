@@ -10,8 +10,8 @@ use gg_renderer::MIN_RENDER_SCALE;
 
 use crate::player_settings::{BRIGHTNESS, LOOK, PAPER_WHITE, PEAK, POINTER, TEXT};
 use crate::{
-    AntialiasingChoice, ColorFilter, Context, GameSetting, GameSettingKind, Hdr, Monitor,
-    PlayerSettings, ShadowChoice, WindowMode,
+    AntialiasingChoice, ColorFilter, Context, DisplayLight, GameSetting, GameSettingKind, Hdr,
+    Monitor, PlayerSettings, ShadowChoice, WindowMode,
 };
 
 /// The settings screen's pages.
@@ -233,6 +233,9 @@ pub(super) struct Screens {
     /// The display's peak now, where the OS says ([`Context::display_peak`]). HDR follows it there,
     /// so the player sets none.
     pub(super) peak: Option<f32>,
+    /// What the OS says of the display's light ([`Context::display_light`]), which HDR's settings
+    /// start from.
+    pub(super) light: DisplayLight,
     /// Whether frames wait for the display whatever's asked ([`Context::vsync_forced`]).
     pub(super) vsync_forced: bool,
     /// Whether the window's display is dense ([`DENSE`]).
@@ -257,14 +260,19 @@ fn dense(cx: &Context) -> bool {
 }
 
 /// The settings that a player starts with in `cx`'s window, as none are kept: the defaults, at the
-/// render scale of the window's display ([`defaults`]).
+/// render scale of the window's display ([`defaults`]). The first run's calibration starts HDR's.
 pub(crate) fn starting_settings(cx: &Context) -> PlayerSettings {
-    defaults(&PlayerSettings::default(), dense(cx))
+    defaults(
+        &PlayerSettings::default(),
+        dense(cx),
+        DisplayLight::default(),
+    )
 }
 
 /// The settings as they are by default on the machine of `settings`, on a display that's `dense` or
-/// not: the first run picked their graphics, and the display their render scale.
-fn defaults(settings: &PlayerSettings, dense: bool) -> PlayerSettings {
+/// not, whose light is `light`: the first run picked their graphics, the display their render
+/// scale, and HDR's start from the light, to the sliders' steps.
+fn defaults(settings: &PlayerSettings, dense: bool, light: DisplayLight) -> PlayerSettings {
     let mut default = PlayerSettings::default();
     if dense {
         default.render_scale = DENSE_SCALE;
@@ -272,6 +280,20 @@ fn defaults(settings: &PlayerSettings, dense: bool) -> PlayerSettings {
     let picked = settings.picked_preset.as_deref();
     if let Some((_, preset)) = PRESETS.iter().find(|(name, _)| picked == Some(name)) {
         preset.apply(&mut default);
+    }
+    let shown = [
+        (Setting::Peak, light.peak, &mut default.peak),
+        (
+            Setting::PaperWhite,
+            light.sdr_white,
+            &mut default.paper_white,
+        ),
+    ];
+    for (setting, light, value) in shown {
+        if let Some(light) = light {
+            let ([least, most], step) = setting.range();
+            *value = stepped(light, least, most, step);
+        }
     }
     default
 }
@@ -296,6 +318,7 @@ impl Screens {
             size: window.size(),
             hdr: cx.hdr_supported(),
             peak: cx.display_peak(),
+            light: cx.display_light(),
             vsync_forced: cx.vsync_forced(),
             dense: dense(cx),
         }
@@ -656,8 +679,9 @@ impl Setting {
             Self::Vsync => "Syncs frames to the display to prevent tearing. Off lowers input lag.",
             Self::MaxFps => "Caps frames per second. A steady cap looks smoother.",
             Self::Hdr => "Shows brighter highlights on an HDR display.",
-            Self::PaperWhite => "Adjust until the white panel is comfortable to look at.",
-            Self::Peak | Self::Brightness => "Adjust until the logo is barely visible.",
+            Self::PaperWhite => "Adjust until the white panel matches your desktop's white.",
+            Self::Peak => "Raise until the logo just disappears.",
+            Self::Brightness => "Adjust until the logo is barely visible.",
             Self::ShowFps => "Shows the frame rate in the top-right corner.",
             Self::Preset => "Sets every graphics option except render resolution.",
             Self::RenderScale => "Scales the 3D resolution. Lower values improve performance.",
@@ -907,7 +931,7 @@ impl Setting {
     /// Puts it back as it is by default on this machine and the display of `screens`
     /// ([`defaults`]). Returns whether it changed. What's the window's stays.
     pub(super) fn reset(self, settings: &mut PlayerSettings, screens: &Screens) -> bool {
-        let default = defaults(settings, screens.dense);
+        let default = defaults(settings, screens.dense, screens.light);
         let before = settings.clone();
         if let (Some(value), Some(to)) = (number!(self, settings, mut), number!(self, default)) {
             *value = *to;
@@ -1144,6 +1168,7 @@ mod tests {
             size: [1280, 720],
             hdr: true,
             peak: None,
+            light: DisplayLight::default(),
             vsync_forced: false,
             dense: false,
         }
@@ -1285,6 +1310,31 @@ mod tests {
         }
     }
 
+    /// HDR's settings go back to what the OS says of the display, to their sliders' steps, and to
+    /// the defaults where it says nothing.
+    #[test]
+    fn hdr_resets_to_what_the_os_says_of_the_display() {
+        let told = Screens {
+            light: DisplayLight {
+                peak: Some(456.0),
+                sdr_white: Some(240.0),
+            },
+            ..screens(WindowMode::Windowed)
+        };
+        let mut settings = PlayerSettings {
+            hdr: true,
+            ..PlayerSettings::default()
+        };
+        for setting in [Setting::Peak, Setting::PaperWhite] {
+            assert!(setting.changed(&settings, &told), "{setting:?}");
+            assert!(setting.reset(&mut settings, &told), "{setting:?}");
+        }
+        assert_eq!((settings.peak, settings.paper_white), (450.0, 240.0));
+        let untold = screens(WindowMode::Windowed);
+        assert!(Setting::Peak.reset(&mut settings, &untold));
+        assert_eq!(settings.peak, PlayerSettings::default().peak);
+    }
+
     /// Graphics go back to the preset that the first run picked, each setting alone too. One that
     /// this engine doesn't have is as none. The render scale goes back to the display's, whatever
     /// the preset.
@@ -1387,9 +1437,10 @@ mod tests {
             Setting::Preset.write(settings, &dense, &mut value);
             value
         };
-        let scale = |dense| defaults(&PlayerSettings::default(), dense).render_scale;
+        let unsaid = DisplayLight::default();
+        let scale = |dense| defaults(&PlayerSettings::default(), dense, unsaid).render_scale;
         assert_eq!((scale(true), scale(false)), (0.75, 1.0));
-        let mut settings = defaults(&PlayerSettings::default(), true);
+        let mut settings = defaults(&PlayerSettings::default(), true, unsaid);
         assert_eq!(name(&settings), "Cinematic");
         assert!(!Setting::RenderScale.changed(&settings, &dense));
         assert!(Setting::RenderScale.changed(&settings, &other));

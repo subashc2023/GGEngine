@@ -9,6 +9,11 @@
 //! - HDR left off skips the peak and the paper white, which change nothing then. So does a display
 //!   whose peak the OS says ([`Context::display_peak`](crate::Context::display_peak)), for the
 //!   peak.
+//! - A first run starts the peak and the paper white from what the OS says of the display
+//!   ([`Context::display_light`](crate::Context::display_light)), so a player may only confirm
+//!   them.
+//! - While the peak's picture shows, the display is told its own peak
+//!   ([`Tells::Display`](crate::Tells::Display)).
 //! - A first run keeps nothing until its own Continue, like the rest of what it asks. From
 //!   Settings, the steps are kept as the page closes.
 
@@ -63,7 +68,19 @@ impl Calibrate {
         self.screens = Screens::read(here.cx);
         self.screens.hdr = here.cx.hdr_supported();
         self.screens.peak = here.cx.display_peak();
+        self.screens.light = here.cx.display_light();
         self.write(here);
+    }
+
+    /// Starts HDR's settings from what the OS says of the display, as they are by default.
+    fn start_from_display(&mut self, here: &mut Here<'_>) {
+        let mut settings = here.cx.player_settings().clone();
+        let started = [Setting::Peak, Setting::PaperWhite]
+            .map(|setting| setting.reset(&mut settings, &self.screens));
+        if started.contains(&true) {
+            here.cx.try_settings(settings);
+            self.write(here);
+        }
     }
 
     /// Closes the page. From Settings it keeps what the steps set.
@@ -147,6 +164,9 @@ impl Screen for Calibrate {
         self.first = here.shared.opener == Some(Page::First);
         self.step = 0;
         self.look(here);
+        if self.first {
+            self.start_from_display(here);
+        }
         here.focus("row");
     }
 
@@ -186,7 +206,10 @@ impl Screen for Calibrate {
         if !here.cx.hdr_supported() {
             return self.close(here);
         }
-        if here.cx.display_peak().is_some() != self.screens.peak.is_some() {
+        // The window may have gone to another monitor, whose light the OS says otherwise.
+        if here.cx.display_peak().is_some() != self.screens.peak.is_some()
+            || here.cx.display_light() != self.screens.light
+        {
             self.look(here);
             if !self
                 .setting()
@@ -221,5 +244,9 @@ impl Screen for Calibrate {
 
     fn rests(&self) -> bool {
         false
+    }
+
+    fn shows_peak(&self) -> bool {
+        self.setting() == Setting::Peak
     }
 }

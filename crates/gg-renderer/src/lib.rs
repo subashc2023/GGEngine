@@ -113,7 +113,7 @@ pub use data::{
     Viewport,
 };
 pub use depth_of_field::{DepthOfField, TiltShift};
-pub use display::{ColorVision, DisplayOutput, Hdr};
+pub use display::{ColorVision, DisplayOutput, Hdr, Tells};
 pub use draws::{Draws, DrawsMark, MAX_DRAWS, MAX_JOINTS, MAX_PARAM_BYTES, SpriteSlots};
 #[cfg(feature = "egui")]
 pub use egui_frame::{EguiFrame, ViewCallback};
@@ -123,8 +123,8 @@ pub use fog::Fog;
 /// it that can't name gg-gpu.
 pub use gg_gpu::codes as gpu_codes;
 pub use gg_gpu::{
-    Arenas, Blend, ImageKind, ImageRead, MAX_TEXTURE_SIZE, MemoryBudget, Sampler, UploadPath,
-    Validation, Window, Wrap, mip_sizes,
+    Arenas, Blend, DisplayLight, ImageKind, ImageRead, MAX_TEXTURE_SIZE, MemoryBudget, Sampler,
+    UploadPath, Validation, Window, Wrap, mip_sizes,
 };
 pub use grid::{Grid, GridLines};
 pub use kept_sprites::{KeptSprite, KeptSprites, MAX_KEPT_SPRITES, Pose};
@@ -537,6 +537,18 @@ impl Renderer {
         match &self.output {
             Output::Window(swapchain) => Some(swapchain.headroom()? * ColorSpace::SCRGB_ONE),
             Output::Offscreen(..) => None,
+        }
+    }
+
+    /// What the OS says of the light of the main window's display, as of the last
+    /// [`check_display`](Self::check_display). Only Windows says: nothing headless.
+    ///
+    /// Unlike [`display_peak`](Self::display_peak), it changes nothing the frames show, except what
+    /// the display is told as [`Hdr::tells`] asks.
+    pub fn display_light(&self) -> DisplayLight {
+        match &self.output {
+            Output::Window(swapchain) => swapchain.display_light(),
+            Output::Offscreen(..) => DisplayLight::default(),
         }
     }
 

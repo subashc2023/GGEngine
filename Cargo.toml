@@ -333,6 +333,9 @@ tracy-client-sys = { version = "=0.31.0", default-features = false }
 # winit's version, so that the two build once.
 uuid = "1.28.0"
 windows-sys = "0.52.0"
+# DXGI and the display configuration, for the light of the display a window is on (gg-gpu's
+# display_light.rs). cpal's version, so the two build once.
+windows = { version = "0.62.2", default-features = false }
 winit = "0.30.13"
 # Unused: gg-engine's `dev` names it so that epaint's zerocopy, beneath ahash, has its derives, as
 # the cooker's ctt asks through half, in builds without the cooker too. Otherwise those, such as

@@ -7,9 +7,9 @@ use ash::{khr, vk};
 use gg_core::{Error, Result};
 use raw_window_handle::{HandleError, HasDisplayHandle, HasWindowHandle};
 
-use crate::Instance;
 use crate::codes;
 use crate::window_system::{self, RawSurface};
+use crate::{DisplayLight, Instance};
 
 /// A window the engine can present to: any type with raw window handles, such as winit's.
 pub trait Window: HasWindowHandle + HasDisplayHandle + Send + Sync {}
@@ -124,6 +124,20 @@ impl Surface {
         }
         #[cfg(not(target_os = "macos"))]
         None
+    }
+
+    /// What the OS says of the light of the display the window is on. Only Windows says.
+    ///
+    /// It asks DXGI and the display configuration: about 0.3 ms, and 18 ms the first time, as DXGI
+    /// loads. So it's for when the window may have moved.
+    pub(crate) fn display_light(&self) -> DisplayLight {
+        #[cfg(target_os = "windows")]
+        if let Ok(handle) = self.window.window_handle()
+            && let raw_window_handle::RawWindowHandle::Win32(handle) = handle.as_raw()
+        {
+            return crate::display_light::read(handle.hwnd);
+        }
+        DisplayLight::default()
     }
 
     /// Has the window show what a swapchain just made on this thread set of it, such as its color
