@@ -63,6 +63,34 @@ impl LitMap {
     }
 }
 
+/// The tiles a lamp reaches among a lit map's: its first column and row, and one past its last.
+#[derive(Clone, Copy, Debug)]
+struct Reached {
+    columns: [usize; 2],
+    rows: [usize; 2],
+}
+
+impl Reached {
+    fn across(self) -> usize {
+        self.columns[1] - self.columns[0]
+    }
+
+    fn down(self) -> usize {
+        self.rows[1] - self.rows[0]
+    }
+
+    fn tiles(self) -> usize {
+        self.across() * self.down()
+    }
+}
+
+/// The whole columns or rows from `least` to `most`, both counted, among `0..count`: the first,
+/// and one past the last. `None` for none.
+fn span(least: f32, most: f32, count: usize) -> Option<[usize; 2]> {
+    let [least, most] = [least.max(0.0), most.min(count as f32 - 1.0)];
+    (least <= most).then(|| [least as usize, most as usize + 1])
+}
+
 /// The frame's light by tile: each lit map's tiles' light, kept between frames so a frame
 /// allocates nothing once it has grown, except for a legend too long for its `Lookup` to hold
 /// in place.
@@ -78,8 +106,12 @@ pub(crate) struct TileLights {
     seeds: Vec<[u16; 3]>,
     costs: Vec<u16>,
     levels: Vec<u16>,
-    /// The tiles to flood from, by level.
+    /// The tiles to flood from, by level, or by distance as a lamp floods.
     buckets: Vec<Vec<u32>>,
+    /// A lamp's scratch over the tiles it reaches: each tile's distance from the flood's start, in
+    /// levels of light, and the lamp's light blended so far.
+    distances: Vec<u16>,
+    blend: Vec<[f32; 3]>,
     /// By column of a map's tiles lit: whether the sky still comes down it.
     open: Vec<bool>,
     /// The chunks of a tile world's tiles lit.
@@ -236,8 +268,8 @@ impl TileLights {
             start: self.light.len(),
         };
         self.seed_map(map, light, &lit, window);
-        self.seed_lamps(light, &lit);
         self.spread(light, lit);
+        self.light_lamps(light, &lit);
     }
 
     /// Lights the tile world of ID `id`, placed at `matrix`, by `light`, its tiles `tiles` made by
@@ -315,8 +347,8 @@ impl TileLights {
         self.seed_world(light, tiles, &lit, made);
         self.fill_world(light, tiles, &lit, (made, &keys));
         self.keys = keys;
-        self.seed_lamps(light, &lit);
         self.spread(light, lit);
+        self.light_lamps(light, &lit);
     }
 
     /// Readies the scratch for `tiles` tiles of a map or world of `legend`, lit by `light`.
@@ -516,16 +548,113 @@ impl TileLights {
         }
     }
 
-    /// Seeds each lamp's light into `lit`'s tiles.
-    fn seed_lamps(&mut self, light: &TileLight, lit: &LitMap) {
-        for &(at, color, radius) in &self.lamps {
+    /// Adds each lamp's light to `lit`'s tiles, which `spread` lit. A lamp lights as if it stood
+    /// at the middles of the four tiles round it, blended by how near it is to each, so its light
+    /// moves with it smoothly. Seeding only the tile it's over would move it a tile at a time.
+    ///
+    /// A flood gives each tile the most of what its sources' floods would, so a lamp floods alone
+    /// and each tile keeps the most of its light and the rest's. A lamp at a tile's middle lights
+    /// as seeding that tile would. Each of the four floods spans only the tiles the lamp reaches.
+    fn light_lamps(&mut self, light: &TileLight, lit: &LitMap) {
+        let falloff = level(light.falloff).max(1);
+        // A middle outside the tiles lit gives nothing: the lamp is out of view. Else its column
+        // or row among `span`'s.
+        let inside = |at: f32, [least, most]: [usize; 2]| {
+            (least as f32..most as f32)
+                .contains(&at)
+                .then(|| at as usize - least)
+        };
+        let lamps = std::mem::take(&mut self.lamps);
+        for &(at, color, radius) in &lamps {
+            let given = (color * radius * light.falloff).to_array().map(level);
+            let brightest = given.into_iter().max().unwrap_or(0);
             let local = lit.inverse.transform_point3(at.extend(0.0)).truncate();
-            let Some([column, row]) = lit.holding(local) else {
+            // From the middle of the tile up and left of it, as `at` reads light.
+            let [x, y] = [local.x - 0.5, -local.y - 0.5];
+            if brightest == 0 || !x.is_finite() || !y.is_finite() {
+                continue;
+            }
+            let [left, top] = [x.floor(), y.floor()];
+            let [fx, fy] = [x - left, y - top];
+            // Each step costs `falloff` or more, so none of the four reaches further.
+            let reach = f32::from(brightest.div_ceil(falloff));
+            let (Some(columns), Some(rows)) = (
+                span(left - reach, left + 1.0 + reach, lit.across),
+                span(top - reach, top + 1.0 + reach, lit.down),
+            ) else {
                 continue;
             };
-            let given = (color * radius * light.falloff).to_array().map(level);
-            let seed = &mut self.seeds[row * lit.across + column];
-            *seed = [0, 1, 2].map(|c| seed[c].max(given[c]));
+            let reached = Reached { columns, rows };
+            self.blend.clear();
+            self.blend.resize(reached.tiles(), [0.0; 3]);
+            let middles = [
+                (left, top, (1.0 - fx) * (1.0 - fy)),
+                (left + 1.0, top, fx * (1.0 - fy)),
+                (left, top + 1.0, (1.0 - fx) * fy),
+                (left + 1.0, top + 1.0, fx * fy),
+            ];
+            for (column, row, weight) in middles {
+                let (true, Some(column), Some(row)) =
+                    (weight > 0.0, inside(column, columns), inside(row, rows))
+                else {
+                    continue;
+                };
+                self.flood_distances(lit, reached, row * reached.across() + column, brightest);
+                for (blend, &distance) in self.blend.iter_mut().zip(&self.distances) {
+                    for (blend, &given) in blend.iter_mut().zip(&given) {
+                        *blend += weight * f32::from(given.saturating_sub(distance));
+                    }
+                }
+            }
+            let across = reached.across();
+            for (at, blend) in self.blend.iter().enumerate() {
+                let tile = (rows[0] + at / across) * lit.across + columns[0] + at % across;
+                let light = &mut self.light[lit.start + tile];
+                for (light, &blend) in light.as_mut().iter_mut().zip(blend) {
+                    *light = light.max(blend / FULL);
+                }
+            }
+        }
+        self.lamps = lamps;
+    }
+
+    /// Floods `costs` over `reached`'s tiles of `lit` from its tile `start` into `distances`: each
+    /// tile's least cost from `start`, in levels. A tile it costs `most` or more to reach holds
+    /// `most`.
+    fn flood_distances(&mut self, lit: &LitMap, reached: Reached, start: usize, most: u16) {
+        let (across, down) = (reached.across(), reached.down());
+        self.distances.clear();
+        self.distances.resize(across * down, most);
+        if self.buckets.len() <= usize::from(most) {
+            self.buckets.resize_with(usize::from(most) + 1, Vec::new);
+        }
+        self.distances[start] = 0;
+        self.buckets[0].push(start as u32);
+        for distance in 0..most {
+            while let Some(tile) = self.buckets[usize::from(distance)].pop() {
+                let tile = tile as usize;
+                if self.distances[tile] != distance {
+                    continue;
+                }
+                let (column, row) = (tile % across, tile / across);
+                let neighbors = [
+                    (column > 0).then(|| tile - 1),
+                    (column + 1 < across).then(|| tile + 1),
+                    (row > 0).then(|| tile - across),
+                    (row + 1 < down).then(|| tile + across),
+                ];
+                for next in neighbors.into_iter().flatten() {
+                    let [next_column, next_row] = [next % across, next / across];
+                    let lit_tile = (reached.rows[0] + next_row) * lit.across
+                        + reached.columns[0]
+                        + next_column;
+                    let to = distance.saturating_add(self.costs[lit_tile]);
+                    if to < self.distances[next] {
+                        self.distances[next] = to;
+                        self.buckets[usize::from(to)].push(next as u32);
+                    }
+                }
+            }
         }
     }
 

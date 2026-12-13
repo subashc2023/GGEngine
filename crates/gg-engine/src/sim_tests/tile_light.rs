@@ -131,6 +131,36 @@ fn a_lamp_lights_round_it() {
     assert_eq!(light(&world, 19, 21), Vec3::splat(0.01), "out of reach");
 }
 
+/// A lamp's light moves with it smoothly, not a tile at a time. Walked diagonally through the
+/// pocket a tenth of a tile each way per step, it changes no tile's light by more than the step
+/// costs: 0.2 tiles of open falloff, 0.016.
+#[test]
+fn a_moving_lamps_light_never_jumps() {
+    let lamp = TileLamp {
+        color: Vec3::ONE,
+        radius: 6.0,
+    };
+    let [from, to] = [TileMap::middle(12, 22), TileMap::middle(14, 20)];
+    // An open tile ahead, the rock over the path and the rock under it.
+    let tiles = [(17, 21), (13, 19), (13, 23)];
+    let mut before: Option<Vec<Vec3>> = None;
+    for step in 0..=20 {
+        let at = from.lerp(to, step as f32 / 20.0).extend(0.0).as_dvec3();
+        let mut world = world_of(dark(), lit());
+        world.spawn((Transform::from_translation(at), lamp));
+        let now: Vec<Vec3> = tiles.iter().map(|&(c, r)| light(&world, c, r)).collect();
+        if let Some(before) = &before {
+            for ((now, before), tile) in now.iter().zip(before).zip(tiles) {
+                assert!(
+                    (now.x - before.x).abs() <= 0.02,
+                    "{tile:?} at step {step}: {before} to {now}"
+                );
+            }
+        }
+        before = Some(now);
+    }
+}
+
 /// Solid tiles take more light than open ones, unless the light says they take none.
 #[test]
 fn opacity_blocks_light() {
@@ -196,7 +226,8 @@ fn with_legend(mut world: World, legend: &[Tile]) -> World {
     world
 }
 
-/// A generated map of 4,000 by 1,200 tiles, lit, with a lamp near its surface's middle.
+/// A generated map of 4,000 by 1,200 tiles, lit, with a lamp near its surface's middle. The lamp
+/// stands off its tile's middle, so it floods from all four middles round it.
 fn large() -> World {
     let map = TileMap {
         tiles: generator().generate(),
@@ -205,7 +236,7 @@ fn large() -> World {
     };
     let mut world = World::seeded(1);
     world.spawn((Transform::IDENTITY, map, lit()));
-    let lamp = Transform::from_translation(DVec3::new(2000.5, -310.5, 0.1));
+    let lamp = Transform::from_translation(DVec3::new(2000.25, -310.75, 0.1));
     world.spawn((lamp, TileLamp::default(), Sprite::default()));
     world
 }
@@ -219,7 +250,7 @@ fn large_world(x: f64) -> World {
     let mut world = World::seeded(1);
     let at = Transform::from_translation(DVec3::new(x, 0.0, 0.0));
     world.spawn((at, tiles, generator(), lit()));
-    let lamp = Transform::from_translation(DVec3::new(x + 2000.5, -310.5, 0.1));
+    let lamp = Transform::from_translation(DVec3::new(x + 2000.25, -310.75, 0.1));
     world.spawn((lamp, TileLamp::default(), Sprite::default()));
     world
 }

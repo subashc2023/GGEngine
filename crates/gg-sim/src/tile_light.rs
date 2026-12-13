@@ -25,7 +25,8 @@ use crate::{Component, Reflect};
 ///   orthographic sees a map of at most 262,144 tiles lit whole; a larger one draws unlit. It
 ///   sees a tile world's tiles within 96 of the frame's origin lit, as many as it draws. A frame
 ///   lights at most 524,288 of a tile world's tiles, and a world it would light more of draws
-///   unlit.
+///   unlit. Each lamp floods again over the tiles it reaches: four times, or once at a tile's
+///   middle.
 ///
 /// It isn't in the tick or the world's hash: a frame computes it from the world as drawn.
 #[derive(Clone, Debug, PartialEq, Component)]
@@ -95,9 +96,10 @@ impl TileShine {
 
 /// A light its entity carries over the [`TileLight`] maps, such as a held torch or a lantern.
 ///
-/// It lights the tile it's over with `color` times `radius` times the map's `falloff`, so its
-/// light reaches `radius` tiles through open tiles, each channel as far as its share of `color`.
-/// It's as the frame draws its entity.
+/// It gives off `color` times `radius` times the map's `falloff`, so its light reaches `radius`
+/// tiles through open tiles, each channel as far as its share of `color`. It lights as if it stood
+/// at the middles of the four tiles round it, blended by how near it is to each. So its light
+/// moves with it smoothly, not a tile at a time. It's where the frame draws its entity.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 pub struct TileLamp {
     /// Linear RGB.
