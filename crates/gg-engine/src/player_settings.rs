@@ -91,6 +91,8 @@ pub struct PlayerSettings {
     pub show_fps: bool,
 
     /// The share of the view's pixels rendered across and down ([`Context::set_render_scale`]).
+    /// A player's first run starts at 0.75 on a high-density display, of 2 or more physical pixels
+    /// per logical pixel, such as a Retina display.
     pub render_scale: f32,
     pub antialiasing: AntialiasingChoice,
     pub shadows: ShadowChoice,
@@ -238,8 +240,10 @@ impl PlayerSettings {
         self
     }
 
-    /// The settings `cx` kept in an earlier run. The defaults if none are kept, or, warning
-    /// `engine.state`, if they don't read.
+    /// The settings `cx` kept in an earlier run. Those a player starts with in its window if none
+    /// are kept, or, warning `engine.state`, if they don't read
+    /// ([`starting_settings`](crate::front_end::starting_settings)): the defaults, at the render
+    /// scale of the window's display.
     ///
     /// A setting the file lacks takes its default, and one the engine no longer has is left out, so
     /// an update keeps the rest.
@@ -247,7 +251,8 @@ impl PlayerSettings {
         let named = ["the player's settings", "the defaults apply"];
         let read = |text: &str| ron::from_str(text).map_err(|error| error.to_string());
         let settings: Option<Self> = cx.kept(FILE, named, Some("Your settings"), read);
-        settings.unwrap_or_default().sanitized()
+        let starting = || crate::front_end::starting_settings(cx);
+        settings.unwrap_or_else(starting).sanitized()
     }
 
     /// Leaves out of `frame` the effects that are off, draws shadows as chosen, and antialiases as

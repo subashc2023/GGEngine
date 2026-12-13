@@ -94,7 +94,9 @@ pub(crate) fn run_headless(
     // An embedded run is the game a tool shows, as the editor plays it, sounds included.
     let mut cx = Context::of_run(None, app, embedded);
     cx.ui.front.opens = opens;
-    cx.set_render_scale(args.render_scale);
+    if let Some(scale) = args.render_scale {
+        cx.set_render_scale(scale);
+    }
     api::debug(&api, &mut cx);
     crate::debug_overlays::start(&mut cx, args.overlays.as_deref());
     let mut clock = Clock::default();
@@ -171,7 +173,9 @@ pub(crate) fn run_headless(
                         })?;
                         cx = Context::of_run(None, app, embedded);
                         cx.ui.front.opens = app.opens(args, true);
-                        cx.set_render_scale(args.render_scale);
+                        if let Some(scale) = args.render_scale {
+                            cx.set_render_scale(scale);
+                        }
                         api::debug(&api, &mut cx);
                         crate::debug_overlays::start(&mut cx, args.overlays.as_deref());
                         stepper = headless_stepper(app, real_time);

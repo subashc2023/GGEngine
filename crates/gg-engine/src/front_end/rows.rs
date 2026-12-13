@@ -235,6 +235,45 @@ pub(super) struct Screens {
     pub(super) peak: Option<f32>,
     /// Whether frames wait for the display whatever's asked ([`Context::vsync_forced`]).
     pub(super) vsync_forced: bool,
+    /// Whether the window's display is dense ([`DENSE`]).
+    pub(super) dense: bool,
+}
+
+/// Physical pixels per logical pixel from which a display is dense, as a Retina display is.
+const DENSE: f64 = 2.0;
+
+/// The render scale that a player starts at on a dense display. At 2 physical pixels per logical
+/// pixel, 0.75 still draws 1.5. ARCHITECTURE.md's The view says what it saves.
+const DENSE_SCALE: f32 = 0.75;
+
+/// Whether `cx`'s window is on a dense display, as [`Screens::dense`] says, without asking the
+/// system for the rest. Not in a run without a window.
+fn dense(cx: &Context) -> bool {
+    #[cfg(test)]
+    if let Some(window) = &cx.ui.front.window {
+        return window.dense;
+    }
+    cx.window().is_some_and(|window| window.scale() >= DENSE)
+}
+
+/// The settings that a player starts with in `cx`'s window, as none are kept: the defaults, at the
+/// render scale of the window's display ([`defaults`]).
+pub(crate) fn starting_settings(cx: &Context) -> PlayerSettings {
+    defaults(&PlayerSettings::default(), dense(cx))
+}
+
+/// The settings as they are by default on the machine of `settings`, on a display that's `dense` or
+/// not: the first run picked their graphics, and the display their render scale.
+fn defaults(settings: &PlayerSettings, dense: bool) -> PlayerSettings {
+    let mut default = PlayerSettings::default();
+    if dense {
+        default.render_scale = DENSE_SCALE;
+    }
+    let picked = settings.picked_preset.as_deref();
+    if let Some((_, preset)) = PRESETS.iter().find(|(name, _)| picked == Some(name)) {
+        preset.apply(&mut default);
+    }
+    default
 }
 
 impl Screens {
@@ -258,6 +297,7 @@ impl Screens {
             hdr: cx.hdr_supported(),
             peak: cx.display_peak(),
             vsync_forced: cx.vsync_forced(),
+            dense: dense(cx),
         }
     }
 
@@ -406,12 +446,12 @@ macro_rules! flag {
 
 /// A graphics preset: what it's called, and what it sets.
 ///
-/// The last is the highest of every setting, and the defaults are it.
+/// The last is the highest of every setting it sets, and the defaults are it. None sets the render
+/// scale, which starts by the display ([`defaults`]).
 const PRESETS: [(&str, Preset); 4] = [
     (
         "Performance",
         Preset {
-            render_scale: 0.65,
             antialiasing: AntialiasingChoice::Smaa,
             shadows: ShadowChoice::Low,
             effects: [false, false, true, false, false, false],
@@ -420,7 +460,6 @@ const PRESETS: [(&str, Preset); 4] = [
     (
         "Balanced",
         Preset {
-            render_scale: 0.8,
             antialiasing: AntialiasingChoice::Game,
             shadows: ShadowChoice::High,
             effects: [true, false, true, true, false, true],
@@ -429,7 +468,6 @@ const PRESETS: [(&str, Preset); 4] = [
     (
         "Quality",
         Preset {
-            render_scale: 1.0,
             antialiasing: AntialiasingChoice::Game,
             shadows: ShadowChoice::High,
             effects: [true, true, true, true, false, true],
@@ -438,7 +476,6 @@ const PRESETS: [(&str, Preset); 4] = [
     (
         "Cinematic",
         Preset {
-            render_scale: 1.0,
             antialiasing: AntialiasingChoice::Game,
             shadows: ShadowChoice::VeryHigh,
             effects: [true; 6],
@@ -448,7 +485,6 @@ const PRESETS: [(&str, Preset); 4] = [
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Preset {
-    render_scale: f32,
     antialiasing: AntialiasingChoice,
     shadows: ShadowChoice,
     /// Ambient occlusion, reflections, bloom, depth of field, motion blur and lens effects.
@@ -458,7 +494,6 @@ pub(super) struct Preset {
 impl Preset {
     pub(super) fn of(settings: &PlayerSettings) -> Self {
         Self {
-            render_scale: settings.render_scale,
             antialiasing: settings.antialiasing,
             shadows: settings.shadows,
             effects: [
@@ -482,19 +517,7 @@ impl Preset {
         Some(name)
     }
 
-    /// The settings as they are by default on the machine of `settings`: the first run picked their
-    /// graphics.
-    fn defaults(settings: &PlayerSettings) -> PlayerSettings {
-        let mut default = PlayerSettings::default();
-        let picked = settings.picked_preset.as_deref();
-        if let Some((_, preset)) = PRESETS.iter().find(|(name, _)| picked == Some(name)) {
-            preset.apply(&mut default);
-        }
-        default
-    }
-
     fn apply(self, settings: &mut PlayerSettings) {
-        settings.render_scale = self.render_scale;
         settings.antialiasing = self.antialiasing;
         settings.shadows = self.shadows;
         [
@@ -636,7 +659,7 @@ impl Setting {
             Self::PaperWhite => "Adjust until the white panel is comfortable to look at.",
             Self::Peak | Self::Brightness => "Adjust until the logo is barely visible.",
             Self::ShowFps => "Shows the frame rate in the top-right corner.",
-            Self::Preset => "Sets all graphics options at once.",
+            Self::Preset => "Sets every graphics option except render resolution.",
             Self::RenderScale => "Scales the 3D resolution. Lower values improve performance.",
             Self::Antialiasing => "Smooths jagged edges. TAA is smoothest; SMAA is sharpest.",
             Self::Shadows => "Sets shadow detail. Ultra uses 256 MB of video memory.",
@@ -881,10 +904,10 @@ impl Setting {
         }
     }
 
-    /// Puts it back as it is by default on this machine ([`Preset::defaults`]). Returns whether it
-    /// changed. What's the window's stays.
-    pub(super) fn reset(self, settings: &mut PlayerSettings) -> bool {
-        let default = Preset::defaults(settings);
+    /// Puts it back as it is by default on this machine and the display of `screens`
+    /// ([`defaults`]). Returns whether it changed. What's the window's stays.
+    pub(super) fn reset(self, settings: &mut PlayerSettings, screens: &Screens) -> bool {
+        let default = defaults(settings, screens.dense);
         let before = settings.clone();
         if let (Some(value), Some(to)) = (number!(self, settings, mut), number!(self, default)) {
             *value = *to;
@@ -904,8 +927,8 @@ impl Setting {
     }
 
     /// Whether it isn't as it is by default, so that [`reset`](Self::reset) would change it.
-    pub(super) fn changed(self, settings: &PlayerSettings) -> bool {
-        self.reset(&mut settings.clone())
+    pub(super) fn changed(self, settings: &PlayerSettings, screens: &Screens) -> bool {
+        self.reset(&mut settings.clone(), screens)
     }
 
     /// Writes its value onto `into`, as the row shows it.
@@ -1103,6 +1126,8 @@ impl GameSetting {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dirs::tests::Scratch;
+    use crate::front_end::Opens;
 
     /// Two displays, the window on the first, and HDR, so every setting shows in one mode or the
     /// other.
@@ -1120,6 +1145,7 @@ mod tests {
             hdr: true,
             peak: None,
             vsync_forced: false,
+            dense: false,
         }
     }
 
@@ -1253,22 +1279,24 @@ mod tests {
             }
             assert_ne!(settings, default, "{setting:?}");
             assert_ne!(shown(&settings), shown(&default), "{setting:?}");
-            assert!(setting.reset(&mut settings), "{setting:?}");
+            assert!(setting.reset(&mut settings, &screens), "{setting:?}");
             assert_eq!(settings, default, "{setting:?}");
-            assert!(!setting.reset(&mut settings), "{setting:?} again");
+            assert!(!setting.reset(&mut settings, &screens), "{setting:?} again");
         }
     }
 
     /// Graphics go back to the preset that the first run picked, each setting alone too. One that
-    /// this engine doesn't have is as none.
+    /// this engine doesn't have is as none. The render scale goes back to the display's, whatever
+    /// the preset.
     #[test]
     fn graphics_reset_to_the_preset_picked_for_the_machine() {
+        let none = Screens::default();
         let graphics = [Setting::Preset, Setting::RenderScale, Setting::Reflections];
-        for (picked, scale, reflections) in [
-            (Some("Balanced"), 0.8, false),
-            (Some("Quality"), 1.0, true),
-            (Some("Ultra"), 1.0, true),
-            (None, 1.0, true),
+        for (picked, reflections) in [
+            (Some("Balanced"), false),
+            (Some("Quality"), true),
+            (Some("Ultra"), true),
+            (None, true),
         ] {
             for setting in graphics {
                 let mut settings = PlayerSettings {
@@ -1277,16 +1305,15 @@ mod tests {
                     picked_preset: picked.map(str::to_owned),
                     ..PlayerSettings::default()
                 };
-                assert!(setting.reset(&mut settings), "{setting:?}");
-                let scaled = settings.render_scale == scale;
+                assert!(setting.reset(&mut settings, &none), "{setting:?}");
+                let scaled = settings.render_scale == 1.0;
                 let reflects = settings.reflections == reflections;
                 let wants = match setting {
                     Setting::RenderScale => (true, false),
-                    Setting::Reflections => (false, true),
-                    _ => (true, true),
+                    _ => (false, true),
                 };
                 assert_eq!((scaled, reflects), wants, "{setting:?} of {picked:?}");
-                assert!(!setting.changed(&settings), "{setting:?} again");
+                assert!(!setting.changed(&settings, &none), "{setting:?} again");
             }
         }
     }
@@ -1335,18 +1362,80 @@ mod tests {
         assert!(dragged.sizes().all(|[width, _]| width <= 2560));
     }
 
-    /// The highest preset sets every graphics setting to its highest.
+    /// The highest preset sets each graphics setting it sets to its highest, and the defaults are
+    /// it.
     #[test]
     fn the_highest_preset_is_the_highest_of_each() {
         let (_, highest) = PRESETS[PRESETS.len() - 1];
         let shadows = SHADOWS.last().map(|(choice, _)| *choice);
         assert_eq!(Some(highest.shadows), shadows);
-        assert_eq!(highest.render_scale, 1.0);
         assert_eq!(highest.effects, [true; 6]);
         assert_eq!(Preset::of(&PlayerSettings::default()), highest);
     }
 
-    /// A preset sets its whole page, and a change after it is Custom.
+    /// A dense display starts at three quarters of the render scale. The presets, a first run's
+    /// tuning and the preset's Reset leave the scale alone, and the scale leaves the preset.
+    #[test]
+    fn a_dense_display_starts_at_three_quarters_whatever_the_preset() {
+        let other = Screens::default();
+        let dense = Screens {
+            dense: true,
+            ..Screens::default()
+        };
+        let name = |settings: &PlayerSettings| {
+            let mut value = String::new();
+            Setting::Preset.write(settings, &dense, &mut value);
+            value
+        };
+        let scale = |dense| defaults(&PlayerSettings::default(), dense).render_scale;
+        assert_eq!((scale(true), scale(false)), (0.75, 1.0));
+        let mut settings = defaults(&PlayerSettings::default(), true);
+        assert_eq!(name(&settings), "Cinematic");
+        assert!(!Setting::RenderScale.changed(&settings, &dense));
+        assert!(Setting::RenderScale.changed(&settings, &other));
+        assert_eq!(Preset::lower(&mut settings), Some("Quality"));
+        assert!(Setting::Preset.step(-1, false, &mut settings, &dense).0);
+        assert_eq!(name(&settings), "Balanced");
+        assert_eq!(settings.render_scale, 0.75);
+        let (moved, _) = Setting::RenderScale.step(-1, false, &mut settings, &dense);
+        assert!(moved);
+        assert_eq!(name(&settings), "Balanced");
+        settings.picked_preset = Some("Balanced".to_owned());
+        assert!(!Setting::Preset.changed(&settings, &dense));
+        assert!(Setting::RenderScale.reset(&mut settings, &dense));
+        assert_eq!(settings.render_scale, 0.75);
+        assert!(Setting::RenderScale.reset(&mut settings, &other));
+        assert_eq!(settings.render_scale, 1.0);
+    }
+
+    /// A first run starts at the render scale of its window's display, as no settings are kept.
+    /// Once they're kept, the player's scale holds on any display.
+    #[test]
+    fn a_first_run_starts_at_its_displays_scale() {
+        let scratch = Scratch::new("starting-scale");
+        let run = |dense: bool| {
+            let mut cx = Context::seeded(1);
+            cx.keep_state_in(scratch.0.clone());
+            cx.ui.front.opens = Opens::OnMenus;
+            cx.ui.front.window = Some(Screens {
+                dense,
+                ..Screens::default()
+            });
+            cx.read_settings();
+            cx
+        };
+        assert_eq!(run(false).render_scale(), 1.0);
+        let mut cx = run(true);
+        let scales = (cx.render_scale(), cx.player_settings().render_scale);
+        assert_eq!(scales, (0.75, 0.75));
+        let mut settings = cx.player_settings().clone();
+        settings.music_volume = 0.5;
+        cx.set_player_settings(settings);
+        cx.keep_settled(0.0, true);
+        assert_eq!(run(false).render_scale(), 0.75);
+    }
+
+    /// A preset sets its whole page but the render scale, and a change after it is Custom.
     #[test]
     fn a_preset_sets_its_page_until_a_line_changes() {
         let none = Screens::default();
@@ -1359,7 +1448,7 @@ mod tests {
         assert_eq!(name(&settings), "Cinematic", "the defaults change nothing");
         assert!(Setting::Preset.step(1, true, &mut settings, &none).0);
         assert_eq!(name(&settings), "Performance");
-        assert!(settings.render_scale < 1.0 && !settings.reflections);
+        assert_eq!((settings.render_scale, settings.reflections), (1.0, false));
         assert!(Setting::Bloom.step(1, true, &mut settings, &none).0);
         assert_eq!(name(&settings), "Custom");
     }

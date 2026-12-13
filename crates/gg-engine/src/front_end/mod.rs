@@ -61,6 +61,7 @@ use crate::assets;
 use crate::{Context, Event, Key, PadButton, PlayerSettings};
 
 use progress::Progress;
+pub(crate) use rows::starting_settings;
 use screen::Shell;
 
 /// What the front end asks of a run, and the player's settings, in its [`Context`].

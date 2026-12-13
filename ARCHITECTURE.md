@@ -2513,11 +2513,19 @@ A render scale below 1 draws the view at that share of its pixels each way
   what reads them.
 - Textures are sampled at the levels that the view's own size takes, so they blur once, not twice.
 - The canvas, tonemap, outline, picks and captures keep the view's own pixels.
-- Retina screens make it worth having. An M3 Pro renders Bistro full screen in 26 ms, and in 12 ms
-  at 0.5.
+- Retina screens make it worth having. At 3024×1890 on an M5 Max, a scale of 0.75 takes Bistro's
+  frames from 5.28 ms to 4.05, and the FPS demo's from 2.65 to 2.25. TAA's resolve, about 1 ms,
+  stays at the view's size.
 
-Every run starts at a render scale of 1, on high-density screens too.
+A player's first run on a high-density display starts at a render scale of 0.75. Such a display has
+2 or more physical pixels per logical pixel, as a Retina screen has.
 
+- The graphics presets leave the render scale alone, and so does the first run's tuning. Its Reset
+  goes back to the display's starting scale.
+- A scale that the player's settings keep holds on any display.
+- Every other run starts at 1: a tool's, a test's and a headless run, and an app's without menus. So
+  what an agent captures is the same on every screen.
+- `--render-scale` holds over the player's scale.
 - A game's settings menu sets its players' scale, trading sharpness for speed.
 - The editor's title bar sets its game's scale.
 - On a Mac, the 16 Bistros at 1280×720 are held to 16.7 ms at the 95th percentile, 60 frames a

@@ -36,8 +36,9 @@ pub(crate) struct Args {
     pub(crate) vsync: bool,
     /// A windowed run's cap ([`Context::set_max_fps`](crate::Context::set_max_fps)).
     pub(crate) max_fps: Option<NonZeroU32>,
-    /// The view's render scale ([`Context::set_render_scale`](crate::Context::set_render_scale)).
-    pub(crate) render_scale: f32,
+    /// The view's render scale for the run, over the player's
+    /// ([`Context::set_render_scale`](crate::Context::set_render_scale)). `None` without the flag.
+    pub(crate) render_scale: Option<f32>,
     /// Threads for the simulation's jobs, including the main thread.
     pub(crate) threads: NonZeroUsize,
     /// Where the run is recorded: its seed, layers' commands and the world's hash each tick.
@@ -255,7 +256,7 @@ Options:
   --max-fps <N>       In a window, render at most N frames a second, in place of that limit; an
                       embedded run goes at its tool's pace
   --render-scale <S>  Render the view at S of its pixels across and down, 0.25 to 1, upscaled to its
-                      size (1)
+                      size (the player's setting in a run with menus, else 1)
   --menu              Open on the game's logos, title and menus, if it has them, as a player's run
                       does, where it wouldn't: headless, under `gg run` or in the editor
   --no-menu           Open in the game's start scene, without its menus or the player's settings
@@ -379,7 +380,7 @@ fn parse_with(
         validation: cfg!(debug_assertions),
         vsync: false,
         max_fps: None,
-        render_scale: 1.0,
+        render_scale: None,
         threads: std::thread::available_parallelism()
             .ok()
             .and_then(|cpus| NonZeroUsize::new(cpus.get() - 1))
@@ -641,14 +642,16 @@ fn option(
             })?);
         }
         "--render-scale" => {
-            let scale = value_of(flag)?;
-            parsed.render_scale = (scale.parse::<f32>().ok())
+            let text = value_of(flag)?;
+            let scale = (text.parse::<f32>().ok())
                 .filter(|scale| (MIN_RENDER_SCALE..=1.0).contains(scale))
                 .ok_or_else(|| {
                     bad(format!(
-                        "`--render-scale` takes the share of the view's pixels rendered across                          and down, from {MIN_RENDER_SCALE} to 1, not `{scale}`"
+                        "`--render-scale` takes the share of the view's pixels rendered across \
+                         and down, from {MIN_RENDER_SCALE} to 1, not `{text}`"
                     ))
                 })?;
+            parsed.render_scale = Some(scale);
         }
         "--threads" => {
             let threads = value_of(flag)?;
@@ -787,7 +790,7 @@ fn check(parsed: &Args) -> Result<()> {
             (parsed.gpu.is_some(), "--gpu"),
             (parsed.vsync, "--vsync"),
             (parsed.max_fps.is_some(), "--max-fps"),
-            (parsed.render_scale != 1.0, "--render-scale"),
+            (parsed.render_scale.is_some(), "--render-scale"),
         ];
         if let Some((_, flag)) = renders.iter().find(|(given, _)| *given) {
             let why = if *flag == "--record" {
@@ -1072,14 +1075,14 @@ mod tests {
             let max_fps = parse_strs(args).unwrap().unwrap().max_fps;
             assert_eq!(max_fps, NonZeroU32::new(60), "{args:?}");
         }
-        assert_eq!(args.render_scale, 1.0);
+        assert_eq!(args.render_scale, None);
         for (args, scale) in [
             (&["--render-scale", "0.5"][..], 0.5),
             (&["--render-scale=0.25"], 0.25),
             (&["--headless", "--render-scale", "1"], 1.0),
         ] {
             let parsed = parse_strs(args).unwrap().unwrap().render_scale;
-            assert_eq!(parsed, scale, "{args:?}");
+            assert_eq!(parsed, Some(scale), "{args:?}");
         }
         for (size, expected) in [("320x180", [320, 180]), ("1x8192", [1, 8192])] {
             let args = parse_strs(&["--headless", "--size", size]);

@@ -52,6 +52,7 @@ fn window() -> Screens {
         hdr: true,
         peak: None,
         vsync_forced: false,
+        dense: false,
     }
 }
 

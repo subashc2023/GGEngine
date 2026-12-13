@@ -469,9 +469,9 @@ impl Handler<'_> {
         };
         self.cx.set_vsync(vsync);
         self.cx.set_max_fps(max);
-        // The player's own scale holds unless the flag gives one.
-        if self.opens == Opens::Asleep || self.args.render_scale != 1.0 {
-            self.cx.set_render_scale(self.args.render_scale);
+        // The flag's scale holds over the player's.
+        if let Some(scale) = self.args.render_scale {
+            self.cx.set_render_scale(scale);
         }
         if let Some(render) = &mut self.render {
             let renderer = render.renderer();

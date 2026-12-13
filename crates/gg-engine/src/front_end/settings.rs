@@ -457,7 +457,7 @@ impl Settings {
     fn reset_row(&mut self, here: &mut Here<'_>) {
         let mut settings = here.cx.player_settings().clone();
         let changed = match self.row {
-            Some(Row::Setting(setting)) => setting.reset(&mut settings),
+            Some(Row::Setting(setting)) => setting.reset(&mut settings, &self.screens),
             Some(Row::Own(at)) => Self::own(here, at).is_some_and(|own| own.reset(&mut settings)),
             Some(Row::Bindings | Row::Calibrate | Row::Reset) | None => false,
         };
@@ -472,7 +472,7 @@ impl Settings {
     fn reset_tab(&mut self, here: &mut Here<'_>) {
         let mut settings = here.cx.player_settings().clone();
         for setting in self.tab.settings() {
-            setting.reset(&mut settings);
+            setting.reset(&mut settings, &self.screens);
         }
         match self.tab {
             Tab::Game => {
@@ -560,7 +560,7 @@ impl Settings {
                 says.help = setting.help().into();
                 says.why = setting.locked(&screens).unwrap_or_default().into();
                 says.preview = preview_of(setting);
-                says.resets = setting.changed(&settings);
+                says.resets = setting.changed(&settings, &screens);
                 says.confirm = match setting.shape() {
                     _ if !says.why.is_empty() => "",
                     Shape::Slider => "",
@@ -610,7 +610,7 @@ impl Settings {
     fn note(&mut self, cx: &Context, setting: Setting, screens: &Screens) {
         let text = &mut self.text;
         let written = match setting {
-            Setting::RenderScale | Setting::Preset => {
+            Setting::RenderScale => {
                 let size = cx.view().map_or([0; 2], |view| view.size);
                 let scale = cx.player_settings().render_scale;
                 let [width, height] = size.map(|side| (side as f32 * scale).round());
