@@ -9,16 +9,31 @@ use super::*;
 use crate::components::Shard;
 use crate::ui::{BUTTON, item_middle};
 
-/// The game as it attaches, rooted at its project like the app.
+/// The game as it attaches, rooted at its project like the app, with its ticks.
 /// The root keeps the world's hash from depending on where the repository is. IDs are drawn from
 /// `seed`.
-fn attached(seed: u64) -> (Context, Shards) {
+fn attached(seed: u64) -> (Context, Shards, Play) {
     let cx = Context::seeded(seed).project(env!("CARGO_MANIFEST_DIR"));
     let mut cx = cx.expect("the project reads");
     let mut shards = Shards::new();
     shards.load(&mut cx).expect("loaded");
     shards.try_attach(&mut cx).expect("attached");
-    (cx, shards)
+    let play = shards.play.take().expect("loaded");
+    (cx, shards, play)
+}
+
+/// Runs tick `number` of `play` on `world`, taking in what the layer queued since the last, as a
+/// run's tick does.
+fn tick(play: &mut Play, world: &mut World, number: u64) {
+    play.commands.receive();
+    play.tick(world, Tick { number });
+}
+
+/// Takes what `queue` holds for the next tick.
+fn taken(queue: &Queue<Command>) -> Vec<Command> {
+    let mut taken = queue.queued();
+    taken.receive();
+    taken.drain().collect()
 }
 
 /// Where player `index`'s disc is.
@@ -70,8 +85,9 @@ fn the_sample_mod_cycles_the_shards_colors_and_a_greedy_one_is_refused() {
     let mut shards = Shards::new();
     shards.load(&mut cx).expect("loaded");
     shards.try_attach(&mut cx).expect("attached");
+    let mut play = shards.play.take().expect("loaded");
     for number in 0..16 {
-        shards.tick(cx.world_mut(), Tick { number });
+        tick(&mut play, cx.world_mut(), number);
     }
     let world = cx.world();
     let shards: Vec<Entity> = world
@@ -135,7 +151,7 @@ fn the_arena_saves_as_it_is() {
 /// back to their starts.
 #[test]
 fn a_touched_shard_scores_and_turns_up_elsewhere() {
-    let (mut cx, mut shards) = attached(0x5eed);
+    let (mut cx, _, mut play) = attached(0x5eed);
     let world = cx.world_mut();
     assert_eq!(world.query::<&Player>().count(), 2);
     assert_eq!(world.query::<&Shard>().count(), SHARDS);
@@ -154,7 +170,7 @@ fn a_touched_shard_scores_and_turns_up_elsewhere() {
         .find(|(player, _)| player.index == 0)
         .expect("player 0");
     disc.translation = at.truncate().extend(f64::from(PLAYER_Z));
-    shards.tick(world, Tick { number: 0 });
+    tick(&mut play, world, 0);
     let found = *world.query::<&Match>().next().expect("the match");
     assert_eq!(found.scores, [1, 0]);
     let moved = world.get::<Transform>(shard).expect("placed").translation;
@@ -170,7 +186,7 @@ fn a_touched_shard_scores_and_turns_up_elsewhere() {
         .find(|(player, _)| player.index == 0)
         .expect("player 0");
     disc.translation = moved.truncate().extend(f64::from(PLAYER_Z));
-    shards.tick(world, Tick { number: 1 });
+    tick(&mut play, world, 1);
     let found = *world.query::<&Match>().next().expect("the match");
     assert_eq!((found.scores, found.wins), ([0, 0], [1, 0]));
     assert!(player_at(world, 0).distance(STARTS[0]) < 0.2);
@@ -183,7 +199,7 @@ fn a_touched_shard_scores_and_turns_up_elsewhere() {
 /// - The fanfare plays for a match won.
 #[test]
 fn the_ticks_queue_the_games_sounds() {
-    let (mut cx, mut shards) = attached(0x5eed);
+    let (mut cx, shards, mut play) = attached(0x5eed);
     let sounds = shards.sounds.expect("loaded");
     let world = cx.world_mut();
     let mut players = world.query::<(Entity, &Player)>();
@@ -193,7 +209,7 @@ fn the_ticks_queue_the_games_sounds() {
     let disc = disc.0;
     for number in 0..2 {
         shards.commands.push(Command::Dash { player: 0 });
-        shards.tick(world, Tick { number });
+        tick(&mut play, world, number);
     }
     let queued: Vec<_> = world.sounds_queued().collect();
     assert_eq!(queued, [(sounds.dash, Place::On(disc))]);
@@ -203,7 +219,7 @@ fn the_ticks_queue_the_games_sounds() {
     found.scores = [WINS_AT - 1, 0];
     let disc = world.get_mut::<Transform>(disc).expect("player 0");
     disc.translation = at.truncate().extend(f64::from(PLAYER_Z));
-    shards.tick(world, Tick { number: 2 });
+    tick(&mut play, world, 2);
     let queued: Vec<_> = world.sounds_queued().skip(1).collect();
     let won = [
         (sounds.collect, Place::At(at)),
@@ -218,7 +234,7 @@ fn the_ticks_queue_the_games_sounds() {
 /// joiner. A tick steers only the player its commands name.
 #[test]
 fn the_keys_queue_commands_for_the_runs_own_player() {
-    let (mut cx, mut shards) = attached(0x5eed);
+    let (mut cx, mut shards, mut play) = attached(0x5eed);
     let key = |key, pressed| Event::Key {
         key,
         pressed,
@@ -254,14 +270,13 @@ fn the_keys_queue_commands_for_the_runs_own_player() {
             heading: Vec2::new(0.0, -0.5),
         },
     ];
-    assert_eq!(shards.commands, expected);
-    shards.commands.clear();
+    assert_eq!(taken(&shards.commands), expected);
     // As the joiner, player 1.
     shards.player = 1;
     let _ = shards.event(&mut cx, &key(Key::ArrowLeft, true));
     let world = cx.world_mut();
     for number in 0..32 {
-        shards.tick(world, Tick { number });
+        tick(&mut play, world, number);
     }
     assert!(player_at(world, 1).x < STARTS[1].x - 1.0);
     assert_eq!(player_at(world, 0), STARTS[0]);
@@ -278,7 +293,7 @@ fn the_keys_queue_commands_for_the_runs_own_player() {
 /// - A world brought back closes the menu too, like the one Quit brings back in the editor.
 #[test]
 fn the_menu_takes_the_keys_while_its_open() {
-    let (mut cx, mut shards) = attached(0x5eed);
+    let (mut cx, mut shards, _) = attached(0x5eed);
     let key = |key, pressed| Event::Key {
         key,
         pressed,
@@ -326,7 +341,7 @@ fn the_menu_takes_the_keys_while_its_open() {
         stop.clone(),
         steer.clone(),
     ];
-    assert_eq!(shards.commands, expected);
+    assert_eq!(taken(&shards.commands), expected);
     assert!(!cx.exiting());
     press(&mut shards, &mut cx, Key::Escape);
     press(&mut shards, &mut cx, Key::ArrowUp);
@@ -341,7 +356,7 @@ fn the_menu_takes_the_keys_while_its_open() {
 /// the menu closes.
 #[test]
 fn the_music_plays_quieter_under_the_menu() {
-    let (mut cx, mut shards) = attached(0x5eed);
+    let (mut cx, mut shards, _) = attached(0x5eed);
     assert!(cx.music_playing().is_some());
     assert_eq!(cx.volume(Bus::Music), 1.0);
     for (open, volume) in [(true, MUSIC_UNDER_MENU), (false, 1.0)] {
@@ -361,7 +376,7 @@ fn the_music_plays_quieter_under_the_menu() {
 /// A new match puts both players at their starts, at rest, and every score and win at 0.
 #[test]
 fn a_new_match_starts_afresh() {
-    let (mut cx, mut shards) = attached(0x5eed);
+    let (mut cx, shards, mut play) = attached(0x5eed);
     let world = cx.world_mut();
     let found = world.query_mut::<&mut Match>().next().expect("the match");
     (found.scores, found.wins) = ([7, 3], [2, 1]);
@@ -370,7 +385,7 @@ fn a_new_match_starts_afresh() {
         body.velocity = Vec2::new(3.0, -1.0);
     }
     shards.commands.push(Command::NewMatch);
-    shards.tick(world, Tick { number: 0 });
+    tick(&mut play, world, 0);
     let found = *world.query::<&Match>().next().expect("the match");
     assert_eq!((found.scores, found.wins), ([0; 2], [0; 2]));
     for player in [0, 1] {
@@ -399,24 +414,24 @@ fn the_menu_finds_the_item_under_the_cursor() {
 /// collections. The game keeps the match only in the world.
 #[test]
 fn a_restored_world_simulates_as_before() {
-    let (mut cx, mut shards) = attached(0x5eed);
+    let (mut cx, shards, mut play) = attached(0x5eed);
     let world = cx.world_mut();
     for number in 0..64 {
-        script(&mut shards, world, number);
-        shards.tick(world, Tick { number });
+        script(&shards, world, number);
+        tick(&mut play, world, number);
     }
     let snapshot = world.clone();
-    let run = |shards: &mut Shards, world: &mut World| {
+    let run = |play: &mut Play, world: &mut World| {
         let hashes = (64..256).map(|number| {
-            script(shards, world, number);
-            shards.tick(world, Tick { number });
+            script(&shards, world, number);
+            tick(play, world, number);
             world.hash()
         });
         hashes.collect::<Vec<_>>()
     };
-    let first = run(&mut shards, world);
+    let first = run(&mut play, world);
     world.clone_from(&snapshot);
-    let again = run(&mut shards, world);
+    let again = run(&mut play, world);
     let parted = first.iter().zip(&again).position(|(a, b)| a != b);
     assert_eq!(parted.map(|tick| 64 + tick), None, "the first tick to part");
 }
@@ -425,7 +440,7 @@ fn a_restored_world_simulates_as_before() {
 ///
 /// Every 8 ticks, player 0 steers for the nearest shard and player 1 steers for player 0. Both dash
 /// now and then, so they collect shards and bump.
-fn script(shards: &mut Shards, world: &World, number: u64) {
+fn script(shards: &Shards, world: &World, number: u64) {
     if !number.is_multiple_of(8) {
         return;
     }
@@ -438,16 +453,14 @@ fn script(shards: &mut Shards, world: &World, number: u64) {
             .total_cmp(&b.distance(ours.as_dvec2()))
     });
     let toward = |from: Vec2, to: Vec2| (to - from).normalize_or_zero();
-    shards.commands.extend([
-        Command::Steer {
-            player: 0,
-            heading: toward(ours, nearest.unwrap_or(ours.as_dvec2()).as_vec2()),
-        },
-        Command::Steer {
-            player: 1,
-            heading: toward(theirs, ours),
-        },
-    ]);
+    shards.commands.push(Command::Steer {
+        player: 0,
+        heading: toward(ours, nearest.unwrap_or(ours.as_dvec2()).as_vec2()),
+    });
+    shards.commands.push(Command::Steer {
+        player: 1,
+        heading: toward(theirs, ours),
+    });
     if number.is_multiple_of(96) {
         shards.commands.push(Command::Dash { player: 1 });
     }
@@ -500,13 +513,13 @@ fn the_simulation_gives_its_reference_hashes() {
 /// One line follows attach, and one follows each of 512 ticks. The script queues commands between
 /// the ticks.
 fn simulate() -> Vec<String> {
-    let (mut cx, mut shards) = attached(0x5eed);
+    let (mut cx, shards, mut play) = attached(0x5eed);
     let hashed = |at: &dyn std::fmt::Display, world: &World| format!("{at} {}", world.hash());
     let mut lines = vec![hashed(&"attach", cx.world())];
     let world = cx.world_mut();
     for number in 0..512 {
-        script(&mut shards, world, number);
-        shards.tick(world, Tick { number });
+        script(&shards, world, number);
+        tick(&mut play, world, number);
         lines.push(hashed(&number, world));
     }
     let found = world.query::<&Match>().next().expect("the match");

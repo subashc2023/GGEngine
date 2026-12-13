@@ -800,9 +800,12 @@ impl Context {
         // Parallax scrolls by the game's own view, not a development viewport's.
         let view = ((self.view.viewpoint).or(self.drawing.seen.map(|(_, seen)| seen)))
             .map(|view| view.position);
-        // Depths and billboards follow what the frame sees from, a development viewport too.
+        // Depths and billboards follow what the frame sees from, a development viewport too, except
+        // in a bare frame, which is the game's own view.
         #[cfg(feature = "dev")]
-        let from = self.dev.viewport.viewpoint.or(self.view.viewpoint);
+        let from = (self.dev.viewport.viewpoint)
+            .filter(|_| !self.dev.viewport.bare)
+            .or(self.view.viewpoint);
         #[cfg(not(feature = "dev"))]
         let from = self.view.viewpoint;
         // A camera's own view is fitted to its pixel art, as the frame will draw it.
@@ -835,7 +838,9 @@ impl Context {
         let overlays = false;
         // What the frame will draw from, and whether that's a camera's own view.
         #[cfg(feature = "dev")]
-        let set = self.dev.viewport.viewpoint.or(self.view.viewpoint);
+        let set = (self.dev.viewport.viewpoint)
+            .filter(|_| !self.dev.viewport.bare)
+            .or(self.view.viewpoint);
         #[cfg(not(feature = "dev"))]
         let set = self.view.viewpoint;
         let seen = self.drawing.seen;
@@ -1197,6 +1202,7 @@ impl Context {
             &mut self.gpu.materials,
         );
         frame.uploads.take_scene(&mut self.drawing.scene);
+        (frame.uploads).take_kept_sprites(&mut self.drawing.scratch.kept_sprites);
         frame.picks.clear();
         #[cfg(feature = "dev")]
         if self.dev.viewport.bare {

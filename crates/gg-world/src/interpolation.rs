@@ -318,6 +318,12 @@ impl Past {
         &self.instead[start..end]
     }
 
+    /// The world's change tick when the latest copy was taken, which tells copies apart. `None`
+    /// before the first.
+    pub fn copied_at(&self) -> Option<u64> {
+        self.copied.map(|(_, tick, _)| tick)
+    }
+
     /// What table `table`'s rows draw from, from its first row.
     ///
     /// `None` unless the rows draw between ticks and what they draw from was found for the world as
@@ -420,6 +426,8 @@ impl<'a> DrawnTransforms<'a> {
     }
 
     /// What table `table`'s rows draw from, between ticks.
+    ///
+    /// `None` at alpha 1, where every row draws as the latest tick left it.
     pub fn from(&self, table: usize) -> Option<&'a [Transform]> {
         (self.alpha < 1.0)
             .then(|| self.past.from(self.world, table))

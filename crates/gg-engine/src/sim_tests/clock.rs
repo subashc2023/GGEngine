@@ -3,7 +3,7 @@
 use crate::clock::*;
 use crate::layer::{Context, Stack};
 use crate::main_loop::{Stepper, run_frame};
-use crate::{Layer, Tick, World, step_animation};
+use crate::{Layer, Tick, Ticks, step_animation};
 
 /// Spawns a clock, then steps the world's animation, and so its clocks, each tick, at the time
 /// scale it holds.
@@ -14,9 +14,12 @@ impl Layer for Steps {
         cx.world_mut().spawn(Clock::default());
     }
 
-    fn tick(&mut self, world: &mut World, _: Tick) {
-        world.set_time_scale(self.0);
-        step_animation(world);
+    fn ticks(&mut self) -> Option<Ticks> {
+        let scale = self.0;
+        Some(Ticks::each(move |world, _| {
+            world.set_time_scale(scale);
+            step_animation(world);
+        }))
     }
 }
 

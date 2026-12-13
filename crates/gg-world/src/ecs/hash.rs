@@ -477,7 +477,7 @@ pub(super) fn parent_term(parent: EntityId, children: impl Iterator<Item = Entit
 /// term, and what made kept terms stale.
 ///
 /// It's copied with the world, like the tables' part, and starts afresh in a world made or loaded.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub(crate) struct Hashes {
     /// Each parent's term by slot, as summed in `tree`; 0 for a slot that's no parent.
     terms: Vec<u64>,
@@ -502,6 +502,42 @@ pub(crate) struct Hashes {
     names: Option<(u64, Counts)>,
     /// The component types' revision at the last hash.
     revision: u64,
+}
+
+impl Clone for Hashes {
+    fn clone(&self) -> Self {
+        let mut copy = Self::default();
+        copy.clone_from(self);
+        copy
+    }
+
+    /// Copies into the memory it holds, as the world's copies do.
+    fn clone_from(&mut self, source: &Self) {
+        let Self {
+            terms,
+            dirty,
+            flagged,
+            tree,
+            whole,
+            lives,
+            lived,
+            living,
+            noted,
+            names,
+            revision,
+        } = source;
+        self.terms.clone_from(terms);
+        self.dirty.clone_from(dirty);
+        self.flagged.clone_from(flagged);
+        self.tree = *tree;
+        self.whole = *whole;
+        self.lives = *lives;
+        self.lived.clone_from(lived);
+        self.living.clone_from(living);
+        self.noted = *noted;
+        self.names = *names;
+        self.revision = *revision;
+    }
 }
 
 /// The most slots [`Hashes`] notes between hashes. Past it, as in a world that never hashes, a hash

@@ -10,7 +10,7 @@ use gg_core::math::{DVec3, Vec2, Vec3};
 use crate::player_input::{Acting, PlayerInput, WorldInputInternal, named};
 #[cfg(doc)]
 use crate::{Actions, GameUi, World, WorldInput};
-use crate::{Context, Event, Layer, Tick};
+use crate::{Context, Event, Tick, Ticks};
 
 /// What the layer stack names the queue of [`PlayerInput`] in diagnostics, in a layer's place.
 pub(crate) const PLAYER_INPUT: &str = "the engine's input";
@@ -69,8 +69,9 @@ impl Context {
         Some(Event::Pointed { at })
     }
 
-    /// Runs `layer`'s tick on the world with the input queued since the last, as a run's tick
-    /// does, for a layer's tests.
+    /// Runs `ticks`' tick on the world with the input queued since the last, as a run's tick
+    /// does, for a layer's tests. `ticks` is what the layer handed over ([`Layer::ticks`](crate::Layer::ticks)), and
+    /// the tick applies what the layer pushed on its [`Queue`](crate::Queue) since the last.
     ///
     /// The tick reads the input, such as an action [`Actions::event_shared`] fed from a key
     /// ([`World::action_state`](WorldInput::action_state)) or a press [`GameUi::event`] gave
@@ -79,11 +80,12 @@ impl Context {
     /// the tick queued apply as it returns ([`World::apply_deferred`]), and so do what it set of
     /// the UIs (`gg.ui`'s setters). Only this layer ticks: no scene change, cell or sound the tick
     /// asked for happens.
-    pub fn tick_layer(&mut self, layer: &mut dyn Layer, tick: Tick) {
+    pub fn tick_with(&mut self, ticks: &mut Ticks, tick: Tick) {
         let mut input = std::mem::take(&mut self.player.queued);
         self.world_mut().take_player_input(&mut input);
         self.player.queued = input;
-        layer.tick(self.world_mut(), tick);
+        ticks.receive();
+        ticks.tick(self.world_mut(), tick);
         self.world_mut().apply_deferred();
         self.world_mut().clear_player_input();
         self.set_queued_ui();
@@ -114,8 +116,10 @@ impl Context {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
     use super::*;
-    use crate::{ActionName, ActionState, World, WorldInput};
+    use crate::{ActionName, ActionState, Layer, World, WorldInput};
 
     /// Player `player`'s `action`, at `value`.
     fn action(player: u8, action: &str, value: Vec2) -> PlayerInput {
@@ -185,11 +189,15 @@ mod tests {
         }
         #[derive(Default)]
         struct Jumper {
-            read: Vec<ActionState>,
+            read: Arc<Mutex<Vec<ActionState>>>,
         }
         impl Layer for Jumper {
-            fn tick(&mut self, world: &mut World, _: Tick) {
-                self.read.push(world.action_state(0, Act::Jump));
+            fn ticks(&mut self) -> Option<Ticks> {
+                let read = Arc::clone(&self.read);
+                Some(Ticks::each(move |world, _| {
+                    let jump = world.action_state(0, Act::Jump);
+                    read.lock().expect("unpoisoned").push(jump);
+                }))
             }
         }
         let mut cx = Context::seeded(0);
@@ -199,8 +207,9 @@ mod tests {
         let press = crate::Event::key(crate::Key::Space, true, false);
         actions.event_shared(&mut cx, &press, |_| {});
         let mut jumper = Jumper::default();
-        cx.tick_layer(&mut jumper, Tick { number: 0 });
-        cx.tick_layer(&mut jumper, Tick { number: 1 });
+        let mut ticks = jumper.ticks().expect("it ticks");
+        cx.tick_with(&mut ticks, Tick { number: 0 });
+        cx.tick_with(&mut ticks, Tick { number: 1 });
         let held = ActionState {
             value: Vec2::X,
             pressed: true,
@@ -210,7 +219,7 @@ mod tests {
             pressed: false,
             ..held
         };
-        assert_eq!(jumper.read, [held, still]);
+        assert_eq!(*jumper.read.lock().expect("unpoisoned"), [held, still]);
         assert!(cx.player.queued.is_empty(), "taken");
     }
 
@@ -240,19 +249,14 @@ mod tests {
             action(0, "Jump", Vec2::X),
         ];
         assert_eq!(cx.player.queued, queued, "one point, the last");
-        let mut nothing = NoTick;
-        cx.tick_layer(&mut nothing, Tick { number: 0 });
+        let mut nothing = Ticks::each(|_, _| {});
+        cx.tick_with(&mut nothing, Tick { number: 0 });
         actions.event_shared(&mut cx, &Event::Focused(false), |_| {});
-        cx.tick_layer(&mut nothing, Tick { number: 1 });
+        cx.tick_with(&mut nothing, Tick { number: 1 });
         let world = cx.world();
         assert_eq!(world.action_point(0, "Point"), Some(Vec2::new(3.0, -1.0)));
         assert_eq!(world.action(0, "Jump"), Vec2::ZERO, "let go");
     }
-
-    /// A layer that does nothing as it ticks.
-    struct NoTick;
-
-    impl Layer for NoTick {}
 
     /// The pointer's point is where the cursor meets z 0 through the view as last drawn. It's sent
     /// as it changes, and again once the actions let go, except while the cursor is grabbed.

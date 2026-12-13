@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use gg_engine::{App, Context, Error, Grant, Layer, Mods, Tick, World};
+use gg_engine::{App, Context, Error, Grant, Layer, Mods, Ticks};
 
 use crate::run_log;
 
@@ -26,12 +26,14 @@ impl Layer for Hangs {
         Ok(())
     }
 
-    fn tick(&mut self, _: &mut World, tick: Tick) {
-        if tick.number == 2 {
-            loop {
-                std::thread::sleep(Duration::from_millis(10));
+    fn ticks(&mut self) -> Option<Ticks> {
+        Some(Ticks::each(|_, tick| {
+            if tick.number == 2 {
+                loop {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
             }
-        }
+        }))
     }
 }
 

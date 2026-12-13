@@ -58,6 +58,7 @@ mod exposure;
 mod fog;
 mod frame;
 mod grid;
+mod kept_sprites;
 mod kept_view;
 mod lens;
 mod light;
@@ -125,6 +126,7 @@ pub use gg_gpu::{
     Validation, Window, Wrap, mip_sizes,
 };
 pub use grid::{Grid, GridLines};
+pub use kept_sprites::{KeptSprite, KeptSprites, MAX_KEPT_SPRITES, Pose};
 pub use lens::Lens;
 pub use light::{RenderLight, RenderLightKind};
 pub use line::Line;

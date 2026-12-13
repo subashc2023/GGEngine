@@ -1086,10 +1086,8 @@ impl Remote {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
     use std::fs;
     use std::path::{Path, PathBuf};
-    use std::rc::Rc;
     use std::thread;
     use std::time::Duration;
 
@@ -1111,11 +1109,12 @@ mod tests {
     use crate::layer::Stack;
     use crate::main_loop::Stepper;
     use crate::reflect::Reflect;
+    use crate::testing::{Shared, applying};
     use crate::{
         AnimationParam, AnimationState, AnimationStates, BlendPoint, BodyType, BoxCollider3D,
         CapsuleCollider3D, CharacterController3D, Entity, Model, NavAgent, NavMeshVolume, Owner,
         ParamCondition, ParamTest, ParamValue, Parent, ParticleEmitter, Playback, RigidBody3D,
-        SphereCollider3D, StateMotion, StateTransition, Tick, Transform, step_animation,
+        SphereCollider3D, StateMotion, StateTransition, Tick, Ticks, Transform, step_animation,
         step_navigation, step_physics,
     };
     use crate::{Context, WorldCells};
@@ -2687,8 +2686,7 @@ mod tests {
     ///
     /// The streaming sources have radius 10, start at x 5 and 35, and are moved by commands. With
     /// each move, cell 0's entity, if it's in, moves a unit up, so cell 0 keeps it as it goes out.
-    #[derive(Default)]
-    struct Players(Vec<Move>);
+    struct Players;
 
     impl crate::Layer for Players {
         fn attach(&mut self, cx: &mut Context) {
@@ -2707,24 +2705,22 @@ mod tests {
             }
         }
 
-        fn tick(&mut self, world: &mut World, _: crate::Tick) {
-            for Move { player, x } in self.0.drain(..) {
-                let mut owned = world.query::<(crate::Entity, &crate::Owner)>();
-                let source = owned.find(|(_, owner)| owner.player == player);
-                let Some(source) = source.map(|(source, _)| source) else {
-                    continue;
-                };
-                let at = world.get_mut::<crate::Transform>(source).expect("placed");
-                at.translation.x = f64::from(x);
-                if let Some(zero) = world.entity(crate::cells::tests::id_of(0)) {
-                    let at = world.get_mut::<crate::Transform>(zero).expect("placed");
-                    at.translation.y += 1.0;
+        fn ticks(&mut self) -> Option<Ticks> {
+            Some(applying(Vec::new(), |world, _, moves| {
+                for Move { player, x } in moves.drain(..) {
+                    let mut owned = world.query::<(crate::Entity, &crate::Owner)>();
+                    let source = owned.find(|(_, owner)| owner.player == player);
+                    let Some(source) = source.map(|(source, _)| source) else {
+                        continue;
+                    };
+                    let at = world.get_mut::<crate::Transform>(source).expect("placed");
+                    at.translation.x = f64::from(x);
+                    if let Some(zero) = world.entity(crate::cells::tests::id_of(0)) {
+                        let at = world.get_mut::<crate::Transform>(zero).expect("placed");
+                        at.translation.y += 1.0;
+                    }
                 }
-            }
-        }
-
-        fn commands(&mut self) -> Option<&mut dyn Commands> {
-            Some(&mut self.0)
+            }))
         }
     }
 
@@ -2745,19 +2741,13 @@ mod tests {
         let dir = Scratch::new("server-cells");
         let root = project(&dir.0);
         let serve = Net::Serve(crate::args::Listen::at("127.0.0.1:0"));
-        let mut server = Node::of(&serve, Context::seeded(1).root(&root), Players::default());
+        let mut server = Node::of(&serve, Context::seeded(1).root(&root), Players);
         let address = match server.stack.session_mut() {
             Some(Session::Server(server)) => server.listening.expect("listening").to_string(),
             _ => panic!("a server"),
         };
         let connect = Net::Connect(crate::args::Endpoint::Address(address));
-        let node = |seed| {
-            Node::of(
-                &connect,
-                Context::seeded(seed).root(&root),
-                Players::default(),
-            )
-        };
+        let node = |seed| Node::of(&connect, Context::seeded(seed).root(&root), Players);
         let mut clients = vec![node(2), node(3)];
         until(&mut server, &mut clients, |_, clients| {
             clients.iter().all(Node::joined)
@@ -2890,10 +2880,12 @@ mod tests {
             world.spawn(crate::Owner { player: 7 });
         }
 
-        fn tick(&mut self, world: &mut World, _: crate::Tick) {
-            for at in world.query_mut::<&mut crate::Transform>() {
-                at.translation.x += 1.0;
-            }
+        fn ticks(&mut self) -> Option<Ticks> {
+            Some(Ticks::each(|world, _| {
+                for at in world.query_mut::<&mut crate::Transform>() {
+                    at.translation.x += 1.0;
+                }
+            }))
         }
     }
 
@@ -2984,12 +2976,11 @@ mod tests {
     struct Arena {
         root: PathBuf,
         fox: Option<Model>,
-        walks: Vec<Walk>,
         /// What each tick's latest run left.
         hashes: Hashes,
     }
 
-    type Hashes = Rc<RefCell<BTreeMap<u64, Ticked>>>;
+    type Hashes = Shared<BTreeMap<u64, Ticked>>;
 
     /// What a tick's run of an [`Arena`] left: the world's hash, where the foxes are (player 0's,
     /// player 1's, then the steered one's), and where the ball is.
@@ -3004,13 +2995,8 @@ mod tests {
         /// Makes an arena of the Fox's files in `root` ([`fox_files`]) that keeps its hashes in
         /// `hashes`.
         fn new(root: &Path, hashes: Hashes) -> Self {
-            let (root, fox, walks) = (root.to_owned(), None, Vec::new());
-            Self {
-                root,
-                fox,
-                walks,
-                hashes,
-            }
+            let (root, fox) = (root.to_owned(), None);
+            Self { root, fox, hashes }
         }
     }
 
@@ -3083,6 +3069,21 @@ mod tests {
             world.spawn((Transform::IDENTITY, emitter));
         }
 
+        fn ticks(&mut self) -> Option<Ticks> {
+            Some(Ticks::new(Playing {
+                walks: Vec::new(),
+                hashes: self.hashes.clone(),
+            }))
+        }
+    }
+
+    /// [`Arena`]'s ticker, whose walks the run's sessions fill.
+    struct Playing {
+        walks: Vec<Walk>,
+        hashes: Hashes,
+    }
+
+    impl crate::Ticker for Playing {
         fn tick(&mut self, world: &mut World, tick: Tick) {
             for walk in self.walks.drain(..) {
                 let foxes = world.query_mut::<(&Owner, &mut CharacterController3D)>();
@@ -3277,7 +3278,7 @@ mod tests {
         let hashes: [Hashes; 3] = Default::default();
         let node = |net: &Net, seed: u64| {
             let cx = Context::seeded(seed).root(scratch.0.clone());
-            let kept = Rc::clone(&hashes[seed as usize - 1]);
+            let kept = hashes[seed as usize - 1].clone();
             Node::driven(net, cx, Arena::new(&scratch.0, kept), clock.clone())
         };
         let mut server = node(&Net::Serve(crate::args::Listen::at("127.0.0.1:0")), 1);

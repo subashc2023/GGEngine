@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 
 use crate::dirs::tests::Scratch;
 use crate::ecs::WorldHash;
@@ -8,16 +9,19 @@ use crate::layer::{Commands, Stack};
 use crate::package::{Files, Kind, Package, Writer};
 use crate::recording::{Recorder, Replay};
 use crate::reflect::Reflect;
-use crate::{App, Context, EntityId, Layer, Tick, World};
+use crate::{App, Context, EntityId, Layer, Tick, Ticker, Ticks, World};
 
 /// A command of [`Levels`]'s: asks for the scene of this path from the asset root.
 #[derive(Reflect)]
 struct Go(String);
 
-/// Loads `scenes/menu.ron` as it attaches, beside an entity of its own, and asks each tick for the
-/// scenes its commands name.
+/// Loads `scenes/menu.ron` as it attaches, beside an entity of its own. Its ticker asks each tick
+/// for the scenes its commands name.
+struct Levels;
+
+/// [`Levels`]' ticker, whose commands the tests fill through the stack.
 #[derive(Default)]
-struct Levels(Vec<Go>);
+struct Going(Vec<Go>);
 
 impl Layer for Levels {
     fn attach(&mut self, cx: &mut Context) {
@@ -27,6 +31,12 @@ impl Layer for Levels {
         cx.world_mut().spawn(crate::Transform::IDENTITY);
     }
 
+    fn ticks(&mut self) -> Option<Ticks> {
+        Some(Ticks::new(Going::default()))
+    }
+}
+
+impl Ticker for Going {
     fn tick(&mut self, world: &mut World, _: Tick) {
         for Go(scene) in self.0.drain(..) {
             world.change_scene(&scene);
@@ -148,7 +158,7 @@ fn a_scene_asked_for_in_a_tick_goes_in_as_it_returns_and_replays_to_its_hashes()
     let logged = crate::testing::logged();
     let dir = Scratch::new("scene-change-replays");
     let root = project(&dir.0);
-    let app = || App::new("Levels").root(&root).layer(Levels::default());
+    let app = || App::new("Levels").root(&root).layer(Levels);
     let path = dir.0.join("run.recording");
     let mut run = app();
     run.stack
@@ -198,6 +208,62 @@ fn a_scene_asked_for_in_a_tick_goes_in_as_it_returns_and_replays_to_its_hashes()
     assert_eq!((ran, replay.world().hash()), (5, ended));
 }
 
+/// Ticks on the tick thread change scenes as ticks on the main thread do: the same worlds tick by
+/// tick, the same codes logged and the same recording.
+#[test]
+fn scenes_asked_for_on_the_tick_thread_go_in_as_on_the_main_thread() {
+    let asked = [
+        None,
+        Some("scenes/level.ron"),
+        Some("scenes/gone.ron"),
+        Some("scenes/level.ron"),
+        Some("scenes/menu.ron"),
+    ];
+    let run = |away: bool| {
+        let logged = crate::testing::logged();
+        let dir = Scratch::new(if away { "scenes-away" } else { "scenes-here" });
+        let root = project(&dir.0);
+        let mut app = App::new("Levels").root(&root).layer(Levels);
+        let path = dir.0.join("run.recording");
+        app.stack
+            .record(Recorder::create(&path, app.name).expect("created"));
+        let mut cx = Context::seeded(1).root(root.clone());
+        app.stack.attach(&mut cx).expect("loaded");
+        if away {
+            app.stack.tick_away(false).expect("started");
+        }
+        let mut hashes = Vec::new();
+        for (number, scene) in (0..).zip(asked) {
+            if let Some(scene) = scene {
+                let queue = app.stack.commands_of(0).expect("a queue");
+                let pushed = queue.push(&Go(scene.to_owned()).to_value());
+                pushed.expect("queued");
+            }
+            let ran = (app.stack).run_ticks(&mut cx, number, 1, true, Instant::now(), 0.0);
+            assert_eq!(ran, Some((1, false)));
+            hashes.push(cx.world().hash().content);
+        }
+        let scene = cx.world().scene().map(str::to_owned);
+        app.stack.detach(&mut cx);
+        app.stack.recorded().expect("written");
+        let codes: Vec<String> = logged.codes.try_iter().collect();
+        let recording = fs::read_to_string(&path).expect("written");
+        (hashes, scene, codes, recording)
+    };
+    let here = run(false);
+    let away = run(true);
+    assert_eq!(here.1.as_deref(), Some("scenes/menu.ron"));
+    assert!(
+        here.2.iter().any(|code| code == "scene.not_found"),
+        "{:?}",
+        here.2
+    );
+    assert_eq!(away.0, here.0, "the worlds tick by tick");
+    assert_eq!(away.1, here.1);
+    assert_eq!(away.2, here.2, "the codes logged");
+    assert_eq!(away.3, here.3, "the recording");
+}
+
 /// Each refusal leaves the world as it was and logs its code.
 ///
 /// - A missing scene, naming it.
@@ -212,7 +278,7 @@ fn a_scene_that_isn_t_there_or_doesn_t_load_changes_nothing() {
     let dir = Scratch::new("scene-change-refused");
     let root = project(&dir.0);
     let mut stack = Stack::default();
-    stack.push_layer(Levels::default());
+    stack.push_layer(Levels);
     let mut cx = Context::seeded(1).root(root);
     stack.attach(&mut cx).expect("loaded");
     let (hash, serial) = (cx.world().hash(), cx.world().serial());
@@ -398,7 +464,7 @@ fn a_run_restored_from_a_snapshot_comes_back_in_the_scene() {
     let dir = Scratch::new("scene-change-snapshot");
     let root = project(&dir.0);
     let mut stack = Stack::default();
-    stack.push_layer(Levels::default());
+    stack.push_layer(Levels);
     let mut cx = Context::seeded(1).root(root.clone());
     stack.attach(&mut cx).expect("loaded");
     tick(&mut stack, &mut cx, 0, Some("scenes/level.ron"));
@@ -441,7 +507,7 @@ fn a_scene_change_runs_again_alike_under_a_sync_test() {
     let dir = Scratch::new("scene-change-sync-test");
     let root = project(&dir.0);
     let mut stack = Stack::default();
-    stack.push_layer(Levels::default());
+    stack.push_layer(Levels);
     stack.sync_test();
     let mut cx = Context::seeded(1).root(root);
     stack.attach(&mut cx).expect("loaded");
@@ -475,7 +541,7 @@ fn edits_from_before_a_change_refuse_to_undo_and_a_save_reaches_the_next_change(
                   (),\n        ),\n    },\n)\n";
     fs::write(root.join("scenes/placed.ron"), placed).expect("a scene");
     let mut stack = Stack::default();
-    stack.push_layer(Levels::default());
+    stack.push_layer(Levels);
     let mut cx = Context::seeded(1).root(root.clone());
     cx.project.start = Some(root.join("scenes/menu.ron"));
     stack.attach(&mut cx).expect("loaded");
@@ -569,7 +635,7 @@ fn a_run_from_a_package_changes_to_a_scene_it_holds() {
     cx.project.root = Some(root.clone());
     cx.project.files = Files::package(Arc::new(Package::open(&path).expect("opened")), root);
     let mut stack = Stack::default();
-    stack.push_layer(Levels::default());
+    stack.push_layer(Levels);
     stack.attach(&mut cx).expect("loaded");
     assert!(cx.world().assets().texture(named).is_none());
     tick(&mut stack, &mut cx, 0, Some("scenes/level.ron"));

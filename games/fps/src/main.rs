@@ -168,7 +168,7 @@ enum Act {
 /// The game's layer.
 struct Game {
     actions: Actions<Act>,
-    commands: Vec<Command>,
+    commands: Queue<Command>,
     /// The mouse looks while it holds the cursor: from a click until Escape.
     grab: CursorGrab,
     /// The HUD's texts, written in place each frame. Once the string has grown, frames allocate
@@ -244,10 +244,48 @@ impl Game {
         actions.describe_control(escape, "Lets go of the cursor, so the mouse stops looking");
         Self {
             actions,
-            commands: Vec::new(),
+            commands: Queue::new(),
             grab: CursorGrab::default(),
             line: String::new(),
         }
+    }
+}
+
+/// The game's ticks: the commands, then the player and its gun, the slides, the walk, the
+/// steps and the clock.
+struct Play {
+    commands: Queued<Command>,
+}
+
+impl Ticker for Play {
+    fn tick(&mut self, world: &mut World, _: Tick) {
+        for command in self.commands.drain() {
+            apply(world, &command);
+        }
+        act(world);
+        slide(world);
+        // The player walks where it looks. The controller keeps its fall or jump.
+        let walkers = world.query_mut::<(&Player, &Look, &mut CharacterController3D)>();
+        for (player, look, controller) in walkers {
+            let turn = look.heading();
+            let pace = match player.sprinting {
+                true => player.speed * player.sprint,
+                false => player.speed,
+            };
+            let across = turn * Vec3::new(player.heading.x, 0.0, -player.heading.y) * pace;
+            controller.velocity = Vec3::new(across.x, controller.velocity.y, across.z);
+        }
+        // Animation's step ends the sparks that are done.
+        step_animation(world);
+        step_physics(world);
+        animate(world);
+        run_clock(world);
+        // The camera goes to the eye, where the step left the player.
+        step_cameras(world);
+    }
+
+    fn commands(&mut self) -> Option<&mut dyn Commands> {
+        Some(&mut self.commands)
     }
 }
 
@@ -477,34 +515,9 @@ impl Layer for Game {
         Ok(())
     }
 
-    fn tick(&mut self, world: &mut World, _: Tick) {
-        for command in self.commands.drain(..) {
-            apply(world, &command);
-        }
-        act(world);
-        slide(world);
-        // The player walks where it looks. The controller keeps its fall or jump.
-        let walkers = world.query_mut::<(&Player, &Look, &mut CharacterController3D)>();
-        for (player, look, controller) in walkers {
-            let turn = look.heading();
-            let pace = match player.sprinting {
-                true => player.speed * player.sprint,
-                false => player.speed,
-            };
-            let across = turn * Vec3::new(player.heading.x, 0.0, -player.heading.y) * pace;
-            controller.velocity = Vec3::new(across.x, controller.velocity.y, across.z);
-        }
-        // Animation's step ends the sparks that are done.
-        step_animation(world);
-        step_physics(world);
-        animate(world);
-        run_clock(world);
-        // The camera goes to the eye, where the step left the player.
-        step_cameras(world);
-    }
-
-    fn commands(&mut self) -> Option<&mut dyn Commands> {
-        Some(&mut self.commands)
+    fn ticks(&mut self) -> Option<Ticks> {
+        let commands = self.commands.queued();
+        Some(Ticks::new(Play { commands }))
     }
 
     /// What `gg actions` lists, and `gg input` presses by name.
@@ -592,16 +605,16 @@ impl Layer for Game {
         self.actions.event_shared(cx, event, |_| {});
         // The click that grabs the cursor doesn't fire. Each tick turns the view once, by the
         // motion since the tick before.
-        let commands = &mut self.commands;
+        let commands = &self.commands;
         match self.grab.event(cx, event) {
             Grab::Button {
                 button: MouseButton::Left,
                 pressed: true,
             } => commands.push(Command::Fire),
-            Grab::Motion(by) => match commands.last_mut() {
+            Grab::Motion(by) => commands.with_pending(|pending| match pending.last_mut() {
                 Some(Command::Look { by: queued }) => *queued += by,
-                _ => commands.push(Command::Look { by }),
-            },
+                _ => pending.push(Command::Look { by }),
+            }),
             _ => {}
         }
         if let Event::PadButton {
@@ -700,11 +713,22 @@ mod tests {
         (cx, player, target)
     }
 
-    /// Ticks the layer `ticks` times on the input queued.
-    fn run(game: &mut Game, cx: &mut Context, ticks: u64) {
-        for number in 0..ticks {
-            cx.tick_layer(game, Tick { number });
+    /// Runs `game`'s ticks `count` times on the input queued.
+    fn run(game: &mut Ticks, cx: &mut Context, count: u64) {
+        for number in 0..count {
+            cx.tick_with(game, Tick { number });
         }
+    }
+
+    /// What `queue` holds for the next tick, left there.
+    fn queued(queue: &Queue<Command>) -> Vec<Command> {
+        let mut taken = queue.queued();
+        taken.receive();
+        let queued: Vec<Command> = taken.drain().collect();
+        for command in &queued {
+            queue.push(command.clone());
+        }
+        queued
     }
 
     /// Presses or lets go of `key`, as the window would.
@@ -733,7 +757,8 @@ mod tests {
     fn walking_looking_jumping_and_the_camera_follow_the_player() {
         let (mut cx, player, _) = arena();
         let mut game = Game::new();
-        run(&mut game, &mut cx, 30);
+        let mut ticks = game.ticks().expect("it ticks");
+        run(&mut ticks, &mut cx, 30);
         let at = |cx: &Context| {
             cx.world()
                 .get::<Transform>(player)
@@ -742,7 +767,7 @@ mod tests {
         };
         let start = at(&cx);
         key(&mut game, &mut cx, Key::KeyW, true);
-        run(&mut game, &mut cx, 30);
+        run(&mut ticks, &mut cx, 30);
         let walked = at(&cx);
         assert!(
             walked.z < start.z - 2.0 && walked.x.abs() < 0.01,
@@ -751,12 +776,12 @@ mod tests {
         // A quarter turn left, then forward goes along -X.
         let by = Vec2::new(-std::f32::consts::FRAC_PI_2 / 0.0025, 0.0);
         game.commands.push(Command::Look { by });
-        run(&mut game, &mut cx, 30);
+        run(&mut ticks, &mut cx, 30);
         let turned = at(&cx);
         assert!(turned.x < walked.x - 2.0, "{turned}");
         key(&mut game, &mut cx, Key::KeyW, false);
         tap(&mut game, &mut cx, Key::Space);
-        run(&mut game, &mut cx, 10);
+        run(&mut ticks, &mut cx, 10);
         let up = at(&cx);
         assert!(up.y > turned.y + 0.5, "{up}");
         let (camera, _) = (cx.world().query::<(&Transform, &Camera)>())
@@ -782,12 +807,15 @@ mod tests {
         let _ = game.event(&mut cx, &click);
         game.update(&mut cx, std::time::Duration::from_millis(16));
         assert!(cx.cursor_grabbed());
-        assert!(game.commands.is_empty(), "{:?}", game.commands);
+        assert_eq!(queued(&game.commands), []);
         let _ = game.event(&mut cx, &click);
         let _ = game.event(&mut cx, &motion);
         let _ = game.event(&mut cx, &motion);
         let by = Vec2::new(20.0, 0.0);
-        assert_eq!(game.commands, [Command::Fire, Command::Look { by }]);
+        assert_eq!(
+            queued(&game.commands),
+            [Command::Fire, Command::Look { by }]
+        );
         key(&mut game, &mut cx, Key::Escape, true);
         game.update(&mut cx, std::time::Duration::from_millis(16));
         assert!(!cx.cursor_grabbed());
@@ -797,20 +825,21 @@ mod tests {
     fn three_shots_sink_the_target_they_hit_and_only_that() {
         let (mut cx, player, target) = arena();
         let mut game = Game::new();
-        run(&mut game, &mut cx, 10);
+        let mut ticks = game.ticks().expect("it ticks");
+        run(&mut ticks, &mut cx, 10);
         let sparks = |cx: &Context| cx.world().query::<&DespawnWhenDone>().count();
         // A shot aimed away from the target hits nothing.
         let by = Vec2::new(400.0, 0.0);
         game.commands.push(Command::Look { by });
         game.commands.push(Command::Fire);
-        run(&mut game, &mut cx, 1);
+        run(&mut ticks, &mut cx, 1);
         assert!(cx.world().contains(target));
         let by = Vec2::new(-400.0, 0.0);
         game.commands.push(Command::Look { by });
         // It takes three hits, each throwing sparks.
         for hit in 1..=3 {
             game.commands.push(Command::Fire);
-            run(&mut game, &mut cx, 1);
+            run(&mut ticks, &mut cx, 1);
             let at = cx.world().get::<Transform>(target).expect("placed");
             assert_eq!(at.translation.y < 0.0, hit == 3);
             assert_eq!(sparks(&cx), hit);
@@ -820,7 +849,7 @@ mod tests {
         // That was the last target, so the round is done and its time is the best.
         assert!(shooter.finished && !shooter.running && shooter.best > 0.0);
         // The sparks burn out and go.
-        run(&mut game, &mut cx, 70);
+        run(&mut ticks, &mut cx, 70);
         assert_eq!(sparks(&cx), 0);
     }
 
@@ -834,17 +863,18 @@ mod tests {
             .expect("a target")
             .hits = 5;
         let mut game = Game::new();
-        run(&mut game, &mut cx, 10);
-        let fire = |game: &mut Game, cx: &mut Context, shots: u32| {
+        let mut ticks = game.ticks().expect("it ticks");
+        run(&mut ticks, &mut cx, 10);
+        let fire = |game: &Game, ticks: &mut Ticks, cx: &mut Context, shots: u32| {
             for _ in 0..shots {
                 game.commands.push(Command::Fire);
-                run(game, cx, 1);
+                run(ticks, cx, 1);
             }
         };
-        fire(&mut game, &mut cx, 3);
+        fire(&game, &mut ticks, &mut cx, 3);
         let best = cx.world().get::<Player>(player).expect("a player").best;
         tap(&mut game, &mut cx, Key::KeyN);
-        run(&mut game, &mut cx, 1);
+        run(&mut ticks, &mut cx, 1);
         let stood = cx.world().get::<Target>(target).expect("a target");
         assert_eq!(stood.health, 5);
         let at = cx
@@ -856,7 +886,7 @@ mod tests {
         let shooter = cx.world().get::<Player>(player).expect("a player");
         assert!(!shooter.finished && shooter.clock == 0.0 && shooter.ammo == 12);
         // Five hits a tick apart take longer than three: the best stays.
-        fire(&mut game, &mut cx, 5);
+        fire(&game, &mut ticks, &mut cx, 5);
         let shooter = cx.world().get::<Player>(player).expect("a player");
         assert!(
             shooter.finished && shooter.clock > best,
@@ -872,9 +902,10 @@ mod tests {
     fn an_empty_gun_reloads_and_a_full_one_doesnt() {
         let (mut cx, player, _) = arena();
         let mut game = Game::new();
-        run(&mut game, &mut cx, 10);
+        let mut ticks = game.ticks().expect("it ticks");
+        run(&mut ticks, &mut cx, 10);
         tap(&mut game, &mut cx, Key::KeyR);
-        run(&mut game, &mut cx, 1);
+        run(&mut ticks, &mut cx, 1);
         let shooter = |cx: &Context| *cx.world().get::<Player>(player).expect("a player");
         assert_eq!(shooter(&cx).reload, 0.0);
         // Aimed away, so no target's hit ends the round.
@@ -886,14 +917,14 @@ mod tests {
             .expect("a player")
             .ammo = 0;
         game.commands.push(Command::Fire);
-        run(&mut game, &mut cx, 1);
+        run(&mut ticks, &mut cx, 1);
         let empty = shooter(&cx);
         assert!(empty.reload > 0.0 && empty.shots == 0 && !empty.running);
-        let ticks = (1.0 / Tick::SECONDS).ceil() as u64;
-        run(&mut game, &mut cx, ticks);
+        let second = (1.0 / Tick::SECONDS).ceil() as u64;
+        run(&mut ticks, &mut cx, second);
         assert_eq!((shooter(&cx).reload, shooter(&cx).ammo), (0.0, 12));
         game.commands.push(Command::Fire);
-        run(&mut game, &mut cx, 1);
+        run(&mut ticks, &mut cx, 1);
         assert_eq!((shooter(&cx).shots, shooter(&cx).ammo), (1, 11));
     }
 

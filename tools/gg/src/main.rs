@@ -222,9 +222,9 @@ line declares it. Then:
   change outside function bodies, as a new type, `const`, field, module or trait impl's method; a
   change to a type, even one declared in a body; one to a macro in a body that may declare items,
   any but those known not to, as `println!` and tracing's; one to code run as the game started (a
-  layer's `load` and `restored`, the app's function, and the functions only they reach); an edit to
-  a `const` a type, a `const fn` or that code uses, or to a `use` of a name used outside function
-  bodies or by that code. The game snapshots its world, ends its layers, applies the patch, builds
+  layer's `load`, `restored` and `ticks`, the app's function, and the functions only they reach);
+  an edit to a `const` a type, a `const fn` or that code uses, or to a `use` of a name used outside
+  function bodies or by that code. The game snapshots its world, ends its layers, applies the patch, builds
   itself again with it and restores the snapshot, keeping its process, window and connections:
   `restarted` gives `build_ms`, `restart_ms`, `saved_ms` and the game's stages. Peers restart
   before the same tick, which the host picks, each into its own snapshot, keeping the session;
@@ -498,10 +498,10 @@ hold only waits. Fails as `gg wait` does, and with `gg.no_rebuild` as `gg hold` 
                 summary: "Rebuild the game under `gg run` and start it again from a snapshot",
                 details: "\
 For an edit patched in that the game won't run again, as in a function it reaches only through `dyn`
-objects or function pointers of its own that it keeps. A layer's own methods (`update`, `tick`,
-`event`, `dev_ui`, `commands`...) patch: the engine calls each through the patch table. `run`
-restarts the game in place by itself for code only a layer's `load` or `restored` reach, and
-rebuilds for code only `main` reaches. `run` takes the request at
+objects or function pointers of its own that it keeps. A layer's own methods (`update`, `event`,
+`dev_ui`...) and its ticker's (`tick`, `commands`...) patch: the engine calls each through the
+patch table. `run` restarts the game in place by itself for code only a layer's `load`, `restored`
+or `ticks` reach, and rebuilds for code only `main` reaches. `run` takes the request at
 once. Once no patch or build is under way, it rebuilds with every edit saved (`rebuilding`,
 why `` `gg rebuild` asked ``) and restarts the game, as an edit no patch carries does. Then
 `rebuild` waits at most `--timeout` (300 s) for the game to run the new build, and prints what

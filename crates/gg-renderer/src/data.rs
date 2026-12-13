@@ -8,9 +8,9 @@ use gg_core::math::DVec3;
 
 use crate::{
     AmbientOcclusion, Antialiasing, Atmosphere, AutoExposure, ColorGrading, DepthOfField,
-    DisplayOutput, Draws, Fog, ImagePlacement, Lens, Materials, Meshes, MotionBlur, Outline,
-    PixelPick, Reflections, RenderLight, Scene, Shaders, ShadowQuality, SkyImage, Textures,
-    Tonemapper, UploadPath, ViewMode, Viewpoint, mesh, model, shader, texture,
+    DisplayOutput, Draws, Fog, ImagePlacement, KeptSprite, KeptSprites, Lens, Materials, Meshes,
+    MotionBlur, Outline, PixelPick, Reflections, RenderLight, Scene, Shaders, ShadowQuality,
+    SkyImage, Textures, Tonemapper, UploadPath, ViewMode, Viewpoint, mesh, model, shader, texture,
 };
 #[cfg(doc)]
 use crate::{MAX_PICKS, MIN_RENDER_SCALE, Renderer};
@@ -89,6 +89,7 @@ pub struct Uploads {
     pub(crate) write_bytes: Vec<u8>,
     pub(crate) materials: Vec<(u32, model::Entry)>,
     pub(crate) scene: Vec<mesh::SceneChange>,
+    pub(crate) kept_sprites: Vec<(u32, KeptSprite)>,
 }
 
 impl Uploads {
@@ -147,6 +148,7 @@ impl Uploads {
             && self.writes.is_empty()
             && self.materials.is_empty()
             && self.scene.is_empty()
+            && self.kept_sprites.is_empty()
     }
 
     /// Whether it adds or changes meshes or textures. A frame writes their uploads before drawing.
@@ -160,6 +162,20 @@ impl Uploads {
     /// render leaves them for the next.
     pub fn take_scene(&mut self, scene: &mut Scene) {
         self.scene.append(&mut scene.changes);
+    }
+
+    /// Takes the slots set in `kept` since last taken, with their records.
+    ///
+    /// A frame writes them to the GPU before drawing. A frame that doesn't render leaves them for
+    /// the next, a record a slot.
+    pub fn take_kept_sprites(&mut self, kept: &mut KeptSprites) {
+        kept.take(&mut self.kept_sprites);
+    }
+
+    /// How many kept sprites' records it holds, for tests.
+    #[doc(hidden)]
+    pub fn kept_sprites_set(&self) -> usize {
+        self.kept_sprites.len()
     }
 }
 

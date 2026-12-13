@@ -351,9 +351,14 @@ impl fmt::Debug for Entity {
 /// vacant, with their IDs, until [`clear`](Self::clear) or [`replace_scene`](Self::replace_scene)
 /// frees them.
 ///
-/// A snapshot taken or restored again copies into the memory the world holds. That allocates
-/// nothing while the tables, component types and world size stay as they were. This holds for
-/// components and resources whose `Clone` allocates nothing.
+/// A snapshot taken or restored again copies into the memory the world holds. Its larger tables'
+/// columns, its resources and its entities' records copy beside each other on the job system's
+/// threads. That allocates nothing while the tables, component types and world size stay as they
+/// were, once each value's room has grown to what it holds.
+///
+/// This holds for components and resources whose `clone_from` copies into their own memory. A
+/// derived `Clone` allocates every heap field again, so a component holding a `String` or a `Vec`
+/// writes its own `clone_from`, copying each field into its own.
 ///
 /// ```
 /// # extern crate gg_world as gg_engine;
@@ -1596,6 +1601,10 @@ impl crate::WorldInternal for World {
 
     fn take_asked_scene(&mut self) -> Option<String> {
         self.take_asked_scene_internal()
+    }
+
+    fn asks_scene(&self) -> bool {
+        self.asks_scene_internal()
     }
 
     fn types_revision(&self) -> u64 {

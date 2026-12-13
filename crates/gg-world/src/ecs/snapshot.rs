@@ -6,7 +6,13 @@
 
 use std::sync::{Mutex, PoisonError};
 
+use super::table::{copy_stale_tables, copy_tables};
 use super::{Deferred, World, next_serial};
+use crate::jobs;
+
+/// How many change ticks drawing a copy may move on ([`World::copy_to_draw`]). A frame's drawing
+/// moves on a few, far fewer than this.
+const DRAWN_TICKS: u64 = 1 << 24;
 
 impl Clone for World {
     /// Takes a snapshot of the whole world ([`World`]).
@@ -86,6 +92,18 @@ impl Clone for World {
     /// This is a restore, or a snapshot into a kept one. Afterwards the world is another world.
     fn clone_from(&mut self, source: &Self) {
         let _zone = gg_core::zone!();
+        self.copy_from(source, None);
+        self.serial = next_serial();
+    }
+}
+
+impl World {
+    /// Makes the world a copy of `source` in its own memory, keeping its serial.
+    ///
+    /// With `since`, the world was a copy of `source` as of that change tick, and only what
+    /// differs is copied again: tables' stale rows ([`Stale`](super::table::Stale)), and resources
+    /// changed since.
+    fn copy_from(&mut self, source: &Self, since: Option<u64>) {
         let World {
             meta,
             free,
@@ -133,29 +151,50 @@ impl Clone for World {
         // `source`'s. Copying the map would allocate each key.
         let ours = self.tables.iter().map(|table| table.components());
         let shaped = ours.eq(tables.iter().map(|table| table.components()));
-        // Cuts away tables made since, and copies each table into its place's memory.
-        self.tables.clone_from(tables);
-        if !shaped {
-            self.by_signature.clone_from(by_signature);
-            self.by_component.clone_from(by_component);
-        }
-        self.meta.clone_from(meta);
-        self.free.clone_from(free);
-        self.entity_ids.clone_from(entity_ids);
-        self.resets.clone_from(resets);
+        let since = since.filter(|_| shaped);
+        // The tables, the resources and the entities' records copy beside each other on the job
+        // system's threads.
+        jobs::join(
+            || {
+                if let Some(since) = since {
+                    copy_stale_tables(&mut self.tables, tables, since);
+                } else if shaped {
+                    copy_tables(&mut self.tables, tables);
+                } else {
+                    // Cuts away tables made since, and copies each table into its place's memory.
+                    self.tables.clone_from(tables);
+                    self.by_signature.clone_from(by_signature);
+                    self.by_component.clone_from(by_component);
+                }
+            },
+            || {
+                jobs::join(
+                    || match since {
+                        Some(since) => self.resources.copy_stale(resources, since),
+                        None => self.resources.clone_from(resources),
+                    },
+                    || {
+                        self.meta.clone_from(meta);
+                        self.free.clone_from(free);
+                        self.entity_ids.clone_from(entity_ids);
+                        self.resets.clone_from(resets);
+                        // Copied with `source`'s buckets, so it gets `source`'s room.
+                        self.by_id.clone_from(by_id);
+                        self.kept.clone_from(kept);
+                        self.slot_lived.clone_from(slot_lived);
+                        self.life_runs.clone_from(life_runs);
+                    },
+                )
+            },
+        );
         self.reset_count = *reset_count;
-        // Copied with `source`'s buckets, so it gets `source`'s room.
-        self.by_id.clone_from(by_id);
         self.id_room = *id_room;
-        self.kept.clone_from(kept);
         self.stream = *stream;
         self.version = *version;
         // The change tick only grows, so the world never marks again a tick that drawing saw. The
         // tables' kept hash keeps by `source`'s ticks, which this doesn't pass.
         self.change_tick.reach(change_tick.now());
         self.lives = *lives;
-        self.slot_lived.clone_from(slot_lived);
-        self.life_runs.clone_from(life_runs);
         self.life_tick = *life_tick;
         let hashes = hashes.lock().unwrap_or_else(PoisonError::into_inner);
         (self
@@ -165,13 +204,32 @@ impl Clone for World {
         .clone_from(&hashes);
         // Likewise, so no append joins an edit from before the ticks a rewind runs again.
         self.ticks_begun = self.ticks_begun.max(*ticks_begun);
-        self.resources.clone_from(resources);
         self.assets.clone_from(assets);
-        self.serial = next_serial();
     }
-}
 
-impl World {
+    /// Makes the world the copy of `source` that frames draw while ticks change `source`.
+    /// Returns the change tick the copy is of, which the next copy into it takes as `drawn`.
+    ///
+    /// It's [`clone_from`](Clone::clone_from), except:
+    ///
+    /// - The serial stays `source`'s, so drawing keeps what it kept of `source`.
+    /// - With `drawn`, the world is the copy of `source` that returned it, as drawn since. Only
+    ///   what differs is copied again: tables' stale rows ([`Stale`](super::table::Stale)), and
+    ///   resources changed since in either.
+    /// - The copy's change tick moves past `source`'s, so what drawing changes in the copy is
+    ///   marked past what was copied.
+    /// - Then `source`'s change tick moves 2²⁴ on, past every tick that drawing the copy reaches.
+    ///   So what the ticks mark is past what drawing saw.
+    #[doc(hidden)]
+    pub fn copy_to_draw(&mut self, source: &mut World, drawn: Option<u64>) -> u64 {
+        let now = source.change_tick.now();
+        self.copy_from(source, drawn.filter(|_| self.serial == source.serial));
+        self.serial = source.serial;
+        self.change_tick.reach(now + 1);
+        source.change_tick.reach(now + DRAWN_TICKS);
+        now
+    }
+
     /// Takes the world back to `snapshot`, rollback's rerun point or a `step_rewind`'s kept tick.
     ///
     /// `snapshot` was taken since a log last changed the world: peers apply edits only at ticks
@@ -182,8 +240,8 @@ impl World {
     ///   expects the world to go back: tables made since are cut, and resources' counts fall.
     /// - The version moves past both worlds' versions, so what's kept by version (drawing's order)
     ///   is found again.
-    /// - Every row of every column is marked changed at a tick past both worlds' ticks, so what's
-    ///   kept by ticks (drawing's copies) refreshes. The hash's terms are the values' already, so
+    /// - Every row of every column, and every resource, is marked changed at a tick past both
+    ///   worlds' ticks, so what's kept by ticks (drawing's copies) refreshes. The hash's terms are the values' already, so
     ///   the next hash computes only what changes after: `snapshot`'s kept hash is brought up to
     ///   date first, and the marks are taken as hashed.
     #[doc(hidden)]
@@ -216,6 +274,7 @@ impl World {
                 table.hashed_at(tick);
             }
         }
+        self.resources.mark_all(tick);
         // So marks after are past what the hash took as hashed.
         self.change_tick.advance();
     }
@@ -394,6 +453,69 @@ mod tests {
             change(&mut self.x);
             change(&mut self.twin);
         }
+    }
+
+    /// A drawn copy copies again only what changed since it was taken, in the world or in the
+    /// copy, and ends up as a whole copy would.
+    #[test]
+    fn a_drawn_copy_copies_only_what_changed() {
+        use crate::WorldInternal;
+        use crate::allocations::counted;
+
+        #[derive(Clone, Debug, PartialEq, crate::Component)]
+        struct Named(String);
+        #[derive(Clone, Copy, Debug, PartialEq, crate::Component)]
+        struct Count(u32);
+
+        let check = |world: &World, copy: &World, case: &str| {
+            assert_same(world, copy, case);
+            let resource = |world: &World| world.resource::<Vec<u32>>().cloned();
+            assert_eq!(resource(world), resource(copy), "{case}: the resource");
+            let rows = |world: &World| {
+                let rows = world.query::<(Entity, &Named, &Count)>();
+                rows.map(|(entity, named, count)| (entity, named.clone(), *count))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(rows(world), rows(copy), "{case}: the rows");
+        };
+        let mut world = World::default();
+        let spawned = (0..40).map(|i| world.spawn((Named(format!("entity {i}")), Count(i))));
+        let spawned: Vec<Entity> = spawned.collect();
+        world.insert_resource(vec![1u32, 2, 3]);
+        let mut copy = World::default();
+        let mut drawn = copy.copy_to_draw(&mut world, None);
+        check(&world, &copy, "the first copy");
+        world.advance();
+        for &entity in &spawned[..10] {
+            world.get_mut::<Count>(entity).expect("alive").0 += 100;
+        }
+        let allocations;
+        (allocations, drawn) = counted(|| copy.copy_to_draw(&mut world, Some(drawn)));
+        assert_eq!(allocations, 0, "a copy of counts copies no names");
+        check(&world, &copy, "counts changed");
+        world.advance();
+        (world.get_mut::<Named>(spawned[20]).expect("alive").0).push_str(", renamed");
+        world.despawn(spawned[3]).expect("alive");
+        world.despawn(spawned[5]).expect("alive");
+        world.spawn((Named("new".to_owned()), Count(7)));
+        world.resource_mut::<Vec<u32>>().expect("inserted").push(4);
+        copy.get_mut::<Named>(spawned[30]).expect("alive").0.clear();
+        drawn = copy.copy_to_draw(&mut world, Some(drawn));
+        check(
+            &world,
+            &copy,
+            "rows changed, left and joined, and the copy changed",
+        );
+        copy.resource_mut::<Vec<u32>>().expect("copied").clear();
+        drawn = copy.copy_to_draw(&mut world, Some(drawn));
+        check(&world, &copy, "the copy's resource changed");
+        let snapshot = world.clone();
+        world.resource_mut::<Vec<u32>>().expect("inserted").push(5);
+        world.get_mut::<Named>(spawned[0]).expect("alive").0.clear();
+        drawn = copy.copy_to_draw(&mut world, Some(drawn));
+        world.rewind(&snapshot);
+        copy.copy_to_draw(&mut world, Some(drawn));
+        check(&world, &copy, "a rewind");
     }
 
     /// Two worlds take the same random steps, and one of them snapshots and restores each round.

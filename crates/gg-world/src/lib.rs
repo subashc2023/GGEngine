@@ -111,6 +111,8 @@ pub trait WorldInternal: sealed::Sealed {
     fn take_asks(&mut self) -> asks::Asks;
     /// Takes the scene a tick asked for, by path from the asset root.
     fn take_asked_scene(&mut self) -> Option<String>;
+    /// Whether a tick asked for a scene that hasn't been taken yet.
+    fn asks_scene(&self) -> bool;
     /// The revision of the world's registered and declared component types.
     fn types_revision(&self) -> u64;
     /// Moves the change tick on through shared access and returns the tick before.

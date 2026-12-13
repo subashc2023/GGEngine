@@ -69,7 +69,12 @@ impl Window {
     /// [`Context::set_max_fps`]: crate::Context::set_max_fps
     /// [`Context::set_vsync`]: crate::Context::set_vsync
     pub fn refresh_rate(&self) -> Option<NonZeroU32> {
-        refresh_rate(self.raw.current_monitor().as_ref())
+        Self::refresh_rate_of(&self.raw)
+    }
+
+    /// [`refresh_rate`](Self::refresh_rate) of a window the context holds no handle on yet.
+    pub(crate) fn refresh_rate_of(window: &winit::window::Window) -> Option<NonZeroU32> {
+        refresh_rate(window.current_monitor().as_ref())
     }
 
     /// The monitors the window can fill, in the system's order, for a game's display setting.

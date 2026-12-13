@@ -50,7 +50,8 @@ fn app() -> App {
 /// The game's layer. Its ticks read the UI's presses as the input left them
 /// (`World::ui_pressed`), and recordings keep that input.
 struct Game {
-    scripts: Scripts,
+    /// The ticks, from the load until the run takes them.
+    play: Option<Play>,
     ui: Option<GameUi>,
     /// The turn the UI last showed.
     turn: u32,
@@ -59,18 +60,25 @@ struct Game {
 impl Game {
     fn new() -> Self {
         Self {
-            scripts: Scripts::new().expect("Luau starts"),
+            play: None,
             ui: None,
             turn: 0,
         }
     }
 }
 
+/// The game's ticks: the fight by the UI's presses, then the scripts.
+struct Play {
+    scripts: Scripts,
+}
+
 impl Layer for Game {
     fn load(&mut self, cx: &mut Context) -> Result<(), Error> {
         // Registered first, because the script names the type.
         cx.world_mut().register::<Fight>()?;
-        self.scripts.load_folder(cx, "scripts")?;
+        let mut scripts = Scripts::new()?;
+        scripts.load_folder(cx, "scripts")?;
+        self.play = Some(Play { scripts });
         self.ui = Some(cx.add_ui("fight", "ui/fight.ui")?);
         Ok(())
     }
@@ -81,6 +89,39 @@ impl Layer for Game {
         Ok(())
     }
 
+    fn ticks(&mut self) -> Option<Ticks> {
+        self.play.take().map(Ticks::new)
+    }
+
+    /// Gives the UI the fight, read in place, and draws it.
+    fn update(&mut self, cx: &mut Context, _: Duration) {
+        let Some(ui) = self.ui else { return };
+        let (mut uis, world) = cx.uis_and_world();
+        if let Some(fight) = world.query::<&Fight>().next() {
+            show(fight, ui, &mut uis);
+            // A turn ends with the focus on End Turn. A second press there would waste the next.
+            if std::mem::replace(&mut self.turn, fight.turn) != fight.turn {
+                // Once the fight is over there's no hand, and Play Again has the focus.
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "once the fight is over there is no hand to focus"
+                )]
+                let _ = ui.focus_first(&mut uis, "hand");
+            }
+        }
+        ui.draw(cx);
+    }
+
+    fn event(&mut self, cx: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
+        // The UI queues each press as input for the next tick, which reads it.
+        if let Some(ui) = self.ui {
+            let _ = ui.event(cx, event);
+        }
+        ControlFlow::Continue(())
+    }
+}
+
+impl Ticker for Play {
     fn tick(&mut self, world: &mut World, _: Tick) {
         let pressed = |button: &str| world.ui_pressed("fight", button).is_some();
         let (end_turn, again) = (pressed("end_turn"), pressed("again"));
@@ -114,33 +155,6 @@ impl Layer for Game {
                 .expect("the fight's entity is alive");
         }
         self.scripts.run(world);
-    }
-
-    /// Gives the UI the fight, read in place, and draws it.
-    fn update(&mut self, cx: &mut Context, _: Duration) {
-        let Some(ui) = self.ui else { return };
-        let (mut uis, world) = cx.uis_and_world();
-        if let Some(fight) = world.query::<&Fight>().next() {
-            show(fight, ui, &mut uis);
-            // A turn ends with the focus on End Turn. A second press there would waste the next.
-            if std::mem::replace(&mut self.turn, fight.turn) != fight.turn {
-                // Once the fight is over there's no hand, and Play Again has the focus.
-                #[expect(
-                    clippy::let_underscore_must_use,
-                    reason = "once the fight is over there is no hand to focus"
-                )]
-                let _ = ui.focus_first(&mut uis, "hand");
-            }
-        }
-        ui.draw(cx);
-    }
-
-    fn event(&mut self, cx: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
-        // The UI queues each press as input for the next tick, which reads it.
-        if let Some(ui) = self.ui {
-            let _ = ui.event(cx, event);
-        }
-        ControlFlow::Continue(())
     }
 }
 
@@ -197,15 +211,17 @@ mod tests {
         Context::assert_start_scene_saves(dir(), &mut Game::new());
     }
 
-    /// The fight as its first tick leaves it, shown once, in the project's theme.
-    fn started() -> (Context, Game) {
+    /// The fight as its first tick leaves it, shown once, in the project's theme, with the game's
+    /// ticks.
+    fn started() -> (Context, Game, Ticks) {
         let mut cx = Context::seeded(1).project(dir()).expect("the project");
         let mut game = Game::new();
         game.load(&mut cx).expect("loaded");
         game.try_attach(&mut cx).expect("attached");
-        cx.tick_layer(&mut game, Tick { number: 0 });
+        let mut ticks = game.ticks().expect("it ticks");
+        cx.tick_with(&mut ticks, Tick { number: 0 });
         game.update(&mut cx, Duration::from_millis(16));
-        (cx, game)
+        (cx, game, ticks)
     }
 
     fn fight(cx: &Context) -> &Fight {
@@ -230,12 +246,12 @@ mod tests {
     /// the focus.
     #[test]
     fn a_press_of_end_turn_ends_the_turn() {
-        let (mut cx, mut game) = started();
+        let (mut cx, mut game, mut ticks) = started();
         assert_eq!(fight(&cx).turn, 1, "the fight starts");
         press(&mut cx, &mut game, "end_turn");
-        cx.tick_layer(&mut game, Tick { number: 1 });
+        cx.tick_with(&mut ticks, Tick { number: 1 });
         assert_eq!(fight(&cx).turn, 2);
-        cx.tick_layer(&mut game, Tick { number: 2 });
+        cx.tick_with(&mut ticks, Tick { number: 2 });
         assert_eq!(fight(&cx).turn, 2, "a press ends one turn");
         for _ in 0..2 {
             game.update(&mut cx, Duration::from_millis(16));
@@ -248,10 +264,10 @@ mod tests {
     /// A press of a card in the hand plays that card, whatever its place.
     #[test]
     fn a_press_of_a_card_plays_it() {
-        let (mut cx, mut game) = started();
+        let (mut cx, mut game, mut ticks) = started();
         let Dealt { id, card } = fight(&cx).hand[2];
         press(&mut cx, &mut game, &format!("card:{id}"));
-        cx.tick_layer(&mut game, Tick { number: 1 });
+        cx.tick_with(&mut ticks, Tick { number: 1 });
         let fight = fight(&cx);
         assert_eq!(fight.discard, [Dealt { id, card }]);
         assert_eq!(fight.hand.len(), HAND - 1);

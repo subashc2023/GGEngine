@@ -11,7 +11,7 @@ use std::sync::Arc;
 use gg_core::math::Vec3;
 use gg_core::{Error, Result};
 
-use super::table::AnyColumn;
+use super::table::{AnyColumn, Stale};
 use super::{Entity, World, hash, hashed};
 use crate::codes;
 use crate::reflect::{self, Ident, Reflect, Type, Value};
@@ -102,7 +102,7 @@ impl Declared {
 ///
 /// Only `Text` holds memory of its own. Copies go slot into slot (`clone_from`), so a copy of the
 /// world reuses a string's memory where it can, like a Rust type's `String` field.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 #[doc(hidden)]
 pub enum Slot {
     Bool(bool),
@@ -110,6 +110,26 @@ pub enum Slot {
     Vector(Vec3),
     Entity(Option<Entity>),
     Text(String),
+}
+
+impl Clone for Slot {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Bool(value) => Self::Bool(*value),
+            Self::Number(value) => Self::Number(*value),
+            Self::Vector(value) => Self::Vector(*value),
+            Self::Entity(value) => Self::Entity(*value),
+            Self::Text(text) => Self::Text(text.clone()),
+        }
+    }
+
+    /// Text copies into the string's memory.
+    fn clone_from(&mut self, source: &Self) {
+        match (self, source) {
+            (Self::Text(to), Self::Text(from)) => to.clone_from(from),
+            (to, from) => *to = from.clone(),
+        }
+    }
 }
 
 impl Slot {
@@ -333,6 +353,19 @@ impl AnyColumn for Column {
         let to = Self::of(to);
         to.declared.clone_from(&self.declared);
         to.slots.clone_from(&self.slots);
+        to.len = self.len;
+    }
+
+    fn copy_stale(&self, to: &mut dyn AnyColumn, stale: &Stale<'_>) {
+        let to = Self::of(to);
+        if !same(&to.declared, &self.declared) {
+            return self.copy_to(to);
+        }
+        let width = self.declared.fields.len();
+        let kept = to.len.min(self.len);
+        to.slots.truncate(kept * width);
+        stale.each(kept, |row| to.row_mut(row).clone_from_slice(self.row(row)));
+        to.slots.extend_from_slice(&self.slots[kept * width..]);
         to.len = self.len;
     }
 

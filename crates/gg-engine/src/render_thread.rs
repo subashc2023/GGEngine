@@ -641,7 +641,8 @@ impl<R: Render> RenderThread<R> {
             return None;
         }
         let _zone = gg_core::zone!("wait for the render thread");
-        let Ok(mut trip) = wait(&self.from) else {
+        let back = wait(&self.from);
+        let Ok(mut trip) = back else {
             return Some(Err(self.died()));
         };
         let rendered = trip.rendered.take();

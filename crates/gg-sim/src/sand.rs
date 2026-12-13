@@ -51,7 +51,7 @@ pub fn raw_cells(cells: &SandCells) -> &[u16] {
 /// - **Determinism.** A step reads only integers, `f32` comparisons and hashes of `seed`, `steps`
 ///   and each cell's place. So every platform, replay and peer steps alike, and the world's random
 ///   numbers aren't drawn.
-#[derive(Clone, Debug, PartialEq, Reflect)]
+#[derive(Debug, PartialEq, Reflect)]
 pub struct Sand {
     /// Cells across. A change keeps the cells at their places, unless shapes make the grid again.
     #[reflect(min = 1, max = 4096, default = 256)]
@@ -73,6 +73,42 @@ pub struct Sand {
     pub made: u64,
     /// The cells.
     pub cells: SandCells,
+}
+
+/// Copies into the memory it holds, as a world's copies do each frame that a grid steps: the cells
+/// whole, the materials and shapes only where they differ.
+impl Clone for Sand {
+    fn clone(&self) -> Self {
+        Self {
+            materials: self.materials.clone(),
+            shapes: self.shapes.clone(),
+            cells: self.cells.clone(),
+            ..*self
+        }
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        let Self {
+            width,
+            height,
+            materials,
+            shapes,
+            seed,
+            paused,
+            steps,
+            made,
+            cells,
+        } = source;
+        (self.width, self.height) = (*width, *height);
+        if self.materials != *materials {
+            self.materials.clone_from(materials);
+        }
+        if self.shapes != *shapes {
+            self.shapes.clone_from(shapes);
+        }
+        (self.seed, self.paused, self.steps, self.made) = (*seed, *paused, *steps, *made);
+        self.cells.clone_from(cells);
+    }
 }
 
 impl Default for Sand {

@@ -407,6 +407,8 @@ impl Handler<'_> {
             self.args.paused,
             self.api.is_some(),
         )?;
+        // Frames draw while their ticks run, a frame behind them.
+        self.app.stack.tick_away(true)?;
         // Fullscreen before it shows, so it never shows windowed. On macOS once shown, because a
         // fullscreen window gets a space of its own, which the system moves it to.
         if let Some(window) = &self.window {
@@ -766,6 +768,8 @@ impl Handler<'_> {
             };
             hand_off(render, &mut self.cx, view, ui);
         }
+        // The ticks that ran while the frame drew, before anything between frames reads the world.
+        self.app.stack.collect(&mut self.cx, &mut self.stepper);
         #[cfg(all(target_os = "windows", feature = "dev"))]
         if let Some(frame) = &self.dev.frame {
             let ppp = egui_winit::pixels_per_point(&self.dev.egui, window);

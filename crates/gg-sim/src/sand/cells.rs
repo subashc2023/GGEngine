@@ -31,7 +31,7 @@ pub(crate) fn cells_bytes(cells: u64) -> u64 {
 /// - **Kept beside it.** Which chunks the next step looks at and which cells are solid. Neither is
 ///   the simulation's: a grid read from text wakes every chunk, which steps as the sleeping ones
 ///   would have, and finds its solid cells again.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct SandCells {
     pub(crate) width: u32,
     pub(crate) height: u32,
@@ -46,6 +46,33 @@ pub struct SandCells {
     pub(crate) solid_of: [u64; 4],
     /// The digest of the materials the awake chunks were found by. Another wakes every chunk.
     pub(crate) materials_seen: u64,
+}
+
+/// Copies into the memory it holds, as a world's copies do.
+impl Clone for SandCells {
+    fn clone(&self) -> Self {
+        let mut copy = Self::default();
+        copy.clone_from(self);
+        copy
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        let Self {
+            width,
+            height,
+            cells,
+            awake,
+            solid,
+            solid_of,
+            materials_seen,
+        } = source;
+        (self.width, self.height) = (*width, *height);
+        self.cells.clone_from(cells);
+        self.awake.clone_from(awake);
+        self.solid.clone_from(solid);
+        self.solid_of = *solid_of;
+        self.materials_seen = *materials_seen;
+    }
 }
 
 /// Equal when their sizes and materials are: shades and what's kept beside them don't count.

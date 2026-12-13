@@ -577,34 +577,84 @@ const FACTORY: GameMod<'static> = GameMod {
 
 /// The game's layer. A script, an asset or the start scene that doesn't load ends the run.
 struct Showcase {
-    scripts: Scripts,
-    /// The game's own mod, then the player's, once loaded.
-    mods: Option<Mods>,
-    /// The data the mods declared, which the factory's machines craft by. Each tick reads it
-    /// again, because a lockstep joiner's becomes its host's.
-    data: Data,
     actions: Actions<Act>,
-    commands: Vec<Command>,
+    commands: Queue<Command>,
     /// Once loaded.
     assets: Option<Assets>,
+    /// The ticks, from the load until the run takes them.
+    play: Option<Play>,
     /// Whether the run's theme is `ui/brutal.theme`, as [`Themes`] last asked.
     brutal: bool,
-    /// Each tick's scratch, kept so ticks reuse its room.
-    rang: Vec<(Entity, Tone)>,
-    drawn: Vec<(Entity, MeshDraw)>,
-    tethered: Vec<(Entity, Transform)>,
     /// The text of the HUD's numbers, kept so that frames reuse its room.
     text: String,
-    /// Each tick's scratch for the state labels, kept so ticks reuse its room.
-    labeled: Vec<(Entity, Option<Entity>)>,
-    label: String,
     /// The looks turn while it holds the cursor: from a click in the view until Escape, while the
     /// world has a look.
     grab: CursorGrab,
     /// The scenes, in name order, for Page Up and Page Down.
     scenes: Vec<String>,
+}
+
+/// The game's ticks: the commands, then the scripts and mods, the scenes' own systems, the
+/// engine's steps, and what follows the step.
+struct Play {
+    commands: Queued<Command>,
+    scripts: Scripts,
+    /// The game's own mod, then the player's.
+    mods: Mods,
+    /// The data the mods declared, which the factory's machines craft by. Each tick reads it
+    /// again, because a lockstep joiner's becomes its host's.
+    data: Data,
+    /// The chimes' sounds, by [`Tone`].
+    tones: [Sound; 2],
+    /// The plasmas' square and shader.
+    plasma: (Mesh<Corner>, Shader<Corner, Waves>),
+    /// Each tick's scratch, kept so ticks reuse its room.
+    rang: Vec<(Entity, Tone)>,
+    drawn: Vec<(Entity, MeshDraw)>,
+    tethered: Vec<(Entity, Transform)>,
+    /// Each tick's scratch for the state labels, kept so ticks reuse its room.
+    labeled: Vec<(Entity, Option<Entity>)>,
+    label: String,
     /// Tiles a quarry looks at in a tick, kept for its memory.
     tiles: Vec<[i64; 2]>,
+}
+
+impl Ticker for Play {
+    fn tick(&mut self, world: &mut World, tick: Tick) {
+        for command in self.commands.drain() {
+            apply(world, &command);
+        }
+        // A tick played back is the past's: nothing else runs.
+        if step_rewind(world) {
+            return;
+        }
+        self.scripts.run(world);
+        self.mods.run(world);
+        self.data = self.mods.data();
+        self.ring(world);
+        Self::burst(world);
+        for hud in world.query_mut::<&mut Hud>() {
+            hud.ticks = hud.ticks.saturating_add(1);
+        }
+        for menu in world.query_mut::<&mut Menu>() {
+            menu.ticks = menu.ticks.saturating_add(1);
+        }
+        Self::launch(world);
+        systems::craft(world, tick, &self.data);
+        systems::colony(world, tick, &self.data, &mut self.tiles);
+        step_animation(world);
+        step_navigation(world);
+        step_physics(world);
+        // After physics, so followers go where their targets ended up.
+        step_cameras(world);
+        self.tether(world);
+        self.shade(world);
+        self.label(world);
+    }
+
+    fn commands(&mut self) -> Option<&mut dyn Commands> {
+        Some(&mut self.commands)
+    }
 }
 
 impl Showcase {
@@ -758,22 +808,14 @@ impl Showcase {
                       last";
         actions.describe_control(Control::Source(Source::Key(Key::PageUp)), before);
         Self {
-            scripts: Scripts::new().expect("Luau starts"),
-            mods: None,
-            data: Data::default(),
             actions,
-            commands: Vec::new(),
+            commands: Queue::new(),
             assets: None,
+            play: None,
             brutal: false,
-            rang: Vec::new(),
-            drawn: Vec::new(),
-            tethered: Vec::new(),
             text: String::new(),
-            labeled: Vec::new(),
-            label: String::new(),
             grab: CursorGrab::default(),
             scenes: Vec::new(),
-            tiles: Vec::new(),
         }
     }
 }
@@ -814,11 +856,12 @@ impl Layer for Showcase {
     fn load(&mut self, cx: &mut Context) -> Result<(), Error> {
         // Each script declares the component it is. Development builds reload a script as it's
         // saved, and load one added to the folder.
-        self.scripts.load_folder(cx, "scripts")?;
+        let mut scripts = Scripts::new()?;
+        scripts.load_folder(cx, "scripts")?;
         register(cx.world_mut())?;
         // Mods read the world and write only lines, as the factory's sink takes from its line.
         let grant = Grant::parse(["read", "write:Belt"]).expect("capabilities");
-        self.mods = Some(Mods::load_with(cx, grant, &[FACTORY]));
+        let mods = Mods::load_with(cx, grant, &[FACTORY]);
         let [from, to] = WORLD_CELLS.map(|cell| Cell(IVec3::from_array(cell)));
         cx.make_cells(WORLD_FOLDER, from, to, world_cell);
         self.scenes = scenes(cx);
@@ -826,7 +869,22 @@ impl Layer for Showcase {
         cx.add_prefabs("prefabs")?;
         // Only a scene with hitboxes, `hitboxes.ron`, has boxes to show.
         cx.set_hitboxes_shown(true);
-        self.assets = Some(Assets::load(cx)?);
+        let assets = Assets::load(cx)?;
+        self.play = Some(Play {
+            commands: self.commands.queued(),
+            scripts,
+            mods,
+            data: Data::default(),
+            tones: assets.tones,
+            plasma: (assets.square, assets.plasma),
+            rang: Vec::new(),
+            drawn: Vec::new(),
+            tethered: Vec::new(),
+            labeled: Vec::new(),
+            label: String::new(),
+            tiles: Vec::new(),
+        });
+        self.assets = Some(assets);
         Ok(())
     }
 
@@ -836,42 +894,8 @@ impl Layer for Showcase {
         Ok(())
     }
 
-    fn tick(&mut self, world: &mut World, tick: Tick) {
-        for command in self.commands.drain(..) {
-            apply(world, &command);
-        }
-        // A tick played back is the past's: nothing else runs.
-        if step_rewind(world) {
-            return;
-        }
-        self.scripts.run(world);
-        if let Some(mods) = &mut self.mods {
-            mods.run(world);
-            self.data = mods.data();
-        }
-        self.ring(world);
-        Self::burst(world);
-        for hud in world.query_mut::<&mut Hud>() {
-            hud.ticks = hud.ticks.saturating_add(1);
-        }
-        for menu in world.query_mut::<&mut Menu>() {
-            menu.ticks = menu.ticks.saturating_add(1);
-        }
-        Self::launch(world);
-        systems::craft(world, tick, &self.data);
-        systems::colony(world, tick, &self.data, &mut self.tiles);
-        step_animation(world);
-        step_navigation(world);
-        step_physics(world);
-        // After physics, so followers go where their targets ended up.
-        step_cameras(world);
-        self.tether(world);
-        self.shade(world);
-        self.label(world);
-    }
-
-    fn commands(&mut self) -> Option<&mut dyn Commands> {
-        Some(&mut self.commands)
+    fn ticks(&mut self) -> Option<Ticks> {
+        self.play.take().map(Ticks::new)
     }
 
     /// What `gg actions` lists, and `gg input` presses by name.
@@ -922,7 +946,7 @@ impl Layer for Showcase {
     fn event(&mut self, cx: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
         // Queued as input for the next tick, whose scripts read it.
         self.actions.event_shared(cx, event, |_| {});
-        let commands = &mut self.commands;
+        let commands = &self.commands;
         let click = Event::MouseButton {
             button: MouseButton::Left,
             pressed: true,
@@ -965,10 +989,10 @@ impl Layer for Showcase {
         }
         // Each tick turns the looks once, by the motion since the tick before.
         if let Grab::Motion(by) = self.grab.event(cx, event) {
-            match commands.last_mut() {
+            commands.with_pending(|pending| match pending.last_mut() {
                 Some(Command::Look { by: queued }) => *queued += by,
-                _ => commands.push(Command::Look { by }),
-            }
+                _ => pending.push(Command::Look { by }),
+            });
         }
         match *event {
             Event::Key {

@@ -119,7 +119,7 @@ impl SyncTest {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::{fs, mem};
 
     use super::*;
     use crate::dirs::tests::Scratch;
@@ -128,19 +128,28 @@ mod tests {
     use crate::reflect::fixtures::Handle;
     use crate::testing::logged;
     use crate::{Component, Entity, Place, Sound, Transform, WorldAudio, WorldInput, audio};
+    use crate::{Ticker, Ticks};
 
     /// Moves the entity along x by this far.
     #[derive(Reflect)]
     struct Push(Entity, f32);
 
     /// Applies its pushes each tick, playing its sound on each entity pushed. It depends only on
-    /// the world and its commands.
+    /// the world and its commands. It's its own ticker.
     struct Pusher {
         pushes: Vec<Push>,
         sound: Sound,
     }
 
     impl Layer for Pusher {
+        fn ticks(&mut self) -> Option<Ticks> {
+            let pushes = mem::take(&mut self.pushes);
+            let sound = self.sound;
+            Some(Ticks::new(Self { pushes, sound }))
+        }
+    }
+
+    impl Ticker for Pusher {
         fn tick(&mut self, world: &mut World, _: Tick) {
             for Push(entity, by) in self.pushes.drain(..) {
                 if let Some(transform) = world.get_mut::<Transform>(entity) {
@@ -161,14 +170,20 @@ mod tests {
         ticks: u32,
     }
 
-    /// Counts ticks in itself and writes the count into the world. So a rerun counts on from the
-    /// first run's count.
+    /// Counts ticks in its ticker, itself, and writes the count into the world. So a rerun counts
+    /// on from the first run's count.
     #[derive(Default)]
     struct Counter {
         ticks: u32,
     }
 
     impl Layer for Counter {
+        fn ticks(&mut self) -> Option<Ticks> {
+            Some(Ticks::new(mem::take(self)))
+        }
+    }
+
+    impl Ticker for Counter {
         fn tick(&mut self, world: &mut World, _: Tick) {
             self.ticks += 1;
             for counted in world.query_mut::<&mut Counted>() {
@@ -181,9 +196,16 @@ mod tests {
     #[derive(Reflect)]
     struct Seal(#[reflect(opaque)] Handle);
 
+    /// Its own ticker, holding seals queued from the start.
     struct Sealer(Vec<Seal>);
 
     impl Layer for Sealer {
+        fn ticks(&mut self) -> Option<Ticks> {
+            Some(Ticks::new(Self(mem::take(&mut self.0))))
+        }
+    }
+
+    impl Ticker for Sealer {
         fn tick(&mut self, world: &mut World, _: Tick) {
             for _ in self.0.drain(..) {
                 world.spawn(Transform::IDENTITY);
@@ -249,10 +271,12 @@ mod tests {
     struct Listener;
 
     impl Layer for Listener {
-        fn tick(&mut self, world: &mut World, _: Tick) {
-            if world.ui_pressed("menu", "play").is_some() {
-                world.spawn(Transform::IDENTITY);
-            }
+        fn ticks(&mut self) -> Option<Ticks> {
+            Some(Ticks::each(|world, _| {
+                if world.ui_pressed("menu", "play").is_some() {
+                    world.spawn(Transform::IDENTITY);
+                }
+            }))
         }
     }
 
@@ -329,13 +353,16 @@ mod tests {
     struct Rewinder(Entity);
 
     impl Layer for Rewinder {
-        fn tick(&mut self, world: &mut World, _: Tick) {
-            if crate::step_rewind(world) {
-                return;
-            }
-            if let Some(transform) = world.get_mut::<Transform>(self.0) {
-                transform.translation.x += 1.0;
-            }
+        fn ticks(&mut self) -> Option<Ticks> {
+            let mover = self.0;
+            Some(Ticks::each(move |world, _| {
+                if crate::step_rewind(world) {
+                    return;
+                }
+                if let Some(transform) = world.get_mut::<Transform>(mover) {
+                    transform.translation.x += 1.0;
+                }
+            }))
         }
     }
 

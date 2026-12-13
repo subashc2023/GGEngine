@@ -48,8 +48,9 @@ pub(crate) enum Edit {
 ///
 /// Items under `#[cfg(test)]` are left out of the comparison.
 ///
-/// An edit inside code that runs as the game starts (`main`, a `Layer`'s `load` and `restored`)
-/// needs a rebuild, because a patch would come after that code ran. [`reach`](crate::reach) finds
+/// An edit inside code that runs as the game starts (`main`, a `Layer`'s `load`, `restored` and
+/// `ticks`) needs a rebuild, because a patch would come after that code ran. A `Ticker`'s methods
+/// run as the game runs, like any other trait impl's. [`reach`](crate::reach) finds
 /// code only that startup code reaches, across modules, and code only `attach` reaches.
 ///
 /// A patch carries a changed `use` where only function bodies use the names it brings in. Names
@@ -347,7 +348,7 @@ enum Place {
     Value,
     /// A non-`const` function's body, which a patch carries.
     Body,
-    /// `main`'s body, or a `Layer` impl's `load` or `restored`.
+    /// `main`'s body, or a `Layer` impl's `load`, `restored` or `ticks`.
     Startup,
     /// A macro in a non-`const` function's body that may declare items ([`may_declare`]).
     Declaring,
@@ -454,7 +455,7 @@ impl VisitMut for Find {
         let name = &item.sig.ident;
         let place = match () {
             _ if item.sig.constness.is_some() => Place::Item,
-            _ if self.layer && (name == "load" || name == "restored") => Place::Startup,
+            _ if self.layer && starts(name) => Place::Startup,
             _ => Place::Body,
         };
         self.within(place, |find| find.visit_block_mut(&mut item.block));
@@ -519,6 +520,12 @@ fn layer(item: &ItemImpl) -> bool {
     trait_name(item).is_some_and(|name| name == "Layer")
 }
 
+/// Whether a `Layer`'s method `name` runs as the game starts: `load`, `restored`, and `ticks`,
+/// which hands over the layer's ticker after `attach` or `restored`.
+pub(crate) fn starts(name: &Ident) -> bool {
+    name == "load" || name == "restored" || name == "ticks"
+}
+
 /// The last name of the trait `item` implements, if it implements one.
 pub(crate) fn trait_name(item: &ItemImpl) -> Option<&Ident> {
     let (path, _) = item.trait_.as_ref()?;
@@ -529,7 +536,7 @@ pub(crate) fn trait_name(item: &ItemImpl) -> Option<&Ident> {
 #[derive(Clone, Copy, PartialEq)]
 enum Keep {
     None,
-    /// `main`, and a `Layer` impl's `load` and `restored`.
+    /// `main`, and a `Layer` impl's `load`, `restored` and `ticks`.
     Startup,
 }
 
@@ -797,8 +804,7 @@ impl VisitMut for Bare {
 
     fn visit_impl_item_fn_mut(&mut self, item: &mut ImplItemFn) {
         let name = &item.sig.ident;
-        let kept =
-            self.layer && self.keep == Keep::Startup && (name == "load" || name == "restored");
+        let kept = self.layer && self.keep == Keep::Startup && starts(name);
         if item.sig.constness.is_none() && !kept {
             keep_items(&mut item.block);
         }
@@ -1029,7 +1035,8 @@ mod tests {
     use super::*;
 
     /// A game's module: types, a static, a `const fn`, functions, a trait with a default method,
-    /// impls (one with methods named like a `Layer`'s, one of `Layer`), and `main`.
+    /// impls (one with methods named like a `Layer`'s, one of `Layer`, one of `Ticker`), and
+    /// `main`.
     const MODULE: &str = r#"
 //! The game.
 
@@ -1096,6 +1103,12 @@ impl Layer for Ship {
         cx.play_music("theme.ogg");
     }
 
+    fn ticks(&mut self) -> Option<Ticks> {
+        Some(Ticks::new(Sail { x: 0.5 }))
+    }
+}
+
+impl Ticker for Sail {
     fn tick(&mut self, world: &mut World, tick: Tick) {
         self.x += 1.0;
     }
@@ -1231,6 +1244,8 @@ fn steer() -> f32 {
             "/// Twice SPEED.\nuse crate::consts::SPEED;\n\nfn speed() -> &'static str {\n    \
              \"HALF\"\n}\n",
             "impl Ship {\n    fn load(&self) -> f32 {\n        SPEED\n    }\n}\n",
+            // A `Ticker`'s `tick`, which runs as the game runs.
+            "impl Ticker for Play {\n    fn tick(&mut self) -> f32 {\n        SPEED\n    }\n}\n",
             "#[cfg(test)]\nstatic TOP: f32 = SPEED;\n\n#[cfg(test)]\nmod tests {\n    \
              struct Lanes([f32; SPEED as usize]);\n}\n",
         ];
@@ -1283,6 +1298,10 @@ fn steer() -> f32 {
                 "impl Layer for Game {\n    fn load(&mut self) {\n        speed(HALF);\n    }\n}\n",
                 AT_START,
             ),
+            (
+                "impl Layer for Game {\n    fn ticks(&mut self) {\n        speed(HALF);\n    }\n}\n",
+                AT_START,
+            ),
         ] {
             let module = format!("use crate::consts::HALF as H;\n\n{module}");
             assert_eq!(
@@ -1301,7 +1320,7 @@ fn steer() -> f32 {
     #[test]
     fn edits_inside_function_bodies_are_patchable() {
         for (from, to) in [
-            // Bodies of: a method, a default method, a `Layer`'s `tick`, a function declared in a
+            // Bodies of: a method, a default method, a `Ticker`'s `tick`, a function declared in a
             // body, and another impl's method named like a `Layer`'s.
             ("ship.x += by * SPEED;", "ship.x -= by * SPEED * 2.0;"),
             (
@@ -1527,7 +1546,7 @@ impl Ship {{
                 USED_OUTSIDE,
             ),
             (
-                "use gg::Context;\n\nimpl Layer for Game {\n    fn tick(&mut self, cx: &mut \
+                "use gg::Context;\n\nimpl Layer for Game {\n    fn update(&mut self, cx: &mut \
                  Context) {}\n}\n",
                 USED_OUTSIDE,
             ),
@@ -1591,8 +1610,8 @@ impl Ship {{
                 "impl Turn for Ship {\n    fn turn(&mut self) {}\n}",
             ),
             (
-                "    fn tick(&mut self",
-                "    fn detach(&mut self, cx: &mut Context) {}\n\n    fn tick(&mut self",
+                "    fn ticks(&mut self",
+                "    fn detach(&mut self, cx: &mut Context) {}\n\n    fn ticks(&mut self",
             ),
         ] {
             let edit = classify(MODULE, &edited(from, to));
@@ -1650,6 +1669,7 @@ impl Ship {{
                 "cx.play_music(\"calm.ogg\");",
             ),
             ("App::new(\"Ships\")", "App::new(\"Boats\")"),
+            ("Sail { x: 0.5 }", "Sail { x: 1.5 }"),
         ] {
             let edit = classify(MODULE, &edited(from, to));
             assert!(

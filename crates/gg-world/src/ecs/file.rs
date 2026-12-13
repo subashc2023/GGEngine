@@ -1331,7 +1331,8 @@ impl World {
                         tally.release_kept(pre_charge - actual);
                         tally.built()?;
                     }
-                    world.resources.restore(saved.type_id, resource);
+                    let tick = world.change_tick.now();
+                    world.resources.restore(saved.type_id, resource, tick);
                 }
                 Err(error) => {
                     tally.release_kept(pre_charge);

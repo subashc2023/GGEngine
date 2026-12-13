@@ -105,17 +105,20 @@ fn a_reload_replaces_the_grid_whole_or_not_at_all() {
 fn commands_change_the_world_at_the_next_tick_in_order() {
     let mut world = world();
     world.load_scene(&grid_text()).expect("loaded");
-    let mut sandbox = Sandbox::new();
-    sandbox.scene = Some(SwarmShapes {
+    let sandbox = Sandbox::new();
+    let scene = SwarmShapes {
         shapes: std::array::from_fn(|_| Sprite::default()),
-    });
+    };
+    let mut play = Play::new(sandbox.commands.queued(), scene);
     let colors = [[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]];
     let commands = [
         Command::Swarm(5),
         Command::Swarm(3),
         Command::GridColors(colors),
     ];
-    sandbox.commands.extend(commands);
+    for command in commands {
+        sandbox.commands.push(command);
+    }
     let drifters = |world: &World| world.query::<&Drifter>().count();
     let colored = |world: &World| {
         let cells = world.query::<(&GridCell, &Sprite)>();
@@ -125,7 +128,7 @@ fn commands_change_the_world_at_the_next_tick_in_order() {
             .count()
     };
     assert_eq!((drifters(&world), colored(&world)), (0, 0));
-    sandbox.tick(&mut world, Tick { number: 0 });
+    tick(&mut play, &mut world, 0);
     assert_eq!((drifters(&world), colored(&world)), (3, 100));
     // A square the Inspector recolors stays so at the next tick.
     let square = world
@@ -134,12 +137,12 @@ fn commands_change_the_world_at_the_next_tick_in_order() {
         .map(|(square, _)| square);
     let sprite = world.get_mut::<Sprite>(square.expect("a square"));
     sprite.expect("a sprite").color = Vec4::ONE;
-    sandbox.tick(&mut world, Tick { number: 1 });
+    tick(&mut play, &mut world, 1);
     assert_eq!(colored(&world), 99);
     // And through a refused reload, which leaves the grid as it was.
     let text = "(entities: {".to_owned();
     sandbox.commands.push(Command::ReloadGrid { text, colors });
-    sandbox.tick(&mut world, Tick { number: 2 });
+    tick(&mut play, &mut world, 2);
     assert_eq!(colored(&world), 99);
     // A size dragged away and back between two ticks leaves the drifters be.
     let swarm = |world: &World| {
@@ -153,14 +156,13 @@ fn commands_change_the_world_at_the_next_tick_in_order() {
         before.iter().map(|&(i, _)| i).collect::<Vec<_>>(),
         [0, 1, 2]
     );
-    sandbox
-        .commands
-        .extend([Command::Swarm(1), Command::Swarm(3)]);
-    sandbox.tick(&mut world, Tick { number: 3 });
+    sandbox.commands.push(Command::Swarm(1));
+    sandbox.commands.push(Command::Swarm(3));
+    tick(&mut play, &mut world, 3);
     assert_eq!(swarm(&world), before);
     // A shrunk swarm keeps its first drifters.
     sandbox.commands.push(Command::Swarm(2));
-    sandbox.tick(&mut world, Tick { number: 4 });
+    tick(&mut play, &mut world, 4);
     assert_eq!(swarm(&world), before[..2]);
 }
 
@@ -175,12 +177,13 @@ fn a_restored_world_simulates_as_before() {
     };
     sandbox.load(&mut cx).expect("loaded");
     sandbox.attach(&mut cx);
+    let mut play = sandbox.play.take().expect("loaded");
     let world = cx.world_mut();
     for number in 0..64 {
-        sandbox.tick(world, Tick { number });
+        tick(&mut play, world, number);
     }
     let snapshot = world.clone();
-    let run = |sandbox: &mut Sandbox, world: &mut World| {
+    let run = |play: &mut Play, world: &mut World| {
         let hashes = (64..128).map(|number| {
             match number {
                 72 => sandbox.commands.push(Command::Swarm(1_200)),
@@ -188,15 +191,15 @@ fn a_restored_world_simulates_as_before() {
                 96 => sandbox.commands.push(Command::Swarm(250)),
                 _ => {}
             }
-            sandbox.tick(world, Tick { number });
+            tick(play, world, number);
             world.hash()
         });
         hashes.collect::<Vec<_>>()
     };
-    let first = run(&mut sandbox, world);
+    let first = run(&mut play, world);
     assert_eq!(world.query::<&Drifter>().count(), 250);
     world.clone_from(&snapshot);
-    let again = run(&mut sandbox, world);
+    let again = run(&mut play, world);
     let parted = first.iter().zip(&again).position(|(a, b)| a != b);
     assert_eq!(parted.map(|tick| 64 + tick), None, "the first tick to part");
 }
@@ -253,6 +256,7 @@ fn simulate() -> Vec<String> {
     };
     sandbox.load(&mut cx).expect("loaded");
     sandbox.attach(&mut cx);
+    let mut play = sandbox.play.take().expect("loaded");
     let hashed = |at: &dyn std::fmt::Display, world: &World| format!("{at} {}", world.hash());
     let mut lines = vec![hashed(&"attach", cx.world())];
     for number in 0..256 {
@@ -285,10 +289,17 @@ fn simulate() -> Vec<String> {
             192 => sandbox.commands.push(Command::Swarm(1_000)),
             _ => {}
         }
-        sandbox.tick(world, Tick { number });
+        tick(&mut play, world, number);
         lines.push(hashed(&number, world));
     }
     lines
+}
+
+/// Runs tick `number` of `play` on `world`, taking in what the layer queued since the last, as a
+/// run's tick does.
+fn tick(play: &mut Play, world: &mut World, number: u64) {
+    play.commands.receive();
+    play.tick(world, Tick { number });
 }
 
 /// Panics at `run`'s first line that differs from `expected`, which `what` names.

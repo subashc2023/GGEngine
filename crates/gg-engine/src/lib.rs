@@ -122,11 +122,13 @@
 //!         world.spawn((Transform::IDENTITY, Sprite::default()));
 //!     }
 //!
-//!     fn tick(&mut self, world: &mut World, _: Tick) {
-//!         let turn = Quat::from_rotation_z(Tick::DT.as_secs_f32());
-//!         for (at, _) in world.query_mut::<(&mut Transform, &Sprite)>() {
-//!             at.rotation = (turn * at.rotation).normalize();
-//!         }
+//!     fn ticks(&mut self) -> Option<Ticks> {
+//!         Some(Ticks::each(|world, _| {
+//!             let turn = Quat::from_rotation_z(Tick::DT.as_secs_f32());
+//!             for (at, _) in world.query_mut::<(&mut Transform, &Sprite)>() {
+//!                 at.rotation = (turn * at.rotation).normalize();
+//!             }
+//!         }))
 //!     }
 //! }
 //! ```
@@ -436,7 +438,10 @@ pub use input_device::{InputDevice, PadKind};
 #[doc(inline)]
 pub use inspector::Inspector;
 use layer::Stack;
-pub use layer::{Commands, Context, Layer, Loading, Monitor, Pick, UiFolder, Window, WindowMode};
+pub use layer::{
+    Commands, Context, Layer, Loading, Monitor, Pick, Queue, Queued, Ticker, Ticks, UiFolder,
+    Window, WindowMode,
+};
 pub use light::{Light, LightKind};
 pub use look::{Look, LookTurns, turn_looks};
 pub use luau::{GameMod, Mods, Scripts};
@@ -541,10 +546,10 @@ pub mod prelude {
         ActionFile, ActionName, ActionState, Actions, Align, App, Binding, Blend, Bus, Camera,
         Change, Circle, Commands, Component, Context, Control, Controls, Direction, Emissive,
         Entity, Error, Event, Font, FrontEnd, GameUi, GameUis, Key, Layer, Mesh, Model, ModelRoot,
-        MouseButton, Name, NavAgent, PadButton, Place, Projection, Ray, Reflect, Rng, Rumble,
-        Scripts, Shader, Shape, Sound, SoundLoop, Source, Sprite, Stick, TextEffects, TextStyle,
-        Tick, Tint, Transform, UiChange, UiEvent, UiFolder, UiValue, World, key_of, number_of,
-        step_animation, step_navigation, step_physics, step_rewind,
+        MouseButton, Name, NavAgent, PadButton, Place, Projection, Queue, Queued, Ray, Reflect,
+        Rng, Rumble, Scripts, Shader, Shape, Sound, SoundLoop, Source, Sprite, Stick, TextEffects,
+        TextStyle, Tick, Ticker, Ticks, Tint, Transform, UiChange, UiEvent, UiFolder, UiValue,
+        World, key_of, number_of, step_animation, step_navigation, step_physics, step_rewind,
     };
     // A `Transform`'s translation, and the bodies and colliders most games make.
     pub use crate::math::{DVec2, DVec3};
@@ -623,7 +628,7 @@ pub struct App {
     /// `--mods`'s folder, in place of the installed mods.
     mods: Option<PathBuf>,
     /// The record of installed mods in play, in a run that keeps one ([`mods_in_play`]).
-    mods_in_play: Option<Rc<mods_in_play::Record>>,
+    mods_in_play: Option<std::sync::Arc<mods_in_play::Record>>,
     /// Set by [`hang_limit`](Self::hang_limit).
     hang_limit: Option<u32>,
     /// When [`run`] began. The run's load is timed from it.
@@ -1555,7 +1560,7 @@ fn open(app: &mut App, started: Instant, args: &Args) -> std::result::Result<(),
     }
     app.mods.clone_from(&args.mods);
     if fatal::shown(args) {
-        app.mods_in_play = app.record_mods(args.restarted).map(Rc::new);
+        app.mods_in_play = app.record_mods(args.restarted).map(std::sync::Arc::new);
     }
     app.started = Some(started);
     Ok(())

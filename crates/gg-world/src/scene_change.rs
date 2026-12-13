@@ -162,6 +162,12 @@ impl World {
         self.resource::<SceneIn>().map(|scene| scene.path.as_str())
     }
 
+    /// Whether a tick asked for a scene that hasn't been taken yet.
+    pub(crate) fn asks_scene_internal(&self) -> bool {
+        self.resource::<Asked>()
+            .is_some_and(|Asked(asked)| asked.is_some())
+    }
+
     /// Takes the scene a tick asked for, by path from the asset root.
     pub(crate) fn take_asked_scene_internal(&mut self) -> Option<String> {
         self.resource_mut::<Asked>()

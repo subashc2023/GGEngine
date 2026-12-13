@@ -194,6 +194,21 @@ fn kept_bytes_as<T: Saved>(resource: &dyn AnyResource) -> Option<usize> {
 struct Slot {
     type_id: TypeId,
     resource: Option<Box<dyn AnyResource>>,
+    /// The world's change tick when the resource was last inserted, removed or given out to
+    /// change, or as the copied world's was. A drawn copy copies only resources changed since it
+    /// was taken ([`World::copy_to_draw`]).
+    changed: u64,
+}
+
+impl Slot {
+    /// Makes the slot a copy of `from`, of the same type, in the memory it holds.
+    fn copy_from(&mut self, from: &Self) {
+        match (&mut self.resource, &from.resource) {
+            (Some(to), Some(from)) => (**from).copy_to(&mut **to),
+            (to, from) => *to = from.as_ref().map(|from| (**from).cloned()),
+        }
+        self.changed = from.changed;
+    }
 }
 
 /// A resource without its type: what copies it.
@@ -222,6 +237,7 @@ impl Clone for Resources {
         let slots = self.slots.iter().map(|slot| Slot {
             type_id: slot.type_id,
             resource: slot.resource.as_ref().map(|resource| (**resource).cloned()),
+            changed: slot.changed,
         });
         Self {
             slots: slots.collect(),
@@ -243,10 +259,7 @@ impl Clone for Resources {
             return;
         }
         for (slot, from) in self.slots.iter_mut().zip(&source.slots) {
-            match (&mut slot.resource, &from.resource) {
-                (Some(to), Some(from)) => (**from).copy_to(&mut **to),
-                (to, from) => *to = from.as_ref().map(|from| (**from).cloned()),
-            }
+            slot.copy_from(from);
         }
     }
 }
@@ -258,16 +271,58 @@ impl Resources {
             .find(|slot| slot.type_id == TypeId::of::<T>())
     }
 
-    fn slot_mut<T: Resource>(&mut self) -> Option<&mut Slot> {
-        self.slots
-            .iter_mut()
-            .find(|slot| slot.type_id == TypeId::of::<T>())
+    /// The `T`'s slot, marked changed at change tick `tick`.
+    fn slot_mut<T: Resource>(&mut self, tick: u64) -> Option<&mut Slot> {
+        let slot = (self.slots.iter_mut()).find(|slot| slot.type_id == TypeId::of::<T>())?;
+        slot.changed = tick;
+        Some(slot)
     }
 
-    /// The `T`, to change, if there's one. It borrows only the resources, not their world.
-    pub(super) fn get_mut<T: Resource>(&mut self) -> Option<&mut T> {
-        let resource: &mut dyn Any = &mut **self.slot_mut::<T>()?.resource.as_mut()?;
+    /// Puts `resource`, of type `type_id`, in its slot, marked changed at change tick `tick`.
+    fn put(&mut self, type_id: TypeId, resource: Box<dyn AnyResource>, tick: u64) {
+        match self.slots.iter_mut().find(|slot| slot.type_id == type_id) {
+            Some(slot) => {
+                slot.resource = Some(resource);
+                slot.changed = tick;
+            }
+            None => self.slots.push(Slot {
+                type_id,
+                resource: Some(resource),
+                changed: tick,
+            }),
+        }
+    }
+
+    /// The `T`, to change at change tick `tick`, if there's one. It borrows only the resources,
+    /// not their world.
+    pub(super) fn get_mut<T: Resource>(&mut self, tick: u64) -> Option<&mut T> {
+        let resource: &mut dyn Any = &mut **self.slot_mut::<T>(tick)?.resource.as_mut()?;
         resource.downcast_mut()
+    }
+
+    /// Makes the resources a copy of `source`'s, copying only the resources changed since change
+    /// tick `since` in either, as a drawn copy's tables copy only their stale rows
+    /// ([`Stale`](super::table::Stale)).
+    ///
+    /// The resources were a copy of `source`'s as of `since`. Otherwise it's `clone_from`.
+    pub(super) fn copy_stale(&mut self, source: &Self, since: u64) {
+        let ours = self.slots.iter().map(|slot| slot.type_id);
+        if !ours.eq(source.slots.iter().map(|slot| slot.type_id)) {
+            return self.clone_from(source);
+        }
+        self.saved.clone_from(&source.saved);
+        self.measured.clone_from(&source.measured);
+        let slots = self.slots.iter_mut().zip(&source.slots);
+        for (slot, from) in slots.filter(|(slot, from)| slot.changed.max(from.changed) > since) {
+            slot.copy_from(from);
+        }
+    }
+
+    /// Marks every resource changed at change tick `tick`, as a rewind does.
+    pub(super) fn mark_all(&mut self, tick: u64) {
+        for slot in &mut self.slots {
+            slot.changed = tick;
+        }
     }
 
     /// No resources, but the same saved types.
@@ -351,15 +406,9 @@ impl Resources {
         Ok(texts)
     }
 
-    /// Puts `resource`, of type `type_id`, in its slot.
-    pub(super) fn restore(&mut self, type_id: TypeId, resource: Box<dyn AnyResource>) {
-        match self.slots.iter_mut().find(|slot| slot.type_id == type_id) {
-            Some(slot) => slot.resource = Some(resource),
-            None => self.slots.push(Slot {
-                type_id,
-                resource: Some(resource),
-            }),
-        }
+    /// Puts `resource`, of type `type_id`, in its slot, marked changed at change tick `tick`.
+    pub(super) fn restore(&mut self, type_id: TypeId, resource: Box<dyn AnyResource>, tick: u64) {
+        self.put(type_id, resource, tick);
     }
 
     /// Appends each resource `from` holds of a type that `self` holds none of.
@@ -428,28 +477,22 @@ impl World {
 
     /// The world's `T`, to change, if it has one.
     pub fn resource_mut<T: Resource>(&mut self) -> Option<&mut T> {
-        let slot = self.resources.slot_mut::<T>()?;
-        let resource: &mut dyn Any = &mut **slot.resource.as_mut()?;
-        resource.downcast_mut()
+        self.resources.get_mut(self.change_tick.now())
     }
 
     /// Gives the world `resource`, and returns the `T` it replaces, if any.
     pub fn insert_resource<T: Resource>(&mut self, resource: T) -> Option<T> {
         let old = self.remove_resource::<T>();
-        let boxed: Box<dyn AnyResource> = Box::new(resource);
-        match self.resources.slot_mut::<T>() {
-            Some(slot) => slot.resource = Some(boxed),
-            None => self.resources.slots.push(Slot {
-                type_id: TypeId::of::<T>(),
-                resource: Some(boxed),
-            }),
-        }
+        let tick = self.change_tick.now();
+        self.resources
+            .put(TypeId::of::<T>(), Box::new(resource), tick);
         old
     }
 
     /// Takes the world's `T` away, and returns it, if it had one.
     pub fn remove_resource<T: Resource>(&mut self) -> Option<T> {
-        let resource: Box<dyn Any> = self.resources.slot_mut::<T>()?.resource.take()?;
+        let tick = self.change_tick.now();
+        let resource: Box<dyn Any> = self.resources.slot_mut::<T>(tick)?.resource.take()?;
         let resource = resource.downcast::<T>();
         Some(*resource.expect("a slot holds its type's resource"))
     }
@@ -464,20 +507,16 @@ impl World {
         &mut self,
         f: impl FnOnce(&mut World, &mut T) -> R,
     ) -> Option<R> {
-        let mut resource = self.resources.slot_mut::<T>()?.resource.take()?;
+        let tick = self.change_tick.now();
+        let mut resource = self.resources.slot_mut::<T>(tick)?.resource.take()?;
         let any: &mut dyn Any = &mut *resource;
         let done = f(
             self,
             any.downcast_mut()
                 .expect("a slot holds its type's resource"),
         );
-        match self.resources.slot_mut::<T>() {
-            Some(slot) => slot.resource = Some(resource),
-            None => self.resources.slots.push(Slot {
-                type_id: TypeId::of::<T>(),
-                resource: Some(resource),
-            }),
-        }
+        let tick = self.change_tick.now();
+        self.resources.put(TypeId::of::<T>(), resource, tick);
         Some(done)
     }
 }

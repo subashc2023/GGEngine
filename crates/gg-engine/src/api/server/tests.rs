@@ -5030,8 +5030,8 @@ fn the_viewport_draws_over_what_the_layers_set_but_in_a_bare_frame() {
     cx.dev.viewport.bare = true;
     set(&mut cx);
     let frame = drawn(&mut cx);
-    let (mut twin, _) = world(9);
-    twin.extract(&mut Extracted::default(), view);
+    // The twin that drew as the viewport did, which added its shaders in the same order.
+    twin.set_colliders_shown(false);
     set(&mut twin);
     let expected = drawn(&mut twin);
     assert_eq!(frame.draws, expected.draws);

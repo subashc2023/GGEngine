@@ -3959,7 +3959,11 @@ fn tables_of_a_type_s_handles_share_its_names() {
     let named = host.shared.named.borrow();
     assert_eq!(named.len(), 1);
     let list = named.values().next().expect("one list");
-    assert_eq!(Rc::strong_count(list), 18, "one list, 17 tables'");
+    assert_eq!(
+        std::sync::Arc::strong_count(list),
+        18,
+        "one list, 17 tables'"
+    );
 }
 
 /// A table of handles that fails for want of memory still counts the handles it made, so the
@@ -4125,8 +4129,9 @@ impl crate::Layer for Ruled {
         self.0 = Some(scripts);
     }
 
-    fn tick(&mut self, world: &mut World, _: Tick) {
-        self.0.as_mut().expect("attached").run(world);
+    fn ticks(&mut self) -> Option<crate::Ticks> {
+        let mut scripts = self.0.take().expect("attached");
+        Some(crate::Ticks::each(move |world, _| scripts.run(world)))
     }
 }
 

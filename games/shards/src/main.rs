@@ -189,7 +189,7 @@ struct Shards {
     /// server gave it another player.
     player: u8,
     actions: Actions<Act>,
-    commands: Vec<Command>,
+    commands: Queue<Command>,
     /// The menu's focused item, while the menu is open. It's this run's own, like each lockstep
     /// peer's.
     menu: Option<usize>,
@@ -199,10 +199,8 @@ struct Shards {
     font: Option<Font>,
     /// Once loaded.
     sounds: Option<Sounds>,
-    /// The shards' spin.
-    scripts: Scripts,
-    /// The installed mods, once loaded.
-    mods: Option<Mods>,
+    /// The ticks, from the load until the run takes them.
+    play: Option<Play>,
     /// The scores' text, rewritten in place each frame.
     text: String,
 }
@@ -239,15 +237,70 @@ impl Shards {
         Self {
             player: 0,
             actions,
-            commands: Vec::new(),
+            commands: Queue::new(),
             menu: None,
             floor: None,
             font: None,
             sounds: None,
-            scripts: Scripts::new().expect("Luau starts"),
-            mods: None,
+            play: None,
             text: String::new(),
         }
+    }
+}
+
+/// The game's ticks: the commands, then the discs, the step, the shards collected, the scripts
+/// and the mods.
+struct Play {
+    commands: Queued<Command>,
+    sounds: Sounds,
+    /// The shards' spin.
+    scripts: Scripts,
+    /// The installed mods.
+    mods: Mods,
+}
+
+impl Ticker for Play {
+    fn tick(&mut self, world: &mut World, _: Tick) {
+        let _zone = gg_engine::zone!();
+        for command in self.commands.drain() {
+            let (player, dash) = match command {
+                Command::Steer { player, heading } => (player, Some(heading)),
+                Command::Dash { player } => (player, None),
+                Command::NewMatch => {
+                    if let Some(found) = world.query_mut::<&mut Match>().next() {
+                        found.scores = [0; 2];
+                        found.wins = [0; 2];
+                    }
+                    to_starts(world);
+                    continue;
+                }
+            };
+            let mut dashed = None;
+            let players = world.query_mut::<(Entity, &mut Player)>();
+            for (entity, disc) in players.filter(|(_, disc)| disc.index == player) {
+                match dash {
+                    Some(heading) => disc.heading = heading.clamp_length_max(1.0),
+                    None if disc.cooldown == 0 => {
+                        disc.dash = DASH_TICKS;
+                        disc.cooldown = DASH_EVERY;
+                        dashed = Some(entity);
+                    }
+                    None => {}
+                }
+            }
+            if let Some(disc) = dashed {
+                world.play_sound(self.sounds.dash, Place::On(disc));
+            }
+        }
+        steer(world, Tick::DT);
+        step_physics(world);
+        collect(world, Some(self.sounds));
+        self.scripts.run(world);
+        self.mods.run(world);
+    }
+
+    fn commands(&mut self) -> Option<&mut dyn Commands> {
+        Some(&mut self.commands)
     }
 }
 
@@ -265,20 +318,27 @@ impl Layer for Shards {
         self.floor = Some((square.expect("the floor is two whole triangles"), shader));
         self.font = Some(cx.add_font("Inter Bold", "fonts/Inter-Bold.ttf")?);
         let sound = |cx: &mut Context, name: &str| cx.add_sound(name, format!("sounds/{name}.wav"));
-        self.sounds = Some(Sounds {
+        let sounds = Sounds {
             dash: sound(cx, "dash")?,
             collect: sound(cx, "collect")?,
             win: sound(cx, "win")?,
             focus: sound(cx, "focus")?,
             choose: sound(cx, "choose")?,
-        });
+        };
+        self.sounds = Some(sounds);
         let music = cx.add_music("match", "music/match.ogg")?;
         cx.play_music(Some(music), MUSIC_FADE_IN);
         register(cx.world_mut())?;
-        self.scripts.load_folder(cx, "scripts")?;
+        let mut scripts = Scripts::new()?;
+        scripts.load_folder(cx, "scripts")?;
         // Mods read the world and write only sprites, like the rainbow writing the shards' colors.
         let grant = Grant::parse(["read", "write:Sprite"]).expect("capabilities");
-        self.mods = Some(Mods::load(cx, grant));
+        self.play = Some(Play {
+            commands: self.commands.queued(),
+            sounds,
+            scripts,
+            mods: Mods::load(cx, grant),
+        });
         Ok(())
     }
 
@@ -305,49 +365,8 @@ impl Layer for Shards {
         });
     }
 
-    fn tick(&mut self, world: &mut World, _: Tick) {
-        let _zone = gg_engine::zone!();
-        for command in self.commands.drain(..) {
-            let (player, dash) = match command {
-                Command::Steer { player, heading } => (player, Some(heading)),
-                Command::Dash { player } => (player, None),
-                Command::NewMatch => {
-                    if let Some(found) = world.query_mut::<&mut Match>().next() {
-                        found.scores = [0; 2];
-                        found.wins = [0; 2];
-                    }
-                    to_starts(world);
-                    continue;
-                }
-            };
-            let mut dashed = None;
-            let players = world.query_mut::<(Entity, &mut Player)>();
-            for (entity, disc) in players.filter(|(_, disc)| disc.index == player) {
-                match dash {
-                    Some(heading) => disc.heading = heading.clamp_length_max(1.0),
-                    None if disc.cooldown == 0 => {
-                        disc.dash = DASH_TICKS;
-                        disc.cooldown = DASH_EVERY;
-                        dashed = Some(entity);
-                    }
-                    None => {}
-                }
-            }
-            if let (Some(sounds), Some(disc)) = (self.sounds, dashed) {
-                world.play_sound(sounds.dash, Place::On(disc));
-            }
-        }
-        steer(world, Tick::DT);
-        step_physics(world);
-        collect(world, self.sounds);
-        self.scripts.run(world);
-        if let Some(mods) = &mut self.mods {
-            mods.run(world);
-        }
-    }
-
-    fn commands(&mut self) -> Option<&mut dyn Commands> {
-        Some(&mut self.commands)
+    fn ticks(&mut self) -> Option<Ticks> {
+        self.play.take().map(Ticks::new)
     }
 
     /// What `gg actions` lists, and `gg input` presses by name.

@@ -51,10 +51,10 @@ use gg_engine::{
     BodyType, BoxCollider3D, Component, Context, Curve, Data, DeferredSleep, Entity, Flipbook,
     GameMod, Grant, Haul, Job, Layer, Machine, Model, Mods, NavAgent, NavMeshVolume, Need, Needs,
     Neighbors, ParamCondition, ParamTest, ParamValue, PathGrid, Pipe, Playback, Power, RigidBody3D,
-    Script, Scripts, Sprite, StateMotion, StateTransition, Stock, StreamingSource, Tick, Tile,
-    TileGen, TileMap, TileRule, TileRules, TileWorld, Transform, Tween, Walker, Worker, World,
-    WorldAnimation, WorldChunks, WorldInput, run_scripts, step_animation, step_belts, step_colony,
-    step_machines, step_navigation, step_networks, wake_due,
+    Script, Scripts, Sprite, StateMotion, StateTransition, Stock, StreamingSource, Tick, Ticker,
+    Tile, TileGen, TileMap, TileRule, TileRules, TileWorld, Transform, Tween, Walker, Worker,
+    World, WorldAnimation, WorldChunks, WorldInput, run_scripts, step_animation, step_belts,
+    step_colony, step_machines, step_navigation, step_networks, wake_due,
 };
 
 use crate::common::Counted;
@@ -682,7 +682,7 @@ fn on_a_worker() -> bool {
 /// 5,000 movers, in tables of six chunks between them.
 ///
 /// Each tick moves them at its speed on the job system's threads, and turns the heavy ones back
-/// only on the ticks' thread. The layer's tick drives the first half of the blending foxes, and
+/// only on the ticks' thread. The movers' tick drives the first half of the blending foxes, and
 /// the cutting ones. Walkers are sent back the way they came on arrival.
 struct Movers {
     commands: Vec<Command>,
@@ -866,7 +866,10 @@ impl Layer for Movers {
         assert_eq!(self.factory.data.len(), 6, "the game's own mod loaded");
         self.mods = Some(mods);
     }
+}
 
+/// The test runs the movers' ticks itself, so the layer is its own ticker.
+impl Ticker for Movers {
     fn tick(&mut self, world: &mut World, tick: Tick) {
         for command in self.commands.drain(..) {
             match command {

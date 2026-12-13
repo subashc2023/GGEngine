@@ -24,11 +24,12 @@ A change to the design updates this file in the same commit.
   engine supplies what each multiplayer model needs.
 - **Grown with games.** The engine grows through small demos first, each exercising part of it.
   - The v0.1 loop is tested on the first demo, a simple networked game.
-  - Two 2D flagships set the engine's priorities, and shipping them proves the engine. Colony, seen
-    from above, is a colony and factory simulation in the line of RimWorld and Factorio. Burrow,
-    seen from the side, digs and fights in the line of Terraria and Hollow Knight. 3D flagships
-    come after both.
-  - After them, demos walk through 2D games' history, each era's games asking for what they need
+  - The showcase sets the engine's priorities while flagship games are on hold: each feature is
+    polished in its scene.
+  - Flagship games come after, and shipping them proves the engine. The first two are 2D: a colony
+    and factory simulation seen from above, and a game that digs and fights seen from the side. 3D
+    flagships come after both.
+  - Demos walk through 2D games' history, each era's games asking for what they need
     ([docs/PLAN.md's Roadmap](docs/PLAN.md#roadmap)).
 - Rendering like current AAA engines: bindless resources, a render graph, GPU-driven rendering.
 - Simulation and rendering pipelined across threads.
@@ -43,7 +44,7 @@ The engine grows what changing a running game by asking runs through:
 - scripts, input and the editor's panels;
 - the renderer's speed and correctness.
 
-Colony adds what a colony and factory at scale needs:
+A colony and factory game at scale, the first flagship's kind, adds:
 
 - simulation at scale: millions of items and hundreds of thousands of machines at 60 ticks a
   second, deterministic across threads, with only busy things ticked;
@@ -301,7 +302,7 @@ the details.
 | Edit | What happens | Why |
 | --- | --- | --- |
 | Inside function bodies of the game's crate; a constant only bodies use; a function added, removed or re-signed; a `use` whose names only bodies use | `subsecond` patch, applied between ticks | rustc copies a constant's value into bodies; `HotFn` calls only methods a trait fixes |
-| A type, field or component changed or added; a module declared or removed; a constant a type uses; code only `load`, `restored` or the `App::hot` function reach | Restart in place, if the app names its building function (`App::hot`) | No value old code laid out may reach new code |
+| A type, field or component changed or added; a module declared or removed; a constant a type uses; code only `load`, `restored`, `ticks` or the `App::hot` function reach | Restart in place, if the app names its building function (`App::hot`) | No value old code laid out may reach new code |
 | Code only the game's own trait objects or function pointers reach | Waits for a rebuild, which `gg rebuild` asks for | A patch reaches only calls made through `HotFn` |
 | Code only `attach` or `try_attach` reaches | Patched, but shows only after `gg rebuild --fresh` | Restarts start from snapshots |
 | Code only `main` reaches; a file outside the game's crate; any change to a game with no app function, or whose flags refuse a restart in place | Rebuild, then restart from a snapshot taken just before | `main` runs once a process |
@@ -2806,10 +2807,12 @@ nothing.
     those within 96 tiles of the frame's origin. Drawing makes its own chunks, apart from the
     world's, and keeps them 120 frames after the view leaves them. Each chunk's matrix is placed in
     `f64` from the frame's origin.
-- **Root sprites are indexed by chunks of 32 by 32 units.** A frame then visits only the chunks
-  its view overlaps, grown by half a chunk ([draw/chunks.rs](crates/gg-engine/src/draw/chunks.rs)).
-  - Only tables whose only drawing is root sprites are indexed: no parent, parallax, motor juice,
-    or other drawn component. Other tables draw every row, as before.
+- **Root sprites and root lines' items are indexed by chunks of 32 by 32 units.** A frame then
+  visits only the chunks its view overlaps, grown by half a chunk
+  ([draw/chunks.rs](crates/gg-engine/src/draw/chunks.rs)).
+  - Only tables whose only drawing is root sprites, or only lines' items (`Belt`), are indexed: no
+    parent, parallax, motor juice, or other drawn component. Other tables draw every row, as
+    before.
   - A frame moves only the rows that joined, moved or changed sprite since the last, found on the
     job system's threads from the ECS's change ticks. A row whose entity differs from the last
     frame's is looked at afresh, because taking a row out moves the last row in unmarked.
@@ -2825,6 +2828,16 @@ nothing.
   while its entity, transform, sprite, flipbook, billboard and tint are unchanged and it didn't
   move in the latest tick.
   - A change of origin or view rotation, tile light or fog draws every quad afresh.
+- **The GPU places indexed sprites between ticks.** In a straight-down view without tile light or
+  hidden fog, a seen row's sprite is a record in a table the renderer keeps by entity slot
+  ([kept_sprites.rs](crates/gg-renderer/src/kept_sprites.rs)).
+  - A record holds the row's poses at the latest two ticks, relative to the frame's origin, and its
+    sprite. The sprite shader blends the poses by the frame's alpha. So frames between ticks write
+    no record, and a frame after a tick writes only the rows that moved or changed.
+  - A change of origin, view rotation, tile light or fog writes every record afresh.
+  - Billboards, cut sprites and rows that draw every frame build their quads on the CPU, and so
+    do slots past 2^21.
+  - Tests draw the records as quads and compare them with an unculled frame's.
 - **Zoomed out, root sprites draw as a map.** `Context::set_map_view` names the view pixels per
   unit below which a straight-down view shows it ([draw/map.rs](crates/gg-engine/src/draw/map.rs)).
   - Each chunk draws as one sprite of its image, a texel a unit, colored by the topmost sprite over
@@ -3186,11 +3199,37 @@ thread: what plays follows from the world, and never feeds it.
 
 ## Threads
 
-The main thread runs the OS event loop, which macOS requires, and the layers and their ticks.
+The main thread runs the OS event loop, which macOS requires, the layers' frames and the tool API.
+Ticks run on a thread of their own, `gg-tick`, while the main thread runs frames
+([tick_thread.rs](crates/gg-engine/src/layer/tick_thread.rs)).
 
+- A layer's ticks are a `Ticker` apart from the layer. The tickers move to the tick thread with the
+  scripts, the mods and the recorder. Layers stay on the main thread, so they needn't be `Send`.
+- A batch is the ticks a frame owes. The main thread lends the batch the world, and takes it back
+  once the batch has run.
+- A windowed frame draws a copy of the world while its batch runs: the world as the batch before
+  left it. So frames draw a frame behind their ticks.
+  - The copy keeps the world's serial, so drawing keeps what it kept of the world, such as
+    interpolation's copies.
+  - Each copy copies only what changed since the last (`World::copy_to_draw`): rows a tick marked,
+    rows that left, and resources given out to change. So steady frames allocate nothing for an
+    unchanged component's heap.
+  - Nothing changes the copy except the maps and grids drawing makes, which the next copy takes
+    back. Tool requests and edits apply between batches, to the world.
+- A headless frame waits for its batch. So it draws the tick it ran, as a replay and a lockstep
+  peer must.
+- A tick's steps that only the context does go to the main thread and back: a scene change, cells
+  coming and going, and a failure. The main thread serves them after its update, after its drawing,
+  and as it takes the batch back.
+- Sounds, rumbles, UI sets and what ticks asked of the run wait in the world. They start as the
+  main thread takes the batch back.
+- Ticks run on the main thread instead while a session runs, while what a session's ticks asked is
+  unsure, while the debugger may stop a script, and while a development build's restart in place is
+  due.
 - A tick's systems hand rows to the job system and wait. So the world changes only within a
   system's call.
-- The job system is rayon-core's pool of `--threads` threads, with the main thread among them.
+- The job system is rayon-core's pool of `--threads` threads, with the main thread among them, and
+  the tick thread besides. Each runs jobs while it waits.
 - Results don't depend on how many threads there are or which thread takes what, because:
   - A job changes only its own rows.
   - Work splits at a fixed number of rows.
@@ -3199,8 +3238,8 @@ The main thread runs the OS event loop, which macOS requires, and the layers and
 Rendering runs on its own thread, `gg-render`, a frame behind.
 
 - The main thread hands the renderer over with each frame's render data and takes it back for the
-  next. So the main thread is at most a frame ahead, and the GPU works on up to two frames behind
-  that.
+  next ([render_thread.rs](crates/gg-engine/src/render_thread.rs)). So the main thread is at most a
+  frame ahead, and the GPU works on up to two frames behind that.
 - Windows and macOS give out a window's handle only on the window's own thread, and macOS closes a
   window there. So the main thread makes and drops the surfaces, and the render thread never holds
   a window's last reference.
@@ -3249,8 +3288,9 @@ A watchdog's thread, `gg-hang`, ends a run whose main thread hangs with a strang
 
 - It watches only the regions a stranger can hang, such as a tick, and never whole frames. So a
   dialog, the OS's menus and the game's own start take as long as they like.
-- It ends the process, because nothing can end a hung thread. Its mods and worlds run on the main
-  thread, so a simulation thread would hang as well.
+- It counts the main thread's regions and the tick thread's apart, so frames go on counting while a
+  long tick runs.
+- It ends the process, because nothing can end a hung thread.
 
 ## Platforms
 

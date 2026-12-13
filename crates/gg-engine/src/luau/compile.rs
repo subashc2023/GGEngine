@@ -3,7 +3,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use gg_core::{Error, Result};
 use gg_diag::About;
@@ -59,17 +59,17 @@ pub(super) struct Compiled {
 /// the same joined path, but their own texts and grants. A script that doesn't compile gets its
 /// mod refused, so it compiles once too.
 #[derive(Default)]
-pub(super) struct Compiles(RefCell<BTreeMap<(String, String), Rc<Compiled>>>);
+pub(super) struct Compiles(RefCell<BTreeMap<(String, String), Arc<Compiled>>>);
 
 impl Compiles {
     /// The script `text` at `path` in mod `name`'s folder, compiled ([`compiled`]) the first time
     /// it's asked for. Its errors name it as `name/path`.
-    pub(super) fn get(&self, name: &str, path: &str, text: &str) -> Result<Rc<Compiled>> {
+    pub(super) fn get(&self, name: &str, path: &str, text: &str) -> Result<Arc<Compiled>> {
         let key = (name.to_owned(), path.to_owned());
         if let Some(compiled) = self.0.borrow().get(&key) {
             return Ok(compiled.clone());
         }
-        let compiled = Rc::new(compiled(&format!("{name}/{path}"), text)?);
+        let compiled = Arc::new(compiled(&format!("{name}/{path}"), text)?);
         self.0.borrow_mut().insert(key, compiled.clone());
         Ok(compiled)
     }

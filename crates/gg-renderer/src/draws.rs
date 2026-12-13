@@ -133,6 +133,13 @@ pub struct Draws {
     pub(crate) joints: Vec<Mat4>,
     /// Every emitter's particles, each drawn in its run's place.
     pub(crate) particles: Vec<Particles>,
+    /// Kept sprites' slots, each run's drawn in its place ([`extend_kept_sprites`]).
+    ///
+    /// [`extend_kept_sprites`]: Self::extend_kept_sprites
+    pub(crate) slots: Vec<u32>,
+    /// How far kept sprites are on their way ([`set_kept_alpha`](Self::set_kept_alpha)); `None`
+    /// for 1.
+    kept_alpha: Option<f32>,
     /// The clip of the draws pushed from here on ([`clip`](Self::clip)), and whether the next draw
     /// starts a run of its own.
     clip: Option<[Vec2; 2]>,
@@ -163,6 +170,11 @@ pub(crate) struct Run {
     /// The particles draw in place of the run's draws, and the run has none. They draw on the
     /// engine's quad with the sprite shader.
     pub(crate) particles: Option<usize>,
+    /// For kept sprites: their slots' range in `Draws::slots`.
+    ///
+    /// They draw in place of the run's draws, and the run has none, as particles do. They draw on
+    /// the engine's quad with the kept sprite shader.
+    pub(crate) slots: Option<Range<usize>>,
 }
 
 /// Where a [`Draws`] ended, which [`Draws::take_back`] returns it to.
@@ -172,6 +184,7 @@ pub struct DrawsMark {
     /// The last run's ends, in instances and parameter bytes.
     last: Option<(usize, usize)>,
     transforms: usize,
+    slots: usize,
     params: usize,
     split: bool,
     dropped: (usize, usize),
@@ -345,6 +358,7 @@ impl Draws {
             runs: self.runs.len(),
             last: last.map(|run| (run.instances.end, run.params.end)),
             transforms: self.transforms.len(),
+            slots: self.slots.len(),
             params: self.params.len(),
             split: self.split,
             dropped: (self.dropped, self.dropped_params),
@@ -367,7 +381,11 @@ impl Draws {
         self.runs.truncate(mark.runs);
         if let (Some(run), Some((instances, params))) = (self.runs.last_mut(), mark.last) {
             (run.instances.end, run.params.end) = (instances, params);
+            if let Some(slots) = &mut run.slots {
+                slots.end = slots.end.min(mark.slots);
+            }
         }
+        self.slots.truncate(mark.slots);
         self.transforms.truncate(mark.transforms);
         self.ids.truncate(mark.transforms);
         self.params.truncate(mark.params);
@@ -565,8 +583,144 @@ impl Draws {
             instances: instance..instance,
             params: start..start,
             particles: Some(self.particles.len() - 1),
+            slots: None,
         });
         self.split = false;
+    }
+
+    /// Draws the sprites kept in `slots` of the renderer's [`KeptSprites`](crate::KeptSprites), in
+    /// order, among those that blend.
+    ///
+    /// - Each draws as [`extend_sprites`](Self::extend_sprites) would draw its record's sprite, at
+    ///   the transform the frame's alpha blends ([`set_kept_alpha`](Self::set_kept_alpha)).
+    /// - A slot whose record a frame's uploads didn't bring draws what the renderer last had, and a
+    ///   slot never set draws nothing.
+    /// - The kept sprite shader, which `shaders` adds when first asked, draws them. Consecutive
+    ///   calls join a run. The view's culling keeps every one.
+    /// - Past [`MAX_DRAWS`] slots, or once a draw has been dropped, they're dropped as emitters
+    ///   are, uncounted.
+    pub fn extend_kept_sprites(
+        &mut self,
+        shaders: &mut Shaders,
+        slots: impl ExactSizeIterator<Item = u32>,
+    ) {
+        // No sprites, no shader: asking for it would have a renderer make its pipeline.
+        if slots.len() == 0 || self.dropped > 0 {
+            return;
+        }
+        let shader = shaders.sprite_kept().index;
+        let start = self.slots.len();
+        self.slots
+            .extend(slots.take(MAX_DRAWS.saturating_sub(start)));
+        let end = self.slots.len();
+        if end == start {
+            return;
+        }
+        let (instance, params) = (self.transforms.len(), self.params.len());
+        let scene_last = self.scene_at == Some(self.runs.len());
+        match self.runs.last_mut() {
+            Some(run)
+                if (run.shader, run.clip) == (shader, self.clip)
+                    && run.slots.as_ref().is_some_and(|slots| slots.end == start)
+                    && !scene_last
+                    && !self.split =>
+            {
+                run.slots = Some(run.slots.take().expect("checked").start..end);
+            }
+            _ => self.runs.push(Run {
+                mesh: sprite::QUAD.index,
+                shader,
+                faces: Faces::Both,
+                clip: self.clip,
+                instances: instance..instance,
+                params: params..params,
+                particles: None,
+                slots: Some(start..end),
+            }),
+        }
+        self.split = false;
+    }
+
+    /// Has the frame draw kept sprites `alpha` of the way from where each record's tick before left
+    /// it to where the latest tick did, 0 to 1. 1 until set, and after a clear.
+    pub fn set_kept_alpha(&mut self, alpha: f32) {
+        self.kept_alpha = Some(alpha);
+    }
+
+    /// How far kept sprites are on their way ([`set_kept_alpha`](Self::set_kept_alpha)).
+    pub fn kept_alpha(&self) -> f32 {
+        self.kept_alpha.unwrap_or(1.0)
+    }
+
+    /// The kept sprites' slots the frame draws, each run's in order, for tests.
+    #[doc(hidden)]
+    pub fn kept_slots(&self) -> &[u32] {
+        &self.slots
+    }
+
+    /// Every draw's transform, in order, for tests.
+    #[doc(hidden)]
+    pub fn transforms(&self) -> &[Mat4] {
+        &self.transforms
+    }
+
+    /// These draws with each run of kept sprites drawn as sprites instead, at the transforms
+    /// `kept`'s records blend to at the frame's alpha. For tests that compare them with sprites.
+    ///
+    /// # Panics
+    ///
+    /// - If a slot drawn isn't set in `kept`.
+    #[doc(hidden)]
+    pub fn with_kept_drawn(&self, kept: &crate::KeptSprites) -> Draws {
+        let mut drawn = Draws::default();
+        let alpha = self.kept_alpha();
+        let copy = |draws: &Draws, run: &Run, drawn: &mut Draws| {
+            let mut one = Draws {
+                runs: vec![Run {
+                    instances: 0..run.instances.len(),
+                    params: 0..run.params.len(),
+                    particles: None,
+                    slots: None,
+                    ..run.clone()
+                }],
+                transforms: draws.transforms[run.instances.clone()].to_vec(),
+                ids: draws.ids[run.instances.clone()].to_vec(),
+                params: draws.params[run.params.clone()].to_vec(),
+                ..Draws::default()
+            };
+            drawn.append(&mut one);
+        };
+        for (i, run) in self.runs.iter().enumerate() {
+            if self.scene_at == Some(i) {
+                drawn.draw_scene();
+            }
+            match &run.slots {
+                Some(slots) => {
+                    let quads = self.slots[slots.clone()].iter().map(|&slot| {
+                        let record = kept.get(slot).expect("a slot drawn is set");
+                        let (_, id) = record.drawn();
+                        (record.transform(alpha), record.params(), id)
+                    });
+                    if drawn.clip != run.clip {
+                        drawn.clip(run.clip);
+                    }
+                    // The sprite shader, taking each record's parameters as bytes.
+                    let shader = Shader::<sprite::Corner, [u8; size_of::<sprite::Params>()]>::new(
+                        sprite::SHADER.index,
+                        false,
+                    );
+                    drawn.extend_quads(shader, quads);
+                }
+                None => match run.particles {
+                    Some(index) => drawn.push_particles(self.particles[index]),
+                    None => copy(self, run, &mut drawn),
+                },
+            }
+        }
+        if self.scene_at == Some(self.runs.len()) {
+            drawn.draw_scene();
+        }
+        drawn
     }
 
     /// The emitters' particles the frame draws, in order, for tests.
@@ -619,6 +773,8 @@ impl Draws {
             && !other.particles.iter().any(born)
             && self.ids == other.ids
             && self.params == other.params
+            && self.slots == other.slots
+            && (self.slots.is_empty() || self.kept_alpha() == other.kept_alpha())
             && bytemuck::cast_slice::<_, u8>(&self.transforms)
                 == bytemuck::cast_slice::<_, u8>(&other.transforms)
             && bytemuck::cast_slice::<_, u8>(&self.joints)
@@ -635,6 +791,8 @@ impl Draws {
         self.skins.clone_from(&other.skins);
         self.joints.clone_from(&other.joints);
         self.particles.clone_from(&other.particles);
+        self.slots.clone_from(&other.slots);
+        self.kept_alpha = other.kept_alpha;
     }
 
     /// Whether any of its sprites is [lit](Sprite::lit), and so reads the frame's lights.
@@ -678,6 +836,8 @@ impl Draws {
         }
         let emitter = self.particles.len();
         self.particles.append(&mut other.particles);
+        let slot = self.slots.len();
+        self.slots.append(&mut other.slots);
         let (instance, start) = (self.transforms.len(), self.params.len());
         self.transforms.append(&mut other.transforms);
         self.ids.append(&mut other.ids);
@@ -690,6 +850,7 @@ impl Draws {
             let instances = instance + run.instances.start..instance + run.instances.end;
             let params = start + run.params.start..start + run.params.end;
             let particles = run.particles.map(|index| emitter + index);
+            let run_slots = (run.slots.clone()).map(|range| slot + range.start..slot + range.end);
             let scene_last = self.scene_at == Some(self.runs.len());
             match self.runs.last_mut() {
                 // `other`'s first run continues the last run here if both share mesh, shader,
@@ -699,6 +860,7 @@ impl Draws {
                     if (last.mesh, last.shader, last.faces, last.clip)
                         == (run.mesh, run.shader, run.faces, run.clip)
                         && (last.particles, particles) == (None, None)
+                        && (last.slots.is_none() && run_slots.is_none())
                         && !scene_last
                         && !self.split =>
                 {
@@ -709,6 +871,7 @@ impl Draws {
                     instances,
                     params,
                     particles,
+                    slots: run_slots,
                     ..run
                 }),
             }
@@ -818,6 +981,9 @@ impl Draws {
         // A run of particles draws the emitter pushed with it, so emitters go in the runs' order.
         let last = self.runs.iter().rev().find_map(|run| run.particles);
         self.particles.truncate(last.map_or(0, |last| last + 1));
+        // Kept sprites' slots likewise.
+        let last = (self.runs.iter().rev()).find_map(|run| run.slots.as_ref().map(|s| s.end));
+        self.slots.truncate(last.unwrap_or(0));
         if let Some(at) = &mut self.scene_at {
             *at = (*at).min(self.runs.len());
         }
@@ -835,6 +1001,7 @@ impl Draws {
                 if (run.mesh, run.shader, run.faces, run.clip)
                     == (mesh, shader, faces, self.clip)
                     && run.particles.is_none()
+                    && run.slots.is_none()
                     && !scene_last
                     && !self.split =>
             {
@@ -849,6 +1016,7 @@ impl Draws {
                 instances: instance..self.transforms.len(),
                 params: start..self.params.len(),
                 particles: None,
+                slots: None,
             }),
         }
         self.split = false;
@@ -941,6 +1109,8 @@ impl Draws {
         self.skins.clear();
         self.joints.clear();
         self.particles.clear();
+        self.slots.clear();
+        self.kept_alpha = None;
         (self.clip, self.split) = (None, false);
         (self.dropped, self.dropped_params, self.dropped_joints) = (0, 0, 0);
     }

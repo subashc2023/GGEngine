@@ -178,6 +178,11 @@ struct Threads {
 }
 
 impl Preparing {
+    /// Whether nothing is being prepared or read, so no result is to come.
+    pub(crate) fn idle(&self) -> bool {
+        self.cells.is_empty() && self.reading.is_empty()
+    }
+
     /// Prepares on threads, started by the first job.
     pub(crate) fn threaded() -> Self {
         Self {

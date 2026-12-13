@@ -48,8 +48,8 @@ impl Context {
 
     /// The world, to change as a layer attaches or detaches.
     ///
-    /// Otherwise the world changes only at ticks ([`Layer::tick`] is given it), and this panics. A
-    /// layer queues a command for its next tick instead.
+    /// Otherwise the world changes only at ticks ([`Ticker::tick`](crate::Ticker::tick) is given
+    /// it), and this panics. A layer queues a command for its next tick instead.
     pub fn world_mut(&mut self) -> &mut World {
         assert!(
             !self.run.attached,
@@ -175,25 +175,7 @@ impl Context {
     /// runs as each tick starts, before the layers' ticks. So only what a tick asks for goes in,
     /// matching what a recording and the other lockstep peer have.
     pub(crate) fn drop_untimely_scene(&mut self) {
-        if let Some(scene) = self.world.take_asked_scene() {
-            warn!(
-                code = codes::SCENE_NOT_IN_TICK.as_str(),
-                scene = &*scene,
-                "A layer asked for the scene {scene} outside its tick, where the world doesn't \
-                 change, so it's dropped: a layer asks in its tick, as for a command it queued"
-            );
-        }
-        // Likewise the edits queued outside a tick, such as in `attach`: a replay wouldn't have
-        // them.
-        let dropped = self.world.drop_deferred();
-        if dropped > 0 {
-            warn!(
-                code = codes::ECS_DEFERRED_NOT_IN_TICK.as_str(),
-                edits = dropped,
-                "A layer queued {dropped} deferred edits outside its tick, so they're dropped: a \
-                 layer queues them in its tick, or applies them with `World::apply_deferred`"
-            );
-        }
+        drop_untimely_scene(&mut self.world);
     }
 
     /// Applies the world's deferred edits, then puts the scene the world's last tick asked for in
@@ -609,6 +591,7 @@ impl Context {
     /// `scene.bad_path` for a scene's kept text whose author isn't a scene name
     /// ([`scene_files::scene_name`]).
     pub(crate) fn apply_edit(&mut self, edit: Edit) -> Result<Done> {
+        debug_assert!(!self.run.lent, "an edit applies between batches of ticks");
         #[cfg(feature = "dev")]
         self.scene.scenes.changed();
         match edit {
@@ -712,4 +695,27 @@ pub(super) fn no_root(scene: &str) -> Error {
          gives the game one"
     );
     Error::new(codes::SCENE_NO_ROOT, message)
+}
+
+/// [`Context::drop_untimely_scene`] on `world`, wherever the tick runs.
+pub(crate) fn drop_untimely_scene(world: &mut World) {
+    if let Some(scene) = world.take_asked_scene() {
+        warn!(
+            code = codes::SCENE_NOT_IN_TICK.as_str(),
+            scene = &*scene,
+            "A layer asked for the scene {scene} outside its tick, where the world doesn't \
+             change, so it's dropped: a layer asks in its tick, as for a command it queued"
+        );
+    }
+    // Likewise the edits queued outside a tick, such as in `attach`: a replay wouldn't have
+    // them.
+    let dropped = world.drop_deferred();
+    if dropped > 0 {
+        warn!(
+            code = codes::ECS_DEFERRED_NOT_IN_TICK.as_str(),
+            edits = dropped,
+            "A layer queued {dropped} deferred edits outside its tick, so they're dropped: a \
+             layer queues them in its tick, or applies them with `World::apply_deferred`"
+        );
+    }
 }

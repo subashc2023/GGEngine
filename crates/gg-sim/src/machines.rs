@@ -46,7 +46,7 @@ const RETRY: u64 = 8;
 ///   recipe, warns (`machine.unknown`) and rests until woken.
 /// - **Hooks.** A finished craft is heard by the machine's scripts' `crafted` hook in the next tick
 ///   (docs/LUAU.md).
-#[derive(Clone, Debug, PartialEq, Reflect)]
+#[derive(Debug, PartialEq, Reflect)]
 pub struct Machine {
     /// Its prototype: a `machine` of the data.
     pub kind: String,
@@ -67,6 +67,39 @@ pub struct Machine {
     pub made: u32,
     /// Its rest: `None` while awake, else until when, as an [`Asleep`]'s `until` says.
     pub asleep: Option<Asleep>,
+}
+
+impl Clone for Machine {
+    fn clone(&self) -> Self {
+        let mut copy = Self::default();
+        copy.clone_from(self);
+        copy
+    }
+
+    /// Copies into its own strings' memory, so a snapshot into a kept world doesn't allocate.
+    fn clone_from(&mut self, source: &Self) {
+        // Every field by name, so a field added can't be missed.
+        let Self {
+            kind,
+            recipe,
+            input,
+            output,
+            held,
+            done_at,
+            put,
+            made,
+            asleep,
+        } = source;
+        self.kind.clone_from(kind);
+        self.recipe.clone_from(recipe);
+        self.input = *input;
+        self.output = *output;
+        self.held = *held;
+        self.done_at = *done_at;
+        self.put = *put;
+        self.made = *made;
+        self.asleep = *asleep;
+    }
 }
 
 impl Default for Machine {

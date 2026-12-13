@@ -20,8 +20,19 @@ use crate::{AnimationStates, Component, Entity, ModelRoot, Reflect, Tick, Transf
 /// They cross-fade as their weights ease ([`World::play`](crate::WorldAnimation::play)). A part no
 /// play moves keeps its transform, as spawned or set by code. A part whose node has a skin's joints
 /// moves the skinned mesh's vertices with it. An entity without a [`ModelRoot`] plays nothing.
-#[derive(Clone, Debug, Default, PartialEq, Component)]
+#[derive(Debug, Default, PartialEq, Component)]
 pub struct AnimationPlayer(pub Vec<Play>);
+
+/// Copies play into play, so a copy of the world reuses the clips' names' memory.
+impl Clone for AnimationPlayer {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        self.0.clone_from(&source.0);
+    }
+}
 
 /// What an [`AnimationPlayer`] without plays adds to the world's measure at most
 /// ([`World::measure`]): its row and its list's length.
@@ -32,7 +43,7 @@ pub const PLAYER_BYTES: u64 = 64;
 pub const PLAY_BYTES: u64 = 96;
 
 /// A clip an [`AnimationPlayer`] plays.
-#[derive(Clone, Debug, PartialEq, Reflect)]
+#[derive(Debug, PartialEq, Reflect)]
 pub struct Play {
     /// The clip's name among its model's clips. It's the glTF animation's name, or for an
     /// animation without one, its index as text, such as `"0"`.
@@ -62,6 +73,33 @@ pub struct Play {
     /// Seconds its weight takes to ease from 0 to 1, or back. At 0 it's at `target` at once.
     #[reflect(min = 0.0)]
     pub fade: f32,
+}
+
+/// Copies the clip's name into the memory it holds.
+impl Clone for Play {
+    fn clone(&self) -> Self {
+        Self {
+            clip: self.clip.clone(),
+            ..*self
+        }
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        let Self {
+            clip,
+            delay,
+            time,
+            speed,
+            playback,
+            weight,
+            target,
+            fade,
+        } = source;
+        self.clip.clone_from(clip);
+        (self.delay, self.time, self.speed) = (*delay, *time, *speed);
+        self.playback = *playback;
+        (self.weight, self.target, self.fade) = (*weight, *target, *fade);
+    }
 }
 
 impl Play {

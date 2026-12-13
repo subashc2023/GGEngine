@@ -178,6 +178,16 @@ impl Debugger {
         }
     }
 
+    /// Whether a script may stop: a breakpoint is set, a pause is asked, or a client has asked
+    /// `debug` this run, so a step may be under way.
+    pub(crate) fn armed(&self) -> bool {
+        if self.pausing() {
+            return true;
+        }
+        let state = self.lock();
+        state.heard.is_some() || !state.breakpoints.is_empty()
+    }
+
     /// Whether a script has stopped since this last answered. The main loop asks, so that no
     /// frame's time counts the stop.
     pub(crate) fn took_stop(&self) -> bool {

@@ -66,19 +66,20 @@ use std::fs;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gg_engine::math::{self, DVec3, Mat4, Quat, Vec2, Vec3, Vec4};
 use gg_engine::{
     Actions, Align, AnimationPlayer, Antialiasing, App, Atmosphere, AutoExposure, Belt, Binding,
     Blend, BoxCollider2D, Camera, Change, Circle, CircleCollider2D, ColorFilter, ColorGrading,
-    Component, Context, DepthOfField, Entity, Environment, Event, Fog, Font, GameUi, ItemLooks,
-    Key, Layer, Lens, Light, Mesh, MeshDraw, Model, MotionBlur, MouseButton, ParticleBlend,
-    ParticleEmitter, Pick, Play, PlayerSettings, Projection, Reflections, Shader, Sky, SoundLoop,
-    Source, Sprite, SpriteSheet, Text, TextStyle, Texture, Tick, Tile, TileGen, TileWorld,
-    Transform, Viewpoint, World, step_animation, step_belts,
+    Commands, Component, Context, DepthOfField, Entity, Environment, Event, Fog, Font, GameUi,
+    ItemLooks, Key, Layer, Lens, Light, Mesh, MeshDraw, Model, MotionBlur, MouseButton,
+    ParticleBlend, ParticleEmitter, Pick, Play, PlayerSettings, Projection, Queue, Queued, Reflect,
+    Reflections, Shader, Sky, SoundLoop, Source, Sprite, SpriteSheet, Text, TextStyle, Texture,
+    Tick, Ticker, Ticks, Tile, TileGen, TileWorld, Transform, Viewpoint, World, step_animation,
+    step_belts,
 };
 use serde_json::json;
 
@@ -205,6 +206,16 @@ enum Act {
     Jump,
 }
 
+/// A press or let-go of an action's button, like a game's command: plain data the tick applies.
+/// Here the tick applies it by forgetting.
+#[derive(Reflect)]
+struct Press {
+    /// Spin's button, or else Jump's.
+    spin: bool,
+    /// Pressed, or else let go.
+    down: bool,
+}
+
 /// What the app draws with, added by its attach.
 struct Assets {
     quad: Mesh<[f32; 3]>,
@@ -224,7 +235,7 @@ struct Assets {
     settings: GameUi,
 }
 
-/// The app: what it spawns as it attaches, and what its ticks move, spawn and despawn.
+/// The app: what it spawns as it attaches, and what it draws each frame.
 #[derive(Default)]
 struct Scene {
     dir: PathBuf,
@@ -232,22 +243,13 @@ struct Scene {
     quiet: bool,
     assets: Option<Assets>,
     turning: Option<Entity>,
-    /// Carries the camera round.
-    pivot: Option<Entity>,
-    /// The emitter the ticks burst.
-    sparks: Option<Entity>,
-    sun: Option<Entity>,
-    /// The next tick switches it to SMAA when `smaa` asks.
-    environment: Option<Entity>,
-    smaa: bool,
-    subtrees: VecDeque<Entity>,
-    copies: VecDeque<Entity>,
-    /// The drifters that wrapped at a tick: empty between ticks.
-    wrapped: Mutex<Vec<Entity>>,
+    /// Asks the next tick to switch the environment to SMAA.
+    smaa: Arc<AtomicBool>,
     actions: Actions<Act>,
-    /// What the actions did since the last tick, like a game's commands: plain data the tick
-    /// applies. Here the tick applies it by forgetting.
-    commands: Vec<Change<Act>>,
+    /// What the actions did since the last tick.
+    commands: Queue<Press>,
+    /// The ticks, from the attach until the run takes them.
+    moves: Option<Moves>,
     frames: u64,
     /// Tickets of the last frames' picks, by frame number modulo `ASKED`. Each holds the pick at
     /// the view's middle, then the pick outside it.
@@ -273,21 +275,43 @@ fn sun_at(tick: u64) -> Transform {
     }
 }
 
+/// The app's ticks: what they move, spawn and despawn.
+struct Moves {
+    commands: Queued<Press>,
+    smaa: Arc<AtomicBool>,
+    turning: Entity,
+    /// Carries the camera round.
+    pivot: Entity,
+    /// The emitter the ticks burst.
+    sparks: Entity,
+    sun: Entity,
+    /// The tick `smaa` asks switches it to SMAA.
+    environment: Entity,
+    texture: Texture,
+    sheet: SpriteSheet,
+    plain: Model,
+    subtrees: VecDeque<Entity>,
+    copies: VecDeque<Entity>,
+    /// The drifters that wrapped at a tick: empty between ticks.
+    wrapped: Mutex<Vec<Entity>>,
+}
+
 impl Scene {
     fn assets(&self) -> &Assets {
         self.assets.as_ref().expect("attached")
     }
+}
 
+impl Moves {
     /// Spawns the pool's newest subtree: a sprite with a box collider and a sprite child. In every
     /// eighth `slot`, the child is a circle with a circle collider instead, disc and ring by turns.
     fn spawn_subtree(&mut self, world: &mut World, slot: usize) {
-        let assets = self.assets.as_ref().expect("attached");
         let at = Transform {
             translation: DVec3::new(f64::from(slot as f32 * 0.05), -3.0, 0.5),
             scale: Vec3::splat(0.3),
             ..Transform::IDENTITY
         };
-        let sprite = assets.sheet.sprite([1, 1], [1, 1]);
+        let sprite = self.sheet.sprite([1, 1], [1, 1]);
         let root = world.spawn((at, sprite, BoxCollider2D::default()));
         let below = Transform {
             translation: DVec3::new(0.0, -1.0, 0.0),
@@ -302,7 +326,7 @@ impl Scene {
             world.spawn((below, circle, CircleCollider2D::default()))
         } else {
             let textured = Sprite {
-                texture: Some(assets.texture),
+                texture: Some(self.texture),
                 ..Sprite::default()
             };
             world.spawn((below, textured))
@@ -311,6 +335,17 @@ impl Scene {
         self.subtrees.push_back(root);
     }
 
+    fn spawn_copy(&mut self, world: &mut World, x: f32) {
+        let at = Transform {
+            translation: DVec3::new(f64::from(x), 3.0, -1.0),
+            ..Transform::IDENTITY
+        };
+        let copy = self.plain.spawn(world, at);
+        self.copies.push_back(copy);
+    }
+}
+
+impl Scene {
     /// Writes the settings' rows, as a settings screen does each frame, moves the focus up and down
     /// through them, and draws them.
     fn draw_settings(&self, cx: &mut Context, fill: f32) {
@@ -336,15 +371,6 @@ impl Scene {
             let _ = settings.event(cx, &pressed(key));
         }
         settings.draw(cx);
-    }
-
-    fn spawn_copy(&mut self, world: &mut World, x: f32) {
-        let at = Transform {
-            translation: DVec3::new(f64::from(x), 3.0, -1.0),
-            ..Transform::IDENTITY
-        };
-        let copy = self.assets().plain.spawn(world, at);
-        self.copies.push_back(copy);
     }
 }
 
@@ -500,7 +526,7 @@ impl Layer for Scene {
             blend: ParticleBlend::Additive,
             ..ParticleEmitter::default()
         };
-        self.sparks = Some(world.spawn((at(3.0, -3.0, 0.0), sparks)));
+        let sparks = world.spawn((at(3.0, -3.0, 0.0), sparks));
         let grid = Transform {
             scale: Vec3::new(0.05, 0.05, 1.0),
             ..at(-5.0, 4.0, -1.0)
@@ -521,7 +547,6 @@ impl Layer for Scene {
         for (child, parent) in children.into_iter().chain(more) {
             world.set_parent(child, Some(parent)).expect("both alive");
         }
-        self.turning = Some(parent);
         let pivot = world.spawn(Transform::IDENTITY);
         let tilt = Quat::from_rotation_x(-0.25);
         let looking = Transform {
@@ -541,11 +566,10 @@ impl Layer for Scene {
             },
         ));
         world.set_parent(camera, Some(pivot)).expect("both alive");
-        self.pivot = Some(pivot);
         // Every effect is on, each in passes of its own. Color grading bakes its table each frame.
         // The occlusion needs the atmosphere as a sky. Reflections trace the view's depth against
         // the colors each frame keeps for the next. Exposure is metered and read back each frame.
-        self.environment = Some(world.spawn(Environment {
+        let environment = world.spawn(Environment {
             auto_exposure: Some(AutoExposure::default()),
             sky: Sky::Atmosphere(Atmosphere::default()),
             color_grading: ColorGrading {
@@ -562,8 +586,8 @@ impl Layer for Scene {
                 grain: 0.1,
             },
             ..Environment::default()
-        }));
-        self.sun = Some(world.spawn((sun_at(0), Light::default())));
+        });
+        let sun = world.spawn((sun_at(0), Light::default()));
         // A mirrored copy culls the other way.
         pair.spawn(world, at(-4.0, 0.0, 2.0));
         let mirrored = Transform {
@@ -579,15 +603,31 @@ impl Layer for Scene {
         let fox = fox.spawn(world, below);
         let running = AnimationPlayer(vec![Play::new("Run")]);
         world.insert(fox, running).expect("just spawned");
+        let mut moves = Moves {
+            commands: self.commands.queued(),
+            smaa: Arc::clone(&self.smaa),
+            turning: parent,
+            pivot,
+            sparks,
+            sun,
+            environment,
+            texture: assets.texture,
+            sheet: assets.sheet,
+            plain: assets.plain,
+            subtrees: VecDeque::new(),
+            copies: VecDeque::new(),
+            // Room for every drifter to wrap at once, so the list never grows at a tick.
+            wrapped: Mutex::new(Vec::with_capacity(DRIFTERS)),
+        };
         self.assets = Some(assets);
         for slot in 0..SUBTREES {
-            self.spawn_subtree(world, slot);
+            moves.spawn_subtree(world, slot);
         }
         for i in 0..COPIES {
-            self.spawn_copy(world, i as f32);
+            moves.spawn_copy(world, i as f32);
         }
-        // Room for every drifter to wrap at once, so the list never grows at a tick.
-        self.wrapped.get_mut().expect("unshared").reserve(DRIFTERS);
+        self.turning = Some(parent);
+        self.moves = Some(moves);
         cx.set_colliders_shown(true);
         let click = Binding::Button(Source::Button(MouseButton::Left));
         self.actions.bind(Act::Spin, click).expect("a button");
@@ -595,55 +635,8 @@ impl Layer for Scene {
         self.actions.bind(Act::Jump, space).expect("a button");
     }
 
-    fn tick(&mut self, world: &mut World, tick: Tick) {
-        self.commands.clear();
-        let found = &self.wrapped;
-        world
-            .query_mut::<(Entity, &Drifter, &mut Transform)>()
-            .par_for_each(|(entity, drifter, transform)| {
-                let to = drifter.at(tick.number + 1);
-                let moved = (to.translation - transform.translation).truncate().abs();
-                if moved.cmpgt((FIELD / 2.0).as_dvec2()).any() {
-                    found.lock().expect("no job panics holding it").push(entity);
-                }
-                *transform = to;
-            });
-        let wrapped = self.wrapped.get_mut().expect("no job panicked holding it");
-        for &entity in wrapped.iter() {
-            let reset = world.reset_interpolation(entity);
-            reset.expect("a drifter is alive");
-        }
-        wrapped.clear();
-        let turn = TAU * ((tick.number + 1) % PERIOD) as f32 / PERIOD as f32;
-        let turning = self.turning.expect("attached");
-        let transform = world.get_mut::<Transform>(turning).expect("alive");
-        transform.rotation = Quat::from_rotation_z(turn);
-        let pivot = self.pivot.expect("attached");
-        let transform = world.get_mut::<Transform>(pivot).expect("alive");
-        transform.rotation = Quat::from_rotation_y(turn);
-        let sun = self.sun.expect("attached");
-        *world.get_mut::<Transform>(sun).expect("alive") = sun_at(tick.number + 1);
-        if tick.number.is_multiple_of(16) {
-            let sparks = self.sparks.expect("attached");
-            let emitter = world.get_mut::<ParticleEmitter>(sparks).expect("alive");
-            emitter.burst_count += 1;
-        }
-        for i in 0..REPLACED {
-            let oldest = self.subtrees.pop_front().expect("a full pool");
-            world.despawn(oldest).expect("alive");
-            let slot = (tick.number as usize * REPLACED + i) % SUBTREES;
-            self.spawn_subtree(world, slot);
-        }
-        let oldest = self.copies.pop_front().expect("a full pool");
-        world.despawn(oldest).expect("alive");
-        self.spawn_copy(world, (tick.number % COPIES as u64) as f32);
-        if std::mem::take(&mut self.smaa) {
-            let environment = self.environment.expect("attached");
-            let environment = world.get_mut::<Environment>(environment).expect("alive");
-            environment.antialiasing = Antialiasing::Smaa;
-        }
-        step_animation(world);
-        step_belts(world);
+    fn ticks(&mut self) -> Option<Ticks> {
+        self.moves.take().map(Ticks::new)
     }
 
     fn update(&mut self, cx: &mut Context, _: Duration) {
@@ -776,7 +769,7 @@ impl Layer for Scene {
             common::start();
         } else if self.frames == WARM_UP + COUNTED {
             stop(0);
-            self.smaa = true;
+            self.smaa.store(true, Ordering::Relaxed);
         } else if self.frames == TOP_DOWN_FROM {
             stop(1);
         } else if self.frames == MAP_FROM {
@@ -801,8 +794,71 @@ impl Layer for Scene {
         let Self {
             actions, commands, ..
         } = self;
-        actions.event(cx, event, |change| commands.push(change));
+        actions.event(cx, event, |change| {
+            let (act, down) = match change {
+                Change::Pressed(act) => (act, true),
+                Change::Released(act) => (act, false),
+                _ => return,
+            };
+            let spin = act == Act::Spin;
+            commands.push(Press { spin, down });
+        });
         ControlFlow::Continue(())
+    }
+}
+
+impl Ticker for Moves {
+    fn tick(&mut self, world: &mut World, tick: Tick) {
+        self.commands.drain().for_each(drop);
+        let found = &self.wrapped;
+        world
+            .query_mut::<(Entity, &Drifter, &mut Transform)>()
+            .par_for_each(|(entity, drifter, transform)| {
+                let to = drifter.at(tick.number + 1);
+                let moved = (to.translation - transform.translation).truncate().abs();
+                if moved.cmpgt((FIELD / 2.0).as_dvec2()).any() {
+                    found.lock().expect("no job panics holding it").push(entity);
+                }
+                *transform = to;
+            });
+        let wrapped = self.wrapped.get_mut().expect("no job panicked holding it");
+        for &entity in wrapped.iter() {
+            let reset = world.reset_interpolation(entity);
+            reset.expect("a drifter is alive");
+        }
+        wrapped.clear();
+        let turn = TAU * ((tick.number + 1) % PERIOD) as f32 / PERIOD as f32;
+        let transform = world.get_mut::<Transform>(self.turning).expect("alive");
+        transform.rotation = Quat::from_rotation_z(turn);
+        let transform = world.get_mut::<Transform>(self.pivot).expect("alive");
+        transform.rotation = Quat::from_rotation_y(turn);
+        *world.get_mut::<Transform>(self.sun).expect("alive") = sun_at(tick.number + 1);
+        if tick.number.is_multiple_of(16) {
+            let emitter = world
+                .get_mut::<ParticleEmitter>(self.sparks)
+                .expect("alive");
+            emitter.burst_count += 1;
+        }
+        for i in 0..REPLACED {
+            let oldest = self.subtrees.pop_front().expect("a full pool");
+            world.despawn(oldest).expect("alive");
+            let slot = (tick.number as usize * REPLACED + i) % SUBTREES;
+            self.spawn_subtree(world, slot);
+        }
+        let oldest = self.copies.pop_front().expect("a full pool");
+        world.despawn(oldest).expect("alive");
+        self.spawn_copy(world, (tick.number % COPIES as u64) as f32);
+        if self.smaa.swap(false, Ordering::Relaxed) {
+            let environment = world.get_mut::<Environment>(self.environment);
+            let environment = environment.expect("alive");
+            environment.antialiasing = Antialiasing::Smaa;
+        }
+        step_animation(world);
+        step_belts(world);
+    }
+
+    fn commands(&mut self) -> Option<&mut dyn Commands> {
+        Some(&mut self.commands)
     }
 }
 

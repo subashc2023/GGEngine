@@ -12,7 +12,7 @@ use gg_engine::{
 use crate::components::{
     Burster, Chime, Hud, Launch, Menu, Plasma, Quarry, StateLabel, Tether, Themes, Widgets,
 };
-use crate::{Command, Showcase, Waves};
+use crate::{Command, Play, Waves};
 
 /// The thickness a chime's ring thins back to after its flash.
 pub(crate) const RING: f32 = 0.12;
@@ -57,7 +57,7 @@ pub(crate) fn apply(world: &mut World, command: &Command) {
     }
 }
 
-impl Showcase {
+impl Play {
     /// Rings each of `world`'s chimes whose time has come, from its entity, and flashes its circle.
     pub(crate) fn ring(&mut self, world: &mut World) {
         let dt = Tick::SECONDS;
@@ -69,9 +69,7 @@ impl Showcase {
             }
         }
         for (entity, tone) in self.rang.drain(..) {
-            if let Some(assets) = &self.assets {
-                world.play_sound(assets.tones[tone as usize], Place::On(entity));
-            }
+            world.play_sound(self.tones[tone as usize], Place::On(entity));
             let flash = Tween {
                 curve: Curve::Quad,
                 ease: Ease::Out,
@@ -147,9 +145,7 @@ impl Showcase {
 
     /// Gives each of `world`'s plasmas its draw with the showcase's shader, as its fields are now.
     pub(crate) fn shade(&mut self, world: &mut World) {
-        let Some(assets) = &self.assets else {
-            return;
-        };
+        let (square, shader) = self.plasma;
         for (entity, plasma) in world.query::<(Entity, &Plasma)>() {
             let waves = Waves {
                 tint: plasma.tint,
@@ -157,7 +153,7 @@ impl Showcase {
                 speed: plasma.speed,
                 pad: Vec2::ZERO,
             };
-            let draw = MeshDraw::new(assets.square, assets.plasma, waves);
+            let draw = MeshDraw::new(square, shader, waves);
             if world.get::<MeshDraw>(entity) != Some(&draw) {
                 self.drawn.push((entity, draw));
             }

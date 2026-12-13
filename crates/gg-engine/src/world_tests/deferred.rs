@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::layer::Stack;
-use crate::{Component, Context, Layer, Tick, World};
+use crate::{Component, Context, Layer, Tick, Ticks};
 
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 struct Shot(u32);
@@ -22,8 +22,10 @@ fn a_tick_s_edits_apply_as_it_returns() {
             cx.world_mut().deferred().spawn(Shot(0));
         }
 
-        fn tick(&mut self, world: &mut World, tick: Tick) {
-            world.deferred().spawn(Shot(tick.number as u32 + 1));
+        fn ticks(&mut self) -> Option<Ticks> {
+            Some(Ticks::each(|world, tick| {
+                world.deferred().spawn(Shot(tick.number as u32 + 1));
+            }))
         }
     }
 
@@ -31,9 +33,12 @@ fn a_tick_s_edits_apply_as_it_returns() {
     struct Counter(Arc<AtomicUsize>);
 
     impl Layer for Counter {
-        fn tick(&mut self, world: &mut World, _: Tick) {
-            let shots = world.query::<&Shot>().count();
-            self.0.store(shots, Ordering::Relaxed);
+        fn ticks(&mut self) -> Option<Ticks> {
+            let seen = Arc::clone(&self.0);
+            Some(Ticks::each(move |world, _| {
+                let shots = world.query::<&Shot>().count();
+                seen.store(shots, Ordering::Relaxed);
+            }))
         }
     }
 

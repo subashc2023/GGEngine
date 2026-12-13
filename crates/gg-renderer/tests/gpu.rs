@@ -28,13 +28,14 @@ use gg_renderer::{
     AlphaMode, AmbientOcclusion, Antialiasing, Atmosphere, AutoExposure, Births, Blend, Bursts,
     Channel, Circle, ColorGrading, ColorVision, CutBefore, DEFAULT_UPLOAD_BUDGET, DepthOfField,
     DisplayOutput, DrawCounts, Draws, EguiFrame, Emission, EmitterShape, Fog, FrameImage, Glyph,
-    Grid, GridLines, Hdr, ImageKind, Lens, Line, Lod, Lods, MAX_MESHLET_TRIANGLES,
-    MAX_MESHLET_VERTICES, Map, Material, Materials, Mesh, MeshDraw, Meshes, Meshlet, Meshlets,
-    Mipmaps, ModelMesh, ModelVertex, MotionBlur, Outline, PackedVertex, Panel, Particles,
-    PixelPick, Pixels, Projection, Reflections, RenderData, RenderLight, RenderLightKind, Renderer,
-    Sampled, Sampler, Scene, Settings, Shader, Shaders, ShadowQuality, SkinVertex, SkyImage,
-    Sprite, SpriteSheet, Texels, Texture, Textures, TiltShift, Tonemapper, UploadPath, Uploads,
-    ViewCallback, ViewMode, Viewpoint, Viewport, Vulkan, Workflow, Wrap, codes,
+    Grid, GridLines, Hdr, ImageKind, KeptSprite, KeptSprites, Lens, Line, Lod, Lods,
+    MAX_MESHLET_TRIANGLES, MAX_MESHLET_VERTICES, Map, Material, Materials, Mesh, MeshDraw, Meshes,
+    Meshlet, Meshlets, Mipmaps, ModelMesh, ModelVertex, MotionBlur, Outline, PackedVertex, Panel,
+    Particles, PixelPick, Pixels, Pose, Projection, Reflections, RenderData, RenderLight,
+    RenderLightKind, Renderer, Sampled, Sampler, Scene, Settings, Shader, Shaders, ShadowQuality,
+    SkinVertex, SkyImage, Sprite, SpriteSheet, Texels, Texture, Textures, TiltShift, Tonemapper,
+    UploadPath, Uploads, ViewCallback, ViewMode, Viewpoint, Viewport, Vulkan, Workflow, Wrap,
+    codes,
 };
 
 /// Runs each test by name. With `uploading by`, it passes the upload path to each test and names
@@ -61,6 +62,7 @@ fn main() -> ExitCode {
         tests,
         ui_matches_its_reference,
         sprites_match_their_reference,
+        kept_sprites_draw_as_sprites_between_ticks,
         lit_sprites_shade_by_their_normals_and_surfaces,
         cut_sprites_write_depth_and_cut_out,
         batches_match_their_reference,
@@ -952,6 +954,84 @@ fn sprites_match_their_reference() {
         &draws,
     );
     check(renderer, "sprites", WIDTH, HEIGHT);
+}
+
+/// Kept sprites draw as sprites at the transforms their records blend to, at the frame's alpha.
+///
+/// Each moves, turns and grows between its two poses, with its sheet's quarter and a tint. Drawn
+/// at alpha 0.25, then again at 0.75 with no record set between, they match sprites pushed at the
+/// blended transforms within a level a channel. So a frame between ticks moves them by its alpha
+/// alone. A slot never set draws nothing.
+fn kept_sprites_draw_as_sprites_between_ticks() {
+    const WIDTH: u32 = 160;
+    const HEIGHT: u32 = 120;
+    let mut renderer = renderer(WIDTH, HEIGHT);
+    let mut stores = Stores::default();
+    let viewpoint = Viewpoint {
+        projection: Projection::Orthographic {
+            height: 3.0,
+            near: -1.0,
+            far: 1.0,
+        },
+        ..Viewpoint::default()
+    };
+    let sheet: Vec<u8> = (0..16)
+        .flat_map(|i| [40 + 60 * (i % 4), 40 + 60 * (i / 4), 120, 255])
+        .collect();
+    let sheet = stores.textures.add("sheet", [4, 4], &sheet, Mipmaps::None);
+    let sprite = Sprite {
+        texture: Some(sheet.expect("a texture")),
+        rect: [Vec2::new(0.5, 0.0), Vec2::new(1.0, 0.5)],
+        sampler: Sampler::NearestClamp,
+        color: Vec4::new(1.0, 0.8, 0.6, 1.0),
+        ..Sprite::default()
+    };
+    let pose = |x: f32, turn: f32, size: f32| Pose {
+        translation: Vec3::new(x, 0.0, 0.0),
+        rotation: Quat::from_rotation_z(turn),
+        scale: Vec3::new(size, size, 1.0),
+    };
+    let records = [
+        KeptSprite::new(pose(-1.5, 0.0, 0.8), pose(-0.5, 0.6, 1.0), &sprite, 7),
+        KeptSprite::new(pose(1.5, -0.4, 0.6), pose(1.0, 0.0, 0.9), &sprite, 8),
+    ];
+    let mut kept = KeptSprites::default();
+    for (slot, record) in [(3, records[0]), (9, records[1])] {
+        assert!(kept.set(slot, record));
+    }
+    for alpha in [0.25, 0.75] {
+        let mut placed = Draws::default();
+        placed.set_kept_alpha(alpha);
+        placed.extend_kept_sprites(&mut stores.shaders, [3, 9, 5].into_iter());
+        let mut pushed = Draws::default();
+        for record in &records {
+            pushed.push_sprite(record.transform(alpha), sprite);
+        }
+        let mut shown = Vec::new();
+        for draws in [&placed, &pushed] {
+            for _ in 0..3 {
+                stores.uploads.take_kept_sprites(&mut kept);
+                let data = stores.data(filling([WIDTH, HEIGHT]), viewpoint, draws);
+                render_without_ui(&mut renderer, data);
+            }
+            shown.push(frame_pixels(&mut renderer));
+        }
+        let most = (shown[0].iter().zip(&shown[1]))
+            .map(|(a, b)| a.abs_diff(*b))
+            .max();
+        assert!(
+            most <= Some(1),
+            "at alpha {alpha}, a channel differs by {most:?}"
+        );
+        let drawn = (shown[0].chunks(4))
+            .filter(|pixel| pixel[..3] != shown[0][..3])
+            .count();
+        assert!(
+            drawn > 1000,
+            "at alpha {alpha}, {drawn} pixels show sprites"
+        );
+    }
+    shut_down(renderer);
 }
 
 /// Lit sprites shade by the frame's lights, facing as their normal maps bend them.

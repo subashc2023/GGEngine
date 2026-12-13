@@ -16,6 +16,8 @@ pub(crate) static CANVAS_SPIRV: &[u8] =
 
 /// `shaders/sprite_cut.slang`, compiled by the build: the cut sprite shader.
 pub(crate) static CUT_SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sprite_cut.spv"));
+/// The kept sprite shader, `shaders/sprite_kept.slang`.
+pub(crate) static KEPT_SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sprite_kept.spv"));
 
 /// The cut sprite shader's shadows, cut out like it.
 pub(crate) static CUT_SHADOW_SPIRV: &[u8] =
@@ -330,6 +332,13 @@ pub(crate) struct CutParams {
     before: [f32; 16],
     /// [`CutBefore::shown`]'s rectangle.
     before_rect: [Vec2; 2],
+}
+
+impl Params {
+    /// Its words, as the shader reads them.
+    pub(crate) fn words(&self) -> [u32; 13] {
+        bytemuck::pod_read_unaligned(bytemuck::bytes_of(self))
+    }
 }
 
 /// Whether any of the sprites whose [`Params`] are `params`, one after another, is lit.

@@ -7,11 +7,10 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 #[cfg(feature = "dev")]
 use std::ffi::c_int;
+use std::io;
 use std::path::Path;
-use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use std::{io, ptr};
 
 #[cfg(feature = "dev")]
 use gg_api::StopReason;
@@ -28,6 +27,7 @@ use crate::{Context, Entity, Tick, World};
 
 #[cfg(doc)]
 use api::NAMES;
+pub(crate) use common::{Common, Gone};
 #[cfg(doc)]
 use fields::handle_of;
 
@@ -35,6 +35,7 @@ mod action;
 mod api;
 mod bytecode;
 mod clock;
+mod common;
 mod compile;
 mod contacts;
 mod data;
@@ -71,8 +72,8 @@ pub(crate) use action::Known;
 pub(crate) use compile::compiles;
 #[cfg(feature = "dev")]
 pub(crate) use debugger::Debugger;
+pub(crate) use mods::{Deadlines, ModText, RunMods};
 pub use mods::{GameMod, Mods};
-pub(crate) use mods::{ModText, RunMods};
 pub(crate) use random::Random;
 pub(crate) use room::beside;
 
@@ -147,7 +148,8 @@ thread_local! {
 ///
 /// The world keeps which entities each script came to, what left, and the events sent, as saved
 /// resources. So snapshots, rollback and lockstep joiners keep them, and a replay runs the hooks
-/// where the run did. The VM stays on the thread that made it, and that thread runs the passes.
+/// where the run did. The VM moves to the tick thread with the layers' tickers, and one thread at a
+/// time runs the passes.
 ///
 /// In a development build, a saved file reloads between ticks. The reload goes through an edit
 /// that a recording keeps and a replay applies at the same point. Both peers of a lockstep session
@@ -277,7 +279,7 @@ thread_local! {
 pub struct Scripts {
     /// Shared with the run's context. The context reloads and migrates through it between ticks,
     /// when only the layer's tick reaches the world.
-    host: Rc<RefCell<Host>>,
+    host: Common<Host>,
 }
 
 /// What runs a layer's scripts, or a mod's.
@@ -459,7 +461,7 @@ impl Held {
 /// Each host gets the debugger if the run serves the tool API.
 #[derive(Default)]
 pub(crate) struct Hosts {
-    hosts: Vec<Weak<RefCell<Host>>>,
+    hosts: Vec<Gone<Host>>,
     /// The modules' texts, which every host here shares.
     store: modules::Store,
     /// The mods' data, which every host here reads ([`Mods`]).
@@ -474,7 +476,7 @@ pub(crate) struct Hosts {
 }
 
 /// The mods' frozen data, which a context's hosts share: what `gg.data` reads.
-pub(crate) type SharedData = Rc<RefCell<crate::Data>>;
+pub(crate) type SharedData = Common<crate::Data>;
 
 /// What the functions Luau calls and its hooks reach.
 ///
@@ -485,7 +487,7 @@ struct Shared {
     fields: RefCell<Vec<FieldRef>>,
     /// The names each type's tables of handles name, one list a type, by the type's name, the
     /// copy the list keeps ([`fields::Named`]).
-    named: RefCell<BTreeMap<Rc<str>, Rc<fields::Named>>>,
+    named: RefCell<BTreeMap<Arc<str>, Arc<fields::Named>>>,
     /// The VM's memory limit: a mod's, or [`GAME_MEMORY`](host::GAME_MEMORY) for a game's.
     limit: Cell<usize>,
     /// The bytes the VM keeps outside its heap for as long as it lives, which its memory limit
@@ -493,7 +495,7 @@ struct Shared {
     outside: Cell<usize>,
     /// The same handles' bits, by their type's name, as `fields` keeps it, and then their field's
     /// ([`fields::Handled`]). So a table of handles finds each without a scan.
-    handled: RefCell<BTreeMap<Rc<str>, fields::Handled>>,
+    handled: RefCell<BTreeMap<Arc<str>, fields::Handled>>,
     /// Whether a mod's search for a path in this pass refreshed the navmesh ([`api::find_path`]):
     /// its later searches in the pass plan on the navmesh that left. Each lend of the world starts
     /// a pass.
@@ -968,13 +970,13 @@ struct FieldRef {
     /// The bits of its handle, from [`handle_of`].
     handle: u32,
     /// One copy for all the type's handles: a script may have declared the name long.
-    component: Rc<str>,
+    component: Arc<str>,
     /// The type's id in the world scripts last ran in, and the field's index there; `None` if that
     /// world has no such type or field.
     id: Option<ComponentId>,
     index: u32,
     /// The copy [`Shared`]'s `handled` keys the handle by.
-    name: Rc<str>,
+    name: Arc<str>,
     ty: Field,
     reads: bool,
     writes: bool,
@@ -1176,7 +1178,7 @@ impl Scripts {
     /// Fails with `script.vm` if Luau can't start, as for want of memory.
     pub fn new() -> Result<Self> {
         Ok(Self {
-            host: Rc::new(RefCell::new(Host::new(None)?)),
+            host: Common::new(Host::new(None)?),
         })
     }
 
@@ -1336,7 +1338,7 @@ impl Scripts {
             declares: Option<String>,
             uses: Vec<String>,
         }
-        struct ClearBatch(Rc<RefCell<Host>>);
+        struct ClearBatch(Common<Host>);
         impl Drop for ClearBatch {
             fn drop(&mut self) {
                 self.0.borrow().clear_batch();
@@ -1381,7 +1383,7 @@ impl Scripts {
         let prev_watched = cx.dev.scripts.snapshot();
 
         self.host.borrow().begin_batch(will_declare);
-        let _guard = ClearBatch(Rc::clone(&self.host));
+        let _guard = ClearBatch(self.host.clone());
         let result = (|| -> Result<Vec<String>> {
             let mut declared_at: Vec<Option<String>> = vec![None; files.len()];
             for idx in order {
@@ -1453,16 +1455,21 @@ pub(super) fn made_for_scripts(world: &mut World) {
     crate::sand::fill(world);
 }
 
+// Scripts and mods move to the tick thread with the layers' tickers, and the hosts with them.
+const _: () = {
+    const fn send<T: Send>() {}
+    send::<Scripts>();
+    send::<Mods>();
+    send::<Hosts>();
+    send::<RunMods>();
+};
+
 impl Hosts {
     /// Keeps `host` unless it's kept already, and gives it the run's debugger if any.
-    fn add(&mut self, host: &Rc<RefCell<Host>>) {
+    fn add(&mut self, host: &Common<Host>) {
         self.hosts.retain(|kept| kept.strong_count() > 0);
-        if !self
-            .hosts
-            .iter()
-            .any(|kept| ptr::eq(kept.as_ptr(), Rc::as_ptr(host)))
-        {
-            self.hosts.push(Rc::downgrade(host));
+        if !self.hosts.iter().any(|kept| kept.is(host)) {
+            self.hosts.push(host.downgrade());
             *host.borrow().shared.store.borrow_mut() = self.store.clone();
             *host.borrow().shared.data.borrow_mut() = self.data.clone();
             *host.borrow().shared.room.kept.borrow_mut() = self.measured.clone();
@@ -1473,8 +1480,8 @@ impl Hosts {
         }
     }
 
-    fn hosts(&self) -> impl Iterator<Item = Rc<RefCell<Host>>> + '_ {
-        self.hosts.iter().filter_map(Weak::upgrade)
+    fn hosts(&self) -> impl Iterator<Item = Common<Host>> + '_ {
+        self.hosts.iter().filter_map(Gone::upgrade)
     }
 
     /// Has `debugger` debug every host's scripts, including those loaded already.
@@ -1506,6 +1513,18 @@ impl Hosts {
     /// Always false, because a build without `dev` stops no script.
     #[cfg(not(feature = "dev"))]
     pub(crate) fn took_stop(&self) -> bool {
+        false
+    }
+
+    /// Whether a script may stop for the debugger: a breakpoint placed, a pause or a step asked.
+    #[cfg(feature = "dev")]
+    pub(crate) fn armed(&self) -> bool {
+        (self.debugger.as_ref()).is_some_and(|debugger| debugger.armed())
+    }
+
+    /// Always false, because a build without `dev` stops no script.
+    #[cfg(not(feature = "dev"))]
+    pub(crate) fn armed(&self) -> bool {
         false
     }
 
@@ -1654,7 +1673,7 @@ impl Hosts {
         if scripts.is_empty() {
             return;
         }
-        struct ClearHostsBatch(Vec<Rc<RefCell<Host>>>);
+        struct ClearHostsBatch(Vec<Common<Host>>);
         impl Drop for ClearHostsBatch {
             fn drop(&mut self) {
                 for host in &self.0 {
@@ -1680,7 +1699,7 @@ impl Hosts {
             .chain(script_order.into_iter().map(|i| script_indices[i]))
             .collect();
         let prev_store = self.store.borrow().clone();
-        let hosts: Vec<Rc<RefCell<Host>>> = self.hosts().collect();
+        let hosts: Vec<Common<Host>> = self.hosts().collect();
         let prev_scripts: Vec<Vec<Loaded>> = hosts
             .iter()
             .map(|host| host.borrow().scripts.clone())

@@ -100,7 +100,7 @@ pub struct Shaders {
 
 /// The names of the engine's shaders added when first asked for, by slot: the model shaders, then
 /// circle, line, grid, text, the cut sprite shader and panel.
-const LAZY: [&str; 9] = [
+const LAZY: [&str; 10] = [
     "model",
     "model masked",
     "model blended",
@@ -110,6 +110,7 @@ const LAZY: [&str; 9] = [
     "text",
     "sprite cut",
     "panel",
+    "sprite kept",
 ];
 
 /// A change to a renderer's shaders, carried by [`Uploads::take`](crate::Uploads::take).
@@ -674,6 +675,12 @@ impl Shaders {
         self.lazy(8, modules, Blend::Alpha, true)
     }
 
+    /// The sprite shader for kept sprites ([`KeptSprites`](crate::KeptSprites)), each instance a
+    /// slot of the renderer's table. Added when first asked for, as the model shaders are.
+    pub(crate) fn sprite_kept(&mut self) -> Shader<Corner, u32> {
+        self.lazy(9, Modules::of(sprite::KEPT_SPIRV), Blend::Alpha, true)
+    }
+
     /// The engine's shaders added so far when first asked for, each with its name and index.
     ///
     /// They come in the order added. Each one added later takes the next index, shifting the
@@ -702,7 +709,8 @@ impl Shaders {
             5 => self.grid().index,
             6 => self.text().index,
             7 => self.sprite_cut().index,
-            _ => self.panel().index,
+            8 => self.panel().index,
+            _ => self.sprite_kept().index,
         };
         Some(shader)
     }
@@ -1445,7 +1453,7 @@ mod tests {
             refusal::<Vertex, Color>("push_extra.slang"),
             &[
                 "its push constants' view isn't a float2",
-                "its frame's data, Frame, take 532 bytes, past the 520 the engine's take",
+                "its frame's data, Frame, take 532 bytes, past the 528 the engine's take",
                 "it reads brightness from its push constants, past the 128 bytes",
             ],
         );

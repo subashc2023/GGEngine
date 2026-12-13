@@ -137,11 +137,8 @@ fn declared(global: &str) -> BTreeSet<String> {
 fn hosts() -> [Host; 2] {
     let held = Held::new("reference".to_owned(), Grant::default());
     let game = Scripts::new().expect("Luau starts");
-    let game = std::rc::Rc::try_unwrap(game.host).ok().expect("one owner");
-    [
-        game.into_inner(),
-        Host::new(Some((held, 1 << 20))).expect("Luau starts"),
-    ]
+    let game = game.host.into_inner().expect("one owner");
+    [game, Host::new(Some((held, 1 << 20))).expect("Luau starts")]
 }
 
 #[test]

@@ -161,12 +161,8 @@ impl Layer for Game {
         Ok(())
     }
 
-    fn tick(&mut self, world: &mut World, _: Tick) {
-        move_platforms(world);
-        // The player's motor runs first in the step, by the actions as the input left them.
-        step_physics(world);
-        finish(world);
-        step_cameras(world);
+    fn ticks(&mut self) -> Option<Ticks> {
+        Some(Ticks::new(Play))
     }
 
     /// Draws the HUD: the first player's coins.
@@ -188,6 +184,19 @@ impl Layer for Game {
         // Queued as input for the next tick, which reads it.
         self.actions.event_shared(cx, event, |_| {});
         ControlFlow::Continue(())
+    }
+}
+
+/// The game's ticks, which keep nothing of their own: the world holds the level and players.
+struct Play;
+
+impl Ticker for Play {
+    fn tick(&mut self, world: &mut World, _: Tick) {
+        move_platforms(world);
+        // The player's motor runs first in the step, by the actions as the input left them.
+        step_physics(world);
+        finish(world);
+        step_cameras(world);
     }
 }
 
@@ -286,9 +295,9 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR"))
     }
 
-    /// A context with the start scene loaded, as the game's `load` and `try_attach` make it, and
-    /// the layer.
-    fn loaded() -> (Context, Game) {
+    /// A context with the start scene loaded, as the game's `load` and `try_attach` make it, the
+    /// layer and its ticks.
+    fn loaded() -> (Context, Game, Ticks) {
         let mut cx = Context::seeded(1).root(dir());
         let mut game = Game::new();
         game.load(&mut cx).expect("loaded");
@@ -297,13 +306,14 @@ mod tests {
         cx.world_mut().insert_resource(physics);
         cx.load_scene_file(dir().join("scenes/main.ron"))
             .expect("the scene loads");
-        (cx, game)
+        let ticks = game.ticks().expect("it ticks");
+        (cx, game, ticks)
     }
 
-    /// Ticks the layer `ticks` times on the input queued, from tick `from`.
-    fn run(cx: &mut Context, game: &mut Game, from: u64, ticks: u64) {
-        for number in from..from + ticks {
-            cx.tick_layer(game, Tick { number });
+    /// Runs `game`'s ticks `count` times on the input queued, from tick `from`.
+    fn run(cx: &mut Context, game: &mut Ticks, from: u64, count: u64) {
+        for number in from..from + count {
+            cx.tick_with(game, Tick { number });
         }
     }
 
@@ -336,30 +346,30 @@ mod tests {
     /// the camera follows it.
     #[test]
     fn the_player_runs_jumps_twice_and_the_camera_follows() {
-        let (mut cx, mut game) = loaded();
-        run(&mut cx, &mut game, 0, 32);
+        let (mut cx, mut game, mut ticks) = loaded();
+        run(&mut cx, &mut ticks, 0, 32);
         let (start, landed) = player(cx.world());
         assert!(landed.grounded, "it lands: {landed:?}");
         key(&mut cx, &mut game, Key::KeyD, true);
-        run(&mut cx, &mut game, 32, 32);
+        run(&mut cx, &mut ticks, 32, 32);
         let (ran, _) = player(cx.world());
         // Half a second at 6 units a second.
         assert!(ran.x > start.x + 2.5, "{start} to {ran}");
         key(&mut cx, &mut game, Key::KeyD, false);
         key(&mut cx, &mut game, Key::Space, true);
-        run(&mut cx, &mut game, 64, 1);
+        run(&mut cx, &mut ticks, 64, 1);
         let (_, jumping) = player(cx.world());
         assert!(!jumping.grounded && jumping.velocity.y > 5.0, "{jumping:?}");
         key(&mut cx, &mut game, Key::Space, false);
-        run(&mut cx, &mut game, 65, 8);
+        run(&mut cx, &mut ticks, 65, 8);
         key(&mut cx, &mut game, Key::Space, true);
-        run(&mut cx, &mut game, 73, 1);
+        run(&mut cx, &mut ticks, 73, 1);
         let (_, jumped) = (cx.world().query::<(&Player, &PlatformerMotor)>())
             .next()
             .expect("a player");
         assert_eq!(jumped.air_jumps_left, 0, "jumped again in the air");
         // The camera closes on the player, 10 units in front of the level.
-        run(&mut cx, &mut game, 74, 64);
+        run(&mut cx, &mut ticks, 74, 64);
         let (at, _) = player(cx.world());
         let (_, camera) = (cx.world().query::<(&Camera, &Transform)>())
             .next()
@@ -375,7 +385,7 @@ mod tests {
     /// A moving platform carries the player standing on it.
     #[test]
     fn a_mover_carries_the_player_on_it() {
-        let (mut cx, mut game) = loaded();
+        let (mut cx, _, mut ticks) = loaded();
         let world = cx.world_mut();
         let (mover, top) = (world.query::<(Entity, &Mover, &Transform)>())
             .next()
@@ -385,11 +395,11 @@ mod tests {
             placed.translation.x = top.x;
             placed.translation.y = top.y;
         }
-        run(&mut cx, &mut game, 0, 16);
+        run(&mut cx, &mut ticks, 0, 16);
         let (on, standing) = player(cx.world());
         let was = cx.world().get::<Transform>(mover).expect("placed").xy();
         assert!(standing.grounded, "{standing:?}");
-        run(&mut cx, &mut game, 16, 32);
+        run(&mut cx, &mut ticks, 16, 32);
         let (carried, _) = player(cx.world());
         let went = cx.world().get::<Transform>(mover).expect("placed").xy() - was;
         assert!(went.length() > 0.5, "the mover moves: {went}");
@@ -402,7 +412,7 @@ mod tests {
     /// A coin of the level that the player touches goes and counts.
     #[test]
     fn a_coin_touched_goes_and_counts() {
-        let (mut cx, mut game) = loaded();
+        let (mut cx, _, mut ticks) = loaded();
         let world = cx.world_mut();
         let (coin, at) = (world.query::<(Entity, &Coin, &Transform)>())
             .next()
@@ -411,7 +421,7 @@ mod tests {
         for (_, placed) in world.query_mut::<(&Player, &mut Transform)>() {
             placed.translation = at;
         }
-        run(&mut cx, &mut game, 0, 2);
+        run(&mut cx, &mut ticks, 0, 2);
         assert!(!cx.world().contains(coin), "taken");
         let taker = cx.world().query::<&Player>().next().expect("a player");
         assert_eq!(taker.coins, 1);

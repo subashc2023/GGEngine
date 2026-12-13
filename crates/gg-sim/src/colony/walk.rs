@@ -32,7 +32,7 @@ const DIAGONAL_STEPS: u32 = 362;
 ///   along an edge: east, south, west, then north.
 /// - **State.** It's a component, so the hash, snapshots, rewinds, peers and scene files carry its
 ///   path. A tile of a grid is a column and row, as a [`TileWorld`](crate::TileWorld)'s.
-#[derive(Clone, Debug, PartialEq, Reflect)]
+#[derive(Debug, PartialEq, Reflect)]
 pub struct Walker {
     /// The entity of its [`PathGrid`](crate::PathGrid): `None` is the world's of least ID.
     pub grid: Option<Entity>,
@@ -66,6 +66,50 @@ pub struct Walker {
     /// The least column and row and the most column and row its path reaches, as planned: a tile
     /// change outside them leaves its path be.
     pub reach: [i64; 4],
+}
+
+impl Clone for Walker {
+    fn clone(&self) -> Self {
+        Self {
+            path: self.path.clone(),
+            ..*self
+        }
+    }
+
+    /// Copies into its own path's memory, so a snapshot into a kept world doesn't allocate.
+    fn clone_from(&mut self, source: &Self) {
+        // Every field by name, so a field added can't be missed.
+        let Self {
+            grid,
+            speed,
+            tile,
+            goal,
+            touch,
+            arrived,
+            stuck,
+            asked,
+            planned,
+            planned_touch,
+            moving,
+            progress,
+            path,
+            reach,
+        } = source;
+        self.grid = *grid;
+        self.speed = *speed;
+        self.tile = *tile;
+        self.goal = *goal;
+        self.touch = *touch;
+        self.arrived = *arrived;
+        self.stuck = *stuck;
+        self.asked = *asked;
+        self.planned = *planned;
+        self.planned_touch = *planned_touch;
+        self.moving = *moving;
+        self.progress = *progress;
+        self.path.clone_from(path);
+        self.reach = *reach;
+    }
 }
 
 impl Default for Walker {

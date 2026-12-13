@@ -19,8 +19,8 @@ use super::declared::{self, Declared, Kind, Slot, is_identifier};
 use super::hashed::{self, Hashed};
 use super::hasher::{Keyed, Mixed};
 use super::{Component, Entity, Hooks, ReadOnly, Spawns, World, hash};
-use crate::codes;
 use crate::reflect::{self, Ident, Meta, Reflect, Shape, Type, TypeIndex, TypeInfo, Types, Value};
+use crate::{codes, jobs};
 
 /// A component type's index among the types a world has seen, in the order first seen.
 ///
@@ -1356,6 +1356,208 @@ impl Clone for Table {
     }
 }
 
+/// Fewer rows than this copy on the calling thread, where a job would cost more than the copy.
+const ROWS_A_JOB: usize = 1_024;
+
+/// Copies `from` into `to`, tables of the same types in the same order, on the job system's threads.
+///
+/// Like [`Table`]'s `clone_from`, it copies into the memory each table holds.
+pub(super) fn copy_tables(to: &mut [Table], from: &[Table]) {
+    debug_assert_eq!(to.len(), from.len());
+    match (to, from) {
+        ([], _) => {}
+        ([table], [source]) if source.entities.len() < ROWS_A_JOB => table.clone_from(source),
+        ([table], [source]) => table.copy_on_jobs(source),
+        (to, from) => {
+            let half = to.len() / 2;
+            let (to_a, to_b) = to.split_at_mut(half);
+            let (from_a, from_b) = from.split_at(half);
+            jobs::join(|| copy_tables(to_a, from_a), || copy_tables(to_b, from_b));
+        }
+    }
+}
+
+/// Copies `from` into `to`, columns of the same types in the same order, on the job system's
+/// threads.
+fn copy_columns(to: &mut [Box<dyn AnyColumn>], from: &[Box<dyn AnyColumn>]) {
+    match (to, from) {
+        ([], _) => {}
+        ([column], [source]) => source.copy_to(&mut **column),
+        (to, from) => {
+            let half = to.len() / 2;
+            let (to_a, to_b) = to.split_at_mut(half);
+            let (from_a, from_b) = from.split_at(half);
+            jobs::join(|| copy_columns(to_a, from_a), || copy_columns(to_b, from_b));
+        }
+    }
+}
+
+/// The rows of a column of a world's copy that differ from the world's: what a drawn copy copies
+/// again ([`World::copy_to_draw`](crate::World::copy_to_draw)).
+///
+/// The copy was the world as of change tick `since`. Since then:
+///
+/// - The world marked each row it changed past `since`, and every row past it in a rewind.
+/// - The copy's marks were the world's, so none was past `since`. A mark past it is a change of the
+///   copy's own, such as the maps drawing makes.
+/// - Where rows left, the last row took each one's place. A row whose entity differs holds
+///   another entity's values.
+pub struct Stale<'a> {
+    since: u64,
+    /// The column's marks in the world, and in the copy.
+    marks: [&'a Changed; 2],
+    /// The copy's entities and the world's, if rows left the world's table since.
+    moved: Option<(&'a [Entity], &'a [Entity])>,
+}
+
+impl Stale<'_> {
+    /// Calls `each` on each stale row below `rows`, in order.
+    pub(super) fn each(&self, rows: usize, each: impl FnMut(usize)) {
+        let [world, copy] = self.marks;
+        if world.all_since(self.since) || copy.all_since(self.since) {
+            (0..rows).for_each(each);
+        } else if let Some((copied, entities)) = self.moved {
+            let changed = |row: usize| world.row(row) > self.since || copy.row(row) > self.since;
+            let stale = |&row: &usize| copied[row] != entities[row] || changed(row);
+            (0..rows).filter(stale).for_each(each);
+        } else if world.since(self.since) || copy.since(self.since) {
+            marked_since(&self.marks, rows, self.since).for_each(each);
+        }
+    }
+}
+
+/// Makes `to` a copy of `from`, tables of the same types in the same order, copying only what
+/// differs ([`Stale`]), on the job system's threads.
+///
+/// `to` was a copy of `from` as of change tick `since`.
+pub(super) fn copy_stale_tables(to: &mut [Table], from: &[Table], since: u64) {
+    debug_assert_eq!(to.len(), from.len());
+    match (to, from) {
+        ([], _) => {}
+        ([table], [source]) => table.copy_stale(source, since),
+        (to, from) => {
+            let half = to.len() / 2;
+            let (to_a, to_b) = to.split_at_mut(half);
+            let (from_a, from_b) = from.split_at(half);
+            jobs::join(
+                || copy_stale_tables(to_a, from_a, since),
+                || copy_stale_tables(to_b, from_b, since),
+            );
+        }
+    }
+}
+
+/// Copies into `to` the stale rows of `from`, columns of the same types in the same order, on the
+/// job system's threads if `jobs`.
+///
+/// `marks` are the columns' marks in the world and in the copy, in the columns' order.
+fn copy_stale_columns(
+    to: &mut [Box<dyn AnyColumn>],
+    from: &[Box<dyn AnyColumn>],
+    marks: (&[Changed], &[Changed]),
+    since: u64,
+    moved: Option<(&[Entity], &[Entity])>,
+    jobs: bool,
+) {
+    match (to, from, marks) {
+        ([], ..) => {}
+        ([column], [source], ([world], [copy])) => {
+            let marks = [world, copy];
+            source.copy_stale(
+                &mut **column,
+                &Stale {
+                    since,
+                    marks,
+                    moved,
+                },
+            );
+        }
+        (to, from, (world, copy)) if !jobs => {
+            let columns = to.iter_mut().zip(from).zip(world.iter().zip(copy));
+            for ((column, source), (world, copy)) in columns {
+                let marks = [world, copy];
+                source.copy_stale(
+                    &mut **column,
+                    &Stale {
+                        since,
+                        marks,
+                        moved,
+                    },
+                );
+            }
+        }
+        (to, from, (world, copy)) => {
+            let half = to.len() / 2;
+            let (to_a, to_b) = to.split_at_mut(half);
+            let (from_a, from_b) = from.split_at(half);
+            let (world_a, world_b) = world.split_at(half);
+            let (copy_a, copy_b) = copy.split_at(half);
+            jobs::join(
+                || copy_stale_columns(to_a, from_a, (world_a, copy_a), since, moved, true),
+                || copy_stale_columns(to_b, from_b, (world_b, copy_b), since, moved, true),
+            );
+        }
+    }
+}
+
+impl Table {
+    /// Makes the table a copy of `source`, whose components are the same, copying only the rows
+    /// that differ ([`Stale`]).
+    ///
+    /// The table was a copy of `source` as of change tick `since`. The marks, the entities and
+    /// the kept hash copy whole, like `clone_from`'s.
+    fn copy_stale(&mut self, source: &Self, since: u64) {
+        debug_assert_eq!(self.components, source.components);
+        let moved = self.removals != source.removals;
+        let moved = moved.then_some((&self.entities[..], &source.entities[..]));
+        let marks = (&source.changed[..], &self.changed[..]);
+        let jobs = source.entities.len() >= ROWS_A_JOB;
+        copy_stale_columns(
+            &mut self.columns,
+            &source.columns,
+            marks,
+            since,
+            moved,
+            jobs,
+        );
+        let changed = source.changed.iter().zip(&mut self.changed);
+        for (from, to) in changed.chain([(&source.joined, &mut self.joined)]) {
+            to.clone_from(from);
+        }
+        self.entities.clone_from(&source.entities);
+        match (source.hashed.get(), self.hashed.get_mut()) {
+            (Some(from), Some(to)) => to.clone_from(from),
+            (Some(from), None) => self.hashed = OnceLock::from(from.clone()),
+            (None, _) => self.hashed = OnceLock::new(),
+        }
+        self.removals = source.removals;
+        self.peak = self.peak.max(self.entities.len());
+    }
+
+    /// Copies `source`, whose components are the same, as `clone_from` does, its columns on the
+    /// job system's threads.
+    fn copy_on_jobs(&mut self, source: &Self) {
+        debug_assert_eq!(self.components, source.components);
+        jobs::join(
+            || copy_columns(&mut self.columns, &source.columns),
+            || {
+                let changed = source.changed.iter().zip(&mut self.changed);
+                for (from, to) in changed.chain([(&source.joined, &mut self.joined)]) {
+                    to.clone_from(from);
+                }
+                self.entities.clone_from(&source.entities);
+                match (source.hashed.get(), self.hashed.get_mut()) {
+                    (Some(from), Some(to)) => to.clone_from(from),
+                    (Some(from), None) => self.hashed = OnceLock::from(from.clone()),
+                    (None, _) => self.hashed = OnceLock::new(),
+                }
+            },
+        );
+        self.removals = source.removals;
+        self.peak = self.peak.max(self.entities.len());
+    }
+}
+
 /// A table column: one component type's `Vec` without its type.
 ///
 /// It serves changes that move rows of any type.
@@ -1442,6 +1644,10 @@ pub trait AnyColumn: Any + Send + Sync {
 
     /// Makes `to`, of the same type, a copy of this column, in the memory it holds.
     fn copy_to(&self, to: &mut dyn AnyColumn);
+
+    /// Makes `to`, of the same type, a copy of this column, in the memory it holds, copying only
+    /// the rows `stale` names and the rows past `to`'s.
+    fn copy_stale(&self, to: &mut dyn AnyColumn, stale: &Stale<'_>);
 
     /// Pushes a copy of row `row` of `from`, a column of the same type.
     ///
@@ -1588,6 +1794,14 @@ impl<T: Component> AnyColumn for Vec<T> {
 
     fn copy_to(&self, to: &mut dyn AnyColumn) {
         to.vec_mut::<T>().clone_from(self);
+    }
+
+    fn copy_stale(&self, to: &mut dyn AnyColumn, stale: &Stale<'_>) {
+        let to = to.vec_mut::<T>();
+        let kept = to.len().min(self.len());
+        to.truncate(kept);
+        stale.each(kept, |row| to[row].clone_from(&self[row]));
+        to.extend_from_slice(&self[kept..]);
     }
 
     fn push_copy(&mut self, from: &dyn AnyColumn, row: usize) {

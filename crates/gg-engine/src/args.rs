@@ -259,7 +259,8 @@ Options:
   --menu              Open on the game's logos, title and menus, if it has them, as a player's run
                       does, where it wouldn't: headless, under `gg run` or in the editor
   --no-menu           Open in the game's start scene, without its menus or the player's settings
-  --threads <N>       Run the simulation's jobs on N threads, the main one among them (CPUs less 1)
+  --threads <N>       Run the simulation's jobs on N threads, the main one among them (CPUs less 1),
+                      and its ticks on one more
   --no-system         Read nothing of the machine as the run goes, and log no `engine.system`
   --mods <DIR>        Run DIR's mods, not those a windowed run runs from the game's per-user folder
   --package <PATH>    Read the asset root's files from the package at PATH, which `tools/cook`

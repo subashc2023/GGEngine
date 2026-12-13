@@ -3,11 +3,12 @@
 //! A test does what a player does. It presses keys, moves the pointer and lets time pass, and it
 //! reads what a player would see: the page, the focus and the texts.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::fs;
 use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gg_core::math::Vec2;
@@ -25,7 +26,7 @@ use crate::render_thread::Extracted;
 use crate::scene_change::SceneIn;
 use crate::{
     Actions, App, Binding, Context, Controls, Event, Key, Layer, MouseButton, Pad, PadButton,
-    Source, Stick, Tick, World,
+    Source, Stick, Ticks, World,
 };
 
 /// A frame at 50 a second.
@@ -46,19 +47,26 @@ enum Act {
 /// What a test has the game do in a tick.
 type Does = fn(&mut World);
 
+/// What the game does in its next tick, which its ticker takes.
+type Next = Arc<Mutex<Option<Does>>>;
+
 /// The game, which notes the input that reaches it, and does in its next tick what a test has it
 /// do.
 struct Plays {
     actions: Actions<Act>,
-    does: Rc<Cell<Option<Does>>>,
+    does: Next,
     heard: Rc<RefCell<Vec<String>>>,
 }
 
 impl Layer for Plays {
-    fn tick(&mut self, world: &mut World, _: Tick) {
-        if let Some(does) = self.does.take() {
-            does(world);
-        }
+    fn ticks(&mut self) -> Option<Ticks> {
+        let next = Arc::clone(&self.does);
+        Some(Ticks::each(move |world, _| {
+            let does = next.lock().expect("unpoisoned").take();
+            if let Some(does) = does {
+                does(world);
+            }
+        }))
     }
 
     fn actions(&self) -> Controls {
@@ -83,7 +91,7 @@ pub(super) struct Bench {
     frame: Extracted,
     view: [u32; 2],
     heard: Rc<RefCell<Vec<String>>>,
-    does: Rc<Cell<Option<Does>>>,
+    does: Next,
     scratch: Scratch,
 }
 
@@ -204,12 +212,12 @@ impl Bench {
         cx.ui.front.opens = opens;
         cx.keep_state_in(root.clone());
         cx.read_progress();
-        let (heard, does) = (Rc::default(), Rc::default());
+        let (heard, does) = (Rc::default(), Next::default());
         let mut stack = Stack::default();
         stack.push_layer(Plays {
             actions,
             heard: Rc::clone(&heard),
-            does: Rc::clone(&does),
+            does: Arc::clone(&does),
         });
         stack.attach(&mut cx).expect("attached");
         let mut bench = Self {
@@ -250,7 +258,7 @@ impl Bench {
 
     /// Has the game do `does` in its next tick.
     pub(super) fn in_tick(&mut self, does: Does) {
-        self.does.set(Some(does));
+        *self.does.lock().expect("unpoisoned") = Some(does);
     }
 
     /// Sends `event`, as the window would.

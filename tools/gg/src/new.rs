@@ -154,22 +154,22 @@ enum Act {
     Steer,
 }
 
-/// The game's layer.
+/// The game's layer: its frames, and the ticker it hands the engine as the run starts.
 struct Game {
     /// What `actions.ron` binds.
     actions: ActionFile,
-    /// They run after the player moves, at each tick.
-    scripts: Scripts,
     /// The UIs of `ui/`, drawn in the order of their names, so the last is on top.
     uis: UiFolder,
+    /// What runs at each tick, which `load` makes and `ticks` hands over.
+    play: Option<Play>,
 }
 
 impl Game {
     fn new() -> Self {
         Self {
             actions: ActionFile::default(),
-            scripts: Scripts::new().expect("Luau starts"),
             uis: UiFolder::default(),
+            play: None,
         }
     }
 }
@@ -185,7 +185,9 @@ impl Layer for Game {
         cx.add_sounds("sounds")?;
         cx.add_music_folder("music")?;
         cx.add_prefabs("prefabs")?;
-        self.scripts.load_folder(cx, "scripts")?;
+        let mut scripts = Scripts::new()?;
+        scripts.load_folder(cx, "scripts")?;
+        self.play = Some(Play { scripts });
         Ok(())
     }
 
@@ -196,26 +198,9 @@ impl Layer for Game {
         Ok(())
     }
 
-    fn tick(&mut self, world: &mut World, _: Tick) {
-        // A tick a scene's `Rewind` plays back is the past's: nothing else runs.
-        if step_rewind(world) {
-            return;
-        }
-        // The steer as the input left it. The run's player is 0 outside a session.
-        let heading = world.action_state(0, Act::Steer).value;
-        for (player, at) in world.query_mut::<(&mut Player, &mut Transform)>() {
-            player.heading = heading;
-            let by = player.heading * player.speed * Tick::SECONDS;
-            at.translation += by.extend(0.0).as_dvec3();
-        }
-        self.scripts.run(world);
-        // After the scripts, so what they start moves in the tick it starts: tweens and clips,
-        // then agents' paths, then bodies, which take in where animation and agents put them, then
-        // the cameras that follow them. Each returns at once in a world without what it steps.
-        step_animation(world);
-        step_navigation(world);
-        step_physics(world);
-        step_cameras(world);
+    /// Hands the engine the ticker, which ticks apart from the frames from here on.
+    fn ticks(&mut self) -> Option<Ticks> {
+        self.play.take().map(Ticks::new)
     }
 
     fn update(&mut self, cx: &mut Context, _: Duration) {
@@ -238,6 +223,39 @@ impl Layer for Game {
         // (`gg.action`). Recordings and peers carry it.
         self.actions.event_shared(cx, event, |_| {});
         ControlFlow::Continue(())
+    }
+}
+
+/// What the game runs at each tick, 64 a second at any frame rate, apart from its frames.
+///
+/// It gets only the world. What the frames do reaches it as the input they queue, which it reads
+/// from the world (`World::action_state`).
+struct Play {
+    /// They run after the player moves, at each tick.
+    scripts: Scripts,
+}
+
+impl Ticker for Play {
+    fn tick(&mut self, world: &mut World, _: Tick) {
+        // A tick a scene's `Rewind` plays back is the past's: nothing else runs.
+        if step_rewind(world) {
+            return;
+        }
+        // The steer as the input left it. The run's player is 0 outside a session.
+        let heading = world.action_state(0, Act::Steer).value;
+        for (player, at) in world.query_mut::<(&mut Player, &mut Transform)>() {
+            player.heading = heading;
+            let by = player.heading * player.speed * Tick::SECONDS;
+            at.translation += by.extend(0.0).as_dvec3();
+        }
+        self.scripts.run(world);
+        // After the scripts, so what they start moves in the tick it starts: tweens and clips,
+        // then agents' paths, then bodies, which take in where animation and agents put them, then
+        // the cameras that follow them. Each returns at once in a world without what it steps.
+        step_animation(world);
+        step_navigation(world);
+        step_physics(world);
+        step_cameras(world);
     }
 }
 "#;
@@ -369,14 +387,15 @@ open a new shell. A build that panics naming `gg setup` means this step was skip
 - The start scene, `scenes/main.ron`, holds a camera and a square with the game's `Player`
   component.
 - `actions.ron` binds the arrow keys, WASD and a pad's left stick to the action `Steer`.
-- `src/main.rs` registers `Player`. At each tick it first plays a tick back if a scene's `Rewind`
-  says to (`step_rewind`), and stops there. Otherwise it moves the square by `Steer` as the input
-  left it (`World::action_state`), and runs the scripts. Then it steps animation, navigation, physics
-  and cameras (`step_animation`, `step_navigation`, `step_physics`, `step_cameras`). So scripts'
-  tweens and clips, `NavAgent`s, bodies and characters move, casts and contacts find what's there,
-  and a `CameraFollow` follows its target. A world that holds bodies or agents that no layer steps
-  warns `physics.unstepped` or `navigation.unstepped`, and a `CameraFollow` or `CameraShake` that no
-  layer steps warns `camera.unstepped`.
+- `src/main.rs` registers `Player`. Its layer, `Game`, hands its ticker, `Play`, to the engine,
+  which ticks it apart from the frames. At each tick `Play` first plays a tick back if a scene's
+  `Rewind` says to (`step_rewind`), and stops there. Otherwise it moves the square by `Steer` as the
+  input left it (`World::action_state`), and runs the scripts. Then it steps animation, navigation,
+  physics and cameras (`step_animation`, `step_navigation`, `step_physics`, `step_cameras`). So
+  scripts' tweens and clips, `NavAgent`s, bodies and characters move, casts and contacts find what's
+  there, and a `CameraFollow` follows its target. A world that holds bodies or agents that no layer
+  steps warns `physics.unstepped` or `navigation.unstepped`, and a `CameraFollow` or `CameraShake`
+  that no layer steps warns `camera.unstepped`.
 - `project.ron`'s `identifier` names the folders of the player's saves, settings and mods, and the
   macOS app. It starts as a placeholder, `com.example.<NAME>`, which `gg ship` refuses. Make it the
   studio's own, such as `com.studio.<NAME>`, and keep it once the game has players: with another,
@@ -1135,7 +1154,7 @@ mod tests {
             "cx.add_sounds(\"sounds\")?",
             "cx.add_prefabs(\"prefabs\")?",
             "cx.add_music_folder(\"music\")?",
-            "self.scripts.load_folder(cx, \"scripts\")?",
+            "scripts.load_folder(cx, \"scripts\")?",
         ] {
             assert!(main.contains(added), "{added}");
         }

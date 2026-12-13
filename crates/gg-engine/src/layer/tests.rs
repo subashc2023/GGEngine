@@ -1,6 +1,9 @@
 use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
+#[cfg(feature = "dev")]
+use std::sync::Mutex;
 
 use gg_core::Error;
 use gg_core::math::{Mat4, Vec2, Vec3};
@@ -38,6 +41,9 @@ use crate::package;
 #[cfg(feature = "dev")]
 use crate::recording::Recorder;
 use crate::render_thread::Extracted;
+use crate::testing::Shared;
+#[cfg(feature = "dev")]
+use crate::testing::applying;
 use crate::{Fog, Key, Projection, Transform, WorldAudio, render_thread};
 use crate::{MeshDraw, Model, ModelNode, gltf};
 
@@ -430,7 +436,7 @@ fn a_game_ui_takes_the_mouse_over_what_it_draws_from_the_layers_below() {
     std::fs::write(&path, file).expect("written");
     let mut cx = Context::seeded(1);
     let ui = cx.add_ui("menu", &path).expect("added");
-    let calls = Rc::new(RefCell::new(Vec::new()));
+    let calls = Calls::default();
     let mut stack = Stack::default();
     stack.push_layer(Probe {
         name: "world",
@@ -1172,11 +1178,14 @@ fn world_draws_are_checked_again_as_the_run_adds_shaders_and_materials() {
     );
 }
 
-/// Records each call by layer name; handles events if `handles`.
+/// A record of calls that a layer and its ticker share.
+type Calls = Shared<Vec<String>>;
+
+/// Records each call by layer name, its ticker's too; handles events if `handles`.
 struct Probe {
     name: &'static str,
     handles: bool,
-    calls: Rc<RefCell<Vec<String>>>,
+    calls: Calls,
 }
 
 impl Layer for Probe {
@@ -1190,8 +1199,11 @@ impl Layer for Probe {
             .borrow_mut()
             .push(format!("detach {}", self.name));
     }
-    fn tick(&mut self, _: &mut World, _: Tick) {
-        self.calls.borrow_mut().push(format!("tick {}", self.name));
+    fn ticks(&mut self) -> Option<Ticks> {
+        let (calls, name) = (self.calls.clone(), self.name);
+        Some(Ticks::each(move |_, _| {
+            calls.borrow_mut().push(format!("tick {name}"));
+        }))
     }
     fn update(&mut self, _: &mut Context, _: Duration) {
         self.calls
@@ -1231,8 +1243,10 @@ impl Layer for Spawner {
     fn detach(&mut self, cx: &mut Context) {
         cx.world_mut().spawn(Transform::IDENTITY);
     }
-    fn tick(&mut self, world: &mut World, _: Tick) {
-        world.spawn(Transform::IDENTITY);
+    fn ticks(&mut self) -> Option<Ticks> {
+        Some(Ticks::each(|world, _| {
+            world.spawn(Transform::IDENTITY);
+        }))
     }
     fn update(&mut self, cx: &mut Context, _: Duration) {
         if self.rogue {
@@ -1256,8 +1270,8 @@ impl Layer for Poll {
 /// Pushes overlay `o`, layer `a` and layer `b`, in this order. `b` handles events if `b_handles`.
 ///
 /// Returns the stack, bottom to top `a b o`, with its call record.
-fn probes(b_handles: bool) -> (Stack, Rc<RefCell<Vec<String>>>) {
-    let calls = Rc::new(RefCell::new(Vec::new()));
+fn probes(b_handles: bool) -> (Stack, Calls) {
+    let calls = Calls::default();
     let probe = |name, handles| Probe {
         name,
         handles,
@@ -1360,12 +1374,15 @@ fn the_apps_state_loads_its_backup_if_its_damaged() {
 struct Stepping(bool);
 
 impl Layer for Stepping {
-    fn tick(&mut self, world: &mut World, _: Tick) {
-        if self.0 {
-            crate::step_navigation(world);
-            crate::step_physics(world);
-            crate::step_cameras(world);
-        }
+    fn ticks(&mut self) -> Option<Ticks> {
+        let steps = self.0;
+        Some(Ticks::each(move |world, _| {
+            if steps {
+                crate::step_navigation(world);
+                crate::step_physics(world);
+                crate::step_cameras(world);
+            }
+        }))
     }
 }
 
@@ -1403,8 +1420,10 @@ fn bodies_agents_and_rigs_that_no_layer_steps_warn_once() {
 struct Replacer;
 
 impl Layer for Replacer {
-    fn tick(&mut self, world: &mut World, _: Tick) {
-        *world = World::default();
+    fn ticks(&mut self) -> Option<Ticks> {
+        Some(Ticks::each(|world, _| {
+            *world = World::default();
+        }))
     }
 }
 
@@ -1586,7 +1605,7 @@ fn events_go_down_the_stack_until_a_layer_handles_them_but_releases_go_on() {
     stack.push_layer(Probe {
         name: "menu",
         handles: true,
-        calls: Rc::default(),
+        calls: Calls::default(),
     });
     for (handled, rest) in [
         (stick(Vec2::Y), stick(Vec2::ZERO)),
@@ -3639,8 +3658,11 @@ struct Chime {
 }
 
 impl Layer for Chime {
-    fn tick(&mut self, world: &mut World, _: Tick) {
-        world.play_sound(self.sound, Place::On(self.on));
+    fn ticks(&mut self) -> Option<Ticks> {
+        let (sound, on) = (self.sound, self.on);
+        Some(Ticks::each(move |world, _| {
+            world.play_sound(sound, Place::On(on));
+        }))
     }
 }
 
@@ -3659,11 +3681,13 @@ fn the_sounds_a_tick_queues_play_once_it_has_run() {
     let mut stack = Stack::default();
     stack.push_layer(Chime { sound, on });
     stack.push_overlay(Chime { sound, on });
+    stack.attach(&mut cx).expect("attached");
     for number in 0..2 {
         stack.tick(&mut cx, Tick { number });
         assert_eq!(cx.world().sounds_queued().count(), 0);
     }
-    cx.world_mut().play_sound(sound, Place::Nowhere);
+    // Past the layers' attach, as a tool's edit would.
+    cx.world.play_sound(sound, Place::Nowhere);
     let queued: Vec<_> = cx.world().sounds_queued().collect();
     assert_eq!(queued, [(sound, Place::Nowhere)]);
 }
@@ -3901,51 +3925,79 @@ fn layers_know_where_the_view_was_handed_off_while_it_had_an_area() {
     assert_eq!(cx.view(), None);
 }
 
-/// Records each call of its methods, and holds a queued command.
+/// The calls a [`Keeper`] and its ticker record.
+#[cfg(feature = "dev")]
+type Kept = Arc<Mutex<Vec<&'static str>>>;
+
+/// Records each call of its methods and its ticker's, and holds a queued command for its ticker.
 #[cfg(feature = "dev")]
 #[derive(Default)]
 struct Keeper {
-    calls: Vec<&'static str>,
+    calls: Kept,
     queued: Vec<u32>,
+}
+
+#[cfg(feature = "dev")]
+fn call(calls: &Kept, name: &'static str) {
+    calls.lock().expect("unpoisoned").push(name);
 }
 
 #[cfg(feature = "dev")]
 impl Layer for Keeper {
     fn load(&mut self, _: &mut Context) -> Result<()> {
-        self.calls.push("load");
+        call(&self.calls, "load");
         Ok(())
     }
     fn attach(&mut self, _: &mut Context) {
-        self.calls.push("attach");
+        call(&self.calls, "attach");
     }
     fn restored(&mut self, _: &mut Context) {
-        self.calls.push("restored");
-    }
-    fn swapped(&mut self, _: &mut Context) {
-        self.calls.push("swapped");
+        call(&self.calls, "restored");
     }
     fn detach(&mut self, _: &mut Context) {
-        self.calls.push("detach");
+        call(&self.calls, "detach");
     }
-    fn tick(&mut self, _: &mut World, _: Tick) {
-        self.calls.push("tick");
-    }
-    fn commands(&mut self) -> Option<&mut dyn Commands> {
-        self.calls.push("commands");
-        Some(&mut self.queued)
+    fn ticks(&mut self) -> Option<Ticks> {
+        call(&self.calls, "ticks");
+        Some(Ticks::new(Keeping {
+            calls: Arc::clone(&self.calls),
+            queued: std::mem::take(&mut self.queued),
+        }))
     }
     fn update(&mut self, _: &mut Context, _: Duration) {
-        self.calls.push("update");
+        call(&self.calls, "update");
     }
     fn event(&mut self, _: &mut Context, _: &Event<'_>) -> ControlFlow<()> {
-        self.calls.push("event");
+        call(&self.calls, "event");
         ControlFlow::Break(())
     }
 }
 
-/// A development build's stack holds each layer in a `Hot`, which calls the layer's methods.
+/// [`Keeper`]'s ticker.
+#[cfg(feature = "dev")]
+struct Keeping {
+    calls: Kept,
+    queued: Vec<u32>,
+}
+
+#[cfg(feature = "dev")]
+impl Ticker for Keeping {
+    fn tick(&mut self, _: &mut World, _: Tick) {
+        call(&self.calls, "tick");
+    }
+    fn commands(&mut self) -> Option<&mut dyn Commands> {
+        call(&self.calls, "commands");
+        Some(&mut self.queued)
+    }
+    fn swapped(&mut self, _: &World) {
+        call(&self.calls, "swapped");
+    }
+}
+
+/// A development build's stack holds each layer in a `Hot`, which calls the layer's methods. The
+/// layer's ticker is in a `Hot` of its own, which calls the ticker's.
 ///
-/// The `Hot` returns what those methods return. `layers_draw_dev_ui_unless_theirs_is_the_default`
+/// Each `Hot` returns what those methods return. `layers_draw_dev_ui_unless_theirs_is_the_default`
 /// checks `dev_ui` through it.
 #[cfg(feature = "dev")]
 #[test]
@@ -3958,23 +4010,24 @@ fn a_hot_layer_calls_the_layers_own_methods() {
     hot.load(&mut cx).expect("loaded");
     hot.attach(&mut cx);
     hot.restored(&mut cx);
-    hot.swapped(&mut cx);
-    hot.tick(&mut world, Tick { number: 0 });
-    let queued = hot.commands().map(|commands| commands.len());
+    let mut ticks = hot.ticks().expect("a ticker");
+    ticks.swapped(&world);
+    ticks.tick(&mut world, Tick { number: 0 });
+    let queued = ticks.commands().map(|commands| commands.len());
     hot.update(&mut cx, Duration::ZERO);
     let handled = hot.event(&mut cx, &Event::CursorEntered);
     hot.detach(&mut cx);
     assert_eq!((queued, handled), (Some(1), ControlFlow::Break(())));
     let calls = [
-        "load", "attach", "restored", "swapped", "tick", "commands", "update", "event", "detach",
+        "load", "attach", "restored", "ticks", "swapped", "tick", "commands", "update", "event",
+        "detach",
     ];
-    assert_eq!(hot.0.calls, calls);
+    assert_eq!(*hot.0.calls.lock().expect("unpoisoned"), calls);
 }
 
-/// Holds a queue of commands, and counts calls of its `restored`.
+/// Counts calls of its `restored`. Its ticker holds a queue of commands, which its tick leaves.
 #[cfg(feature = "dev")]
 struct Restorable {
-    queued: Vec<u32>,
     restored: Rc<std::cell::Cell<u32>>,
 }
 
@@ -3983,8 +4036,8 @@ impl Layer for Restorable {
     fn restored(&mut self, _: &mut Context) {
         self.restored.set(self.restored.get() + 1);
     }
-    fn commands(&mut self) -> Option<&mut dyn Commands> {
-        Some(&mut self.queued)
+    fn ticks(&mut self) -> Option<Ticks> {
+        Some(applying(Vec::<u32>::new(), |_, _, _| {}))
     }
 }
 
@@ -4013,15 +4066,14 @@ impl Commands for Edits {
     }
 }
 
-/// Queues edits.
+/// Its ticker queues edits, which its tick leaves.
 #[cfg(feature = "dev")]
-#[derive(Default)]
-struct Editor(Edits);
+struct Editor;
 
 #[cfg(feature = "dev")]
 impl Layer for Editor {
-    fn commands(&mut self) -> Option<&mut dyn Commands> {
-        Some(&mut self.0)
+    fn ticks(&mut self) -> Option<Ticks> {
+        Some(applying(Edits::default(), |_, _, _| {}))
     }
 }
 
@@ -4042,10 +4094,9 @@ fn stop_brings_back_the_world_as_edited_that_play_held() {
     let restored = Rc::default();
     let mut stack = Stack::default();
     stack.push_layer(Restorable {
-        queued: Vec::new(),
         restored: Rc::clone(&restored),
     });
-    stack.push_layer(Editor::default());
+    stack.push_layer(Editor);
     let mut cx = Context::seeded(1);
     let hero = cx.world_mut().spawn(Transform::IDENTITY);
     let file = SceneFile::new(
@@ -4129,7 +4180,6 @@ fn a_restart_keeps_what_the_layers_queued_for_the_world_as_edited() {
     let stacked = || {
         let mut stack = Stack::default();
         stack.push_layer(Restorable {
-            queued: Vec::new(),
             restored: Rc::default(),
         });
         stack

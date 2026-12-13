@@ -4,10 +4,8 @@
 //! functions, and declares no component. [`Scripts`] says where modules load from and how a saved
 //! one reloads the scripts that require it.
 
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
-use std::rc::Rc;
 
 use gg_core::Error;
 use gg_diag::Code;
@@ -26,7 +24,7 @@ use crate::codes;
 ///
 /// The hosts of a context share it. Loads and edits change it, so a replay and a lockstep peer
 /// hold the same texts at the same tick.
-pub(super) type Store = Rc<RefCell<BTreeMap<String, String>>>;
+pub(super) type Store = super::Common<BTreeMap<String, String>>;
 
 /// A module a VM has run, kept until its text or a module it requires changes.
 pub(super) struct Module {

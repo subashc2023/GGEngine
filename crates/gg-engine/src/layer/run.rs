@@ -103,9 +103,9 @@ impl Context {
 
     /// A context without a window, renderer or stack, drawing entity IDs from `seed`.
     ///
-    /// It lets a game's tests call a layer's [`attach`](Layer::attach) and
-    /// [`tick`](Layer::tick)s directly. The seed makes the simulation the same on every run and
-    /// machine.
+    /// It lets a game's tests call a layer's [`attach`](Layer::attach) and tick its ticker
+    /// directly ([`tick_with`](Self::tick_with)). The seed makes the simulation the same on every
+    /// run and machine.
     ///
     /// Textures decode on the calling thread as they're added. Pixels that don't decode load and
     /// warn, as in a run. No frame is drawn, so [`view`](Self::view) and [`ray`](Self::ray) have
@@ -930,6 +930,11 @@ impl Context {
     /// whether its hashes matched.
     pub fn fail(&mut self, error: Error) {
         error!(code = error.code().as_str(), "{error:#}");
+        self.end_failed();
+    }
+
+    /// Ends the run like [`fail`](Self::fail), with the error already logged.
+    pub(crate) fn end_failed(&mut self) {
         self.run.exiting = true;
         self.run.failed = true;
     }

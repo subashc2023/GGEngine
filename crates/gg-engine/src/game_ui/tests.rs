@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::fs;
 use std::ops::ControlFlow;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gg_core::math::{Vec2, Vec3};
@@ -26,7 +26,7 @@ use crate::reflect::Reflect;
 use crate::render_thread::Extracted;
 use crate::testing::{Logged, logged};
 use crate::{
-    Context, Event, Key, Layer, MouseButton, Pad, PadButton, Scroll, Stick, Tick, World, WorldInput,
+    Context, Event, Key, Layer, MouseButton, Pad, PadButton, Scroll, Stick, Tick, Ticks, WorldInput,
 };
 
 /// A frame at 50 a second.
@@ -646,22 +646,32 @@ fn presses_and_changes_reach_the_next_tick() {
     ];
     assert_eq!(game.cx.player.queued, expected);
 
+    /// Notes what each tick read of the menu's slot.
     #[derive(Default)]
-    struct Reads(Vec<Option<u8>>);
+    struct Reads(Arc<Mutex<Vec<Option<u8>>>>);
 
     impl Layer for Reads {
-        fn tick(&mut self, world: &mut World, _: Tick) {
-            self.0.push(world.ui_pressed("menu", "slot:1"));
-            let changed = world.ui_changed("menu", "sound");
-            assert_eq!(changed.is_some(), self.0.len() == 1);
+        fn ticks(&mut self) -> Option<Ticks> {
+            let reads = Arc::clone(&self.0);
+            Some(Ticks::each(move |world, _| {
+                let mut reads = reads.lock().expect("unpoisoned");
+                reads.push(world.ui_pressed("menu", "slot:1"));
+                let changed = world.ui_changed("menu", "sound");
+                assert_eq!(changed.is_some(), reads.len() == 1);
+            }))
         }
     }
 
     let mut reads = Reads::default();
+    let mut ticks = reads.ticks().expect("it ticks");
     for number in 0..2 {
-        game.cx.tick_layer(&mut reads, Tick { number });
+        game.cx.tick_with(&mut ticks, Tick { number });
     }
-    assert_eq!(reads.0, [Some(0), None], "in one tick");
+    assert_eq!(
+        *reads.0.lock().expect("unpoisoned"),
+        [Some(0), None],
+        "in one tick"
+    );
 }
 
 /// A UI moves by real time, whether the world holds or runs slowly. A long frame moves it by no

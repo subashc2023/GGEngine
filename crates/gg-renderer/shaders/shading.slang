@@ -844,7 +844,7 @@ Surface surface_of(Material material, float3 world, float3 view, float3 interpol
 // `roughness`: the surface's, as `filtered_roughness` widens it. Where `view_mode` asks: an input
 // (`surface_in_mode`), or a part of its light, exposed, unhazed, none for what's unlit.
 //
-// `frame` is read through, each field where it's used. Held whole, its 520 bytes spilled from an
+// `frame` is read through, each field where it's used. Held whole, its 528 bytes spilled from an
 // M3's registers each pixel: 8 of Bistro's 47 ms at 3024×1890. `lights` is its lights' address,
 // from a frame loaded whole: read through `frame`, it would be an address read through an address,
 // which AMD's driver miscompiles (`compile` in src/shader/mod.rs says how).

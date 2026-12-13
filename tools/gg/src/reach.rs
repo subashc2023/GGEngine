@@ -3,12 +3,12 @@
 //! A function runs from one or more of these:
 //! - as the game's process starts (`main`);
 //! - as the game starts: the function that builds its app, which `App::hot` names, and a layer's
-//!   `load` and `restored`;
+//!   `load`, `restored` and `ticks`, which hands over its ticker;
 //! - as a layer's `attach` builds the world;
 //! - as the game runs.
 //!
-//! A patch reaches code only as the game runs, through a layer's methods. The engine calls those
-//! methods through subsecond's `HotFn`. So `gg run` handles an edit by what reaches the code:
+//! A patch reaches code only as the game runs, through a layer's and a ticker's methods. The engine
+//! calls those methods through subsecond's `HotFn`. So `gg run` handles an edit by what reaches the code:
 //! - code only the game's start reaches: it restarts the game in place;
 //! - code only `main` reaches: it rebuilds;
 //! - code only `attach` reaches: it tells of the edit.
@@ -43,7 +43,7 @@ use syn::{
 use crate::classify::{self, Binding};
 
 /// Runs as the game starts: the function that builds the app, which `App::hot` names, and a
-/// layer's `load` and `restored`. A restart in place runs these again.
+/// layer's `load`, `restored` and `ticks`. A restart in place runs these again.
 const STARTUP: u8 = 1;
 /// Runs as a layer's `attach` or `try_attach` builds the world. Only a start afresh builds it.
 const ATTACH: u8 = 2;
@@ -113,12 +113,17 @@ impl Prints {
         new
     }
 
-    /// The layer types `built` has none of: types an edit added, renamed or moved. Each is given by
-    /// its module and by its name as an impl of `Layer` names it.
+    /// The layer and ticker types `built` has none of: types an edit added, renamed or moved. Each
+    /// is given by its module and by its name as an impl of `Layer` or `Ticker` names it.
+    ///
+    /// The engine calls a ticker's methods through `HotFn` as it calls a layer's, so a new ticker
+    /// type's methods are the restart's code alike.
     pub(crate) fn new_layers(&self, built: &Prints) -> Vec<(PathBuf, String)> {
         let layers = |prints: &Prints| -> BTreeSet<(PathBuf, String)> {
             let layers = prints.0.keys().filter_map(|code| {
-                let (ty, _) = code.name.strip_prefix('<')?.split_once(" as Layer>::")?;
+                let name = code.name.strip_prefix('<')?;
+                let (ty, _) = (name.split_once(" as Layer>::"))
+                    .or_else(|| name.split_once(" as Ticker>::"))?;
                 Some((code.module.clone(), ty.to_owned()))
             });
             layers.collect()
@@ -529,7 +534,7 @@ impl VisitMut for Collect {
             }
             Some(trait_name) => {
                 let from = match (trait_name, method.as_str()) {
-                    ("Layer", "load" | "restored") => STARTUP,
+                    ("Layer", "load" | "restored" | "ticks") => STARTUP,
                     ("Layer", "attach" | "try_attach") => ATTACH,
                     _ => RUNTIME,
                 };
@@ -715,8 +720,9 @@ fn hash_of(value: &impl Hash) -> u64 {
 mod tests {
     use super::*;
 
-    /// A game's main module. It holds `main` reaching `Game::new` through `app`, a layer, functions
-    /// only `attach` or the running game reaches, one both reach, and one nothing names.
+    /// A game's main module. It holds `main` reaching `Game::new` through `app`, a layer and its
+    /// ticker, functions only `attach`, `ticks` or the running game reaches, one both `attach` and
+    /// the running game reach, and one nothing names.
     const GAME: &str = r#"
 mod ship;
 
@@ -766,6 +772,14 @@ impl Layer for Game {
         both();
     }
 
+    fn ticks(&mut self) -> Option<Ticks> {
+        Some(Ticks::new(rigged()))
+    }
+}
+
+struct Sail;
+
+impl Ticker for Sail {
     fn tick(&mut self, world: &mut World, tick: Tick) {
         self.fire();
         steer(SPEED);
@@ -773,6 +787,10 @@ impl Layer for Game {
         println!("{}", helper());
         waves!(wave => 3);
     }
+}
+
+fn rigged() -> Sail {
+    Sail
 }
 
 impl Default for Game {
@@ -869,13 +887,16 @@ fn describe(text: String, lanes: u32) {}
             ("paint", MAIN | STARTUP),
             ("greet", MAIN | STARTUP),
             ("<Game as Layer>::load", STARTUP),
+            // `ticks`, which hands over the ticker, and what it names.
+            ("<Game as Layer>::ticks", STARTUP),
+            ("rigged", STARTUP),
             // `attach`, and what it names.
             ("<Game as Layer>::attach", ATTACH),
             ("walls", ATTACH),
             ("both", ATTACH | RUNTIME),
-            // A layer's other methods, and what they name: by method, in a macro read as
-            // expressions, and as a word in a macro that isn't.
-            ("<Game as Layer>::tick", RUNTIME),
+            // A ticker's methods, and what they name: by method, in a macro read as expressions,
+            // and as a word in a macro that isn't.
+            ("<Sail as Ticker>::tick", RUNTIME),
             ("Game::fire", RUNTIME),
             ("steer", RUNTIME),
             ("helper", RUNTIME),
@@ -919,6 +940,8 @@ fn describe(text: String, lanes: u32) {}
                 "describe",
             ),
             ("fn paint() {}", "fn paint() {\n    dab();\n}", "paint"),
+            // What only `ticks` reaches: a restart in place hands over a new ticker.
+            ("    Sail\n}", "    Sail::default()\n}", "rigged"),
         ] {
             let found = Some((name.to_owned(), false));
             assert_eq!(started(edited(from, to)), found, "{from}");
@@ -950,7 +973,7 @@ fn describe(text: String, lanes: u32) {}
         assert_eq!(prints.started(&built), Some((&chart, true)));
     }
 
-    /// A layer type added, renamed or moved is new; one edited isn't.
+    /// A layer or ticker type added, renamed or moved is new; one edited isn't.
     #[test]
     fn new_layer_types_are_found() {
         let built = game(GAME);
@@ -959,7 +982,12 @@ fn describe(text: String, lanes: u32) {}
         assert_eq!(edited.new_layers(&built), Vec::new());
         let renamed = game(&GAME.replace("Game", "Match"));
         let at = PathBuf::from("src/main.rs");
-        assert_eq!(renamed.new_layers(&built), [(at, "Match".to_owned())]);
+        assert_eq!(
+            renamed.new_layers(&built),
+            [(at.clone(), "Match".to_owned())]
+        );
+        let sails = game(&GAME.replace("Sail", "Sloop"));
+        assert_eq!(sails.new_layers(&built), [(at, "Sloop".to_owned())]);
     }
 
     #[test]
@@ -976,7 +1004,7 @@ fn describe(text: String, lanes: u32) {}
         assert_eq!(world.attached(&world, &mut told), Vec::new());
         let both = edited("fn both() {}", "fn both() {\n    log();\n}");
         assert_eq!(both.attached(&world, &mut told), Vec::new());
-        let attach = edited("both();\n    }\n\n    fn tick", "    }\n\n    fn tick");
+        let attach = edited("both();\n    }\n\n    fn ticks", "    }\n\n    fn ticks");
         let told_of = attach.attached(&world, &mut told);
         assert_eq!(told_of, [code("src/main.rs", "<Game as Layer>::attach")]);
     }
@@ -1031,7 +1059,7 @@ impl Game {
         Self
     }
 }
-impl Layer for Game {
+impl Ticker for Game {
     fn tick(&mut self) {
         step();
     }
@@ -1063,7 +1091,7 @@ impl Game {
         Self
     }
 }
-impl Layer for Game {
+impl Ticker for Game {
     fn tick(&mut self) {
         step();
     }

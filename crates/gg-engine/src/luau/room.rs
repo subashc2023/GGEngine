@@ -34,7 +34,6 @@
 //! - What the world frees during a run counts at the next run's measure.
 
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
 
 use super::saves::Saves;
 use super::{Shared, fail};
@@ -46,7 +45,7 @@ use crate::net::MAX_WORLD;
 
 /// What the world's measures keep between runs, which a context's mods share
 /// ([`Hosts`](super::Hosts)): they measure one world.
-pub(super) type Kept = Rc<RefCell<Measured>>;
+pub(super) type Kept = super::Common<Measured>;
 
 /// The world's room for a mod's additions in a run of its VM.
 pub(super) struct Room {

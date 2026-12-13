@@ -33,7 +33,7 @@ use super::{Scale, Whole, load_mod, register};
 use crate::perf::KEPT;
 use crate::{
     App, Camera, Context, Data, Entity, ItemLooks, Layer, Machine, Mods, Projection, Sprite, Tick,
-    Transform, Walker, World,
+    Ticker, Ticks, Transform, Walker, World,
 };
 
 /// Frames a tick.
@@ -131,10 +131,26 @@ impl Layer for Probe {
         }
     }
 
+    fn ticks(&mut self) -> Option<Ticks> {
+        Some(Ticks::new(Stepping {
+            _mods: self.mods.take(),
+            data: self.data.take()?,
+            whole: self.whole.take()?,
+        }))
+    }
+}
+
+/// [`Probe`]'s ticker, which steps the whole.
+struct Stepping {
+    /// The mod, kept alive for its data, which machines craft by.
+    _mods: Option<Mods>,
+    data: Data,
+    whole: Whole,
+}
+
+impl Ticker for Stepping {
     fn tick(&mut self, world: &mut World, tick: Tick) {
-        if let (Some(whole), Some(data)) = (&mut self.whole, &self.data) {
-            whole.steps(world, data, tick.number);
-        }
+        self.whole.steps(world, &self.data, tick.number);
     }
 }
 

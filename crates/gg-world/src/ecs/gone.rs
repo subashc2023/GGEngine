@@ -169,17 +169,18 @@ impl World {
         if self.resource::<Gone>().is_none() {
             self.insert_resource(Gone::default());
         }
+        let tick = self.change_tick.now();
         let Self {
             tables, resources, ..
         } = self;
         let table = &tables[at.table as usize];
         for (place, &id) in table.components().iter().enumerate() {
-            let started = resources.get_mut::<Started>().expect("there");
+            let started = resources.get_mut::<Started>(tick).expect("there");
             if only.is_some_and(|only| only != id) || !started.0.remove(&(entity, id)) {
                 continue;
             }
             let (declared, fields) = table.column_at(place).declared_row(at.row as usize);
-            let gone = resources.get_mut::<Gone>().expect("inserted");
+            let gone = resources.get_mut::<Gone>(tick).expect("inserted");
             gone.push(entity, id, declared, fields, position);
         }
     }

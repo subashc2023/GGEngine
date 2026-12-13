@@ -13,11 +13,11 @@
 //!   take the lock, plays without one.
 //! - Nothing about the record keeps the game from starting: one that can't be read counts as empty.
 
-use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fs::{self, File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -57,7 +57,7 @@ pub(crate) struct Record {
     /// Whether those held stay in the record as the run ends without an error.
     kept: bool,
     /// The installed mods the run has loaded.
-    played: RefCell<BTreeSet<String>>,
+    played: Mutex<BTreeSet<String>>,
     /// Its lock goes as it closes, with the process at the latest.
     _lock: File,
 }
@@ -101,7 +101,7 @@ impl Record {
             path,
             held: BTreeSet::new(),
             kept: false,
-            played: RefCell::default(),
+            played: Mutex::default(),
             _lock: locked,
         };
         Some((record, names))
@@ -126,7 +126,7 @@ impl Record {
         if names.is_empty() {
             return;
         }
-        let mut played = self.played.borrow_mut();
+        let mut played = self.played.lock().unwrap_or_else(PoisonError::into_inner);
         played.extend(names.iter().cloned());
         let held = self.held.iter().filter(|held| !played.contains(*held));
         self.write(played.iter().chain(held).take(MOST).collect());

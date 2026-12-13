@@ -81,7 +81,122 @@ float cutoff_of(Sprite sprite) {
     return float(sprite.flags >> 16) / 65535.0;
 }
 
+#if defined(KEPT)
+// A sprite the renderer keeps between frames: `KeptSprite` in src/kept_sprites.rs, field for field.
+// Only vectors of four and single words, so it's laid out alike under any layout.
+struct KeptSprite {
+    // Where the tick before left it: its translation from the frame's origin, then its scale's X.
+    float4 from;
+    // A quaternion, XYZW.
+    float4 from_rotation;
+    // Where the latest tick left it, likewise.
+    float4 to;
+    float4 to_rotation;
+    // `from`'s scale's Y and Z, then `to`'s.
+    float4 scales;
+    // `Sprite`'s fields, in order.
+    float4 color;
+    float4 rect;
+    uint texture;
+    uint sampler;
+    uint normal_map;
+    uint surface_map;
+    uint flags;
+    // Its ID's low and high halves.
+    uint id_low;
+    uint id_high;
+    uint unused;
+};
+
+// `Push` for kept sprites, offset for offset: the renderer's table where the transforms are, and
+// each instance's slot in it where the parameters are.
+struct KeptPush {
+    float4x4 clip_from_world;
+    Corner* vertices;
+    KeptSprite* sprites;
+    uint2* ids;
+    uint* slots;
+    float2 view;
+    Frame* frame;
+    uint2* meshlets;
+    uint draw;
+    uint previous;
+};
+
+[[vk::push_constant]] ConstantBuffer<KeptPush> push;
+
+KeptSprite kept_at(uint instance) {
+    return push.sprites[push.slots[instance]];
+}
+
+Sprite sprite_at(uint instance) {
+    KeptSprite kept = kept_at(instance);
+    Sprite sprite;
+    sprite.color = kept.color;
+    sprite.top_left = kept.rect.xy;
+    sprite.bottom_right = kept.rect.zw;
+    sprite.texture = kept.texture;
+    sprite.sampler = kept.sampler;
+    sprite.normal_map = kept.normal_map;
+    sprite.surface_map = kept.surface_map;
+    sprite.flags = kept.flags;
+    return sprite;
+}
+
+// Each component equal in both as `to` has it, else `alpha` of the way, as gg-world's `between`
+// blends on the CPU.
+float3 blended(float3 from, float3 to, float alpha) {
+    return select(from == to, to, lerp(from, to, alpha));
+}
+
+// `alpha` of the way from `from` to `to` the shorter way round, normalized, as glam's `Quat::lerp`.
+float4 turned(float4 from, float4 to, float alpha) {
+    if (all(from == to)) {
+        return to;
+    }
+    float bias = dot(from, to) >= 0.0 ? 1.0 : -1.0;
+    return normalize(from + (to * bias - from) * alpha);
+}
+
+// The transform `alpha` of the way, as glam's `Mat4::from_scale_rotation_translation`.
+float4x4 transform_at(uint instance) {
+    KeptSprite kept = kept_at(instance);
+    float alpha = push.frame.alpha;
+    float3 t = blended(kept.from.xyz, kept.to.xyz, alpha);
+    float3 s = blended(float3(kept.from.w, kept.scales.xy), float3(kept.to.w, kept.scales.zw),
+                       alpha);
+    float4 q = turned(kept.from_rotation, kept.to_rotation, alpha);
+    float3 q2 = q.xyz * 2.0;
+    float xx = q.x * q2.x, yy = q.y * q2.y, zz = q.z * q2.z;
+    float xy = q.x * q2.y, xz = q.x * q2.z, yz = q.y * q2.z;
+    float wx = q.w * q2.x, wy = q.w * q2.y, wz = q.w * q2.z;
+    float3 x = float3(1.0 - (yy + zz), xy + wz, xz - wy) * s.x;
+    float3 y = float3(xy - wz, 1.0 - (xx + zz), yz + wx) * s.y;
+    float3 z = float3(xz + wy, yz - wx, 1.0 - (xx + yy)) * s.z;
+    // Rows: each holds the axes' and the translation's share of one coordinate.
+    return float4x4(float4(x.x, y.x, z.x, t.x), float4(x.y, y.y, z.y, t.y),
+                    float4(x.z, y.z, z.z, t.z), float4(0.0, 0.0, 0.0, 1.0));
+}
+
+uint2 id_at(uint instance) {
+    KeptSprite kept = kept_at(instance);
+    return uint2(kept.id_low, kept.id_high);
+}
+#else
 [[vk::push_constant]] ConstantBuffer<Push<Corner, Sprite>> push;
+
+Sprite sprite_at(uint instance) {
+    return push.params[instance];
+}
+
+float4x4 transform_at(uint instance) {
+    return push.transforms[instance];
+}
+
+uint2 id_at(uint instance) {
+    return push.ids[instance];
+}
+#endif
 
 struct Varyings {
     float4 position : SV_Position;
@@ -172,11 +287,11 @@ float4 inside_of(float2 top_left, float2 bottom_right, float2 size) {
 [shader("vertex")]
 Varyings vertex_main(uint index: SV_VulkanVertexID, uint instance: SV_VulkanInstanceID) {
     Corner corner = push.vertices[index];
-    Sprite sprite = push.params[instance];
+    Sprite sprite = sprite_at(instance);
     uint width, height;
     textures[NonUniformResourceIndex(sprite.texture)].GetDimensions(width, height);
     float2 size = float2(width, height);
-    float4x4 transform = push.transforms[instance];
+    float4x4 transform = transform_at(instance);
     float3 shift = float3(0.0);
     if ((sprite.flags & SNAP) != 0) {
         shift = snapped(transform, sprite, size);
@@ -206,7 +321,7 @@ Varyings vertex_main(uint index: SV_VulkanVertexID, uint instance: SV_VulkanInst
     out.quad = corner.uv;
     out.inside = inside_of(sprite.top_left, sprite.bottom_right, size);
     out.instance = instance;
-    out.id = push.ids[instance];
+    out.id = id_at(instance);
     out.world = world.xyz;
     float3x3 turn = (float3x3)transform;
     float3 across = mul(turn, float3(1.0, 0.0, 0.0));
@@ -243,7 +358,7 @@ float changed(Sprite sprite, Varyings input, SamplerState sampler, float4 shown,
 #endif
 
 MarkedTargets shown(Varyings input) {
-    Sprite sprite = push.params[input.instance];
+    Sprite sprite = sprite_at(input.instance);
     // A draw's sprites sample their own textures, so the index can differ across it. Sampling
     // decodes sRGB to linear.
     Texture2D texture = textures[NonUniformResourceIndex(sprite.texture)];
@@ -345,7 +460,7 @@ Targets canvas_main(Varyings input) {
 // A cut sprite's shadow: none below its cutoff, where it draws nothing.
 [shader("fragment")]
 void shadow_main(Varyings input) {
-    Sprite sprite = push.params[input.instance];
+    Sprite sprite = sprite_at(input.instance);
     Texture2D texture = textures[NonUniformResourceIndex(sprite.texture)];
     SamplerState sampler = samplers[NonUniformResourceIndex(sprite.sampler)];
     float2 uv = clamp(input.uv, input.inside.xy, input.inside.zw);

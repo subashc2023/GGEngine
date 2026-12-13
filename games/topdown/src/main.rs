@@ -194,16 +194,22 @@ enum Act {
 /// The game's layer.
 struct Game {
     actions: Actions<Act>,
-    commands: Vec<Command>,
+    commands: Queue<Command>,
     /// The HUD, from `ui/hud.ui`.
     hud: Option<GameUi>,
+    /// The enemies' places, for the Enemy aim overlay, kept to reuse its memory.
+    enemies_at: Vec<Vec3>,
+}
+
+/// The game's ticks: the aims, then the players and enemies, the waves, the shots, the step and
+/// what it touched, and the camera.
+struct Play {
+    commands: Queued<Command>,
     /// The enemies that touched the player this tick, kept to reuse its memory. The world's
     /// contacts are read while they're found, so they can't be changed until after.
     touched: Vec<Entity>,
     /// The enemies shots hit this tick, and the knock each shot gives, kept like `touched`.
     struck: Vec<(Entity, Vec2)>,
-    /// The enemies' places, for the Enemy aim overlay, kept to reuse its memory.
-    enemies_at: Vec<Vec3>,
 }
 
 impl Game {
@@ -249,10 +255,8 @@ impl Game {
         actions.describe_control(Control::Cursor, cursor);
         Self {
             actions,
-            commands: Vec::new(),
+            commands: Queue::new(),
             hud: None,
-            touched: Vec::new(),
-            struck: Vec::new(),
             enemies_at: Vec::new(),
         }
     }
@@ -276,9 +280,78 @@ impl Layer for Game {
         Ok(())
     }
 
+    fn ticks(&mut self) -> Option<Ticks> {
+        Some(Ticks::new(Play {
+            commands: self.commands.queued(),
+            touched: Vec::new(),
+            struck: Vec::new(),
+        }))
+    }
+
+    /// What `gg actions` lists, and `gg input` presses by name.
+    fn actions(&self) -> Controls {
+        self.actions.controls()
+    }
+
+    /// Draws the game's own debug overlay, Enemy aim, while it's on.
+    /// The overlay is a line from each enemy to the player it walks at. The overlays' bar lists it
+    /// under Game.
+    fn update(&mut self, cx: &mut Context, _: Duration) {
+        self.draw_hud(cx);
+        if !cx.debug_overlay("Enemy aim") {
+            return;
+        }
+        let player = cx.world().query::<(&Player, &Transform)>().next();
+        let Some(player) = player.map(|(_, at)| at.translation.as_vec3()) else {
+            return;
+        };
+        self.enemies_at.clear();
+        let enemies = cx.world().query::<(&Enemy, &Transform)>();
+        (self.enemies_at).extend(enemies.map(|(_, at)| at.translation.as_vec3()));
+        for &enemy in &self.enemies_at {
+            cx.draw_line(enemy, player, AIM, 2.0);
+        }
+    }
+
+    fn event(&mut self, cx: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
+        // Queued as input for the next tick, which reads it.
+        self.actions.event_shared(cx, event, |_| {});
+        // The aim is from the player to the world point under the cursor, wherever the camera is.
+        if let Event::CursorMoved { x, y } = *event {
+            let hit = (cx.ray([x, y])).and_then(|ray| ray.meets_plane(DVec3::ZERO, Vec3::Z));
+            let player = cx.world().query::<(&Player, &Transform)>().next();
+            if let (Some(hit), Some((_, at))) = (hit, player) {
+                let aim = (hit - at.translation).truncate().as_vec2();
+                if aim.length() > 0.01 {
+                    self.commands.push(Command::Aim {
+                        aim: aim.normalize(),
+                    });
+                }
+            }
+        }
+        ControlFlow::Continue(())
+    }
+}
+
+impl Game {
+    /// Gives the HUD the run's numbers, and draws it.
+    fn draw_hud(&mut self, cx: &mut Context) {
+        let Some(hud) = self.hud else { return };
+        let (mut uis, world) = cx.uis_and_world();
+        if let Some(run) = world.query::<&Run>().next() {
+            hud.set(&mut uis, "wave", run.wave.max(1));
+            hud.set(&mut uis, "score", run.score);
+            hud.set(&mut uis, "lives", run.lives);
+            hud.set(&mut uis, "most", LIVES);
+        }
+        hud.draw(cx);
+    }
+}
+
+impl Ticker for Play {
     fn tick(&mut self, world: &mut World, _: Tick) {
         let _zone = gg_engine::zone!();
-        for command in self.commands.drain(..) {
+        for command in self.commands.drain() {
             let Command::Aim { aim } = command;
             for player in world.query_mut::<&mut Player>() {
                 player.aim = aim;
@@ -340,66 +413,9 @@ impl Layer for Game {
     fn commands(&mut self) -> Option<&mut dyn Commands> {
         Some(&mut self.commands)
     }
-
-    /// What `gg actions` lists, and `gg input` presses by name.
-    fn actions(&self) -> Controls {
-        self.actions.controls()
-    }
-
-    /// Draws the game's own debug overlay, Enemy aim, while it's on.
-    /// The overlay is a line from each enemy to the player it walks at. The overlays' bar lists it
-    /// under Game.
-    fn update(&mut self, cx: &mut Context, _: Duration) {
-        self.draw_hud(cx);
-        if !cx.debug_overlay("Enemy aim") {
-            return;
-        }
-        let player = cx.world().query::<(&Player, &Transform)>().next();
-        let Some(player) = player.map(|(_, at)| at.translation.as_vec3()) else {
-            return;
-        };
-        self.enemies_at.clear();
-        let enemies = cx.world().query::<(&Enemy, &Transform)>();
-        (self.enemies_at).extend(enemies.map(|(_, at)| at.translation.as_vec3()));
-        for &enemy in &self.enemies_at {
-            cx.draw_line(enemy, player, AIM, 2.0);
-        }
-    }
-
-    fn event(&mut self, cx: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
-        // Queued as input for the next tick, which reads it.
-        self.actions.event_shared(cx, event, |_| {});
-        // The aim is from the player to the world point under the cursor, wherever the camera is.
-        if let Event::CursorMoved { x, y } = *event {
-            let hit = (cx.ray([x, y])).and_then(|ray| ray.meets_plane(DVec3::ZERO, Vec3::Z));
-            let player = cx.world().query::<(&Player, &Transform)>().next();
-            if let (Some(hit), Some((_, at))) = (hit, player) {
-                let aim = (hit - at.translation).truncate().as_vec2();
-                if aim.length() > 0.01 {
-                    self.commands.push(Command::Aim {
-                        aim: aim.normalize(),
-                    });
-                }
-            }
-        }
-        ControlFlow::Continue(())
-    }
 }
 
-impl Game {
-    /// Gives the HUD the run's numbers, and draws it.
-    fn draw_hud(&mut self, cx: &mut Context) {
-        let Some(hud) = self.hud else { return };
-        let (mut uis, world) = cx.uis_and_world();
-        if let Some(run) = world.query::<&Run>().next() {
-            hud.set(&mut uis, "wave", run.wave.max(1));
-            hud.set(&mut uis, "score", run.score);
-            hud.set(&mut uis, "lives", run.lives);
-            hud.set(&mut uis, "most", LIVES);
-        }
-        hud.draw(cx);
-    }
-
+impl Play {
     /// Brings the waves in.
     /// Enemies come in one at a time from a random point of the room's edge. The next wave, a
     /// bigger one, starts once the room is clear.
@@ -666,20 +682,21 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR"))
     }
 
-    /// A context with the start scene loaded, as the game's `load` and `try_attach` make it, and
-    /// the layer.
-    fn loaded() -> (Context, Game) {
+    /// A context with the start scene loaded, as the game's `load` and `try_attach` make it, the
+    /// layer and its ticks.
+    fn loaded() -> (Context, Game, Ticks) {
         let mut cx = Context::seeded(1).project(dir()).expect("the project");
         let mut game = Game::new();
         game.load(&mut cx).expect("loaded");
         game.try_attach(&mut cx).expect("attached");
-        (cx, game)
+        let ticks = game.ticks().expect("it ticks");
+        (cx, game, ticks)
     }
 
-    /// Ticks the layer `ticks` times on the input queued, from tick `from`.
-    fn run(cx: &mut Context, game: &mut Game, from: u64, ticks: u64) {
-        for number in from..from + ticks {
-            cx.tick_layer(game, Tick { number });
+    /// Runs `game`'s ticks `count` times on the input queued, from tick `from`.
+    fn run(cx: &mut Context, game: &mut Ticks, from: u64, count: u64) {
+        for number in from..from + count {
+            cx.tick_with(game, Tick { number });
         }
     }
 
@@ -700,7 +717,7 @@ mod tests {
     /// The keys walk the player, letting go stops it, and the camera stays over it.
     #[test]
     fn the_keys_walk_the_player() {
-        let (mut cx, mut game) = loaded();
+        let (mut cx, mut game, mut ticks) = loaded();
         let start = player(cx.world());
         let key = |key, pressed| Event::Key {
             key,
@@ -708,14 +725,14 @@ mod tests {
             repeat: false,
         };
         let _ = game.event(&mut cx, &key(Key::KeyD, true));
-        run(&mut cx, &mut game, 0, 32);
+        run(&mut cx, &mut ticks, 0, 32);
         let walked = player(cx.world());
         // Half a second at 5 units a second.
         assert!(walked.x > start.x + 2.0, "{start} to {walked}");
         let _ = game.event(&mut cx, &key(Key::KeyD, false));
-        run(&mut cx, &mut game, 32, 2);
+        run(&mut cx, &mut ticks, 32, 2);
         let stopped = player(cx.world());
-        run(&mut cx, &mut game, 34, 16);
+        run(&mut cx, &mut ticks, 34, 16);
         assert!((player(cx.world()) - stopped).length() < 1e-3);
         let (_, camera) = (cx.world().query::<(&Camera, &Transform)>())
             .next()
@@ -727,7 +744,7 @@ mod tests {
     /// The held trigger fires along the aim, and three hits bring an enemy down for its points.
     #[test]
     fn three_shots_bring_an_enemy_down() {
-        let (mut cx, mut game) = loaded();
+        let (mut cx, mut game, mut ticks) = loaded();
         let at = player(cx.world()) + Vec2::new(2.5, 0.0);
         let enemy = cx.world_mut().spawn((
             Transform::from_translation(at.extend(0.3).as_dvec3()),
@@ -753,11 +770,11 @@ mod tests {
             pressed,
         };
         let _ = game.event(&mut cx, &click(true));
-        run(&mut cx, &mut game, 0, 1);
+        run(&mut cx, &mut ticks, 0, 1);
         assert_eq!(cx.world().query::<&Shot>().count(), 1, "fired");
-        run(&mut cx, &mut game, 1, 48);
+        run(&mut cx, &mut ticks, 1, 48);
         let _ = game.event(&mut cx, &click(false));
-        run(&mut cx, &mut game, 49, 64);
+        run(&mut cx, &mut ticks, 49, 64);
         assert!(!cx.world().contains(enemy), "down");
         let score = cx.world().query::<&Run>().next().expect("a run").score;
         assert_eq!(score, ENEMY_POINTS);

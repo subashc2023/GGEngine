@@ -180,6 +180,8 @@ impl Recorder<'_> {
             aerial: AerialData::default(),
             reflections: ReflectionData::default(),
             mip_bias: 0.0,
+            alpha: data.draws.kept_alpha(),
+            unused: 0,
         }
     }
 

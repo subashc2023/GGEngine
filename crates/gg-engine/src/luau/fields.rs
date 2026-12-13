@@ -3,7 +3,7 @@
 use std::any::Any;
 use std::collections::BTreeMap;
 use std::ptr;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use gg_core::math::{Quat, Vec2, Vec3, Vec4};
 use gg_core::{Error, Result};
@@ -79,7 +79,7 @@ pub(super) fn field_of<'f>(fields: &'f [FieldRef], key: &Lua_) -> mlua::Result<&
 ///
 /// It's ordered by name, so a lookup compares a name about log n times, however alike the names.
 /// Each name is the copy its handle in `fields` keeps.
-pub(super) type Handled = BTreeMap<Rc<str>, Vec<(Field, u32)>>;
+pub(super) type Handled = BTreeMap<Arc<str>, Vec<(Field, u32)>>;
 
 #[cfg(test)]
 thread_local! {
@@ -121,7 +121,7 @@ fn looked() {
 /// handle found, and for one made, its entry in `handled` and any new copy of its name.
 pub(super) fn handle_of(
     (fields, handled): (&mut Vec<FieldRef>, &mut Handled),
-    component: &Rc<str>,
+    component: &Arc<str>,
     id: ComponentId,
     (index, name, ty): (u32, &str, Field),
     (reads, writes): (bool, bool),
@@ -142,19 +142,20 @@ pub(super) fn handle_of(
     let at = fields.partition_point(|field| field.handle < bits);
     let mut made = 0;
     let name = match handled.get_key_value(name) {
-        Some((kept, _)) => Rc::clone(kept),
+        Some((kept, _)) => Arc::clone(kept),
         None => {
             // A new name's copy, with its counts, and its entry in the type's map.
-            made += name.len() + 2 * size_of::<usize>() + size_of::<(Rc<str>, Vec<(Field, u32)>)>();
-            Rc::from(name)
+            made +=
+                name.len() + 2 * size_of::<usize>() + size_of::<(Arc<str>, Vec<(Field, u32)>)>();
+            Arc::from(name)
         }
     };
     let field = FieldRef {
         handle: bits,
-        component: Rc::clone(component),
+        component: Arc::clone(component),
         id: Some(id),
         index,
-        name: Rc::clone(&name),
+        name: Arc::clone(&name),
         ty,
         reads,
         writes,
@@ -175,7 +176,7 @@ pub(super) fn handle_of(
 /// ([`Shared::keeps`](super::Shared::keeps)).
 pub(super) struct Named {
     /// The type's name. Its handles keep this copy too ([`handle_of`]).
-    component: Rc<str>,
+    component: Arc<str>,
     /// Its fields scripts reach, in the type's order.
     reached: Vec<Ident>,
     /// Its fields of kinds scripts don't reach, such as lists.
@@ -212,13 +213,13 @@ fn names<'f>(
     shared: &Shared,
     name: &str,
     fields: impl Iterator<Item = (&'f Ident, bool)> + Clone,
-) -> Rc<Named> {
+) -> Arc<Named> {
     let mut kept = shared.named.borrow_mut();
     let was = kept.get(name);
     if let Some(was) = was
         && was.lists(fields.clone())
     {
-        return Rc::clone(was);
+        return Arc::clone(was);
     }
     let (mut reached, mut unreached) = (Vec::new(), Vec::new());
     for (field, reaches) in fields {
@@ -239,24 +240,24 @@ fn names<'f>(
     let mut bytes = size_of::<Named>() + 2 * size_of::<usize>() + owned(&reached);
     bytes += owned(&unreached);
     let component = match was {
-        Some(was) => Rc::clone(&was.component),
+        Some(was) => Arc::clone(&was.component),
         None => {
             // The name's copy, and its entry in the map.
-            bytes += name.len() + size_of::<(Rc<str>, Rc<Named>)>();
-            Rc::from(name)
+            bytes += name.len() + size_of::<(Arc<str>, Arc<Named>)>();
+            Arc::from(name)
         }
     };
     let listed = reached
         .iter()
         .map(|field| field.len() as u64 + 4)
         .sum::<u64>();
-    let named = Rc::new(Named {
+    let named = Arc::new(Named {
         listed: component.len() as u64 + crate::reflect::NAME_SHOWN as u64 + listed,
         component,
         reached,
         unreached,
     });
-    kept.insert(Rc::clone(&named.component), Rc::clone(&named));
+    kept.insert(Arc::clone(&named.component), Arc::clone(&named));
     drop(kept);
     shared.keeps(lua, bytes);
     named
@@ -434,7 +435,7 @@ pub(super) fn fill_handles<'f>(
     looked();
     let (room, types) = (refs.capacity(), by_type.len());
     // Keyed by the copy of the name the type's list keeps, so the type keeps one.
-    let handled = by_type.entry(Rc::clone(&named.component)).or_default();
+    let handled = by_type.entry(Arc::clone(&named.component)).or_default();
     let (mut kept, mut set) = (0, Ok(()));
     for (index, (field, ty)) in fields.enumerate() {
         let Some(ty) = reached_as(&ty) else {
@@ -450,7 +451,7 @@ pub(super) fn fill_handles<'f>(
         }
     }
     kept += (refs.capacity() - room) * size_of::<FieldRef>();
-    kept += (by_type.len() - types) * size_of::<(Rc<str>, Handled)>();
+    kept += (by_type.len() - types) * size_of::<(Arc<str>, Handled)>();
     drop((refs, by_type));
     // The handles made stay, even where the table failed for want of memory, and a later table
     // finds them, so they count now.

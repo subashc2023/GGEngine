@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use gg_api::{Captured, Client, UiList};
 use gg_engine::{
     Actions, App, Binding, Commands, Context, Controls, Error, Event, FrontEnd, GameUi, Key, Layer,
-    Level, Reflect, Source, Tick, World,
+    Level, Queue, Queued, Reflect, Source, Tick, Ticker, Ticks, World,
 };
 use serde_json::{Value, json};
 
@@ -103,8 +103,23 @@ struct Open(String);
 #[derive(Default)]
 struct Game {
     backdrop: Option<GameUi>,
-    asked: Vec<Open>,
+    asked: Queue<Open>,
     actions: Actions<Act>,
+}
+
+/// The game's ticks: they change to the scenes the game was asked for.
+struct Opens(Queued<Open>);
+
+impl Ticker for Opens {
+    fn tick(&mut self, world: &mut World, _: Tick) {
+        for Open(scene) in self.0.drain() {
+            world.change_scene(&scene);
+        }
+    }
+
+    fn commands(&mut self) -> Option<&mut dyn Commands> {
+        Some(&mut self.0)
+    }
 }
 
 impl Layer for Game {
@@ -119,14 +134,8 @@ impl Layer for Game {
         Ok(())
     }
 
-    fn tick(&mut self, world: &mut World, _: Tick) {
-        for Open(scene) in self.asked.drain(..) {
-            world.change_scene(&scene);
-        }
-    }
-
-    fn commands(&mut self) -> Option<&mut dyn Commands> {
-        Some(&mut self.asked)
+    fn ticks(&mut self) -> Option<Ticks> {
+        Some(Ticks::new(Opens(self.asked.queued())))
     }
 
     fn actions(&self) -> Controls {

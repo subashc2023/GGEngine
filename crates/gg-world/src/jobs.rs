@@ -1,8 +1,8 @@
 //! The job system: rayon-core's thread pool.
 //!
-//! A tick's systems hand rows to the pool through `join`. The ticks' thread is the pool's first, so
-//! it runs jobs while it waits. Outside the pool (tests' threads, a one-thread run), jobs run in
-//! turn on the calling thread.
+//! A tick's systems hand rows to the pool through `join`. The main thread is the pool's first, and
+//! the tick thread is one of its threads ([`spawn_long`]), so each runs jobs while it waits.
+//! Outside the pool (tests' threads, a one-thread run), jobs run in turn on the calling thread.
 
 use std::num::NonZeroUsize;
 use std::thread;
@@ -11,11 +11,11 @@ use std::time::Duration;
 use crate::codes;
 use gg_core::{Error, Result};
 
-/// Starts a pool of `threads` threads.
+/// Starts a pool of `threads` threads, and one more for the ticks ([`spawn_long`]).
 ///
-/// The calling thread runs the ticks and is the pool's first thread. With one thread, it starts
-/// none. Fails with `jobs.no_threads` if the threads can't start, or if a pool was started before
-/// in the process.
+/// The calling thread is the pool's first thread. With one thread, it starts none, and the ticks
+/// get a thread of their own. Fails with `jobs.no_threads` if the threads can't start, or if a pool
+/// was started before in the process.
 ///
 /// Returns with every thread warm, so steady frames allocate nothing. Each thread allocates at two
 /// first times. Both happen here, before it returns:
@@ -29,7 +29,7 @@ pub fn start(threads: NonZeroUsize) -> Result<()> {
     }
     let _zone = gg_core::zone!();
     rayon_core::ThreadPoolBuilder::new()
-        .num_threads(threads.get())
+        .num_threads(threads.get() + 1)
         .use_current_thread()
         // Within the 15 bytes Linux keeps of a thread's name.
         .thread_name(|index| format!("gg-job-{index}"))
@@ -60,6 +60,33 @@ fn warm_up() {
         }
     });
     thread::sleep(BUSY);
+}
+
+/// Runs `f` on a thread of its own until it returns: one of the pool's, if the calling thread is
+/// the pool's first, or else a new thread named `name`.
+///
+/// `f` runs jobs like the main thread ([`join`]). The pool's thread is the one [`start`] adds, so
+/// one long task at a time takes none from the jobs. A panic in `f` aborts the process, so `f`
+/// catches its own.
+///
+/// The calling thread must not run jobs until `f` has started, because it would take `f` up
+/// itself: `f` sits in its queue until another thread takes it. So it waits for a word from `f`.
+pub fn spawn_long(name: &str, f: impl FnOnce() + Send + 'static) -> Result<()> {
+    if rayon_core::current_thread_index().is_some() {
+        rayon_core::spawn(f);
+        return Ok(());
+    }
+    // Not rayon-core's own pool: a spawn from outside every pool would start it.
+    thread::Builder::new()
+        .name(name.to_owned())
+        .spawn(f)
+        .map(drop)
+        .map_err(|error| {
+            Error::new(
+                codes::JOBS_NO_THREADS,
+                format!("can't start the thread {name}: {error}"),
+            )
+        })
 }
 
 /// Runs `a` and `b`.

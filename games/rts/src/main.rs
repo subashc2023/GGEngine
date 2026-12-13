@@ -166,23 +166,44 @@ enum Act {
 /// The game's layer.
 struct Game {
     actions: Actions<Act>,
-    commands: Vec<Command>,
+    commands: Queue<Command>,
     /// Where the left button went down, in window pixels, while it's down.
     drag: Option<[f64; 2]>,
     /// When and where the last click on a unit let go, if no other click has happened since.
     last_click: Option<(Instant, [f64; 2])>,
-    /// Memory that ticks and frames reuse.
+    /// Lists each frame fills afresh, kept to keep their room: the selected units' rings, and
+    /// where each health bar floats with how full it is, from 0 to 1.
+    rings: Vec<Vec3>,
+    bars: Vec<(Vec3, f32)>,
+}
+
+/// The game's ticks: the commands, then the camera, the units' walks and routes, and the fights.
+struct Play {
+    commands: Queued<Command>,
     scratch: Scratch,
 }
 
-/// Lists that a tick or a frame fills afresh. They are kept to keep their room.
+impl Ticker for Play {
+    fn tick(&mut self, world: &mut World, _: Tick) {
+        for command in self.commands.drain() {
+            apply(world, command);
+        }
+        steer_camera(world);
+        walk_units(world, &mut self.scratch);
+        advance_routes(world);
+        fight(world, &mut self.scratch);
+    }
+
+    fn commands(&mut self) -> Option<&mut dyn Commands> {
+        Some(&mut self.commands)
+    }
+}
+
+/// Lists that a tick fills afresh. They are kept to keep their room.
 #[derive(Default)]
 struct Scratch {
     units: Vec<(Entity, Vec2)>,
     obstacles: Vec<(Vec2, f32)>,
-    rings: Vec<Vec3>,
-    /// Where each health bar floats, and how full it is, from 0 to 1.
-    bars: Vec<(Vec3, f32)>,
     foes: Vec<(Entity, Vec2)>,
     /// The enemies hit this tick and the health each loses.
     hits: Vec<(Entity, f32)>,
@@ -234,9 +255,18 @@ impl Game {
         actions.describe_control(Control::Cursor, cursor);
         Self {
             actions,
-            commands: Vec::new(),
+            commands: Queue::new(),
             drag: None,
             last_click: None,
+            rings: Vec::new(),
+            bars: Vec::new(),
+        }
+    }
+
+    /// The ticks, which take what the layer queues.
+    fn play(&self) -> Play {
+        Play {
+            commands: self.commands.queued(),
             scratch: Scratch::default(),
         }
     }
@@ -309,18 +339,8 @@ impl Layer for Game {
         self.commands.push(Command::Pan { dir: Vec2::ZERO });
     }
 
-    fn tick(&mut self, world: &mut World, _: Tick) {
-        for command in self.commands.drain(..) {
-            apply(world, command);
-        }
-        steer_camera(world);
-        walk_units(world, &mut self.scratch);
-        advance_routes(world);
-        fight(world, &mut self.scratch);
-    }
-
-    fn commands(&mut self) -> Option<&mut dyn Commands> {
-        Some(&mut self.commands)
+    fn ticks(&mut self) -> Option<Ticks> {
+        Some(Ticks::new(self.play()))
     }
 
     /// What `gg actions` lists, and `gg input` presses by name.
@@ -329,7 +349,7 @@ impl Layer for Game {
     }
 
     fn update(&mut self, cx: &mut Context, _: std::time::Duration) {
-        let rings = &mut self.scratch.rings;
+        let rings = &mut self.rings;
         rings.clear();
         for (unit, at) in cx.world().query::<(&Unit, &Transform)>() {
             if unit.selected {
@@ -355,7 +375,7 @@ impl Layer for Game {
 
     fn event(&mut self, cx: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
         // Queued now, so the next tick applies them.
-        let commands = &mut self.commands;
+        let commands = &self.commands;
         self.actions.event_shared(cx, event, |change| {
             if let Change::Axis2(Act::Pan, dir) = change {
                 commands.push(Command::Pan { dir });
@@ -401,7 +421,7 @@ impl Game {
     /// Draws a bar above each unit with [`Health`]: a dark back, and a front whose length is
     /// how full the unit's health is.
     fn draw_bars(&mut self, cx: &mut Context) {
-        let bars = &mut self.scratch.bars;
+        let bars = &mut self.bars;
         bars.clear();
         for (health, at) in cx.world().query::<(&Health, &Transform)>() {
             let full = (health.current / health.max).clamp(0.0, 1.0);
@@ -780,10 +800,17 @@ mod tests {
         world.spawn((unit, at))
     }
 
-    fn run(game: &mut Game, world: &mut World, ticks: u64) {
-        for number in 0..ticks {
-            game.tick(world, Tick { number });
+    /// Runs `play`'s ticks `count` times from tick 0, each taking what the layer queued since the
+    /// last, as a run's ticks do.
+    fn run(play: &mut Play, world: &mut World, count: u64) {
+        for number in 0..count {
+            tick(play, world, Tick { number });
         }
+    }
+
+    fn tick(play: &mut Play, world: &mut World, tick: Tick) {
+        play.commands.receive();
+        play.tick(world, tick);
     }
 
     /// The start scene saves to its own bytes, so a `gg scene save` changes only what was edited.
@@ -817,7 +844,8 @@ mod tests {
     #[test]
     fn selected_units_walk_to_the_order_apart_and_stop() {
         let mut world = world();
-        let mut game = Game::new();
+        let game = Game::new();
+        let mut play = game.play();
         let units: Vec<_> = (0..4)
             .map(|i| unit(&mut world, Vec2::new(i as f32 * 2.0, 5.0)))
             .collect();
@@ -834,7 +862,7 @@ mod tests {
             to: Vec2::new(0.0, -10.0),
             queue: false,
         });
-        run(&mut game, &mut world, 640);
+        run(&mut play, &mut world, 640);
         let still = world.get::<Unit>(bystander).expect("alive");
         assert!(!still.selected && !still.moving);
         let spots: Vec<Vec2> = units
@@ -853,7 +881,8 @@ mod tests {
     #[test]
     fn the_camera_pans_and_zooms_within_limits() {
         let mut world = world();
-        let mut game = Game::new();
+        let game = Game::new();
+        let mut play = game.play();
         let rig = RtsCamera {
             focus: Vec2::ZERO,
             distance: 24.0,
@@ -863,7 +892,7 @@ mod tests {
         let camera = world.spawn((rig, Transform::IDENTITY));
         game.commands.push(Command::Pan { dir: Vec2::Y });
         game.commands.push(Command::Zoom { lines: 100.0 });
-        run(&mut game, &mut world, 64);
+        run(&mut play, &mut world, 64);
         let rig = *world.get::<RtsCamera>(camera).expect("alive");
         assert!(rig.focus.y < -1.0 && rig.focus.x == 0.0, "{}", rig.focus);
         assert_eq!(rig.distance, ZOOM[0]);
@@ -878,7 +907,8 @@ mod tests {
         assert!(!gave_up(3, 5.0, 0.5) && gave_up(STALL, 5.0, 0.5));
         assert!(gave_up(NEAR_STALL, 0.4, 0.5) && !gave_up(NEAR_STALL, 5.0, 0.5));
         let mut world = world();
-        let mut game = Game::new();
+        let game = Game::new();
+        let mut play = game.play();
         let inside = world.spawn((
             Obstacle { radius: 2.0 },
             Transform::from_xyz(0.0, 0.0, -10.0),
@@ -892,7 +922,7 @@ mod tests {
             to: Vec2::new(0.0, -10.0),
             queue: false,
         });
-        run(&mut game, &mut world, 640);
+        run(&mut play, &mut world, 640);
         assert!(world.contains(inside));
         for unit in [walker, edge] {
             assert!(!world.get::<Unit>(unit).expect("alive").moving);
@@ -902,7 +932,7 @@ mod tests {
             to: Vec2::new(40.0, 0.0),
             queue: false,
         });
-        run(&mut game, &mut world, 640);
+        run(&mut play, &mut world, 640);
         let at = on_ground(world.get::<Transform>(edge).expect("alive"));
         assert!(at.x <= BOUND, "{at}");
         assert!(!world.get::<Unit>(edge).expect("alive").moving);
@@ -911,7 +941,8 @@ mod tests {
     #[test]
     fn queued_orders_are_walked_in_order() {
         let mut world = world();
-        let mut game = Game::new();
+        let game = Game::new();
+        let mut play = game.play();
         let walker = unit(&mut world, Vec2::ZERO);
         world.insert(walker, Route::default()).expect("alive");
         world.get_mut::<Unit>(walker).expect("alive").selected = true;
@@ -923,11 +954,11 @@ mod tests {
         for (nth, to) in places.into_iter().enumerate() {
             game.commands.push(Command::Order { to, queue: nth > 0 });
         }
-        game.tick(&mut world, Tick { number: 0 });
+        tick(&mut play, &mut world, Tick { number: 0 });
         assert_eq!(world.get::<Route>(walker).expect("alive").points.len(), 2);
         let mut targets = vec![world.get::<Unit>(walker).expect("alive").target];
         for number in 1..640 {
-            game.tick(&mut world, Tick { number });
+            tick(&mut play, &mut world, Tick { number });
             let target = world.get::<Unit>(walker).expect("alive").target;
             if targets.last() != Some(&target) {
                 targets.push(target);
@@ -941,7 +972,8 @@ mod tests {
     #[test]
     fn selected_units_hit_the_nearest_enemy_and_the_dead_are_removed() {
         let mut world = world();
-        let mut game = Game::new();
+        let game = Game::new();
+        let mut play = game.play();
         let hero = unit(&mut world, Vec2::ZERO);
         let bystander = unit(&mut world, Vec2::new(0.0, 1.5));
         let attack = Attack {
@@ -971,9 +1003,9 @@ mod tests {
         };
         let (near, far) = (enemy(&mut world, -3.0), enemy(&mut world, -9.0));
         world.get_mut::<Unit>(hero).expect("alive").selected = true;
-        run(&mut game, &mut world, 1);
+        run(&mut play, &mut world, 1);
         assert_eq!(world.get::<Health>(near).expect("alive").current, 20.0);
-        run(&mut game, &mut world, 8);
+        run(&mut play, &mut world, 8);
         assert!(!world.contains(near), "30 damage twice takes 50 health");
         assert_eq!(world.get::<Health>(far).expect("alive").current, 50.0);
         assert!(world.contains(bystander), "unselected units don't attack");
@@ -982,11 +1014,12 @@ mod tests {
     #[test]
     fn select_many_selects_exactly_those() {
         let mut world = world();
-        let mut game = Game::new();
+        let game = Game::new();
+        let mut play = game.play();
         let a = unit(&mut world, Vec2::ZERO);
         let b = unit(&mut world, Vec2::X * 3.0);
         game.commands.push(Command::SelectMany { units: vec![b] });
-        run(&mut game, &mut world, 1);
+        run(&mut play, &mut world, 1);
         assert!(!world.get::<Unit>(a).expect("alive").selected);
         assert!(world.get::<Unit>(b).expect("alive").selected);
     }

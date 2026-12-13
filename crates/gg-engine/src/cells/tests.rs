@@ -11,7 +11,7 @@ use crate::ecs::Saved;
 use crate::layer::Commands;
 use crate::reflect::Reflect;
 use crate::testing::at;
-use crate::{Component, Context, Entity, Layer, Owner, Tick, Transform, World};
+use crate::{Component, Context, Entity, Layer, Owner, Tick, Ticker, Ticks, Transform, World};
 
 /// A command of [`Walker`]'s.
 #[derive(Clone, Copy, Debug, Reflect)]
@@ -23,9 +23,12 @@ pub(crate) enum Walk {
 }
 
 /// Builds a world of cells on attach, like [`streaming`], over [`project`]'s `cells` folder. Each
-/// tick, it moves what its commands say.
+/// tick, its ticker moves what its commands say.
+pub(crate) struct Walker;
+
+/// [`Walker`]'s ticker, whose commands the tests fill through the stack.
 #[derive(Default)]
-pub(crate) struct Walker(Vec<Walk>);
+struct Walking(Vec<Walk>);
 
 impl Layer for Walker {
     fn attach(&mut self, cx: &mut Context) {
@@ -37,6 +40,12 @@ impl Layer for Walker {
         world.spawn((at(5.0), StreamingSource { radius: 10.0 }));
     }
 
+    fn ticks(&mut self) -> Option<Ticks> {
+        Some(Ticks::new(Walking::default()))
+    }
+}
+
+impl Ticker for Walking {
     fn tick(&mut self, world: &mut World, _: Tick) {
         for walk in self.0.drain(..) {
             let (moved, x) = match walk {
@@ -595,7 +604,7 @@ fn cells_prepared_on_threads_come_in_as_prepared_on_the_spot() {
                  ),\n    },\n)\n";
     let one = scene(&[(id_of(1).get(), 15.0)]).replace("    },\n)\n", model);
     fs::write(root.join("cells/1_0_0.ron"), one).expect("a cell");
-    let mut run = App::new("Walking").root(&root).layer(Walker::default());
+    let mut run = App::new("Walking").root(&root).layer(Walker);
     run.stack.sync_test();
     let mut cx = Context::seeded(1).root(root.clone());
     cx.scene.cells.preparing = Preparing::threaded();
@@ -1050,7 +1059,7 @@ fn a_streaming_run_runs_again_alike_and_replays_to_its_hashes() {
 
     let dir = Scratch::new("cells-replay");
     let root = project(&dir.0);
-    let app = || App::new("Walking").root(&root).layer(Walker::default());
+    let app = || App::new("Walking").root(&root).layer(Walker);
     let path = dir.0.join("run.recording");
     let mut run = app();
     run.stack
@@ -1119,6 +1128,70 @@ fn a_streaming_run_runs_again_alike_and_replays_to_its_hashes() {
     );
 }
 
+/// Ticks on the tick thread stream cells as ticks on the main thread do, preparing them on threads
+/// and waiting for them, under a SyncTest: the same worlds and cells tick by tick, and the same
+/// recording.
+#[test]
+fn cells_stream_on_the_tick_thread_as_on_the_main_thread() {
+    use crate::App;
+    use crate::recording::Recorder;
+
+    let run = |away: bool| {
+        let dir = Scratch::new(if away { "cells-away" } else { "cells-here" });
+        let root = project(&dir.0);
+        let path = dir.0.join("run.recording");
+        let mut run = App::new("Walking").root(&root).layer(Walker);
+        run.stack
+            .record(Recorder::create(&path, run.name).expect("created"));
+        run.stack.sync_test();
+        let mut cx = Context::seeded(1).root(root.clone());
+        cx.scene.cells.preparing = Preparing::threaded();
+        run.stack.attach(&mut cx).expect("loaded");
+        if away {
+            run.stack.tick_away(false).expect("started");
+        }
+        let started = std::time::Instant::now();
+        let mut seen = Vec::new();
+        let mut number = 0;
+        let mut queued = None;
+        while number < WALK.len() as u64 {
+            if queued != Some(number) {
+                queued = Some(number);
+                if let Some(walk) = WALK[number as usize] {
+                    let queue = run.stack.commands_of(0).expect("a queue");
+                    queue.push(&walk.to_value()).expect("queued");
+                }
+            }
+            let now = std::time::Instant::now();
+            match run.stack.run_ticks(&mut cx, number, 1, true, now, 0.0) {
+                Some((1, false)) => {
+                    number += 1;
+                    seen.push((cx.world().hash().content, cells_in(&cx)));
+                }
+                Some((0, true)) => {
+                    assert!(started.elapsed().as_secs() < 30, "prepared at last");
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                ran => panic!("one tick or a wait, not {ran:?}"),
+            }
+        }
+        assert!(!cx.exiting(), "every tick alike");
+        let matched = run.stack.sync_test_mut().map(|sync| sync.matched());
+        assert_eq!(matched, Some(WALK.len() as u64));
+        run.stack.detach(&mut cx);
+        run.stack.recorded().expect("written");
+        (seen, fs::read_to_string(&path).expect("written"))
+    };
+    let here = run(false);
+    let away = run(true);
+    assert_eq!(
+        here.0.last().map(|(_, cells)| &cells[..]),
+        Some(&[0, 1][..])
+    );
+    assert_eq!(away.0, here.0, "the worlds and cells tick by tick");
+    assert_eq!(away.1, here.1, "the recording");
+}
+
 /// A world whose cells the game makes needs no folder: a missing one warns of nothing.
 #[test]
 fn a_made_world_needs_no_folder() {
@@ -1155,7 +1228,7 @@ fn a_run_of_made_cells_replays_naming_no_made_cell() {
     let root = project(&dir.0);
     let app = || {
         let app = App::new("Making").root(&root);
-        app.layer(Walker::default()).layer(Maker)
+        app.layer(Walker).layer(Maker)
     };
     let path = dir.0.join("run.recording");
     let mut run = app();

@@ -223,6 +223,10 @@ struct Frame {
     // share, 0 at its size and -1 at half. So they keep the detail that the size it's shown at has.
     // 0 on the canvas.
     float mip_bias;
+    // How far kept sprites are from where the tick before left them to where the latest did, 0 to
+    // 1: src/kept_sprites.rs's `KeptSprite`.
+    float alpha;
+    uint unused;
 };
 
 // What the view shows in place of its light, `Frame::view_mode`, numbered as `Channel` in

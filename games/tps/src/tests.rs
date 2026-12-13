@@ -11,22 +11,34 @@ fn dir() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// A context with the game's start scene loaded, and the layer.
+/// A context with the game's start scene loaded, the layer and its ticks.
 /// The game's `load` makes them this way.
-fn loaded() -> (Context, Game) {
+fn loaded() -> (Context, Game, Ticks) {
     let mut cx = Context::seeded(1).root(dir());
     let mut game = Game::new();
     game.load(&mut cx).expect("loaded");
     let path = dir().join("scenes/main.ron");
     cx.load_scene_file(path).expect("the scene loads");
-    (cx, game)
+    let ticks = game.ticks().expect("it ticks");
+    (cx, game, ticks)
 }
 
-/// Runs `ticks` of the layer's ticks, on the input queued.
-fn run(cx: &mut Context, game: &mut Game, ticks: u64) {
-    for number in 0..ticks {
-        cx.tick_layer(game, Tick { number });
+/// Runs `count` of the game's ticks, on the input queued.
+fn run(cx: &mut Context, game: &mut Ticks, count: u64) {
+    for number in 0..count {
+        cx.tick_with(game, Tick { number });
     }
+}
+
+/// What `queue` holds for the next tick, left there.
+fn queued(queue: &Queue<Command>) -> Vec<Command> {
+    let mut taken = queue.queued();
+    taken.receive();
+    let queued: Vec<Command> = taken.drain().collect();
+    for command in &queued {
+        queue.push(command.clone());
+    }
+    queued
 }
 
 /// Presses or lets go of `key`, as the window would.
@@ -64,12 +76,12 @@ fn the_scene_loads_and_saves_as_it_is() {
 /// Another dodge before `roll_cooldown` is up does nothing. Once it's up, a dodge rolls again.
 #[test]
 fn a_dodge_rolls_and_waits_out_its_cooldown() {
-    let (mut cx, mut game) = loaded();
+    let (mut cx, mut game, mut ticks) = loaded();
     // Lands on the floor first, then walks right.
-    run(&mut cx, &mut game, 64);
+    run(&mut cx, &mut ticks, 64);
     key(&mut cx, &mut game, Key::KeyD, true);
     tap(&mut cx, &mut game, Key::ControlLeft);
-    run(&mut cx, &mut game, 1);
+    run(&mut cx, &mut ticks, 1);
     let (entity, _) = player(cx.world());
     let rolled = |cx: &Context| *cx.world().get::<Player>(entity).expect("a player");
     let rolling = rolled(&cx);
@@ -85,26 +97,26 @@ fn a_dodge_rolls_and_waits_out_its_cooldown() {
         .velocity;
     assert!((velocity.x - rolling.roll_speed).abs() < 1e-4, "{velocity}");
     // Past the roll but inside the cooldown, a dodge is dropped, not kept for later.
-    let ticks = |seconds: f32| (seconds / Tick::SECONDS).ceil() as u64;
-    run(&mut cx, &mut game, ticks(rolling.roll_time));
+    let count = |seconds: f32| (seconds / Tick::SECONDS).ceil() as u64;
+    run(&mut cx, &mut ticks, count(rolling.roll_time));
     tap(&mut cx, &mut game, Key::ControlLeft);
-    run(&mut cx, &mut game, 1);
+    run(&mut cx, &mut ticks, 1);
     assert_eq!(rolled(&cx).rolling, 0.0);
-    run(&mut cx, &mut game, ticks(rolling.roll_cooldown));
+    run(&mut cx, &mut ticks, count(rolling.roll_cooldown));
     tap(&mut cx, &mut game, Key::ControlLeft);
-    run(&mut cx, &mut game, 1);
+    run(&mut cx, &mut ticks, 1);
     assert!(rolled(&cx).rolling > 0.0);
 }
 
 /// Forward walks the player away from the camera, a jump lifts it, and the camera follows.
 #[test]
 fn the_player_walks_forward_jumps_and_the_camera_follows() {
-    let (mut cx, mut game) = loaded();
+    let (mut cx, mut game, mut ticks) = loaded();
     // Lands on the floor first, then walks forward for a second.
-    run(&mut cx, &mut game, 64);
+    run(&mut cx, &mut ticks, 64);
     let (entity, start) = player(cx.world());
     key(&mut cx, &mut game, Key::KeyW, true);
-    run(&mut cx, &mut game, 64);
+    run(&mut cx, &mut ticks, 64);
     let walked = player(cx.world()).1;
     assert!(
         walked.z < start.z - 5.0 && walked.x.abs() < 0.01,
@@ -112,7 +124,7 @@ fn the_player_walks_forward_jumps_and_the_camera_follows() {
     );
     key(&mut cx, &mut game, Key::KeyW, false);
     tap(&mut cx, &mut game, Key::Space);
-    run(&mut cx, &mut game, 8);
+    run(&mut cx, &mut ticks, 8);
     let jumping = player(cx.world()).1;
     assert!(jumping.y > walked.y + 0.5, "{jumping}");
     let grounded = |world: &World| {
@@ -129,8 +141,8 @@ fn the_player_walks_forward_jumps_and_the_camera_follows() {
 /// The mouse turns the rig, and a shot from its middle removes the target it hits and scores.
 #[test]
 fn a_shot_removes_the_target_it_hits() {
-    let (mut cx, mut game) = loaded();
-    run(&mut cx, &mut game, 4);
+    let (mut cx, _, mut ticks) = loaded();
+    run(&mut cx, &mut ticks, 4);
     let targets = |world: &World| world.query::<&Target>().count();
     assert_eq!(targets(cx.world()), 5);
     // Aimed at the sky, nothing is hit.
@@ -140,7 +152,7 @@ fn a_shot_removes_the_target_it_hits() {
             by: Vec2::new(0.0, -400.0),
         },
     );
-    run(&mut cx, &mut game, 2);
+    run(&mut cx, &mut ticks, 2);
     apply(cx.world_mut(), &Command::Fire);
     assert_eq!(targets(cx.world()), 5);
     // Aim at the red target from where the camera is, as the rig turns toward it.
@@ -162,7 +174,7 @@ fn a_shot_removes_the_target_it_hits() {
             look.yaw = libm::atan2f(-way.x, -way.z).rem_euclid(TAU);
             look.pitch = libm::asinf(way.y);
         }
-        run(&mut cx, &mut game, 1);
+        run(&mut cx, &mut ticks, 1);
     }
     apply(cx.world_mut(), &Command::Fire);
     // Knocked, not gone: it tumbles, and goes after TOPPLE seconds.
@@ -179,7 +191,7 @@ fn a_shot_removes_the_target_it_hits() {
     );
     run(
         &mut cx,
-        &mut game,
+        &mut ticks,
         (TOPPLE / Tick::SECONDS).ceil() as u64 + 2,
     );
     assert!(!cx.world().contains(aimed));
@@ -192,7 +204,7 @@ fn a_shot_removes_the_target_it_hits() {
 /// A click in the view grabs the cursor and fires nothing; Escape lets it go.
 #[test]
 fn a_click_grabs_the_cursor_and_escape_lets_go() {
-    let (mut cx, mut game) = loaded();
+    let (mut cx, mut game, _) = loaded();
     let click = Event::MouseButton {
         button: MouseButton::Left,
         pressed: true,
@@ -200,9 +212,9 @@ fn a_click_grabs_the_cursor_and_escape_lets_go() {
     let _ = game.event(&mut cx, &click);
     game.update(&mut cx, Duration::from_millis(16));
     assert!(cx.cursor_grabbed());
-    assert!(game.commands.is_empty(), "{:?}", game.commands);
+    assert_eq!(queued(&game.commands), []);
     let _ = game.event(&mut cx, &click);
-    assert_eq!(game.commands, [Command::Fire]);
+    assert_eq!(queued(&game.commands), [Command::Fire]);
     let escape = Event::Key {
         key: Key::Escape,
         pressed: true,
@@ -217,8 +229,8 @@ fn a_click_grabs_the_cursor_and_escape_lets_go() {
 /// it in.
 #[test]
 fn the_camera_sits_behind_the_shoulder_and_walls_pull_it_in() {
-    let (mut cx, mut game) = loaded();
-    run(&mut cx, &mut game, 64);
+    let (mut cx, _, mut ticks) = loaded();
+    run(&mut cx, &mut ticks, 64);
     let (_, at) = player(cx.world());
     let camera = |cx: &Context| view(cx.world()).expect("a camera");
     let (_, eye, forward) = camera(&cx);
@@ -238,7 +250,7 @@ fn the_camera_sits_behind_the_shoulder_and_walls_pull_it_in() {
     };
     cx.world_mut()
         .spawn((wall, fixed, BoxCollider3D::default()));
-    run(&mut cx, &mut game, 2);
+    run(&mut cx, &mut ticks, 2);
     let (_, pulled, _) = camera(&cx);
     assert!((pulled - at).length() < 2.0, "pulled in: {pulled}");
 }

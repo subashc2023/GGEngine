@@ -42,7 +42,7 @@ pub const BELT_STEPS: u32 = 256;
 /// - **State.** It's a component, so the hash, snapshots, rewinds, peers and scene files carry its
 ///   items. `moving` is the step's: the items ahead of it are packed. 0 is always right, and a
 ///   scene may leave it so.
-#[derive(Clone, Debug, PartialEq, Reflect)]
+#[derive(Debug, PartialEq, Reflect)]
 pub struct Belt {
     /// Its length, in steps: 2,048 is 8 units.
     #[reflect(default = 2048)]
@@ -64,6 +64,38 @@ pub struct Belt {
     pub items: BeltItems,
     /// The step's: the items before it are packed.
     pub moving: u32,
+}
+
+impl Clone for Belt {
+    fn clone(&self) -> Self {
+        Self {
+            items: self.items.clone(),
+            ..*self
+        }
+    }
+
+    /// Copies into its own items' memory, so a snapshot into a kept world doesn't allocate.
+    fn clone_from(&mut self, source: &Self) {
+        // Every field by name, so a field added can't be missed.
+        let Self {
+            length,
+            speed,
+            spacing,
+            feeds,
+            feeds_at,
+            wakes,
+            items,
+            moving,
+        } = source;
+        self.length = *length;
+        self.speed = *speed;
+        self.spacing = *spacing;
+        self.feeds = *feeds;
+        self.feeds_at = *feeds_at;
+        self.wakes = *wakes;
+        self.items.clone_from(items);
+        self.moving = *moving;
+    }
 }
 
 /// An item on a [`Belt`].

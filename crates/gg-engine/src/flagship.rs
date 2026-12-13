@@ -25,7 +25,8 @@
 //! colony steps, the game reacts to done jobs, chunks stream, and the world's hash is taken as
 //! lockstep takes it. The probe reports each phase's and the whole tick's mean, 99th percentile
 //! and worst on one thread and on every core, then what a lockstep joiner receives, and the
-//! world's memory.
+//! world's memory. `flagship_copy_probe` measures what keeping a second copy of the world current
+//! each tick costs, as a tick thread would.
 //!
 //! [`Scale::SMALL`] is the same world at a hundredth, for tests. [`frames`] measures what a frame
 //! of it costs, drawn on the GPU.
@@ -677,6 +678,75 @@ fn flagship_probe() {
         let name = name.rsplit("::").next().unwrap_or(name);
         println!("{name:>24} {:>9.1}", *bytes as f64 / 1e6);
     }
+}
+
+/// What keeping a second copy of the world current costs: a tick thread's main thread would read
+/// one while the tick changes the other.
+///
+/// ```sh
+/// cargo test --release -p gg-engine --lib flagship_copy_probe -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "a measurement, run in release: see the module's docs"]
+fn flagship_copy_probe() {
+    let scale = match std::env::var("GG_FLAGSHIP").as_deref() {
+        Ok("small") => Scale::SMALL,
+        _ => Scale::FULL,
+    };
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let (mut cx, mods, mut whole) = whole(scale, 7);
+    let data = mods.data();
+    let world = cx.world_mut();
+    let (cloned, ticks, copies, copy) = jobs::on_threads(cores, || {
+        for number in 0..WARM_UP {
+            whole.tick(world, &data, number);
+        }
+        let start = Instant::now();
+        let mut copy = world.clone();
+        let cloned = ms(start);
+        let (mut ticks, mut copies) = (Vec::new(), Vec::new());
+        for number in WARM_UP..WARM_UP + MEASURED {
+            let start = Instant::now();
+            whole.tick(world, &data, number);
+            ticks.push(ms(start));
+            let start = Instant::now();
+            copy.clone_from(world);
+            copies.push(ms(start));
+            assert_eq!(copy.hash(), world.hash(), "tick {number}");
+        }
+        (cloned, ticks, copies, copy)
+    });
+    // Counted on one thread, because the counts are each thread's own.
+    let mut copy = copy;
+    let allocations = jobs::on_threads(1, || {
+        (WARM_UP + MEASURED..WARM_UP + MEASURED + 64)
+            .map(|number| {
+                whole.tick(world, &data, number);
+                crate::allocations::counted(|| copy.clone_from(world)).0
+            })
+            .sum::<u64>()
+    });
+    let memory = copy.memory();
+    let mb = memory.total() as f64 / 1e6;
+    let [tick, tick_p99, tick_worst] = spread(&ticks);
+    let [mean, p99, worst] = spread(&copies);
+    println!(
+        "{scale:?}: {} entities, {:.1} MB, {mb:.1} MB of it copied; {cores} cores; {WARM_UP} \
+         ticks warm, {MEASURED} measured; times in ms",
+        memory.entities,
+        world.memory().total() as f64 / 1e6
+    );
+    println!(
+        "a tick: mean {tick:.3}, p99 {tick_p99:.3}, worst {tick_worst:.3}; a clone, allocating: \
+         {cloned:.2}"
+    );
+    println!(
+        "copied into kept memory: mean {mean:.3}, p99 {p99:.3}, worst {worst:.3}, {:.0} GB/s; \
+         {:.1} allocations a copy",
+        // MB a millisecond is GB a second.
+        mb / mean,
+        allocations as f64 / 64.0
+    );
 }
 
 #[cfg(test)]

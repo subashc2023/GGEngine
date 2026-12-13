@@ -608,10 +608,12 @@ mod tests {
         struct Gilder;
 
         impl crate::Layer for Gilder {
-            fn tick(&mut self, world: &mut World, tick: crate::Tick) {
-                let mut sets = world.set_ui_for(None, "hud");
-                sets.data("gold", (tick.number as f64).into());
-                sets.queue();
+            fn ticks(&mut self) -> Option<crate::Ticks> {
+                Some(crate::Ticks::each(|world, tick| {
+                    let mut sets = world.set_ui_for(None, "hud");
+                    sets.data("gold", (tick.number as f64).into());
+                    sets.queue();
+                }))
             }
         }
 

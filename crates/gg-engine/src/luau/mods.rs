@@ -1,10 +1,9 @@
 //! Mods: scripts a player installs, as [`Mods`] says.
 
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::rc::{Rc, Weak};
+use std::sync::Arc;
 use std::time::Duration;
 
 use gg_core::{Error, Result};
@@ -14,7 +13,7 @@ use tracing::{info, warn};
 
 use super::compile::Compiles;
 use super::data::{self, Short, Staged};
-use super::{BUDGET, DEADLINE, Held, Host, SharedData};
+use super::{BUDGET, Common, DEADLINE, Gone, Held, Host, SharedData};
 use crate::codes;
 use crate::grant::Grant;
 use crate::hang::{self, Region};
@@ -136,7 +135,7 @@ const RERUN_BUDGETS: u64 = 16;
 /// joiner runs its host's mods, and a replay runs its recording's, each granted no more than its
 /// own game grants. A run restored from a snapshot loads those installed.
 pub struct Mods {
-    set: Rc<RefCell<Set>>,
+    set: Common<Set>,
 }
 
 /// A mod a game ships in its code, which [`Mods::load_with`] loads before those installed.
@@ -208,6 +207,51 @@ struct Loaded {
     host: Host,
 }
 
+/// The run's mods, for a tick on the tick thread to tell which went past their deadline
+/// ([`RunMods::lend_deadlines`]).
+///
+/// The main thread doesn't reach the mods while the tick thread holds these, because a mod's set
+/// is borrowed by one thread at a time.
+#[derive(Default)]
+pub(crate) struct Deadlines(Vec<Gone<Set>>);
+
+impl Deadlines {
+    /// Like [`RunMods::any_off`].
+    pub(crate) fn any_off(&self) -> bool {
+        any_off(&self.0)
+    }
+
+    /// Like [`RunMods::take_off`].
+    pub(crate) fn take_off(&self) -> Vec<String> {
+        take_off(&self.0)
+    }
+}
+
+/// Runs `f` on each loaded mod's [`Held`], in `sets`.
+fn each_held(sets: &[Gone<Set>], mut f: impl FnMut(&Held)) {
+    for set in sets.iter().filter_map(Gone::upgrade) {
+        for loaded in &set.borrow().mods {
+            f((loaded.host.shared.held.as_ref()).expect("a mod's host holds it"));
+        }
+    }
+}
+
+fn any_off(sets: &[Gone<Set>]) -> bool {
+    let mut off = false;
+    each_held(sets, |held| off |= held.off.get());
+    off
+}
+
+fn take_off(sets: &[Gone<Set>]) -> Vec<String> {
+    let mut names = Vec::new();
+    each_held(sets, |held| {
+        if held.off.get() && !held.told.replace(true) {
+            names.push(held.name.clone());
+        }
+    });
+    names
+}
+
 /// A run's mods, kept in its context.
 ///
 /// It holds where the mods come from, and the [`Mods`] its layers loaded. A lockstep joiner's
@@ -221,10 +265,10 @@ pub(crate) struct RunMods {
     /// A replay's recorded mods, run in place of those installed.
     pub(crate) recorded: Option<Vec<ModText>>,
     /// The record of installed mods in play, in a run that keeps one.
-    pub(crate) record: Option<Rc<Record>>,
+    pub(crate) record: Option<Arc<Record>>,
     /// Whether a SyncTest runs each tick again, so its mods have no deadline by the clock.
     pub(crate) sync_tested: bool,
-    sets: Vec<Weak<RefCell<Set>>>,
+    sets: Vec<Gone<Set>>,
 }
 
 impl Mods {
@@ -304,9 +348,9 @@ impl Mods {
             deadline: timed.then_some(DEADLINE),
         };
         set.load_ordered(cx.world_mut(), own, others, as_ordered);
-        let set = Rc::new(RefCell::new(set));
+        let set = Common::new(set);
         cx.script.mods.sets.retain(|kept| kept.strong_count() > 0);
-        cx.script.mods.sets.push(Rc::downgrade(&set));
+        cx.script.mods.sets.push(set.downgrade());
         Self { set }
     }
 
@@ -786,7 +830,7 @@ impl RunMods {
     /// The mods the run's layers loaded, as they came, without duplicates.
     pub(crate) fn applied(&self) -> Vec<ModText> {
         let mut applied: Vec<ModText> = Vec::new();
-        for set in self.sets.iter().filter_map(Weak::upgrade) {
+        for set in self.sets.iter().filter_map(Gone::upgrade) {
             for loaded in &set.borrow().mods {
                 if !applied.contains(&loaded.text) {
                     applied.push(loaded.text.clone());
@@ -797,45 +841,35 @@ impl RunMods {
     }
 
     /// What holds each of the run's loaded mods.
-    fn each_held(&self, mut f: impl FnMut(&Held)) {
-        for set in self.sets.iter().filter_map(Weak::upgrade) {
-            for loaded in &set.borrow().mods {
-                f((loaded.host.shared.held.as_ref()).expect("a mod's host holds it"));
-            }
-        }
-    }
-
     /// Whether a mod of the run is off, its calls in a tick past their deadline ([`Held::late`]).
     pub(crate) fn any_off(&self) -> bool {
-        let mut off = false;
-        self.each_held(|held| off |= held.off.get());
-        off
+        any_off(&self.sets)
     }
 
     /// The names of the mods turned off since this was last called. It allocates nothing without
     /// any.
     pub(crate) fn take_off(&self) -> Vec<String> {
-        let mut names = Vec::new();
-        self.each_held(|held| {
-            if held.off.get() && !held.told.replace(true) {
-                names.push(held.name.clone());
-            }
-        });
-        names
+        take_off(&self.sets)
+    }
+
+    /// Has `deadlines` reach the run's mods, for ticks on the tick thread. It allocates nothing
+    /// while the mods stay.
+    pub(crate) fn lend_deadlines(&self, deadlines: &mut Deadlines) {
+        deadlines.0.clone_from(&self.sets);
     }
 
     /// Gives the calls of each mod loaded `deadline` in a tick in place of [`DEADLINE`], or none,
     /// for a test. Past one of zero, the first look at the clock is late.
     #[cfg(test)]
     pub(crate) fn limit_deadline(&self, deadline: Option<Duration>) {
-        self.each_held(|held| held.deadline.set(deadline));
+        each_held(&self.sets, |held| held.deadline.set(deadline));
     }
 
     /// Whether the run has mods, and none has a deadline.
     #[cfg(test)]
     pub(crate) fn untimed(&self) -> bool {
         let (mut mods, mut timed) = (0, 0);
-        self.each_held(|held| {
+        each_held(&self.sets, |held| {
             mods += 1;
             timed += u32::from(held.deadline.get().is_some());
         });
@@ -844,13 +878,13 @@ impl RunMods {
 
     /// Whether any of the run's [`Mods`] loaded other mods than `mods`.
     pub(crate) fn differs(&self, mods: &[ModText]) -> bool {
-        let sets: Vec<_> = self.sets.iter().filter_map(Weak::upgrade).collect();
+        let sets: Vec<_> = self.sets.iter().filter_map(Gone::upgrade).collect();
         !(sets.iter()).all(|set| set.borrow().mods.iter().map(|loaded| &loaded.text).eq(mods))
     }
 
     /// Forgets the component types declared since the first [`Mods`] loaded.
     pub(crate) fn forget_loaded(&self, world: &mut World) {
-        if let Some(first) = self.sets.iter().find_map(Weak::upgrade) {
+        if let Some(first) = self.sets.iter().find_map(Gone::upgrade) {
             world.forget_types(first.borrow().base_types);
         }
     }
@@ -858,7 +892,7 @@ impl RunMods {
     /// Loads `mods`, in settled order, into each of the run's [`Mods`].
     pub(crate) fn load_taken(&self, world: &mut World, mods: &[ModText]) {
         let _region = hang::region(Region::Mods);
-        let sets: Vec<_> = self.sets.iter().filter_map(Weak::upgrade).collect();
+        let sets: Vec<_> = self.sets.iter().filter_map(Gone::upgrade).collect();
         hang::mods(&names(mods));
         for set in sets {
             let mut set = set.borrow_mut();
@@ -2371,7 +2405,7 @@ mod tests {
         let (mut record, _) = Record::open(&state.0, false).expect("the record");
         record.hold(["bad".to_owned(), "own".to_owned()].into(), true);
         let (mut cx, _) = modded(&dir.0, 0);
-        cx.script.mods.record = Some(Rc::new(record));
+        cx.script.mods.record = Some(Arc::new(record));
         let own = [GameMod {
             manifest: "(name: \"own\", version: \"1.0.0\", game: \"Modded\", capabilities: [])",
             files: &[],

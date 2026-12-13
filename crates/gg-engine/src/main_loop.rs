@@ -123,164 +123,167 @@ pub(crate) fn run_headless(
         args.paused,
         api.is_some(),
     );
-    let rendered = started.and_then(|()| {
-        while args.frames.is_none_or(|limit| handed < limit) {
-            // A client's cap, as a window's frame rate limit; the frame before's wait to be due.
-            if embedded {
-                cx.frame.perf.limited(limiter.wait(api::max_fps(&cx)));
-            }
-            // A frame its client takes waits for that instead, paused, stopped or playing
-            // (`api::pace`).
-            if !embedded || api::handing(&api).is_none() {
-                api::idle(&mut api, &stepper);
-            }
-            if api::serve(&mut api, &mut cx, &mut app.stack, &mut stepper) {
-                debug!("A tool asked the run to end");
-                break;
-            }
-            // The renderer, the context and egui's state go too, as `restart::Restart` says.
-            #[cfg(feature = "dev")]
-            if let Some(restart) = api::take_restart(&mut api) {
-                let _loading = api::loading();
-                let ticks = stepper.ticks;
-                let teardown = Instant::now();
-                Restart::tear_down(&mut app.stack, &mut cx);
-                egui = crate::egui_context();
-                egui_runs = !embedded;
-                let teardown_ms = millis(teardown);
-                let restored = restart.build(app, ticks, teardown_ms).and_then(|restored| {
-                    let started = Instant::now();
-                    render.renew(|old| {
-                        // The old renderer's cache holds the file's pipelines and this run's.
-                        // Without it, the file starts the new cache. Either way the new
-                        // renderer's pipelines save to the file at exit.
-                        let cache = (old.pipeline_cache().ok().flatten())
-                            .or_else(|| pipelines.as_deref().map(pipeline_cache::load));
-                        drop(old);
-                        let settings = Settings {
-                            pipeline_cache: cache.as_deref(),
-                            pipeline_cache_file: pipelines.as_deref(),
-                            ..self::settings(app, args)
-                        };
-                        Renderer::headless(load_vulkan(app, args), &settings, width, height)
-                    })?;
-                    cx = Context::of_run(None, app, embedded);
-                    cx.ui.front.opens = app.opens(args, true);
-                    cx.set_render_scale(args.render_scale);
-                    api::debug(&api, &mut cx);
-                    crate::debug_overlays::start(&mut cx, args.overlays.as_deref());
-                    stepper = headless_stepper(app, real_time);
-                    let serves = api.is_some();
-                    restored.resume(app, &mut cx, &mut stepper, serves, started)
-                });
-                restart::answer(&mut api, restored, ticks, stepper.ticks);
-            }
-            if embedded
-                && cx.exiting()
-                && api::stop_at_exit(&mut api, &mut cx, &mut app.stack, &mut stepper)
-            {
-                debug!("A layer asked the run to end while a copy played: the copy stopped");
-            }
-            if cx.exiting() {
-                debug!("A layer asked the run to end");
-                break;
-            }
-            if interrupt::interrupted() {
-                info!("Ending the run, as Ctrl+C asks");
-                break;
-            }
-            if interrupt::orphaned() {
-                info!("Ending the run, as stdin has ended with its supervisor");
-                break;
-            }
-            // One point is one pixel, as on a display without scaling.
-            #[cfg(feature = "dev")]
-            let input = egui_runs.then(|| egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(width as f32, height as f32),
-                )),
-                max_texture_side: Some(MAX_TEXTURE_SIDE),
-                time: Some(clock.elapsed().as_secs_f64()),
-                ..Default::default()
-            });
-            // So no frame's time counts a script's stop.
-            if mem::take(&mut cx.frame.paused) {
-                clock.resume();
-            }
-            // The clock starts every frame, even with a step set: egui and the run's end read it.
-            let since_last = clock.start_frame();
-            let frame_started = Instant::now();
-            let dt = app.headless_step.unwrap_or(since_last);
-            // A step sets how far frames go, not how long they take.
-            if app.headless_step.is_some() {
-                cx.frame.perf.measure_as(since_last);
-            }
-            #[cfg(feature = "dev")]
-            let ui = input.map(|input| (&egui, &mut dock, input));
-            #[cfg(not(feature = "dev"))]
-            let ui = None;
-            let pass = run_frame(&mut app.stack, &mut cx, dt, &mut stepper, ui);
-            if cx.output.copied.take().is_some() {
-                warn!(
-                    code = codes::UI_CLIPBOARD.as_str(),
-                    "A layer copied text, but a headless or embedded run has no clipboard"
-                );
-            }
-            let (ui, tessellated, view) = match pass {
-                #[cfg(feature = "dev")]
-                Some((mut output, layers_draw)) => {
-                    egui_runs = keeps_egui(&app.stack, layers_draw, Chrome::Os, &dock);
-                    let (ui, tessellated) = tessellate(&egui, &mut output);
-                    let view = Viewport::from_points(dock.view(), ui.pixels_per_point);
-                    (ui, tessellated, view)
+    // Each frame waits for its ticks, so a headless run's frames draw what they ran.
+    let rendered = started
+        .and_then(|()| app.stack.tick_away(false))
+        .and_then(|()| {
+            while args.frames.is_none_or(|limit| handed < limit) {
+                // A client's cap, as a window's frame rate limit; the frame before's wait to be due.
+                if embedded {
+                    cx.frame.perf.limited(limiter.wait(api::max_fps(&cx)));
                 }
-                None => {
-                    let view = Viewport {
+                // A frame its client takes waits for that instead, paused, stopped or playing
+                // (`api::pace`).
+                if !embedded || api::handing(&api).is_none() {
+                    api::idle(&mut api, &stepper);
+                }
+                if api::serve(&mut api, &mut cx, &mut app.stack, &mut stepper) {
+                    debug!("A tool asked the run to end");
+                    break;
+                }
+                // The renderer, the context and egui's state go too, as `restart::Restart` says.
+                #[cfg(feature = "dev")]
+                if let Some(restart) = api::take_restart(&mut api) {
+                    let _loading = api::loading();
+                    let ticks = stepper.ticks;
+                    let teardown = Instant::now();
+                    Restart::tear_down(&mut app.stack, &mut cx);
+                    egui = crate::egui_context();
+                    egui_runs = !embedded;
+                    let teardown_ms = millis(teardown);
+                    let restored = restart.build(app, ticks, teardown_ms).and_then(|restored| {
+                        let started = Instant::now();
+                        render.renew(|old| {
+                            // The old renderer's cache holds the file's pipelines and this run's.
+                            // Without it, the file starts the new cache. Either way the new
+                            // renderer's pipelines save to the file at exit.
+                            let cache = (old.pipeline_cache().ok().flatten())
+                                .or_else(|| pipelines.as_deref().map(pipeline_cache::load));
+                            drop(old);
+                            let settings = Settings {
+                                pipeline_cache: cache.as_deref(),
+                                pipeline_cache_file: pipelines.as_deref(),
+                                ..self::settings(app, args)
+                            };
+                            Renderer::headless(load_vulkan(app, args), &settings, width, height)
+                        })?;
+                        cx = Context::of_run(None, app, embedded);
+                        cx.ui.front.opens = app.opens(args, true);
+                        cx.set_render_scale(args.render_scale);
+                        api::debug(&api, &mut cx);
+                        crate::debug_overlays::start(&mut cx, args.overlays.as_deref());
+                        stepper = headless_stepper(app, real_time);
+                        let serves = api.is_some();
+                        restored.resume(app, &mut cx, &mut stepper, serves, started)
+                    });
+                    restart::answer(&mut api, restored, ticks, stepper.ticks);
+                }
+                if embedded
+                    && cx.exiting()
+                    && api::stop_at_exit(&mut api, &mut cx, &mut app.stack, &mut stepper)
+                {
+                    debug!("A layer asked the run to end while a copy played: the copy stopped");
+                }
+                if cx.exiting() {
+                    debug!("A layer asked the run to end");
+                    break;
+                }
+                if interrupt::interrupted() {
+                    info!("Ending the run, as Ctrl+C asks");
+                    break;
+                }
+                if interrupt::orphaned() {
+                    info!("Ending the run, as stdin has ended with its supervisor");
+                    break;
+                }
+                // One point is one pixel, as on a display without scaling.
+                #[cfg(feature = "dev")]
+                let input = egui_runs.then(|| egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width as f32, height as f32),
+                    )),
+                    max_texture_side: Some(MAX_TEXTURE_SIDE),
+                    time: Some(clock.elapsed().as_secs_f64()),
+                    ..Default::default()
+                });
+                // So no frame's time counts a script's stop.
+                if mem::take(&mut cx.frame.paused) {
+                    clock.resume();
+                }
+                // The clock starts every frame, even with a step set: egui and the run's end read it.
+                let since_last = clock.start_frame();
+                let frame_started = Instant::now();
+                let dt = app.headless_step.unwrap_or(since_last);
+                // A step sets how far frames go, not how long they take.
+                if app.headless_step.is_some() {
+                    cx.frame.perf.measure_as(since_last);
+                }
+                #[cfg(feature = "dev")]
+                let ui = input.map(|input| (&egui, &mut dock, input));
+                #[cfg(not(feature = "dev"))]
+                let ui = None;
+                let pass = run_frame(&mut app.stack, &mut cx, dt, &mut stepper, ui);
+                if cx.output.copied.take().is_some() {
+                    warn!(
+                        code = codes::UI_CLIPBOARD.as_str(),
+                        "A layer copied text, but a headless or embedded run has no clipboard"
+                    );
+                }
+                let (ui, tessellated, view) = match pass {
+                    #[cfg(feature = "dev")]
+                    Some((mut output, layers_draw)) => {
+                        egui_runs = keeps_egui(&app.stack, layers_draw, Chrome::Os, &dock);
+                        let (ui, tessellated) = tessellate(&egui, &mut output);
+                        let view = Viewport::from_points(dock.view(), ui.pixels_per_point);
+                        (ui, tessellated, view)
+                    }
+                    None => {
+                        let view = Viewport {
+                            origin: [0, 0],
+                            size: [width, height],
+                        };
+                        (FrameUi::default(), Duration::ZERO, view)
+                    }
+                };
+                if take_back(&mut render, &mut cx, tessellated)?.is_some() {
+                    frames += 1;
+                }
+                api::frame_back(&mut api, &mut render, &cx, &stepper);
+                let mut view = view;
+                if embedded {
+                    if let Some(asked) = api::asked(&render)
+                        && asked != [width, height]
+                    {
+                        [width, height] = asked;
+                        render.renderer().resize(width, height);
+                    }
+                    cx.set_client_scale(api::scale(&render));
+                    view = Viewport {
                         origin: [0, 0],
                         size: [width, height],
                     };
-                    (FrameUi::default(), Duration::ZERO, view)
                 }
-            };
-            if take_back(&mut render, &mut cx, tessellated)?.is_some() {
-                frames += 1;
-            }
-            api::frame_back(&mut api, &mut render, &cx, &stepper);
-            let mut view = view;
-            if embedded {
-                if let Some(asked) = api::asked(&render)
-                    && asked != [width, height]
-                {
-                    [width, height] = asked;
-                    render.renderer().resize(width, height);
+                let handing = api::handing(&api).filter(|_| embedded);
+                hand_off(&mut render, &mut cx, view, ui);
+                handed += 1;
+                match handing {
+                    // A wait for the frame to be due, as under the frame rate limit.
+                    Some(frame) => cx.frame.perf.limited(api::pace(&api, frame)),
+                    None if real_time => {
+                        let tick = frame_started + crate::Tick::DT;
+                        std::thread::sleep(tick.saturating_duration_since(Instant::now()));
+                    }
+                    None => {}
                 }
-                cx.set_client_scale(api::scale(&render));
-                view = Viewport {
-                    origin: [0, 0],
-                    size: [width, height],
-                };
-            }
-            let handing = api::handing(&api).filter(|_| embedded);
-            hand_off(&mut render, &mut cx, view, ui);
-            handed += 1;
-            match handing {
-                // A wait for the frame to be due, as under the frame rate limit.
-                Some(frame) => cx.frame.perf.limited(api::pace(&api, frame)),
-                None if real_time => {
-                    let tick = frame_started + crate::Tick::DT;
-                    std::thread::sleep(tick.saturating_duration_since(Instant::now()));
+                // Don't spin, unpaced, while a lockstep peer's inputs are on their way.
+                if !real_time && app.stack.net_waits(stepper.ticks) {
+                    std::thread::sleep(Duration::from_millis(1));
                 }
-                None => {}
+                app.stack.recorded()?;
             }
-            // Don't spin, unpaced, while a lockstep peer's inputs are on their way.
-            if !real_time && app.stack.net_waits(stepper.ticks) {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            app.stack.recorded()?;
-        }
-        Ok(())
-    });
+            Ok(())
+        });
     // The last frame ends here. The frame handed over last renders before the run's end is timed.
     cx.frame.perf.finish(clock.since_last(Instant::now()));
     let (renderer, last) = render.stop();
@@ -577,18 +580,17 @@ pub(crate) fn run_frame(
     // A lockstep run's frames draw whole ticks only, so its ticks copy nothing to draw between.
     let between = !stepper.lockstep;
     let held = cx.world_held();
-    let tick = |tick: Tick| {
-        if stack.net_waits(tick.number) {
-            return false;
-        }
-        cx.capture(between);
-        stack.tick(cx, tick)
-    };
+    // Frames whose ticks run away from the main thread draw the world as the frame before would
+    // have, from the world before them, while they run.
+    let behind = stack.draws_behind(cx);
+    let before = (stepper.alpha(), stepper.ticks);
     // Held, the world runs only the ticks the tool API waits for: a paused run's steps, which its
     // `step` waits for, and those before a held `input`'s barrier. Else it owes nothing, so letting
     // it go on doesn't catch up.
     if !held || stepper.paused() || stepper.barrier.is_some() {
-        stepper.step(owed, tick, || start.elapsed().mul_f64(scale));
+        stepper.step_batch(owed, |first, most| {
+            stack.run_ticks(cx, first, most, between, start, scale)
+        });
     } else {
         stepper.owed = Duration::ZERO;
     }
@@ -607,10 +609,15 @@ pub(crate) fn run_frame(
     let ticked = Instant::now();
     cx.follow_viewport();
     stack.update(cx, dt);
+    stack.serve_ticks(cx);
     stack.interpolate(cx, dt);
-    let alpha = stepper.alpha();
+    let (alpha, ticks) = match behind {
+        true => before,
+        false => (stepper.alpha(), stepper.ticks),
+    };
     gg_core::plot!("alpha", f64::from(alpha));
-    cx.draw_world(alpha, stepper.time(alpha), stepper.ticks);
+    cx.draw_world(alpha, time_at(ticks, alpha), ticks);
+    stack.serve_ticks(cx);
     let updated = Instant::now();
     #[cfg(feature = "dev")]
     if ui.is_none() {
@@ -787,6 +794,14 @@ impl Clock {
     }
 }
 
+/// The simulation's time in seconds as a frame draws the world `alpha` of the way through the
+/// latest of `ticks` ticks. It is 0 before any tick. It goes by the world's ticks, so it stops with
+/// the simulation and a replay's frames draw at their run's times.
+fn time_at(ticks: u64, alpha: f32) -> f32 {
+    let ticks = (ticks as f64 - 1.0 + f64::from(alpha)).max(0.0);
+    (ticks * Tick::DT.as_secs_f64()) as f32
+}
+
 /// The most ticks a frame runs: 125 ms of the simulation. Past them, the simulation falls behind
 /// real time instead of dragging the frame rate down.
 const MOST_TICKS: u64 = 8;
@@ -823,6 +838,9 @@ pub(crate) struct Stepper {
     /// The tick no frame runs, so the tool API lets go of a held `input` exactly as the tick
     /// before it ends. Ticks it holds back stay owed.
     barrier: Option<u64>,
+    /// The ticks owed and their room before the barrier, while a batch of them runs away from the
+    /// main thread ([`step_batch`](Self::step_batch)).
+    away: Option<(u64, u64)>,
 }
 
 impl Stepper {
@@ -889,6 +907,36 @@ impl Stepper {
         mut tick: impl FnMut(Tick) -> bool,
         took: impl Fn() -> Duration,
     ) -> u64 {
+        self.step_batch(dt, |first, most| {
+            let mut ran = 0;
+            while ran < most {
+                if !tick(Tick {
+                    number: first + ran,
+                }) {
+                    return Some((ran, true));
+                }
+                ran += 1;
+                // Slower than real time: the ticks left would only fall further behind.
+                if took() > Tick::DT * ran as u32 {
+                    break;
+                }
+            }
+            Some((ran, false))
+        })
+    }
+
+    /// Like [`step`](Self::step), with `batch` running the ticks.
+    ///
+    /// `batch` gets the first tick's number and the most ticks to run. It returns how many ran,
+    /// and whether the tick after them waits. Or it returns `None` for ticks still running away
+    /// from the main thread: [`ran_away`](Self::ran_away) counts them once they're back, and this
+    /// returns 0 meanwhile.
+    pub(crate) fn step_batch(
+        &mut self,
+        dt: Duration,
+        batch: impl FnOnce(u64, u64) -> Option<(u64, bool)>,
+    ) -> u64 {
+        debug_assert!(self.away.is_none(), "one batch is away at a time");
         if self.stopped {
             return 0;
         }
@@ -904,21 +952,29 @@ impl Stepper {
             (owed / step) as u64
         };
         let room = (self.barrier).map_or(u64::MAX, |until| until.saturating_sub(self.ticks));
-        let mut ran = 0;
-        let mut waiting = false;
-        while ran < due.min(MOST_TICKS).min(room) {
-            if !tick(Tick { number: self.ticks }) {
-                waiting = true;
-                break;
-            }
-            self.ticks += 1;
-            self.ticked += 1;
-            ran += 1;
-            // Slower than real time: the ticks left would only fall further behind.
-            if took() > Tick::DT * ran as u32 {
-                break;
+        match batch(self.ticks, due.min(MOST_TICKS).min(room)) {
+            Some((ran, waiting)) => self.count(due, room, ran, waiting),
+            None => {
+                self.away = Some((due, room));
+                0
             }
         }
+    }
+
+    /// Counts the ticks of the batch that ran away from the main thread ([`step_batch`]): `ran` of
+    /// them, and whether the tick after them waits. Returns `ran`.
+    ///
+    /// [`step_batch`]: Self::step_batch
+    pub(crate) fn ran_away(&mut self, ran: u64, waiting: bool) -> u64 {
+        let (due, room) = self.away.take().expect("a batch is away");
+        self.count(due, room, ran, waiting)
+    }
+
+    /// Counts `ran` ticks of the `due` a frame owed, `room` of them before the barrier, and
+    /// whether the tick after them waits. Returns `ran`.
+    fn count(&mut self, due: u64, room: u64, ran: u64, waiting: bool) -> u64 {
+        self.ticks += ran;
+        self.ticked += ran;
         let held = ran == room && ran < due;
         if self.paused {
             self.steps -= ran;
@@ -942,14 +998,6 @@ impl Stepper {
         }
         // Past a tick while waiting for a lockstep peer: draws the last tick as it left it.
         (self.owed.as_nanos() as f64 / Tick::DT.as_nanos() as f64).min(1.0) as f32
-    }
-
-    /// The simulation's time in seconds as a frame draws the world `alpha` of the way through the
-    /// latest tick. It is 0 before any tick. It goes by the world's ticks, so it stops with the
-    /// simulation and a replay's frames draw at their run's times.
-    fn time(&self, alpha: f32) -> f32 {
-        let ticks = (self.ticks as f64 - 1.0 + f64::from(alpha)).max(0.0);
-        (ticks * Tick::DT.as_secs_f64()) as f32
     }
 
     /// Pauses the simulation (the tool API's `pause`): frames run only the ticks
@@ -1253,7 +1301,7 @@ impl Ran {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::cell::{Cell, RefCell};
+    use std::cell::Cell;
     use std::f32::consts::FRAC_PI_2;
     use std::iter;
     use std::rc::Rc;
@@ -1264,8 +1312,9 @@ pub(crate) mod tests {
     use super::*;
     #[cfg(feature = "dev")]
     use crate::Inspector;
+    use crate::testing::Shared;
     use crate::{
-        Align, Camera, Entity, Layer, Projection, Sprite, Transform, Viewpoint, World,
+        Align, Camera, Entity, Layer, Projection, Sprite, Ticks, Transform, Viewpoint, World,
         render_thread,
     };
 
@@ -1288,11 +1337,12 @@ pub(crate) mod tests {
 
     /// Notes its ticks, its updates and the scenes it's asked for.
     #[derive(Default)]
-    struct Counts(Rc<RefCell<(u64, u64, Vec<String>)>>);
+    struct Counts(Shared<(u64, u64, Vec<String>)>);
 
     impl Layer for Counts {
-        fn tick(&mut self, _: &mut World, _: Tick) {
-            self.0.borrow_mut().0 += 1;
+        fn ticks(&mut self) -> Option<Ticks> {
+            let counts = self.0.clone();
+            Some(Ticks::each(move |_, _| counts.borrow_mut().0 += 1))
         }
 
         fn update(&mut self, _: &mut Context, _: Duration) {
@@ -1317,17 +1367,22 @@ pub(crate) mod tests {
             let mut stack = Stack::default();
             stack.push_layer(counts);
             let mut cx = Context::seeded(1);
+            stack.attach(&mut cx).expect("attached");
             let mut frames = |cx: &mut Context, count: u32| {
                 for _ in 0..count {
                     assert!(run_frame(&mut stack, cx, Tick::DT, &mut stepper, None).is_none());
                 }
             };
             frames(&mut cx, 3);
-            assert_eq!((seen.borrow().0, seen.borrow().1), (3, 3));
+            let counted = |seen: &Shared<(u64, u64, Vec<String>)>| {
+                let seen = seen.borrow();
+                (seen.0, seen.1)
+            };
+            assert_eq!(counted(&seen), (3, 3));
             cx.hold_world(true);
             assert!(cx.world_held());
             frames(&mut cx, 10);
-            assert_eq!((seen.borrow().0, seen.borrow().1), (3, 13));
+            assert_eq!(counted(&seen), (3, 13));
             cx.hold_world(false);
             frames(&mut cx, 1);
             assert_eq!(seen.borrow().0, 4);
@@ -1344,6 +1399,7 @@ pub(crate) mod tests {
         let mut stack = Stack::default();
         stack.push_layer(counts);
         let (mut cx, mut stepper) = (Context::seeded(1), Stepper::default());
+        stack.attach(&mut cx).expect("attached");
         let mut frames = |cx: &mut Context, stepper: &mut Stepper| {
             for _ in 0..3 {
                 assert!(run_frame(&mut stack, cx, Tick::DT, stepper, None).is_none());
@@ -1372,6 +1428,7 @@ pub(crate) mod tests {
         let mut stack = Stack::default();
         stack.push_layer(counts);
         let (mut cx, mut stepper) = (Context::seeded(1), Stepper::default());
+        stack.attach(&mut cx).expect("attached");
         // Each frame owes two ticks.
         let mut frames = |cx: &mut Context, stepper: &mut Stepper, count: u32| {
             for _ in 0..count {
@@ -1416,10 +1473,12 @@ pub(crate) mod tests {
             world.spawn((Transform::IDENTITY, emitter));
         }
 
-        fn tick(&mut self, world: &mut World, _: Tick) {
-            for transform in world.query_mut::<&mut Transform>() {
-                transform.translation.x += 1.0;
-            }
+        fn ticks(&mut self) -> Option<Ticks> {
+            Some(Ticks::each(|world, _| {
+                for transform in world.query_mut::<&mut Transform>() {
+                    transform.translation.x += 1.0;
+                }
+            }))
         }
     }
 
@@ -1531,27 +1590,34 @@ pub(crate) mod tests {
             self.jumper = Some(world.spawn((slid(10.0, 0.1), red())));
         }
 
-        fn tick(&mut self, world: &mut World, tick: Tick) {
+        fn ticks(&mut self) -> Option<Ticks> {
             let [slider, jumper] = [self.slider, self.jumper].map(|it| it.expect("attached"));
-            world
-                .get_mut::<Transform>(slider)
-                .expect("alive")
-                .translation
-                .x += 1.0;
-            match tick.number {
-                2 => {
-                    world.spawn((slid(5.0, 0.2), red()));
-                }
-                3 => {
-                    world
-                        .get_mut::<Transform>(jumper)
-                        .expect("alive")
-                        .translation
-                        .x += 90.0;
-                    world.reset_interpolation(jumper).expect("alive");
-                }
-                _ => {}
+            Some(Ticks::each(move |world, tick| {
+                slide(world, tick, slider, jumper)
+            }))
+        }
+    }
+
+    /// Moves [`Slider`]'s sprites at `tick`.
+    fn slide(world: &mut World, tick: Tick, slider: Entity, jumper: Entity) {
+        world
+            .get_mut::<Transform>(slider)
+            .expect("alive")
+            .translation
+            .x += 1.0;
+        match tick.number {
+            2 => {
+                world.spawn((slid(5.0, 0.2), red()));
             }
+            3 => {
+                world
+                    .get_mut::<Transform>(jumper)
+                    .expect("alive")
+                    .translation
+                    .x += 90.0;
+                world.reset_interpolation(jumper).expect("alive");
+            }
+            _ => {}
         }
     }
 
@@ -1594,28 +1660,34 @@ pub(crate) mod tests {
 
     /// Spawns an entity as it attaches, turns it a quarter turn a second each tick, and notes each
     /// tick.
-    pub(crate) struct Turner(pub(crate) Rc<RefCell<Vec<Tick>>>);
+    pub(crate) struct Turner(pub(crate) Shared<Vec<Tick>>);
 
     impl Layer for Turner {
         fn attach(&mut self, cx: &mut Context) {
             cx.world_mut().spawn(Transform::IDENTITY);
         }
 
-        fn tick(&mut self, world: &mut World, tick: Tick) {
-            let turn = Quat::from_rotation_z(FRAC_PI_2 * Tick::DT.as_secs_f32());
-            for transform in world.query_mut::<&mut Transform>() {
-                transform.rotation = (turn * transform.rotation).normalize();
-            }
-            self.0.borrow_mut().push(tick);
+        fn ticks(&mut self) -> Option<Ticks> {
+            let ticks = self.0.clone();
+            Some(Ticks::each(move |world, tick| {
+                let turn = Quat::from_rotation_z(FRAC_PI_2 * Tick::DT.as_secs_f32());
+                for transform in world.query_mut::<&mut Transform>() {
+                    transform.rotation = (turn * transform.rotation).normalize();
+                }
+                ticks.borrow_mut().push(tick);
+            }))
         }
     }
 
     /// Notes its ticks and updates in order.
-    struct Order(Rc<RefCell<Vec<String>>>);
+    struct Order(Shared<Vec<String>>);
 
     impl Layer for Order {
-        fn tick(&mut self, _: &mut World, tick: Tick) {
-            self.0.borrow_mut().push(format!("tick {}", tick.number));
+        fn ticks(&mut self) -> Option<Ticks> {
+            let calls = self.0.clone();
+            Some(Ticks::each(move |_, tick| {
+                calls.borrow_mut().push(format!("tick {}", tick.number));
+            }))
         }
 
         fn update(&mut self, _: &mut Context, _: Duration) {
@@ -1636,7 +1708,7 @@ pub(crate) mod tests {
         ];
         let mut first = None;
         for frames in runs {
-            let ticks = Rc::new(RefCell::new(Vec::new()));
+            let ticks = Shared::new(Vec::new());
             let mut stack = Stack::default();
             stack.push_layer(Turner(ticks.clone()));
             let mut cx = Context::new(None);
@@ -1660,16 +1732,19 @@ pub(crate) mod tests {
     }
 
     /// Sets the world's time scale to a quarter at its first tick, and back to 1 at its fifth.
-    struct Slower(Rc<RefCell<Vec<Tick>>>);
+    struct Slower(Shared<Vec<Tick>>);
 
     impl Layer for Slower {
-        fn tick(&mut self, world: &mut World, tick: Tick) {
-            match tick.number {
-                0 => world.set_time_scale(0.25),
-                4 => world.set_time_scale(1.0),
-                _ => {}
-            }
-            self.0.borrow_mut().push(tick);
+        fn ticks(&mut self) -> Option<Ticks> {
+            let ticks = self.0.clone();
+            Some(Ticks::each(move |world, tick| {
+                match tick.number {
+                    0 => world.set_time_scale(0.25),
+                    4 => world.set_time_scale(1.0),
+                    _ => {}
+                }
+                ticks.borrow_mut().push(tick);
+            }))
         }
     }
 
@@ -1680,7 +1755,7 @@ pub(crate) mod tests {
     #[test]
     fn a_time_scale_stretches_the_ticks_real_time() {
         let ran = |stepper: Stepper| {
-            let ticks = Rc::new(RefCell::new(Vec::new()));
+            let ticks = Shared::new(Vec::new());
             let mut stack = Stack::default();
             stack.push_layer(Slower(ticks.clone()));
             let mut cx = Context::new(None);
@@ -1788,14 +1863,14 @@ pub(crate) mod tests {
     fn frames_draw_the_world_at_the_simulations_time() {
         let fast = || Duration::ZERO;
         let mut stepper = Stepper::default();
-        assert_eq!(stepper.time(stepper.alpha()), 0.0);
+        assert_eq!(time_at(stepper.ticks, stepper.alpha()), 0.0);
         assert_eq!(stepper.step(Tick::DT * 5 / 2, |_| true, fast), 2);
-        assert_eq!(stepper.time(stepper.alpha()), 1.5 / 64.0);
+        assert_eq!(time_at(stepper.ticks, stepper.alpha()), 1.5 / 64.0);
         let mut lockstep = Stepper::lockstep();
         for _ in 0..3 {
             assert_eq!(lockstep.step(Duration::ZERO, |_| true, fast), 1);
         }
-        assert_eq!(lockstep.time(lockstep.alpha()), 3.0 / 64.0);
+        assert_eq!(time_at(lockstep.ticks, lockstep.alpha()), 3.0 / 64.0);
     }
 
     /// Paused, frames run only the ticks asked for, at most 8 a frame, and draw the world as the
@@ -1921,7 +1996,7 @@ pub(crate) mod tests {
         }
         assert_eq!((stepper.ticks, stepper.dropped), (2, 0));
 
-        let calls = Rc::new(RefCell::new(Vec::new()));
+        let calls = Shared::new(Vec::new());
         let mut stack = Stack::default();
         stack.push_layer(Order(calls.clone()));
         let mut cx = Context::new(None);
@@ -2157,7 +2232,7 @@ pub(crate) mod tests {
             cx.extract(&mut frame, viewport);
             let (camera, _) = cx.world().query::<(Entity, &Camera)>().next().expect("one");
             let id = cx.world().id(camera).expect("alive").get();
-            let seconds = f64::from(stepper.time(1.0));
+            let seconds = f64::from(time_at(stepper.ticks, 1.0));
             assert_eq!(frame.viewpoint, SHAKE.shake(ITS_CAMERA, id, seconds));
             assert_ne!(frame.viewpoint, ITS_CAMERA);
             let at = cx.world().get::<Transform>(camera).expect("alive");
@@ -2200,6 +2275,49 @@ pub(crate) mod tests {
             assert_eq!(draws, want, "frame {frame}, after {} ticks", stepper.ticks);
         }
         stack.detach(&mut cx);
+    }
+
+    /// Frames that draw while their ticks run away from the main thread draw what frames waiting
+    /// for their ticks drew a frame before, and leave the world as those do.
+    ///
+    /// Frames come a quarter of a tick apart, so each runs a tick at most.
+    #[test]
+    fn frames_drawing_while_their_ticks_run_draw_a_frame_behind() {
+        let run = |away: bool| {
+            let mut stack = Stack::default();
+            stack.push_layer(Slider::default());
+            let mut cx = Context::seeded(1);
+            stack.attach(&mut cx).expect("loaded");
+            if away {
+                stack.tick_away(true).expect("started");
+            }
+            let mut stepper = Stepper::default();
+            let mut frames = Vec::new();
+            for _ in 0..24 {
+                let draws = drawn(&mut stack, &mut cx, Tick::DT / 4, &mut stepper);
+                stack.collect(&mut cx, &mut stepper);
+                frames.push((draws, cx.world().hash().content, stepper.ticks));
+            }
+            stack.detach(&mut cx);
+            frames
+        };
+        let waiting = run(false);
+        let away = run(true);
+        assert_eq!(
+            waiting.last().map(|frame| frame.2),
+            Some(6),
+            "a tick each fourth frame"
+        );
+        for (frame, (away, waiting)) in away.iter().zip(&waiting).enumerate() {
+            assert_eq!(
+                (away.1, away.2),
+                (waiting.1, waiting.2),
+                "after frame {frame}"
+            );
+        }
+        for frame in 1..away.len() {
+            assert_eq!(away[frame].0, waiting[frame - 1].0, "frame {frame}");
+        }
     }
 
     /// A lockstep headless frame draws the world as its tick left it, bit for bit.
@@ -2276,14 +2394,17 @@ pub(crate) mod tests {
     /// A server opens the level that a tick asks for, though it has no menus and runs no updates.
     #[test]
     fn a_server_opens_the_level_a_tick_asks_for() {
-        struct Goes(Rc<RefCell<Option<String>>>);
+        struct Goes(Shared<Option<String>>);
 
         impl Layer for Goes {
-            fn tick(&mut self, world: &mut World, tick: Tick) {
-                if tick.number == 2 {
-                    world.open_level("scenes/next.ron");
-                }
-                *self.0.borrow_mut() = world.scene().map(str::to_owned);
+            fn ticks(&mut self) -> Option<Ticks> {
+                let seen = self.0.clone();
+                Some(Ticks::each(move |world, tick| {
+                    if tick.number == 2 {
+                        world.open_level("scenes/next.ron");
+                    }
+                    *seen.borrow_mut() = world.scene().map(str::to_owned);
+                }))
             }
         }
 
@@ -2291,7 +2412,7 @@ pub(crate) mod tests {
         let scenes = scratch.0.join("scenes");
         std::fs::create_dir_all(&scenes).expect("a folder");
         std::fs::write(scenes.join("next.ron"), "(\n    entities: {},\n)\n").expect("a scene");
-        let seen = Rc::new(RefCell::new(None));
+        let seen = Shared::new(None);
         let layer = Goes(seen.clone());
         let mut app = App::new("Server").root(&scratch.0).layer(layer);
         let args = crate::args::parse_strs(&["--headless", "--frames", "40"]);

@@ -173,6 +173,16 @@ impl Layer for Scale {
         ControlFlow::Continue(())
     }
 
+    fn ticks(&mut self) -> Option<Ticks> {
+        Some(Ticks::new(Flow))
+    }
+}
+
+/// The probe's ticks: the machines make, and the items move along their lanes, on the job
+/// system's threads.
+struct Flow;
+
+impl Ticker for Flow {
     fn tick(&mut self, world: &mut World, _: Tick) {
         let _zone = gg_engine::zone!();
         let dt = Tick::SECONDS;

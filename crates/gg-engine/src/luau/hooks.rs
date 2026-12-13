@@ -1399,7 +1399,7 @@ impl<R: IntoLuaMulti> IntoLuaMulti for Raised<R> {
 /// raises none.
 pub(super) fn function<A, R>(
     lua: &Lua,
-    f: impl Fn(&Lua, A) -> mlua::Result<R> + 'static,
+    f: impl Fn(&Lua, A) -> mlua::Result<R> + Send + 'static,
 ) -> mlua::Result<Function>
 where
     A: FromLuaMulti,

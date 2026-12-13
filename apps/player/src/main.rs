@@ -34,8 +34,27 @@ fn main() -> ExitCode {
 /// load. A failure ends the run.
 #[derive(Default)]
 struct Player {
-    /// Set once the scripts load.
-    scripts: Option<Scripts>,
+    /// The ticks, from the load until the run takes them.
+    play: Option<Play>,
+}
+
+/// The package's ticks: the scripts, then the engine's steps.
+struct Play {
+    scripts: Scripts,
+}
+
+impl Ticker for Play {
+    fn tick(&mut self, world: &mut World, _: Tick) {
+        // A tick a scene's `Rewind` plays back is the past's: nothing else runs.
+        if step_rewind(world) {
+            return;
+        }
+        self.scripts.run(world);
+        step_animation(world);
+        step_navigation(world);
+        step_physics(world);
+        step_cameras(world);
+    }
 }
 
 impl Layer for Player {
@@ -56,7 +75,7 @@ impl Layer for Player {
         });
         // A file that declares no component is a module, such as one a script requires.
         scripts.load_files(cx, luau)?;
-        self.scripts = Some(scripts);
+        self.play = Some(Play { scripts });
         Ok(())
     }
 
@@ -66,18 +85,8 @@ impl Layer for Player {
         }
     }
 
-    fn tick(&mut self, world: &mut World, _: Tick) {
-        // A tick a scene's `Rewind` plays back is the past's: nothing else runs.
-        if step_rewind(world) {
-            return;
-        }
-        if let Some(scripts) = &mut self.scripts {
-            scripts.run(world);
-        }
-        step_animation(world);
-        step_navigation(world);
-        step_physics(world);
-        step_cameras(world);
+    fn ticks(&mut self) -> Option<Ticks> {
+        self.play.take().map(Ticks::new)
     }
 }
 
@@ -109,14 +118,14 @@ mod tests {
         let mut cx = Context::seeded(1).root(&root);
         let mut player = Player::default();
         player.load(&mut cx).expect("loaded");
-        let scripts = player.scripts.as_mut().expect("scripts");
-        scripts
+        let mut play = player.play.take().expect("loaded");
+        (play.scripts)
             .load(&mut cx, "spawner.luau")
             .expect("the script loads");
         let world = cx.world_mut();
         let spawning = world.spawn(());
         world.add_default(spawning, "Spawner").expect("added");
-        player.tick(world, Tick { number: 0 });
+        play.tick(world, Tick { number: 0 });
         let made = world
             .get_field(spawning, "Spawner", "made")
             .expect("a field");

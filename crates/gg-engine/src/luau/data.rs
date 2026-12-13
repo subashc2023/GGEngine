@@ -1226,7 +1226,7 @@ mod tests {
         let data = staged(&[script]).expect("staged");
         let mut host = Host::new(None).expect("Luau starts");
         host.limit_budget();
-        *host.shared.data.borrow_mut() = std::rc::Rc::new(std::cell::RefCell::new(data));
+        *host.shared.data.borrow_mut() = crate::luau::Common::new(data);
         let mut world = World::default();
         let reading = |reads: u32| {
             format!(
@@ -1256,7 +1256,7 @@ mod tests {
         let data = staged(&[script]).expect("staged");
         let mut host = Host::new(None).expect("Luau starts");
         host.limit_budget();
-        *host.shared.data.borrow_mut() = std::rc::Rc::new(std::cell::RefCell::new(data));
+        *host.shared.data.borrow_mut() = crate::luau::Common::new(data);
         let mut world = World::default();
         let reading = |reads: u32| {
             format!(
@@ -1303,7 +1303,7 @@ mod tests {
         let script = "local values = {}\n\
              for i = 1, 4096 do values[i] = i end\n\
              data.extend({ { type = \"thing\", name = \"big\", values = values } })";
-        let data = std::rc::Rc::new(std::cell::RefCell::new(staged(&[script]).expect("staged")));
+        let data = crate::luau::Common::new(staged(&[script]).expect("staged"));
         let made = least(&|| {
             let mut host = Host::new(None).expect("Luau starts");
             host.limit_budget();

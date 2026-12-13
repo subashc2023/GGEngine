@@ -93,12 +93,12 @@ Each phase's milestones, and what each deferred, are in git history.
 - **Sound from outcomes**: `.sound` files of tones, noise and recordings rendered at load;
   `gg spectrogram --against`, `gg fit-sound` and `gg refine-sound`; the editor's spectrogram window
   (2026-12-03)
-- **Phase 23 so far, for Colony**: items and machines ticking at scale, drawn, hashed, saved and
-  joined, in worlds made as explored, with colonists and mods (2026-12-03); terrain, `gg art`, roofs
-  and caves (2026-12-04); floors and footprints (2026-12-05); building by walls, floors and
-  turning, with the pointer as each player's input in Luau (2026-12-08); construction and hauls
-  between stocks (`Haul`, `Stock`, `gg.post_haul`) (2026-12-08); rooms, roofs and doors, read by
-  `gg.room_at` (2026-12-09); fields on tiles, in the showcase's `fields.ron` (2026-12-09)
+- **Phase 23 so far, for the colony flagship**: items and machines ticking at scale, drawn, hashed,
+  saved and joined, in worlds made as explored, with colonists and mods (2026-12-03); terrain,
+  `gg art`, roofs and caves (2026-12-04); floors and footprints (2026-12-05); building by walls,
+  floors and turning, with the pointer as each player's input in Luau (2026-12-08); construction and
+  hauls between stocks (`Haul`, `Stock`, `gg.post_haul`) (2026-12-08); rooms, roofs and doors, read
+  by `gg.room_at` (2026-12-09); fields on tiles, in the showcase's `fields.ron` (2026-12-09)
 - **A game's UI as files, and the front end**: gg-ui's language of nodes, styles, states, motion and
   themes; a title, menus, settings, rebinding, a pause and credits from launch to exit; HDR output;
   sound output, window surfaces and gamepads of the engine's own (2026-12-07)
@@ -123,6 +123,8 @@ Each phase's milestones, and what each deferred, are in git history.
   executables itself on macOS without dx, direct columnar scene and snapshot loading without
   `Value` trees, incremental dirty-scene checks, order-free script folders, `gg.tile_seen`, and
   `gg.entity` field clears (2026-12-11)
+- **Ticks on their own thread**: layers split into frames and tickers, ticks and scripts on
+  `gg-tick` while windowed frames draw a copy of the world copied by what changed (2026-12-12)
 
 ## Open
 
@@ -145,39 +147,8 @@ How new features are prioritized while every subsystem stays malleable is in
 
 ## Roadmap
 
-**The flagships** are two 2D games, each a repository of its own with its pitch and its milestones.
-They set what the engine builds next. 3D flagships come after both.
-
-| Game (working title) | Seen from | In the line of | What it asks of the engine |
-|---|---|---|---|
-| Colony | Above | Factorio and RimWorld | Phase 23 |
-| Burrow | The side | Terraria and Hollow Knight | Listed here as it meets a gap |
-
-**Phase 23, the flagship Colony: a colony and factory simulation.** Colonists with needs and jobs,
-and machines, belts, pipes and power, in a world made chunk by chunk.
-
-- Its scale: a million items moving and 100,000 machines at 60 ticks a second, deterministic, a
-  tick within 8 ms. A world billions of tiles across, made as it's explored. A second player joins
-  mid-game.
-- "Billions" is tiles and per-tile fields, never entities: a billion entities at 32 bytes is 32 GB.
-  Items on a belt are gaps along its line, and pipes and power are networks, as in Factorio.
-
-Milestones 1 to 15 are under Done.
-
-Its hooks, chosen 2026-12-03: a physical world, where heat, gas, liquid and fire live on every
-tile and act on materials, and mods written by players' own coding agents. What the engine still
-needs for them, each built as the game reaches it:
-
-16. **The fields drawn in 2D**: water, smoke, heat shimmer and firelight over the tile world's lit
-    sprites.
-17. **Mods made by players' agents**:
-    - mods carry sounds, textures and models, decoded at load in shipped builds;
-    - mods reload as they're saved;
-    - a modding switch serves a narrow tool API: reading the world, captures, logs and reloads,
-      never a save's edits;
-    - the game ships luau-lsp types and an AGENTS.md for mod authors.
-18. **Layers to dig into**, after the slice: a `TileWorld`, its fields and a `PathGrid` in
-    depth, and a view that reads them.
+**The showcase** sets what the engine builds next: each feature is polished in its scene. Flagship
+games are on hold. What they ask of the engine is under Deferred, in Flagships.
 
 **2D games through time.** Each era's demo, a repository of its own, asks for what its games need.
 Each era's features are under Done, as showcase scenes. The engine's one-file demos in `games/`
@@ -197,6 +168,18 @@ what's left of replacing libraries: a study of every dependency (2026-12-07) kee
 them replaced at a trigger, under Deferred.
 
 ## Deferred
+
+### Flagships
+
+Each flagship is a repository of its own, made by `gg new` when its work resumes.
+
+| Deferred | Add when |
+|---|---|
+| Phase 23, a colony and factory flagship seen from above, in the line of Factorio and RimWorld. Its scale: a million items moving and 100,000 machines at 60 ticks a second, deterministic, a tick within 8 ms; a world billions of tiles across, made as it's explored; a second player joining mid-game. Billions is tiles and per-tile fields, never entities: a billion entities at 32 bytes is 32 GB. Milestones 1 to 15 are under Done | Flagship work resumes |
+| Its first hook, chosen 2026-12-03: heat, gas, liquid and fire on every tile, drawn in 2D as water, smoke, heat shimmer and firelight over the tile world's lit sprites | The colony flagship resumes |
+| Its second hook, mods made by players' own agents: mods carrying sounds, textures and models, decoded at load in shipped builds; mods reloading as they're saved; a modding switch serving a narrow tool API (reading the world, captures, logs and reloads, never a save's edits); luau-lsp types and an AGENTS.md for mod authors | The colony flagship resumes |
+| Layers to dig into: a `TileWorld`, its fields and a `PathGrid` in depth, and a view that reads them | The colony flagship's slice plays |
+| A flagship seen from the side that digs and fights, in the line of Terraria and Hollow Knight | Flagship work resumes |
 
 Defects are in [DEFECTS.md](DEFECTS.md).
 
@@ -432,7 +415,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 
 | Deferred | Add when |
 |---|---|
-| 2D physics of the engine's own in place of rapier2d's: state that hashes, sends and copies flat, and bodies that collide with tiles directly | Burrow's co-op has bodies in contact, or a rollback's profile is mostly physics copies |
+| 2D physics of the engine's own in place of rapier2d's: state that hashes, sends and copies flat, and bodies that collide with tiles directly | A side-view game's co-op has bodies in contact, or a rollback's profile is mostly physics copies |
 | Physics: polygons, hulls, damping, a set mass, bodies under parents, children's colliders, rotation locked per axis, contacts' normals and points, collision layers by name | Each with its first game use |
 | Characters of other shapes (a 3D box, a 2D capsule), turning; casts giving every hit, overlaps, filters, 2D casts | Each with its first game use |
 | Bullets: hits Rust reads without scripts, 3D bullets, bullets that hit bullets, shapes past circles, emitters' patterns past rings, fans and spirals (waves, bursts, timelines), bullets kept in a pool rather than spawned | A shooter in Rust, in 3D, or past tens of thousands of bullets |
@@ -459,6 +442,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | `--link` holding the handshake; states compressed by zstd's patch-from (2.7 times quicker, 10% larger) | A test needs it, or the states thread falls behind |
 | Worlds: proxies for far cells (HLOD), kept states spilled to disk, terrain and heightfields | A world's horizon, memory or ground needs it |
 | QUIC links in place of TCP and UDP, for congestion control and migration | A game needs congestion control, or links that survive an address change |
+| A session's ticks on the tick thread: peers' inputs, rollback and SyncTest stay on the main thread, so a networked game's frames wait for its ticks | A networked game's ticks take a large part of its frames |
 
 ### Editor and demos
 

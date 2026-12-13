@@ -1047,9 +1047,9 @@ pub(crate) fn replay(app: App, path: &Path, dump: Option<Dump>) -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
+    use std::mem;
     use std::ops::ControlFlow;
-    use std::rc::Rc;
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
     use gg_core::math::Quat;
@@ -1061,9 +1061,10 @@ mod tests {
     use crate::main_loop::tests::{Turner, red};
     use crate::player_input::WorldInputInternal;
     use crate::reflect::fixtures::Handle;
+    use crate::testing::{Shared, applying};
     use crate::{
-        Actions, Binding, Change, Component, Event, Key, Layer, Reflect, Source, Sprite, Transform,
-        WorldInput, args, recording,
+        Actions, Binding, Change, Component, Event, Key, Layer, Queue, Reflect, Source, Sprite,
+        Ticks, Transform, WorldInput, args, recording,
     };
 
     /// Spawns an entity turned by this angle.
@@ -1073,7 +1074,7 @@ mod tests {
     /// Queues a spawn at attach and every third update.
     #[derive(Default)]
     struct Queuer {
-        commands: Vec<Spawn>,
+        commands: Queue<Spawn>,
         updates: u32,
     }
 
@@ -1082,17 +1083,15 @@ mod tests {
             self.commands.push(Spawn(0.5));
         }
 
-        fn tick(&mut self, world: &mut World, _: Tick) {
-            for Spawn(angle) in self.commands.drain(..) {
-                world.spawn(Transform {
-                    rotation: Quat::from_rotation_z(angle),
-                    ..Transform::IDENTITY
-                });
-            }
-        }
-
-        fn commands(&mut self) -> Option<&mut dyn Commands> {
-            Some(&mut self.commands)
+        fn ticks(&mut self) -> Option<Ticks> {
+            Some(applying(self.commands.queued(), |world, _, commands| {
+                for Spawn(angle) in commands.drain() {
+                    world.spawn(Transform {
+                        rotation: Quat::from_rotation_z(angle),
+                        ..Transform::IDENTITY
+                    });
+                }
+            }))
         }
 
         fn update(&mut self, _: &mut Context, _: Duration) {
@@ -1116,14 +1115,13 @@ mod tests {
             self.0.push(Place(red(), Handle(1)));
         }
 
-        fn tick(&mut self, world: &mut World, _: Tick) {
-            for Place(sprite, _) in self.0.drain(..) {
-                world.spawn((Transform::IDENTITY, sprite));
-            }
-        }
-
-        fn commands(&mut self) -> Option<&mut dyn Commands> {
-            Some(&mut self.0)
+        /// Hands its ticker what it queued as it attached.
+        fn ticks(&mut self) -> Option<Ticks> {
+            Some(applying(mem::take(&mut self.0), |world, _, places| {
+                for Place(sprite, _) in places.drain(..) {
+                    world.spawn((Transform::IDENTITY, sprite));
+                }
+            }))
         }
     }
 
@@ -1152,12 +1150,12 @@ mod tests {
     /// events come, and notes the tick each change applies at.
     struct Pilot {
         actions: Actions<Act>,
-        commands: Vec<Control>,
-        applied: Rc<RefCell<Vec<u64>>>,
+        commands: Queue<Control>,
+        applied: Arc<Mutex<Vec<u64>>>,
     }
 
     impl Pilot {
-        fn new(applied: Rc<RefCell<Vec<u64>>>) -> Self {
+        fn new(applied: Arc<Mutex<Vec<u64>>>) -> Self {
             let mut actions = Actions::default();
             let push = Binding::Axis {
                 negative: Source::Key(Key::ArrowLeft),
@@ -1170,7 +1168,7 @@ mod tests {
                 .expect("bound");
             Self {
                 actions,
-                commands: Vec::new(),
+                commands: Queue::new(),
                 applied,
             }
         }
@@ -1185,23 +1183,25 @@ mod tests {
             });
         }
 
-        fn tick(&mut self, world: &mut World, tick: Tick) {
-            let mut piloted = world.query_mut::<&mut Piloted>();
-            let piloted = piloted.next().expect("the pilot's entity");
-            for command in self.commands.drain(..) {
-                match command {
-                    Control::Push(by) => piloted.push = by,
-                    Control::Tap => piloted.taps += 1,
-                }
-                self.applied.borrow_mut().push(tick.number);
-            }
-            if piloted.push != 0.0 {
-                piloted.pushed += 1;
-            }
-        }
-
-        fn commands(&mut self) -> Option<&mut dyn Commands> {
-            Some(&mut self.commands)
+        fn ticks(&mut self) -> Option<Ticks> {
+            let applied = Arc::clone(&self.applied);
+            Some(applying(
+                self.commands.queued(),
+                move |world, tick, commands| {
+                    let mut piloted = world.query_mut::<&mut Piloted>();
+                    let piloted = piloted.next().expect("the pilot's entity");
+                    for command in commands.drain() {
+                        match command {
+                            Control::Push(by) => piloted.push = by,
+                            Control::Tap => piloted.taps += 1,
+                        }
+                        applied.lock().expect("unpoisoned").push(tick.number);
+                    }
+                    if piloted.push != 0.0 {
+                        piloted.pushed += 1;
+                    }
+                },
+            ))
         }
 
         fn event(&mut self, cx: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
@@ -1244,25 +1244,27 @@ mod tests {
             self.commands.push(Paint(self.stone.expect("loaded")));
         }
 
-        fn tick(&mut self, world: &mut World, _: Tick) {
-            for Paint(texture) in self.commands.drain(..) {
-                let sprite = Sprite {
-                    texture: Some(texture),
-                    ..Sprite::default()
-                };
-                world.spawn((Transform::IDENTITY, sprite));
-            }
-        }
-
-        fn commands(&mut self) -> Option<&mut dyn Commands> {
-            Some(&mut self.commands)
+        /// Hands its ticker what it queued as it attached.
+        fn ticks(&mut self) -> Option<Ticks> {
+            Some(applying(
+                mem::take(&mut self.commands),
+                |world, _, paints| {
+                    for Paint(texture) in paints.drain(..) {
+                        let sprite = Sprite {
+                            texture: Some(texture),
+                            ..Sprite::default()
+                        };
+                        world.spawn((Transform::IDENTITY, sprite));
+                    }
+                },
+            ))
         }
     }
 
     /// A command-queuing layer under one without.
     fn two_layers() -> App {
         let app = App::new("Recorded").layer(Queuer::default());
-        app.layer(Turner(Rc::default()))
+        app.layer(Turner(Shared::default()))
     }
 
     /// Records `app` over frames `frames` apart, as a windowed run steps them. Returns the
@@ -1485,21 +1487,23 @@ mod tests {
             });
         }
 
-        fn tick(&mut self, world: &mut World, _: Tick) {
-            let pressed = world.ui_pressed("menu", "play");
-            let volume = match world.ui_changed("menu", "volume") {
-                Some((crate::UiChange::Number(volume), _)) => Some(volume),
-                _ => None,
-            };
-            let mut listened = world.query_mut::<&mut Listened>();
-            let listened = listened.next().expect("the listener's entity");
-            if let Some(player) = pressed {
-                listened.presses += 1;
-                listened.presser = player;
-            }
-            if let Some(volume) = volume {
-                listened.volume = volume;
-            }
+        fn ticks(&mut self) -> Option<Ticks> {
+            Some(Ticks::each(|world, _| {
+                let pressed = world.ui_pressed("menu", "play");
+                let volume = match world.ui_changed("menu", "volume") {
+                    Some((crate::UiChange::Number(volume), _)) => Some(volume),
+                    _ => None,
+                };
+                let mut listened = world.query_mut::<&mut Listened>();
+                let listened = listened.next().expect("the listener's entity");
+                if let Some(player) = pressed {
+                    listened.presses += 1;
+                    listened.presser = player;
+                }
+                if let Some(volume) = volume {
+                    listened.volume = volume;
+                }
+            }))
         }
     }
 
@@ -1581,13 +1585,15 @@ mod tests {
             });
         }
 
-        fn tick(&mut self, world: &mut World, _: Tick) {
-            let walk = world.action(0, "Walk").x;
-            let jumped = world.action_pressed("Jump").is_some();
-            let mut walked = world.query_mut::<&mut Walked>();
-            let walked = walked.next().expect("the walker's entity");
-            walked.steps += walk;
-            walked.jumps += u32::from(jumped);
+        fn ticks(&mut self) -> Option<Ticks> {
+            Some(Ticks::each(|world, _| {
+                let walk = world.action(0, "Walk").x;
+                let jumped = world.action_pressed("Jump").is_some();
+                let mut walked = world.query_mut::<&mut Walked>();
+                let walked = walked.next().expect("the walker's entity");
+                walked.steps += walk;
+                walked.jumps += u32::from(jumped);
+            }))
         }
     }
 
@@ -1739,7 +1745,7 @@ mod tests {
         for frame in [ms(1), ms(10), ms(40), ms(130)] {
             let count = (Tick::DT * 50).as_nanos().div_ceil(frame.as_nanos());
             let frames = vec![frame; count as usize];
-            let applied = Rc::new(RefCell::new(Vec::new()));
+            let applied = Arc::new(Mutex::new(Vec::new()));
             let (mut next, mut arrived) = (0, Vec::new());
             let between = |stack: &mut Stack, cx: &mut Context, ran| {
                 while let Some(&(after, event, changes)) = script.get(next)
@@ -1754,7 +1760,11 @@ mod tests {
             };
             let (text, ticks, world) = recorded_with(app(applied.clone()), &frames, between);
             assert_eq!(next, script.len(), "each event came, at {frame:?}");
-            assert_eq!(*applied.borrow(), arrived, "at {frame:?}");
+            assert_eq!(
+                *applied.lock().expect("unpoisoned"),
+                arrived,
+                "at {frame:?}"
+            );
             let [pushed, let_go, _, left, unfocused] = arrived[..] else {
                 panic!("{arrived:?} at {frame:?}");
             };
@@ -1762,7 +1772,7 @@ mod tests {
             let piloted = piloted.map(|p| (p.push, u64::from(p.pushed), p.taps));
             let pushed = let_go - pushed + unfocused - left;
             assert_eq!(piloted, Some((0.0, pushed, 1)), "at {frame:?}");
-            let replayed = replay_all(app(Rc::default()), &text);
+            let replayed = replay_all(app(Arc::default()), &text);
             assert_eq!(replayed.ok(), Some((ticks, world.hash())), "at {frame:?}");
         }
     }
@@ -1907,18 +1917,20 @@ mod tests {
     /// Runs a Luau script at `path`, or a folder's scripts, that moves its entity each tick.
     #[cfg(feature = "dev")]
     struct Stepped {
-        scripts: crate::Scripts,
+        /// Handed to its ticker as the run starts.
+        scripts: Option<crate::Scripts>,
         path: std::path::PathBuf,
     }
 
     #[cfg(feature = "dev")]
     impl Layer for Stepped {
         fn load(&mut self, cx: &mut Context) -> Result<()> {
+            let scripts = self.scripts.as_mut().expect("not yet handed over");
             if self.path.is_dir() {
-                let loaded = self.scripts.load_folder(cx, &self.path);
+                let loaded = scripts.load_folder(cx, &self.path);
                 loaded.unwrap_or_else(|error| panic!("{error:#}"));
             } else {
-                let loaded = self.scripts.load(cx, &self.path);
+                let loaded = scripts.load(cx, &self.path);
                 loaded.unwrap_or_else(|error| panic!("{error:#}"));
             }
             Ok(())
@@ -1930,8 +1942,9 @@ mod tests {
             world.add_default(stepped, "Step").expect("added");
         }
 
-        fn tick(&mut self, world: &mut World, _: Tick) {
-            self.scripts.run(world);
+        fn ticks(&mut self) -> Option<Ticks> {
+            let mut scripts = self.scripts.take()?;
+            Some(Ticks::each(move |world, _| scripts.run(world)))
         }
     }
 
@@ -1958,7 +1971,10 @@ mod tests {
         let app = || {
             let scripts = crate::Scripts::new().expect("Luau starts");
             let path = path.clone();
-            App::new("Recorded").layer(Stepped { scripts, path })
+            App::new("Recorded").layer(Stepped {
+                scripts: Some(scripts),
+                path,
+            })
         };
         let name = crate::assets::name_of(None, &path).to_string();
         let frames = [Tick::DT; 8];
@@ -2019,7 +2035,10 @@ mod tests {
         let app = || {
             let scripts = crate::Scripts::new().expect("Luau starts");
             let path = folder.clone();
-            App::new("Recorded").layer(Stepped { scripts, path })
+            App::new("Recorded").layer(Stepped {
+                scripts: Some(scripts),
+                path,
+            })
         };
         let name = crate::assets::name_of(None, &folder.join("hop.luau")).to_string();
         let frames = [Tick::DT; 8];
@@ -2061,10 +2080,9 @@ mod tests {
             cx.world_mut().spawn(Transform::IDENTITY);
         }
 
-        fn tick(&mut self, world: &mut World, _: Tick) {
-            if let Some(mods) = &mut self.0 {
-                mods.run(world);
-            }
+        fn ticks(&mut self) -> Option<Ticks> {
+            let mut mods = self.0.take()?;
+            Some(Ticks::each(move |world, _| mods.run(world)))
         }
     }
 
@@ -2180,10 +2198,9 @@ mod tests {
             world.add_default(entity, "Best").expect("declared");
         }
 
-        fn tick(&mut self, world: &mut World, _: Tick) {
-            if let Some(scripts) = &mut self.0 {
-                scripts.run(world);
-            }
+        fn ticks(&mut self) -> Option<Ticks> {
+            let mut scripts = self.0.take()?;
+            Some(Ticks::each(move |world, _| scripts.run(world)))
         }
     }
 
@@ -2352,7 +2369,7 @@ mod tests {
     fn a_command_that_wont_replay_stops_the_recording() {
         let placed = || {
             App::new("Placed")
-                .layer(Turner(Rc::default()))
+                .layer(Turner(Shared::default()))
                 .layer(Placer::default())
         };
         let mut app = placed();
@@ -2416,12 +2433,11 @@ mod tests {
             self.0.0.extend([MAX_DEPTH, MAX_DEPTH + 1, 1]);
         }
 
-        fn tick(&mut self, _: &mut World, _: Tick) {
-            self.0.clear();
-        }
-
-        fn commands(&mut self) -> Option<&mut dyn Commands> {
-            Some(&mut self.0)
+        /// Hands its ticker what it queued as it attached.
+        fn ticks(&mut self) -> Option<Ticks> {
+            Some(applying(mem::take(&mut self.0), |_, _, nested| {
+                nested.clear()
+            }))
         }
     }
 

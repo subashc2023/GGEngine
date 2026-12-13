@@ -1,5 +1,7 @@
 //! Drawing a pass's runs: what each draw pushes and reads, and its level of detail.
 
+use std::ops::Range;
+
 use bytemuck::NoUninit;
 use gg_core::Result;
 use gg_core::math::{Mat4, Vec2, Vec3, Vec4};
@@ -19,6 +21,8 @@ pub(crate) struct Uploaded {
     pub(super) transforms: u64,
     pub(super) ids: u64,
     pub(super) params: u64,
+    /// Kept sprites' slots ([`Draws::extend_kept_sprites`]).
+    pub(super) slots: u64,
 }
 
 impl MeshPass {
@@ -38,6 +42,7 @@ impl MeshPass {
             transforms: address(bytemuck::cast_slice(&draws.transforms))?,
             ids: address(bytemuck::cast_slice(&draws.ids))?,
             params: address(&draws.params)?,
+            slots: address(bytemuck::cast_slice(&draws.slots))?,
         })
     }
 
@@ -237,6 +242,10 @@ impl MeshPass {
             match (culled, culled_run, run) {
                 (Some(culled), Some(culled_run), _) => {
                     self.draw_culled(pass, mesh, push, culled, culled_run, way);
+                }
+                (_, _, Some(run)) if let Some(slots) = &run.slots => {
+                    let table = self.kept_sprites.address();
+                    drawn += draw_kept(pass, mesh, push, (table, uploaded.slots), slots.clone());
                 }
                 (_, _, Some(run)) => {
                     let instances = Instances {
@@ -487,6 +496,35 @@ fn draw_run(
     drawn
 }
 
+/// Draws kept sprites `slots` of the draws' slots, uploaded at `uploaded`, from the renderer's table
+/// at `table`, as one instanced draw of `mesh`. Returns what it drew.
+fn draw_kept(
+    pass: &mut Pass<'_, '_>,
+    mesh: &GpuMesh,
+    push: Push,
+    (table, uploaded): (u64, u64),
+    slots: Range<usize>,
+) -> DrawCounts {
+    // No table yet: no sprite was set, so none draws.
+    if table == 0 || slots.is_empty() {
+        return DrawCounts::default();
+    }
+    let count = u32::try_from(slots.len()).expect("a run's slots fit Vulkan's 32-bit count");
+    let push = Push {
+        transforms: table,
+        params: uploaded + (slots.start * size_of::<u32>()) as u64,
+        ..push
+    };
+    pass.push_constants(bytemuck::bytes_of(&push));
+    let lod = mesh.lods.levels[0];
+    pass.draw_indexed(&mesh.indices, lod.start, lod.count, 0, count);
+    DrawCounts {
+        draws: 1,
+        instances: count as usize,
+        triangles: lod.count as usize / 3 * count as usize,
+    }
+}
+
 /// What the mesh pass pushes before each draw: `Push` in `shaders/mesh.slang`.
 ///
 /// Games' shaders read its start ([`Shaders::add`](crate::Shaders::add)). The matrix leads, so
@@ -573,4 +611,8 @@ pub(crate) struct FrameData {
     /// What textures' levels are biased by: the log2 of
     /// [`mip_scale`](crate::upscale::mip_scale). 0 on the canvas.
     pub(crate) mip_bias: f32,
+    /// How far kept sprites are on their way, 0 to 1 ([`Draws::set_kept_alpha`]).
+    pub(crate) alpha: f32,
+    /// Ends the struct on its 8-byte alignment.
+    pub(crate) unused: u32,
 }

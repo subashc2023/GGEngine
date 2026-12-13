@@ -5,8 +5,8 @@
 //! (ARCHITECTURE.md's Trust). Budgets hold what a stranger costs. What they miss can hold the main
 //! thread for good, and only another thread can end that.
 //!
-//! The main thread marks the [`Region`]s a stranger can hang, and a thread, `gg-hang`, counts how
-//! long it stays in one. Nothing else counts, so a file dialog, the OS's window menu, a minimized
+//! The main thread and the tick thread mark the [`Region`]s a stranger can hang, and a thread,
+//! `gg-hang`, counts how long each stays in one. Nothing else counts, so a file dialog, the OS's window menu, a minimized
 //! window, a pause and the game's own start never do.
 //!
 //! - The thread starts as the first stranger comes into play ([`stranger`]), and watches until the
@@ -18,7 +18,7 @@
 //! - Ticks, frames and loads that each stay under their limit can hold a run too. So it also ends
 //!   a run that's [slow](State::slow) for minutes.
 //!
-//! The thread needs nothing that a hung main thread may hold, except the locks of the log, the
+//! The thread needs nothing that a hung main or tick thread may hold, except the locks of the log, the
 //! allocator and the environment. A main thread that hangs holding one of those hangs the watchdog
 //! too. It holds the state's lock only to set plain fields, and what the thread logs and starts is
 //! gathered before the hang.
@@ -54,7 +54,7 @@ const fn scaled(seconds: u32) -> u32 {
     }
 }
 
-/// What the main thread does that a stranger can hang.
+/// What the main thread or the tick thread does that a stranger can hang.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Region {
     /// One tick. Each tick that runs again, as in a rollback, is one of its own.
@@ -123,10 +123,19 @@ struct Shared {
     again: Option<Again>,
 }
 
+/// A thread whose regions are watched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Thread {
+    Main,
+    Ticks,
+}
+
 #[derive(Default)]
 struct State {
     /// The region the main thread is in, and the wakeups counted in it.
     at: Option<(Region, u32)>,
+    /// The region the tick thread is in, and the wakeups counted in it.
+    ticking: Option<(Region, u32)>,
     /// How slow the run has been of late. It goes up at each wakeup that finds the main thread in a
     /// region already counted for a second ([`scaled`]), and down at any other.
     ///
@@ -149,10 +158,11 @@ impl State {
         if held {
             return None;
         }
-        let long = self.at.as_mut().is_some_and(|(_, counted)| {
+        let mut long = false;
+        for (_, counted) in self.at.iter_mut().chain(&mut self.ticking) {
             *counted += 1;
-            *counted > scaled(1)
-        });
+            long |= *counted > scaled(1);
+        }
         self.slow = match long {
             true => self.slow + 1,
             false => self.slow.saturating_sub(1),
@@ -160,27 +170,52 @@ impl State {
         self.hung(limit)
     }
 
-    /// How the run hangs, if the main thread is past its region's limit, or `limit` if given, or if
-    /// the run is past [`SLOW`].
+    /// How the run hangs, if the main or tick thread is past its region's limit, or `limit` if
+    /// given, or if the run is past [`SLOW`].
     ///
-    /// The first wakeup may come just after the main thread entered, so the region is past its
-    /// limit at one wakeup more.
+    /// The first wakeup may come just after a thread entered, so the region is past its limit at
+    /// one wakeup more.
     fn hung(&self, limit: Option<u32>) -> Option<Hung> {
-        let (region, counted) = self.at?;
-        let limit = limit.unwrap_or_else(|| region.limit());
         let slow = self.slow > SLOW;
-        (slow || counted > limit).then_some(Hung {
-            region,
-            limit,
-            slow: slow && counted <= limit,
-        })
+        let threads = [(Thread::Main, self.at), (Thread::Ticks, self.ticking)];
+        let hung = |(thread, at): (Thread, Option<(Region, u32)>)| {
+            let (region, counted) = at?;
+            let limit = limit.unwrap_or_else(|| region.limit());
+            (counted > limit).then_some(Hung {
+                thread,
+                region,
+                limit,
+                slow: false,
+            })
+        };
+        let slowly = |(thread, at): (Thread, Option<(Region, u32)>)| {
+            let (region, _) = at?;
+            let limit = limit.unwrap_or_else(|| region.limit());
+            slow.then_some(Hung {
+                thread,
+                region,
+                limit,
+                slow: true,
+            })
+        };
+        (threads.into_iter().find_map(hung)).or_else(|| threads.into_iter().find_map(slowly))
+    }
+
+    /// The region `thread` is in.
+    fn at(&mut self, thread: Thread) -> &mut Option<(Region, u32)> {
+        match thread {
+            Thread::Main => &mut self.at,
+            Thread::Ticks => &mut self.ticking,
+        }
     }
 }
 
 /// How a run hangs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Hung {
-    /// Where the main thread is.
+    /// The thread that hangs.
+    thread: Thread,
+    /// Where it is.
     region: Region,
     /// The seconds it may stay there.
     limit: u32,
@@ -220,10 +255,15 @@ impl Shared {
     /// main thread has a second to go on, and then the run does too.
     fn end(&self, hung: Hung, mods: &str) {
         let Hung {
+            thread,
             region,
             limit,
             slow,
         } = hung;
+        let thread = match thread {
+            Thread::Main => "main",
+            Thread::Ticks => "tick",
+        };
         let strangers = if mods.is_empty() { "none" } else { mods };
         let what = match slow {
             true => format!("has been slow for minutes, and is in {}", region.what()),
@@ -239,12 +279,12 @@ impl Shared {
             limit_s = limit,
             slow,
             mods,
-            "The run hung: its main thread {what}, with a mod, another run's world or a server's \
+            "The run hung: its {thread} thread {what}, with a mod, another run's world or a server's \
              clients in play (mods: {strangers}); {next}"
         );
         thread::sleep(WAKE);
         if self.lock().hung(self.limit).is_none() {
-            info!("The run goes on after all, as its main thread does");
+            info!("The run goes on after all, as its threads do");
             return;
         }
         if let Some(again) = &self.again
@@ -306,7 +346,7 @@ impl Again {
 thread_local! {
     /// The watch of the run on this thread. Regions on other threads, and in tests that call the
     /// engine without a run, aren't watched.
-    static WATCH: RefCell<Option<Arc<Shared>>> = const { RefCell::new(None) };
+    static WATCH: RefCell<Option<(Arc<Shared>, Thread)>> = const { RefCell::new(None) };
 }
 
 /// Has the regions of the run this thread starts watched until the result drops.
@@ -319,12 +359,43 @@ pub(crate) fn watch(limit: Option<u32>, again: Option<Again>) -> Watching {
         limit,
         again,
     });
-    WATCH.set(Some(Arc::clone(&shared)));
+    WATCH.set(Some((Arc::clone(&shared), Thread::Main)));
     tile_gen::mark_making(|make| {
         let _region = region(Region::Content);
         make();
     });
     Watching(shared)
+}
+
+/// The watch of the run on this thread, for another thread of the run to share ([`share`]).
+#[derive(Clone)]
+pub(crate) struct Watch(Arc<Shared>);
+
+/// The watch of the run on this thread, if any.
+pub(crate) fn current() -> Option<Watch> {
+    WATCH.with_borrow(|watch| watch.as_ref().map(|(shared, _)| Watch(Arc::clone(shared))))
+}
+
+/// Has the regions this thread, the tick thread, enters watched beside the main thread's, until the
+/// result drops.
+///
+/// Maps that generators make on this thread are content, as on the main thread.
+pub(crate) fn share(watch: Watch) -> Sharing {
+    WATCH.set(Some((watch.0, Thread::Ticks)));
+    tile_gen::mark_making(|make| {
+        let _region = region(Region::Content);
+        make();
+    });
+    Sharing
+}
+
+/// [`share`]'s guard.
+pub(crate) struct Sharing;
+
+impl Drop for Sharing {
+    fn drop(&mut self) {
+        WATCH.set(None);
+    }
 }
 
 /// [`watch`]'s guard.
@@ -341,7 +412,7 @@ impl Drop for Watching {
 ///
 /// Warns `engine.unwatched` if the thread can't start.
 pub(crate) fn stranger() {
-    let Some(shared) = WATCH.with_borrow(Clone::clone) else {
+    let Some(Watch(shared)) = current() else {
         return;
     };
     if std::mem::replace(&mut shared.lock().watched, true) {
@@ -365,7 +436,7 @@ pub(crate) fn mods(names: &[String]) {
         [] => String::new(),
         names => reflect::list(names),
     };
-    if let Some(shared) = WATCH.with_borrow(Clone::clone) {
+    if let Some(Watch(shared)) = current() {
         shared.lock().mods = listed;
     }
     if !names.is_empty() {
@@ -378,7 +449,8 @@ pub(crate) fn mods(names: &[String]) {
 /// A region in another counts on its own. The outer one goes on after it, from where it was.
 pub(crate) fn region(region: Region) -> Entered {
     let watch = WATCH.with_borrow(Clone::clone);
-    let outer = (watch.as_ref()).and_then(|shared| shared.lock().at.replace((region, 0)));
+    let outer = (watch.as_ref())
+        .and_then(|(shared, thread)| shared.lock().at(*thread).replace((region, 0)));
     Entered { watch, outer }
 }
 
@@ -390,14 +462,14 @@ pub(crate) fn world(bytes: usize) -> Entered {
 
 /// [`region`]'s guard.
 pub(crate) struct Entered {
-    watch: Option<Arc<Shared>>,
+    watch: Option<(Arc<Shared>, Thread)>,
     outer: Option<(Region, u32)>,
 }
 
 impl Drop for Entered {
     fn drop(&mut self) {
-        if let Some(shared) = &self.watch {
-            shared.lock().at = self.outer;
+        if let Some((shared, thread)) = &self.watch {
+            *shared.lock().at(*thread) = self.outer;
         }
     }
 }
@@ -451,6 +523,7 @@ mod tests {
         assert!((0..100).all(|_| woke(true).is_none()), "at a stop");
         assert!((0..3).all(|_| woke(false).is_none()), "after the stop");
         let hung = Hung {
+            thread: Thread::Main,
             region: Region::Tick,
             limit: 3,
             slow: false,
@@ -458,6 +531,42 @@ mod tests {
         assert_eq!(woke(false), Some(hung));
         drop(tick);
         assert_eq!(watching.0.lock().at, None);
+    }
+
+    /// The tick thread's regions count beside the main thread's, so neither's entry or exit
+    /// changes what's counted of the other.
+    #[test]
+    fn the_tick_threads_regions_count_beside_the_main_threads() {
+        let watching = watch(Some(3), None);
+        let woke = || watching.0.lock().woke(false, Some(3));
+        let shared = current().expect("a watch");
+        let (entered, leave) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
+        let ticks = thread::spawn(move || {
+            let _sharing = share(shared);
+            let _tick = region(Region::Tick);
+            entered.0.send(()).expect("sent");
+            leave.1.recv().expect("told to leave");
+        });
+        entered.1.recv().expect("entered");
+        for _ in 0..3 {
+            let _draw = region(Region::Draw);
+            assert!(woke().is_none(), "a frame, during a long tick");
+        }
+        let hung = Hung {
+            thread: Thread::Ticks,
+            region: Region::Tick,
+            limit: 3,
+            slow: false,
+        };
+        assert_eq!(
+            woke(),
+            Some(hung),
+            "counted through the main thread's frames"
+        );
+        leave.0.send(()).expect("sent");
+        ticks.join().expect("left");
+        let state = watching.0.lock();
+        assert_eq!((state.at, state.ticking), (None, None));
     }
 
     /// The wakeups until a run hangs, at most 10,000, where each region `at` lasts `each` wakeups,
@@ -559,6 +668,7 @@ mod tests {
         let watching = watch(Some(1), None);
         let _next = region(Region::Tick);
         let hung = Hung {
+            thread: Thread::Main,
             region: Region::Tick,
             limit: 1,
             slow: false,

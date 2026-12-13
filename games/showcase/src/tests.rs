@@ -1,6 +1,8 @@
 use std::collections::HashSet;
 use std::fs;
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use gg_api::{Fetch, Project};
 use gg_engine::Transform;
@@ -58,12 +60,80 @@ fn scenes() -> Vec<PathBuf> {
 /// The scripts load the way the game's layer loads them, and that declares their components. The
 /// context is the game's, so its own mod loads, and its mods folder isn't there, so no player's
 /// mod does.
-fn loaded() -> (Context, Showcase) {
+fn loaded() -> (Context, Game) {
     let mods = dir().join("target/no mods");
     let mut cx = Context::seeded(1).root(dir()).mods("Showcase", mods);
     let mut showcase = Showcase::new();
     showcase.load(&mut cx).expect("loaded");
-    (cx, showcase)
+    (cx, Game::new(showcase))
+}
+
+/// The layer and its ticks. A test runs a tick on any world ([`tick`](Self::tick)), or on a
+/// context's world as a run's tick does, through [`Context::tick_with`] and `ticks`.
+struct Game {
+    layer: Showcase,
+    play: Arc<Mutex<Play>>,
+    ticks: Ticks,
+}
+
+impl Game {
+    /// Takes the loaded `layer`'s ticks.
+    fn new(mut layer: Showcase) -> Self {
+        let play = Arc::new(Mutex::new(layer.play.take().expect("loaded")));
+        let ticks = Ticks::new(Shared(Arc::clone(&play)));
+        Self { layer, play, ticks }
+    }
+
+    /// Runs tick `tick` on `world`, taking in what the layer queued since the last.
+    fn tick(&mut self, world: &mut World, tick: Tick) {
+        run(&self.play, world, tick);
+    }
+}
+
+impl Deref for Game {
+    type Target = Showcase;
+
+    fn deref(&self) -> &Showcase {
+        &self.layer
+    }
+}
+
+impl DerefMut for Game {
+    fn deref_mut(&mut self) -> &mut Showcase {
+        &mut self.layer
+    }
+}
+
+/// The game's ticks as a context runs them, the same as the test's own.
+struct Shared(Arc<Mutex<Play>>);
+
+impl Ticker for Shared {
+    fn tick(&mut self, world: &mut World, tick: Tick) {
+        run(&self.0, world, tick);
+    }
+}
+
+/// Runs tick `tick` of `play` on `world`, taking in what the layer queued since the last.
+fn run(play: &Mutex<Play>, world: &mut World, tick: Tick) {
+    let mut play = play.lock().expect("no tick panicked holding it");
+    play.commands.receive();
+    play.tick(world, tick);
+}
+
+/// What `queue` holds for the next tick, left there.
+fn queued(queue: &Queue<Command>) -> Vec<Command> {
+    let queued = taken(queue);
+    for command in &queued {
+        queue.push(command.clone());
+    }
+    queued
+}
+
+/// Takes what `queue` holds for the next tick.
+fn taken(queue: &Queue<Command>) -> Vec<Command> {
+    let mut taken = queue.queued();
+    taken.receive();
+    taken.drain().collect()
 }
 
 /// The names scenes use for the fetch list's files that aren't there yet.
@@ -444,7 +514,7 @@ fn a_pulse_pops_and_a_tween_eases_it_back() {
         .add_default(popped, "Pulse")
         .expect("its script loaded");
     let mut ticks = (0..).map(|number| Tick { number });
-    let mut run = |showcase: &mut Showcase, world: &mut World| {
+    let mut run = |showcase: &mut Game, world: &mut World| {
         let tick = ticks.next().expect("ticks without end");
         showcase.tick(world, tick);
         world.get::<Transform>(popped).expect("placed").scale
@@ -507,12 +577,12 @@ fn the_walker_walks_turns_and_jumps_and_its_camera_follows() {
     };
     let camera = world.spawn((Transform::IDENTITY, follow));
     let mut ticks = (0..).map(|number| Tick { number });
-    let mut run = |showcase: &mut Showcase, cx: &mut Context, count: usize| {
+    let mut run = |showcase: &mut Game, cx: &mut Context, count: usize| {
         for tick in ticks.by_ref().take(count) {
-            cx.tick_layer(showcase, tick);
+            cx.tick_with(&mut showcase.ticks, tick);
         }
     };
-    let key = |showcase: &mut Showcase, cx: &mut Context, key: Key, pressed: bool| {
+    let key = |showcase: &mut Game, cx: &mut Context, key: Key, pressed: bool| {
         let event = Event::Key {
             key,
             pressed,
@@ -758,7 +828,8 @@ fn a_hud_counts_ticks_and_clicks_and_a_plasma_draws() {
     };
     let square = world.spawn((Transform::IDENTITY, plasma));
     assert!(world.get::<MeshDraw>(square).is_none());
-    showcase.commands.extend([Command::Click, Command::Click]);
+    showcase.commands.push(Command::Click);
+    showcase.commands.push(Command::Click);
     for number in 0..3 {
         showcase.tick(world, Tick { number });
     }
@@ -790,9 +861,9 @@ fn the_menus_presses_reach_the_world_as_commands() {
     };
     // The arrows also walk the walkers, and that queues commands of their own.
     let presses = |showcase: &Showcase| -> Vec<Command> {
-        let presses = showcase.commands.iter();
+        let presses = queued(&showcase.commands).into_iter();
         let presses = presses.filter(|command| matches!(command, Command::Press { .. }));
-        presses.cloned().collect()
+        presses.collect()
     };
     showcase.update(&mut cx, frame);
     let _ = showcase.event(&mut cx, &key(Key::ArrowDown));
@@ -847,7 +918,7 @@ fn the_page_keys_step_through_the_scenes() {
         repeat: false,
     };
     let mut step = |cx: &mut Context, page| {
-        showcase.commands.clear();
+        taken(&showcase.commands);
         let _ = showcase.event(cx, &key(page));
         showcase.tick(cx.world_mut(), Tick { number: 0 });
         cx.world().scene_asked().map(str::to_owned)
@@ -876,9 +947,9 @@ fn the_widgets_changes_reach_the_world_as_commands() {
     };
     // The arrows also walk the walkers, and that queues commands of their own.
     let changes = |showcase: &Showcase| -> Vec<Command> {
-        let changes = showcase.commands.iter();
+        let changes = queued(&showcase.commands).into_iter();
         let changes = changes.filter(|command| matches!(command, Command::Change { .. }));
-        changes.cloned().collect()
+        changes.collect()
     };
     showcase.update(&mut cx, frame);
     let _ = showcase.event(&mut cx, &key(Key::ArrowRight));
@@ -913,7 +984,7 @@ fn the_widgets_changes_reach_the_world_as_commands() {
 fn the_themes_page_swaps_the_theme_by_a_key() {
     let (mut cx, mut showcase) = loaded();
     let frame = Duration::from_millis(16);
-    let swap = |cx: &mut Context, showcase: &mut Showcase| {
+    let swap = |cx: &mut Context, showcase: &mut Game| {
         for pressed in [true, false] {
             let event = Event::Key {
                 key: Key::KeyR,
@@ -956,7 +1027,7 @@ fn a_look_turns_its_camera_by_the_mouse_while_the_cursor_is_grabbed() {
     let frame = Duration::from_millis(16);
     let motion = |x, y| Event::MouseMotion { x, y };
     let _ = showcase.event(&mut cx, &motion(100.0, 0.0));
-    assert!(showcase.commands.is_empty(), "not grabbed: no turn");
+    assert_eq!(queued(&showcase.commands), [], "not grabbed: no turn");
     let click = Event::MouseButton {
         button: MouseButton::Left,
         pressed: true,
@@ -968,7 +1039,8 @@ fn a_look_turns_its_camera_by_the_mouse_while_the_cursor_is_grabbed() {
     for event in [motion(314.159_27, -40.0), motion(314.159_27, 0.0)] {
         let _ = showcase.event(&mut cx, &event);
     }
-    assert_eq!(showcase.commands.len(), 1, "{:?}", showcase.commands);
+    let turns = queued(&showcase.commands);
+    assert_eq!(turns.len(), 1, "{turns:?}");
     showcase.tick(cx.world_mut(), Tick { number: 0 });
     let turned = cx
         .world()
@@ -1097,7 +1169,7 @@ fn the_states_scene_walks_its_fox_through_its_states() {
     let label = world.query::<(gg_engine::Entity, &StateLabel)>().next();
     let label = label.expect("a label").0;
     let mut ticks = (0..).map(|number| Tick { number });
-    let mut run = |showcase: &mut Showcase, world: &mut World, seconds: f32| {
+    let mut run = |showcase: &mut Game, world: &mut World, seconds: f32| {
         for _ in 0..(seconds * 64.0) as usize {
             showcase.tick(world, ticks.next().expect("ticks without end"));
         }
@@ -1175,9 +1247,12 @@ fn a_mood_cross_fades_its_fox_to_its_next_clip() {
     };
     // Through the context, so the events sent reach the scripts at their ticks.
     let mut ticks = (0..).map(|number| Tick { number });
-    let mut run = |showcase: &mut Showcase, cx: &mut Context, count: usize| {
+    let mut run = |showcase: &mut Game, cx: &mut Context, count: usize| {
         for _ in 0..count {
-            cx.tick_layer(showcase, ticks.next().expect("ticks without end"));
+            cx.tick_with(
+                &mut showcase.ticks,
+                ticks.next().expect("ticks without end"),
+            );
         }
     };
     let joints = |cx: &Context| -> Vec<Transform> {
@@ -1464,13 +1539,13 @@ fn the_rewind_scenes_balls_fly_back_while_r_is_held() {
     cx.load_scene_file(&scene).expect("the scene loads");
     let frame = Duration::from_millis(16);
     let mut ticks = (0..).map(|number| Tick { number });
-    let mut run = |showcase: &mut Showcase, cx: &mut Context, count: usize| {
+    let mut run = |showcase: &mut Game, cx: &mut Context, count: usize| {
         for tick in ticks.by_ref().take(count) {
-            cx.tick_layer(showcase, tick);
+            cx.tick_with(&mut showcase.ticks, tick);
             showcase.update(cx, frame);
         }
     };
-    let hold = |showcase: &mut Showcase, cx: &mut Context, pressed: bool| {
+    let hold = |showcase: &mut Game, cx: &mut Context, pressed: bool| {
         let event = Event::Key {
             key: Key::KeyR,
             pressed,
@@ -1554,7 +1629,7 @@ fn the_artillery_scenes_shells_carve_craters() {
     let (whole, before) = (solid(cx.world()), crates(cx.world()));
     let frame = Duration::from_millis(16);
     for number in 0..64 * 30 {
-        cx.tick_layer(&mut showcase, Tick { number });
+        cx.tick_with(&mut showcase.ticks, Tick { number });
         showcase.update(&mut cx, frame);
     }
     let world = cx.world();
@@ -1597,7 +1672,7 @@ fn the_fortress_scenes_rules_burn_and_cool() {
         let frame = Duration::from_millis(16);
         let mut burning = 0;
         for number in 0..64 * 20 {
-            cx.tick_layer(&mut showcase, Tick { number });
+            cx.tick_with(&mut showcase.ticks, Tick { number });
             showcase.update(&mut cx, frame);
             burning = burning.max(count(&cx, '^'));
         }
@@ -1694,13 +1769,13 @@ fn the_talk_scenes_hero_shops_at_miras_stall_by_keys() {
     *beside = DVec3::new(18.0, -5.35, 0.2);
     let frame = Duration::from_millis(16);
     let mut ticks = (0..).map(|number| Tick { number });
-    let mut run = |showcase: &mut Showcase, cx: &mut Context, count: usize| {
+    let mut run = |showcase: &mut Game, cx: &mut Context, count: usize| {
         for tick in ticks.by_ref().take(count) {
-            cx.tick_layer(showcase, tick);
+            cx.tick_with(&mut showcase.ticks, tick);
             showcase.update(cx, frame);
         }
     };
-    let press = |showcase: &mut Showcase, cx: &mut Context, key: Key| {
+    let press = |showcase: &mut Game, cx: &mut Context, key: Key| {
         for pressed in [true, false] {
             let event = Event::Key {
                 key,
@@ -1824,10 +1899,10 @@ fn the_platforms_scenes_hero_climbs_slopes_and_jumps_through_ledges() {
     let hero = named(cx.world(), "Hero");
     let frame = Duration::from_millis(16);
     let mut ticks = (0..).map(|number| Tick { number });
-    let mut run = |showcase: &mut Showcase, cx: &mut Context, count: usize| {
+    let mut run = |showcase: &mut Game, cx: &mut Context, count: usize| {
         let mut highest = f64::MIN;
         for tick in ticks.by_ref().take(count) {
-            cx.tick_layer(showcase, tick);
+            cx.tick_with(&mut showcase.ticks, tick);
             showcase.update(cx, frame);
             let at = cx
                 .world()
@@ -1838,7 +1913,7 @@ fn the_platforms_scenes_hero_climbs_slopes_and_jumps_through_ledges() {
         }
         highest
     };
-    let key = |showcase: &mut Showcase, cx: &mut Context, key: Key, pressed: bool| {
+    let key = |showcase: &mut Game, cx: &mut Context, key: Key, pressed: bool| {
         let event = Event::Key {
             key,
             pressed,
@@ -1941,10 +2016,10 @@ fn the_bullets_scenes_boss_and_ship_trade_hits() {
     let boss = named(cx.world(), "Boss");
     let frame = Duration::from_millis(16);
     let mut ticks = (0..).map(|number| Tick { number });
-    let mut run = |showcase: &mut Showcase, cx: &mut Context, count: usize| {
+    let mut run = |showcase: &mut Game, cx: &mut Context, count: usize| {
         let mut most = 0;
         for tick in ticks.by_ref().take(count) {
-            cx.tick_layer(showcase, tick);
+            cx.tick_with(&mut showcase.ticks, tick);
             showcase.update(cx, frame);
             most = most.max(cx.world().query::<&Bullet2D>().count());
         }
@@ -2017,13 +2092,13 @@ fn the_parallax_scenes_layers_scroll_as_its_legend_says() {
     };
     let frame = Duration::from_millis(16);
     let mut ticks = (0..).map(|number| Tick { number });
-    let mut run = |showcase: &mut Showcase, cx: &mut Context, count: usize| {
+    let mut run = |showcase: &mut Game, cx: &mut Context, count: usize| {
         for tick in ticks.by_ref().take(count) {
-            cx.tick_layer(showcase, tick);
+            cx.tick_with(&mut showcase.ticks, tick);
             showcase.update(cx, frame);
         }
     };
-    let key = |showcase: &mut Showcase, cx: &mut Context, pressed: bool| {
+    let key = |showcase: &mut Game, cx: &mut Context, pressed: bool| {
         let event = Event::Key {
             key: Key::ArrowRight,
             pressed,
@@ -2058,9 +2133,9 @@ fn the_hitboxes_scenes_fighters_trade_blows() {
     let (player, rival) = (named(cx.world(), "Player"), named(cx.world(), "Rival"));
     let frame = Duration::from_millis(16);
     let mut ticks = (0..).map(|number| Tick { number });
-    let mut run = |showcase: &mut Showcase, cx: &mut Context, count: usize| {
+    let mut run = |showcase: &mut Game, cx: &mut Context, count: usize| {
         for tick in ticks.by_ref().take(count) {
-            cx.tick_layer(showcase, tick);
+            cx.tick_with(&mut showcase.ticks, tick);
             showcase.update(cx, frame);
         }
     };
@@ -2068,7 +2143,7 @@ fn the_hitboxes_scenes_fighters_trade_blows() {
         Ok(Value::F64(health)) => health,
         other => panic!("{other:?}"),
     };
-    let space = |showcase: &mut Showcase, cx: &mut Context, pressed: bool| {
+    let space = |showcase: &mut Game, cx: &mut Context, pressed: bool| {
         let event = Event::Key {
             key: Key::Space,
             pressed,
@@ -2148,7 +2223,7 @@ fn the_iso_scenes_props_stand_lit_as_they_were_baked() {
     let (row_before, turn_before) = (row(&cx), turn(&cx));
     let frame = Duration::from_millis(16);
     for number in 0..40 {
-        cx.tick_layer(&mut showcase, Tick { number });
+        cx.tick_with(&mut showcase.ticks, Tick { number });
         showcase.update(&mut cx, frame);
     }
     assert_ne!(row(&cx), row_before, "the barrel turned");
@@ -2206,7 +2281,7 @@ fn the_dioramas_pixel_art_stands_cut_and_lit_under_a_tilt_shift() {
     let frame = Duration::from_millis(16);
     let mut cells = HashSet::new();
     for number in 0..60 {
-        cx.tick_layer(&mut showcase, Tick { number });
+        cx.tick_with(&mut showcase.ticks, Tick { number });
         showcase.update(&mut cx, frame);
         cells.insert(at(&cx).1.to_bits());
     }
@@ -2239,13 +2314,13 @@ fn the_caves_scenes_holes_stay_dug_as_their_chunks_go_and_come() {
         let miner = named(cx.world(), "Miner");
         let frame = Duration::from_millis(16);
         let mut ticks = (0..).map(|number| Tick { number });
-        let mut run = |showcase: &mut Showcase, cx: &mut Context, count: usize| {
+        let mut run = |showcase: &mut Game, cx: &mut Context, count: usize| {
             for tick in ticks.by_ref().take(count) {
-                cx.tick_layer(showcase, tick);
+                cx.tick_with(&mut showcase.ticks, tick);
                 showcase.update(cx, frame);
             }
         };
-        let button = |showcase: &mut Showcase, cx: &mut Context, button, pressed| {
+        let button = |showcase: &mut Game, cx: &mut Context, button, pressed| {
             let _ = showcase.event(cx, &Event::MouseButton { button, pressed });
         };
         let at = |cx: &Context| {
@@ -2362,11 +2437,11 @@ fn the_building_scenes_blueprints_are_built_and_take_downs_refund() {
         ["Ground", "Ghost bed", "Ghost bed_1", "Builder", "Hint"]
             .map(|name| named(cx.world(), name));
     let mut ticks = (0..).map(|number| Tick { number });
-    let mut run = |showcase: &mut Showcase, cx: &mut Context| {
+    let mut run = |showcase: &mut Game, cx: &mut Context| {
         let tick = ticks.next().expect("ticks without end");
-        cx.tick_layer(showcase, tick);
+        cx.tick_with(&mut showcase.ticks, tick);
     };
-    let hand = |showcase: &mut Showcase, cx: &mut Context, event: Event| {
+    let hand = |showcase: &mut Game, cx: &mut Context, event: Event| {
         let _ = showcase.event(cx, &event);
     };
     let left = |pressed| Event::MouseButton {
@@ -2383,7 +2458,7 @@ fn the_building_scenes_blueprints_are_built_and_take_downs_refund() {
         repeat: false,
     };
     let middle = |[column, row]: [i32; 2]| Vec2::new(column as f32 + 0.5, -row as f32 - 0.5);
-    let point = |showcase: &mut Showcase, cx: &mut Context, at| {
+    let point = |showcase: &mut Game, cx: &mut Context, at| {
         let _ = showcase.event(cx, &Event::Pointed { at: middle(at) });
     };
     let tile = |cx: &Context, at| world_tile(cx.world(), middle(at));
@@ -2455,17 +2530,16 @@ fn the_building_scenes_blueprints_are_built_and_take_downs_refund() {
             .find(|&(on, of, _)| on == at && of == kind);
         found.map_or(0, |(.., count)| count)
     };
-    let next_tool = |showcase: &mut Showcase,
-                     cx: &mut Context,
-                     run: &mut dyn FnMut(&mut Showcase, &mut Context)| {
-        hand(showcase, cx, key(Key::KeyE, true));
-        run(showcase, cx);
-        hand(showcase, cx, key(Key::KeyE, false));
-    };
+    let next_tool =
+        |showcase: &mut Game, cx: &mut Context, run: &mut dyn FnMut(&mut Game, &mut Context)| {
+            hand(showcase, cx, key(Key::KeyE, true));
+            run(showcase, cx);
+            hand(showcase, cx, key(Key::KeyE, false));
+        };
     // A drag of `button` from tile `from` to tile `to`, held a tick at each.
-    let drag = |showcase: &mut Showcase,
+    let drag = |showcase: &mut Game,
                 cx: &mut Context,
-                run: &mut dyn FnMut(&mut Showcase, &mut Context),
+                run: &mut dyn FnMut(&mut Game, &mut Context),
                 button: fn(bool) -> Event<'static>,
                 from,
                 to| {
@@ -2480,9 +2554,9 @@ fn the_building_scenes_blueprints_are_built_and_take_downs_refund() {
         shown
     };
     // Ticks until `until` holds, at most `most` ticks.
-    let wait = |showcase: &mut Showcase,
+    let wait = |showcase: &mut Game,
                 cx: &mut Context,
-                run: &mut dyn FnMut(&mut Showcase, &mut Context),
+                run: &mut dyn FnMut(&mut Game, &mut Context),
                 most,
                 until: &dyn Fn(&Context) -> bool| {
         for _ in 0..most {
@@ -2676,28 +2750,31 @@ fn the_building_scenes_walls_enclose_a_roofed_room_whose_door_colonists_pass() {
         "rooms roofed, not floors"
     );
     let mut ticks = (0..).map(|number| Tick { number });
-    let mut run = |showcase: &mut Showcase, cx: &mut Context| {
-        cx.tick_layer(showcase, ticks.next().expect("ticks without end"));
+    let mut run = |showcase: &mut Game, cx: &mut Context| {
+        cx.tick_with(
+            &mut showcase.ticks,
+            ticks.next().expect("ticks without end"),
+        );
     };
     let middle = |[column, row]: [i32; 2]| Vec2::new(column as f32 + 0.5, -row as f32 - 0.5);
-    let point = |showcase: &mut Showcase, cx: &mut Context, at| {
+    let point = |showcase: &mut Game, cx: &mut Context, at| {
         let _ = showcase.event(cx, &Event::Pointed { at: middle(at) });
     };
     let left = |pressed| Event::MouseButton {
         button: MouseButton::Left,
         pressed,
     };
-    let press = |showcase: &mut Showcase,
+    let press = |showcase: &mut Game,
                  cx: &mut Context,
-                 run: &mut dyn FnMut(&mut Showcase, &mut Context),
+                 run: &mut dyn FnMut(&mut Game, &mut Context),
                  event| {
         let _ = showcase.event(cx, &event);
         run(showcase, cx);
     };
     // A drag with the left button from tile `from` to tile `to`.
-    let drag = |showcase: &mut Showcase,
+    let drag = |showcase: &mut Game,
                 cx: &mut Context,
-                run: &mut dyn FnMut(&mut Showcase, &mut Context),
+                run: &mut dyn FnMut(&mut Game, &mut Context),
                 from,
                 to| {
         point(showcase, cx, from);
@@ -2706,17 +2783,16 @@ fn the_building_scenes_walls_enclose_a_roofed_room_whose_door_colonists_pass() {
         run(showcase, cx);
         press(showcase, cx, run, left(false));
     };
-    let next_tool = |showcase: &mut Showcase,
-                     cx: &mut Context,
-                     run: &mut dyn FnMut(&mut Showcase, &mut Context)| {
-        let key = |pressed| Event::Key {
-            key: Key::KeyE,
-            pressed,
-            repeat: false,
+    let next_tool =
+        |showcase: &mut Game, cx: &mut Context, run: &mut dyn FnMut(&mut Game, &mut Context)| {
+            let key = |pressed| Event::Key {
+                key: Key::KeyE,
+                pressed,
+                repeat: false,
+            };
+            press(showcase, cx, run, key(true));
+            press(showcase, cx, run, key(false));
         };
-        press(showcase, cx, run, key(true));
-        press(showcase, cx, run, key(false));
-    };
     let planned = |cx: &Context| {
         cx.world()
             .entities(Some("Blueprint"))
@@ -2805,8 +2881,11 @@ fn the_fields_scenes_stove_warms_its_room_and_an_opening_lets_it_out() {
     };
     let (ground, hint) = (named(&cx, "Ground"), named(&cx, "Hint"));
     let mut ticks = (0..).map(|number| Tick { number });
-    let mut run = |showcase: &mut Showcase, cx: &mut Context| {
-        cx.tick_layer(showcase, ticks.next().expect("ticks without end"));
+    let mut run = |showcase: &mut Game, cx: &mut Context| {
+        cx.tick_with(
+            &mut showcase.ticks,
+            ticks.next().expect("ticks without end"),
+        );
     };
     let field = |cx: &Context, field, at| cx.world().tile_field(ground, field, at).expect("fields");
     let room = [9, 6];
@@ -2883,9 +2962,12 @@ fn the_fields_scenes_basin_levels_and_drains_and_its_grove_burns_to_the_path() {
     let pump = named(&cx, "Pump");
     let gauges = [named(&cx, "Basin gauge"), named(&cx, "Grove gauge")];
     let mut ticks = (0..).map(|number| Tick { number });
-    let mut run = |showcase: &mut Showcase, cx: &mut Context, count: u32| {
+    let mut run = |showcase: &mut Game, cx: &mut Context, count: u32| {
         for _ in 0..count {
-            cx.tick_layer(showcase, ticks.next().expect("ticks without end"));
+            cx.tick_with(
+                &mut showcase.ticks,
+                ticks.next().expect("ticks without end"),
+            );
         }
     };
     let field = |cx: &Context, field, at| cx.world().tile_field(ground, field, at).expect("fields");
@@ -3000,9 +3082,9 @@ fn the_sand_scenes_cells_pour_float_burn_and_eat() {
         let crates = ["Crate 1", "Crate 2", "Crate 3"].map(|name| named(cx.world(), name));
         let frame = Duration::from_millis(16);
         let mut ticks = (0..).map(|number| Tick { number });
-        let mut run = |showcase: &mut Showcase, cx: &mut Context, count: usize| {
+        let mut run = |showcase: &mut Game, cx: &mut Context, count: usize| {
             for tick in ticks.by_ref().take(count) {
-                cx.tick_layer(showcase, tick);
+                cx.tick_with(&mut showcase.ticks, tick);
                 showcase.update(cx, frame);
             }
         };
@@ -3056,7 +3138,7 @@ fn the_sand_scenes_cells_pour_float_burn_and_eat() {
         let at = Vec2::new(0.0, 8.0);
         assert_eq!(world_sand(cx.world(), at), Some("air"));
         let _ = showcase.event(&mut cx, &Event::Pointed { at });
-        let button = |showcase: &mut Showcase, cx: &mut Context, button, pressed| {
+        let button = |showcase: &mut Game, cx: &mut Context, button, pressed| {
             let _ = showcase.event(cx, &Event::MouseButton { button, pressed });
         };
         button(&mut showcase, &mut cx, MouseButton::Left, true);
@@ -3089,13 +3171,13 @@ fn the_village_scenes_villagers_keep_their_schedules() {
     };
     let frame = Duration::from_millis(16);
     // Runs ticks until the clock is at `hour` of `day`.
-    let until = |(cx, showcase, number): &mut (Context, Showcase, u64), day: u32, hour: f64| {
+    let until = |(cx, showcase, number): &mut (Context, Game, u64), day: u32, hour: f64| {
         let at = |cx: &Context| {
             let clock = cx.world().clock().expect("a clock");
             (clock.day, clock.hours())
         };
         while at(cx).0 < day || (at(cx).0 == day && at(cx).1 < hour) {
-            cx.tick_layer(showcase, Tick { number: *number });
+            cx.tick_with(&mut showcase.ticks, Tick { number: *number });
             showcase.update(cx, frame);
             *number += 1;
         }
@@ -3197,7 +3279,7 @@ fn the_climb_scenes_climber_climbs_to_the_goal_by_keys() {
                 .0
         };
         let frame = Duration::from_millis(16);
-        let key = |showcase: &mut Showcase, cx: &mut Context, key: Key, pressed: bool| {
+        let key = |showcase: &mut Game, cx: &mut Context, key: Key, pressed: bool| {
             let event = Event::Key {
                 key,
                 pressed,
@@ -3342,7 +3424,7 @@ fn the_climb_scenes_climber_climbs_to_the_goal_by_keys() {
             if dash {
                 key(&mut showcase, &mut cx, Key::KeyX, true);
             }
-            cx.tick_layer(&mut showcase, Tick { number });
+            cx.tick_with(&mut showcase.ticks, Tick { number });
             showcase.update(&mut cx, frame);
             if dash {
                 key(&mut showcase, &mut cx, Key::KeyX, false);
@@ -3399,7 +3481,7 @@ fn the_horde_scenes_hero_kills_foes_and_collects_their_gems() {
     let frame = Duration::from_millis(16);
     let (mut killed, mut fired) = (0, false);
     for number in 0..640 {
-        cx.tick_layer(&mut showcase, Tick { number });
+        cx.tick_with(&mut showcase.ticks, Tick { number });
         showcase.update(&mut cx, frame);
         let world = cx.world();
         killed += world.resource::<Horde2D>().map_or(0, Horde2D::killed);

@@ -68,6 +68,8 @@ pub(crate) struct MeshPass {
     culling: cull::Culling,
     /// The scene's instances, as the GPU keeps them.
     scene: scene::Kept,
+    /// The kept sprites, as the GPU keeps them.
+    kept_sprites: crate::kept_sprites::Table,
     /// Culls the meshlets of the meshes that have them.
     meshlet_table: MeshletTable,
     /// Shades the view from its visibility buffer. `normals` finds the view's normals there for
@@ -260,6 +262,7 @@ impl MeshPass {
             shading,
             normals,
             scene: scene::Kept::default(),
+            kept_sprites: crate::kept_sprites::Table::default(),
             meshlet_table: MeshletTable {
                 table: None,
                 entries: Vec::new(),

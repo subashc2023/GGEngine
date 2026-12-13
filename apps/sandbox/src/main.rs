@@ -5,7 +5,6 @@
 //! apply the scene file as it's saved.
 
 use std::f32::consts::TAU;
-use std::mem;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -259,12 +258,77 @@ struct Sandbox {
     camera: OrthographicCameraController,
     /// The swarm's size, as its panel says.
     swarm: u32,
-    /// Set once loaded.
-    scene: Option<SwarmShapes>,
     /// What the panels and the File menu changed since the last tick.
-    commands: Vec<Command>,
+    commands: Queue<Command>,
+    /// The ticks, from the load until the run takes them.
+    play: Option<Play>,
+}
+
+/// The sandbox's ticks: the commands, then the swarm's drift.
+struct Play {
+    commands: Queued<Command>,
+    scene: SwarmShapes,
     /// A tick's wrapped drifters, kept for the vector's memory and the lock. Empty between ticks.
     wrapped: Mutex<Vec<Entity>>,
+}
+
+impl Play {
+    fn new(commands: Queued<Command>, scene: SwarmShapes) -> Self {
+        Self {
+            commands,
+            scene,
+            wrapped: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Spawns or despawns drifters at the end until the swarm is its first `swarm` drifters.
+    /// New drifters are placed where they'd be at `t`.
+    fn resize_swarm(&self, world: &mut World, swarm: u32, t: f64) {
+        let _zone = gg_engine::zone!();
+        let drifters = world.query::<(Entity, &Drifter)>();
+        let mut gone: Vec<(u32, Entity)> = drifters
+            .filter(|(_, drifter)| drifter.index >= swarm)
+            .map(|(entity, drifter)| (drifter.index, entity))
+            .collect();
+        // The last first.
+        gone.sort_unstable_by(|a, b| b.cmp(a));
+        for (_, entity) in gone {
+            world
+                .despawn(entity)
+                .expect("the swarm's drifters are alive");
+        }
+        let kept = world.query::<&Drifter>().count() as u32;
+        for index in kept..swarm {
+            let (drifter, shape) = Drifter::new(index);
+            world.spawn((drifter.transform(t), self.scene.shapes[shape], drifter));
+        }
+    }
+}
+
+impl Ticker for Play {
+    fn tick(&mut self, world: &mut World, tick: Tick) {
+        let _zone = gg_engine::zone!();
+        let t = tick.time().as_secs_f64();
+        // Only the last size: a slider dragged between two ticks queues several.
+        let mut swarm = None;
+        for command in self.commands.drain() {
+            match command {
+                Command::Swarm(count) => swarm = Some(count),
+                Command::GridColors(colors) => color_grid(world, colors),
+                Command::ReloadGrid { text, colors } => reload_grid(world, &text, colors),
+            }
+        }
+        if let Some(swarm) = swarm {
+            self.resize_swarm(world, swarm, t);
+        }
+        drift(world, t, &mut self.wrapped);
+        let wrapped = self.wrapped.get_mut();
+        wrapped.expect("no job panicked holding it").clear();
+    }
+
+    fn commands(&mut self) -> Option<&mut dyn Commands> {
+        Some(&mut self.commands)
+    }
 }
 
 /// A change the panels and File menu make to the world.
@@ -289,35 +353,8 @@ impl Sandbox {
             grid_colors: [[0.2, 0.3, 0.8], [0.8, 0.2, 0.3]],
             camera,
             swarm: SWARM_START,
-            scene: None,
-            commands: Vec::new(),
-            wrapped: Mutex::new(Vec::new()),
-        }
-    }
-
-    /// Spawns or despawns drifters at the end until the swarm is its first `swarm` drifters.
-    /// New drifters are placed where they'd be at `t`.
-    fn resize_swarm(&self, world: &mut World, swarm: u32, t: f64) {
-        let _zone = gg_engine::zone!();
-        let Some(scene) = &self.scene else {
-            return;
-        };
-        let drifters = world.query::<(Entity, &Drifter)>();
-        let mut gone: Vec<(u32, Entity)> = drifters
-            .filter(|(_, drifter)| drifter.index >= swarm)
-            .map(|(entity, drifter)| (drifter.index, entity))
-            .collect();
-        // The last first.
-        gone.sort_unstable_by(|a, b| b.cmp(a));
-        for (_, entity) in gone {
-            world
-                .despawn(entity)
-                .expect("the swarm's drifters are alive");
-        }
-        let kept = world.query::<&Drifter>().count() as u32;
-        for index in kept..swarm {
-            let (drifter, shape) = Drifter::new(index);
-            world.spawn((drifter.transform(t), scene.shapes[shape], drifter));
+            commands: Queue::new(),
+            play: None,
         }
     }
 }
@@ -326,9 +363,10 @@ impl Layer for Sandbox {
     fn load(&mut self, cx: &mut Context) -> Result<(), Error> {
         let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
         let shapes = cx.add_sprite_sheet("sheet", assets.join("sheet.png"), [32, 32])?;
-        self.scene = Some(SwarmShapes {
+        let scene = SwarmShapes {
             shapes: std::array::from_fn(|i| shapes.sprite([i as u32 % 4, i as u32 / 4], [1, 1])),
-        });
+        };
+        self.play = Some(Play::new(self.commands.queued(), scene));
         register(cx.world_mut())
     }
 
@@ -365,31 +403,8 @@ impl Layer for Sandbox {
         }
     }
 
-    fn tick(&mut self, world: &mut World, tick: Tick) {
-        let _zone = gg_engine::zone!();
-        let t = tick.time().as_secs_f64();
-        let mut commands = mem::take(&mut self.commands);
-        // Only the last size: a slider dragged between two ticks queues several.
-        let mut swarm = None;
-        for command in commands.drain(..) {
-            match command {
-                Command::Swarm(count) => swarm = Some(count),
-                Command::GridColors(colors) => color_grid(world, colors),
-                Command::ReloadGrid { text, colors } => reload_grid(world, &text, colors),
-            }
-        }
-        // Kept for its memory.
-        self.commands = commands;
-        if let Some(swarm) = swarm {
-            self.resize_swarm(world, swarm, t);
-        }
-        drift(world, t, &mut self.wrapped);
-        let wrapped = self.wrapped.get_mut();
-        wrapped.expect("no job panicked holding it").clear();
-    }
-
-    fn commands(&mut self) -> Option<&mut dyn Commands> {
-        Some(&mut self.commands)
+    fn ticks(&mut self) -> Option<Ticks> {
+        self.play.take().map(Ticks::new)
     }
 
     fn update(&mut self, cx: &mut Context, dt: Duration) {

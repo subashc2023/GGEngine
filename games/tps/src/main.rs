@@ -192,8 +192,9 @@ enum Act {
 /// The game's layer.
 struct Game {
     actions: Actions<Act>,
-    commands: Vec<Command>,
-    scripts: Scripts,
+    commands: Queue<Command>,
+    /// The ticks, from the load until the run takes them.
+    play: Option<Play>,
     /// The mouse turns the camera while it holds the cursor: from a click in the view until
     /// Escape, while the world has a rig.
     grab: CursorGrab,
@@ -223,34 +224,24 @@ impl Game {
         bound.expect("the bindings are pairs of axes, of other sources");
         Self {
             actions,
-            commands: Vec::new(),
-            scripts: Scripts::new().expect("Luau starts"),
+            commands: Queue::new(),
+            play: None,
             grab: CursorGrab::default(),
             hud: None,
         }
     }
 }
 
-impl Layer for Game {
-    /// Registers the game's components, which the start scene names, and loads its script.
-    fn load(&mut self, cx: &mut Context) -> Result<(), Error> {
-        // Registered first: the script names Score.
-        cx.world_mut()
-            .register_all::<(Player, Rig, Look, Target, Pickup, Score)>()?;
-        self.scripts.load_folder(cx, "scripts")?;
-        self.hud = Some(cx.add_ui("hud", "ui/hud.ui")?);
-        Ok(())
-    }
+/// The game's ticks: the commands, then the player, the level, the step, the rigs and cameras,
+/// and the scripts.
+struct Play {
+    commands: Queued<Command>,
+    scripts: Scripts,
+}
 
-    /// Loads the start scene. Development builds watch it as the game runs and apply its saves. A
-    /// scene that doesn't load ends the run with its error.
-    fn try_attach(&mut self, cx: &mut Context) -> Result<(), Error> {
-        cx.load_start_scene()?;
-        Ok(())
-    }
-
+impl Ticker for Play {
     fn tick(&mut self, world: &mut World, _: Tick) {
-        for command in self.commands.drain(..) {
+        for command in self.commands.drain() {
             apply(world, &command);
         }
         act(world);
@@ -266,6 +257,32 @@ impl Layer for Game {
 
     fn commands(&mut self) -> Option<&mut dyn Commands> {
         Some(&mut self.commands)
+    }
+}
+
+impl Layer for Game {
+    /// Registers the game's components, which the start scene names, and loads its script.
+    fn load(&mut self, cx: &mut Context) -> Result<(), Error> {
+        // Registered first: the script names Score.
+        cx.world_mut()
+            .register_all::<(Player, Rig, Look, Target, Pickup, Score)>()?;
+        let mut scripts = Scripts::new()?;
+        scripts.load_folder(cx, "scripts")?;
+        let commands = self.commands.queued();
+        self.play = Some(Play { commands, scripts });
+        self.hud = Some(cx.add_ui("hud", "ui/hud.ui")?);
+        Ok(())
+    }
+
+    /// Loads the start scene. Development builds watch it as the game runs and apply its saves. A
+    /// scene that doesn't load ends the run with its error.
+    fn try_attach(&mut self, cx: &mut Context) -> Result<(), Error> {
+        cx.load_start_scene()?;
+        Ok(())
+    }
+
+    fn ticks(&mut self) -> Option<Ticks> {
+        self.play.take().map(Ticks::new)
     }
 
     /// What `gg actions` lists, and `gg input` presses by name.
@@ -343,7 +360,7 @@ impl Layer for Game {
         self.actions.event_shared(cx, event, |_| {});
         // The click that grabs the cursor fires nothing. Each tick turns the rigs once, by the
         // motion since the tick before.
-        let commands = &mut self.commands;
+        let commands = &self.commands;
         match self.grab.event(cx, event) {
             Grab::Button {
                 button: MouseButton::Left,
@@ -364,10 +381,10 @@ impl Layer for Game {
                 commands.push(Command::Aim { on: false });
             }
             Grab::Released => commands.push(Command::Aim { on: false }),
-            Grab::Motion(by) => match commands.last_mut() {
+            Grab::Motion(by) => commands.with_pending(|pending| match pending.last_mut() {
                 Some(Command::Look { by: queued }) => *queued += by,
-                _ => commands.push(Command::Look { by }),
-            },
+                _ => pending.push(Command::Look { by }),
+            }),
             _ => {}
         }
         // A pad's triggers are the mouse's buttons.

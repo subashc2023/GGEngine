@@ -8,7 +8,7 @@ use crate::{Component, Reflect};
 ///
 /// Its level is worked out when read ([`Need::level_at`]), so a need costs nothing a tick: an
 /// idle worker sleeps until its first need falls low.
-#[derive(Clone, Debug, PartialEq, Reflect)]
+#[derive(Debug, PartialEq, Reflect)]
 pub struct Need {
     /// What it's called, for people and scripts.
     pub name: String,
@@ -29,6 +29,38 @@ pub struct Need {
     /// How much a done job of kind `job` fills it.
     #[reflect(default = 1000)]
     pub fill: u32,
+}
+
+impl Clone for Need {
+    fn clone(&self) -> Self {
+        Self {
+            name: self.name.clone(),
+            ..*self
+        }
+    }
+
+    /// Copies into its own name's memory, so a snapshot into a kept world doesn't allocate.
+    fn clone_from(&mut self, source: &Self) {
+        // Every field by name, so a field added can't be missed.
+        let Self {
+            name,
+            level,
+            since,
+            full,
+            decay,
+            low,
+            job,
+            fill,
+        } = source;
+        self.name.clone_from(name);
+        self.level = *level;
+        self.since = *since;
+        self.full = *full;
+        self.decay = *decay;
+        self.low = *low;
+        self.job = *job;
+        self.fill = *fill;
+    }
 }
 
 impl Default for Need {
@@ -85,10 +117,23 @@ impl Need {
 
 /// A worker's [`Need`]s, in the order it sees to them: of two low, it looks for the first's job
 /// first.
-#[derive(Clone, Debug, Default, PartialEq, Reflect)]
+#[derive(Debug, Default, PartialEq, Reflect)]
 pub struct Needs {
     /// Its needs, the first seen to first.
     pub needs: Vec<Need>,
+}
+
+impl Clone for Needs {
+    fn clone(&self) -> Self {
+        Self {
+            needs: self.needs.clone(),
+        }
+    }
+
+    /// Copies into its own needs' memory, so a snapshot into a kept world doesn't allocate.
+    fn clone_from(&mut self, source: &Self) {
+        self.needs.clone_from(&source.needs);
+    }
 }
 
 impl Component for Needs {

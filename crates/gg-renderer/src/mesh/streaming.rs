@@ -468,6 +468,8 @@ impl MeshPass {
         self.write_textures(frame, uploads)?;
         (self.materials).write(&self.device, frame, &mut uploads.materials)?;
         self.scene.write(&self.device, frame)?;
+        self.kept_sprites.apply(&mut uploads.kept_sprites);
+        self.kept_sprites.write(&self.device, frame)?;
         let queued = self.streaming.len();
         self.stream(frame)?;
         // What's drawable leaves the queue.

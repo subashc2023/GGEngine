@@ -6,7 +6,7 @@ use std::net::TcpStream;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 
@@ -27,8 +27,10 @@ use crate::ecs::Operation;
 use crate::layer::Stack;
 use crate::package::Files;
 use crate::player_input::WorldInputInternal;
+use crate::testing::applying;
 use crate::{
-    Component, Context, Layer, Reflect, Tick, WorldInput, WorldPhysics, WorldRumble, WorldSleep,
+    Component, Context, Layer, Reflect, Tick, Ticker, Ticks, WorldInput, WorldPhysics, WorldRumble,
+    WorldSleep,
 };
 
 #[derive(Clone, Component)]
@@ -46,7 +48,6 @@ pub(super) enum Command {
 /// Loads the scene at `scene` and the script at `script`, if given.
 #[derive(Default)]
 pub(super) struct Game {
-    commands: Vec<Command>,
     scene: Option<PathBuf>,
     script: Option<(crate::Scripts, PathBuf)>,
     modded: bool,
@@ -93,6 +94,23 @@ impl Layer for Game {
         self.networked.borrow_mut().push(("restored", networked));
     }
 
+    fn ticks(&mut self) -> Option<Ticks> {
+        Some(Ticks::new(Scoring {
+            commands: Vec::new(),
+            scripts: self.script.take().map(|(scripts, _)| scripts),
+            mods: self.mods.take(),
+        }))
+    }
+}
+
+/// [`Game`]'s ticker, whose commands its peers fill.
+struct Scoring {
+    commands: Vec<Command>,
+    scripts: Option<crate::Scripts>,
+    mods: Option<crate::Mods>,
+}
+
+impl Ticker for Scoring {
     fn tick(&mut self, world: &mut World, _: Tick) {
         for Command::Add { player, points } in self.commands.drain(..) {
             for score in world.query_mut::<&mut Score>() {
@@ -120,7 +138,7 @@ impl Layer for Game {
                 }
             }
         }
-        if let Some((scripts, _)) = &mut self.script {
+        if let Some(scripts) = &mut self.scripts {
             scripts.run(world);
         }
         if let Some(mods) = &mut self.mods {
@@ -688,8 +706,7 @@ fn a_joiner_s_inputs_go_out_from_the_tick_its_host_s_world_names() {
 
 /// The flagship's whole world as a game: factory, power, colony and streamed tiles each tick.
 struct Flagship {
-    mods: Option<crate::Mods>,
-    whole: Option<crate::flagship::Whole>,
+    steps: Option<Steps>,
 }
 
 impl Flagship {
@@ -699,24 +716,45 @@ impl Flagship {
 impl Layer for Flagship {
     fn load(&mut self, cx: &mut Context) -> Result<()> {
         crate::flagship::register(cx.world_mut());
-        self.mods = Some(crate::flagship::load_mod(cx));
+        let mods = crate::flagship::load_mod(cx);
+        self.steps = Some(Steps { mods, whole: None });
         Ok(())
     }
 
     fn attach(&mut self, cx: &mut Context) {
         let whole = crate::flagship::Whole::spawn(cx.world_mut(), Self::SCALE);
-        self.whole = Some(whole);
+        if let Some(steps) = &mut self.steps {
+            steps.whole = Some(whole);
+        }
     }
 
     fn restored(&mut self, cx: &mut Context) {
-        self.whole = crate::flagship::Whole::found(cx.world(), Self::SCALE);
+        if let Some(steps) = &mut self.steps {
+            steps.restored(cx.world());
+        }
     }
 
+    fn ticks(&mut self) -> Option<Ticks> {
+        self.steps.take().map(Ticks::new)
+    }
+}
+
+/// [`Flagship`]'s ticker: the whole's steps, with the mod's data.
+struct Steps {
+    mods: crate::Mods,
+    whole: Option<crate::flagship::Whole>,
+}
+
+impl Ticker for Steps {
     fn tick(&mut self, world: &mut World, tick: Tick) {
-        let (Some(whole), Some(mods)) = (&mut self.whole, &self.mods) else {
-            return;
-        };
-        whole.steps(world, &mods.data(), tick.number);
+        if let Some(whole) = &mut self.whole {
+            whole.steps(world, &self.mods.data(), tick.number);
+        }
+    }
+
+    /// Finds the whole again in the world that took the world's place, such as the host's.
+    fn restored(&mut self, world: &World) {
+        self.whole = crate::flagship::Whole::found(world, Flagship::SCALE);
     }
 }
 
@@ -728,10 +766,7 @@ fn a_joiner_joins_the_whole_mid_game_and_hashes_alike() {
     let logged = crate::testing::logged();
     let peer = |net: &Net, seed: u64| {
         let mut stack = Stack::default();
-        stack.push_layer(Flagship {
-            mods: None,
-            whole: None,
-        });
+        stack.push_layer(Flagship { steps: None });
         Peer::of(stack, net, Context::seeded(seed), false, None)
     };
     let mut host = peer(&Net::Host(crate::args::Listen::at("127.0.0.1:0")), 1);
@@ -805,7 +840,7 @@ fn a_joiner_joins_the_whole_mid_game_and_hashes_alike() {
 /// sets it for both peers, its body gets one. Four ticks later, a chain of joints ties four boxes.
 /// Four more, the rope and the hinge, a joint before it, go in one tick.
 struct Physical {
-    at: Rc<Cell<u64>>,
+    at: Arc<AtomicU64>,
 }
 
 impl Layer for Physical {
@@ -900,44 +935,47 @@ impl Layer for Physical {
         world.spawn((at(5.0, 3.0, -8.0), walker, CapsuleCollider3D::default()));
     }
 
-    fn tick(&mut self, world: &mut World, tick: Tick) {
-        use crate::{BoxCollider2D, Entity, Joint2D, JointKind2D, RigidBody2D};
-        // The first joint of a kind, and the joint.
-        let kind = |world: &World, kind| {
-            let joints = world.query::<(Entity, &Joint2D)>();
-            let mut of = joints.filter(|(_, joint)| joint.kind == kind);
-            of.next().map(|(entity, &joint)| (entity, joint))
-        };
-        let since = tick.number.checked_sub(self.at.get());
-        if since == Some(0) {
-            let (_, rope) = kind(world, JointKind2D::Rope).expect("spawned at attach");
-            let late = rope.body_b.expect("named");
-            world.insert(late, RigidBody2D::default()).expect("alive");
-            world.insert(late, BoxCollider2D::default()).expect("alive");
-        } else if since == Some(4) {
-            let boxes: Vec<Entity> = (world.query::<(Entity, &RigidBody2D, &BoxCollider2D)>())
-                .filter(|(_, body, _)| body.body_type == crate::BodyType::Dynamic)
-                .map(|(entity, ..)| entity)
-                .take(4)
-                .collect();
-            for pair in boxes.windows(2) {
-                let tie = Joint2D {
-                    body_a: Some(pair[0]),
-                    body_b: Some(pair[1]),
-                    kind: JointKind2D::Spring,
-                    length: 1.0,
-                    stiffness: 40.0,
-                    ..Joint2D::default()
-                };
-                world.spawn(tie);
+    fn ticks(&mut self) -> Option<Ticks> {
+        let at = Arc::clone(&self.at);
+        Some(Ticks::each(move |world, tick| {
+            use crate::{BoxCollider2D, Entity, Joint2D, JointKind2D, RigidBody2D};
+            // The first joint of a kind, and the joint.
+            let kind = |world: &World, kind| {
+                let joints = world.query::<(Entity, &Joint2D)>();
+                let mut of = joints.filter(|(_, joint)| joint.kind == kind);
+                of.next().map(|(entity, &joint)| (entity, joint))
+            };
+            let since = tick.number.checked_sub(at.load(Ordering::Relaxed));
+            if since == Some(0) {
+                let (_, rope) = kind(world, JointKind2D::Rope).expect("spawned at attach");
+                let late = rope.body_b.expect("named");
+                world.insert(late, RigidBody2D::default()).expect("alive");
+                world.insert(late, BoxCollider2D::default()).expect("alive");
+            } else if since == Some(4) {
+                let boxes: Vec<Entity> = (world.query::<(Entity, &RigidBody2D, &BoxCollider2D)>())
+                    .filter(|(_, body, _)| body.body_type == crate::BodyType::Dynamic)
+                    .map(|(entity, ..)| entity)
+                    .take(4)
+                    .collect();
+                for pair in boxes.windows(2) {
+                    let tie = Joint2D {
+                        body_a: Some(pair[0]),
+                        body_b: Some(pair[1]),
+                        kind: JointKind2D::Spring,
+                        length: 1.0,
+                        stiffness: 40.0,
+                        ..Joint2D::default()
+                    };
+                    world.spawn(tie);
+                }
+            } else if since == Some(8) {
+                for of in [JointKind2D::Revolute, JointKind2D::Rope] {
+                    let (joint, _) = kind(world, of).expect("spawned at attach");
+                    world.despawn(joint).expect("alive");
+                }
             }
-        } else if since == Some(8) {
-            for of in [JointKind2D::Revolute, JointKind2D::Rope] {
-                let (joint, _) = kind(world, of).expect("spawned at attach");
-                world.despawn(joint).expect("alive");
-            }
-        }
-        crate::step_physics(world);
+            crate::step_physics(world);
+        }))
     }
 }
 
@@ -955,7 +993,7 @@ fn a_joiner_and_its_host_step_physics_alike_after_a_join() {
     let _real_time = crate::testing::real_time();
     let logged = crate::testing::logged();
     for rollback in [false, true] {
-        let at = Rc::new(Cell::new(u64::MAX));
+        let at = Arc::new(AtomicU64::new(u64::MAX));
         let peer = |net: &Net, seed: u64| {
             let mut stack = Stack::default();
             stack.push_layer(Physical { at: at.clone() });
@@ -985,7 +1023,7 @@ fn a_joiner_and_its_host_step_physics_alike_after_a_join() {
         let mut joiner = peer(&Net::Join(crate::args::Endpoint::Address(address)), 2);
         join(&mut host, &mut joiner);
         let from = host.next.max(joiner.next);
-        at.set(from + 10);
+        at.store(from + 10, Ordering::Relaxed);
         for at in from + 1..from + 90 {
             meet(&mut host, &mut joiner, at);
             if rollback {
@@ -1363,13 +1401,15 @@ impl Layer for Rewinding {
         cx.world_mut().spawn((crate::Transform::IDENTITY,));
     }
 
-    fn tick(&mut self, world: &mut World, _: Tick) {
-        if crate::step_rewind(world) {
-            return;
-        }
-        for transform in world.query_mut::<&mut crate::Transform>() {
-            transform.translation.x += 1.0;
-        }
+    fn ticks(&mut self) -> Option<Ticks> {
+        Some(Ticks::each(|world, _| {
+            if crate::step_rewind(world) {
+                return;
+            }
+            for transform in world.query_mut::<&mut crate::Transform>() {
+                transform.translation.x += 1.0;
+            }
+        }))
     }
 }
 
@@ -1551,8 +1591,7 @@ impl Commands for Edits {
 ///
 /// It counts like an edit log does, so a rerun tick would count them again.
 struct Editor {
-    queued: Edits,
-    applied: Rc<Cell<u32>>,
+    applied: Arc<AtomicU32>,
 }
 
 impl Layer for Editor {
@@ -1560,17 +1599,16 @@ impl Layer for Editor {
         cx.world_mut().spawn(Score { points: [0; 2] });
     }
 
-    fn tick(&mut self, world: &mut World, _: Tick) {
-        for Command::Add { player, points } in self.queued.0.drain(..) {
-            for score in world.query_mut::<&mut Score>() {
-                score.points[usize::from(player)] += points;
+    fn ticks(&mut self) -> Option<Ticks> {
+        let applied = Arc::clone(&self.applied);
+        Some(applying(Edits::default(), move |world, _, queued| {
+            for Command::Add { player, points } in queued.0.drain(..) {
+                for score in world.query_mut::<&mut Score>() {
+                    score.points[usize::from(player)] += points;
+                }
+                applied.fetch_add(1, Ordering::Relaxed);
             }
-            self.applied.set(self.applied.get() + 1);
-        }
-    }
-
-    fn commands(&mut self) -> Option<&mut dyn Commands> {
-        Some(&mut self.queued)
+        }))
     }
 }
 
@@ -1583,11 +1621,10 @@ impl Layer for Editor {
 fn rollback_peers_apply_each_edit_once() {
     let _real_time = crate::testing::real_time();
     let peer = |net: &Net, cx: Context| {
-        let applied = Rc::new(Cell::new(0));
+        let applied = Arc::new(AtomicU32::new(0));
         let mut stack = Stack::default();
         stack.push_layer(Editor {
-            queued: Edits::default(),
-            applied: Rc::clone(&applied),
+            applied: Arc::clone(&applied),
         });
         (Peer::of(stack, net, cx, true, Some(SLOW)), applied)
     };
@@ -1627,7 +1664,8 @@ fn rollback_peers_apply_each_edit_once() {
     let at = host.next.max(joiner.next) + ROLLBACK_DELAY + 1;
     settle(&mut host, &mut joiner, at);
     let all = queued[0] + queued[1];
-    assert_eq!((by_host.get(), by_joiner.get()), (all, all));
+    let applied = |by: &AtomicU32| by.load(Ordering::Relaxed);
+    assert_eq!((applied(&by_host), applied(&by_joiner)), (all, all));
     assert_eq!(host.score(), queued);
     assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
 }
@@ -1637,8 +1675,7 @@ fn rollback_peers_apply_each_edit_once() {
 struct Stage(String);
 
 /// Loads `scenes/menu.ron` on attach. Each tick asks for the scenes its commands name.
-#[derive(Default)]
-struct Stager(Vec<Stage>);
+struct Stager;
 
 impl Layer for Stager {
     fn attach(&mut self, cx: &mut Context) {
@@ -1647,14 +1684,12 @@ impl Layer for Stager {
             .expect("loaded");
     }
 
-    fn tick(&mut self, world: &mut World, _: Tick) {
-        for Stage(scene) in self.0.drain(..) {
-            world.change_scene(&scene);
-        }
-    }
-
-    fn commands(&mut self) -> Option<&mut dyn Commands> {
-        Some(&mut self.0)
+    fn ticks(&mut self) -> Option<Ticks> {
+        Some(applying(Vec::new(), |world, _, stages| {
+            for Stage(scene) in stages.drain(..) {
+                world.change_scene(&scene);
+            }
+        }))
     }
 }
 
@@ -1688,7 +1723,7 @@ fn peers_change_scenes_in_step(rollback: bool) {
     let link = rollback.then_some(SLOW);
     let peer = |net: &Net, seed: u64| {
         let mut stack = Stack::default();
-        stack.push_layer(Stager::default());
+        stack.push_layer(Stager);
         Peer::of(
             stack,
             net,
@@ -1774,8 +1809,7 @@ enum Stagehand {
 }
 
 /// Loads `scenes/menu.ron` on attach and applies its commands each tick.
-#[derive(Default)]
-struct Vetoer(Vec<Stagehand>);
+struct Vetoer;
 
 impl Layer for Vetoer {
     fn attach(&mut self, cx: &mut Context) {
@@ -1784,22 +1818,20 @@ impl Layer for Vetoer {
             .expect("loaded");
     }
 
-    fn tick(&mut self, world: &mut World, _: Tick) {
-        for command in self.0.drain(..) {
-            match command {
-                Stagehand::Veto => {
-                    world.insert_resource(Vetoed);
+    fn ticks(&mut self) -> Option<Ticks> {
+        Some(applying(Vec::new(), |world, _, commands| {
+            for command in commands.drain(..) {
+                match command {
+                    Stagehand::Veto => {
+                        world.insert_resource(Vetoed);
+                    }
+                    Stagehand::Go(scene) if world.resource::<Vetoed>().is_none() => {
+                        world.change_scene(&scene);
+                    }
+                    Stagehand::Go(_) => {}
                 }
-                Stagehand::Go(scene) if world.resource::<Vetoed>().is_none() => {
-                    world.change_scene(&scene);
-                }
-                Stagehand::Go(_) => {}
             }
-        }
-    }
-
-    fn commands(&mut self) -> Option<&mut dyn Commands> {
-        Some(&mut self.0)
+        }))
     }
 }
 
@@ -1837,7 +1869,7 @@ fn a_scene_change_rollback_takes_back_leaves_nothing_of_it() {
     };
     let peer = |net: &Net, seed: u64| {
         let mut stack = Stack::default();
-        stack.push_layer(Vetoer::default());
+        stack.push_layer(Vetoer);
         Peer::of(
             stack,
             net,
@@ -1913,7 +1945,7 @@ fn rollback_peers_change_scenes_in_step() {
 /// It rolls back over a slow link if `rollback`.
 fn walker(net: &Net, root: &std::path::Path, seed: u64, rollback: bool) -> Peer {
     let mut stack = Stack::default();
-    stack.push_layer(crate::cells::tests::Walker::default());
+    stack.push_layer(crate::cells::tests::Walker);
     let cx = Context::seeded(seed).root(root);
     Peer::of(stack, net, cx, rollback, rollback.then_some(SLOW))
 }
@@ -5923,12 +5955,21 @@ struct Paint(crate::Texture);
 
 /// Loads `assets/stone.png` under its context's root and attaches a sprite of it.
 ///
-/// It spawns a sprite of each texture its commands give.
+/// Its ticker spawns a sprite of each texture its commands give.
 #[cfg(feature = "dev")]
 #[derive(Default)]
 struct Painter {
     stone: Option<crate::Texture>,
-    commands: Vec<Paint>,
+}
+
+/// Spawns a sprite of `texture`.
+#[cfg(feature = "dev")]
+fn paint(world: &mut World, texture: crate::Texture) {
+    let sprite = crate::Sprite {
+        texture: Some(texture),
+        ..crate::Sprite::default()
+    };
+    world.spawn((crate::Transform::IDENTITY, sprite));
 }
 
 #[cfg(feature = "dev")]
@@ -5941,22 +5982,15 @@ impl Layer for Painter {
     }
 
     fn attach(&mut self, cx: &mut Context) {
-        self.commands.push(Paint(self.stone.expect("loaded")));
-        self.tick(cx.world_mut(), Tick { number: 0 });
+        paint(cx.world_mut(), self.stone.expect("loaded"));
     }
 
-    fn tick(&mut self, world: &mut World, _: Tick) {
-        for Paint(texture) in self.commands.drain(..) {
-            let sprite = crate::Sprite {
-                texture: Some(texture),
-                ..crate::Sprite::default()
-            };
-            world.spawn((crate::Transform::IDENTITY, sprite));
-        }
-    }
-
-    fn commands(&mut self) -> Option<&mut dyn Commands> {
-        Some(&mut self.commands)
+    fn ticks(&mut self) -> Option<Ticks> {
+        Some(applying(Vec::new(), |world, _, paints| {
+            for Paint(texture) in paints.drain(..) {
+                paint(world, texture);
+            }
+        }))
     }
 }
 
@@ -6871,11 +6905,13 @@ thread_local! {
 struct Exits;
 
 impl Layer for Exits {
-    fn tick(&mut self, world: &mut World, _: Tick) {
-        let at = world.query::<&Score>().next().expect("a score").points[1];
-        if at == EXIT.get() {
-            world.open_level("scenes/next.ron");
-        }
+    fn ticks(&mut self) -> Option<Ticks> {
+        Some(Ticks::each(|world, _| {
+            let at = world.query::<&Score>().next().expect("a score").points[1];
+            if at == EXIT.get() {
+                world.open_level("scenes/next.ron");
+            }
+        }))
     }
 }
 

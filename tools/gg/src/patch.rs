@@ -1634,8 +1634,8 @@ fn past_new_layers(diff: Diff, new: &[(PathBuf, String)], applied: &Hashes, mapp
     match (new.first(), file) {
         (Some((_, layer)), Some(file)) if !mapped => {
             let why = format!(
-                "an edit since a restart in place added layer `{layer}`, whose methods only \
-                 another restart in place reaches, as dx builds the patches"
+                "an edit since a restart in place added layer or ticker `{layer}`, whose methods \
+                 only another restart in place reaches, as dx builds the patches"
             );
             Diff::Restart(file, why, hashes, unreadable, prints, texts)
         }
@@ -2869,7 +2869,8 @@ mod tests {
         let game = "fn main() {\n    run(1);\n    title();\n}\n\nfn title() {\n    show(1);\n}\n\n\
                     fn run(_: u32) {\n    step(1);\n}\n\nimpl Layer for Game {\n    fn load(&mut \
                     self) {\n        paint(1);\n    }\n\n    fn attach(&mut self) {\n        \
-                    spawn(1);\n    }\n\n    fn tick(&mut self) {\n        run(2);\n    }\n}\n";
+                    spawn(1);\n    }\n}\n\nimpl Ticker for Play {\n    fn tick(&mut self) {\n        \
+                    run(2);\n    }\n}\n";
         write("Cargo.toml", "[workspace]");
         write("Cargo.lock", "version = 4");
         write("game/Cargo.toml", "[package]");
@@ -3052,7 +3053,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("gg-layout-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let write = writer(&root);
-        let game = "fn main() {}\n\nstruct Game {\n    lives: u32,\n}\n\nimpl Layer for Game {\n    \
+        let game = "fn main() {}\n\nstruct Play {\n    lives: u32,\n}\n\nimpl Ticker for Play {\n    \
                     fn tick(&mut self) {\n        step(1);\n    }\n}\n";
         write("Cargo.toml", "[workspace]");
         write("Cargo.lock", "version = 4");

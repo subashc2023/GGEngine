@@ -7,6 +7,7 @@ mod cell_stream;
 mod display;
 mod folders;
 mod frame;
+mod here;
 mod named;
 mod queued;
 mod ray;
@@ -17,6 +18,8 @@ mod sound;
 mod stack;
 #[cfg(feature = "dev")]
 mod through;
+mod tick_thread;
+mod ticks;
 mod uis;
 mod window;
 mod world;
@@ -30,6 +33,7 @@ pub(crate) use stack::Offered;
 #[cfg(feature = "dev")]
 pub(crate) use stack::ROLLBACK_RESTART;
 pub(crate) use stack::Stack;
+pub use ticks::{Queue, Queued, Ticker, Ticks};
 #[cfg(feature = "dev")]
 pub(crate) use window::refresh_rate;
 pub(crate) use window::toggles_mode;
@@ -98,41 +102,38 @@ use crate::{Controls, Entity, EntityId, Event, Input, Tick, World};
 ///
 /// | When | Called |
 /// |---|---|
-/// | The run starts, bottom up | [`load`], then [`attach`] or [`try_attach`], or [`restored`] from a snapshot |
-/// | Each tick, 64 a second | [`commands`] read, then [`tick`] |
+/// | The run starts, bottom up | [`load`], then [`attach`] or [`try_attach`], or [`restored`] from a snapshot, then [`ticks`] |
 /// | Each input event, top down | [`event`] |
-/// | Each frame, after its ticks | [`update`], then [`dev_ui`] in a build with `dev` |
-/// | A SyncTest reruns a tick | [`swapped`] |
+/// | Each frame | [`update`], then [`dev_ui`] in a build with `dev` |
 /// | The run ends, top down | [`detach`] |
 /// | The run starts, an action is bound since, or the tool API asks | [`actions`] |
 ///
 /// Every method defaults to nothing. Keeping `dev_ui`'s default also tells the engine the layer
 /// draws no UI.
 ///
-/// The world changes only as layers attach and detach, and at their ticks. Otherwise a layer reads
-/// the world and queues commands, data of its own, for its next tick to apply. So the simulation
-/// runs at its own rate at any frame rate. A tick changes the world only through its commands and
-/// systems, so a recording of the commands replays the run. A run restored from a snapshot
-/// (`--restore`), as after a crash or rebuild, goes on where it was.
+/// A layer is the frame's half of a part of an app. Its tick's half is a [`Ticker`], which the
+/// layer hands over as the run starts ([`ticks`]). The ticker ticks 64 times a second at any frame
+/// rate. The world changes only as layers attach and detach, and at the tickers' ticks. Otherwise a
+/// layer reads the world and queues commands, data of its own, on a [`Queue`] for its ticker's
+/// next tick to apply. A tick changes the world only through its commands and systems, so a
+/// recording of the commands replays the run. A run restored from a snapshot (`--restore`), as
+/// after a crash or rebuild, goes on where it was.
 ///
-/// In a development build the engine calls each method through subsecond's `HotFn`. A patch from
-/// `gg run` applies between ticks. It reaches the method and what the method calls directly, such
-/// as the systems and scripts its tick runs. What the method calls through a trait object or the
-/// game's own function pointer waits for the next rebuild. A patch that changes the layer's fields
-/// comes with a restart in place ([`App::hot`]): the layers detach and drop, and the app's function
-/// builds them again with the patch's code.
+/// In a development build the engine calls each method through subsecond's `HotFn`, and each of
+/// the ticker's too. A patch from `gg run` applies between ticks. It reaches the method and what
+/// the method calls directly, such as the systems and scripts a tick runs. What the method calls
+/// through a trait object or the game's own function pointer waits for the next rebuild. A patch
+/// that changes the layer's or the ticker's fields comes with a restart in place ([`App::hot`]):
+/// the layers detach and drop, and the app's function builds them again with the patch's code.
 ///
 /// [`load`]: Self::load
 /// [`attach`]: Self::attach
 /// [`try_attach`]: Self::try_attach
-/// [`try_attach`]: Self::try_attach
 /// [`restored`]: Self::restored
-/// [`commands`]: Self::commands
-/// [`tick`]: Self::tick
+/// [`ticks`]: Self::ticks
 /// [`event`]: Self::event
 /// [`update`]: Self::update
 /// [`dev_ui`]: Self::dev_ui
-/// [`swapped`]: Self::swapped
 /// [`detach`]: Self::detach
 /// [`actions`]: Self::actions
 pub trait Layer {
@@ -184,38 +185,16 @@ pub trait Layer {
     /// ticks need, such as letting go of what was held. The world changes only at ticks from here.
     fn restored(&mut self, _cx: &mut Context) {}
 
-    /// Called when a SyncTest (`--sync-test`) runs a tick again.
-    ///
-    /// A SyncTest runs each tick again once it has run. This method is called twice:
-    ///
-    /// - as a copy of the world from the tick's start replaces the world, before the layers' ticks
-    ///   run again on it, each given back the commands it applied;
-    /// - again as the world comes back.
-    ///
-    /// The layer moves what it keeps by a world's [serial](World::serial) to the world in place, so
-    /// its tick goes the same on the copy and on the world after. What it keeps by entity IDs holds
-    /// in both. It queues nothing: the engine fills its queue. The default does nothing, for a
-    /// layer that keeps nothing by a world's serial.
-    fn swapped(&mut self, _cx: &mut Context) {}
-
     /// Called once as the app ends, after the last tick.
     fn detach(&mut self, _cx: &mut Context) {}
 
-    /// Called at each tick, [64 a second](Tick::DT) at any frame rate, before the frame's updates.
+    /// The layer's ticker: what it runs at each tick, apart from its frames.
     ///
-    /// The layer applies the commands it queued since its last tick, in queue order, then runs its
-    /// systems in order. It gets only the world. So a tick goes by the world, the tick, its
-    /// commands and what the layer set up as it attached. It never goes by the frame's time, input
-    /// or drawing.
-    fn tick(&mut self, _world: &mut World, _tick: Tick) {}
-
-    /// The commands queued since the layer's last tick, for its tick to apply.
-    ///
-    /// A recording keeps them, read just before each tick. A replay gives them back in place of
-    /// what the layer queued. `None`, the default, is for a layer that queues none. Some layers'
-    /// ticks go by more than the world, the tick, their commands and what they set up as they
-    /// attached: a frame's time, input, what their UI keeps. Such a layer replays another way.
-    fn commands(&mut self) -> Option<&mut dyn Commands> {
+    /// Called once as the run starts, after every layer has attached or picked up from a
+    /// snapshot, and again after a restart in place. The ticker holds what the layer's ticks need,
+    /// such as its scripts and its [`Queue`]'s [`Queued`] end. `None`, the default, is for a layer
+    /// that changes nothing at ticks.
+    fn ticks(&mut self) -> Option<Ticks> {
         None
     }
 
@@ -230,7 +209,7 @@ pub trait Layer {
         Controls::default()
     }
 
-    /// Called every frame, after the frame's ticks, with the time since the last frame.
+    /// Called every frame, with the time since the last frame.
     ///
     /// The time is zero for the first frame, and for the first after frames pause (a minimized
     /// window, an open file dialog). So a pause isn't one long frame. It is for what's presented,
@@ -263,7 +242,7 @@ pub trait Layer {
     }
 }
 
-/// A layer's type-erased queue of commands, from [`Layer::commands`].
+/// A layer's type-erased queue of commands, from [`Ticker::commands`].
 ///
 /// The commands are the game's own inputs to its ticks, which recordings, replays and session peers
 /// carry. It is not a buffer of deferred world edits like Bevy's `Commands`.
@@ -307,6 +286,13 @@ pub trait Commands {
     fn edits(&self) -> bool {
         false
     }
+
+    /// Takes in the commands the layer pushed since the last tick, as each tick starts, before
+    /// anything reads the queue.
+    ///
+    /// A [`Queued`]'s layer pushes from its frames while ticks run on their own thread. The
+    /// default does nothing, for a queue that only the engine fills.
+    fn receive(&mut self) {}
 
     /// Empties the queue.
     fn clear(&mut self);
@@ -448,6 +434,9 @@ pub(crate) struct RunPart {
     /// Set from when the layers have attached until they detach. Meanwhile the world changes only
     /// at ticks.
     attached: bool,
+    /// Set while a batch of ticks has the world on the tick thread. Meanwhile the context's world
+    /// is a copy to draw, or an empty world, and nothing may change it.
+    pub(crate) lent: bool,
     exiting: bool,
     failed: bool,
     /// When the engine started, until the run logs `engine.loaded`: see

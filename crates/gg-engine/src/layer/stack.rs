@@ -14,8 +14,12 @@ use tracing::{error, info, warn};
 
 #[cfg(feature = "dev")]
 use super::Edited;
+#[cfg(doc)]
+use super::Ticker;
+use super::here::{Away, Here, Hop};
 use super::queued::PLAYER_INPUT;
-use super::{Asked, Commands, Context, Layer, Tick};
+use super::tick_thread::TickThread;
+use super::{Asked, Commands, Context, Layer, Tick, Ticks};
 #[cfg(feature = "dev")]
 use crate::DevUi;
 use crate::codes;
@@ -25,6 +29,7 @@ use crate::edits::{Authors, Done};
 #[cfg(doc)]
 use crate::game_ui::GameUi;
 use crate::hang::{self, Region};
+use crate::main_loop::Stepper;
 #[cfg(feature = "dev")]
 use crate::net::Ticket;
 use crate::net::{Merged, Outside, Session, SessionStatus, Turn};
@@ -46,6 +51,11 @@ pub(crate) const ROLLBACK_RESTART: &str = "its peers roll back, and either may h
 #[derive(Default)]
 pub(crate) struct Stack {
     layers: Vec<Box<dyn Layer>>,
+    /// What ticks run and what keeps them: the tick thread takes it for a batch of ticks.
+    ticking: Ticking,
+    /// The thread the ticks run on where they can, once the run has started it
+    /// ([`tick_away`](Self::tick_away)).
+    thread: Option<TickThread>,
     /// Each layer's type's name, in the same order. A recording names layers by it.
     names: Vec<&'static str>,
     /// Each layer's type's full name. It tells a layer's own default `dev_ui` from another layer's
@@ -54,11 +64,6 @@ pub(crate) struct Stack {
     types: Vec<&'static str>,
     /// Where the overlays start.
     overlays: usize,
-    recorder: Option<Recorder>,
-    /// A lockstep session's peer, a server, or a server's client.
-    net: Option<Session>,
-    /// Runs each tick again, if sync-tested, until one goes another way.
-    sync_test: Option<SyncTest>,
     /// Whether a layer called [`Context::fail`]. The context tells it as the layers detach.
     failed: bool,
     /// Whether a lockstep host's or a server's world has taken the place of the run's own
@@ -66,7 +71,6 @@ pub(crate) struct Stack {
     /// restart in place's context takes it too ([`tell_session`](Self::tell_session)). A
     /// snapshot's `took` line carries it to a run restored from the snapshot.
     took_world: bool,
-    unstepped: Unstepped,
     /// A lockstep peer's restart in place due before the next tick. The tick waits for it
     /// ([`take_due_restart`](Self::take_due_restart)).
     #[cfg(feature = "dev")]
@@ -80,6 +84,58 @@ pub(crate) struct Stack {
     #[cfg(feature = "dev")]
     not_kept: Option<Error>,
 }
+
+/// The stack's half that ticks: each layer's ticker, and what records, carries and checks ticks.
+///
+/// The tick thread takes it for a batch of ticks, with the world. The layers stay with the frames.
+#[derive(Default)]
+pub(crate) struct Ticking {
+    /// Each layer's ticker, in the stack's order, once the layers have attached or picked up from
+    /// a snapshot ([`Layer::ticks`]). `None` for a layer that changes nothing at ticks.
+    tickers: Vec<Option<Ticks>>,
+    /// The stack's layers' names, in its order, for the recording and the session.
+    names: Vec<&'static str>,
+    recorder: Option<Recorder>,
+    /// A lockstep session's peer, a server, or a server's client.
+    net: Option<Session>,
+    /// Runs each tick again, if sync-tested, until one goes another way.
+    sync_test: Option<SyncTest>,
+    unstepped: Unstepped,
+}
+
+impl Ticking {
+    /// Runs tick `tick` away from the main thread, like [`Stack::tick`] outside a session, or
+    /// returns `false` until the cells it brings in are prepared.
+    ///
+    /// The layers' commands came in as the batch was lent ([`Stack::run_ticks`]), and so did what
+    /// players did.
+    pub(crate) fn tick_away(&mut self, away: &mut Away, hop: &mut dyn Hop, tick: Tick) -> bool {
+        let _zone = gg_core::zone!();
+        let here = &mut Here::Away(away, hop);
+        if !here.cells_ready() {
+            return false;
+        }
+        let Ticking {
+            tickers,
+            names,
+            recorder,
+            net,
+            sync_test,
+            unstepped,
+        } = self;
+        debug_assert!(net.is_none(), "a session's ticks run on the main thread");
+        // A session's peer leaves for the mods turned off, and no session ticks here.
+        Stack::run(tickers, names, recorder, None, sync_test, here, tick);
+        unstepped.look(here.world(), tick);
+        true
+    }
+}
+
+// The tick thread takes the ticking half for a batch of ticks.
+const _: () = {
+    const fn send<T: Send>() {}
+    send::<Ticking>();
+};
 
 /// Warns once each of bodies, agents and camera rigs that a world holds and no layer steps, so they
 /// never move: `physics.unstepped`, `navigation.unstepped` and `camera.unstepped`.
@@ -162,7 +218,9 @@ impl Stack {
         #[cfg(feature = "dev")]
         let layer = Hot(layer);
         self.layers.insert(self.overlays, Box::new(layer));
+        self.ticking.tickers.insert(self.overlays, None);
         self.names.insert(self.overlays, short_name::<L>());
+        self.ticking.names.insert(self.overlays, short_name::<L>());
         #[cfg(feature = "dev")]
         self.types.insert(self.overlays, type_name::<L>());
         self.overlays += 1;
@@ -173,7 +231,9 @@ impl Stack {
         #[cfg(feature = "dev")]
         let overlay = Hot(overlay);
         self.layers.push(Box::new(overlay));
+        self.ticking.tickers.push(None);
         self.names.push(short_name::<L>());
+        self.ticking.names.push(short_name::<L>());
         #[cfg(feature = "dev")]
         self.types.push(type_name::<L>());
     }
@@ -187,10 +247,12 @@ impl Stack {
     #[cfg(feature = "dev")]
     pub(crate) fn drop_layers(&mut self) {
         self.layers.clear();
+        self.ticking.tickers.clear();
+        self.ticking.names.clear();
         self.names.clear();
         self.types.clear();
         self.overlays = 0;
-        if let Some(Session::Peer(peer)) = &mut self.net {
+        if let Some(Session::Peer(peer)) = &mut self.ticking.net {
             peer.tear_down();
         }
     }
@@ -203,7 +265,7 @@ impl Stack {
     /// [`Lockstep::tearing_down`]: crate::net::Lockstep::tearing_down
     #[cfg(feature = "dev")]
     pub(crate) fn tearing_down(&mut self, cx: &mut Context) {
-        if let Some(Session::Peer(peer)) = &mut self.net {
+        if let Some(Session::Peer(peer)) = &mut self.ticking.net {
             let given = cx.dev.given.take().unwrap_or_default();
             let given = given.into_iter().map(|(path, name)| (name, path)).collect();
             peer.tearing_down(&cx.world, given);
@@ -218,7 +280,7 @@ impl Stack {
     /// [`Lockstep::restarted`]: crate::net::Lockstep::restarted
     #[cfg(feature = "dev")]
     pub(crate) fn restarted(&mut self, cx: &Context) {
-        if let Some(Session::Peer(peer)) = &mut self.net {
+        if let Some(Session::Peer(peer)) = &mut self.ticking.net {
             peer.restarted(&self.names, cx.world.assets().counts());
         }
     }
@@ -230,6 +292,8 @@ impl Stack {
     pub(crate) fn take_layers(&mut self, built: Stack) {
         debug_assert!(self.layers.is_empty(), "the layers dropped first");
         self.layers = built.layers;
+        self.ticking.tickers = built.ticking.tickers;
+        self.ticking.names = built.ticking.names;
         self.names = built.names;
         self.types = built.types;
         self.overlays = built.overlays;
@@ -253,19 +317,19 @@ impl Stack {
 
     /// Has `recorder` record the run, from the layers' attach.
     pub(crate) fn record(&mut self, recorder: Recorder) {
-        self.recorder = Some(recorder);
+        self.ticking.recorder = Some(recorder);
     }
 
     /// Whether a recorder records the run.
     #[cfg(feature = "dev")]
     pub(crate) fn records(&self) -> bool {
-        self.recorder.is_some()
+        self.ticking.recorder.is_some()
     }
 
     /// The lockstep session the run is a peer of.
     #[cfg(test)]
     pub(crate) fn net_mut(&mut self) -> Option<&mut crate::net::Lockstep> {
-        match &mut self.net {
+        match &mut self.ticking.net {
             Some(Session::Peer(net)) => Some(net.as_mut()),
             _ => None,
         }
@@ -274,24 +338,28 @@ impl Stack {
     /// The session the run takes part in, if networked.
     #[cfg(test)]
     pub(crate) fn session_mut(&mut self) -> Option<&mut Session> {
-        self.net.as_mut()
+        self.ticking.net.as_mut()
     }
 
     /// The queue of the layer at `index` from the bottom, if it queues commands.
     #[cfg(test)]
     pub(crate) fn commands_of(&mut self, index: usize) -> Option<&mut dyn Commands> {
-        self.layers.get_mut(index)?.commands()
+        self.ticking.tickers.get_mut(index)?.as_mut()?.commands()
     }
 
-    /// Each layer's queued commands as values, bottom up.
+    /// Each layer's queued commands as values, bottom up, those pushed since the last tick taken
+    /// in.
     ///
     /// A layer that queues no commands has none. So does a layer whose commands are edits
     /// ([`Commands::edits`]), because `play` doesn't hold edits.
     #[cfg(feature = "dev")]
     pub(crate) fn queued(&mut self) -> Vec<Vec<Value>> {
         let values = |queue: &mut dyn Commands| (0..queue.len()).map(|i| queue.value(i)).collect();
-        let layers = self.layers.iter_mut();
-        let queues = layers.map(|layer| layer.commands().filter(|queue| !queue.edits()));
+        let queues = self.ticking.tickers.iter_mut().map(|ticker| {
+            let ticker = ticker.as_mut()?;
+            ticker.receive();
+            ticker.commands().filter(|queue| !queue.edits())
+        });
         queues
             .map(|queue| queue.map(values).unwrap_or_default())
             .collect()
@@ -308,9 +376,9 @@ impl Stack {
     /// Fills each layer's queue, bottom up, from `queued`, like [`requeue`].
     #[cfg(feature = "dev")]
     fn requeue_all(&mut self, queued: &[Vec<Value>]) {
-        let layers = self.layers.iter_mut().zip(&self.names);
-        for ((layer, name), queued) in layers.zip(queued) {
-            if let Some(queue) = layer.commands() {
+        let tickers = self.ticking.tickers.iter_mut().zip(&self.names);
+        for ((ticker, name), queued) in tickers.zip(queued) {
+            if let Some(queue) = ticker.as_mut().and_then(Ticks::commands) {
                 requeue(queue, queued, name);
             }
         }
@@ -347,7 +415,7 @@ impl Stack {
     /// What runs each tick again, if sync-tested.
     #[cfg(test)]
     pub(crate) fn sync_test_mut(&mut self) -> Option<&mut SyncTest> {
-        self.sync_test.as_mut()
+        self.ticking.sync_test.as_mut()
     }
 
     /// Makes the run a peer of `net`'s lockstep session.
@@ -358,7 +426,7 @@ impl Stack {
 
     /// Has the run take part in `session`.
     pub(crate) fn session(&mut self, session: Session) {
-        self.net = Some(session);
+        self.ticking.net = Some(session);
     }
 
     /// Applies the layers' [`Context::host`], [`Context::join`] and [`Context::leave`] requests
@@ -372,15 +440,15 @@ impl Stack {
         };
         match asked {
             Asked::Start(session) => {
-                if let Some(net) = self.net.take() {
+                if let Some(net) = self.ticking.net.take() {
                     net.ended();
                 }
                 let player = session.player();
                 info!(player, "Started the session the game asked for");
-                self.net = Some(*session);
+                self.ticking.net = Some(*session);
             }
             Asked::Leave => {
-                if let Some(net) = self.net.take() {
+                if let Some(net) = self.ticking.net.take() {
                     net.ended();
                     info!("Left the session, as the game asked");
                 }
@@ -391,13 +459,13 @@ impl Stack {
 
     /// The session's [`Session::status`] after this frame's turn.
     pub(crate) fn session_status(&self) -> Option<SessionStatus> {
-        self.net.as_ref().and_then(Session::status)
+        self.ticking.net.as_ref().and_then(Session::status)
     }
 
     /// The session's numbers for the Network overlay, if networked.
     #[cfg(feature = "dev")]
     pub(crate) fn net_stats(&self) -> Option<crate::net::NetStats> {
-        self.net.as_ref().map(Session::stats)
+        self.ticking.net.as_ref().map(Session::stats)
     }
 
     /// Runs each tick again as a SyncTest, a replay's ticks too (`--sync-test`; see
@@ -405,7 +473,7 @@ impl Stack {
     ///
     /// Call before the layers attach.
     pub(crate) fn sync_test(&mut self) {
-        self.sync_test = Some(SyncTest::default());
+        self.ticking.sync_test = Some(SyncTest::default());
     }
 
     /// Whether the run waits on its session before tick `next`.
@@ -414,7 +482,10 @@ impl Stack {
     /// - A tick waits without the other peer's inputs.
     /// - A client waits without the server's world, or when too far past its latest state.
     pub(crate) fn net_waits(&self, next: u64) -> bool {
-        self.net.as_ref().is_some_and(|net| !net.ready(next))
+        self.ticking
+            .net
+            .as_ref()
+            .is_some_and(|net| !net.ready(next))
     }
 
     /// Waits until `until`.
@@ -422,7 +493,7 @@ impl Stack {
     /// Meanwhile a server sends clients' states as its states thread writes them
     /// ([`Server::wait`](crate::net::Server::wait)). Other runs sleep.
     pub(crate) fn net_wait(&mut self, until: Instant) {
-        match &mut self.net {
+        match &mut self.ticking.net {
             Some(Session::Server(server)) => server.wait(until),
             _ => std::thread::sleep(until.saturating_duration_since(Instant::now())),
         }
@@ -432,7 +503,7 @@ impl Stack {
     ///
     /// It's [`Session::pace`] for a networked run, else `dt`.
     pub(crate) fn paced(&mut self, dt: Duration) -> Duration {
-        self.net.as_mut().map_or(dt, |net| net.pace(dt))
+        self.ticking.net.as_mut().map_or(dt, |net| net.pace(dt))
     }
 
     /// Has a client's frame draw the other players' entities where the server's states put them.
@@ -440,7 +511,7 @@ impl Stack {
     /// The frame is `dt` after the last. Entities aren't drawn where the client's ticks left them
     /// ([`Client::interpolate`](crate::net::Client::interpolate)). Call before the world is drawn.
     pub(crate) fn interpolate(&mut self, cx: &mut Context, dt: Duration) {
-        if let Some(Session::Client(client)) = &mut self.net {
+        if let Some(Session::Client(client)) = &mut self.ticking.net {
             cx.drawing.past.instead(&cx.world, client.interpolate(dt));
         }
     }
@@ -458,7 +529,7 @@ impl Stack {
     /// Returns the tick the world is at after a restore or after being taken past `next`. Ticks go
     /// on from there.
     pub(crate) fn net_turn(&mut self, cx: &mut Context, next: u64) -> Option<u64> {
-        let mut net = self.net.take()?;
+        let mut net = self.ticking.net.take()?;
         net.name_data(&cx.script.hosts.data.borrow());
         let mut restored = None;
         match net.turn(next) {
@@ -470,7 +541,7 @@ impl Stack {
                 // between ticks, so a replay drops them there too. A server's clients take its
                 // world again with each state.
                 if matches!(net, Session::Peer(_)) {
-                    if let Some(recorder) = &mut self.recorder {
+                    if let Some(recorder) = &mut self.ticking.recorder {
                         recorder.edited(&Edit::Renew.to_value(), &cx.world);
                     }
                     cx.apply_edit(Edit::Renew)
@@ -574,12 +645,12 @@ impl Stack {
         // latest state.
         let next = restored.unwrap_or(next);
         let from = net.settle(next, &cx.world);
-        self.net = Some(net);
+        self.ticking.net = Some(net);
         match from {
             Some(from) if from < next => self.roll_back(cx, from, next),
             // Take a client's world to the server's state after the tick before `next`, or past it.
             Some(from) => {
-                let net = self.net.as_mut().expect("it's back");
+                let net = self.ticking.net.as_mut().expect("it's back");
                 cx.world.rewind(net.start_of(from));
                 cx.share_assets();
                 net.rolled_back(from, from);
@@ -593,7 +664,7 @@ impl Stack {
         // predictions held nothing. Such ticks are final once the real inputs have come, though
         // they don't run again. The final world is the world as the first tick not yet final
         // started.
-        if let Some(Session::Peer(peer)) = &self.net {
+        if let Some(Session::Peer(peer)) = &self.ticking.net {
             cx.confirm_scene_from(peer.final_world());
             cx.settle_asks(|tick| peer.settled(tick));
         }
@@ -604,10 +675,10 @@ impl Stack {
     ///
     /// It runs as the layers attach or pick up from a restore.
     fn tell_session(&self, cx: &mut Context) {
-        cx.session.player = self.net.as_ref().and_then(Session::player);
-        cx.session.networked = self.net.is_some();
+        cx.session.player = self.ticking.net.as_ref().and_then(Session::player);
+        cx.session.networked = self.ticking.net.is_some();
         cx.session.served = self.served();
-        cx.session.client = matches!(self.net, Some(Session::Client(_)));
+        cx.session.client = matches!(self.ticking.net, Some(Session::Client(_)));
         cx.session.follows |= self.joins();
         cx.session.took_world |= self.took_world;
     }
@@ -622,12 +693,15 @@ impl Stack {
 
     /// Whether the run joins a lockstep session or connects to a server.
     fn joins(&self) -> bool {
-        self.net.as_ref().is_some_and(Session::follows)
+        self.ticking.net.as_ref().is_some_and(Session::follows)
     }
 
     /// Whether the run serves a server's session (`--serve`) or connects to one (`--connect`).
     fn served(&self) -> bool {
-        matches!(self.net, Some(Session::Server(_) | Session::Client(_)))
+        matches!(
+            self.ticking.net,
+            Some(Session::Server(_) | Session::Client(_))
+        )
     }
 
     /// Why the tool API's `scene save` can't save the open scene, if it can't.
@@ -639,7 +713,7 @@ impl Stack {
     /// ([`scene_files::save`](crate::scene_files)).
     #[cfg(feature = "dev")]
     pub(crate) fn save_refusal(&self) -> Option<&'static str> {
-        match &self.net {
+        match &self.ticking.net {
             None => None,
             Some(Session::Peer(peer)) if peer.hosts() => None,
             Some(Session::Peer(_)) => Some(
@@ -656,7 +730,7 @@ impl Stack {
     /// Whether the run hosts, joins, serves or connects. Its scene files must match its peers'.
     #[cfg(feature = "dev")]
     pub(crate) fn is_peer(&self) -> bool {
-        self.net.is_some()
+        self.ticking.net.is_some()
     }
 
     /// Like [`edit`](Self::edit), but in a lockstep session it offers the edit and returns the
@@ -668,7 +742,7 @@ impl Stack {
     /// plays, it's any edit.
     #[cfg(feature = "dev")]
     pub(crate) fn offer(&mut self, cx: &mut Context, edit: Edit, play: bool) -> Offered {
-        match &mut self.net {
+        match &mut self.ticking.net {
             Some(Session::Peer(net)) => Offered::Later(net.offer(edit)),
             Some(Session::Client(_)) => Offered::Now(Err(Error::new(
                 codes::NET_NO_EDIT,
@@ -729,7 +803,7 @@ impl Stack {
     /// [`offer`](Self::offer). It logs what it did.
     #[cfg(feature = "dev")]
     pub(crate) fn offer_save(&mut self, cx: &mut Context, author: String, text: String) {
-        match &mut self.net {
+        match &mut self.ticking.net {
             Some(Session::Peer(net)) => {
                 // What the save names loads now, so the host's names for those go out first. A
                 // save naming a texture that can't load isn't offered, because the joiner might
@@ -763,7 +837,7 @@ impl Stack {
     #[cfg(feature = "dev")]
     pub(crate) fn offer_script(&mut self, cx: &mut Context, path: String, text: String) {
         let edit = Edit::Script { path, text };
-        match &mut self.net {
+        match &mut self.ticking.net {
             Some(Session::Peer(net)) => net.offer_unanswered(edit),
             _ => {
                 #[expect(
@@ -784,7 +858,7 @@ impl Stack {
         &mut self,
         table: subsecond::JumpTable,
     ) -> std::result::Result<Ticket, subsecond::JumpTable> {
-        match &mut self.net {
+        match &mut self.ticking.net {
             Some(Session::Peer(net)) => Ok(net.offer_patch(table)),
             _ => Err(table),
         }
@@ -801,7 +875,7 @@ impl Stack {
         table: subsecond::JumpTable,
         snapshot: std::path::PathBuf,
     ) -> std::result::Result<Ticket, subsecond::JumpTable> {
-        match &mut self.net {
+        match &mut self.ticking.net {
             Some(Session::Peer(net)) => Ok(net.offer_restart(table, snapshot)),
             _ => Err(table),
         }
@@ -828,7 +902,7 @@ impl Stack {
     /// gets the patch once applied ([`Recorder::patched`]).
     #[cfg(feature = "dev")]
     pub(crate) fn patch(&mut self, table: subsecond::JumpTable, ticks: u64) -> Result<()> {
-        patched(&mut self.recorder, table, ticks)
+        patched(&mut self.ticking.recorder, table, ticks)
     }
 
     /// What the edit or patch offered with `ticket` did, and the tick it applied before.
@@ -837,7 +911,7 @@ impl Stack {
     /// was offered in, it's `net.ended`, as the session took what it did with it.
     #[cfg(feature = "dev")]
     pub(crate) fn offered(&mut self, ticket: Ticket) -> Option<(u64, Result<Done>)> {
-        match &mut self.net {
+        match &mut self.ticking.net {
             Some(Session::Peer(net)) => net.done(ticket),
             _ => {
                 let why = "the run left its session before it said what the edit did: read the \
@@ -851,7 +925,7 @@ impl Stack {
     /// did.
     #[cfg(feature = "dev")]
     pub(crate) fn offered_is_done(&self, ticket: Ticket) -> bool {
-        match &self.net {
+        match &self.ticking.net {
             Some(Session::Peer(net)) => net.is_done(ticket),
             _ => true,
         }
@@ -859,7 +933,10 @@ impl Stack {
 
     /// Fails once the run's recording has stopped ([`Recorder::check`]).
     pub(crate) fn recorded(&self) -> Result<()> {
-        self.recorder.as_ref().map_or(Ok(()), Recorder::check)
+        self.ticking
+            .recorder
+            .as_ref()
+            .map_or(Ok(()), Recorder::check)
     }
 
     /// Loads the layers, then attaches them, each from the bottom up, in `cx`.
@@ -870,7 +947,7 @@ impl Stack {
     /// [`try_attach`](Layer::try_attach) that fails fails the run like [`Context::fail`] instead.
     pub(crate) fn attach(&mut self, cx: &mut Context) -> Result<()> {
         let _zone = gg_core::zone!();
-        if let Some(recorder) = &mut self.recorder {
+        if let Some(recorder) = &mut self.ticking.recorder {
             recorder.start(&self.names, cx.world.stream_state());
         }
         self.tell_session(cx);
@@ -884,11 +961,31 @@ impl Stack {
             cx.share_assets();
         }
         cx.run.attached = true;
+        self.take_tickers();
         self.list_actions(cx);
-        if let Some(recorder) = &mut self.recorder {
+        if let Some(recorder) = &mut self.ticking.recorder {
             recorder.attached(&cx.world, &cx.script.mods.applied(), &cx.project.refused);
         }
         Ok(())
+    }
+
+    /// Has each layer pick up from `cx`'s world, bottom up, then each ticker it handed over.
+    fn restore_layers(&mut self, cx: &mut Context) {
+        for layer in &mut self.layers {
+            layer.restored(cx);
+        }
+        for ticker in self.ticking.tickers.iter_mut().flatten() {
+            ticker.restored(&cx.world);
+        }
+    }
+
+    /// Takes each layer's ticker that it hasn't handed over yet ([`Layer::ticks`]).
+    fn take_tickers(&mut self) {
+        for (layer, ticker) in self.layers.iter_mut().zip(&mut self.ticking.tickers) {
+            if ticker.is_none() {
+                *ticker = layer.ticks();
+            }
+        }
     }
 
     /// Lists the layers' actions for the player ([`Context::bound_actions`]) as a run starts, and
@@ -957,7 +1054,7 @@ impl Stack {
         #[cfg(not(feature = "dev"))]
         let in_place = false;
         if self.joins() || in_place {
-            let scripts = (!matches!(self.net, Some(Session::Client(_))))
+            let scripts = (!matches!(self.ticking.net, Some(Session::Client(_))))
                 .then_some(snapshot.scripts.as_slice());
             cx.script.take(&mut cx.world, scripts, &snapshot.mods);
         }
@@ -1029,8 +1126,8 @@ impl Stack {
     /// ([`Lockstep::take_restart`](crate::net::Lockstep::take_restart)).
     #[cfg(feature = "dev")]
     pub(crate) fn restart_refusal(&self) -> Option<&'static str> {
-        match &self.net {
-            _ if self.recorder.is_some() => {
+        match &self.ticking.net {
+            _ if self.ticking.recorder.is_some() => {
                 Some("the run is recorded, and its replay couldn't follow a restart in place")
             }
             Some(Session::Peer(peer)) if peer.predicts() => Some(ROLLBACK_RESTART),
@@ -1048,12 +1145,12 @@ impl Stack {
     /// peer's world would part from the other's. Such a run plays from start to end.
     #[cfg(feature = "dev")]
     pub(crate) fn refuses_stop(&self) -> Option<&'static str> {
-        if self.recorder.is_some() {
+        if self.ticking.recorder.is_some() {
             Some(
                 "the run is recorded, and its replay couldn't follow a world brought back between \
                  ticks, its ticks taken back",
             )
-        } else if self.net.is_some() {
+        } else if self.ticking.net.is_some() {
             Some("the run is networked, and its world would part from the session's others")
         } else {
             None
@@ -1122,9 +1219,7 @@ impl Stack {
         // aren't held now.
         cx.player.queued.clear();
         cx.let_go_of_actions();
-        for layer in &mut self.layers {
-            layer.restored(cx);
-        }
+        self.restore_layers(cx);
         info!(ticks = edited.ticks, "Stopped: the world as edited is back");
         Some(edited.ticks)
     }
@@ -1167,17 +1262,16 @@ impl Stack {
         cx.scene.authors = Authors::default();
         cx.scene.scenes.changed();
         cx.script.hosts.migrate(&mut cx.world);
-        // What the layers queued for the world as edited goes with it.
-        for layer in &mut self.layers {
-            if let Some(queue) = layer.commands() {
+        // What the layers queued for the world as edited goes with it, pushed since or not.
+        for ticker in self.ticking.tickers.iter_mut().flatten() {
+            if let Some(queue) = ticker.commands() {
+                queue.receive();
                 queue.clear();
             }
         }
         cx.player.queued.clear();
         cx.let_go_of_actions();
-        for layer in &mut self.layers {
-            layer.restored(cx);
-        }
+        self.restore_layers(cx);
         Ok(())
     }
 
@@ -1206,9 +1300,9 @@ impl Stack {
         cx.script.hosts.migrate(&mut cx.world);
         // The layers see none of the snapshot's actions held.
         cx.let_go_of_actions();
-        for layer in &mut self.layers {
-            layer.restored(cx);
-        }
+        self.restore_layers(cx);
+        // A restored run's layers hand over their tickers now. Those of a run going on keep theirs.
+        self.take_tickers();
         Ok(ticks)
     }
 
@@ -1221,7 +1315,7 @@ impl Stack {
     /// If a layer spawned an entity, or changed the world's rows otherwise, as it loaded. A
     /// restored run, whose world comes from a snapshot, would spawn it again.
     fn load(&mut self, cx: &mut Context) -> Result<()> {
-        cx.script.mods.sync_tested = self.sync_test.is_some();
+        cx.script.mods.sync_tested = self.ticking.sync_test.is_some();
         let before = cx.world.version();
         for (layer, name) in self.layers.iter_mut().zip(&self.names) {
             layer.load(cx)?;
@@ -1256,10 +1350,10 @@ impl Stack {
 
     fn detach_as(&mut self, cx: &mut Context, ending: bool) {
         let _zone = gg_core::zone!();
-        if let Some(recorder) = &mut self.recorder {
+        if let Some(recorder) = &mut self.ticking.recorder {
             recorder.end();
         }
-        if let Some(sync_test) = &self.sync_test {
+        if let Some(sync_test) = &self.ticking.sync_test {
             info!(
                 code = codes::SYNC_TEST_MATCHED.as_str(),
                 ticks = sync_test.matched(),
@@ -1267,7 +1361,7 @@ impl Stack {
                  left the world"
             );
         }
-        if let Some(net) = &self.net
+        if let Some(net) = &self.ticking.net
             && ending
         {
             net.ended();
@@ -1295,10 +1389,114 @@ impl Stack {
     ///
     /// Fails like [`Authors::edit`].
     pub(crate) fn edit(&mut self, cx: &mut Context, edit: Edit) -> Result<Done> {
-        if let Some(recorder) = &mut self.recorder {
+        if let Some(recorder) = &mut self.ticking.recorder {
             recorder.edited(&edit.to_value(), &cx.world);
         }
         cx.apply_edit(edit)
+    }
+
+    /// Has the ticks run on a thread of their own from now on, where they can
+    /// ([`run_ticks`](Self::run_ticks)).
+    ///
+    /// If `draws`, frames draw a copy of the world while ticks run, a frame behind them, and the
+    /// frame takes the ticks back as it ends ([`collect`](Self::collect)). Else each frame waits
+    /// for its ticks.
+    ///
+    /// Fails with `jobs.no_threads` if the thread can't start.
+    pub(crate) fn tick_away(&mut self, draws: bool) -> Result<()> {
+        if self.thread.is_none() {
+            self.thread = Some(TickThread::start(draws)?);
+        }
+        Ok(())
+    }
+
+    /// Whether this frame's ticks would run away from the main thread while it draws, so the frame
+    /// draws the world as the frame before would have.
+    pub(crate) fn draws_behind(&self, cx: &Context) -> bool {
+        self.thread.as_ref().is_some_and(TickThread::draws) && self.ticks_away(cx)
+    }
+
+    /// Serves the steps the ticks away hand the main thread, without waiting for more.
+    pub(crate) fn serve_ticks(&mut self, cx: &mut Context) {
+        if let Some(thread) = &mut self.thread {
+            thread.serve(cx);
+        }
+    }
+
+    /// Takes back the ticks that ran away from the main thread while the frame drew, if any, and
+    /// has `stepper` count them.
+    pub(crate) fn collect(&mut self, cx: &mut Context, stepper: &mut Stepper) {
+        if let Some(thread) = &mut self.thread
+            && thread.away()
+        {
+            let (ran, waiting) = thread.collect(&mut self.ticking, cx);
+            stepper.ran_away(ran, waiting);
+        }
+    }
+
+    /// Runs up to `most` ticks numbered from `first`, each after copying where the world's
+    /// entities are ([`Context::capture`]), if they draw `between` ticks.
+    ///
+    /// They stop once one waits ([`tick`](Self::tick)), or once they've taken longer than they
+    /// simulate since `started`, at the world's time scale `scale`. Returns how many ran, and
+    /// whether the tick after them waits.
+    ///
+    /// They run on the tick thread, if the run started it ([`tick_away`](Self::tick_away)), unless
+    /// a session carries them, a session's asks are unsettled, a script may stop for the debugger,
+    /// or a restart in place is due. Where frames draw while ticks run, this returns `None` for
+    /// ticks still running, which the frame [collects](Self::collect) as it ends.
+    pub(crate) fn run_ticks(
+        &mut self,
+        cx: &mut Context,
+        first: u64,
+        most: u64,
+        between: bool,
+        started: Instant,
+        scale: f64,
+    ) -> Option<(u64, bool)> {
+        if most > 0
+            && self.ticks_away(cx)
+            && let Some(thread) = &mut self.thread
+        {
+            // The layers' commands go with the batch, as they'd go to its first tick here.
+            receive(&mut self.ticking.tickers);
+            thread.launch(&mut self.ticking, cx, first, most, between, started, scale);
+            if thread.draws() {
+                return None;
+            }
+            return Some(thread.collect(&mut self.ticking, cx));
+        }
+        let mut ran = 0;
+        while ran < most {
+            let tick = Tick {
+                number: first + ran,
+            };
+            if self.net_waits(tick.number) {
+                return Some((ran, true));
+            }
+            cx.capture(between);
+            if !self.tick(cx, tick) {
+                return Some((ran, true));
+            }
+            ran += 1;
+            // Slower than real time: the ticks left would only fall further behind.
+            if started.elapsed().mul_f64(scale) > Tick::DT * ran as u32 {
+                break;
+            }
+        }
+        Some((ran, false))
+    }
+
+    /// Whether the next ticks can run on the tick thread, as [`run_ticks`](Self::run_ticks) says.
+    fn ticks_away(&self, cx: &Context) -> bool {
+        #[cfg(feature = "dev")]
+        if self.due_restart.is_some() {
+            return false;
+        }
+        self.thread.is_some()
+            && self.ticking.net.is_none()
+            && cx.run.unsure.is_empty()
+            && !cx.script.hosts.armed()
     }
 
     /// Runs a tick ([`run`](Self::run)), or returns `false` until the tick can run.
@@ -1319,16 +1517,28 @@ impl Stack {
             return false;
         }
         let Self {
-            layers,
-            names,
-            recorder,
-            net,
-            sync_test,
+            ticking:
+                Ticking {
+                    tickers,
+                    names,
+                    recorder,
+                    net,
+                    sync_test,
+                    ..
+                },
             #[cfg(feature = "dev")]
             due_restart,
             ..
         } = self;
-        if let Some(net) = net.as_mut() {
+        let Some(net) = net.as_mut() else {
+            receive(tickers);
+            let here = &mut Here::Main(cx);
+            let off = Self::run(tickers, names, recorder, None, sync_test, here, tick);
+            self.part(cx, &off);
+            self.ticking.unstepped.look(&cx.world, tick);
+            return true;
+        };
+        {
             // Before `ready`, which may say hello.
             net.name_data(&cx.script.hosts.data.borrow());
             if !net.ready(tick.number) {
@@ -1348,16 +1558,19 @@ impl Stack {
                 *due_restart = Some(due);
                 return false;
             }
+            receive(tickers);
             let mut player_input = mem::take(&mut cx.player.queued);
-            let input_queue: (usize, &mut dyn Commands) = (layers.len(), &mut player_input);
-            let queues = layers.iter_mut().enumerate();
-            let queues = queues.filter_map(|(index, layer)| Some((index, layer.commands()?)));
+            let input_queue: (usize, &mut dyn Commands) = (tickers.len(), &mut player_input);
+            let queues = tickers.iter_mut().enumerate();
+            let queues =
+                queues.filter_map(|(index, ticker)| Some((index, ticker.as_mut()?.commands()?)));
             net.start_tick(tick.number, queues.chain([input_queue]), &cx.world);
             cx.player.queued = player_input;
         }
-        let off = Self::run(layers, names, recorder, net.as_mut(), sync_test, cx, tick);
+        let here = &mut Here::Main(cx);
+        let off = Self::run(tickers, names, recorder, Some(net), sync_test, here, tick);
         self.part(cx, &off);
-        self.unstepped.look(&cx.world, tick);
+        self.ticking.unstepped.look(&cx.world, tick);
         true
     }
 
@@ -1368,10 +1581,10 @@ impl Stack {
     /// each world the host sends. The run plays on alone from its world, and its layers are told at
     /// the next frame, as after [`Context::leave`].
     fn part(&mut self, cx: &mut Context, off: &[String]) {
-        if off.is_empty() || !matches!(self.net, Some(Session::Peer(_))) {
+        if off.is_empty() || !matches!(self.ticking.net, Some(Session::Peer(_))) {
             return;
         }
-        if let Some(net) = self.net.take() {
+        if let Some(net) = self.ticking.net.take() {
             net.ended();
         }
         let mods = crate::reflect::list(off);
@@ -1428,12 +1641,12 @@ impl Stack {
     /// session isn't told of this tick or of a later one, whose world the clock chose, so no hash
     /// of it goes out. The caller leaves the session ([`part`](Self::part)).
     fn run(
-        layers: &mut [Box<dyn Layer>],
+        tickers: &mut [Option<Ticks>],
         names: &[&'static str],
         recorder: &mut Option<Recorder>,
         mut net: Option<&mut Session>,
         sync_test: &mut Option<SyncTest>,
-        cx: &mut Context,
+        here: &mut Here,
         tick: Tick,
     ) -> Vec<String> {
         let _region = hang::region(Region::Tick);
@@ -1444,46 +1657,41 @@ impl Stack {
             Some(Session::Peer(peer)) => peer.settled(tick.number),
             Some(Session::Client(_)) => false,
         };
-        cx.drop_untimely_scene();
+        here.drop_untimely_scene();
         if final_tick {
-            cx.confirm_scene();
+            here.confirm_scene();
         }
         // The session that predicted has ended, and its ticks are as they ran.
         if net.is_none() {
-            cx.settle_asks(|_| true);
+            here.settle_asks();
         }
         let merged = net
             .as_deref_mut()
-            .map(|net| Self::apply_session_inputs(net, recorder, cx, tick));
+            .map(|net| Self::apply_session_inputs(net, recorder, here.cx(), tick));
         if let Some(sync_test) = sync_test.as_mut() {
-            sync_test.take(&cx.world);
+            sync_test.take(here.world());
         }
-        cx.enter_coming();
-        if let Some(recorder) = recorder.as_mut() {
-            for &(cell, digest) in &cx.scene.cells.came {
-                recorder.cell_came(cell, digest);
-            }
-        }
-        let at = layers.len();
-        Self::queue_player_input(at, merged.as_ref(), recorder, sync_test, cx, tick);
+        here.enter_coming(recorder);
+        let at = tickers.len();
+        Self::queue_player_input(at, merged.as_ref(), recorder, sync_test, here, tick);
         Self::tick_layers(
-            layers,
+            tickers,
             names,
             merged.as_ref(),
             recorder,
             sync_test,
-            cx,
+            here,
             tick,
         );
-        cx.world.clear_player_input();
-        cx.stream_cells();
-        Self::play_queued(net.as_deref_mut(), final_tick, cx, tick);
-        cx.set_queued_ui();
-        Self::rerun_for_sync_test(layers, sync_test, cx, tick);
+        here.world().clear_player_input();
+        here.stream_cells();
+        Self::play_queued(net.as_deref_mut(), final_tick, here, tick);
+        here.set_queued_ui();
+        Self::rerun_for_sync_test(tickers, sync_test, here, tick);
         if final_tick {
-            cx.confirm_scene();
+            here.confirm_scene();
         }
-        Self::end_tick(recorder, net, cx, tick)
+        Self::end_tick(recorder, net, here, tick)
     }
 
     /// Takes the session's inputs for the tick and applies the edits and patches among them, as
@@ -1551,92 +1759,89 @@ impl Stack {
         merged: Option<&Merged>,
         recorder: &mut Option<Recorder>,
         sync_test: &mut Option<SyncTest>,
-        cx: &mut Context,
+        here: &mut Here,
         tick: Tick,
     ) {
-        let mut player_input = mem::take(&mut cx.player.queued);
+        let mut player_input = here.take_input();
         if let Some(merged) = merged {
-            merged.fill(at, PLAYER_INPUT, &mut player_input, cx);
+            merged.fill(at, PLAYER_INPUT, &mut player_input, here.cx());
         }
         if let Some(recorder) = recorder.as_mut() {
-            recorder.queued(at, PLAYER_INPUT, &player_input, &cx.world);
+            recorder.queued(at, PLAYER_INPUT, &player_input, here.world());
         }
         if let Some(sync_test) = sync_test.as_mut() {
-            sync_test.queued(at, PLAYER_INPUT, &player_input, &cx.world);
+            sync_test.queued(at, PLAYER_INPUT, &player_input, here.world());
         }
-        cx.world.take_player_input(&mut player_input);
-        cx.world.set_now(tick.number);
-        cx.player.queued = player_input;
+        here.world().take_player_input(&mut player_input);
+        here.world().set_now(tick.number);
+        here.put_input(player_input);
     }
 
     /// Ticks each layer, bottom up, after filling its command queue from the session's inputs and
     /// giving the recording and SyncTest the queue.
     fn tick_layers(
-        layers: &mut [Box<dyn Layer>],
+        tickers: &mut [Option<Ticks>],
         names: &[&'static str],
         merged: Option<&Merged>,
         recorder: &mut Option<Recorder>,
         sync_test: &mut Option<SyncTest>,
-        cx: &mut Context,
+        here: &mut Here,
         tick: Tick,
     ) {
-        for (index, layer) in layers.iter_mut().enumerate() {
+        for (index, ticker) in tickers.iter_mut().enumerate() {
+            let Some(ticker) = ticker else { continue };
             if let Some(merged) = merged
-                && let Some(queue) = layer.commands()
+                && let Some(queue) = ticker.commands()
             {
-                merged.fill(index, names[index], queue, cx);
+                merged.fill(index, names[index], queue, here.cx());
             }
             if let Some(recorder) = recorder.as_mut()
-                && let Some(commands) = layer.commands()
+                && let Some(commands) = ticker.commands()
             {
-                recorder.queued(index, names[index], commands, &cx.world);
+                recorder.queued(index, names[index], commands, here.world());
             }
             if let Some(sync_test) = sync_test.as_mut()
-                && let Some(commands) = layer.commands()
+                && let Some(commands) = ticker.commands()
             {
-                sync_test.queued(index, names[index], commands, &cx.world);
+                sync_test.queued(index, names[index], commands, here.world());
             }
-            layer.tick(&mut cx.world, tick);
-            cx.change_asked_scene();
-            cx.share_assets();
+            ticker.tick(here.world(), tick);
+            here.change_asked_scene();
+            here.share_assets();
         }
     }
 
     /// Plays the sounds and starts the rumbles the tick queued, or keeps them where the tick may
     /// run again.
-    fn play_queued(mut net: Option<&mut Session>, final_tick: bool, cx: &mut Context, tick: Tick) {
+    fn play_queued(mut net: Option<&mut Session>, final_tick: bool, here: &mut Here, tick: Tick) {
         match net.as_deref_mut().and_then(|net| net.played(tick.number)) {
             Some(played) => {
+                let cx = here.cx();
                 cx.play_queued_again(&mut played.sounds);
                 cx.rumble_queued_again(&mut played.rumbles);
                 let client = matches!(net.as_deref(), Some(Session::Client(_)));
                 cx.follow_asks_of(tick.number, final_tick || client);
             }
-            None => {
-                cx.play_queued();
-                cx.rumble_queued();
-            }
+            None => here.play_queued(),
         }
     }
 
     /// Reruns the tick for a SyncTest. A failure ends the run and the SyncTest.
     fn rerun_for_sync_test(
-        layers: &mut [Box<dyn Layer>],
+        tickers: &mut [Option<Ticks>],
         sync_test: &mut Option<SyncTest>,
-        cx: &mut Context,
+        here: &mut Here,
         tick: Tick,
     ) {
         if let Some(again) = sync_test.as_mut()
-            && let Err(error) = Self::run_again(layers, again, cx, tick)
+            && let Err(error) = Self::run_again(tickers, again, here, tick)
         {
             error!(
                 code = error.code().as_str(),
                 tick = tick.number,
                 "{error:#}"
             );
-            // End the run like `Context::fail` does, with the error logged.
-            cx.run.exiting = true;
-            cx.run.failed = true;
+            here.fail_run();
             *sync_test = None;
         }
     }
@@ -1645,21 +1850,21 @@ impl Stack {
     fn end_tick(
         recorder: &mut Option<Recorder>,
         net: Option<&mut Session>,
-        cx: &mut Context,
+        here: &mut Here,
         tick: Tick,
     ) -> Vec<String> {
         // A rollback session's tick isn't recorded, because `--rollback` takes no `--record`.
         // Nor is a client's, because `--connect` takes none.
-        let off = cx.script.mods.take_off();
+        let off = here.take_off();
         if let Some(recorder) = recorder {
             for name in &off {
                 recorder.deadline(name);
             }
-            recorder.ticked(tick, &cx.world);
+            recorder.ticked(tick, here.world());
         }
         match net {
-            Some(Session::Peer(_)) if cx.script.mods.any_off() => {}
-            Some(net) => net.ran(tick.number, &mut cx.world),
+            Some(Session::Peer(_)) if here.any_off() => {}
+            Some(net) => net.ran(tick.number, here.world()),
             None => {}
         }
         off
@@ -1681,19 +1886,19 @@ impl Stack {
     /// ([`part`](Self::part)).
     fn roll_back(&mut self, cx: &mut Context, from: u64, next: u64) {
         let _zone = gg_core::zone!();
-        let Self {
-            layers,
+        let Ticking {
+            tickers,
             names,
             recorder,
             net,
             sync_test,
             ..
-        } = self;
+        } = &mut self.ticking;
         let Some(net) = net.as_mut() else { return };
         cx.world.rewind(net.start_of(from));
-        let queued: Vec<(usize, Vec<Value>)> = (layers.iter_mut().enumerate())
-            .filter_map(|(index, layer)| {
-                let queue = layer.commands()?;
+        let queued: Vec<(usize, Vec<Value>)> = (tickers.iter_mut().enumerate())
+            .filter_map(|(index, ticker)| {
+                let queue = ticker.as_mut()?.commands()?;
                 Some((index, (0..queue.len()).map(|i| queue.value(i)).collect()))
             })
             .collect();
@@ -1705,17 +1910,19 @@ impl Stack {
             }
             let tick = Tick { number };
             off.extend(Self::run(
-                layers,
+                tickers,
                 names,
                 recorder,
                 Some(&mut *net),
                 sync_test,
-                cx,
+                &mut Here::Main(cx),
                 tick,
             ));
         }
         for (index, values) in queued {
-            let queue = layers[index].commands().expect("it queued them");
+            let queue = (tickers[index].as_mut())
+                .and_then(Ticks::commands)
+                .expect("it queued them");
             queue.clear();
             for value in &values {
                 let pushed = queue.push(value);
@@ -1742,12 +1949,14 @@ impl Stack {
         mut fill: impl FnMut(usize, Option<&mut dyn Commands>, &World) -> Result<()>,
     ) -> Result<()> {
         let _zone = gg_core::zone!();
-        let Self {
-            layers,
+        let Ticking {
+            tickers,
             names,
             sync_test,
             ..
-        } = self;
+        } = &mut self.ticking;
+        // The replay's commands take the place of what the layers pushed.
+        receive(tickers);
         cx.drop_untimely_scene();
         cx.confirm_scene();
         // What the tick before prepared ahead, on the replay's own thread.
@@ -1757,24 +1966,25 @@ impl Stack {
         }
         cx.enter_coming();
         let mut player_input = mem::take(&mut cx.player.queued);
-        let filled = fill(layers.len(), Some(&mut player_input), &cx.world);
+        let filled = fill(tickers.len(), Some(&mut player_input), &cx.world);
         if filled.is_ok() {
             if let Some(sync_test) = sync_test.as_mut() {
-                sync_test.queued(layers.len(), PLAYER_INPUT, &player_input, &cx.world);
+                sync_test.queued(tickers.len(), PLAYER_INPUT, &player_input, &cx.world);
             }
             cx.world.take_player_input(&mut player_input);
             cx.world.set_now(tick.number);
         }
         cx.player.queued = player_input;
         filled?;
-        for (index, layer) in layers.iter_mut().enumerate() {
-            fill(index, layer.commands(), &cx.world)?;
+        for (index, ticker) in tickers.iter_mut().enumerate() {
+            fill(index, ticker.as_mut().and_then(Ticks::commands), &cx.world)?;
+            let Some(ticker) = ticker else { continue };
             if let Some(sync_test) = sync_test.as_mut()
-                && let Some(commands) = layer.commands()
+                && let Some(commands) = ticker.commands()
             {
                 sync_test.queued(index, names[index], commands, &cx.world);
             }
-            layer.tick(&mut cx.world, tick);
+            ticker.tick(&mut cx.world, tick);
             cx.change_asked_scene();
             cx.share_assets();
         }
@@ -1784,7 +1994,7 @@ impl Stack {
         cx.rumble_queued();
         cx.set_queued_ui();
         if let Some(again) = sync_test.as_mut()
-            && let Err(error) = Self::run_again(layers, again, cx, tick)
+            && let Err(error) = Self::run_again(tickers, again, &mut Here::Main(cx), tick)
         {
             *sync_test = None;
             return Err(error);
@@ -1795,46 +2005,47 @@ impl Stack {
 
     /// Reruns `tick` for a SyncTest, from the world copy and commands `sync_test` kept.
     ///
-    /// The copy takes the world's place. Each layer is told ([`Layer::swapped`]) as the copy goes
+    /// The copy takes the world's place. Each ticker is told ([`Ticker::swapped`]) as the copy goes
     /// in and as the world comes back, and gets back its tick's commands. The copy's queued sounds
     /// aren't played, because they played on the world. Then it checks that the tick left the copy
     /// as it left the world.
     ///
     /// Fails like [`SyncTest::refused`], without running again, and like [`SyncTest::compare`].
     fn run_again(
-        layers: &mut [Box<dyn Layer>],
+        tickers: &mut [Option<Ticks>],
         sync_test: &mut SyncTest,
-        cx: &mut Context,
+        here: &mut Here,
         tick: Tick,
     ) -> Result<()> {
         let _zone = gg_core::zone!();
         sync_test.refused()?;
-        mem::swap(&mut cx.world, sync_test.world_mut());
-        for layer in layers.iter_mut() {
-            layer.swapped(cx);
+        mem::swap(here.world(), sync_test.world_mut());
+        for ticker in tickers.iter_mut().flatten() {
+            ticker.swapped(here.world());
         }
-        cx.enter_coming();
+        here.enter_coming(&mut None);
         // The tick's input goes in the copy again, ahead of the layers' ticks.
-        let mut player_input = mem::take(&mut cx.player.queued);
-        sync_test.give_back(layers.len(), &mut player_input);
-        cx.world.take_player_input(&mut player_input);
-        cx.world.set_now(tick.number);
-        cx.player.queued = player_input;
-        for (index, layer) in layers.iter_mut().enumerate() {
-            if let Some(queue) = layer.commands() {
+        let mut player_input = here.take_input();
+        sync_test.give_back(tickers.len(), &mut player_input);
+        here.world().take_player_input(&mut player_input);
+        here.world().set_now(tick.number);
+        here.put_input(player_input);
+        for (index, ticker) in tickers.iter_mut().enumerate() {
+            let Some(ticker) = ticker else { continue };
+            if let Some(queue) = ticker.commands() {
                 sync_test.give_back(index, queue);
             }
-            layer.tick(&mut cx.world, tick);
-            cx.change_asked_scene();
-            cx.share_assets();
+            ticker.tick(here.world(), tick);
+            here.change_asked_scene();
+            here.share_assets();
         }
-        cx.world.clear_player_input();
-        cx.stream_cells();
-        mem::swap(&mut cx.world, sync_test.world_mut());
-        for layer in layers.iter_mut() {
-            layer.swapped(cx);
+        here.world().clear_player_input();
+        here.stream_cells();
+        mem::swap(here.world(), sync_test.world_mut());
+        for ticker in tickers.iter_mut().flatten() {
+            ticker.swapped(here.world());
         }
-        sync_test.compare(tick, &cx.world)
+        sync_test.compare(tick, here.world())
     }
 
     pub(crate) fn update(&mut self, cx: &mut Context, dt: Duration) {
@@ -2032,20 +2243,12 @@ impl<L: Layer> Layer for Hot<L> {
         HotFn::current(L::restored).call((&mut self.0, cx));
     }
 
-    fn swapped(&mut self, cx: &mut Context) {
-        HotFn::current(L::swapped).call((&mut self.0, cx));
-    }
-
     fn detach(&mut self, cx: &mut Context) {
         HotFn::current(L::detach).call((&mut self.0, cx));
     }
 
-    fn tick(&mut self, world: &mut World, tick: Tick) {
-        HotFn::current(L::tick).call((&mut self.0, world, tick));
-    }
-
-    fn commands(&mut self) -> Option<&mut dyn Commands> {
-        HotFn::current(L::commands).call((&mut self.0,))
+    fn ticks(&mut self) -> Option<Ticks> {
+        HotFn::current(L::ticks).call((&mut self.0,))
     }
 
     fn actions(&self) -> Controls {
@@ -2086,6 +2289,7 @@ fn patched(recorder: &mut Option<Recorder>, table: subsecond::JumpTable, ticks: 
 /// `engine.queue_refused`.
 #[cfg(feature = "dev")]
 fn requeue(queue: &mut dyn Commands, commands: &[Value], layer: &str) {
+    queue.receive();
     queue.clear();
     for command in commands {
         if let Err(error) = queue.push(command) {
@@ -2097,6 +2301,13 @@ fn requeue(queue: &mut dyn Commands, commands: &[Value], layer: &str) {
                  which is dropped: {error:#}"
             );
         }
+    }
+}
+
+/// Takes in what each layer pushed since the last tick, as a tick starts ([`Commands::receive`]).
+fn receive(tickers: &mut [Option<Ticks>]) {
+    for ticker in tickers.iter_mut().flatten() {
+        ticker.receive();
     }
 }
 
