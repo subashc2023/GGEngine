@@ -76,9 +76,9 @@ static const uint CASCADES = 4;
 struct Shadows {
     // From the world to the light's space, its -Z the way the light shines.
     float4x4 light_from_world;
-    // Each cascade's center in the light's space and 1 over its radius: `p` there is at
-    // `(p - center) / radius` in its box, -1 to 1. X and Y map to its map's U and V, V pointing
-    // down; Z to depth, 0 at the far side to 1 at the light's.
+    // Each cascade's sphere's center in the light's space and 1 over its radius: `p` there is at
+    // `(p - center) / radius` in the box the cascade shadows, -1 to 1. X and Y, the Y negated,
+    // take it across and down the map, and Z to its depth, each as `Frame::shadow_places` says.
     float4 cascades[CASCADES];
     // Each cascade's shadow map, in the bindless set, sampled by `COMPARISON_SAMPLER`.
     uint maps[CASCADES];
@@ -227,6 +227,13 @@ struct Frame {
     // 1: src/kept_sprites.rs's `KeptSprite`.
     float alpha;
     uint unused;
+    // Where each of `shadows`' cascades is in its map, which is kept from frame to frame. XY are
+    // the map's UV at the sphere's center. A point `(x, y)` radii right and up from the center is
+    // at that plus `(x, -y) * 0.5 * SPAN`, where `SPAN` is the sphere's share of the map's side,
+    // 31/32 (shading.slang). The sum goes round the map's edges, as `COMPARISON_SAMPLER` wraps.
+    // The depth of a point `z` radii toward the light from the center is `z * place.z + place.w`:
+    // 0.5 and 0.5 for a map drawn afresh, between its sphere's sides.
+    float4 shadow_places[CASCADES];
 };
 
 // What the view shows in place of its light, `Frame::view_mode`, numbered as `Channel` in

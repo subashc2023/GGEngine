@@ -146,7 +146,7 @@ pub use particles::{Births, Bursts, Emission, EmitterShape, MAX_PARTICLES, Parti
 pub use pick::{MAX_PICKS, PixelPick};
 pub use reflections::Reflections;
 pub use shader::{Compiled, Shader, ShaderSource, Shaders, compile_shader, files_slangc_named};
-pub use shadow::ShadowQuality;
+pub use shadow::{ShadowDrawn, ShadowMoved, ShadowQuality};
 pub use sky::SkyImage;
 pub use sprite::{CutBefore, Sprite, SpriteSheet};
 pub use taa::Antialiasing;
@@ -703,6 +703,25 @@ impl Renderer {
     /// [`RenderData::auto_exposure`] adapted it to. 0 before the first.
     pub fn exposure(&self) -> f32 {
         self.exposed
+    }
+
+    /// What the last frame that cast shadows drew of each cascade's shadow map of what holds
+    /// still, nearest first. `None` before any, and once a frame renders the view without shadows.
+    ///
+    /// A renderer keeps the maps from frame to frame, and draws only the tiles of each that the
+    /// view needs and the map doesn't hold.
+    pub fn shadows_drawn(&self) -> Option<[ShadowDrawn; 4]> {
+        self.carried.shadows.drawn()
+    }
+
+    /// What that frame did with each cascade's shadow map of what moves, nearest first. A
+    /// cascade's is `None` where nothing moves over it: its shadows are read from its map of what
+    /// holds still.
+    ///
+    /// What moves is drawn over a copy of the tiles under it, so it costs no draw of what holds
+    /// still.
+    pub fn shadows_moved(&self) -> Option<[Option<ShadowMoved>; 4]> {
+        self.carried.shadows.moved()
     }
 
     /// The GPU memory, in bytes, of the frames' own images, the view's among them. Images whose

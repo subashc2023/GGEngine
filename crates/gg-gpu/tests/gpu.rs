@@ -27,10 +27,11 @@ use gg_core::math::srgb_to_linear;
 use gg_gpu::codes;
 use gg_gpu::harness::{self, Tests, check};
 use gg_gpu::{
-    Arenas, Blend, COMPARISON_SAMPLER, ColorImage, ColorSpace, ComputePipeline, Device, Format,
-    Frame, Frames, GpuBuffer, Graph, GraphicsDesc, Instance, InstanceDesc, MAX_READS,
-    PLACED_TEXTURES, Pass, PassId, Pipeline, Sampler, StorageImage, Target, Texture, TextureFormat,
-    Tlas, TlasInstance, Triangles, UNDECLARED_FRAMES, UploadPath, mip_sizes,
+    Arenas, Blend, COMPARISON_SAMPLER, ColorImage, ColorSpace, ComputePipeline, CopyRegion,
+    DepthImage, Device, Format, Frame, Frames, GpuBuffer, Graph, GraphicsDesc, ImageId, Instance,
+    InstanceDesc, MAX_READS, PLACED_TEXTURES, Pass, PassId, Pipeline, Sampler, StorageImage,
+    Target, Texture, TextureFormat, Tlas, TlasInstance, Triangles, UNDECLARED_FRAMES, UploadPath,
+    mip_sizes,
 };
 
 /// Runs each test through `tests` by its name, with the arguments written after it, if any.
@@ -62,6 +63,13 @@ fn main() -> ExitCode {
         dropped_images_free_their_slots,
         depth_clears_in_every_pass,
         shadow_maps_draw_depth_alone_and_sample_by_comparison,
+        depth_targets_keep_their_depth_from_frame_to_frame,
+        depth_copies_move_their_rectangles_and_leave_the_rest,
+        passes_within_some_pixels_clear_and_draw_only_those,
+        depth_targets_copy_into_each_other_and_are_drawn_over,
+        depth_targets_wait_for_their_last_use_within_and_across_frames,
+        depth_targets_and_copies_refuse_misuse,
+        comparisons_wrap_round_the_maps_edges,
         ids_read_back_two_frames_later,
         the_graphs_own_images_share_memory_where_their_uses_dont_overlap,
         depth_and_colors_take_turns_in_memory,
@@ -757,8 +765,8 @@ fn compute_passes_write_buffers_that_draws_take_commands_from() {
         pass.set_pipeline(&draw);
         let addresses = [0, 0, pass.address(colors)];
         pass.push_constants(&addresses.map(u64::to_ne_bytes).concat());
-        pass.draw_indexed_indirect(indices, commands, 0);
-        pass.draw_indexed_indirect(indices, commands, 20);
+        // Both commands, in one call.
+        pass.draw_indexed_indirect(indices, commands, 0, 2);
         drop(pass);
         frame.submit().expect("the frame's submission");
     }
@@ -815,10 +823,10 @@ fn compute_passes_write_buffers_that_draws_take_commands_from() {
             .render(drawn)
             .expect("an offscreen image is always there");
         pass.set_pipeline(&draw);
-        pass.draw_indexed_indirect(indices, commands, 24);
+        pass.draw_indexed_indirect(indices, commands, 24, 1);
     });
     let refused = refused.expect_err("a command past its buffer's end");
-    assert!(refused.contains("within its buffer"), "{refused}");
+    assert!(refused.contains("within their buffer"), "{refused}");
 }
 
 /// A graph buffer holds zeros where no frame has written.
@@ -1149,8 +1157,8 @@ fn compute_queue_passes_run_beside_the_graphics_queues() {
         pass.set_pipeline(&draw);
         let addresses = [0, 0, pass.address(colors)];
         pass.push_constants(&addresses.map(u64::to_ne_bytes).concat());
-        pass.draw_indexed_indirect(indices, commands, 0);
-        pass.draw_indexed_indirect(indices, commands, 20);
+        pass.draw_indexed_indirect(indices, commands, 0, 1);
+        pass.draw_indexed_indirect(indices, commands, 20, 1);
         drop(pass);
         frame.submit().expect("the frame's submission");
     }
@@ -1592,6 +1600,852 @@ fn shadow_maps_draw_depth_alone_and_sample_by_comparison() {
     let pixels = image.read_back().expect("the image's pixels");
     for (pixel, (at, depth, lit)) in pixels.as_chunks::<4>().0.iter().zip(probes) {
         assert_eq!(*pixel, [lit, lit, lit, 255], "{depth} compared at {at:?}");
+    }
+}
+
+/// The pipelines of `tests/shaders/shadow.slang` for tests of depth images.
+struct DepthPipelines {
+    /// Draws flat depth alone, into [`Format::DEPTH`].
+    depth: Pipeline,
+    /// Compares a map's texel under each pixel of a color target the map's size.
+    texels: Pipeline,
+    /// Compares a map at one point, into a pixel of a color target.
+    point: Pipeline,
+}
+
+fn depth_pipelines(device: &Arc<Device>) -> DepthPipelines {
+    let spirv = spirv(
+        "shadow",
+        &[
+            ("depth_main", "vertex"),
+            ("vertex_main", "vertex"),
+            ("fragment_main", "fragment"),
+            ("texels_main", "fragment"),
+        ],
+    );
+    let pipeline = |vertex, fragment, format, depth_write| {
+        let desc = GraphicsDesc {
+            name: "depth image test",
+            spirv: &spirv,
+            vertex,
+            mesh: None,
+            fragment,
+            format,
+            blend: Blend::Opaque,
+            depth_write,
+            ids_write: false,
+            depth_bias: 0.0,
+            depth_clamp: false,
+        };
+        Pipeline::graphics(device, &desc).expect("a pipeline")
+    };
+    DepthPipelines {
+        depth: pipeline(c"depth_main", None, Format::DEPTH, true),
+        texels: pipeline(
+            c"vertex_main",
+            Some(c"texels_main"),
+            ColorImage::FORMAT,
+            false,
+        ),
+        point: pipeline(
+            c"vertex_main",
+            Some(c"fragment_main"),
+            ColorImage::FORMAT,
+            false,
+        ),
+    }
+}
+
+/// The push constants of `shadow.slang`, in its order: the corners, then the map, the sampler, the
+/// point and the depth compared.
+fn push_shadow(pass: &mut Pass<'_, '_>, words: [u32; 17]) {
+    pass.push_constants(&words.map(u32::to_ne_bytes).concat());
+}
+
+/// A flat rectangle of depth: its corner, its size and its depth.
+type Flat = ([u32; 2], [u32; 2], f32);
+
+/// Records `pass`, which draws depth alone, as `rects`.
+fn draw_flat(frame: &mut Frame<'_>, pass: PassId, pipelines: &DepthPipelines, rects: &[Flat]) {
+    let mut pass = frame.render(pass).expect("depth is always there");
+    assert_eq!(pass.format(), Format::DEPTH);
+    pass.set_pipeline(&pipelines.depth);
+    for &(origin, size, z) in rects {
+        pass.set_viewport(origin, size);
+        let corners = [
+            [-1.0, -1.0, z, 1.0],
+            [3.0, -1.0, z, 1.0],
+            [-1.0, 3.0, z, 1.0f32],
+        ];
+        let mut words = [0; 17];
+        for (word, value) in words.iter_mut().zip(corners.as_flattened()) {
+            *word = value.to_bits();
+        }
+        push_shadow(&mut pass, words);
+        pass.draw(3, 1);
+    }
+}
+
+/// Records `pass`, which clears its color target, `map`'s size, and compares each texel of `map`,
+/// which it samples, with `depth`.
+fn compare_texels(
+    frame: &mut Frame<'_>,
+    pass: PassId,
+    pipelines: &DepthPipelines,
+    map: ImageId,
+    depth: f32,
+) {
+    let mut pass = frame
+        .render(pass)
+        .expect("an offscreen image is always there");
+    let index = pass.sampled(map);
+    pass.set_pipeline(&pipelines.texels);
+    let mut words = [0; 17];
+    words[12..].copy_from_slice(&[index, COMPARISON_SAMPLER, 0, 0, depth.to_bits()]);
+    push_shadow(&mut pass, words);
+    pass.draw(3, 1);
+}
+
+/// Which of `image`'s pixels are lit, as [`compare_texels`] drew them, top row first.
+///
+/// # Panics
+///
+/// If a pixel is neither white nor black.
+fn lit(image: &mut ColorImage) -> Vec<bool> {
+    let pixels = image.read_back().expect("the image's pixels");
+    (pixels.as_chunks::<4>().0.iter())
+        .map(|pixel| match pixel {
+            [255, 255, 255, 255] => true,
+            [0, 0, 0, 255] => false,
+            _ => panic!("a comparison reads {pixel:?}, neither lit nor unlit"),
+        })
+        .collect()
+}
+
+/// Whether each texel of a `size` image is lit, top row first, as `lit_at` says by column and row.
+fn texels(size: [u32; 2], lit_at: impl Fn(u32, u32) -> bool) -> Vec<bool> {
+    let [width, height] = size;
+    (0..height)
+        .flat_map(|y| (0..width).map(move |x| (x, y)))
+        .map(|(x, y)| lit_at(x, y))
+        .collect()
+}
+
+/// Runs a frame of `graph`, whose `pass` compares `map`, target 1, with `depth`, into target 0.
+/// Returns which texels are lit.
+#[expect(clippy::too_many_arguments, reason = "a test's helper")]
+fn compared(
+    frames: &mut Frames,
+    image: &mut ColorImage,
+    depth_image: &mut DepthImage,
+    graph: &Graph,
+    pass: PassId,
+    map: ImageId,
+    pipelines: &DepthPipelines,
+    depth: f32,
+) -> Vec<bool> {
+    let mut frame = frames
+        .begin([Target::Image(image), Target::Depth(depth_image)], graph)
+        .expect("a frame")
+        .expect("an offscreen image can always be rendered into");
+    compare_texels(&mut frame, pass, pipelines, map, depth);
+    frame.submit().expect("the frame's submission");
+    lit(image)
+}
+
+const BLACK: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+
+/// Draws depth into a depth target in one frame, and samples it in later frames that don't draw
+/// it.
+///
+/// The left half is at 0.3 and the right at 0.7. Comparisons at 0.25, 0.5 and 0.75 tell each
+/// texel's depth between them. Three frames that don't use the target leave what it holds. The
+/// target is among the first frame's targets, and not among the other two's.
+fn depth_targets_keep_their_depth_from_frame_to_frame() {
+    let device = device();
+    let pipelines = depth_pipelines(&device);
+    let size = [16, 16];
+    let mut depth = DepthImage::new(&device, "kept depth", size).expect("a depth image");
+    assert_eq!(depth.size(), size);
+    let mut image = ColorImage::new(&device, 16, 16, "kept depth probes").expect("an image");
+    let mut frames = Frames::new(&device).expect("frames");
+    let mut drawing = Graph::default();
+    let target = drawing.target(1);
+    let drawn = drawing.render(label!("draw depth")).depth(target).add();
+    let mut comparing = Graph::default();
+    let (probes, map) = (comparing.target(0), comparing.target(1));
+    let compare = (comparing.render(label!("compare")).clear(probes, BLACK))
+        .sample(map)
+        .add();
+    let (idle, idle_passes) = clearing(1, BLACK);
+
+    let mut frame = frames
+        .begin(
+            [Target::Image(&mut image), Target::Depth(&mut depth)],
+            &drawing,
+        )
+        .expect("a frame")
+        .expect("an offscreen image can always be rendered into");
+    let halves = [([0, 0], [8, 16], 0.3), ([8, 0], [8, 16], 0.7)];
+    draw_flat(&mut frame, drawn, &pipelines, &halves);
+    frame.submit().expect("the frame's submission");
+    let check =
+        |frames: &mut Frames, image: &mut ColorImage, depth: &mut DepthImage, when: &str| {
+            for (reference, left, right) in
+                [(0.25, false, false), (0.5, true, false), (0.75, true, true)]
+            {
+                let found = compared(
+                    frames, image, depth, &comparing, compare, map, &pipelines, reference,
+                );
+                let want = texels(size, |x, _| if x < 8 { left } else { right });
+                assert_eq!(found, want, "{when}, compared at {reference}");
+            }
+        };
+    check(&mut frames, &mut image, &mut depth, "the frame after");
+    for among in [true, false, false] {
+        let mut targets = vec![Target::Image(&mut image)];
+        if among {
+            targets.push(Target::Depth(&mut depth));
+        }
+        let mut frame = frames
+            .begin(targets, &idle)
+            .expect("a frame")
+            .expect("an offscreen image can always be rendered into");
+        drop(frame.render(idle_passes[0]));
+        frame.submit().expect("the frame's submission");
+    }
+    check(&mut frames, &mut image, &mut depth, "frames later");
+}
+
+/// Copies two rectangles of a graph's depth into a depth target, and leaves the rest.
+///
+/// Frame 1 draws 0.3 over the target. Frame 2 draws the graph's depth at 0.7 on the left and 0.1
+/// on the right, copies a rectangle from each half, and samples the target. The second rectangle
+/// reaches the target's right and bottom edges. Comparisons at 0.5, in frame 2, and at 0.2, in
+/// frame 3, tell the three depths apart.
+fn depth_copies_move_their_rectangles_and_leave_the_rest() {
+    let device = device();
+    let pipelines = depth_pipelines(&device);
+    let size = [16, 16];
+    let mut depth = DepthImage::new(&device, "copied depth", size).expect("a depth image");
+    let mut image = ColorImage::new(&device, 16, 16, "copied depth probes").expect("an image");
+    let mut frames = Frames::new(&device).expect("frames");
+    let mut drawing = Graph::default();
+    let target = drawing.target(1);
+    let drawn = drawing.render(label!("draw depth")).depth(target).add();
+    let mut copying = Graph::default();
+    let (probes, map) = (copying.target(0), copying.target(1));
+    let fresh = copying.depth("fresh depth", size);
+    let fresh_drawn = copying
+        .render(label!("draw fresh depth"))
+        .depth(fresh)
+        .add();
+    let copied = copying.copy_depth(label!("copy depth"), fresh, map);
+    let compare = (copying.render(label!("compare")).clear(probes, BLACK))
+        .sample(map)
+        .add();
+    let regions = [
+        CopyRegion {
+            from: [2, 3],
+            to: [1, 1],
+            size: [4, 3],
+        },
+        CopyRegion {
+            from: [9, 5],
+            to: [10, 12],
+            size: [6, 4],
+        },
+    ];
+    // What each texel holds: 0.7 from the first region, 0.1 from the second, else 0.3.
+    let inside = |region: &CopyRegion, x: u32, y: u32| {
+        let [left, top] = region.to;
+        (left..left + region.size[0]).contains(&x) && (top..top + region.size[1]).contains(&y)
+    };
+    let held = |x, y| {
+        if inside(&regions[0], x, y) {
+            0.7
+        } else if inside(&regions[1], x, y) {
+            0.1
+        } else {
+            0.3
+        }
+    };
+
+    let mut frame = frames
+        .begin(
+            [Target::Image(&mut image), Target::Depth(&mut depth)],
+            &drawing,
+        )
+        .expect("a frame")
+        .expect("an offscreen image can always be rendered into");
+    draw_flat(&mut frame, drawn, &pipelines, &[([0, 0], size, 0.3)]);
+    frame.submit().expect("the frame's submission");
+    let mut frame = frames
+        .begin(
+            [Target::Image(&mut image), Target::Depth(&mut depth)],
+            &copying,
+        )
+        .expect("a frame")
+        .expect("an offscreen image can always be rendered into");
+    let halves = [([0, 0], [8, 16], 0.7), ([8, 0], [8, 16], 0.1)];
+    draw_flat(&mut frame, fresh_drawn, &pipelines, &halves);
+    frame.copy_depth(copied, &regions);
+    compare_texels(&mut frame, compare, &pipelines, map, 0.5);
+    frame.submit().expect("the frame's submission");
+    assert_eq!(
+        lit(&mut image),
+        texels(size, |x, y| 0.5 >= held(x, y)),
+        "compared at 0.5"
+    );
+    let mut comparing = Graph::default();
+    let (probes, map) = (comparing.target(0), comparing.target(1));
+    let compare = (comparing.render(label!("compare")).clear(probes, BLACK))
+        .sample(map)
+        .add();
+    let found = compared(
+        &mut frames,
+        &mut image,
+        &mut depth,
+        &comparing,
+        compare,
+        map,
+        &pipelines,
+        0.2,
+    );
+    assert_eq!(
+        found,
+        texels(size, |x, y| 0.2 >= held(x, y)),
+        "compared at 0.2"
+    );
+}
+
+/// A pass added within some of its image's pixels clears and draws only those.
+///
+/// A graph's depth is drawn whole at 0.7. A second pass, within a rectangle of it, clears the
+/// depth and draws 0.1 over the whole image. So the rectangle holds 0.1, which a pass that hadn't
+/// cleared it would have failed to draw behind the 0.7. The rest holds 0.7, which a pass that
+/// cleared or drew past the rectangle would have lost. The image is copied whole into a depth
+/// target and compared at 0.5 and, in the next frame, at 0.05.
+///
+/// A pass within no pixels, or within pixels past its image, is refused: a graph image's as the
+/// pass is added, and a target's as it's recorded.
+fn passes_within_some_pixels_clear_and_draw_only_those() {
+    let device = device();
+    let pipelines = depth_pipelines(&device);
+    let size = [16, 16];
+    let (origin, within) = ([4, 2], [8, 6]);
+    let mut depth = DepthImage::new(&device, "area depth", size).expect("a depth image");
+    let mut image = ColorImage::new(&device, 16, 16, "area depth probes").expect("an image");
+    let mut frames = Frames::new(&device).expect("frames");
+    let mut graph = Graph::default();
+    let (probes, map) = (graph.target(0), graph.target(1));
+    let fresh = graph.depth("area test depth", size);
+    let whole = graph.render(label!("draw whole")).depth(fresh).add();
+    let part = (graph.render(label!("draw part")).depth(fresh))
+        .within(origin, within)
+        .add();
+    let copied = graph.copy_depth(label!("copy depth"), fresh, map);
+    let compare = (graph.render(label!("compare")).clear(probes, BLACK))
+        .sample(map)
+        .add();
+    let everything = [CopyRegion {
+        from: [0, 0],
+        to: [0, 0],
+        size,
+    }];
+    let inside = |x: u32, y: u32| {
+        (origin[0]..origin[0] + within[0]).contains(&x)
+            && (origin[1]..origin[1] + within[1]).contains(&y)
+    };
+    let held = |x, y| if inside(x, y) { 0.1 } else { 0.7 };
+    for reference in [0.5, 0.05] {
+        let mut frame = frames
+            .begin(
+                [Target::Image(&mut image), Target::Depth(&mut depth)],
+                &graph,
+            )
+            .expect("a frame")
+            .expect("an offscreen image can always be rendered into");
+        draw_flat(&mut frame, whole, &pipelines, &[([0, 0], size, 0.7)]);
+        // Its viewport, and so its scissor, is the whole image, which the pass clips.
+        draw_flat(&mut frame, part, &pipelines, &[([0, 0], size, 0.1)]);
+        frame.copy_depth(copied, &everything);
+        compare_texels(&mut frame, compare, &pipelines, map, reference);
+        frame.submit().expect("the frame's submission");
+        assert_eq!(
+            lit(&mut image),
+            texels(size, |x, y| reference >= held(x, y)),
+            "compared at {reference}"
+        );
+    }
+
+    for (origin, within) in [([0, 0], [0, 4]), ([12, 0], [8, 4]), ([0, u32::MAX], [4, 4])] {
+        let refused = panics(|| {
+            let mut graph = Graph::default();
+            let depth = graph.depth("area test depth", size);
+            let _ = (graph.render(label!("past")).depth(depth))
+                .within(origin, within)
+                .add();
+        });
+        assert!(refused.contains("draws within"), "{refused}");
+    }
+    let mut past = Graph::default();
+    let target = past.target(0);
+    let drawn = (past.render(label!("past")).clear(target, BLACK))
+        .within([8, 8], [8, 9])
+        .add();
+    let mut frame = frames
+        .begin([Target::Image(&mut image)], &past)
+        .expect("a frame")
+        .expect("an offscreen image can always be rendered into");
+    let refused = panics(|| drop(frame.render(drawn)));
+    assert!(refused.contains("past its 16x16 images"), "{refused}");
+}
+
+/// A depth target is copied into another, and a pass draws over what a target holds.
+///
+/// Frame 1 draws the first target at 0.7 on the left and 0.1 on the right. Frame 2 copies it whole
+/// into the second, then a pass that keeps the second's depth draws 0.4 within a rectangle of it.
+/// So the rectangle holds the nearer of the two: 0.7 on the left, which a pass that cleared would
+/// have lost, and 0.4 on the right. The rest holds what was copied. Comparisons at 0.5 and at 0.2
+/// tell the three depths apart, and the first target holds what it did.
+///
+/// A copy from a target into itself is refused as it's declared. A pass that keeps the depth of a
+/// target nothing has written, and a copy from one, are refused as they're recorded.
+fn depth_targets_copy_into_each_other_and_are_drawn_over() {
+    let device = device();
+    let pipelines = depth_pipelines(&device);
+    let size = [16, 16];
+    let (origin, within) = ([6, 3], [8, 9]);
+    let mut still = DepthImage::new(&device, "copied from", size).expect("a depth image");
+    let mut over = DepthImage::new(&device, "drawn over", size).expect("a depth image");
+    let mut image = ColorImage::new(&device, 16, 16, "drawn over probes").expect("an image");
+    let mut frames = Frames::new(&device).expect("frames");
+    let mut drawing = Graph::default();
+    let target = drawing.target(1);
+    let drawn = drawing.render(label!("draw depth")).depth(target).add();
+    let mut graph = Graph::default();
+    let (probes, from, to) = (graph.target(0), graph.target(1), graph.target(2));
+    let copied = graph.copy_depth(label!("copy depth"), from, to);
+    let kept = (graph.render(label!("draw over")).keep_depth(to))
+        .within(origin, within)
+        .add();
+    let compare = (graph.render(label!("compare")).clear(probes, BLACK))
+        .sample(to)
+        .add();
+    let everything = [CopyRegion {
+        from: [0, 0],
+        to: [0, 0],
+        size,
+    }];
+    let inside = |x: u32, y: u32| {
+        (origin[0]..origin[0] + within[0]).contains(&x)
+            && (origin[1]..origin[1] + within[1]).contains(&y)
+    };
+    let first = |x: u32| if x < 8 { 0.7_f32 } else { 0.1 };
+    let held = |x, y| {
+        if inside(x, y) {
+            first(x).max(0.4)
+        } else {
+            first(x)
+        }
+    };
+
+    let mut frame = frames
+        .begin(
+            [Target::Image(&mut image), Target::Depth(&mut still)],
+            &drawing,
+        )
+        .expect("a frame")
+        .expect("an offscreen image can always be rendered into");
+    let halves = [([0, 0], [8, 16], 0.7), ([8, 0], [8, 16], 0.1)];
+    draw_flat(&mut frame, drawn, &pipelines, &halves);
+    frame.submit().expect("the frame's submission");
+    let mut frame = frames
+        .begin(
+            [
+                Target::Image(&mut image),
+                Target::Depth(&mut still),
+                Target::Depth(&mut over),
+            ],
+            &graph,
+        )
+        .expect("a frame")
+        .expect("an offscreen image can always be rendered into");
+    frame.copy_depth(copied, &everything);
+    // Its viewport, and so its scissor, is the whole image, which the pass clips.
+    draw_flat(&mut frame, kept, &pipelines, &[([0, 0], size, 0.4)]);
+    compare_texels(&mut frame, compare, &pipelines, to, 0.5);
+    frame.submit().expect("the frame's submission");
+    assert_eq!(
+        lit(&mut image),
+        texels(size, |x, y| 0.5 >= held(x, y)),
+        "compared at 0.5"
+    );
+    let mut comparing = Graph::default();
+    let (probes, map) = (comparing.target(0), comparing.target(1));
+    let compare = (comparing.render(label!("compare")).clear(probes, BLACK))
+        .sample(map)
+        .add();
+    let mut compared_at = |depth_image: &mut DepthImage, reference| {
+        compared(
+            &mut frames,
+            &mut image,
+            depth_image,
+            &comparing,
+            compare,
+            map,
+            &pipelines,
+            reference,
+        )
+    };
+    assert_eq!(
+        compared_at(&mut over, 0.2),
+        texels(size, |x, y| 0.2 >= held(x, y)),
+        "compared at 0.2"
+    );
+    assert_eq!(
+        compared_at(&mut still, 0.2),
+        texels(size, |x, _| 0.2 >= first(x)),
+        "the target copied from"
+    );
+
+    let refused = panics(|| {
+        let mut graph = Graph::default();
+        let target = graph.target(0);
+        graph.copy_depth(label!("copy onto itself"), target, target);
+    });
+    assert!(
+        refused.contains("other than the image it copies"),
+        "{refused}"
+    );
+    // Targets nothing has written.
+    let mut unwritten = DepthImage::new(&device, "unwritten", size).expect("a depth image");
+    let mut other = DepthImage::new(&device, "unwritten too", size).expect("a depth image");
+    let mut keeping = Graph::default();
+    let target = keeping.target(0);
+    let kept = keeping
+        .render(label!("keep nothing"))
+        .keep_depth(target)
+        .add();
+    let mut frame = frames
+        .begin([Target::Depth(&mut unwritten)], &keeping)
+        .expect("a frame")
+        .expect("a depth image can always be rendered into");
+    let refused = panics(|| drop(frame.render(kept)));
+    assert!(refused.contains("no pass has drawn into it"), "{refused}");
+    drop(frame);
+    let mut copying = Graph::default();
+    let (from, to) = (copying.target(0), copying.target(1));
+    let copied = copying.copy_depth(label!("copy nothing"), from, to);
+    let mut frame = frames
+        .begin(
+            [Target::Depth(&mut unwritten), Target::Depth(&mut other)],
+            &copying,
+        )
+        .expect("a frame")
+        .expect("a depth image can always be rendered into");
+    let refused = panics(|| frame.copy_depth(copied, &everything));
+    assert!(refused.contains("no pass has drawn into it"), "{refused}");
+}
+
+/// Uses a depth target in each way a frame can, so synchronization validation sees each use wait
+/// for the last, within a frame and across frames.
+///
+/// - Frame 1 clears and draws it, then samples it.
+/// - Frame 2 copies all of a graph's depth into it, then a compute pass and a drawing pass sample
+///   it.
+/// - Frame 3 copies no rectangles into it and samples it. It holds what frame 2 copied.
+fn depth_targets_wait_for_their_last_use_within_and_across_frames() {
+    let device = device();
+    let pipelines = depth_pipelines(&device);
+    let size = [16, 16];
+    let mut depth = DepthImage::new(&device, "used depth", size).expect("a depth image");
+    let mut image = ColorImage::new(&device, 16, 16, "used depth probes").expect("an image");
+    let mut frames = Frames::new(&device).expect("frames");
+    let mut drawing = Graph::default();
+    let (probes, target) = (drawing.target(0), drawing.target(1));
+    let drawn = drawing.render(label!("draw depth")).depth(target).add();
+    let compare = (drawing.render(label!("compare")).clear(probes, BLACK))
+        .sample(target)
+        .add();
+    let mut copying = Graph::default();
+    let (probes, map) = (copying.target(0), copying.target(1));
+    let fresh = copying.depth("fresh depth", size);
+    let fresh_drawn = copying
+        .render(label!("draw fresh depth"))
+        .depth(fresh)
+        .add();
+    let copied = copying.copy_depth(label!("copy depth"), fresh, map);
+    let computed = copying.compute(label!("compute")).sample(map).add();
+    let copied_compare = (copying.render(label!("compare")).clear(probes, BLACK))
+        .sample(map)
+        .add();
+
+    let mut frame = frames
+        .begin(
+            [Target::Image(&mut image), Target::Depth(&mut depth)],
+            &drawing,
+        )
+        .expect("a frame")
+        .expect("an offscreen image can always be rendered into");
+    draw_flat(&mut frame, drawn, &pipelines, &[([0, 0], size, 0.3)]);
+    compare_texels(&mut frame, compare, &pipelines, target, 0.5);
+    frame.submit().expect("the frame's submission");
+    assert!(lit(&mut image).iter().all(|&lit| lit), "drawn at 0.3");
+    // The graph's depth is 0.7, then 0.1. So the target shows 0.7 after the first copy, and
+    // would show 0.1 if the copy of no rectangles copied any.
+    let whole = [CopyRegion {
+        from: [0, 0],
+        to: [0, 0],
+        size,
+    }];
+    for (regions, fresh_depth) in [(&whole[..], 0.7), (&[], 0.1)] {
+        let mut frame = frames
+            .begin(
+                [Target::Image(&mut image), Target::Depth(&mut depth)],
+                &copying,
+            )
+            .expect("a frame")
+            .expect("an offscreen image can always be rendered into");
+        let flat = [([0, 0], size, fresh_depth)];
+        draw_flat(&mut frame, fresh_drawn, &pipelines, &flat);
+        frame.copy_depth(copied, regions);
+        drop(frame.compute(computed));
+        compare_texels(&mut frame, copied_compare, &pipelines, map, 0.5);
+        frame.submit().expect("the frame's submission");
+        let found = lit(&mut image);
+        let count = regions.len();
+        assert!(
+            found.iter().all(|&lit| !lit),
+            "{count} regions copied: at 0.7"
+        );
+    }
+}
+
+/// Refuses each misuse of depth targets and copies of depth.
+///
+/// - As frames begin: a depth target drawn into as colors, kept as colors, read back or written as
+///   storage; an offscreen image drawn into as depth, or copied into or from as depth.
+/// - As graphs are built: copies from a graph image of another kind than depth, or into what isn't
+///   a target.
+/// - As copies are recorded: rectangles of no area or past either image, and a pass that doesn't
+///   copy. Each is refused before anything is recorded, so the frame goes on.
+/// - A depth image of no area.
+fn depth_targets_and_copies_refuse_misuse() {
+    let device = device();
+    let pipelines = depth_pipelines(&device);
+    let size = [16, 16];
+    let mut depth = DepthImage::new(&device, "misused depth", size).expect("a depth image");
+    let mut image = ColorImage::new(&device, 16, 16, "misused probes").expect("an image");
+    let mut frames = Frames::new(&device).expect("frames");
+    let message = panics(|| drop(DepthImage::new(&device, "flat depth", [0, 4])));
+    assert!(message.contains("an image has an area"), "{message}");
+
+    type Build = fn(&mut Graph);
+    let as_depth: [Build; 5] = [
+        |graph| {
+            let target = graph.target(0);
+            graph.render(label!("colors")).clear(target, BLACK).add();
+        },
+        |graph| {
+            let target = graph.target(0);
+            graph.render(label!("kept")).keep(target).add();
+        },
+        |graph| {
+            let target = graph.target(0);
+            graph.read_image(label!("read back"), target);
+        },
+        |graph| {
+            let target = graph.target(0);
+            graph.compute(label!("storage")).write(target).add();
+        },
+        |graph| {
+            let target = graph.target(0);
+            graph.compute(label!("overwritten")).overwrite(target).add();
+        },
+    ];
+    for build in as_depth {
+        let mut graph = Graph::default();
+        build(&mut graph);
+        let message = panics(|| {
+            let _ = frames.begin([Target::Depth(&mut depth)], &graph);
+        });
+        assert!(message.contains("target 0 is a depth image"), "{message}");
+    }
+    let as_colors: [Build; 2] = [
+        |graph| {
+            let target = graph.target(0);
+            graph.render(label!("depth")).depth(target).add();
+        },
+        |graph| {
+            let (target, fresh) = (graph.target(0), graph.depth("fresh", [16, 16]));
+            graph.render(label!("fresh")).depth(fresh).add();
+            graph.copy_depth(label!("copy"), fresh, target);
+        },
+    ];
+    for build in as_colors {
+        let mut graph = Graph::default();
+        build(&mut graph);
+        let message = panics(|| {
+            let _ = frames.begin([Target::Image(&mut image)], &graph);
+        });
+        assert!(
+            message.contains("target 0 is an offscreen image of colors"),
+            "{message}"
+        );
+    }
+    let mut graph = Graph::default();
+    let (colors, target) = (graph.target(0), graph.target(1));
+    graph.render(label!("colors")).clear(colors, BLACK).add();
+    graph.copy_depth(label!("copy colors"), colors, target);
+    let message = panics(|| {
+        let targets = [Target::Image(&mut image), Target::Depth(&mut depth)];
+        let _ = frames.begin(targets, &graph);
+    });
+    assert!(
+        message.contains("target 0 is an offscreen image of colors"),
+        "{message}"
+    );
+    let mut graph = Graph::default();
+    let (target, color) = (graph.target(0), graph.color("colors", size));
+    graph.render(label!("colors")).clear(color, BLACK).add();
+    let message = panics(|| {
+        let _ = graph.copy_depth(label!("copy"), color, target);
+    });
+    assert!(message.contains("or a graph image of depth"), "{message}");
+    let (fresh, other) = (graph.depth("fresh", size), graph.depth("other", size));
+    graph.render(label!("fresh")).depth(fresh).add();
+    let message = panics(|| {
+        let _ = graph.copy_depth(label!("copy"), fresh, other);
+    });
+    assert!(message.contains("into a depth target"), "{message}");
+
+    let mut graph = Graph::default();
+    let (probes, target) = (graph.target(0), graph.target(1));
+    let fresh = graph.depth("fresh", size);
+    let drawn = graph.render(label!("fresh")).depth(fresh).add();
+    let copied = graph.copy_depth(label!("copy"), fresh, target);
+    let compare = (graph.render(label!("compare")).clear(probes, BLACK))
+        .sample(target)
+        .add();
+    let mut frame = frames
+        .begin(
+            [Target::Image(&mut image), Target::Depth(&mut depth)],
+            &graph,
+        )
+        .expect("a frame")
+        .expect("an offscreen image can always be rendered into");
+    draw_flat(&mut frame, drawn, &pipelines, &[([0, 0], size, 0.3)]);
+    let refused = [
+        CopyRegion {
+            from: [0, 0],
+            to: [12, 0],
+            size: [5, 1],
+        },
+        CopyRegion {
+            from: [0, 15],
+            to: [0, 0],
+            size: [1, 2],
+        },
+        CopyRegion {
+            from: [0, 0],
+            to: [0, 0],
+            size: [0, 4],
+        },
+        CopyRegion {
+            from: [u32::MAX, 0],
+            to: [0, 0],
+            size: [2, 2],
+        },
+    ];
+    for region in refused {
+        let message = panics(|| frame.copy_depth(copied, &[region]));
+        assert!(
+            message.contains("but a region has an area and lies within"),
+            "{region:?}: {message}"
+        );
+    }
+    let message = panics(|| frame.copy_depth(compare, &[]));
+    assert!(message.contains("doesn't copy depth"), "{message}");
+    let whole = CopyRegion {
+        from: [0, 0],
+        to: [0, 0],
+        size,
+    };
+    frame.copy_depth(copied, &[whole]);
+    compare_texels(&mut frame, compare, &pipelines, target, 0.5);
+    frame.submit().expect("the frame's submission");
+    assert!(lit(&mut image).iter().all(|&lit| lit), "copied at 0.3");
+}
+
+/// Compares half a texel past a map's edges, where the comparison sampler wraps to the opposite
+/// edge.
+///
+/// The map's left column and top row are at 0.8, and the rest at 0.2. Compared at 0.5, those read
+/// 0 and the rest 1. Half a texel past the right edge, the filter takes the right column and the
+/// left column equally. Half a texel before the left edge, and past the bottom edge, it takes the
+/// opposite edges likewise. Each reads half lit, where clamping to the edges would read 1 or 0.
+fn comparisons_wrap_round_the_maps_edges() {
+    let device = device();
+    let pipelines = depth_pipelines(&device);
+    let middle = 8.5 / 16.0;
+    // Each probe's point, and whether it's lit, unlit or half lit.
+    let probes = [
+        ([middle, middle], Some(true)),
+        ([0.5 / 16.0, middle], Some(false)),
+        ([1.0, middle], None),
+        ([0.0, middle], None),
+        ([middle, 1.0], None),
+    ];
+    let mut image =
+        ColorImage::new(&device, probes.len() as u32, 1, "wrap probes").expect("an image");
+    let mut frames = Frames::new(&device).expect("frames");
+    let mut graph = Graph::default();
+    let (target, map) = (graph.target(0), graph.depth("wrapped map", [16, 16]));
+    let drawn = graph.render(label!("map")).depth(map).add();
+    let compare = (graph.render(label!("compare")).clear(target, BLACK))
+        .sample(map)
+        .add();
+    let mut frame = frames
+        .begin([Target::Image(&mut image)], &graph)
+        .expect("a frame")
+        .expect("an offscreen image can always be rendered into");
+    let rects = [
+        ([0, 0], [1, 16], 0.8),
+        ([0, 0], [16, 1], 0.8),
+        ([1, 1], [15, 15], 0.2),
+    ];
+    draw_flat(&mut frame, drawn, &pipelines, &rects);
+    let mut pass = frame
+        .render(compare)
+        .expect("an offscreen image is always there");
+    let index = pass.sampled(map);
+    pass.set_pipeline(&pipelines.point);
+    for (x, ([u, v], _)) in (0..).zip(probes) {
+        pass.set_viewport([x, 0], [1, 1]);
+        let mut words = [0; 17];
+        words[12..].copy_from_slice(&[
+            index,
+            COMPARISON_SAMPLER,
+            f32::to_bits(u),
+            f32::to_bits(v),
+            f32::to_bits(0.5),
+        ]);
+        push_shadow(&mut pass, words);
+        pass.draw(3, 1);
+    }
+    drop(pass);
+    frame.submit().expect("the frame's submission");
+    let pixels = image.read_back().expect("the image's pixels");
+    // Half lit is 188 in sRGB, give or take the filter's precision.
+    for (pixel, (at, lit)) in pixels.as_chunks::<4>().0.iter().zip(probes) {
+        let fits = match lit {
+            Some(true) => *pixel == [255; 4],
+            Some(false) => *pixel == [0, 0, 0, 255],
+            None => pixel[..3].iter().all(|&value| (170..=205).contains(&value)),
+        };
+        assert!(fits, "compared at {at:?}: {pixel:?}, expected {lit:?}");
     }
 }
 

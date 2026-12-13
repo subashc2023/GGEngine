@@ -303,10 +303,11 @@ impl Shaders {
     ///   The frame's data is `struct Frame { float3 camera; float time; float exposure; uint
     ///   light_count; Light* lights; Material* materials; float4 eye; uint sky; uint irradiance;
     ///   uint specular; uint specular_levels; uint brdf; float sky_luminance; Shadows shadows;
-    ///   Clusters clusters; uint ambient_occlusion; uint show; Fog fog; Aerial aerial; Reflected
-    ///   reflections; float mip_bias; }`. A shader may instead declare a struct of only its first
-    ///   fields, because the engine adds fields at its end. `shaders/mesh.slang` declares it and
-    ///   its structs, and says what each field holds and when it's 0. Beyond that:
+    ///   Clusters clusters; uint ambient_occlusion; uint view_mode; Fog fog; Aerial aerial;
+    ///   Reflected reflections; float mip_bias; float alpha; uint unused; float4
+    ///   shadow_places[4]; }`. A shader may instead declare a struct of only its first fields,
+    ///   because the engine adds fields at its end. `shaders/mesh.slang` declares it and its
+    ///   structs, and says what each field holds and when it's 0. Beyond that:
     ///   - `lights` are [`RenderData`](crate::RenderData)'s: those lighting everywhere (directional
     ///     lights and those without a range) first, then the rest, each in given order.
     ///   - `ambient_occlusion` is the view's [`AmbientOcclusion`](crate::AmbientOcclusion). Opaque
@@ -334,7 +335,8 @@ impl Shaders {
     ///   - the shadow maps the frame's data names, only by comparison (`SampleCmp`), through
     ///     `[[vk::binding(1, 0)]] SamplerComparisonState comparisons[]`, the samplers' binding, at
     ///     [`COMPARISON_SAMPLER`](gg_gpu::COMPARISON_SAMPLER). That sampler samples nothing else,
-    ///     because other textures hold no depth.
+    ///     because other textures hold no depth. A map is kept from frame to frame, so a cascade
+    ///     is placed in it by `shadow_places`, as `shaders/shading.slang`'s `shadowed` reads it.
     ///
     ///   It indexes these arrays as `textures[i]` does, by one 32-bit integer, signed or not. The
     ///   engine bounds each index by its array's count, [`TEXTURES`] or [`SAMPLERS`]. An index at
@@ -1453,7 +1455,7 @@ mod tests {
             refusal::<Vertex, Color>("push_extra.slang"),
             &[
                 "its push constants' view isn't a float2",
-                "its frame's data, Frame, take 532 bytes, past the 528 the engine's take",
+                "its frame's data, Frame, take 596 bytes, past the 592 the engine's take",
                 "it reads brightness from its push constants, past the 128 bytes",
             ],
         );

@@ -1,12 +1,14 @@
 // GPU culling of a frame's opaque runs, per view: the game's view's two passes and the shadow
-// cascades. An instance is kept if its bounding sphere reaches inside every plane of the view, at
+// cascades the frame draws. An instance is kept if its bounding sphere reaches inside every plane of the view, at
 // the level of detail `LodView` in src/mesh/draw.rs picks. Kept instances go into the view's
 // arrays, by level in order, for the run's indirect draws, one per level. `Push` matches
 // `CullPush` in src/mesh/cull.rs field for field; culling.slang holds what meshlets.slang shares.
 //
 // The game's view's first pass keeps what its second found unhidden last frame. The second keeps
 // what the first didn't and the depth pyramid doesn't hide, and records what's unhidden for the
-// next frame: what comes into view draws that frame. A cascade keeps all inside its planes.
+// next frame: what comes into view draws that frame. A cascade keeps all inside its planes, or,
+// drawing only some of its map's tiles, what's over those (`over_tiles`): what holds still, for
+// the map kept of it, or what moves, for the map with it drawn over.
 // Unhidden is a word per instance in gathered order, kept from frame to frame. Instances coming or
 // going earlier in that order shift it: the first pass then draws some hidden and leaves out some
 // shown, which the second draws.
@@ -35,7 +37,8 @@ struct Push {
     uint2* blocks;
     Level* levels;
     View* views;
-    // As `gather.slang` gathered them, last frame's transforms `instances` past.
+    // As `gather.slang` gathered them, last frame's transforms `instances` past, and whether each
+    // moves `params_words` past the parameters.
     float4x4* transforms;
     uint2* ids;
     uint* params;
@@ -80,9 +83,17 @@ uint choose(Run run, View view, float4x4 transform, uint gathered) {
     if (!isinf(run.sphere.w)) {
         // Grown by the transform's most stretch.
         float radius = run.sphere.w * stretch(x, y, z);
-        inside = radius >= view.least && reaches(view, center, radius);
+        inside = radius >= view.least && reaches(view, center, radius)
+            && over_tiles(view, center, radius);
         if (inside && view.keep == KEEP_UNHIDDEN) {
             hidden = hides(view, center, radius);
+        }
+    }
+    if (view.keep == KEEP_STILL || view.keep == KEEP_MOVING) {
+        bool moves = run.moving == MOVES_ALL
+            || (run.moving == MOVES_SOME && push.params[push.params_words + gathered] != 0);
+        if (moves != (view.keep == KEEP_MOVING)) {
+            return CULLED;
         }
     }
     if (view.keep == KEEP_UNHIDDEN) {
@@ -134,6 +145,9 @@ void choose_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
     for (uint block = group.x; block < push.block_count; block += groups()) {
         uint2 at = push.blocks[block];
         Run run = push.runs[at.x];
+        if (skips(view, run)) {
+            continue;
+        }
         uint i = at.y + thread.x;
         uint level = CULLED;
         if (i < run.count) {
@@ -183,15 +197,17 @@ void offsets_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
     }
     View view = push.views[group.y];
     // Only the game's view's passes count.
-    bool counted = view.keep != KEEP_ALL;
+    bool counted = counted(view);
     uint block_levels = block_levels_at(view.slot);
     uint commands = view.slot * push.run_count * MAX_LEVELS;
     Run run = push.runs[r];
+    // A run the view skips keeps nothing, and `choose_main` left its blocks alone.
+    bool skipped = skips(view, run);
     uint totals[MAX_LEVELS];
     for (uint l = 0; l < MAX_LEVELS; l++) {
         totals[l] = 0;
     }
-    for (uint b = run.blocks; b < run.blocks + run.block_count; b++) {
+    for (uint b = run.blocks; !skipped && b < run.blocks + run.block_count; b++) {
         for (uint l = 0; l < run.level_count; l++) {
             totals[l] += push.scratch[block_levels + b * MAX_LEVELS + l];
         }
@@ -231,7 +247,7 @@ void offsets_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
         ((uint*)push.commands)[record + 6] = 1;
         ((uint*)push.commands)[record + 7] = 0;
     }
-    for (uint b = run.blocks; b < run.blocks + run.block_count; b++) {
+    for (uint b = run.blocks; !skipped && b < run.blocks + run.block_count; b++) {
         for (uint l = 0; l < run.level_count; l++) {
             uint at = block_levels + b * MAX_LEVELS + l;
             uint kept = push.scratch[at];
@@ -257,7 +273,7 @@ void write_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
         uint2 at = push.blocks[block];
         Run run = push.runs[at.x];
         uint i = at.y + thread.x;
-        if (i >= run.count) {
+        if (i >= run.count || skips(view, run)) {
             continue;
         }
         uint code = push.scratch[codes + run.output + i];

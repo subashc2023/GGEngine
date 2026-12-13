@@ -1,7 +1,8 @@
 //! GPU culling of a frame's opaque runs, per view.
 //!
 //! It culls the draws' runs and the scene's runs. The views are the game's view's two passes and
-//! the shadow cascades. The second pass also tests the depth pyramid of the first pass's depth.
+//! the shadow cascades the frame draws: one for a cascade's map of what holds still, and one for
+//! what moves over it. The second pass also tests the depth pyramid of the first pass's depth.
 //!
 //! `shaders/gather.slang` gathers the instances, `shaders/cull.slang` culls them and picks their
 //! levels of detail, and `shaders/meshlets.slang` culls kept instances' meshlets. Each view draws
@@ -18,11 +19,12 @@ use gg_gpu::{
     PassId, RenderPass,
 };
 
-use super::draw::{LodView, Uploaded};
+use super::casters::Moves;
+use super::draw::{Casting, LodView, Uploaded};
 use super::scene::SceneRun;
 use super::{GpuMesh, GpuShader, Held, MAX_LEVELS, MeshPass, PlacedMeshlets, Push, Way, drawable};
 use crate::draws::too_many;
-use crate::shadow::{CASCADES, OUTLINE};
+use crate::shadow::{OUTLINE, TILES, Tiles};
 use crate::{Draws, halves};
 
 pub(crate) static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/cull.spv"));
@@ -66,8 +68,9 @@ fn meshlet_words(placed: &PlacedMeshlets, count: u64) -> u64 {
 /// The most meshlet words a frame plans per view.
 ///
 /// Runs past it draw by their levels' indices, without meshlet culling or a visibility buffer. It
-/// fits one run's largest draw: 32 MiB a view, 64 MiB for the game's view's two passes, and 192 MiB
-/// with cascades drawn through mesh shaders.
+/// fits one run's largest draw: 32 MiB a view, 64 MiB for the game's view's two passes, and 32 MiB
+/// more for each view of a cascade drawn through mesh shaders. A frame has up to eight of those:
+/// one for each cascade's still map it draws, and one for what moves over each.
 ///
 /// Room is planned per meshlet of every instance. Without a ceiling, a few runs of many instances
 /// (foliage) outgrow GPU memory, and a frame that can't make its buffers ends the renderer. Room
@@ -82,9 +85,12 @@ const MOST_MESHLET_WORDS: u64 = MESHLET_DRAW + 2 * MOST_MESHLETS;
 /// nothing. A draws' run is culled whole if it fits, and otherwise draws unculled, after what's
 /// culled.
 ///
-/// With [`MOST_CULLED_BYTES`], it keeps each of the culling's buffers within any device's limit.
-/// "culled instances" takes at most 472 MiB, 512 MiB as the graph rounds it. "culled draws" takes
-/// at most 672 MiB, for runs of an instance each, which the graph rounds to 1 GiB.
+/// With [`MOST_CULLED_BYTES`], it keeps each of the culling's buffers within any device's limit
+/// in a frame of up to six views: the game's view's two passes, and a view for each cascade's
+/// still map or for what moves over it. "culled instances" then takes at most 472 MiB, 512 MiB as
+/// the graph rounds it. "culled draws" takes at most 672 MiB, for runs of an instance each, which
+/// the graph rounds to 1 GiB. A frame that draws a cascade's still map and what moves over it has
+/// up to ten views, and past six its buffers hold that much only below these limits.
 const MOST_CULLED: u64 = 1 << 19;
 
 /// The most bytes a view keeps of the instances a frame culls: their transforms, IDs and
@@ -161,7 +167,7 @@ impl Budget {
 
 /// Shader `shader` of `shaders`, if it's there and writes depth: a shader whose runs the culling
 /// counts.
-fn culled_shader(shaders: &[Option<GpuShader>], shader: u32) -> Option<&GpuShader> {
+pub(super) fn culled_shader(shaders: &[Option<GpuShader>], shader: u32) -> Option<&GpuShader> {
     (shaders.get(shader as usize)?.as_ref()).filter(|shader| shader.writes_depth)
 }
 
@@ -191,15 +197,11 @@ const MOST_PYRAMID_LEVELS: usize = 32;
 
 /// The game's view's first pass's slot: `FIRST` in `shaders/cull.slang`.
 ///
-/// If drawn, the cascades follow, each at its index plus 1. The second pass
-/// ([`CullPlan::second`]) comes last.
+/// The cascades' views follow from slot 1: those of the still maps the frame draws, nearest
+/// first, then those of what moves. The second pass ([`CullPlan::second`]) comes last.
 pub(crate) const FIRST: usize = 0;
 
-/// The game's view's two passes and the shadow cascades.
-pub(crate) const MAX_VIEWS: usize = 2 + CASCADES;
-
-/// What a view keeps inside its planes: `KEEP_ALL`, `KEEP_SHOWN` and `KEEP_UNHIDDEN` in
-/// `shaders/cull.slang`.
+/// What a view keeps inside its planes: the `KEEP_` constants in `shaders/culling.slang`.
 #[derive(Clone, Copy)]
 #[repr(u32)]
 enum Keep {
@@ -209,6 +211,10 @@ enum Keep {
     Shown = 1,
     /// The second pass's: what the first didn't keep and its depth doesn't hide.
     Unhidden = 2,
+    /// A cascade's: what holds still.
+    Still = 3,
+    /// A cascade's: what moves.
+    Moving = 4,
 }
 
 /// The culling and pyramid pipelines, and what a frame culls.
@@ -230,6 +236,9 @@ pub(crate) struct Culling {
     levels: Vec<GpuLevel>,
     /// In slot order, with the second pass's last.
     views: Vec<GpuView>,
+    /// The views as the frame uploads them, in words: `views`, then the tiles of each view that
+    /// draws only some ([`CullView::tiles`]), a word a row.
+    view_words: Vec<u32>,
     /// The index in `runs` of each of the draws' runs, if culled.
     of_run: Vec<Option<u32>>,
     /// Likewise for the scene's runs.
@@ -274,6 +283,7 @@ impl Culling {
             copies: Vec::new(),
             levels: Vec::new(),
             views: Vec::new(),
+            view_words: Vec::new(),
             of_run: Vec::new(),
             of_scene: Vec::new(),
             instances: 0,
@@ -361,10 +371,10 @@ impl Bounds {
     fn upload_bytes(&self, views: u64) -> u64 {
         let run = size_of::<GpuRun>() + MAX_LEVELS * size_of::<GpuLevel>();
         let block = size_of::<[u32; 2]>() + size_of::<GpuCopy>();
-        // Five uploads, each from a multiple of 16.
+        // Five uploads, each from a multiple of 16. Each view's tiles follow the views.
         self.runs * run as u64
             + self.blocks * block as u64
-            + views * size_of::<GpuView>() as u64
+            + views * (size_of::<GpuView>() + TILE_WORDS * 4) as u64
             + 5 * 16
     }
 
@@ -460,19 +470,24 @@ impl CullPlan {
         self.bounds.upload_bytes(self.views as u64)
     }
 
-    /// Declares the culling of runs within `bounds` for the view's two passes, and for the cascades
-    /// if `cascades`.
+    /// Declares the culling of runs within `bounds` for the view's two passes, and for the
+    /// `cascades` views of cascades the frame draws.
     ///
     /// The first pass runs on the compute queue, before the draws that take it through
     /// [`CullPlan::drawn`]. The second pass ([`CullPlan::second_pass`]) follows the view's first
     /// pass on the graphics queue, because it samples depth.
-    pub(crate) fn new(graph: &mut Graph, bounds: Bounds, cascades: bool) -> Self {
-        let views = if cascades { MAX_VIEWS } else { 2 };
+    pub(crate) fn new(graph: &mut Graph, bounds: Bounds, cascades: usize) -> Self {
+        let views = 2 + cascades;
         let meshlet_views = if bounds.cascade_meshlets { views } else { 2 };
         let count = views as u64;
         // Last frame's transforms, of the gathered instances and the view's passes' kept ones.
         let previous = bounds.instances * TRANSFORM;
-        let gathered = graph.buffer("gathered instances", bounds.kept_bytes() + previous);
+        // Past the gathered instances, a word each for whether it moves.
+        let moving = bounds.instances * 4;
+        let gathered = graph.buffer(
+            "gathered instances",
+            bounds.kept_bytes() + previous + moving,
+        );
         let kept = count * bounds.kept_bytes() + PREVIOUS * previous;
         let instances = graph.buffer("culled instances", kept);
         let meshlet_bytes = meshlet_views as u64 * bounds.meshlet_words * 4;
@@ -697,6 +712,14 @@ pub(crate) struct CullView {
     /// The least radius in pixels of the bounding spheres it keeps, for a view without perspective.
     /// 0 keeps all.
     pub(crate) least: f32,
+    /// For a cascade that draws only some of its map's tiles: those tiles, and the map's texel
+    /// that holds its first pixel, across and down ([`Redraw`](crate::shadow::Redraw)). It keeps
+    /// only what casts over them. `None` keeps all.
+    ///
+    /// The view is square, [`TILES`] tiles a side, each a power of two of pixels up to 128.
+    pub(crate) tiles: Option<(Tiles, [u32; 2])>,
+    /// For a cascade: which casters it keeps, moving or still.
+    pub(crate) casting: Casting,
 }
 
 /// The buffer the game's view's drawn counts go in. Frames read it back.
@@ -735,6 +758,8 @@ struct GpuRun {
     meshlet_draw: u32,
     meshlet_room: u32,
     cones: u32,
+    /// How much of it moves ([`Moves`]).
+    moving: u32,
     /// Its mesh buffer's address, low and high words.
     vertices: [u32; 2],
 }
@@ -769,7 +794,7 @@ struct GatherPush {
     /// The frame number, low and high words, compared with a record's last change.
     frame: [u32; 2],
     instances: u32,
-    unused: u32,
+    params_words: u32,
 }
 
 /// `Level` in `shaders/culling.slang`.
@@ -807,8 +832,16 @@ struct GpuView {
     previous: u32,
     /// [`CullView::least`], in world units.
     least: f32,
-    unused: [u32; 2],
+    /// Where its tiles are, in words from the first view's start. 0 for a view that draws all.
+    tiles: u32,
+    /// Of [`CullView::tiles`]: the map's texel holding its first pixel, X in the low 12 bits and
+    /// Y in the next 12; from bit 24, the power of two of pixels a tile is wide.
+    placed: u32,
 }
+
+/// Words in a view's tiles, and in a [`GpuView`].
+const TILE_WORDS: usize = TILES;
+const VIEW_WORDS: usize = size_of::<GpuView>() / 4;
 
 /// A view's planes: `PLANES` in `shaders/culling.slang`.
 const PLANES: usize = 6 + OUTLINE;
@@ -843,11 +876,21 @@ impl GpuView {
             meshlets: plan.meshlets_at(slot).map_or(NO_MESHLETS, |at| at as u32),
             eye: eye(clip),
             previous: match keep {
-                Keep::All => NO_PREVIOUS,
+                Keep::All | Keep::Still | Keep::Moving => NO_PREVIOUS,
                 Keep::Shown | Keep::Unhidden => previous_of(slot, plan.views),
             },
             least: view.least / lod.pixels_per_unit,
-            unused: [0; 2],
+            // Set once every view is there, because the tiles follow them all.
+            tiles: 0,
+            placed: view.tiles.map_or(0, |(_, origin)| {
+                let tile = width / TILES as u32;
+                assert!(
+                    width == height && tile.is_power_of_two() && tile <= 128 && width <= 4096,
+                    "a view drawing tiles is square, with tiles a power of two wide: {:?}",
+                    view.size
+                );
+                origin[0] | origin[1] << 12 | tile.trailing_zeros() << 24
+            }),
         }
     }
 }
@@ -1034,8 +1077,10 @@ impl MeshPass {
         for run in self.scene.runs() {
             let source = Source::Scene { first: run.first };
             let count = budget.culls(&self.shaders, run.shader, run.count as usize, true);
-            let culled = count
-                .and_then(|count| culling.add(registered, warned, run, count, source, &mut totals));
+            let moves = (self.casters).moves(true, culling.of_scene.len());
+            let culled = count.and_then(|count| {
+                culling.add(registered, warned, (run, moves), count, source, &mut totals)
+            });
             culling.of_scene.push(culled);
         }
         for run in &draws.runs {
@@ -1044,8 +1089,10 @@ impl MeshPass {
                 params: (run.params.start / 4) as u32,
             };
             let count = budget.culls(&self.shaders, run.shader, run.instances.len(), false);
-            let culled = count
-                .and_then(|count| culling.add(registered, warned, run, count, source, &mut totals));
+            let moves = (self.casters).moves(false, culling.of_run.len());
+            let culled = count.and_then(|count| {
+                culling.add(registered, warned, (run, moves), count, source, &mut totals)
+            });
             culling.of_run.push(culled);
         }
         let Totals {
@@ -1078,11 +1125,30 @@ impl MeshPass {
         culling
             .views
             .push(GpuView::new(&seen, plan, FIRST, Keep::Shown));
-        let cascades = cascades.iter().enumerate();
-        (culling.views)
-            .extend(cascades.map(|(i, cascade)| GpuView::new(cascade, plan, 1 + i, Keep::All)));
+        let views = cascades.iter().enumerate();
+        culling.views.extend(views.map(|(i, cascade)| {
+            let keep = match cascade.casting {
+                Casting::All => Keep::All,
+                Casting::Still => Keep::Still,
+                Casting::Moving => Keep::Moving,
+            };
+            GpuView::new(cascade, plan, 1 + i, keep)
+        }));
         let second = GpuView::new(&seen, plan, plan.second(), Keep::Unhidden);
         culling.views.push(second);
+        // Each view's tiles follow the views, in the upload that holds them.
+        let mut tiles_at = culling.views.len() * VIEW_WORDS;
+        let tiled = cascades.iter().enumerate();
+        let tiled = tiled.filter_map(|(i, cascade)| Some((1 + i, cascade.tiles?.0)));
+        culling.view_words.clear();
+        for (slot, _) in tiled.clone() {
+            culling.views[slot].tiles = tiles_at as u32;
+            tiles_at += TILE_WORDS;
+        }
+        (culling.view_words).extend_from_slice(bytemuck::cast_slice(&culling.views));
+        for (_, tiles) in tiled {
+            culling.view_words.extend_from_slice(&tiles);
+        }
         let [kept_transforms, kept_ids, kept_params] =
             culling.kept(frame.address(plan.instances), plan.views as u64, PREVIOUS);
         // Laid out as one view's kept instances, each run's at its `output`, with last frame's
@@ -1111,13 +1177,13 @@ impl MeshPass {
             groups,
             frame: halves(number),
             instances,
-            unused: 0,
+            params_words,
         };
         let push = CullPush {
             runs: address(bytemuck::cast_slice(&culling.runs))?,
             blocks: address(bytemuck::cast_slice(&culling.blocks))?,
             levels: address(bytemuck::cast_slice(&culling.levels))?,
-            views: address(bytemuck::cast_slice(&culling.views))?,
+            views: address(bytemuck::cast_slice(&culling.view_words))?,
             transforms,
             ids,
             params,
@@ -1254,7 +1320,7 @@ impl MeshPass {
     /// Draws what view `slot` of `plan` kept of culled run `run`, with `push`'s mesh, as `way`
     /// draws.
     ///
-    /// It draws a draw per level, as the run's commands say, or the run's kept meshlets
+    /// It draws each level as its command says, all in one call, or the run's kept meshlets
     /// ([`MeshPass::by_meshlets`]).
     pub(super) fn draw_culled(
         &self,
@@ -1319,9 +1385,8 @@ impl MeshPass {
         pass.push_constants(bytemuck::bytes_of(&push));
         let runs = culling.runs.len() as u64;
         let commands = (slot * runs * MAX_LEVELS as u64 + u64::from(run.commands)) * COMMAND;
-        for level in 0..u64::from(run.level_count) {
-            pass.draw_indexed_indirect(&mesh.indices, plan.commands, commands + level * COMMAND);
-        }
+        // Its levels' commands, one after another.
+        pass.draw_indexed_indirect(&mesh.indices, plan.commands, commands, run.level_count);
     }
 }
 
@@ -1439,9 +1504,10 @@ impl Culling {
 
     /// Adds `run` to the culled runs, with its blocks and copies, and returns its index.
     ///
-    /// The run has `count` instances at `source`. It's added only if it's [`drawable`] (warning
-    /// through `warned`) and its shader opaque; else this returns `None`. If its mesh has meshlets
-    /// and its shader draws them, the run is drawn by meshlets, given room the frame planned.
+    /// The run has `count` instances at `source`, of which `moves` move. It's added only if it's
+    /// [`drawable`] (warning through `warned`) and its shader opaque; else this returns `None`. If
+    /// its mesh has meshlets and its shader draws them, the run is drawn by meshlets, given room
+    /// the frame planned.
     ///
     /// # Panics
     ///
@@ -1450,7 +1516,7 @@ impl Culling {
         &mut self,
         registered: (&[Held<GpuMesh>], &[Option<GpuShader>]),
         warned: &AtomicBool,
-        run: &impl Culled,
+        (run, moves): (&impl Culled, Moves),
         count: usize,
         source: Source,
         totals: &mut Totals,
@@ -1528,6 +1594,7 @@ impl Culling {
             meshlet_draw,
             meshlet_room: room,
             cones: u32::from(run.faces() != Faces::Both),
+            moving: moves as u32,
             vertices: crate::halves(mesh.vertices.address()),
         });
         // Its meshlets' words were taken above.

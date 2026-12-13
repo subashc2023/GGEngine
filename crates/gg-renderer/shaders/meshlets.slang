@@ -1,6 +1,7 @@
 // Culls the meshlets of the instances cull.slang kept, of runs drawn by meshlets, for each view
 // that draws them. A meshlet of its instance's level is kept where:
-// - its sphere, placed by the instance's transform, reaches inside every plane of the view;
+// - its sphere, placed by the instance's transform, reaches inside every plane of the view, and
+//   is over a tile the view draws, for a cascade drawing only some of its map's (`over_tiles`);
 // - for a run drawing fronts alone, of an instance whose transform keeps angles, the view sees its
 //   triangles' fronts, by their cone;
 // - in the game's view's second pass, the depth pyramid doesn't hide it. The first pass runs
@@ -91,12 +92,12 @@ void meshlets_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
     View view = push.views[group.y];
     uint codes = codes_at(view.slot);
     uint block_levels = block_levels_at(view.slot);
-    bool counted = view.keep != KEEP_ALL;
+    bool counted = counted(view);
     // Uniform across the group, so every thread reaches each barrier.
     for (uint block = group.x; block < push.block_count; block += groups()) {
         uint2 at = push.blocks[block];
         Run run = push.runs[at.x];
-        if (run.meshlets == NO_MESHLETS) {
+        if (run.meshlets == NO_MESHLETS || skips(view, run)) {
             continue;
         }
         uint record = view.meshlets + run.meshlet_draw;
@@ -133,7 +134,7 @@ void meshlets_main(uint3 group: SV_GroupID, uint3 thread: SV_GroupThreadID) {
                     MeshletBounds bounds = push.bounds[run.meshlets + level.meshlet_first + m];
                     float3 center = mul(transform, float4(bounds.center, 1.0)).xyz;
                     float radius = bounds.radius * grown;
-                    keep = reaches(view, center, radius);
+                    keep = reaches(view, center, radius) && over_tiles(view, center, radius);
                     if (keep && cones) {
                         keep = !faces_away(view, transform, center, radius, bounds.cone);
                     }

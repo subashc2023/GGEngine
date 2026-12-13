@@ -37,6 +37,8 @@ impl<'a> Frame<'a> {
     ///   or its swapchain's image was acquired.
     /// - Its attachments aren't all its color target's size (its depth's, for a pass of only
     ///   depth), or are larger than the device's viewports reach, as [`Pass::set_viewport`] says.
+    /// - The pixels it's limited to ([`RenderPass::within`](crate::RenderPass::within)) reach past
+    ///   its attachments.
     pub fn render(&mut self, pass: PassId) -> Option<Pass<'_, 'a>> {
         let decl = self.take_pass(pass, PassKind::Render);
         let graph = self.graph;
@@ -58,6 +60,33 @@ impl<'a> Frame<'a> {
         });
         // Sizes are checked before recording, so a refusal records nothing.
         let (_, _, extent) = self.parts(first);
+        // The pixels the pass draws into: all of them, unless it was added within some.
+        let area = match decl.area {
+            None => extent.into(),
+            Some((origin, size)) => {
+                let fits = |origin: u32, size: u32, most: u32| {
+                    origin.checked_add(size).is_some_and(|end| end <= most)
+                };
+                assert!(
+                    fits(origin[0], size[0], extent.width)
+                        && fits(origin[1], size[1], extent.height),
+                    "pass {:?} draws within {size:?} pixels at {origin:?}, past its {}x{} images",
+                    decl.label,
+                    extent.width,
+                    extent.height
+                );
+                vk::Rect2D {
+                    offset: vk::Offset2D {
+                        x: origin[0] as i32,
+                        y: origin[1] as i32,
+                    },
+                    extent: vk::Extent2D {
+                        width: size[0],
+                        height: size[1],
+                    },
+                }
+            }
+        };
         for &(image, use_) in uses {
             let (_, _, size) = self.parts(image);
             assert!(
@@ -139,7 +168,11 @@ impl<'a> Frame<'a> {
                             },
                         }));
                 }
-                Use::Sampled | Use::ComputeSampled | Use::Storage { .. } | Use::CopySource => {}
+                Use::Sampled
+                | Use::ComputeSampled
+                | Use::Storage { .. }
+                | Use::CopySource
+                | Use::CopyDestination => {}
             }
         }
         // Motion is only beside IDs, as the graph checked, so the attachments are in order.
@@ -148,7 +181,7 @@ impl<'a> Frame<'a> {
             + usize::from(format.motion != vk::Format::UNDEFINED);
         let attachments = &attachments[..colors];
         let mut rendering = vk::RenderingInfo::default()
-            .render_area(extent.into())
+            .render_area(area)
             .layer_count(1)
             .color_attachments(attachments);
         if let Some(depth) = &depth_attachment {
@@ -161,13 +194,14 @@ impl<'a> Frame<'a> {
         let (cull_mode, front_face) = Faces::Both.state();
         // SAFETY: the commands are recording outside a pass. The images and views live until the
         // frame has finished: the swapchain waits for its frames before destroying its images, and
-        // an offscreen image or one of the graph's own retires until then. Every pipeline takes its
+        // an offscreen image or one of the graph's own retires until then. The area lies within
+        // the attachments, and the scissor keeps the draws inside it. Every pipeline takes its
         // faces as dynamic state. A draw needs that state set, and binding a pipeline doesn't
         // change it.
         unsafe {
             raw.cmd_begin_rendering(commands, &rendering);
             raw.cmd_set_viewport(commands, 0, &[viewport]);
-            raw.cmd_set_scissor(commands, 0, &[extent.into()]);
+            raw.cmd_set_scissor(commands, 0, &[area]);
             raw.cmd_set_cull_mode(commands, cull_mode);
             raw.cmd_set_front_face(commands, front_face);
         }
@@ -175,6 +209,7 @@ impl<'a> Frame<'a> {
         Some(Pass {
             frame: self,
             extent,
+            area,
             format,
             uses: decl.uses.clone(),
             buffer_uses: decl.buffer_uses.clone(),
@@ -195,6 +230,8 @@ impl<'a> Frame<'a> {
 pub struct Pass<'p, 'a> {
     frame: &'p mut Frame<'a>,
     extent: vk::Extent2D,
+    /// The pixels it draws into: every scissor keeps within them.
+    area: vk::Rect2D,
     format: Format,
     /// Its uses, in its graph's.
     uses: Range<usize>,
@@ -311,7 +348,7 @@ impl<'a> Pass<'_, 'a> {
     }
 
     /// Maps clip space onto the `size` pixels at `origin` for the draws that follow. It also keeps
-    /// those draws inside those pixels, clipped to the target.
+    /// those draws inside those pixels, as [`Pass::set_scissor`] clips them.
     ///
     /// # Panics
     ///
@@ -343,21 +380,29 @@ impl<'a> Pass<'_, 'a> {
         }
     }
 
-    /// Limits the draws that follow to the `size` pixels at `origin`, clipped to the target.
+    /// Limits the draws that follow to the `size` pixels at `origin`, clipped to the pixels the
+    /// pass draws into: its target's, or those it was added
+    /// [within](crate::RenderPass::within).
     pub fn set_scissor(&mut self, origin: [u32; 2], size: [u32; 2]) {
-        let x = origin[0].min(self.extent.width);
-        let y = origin[1].min(self.extent.height);
+        let area = self.area;
+        let first = [area.offset.x as u32, area.offset.y as u32];
+        let end = [first[0] + area.extent.width, first[1] + area.extent.height];
+        let from = [0, 1].map(|axis| origin[axis].clamp(first[axis], end[axis]));
+        let to = [0, 1].map(|axis| {
+            let to = origin[axis].saturating_add(size[axis]);
+            to.clamp(from[axis], end[axis])
+        });
         let scissor = vk::Rect2D {
             offset: vk::Offset2D {
-                x: x as i32,
-                y: y as i32,
+                x: from[0] as i32,
+                y: from[1] as i32,
             },
             extent: vk::Extent2D {
-                width: size[0].min(self.extent.width - x),
-                height: size[1].min(self.extent.height - y),
+                width: to[0] - from[0],
+                height: to[1] - from[1],
             },
         };
-        // SAFETY: the commands are recording, and the scissor lies within the target.
+        // SAFETY: the commands are recording, and the scissor lies within the pass's pixels.
         unsafe {
             self.frame
                 .frames
@@ -452,38 +497,47 @@ impl<'a> Pass<'_, 'a> {
         }
     }
 
-    /// Draws `indices` with the pipeline set last, as the command at byte `offset` of `commands`
-    /// says. `commands` is a buffer the pass takes commands from, and an earlier pass wrote it.
+    /// Draws `indices` with the pipeline set last, as each of the `count` commands from byte
+    /// `offset` of `commands` says, in order, in one call. `commands` is a buffer the pass takes
+    /// commands from, and an earlier pass wrote it.
     ///
-    /// The command is a `VkDrawIndexedIndirectCommand`, five 32-bit words: index count, instance
+    /// A command is a `VkDrawIndexedIndirectCommand`, five 32-bit words: index count, instance
     /// count, first index, what each index is offset by, and first instance. The vertex shader sees
-    /// instance indices counted from the first as `SV_VulkanInstanceID`. What wrote the command is
-    /// trusted to keep the indices it draws within `indices`, the way shaders are trusted with
+    /// instance indices counted from the first as `SV_VulkanInstanceID`. What wrote the commands
+    /// is trusted to keep the indices they draw within `indices`, the way shaders are trusted with
     /// addresses.
     ///
     /// # Panics
     ///
-    /// If no pipeline is set, the pass doesn't take commands from `commands`, the command isn't
-    /// 4-byte aligned or runs past the buffer's end, or the indices are a buffer no frame has
-    /// filled or another device made.
+    /// If no pipeline is set, the pass doesn't take commands from `commands`, the commands aren't
+    /// 4-byte aligned or run past the buffer's end, there are more than the device's
+    /// `maxDrawIndirectCount`, or the indices are a buffer no frame has filled or another device
+    /// made.
     pub fn draw_indexed_indirect<'i>(
         &mut self,
         indices: impl Into<Indices<'i>>,
         commands: BufferId,
         offset: u64,
+        count: u32,
     ) {
         /// A `VkDrawIndexedIndirectCommand`'s bytes.
         const COMMAND: u64 = 20;
         let indices = indices.into();
-        self.frame
-            .frames
-            .device
-            .check_made("the indices' buffer", indices.device);
+        let device = &self.frame.frames.device;
+        device.check_made("the indices' buffer", indices.device);
         self.check_vertices();
-        let buffer = self.command_buffer(commands, offset, COMMAND);
+        let most = device.limits().max_draw_indirect_count;
+        assert!(
+            count <= most,
+            "{count} indirect draws in a call, but {} takes up to {most}",
+            device.name()
+        );
+        let buffer = self.command_buffer(commands, offset, COMMAND * u64::from(count));
         // SAFETY: the commands are recording inside a pass with a pipeline set, after the barrier
-        // that lets draws read the command, which lies within its buffer. The buffer and the
-        // indices live until the frame has finished, as the graph's own buffers retire until then.
+        // that lets draws read the commands, which lie within their buffer. The device takes that
+        // many in a call: it has `multiDrawIndirect`, or it would have been refused. The buffer
+        // and the indices live until the frame has finished, as the graph's own buffers retire
+        // until then.
         unsafe {
             let raw = self.frame.frames.device.raw();
             raw.cmd_bind_index_buffer(
@@ -492,7 +546,7 @@ impl<'a> Pass<'_, 'a> {
                 indices.offset,
                 vk::IndexType::UINT32,
             );
-            raw.cmd_draw_indexed_indirect(self.commands(), buffer, offset, 1, COMMAND as u32);
+            raw.cmd_draw_indexed_indirect(self.commands(), buffer, offset, count, COMMAND as u32);
         }
     }
 
@@ -569,13 +623,13 @@ impl<'a> Pass<'_, 'a> {
         );
     }
 
-    /// The buffer of the graph's own `commands`, whose `size` bytes at `offset` are a command for
+    /// The buffer of the graph's own `commands`, whose `size` bytes at `offset` are commands for
     /// the pass's indirect draws.
     ///
     /// # Panics
     ///
-    /// If the pass doesn't take commands from `commands`, or the command isn't 4-byte aligned or
-    /// runs past the buffer's end.
+    /// If the pass doesn't take commands from `commands`, or the commands aren't 4-byte aligned or
+    /// run past the buffer's end.
     fn command_buffer(&self, commands: BufferId, offset: u64, size: u64) -> vk::Buffer {
         assert!(
             self.declared(commands, BufferUse::Indirect),
@@ -586,8 +640,8 @@ impl<'a> Pass<'_, 'a> {
         let held = self.frame.buffer_parts(commands).1;
         assert!(
             offset.is_multiple_of(4) && offset.checked_add(size).is_some_and(|end| end <= held),
-            "a command at byte {offset} of a buffer of {held}: a command is {size} bytes, 4-byte \
-             aligned, within its buffer"
+            "{size} bytes of commands at byte {offset} of a buffer of {held}: commands are 4-byte \
+             aligned, within their buffer"
         );
         self.frame.frames.transients.buffer(commands).raw()
     }

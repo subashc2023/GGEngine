@@ -157,9 +157,12 @@ impl Wrap {
 /// It's a `SamplerComparisonState` for `SampleCmp`, to sample a shadow map: an image of depth
 /// ([`Graph::depth`](crate::Graph::depth)). Each of the four texels nearest the point gives 1 if
 /// the depth compared is as near as the texel's or nearer, else 0. Depth runs from 1 at the near
-/// plane. The four results filter linearly, like percentage-closer filtering takes them. Past the
-/// edges, the sampler gives the edge texels. Shaders sample nothing else through it, and only by
-/// comparison.
+/// plane. The four results filter linearly, like percentage-closer filtering takes them. Shaders
+/// sample nothing else through it, and only by comparison.
+///
+/// It wraps across and down: past an edge it reads the texels of the opposite edge. A cached
+/// shadow map is addressed round its edges, so a filter's taps across an edge must read the texels
+/// on the other side.
 pub const COMPARISON_SAMPLER: u32 = (Sampler::ALL.len() + Wrap::ALL.len()) as u32;
 
 /// How many samplers the set has: every [`Sampler`], [`Wrap`]'s anisotropic ones, then the
@@ -168,14 +171,14 @@ pub const SAMPLERS: u32 = COMPARISON_SAMPLER + 1;
 
 /// [`COMPARISON_SAMPLER`]'s create info.
 fn comparison_info() -> vk::SamplerCreateInfo<'static> {
-    let clamp = vk::SamplerAddressMode::CLAMP_TO_EDGE;
+    let repeat = vk::SamplerAddressMode::REPEAT;
     vk::SamplerCreateInfo::default()
         .mag_filter(vk::Filter::LINEAR)
         .min_filter(vk::Filter::LINEAR)
         .mipmap_mode(vk::SamplerMipmapMode::NEAREST)
-        .address_mode_u(clamp)
-        .address_mode_v(clamp)
-        .address_mode_w(clamp)
+        .address_mode_u(repeat)
+        .address_mode_v(repeat)
+        .address_mode_w(repeat)
         .compare_enable(true)
         .compare_op(vk::CompareOp::GREATER_OR_EQUAL)
 }

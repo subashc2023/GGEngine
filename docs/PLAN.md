@@ -125,6 +125,9 @@ Each phase's milestones, and what each deferred, are in git history.
   `gg.entity` field clears (2026-12-11)
 - **Ticks on their own thread**: layers split into frames and tickers, ticks and scripts on
   `gg-tick` while windowed frames draw a copy of the world copied by what changed (2026-12-12)
+- **Shadow maps kept between frames, and TAA that upscales**: a frame draws only the tiles of each
+  cascade's map that the view comes to read or where what holds still changed, and what moves over
+  a copy of them. Under TAA a view drawn below its size resolves at its size (2026-12-12)
 
 ## Open
 
@@ -276,7 +279,6 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Depth of field: bokeh shapes, autofocus, a camera's sensor and focal length, faster gathers for 4K | A look or its cost needs it |
 | Motion blur: inner edges and tile neighbors as later filters do, a shutter in time, objects kept sharp | Edges look wrong, or high refresh rates |
 | Shadows from point and spot lights and several suns, for models and sprites alike; blended cascades, a setting for their count, soft and contact shadows | A game needs them |
-| Shadow cascades cached or staggered: four 2048x2048 maps take 2.2 ms of an M3 Pro's Retina frame, redrawn every frame. Caster culling ties each map to the view, so caching helps mainly still cameras | A still or slow 3D camera's frame needs the time |
 | A model's lights left out where a scene places it: the 16 Bistros shine 16 suns | A scene places a sun-holding model more than once |
 | Skies: clouds, night, space, sunlight dimmed at each point, haze on unlit draws; image skies turned, mipped, prefiltered over frames | A sky needs it |
 | Volumetric fog, lit and shadowed in froxels; local fog volumes; fog that drifts | A game needs shafts or mist |

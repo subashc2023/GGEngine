@@ -151,6 +151,17 @@ impl Uploads {
             && self.kept_sprites.is_empty()
     }
 
+    /// Whether it may change what casts a shadow other than by the scene's changes: a mesh, a
+    /// shader, a texture or its pixels, or a material comes, changes or goes. A cut-out shadow
+    /// reads its material and texture.
+    pub(crate) fn changes_casters(&self) -> bool {
+        !(self.meshes.is_empty()
+            && self.shaders.is_empty()
+            && self.textures.is_empty()
+            && self.writes.is_empty()
+            && self.materials.is_empty())
+    }
+
     /// Whether it adds or changes meshes or textures. A frame writes their uploads before drawing.
     pub fn uploads_assets(&self) -> bool {
         !self.meshes.is_empty() || !self.textures.is_empty()

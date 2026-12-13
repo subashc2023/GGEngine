@@ -2,11 +2,11 @@
 //! draws, the draws, the passes after them, and what the view shows.
 
 use gg_core::label;
-use gg_gpu::{ComputePass, Graph, ImageId, PassId, RenderPass};
+use gg_gpu::{ComputePass, Graph, ImageId, ImageKind, PassId, RenderPass};
 
 use super::{
-    Before, Canvas, Drawn, EarlyPasses, Finish, FogPasses, KeptPasses, Opaque, Post, ShadowPasses,
-    Upscale, ViewPasses, Viewing, show_missing,
+    Before, Canvas, Drawn, EarlyPasses, Finish, FogPasses, KeptPasses, MovingDraw, Opaque, Post,
+    ShadowDraw, ShadowPasses, Shadowed, Upscale, ViewPasses, Viewing, show_missing,
 };
 use crate::ao::AoPass;
 use crate::bloom::BloomPass;
@@ -19,7 +19,7 @@ use crate::mesh::{CullPlan, MeshPass};
 use crate::motion_blur::MotionBlurPass;
 use crate::particles::{ParticlePass, ParticlePlan};
 use crate::reflections::ReflectionPass;
-use crate::shadow::{CASCADES, Cascades};
+use crate::shadow::{self, CASCADES, Moving, Redraw, TILES};
 use crate::skin::{SkinPlan, Skinning};
 use crate::smaa::SmaaPass;
 use crate::taa::TaaPass;
@@ -147,8 +147,9 @@ pub(super) fn plan_view(
     images: &mut Vec<FrameImage>,
     data: &RenderData<'_>,
     viewing: &Viewing<'_>,
+    shadowed: Option<&Shadowed>,
 ) -> ViewPasses {
-    let mut before = plan_before(graph, meshes, skinning, particles, lighting, data);
+    let mut before = plan_before(graph, meshes, skinning, particles, lighting, data, shadowed);
     let drawn = plan_draws(graph, &mut before, data, viewing);
     let Before {
         skin,
@@ -165,6 +166,7 @@ pub(super) fn plan_view(
         blurred: post.defocus.is_some(),
         canvas,
         ids,
+        maps: before.shadows.as_ref().map(|shadows| shadows.maps),
     };
     let finish = plan_finish(graph, missing, shown, data, viewing);
     ViewPasses {
@@ -247,6 +249,7 @@ pub(super) fn plan_kept(
         blurred: true,
         canvas: canvas.as_ref().map(|canvas| canvas.colors),
         ids,
+        maps: None,
     };
     KeptPasses {
         canvas,
@@ -288,6 +291,11 @@ fn plan_canvas(
 ///
 /// The culling and the binning run on the compute queue where there's one. The binning runs beside
 /// the shadows.
+///
+/// `shadowed` has the frame's cascades, if it casts shadows, and what it draws of each one's kept
+/// maps. A still map drawn in part is drawn into one scratch map, which the frame's parts share
+/// one after another, and copied from there. Then each moving map takes its tiles from its still
+/// map, and what moves is drawn over them where the map holds them.
 fn plan_before(
     graph: &mut Graph,
     meshes: &MeshPass,
@@ -295,38 +303,101 @@ fn plan_before(
     particles: &mut ParticlePass,
     lighting: &Lighting,
     data: &RenderData<'_>,
+    shadowed: Option<&Shadowed>,
 ) -> Before {
     let skin = skinning.plan(graph, data.draws, meshes);
     let particles = particles.plan(graph, data.draws);
-    let aspect = data.viewport.aspect();
-    // Without anything that casts, as in a world of sprites that blend, maps would hold no shadow.
-    let caster = lighting.caster().filter(|_| meshes.casts(data.draws));
-    let cascades = caster
-        .and_then(|caster| Cascades::fit(caster, &data.viewpoint, aspect, data.shadow_quality));
-    let cull = (meshes.cull_bounds(data.draws))
-        .map(|bounds| CullPlan::new(graph, bounds, cascades.is_some()));
-    let shadows = cascades.map(|cascades| {
-        let names = [
-            "shadow cascade 0",
-            "shadow cascade 1",
-            "shadow cascade 2",
-            "shadow cascade 3",
-        ];
+    // A frame culls only for the cascades whose maps it draws: once for a still map it draws, and
+    // once for what moves over a moving map.
+    let drawn = shadowed.map_or(0, |shadowed| {
+        let views = shadowed.steps.iter().map(|step| {
+            let moves = (step.moving).is_some_and(|moving| moving.drawn != [0; TILES]);
+            usize::from(step.still != Redraw::Hold) + usize::from(moves)
+        });
+        views.sum()
+    });
+    let cull = (meshes.cull_bounds(data.draws)).map(|bounds| CullPlan::new(graph, bounds, drawn));
+    let shadows = shadowed.map(|shadowed| {
         let labels = [
             label!("shadow cascade 0"),
             label!("shadow cascade 1"),
             label!("shadow cascade 2"),
             label!("shadow cascade 3"),
         ];
-        let maps = names.map(|name| graph.depth(name, cascades.map_size()));
-        let passes = std::array::from_fn(|i| {
-            let pass = skinned(skin.as_ref(), graph.render(labels[i]).depth(maps[i]));
-            culled(cull.as_ref(), pass).add()
+        let copies = [
+            label!("shadow cascade 0 tiles"),
+            label!("shadow cascade 1 tiles"),
+            label!("shadow cascade 2 tiles"),
+            label!("shadow cascade 3 tiles"),
+        ];
+        let moving_copies = [
+            label!("shadow cascade 0 still"),
+            label!("shadow cascade 1 still"),
+            label!("shadow cascade 2 still"),
+            label!("shadow cascade 3 still"),
+        ];
+        let moving_labels = [
+            label!("shadow cascade 0 moving"),
+            label!("shadow cascade 1 moving"),
+            label!("shadow cascade 2 moving"),
+            label!("shadow cascade 3 moving"),
+        ];
+        let size = shadowed.cascades.map_size();
+        let mut maps = std::array::from_fn(|i| graph.target(shadowed.first + i));
+        let mut scratch = None;
+        let draws = std::array::from_fn(|i| {
+            let drawing = |pass| culled(cull.as_ref(), skinned(skin.as_ref(), pass)).add();
+            match shadowed.steps[i].still {
+                Redraw::Hold => ShadowDraw::Held,
+                Redraw::Fresh => ShadowDraw::Map {
+                    pass: drawing(graph.render(labels[i]).depth(maps[i])),
+                    tiles: None,
+                },
+                Redraw::Whole(tiles) => ShadowDraw::Map {
+                    pass: drawing(graph.render(labels[i]).depth(maps[i])),
+                    tiles: Some(tiles),
+                },
+                Redraw::Part(tiles) => {
+                    let scratch =
+                        *scratch.get_or_insert_with(|| graph.depth(shadow::SCRATCH, size));
+                    // Only the texels its tiles are copied from are cleared, drawn and stored.
+                    let origin = shadowed.cascades.origin(i);
+                    let (first, extent) = shadow::bounds(&tiles, origin, size[0]);
+                    let pass = (graph.render(labels[i]).depth(scratch)).within(first, extent);
+                    let pass = drawing(pass);
+                    let copy = graph.copy_depth(copies[i], scratch, maps[i]);
+                    ShadowDraw::Part { pass, copy, tiles }
+                }
+            }
+        });
+        let moving = std::array::from_fn(|i| {
+            let Moving { copied, drawn } = shadowed.steps[i].moving?;
+            // The view reads the moving map in the still map's place.
+            let still = maps[i];
+            maps[i] = graph.target(shadowed.moving_first + i);
+            let copy =
+                (copied != [0; TILES]).then(|| graph.copy_depth(moving_copies[i], still, maps[i]));
+            // A pass for each stretch of the map the tiles are in, over what the map holds there.
+            let mut passes = [None; 4];
+            let mut stretches = passes.iter_mut();
+            shadow::pieces(&drawn, shadowed.cascades.origin(i), size[0], |piece| {
+                let pass = (graph.render(moving_labels[i]).keep_depth(maps[i]))
+                    .within(piece.first, piece.size);
+                let pass = culled(cull.as_ref(), skinned(skin.as_ref(), pass)).add();
+                *stretches.next().expect("a map has four stretches") = Some((pass, piece));
+            });
+            Some(MovingDraw {
+                copy,
+                copied,
+                drawn,
+                passes,
+            })
         });
         ShadowPasses {
-            cascades,
+            cascades: shadowed.cascades,
             maps,
-            passes,
+            draws,
+            moving,
         }
     });
     let clusters = lighting.plan(graph);
@@ -690,6 +761,8 @@ struct Showing {
     blurred: bool,
     canvas: Option<ImageId>,
     ids: ImageId,
+    /// The frame's shadow maps, which are targets: the graph finds none of them by name.
+    maps: Option<[ImageId; CASCADES]>,
 }
 
 /// Plans what the view shows: `showing` with its canvas over it, or an image the frame makes or
@@ -716,7 +789,10 @@ fn plan_finish(
     // black without ray queries.
     let view_mode = match (image_shown, path_traced) {
         (Some(name), _) => {
-            let found = graph.image_named(name);
+            // A kept shadow map shows as it's kept: its box from its place, round its edges.
+            let map = shadow::NAMES.iter().position(|map| *map == name);
+            let map = map.and_then(|i| Some((showing.maps?[i], ImageKind::Depth)));
+            let found = graph.image_named(name).or(map);
             show_missing(missing, name, found.is_some());
             Some(ViewModePass::plan(graph, found, view_size))
         }

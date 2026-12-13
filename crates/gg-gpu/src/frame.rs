@@ -43,7 +43,8 @@ use crate::codes;
 use crate::swapchain::{Failure, failure};
 use crate::vma::Memory;
 use crate::{
-    COLOR_RANGE, ColorImage, Device, StorageImage, Swapchain, copy_region, vk_error, vk_failed,
+    COLOR_RANGE, ColorImage, DEPTH_RANGE, DepthImage, Device, StorageImage, Swapchain, copy_region,
+    vk_error, vk_failed,
 };
 use batches::{Plan, Timelines, Written};
 use graph::{BufferDecl, Hazard, ImageDecl, PassKind, Queue, Use};
@@ -89,7 +90,31 @@ pub enum Target<'a> {
     Image(&'a mut ColorImage),
     /// A storage image. Compute passes write it and passes sample it, but no pass draws into it.
     Storage(&'a mut StorageImage),
+    /// An image of depth that lasts from frame to frame.
+    ///
+    /// Passes draw depth into it ([`RenderPass::depth`]), sample it, and copy depth into it and
+    /// from it ([`Graph::copy_depth`]). No pass draws colors into it, writes it as storage or
+    /// reads it back.
+    Depth(&'a mut DepthImage),
 }
+
+/// A rectangle of texels that [`Frame::copy_depth`] copies: `size` texels from `from` in the
+/// image copied from, to `to` in the image copied into.
+///
+/// Corners are columns and rows from the top left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CopyRegion {
+    /// The top-left texel copied from.
+    pub from: [u32; 2],
+    /// The top-left texel copied into.
+    pub to: [u32; 2],
+    /// The width and height in texels.
+    pub size: [u32; 2],
+}
+
+/// How many rectangles one `vkCmdCopyImage` of [`Frame::copy_depth`] copies. More go in more
+/// commands, so the copies need no allocation.
+const COPIES: usize = 16;
 
 /// The resources of the frames in flight, and the timeline semaphore that paces them.
 ///
@@ -510,6 +535,10 @@ impl Frames {
     /// - `targets` is empty or holds one another device made.
     /// - The graph uses a target `targets` doesn't have, or uses a swapchain's image other than
     ///   to draw into it.
+    /// - The graph uses a target as depth or copies depth into it, and it isn't a
+    ///   [`Target::Depth`].
+    /// - The graph uses a [`Target::Depth`] other than as depth, sampled, or copied into or from
+    ///   as depth: as a color target, as storage, or read back.
     /// - The last frame was forgotten rather than submitted or dropped.
     pub fn begin<'a>(
         &'a mut self,
@@ -567,6 +596,9 @@ impl Frames {
                 Target::Storage(image) => self
                     .device
                     .check_made("a storage image among the targets", image.device()),
+                Target::Depth(image) => self
+                    .device
+                    .check_made("a depth image among the targets", image.device()),
             }
         }
         check_targets(graph, &list);
@@ -740,6 +772,14 @@ impl Frames {
                     })
                 }
                 Target::Storage(image) => {
+                    let (layout, hazard) = image.kept();
+                    Some(Tracked {
+                        index: 0,
+                        layout,
+                        hazard,
+                    })
+                }
+                Target::Depth(image) => {
                     let (layout, hazard) = image.kept();
                     Some(Tracked {
                         index: 0,
@@ -1126,6 +1166,9 @@ fn texel_bytes(format: vk::Format) -> u64 {
 /// - It uses swapchains' images only to draw into.
 /// - It uses storage images only to write and sample.
 /// - It writes only storage images.
+/// - It uses depth images only as depth, to sample and to copy depth into and from.
+/// - It uses only depth images as depth or to copy depth into.
+/// - It copies depth only from depth images and from its own images of depth.
 ///
 /// # Panics
 ///
@@ -1155,13 +1198,41 @@ fn check_targets(graph: &Graph, targets: &[Target<'_>]) {
                 },
             ),
             Target::Image(_) => (
-                "an offscreen image, which no pass writes as storage",
-                |use_| !matches!(use_, Use::Storage { .. }),
+                "an offscreen image of colors, which no pass writes as storage, uses as depth, or \
+                 copies depth into or from",
+                |use_| {
+                    !matches!(
+                        use_,
+                        Use::Storage { .. } | Use::Depth { .. } | Use::CopyDestination
+                    )
+                },
+            ),
+            Target::Depth(_) => (
+                "a depth image, which passes only use as depth, sample, and copy depth into and \
+                 from",
+                |use_| {
+                    matches!(
+                        use_,
+                        Use::Depth { .. }
+                            | Use::Sampled
+                            | Use::ComputeSampled
+                            | Use::CopyDestination
+                    )
+                },
             ),
         };
         let image = ImageId(i as u32);
-        let misused = (graph.uses.iter()).find(|&&(used, use_)| used == image && !fits(&use_));
-        if let Some((_, use_)) = misused {
+        // A copy of depth copies from a depth image, and nothing else does.
+        let fits = |pass: &graph::PassDecl, use_: Use| match (use_, pass.kind) {
+            (Use::CopySource, PassKind::CopyDepth) => matches!(found, Target::Depth(_)),
+            _ => fits(&use_),
+        };
+        let misused = graph.passes.iter().find_map(|pass| {
+            let uses = graph.uses[pass.uses.clone()].iter();
+            let mut uses = uses.filter(|&&(used, use_)| used == image && !fits(pass, use_));
+            uses.next().map(|&(_, use_)| use_)
+        });
+        if let Some(use_) = misused {
             panic!("target {target} is {what}, but one uses it as {use_:?}");
         }
     }
@@ -1172,6 +1243,7 @@ fn target_parts(target: &Target<'_>, index: u32) -> (vk::Image, vk::ImageView, v
         Target::Swapchain(swapchain) => swapchain.image(index),
         Target::Image(image) => image.parts(),
         Target::Storage(image) => image.parts(),
+        Target::Depth(image) => image.parts(),
     }
 }
 
@@ -1180,6 +1252,7 @@ fn target_range(target: &Target<'_>) -> vk::ImageSubresourceRange {
     match target {
         Target::Swapchain(_) | Target::Image(_) => COLOR_RANGE,
         Target::Storage(image) => image.range(),
+        Target::Depth(_) => DEPTH_RANGE,
     }
 }
 
@@ -1422,7 +1495,8 @@ impl<'a> Frame<'a> {
         let graph = self.graph;
         let decl = &graph.passes[pass.0 as usize];
         // This check comes before anything is recorded, so a refusal records nothing. A storage
-        // image's first write finds it undefined, as it says.
+        // image's first write finds it undefined, as it says, and so does a depth image's first
+        // copy.
         for &(image, use_) in graph.uses(pass) {
             if let ImageDecl::Target(target) = graph.images[image.0 as usize] {
                 let tracked = self.frames.images[target]
@@ -1430,7 +1504,7 @@ impl<'a> Frame<'a> {
                     .expect("a pass that records has its targets' images");
                 assert!(
                     use_.access().discards
-                        || matches!(use_, Use::Storage { .. })
+                        || matches!(use_, Use::Storage { .. } | Use::CopyDestination)
                         || tracked.layout != vk::ImageLayout::UNDEFINED,
                     "pass {:?} uses target {target} as {use_:?}, but no pass has drawn into it \
                      or written it since it was made, or since its swapchain's image was acquired",
@@ -1549,6 +1623,7 @@ impl<'a> Frame<'a> {
                 Target::Swapchain(swapchain) => swapchain.format().color,
                 Target::Image(image) => image.format().color,
                 Target::Storage(_) => StorageImage::FORMAT,
+                Target::Depth(_) => ImageKind::Depth.format(),
             },
             ImageDecl::Transient { kind, .. } => kind.format(),
         }
@@ -1559,6 +1634,7 @@ impl<'a> Frame<'a> {
             ImageDecl::Target(target) => match &self.targets[target] {
                 Target::Image(image) => image.index(),
                 Target::Storage(image) => image.index(),
+                Target::Depth(image) => image.index(),
                 Target::Swapchain(_) => unreachable!("only offscreen targets are sampled"),
             },
             ImageDecl::Transient { .. } => (self.frames.transients.image(image).index)
@@ -1790,6 +1866,104 @@ impl<'a> Frame<'a> {
         Ok(())
     }
 
+    /// Records pass `pass`'s copies of depth. Texels of its target outside every region keep what
+    /// they held.
+    ///
+    /// `pass` must be the graph's next pass to record, and a copy of depth
+    /// ([`Graph::copy_depth`]). Each region copies texels from the image it copies from, as the
+    /// passes before left it, into the depth target. Regions whose destinations overlap are the
+    /// caller's to avoid: what such texels hold is undefined. Texels of a target that neither a
+    /// copy nor a pass has written since it was made are undefined too. With no regions, the pass
+    /// copies nothing, but leaves both images as later passes expect.
+    ///
+    /// # Panics
+    ///
+    /// - A forgotten pass is still open.
+    /// - `pass` isn't the graph's next, or doesn't copy depth.
+    /// - A region has a side of 0, or reaches past either image.
+    pub fn copy_depth(&mut self, pass: PassId, regions: &[CopyRegion]) {
+        let graph = self.graph;
+        let decl = (graph.passes.get(pass.0 as usize)).expect("a pass of the frame's graph");
+        let [(from, Use::CopySource), (to, Use::CopyDestination)] = *graph.uses(pass) else {
+            panic!("pass {:?} doesn't copy depth", decl.label);
+        };
+        // These checks come before the pass is taken, so a refusal records nothing.
+        let (_, _, from_extent) = self.parts(from);
+        let (_, _, to_extent) = self.parts(to);
+        let within = |corner: [u32; 2], size: [u32; 2], extent: vk::Extent2D| {
+            u64::from(corner[0]) + u64::from(size[0]) <= u64::from(extent.width)
+                && u64::from(corner[1]) + u64::from(size[1]) <= u64::from(extent.height)
+        };
+        for region in regions {
+            let CopyRegion {
+                from: at,
+                to: into,
+                size,
+            } = *region;
+            assert!(
+                size[0] > 0
+                    && size[1] > 0
+                    && within(at, size, from_extent)
+                    && within(into, size, to_extent),
+                "pass {:?} copies {region:?}, but a region has an area and lies within the \
+                 {}x{} image copied from and the {}x{} image copied into",
+                decl.label,
+                from_extent.width,
+                from_extent.height,
+                to_extent.width,
+                to_extent.height
+            );
+        }
+        self.take_pass(pass, PassKind::CopyDepth);
+        let (source, _, _) = self.parts(from);
+        let (destination, _, _) = self.parts(to);
+        self.open_pass(pass);
+        let commands = self.commands();
+        let raw = self.frames.device.raw();
+        let layers = vk::ImageSubresourceLayers {
+            aspect_mask: vk::ImageAspectFlags::DEPTH,
+            mip_level: 0,
+            base_array_layer: 0,
+            layer_count: 1,
+        };
+        let offset = |[x, y]: [u32; 2]| vk::Offset3D {
+            x: x as i32,
+            y: y as i32,
+            z: 0,
+        };
+        for chunk in regions.chunks(COPIES) {
+            let mut copies = [vk::ImageCopy::default(); COPIES];
+            for (copy, region) in copies.iter_mut().zip(chunk) {
+                *copy = vk::ImageCopy {
+                    src_subresource: layers,
+                    src_offset: offset(region.from),
+                    dst_subresource: layers,
+                    dst_offset: offset(region.to),
+                    extent: vk::Extent3D {
+                        width: region.size[0],
+                        height: region.size[1],
+                        depth: 1,
+                    },
+                };
+            }
+            // SAFETY: the commands are recording outside a pass, with the source in the layout
+            // copies read it in and the destination in the one they write it in. Both are depth
+            // images of one format, and the regions lie within them, as checked above. Both live
+            // until the frame has finished: a graph image and a target retire until then.
+            unsafe {
+                raw.cmd_copy_image(
+                    commands,
+                    source,
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    destination,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    &copies[..chunk.len()],
+                );
+            }
+        }
+        self.close_pass();
+    }
+
     /// The address shaders reach `buffer`, one of the graph's own, through during the frame.
     ///
     /// It's for data a pass reads in place, such as a table of where compute shaders write. A pass
@@ -1894,6 +2068,9 @@ impl<'a> Frame<'a> {
                     target.keep(tracked.layout, tracked.hazard);
                 }
                 (Target::Storage(target), Some(tracked)) => {
+                    target.keep(tracked.layout, tracked.hazard);
+                }
+                (Target::Depth(target), Some(tracked)) => {
                     target.keep(tracked.layout, tracked.hazard);
                 }
                 _ => {}

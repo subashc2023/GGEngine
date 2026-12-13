@@ -134,8 +134,12 @@ static const float LEAST_ROUGHNESS = 0.045;
 static const uint UNLIT = 1;
 static const uint NORMAL_MAPPED = 2;
 static const uint SPECULAR_GLOSSINESS = 4;
-// `MARGIN` in src/shadow.rs: the texels inside a map's edges its cascade keeps its points to.
+// `MARGIN` in src/shadow.rs: the texels inside its sphere's sides a cascade keeps its points to.
 static const float MARGIN = 8.0;
+// The share of its map's side that a cascade's sphere spans: a tile of the map's 32 less than all
+// of it, as `Cascades::span` in src/shadow.rs has it. The map's box is that tile wider, so it moves
+// a tile at a time.
+static const float SPAN = 31.0 / 32.0;
 // The normal offset against self-shadowing (Holbert, "Saying Goodbye to Shadow Acne", GDC 2011),
 // in texels of the cascade times the sine of the light's angle to the normal. On a sloped plane
 // the filter's texels, up to 3 away, are up to 3 tangents nearer the light: 3 sines along the
@@ -327,7 +331,7 @@ float filtered(uint map, float2 uv, float depth, float size) {
 // How much of the light casting the frame's shadows reaches `world`, 0 to 1; `normal` is before the
 // normal map. The nearest cascade holding the offset point and the filter's texels shadows it. Past
 // them all, or the shadows' reach, it's lit, and more and more so toward the reach. The shadows are
-// read through `frame`, each field where it's used, as `lit` says why: passed whole, their 176
+// read through `frame`, each field where it's used, as `lit` says why: passed whole, their 240
 // bytes spilled from an M3's registers in the light loop.
 float shadowed(Frame* frame, float3 world, float3 normal, float3 to_light) {
     float depth = dot(frame.shadows.view_depth.xyz, world) + frame.shadows.view_depth.w;
@@ -338,7 +342,9 @@ float shadowed(Frame* frame, float3 world, float3 normal, float3 to_light) {
     float3 off = mul((float3x3)frame.shadows.light_from_world, normal);
     float n_dot_l = dot(normal, to_light);
     float sine = sqrt(saturate(1.0 - n_dot_l * n_dot_l));
-    float inside = 1.0 - 2.0 * MARGIN / frame.shadows.map_size;
+    // Texels across a cascade's sphere.
+    float span = frame.shadows.map_size * SPAN;
+    float inside = 1.0 - 2.0 * MARGIN / span;
     // Unrolled, so the cascades index by constants: indexed in a loop, arrays in registers go to
     // memory, as an M3's model shaders spilled them.
     [ForceUnroll]
@@ -348,12 +354,16 @@ float shadowed(Frame* frame, float3 world, float3 normal, float3 to_light) {
         if (max(max(abs(n.x), abs(n.y)), abs(n.z)) >= inside) {
             continue;
         }
-        float texel = 2.0 / (cascade.w * frame.shadows.map_size);
+        float texel = 2.0 / (cascade.w * span);
         // The light's space's +Z is toward the light.
         float3 moved = off * (NORMAL_OFFSET * sine) + float3(0.0, 0.0, LIGHT_OFFSET);
         n = (light + moved * texel - cascade.xyz) * cascade.w;
-        float lit = filtered(frame.shadows.maps[i], n.xy * float2(0.5, -0.5) + 0.5,
-                             n.z * 0.5 + 0.5, frame.shadows.map_size);
+        // The sphere's center's place in its map, which goes round its edges, and the depths the
+        // map keeps.
+        float4 placed = frame.shadow_places[i];
+        float2 uv = n.xy * float2(0.5, -0.5) * SPAN + placed.xy;
+        float lit = filtered(frame.shadows.maps[i], uv, n.z * placed.z + placed.w,
+                             frame.shadows.map_size);
         float fade_from = frame.shadows.fade_from;
         float fade = saturate((depth - fade_from) / (frame.shadows.reach - fade_from));
         return lerp(lit, 1.0, fade);

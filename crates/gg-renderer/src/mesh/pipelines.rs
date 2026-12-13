@@ -9,7 +9,7 @@ use gg_core::{Error, Result};
 use gg_gpu::{Blend, Device, Format, GraphicsDesc, Pipeline};
 use tracing::warn;
 
-use super::{DepthOnly, GpuShader, MeshPass};
+use super::{DepthOnly, GpuShader, MeshPass, scene};
 use crate::parallel::{self, Making};
 use crate::{Shaders, Uploads, shader, shadow};
 
@@ -294,8 +294,9 @@ impl MeshPass {
     ///
     /// A recompiled shader's new pipeline replaces the old one, which retires until the GPU is done
     /// with it. If the new one can't be made, it warns and keeps the old one. A removed shader
-    /// stays removed. Then it takes the scene's changes as frame `frame`'s, the next to begin.
-    /// Returns whether any of that changes what's drawn.
+    /// stays removed. Then it takes the scene's changes as frame `frame`'s, the next to begin,
+    /// noting the instances that came, went or moved, and those that came to hold still
+    /// ([`MeshPass::casters_moved`]). Returns whether any of that changes what's drawn.
     ///
     /// # Panics
     ///
@@ -326,7 +327,14 @@ impl MeshPass {
                 Ok::<_, Error>(())
             })?;
         }
-        Ok(self.scene.apply(&mut uploads.scene, frame) || changed)
+        let (registered, casters) = ((&*self.meshes, &*self.shaders), &mut self.casters);
+        let mut moved = |moved: scene::Moved<'_>| casters.scene_moved(registered, moved);
+        let changed = self.scene.apply(&mut uploads.scene, frame, &mut moved) || changed;
+        let mut settled = |mesh, shader, transform: &[f32; 16]| {
+            casters.scene_settled(registered, mesh, shader, transform);
+        };
+        self.scene.settle(frame, &mut settled);
+        Ok(changed)
     }
 
     /// Takes `change`: drops a removed shader's pipelines, or takes an added one's, `made` or not.

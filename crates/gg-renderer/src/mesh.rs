@@ -16,6 +16,7 @@ use tracing::warn;
 
 use crate::{Draws, codes, model, parallel, shader};
 
+mod casters;
 mod cull;
 mod draw;
 mod pipelines;
@@ -29,7 +30,7 @@ pub(crate) use cull::SPIRV as CULL_SPIRV;
 pub(crate) use cull::{COUNTS, CullPlan, CullView, FIRST, counts};
 #[cfg(test)]
 pub(crate) use cull::{GATHER_SPIRV, PYRAMID_SPIRV};
-pub(crate) use draw::{FrameData, Push, Runs, Uploaded, Way};
+pub(crate) use draw::{Casting, FrameData, Push, Runs, Uploaded, Way};
 use pipelines::Early;
 pub(crate) use registry::{Change, Positions, bad_mesh, check, check_lods};
 pub use registry::{Lod, Lods, MAX_LEVELS, Mesh, MeshDraw, Meshes};
@@ -68,6 +69,9 @@ pub(crate) struct MeshPass {
     culling: cull::Culling,
     /// The scene's instances, as the GPU keeps them.
     scene: scene::Kept,
+    /// What casts shadows, as the kept maps take it: what changed since the frame they hold, and
+    /// what moves.
+    casters: casters::Casters,
     /// The kept sprites, as the GPU keeps them.
     kept_sprites: crate::kept_sprites::Table,
     /// Culls the meshlets of the meshes that have them.
@@ -262,6 +266,7 @@ impl MeshPass {
             shading,
             normals,
             scene: scene::Kept::default(),
+            casters: casters::Casters::default(),
             kept_sprites: crate::kept_sprites::Table::default(),
             meshlet_table: MeshletTable {
                 table: None,

@@ -19,7 +19,7 @@ use crate::mesh::{CullPlan, MeshPass};
 use crate::particles::{ParticlePass, ParticlePlan};
 use crate::passes::Passes;
 use crate::pick::Picks;
-use crate::shadow::{self, CASCADES, Cascades};
+use crate::shadow::{self, CASCADES, Cascades, Piece, Step, Tiles};
 use crate::skin::SkinPlan;
 use crate::sky::{SkyData, SkyPass, Source};
 use crate::smaa::SmaaPass;
@@ -383,12 +383,53 @@ struct FogPasses {
     blended: PassId,
 }
 
-/// The shadows' cascades, fitted to the view, their maps and the passes drawing them, before the
-/// view's pass samples them.
+/// The shadows' cascades, fitted to the view and placed in their maps, and what the frame draws of
+/// each cascade's maps, before the view's pass samples them.
 struct ShadowPasses {
     cascades: Cascades,
+    /// The map of each cascade that the view reads: its still map, or its moving map where
+    /// something moves over it. They're the frame's targets.
     maps: [ImageId; CASCADES],
-    passes: [PassId; CASCADES],
+    draws: [ShadowDraw; CASCADES],
+    moving: [Option<MovingDraw>; CASCADES],
+}
+
+/// What a frame draws of a cascade's still map, as its [`Redraw`](shadow::Redraw) says.
+#[derive(Clone, Copy)]
+enum ShadowDraw {
+    /// Nothing: the map holds all the view needs.
+    Held,
+    /// The map, cleared first: what holds still over `tiles`, or all that casts inside the view's
+    /// outline for `None`.
+    Map { pass: PassId, tiles: Option<Tiles> },
+    /// What holds still over `tiles`, into the frame's scratch map, then the copy of those tiles
+    /// from it into the map.
+    Part {
+        pass: PassId,
+        copy: PassId,
+        tiles: Tiles,
+    },
+}
+
+/// What a frame does with a cascade's moving map, as its [`Moving`](shadow::Moving) says.
+#[derive(Clone, Copy)]
+struct MovingDraw {
+    /// The copy of `copied` from the still map, if any.
+    copy: Option<PassId>,
+    copied: Tiles,
+    /// The tiles what moves is drawn over, and the pass of each stretch of the map they're in.
+    drawn: Tiles,
+    passes: [Option<(PassId, Piece)>; 4],
+}
+
+/// A frame's shadows before its passes are planned: the cascades, what the frame does with each
+/// one's maps, and the first targets of the still maps and of the moving maps.
+#[derive(Clone, Copy)]
+struct Shadowed {
+    cascades: Cascades,
+    steps: [Step; CASCADES],
+    first: usize,
+    moving_first: usize,
 }
 
 /// What the frame shows as the game's view: an image of its graph's, a texture by index, or the
@@ -697,6 +738,10 @@ impl Renderer {
         // the same number.
         let number = self.frames.submitted() + 1;
         let drawing = number - self.kept_view.shown();
+        // Whether a caster may change this frame by more than the scene's changes tell: the
+        // uploads bring something, or an asset is still on its way to the GPU.
+        let casters_unsteady =
+            data.uploads.changes_casters() || !self.passes.meshes.streaming().is_empty();
         // This runs before the frame begins, because a failure after would present it unrendered.
         let changed = self.passes.meshes.add_shaders(data.uploads, number)?
             || !data.uploads.is_empty()
@@ -764,6 +809,39 @@ impl Renderer {
             // The pool goes undeclared, so the graph lets go of it, unless the graph holds it.
             self.passes.particles.forget();
         }
+        // The shadows' cascades, where the view renders, a light casts and something casts: each
+        // placed in its kept map, with what the frame draws of the map. A view rendered without
+        // shadows lets the maps go.
+        let cascades = (renders_view
+            .then(|| self.passes.lighting.caster())
+            .flatten())
+        .filter(|_| self.passes.meshes.casts(data.draws))
+        .and_then(|caster| {
+            let aspect = data.viewport.aspect();
+            Cascades::fit(caster, &data.viewpoint, aspect, data.shadow_quality)
+        });
+        let shadowed = match cascades {
+            Some(mut cascades) => {
+                if (self.carried.shadows).prepare(&self.device, cascades.map_size())? {
+                    self.passes.meshes.casters_forgotten();
+                }
+                let moved =
+                    (self.passes.meshes.casters_moved(data.draws)).filter(|_| !casters_unsteady);
+                let steps = self.carried.shadows.cache.plan(&mut cascades, moved);
+                // The moving maps are made once something moves over a still map.
+                if steps.iter().any(|step| step.moving.is_some()) {
+                    self.carried.shadows.prepare_moving(&self.device)?;
+                }
+                Some((cascades, steps))
+            }
+            None => {
+                if renders_view {
+                    self.carried.shadows.release();
+                    self.passes.meshes.casters_forgotten();
+                }
+                None
+            }
+        };
         // The UI's pipelines wait for a UI to draw, because most runs of a game draw none.
         if let Some(ui) = ui {
             self.passes.ui.prepare(self.output.format(), ui)?;
@@ -794,6 +872,9 @@ impl Renderer {
             ao: effects.occluded.is_some(),
             tables: atmosphere.is_some(),
             sky_light: self.carried.prefilters(sky),
+            shadows: shadowed.is_some(),
+            moving_shadows: shadowed
+                .is_some_and(|(_, steps)| steps.iter().any(|step| step.moving.is_some())),
         };
         let ways = || data.viewpoint.ways_from_clip(data.viewport.aspect());
         let air = atmosphere.as_ref().map(|seen| seen.data(ways()));
@@ -839,19 +920,38 @@ impl Renderer {
             sdr_kept: decided.sdr_kept,
             hdr_kept: decided.hdr_kept,
         };
+        let shadowed = shadowed.map(|(cascades, steps)| Shadowed {
+            cascades,
+            steps,
+            first: firsts.shadows,
+            moving_first: firsts.moving_shadows,
+        });
         let planned = match decided.shows {
-            Shows::View => ViewPlan::View(plan::plan_view(
-                graph,
-                &self.passes.meshes,
-                &mut self.passes.skinning,
-                &mut self.passes.particles,
-                &self.passes.lighting,
-                &self.passes.taa,
-                &mut self.missing,
-                &mut self.images,
-                &data,
-                &viewing,
-            )),
+            Shows::View => {
+                let view = plan::plan_view(
+                    graph,
+                    &self.passes.meshes,
+                    &mut self.passes.skinning,
+                    &mut self.passes.particles,
+                    &self.passes.lighting,
+                    &self.passes.taa,
+                    &mut self.missing,
+                    &mut self.images,
+                    &data,
+                    &viewing,
+                    shadowed.as_ref(),
+                );
+                // The kept maps are targets, which the graph doesn't list.
+                if let (true, Some(shadowed)) = (data.list_images, &shadowed) {
+                    self.images
+                        .extend(shadow::NAMES.map(|name| crate::FrameImage {
+                            name,
+                            kind: gg_gpu::ImageKind::Depth,
+                            size: shadowed.cascades.map_size(),
+                        }));
+                }
+                ViewPlan::View(view)
+            }
             Shows::Kept => ViewPlan::Kept(plan::plan_kept(
                 graph,
                 &mut self.missing,
@@ -1027,6 +1127,11 @@ impl Renderer {
         } else if shows_kept {
             self.kept_view.showed();
         }
+        // The maps hold the shadows this frame drew or kept.
+        if let Some(shadowed) = &shadowed {
+            self.carried.shadows.commit(shadowed.steps);
+            self.passes.meshes.casters_drawn(data.draws);
+        }
         if let Some(tables) = &tables {
             self.carried.tables.made(tables);
         }
@@ -1158,6 +1263,10 @@ impl Renderer {
         let moved = (data.origin - self.origin).as_vec3();
         self.origin = data.origin;
         if moved != Vec3::ZERO {
+            // The shadow maps' texels are placed from the origin, so they hold nothing of the new
+            // one's.
+            self.carried.shadows.cache.forget();
+            self.passes.meshes.casters_forgotten();
             self.passes.meshes.moved(moved);
             self.passes.particles.moved(moved);
             self.passes.taa.moved(moved);

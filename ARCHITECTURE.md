@@ -2601,7 +2601,7 @@ nothing.
 | Skin | Moves skinned meshes' vertices by their joints | `skin` (`skinned vertices`) | `skin.rs` |
 | Particle births | Writes the frame's births into the particle pool | `particle pool growth`, `particles moved`, `particles` | `particles.rs` |
 | Cull | Gathers opaque instances, culls them for the view and each cascade, picks levels, culls meshlets; on the compute queue | `cull gather`, `cull choose`, `cull offsets`, `cull write`, `cull meshlets` | `mesh/cull.rs` |
-| Shadows | Casters' depth into four cascades, where something opaque draws | `shadow cascade 0`–`3` | `shadow.rs` |
+| Shadows | Where something opaque draws: the depth of what holds still, into four cascades' kept maps, only the tiles a map lacks, drawn into their bounds of a scratch map and copied. Then what moves, over a copy of the tiles under it in a second map a cascade | `shadow cascade 0`–`3`, `shadow cascade 0 tiles`–`3 tiles`, `shadow cascade 0 still`–`3 still`, `shadow cascade 0 moving`–`3 moving` (`shadow scratch`) | `shadow.rs`, `shadow/cache.rs` |
 | Light clusters | Bins lights into the view's 16×9×24 clusters; on the compute queue, beside the shadows | `light clusters` | `cluster.rs` |
 | View, first pass | Draws what was unhidden last frame: into the visibility buffer, as depth only, or shaded | `view visibility`, `opaque depth` or `view` (`view visibility`, `view ids`, `view depth`, `view colors`, `view motion`) | `frame/plan.rs`, `frame/record.rs`, `mesh.rs` |
 | Occlusion cull | Builds the depth pyramid from the first pass, culls the rest against it | `depth pyramid`, `cull choose second` … `cull meshlets second` | `mesh/cull.rs` |
@@ -2633,8 +2633,8 @@ nothing.
 
 - The graph's own images last a frame and share memory where their uses don't overlap.
   - Their memory is kept for later frames that declare them alike. An image left undeclared by
-    gg-gpu's `UNDECLARED_FRAMES` (60) frames begun in a row frees its memory, like shadow maps once
-    shadows stop.
+    gg-gpu's `UNDECLARED_FRAMES` (60) frames begun in a row frees its memory, like the shadows'
+    scratch map once their maps hold all the view reads.
 - The graph's buffers last from frame to frame by name and start as zeros. The culling's record of
   what was unhidden is one.
 - A frame can show an image that an earlier frame's graph left, where nothing used its memory since
@@ -2776,9 +2776,11 @@ nothing.
   - A record is written only when it changes, so 16 Bistros cost the CPU about what one does.
   - The table keeps a slot for each entity slot, up to a cap
     ([scene.rs](crates/gg-renderer/src/mesh/scene.rs)).
-- **Culling.** Instances are culled by their spheres for the view and each cascade.
+- **Culling.** Instances are culled by their spheres for the view and each cascade whose maps the
+  frame draws.
   - A cascade keeps the instances whose shadows can fall on what the view sees, within the shadows'
-    reach.
+    reach. Drawing some tiles of a kept map, it keeps the instances over those tiles: those that
+    hold still for its still map, and those that move for its moving map.
   - The view's first pass draws what the last frame found unhidden. A depth pyramid built from that
     pass culls the rest for the second pass.
   - What comes into view draws in the frame it comes into view.
@@ -2900,6 +2902,37 @@ nothing.
   steady in the world as the view moves.
   - The player's shadow quality sets how fine their maps are. The lowest also leaves out casters
     too small to show, because drawing the casters is most of shadows' cost.
+  - Each cascade's map of what holds still is kept from frame to frame, in 32 by 32 tiles
+    ([cache.rs](crates/gg-renderer/src/shadow/cache.rs)). A frame draws it only when it lacks a
+    tile the view's shadows are read from: where the view came to look, or where something that
+    holds still came or went. It then draws the tiles the map lacks within a tile of those. A
+    still view of a still world draws none.
+  - What moves is drawn over a copy of that map: a second map a cascade, which the view reads
+    while anything moves over the cascade. A frame copies into it the tiles the still map drew and
+    those under what moved, then draws what moves over them. So a caster that moves costs a copy
+    of the tiles under it and its own draws, and no draw of what holds still
+    ([casters.rs](crates/gg-renderer/src/mesh/casters.rs)).
+    - A scene's instance moves from when it's set or changed until it has held still for 32
+      frames. The still map then takes it in, which draws its tiles once. So an instance set
+      every few frames, by a simulation that ticks slower than frames are drawn, stays out
+      between.
+    - A skinned mesh's instances always move.
+    - A frame's own draws hold still: each frame makes them anew. One that differs from the
+      frame before is drawn into the still map again, where it was and where it is.
+    - The second maps are made once something moves, and take as much memory as the first.
+  - A map holds a box a tile wider than what its cascade shadows, and the box moves a tile at a
+    time. So a view that moves draws a map once per tile's width it moves by, not every frame. The
+    spare tile costs a cascade a thirty-second of its map's texels across.
+  - A map is addressed round its edges. So as a cascade's box moves over the world, its texels stay
+    where they are in the map, and none is copied.
+  - A kept tile holds every caster over it, not only those the view's outline keeps, so it stays
+    right as the view turns.
+  - A frame draws every map afresh, as a renderer that keeps nothing would, when anything may have
+    changed: the light turns, the cascades change size, the origin moves, or a mesh, texture,
+    material or shader comes or changes.
+  - What a game's own shader draws moves, and is drawn anew each frame, because the shader may
+    move its vertices by the frame's time or camera. Only the engine's opaque and masked model
+    shaders keep their shadows.
 - A sky is an image or an atmosphere, prefiltered on the GPU only when it changes.
   - A sky and its sun are one.
   - The atmosphere is made from the brightest shining directional light.

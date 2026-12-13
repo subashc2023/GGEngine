@@ -2,21 +2,22 @@
 
 use gg_core::math::{Mat4, Vec3, Vec4, libm};
 use gg_core::{Error, Result};
-use gg_gpu::{Frame, ImageId, Pass};
+use gg_gpu::{CopyRegion, Frame, ImageId, Pass};
 
 use super::{
-    EarlyPasses, Finish, KeptPasses, Opaque, Recorder, ViewPasses, Viewing, canvas_projection,
+    EarlyPasses, Finish, KeptPasses, MovingDraw, Opaque, Recorder, ShadowDraw, ViewPasses, Viewing,
+    canvas_projection,
 };
 use crate::atmosphere::AerialData;
 use crate::cluster::ClusterData;
 use crate::display::OutputLight;
 use crate::fog::FogData;
 use crate::mesh::{
-    CullPlan, CullView, FIRST, FrameData, MeshPass, Normals, Runs, Shaded, Uploaded, Way,
+    Casting, CullPlan, CullView, FIRST, FrameData, MeshPass, Normals, Runs, Shaded, Uploaded, Way,
 };
 use crate::particles::{Emitted, ParticleDraws};
 use crate::reflections::ReflectionData;
-use crate::shadow::{CASCADES, OUTLINE, ShadowData};
+use crate::shadow::{self, CASCADES, OUTLINE, ShadowData, TILES};
 use crate::sky::{SkyData, Source};
 use crate::upscale;
 use crate::{
@@ -182,6 +183,7 @@ impl Recorder<'_> {
             mip_bias: 0.0,
             alpha: data.draws.kept_alpha(),
             unused: 0,
+            shadow_places: [Vec4::ZERO; CASCADES],
         }
     }
 
@@ -212,23 +214,53 @@ impl Recorder<'_> {
                     clamped: false,
                     casters: [Vec4::W; OUTLINE],
                     least: 0.0,
+                    tiles: None,
+                    casting: Casting::All,
                 };
-                let mut cascades = [seen; CASCADES];
-                let count = match &before.shadows {
-                    Some(shadows) => {
-                        for (i, cascade) in cascades.iter_mut().enumerate() {
-                            *cascade = CullView {
-                                clip_from_world: shadows.cascades.clip_from_world(i),
-                                size: shadows.cascades.map_size(),
-                                clamped: true,
-                                casters: shadows.cascades.casters(i),
-                                least: shadows.cascades.least(),
-                            };
+                // The cascades' views, as the frame's plan counted them: of the still maps it
+                // draws, nearest first, then of what moves over the moving maps.
+                let mut cascades = [seen; 2 * CASCADES];
+                let mut count = 0;
+                if let Some(shadows) = &before.shadows {
+                    let fitted = &shadows.cascades;
+                    let mut view = |i, casters, tiles, casting| {
+                        cascades[count] = CullView {
+                            clip_from_world: fitted.clip_from_world(i),
+                            size: fitted.map_size(),
+                            clamped: true,
+                            casters,
+                            least: fitted.least(),
+                            tiles,
+                            casting,
+                        };
+                        count += 1;
+                    };
+                    for (i, draw) in shadows.draws.iter().enumerate() {
+                        // A map drawn afresh takes all that casts inside the view's outline. A
+                        // kept one takes what holds still over the tiles drawn.
+                        match *draw {
+                            ShadowDraw::Held => {}
+                            ShadowDraw::Map { tiles: None, .. } => {
+                                view(i, fitted.casters(i), None, Casting::All);
+                            }
+                            ShadowDraw::Map {
+                                tiles: Some(tiles), ..
+                            }
+                            | ShadowDraw::Part { tiles, .. } => {
+                                let tiles = Some((tiles, fitted.origin(i)));
+                                view(i, [Vec4::W; OUTLINE], tiles, Casting::Still);
+                            }
                         }
-                        CASCADES
                     }
-                    None => 0,
-                };
+                    for (i, moving) in shadows.moving.iter().enumerate() {
+                        if let Some(MovingDraw { drawn, .. }) = *moving
+                            && drawn != [0; TILES]
+                        {
+                            let tiles = Some((drawn, fitted.origin(i)));
+                            view(i, [Vec4::W; OUTLINE], tiles, Casting::Moving);
+                        }
+                    }
+                }
                 let cascades = &cascades[..count];
                 (self.passes.meshes).cull(frame, plan, data.draws, uploaded, seen, cascades)?
             }
@@ -272,18 +304,71 @@ impl Recorder<'_> {
             } else {
                 partial
             };
-            for (i, &cascade) in shadows.passes.iter().enumerate() {
-                let mut pass =
-                    (frame.render(cascade)).expect("the graph's own images are always there");
+            let map = shadows.cascades.map_size();
+            let draws = data.draws;
+            // The culling's slots of the cascades' views follow the view's first, in order.
+            let mut slot = FIRST;
+            for (i, &draw) in shadows.draws.iter().enumerate() {
+                let (pass, copied, cast) = match draw {
+                    ShadowDraw::Held => continue,
+                    ShadowDraw::Map { pass, tiles: None } => (pass, None, Casting::All),
+                    ShadowDraw::Map { pass, .. } => (pass, None, Casting::Still),
+                    ShadowDraw::Part { pass, copy, tiles } => {
+                        (pass, Some((copy, tiles)), Casting::Still)
+                    }
+                };
+                slot += 1;
+                let mut pass = (frame.render(pass))
+                    .expect("the graph's own images and the kept maps are always there");
                 let clip = shadows.cascades.clip_from_world(i);
-                let map = shadows.cascades.map_size();
-                let draws = data.draws;
-                // Each cascade's slot is 1 past its index.
-                let cascade = runs(before.cull.as_ref(), 1 + i);
-                let way = Way::Shadows;
+                let cascade = runs(before.cull.as_ref(), slot);
+                let way = Way::Shadows(cast);
                 (self.passes.meshes).draw(
                     &mut pass, clip, casting, map, draws, uploaded, cascade, way, None,
                 )?;
+                drop(pass);
+                if let Some((copy, tiles)) = copied {
+                    let regions = &mut self.passes.shadow_copies;
+                    regions.clear();
+                    shadow::copies(&tiles, shadows.cascades.origin(i), map[0], |copy| {
+                        let shadow::Copy { from, to, size } = copy;
+                        regions.push(CopyRegion { from, to, size });
+                    });
+                    frame.copy_depth(copy, regions);
+                }
+            }
+            // Each moving map takes its still map's tiles, in their place, then what moves over
+            // them.
+            for (i, moving) in shadows.moving.iter().enumerate() {
+                let Some(moving) = moving else {
+                    continue;
+                };
+                if let Some(copy) = moving.copy {
+                    let regions = &mut self.passes.shadow_copies;
+                    regions.clear();
+                    shadow::rects(&moving.copied, map[0], |first, size| {
+                        let (from, to) = (first, first);
+                        regions.push(CopyRegion { from, to, size });
+                    });
+                    frame.copy_depth(copy, regions);
+                }
+                if moving.drawn == [0; TILES] {
+                    continue;
+                }
+                slot += 1;
+                for (pass, piece) in moving.passes.into_iter().flatten() {
+                    let mut pass = (frame.render(pass)).expect("the kept maps are always there");
+                    // Drawn from where the stretch places the box's first texel, which is before
+                    // the map's first for the part of the box that comes round.
+                    let [across, down] = piece.origin.map(|at| 2.0 * at as f32 / map[0] as f32);
+                    let placed = Mat4::from_translation(Vec3::new(across, down, 0.0));
+                    let clip = placed * shadows.cascades.clip_from_world(i);
+                    let cascade = runs(before.cull.as_ref(), slot);
+                    let way = Way::Shadows(Casting::Moving);
+                    (self.passes.meshes).draw(
+                        &mut pass, clip, casting, map, draws, uploaded, cascade, way, None,
+                    )?;
+                }
             }
         }
         let aspect = data.viewport.aspect();
@@ -355,6 +440,8 @@ impl Recorder<'_> {
             let lit = sky_data(viewing, sampled);
             let shadows = (before.shadows.as_ref())
                 .map(|shadows| shadows.cascades.data(shadows.maps.map(sampled)));
+            let shadow_places = (before.shadows.as_ref())
+                .map_or([Vec4::ZERO; CASCADES], |shadows| shadows.cascades.places());
             let sky = lit.map(|sky| sky.luminance);
             let aerial = atmosphere
                 .as_ref()
@@ -367,6 +454,7 @@ impl Recorder<'_> {
                 lights: view_lights,
                 sky: lit.unwrap_or_default(),
                 shadows: shadows.unwrap_or_default(),
+                shadow_places,
                 clusters,
                 ambient_occlusion: occlusion.map_or(0, sampled),
                 fog: FogData::new(data.fog, sky, shining, exposure),

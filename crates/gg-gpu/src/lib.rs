@@ -51,11 +51,11 @@ pub use capture::Capture;
 pub use color_space::{ColorSpace, HdrLight};
 pub use device::{Device, MemoryBudget, SHADER_CAPABILITIES, UploadPath};
 pub use frame::{
-    Arenas, BufferId, Compute, ComputePass, Frame, Frames, Graph, ImageId, ImageKind, ImageRead,
-    Indices, MAX_BUFFER_READ, MAX_BUFFER_READS, MAX_READS, Pass, PassId, RenderPass, Target,
-    UNDECLARED_FRAMES, Upload,
+    Arenas, BufferId, Compute, ComputePass, CopyRegion, Frame, Frames, Graph, ImageId, ImageKind,
+    ImageRead, Indices, MAX_BUFFER_READ, MAX_BUFFER_READS, MAX_READS, Pass, PassId, RenderPass,
+    Target, UNDECLARED_FRAMES, Upload,
 };
-pub use image::ColorImage;
+pub use image::{ColorImage, DepthImage};
 pub use instance::{Instance, InstanceDesc, Validation};
 pub use pipeline::{Blend, ComputePipeline, Faces, Format, GraphicsDesc, Pipeline};
 pub use storage::StorageImage;

@@ -1,9 +1,9 @@
 //! A frame's render graph: the passes a frame runs, in the order they're added, and how each uses
 //! images and buffers.
 //!
-//! Passes render into, compute into, sample and copy from images. Their shaders write and read
-//! buffers, and their draws take commands from buffers. The frame places every barrier and layout
-//! transition from those uses as each pass begins.
+//! Passes render into, compute into, sample, copy from and copy into images. Their shaders write
+//! and read buffers, and their draws take commands from buffers. The frame places every barrier and
+//! layout transition from those uses as each pass begins.
 //!
 //! The graph's own images and buffers last for a frame. They're made from what the passes say of
 //! them. Images whose uses don't overlap share memory, as `transients` says.
@@ -159,8 +159,11 @@ impl ImageKind {
             Self::Visibility => {
                 vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::SAMPLED
             }
+            // Copies take depth from them into a depth target.
             Self::Depth => {
-                vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT | vk::ImageUsageFlags::SAMPLED
+                vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT
+                    | vk::ImageUsageFlags::SAMPLED
+                    | vk::ImageUsageFlags::TRANSFER_SRC
             }
             Self::Scalar => vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::STORAGE,
         }
@@ -217,6 +220,9 @@ pub(crate) enum Use {
     Storage { kept: bool },
     /// Copied from, as a read back is.
     CopySource,
+    /// Copied into, as a copy of depth writes a depth target. Texels outside the copy keep what
+    /// they held.
+    CopyDestination,
 }
 
 impl Use {
@@ -270,6 +276,13 @@ impl Use {
                 reads: vk::AccessFlags2::TRANSFER_READ,
                 writes: vk::AccessFlags2::NONE,
                 layout: vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                discards: false,
+            },
+            Self::CopyDestination => Access {
+                stages: vk::PipelineStageFlags2::COPY,
+                reads: vk::AccessFlags2::NONE,
+                writes: vk::AccessFlags2::TRANSFER_WRITE,
+                layout: vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                 discards: false,
             },
         }
@@ -358,6 +371,9 @@ pub(crate) struct PassDecl {
     pub(crate) uses: Range<usize>,
     /// Its buffer uses, in [`Graph::buffer_uses`].
     pub(crate) buffer_uses: Range<usize>,
+    /// For a pass that draws into only some of its attachments' pixels
+    /// ([`RenderPass::within`]): their first pixel and their size.
+    pub(crate) area: Option<([u32; 2], [u32; 2])>,
 }
 
 /// A queue a pass runs on.
@@ -398,6 +414,8 @@ pub(crate) enum PassKind {
     Compute,
     /// Reads a buffer back, as [`Frame::read_back`](crate::Frame::read_back) does.
     ReadBack,
+    /// Copies depth into a depth target, as [`Frame::copy_depth`](crate::Frame::copy_depth) does.
+    CopyDepth,
 }
 
 impl Graph {
@@ -601,6 +619,7 @@ impl Graph {
             graph: self,
             label,
             start,
+            area: None,
         }
     }
 
@@ -683,6 +702,35 @@ impl Graph {
         self.read(label, PassKind::ReadImage, image)
     }
 
+    /// Declares a pass, named `label`, copying texels from `from` into `to`, a depth target.
+    /// `from` is a graph image of depth an earlier pass wrote, or another depth target.
+    ///
+    /// [`Frame::copy_depth`](crate::Frame::copy_depth) records it, with the rectangles it copies.
+    /// A target is a [`Target::Depth`](crate::Target::Depth), as the frame checks as it begins.
+    ///
+    /// # Panics
+    ///
+    /// - `from` is a graph image of another kind than depth, or one no earlier pass wrote.
+    /// - `to` isn't a target, or is `from`.
+    pub fn copy_depth(&mut self, label: Label, from: ImageId, to: ImageId) -> PassId {
+        assert!(
+            self.kind(from).is_none_or(|kind| kind == ImageKind::Depth),
+            "pass {label:?} copies depth from a depth target or a graph image of depth, which \
+             image {} isn't",
+            from.0
+        );
+        assert!(
+            matches!(self.images.get(to.0 as usize), Some(ImageDecl::Target(_))) && to != from,
+            "pass {label:?} copies depth into a depth target other than the image it copies \
+             from, which image {} isn't",
+            to.0
+        );
+        let start = (self.uses.len(), self.buffer_uses.len());
+        self.uses.push((from, Use::CopySource));
+        self.uses.push((to, Use::CopyDestination));
+        self.add_pass(label, PassKind::CopyDepth, Queue::Graphics, start)
+    }
+
     fn read(&mut self, label: Label, kind: PassKind, image: ImageId) -> PassId {
         let start = (self.uses.len(), self.buffer_uses.len());
         self.uses.push((image, Use::CopySource));
@@ -743,6 +791,7 @@ impl Graph {
             queue,
             uses,
             buffer_uses,
+            area: None,
         });
         PassId(self.passes.len() as u32 - 1)
     }
@@ -792,6 +841,8 @@ pub struct RenderPass<'g> {
     label: Label,
     /// Where its image and buffer uses start in the graph's.
     start: (usize, usize),
+    /// The pixels it's limited to ([`RenderPass::within`]).
+    area: Option<([u32; 2], [u32; 2])>,
 }
 
 impl RenderPass<'_> {
@@ -809,7 +860,9 @@ impl RenderPass<'_> {
     /// - a target or graph color image of either range, whose colors its draws blend over
     /// - a visibility buffer
     /// - an image of IDs or motion
-    /// - an image of depth, which its draws test against
+    /// - a graph image of depth, which its draws test against
+    ///
+    /// A target is kept as colors. [`keep_depth`](Self::keep_depth) keeps a depth target.
     ///
     /// A target that no pass has drawn into since it was made, or since its swapchain's image was
     /// acquired, holds nothing to draw over.
@@ -855,15 +908,24 @@ impl RenderPass<'_> {
         self.with(motion, Use::Motion { kept: false })
     }
 
-    /// Tests the draws against `depth`, a graph image of depth, cleared first to 0, as far away as
-    /// depth goes. The draws write their depth into it as their pipelines say.
+    /// Tests the draws against `depth`, a graph image of depth or a depth target, cleared first to
+    /// 0, as far away as depth goes. The draws write their depth into it as their pipelines say.
     pub fn depth(self, depth: ImageId) -> Self {
         self.with(depth, Use::Depth { kept: false })
     }
 
+    /// Tests the draws against `depth`, a graph image of depth or a depth target, as its last use
+    /// left it. The draws write their depth into it as their pipelines say.
+    ///
+    /// A target that neither a pass nor a copy has written since it was made holds nothing to draw
+    /// over.
+    pub fn keep_depth(self, depth: ImageId) -> Self {
+        self.with(depth, Use::Depth { kept: true })
+    }
+
     /// Samples `image` from the draws' fragment shaders as an earlier pass left it, through the
-    /// index [`Pass::sampled`](crate::Pass::sampled) gives. It is an offscreen or storage target,
-    /// or a graph image of colors, IDs or depth.
+    /// index [`Pass::sampled`](crate::Pass::sampled) gives. It is an offscreen, storage or depth
+    /// target, or a graph image of colors, IDs or depth.
     pub fn sample(self, image: ImageId) -> Self {
         self.with(image, Use::Sampled)
     }
@@ -884,6 +946,17 @@ impl RenderPass<'_> {
         self
     }
 
+    /// Limits the pass to the `size` pixels at `origin` of the images it draws into. It clears,
+    /// draws and stores only those pixels.
+    ///
+    /// The other pixels keep what they held, which is anything in a graph image no earlier pass
+    /// of the frame drew. So what reads the images after must keep to what was drawn. A GPU that
+    /// renders in tiles loads and stores only the tiles those pixels are in.
+    pub fn within(mut self, origin: [u32; 2], size: [u32; 2]) -> Self {
+        self.area = Some((origin, size));
+        self
+    }
+
     fn with(self, image: ImageId, use_: Use) -> Self {
         self.graph.uses.push((image, use_));
         self
@@ -896,6 +969,8 @@ impl RenderPass<'_> {
     /// - It has neither one color target, beside at most one image of IDs, one of motion beside
     ///   those and one of depth, nor only one image of depth.
     /// - It uses an image twice, as another kind of image, or as graph images of different sizes.
+    /// - The pixels it's limited to ([`RenderPass::within`]) have no area, or reach past a graph
+    ///   image it draws into.
     /// - It clears a visibility buffer, or IDs as its color target, to anything except 0.
     /// - It samples or draws over a graph image no earlier pass wrote.
     /// - It uses a buffer twice, or one no earlier pass wrote.
@@ -904,6 +979,7 @@ impl RenderPass<'_> {
             graph,
             label,
             start,
+            area,
         } = self;
         let uses = &graph.uses[start.0..];
         let count = |is: fn(&Use) -> bool| uses.iter().filter(|(_, use_)| is(use_)).count();
@@ -942,9 +1018,12 @@ impl RenderPass<'_> {
                 ),
                 Use::Ids { .. } => kind == Some(ImageKind::Ids),
                 Use::Motion { .. } => kind == Some(ImageKind::Motion),
-                Use::Depth { .. } => kind == Some(ImageKind::Depth),
+                Use::Depth { .. } => kind.is_none_or(|kind| kind == ImageKind::Depth),
                 Use::Sampled => kind.is_none_or(ImageKind::sampled),
-                Use::ComputeSampled | Use::Storage { .. } | Use::CopySource => {
+                Use::ComputeSampled
+                | Use::Storage { .. }
+                | Use::CopySource
+                | Use::CopyDestination => {
                     unreachable!("a render pass neither computes nor copies")
                 }
             };
@@ -966,7 +1045,21 @@ impl RenderPass<'_> {
                 size = Some(own);
             }
         }
-        graph.add_pass(label, PassKind::Render, Queue::Graphics, start)
+        if let Some((origin, within)) = area {
+            let fits = |axis: usize| {
+                let end = origin[axis].checked_add(within[axis]);
+                within[axis] > 0 && end.is_some_and(|end| size.is_none_or(|size| end <= size[axis]))
+            };
+            assert!(
+                fits(0) && fits(1),
+                "pass {label:?} draws within {within:?} pixels at {origin:?}, which are none or \
+                 reach past its images of {:?}",
+                size.unwrap_or_default()
+            );
+        }
+        let pass = graph.add_pass(label, PassKind::Render, Queue::Graphics, start);
+        graph.passes[pass.0 as usize].area = area;
+        pass
     }
 }
 
@@ -1001,8 +1094,8 @@ impl ComputePass<'_> {
         self
     }
     /// Samples `image` from the compute shaders as an earlier pass left it, through the index
-    /// [`Compute::sampled`](crate::Compute::sampled) gives. It is an offscreen or storage target,
-    /// or any graph image.
+    /// [`Compute::sampled`](crate::Compute::sampled) gives. It is an offscreen, storage or depth
+    /// target, or any graph image.
     pub fn sample(self, image: ImageId) -> Self {
         self.with(image, Use::ComputeSampled)
     }

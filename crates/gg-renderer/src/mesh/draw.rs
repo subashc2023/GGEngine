@@ -9,6 +9,7 @@ use gg_core::math::{Mat4, Vec2, Vec3, Vec4};
 use gg_gpu::Format;
 use gg_gpu::{Faces, Frame, Pass};
 
+use super::casters::Moves;
 use super::{CullPlan, FIRST, GpuMesh, Lods, MeshPass, drawable};
 use crate::draws::Run;
 use crate::particles::ParticleDraws;
@@ -125,6 +126,17 @@ impl MeshPass {
             if culled_run.is_some() != culling || (run.is_none() && culled_run.is_none()) {
                 continue;
             }
+            // A shadow map of what holds still leaves out the runs that all move, and one of what
+            // moves, the runs none of which does.
+            if let Way::Shadows(casting) = way {
+                let moves = match drawn_run {
+                    Drawn::Frame(i) => self.casters.moves(false, i),
+                    Drawn::Scene(i) => self.casters.moves(true, i),
+                };
+                if casting.skips(moves) {
+                    continue;
+                }
+            }
             let (mesh_index, shader_index) = (mesh, shader);
             let registered = (self.meshes.as_slice(), self.shaders.as_slice());
             let params = run.map(|run| (run.params.len(), run.instances.len()));
@@ -171,7 +183,7 @@ impl MeshPass {
                     }
                     geometry
                 }
-                (Way::Shadows, _) => {
+                (Way::Shadows(_), _) => {
                     let Some(depth_only) = depth_only else {
                         continue;
                     };
@@ -319,8 +331,9 @@ pub(crate) enum Way {
     /// Into HDR colors: every run. Beside a visibility buffer, every run except those the buffer
     /// shades.
     Shaded { beside_visibility: bool },
-    /// Into a shadow map, by the shadow pipelines of runs that write depth.
-    Shadows,
+    /// Into a shadow map, by the shadow pipelines of runs that write depth: those `Casting`
+    /// names.
+    Shadows(Casting),
     /// Only depth, for the view's ambient occlusion, by the depth pipelines of runs that write
     /// depth. Beside a visibility buffer, not the runs the buffer holds.
     Depth { beside_visibility: bool },
@@ -342,6 +355,27 @@ pub(crate) enum Way {
     /// Into the canvas's colors, which keep what shows through them: sprites, circles, glyphs and
     /// panels.
     Canvas,
+}
+
+/// Which casters a shadow map takes, as its pass draws them and its culling keeps them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Casting {
+    /// All: a map drawn afresh.
+    All,
+    /// What holds still: a map kept of it.
+    Still,
+    /// What moves: a map with it drawn over what holds still.
+    Moving,
+}
+
+impl Casting {
+    /// Whether it takes none of a run of which `moves` move, whatever its instances.
+    fn skips(self, moves: Moves) -> bool {
+        matches!(
+            (self, moves),
+            (Self::Still, Moves::All) | (Self::Moving, Moves::None)
+        )
+    }
 }
 
 /// Which of a frame's runs [`MeshPass::draw`] draws.
@@ -613,6 +647,9 @@ pub(crate) struct FrameData {
     pub(crate) mip_bias: f32,
     /// How far kept sprites are on their way, 0 to 1 ([`Draws::set_kept_alpha`]).
     pub(crate) alpha: f32,
-    /// Ends the struct on its 8-byte alignment.
+    /// Ends the fields above on the struct's 8-byte alignment.
     pub(crate) unused: u32,
+    /// Where each of `shadows`' cascades' boxes is in its map
+    /// ([`Cascades::places`](crate::shadow::Cascades::places)).
+    pub(crate) shadow_places: [Vec4; crate::shadow::CASCADES],
 }

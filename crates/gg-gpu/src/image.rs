@@ -1,7 +1,8 @@
-//! Offscreen color images, and the helpers that make images.
+//! Offscreen color and depth images, and the helpers that make images.
 //!
 //! Frames render into color images as targets, as headless runs do. Later passes sample them and
-//! the CPU reads them back. A graph's own images share the helpers that make an image.
+//! the CPU reads them back. Depth images keep depth from frame to frame, as cached shadow maps do.
+//! A graph's own images share the helpers that make an image.
 
 use std::sync::Arc;
 
@@ -13,7 +14,9 @@ use crate::codes;
 use crate::device::Retired;
 use crate::frame::graph::Hazard;
 use crate::vma::{Allocation, Memory};
-use crate::{COLOR_RANGE, ColorSpace, Device, Format, copy_region, vk_failed};
+use crate::{
+    COLOR_RANGE, ColorSpace, DEPTH_RANGE, Device, Format, ImageKind, copy_region, vk_failed,
+};
 
 /// A color image in GPU memory. Dropping it retires it and its slot until the GPU is done with it.
 ///
@@ -227,6 +230,127 @@ impl ColorImage {
 }
 
 impl Drop for ColorImage {
+    fn drop(&mut self) {
+        if let Some(allocation) = self.allocation.take() {
+            self.device.retire(Retired::Texture(
+                self.raw, self.view, allocation, self.index,
+            ));
+        }
+    }
+}
+
+/// An image of depth in GPU memory that lasts from frame to frame. Dropping it retires it and its
+/// slot until the GPU is done with it.
+///
+/// Frames take it as a target ([`Target::Depth`](crate::Target::Depth)). Their passes draw depth
+/// into it, sample it through its bindless slot, and copy depth into it and from it
+/// ([`Graph::copy_depth`](crate::Graph::copy_depth)). A frame that doesn't use it leaves what it
+/// holds. Its texels are undefined until a pass writes them.
+pub struct DepthImage {
+    device: Arc<Device>,
+    raw: vk::Image,
+    view: vk::ImageView,
+    /// Taken when the image is dropped.
+    allocation: Option<Allocation>,
+    extent: vk::Extent2D,
+    /// The layout the work submitted so far leaves the image in.
+    layout: vk::ImageLayout,
+    /// What that work's last uses left for a later frame's first use to wait for, on the
+    /// graphics queue, which alone uses images. [`Hazard::ANYTHING`] before any work.
+    hazard: Hazard,
+    /// Its slot in the bindless set, past the placed ones.
+    index: u32,
+}
+
+impl DepthImage {
+    /// An image of depth named `name`, `size` pixels, in the format of
+    /// [`ImageKind::Depth`]: 32-bit floats.
+    ///
+    /// The pipelines that draw into a graph's own depth draw into it alike. It takes a free
+    /// bindless slot past the placed ones. Fails with `gpu.image_too_large` if a side is past the
+    /// device's most for an image rendered into.
+    ///
+    /// # Panics
+    ///
+    /// If a side is 0.
+    pub fn new(device: &Arc<Device>, name: &str, size: [u32; 2]) -> Result<Self> {
+        let [width, height] = size;
+        assert!(
+            width > 0 && height > 0,
+            "depth image {name:?} is {width}x{height}, but an image has an area"
+        );
+        let format = ImageKind::Depth.format();
+        let usage = vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT
+            | vk::ImageUsageFlags::SAMPLED
+            | vk::ImageUsageFlags::TRANSFER_SRC
+            | vk::ImageUsageFlags::TRANSFER_DST;
+        check_size(device, size, usage, name)?;
+        let info = image_info(size, format, usage);
+        let (raw, allocation) = device.allocator().create_image(&info, Memory::Gpu, name)?;
+        // SAFETY: the image is live.
+        unsafe { device.set_name(raw, name) };
+        let shape = vk::ImageViewType::TYPE_2D;
+        let view = match image_view(device, raw, shape, format, DEPTH_RANGE, name) {
+            Ok(view) => view,
+            Err(error) => {
+                device.retire(Retired::Image(raw, vk::ImageView::null(), allocation));
+                return Err(error);
+            }
+        };
+        // SAFETY: the view is of a live sampled image of the device. Shaders sample the image only
+        // through a pass that samples it, once its barrier has put it in the shader-read-only
+        // layout.
+        let index = match unsafe { device.bindless().add(device.raw(), view, None, name) } {
+            Ok(index) => index,
+            Err(error) => {
+                device.retire(Retired::Image(raw, view, allocation));
+                return Err(error);
+            }
+        };
+        Ok(Self {
+            device: device.clone(),
+            raw,
+            view,
+            allocation: Some(allocation),
+            extent: vk::Extent2D { width, height },
+            layout: vk::ImageLayout::UNDEFINED,
+            hazard: Hazard::ANYTHING,
+            index,
+        })
+    }
+
+    /// The width and height in pixels.
+    pub fn size(&self) -> [u32; 2] {
+        [self.extent.width, self.extent.height]
+    }
+
+    /// The image, its view and its size, for recording commands that use it.
+    pub(crate) fn parts(&self) -> (vk::Image, vk::ImageView, vk::Extent2D) {
+        (self.raw, self.view, self.extent)
+    }
+
+    pub(crate) fn device(&self) -> vk::Device {
+        self.device.handle()
+    }
+
+    /// The layout submitted work leaves the image in, and what its last uses left for the next
+    /// to wait for.
+    pub(crate) fn kept(&self) -> (vk::ImageLayout, Hazard) {
+        (self.layout, self.hazard)
+    }
+
+    /// Records the layout that submitted work leaves the image in, and what its last uses left.
+    pub(crate) fn keep(&mut self, layout: vk::ImageLayout, hazard: Hazard) {
+        (self.layout, self.hazard) = (layout, hazard);
+    }
+
+    /// Its slot in the bindless set, which shaders may sample only in a pass that samples it.
+    pub(crate) fn index(&self) -> u32 {
+        self.index
+    }
+}
+
+impl Drop for DepthImage {
     fn drop(&mut self) {
         if let Some(allocation) = self.allocation.take() {
             self.device.retire(Retired::Texture(

@@ -1,6 +1,6 @@
 // Draws a triangle's depth alone into a shadow map, and samples a shadow map by comparison, so that
 // a test can read back what the GPU drew and how it compares. The push constants give the
-// triangle's corners in clip space, for the first; and for the second, the shadow map and the
+// triangle's corners in clip space, for the first; and for the others, the shadow map and the
 // sampler by their indices in the bindless set, the point, and the depth compared there.
 
 [[vk::binding(0, 0)]] Texture2D textures[];
@@ -34,5 +34,17 @@ float4 fragment_main() : SV_Target0 {
     Texture2D texture = textures[NonUniformResourceIndex(push.texture)];
     SamplerComparisonState sampler = samplers[NonUniformResourceIndex(push.sampler)];
     float lit = texture.SampleCmpLevelZero(sampler, float2(push.u, push.v), push.depth);
+    return float4(lit, lit, lit, 1.0);
+}
+
+// Like `fragment_main`, at the texel of the map under each pixel, for a target the map's size.
+[shader("fragment")]
+float4 texels_main(float4 position: SV_Position) : SV_Target0 {
+    Texture2D texture = textures[NonUniformResourceIndex(push.texture)];
+    SamplerComparisonState sampler = samplers[NonUniformResourceIndex(push.sampler)];
+    uint width, height;
+    texture.GetDimensions(width, height);
+    float2 uv = position.xy / float2(width, height);
+    float lit = texture.SampleCmpLevelZero(sampler, uv, push.depth);
     return float4(lit, lit, lit, 1.0);
 }

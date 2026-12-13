@@ -69,6 +69,9 @@ pub(crate) struct Passes {
     pub(crate) lens: LensPass,
     pub(crate) view_blur: ViewBlurPass,
     pub(crate) ui: UiPass,
+    /// The rectangles a frame copies into a kept shadow map, of what holds still or of what moves,
+    /// kept so that copies allocate nothing once grown.
+    pub(crate) shadow_copies: Vec<gg_gpu::CopyRegion>,
 }
 
 impl Passes {
@@ -127,6 +130,7 @@ impl Passes {
                 lens: lens.made()?,
                 view_blur: view_blur.made()?,
                 ui: UiPass::new(device),
+                shadow_copies: Vec::new(),
             })
         })
     }

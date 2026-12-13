@@ -419,8 +419,9 @@ impl Device {
         // blend. Games' cooked textures, compressed as BC7. Compute shaders that pick storage
         // images from the bindless set by a pushed index. Shadow maps, whose casters between the
         // light and the near plane still cast. Indirect draws whose instances start where their
-        // commands say. With mesh shaders, the fragment shaders behind them that read
-        // primitives' IDs. With ray queries, shaders that take a TLAS by its 64-bit address.
+        // commands say, and a mesh's levels of detail drawn by one call. With mesh shaders, the
+        // fragment shaders behind them that read primitives' IDs. With ray queries, shaders that
+        // take a TLAS by its 64-bit address.
         let features = vk::PhysicalDeviceFeatures::default()
             .sampler_anisotropy(true)
             .independent_blend(true)
@@ -428,6 +429,7 @@ impl Device {
             .shader_storage_image_array_dynamic_indexing(true)
             .depth_clamp(true)
             .draw_indirect_first_instance(true)
+            .multi_draw_indirect(true)
             .geometry_shader(mesh_shaders)
             .shader_int64(ray_query);
         let mut create_info = vk::DeviceCreateInfo::default()

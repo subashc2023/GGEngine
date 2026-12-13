@@ -34,6 +34,9 @@ struct Run {
     uint meshlet_draw;
     uint meshlet_room;
     uint cones;
+    // How much of it moves, for the shadow maps kept of what holds still: a `MOVES_` constant of
+    // culling.slang, `Moves` in src/mesh/casters.rs.
+    uint moving;
     // Its mesh buffer's address, low word first, for the visibility buffer's shading to read
     // meshlets' vertices: words, as cull.slang says why.
     uint2 vertices;

@@ -214,12 +214,18 @@ impl Candidate {
             Some("doesn't support the descriptor indexing that bindless textures need".to_owned())
         } else if !has_depth(instance, physical) {
             Some(
-                "can't render depth into D32_SFLOAT images and sample them by comparison, as \
-                 shadow maps are"
+                "can't render depth into D32_SFLOAT images, sample them by comparison and copy \
+                 them, as shadow maps are"
                     .to_owned(),
             )
         } else if core.depth_clamp != vk::TRUE {
             Some("doesn't support depth clamp (depthClamp), which shadow maps need".to_owned())
+        } else if core.multi_draw_indirect != vk::TRUE {
+            Some(
+                "doesn't support several indirect draws in a call (multiDrawIndirect), which a \
+                 mesh's levels of detail are drawn by"
+                    .to_owned(),
+            )
         } else if core.texture_compression_bc != vk::TRUE {
             // Cooked textures are BC7 and BC5. Unlike depth, they need no format query. The feature
             // requires every BC format's images to support sampling, linear filtering and copies
@@ -380,8 +386,8 @@ impl Candidate {
     }
 }
 
-/// Whether a device renders depth into D32_SFLOAT and samples it by comparison, like shadow maps
-/// do.
+/// Whether a device renders depth into D32_SFLOAT, samples it by comparison, like shadow maps do,
+/// and copies it, as cached shadow maps are.
 ///
 /// D32_SFLOAT is the depth images' format. Vulkan requires rendering depth into D32_SFLOAT or
 /// X8_D24_UNORM_PACK32, and requires comparison sampling of no format. Nearly every device has
@@ -401,7 +407,9 @@ fn has_depth(instance: &Instance, physical: vk::PhysicalDevice) -> bool {
     }
     let needed = vk::FormatFeatureFlags2::DEPTH_STENCIL_ATTACHMENT
         | vk::FormatFeatureFlags2::SAMPLED_IMAGE
-        | vk::FormatFeatureFlags2::SAMPLED_IMAGE_DEPTH_COMPARISON;
+        | vk::FormatFeatureFlags2::SAMPLED_IMAGE_DEPTH_COMPARISON
+        | vk::FormatFeatureFlags2::TRANSFER_SRC
+        | vk::FormatFeatureFlags2::TRANSFER_DST;
     features3.optimal_tiling_features.contains(needed)
 }
 

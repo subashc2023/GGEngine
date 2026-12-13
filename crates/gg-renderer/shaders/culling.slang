@@ -1,6 +1,6 @@
 // Shared by cull.slang and meshlets.slang: runs, levels and views as runs.slang and `GpuLevel` and
 // `GpuView` in src/mesh/cull.rs have them, field for field, and the sphere tests. Each includer
-// declares `push`, with `instances`, `block_count`, `counts` and `pyramid`.
+// declares `push`, with `views`, `instances`, `block_count`, `counts` and `pyramid`.
 
 #include "runs.slang"
 
@@ -21,14 +21,26 @@ static const uint NO_MESHLETS = 0xFFFFFFFF;
 static const float LOD_ERROR_PIXELS = 1.0;
 // The game's view's first pass's slot among the views: `FIRST` in src/mesh/cull.rs.
 static const uint FIRST = 0;
+// Tiles across and down a kept shadow map, a word a row: `TILES` in src/shadow/cache.rs.
+static const uint TILES = 32;
 
 // What a view keeps of what's inside its planes: `Keep` in src/mesh/cull.rs.
 // - `KEEP_ALL`: all, for a cascade.
 // - `KEEP_SHOWN`: what last frame found unhidden, for the game's view's first pass.
 // - `KEEP_UNHIDDEN`: what the first pass didn't keep and the pyramid doesn't hide, for its second.
+// - `KEEP_STILL`: what holds still, for a cascade's map kept of it.
+// - `KEEP_MOVING`: what moves, for a cascade's map with it drawn over.
 static const uint KEEP_ALL = 0;
 static const uint KEEP_SHOWN = 1;
 static const uint KEEP_UNHIDDEN = 2;
+static const uint KEEP_STILL = 3;
+static const uint KEEP_MOVING = 4;
+
+// How much of a run moves, `Run::moving`: none of its instances; those the gather flagged, a
+// scene's whose records changed lately; or all.
+static const uint MOVES_NONE = 0;
+static const uint MOVES_SOME = 1;
+static const uint MOVES_ALL = 2;
 
 // A level of detail: its indices, its surface's `error` from the mesh's, and its meshlets among
 // the mesh's.
@@ -80,7 +92,13 @@ struct View {
     uint previous;
     // The least radius of the spheres it keeps, in the world; 0 for all.
     float least;
-    uint unused[2];
+    // For a cascade drawing only some of its map's tiles: where those tiles are, in words from
+    // the first view's start, a word a row, a tile's bit set if it's drawn. 0 for a view drawing
+    // all it sees.
+    uint tiles;
+    // Of such a cascade: the map's texel holding its first pixel, X in the low 12 bits and Y in
+    // the next 12; from bit 24, the power of two of pixels a tile is wide.
+    uint placed;
 };
 
 // `View::previous` of a view keeping no last-frame transforms.
@@ -103,6 +121,19 @@ uint groups() {
     return min(push.block_count, MOST_GROUPS);
 }
 
+// Whether `view` is of the game's, whose draws the frame counts.
+bool counted(View view) {
+    return view.keep == KEEP_SHOWN || view.keep == KEEP_UNHIDDEN;
+}
+
+// Whether `view` keeps none of `run`, whatever its instances: a view of what holds still, of a run
+// that all moves; a view of what moves, of a run none of which does. Such a run's blocks are left
+// as they are in the view's scratch, and its commands draw nothing.
+bool skips(View view, Run run) {
+    return (view.keep == KEEP_STILL && run.moving == MOVES_ALL)
+        || (view.keep == KEEP_MOVING && run.moving == MOVES_NONE);
+}
+
 // The most a transform's columns stretch any way: the square root of their dot products' largest
 // eigenvalue, which Gershgorin's circles bound by the largest row sum of magnitudes. Exact for
 // columns at right angles (rotation and scale), above for a shear.
@@ -123,6 +154,49 @@ bool reaches(View view, float3 center, float radius) {
         }
     }
     return inside;
+}
+
+// The bits of a row's tiles from `first` to `last`, each counted on past the row's end, where it
+// comes round. As `across` in src/shadow/cache.rs.
+uint tiles_across(uint first, uint last) {
+    uint more = last - first;
+    if (more >= TILES - 1) {
+        return 0xFFFFFFFF;
+    }
+    uint bits = (2u << more) - 1;
+    uint turn = first & (TILES - 1);
+    return turn == 0 ? bits : (bits << turn) | (bits >> (TILES - turn));
+}
+
+// Whether the world sphere casts over a tile `view` draws, for a view without perspective: a
+// cascade. Its pixels, one wider each way against rounding, fall in tiles of the map that the
+// view's first pixel is placed in. The map goes round its edges, so a tile's row and column are
+// taken modulo `TILES`. A view that draws all it sees draws every sphere.
+bool over_tiles(View view, float3 center, float radius) {
+    if (view.tiles == 0) {
+        return true;
+    }
+    float4 p = float4(center, 1.0);
+    float2 middle = float2(dot(view.x, p), dot(view.y, p));
+    float2 reach = radius * float2(length(view.x.xyz), length(view.y.xyz));
+    float2 size = float2(view.width, view.height);
+    float2 least = ((middle - reach) * 0.5 + 0.5) * size - 1.0;
+    float2 most = ((middle + reach) * 0.5 + 0.5) * size + 1.0;
+    if (any(isnan(least)) || any(isnan(most))) {
+        return true;
+    }
+    uint2 origin = uint2(view.placed & 0xFFF, (view.placed >> 12) & 0xFFF);
+    uint tile = (view.placed >> 24) & 0xF;
+    uint2 first = (uint2(clamp(least, float2(0.0), size - 1.0)) + origin) >> tile;
+    uint2 last = (uint2(clamp(most, float2(0.0), size - 1.0)) + origin) >> tile;
+    uint bits = tiles_across(first.x, last.x);
+    uint end = min(last.y, first.y + TILES - 1);
+    for (uint row = first.y; row <= end; row++) {
+        if ((((uint*)push.views)[view.tiles + (row & (TILES - 1))] & bits) != 0) {
+            return true;
+        }
+    }
+    return false;
 }
 
 // The least and most clip coordinate over W across a sphere of `radius`, its center at `c` and W
