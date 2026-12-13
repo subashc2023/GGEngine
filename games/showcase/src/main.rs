@@ -1,7 +1,7 @@
 //! The showcase: a scene per feature the engine draws or simulates, in `scenes/`.
 //!
 //! The editor's Scenes panel opens each one. While the game plays, Page Down and Page Up step
-//! through them in name order, through `World::change_scene`. Each has its own camera.
+//! through them in the Scenes menu's order, through `World::change_scene`. Each has its own camera.
 //!
 //! Play starts in `welcome.ron`, the backdrop behind the title and menus, so it holds no text. The
 //! engine's mark, `models/mark.gltf`, stands at night on a wet floor, `models/wet_floor.glb`. The
@@ -487,7 +487,8 @@ fn mix(seed: u64) -> u64 {
     z ^ (z >> 31)
 }
 
-/// The game's scenes, by their paths from the asset root, in name order.
+/// The game's scenes, by their paths from the asset root: [`START`], then the gallery's order, as
+/// the Scenes menu lists them. Any the gallery lacks follow by name.
 /// A run from a package (a build without `dev`) lists the package's. Otherwise it lists the scenes
 /// folder's.
 fn scenes(cx: &Context) -> Vec<String> {
@@ -505,7 +506,14 @@ fn scenes(cx: &Context) -> Vec<String> {
         (ron && parts.len() == 2 && parts[0] == "scenes").then(|| parts.join("/"))
     };
     let mut scenes: Vec<String> = paths.iter().filter_map(scene).collect();
-    scenes.sort();
+    let gallery: Vec<String> = gallery::levels()
+        .into_iter()
+        .map(|level| level.scene)
+        .collect();
+    scenes.sort_by_cached_key(|scene| {
+        let listed = gallery.iter().position(|listed| listed == scene);
+        (scene != START, listed.unwrap_or(usize::MAX), scene.clone())
+    });
     scenes
 }
 
@@ -593,7 +601,7 @@ struct Showcase {
     /// The looks turn while it holds the cursor: from a click in the view until Escape, while the
     /// world has a look.
     grab: CursorGrab,
-    /// The scenes, in name order, for Page Up and Page Down.
+    /// The scenes, in the Scenes menu's order, for Page Up and Page Down.
     scenes: Vec<String>,
 }
 
@@ -805,10 +813,11 @@ impl Showcase {
         actions.describe_control(escape, back);
         let swap = "In `ui_themes.ron`, swaps the engine's theme and `ui/brutal.theme`";
         actions.describe_control(Control::Source(Source::Key(Key::KeyR)), swap);
-        let next = "Changes to the next scene in name order, wrapping from the last to the first";
+        let next = "Changes to the next scene in the Scenes menu's order, wrapping from the last \
+                    to the first";
         actions.describe_control(Control::Source(Source::Key(Key::PageDown)), next);
-        let before = "Changes to the previous scene in name order, wrapping from the first to the \
-                      last";
+        let before = "Changes to the previous scene in the Scenes menu's order, wrapping from the \
+                      first to the last";
         actions.describe_control(Control::Source(Source::Key(Key::PageUp)), before);
         Self {
             actions,

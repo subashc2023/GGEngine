@@ -899,7 +899,8 @@ fn the_menus_presses_reach_the_world_as_commands() {
     showcase.update(&mut cx, frame);
 }
 
-/// Page Down and Page Up step through the scenes in the order of their names.
+/// Page Down and Page Up step through the scenes in the Scenes menu's order, from the start scene,
+/// wrapping at either end.
 ///
 /// A step starts from the scene the world's entities came from: the start scene before any change
 /// has gone in. Each step queues a command, and the next tick asks for the scene with it. A step
@@ -907,11 +908,11 @@ fn the_menus_presses_reach_the_world_as_commands() {
 #[test]
 fn the_page_keys_step_through_the_scenes() {
     let (mut cx, mut showcase) = loaded();
-    let names: Vec<String> = scenes()
-        .iter()
-        .map(|path| format!("scenes/{}", path.file_name().expect("a name").display()))
-        .collect();
-    assert_eq!(showcase.scenes, names);
+    let gallery = crate::gallery::levels()
+        .into_iter()
+        .map(|level| level.scene);
+    let order: Vec<String> = std::iter::once(START.to_owned()).chain(gallery).collect();
+    assert_eq!(showcase.scenes, order);
     let key = |key| Event::Key {
         key,
         pressed: true,
@@ -923,10 +924,8 @@ fn the_page_keys_step_through_the_scenes() {
         showcase.tick(cx.world_mut(), Tick { number: 0 });
         cx.world().scene_asked().map(str::to_owned)
     };
-    let start = names.iter().position(|name| name == START).expect("listed");
-    let after = names[(start + 1) % names.len()].clone();
-    assert_eq!(step(&mut cx, Key::PageDown), Some(after));
-    assert_eq!(step(&mut cx, Key::PageUp), Some(names[start - 1].clone()));
+    assert_eq!(step(&mut cx, Key::PageDown), Some(order[1].clone()));
+    assert_eq!(step(&mut cx, Key::PageUp), order.last().cloned());
 }
 
 /// The widgets' UI takes input only while widgets are in the world.
