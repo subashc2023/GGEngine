@@ -172,12 +172,13 @@ impl Lit {
         let parent = world.component::<Parent>();
         // Every entity with a light, with or without a transform.
         let lit = || {
-            let tables = world.tables().iter().filter(|table| table.has(light));
+            let tables = world.tables_holding(light);
             tables.flat_map(|table| table.entities().iter().copied())
         };
         let tables = || {
-            let tables = world.tables().iter().enumerate();
-            tables.filter(|(_, table)| table.has(light) && table.has(transform))
+            let held = world.tables_with(light).iter().map(|&index| index as usize);
+            let tables = held.map(|index| (index, &world.tables()[index]));
+            tables.filter(|(_, table)| table.has(transform))
         };
         let moved = |(index, table): (usize, &crate::ecs::Table)| {
             let marks = table.changed(transform).expect("it has transforms");

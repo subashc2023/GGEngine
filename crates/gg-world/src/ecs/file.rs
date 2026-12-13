@@ -1143,6 +1143,7 @@ impl World {
             ticks_begun: self.ticks_begun,
             tables: Vec::new(),
             by_signature: HashMap::default(),
+            by_component: Vec::new(),
             components: self.components.clone(),
             scratch: Vec::new(),
             lists: Vec::new(),

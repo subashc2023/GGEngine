@@ -207,10 +207,7 @@ impl Busy {
             _ => None,
         };
         // Stale entries pile up as machines rest again; past twice the machines, start again.
-        let machines: usize = (world.tables().iter())
-            .filter(|rows| rows.has(machine))
-            .map(|rows| rows.entities().len())
-            .sum();
+        let machines = world.rows_of(machine) as usize;
         let wheel = &mut self.wheel;
         if wheel.queued() > 2 * machines + 1024 || wheel.next().is_none_or(|next| tick + 1 < next) {
             since = None;
@@ -218,7 +215,7 @@ impl Busy {
         if since.is_none() {
             wheel.start(tick);
         }
-        for rows in world.tables().iter().filter(|rows| rows.has(machine)) {
+        for rows in world.tables_holding(machine) {
             let marks = [rows.joined(), rows.changed(machine).expect("it has them")];
             if since.is_some_and(|tick| !marks.iter().any(|marks| marks.since(tick))) {
                 continue;

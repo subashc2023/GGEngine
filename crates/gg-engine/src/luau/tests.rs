@@ -6624,7 +6624,7 @@ fn worldly_cases() -> Vec<(&'static str, Made, &'static str)> {
         (
             "BELTED: a line's items",
             |world| {
-                let items = BeltItems(vec![BeltItem { gap: 1, kind: 0 }; 100_000]);
+                let items = BeltItems::from(vec![BeltItem { gap: 1, kind: 0 }; 100_000]);
                 let belt = Belt {
                     length: 1 << 26,
                     spacing: 1,
@@ -6953,7 +6953,7 @@ fn a_line_s_calls_pay_for_its_items() {
     use crate::{Belt, BeltItem, BeltItems};
 
     let mut world = World::default();
-    let items = |count| BeltItems(vec![BeltItem { gap: 1, kind: 0 }; count]);
+    let items = |count| BeltItems::from(vec![BeltItem { gap: 1, kind: 0 }; count]);
     let belt = Belt {
         length: 1 << 26,
         spacing: 1,

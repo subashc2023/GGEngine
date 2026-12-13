@@ -190,14 +190,11 @@ impl Named {
         self.held.clear();
         self.rows.clear();
         self.sorted.clear();
-        for (at, table) in tables.iter().enumerate() {
-            if !table.has(id) {
-                continue;
-            }
+        for &at in world.tables_with(id) {
+            let table = &tables[at as usize];
             let from = self.rows.len();
             self.rows.extend_from_slice(table.entities());
-            self.held.push((at, from..self.rows.len()));
-            let at = u32::try_from(at).expect("fewer than 2^32 tables");
+            self.held.push((at as usize, from..self.rows.len()));
             for (row, &entity) in (0..).zip(table.entities()) {
                 let entity_id = world.id(entity).expect("a living entity has an ID");
                 self.sorted.push((entity_id, at, row));
@@ -222,7 +219,7 @@ impl Named {
 ///
 /// It reads each named entity's name once: a caller pays for the named entities first.
 fn name_bytes(world: &World, id: ComponentId) -> u64 {
-    let tables = world.tables().iter().filter(|table| table.has(id));
+    let tables = world.tables_holding(id);
     let names = tables.flat_map(|table| table.column::<Name>(id).unwrap_or_default());
     names.fold(0u64, |bytes, name| {
         bytes.saturating_add(name.0.len() as u64)
@@ -312,7 +309,7 @@ impl Index {
         let listed = &mut self.lists[at];
         (listed.serial, listed.version, listed.read) = (serial, version, read);
         listed.entities.clear();
-        let tables = world.tables().iter().filter(|table| table.has(id));
+        let tables = world.tables_holding(id);
         listed
             .entities
             .extend(tables.flat_map(|table| table.entities()));

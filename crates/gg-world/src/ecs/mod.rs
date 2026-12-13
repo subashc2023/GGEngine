@@ -435,6 +435,8 @@ pub struct World {
     /// Each table by sorted component types. Looked up, never iterated, so its random order never
     /// shows.
     by_signature: HashMap<Box<[ComponentId]>, u32, Keyed>,
+    /// Ascending table indices holding each [`ComponentId`], indexed by `id.0`.
+    by_component: Vec<Vec<u32>>,
     components: Components,
     /// The component types of the table an entity moves to.
     scratch: Vec<ComponentId>,
@@ -573,6 +575,7 @@ impl World {
             ticks_begun: 0,
             tables: Vec::new(),
             by_signature: HashMap::default(),
+            by_component: Vec::new(),
             components,
             scratch: Vec::new(),
             lists: Vec::new(),
@@ -966,7 +969,7 @@ impl World {
     ///
     /// If `Q` names a component twice.
     pub fn query<Q: ReadOnlyQuery>(&self) -> QueryIter<'_, Q> {
-        QueryIter::new(&self.tables, &self.components)
+        QueryIter::new(&self.tables, &self.by_component, &self.components)
     }
 
     /// Like [`query`](Self::query), with terms that change components too, such as
@@ -988,7 +991,31 @@ impl World {
     ///
     /// If `Q` names a component twice: two terms would reach the same values.
     pub fn query_mut<Q: Query>(&mut self) -> QueryIterMut<'_, Q> {
-        QueryIterMut::new(&mut self.tables, &self.components, self.change_tick.now())
+        QueryIterMut::new(
+            &mut self.tables,
+            &self.by_component,
+            &self.components,
+            self.change_tick.now(),
+        )
+    }
+
+    /// Ascending table indices holding component `id`.
+    #[doc(hidden)]
+    pub fn tables_with(&self, id: ComponentId) -> &[u32] {
+        self.by_component
+            .get(id.0 as usize)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// The tables holding component `id`, by ascending index.
+    #[doc(hidden)]
+    pub fn tables_holding(&self, id: ComponentId) -> impl Iterator<Item = &Table> + Clone {
+        (self.tables_with(id).iter()).map(|&index| &self.tables[index as usize])
+    }
+
+    /// Whether `slot` spawned, returned, or left after `tick`.
+    pub(crate) fn slot_lived_since(&self, slot: usize, tick: u64) -> bool {
+        self.slot_lived.get(slot).is_some_and(|&t| t > tick)
     }
 
     /// The world's tables: one for each set of component types.
@@ -1086,6 +1113,13 @@ impl World {
             return table;
         }
         let table = u32::try_from(self.tables.len()).expect("fewer than 2^32 tables");
+        for &id in signature {
+            let at = id.0 as usize;
+            if self.by_component.len() <= at {
+                self.by_component.resize_with(at + 1, Vec::new);
+            }
+            self.by_component[at].push(table);
+        }
         self.tables.push(Table::new(signature, &self.components));
         self.by_signature.insert(signature.into(), table);
         table
@@ -1260,6 +1294,7 @@ impl World {
             ticks_begun: self.ticks_begun,
             tables: Vec::new(),
             by_signature: HashMap::default(),
+            by_component: Vec::new(),
             components: self.components.clone(),
             scratch: Vec::new(),
             lists: Vec::new(),
@@ -1531,8 +1566,22 @@ impl crate::WorldInternal for World {
                     at.table = remap[at.table as usize];
                 }
             }
+            for list in &mut self.by_component {
+                list.clear();
+            }
+            for (index, table) in self.tables.iter().enumerate() {
+                let index = index as u32;
+                for &id in table.components() {
+                    let at = id.0 as usize;
+                    if self.by_component.len() <= at {
+                        self.by_component.resize_with(at + 1, Vec::new);
+                    }
+                    self.by_component[at].push(index);
+                }
+            }
             self.retire_inverses();
         }
+        self.by_component.truncate(len);
         self.components.forget(len);
         debug_assert!(
             (self.tables.iter().flat_map(Table::components))

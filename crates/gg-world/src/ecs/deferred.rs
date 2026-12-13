@@ -251,7 +251,12 @@ impl World {
     ///
     /// If `Q` names a component twice.
     pub fn query_deferred<Q: Query>(&mut self) -> (QueryIterMut<'_, Q>, &mut Deferred) {
-        let query = QueryIterMut::new(&mut self.tables, &self.components, self.change_tick.now());
+        let query = QueryIterMut::new(
+            &mut self.tables,
+            &self.by_component,
+            &self.components,
+            self.change_tick.now(),
+        );
         (query, &mut self.deferred)
     }
 

@@ -161,6 +161,29 @@ impl Held {
             .take_while(|&slot| slot != Self::EMPTY)
             .any(|slot| lived.get(slot as usize).copied().unwrap_or(false))
     }
+
+    /// `(min_slot, max_slot, bloom)` across the slots held in `words`; `(u32::MAX, 0, 0)` if none.
+    pub(super) fn summary(words: [u64; 2]) -> (u32, u32, u64) {
+        if words[0] as u32 == Self::ANY {
+            return (0, u32::MAX, u64::MAX);
+        }
+        let (mut min, mut max, mut bloom) = (u32::MAX, 0u32, 0u64);
+        let slots = words
+            .into_iter()
+            .flat_map(|word| [word as u32, (word >> 32) as u32]);
+        for slot in slots.take_while(|&slot| slot != Self::EMPTY) {
+            min = min.min(slot);
+            max = max.max(slot);
+            bloom |= slot_bit(slot);
+        }
+        (min, max, bloom)
+    }
+}
+
+/// 64-bit Bloom bit for `slot`, spreading adjacent and strided slots across all 64 bits.
+#[inline]
+pub(super) fn slot_bit(slot: u32) -> u64 {
+    1u64 << ((slot ^ (slot >> 6) ^ (slot >> 12)) & 63)
 }
 
 impl Digest<'_> {
@@ -570,6 +593,15 @@ impl Hashes {
 }
 
 impl World {
+    /// Whether this world has ever computed [`World::hash`].
+    pub(super) fn has_hashed(&self) -> bool {
+        self.hashes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .names
+            .is_some()
+    }
+
     /// The world's hash, compared at each tick by a run that must match another.
     ///
     /// It computes again only what changed since the last hash, on the job system's threads. It
@@ -581,10 +613,22 @@ impl World {
         let now = self.change_tick.take();
         let names = (self.assets.names(), self.assets.counts());
         let lives = self.lives.wrapping_sub(hashes.lives);
+        let (mut lived_min, mut lived_max, mut lived_bloom) = (u32::MAX, 0u32, 0u64);
+        let noted_all = lives == hashes.noted;
+        if lives != 0 && noted_all {
+            for &slot in &hashes.lived {
+                lived_min = lived_min.min(slot);
+                lived_max = lived_max.max(slot);
+                lived_bloom |= slot_bit(slot);
+            }
+        }
         let stale = Stale {
             types: hashes.revision != self.components.revision(),
             lives: lives != 0,
-            lived: (lives == hashes.noted).then_some(&hashes.living[..]),
+            lived: noted_all.then_some(&hashes.living[..]),
+            lived_min,
+            lived_max,
+            lived_bloom,
             names: hashes.names != Some(names),
         };
         let mut content = 0u64;

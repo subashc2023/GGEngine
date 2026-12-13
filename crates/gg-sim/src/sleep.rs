@@ -367,10 +367,7 @@ impl Sleepers {
             _ => None,
         };
         // Stale entries pile up as sleepers wake by events; past twice the sleepers, start again.
-        let sleeping: usize = (world.tables().iter())
-            .filter(|rows| rows.has(asleep))
-            .map(|rows| rows.entities().len())
-            .sum();
+        let sleeping = world.rows_of(asleep) as usize;
         // The wheel turns only on: a tick before the last call's starts again.
         let wheel = &mut self.wheel;
         if wheel.queued() > 2 * sleeping + 1024 || wheel.next().is_none_or(|next| tick + 1 < next) {
@@ -380,7 +377,7 @@ impl Sleepers {
             wheel.start(tick);
         }
         let mut looked = since.is_none();
-        for rows in world.tables().iter().filter(|rows| rows.has(asleep)) {
+        for rows in world.tables_holding(asleep) {
             let marks = [rows.joined(), rows.changed(asleep).expect("it has them")];
             if since.is_some_and(|tick| !marks.iter().any(|marks| marks.since(tick))) {
                 continue;

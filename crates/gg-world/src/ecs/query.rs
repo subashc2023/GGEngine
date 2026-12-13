@@ -4,6 +4,7 @@ use std::any::{TypeId, type_name};
 use std::fmt;
 use std::iter::{self, Copied, Zip};
 use std::marker::PhantomData;
+use std::mem;
 use std::ops::{Deref, DerefMut};
 use std::slice;
 
@@ -46,9 +47,72 @@ pub trait Query: seal::Query {}
 )]
 pub trait ReadOnlyQuery: Query + seal::ReadOnlyQuery {}
 
+enum TableScan<'w> {
+    All(slice::Iter<'w, Table>),
+    Indexed {
+        tables: &'w [Table],
+        indices: slice::Iter<'w, u32>,
+    },
+}
+
+impl<'w> TableScan<'w> {
+    #[inline]
+    fn next_matching<Q: seal::Query>(&mut self, needs: Q::Needs) -> Option<&'w Table> {
+        match self {
+            Self::All(tables) => tables.find(|table| Q::matches(needs, table)),
+            Self::Indexed { tables, indices } => {
+                for &idx in indices.by_ref() {
+                    let table = &tables[idx as usize];
+                    if Q::matches(needs, table) {
+                        return Some(table);
+                    }
+                }
+                None
+            }
+        }
+    }
+}
+
+enum TableScanMut<'w> {
+    All(slice::IterMut<'w, Table>),
+    Indexed {
+        tables: &'w mut [Table],
+        offset: usize,
+        indices: slice::Iter<'w, u32>,
+    },
+}
+
+impl<'w> TableScanMut<'w> {
+    #[inline]
+    fn next_matching<Q: seal::Query>(&mut self, needs: Q::Needs) -> Option<&'w mut Table> {
+        match self {
+            Self::All(tables) => tables.find(|table| Q::matches(needs, table)),
+            Self::Indexed {
+                tables,
+                offset,
+                indices,
+            } => {
+                for &idx in indices.by_ref() {
+                    let target = idx as usize;
+                    if !Q::matches(needs, &tables[target - *offset]) {
+                        continue;
+                    }
+                    let skip = target - *offset;
+                    let (_, rest) = mem::take(tables).split_at_mut(skip);
+                    let (table, tail) = rest.split_first_mut().expect("indexed table exists");
+                    *tables = tail;
+                    *offset = target + 1;
+                    return Some(table);
+                }
+                None
+            }
+        }
+    }
+}
+
 /// The entities a [`World::query`](super::World::query) finds, table by table.
 pub struct QueryIter<'w, Q: ReadOnlyQuery> {
-    tables: slice::Iter<'w, Table>,
+    tables: TableScan<'w>,
     /// `None` if a component it needs has never been in the world: no table matches.
     needs: Option<Q::Needs>,
     /// The rows left of the table it's in.
@@ -57,7 +121,7 @@ pub struct QueryIter<'w, Q: ReadOnlyQuery> {
 
 /// The entities a [`World::query_mut`](super::World::query_mut) finds, table by table.
 pub struct QueryIterMut<'w, Q: Query> {
-    tables: slice::IterMut<'w, Table>,
+    tables: TableScanMut<'w>,
     needs: Option<Q::Needs>,
     rows: Option<Q::Fetch<'w>>,
     /// The tick that marks changed the `&mut` terms' columns, at all rows, in each table reached,
@@ -67,22 +131,48 @@ pub struct QueryIterMut<'w, Q: Query> {
 }
 
 impl<'w, Q: ReadOnlyQuery> QueryIter<'w, Q> {
-    pub(super) fn new(tables: &'w [Table], components: &Components) -> Self {
+    pub(super) fn new(
+        tables: &'w [Table],
+        by_component: &'w [Vec<u32>],
+        components: &Components,
+    ) -> Self {
         Q::check();
+        let needs = Q::needs(components);
+        let scan = match needs.and_then(|n| Q::candidate_tables(n, by_component)) {
+            Some(list) => TableScan::Indexed {
+                tables,
+                indices: list.iter(),
+            },
+            None => TableScan::All(tables.iter()),
+        };
         Self {
-            tables: tables.iter(),
-            needs: Q::needs(components),
+            tables: scan,
+            needs,
             rows: None,
         }
     }
 }
 
 impl<'w, Q: Query> QueryIterMut<'w, Q> {
-    pub(super) fn new(tables: &'w mut [Table], components: &Components, tick: u64) -> Self {
+    pub(super) fn new(
+        tables: &'w mut [Table],
+        by_component: &'w [Vec<u32>],
+        components: &Components,
+        tick: u64,
+    ) -> Self {
         Q::check();
+        let needs = Q::needs(components);
+        let scan = match needs.and_then(|n| Q::candidate_tables(n, by_component)) {
+            Some(list) => TableScanMut::Indexed {
+                tables,
+                offset: 0,
+                indices: list.iter(),
+            },
+            None => TableScanMut::All(tables.iter_mut()),
+        };
         Self {
-            tables: tables.iter_mut(),
-            needs: Q::needs(components),
+            tables: scan,
+            needs,
             rows: None,
             tick,
         }
@@ -98,13 +188,13 @@ impl<'w, Q: ReadOnlyQuery> Iterator for QueryIter<'w, Q> {
                 return Some(item);
             }
             let needs = self.needs?;
-            let table = self.tables.find(|table| Q::matches(needs, table))?;
+            let table = self.tables.next_matching::<Q>(needs)?;
             self.rows = Some(Q::fetch(needs, table));
         }
     }
 
     /// A table at a time, so `for_each` and the like loop over each table's columns.
-    fn fold<B, F: FnMut(B, Self::Item) -> B>(self, init: B, mut f: F) -> B {
+    fn fold<B, F: FnMut(B, Self::Item) -> B>(mut self, init: B, mut f: F) -> B {
         let mut acc = match self.rows {
             Some(rows) => rows.fold(init, &mut f),
             None => init,
@@ -112,10 +202,8 @@ impl<'w, Q: ReadOnlyQuery> Iterator for QueryIter<'w, Q> {
         let Some(needs) = self.needs else {
             return acc;
         };
-        for table in self.tables {
-            if Q::matches(needs, table) {
-                acc = Q::fetch(needs, table).fold(acc, &mut f);
-            }
+        while let Some(table) = self.tables.next_matching::<Q>(needs) {
+            acc = Q::fetch(needs, table).fold(acc, &mut f);
         }
         acc
     }
@@ -130,13 +218,13 @@ impl<'w, Q: Query> Iterator for QueryIterMut<'w, Q> {
                 return Some(item);
             }
             let needs = self.needs?;
-            let table = self.tables.find(|table| Q::matches(needs, table))?;
+            let table = self.tables.next_matching::<Q>(needs)?;
             self.rows = Some(Q::fetch_mut(needs, table, self.tick));
         }
     }
 
     /// A table at a time, so `for_each` and the like loop over each table's columns.
-    fn fold<B, F: FnMut(B, Self::Item) -> B>(self, init: B, mut f: F) -> B {
+    fn fold<B, F: FnMut(B, Self::Item) -> B>(mut self, init: B, mut f: F) -> B {
         let mut acc = match self.rows {
             Some(rows) => rows.fold(init, &mut f),
             None => init,
@@ -144,10 +232,8 @@ impl<'w, Q: Query> Iterator for QueryIterMut<'w, Q> {
         let Some(needs) = self.needs else {
             return acc;
         };
-        for table in self.tables {
-            if Q::matches(needs, table) {
-                acc = Q::fetch_mut(needs, table, self.tick).fold(acc, &mut f);
-            }
+        while let Some(table) = self.tables.next_matching::<Q>(needs) {
+            acc = Q::fetch_mut(needs, table, self.tick).fold(acc, &mut f);
         }
         acc
     }
@@ -173,18 +259,16 @@ impl<'w, Q: Query> QueryIterMut<'w, Q> {
     ///
     /// If `f` panics, this panics with its payload. In the pool, other runs may have changed by
     /// then.
-    pub fn par_for_each(self, f: impl Fn(Q::Item<'w>) + Sync) {
+    pub fn par_for_each(mut self, f: impl Fn(Q::Item<'w>) + Sync) {
         if let Some(rows) = self.rows {
             rows.for_each(&f);
         }
         let Some(needs) = self.needs else {
             return;
         };
-        for table in self.tables {
-            if Q::matches(needs, table) {
-                let len = table.entities().len();
-                split::<Q, _>(Q::slices_mut(needs, table, self.tick), len, &f);
-            }
+        while let Some(table) = self.tables.next_matching::<Q>(needs) {
+            let len = table.entities().len();
+            split::<Q, _>(Q::slices_mut(needs, table, self.tick), len, &f);
         }
     }
 }
@@ -259,6 +343,10 @@ mod seal {
 
         /// `None` if a component hasn't been seen in `components`: no table matches.
         fn needs(components: &Components) -> Option<Self::Needs>;
+
+        /// Shortest ascending list of table indices for a required component; `None` if the query
+        /// has no required components.
+        fn candidate_tables(needs: Self::Needs, by_component: &[Vec<u32>]) -> Option<&[u32]>;
 
         fn matches(needs: Self::Needs, table: &Table) -> bool;
 
@@ -336,6 +424,11 @@ mod seal {
 
         fn need(components: &Components) -> Option<Self::Need>;
 
+        /// Component ID required on every matching table, if this term requires one.
+        fn required_id(_need: Self::Need) -> Option<ComponentId> {
+            None
+        }
+
         fn has(need: Self::Need, table: &Table) -> bool;
 
         /// Whether the column of component `id` is the one it takes.
@@ -381,6 +474,10 @@ impl<T: Component> Term for &T {
 
     fn need(components: &Components) -> Option<ComponentId> {
         components.get(TypeId::of::<T>())
+    }
+
+    fn required_id(need: ComponentId) -> Option<ComponentId> {
+        Some(need)
     }
 
     fn has(need: ComponentId, table: &Table) -> bool {
@@ -435,6 +532,10 @@ impl<T: Writable> Term for &mut T {
 
     fn need(components: &Components) -> Option<ComponentId> {
         components.get(TypeId::of::<T>())
+    }
+
+    fn required_id(need: ComponentId) -> Option<ComponentId> {
+        Some(need)
     }
 
     fn has(need: ComponentId, table: &Table) -> bool {
@@ -572,6 +673,10 @@ impl<T: Writable> Term for Mut<T> {
 
     fn need(components: &Components) -> Option<ComponentId> {
         components.get(TypeId::of::<T>())
+    }
+
+    fn required_id(need: ComponentId) -> Option<ComponentId> {
+        Some(need)
     }
 
     fn has(need: ComponentId, table: &Table) -> bool {
@@ -728,6 +833,11 @@ macro_rules! term_query {
 
             fn needs(components: &Components) -> Option<Self::Needs> {
                 <$term as Term>::need(components)
+            }
+
+            fn candidate_tables(needs: Self::Needs, by_component: &[Vec<u32>]) -> Option<&[u32]> {
+                <$term as Term>::required_id(needs)
+                    .map(|id| by_component.get(id.0 as usize).map_or(&[][..], Vec::as_slice))
             }
 
             fn matches(needs: Self::Needs, table: &Table) -> bool {
@@ -895,6 +1005,19 @@ macro_rules! tuple_query {
 
             fn needs(components: &Components) -> Option<Self::Needs> {
                 Some(($($T::need(components)?,)+))
+            }
+
+            fn candidate_tables(needs: Self::Needs, by_component: &[Vec<u32>]) -> Option<&[u32]> {
+                let mut best: Option<&[u32]> = None;
+                $(
+                    if let Some(id) = $T::required_id(needs.$i) {
+                        let list = by_component.get(id.0 as usize).map_or(&[][..], Vec::as_slice);
+                        if best.is_none_or(|prev| list.len() < prev.len()) {
+                            best = Some(list);
+                        }
+                    }
+                )+
+                best
             }
 
             fn matches(needs: Self::Needs, table: &Table) -> bool {

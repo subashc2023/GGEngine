@@ -9,7 +9,7 @@
 
 use std::sync::Mutex;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::atomic::{AtomicU64, AtomicUsize};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize};
 
 use gg_renderer::Sprite;
 
@@ -80,27 +80,106 @@ pub struct BeltItem {
 ///
 /// Most lines' items move each tick, so the hash reads most lines each tick. A list would cost two
 /// of the hash's mixes an item; the sum costs a multiply and an add an item, and one mix.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct BeltItems(pub Vec<BeltItem>);
+#[derive(Debug, Default)]
+pub struct BeltItems {
+    items: Vec<BeltItem>,
+    cached_sum: AtomicU64,
+    sum_valid: AtomicBool,
+}
+
+impl Clone for BeltItems {
+    fn clone(&self) -> Self {
+        Self {
+            items: self.items.clone(),
+            cached_sum: AtomicU64::new(self.cached_sum.load(Relaxed)),
+            sum_valid: AtomicBool::new(self.sum_valid.load(Relaxed)),
+        }
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        self.items.clone_from(&source.items);
+        *self.cached_sum.get_mut() = source.cached_sum.load(Relaxed);
+        *self.sum_valid.get_mut() = source.sum_valid.load(Relaxed);
+    }
+}
+
+impl PartialEq for BeltItems {
+    fn eq(&self, other: &Self) -> bool {
+        self.items == other.items
+    }
+}
+
+impl Eq for BeltItems {}
 
 /// The sum's multiplier: odd, so an item's change always changes the sum. It's π's fraction's
 /// fourth 64-bit word, which none of the ECS's other constants is.
 const ITEMS_SUM: u64 = 0x082e_fa98_ec4e_6c89;
 
+const ITEMS_SUM_POW: [u64; 64] = {
+    let mut table = [0u64; 64];
+    table[0] = 1;
+    let mut i = 1;
+    while i < 64 {
+        table[i] = table[i - 1].wrapping_mul(ITEMS_SUM);
+        i += 1;
+    }
+    table
+};
+
+#[inline]
+fn items_sum_pow(mut exp: usize) -> u64 {
+    if exp < ITEMS_SUM_POW.len() {
+        return ITEMS_SUM_POW[exp];
+    }
+    let mut acc = 1u64;
+    let mut base = ITEMS_SUM;
+    while exp > 0 {
+        if exp & 1 != 0 {
+            acc = acc.wrapping_mul(base);
+        }
+        base = base.wrapping_mul(base);
+        exp >>= 1;
+    }
+    acc
+}
+
 impl BeltItems {
     /// The items' sum: each item's gap and kind as a word, the front's multiplied most often by
-    /// [`ITEMS_SUM`].
+    /// [`ITEMS_SUM`]. Cached inline on [`BeltItems`] so steady-state hashes avoid chasing per-belt
+    /// heap allocations.
     fn sum(&self) -> u64 {
-        self.0.iter().fold(0u64, |sum, item| {
+        if self.sum_valid.load(Relaxed) {
+            return self.cached_sum.load(Relaxed);
+        }
+        let sum = self.items.iter().fold(0u64, |sum, item| {
             let word = u64::from(item.gap) | u64::from(item.kind) << 32;
             sum.wrapping_mul(ITEMS_SUM).wrapping_add(word)
-        })
+        });
+        self.cached_sum.store(sum, Relaxed);
+        self.sum_valid.store(true, Relaxed);
+        sum
+    }
+
+    #[inline]
+    fn decrease_gap(&mut self, index: usize, by: u32) -> u32 {
+        self.items[index].gap -= by;
+        if *self.sum_valid.get_mut() {
+            let exp = self.items.len() - 1 - index;
+            let delta = u64::from(by).wrapping_mul(items_sum_pow(exp));
+            let sum = self.cached_sum.get_mut();
+            *sum = sum.wrapping_sub(delta);
+        }
+        self.items[index].gap
     }
 }
 
 impl From<Vec<BeltItem>> for BeltItems {
     fn from(items: Vec<BeltItem>) -> Self {
-        Self(items)
+        Self {
+            items,
+            cached_sum: AtomicU64::new(0),
+            sum_valid: AtomicBool::new(false),
+        }
     }
 }
 
@@ -108,13 +187,14 @@ impl std::ops::Deref for BeltItems {
     type Target = Vec<BeltItem>;
 
     fn deref(&self) -> &Vec<BeltItem> {
-        &self.0
+        &self.items
     }
 }
 
 impl std::ops::DerefMut for BeltItems {
     fn deref_mut(&mut self) -> &mut Vec<BeltItem> {
-        &mut self.0
+        *self.sum_valid.get_mut() = false;
+        &mut self.items
     }
 }
 
@@ -125,42 +205,44 @@ impl Reflect for BeltItems {
     }
 
     fn to_value(&self) -> crate::reflect::Value {
-        self.0.to_value()
+        self.items.to_value()
     }
 
     fn from_value(value: &crate::reflect::Value) -> gg_core::Result<Self> {
-        Vec::from_value(value).map(Self)
+        Vec::from_value(value).map(Self::from)
     }
 
     fn with_value(&self, value: &crate::reflect::Value) -> gg_core::Result<Self> {
-        self.0.with_value(value).map(Self)
+        self.items.with_value(value).map(Self::from)
     }
 
     fn set_value(&mut self, value: &crate::reflect::Value) -> gg_core::Result<()> {
-        self.0.set_value(value)
+        *self.sum_valid.get_mut() = false;
+        self.items.set_value(value)
     }
 
     fn part(&self, index: u32) -> Option<&dyn Reflect> {
-        self.0.part(index)
+        self.items.part(index)
     }
 
     fn part_mut(&mut self, index: u32) -> Option<&mut dyn Reflect> {
-        self.0.part_mut(index)
+        *self.sum_valid.get_mut() = false;
+        self.items.part_mut(index)
     }
 
     /// Its length, then its sum: a list's length tells where it ends. The world's measure counts
     /// those two words and two words an item, as a list of them would write, without summing.
     fn digest(&self, to: &mut crate::reflect::Digest<'_>) {
         if to.measuring() {
-            to.count(16 + 16 * self.0.len() as u64);
+            to.count(16 + 16 * self.items.len() as u64);
             return;
         }
-        to.word(self.0.len() as u64);
+        to.word(self.items.len() as u64);
         to.word(self.sum());
     }
 
     fn entities_mut(&mut self, each: &mut dyn FnMut(&mut Entity)) {
-        self.0.entities_mut(each);
+        self.items.entities_mut(each);
     }
 
     fn placeholder() -> gg_core::Result<Self> {
@@ -173,11 +255,13 @@ impl Reflect for BeltItems {
 
     fn copy_from_reflected(&mut self, source: &dyn Reflect) -> gg_core::Result<()> {
         let other = crate::reflect::downcast_ref::<Self>(source)?;
-        self.0.copy_from_reflected(&other.0)
+        self.clone_from(other);
+        Ok(())
     }
 
     fn as_list_mut(&mut self) -> Option<crate::reflect::ListTarget<'_>> {
-        self.0.as_list_mut()
+        *self.sum_valid.get_mut() = false;
+        self.items.as_list_mut()
     }
 }
 
@@ -344,13 +428,13 @@ impl Belt {
         let was_resting = self.items.first().is_some_and(|first| first.gap == 0);
         let mut left = self.speed;
         while left > 0 && moving < len {
-            let item = &mut self.items[moving as usize];
+            let cur_gap = self.items.items[moving as usize].gap;
             let least = if moving == 0 { 0 } else { self.spacing };
-            if item.gap > least {
-                let by = left.min(item.gap - least);
-                item.gap -= by;
+            if cur_gap > least {
+                let by = left.min(cur_gap - least);
+                let remaining = self.items.decrease_gap(moving as usize, by);
                 left -= by;
-                if item.gap > least {
+                if remaining > least {
                     break;
                 }
             }
@@ -397,10 +481,7 @@ pub fn step_belts(world: &mut World) {
         world.insert_resource(Lines::default());
     }
     let hears = hears(world);
-    let lines: usize = (world.tables().iter())
-        .filter(|rows| rows.has(belt))
-        .map(|rows| rows.entities().len())
-        .sum();
+    let lines = world.rows_of(belt) as usize;
     world.resource_scope(|world, lines_kept: &mut Lines| {
         let (arrived, feeding) = (&mut lines_kept.arrived, &mut lines_kept.feeding);
         arrived.start(lines);

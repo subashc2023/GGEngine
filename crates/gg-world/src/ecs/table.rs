@@ -7,9 +7,9 @@
 use std::any::{Any, TypeId, type_name};
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::Relaxed;
+use std::sync::{Arc, OnceLock};
 use std::{iter, mem, slice};
 
 use gg_core::{Error, Result};
@@ -631,8 +631,13 @@ pub struct Table {
     /// When each row's entity joined, by spawn or move. Tables without columns mark it too.
     joined: Changed,
     entities: Vec<Entity>,
-    /// Its part of the world's hash as of the last hash.
-    hashed: Hashed,
+    /// Its part of the world's hash as of the last hash. Unset until a hash finds rows in it, so a
+    /// world that never hashes keeps none.
+    hashed: OnceLock<Hashed>,
+    /// How many rows left it, each the last row taking its place. While it stays, the rows it had
+    /// are the entities they were, and the rest joined after them: drawing's copy keeps those
+    /// rows ([`Past`](crate::interpolation::Past)). A world copied over it brings the copy's count.
+    removals: u64,
     /// The most rows it held since its last [`trim`](Self::trim). Its room's, never content: no
     /// measure or hash reads it.
     peak: usize,
@@ -906,7 +911,8 @@ impl Table {
                 .collect(),
             joined: Changed::default(),
             entities: Vec::new(),
-            hashed: Hashed::new(signature.len()),
+            hashed: OnceLock::new(),
+            removals: 0,
             peak: 0,
         }
     }
@@ -928,6 +934,11 @@ impl Table {
     /// Which entity each row is.
     pub fn entities(&self) -> &[Entity] {
         &self.entities
+    }
+
+    /// How many rows left it, by any way.
+    pub(crate) fn removals(&self) -> u64 {
+        self.removals
     }
 
     /// How many rows it has room for, without growing.
@@ -1074,7 +1085,9 @@ impl Table {
         for changed in &mut self.changed {
             changed.reserve_exact(additional);
         }
-        self.hashed.reserve_exact(additional);
+        if let Some(hashed) = self.hashed.get_mut() {
+            hashed.reserve_exact(additional);
+        }
     }
 
     /// Reserves room for `additional` more rows across entities, change ticks, hash state, and
@@ -1107,7 +1120,8 @@ impl Table {
     pub(super) fn overhead(&self) -> [usize; 3] {
         let ticks = self.changed.iter().map(Changed::bytes).sum::<usize>() + self.joined.bytes();
         let entities = self.entities.capacity() * size_of::<Entity>();
-        [ticks, entities, self.hashed.bytes()]
+        let hashed = self.hashed.get().map_or(0, Hashed::bytes);
+        [ticks, entities, hashed]
     }
 
     /// Pushes a copy of row `row` of `from`, a column of its type, onto the column at `position`,
@@ -1126,7 +1140,9 @@ impl Table {
         for changed in &mut self.changed {
             changed.push(tick);
         }
-        self.hashed.push();
+        if let Some(hashed) = self.hashed.get_mut() {
+            hashed.push();
+        }
     }
 
     /// Moves row `row`'s value in the column at `position` onto `to`, a column of its type.
@@ -1174,7 +1190,10 @@ impl Table {
         }
         self.entities.swap_remove(row);
         self.joined.swap_remove(row);
-        self.hashed.remove(row);
+        self.removals = self.removals.wrapping_add(1);
+        if let Some(hashed) = self.hashed.get_mut() {
+            hashed.remove(row);
+        }
         into.push_entity(entity, tick);
         self.entities.get(row).copied()
     }
@@ -1188,7 +1207,10 @@ impl Table {
         }
         self.entities.swap_remove(row);
         self.joined.swap_remove(row);
-        self.hashed.remove(row);
+        self.removals = self.removals.wrapping_add(1);
+        if let Some(hashed) = self.hashed.get_mut() {
+            hashed.remove(row);
+        }
         self.entities.get(row).copied()
     }
 
@@ -1209,7 +1231,10 @@ impl Table {
         }
         self.entities.swap_remove(row);
         self.joined.swap_remove(row);
-        self.hashed.remove(row);
+        self.removals = self.removals.wrapping_add(1);
+        if let Some(hashed) = self.hashed.get_mut() {
+            hashed.remove(row);
+        }
         (taken, self.entities.get(row).copied())
     }
 
@@ -1223,6 +1248,9 @@ impl Table {
 
     /// Brings its part of the world's hash up to date, as [`Hashed::rehash`] says.
     pub(super) fn rehash(&self, world: &World, now: u64, stale: hashed::Stale) -> (u64, u64) {
+        if self.entities.is_empty() && self.hashed.get().is_none() {
+            return (0, 0);
+        }
         let rows = hashed::Rows {
             components: &self.components,
             columns: &self.columns,
@@ -1230,13 +1258,18 @@ impl Table {
             joined: &self.joined,
             entities: &self.entities,
         };
-        self.hashed.rehash(&rows, world, now, stale)
+        let hashed = self
+            .hashed
+            .get_or_init(|| Hashed::with_rows(self.columns.len(), self.entities.len()));
+        hashed.rehash(&rows, world, now, stale)
     }
 
     /// Marks its rows as hashed at `tick`, which marked them all only to refresh what's kept by
     /// ticks. Its terms are its values' already ([`World::rewind`]).
     pub(super) fn hashed_at(&mut self, tick: u64) {
-        self.hashed.hashed_at(tick);
+        if let Some(hashed) = self.hashed.get_mut() {
+            hashed.hashed_at(tick);
+        }
     }
 
     /// The bytes its rows' room takes, about: each column's room, for as many rows as its entities
@@ -1266,7 +1299,9 @@ impl Table {
                 changed.shrink_to(rows);
             }
             self.entities.shrink_to(rows);
-            self.hashed.shrink_to(rows);
+            if let Some(hashed) = self.hashed.get_mut() {
+                hashed.shrink_to(rows);
+            }
         }
         self.peak = self.entities.len();
     }
@@ -1290,6 +1325,7 @@ impl Clone for Table {
             joined: self.joined.clone(),
             entities: self.entities.clone(),
             hashed: self.hashed.clone(),
+            removals: self.removals,
             peak: self.entities.len(),
         }
     }
@@ -1310,7 +1346,12 @@ impl Clone for Table {
             to.clone_from(from);
         }
         self.entities.clone_from(&source.entities);
-        self.hashed.clone_from(&source.hashed);
+        match (source.hashed.get(), self.hashed.get_mut()) {
+            (Some(from), Some(to)) => to.clone_from(from),
+            (Some(from), None) => self.hashed = OnceLock::from(from.clone()),
+            (None, _) => self.hashed = OnceLock::new(),
+        }
+        self.removals = source.removals;
         self.peak = self.peak.max(self.entities.len());
     }
 }

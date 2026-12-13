@@ -45,18 +45,76 @@ pub(super) const NAMED: u8 = 4;
 /// [`BLOCK`] rows of a table, as the last hash left them.
 ///
 /// Its rows' change marks are its table's ([`Changed::run_mark`]).
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Block {
     /// The digest of its rows' entities' IDs in order, as summed into [`Hashed::layout`].
     digest: AtomicU64,
+    /// Conservative `(min_slot, max_slot)` packed as `min | (max << 32)` for entity slots read by
+    /// rows in this block (`u32::MAX` min and `0` max when none).
+    slot_range: AtomicU64,
+    /// Conservative 64-bit Bloom mask of entity slots read by rows in this block.
+    slot_bloom: AtomicU64,
     /// [`MOVED`], [`HELD`] and [`NAMED`].
     flags: AtomicU8,
+}
+
+const EMPTY_RANGE: u64 = u32::MAX as u64;
+
+impl Default for Block {
+    fn default() -> Self {
+        Self {
+            digest: AtomicU64::new(0),
+            slot_range: AtomicU64::new(EMPTY_RANGE),
+            slot_bloom: AtomicU64::new(0),
+            flags: AtomicU8::new(0),
+        }
+    }
+}
+
+impl Block {
+    fn new_moved() -> Self {
+        Self {
+            flags: AtomicU8::new(MOVED),
+            ..Self::default()
+        }
+    }
+
+    #[inline]
+    fn pack_range(min: u32, max: u32) -> u64 {
+        u64::from(min) | (u64::from(max) << 32)
+    }
+
+    #[inline]
+    fn unpack_range(packed: u64) -> (u32, u32) {
+        (packed as u32, (packed >> 32) as u32)
+    }
+
+    fn include_mut(&mut self, r_min: u32, r_max: u32, r_bloom: u64) {
+        if r_bloom == 0 {
+            return;
+        }
+        let range = self.slot_range.get_mut();
+        let (min, max) = Self::unpack_range(*range);
+        *range = Self::pack_range(min.min(r_min), max.max(r_max));
+        *self.slot_bloom.get_mut() |= r_bloom;
+    }
+
+    #[inline]
+    fn may_read_lived(&self, lived_min: u32, lived_max: u32, lived_bloom: u64) -> bool {
+        if self.slot_bloom.load(Relaxed) & lived_bloom == 0 {
+            return false;
+        }
+        let (min, max) = Self::unpack_range(self.slot_range.load(Relaxed));
+        min <= lived_max && max >= lived_min
+    }
 }
 
 impl Clone for Block {
     fn clone(&self) -> Self {
         Self {
             digest: AtomicU64::new(self.digest.load(Relaxed)),
+            slot_range: AtomicU64::new(self.slot_range.load(Relaxed)),
+            slot_bloom: AtomicU64::new(self.slot_bloom.load(Relaxed)),
             flags: AtomicU8::new(self.flags.load(Relaxed)),
         }
     }
@@ -70,7 +128,9 @@ impl Clone for Block {
 /// - a value's term is its term at the last hash, or 0 if its row joined since; a value whose term
 ///   may be otherwise now has a mark after `clean`, or its column or row has, or its block reads
 ///   entities or assets;
-/// - a block whose rows' entities aren't those its digest read is [`MOVED`].
+/// - a block whose rows' entities aren't those its digest read is [`MOVED`];
+/// - a block's slot range and Bloom mask cover every slot its rows' `held` name. They may cover
+///   more: only a block computed whole narrows them.
 #[derive(Debug)]
 pub(crate) struct Hashed {
     /// Each value's term, by row then column: a hash computes again only the values changed, not
@@ -141,6 +201,8 @@ impl Clone for Hashed {
         self.blocks.truncate(source.blocks.len());
         for (from, to) in source.blocks.iter().zip(&mut self.blocks) {
             *to.digest.get_mut() = from.digest.load(Relaxed);
+            *to.slot_range.get_mut() = from.slot_range.load(Relaxed);
+            *to.slot_bloom.get_mut() = from.slot_bloom.load(Relaxed);
             *to.flags.get_mut() = from.flags.load(Relaxed);
         }
         let have = self.blocks.len();
@@ -162,6 +224,11 @@ pub(super) struct Stale<'a> {
     pub(super) lives: bool,
     /// The slots whose entities died or came back, if known: only the terms that read them.
     pub(super) lived: Option<&'a [bool]>,
+    /// The least and greatest of `lived`'s slots, and their [`slot_bit`](super::hash::slot_bit)s
+    /// or-ed: a block whose own don't meet them reads none of those slots. Unread without `lived`.
+    pub(super) lived_min: u32,
+    pub(super) lived_max: u32,
+    pub(super) lived_bloom: u64,
     /// The assets' names may have changed: terms that read them.
     pub(super) names: bool,
 }
@@ -176,17 +243,21 @@ pub(super) struct Rows<'t> {
 }
 
 impl Hashed {
-    /// The hash's part of a table of `columns` columns, as yet unhashed.
-    pub(super) fn new(columns: usize) -> Self {
+    /// The hash's part of a table of `columns` columns and `rows` existing rows, as yet unhashed.
+    pub(super) fn with_rows(columns: usize, rows: usize) -> Self {
+        let none = Held::default().words();
+        let blocks = rows.div_ceil(BLOCK);
         Self {
-            terms: Vec::new(),
+            terms: (0..rows.saturating_mul(columns))
+                .map(|_| AtomicU64::new(0))
+                .collect(),
             columns,
-            held: Vec::new(),
-            blocks: Vec::new(),
+            held: (0..rows).map(|_| none.map(AtomicU64::new)).collect(),
+            blocks: (0..blocks).map(|_| Block::new_moved()).collect(),
             content: AtomicU64::new(0),
             layout: AtomicU64::new(0),
             clean: AtomicU64::new(0),
-            moved: AtomicBool::new(false),
+            moved: AtomicBool::new(rows > 0),
             reads: AtomicU8::new(0),
         }
     }
@@ -224,10 +295,7 @@ impl Hashed {
         let none = Held::default().words();
         self.held.push(none.map(AtomicU64::new));
         if row.is_multiple_of(BLOCK) {
-            self.blocks.push(Block {
-                digest: AtomicU64::new(0),
-                flags: AtomicU8::new(MOVED),
-            });
+            self.blocks.push(Block::new_moved());
         } else {
             *self.blocks[row / BLOCK].flags.get_mut() |= MOVED;
         }
@@ -255,8 +323,12 @@ impl Hashed {
         *flags |= MOVED;
         let flags = *flags;
         if row != last {
-            // The moved row's reads move with it.
-            *self.blocks[row / BLOCK].flags.get_mut() |= MOVED | (flags & (HELD | NAMED));
+            // The moved row's reads and held-slot summary move with it.
+            let moved_words = self.held[row].each_mut().map(|word| *word.get_mut());
+            let (r_min, r_max, r_bloom) = Held::summary(moved_words);
+            let target = &mut self.blocks[row / BLOCK];
+            *target.flags.get_mut() |= MOVED | (flags & (HELD | NAMED));
+            target.include_mut(r_min, r_max, r_bloom);
         }
         if last.is_multiple_of(BLOCK) {
             let block = self.blocks.pop().expect("the last row's block");
@@ -284,7 +356,9 @@ impl Hashed {
         stale: Stale<'_>,
     ) -> (u64, u64) {
         let clean = self.clean.load(Relaxed);
-        let full = stale.types || rows.joined.all_since(clean);
+        let full = (clean == 0 && !rows.entities.is_empty())
+            || stale.types
+            || rows.joined.all_since(clean);
         let columns_whole = rows.changed.iter().any(|changed| changed.all_since(clean));
         let reads = self.reads.load(Relaxed);
         let lives = stale.lives && reads & HELD != 0;
@@ -300,6 +374,9 @@ impl Hashed {
                 columns_whole,
                 lives,
                 lived: stale.lived,
+                lived_min: stale.lived_min,
+                lived_max: stale.lived_max,
+                lived_bloom: stale.lived_bloom,
                 names,
             };
             let (content, layout, reads) = pass.blocks(0..self.blocks.len());
@@ -326,6 +403,9 @@ struct Pass<'p> {
     /// Terms that read entities are stale: those that read `lived`'s slots, if known, else all.
     lives: bool,
     lived: Option<&'p [bool]>,
+    lived_min: u32,
+    lived_max: u32,
+    lived_bloom: u64,
     /// Terms that read assets' names are stale.
     names: bool,
 }
@@ -371,14 +451,20 @@ impl Pass<'_> {
             self.full || (lives && self.lived.is_none()) || (self.names && flags & NAMED != 0);
         // Rows that read an entity that died or came back.
         let lived = match self.lived {
-            Some(lived) if lives && !whole => (start..end)
-                .filter(|&row| {
-                    let words = self.hashed.held[row]
-                        .each_ref()
-                        .map(|word| word.load(Relaxed));
-                    Held::reads_any(words, lived)
-                })
-                .fold(0u64, |mask, row| mask | 1 << (row - start)),
+            Some(lived)
+                if lives
+                    && !whole
+                    && block.may_read_lived(self.lived_min, self.lived_max, self.lived_bloom) =>
+            {
+                (start..end)
+                    .filter(|&row| {
+                        let words = self.hashed.held[row]
+                            .each_ref()
+                            .map(|word| word.load(Relaxed));
+                        Held::reads_any(words, lived)
+                    })
+                    .fold(0u64, |mask, row| mask | 1 << (row - start))
+            }
             _ => 0,
         };
         let mut content = 0u64;
@@ -437,16 +523,32 @@ impl Pass<'_> {
                     content = content.wrapping_add(terms[i].wrapping_sub(old));
                 }
             }
+            let (mut b_min, mut b_max, mut b_bloom) = if whole {
+                (u32::MAX, 0u32, 0u64)
+            } else {
+                let (min, max) = Block::unpack_range(block.slot_range.load(Relaxed));
+                (min, max, block.slot_bloom.load(Relaxed))
+            };
             let mut bits = rows | some;
             while bits != 0 {
                 let i = bits.trailing_zeros() as usize;
                 bits &= bits - 1;
                 let words = held[i].words();
+                let (r_min, r_max, r_bloom) = Held::summary(words);
+                if r_bloom != 0 {
+                    b_min = b_min.min(r_min);
+                    b_max = b_max.max(r_max);
+                    b_bloom |= r_bloom;
+                }
                 for (kept, word) in self.hashed.held[start + i].iter().zip(words) {
                     kept.store(word, Relaxed);
                 }
             }
             if rows | some != 0 {
+                block
+                    .slot_range
+                    .store(Block::pack_range(b_min, b_max), Relaxed);
+                block.slot_bloom.store(b_bloom, Relaxed);
                 // A block computed whole reads only what it read now.
                 let kept = if whole { flags & MOVED } else { flags };
                 flags = kept | read;

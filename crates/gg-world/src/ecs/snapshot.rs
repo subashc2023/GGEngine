@@ -35,6 +35,7 @@ impl Clone for World {
             ticks_begun,
             tables,
             by_signature,
+            by_component,
             components,
             scratch: _,
             lists: _,
@@ -69,6 +70,7 @@ impl Clone for World {
             ticks_begun: *ticks_begun,
             tables: tables.clone(),
             by_signature: by_signature.clone(),
+            by_component: by_component.clone(),
             components: components.clone(),
             scratch: Vec::new(),
             lists: Vec::new(),
@@ -105,6 +107,7 @@ impl Clone for World {
             ticks_begun,
             tables,
             by_signature,
+            by_component,
             components,
             scratch: _,
             lists: _,
@@ -119,6 +122,7 @@ impl Clone for World {
             self.components.clone_from(components);
             self.tables.clear();
             self.by_signature.clear();
+            self.by_component.clear();
         } else if !self.components.same_hooks(components) {
             // The same types, with other modules' hooks, such as a resource's that a script's
             // first run added: the tables stay.
@@ -133,6 +137,7 @@ impl Clone for World {
         self.tables.clone_from(tables);
         if !shaped {
             self.by_signature.clone_from(by_signature);
+            self.by_component.clone_from(by_component);
         }
         self.meta.clone_from(meta);
         self.free.clone_from(free);
@@ -185,7 +190,10 @@ impl World {
     pub fn rewind(&mut self, snapshot: &World) {
         let (serial, version) = (self.serial, self.version.max(snapshot.version));
         let prev_slots = self.meta.len();
-        snapshot.hash();
+        let keep_hash = self.has_hashed() || snapshot.has_hashed();
+        if keep_hash {
+            snapshot.hash();
+        }
         self.clone_from(snapshot);
         self.serial = serial;
         self.version = version + 1;
@@ -204,7 +212,9 @@ impl World {
         self.life_tick = tick;
         for table in &mut self.tables {
             table.mark_all(tick);
-            table.hashed_at(tick);
+            if keep_hash {
+                table.hashed_at(tick);
+            }
         }
         // So marks after are past what the hash took as hashed.
         self.change_tick.advance();

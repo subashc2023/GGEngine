@@ -2,8 +2,8 @@
 //!
 //! A copy holds where entities were as the latest tick started. Each frame draws them part of the
 //! way from there to where the tick left them. What each table row draws from is found from the
-//! copy once per frame that ticked. While no row joined or left a table, the table's copy takes
-//! again only rows whose transforms or parents changed.
+//! copy once per frame that ticked. While no row left a table, the table's copy takes again only
+//! rows whose transforms or parents changed, and the rows that joined.
 //!
 //! So an entity despawned in a tick vanishes up to a tick before it reaches where it stopped. An
 //! Inspector set glides there over a tick, like a drag.
@@ -12,7 +12,7 @@ use std::iter;
 
 use gg_core::math::{DVec3, Mat4, Quat, Vec3};
 
-use crate::ecs::ComponentId;
+use crate::ecs::{ComponentId, marked_since};
 use crate::placed::Placements;
 use crate::transform::from_origin;
 use crate::{Entity, EntityId, Parent, Transform, World, WorldInternal};
@@ -40,6 +40,8 @@ enum Rows {
 #[derive(Default)]
 struct Copy {
     transformed: bool,
+    /// The table's count of rows that left ([`Table::removals`](crate::ecs::Table)), when copied.
+    removals: u64,
     entities: Vec<Entity>,
     transforms: Vec<Transform>,
     parents: Vec<Entity>,
@@ -48,6 +50,7 @@ struct Copy {
 impl Copy {
     fn clear(&mut self) {
         self.transformed = false;
+        self.removals = 0;
         self.entities.clear();
         self.transforms.clear();
         self.parents.clear();
@@ -69,9 +72,9 @@ pub struct Past {
     tables: Vec<Copy>,
     /// Each slot's table and row in the copy, or [`NONE`].
     ///
-    /// It is made only for a tick that left some table's rows other than its copy's. Despawns and
-    /// table changes move rows, and spawns append. The map lets a moved row still draw on from
-    /// where it was.
+    /// It is made only for a tick that moved a copied row: a despawn or a table change. The map
+    /// lets a moved row still draw on from where it was. A tick that only spawns makes none,
+    /// because a slot that lived since the copy wasn't copied.
     slots: Vec<(u32, u32)>,
     /// Whether what rows draw from has been found since the copy was taken.
     resolved: bool,
@@ -91,10 +94,10 @@ impl Past {
     /// Copies where `world`'s entities are, as a tick starts.
     ///
     /// It copies every table with transforms, drawn or not, because a drawn child's ancestors can
-    /// be in any table. A table whose rows are those it copied before (none joined or left) copies
-    /// only rows whose transforms or parents changed. Another table copies whole columns. Then it
-    /// moves the world's change tick on, so what the tick changes is marked as changed since the
-    /// copy.
+    /// be in any table. A table that no row left since its copy copies only the rows whose
+    /// transforms or parents changed, and the rows that joined. Another table copies whole columns.
+    /// Then it moves the world's change tick on, so what the tick changes is marked as changed
+    /// since the copy.
     pub fn capture(&mut self, world: &mut World) {
         let _zone = gg_core::zone!();
         let since = match self.copied {
@@ -115,35 +118,49 @@ impl Past {
                 .expect("it has transforms");
             let parents = parent.and_then(|id| table.column::<Parent>(id));
             let entities = table.entities();
-            let same = since.filter(|&tick| {
+            // The copy's rows are still the table's first rows while none left, because a row that
+            // leaves moves the last into its place. A rewind can put other rows there with the
+            // same count of rows that left, and it marks every row as joined.
+            let kept = since.filter(|&tick| {
                 copy.transformed
-                    && copy.entities.len() == entities.len()
-                    && !table.joined().since(tick)
+                    && copy.removals == table.removals()
+                    && copy.entities.len() <= entities.len()
+                    && !table.joined().all_since(tick)
             });
-            if let Some(tick) = same {
+            if let Some(tick) = kept {
+                let old = copy.entities.len();
+                debug_assert_eq!(copy.entities[..], entities[..old]);
                 // A column a query changed whole is copied whole; else only its changed rows.
                 let moved = table.changed(transform).expect("it has transforms");
                 if moved.all_since(tick) {
-                    copy.transforms.copy_from_slice(transforms);
+                    copy.transforms.copy_from_slice(&transforms[..old]);
                 } else if moved.since(tick) {
-                    for row in (0..entities.len()).filter(|&row| moved.row(row) > tick) {
+                    for row in marked_since(&[moved], old, tick) {
                         copy.transforms[row] = transforms[row];
                     }
                 }
                 let parented = parent.and_then(|id| table.changed(id));
-                if let (Some(parents), Some(marks)) = (parents, parented) {
-                    let all = marks.all_since(tick);
-                    if all || marks.since(tick) {
-                        let rows = (0..entities.len()).filter(|&row| all || marks.row(row) > tick);
-                        for row in rows {
-                            copy.parents[row] = parents[row].0;
-                        }
+                if let (Some(parents), Some(marks)) = (parents, parented)
+                    && marks.since(tick)
+                {
+                    for row in marked_since(&[marks], old, tick) {
+                        copy.parents[row] = parents[row].0;
+                    }
+                }
+                // The rows that joined since, after the copy's.
+                copy.entities.extend_from_slice(&entities[old..]);
+                copy.transforms.extend_from_slice(&transforms[old..]);
+                match parents {
+                    Some(parents) => (copy.parents).extend(parents[old..].iter().map(|p| p.0)),
+                    None => {
+                        (copy.parents).extend(iter::repeat_n(Entity::DEAD, entities.len() - old))
                     }
                 }
                 continue;
             }
             copy.clear();
             copy.transformed = true;
+            copy.removals = table.removals();
             copy.entities.extend_from_slice(entities);
             copy.transforms.extend_from_slice(transforms);
             match parents {
@@ -212,6 +229,10 @@ impl Past {
         }
         let parent = world.component::<Parent>();
         let reset = world.resets() != resets;
+        // Whether a slot that lived since the copy tells that its entity wasn't copied. Not after
+        // a rewind, which marks every slot as lived: an entity copied may then be at another row,
+        // which only the map tells. A rewind marks every row as joined too, like an undone delete.
+        let lives_told = !(world.tables().iter()).any(|table| table.joined().all_since(tick));
         let mut mapped = false;
         for (index, table) in world.tables().iter().enumerate() {
             let Some(transforms) = table.column::<Transform>(transform) else {
@@ -229,7 +250,7 @@ impl Past {
             {
                 let marks = table.changed(transform).expect("it has transforms");
                 if reset && marks.since(tick) {
-                    for row in (0..entities.len()).filter(|&row| marks.row(row) > tick) {
+                    for row in marked_since(&[marks], entities.len(), tick) {
                         if world.reset_since(entities[row], resets) {
                             copy.transforms[row] = transforms[row];
                         }
@@ -248,6 +269,11 @@ impl Past {
                     .filter(|copy| copy.entities.get(row) == Some(&entity))
                     .map(|_| (index, row));
                 let at = same.or_else(|| {
+                    // An entity that spawned since the copy wasn't copied. So a tick that only
+                    // spawns makes no map.
+                    if lives_told && world.slot_lived_since(entity.slot(), tick) {
+                        return None;
+                    }
                     if !mapped {
                         map(tables, slots);
                         mapped = true;
@@ -517,5 +543,136 @@ impl Past {
     /// Whether it has mapped slots since the copy.
     pub fn has_slots(&self) -> bool {
         !self.slots.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Name;
+
+    fn at(x: f64) -> Transform {
+        Transform {
+            translation: DVec3::new(x, 0.0, 0.0),
+            ..Transform::IDENTITY
+        }
+    }
+
+    fn move_to(world: &mut World, entity: Entity, x: f64) {
+        let transform = world.get_mut::<Transform>(entity).expect("it has one");
+        transform.translation.x = x;
+    }
+
+    /// The `x` that `entity`'s row draws from.
+    fn from_x(past: &Past, world: &World, entity: Entity) -> f64 {
+        let (table, row) = world.table_row(entity).expect("it lives");
+        let from = past.from(world, table as usize).expect("its rows draw");
+        from[row as usize].translation.x
+    }
+
+    /// A table that only grew keeps its copy's rows. The next copy takes its changed rows again,
+    /// and the rows that joined.
+    #[test]
+    fn a_table_that_only_grew_copies_its_changed_rows_and_its_new_ones() {
+        let mut world = World::default();
+        let [a, b] = [0.0, 1.0].map(|x| world.spawn(at(x)));
+        let mut past = Past::default();
+        past.capture(&mut world);
+        move_to(&mut world, a, 3.0);
+        let c = world.spawn(at(5.0));
+        past.capture(&mut world);
+        for (entity, x) in [(a, 4.0), (b, 2.0), (c, 6.0)] {
+            move_to(&mut world, entity, x);
+        }
+        past.resolve(&world);
+        let from = [a, b, c].map(|entity| from_x(&past, &world, entity));
+        assert_eq!(from, [3.0, 1.0, 5.0]);
+    }
+
+    /// A tick that only spawns maps no slots: the entity spawned draws where it is, and the rows
+    /// copied draw from where they were.
+    #[test]
+    fn a_tick_that_only_spawns_maps_no_slots() {
+        let mut world = World::default();
+        let a = world.spawn(at(0.0));
+        let mut past = Past::default();
+        past.capture(&mut world);
+        move_to(&mut world, a, 4.0);
+        let b = world.spawn(at(5.0));
+        past.resolve(&world);
+        assert!(!past.has_slots());
+        let from = [a, b].map(|entity| from_x(&past, &world, entity));
+        assert_eq!(from, [0.0, 5.0]);
+    }
+
+    /// A rewind's ticks can take out another row than the ticks it undoes, then add one. The table
+    /// then counts as many rows left as its copy did, with other entities in the copy's rows. So
+    /// the next copy takes the table whole.
+    #[test]
+    fn a_copy_after_a_rewind_takes_the_rows_its_ticks_left() {
+        let mut world = World::default();
+        let [a, b, c] = [0.0, 1.0, 2.0].map(|x| world.spawn(at(x)));
+        let snapshot = world.clone();
+        world.advance();
+        world.despawn(c).expect("it lives");
+        let mut past = Past::default();
+        past.capture(&mut world);
+        world.rewind(&snapshot);
+        world.despawn(a).expect("it lives");
+        let d = world.spawn(at(3.0));
+        past.capture(&mut world);
+        for entity in [b, c, d] {
+            move_to(&mut world, entity, 9.0);
+        }
+        past.resolve(&world);
+        let from = [b, c, d].map(|entity| from_x(&past, &world, entity));
+        assert_eq!(from, [1.0, 2.0, 3.0]);
+    }
+
+    /// Types forgotten take their tables with them, and a table after takes the index of one gone.
+    /// It can count as many rows left as that one's copy did. The world's serial moves on with the
+    /// tables, so the next copy takes every table whole.
+    #[test]
+    fn a_copy_after_types_were_forgotten_takes_every_table_whole() {
+        let mut world = World::default();
+        let a = world.spawn(at(0.0));
+        world.spawn(Name("registered before the count".into()));
+        let types = world.component_types().len();
+        world.declare("Spin", "", Vec::new()).expect("declared");
+        let b = world.spawn(at(1.0));
+        world.add_default(b, "Spin").expect("it has none");
+        let [c, d] = [2.0, 3.0].map(|x| world.spawn((at(x), Name("named".into()))));
+        let mut past = Past::default();
+        past.capture(&mut world);
+        let spun = world.table_row(b).map(|(table, _)| table);
+        world.forget_types(types);
+        assert_eq!(world.table_row(c).map(|(table, _)| table), spun);
+        past.capture(&mut world);
+        for entity in [a, b, c, d] {
+            move_to(&mut world, entity, 9.0);
+        }
+        past.resolve(&world);
+        let from = [a, b, c, d].map(|entity| from_x(&past, &world, entity));
+        assert_eq!(from, [0.0, 1.0, 2.0, 3.0]);
+    }
+
+    /// After a rewind in the tick, an entity copied may be at another row. It draws from where it
+    /// was, though the rewind marked its slot as lived.
+    #[test]
+    fn an_entity_a_rewind_left_at_another_row_draws_from_where_it_was() {
+        let mut world = World::default();
+        let [a, b, c] = [0.0, 1.0, 2.0].map(|x| world.spawn(at(x)));
+        let snapshot = world.clone();
+        let mut past = Past::default();
+        past.capture(&mut world);
+        world.rewind(&snapshot);
+        world.despawn(a).expect("it lives");
+        for entity in [b, c] {
+            move_to(&mut world, entity, 9.0);
+        }
+        past.resolve(&world);
+        assert_eq!(world.table_row(c).map(|(_, row)| row), Some(0));
+        let from = [b, c].map(|entity| from_x(&past, &world, entity));
+        assert_eq!(from, [1.0, 2.0]);
     }
 }

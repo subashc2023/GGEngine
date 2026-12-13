@@ -588,8 +588,7 @@ impl Horde2D {
     fn spawn(&mut self, world: &mut World) {
         let mut count: u32 = 0;
         if let Some(swarmer) = world.component::<Swarmer2D>() {
-            let tables = world.tables().iter().filter(|table| table.has(swarmer));
-            count = tables.map(|table| table.entities().len() as u32).sum();
+            count = world.rows_of(swarmer) as u32;
         }
         list::<SwarmSpawner2D>(world, &mut self.listed);
         self.prefabs.clear();

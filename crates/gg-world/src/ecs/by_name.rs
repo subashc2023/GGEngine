@@ -461,7 +461,7 @@ impl World {
     /// be: unlike the tables, which a world may keep empty.
     #[doc(hidden)]
     pub fn rows_of(&self, id: ComponentId) -> u64 {
-        let tables = self.tables().iter().filter(|table| table.has(id));
+        let tables = self.tables_holding(id);
         tables.map(|table| table.entities().len() as u64).sum()
     }
 
@@ -565,8 +565,7 @@ impl World {
     #[doc(hidden)]
     pub fn list_with(&self, id: ComponentId, list: &mut Vec<Entity>) {
         list.clear();
-        let tables = self.tables.iter().filter(|table| table.has(id));
-        list.extend(tables.flat_map(|table| table.entities()));
+        list.extend(self.tables_holding(id).flat_map(Table::entities));
     }
 
     fn find(&self, entity: Entity, component: &str) -> Result<(ComponentId, Location)> {
@@ -606,18 +605,39 @@ impl World {
     }
 
     fn listing(&self, with: Option<ComponentId>, without: Option<ComponentId>) -> Entities<'_> {
-        let len = self
-            .tables
-            .iter()
-            .filter(|table| has(table, with, without))
-            .map(|table| table.entities().len())
-            .sum();
-        Entities {
-            tables: self.tables.iter(),
-            with,
-            without,
-            rows: slice::Iter::default(),
-            len,
+        match with {
+            Some(id) => {
+                let indices = self.tables_with(id);
+                let len = (self.tables_holding(id))
+                    .filter(|table| without.is_none_or(|w| !table.has(w)))
+                    .map(|table| table.entities().len())
+                    .sum();
+                Entities {
+                    tables: EntityTables::Indexed {
+                        tables: &self.tables,
+                        indices: indices.iter(),
+                    },
+                    with,
+                    without,
+                    rows: slice::Iter::default(),
+                    len,
+                }
+            }
+            None => {
+                let len = self
+                    .tables
+                    .iter()
+                    .filter(|table| has(table, None, without))
+                    .map(|table| table.entities().len())
+                    .sum();
+                Entities {
+                    tables: EntityTables::All(self.tables.iter()),
+                    with,
+                    without,
+                    rows: slice::Iter::default(),
+                    len,
+                }
+            }
         }
     }
 }
@@ -686,9 +706,17 @@ fn has(table: &Table, with: Option<ComponentId>, without: Option<ComponentId>) -
     with.is_none_or(|id| table.has(id)) && without.is_none_or(|id| !table.has(id))
 }
 
+enum EntityTables<'w> {
+    All(slice::Iter<'w, Table>),
+    Indexed {
+        tables: &'w [Table],
+        indices: slice::Iter<'w, u32>,
+    },
+}
+
 /// The entities [`World::entities`] and [`World::roots`] list, table by table.
 pub struct Entities<'w> {
-    tables: slice::Iter<'w, Table>,
+    tables: EntityTables<'w>,
     with: Option<ComponentId>,
     without: Option<ComponentId>,
     rows: slice::Iter<'w, Entity>,
@@ -699,7 +727,13 @@ impl Entities<'_> {
     /// Moves to the next listed table, and returns whether there was one.
     fn next_table(&mut self) -> bool {
         let (with, without) = (self.with, self.without);
-        match self.tables.find(|table| has(table, with, without)) {
+        let found = match &mut self.tables {
+            EntityTables::All(tables) => tables.find(|table| has(table, with, without)),
+            EntityTables::Indexed { tables, indices } => indices
+                .map(|&idx| &tables[idx as usize])
+                .find(|table| without.is_none_or(|w| !table.has(w))),
+        };
+        match found {
             Some(table) => {
                 self.rows = table.entities().iter();
                 true

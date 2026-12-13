@@ -302,10 +302,13 @@ pub fn step_networks(world: &mut World) {
 }
 
 fn step<P: Piece>(world: &mut World) {
-    if world.component::<P>().is_none() {
+    let Some(id) = world.component::<P>() else {
         return;
-    }
+    };
     if world.resource::<Networks<P>>().is_none() {
+        if world.rows_of(id) == 0 {
+            return;
+        }
         world.insert_resource(Networks::<P>::default());
     }
     // The index, brought up to date before the networks take the world, finds who reaches whom.
@@ -654,10 +657,8 @@ impl<P: Piece> Networks<P> {
             let gone = |network: &Network| {
                 network.entity != Entity::DEAD && world.get::<P::Network>(network.entity).is_none()
             };
-            let held = world.component::<P::Network>().map_or(0, |id| {
-                let tables = world.tables().iter().filter(|rows| rows.has(id));
-                tables.map(|rows| rows.entities().len()).sum()
-            });
+            let held = world.component::<P::Network>();
+            let held = held.map_or(0, |id| world.rows_of(id) as usize);
             rebuild = held != live || self.networks.iter().any(gone);
         }
         if !rebuild && looked {
