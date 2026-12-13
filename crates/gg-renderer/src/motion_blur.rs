@@ -70,6 +70,7 @@ struct Seen {
 struct BlurPush {
     seen: u64,
     size: [u32; 2],
+    depth_size: [u32; 2],
     tiles: [u32; 2],
     tile: u32,
     colors: u32,
@@ -104,6 +105,8 @@ pub(crate) struct MotionBlurPass {
 pub(crate) struct Plan {
     shutter: f32,
     size: [u32; 2],
+    /// The depth's and motion's size: the drawn size, which may be below `size`.
+    depth_size: [u32; 2],
     tile: u32,
     tiles: [u32; 2],
     drawn: [ImageId; 3],
@@ -145,13 +148,14 @@ impl MotionBlurPass {
 
     /// Declares the motion blur, by `blur`, in `graph`.
     ///
-    /// It blurs the view's `drawn` colors, depth and motion, `size` pixels, into blurred colors of
-    /// the graph's own.
+    /// It blurs the view's `drawn` colors, `size` pixels, by its depth and motion, `depth_size`
+    /// pixels, into blurred colors of the graph's own.
     pub(crate) fn plan(
         graph: &mut Graph,
         blur: MotionBlur,
         drawn: [ImageId; 3],
         size: [u32; 2],
+        depth_size: [u32; 2],
     ) -> Plan {
         let [colors, depth, motion] = drawn;
         let tile = tile(size);
@@ -172,6 +176,7 @@ impl MotionBlurPass {
         Plan {
             shutter: blur.shutter.min(1.0),
             size,
+            depth_size,
             tile,
             tiles,
             drawn,
@@ -204,6 +209,7 @@ impl MotionBlurPass {
         let base = BlurPush {
             seen: 0,
             size: plan.size,
+            depth_size: plan.depth_size,
             tiles: plan.tiles,
             tile: plan.tile,
             colors: 0,

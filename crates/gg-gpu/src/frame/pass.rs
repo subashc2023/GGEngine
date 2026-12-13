@@ -100,8 +100,9 @@ impl<'a> Frame<'a> {
             };
             match use_ {
                 Use::Color(clear) => {
-                    // A visibility buffer's integers clear to 0, as the graph checked it does.
-                    let integers = graph.kind(image) == Some(ImageKind::Visibility);
+                    // A visibility buffer's or IDs' integers clear to 0, as the graph checked.
+                    let kind = graph.kind(image);
+                    let integers = matches!(kind, Some(ImageKind::Visibility | ImageKind::Ids));
                     let color = if integers {
                         vk::ClearColorValue { uint32: [0; 4] }
                     } else {

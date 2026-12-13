@@ -2498,17 +2498,20 @@ changes.
   [`ViewCallback`](crates/gg-renderer/src/egui_frame.rs) paints them.
 - So post-processing and captures read the whole view, and nothing stretches.
 
-A render scale below 1 renders everything before the canvas at that share of the view's pixels each
-way ([`Context::set_render_scale`](crates/gg-engine/src/layer/frame.rs), `--render-scale`).
+A render scale below 1 draws the view at that share of its pixels each way
+([`Context::set_render_scale`](crates/gg-engine/src/layer/frame.rs), `--render-scale`).
 
-- A pass then upscales to the view's size. Colors use a Catmull-Rom filter clamped to the nearest
-  texels. IDs use the nearest texel.
+- Under TAA, the resolve upscales, like FSR 2: each shown pixel gathers the drawn samples that land
+  near it over the offsets, and the history is the view's size. The passes after the resolve run at
+  the view's size, reading depth and motion at the drawn size.
+- Without TAA, the passes after the draws run at the drawn size. A pass then upscales the colors
+  to the view's size, by a Catmull-Rom filter clamped to the nearest texels.
+- IDs stay at the drawn size until a pass upscales them by the nearest texel, for the canvas and
+  what reads them.
 - Textures are sampled at the levels that the view's own size takes, so they blur once, not twice.
 - The canvas, tonemap, outline, picks and captures keep the view's own pixels.
 - Retina screens make it worth having. An M3 Pro renders Bistro full screen in 26 ms, and in 12 ms
   at 0.5.
-- Antialiasing resolves at the scaled size. TAA that resolves into the view's size, like FSR 2,
-  would keep more detail.
 
 Every run starts at a render scale of 1, on high-density screens too.
 
@@ -2609,7 +2612,7 @@ nothing.
 | Reflections | Mirror rays traced through a pyramid of the nearest front and farthest back depths; levels of the reflections and their surfaces, by which shading blurs them | `reflections depth`, `reflections`, `reflections blur` | `reflections.rs` |
 | Shading | Shades the visibility buffer, then draws the rest: sky, other opaque runs, what blends. Without a buffer, the forward `view` pass | `view shading`, `view rest`, `view` | `mesh/visibility.rs`, `mesh.rs` |
 | Fog | Fogs what's opaque from depth; then what blends draws and fogs itself | `fog`, `view blended` | `fog.rs` |
-| Antialiasing | TAA's resolve, or SMAA | `taa resolve` (`view resolved`); `smaa edges`, `smaa weights`, `smaa blend` (`view antialiased`) | `taa.rs`, `smaa.rs` |
+| Antialiasing | TAA's resolve, at the view's size; or SMAA | `taa resolve` (`view resolved`); `smaa edges`, `smaa weights`, `smaa blend` (`view antialiased`) | `taa.rs`, `smaa.rs` |
 | Keep | Copies the antialiased colors for the next frame's reflections | `reflections keep` | `reflections.rs` |
 | Exposure meter | Luminance histogram and mean, read back two frames later | `exposure clear`, `exposure histogram`, `exposure average`, `read exposure` | `exposure.rs` |
 | Depth of field | Near and far fields gathered at half size | `depth of field downsample`, `… tiles`, `… dilate`, `… gather`, `depth of field` | `depth_of_field.rs` |
@@ -2617,7 +2620,7 @@ nothing.
 | Bloom and color grading | Downsample chain, upsample, blend; color grading in the same last pass | `bloom down 1`–`8`, `bloom up 1`–`7`, `bloom`, `bloom and color grading` or `color grading` (`bloom 1`–`8`) | `bloom.rs`, `color_grading.rs` |
 | Lens | Chromatic aberration, vignette, grain | `lens` (`view lensed`) | `lens.rs` |
 | View blur | The view out of focus under its canvas, down and up bloom's chain | `view blur down 1`–`8`, `view blur up 1`–`7`, `view blur` (`view blur 1`–`8`, `view defocused`) | `view_blur.rs` |
-| Upscale | Below a render scale of 1, the colors to the view's size, and the IDs where something reads them | `upscale` (`view upscaled`, `view ids upscaled`) | `upscale.rs` |
+| Upscale | Below a render scale of 1, the colors to the view's size unless TAA resolved them there, and the IDs where something reads them | `upscale` (`view upscaled`, `view ids upscaled`) or `upscale ids` (`view ids upscaled`) | `upscale.rs` |
 | Canvas | The game's UI, in the view's pixels, into colors of its own; its IDs into the view's | `canvas` (`canvas colors`) | `frame/record.rs` |
 | View mode | An image, by its debug name, in place of the view's light | `view mode` (`view shown`) | `view_mode.rs` |
 | Path trace | Paths through the opaque and masked models, in place of the view's light | `path trace` (`path traced`) | `trace.rs` |

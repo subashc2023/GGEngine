@@ -1,9 +1,15 @@
 //! Temporal antialiasing (`shaders/taa.slang`).
 //!
 //! The view is drawn off by a cycle of subpixel offsets. Before tonemapping, the view is resolved
-//! against the frames before, reprojected by motion and clipped to each pixel's neighborhood. A
-//! [`History`] holds three pairs of images. Each frame writes one image of a pair and reads the
-//! other:
+//! against the frames before, reprojected by motion and clipped to each pixel's neighborhood.
+//!
+//! The resolve writes the view at its own size. A view drawn below it, by
+//! [`RenderData::render_scale`](crate::RenderData::render_scale), is upscaled as it resolves: each
+//! shown pixel gathers the drawn samples that land near it over the offsets. So the passes after
+//! the resolve run at the view's size.
+//!
+//! A [`History`] holds three pairs of images at the view's size. Each frame writes one image of a
+//! pair and reads the other:
 //!
 //! - the resolved colors;
 //! - what each pixel's offsets drew, which keeps a still pixel's history unclipped where only the
@@ -31,7 +37,8 @@ pub enum Antialiasing {
     /// Draws the view off by a cycle of 8 subpixel offsets.
     ///
     /// Each pixel blends with its reprojected history, clipped to its neighborhood. Edges average
-    /// what's drawn across their pixels.
+    /// what's drawn across their pixels. A view drawn below its size resolves at its size, so it
+    /// gains detail over the cycle that a single frame's upscale doesn't have.
     ///
     /// - A still pixel goes unclipped, because each offset draws it as it did a cycle before. So
     ///   what's thinner than a pixel averages rather than flickers.
@@ -127,7 +134,7 @@ struct Resolve {
     phase: u32,
     flicker: u32,
     flickers: u32,
-    unused: [u32; 2],
+    drawn_size: [u32; 2],
 }
 
 /// `Push` in `shaders/taa.slang`.
@@ -139,12 +146,12 @@ struct ResolvePush {
 
 /// The last resolving frame.
 ///
-/// It holds the frame's unjittered world-to-clip matrix, its exposure, and how many frames in a row
-/// its resolve holds, its own included.
+/// It holds the sizes it drew and resolved at, the frame's unjittered world-to-clip matrix, its
+/// exposure, and how many frames in a row its resolve holds, its own included.
 #[derive(Clone, Copy)]
 struct Resolved {
     frame: u64,
-    size: [u32; 2],
+    sizes: [[u32; 2]; 2],
     clip_from_world: Mat4,
     exposure: f32,
     held: u32,
@@ -171,11 +178,12 @@ pub(crate) struct History {
 }
 
 impl History {
-    /// Makes its images again at `size`, if they're another size or none yet. The frame then
-    /// resolves against none.
+    /// Makes its images again at `size`, the view's, if they're another size or none yet. The
+    /// frame then resolves against none.
     ///
     /// Returns whether it made them. The caller then [forgets](TaaPass::forget) the frame before,
-    /// because a frame that didn't begin leaves the next frame its number.
+    /// because a frame that didn't begin leaves the next frame its number. A change of render scale
+    /// alone keeps them: [`TaaPass::plan`] takes no history drawn at another size.
     pub(crate) fn prepare(&mut self, device: &Arc<Device>, size: [u32; 2]) -> Result<bool> {
         if (self.images.as_ref()).is_some_and(|images| images[0].size() == size) {
             return Ok(false);
@@ -223,6 +231,8 @@ pub(crate) struct Plan {
     pass: PassId,
     /// The frame's number, as the last resolving frame's is told.
     frame: u64,
+    /// What the frame drew at. `size` is the view's, which it resolves at.
+    drawn_size: [u32; 2],
     size: [u32; 2],
     drawn: [ImageId; 3],
     target: ImageId,
@@ -292,20 +302,26 @@ impl TaaPass {
         (self.resolved % OFFSETS) as u32
     }
 
-    /// Declares in `graph` the resolve of frame `frame`'s `drawn` colors, depth and motion, `size`
-    /// pixels. Frames that showed a kept view don't count in `frame`.
+    /// Declares in `graph` the resolve of frame `frame`'s `drawn` colors, depth and motion,
+    /// `drawn_size` pixels, into the view's `size`. Frames that showed a kept view don't count in
+    /// `frame`.
     ///
     /// A [`History`]'s targets start at `first`, in pairs: colors, offsets' draws, flicker test's.
     ///
     /// - Colors and flicker test: into the one the frame before didn't write. Against the other if
-    ///   that frame resolved at this size.
+    ///   that frame drew and resolved at these sizes.
     /// - Offsets' draws: in place.
     /// - If `apart`, into the view's resolved colors too, made in `graph`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the frame's images and sizes, each apart"
+    )]
     pub(crate) fn plan(
         &self,
         graph: &mut Graph,
         first: usize,
         frame: u64,
+        drawn_size: [u32; 2],
         size: [u32; 2],
         drawn: [ImageId; 3],
         apart: bool,
@@ -315,7 +331,8 @@ impl TaaPass {
         let states = [graph.target(first + 4), graph.target(first + 5)];
         let (into, against) = ((frame % 2) as usize, ((frame + 1) % 2) as usize);
         let (target, flickers) = (images[into], states[into]);
-        let taken = (self.last).filter(|last| last.frame + 1 == frame && last.size == size);
+        let sizes = [drawn_size, size];
+        let taken = (self.last).filter(|last| last.frame + 1 == frame && last.sizes == sizes);
         let history = taken.map(|_| images[against]);
         let flicker = taken.map(|_| states[against]);
         let resolved = apart.then(|| graph.hdr("view resolved", size));
@@ -333,6 +350,7 @@ impl TaaPass {
         Plan {
             pass: pass.add(),
             frame,
+            drawn_size,
             size,
             drawn,
             target,
@@ -380,7 +398,7 @@ impl TaaPass {
             phase: self.phase(),
             flicker: plan.flicker.map_or(0, |flicker| pass.sampled(flicker)),
             flickers: pass.storage(plan.flickers, 0),
-            unused: [0; 2],
+            drawn_size: plan.drawn_size,
         };
         let push = ResolvePush {
             resolve: pass.upload(bytemuck::bytes_of(&resolve))?.address(),
@@ -392,7 +410,7 @@ impl TaaPass {
         self.resolved += 1;
         self.last = Some(Resolved {
             frame: plan.frame,
-            size: plan.size,
+            sizes: [plan.drawn_size, plan.size],
             clip_from_world: drawn.unjittered,
             exposure: drawn.exposure,
             held: held.saturating_add(1),
@@ -420,6 +438,32 @@ mod tests {
         }
         let distinct = |i: usize| offsets[..i].iter().all(|before| *before != offsets[i]);
         assert!((0..8).all(distinct));
+    }
+
+    /// The resolve's table of the offsets, which weighs a scaled pixel's offsets by how near each
+    /// lands, holds these offsets in their order.
+    #[test]
+    fn the_resolve_offsets_as_the_frames_do() {
+        let source = include_str!("../shaders/taa.slang");
+        let start = source.find("OFFSET_TABLE[OFFSETS] = {").expect("the table");
+        let table = &source[start..];
+        let table = &table[..table.find("};").expect("the table's end")];
+        let numbers: Vec<f32> = (table.split("float2(").skip(1))
+            .flat_map(|pair| {
+                let pair = &pair[..pair.find(')').expect("a pair's end")];
+                pair.split(',')
+                    .map(|n| n.trim().parse::<f32>().expect("a number"))
+            })
+            .collect();
+        assert_eq!(numbers.len(), 2 * OFFSETS as usize);
+        for (k, pair) in numbers.chunks(2).enumerate() {
+            let shader = Vec2::new(pair[0], pair[1]);
+            let frames = offset(k as u64);
+            assert!(
+                (shader - frames).abs().max_element() < 1.0e-6,
+                "{k}: {shader} {frames}"
+            );
+        }
     }
 
     /// A point moves by the offset in normalized coordinates at any depth, with perspective or

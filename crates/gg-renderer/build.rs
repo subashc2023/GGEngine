@@ -139,8 +139,9 @@ fn main() {
     for shader in SHADERS {
         jobs.add(shader, shader, drawing);
     }
-    // The upscaling, with and without the IDs.
-    let upscaling = [drawing, &[("colors_main", "fragment")]].concat();
+    // The upscaling: colors and IDs, colors alone, or IDs alone.
+    let alone = &[("colors_main", "fragment"), ("ids_main", "fragment")];
+    let upscaling = [drawing, alone].concat();
     jobs.add("upscale", "upscale", &upscaling);
     // The atmosphere's drawn sky, compiled apart from its tables' compute shaders.
     jobs.add("atmosphere", "atmosphere_sky", drawing);

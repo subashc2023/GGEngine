@@ -40,8 +40,10 @@ static const uint MOST_RINGS = 5;
 static const float TAU = 6.28318530717959;
 
 struct Push {
-    // The view's size, half that rounded up, and its tiles each way.
+    // The view's size; its depth's, which may be less; half the view's rounded up, and its tiles
+    // each way.
     uint2 size;
+    uint2 depth_size;
     uint2 halved_size;
     uint2 tiles;
     // The view's colors, which the downsample reads and the composite writes, and its depth.
@@ -65,9 +67,14 @@ struct Push {
     float row;
     float rows;
     float per_row;
-    uint unused;
 };
 [[vk::push_constant]] ConstantBuffer<Push> push;
+
+// The depth under the center of the view's pixel `at`.
+float depth_at(int2 at) {
+    float2 under = (float2(at) + 0.5) * float2(push.depth_size) / float2(push.size);
+    return textures[push.depth].Load(int3(min(int2(under), int2(push.depth_size) - 1), 0)).r;
+}
 
 // The signed circle of confusion's radius at reversed `depth`, in pixels, of the pixel `y` rows
 // down to its center.
@@ -90,7 +97,7 @@ void downsample_main(uint3 thread: SV_DispatchThreadID) {
         for (int x = 0; x < 2; x++) {
             int3 at = int3(min(int2(thread.xy) * 2 + int2(x, y), last), 0);
             sum += finite(textures[push.colors].Load(at).rgb);
-            nearest = min(nearest, circle(textures[push.depth].Load(at).r, float(at.y) + 0.5));
+            nearest = min(nearest, circle(depth_at(at.xy), float(at.y) + 0.5));
         }
     }
     storage[push.target][uint3(thread.xy, 0)] = float4(sum * 0.25, nearest * 0.5);
@@ -238,7 +245,7 @@ void composite_main(uint3 thread: SV_DispatchThreadID) {
     }
     uint3 to = uint3(thread.xy, 0);
     float4 sharp = storage[push.colors][to];
-    float c = circle(textures[push.depth].Load(int3(thread.xy, 0)).r, float(thread.y) + 0.5);
+    float c = circle(depth_at(int2(thread.xy)), float(thread.y) + 0.5);
     // The pixel's center at half size, each texel 2 pixels from the top left, past the edge where
     // the view is odd.
     float2 uv = (float2(thread.xy) + 0.5) * 0.5 / float2(push.halved_size);

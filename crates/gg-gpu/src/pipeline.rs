@@ -51,6 +51,12 @@ impl Format {
     /// [`Graph::visibility`]: crate::Graph::visibility
     pub const VISIBILITY: Self = Self::new(ImageKind::Visibility.format());
 
+    /// The format of a pass whose only target is an image of IDs
+    /// ([`RenderPass::ids_alone`](crate::RenderPass::ids_alone)).
+    ///
+    /// A pipeline into one writes them at location 0, and blends only as [`Blend::Opaque`].
+    pub const IDS: Self = Self::new(ImageKind::Ids.format());
+
     /// The format of a pass drawing only depth, as into a shadow map ([`Graph::depth`]).
     ///
     /// [`Graph::depth`]: crate::Graph::depth

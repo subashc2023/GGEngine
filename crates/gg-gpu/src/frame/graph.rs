@@ -193,8 +193,9 @@ impl ImageKind {
 /// How a pass uses an image.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Use {
-    /// The pass's color target, cleared first to this linear RGBA color. A visibility buffer
-    /// clears only to 0. With `None`, the pass draws over what the image's last use left.
+    /// The pass's color target, cleared first to this linear RGBA color. A visibility buffer or an
+    /// image of IDs clears only to 0. With `None`, the pass draws over what the image's last use
+    /// left.
     Color(Option<[f32; 4]>),
     /// The IDs beside the pass's color target, cleared first to 0, for none. With `kept`, the IDs
     /// stay as the image's last use left them.
@@ -841,6 +842,12 @@ impl RenderPass<'_> {
         self.with(ids, Use::Ids { kept: false })
     }
 
+    /// Draws into `ids`, a graph image of IDs, as the color target, cleared first to 0. Pipelines
+    /// made for [`Format::IDS`](crate::Format::IDS) write them at location 0.
+    pub fn ids_alone(self, ids: ImageId) -> Self {
+        self.with(ids, Use::Color(Some([0.0; 4])))
+    }
+
     /// Draws the draws' motion into `motion`, a graph image of motion, beside their IDs, cleared
     /// first to 0. Pipelines made for a format [`with_motion`](crate::Format::with_motion) write it
     /// where they write depth.
@@ -889,7 +896,7 @@ impl RenderPass<'_> {
     /// - It has neither one color target, beside at most one image of IDs, one of motion beside
     ///   those and one of depth, nor only one image of depth.
     /// - It uses an image twice, as another kind of image, or as graph images of different sizes.
-    /// - It clears a visibility buffer to anything except 0.
+    /// - It clears a visibility buffer, or IDs as its color target, to anything except 0.
     /// - It samples or draws over a graph image no earlier pass wrote.
     /// - It uses a buffer twice, or one no earlier pass wrote.
     pub fn add(self) -> PassId {
@@ -923,8 +930,10 @@ impl RenderPass<'_> {
             );
             let kind = graph.kind(image);
             let fits = match use_ {
-                // A visibility buffer clears only to 0, because its integers take no color.
-                Use::Color(clear) if kind == Some(ImageKind::Visibility) => {
+                // Integers clear only to 0, because they take no color.
+                Use::Color(clear)
+                    if matches!(kind, Some(ImageKind::Visibility | ImageKind::Ids)) =>
+                {
                     clear.is_none_or(|clear| clear == [0.0; 4])
                 }
                 Use::Color(_) => matches!(
@@ -1402,6 +1411,15 @@ mod tests {
         }));
         assert!(refused(|graph| {
             graph.render(label()).add();
+        }));
+        // IDs alone are a color target, cleared only to 0.
+        assert!(!refused(|graph| {
+            let ids = graph.ids("ids", [4, 4]);
+            graph.render(label()).ids_alone(ids).add();
+        }));
+        assert!(refused(|graph| {
+            let ids = graph.ids("ids", [4, 4]);
+            graph.render(label()).clear(ids, [1.0; 4]).add();
         }));
     }
 

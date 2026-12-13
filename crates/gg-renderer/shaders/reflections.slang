@@ -510,7 +510,8 @@ void blur_main(uint3 thread: SV_DispatchThreadID) {
     storage[push.surfaces.y][uint3(at, 0)] = surfaces / 64.0;
 }
 
-// The view's colors, as the frame drew and resolved them, kept for the next frame's rays.
+// The view's colors, as the frame drew and resolved them, kept for the next frame's rays: each
+// texel as is, or sampled at its center where TAA resolved them at another size.
 [shader("compute")]
 [numthreads(GROUP, GROUP, 1)]
 void keep_main(uint3 thread: SV_DispatchThreadID) {
@@ -518,6 +519,13 @@ void keep_main(uint3 thread: SV_DispatchThreadID) {
     if (at.x >= push.size.x || at.y >= push.size.y) {
         return;
     }
-    float3 color = textures[push.source].Load(int3(int2(at), 0)).rgb;
+    Texture2D source = textures[push.source];
+    float3 color;
+    if (all(push.source_size == push.size)) {
+        color = source.Load(int3(int2(at), 0)).rgb;
+    } else {
+        float2 uv = (float2(at) + 0.5) / float2(push.size);
+        color = source.SampleLevel(samplers[LINEAR_CLAMP], uv, 0.0).rgb;
+    }
     storage[push.target][uint3(at, 0)] = float4(finite(color), 1.0);
 }

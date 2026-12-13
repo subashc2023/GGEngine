@@ -266,7 +266,8 @@ struct Post {
     lens: Option<lens::Plan>,
     /// Blurs the view under its canvas, if it's blurred.
     defocus: Option<view_blur::Plan>,
-    /// Upscales the view to its own size, if it renders below that size.
+    /// Upscales the view to its own size, if it renders below that size: its colors, unless TAA
+    /// resolved them at that size, and its IDs where they're read.
     upscale: Option<Upscale>,
     /// Draws the canvas, if it has draws.
     canvas: Option<Canvas>,
@@ -334,13 +335,12 @@ impl Finish {
     }
 }
 
-/// The game's view's upscaling to its own size, in a frame's graph: the pass, the colors it
-/// samples, with the IDs if something reads them, and the colors and IDs it draws.
+/// The game's view's upscaling to its own size, in a frame's graph: the pass, and what it
+/// samples. That is the colors, unless TAA resolved them at the view's size, and the IDs if
+/// something reads them.
 struct Upscale {
     pass: PassId,
-    sampled: (ImageId, Option<ImageId>),
-    colors: ImageId,
-    ids: ImageId,
+    sampled: (Option<ImageId>, Option<ImageId>),
 }
 
 /// The game's view's ambient occlusion and reflections, in a frame's graph. They need the depth of
@@ -412,11 +412,15 @@ struct Tonemapped {
 /// [`Effects`] or the renderer.
 #[derive(Clone, Copy)]
 struct Viewing<'a> {
-    /// What the view renders at before upscaling: `view_size` by the render scale.
+    /// What the view's draws render at: `view_size` by the render scale.
     size: [u32; 2],
     /// The view's own size, which the canvas, outline and picks take.
     view_size: [u32; 2],
-    /// Whether `size` is below `view_size`, so the view is upscaled before its canvas.
+    /// What the passes after antialiasing run at: `view_size` where TAA resolves, which upscales,
+    /// else `size`. Depth, motion and IDs stay at `size`.
+    post_size: [u32; 2],
+    /// Whether the colors are upscaled from `post_size` before the canvas: `size` is below
+    /// `view_size` and TAA doesn't resolve.
     upscaled: bool,
     /// Whether a pass after the canvas reads the view's IDs: the picks', the outline's or a view
     /// mode's.
@@ -705,14 +709,17 @@ impl Renderer {
         let unjittered = data.viewpoint.view_projection(data.viewport.aspect());
         let has_view = width > 0 && height > 0;
         let pixels_shown = self.pixels_of(&data, has_view)?;
-        // What the view renders at before it's upscaled to its own size.
+        // What the view renders at before it's upscaled to its own size. A view drawn below its
+        // size under TAA is upscaled by the resolve; otherwise by the upscale pass, which the kept
+        // view's frame drew last. The data's antialiasing decides that, because a frame showing
+        // the kept view decides none.
         let rendered = upscale::rendered(data.viewport.size, data.render_scale);
-        let scaled = rendered != data.viewport.size;
+        let spatial = rendered != data.viewport.size && data.antialiasing != Antialiasing::Taa;
         let light = self.output_light(data.display.hdr)?;
         let facts = Facts {
             rendered,
             settled,
-            kept_held: (self.frames).holds(plan::blurred_view(scaled), data.viewport.size),
+            kept_held: (self.frames).holds(plan::blurred_view(spatial), data.viewport.size),
             picks_waiting: self.picks.wait(),
             pixels_shown: pixels_shown.is_some(),
             ui_paints_view: ui.is_some_and(EguiFrame::draws_view),
@@ -800,6 +807,7 @@ impl Renderer {
         let viewing = Viewing {
             size: rendered,
             view_size: size,
+            post_size: if antialiased { size } else { rendered },
             upscaled: decided.upscaled,
             ids_read: decided.ids_read,
             picks_read: decided.picks_read,
@@ -849,7 +857,7 @@ impl Renderer {
                 &mut self.missing,
                 &data,
                 &viewing,
-                scaled,
+                spatial,
             )),
             Shows::Pixels => {
                 ViewPlan::Pixels(pixels_shown.expect("the frame shows pixels only if they show"))
@@ -1075,7 +1083,9 @@ impl Renderer {
         drawing: u64,
     ) -> Result<Ready> {
         let renders_view = decided.shows == Shows::View;
-        if decided.upscaled && self.passes.upscale.is_none() {
+        // Under TAA, a scaled view's IDs are still upscaled.
+        let scaled = renders_view && rendered != data.viewport.size;
+        if scaled && self.passes.upscale.is_none() {
             self.passes.upscale = Some(UpscalePass::new(&self.device)?);
         }
         // Antialiased temporally, the view except its canvas is drawn off by the frame's offset,
@@ -1089,7 +1099,7 @@ impl Renderer {
         // reflections' below. History made again, or let go, holds none of the frame before. A
         // frame that doesn't begin leaves its number to the next, so TAA forgets that frame here.
         let (jitter, view_projection) = if decided.antialiasing == Antialiasing::Taa {
-            if self.carried.taa.prepare(&self.device, rendered)? {
+            if self.carried.taa.prepare(&self.device, data.viewport.size)? {
                 self.passes.taa.forget();
             }
             let jitter = taa::normalized(self.passes.taa.offset(), rendered);

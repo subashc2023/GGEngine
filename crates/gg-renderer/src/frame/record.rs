@@ -741,8 +741,15 @@ impl Recorder<'_> {
                 .as_ref()
                 .expect("made by the frame that planned it");
             let (colors, ids) = plan.sampled;
-            let (colors, ids) = (pass.sampled(colors), ids.map(|ids| pass.sampled(ids)));
-            upscale.draw(&mut pass, colors, ids, size, view_size);
+            let (colors, ids) = (
+                colors.map(|c| pass.sampled(c)),
+                ids.map(|i| pass.sampled(i)),
+            );
+            match (colors, ids) {
+                (Some(colors), ids) => upscale.draw(&mut pass, colors, ids, size, view_size),
+                (None, Some(ids)) => upscale.draw_ids(&mut pass, ids, size, view_size),
+                (None, None) => unreachable!("an upscale samples colors or IDs"),
+            }
         }
         if let Some(canvas) = &post.canvas {
             let mut pass =

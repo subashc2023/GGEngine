@@ -226,6 +226,14 @@ fn main() -> ExitCode {
         antialiasing_steadies_what_is_thinner_than_a_pixel_as_the_view_moves,
         antialiasing_leaves_no_trail_behind_what_crosses_flickering_pixels,
         antialiasing_keeps_no_ghost_of_what_blinks_in_a_still_view,
+        antialiasing_upscales_edges_frame_by_frame,
+        antialiasing_upscaling_steadies_what_is_thinner_than_a_pixel,
+        antialiasing_upscaling_leaves_no_trail,
+        antialiasing_upscaling_keeps_its_history_at_the_views_size,
+        antialiasing_upscaling_makes_no_upscaled_colors,
+        reflections_mirror_the_whole_view_under_antialiasing_upscaling,
+        depth_of_field_blurs_alike_under_antialiasing_upscaling,
+        motion_blur_smears_alike_under_antialiasing_upscaling,
         smaa_smooths_edges_in_a_frame,
         smaa_blends_by_how_much_of_each_pixel_the_edge_covers,
         smaa_blends_along_diagonals_by_how_much_they_cover,
@@ -5016,7 +5024,8 @@ fn a_scaled_view_samples_textures_as_at_its_own_size() {
 /// - Within flat squares, it shows the same colors, without antialiasing and with TAA.
 /// - The canvas draws at the view's own pixels: a sprite 5 pixels wide at an odd pixel keeps its
 ///   edges.
-/// - Picks answer at the view's own pixels.
+/// - Picks answer at the view's own pixels, without antialiasing and with TAA.
+/// - Under TAA, an outline shows at the view's own pixels, as at its own size.
 /// - The scale changing between frames remakes what's kept at the scaled size under validation.
 fn a_scaled_view_upscales_under_its_canvas() {
     const WIDTH: u32 = 128;
@@ -5115,16 +5124,54 @@ fn a_scaled_view_upscales_under_its_canvas() {
             pixel,
         })
         .collect();
-    let mut answered = Vec::new();
-    for frame in 0..3 {
-        let asking = if frame == 0 { &asked[..] } else { &[] };
-        render(&mut renderer, &mut stores, 0.5, Antialiasing::None, asking);
-        answered.extend_from_slice(renderer.picked());
-    }
     let expected: Vec<(u64, u64)> = (picks.iter().enumerate())
         .map(|(tag, &(_, id))| (tag as u64, id))
         .collect();
-    assert_eq!(answered, expected);
+    for antialiasing in [Antialiasing::None, Antialiasing::Taa] {
+        let mut answered = Vec::new();
+        for frame in 0..3 {
+            let asking = if frame == 0 { &asked[..] } else { &[] };
+            render(&mut renderer, &mut stores, 0.5, antialiasing, asking);
+            answered.extend_from_slice(renderer.picked());
+        }
+        assert_eq!(answered, expected, "{antialiasing:?}");
+    }
+    // The left square's outline, 2 pixels wide, at the view's own pixels under TAA's upscaling as
+    // at its own size. Its edges lie between drawn pixels at either scale.
+    let outline = Outline {
+        ids: &[LEFT],
+        color: Vec4::new(1.0, 0.35, 0.02, 1.0),
+        width: 2.0,
+    };
+    let mut outlined = |scale| {
+        for _ in 0..4 {
+            let data = RenderData {
+                render_scale: scale,
+                antialiasing: Antialiasing::Taa,
+                canvas: &canvas,
+                outline: Some(outline),
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+        }
+        frame_pixels(&mut renderer)
+    };
+    let (full, half) = (outlined(1.0), outlined(0.5));
+    let unoutlined = pixel_at(&full, WIDTH, [64, 4]);
+    for pixel in [[6, 48], [7, 48], [57, 48], [32, 6], [32, 89]] {
+        let [shown, expected] = [&half, &full].map(|frame| pixel_at(frame, WIDTH, pixel));
+        assert!(
+            close(shown, expected) && !close(shown, unoutlined),
+            "the outline at {pixel:?} shows {shown:?} upscaled, not {expected:?}"
+        );
+    }
+    for pixel in [[4, 48], [60, 48], [64, 48]] {
+        let shown = pixel_at(&half, WIDTH, pixel);
+        assert!(
+            close(shown, CLEARED),
+            "the outline reaches {pixel:?} upscaled: {shown:?}"
+        );
+    }
     shut_down(renderer);
 }
 
@@ -7552,7 +7599,8 @@ fn exposure_adapts_frame_by_frame_from_a_bright_view_to_a_dark_one() {
 /// nothing:
 ///
 /// - a white canvas, drawn after the meter;
-/// - TAA and SMAA, whose colors the meter reads.
+/// - TAA and SMAA, whose colors the meter reads;
+/// - TAA upscaling from half the size, within 0.05 stops.
 ///
 /// What's darker than the bins isn't metered.
 fn exposure_meters_between_its_percentiles() {
@@ -7672,6 +7720,26 @@ fn exposure_meters_between_its_percentiles() {
         (ev100 - (DARK + 3.0)).abs() < 1e-3,
         "under a black sky, {ev100}, not {}",
         DARK + 3.0
+    );
+    // Drawn at half the size and upscaled by TAA, the meter reads the whole view. Metering the
+    // bright quarter at its top left would read 4 stops more.
+    shown(&mut stores, halves);
+    for _ in 0..3 {
+        time += 0.1;
+        let data = RenderData {
+            auto_exposure: Some(instant),
+            time,
+            antialiasing: Antialiasing::Taa,
+            render_scale: 0.5,
+            ..stores.data(viewport, viewpoint, &none)
+        };
+        render_without_ui(&mut renderer, data);
+    }
+    let upscaled = -math::libm::log2f(1.2 * renderer.exposure());
+    assert!(
+        (upscaled - (mean + 3.0)).abs() < 0.05,
+        "TAA upscaling from half the size meters {upscaled}, not {}",
+        mean + 3.0
     );
     shut_down(renderer);
 }
@@ -17873,6 +17941,16 @@ const EDGES_SIZE: u32 = 64;
 /// Their edges are at every angle, under a canvas square 12 pixels a side, 8 from the bottom left
 /// at scale 1.
 fn edges_seen(scale: u32, antialiasing: Antialiasing, frames: usize) -> Vec<Vec<u8>> {
+    edges_seen_at(scale, 1.0, antialiasing, frames)
+}
+
+/// [`edges_seen`], rendered at `render_scale`.
+fn edges_seen_at(
+    scale: u32,
+    render_scale: f32,
+    antialiasing: Antialiasing,
+    frames: usize,
+) -> Vec<Vec<u8>> {
     let size = EDGES_SIZE * scale;
     let mut renderer = renderer(size, size);
     let mut stores = Stores::default();
@@ -17909,6 +17987,7 @@ fn edges_seen(scale: u32, antialiasing: Antialiasing, frames: usize) -> Vec<Vec<
     for _ in 0..frames {
         let data = RenderData {
             antialiasing,
+            render_scale,
             canvas: &canvas,
             ..stores.data(viewport, viewpoint, &draws)
         };
@@ -18233,6 +18312,18 @@ fn a_far_scene_draws_as_at_the_origin_through_its_origins_move() {
 /// It leaves no trail 2 pixels from it. No pixel is outside the range of the clear color and the
 /// plate, as a filter's undershoot would be.
 fn antialiasing_leaves_no_trail() {
+    leaves_no_trail(1.0, "antialiased_motion");
+}
+
+/// [`antialiasing_leaves_no_trail`]'s plate, drawn at half the view's size and upscaled by TAA,
+/// against its reference: no trail 2 pixels from it, and no undershoot.
+fn antialiasing_upscaling_leaves_no_trail() {
+    leaves_no_trail(0.5, "antialiased_upscaled_motion");
+}
+
+/// [`antialiasing_leaves_no_trail`]'s test, TAA drawing at `render_scale`, against reference
+/// `reference`. Where the plate is comes from views drawn at their own size.
+fn leaves_no_trail(render_scale: f32, reference: &str) {
     const SIZE: u32 = 64;
     const FRAMES: usize = 16;
     const SHOWN: [usize; 4] = [4, 8, 12, 16];
@@ -18259,8 +18350,10 @@ fn antialiasing_leaves_no_trail() {
         let mut drawn = Vec::new();
         for frame in frames {
             stores.scene.set(0, placed(frame), &draw, 1);
+            let antialiased = antialiasing == Antialiasing::Taa;
             let data = RenderData {
                 antialiasing,
+                render_scale: if antialiased { render_scale } else { 1.0 },
                 ..stores.data(viewport, viewpoint, &draws)
             };
             render_without_ui(&mut renderer, data);
@@ -18272,7 +18365,7 @@ fn antialiasing_leaves_no_trail() {
     let antialiased = render(Antialiasing::Taa, 1..FRAMES + 1);
     let shown = SHOWN.map(|frame| antialiased[frame - 1].as_slice());
     compare(
-        "antialiased_motion",
+        reference,
         SIZE * SHOWN.len() as u32,
         SIZE,
         &side_by_side_of(&shown, SIZE, SIZE),
@@ -18300,7 +18393,10 @@ fn antialiasing_leaves_no_trail() {
         }
     }
     assert!(left > 100, "the plate left {left} pixels");
-    assert!(trailing.is_empty(), "the plate trails at {trailing:?}");
+    assert!(
+        trailing.is_empty(),
+        "at {render_scale}, the plate trails at {trailing:?}"
+    );
     // Each channel's least and most of the plate's color, well inside it, and the clear color.
     let inside = (0..SIZE * SIZE)
         .map(|i| [i % SIZE, i / SIZE])
@@ -18323,7 +18419,8 @@ fn antialiasing_leaves_no_trail() {
         });
         assert!(
             outside.is_none(),
-            "frame {}'s pixel {outside:?} is outside the clear color's and the plate's {bounds:?}",
+            "at {render_scale}, frame {}'s pixel {outside:?} is outside the clear color's and the \
+             plate's {bounds:?}",
             i + 1
         );
     }
@@ -18367,6 +18464,17 @@ fn thin_bars(stores: &mut Stores) -> Draws {
 /// Clipping to the pixels round each pixel moved 24. Those pixels hold the bars only at some
 /// offsets.
 fn antialiasing_steadies_what_is_thinner_than_a_pixel() {
+    steadies_what_is_thinner_than_a_pixel(1.0);
+}
+
+/// [`thin_bars`] still, drawn at half the view's size and upscaled by TAA: settled, no channel
+/// moves more than 2 levels over 16 frames. The bars are a sixth of a drawn pixel wide.
+fn antialiasing_upscaling_steadies_what_is_thinner_than_a_pixel() {
+    steadies_what_is_thinner_than_a_pixel(0.5);
+}
+
+/// [`antialiasing_steadies_what_is_thinner_than_a_pixel`]'s test, drawn at `render_scale`.
+fn steadies_what_is_thinner_than_a_pixel(render_scale: f32) {
     const SIZE: u32 = 64;
     const SETTLE: usize = 160;
     const FRAMES: usize = 16;
@@ -18379,6 +18487,7 @@ fn antialiasing_steadies_what_is_thinner_than_a_pixel() {
     for frame in 0..SETTLE + FRAMES {
         let data = RenderData {
             antialiasing: Antialiasing::Taa,
+            render_scale,
             ..stores.data(viewport, viewpoint, &draws)
         };
         render_without_ui(&mut renderer, data);
@@ -18402,8 +18511,8 @@ fn antialiasing_steadies_what_is_thinner_than_a_pixel() {
     let at = [at as u32 % SIZE, at as u32 / SIZE];
     assert!(
         worst <= 2,
-        "a pixel at {at:?} moves {worst} levels over {FRAMES} still frames, and {moving} channels \
-         more than 2"
+        "at {render_scale}, a pixel at {at:?} moves {worst} levels over {FRAMES} still frames, and \
+         {moving} channels more than 2"
     );
 }
 
@@ -19076,6 +19185,334 @@ fn antialiasing_keeps_no_ghost_of_what_blinks_in_a_still_view() {
         );
     }
     shut_down(renderer);
+}
+
+/// [`edges_seen`] drawn at half the view's size and upscaled by TAA, against its reference of
+/// frames 1, 2, 4 and 16.
+///
+/// By the 16th frame, the view is nearer the 4-times view averaged down than its first frame, and
+/// than the view drawn at half its size without antialiasing, which the spatial filter upscales.
+/// The canvas draws at the view's own pixels, as without antialiasing.
+fn antialiasing_upscales_edges_frame_by_frame() {
+    const SIZE: u32 = EDGES_SIZE;
+    const LARGER: u32 = 4;
+    const SHOWN: [usize; 4] = [1, 2, 4, 16];
+    let antialiased = edges_seen_at(1, 0.5, Antialiasing::Taa, 16);
+    let shown = SHOWN.map(|frame| antialiased[frame - 1].as_slice());
+    compare(
+        "antialiased_upscaled",
+        SIZE * SHOWN.len() as u32,
+        SIZE,
+        &side_by_side_of(&shown, SIZE, SIZE),
+    );
+    let spatial = edges_seen_at(1, 0.5, Antialiasing::None, 1).remove(0);
+    let aliased = edges_seen(1, Antialiasing::None, 1).remove(0);
+    let larger = edges_seen(LARGER, Antialiasing::None, 1).remove(0);
+    let truth = averaged_down(&larger, SIZE * LARGER, LARGER);
+    let last = &antialiased[15];
+    let [resolved, first, upscaled] =
+        [last, &antialiased[0], &spatial].map(|frame| linear_distance(frame, &truth));
+    assert!(
+        resolved < 0.8 * upscaled && resolved < 0.8 * first,
+        "the 16th frame is {resolved} from the view averaged down, its first {first}, and the view \
+         upscaled without antialiasing {upscaled}"
+    );
+    let canvas = |frame: &[u8]| region(frame, SIZE, [8, SIZE - 20], [12, 12]);
+    assert!(
+        canvas(last) == canvas(&aliased),
+        "the canvas shows as it does without antialiasing"
+    );
+}
+
+/// TAA drawing at half the view's size keeps its six RGBA16F images at the view's size, 48 bytes
+/// a shown pixel. A view that stops antialiasing gives back that much, four times what images of
+/// the drawn size would hold.
+fn antialiasing_upscaling_keeps_its_history_at_the_views_size() {
+    const SIZE: u32 = 512;
+    let mut renderer = renderer(SIZE, SIZE);
+    let mut stores = Stores::default();
+    let (draws, _) = settled_square(&mut renderer, &mut stores, SIZE);
+    let viewport = filling([SIZE, SIZE]);
+    let mut frames = |renderer: &mut Renderer, antialiasing, count| {
+        for _ in 0..count {
+            let data = RenderData {
+                antialiasing,
+                render_scale: 0.5,
+                ..stores.data(viewport, Viewpoint::default(), &draws)
+            };
+            render_without_ui(renderer, data);
+        }
+        frame_pixels(renderer);
+        renderer.memory_budget().allocated
+    };
+    let antialiased = frames(&mut renderer, Antialiasing::Taa, 4);
+    let after = frames(&mut renderer, Antialiasing::None, 4);
+    let history = 6 * 8 * u64::from(SIZE * SIZE);
+    assert!(
+        antialiased.saturating_sub(after) >= history,
+        "allocations went from {antialiased} to {after} bytes, not down by TAA's {history}"
+    );
+    shut_down(renderer);
+}
+
+/// TAA drawing at half the view's size makes no upscaled colors: its resolve writes the view's
+/// size. For what reads them, the IDs are upscaled to the view's size. Without antialiasing, the
+/// colors are upscaled too.
+fn antialiasing_upscaling_makes_no_upscaled_colors() {
+    const SIZE: u32 = 64;
+    let mut renderer = renderer(SIZE, SIZE);
+    let mut stores = Stores::default();
+    let (draws, _) = settled_square(&mut renderer, &mut stores, SIZE);
+    let viewport = filling([SIZE, SIZE]);
+    let mut listed = |antialiasing| {
+        let data = RenderData {
+            antialiasing,
+            render_scale: 0.5,
+            list_images: true,
+            ..stores.data(viewport, Viewpoint::default(), &draws)
+        };
+        render_without_ui(&mut renderer, data);
+        frame_pixels(&mut renderer);
+        let size_of = |name: &str| {
+            (renderer.images().iter())
+                .find(|image| image.name == name)
+                .map(|image| image.size)
+        };
+        (size_of("view upscaled"), size_of("view ids upscaled"))
+    };
+    for _ in 0..2 {
+        let (colors, ids) = listed(Antialiasing::Taa);
+        assert_eq!(colors, None, "TAA upscaling makes upscaled colors");
+        assert_eq!(ids, Some([SIZE; 2]), "TAA upscaling's IDs");
+    }
+    let (colors, ids) = listed(Antialiasing::None);
+    assert_eq!(colors, Some([SIZE; 2]), "the spatial upscale's colors");
+    assert_eq!(ids, Some([SIZE; 2]), "the spatial upscale's IDs");
+    shut_down(renderer);
+}
+
+/// Reflections in [`reflection_scene`], drawn at half the view's size and upscaled by TAA, mirror
+/// the red sphere as at the view's own size.
+///
+/// The kept colors sample the whole of TAA's view at the view's size. Read at the drawn pixels'
+/// coordinates, they would hold its top left quarter, and the floor would mirror the sky. Round
+/// the sphere's mirror, the mean linear-light difference from the view at its own size is under
+/// 0.03, where the mirror without reflections is more than 0.1 off.
+fn reflections_mirror_the_whole_view_under_antialiasing_upscaling() {
+    const WIDTH: u32 = 192;
+    const HEIGHT: u32 = 128;
+    let mut renderer = renderer(WIDTH, HEIGHT);
+    let mut stores = Stores::default();
+    let scene = reflection_scene(&mut stores, [0.05, 0.2, 0.4], None);
+    let (viewpoint, draws) = (scene.viewpoint, &scene.draws);
+    let viewport = filling([WIDTH, HEIGHT]);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, draws);
+    let mut reflecting = |reflections, render_scale| {
+        for _ in 0..16 {
+            let data = RenderData {
+                reflections,
+                antialiasing: Antialiasing::Taa,
+                render_scale,
+                ..stores.data(viewport, viewpoint, draws)
+            };
+            render_without_ui(&mut renderer, data);
+        }
+        frame_pixels(&mut renderer)
+    };
+    let on = Some(Reflections::default());
+    let (full, half, without) = (
+        reflecting(on, 1.0),
+        reflecting(on, 0.5),
+        reflecting(None, 1.0),
+    );
+    shut_down(renderer);
+    let mirrored = pixel_of(viewpoint, [WIDTH, HEIGHT], scene.mirrored);
+    let [r, g, b, _] = pixel_at(&half, WIDTH, mirrored).map(i32::from);
+    assert!(
+        r > g + 40 && r > b + 40,
+        "upscaled, the mirrored sphere shows [{r}, {g}, {b}], not red"
+    );
+    let round = |frame: &[u8]| region(frame, WIDTH, [mirrored[0] - 8, mirrored[1] - 6], [16, 12]);
+    let (apart, effect) = (
+        linear_distance(&round(&half), &round(&full)),
+        linear_distance(&round(&without), &round(&full)),
+    );
+    assert!(
+        apart < 0.03 && effect > 0.1,
+        "round the mirrored sphere, the upscaled view is {apart} from the view at its own size, \
+         which is {effect} from the view without reflections"
+    );
+}
+
+/// Depth of field on [`focus_scene`], drawn at half the view's size and upscaled by TAA, blurs as
+/// at the view's own size.
+///
+/// - The square in focus, at the view's middle, keeps its right and bottom edges as sharp as
+///   without depth of field, within 4 levels. Depth read at the shown pixels' coordinates would be
+///   past the drawn depth there, as far as depth goes, and blur them.
+/// - Over the view, the mean linear-light difference from the view at its own size is under a
+///   fifth of what depth of field changes there. Circles in drawn pixels would blur half as far.
+fn depth_of_field_blurs_alike_under_antialiasing_upscaling() {
+    const WIDTH: u32 = 640;
+    const HEIGHT: u32 = 360;
+    let size = [WIDTH, HEIGHT];
+    let mut renderer = renderer(WIDTH, HEIGHT);
+    let mut stores = Stores::default();
+    let scene = focus_scene(&mut stores);
+    let viewport = filling(size);
+    let viewpoint = scene.viewpoint;
+    settle(
+        &mut renderer,
+        &mut stores,
+        viewport,
+        viewpoint,
+        &scene.draws,
+    );
+    let focus = DepthOfField {
+        focus_distance: 4.0,
+        f_number: 1.4,
+        tilt_shift: None,
+    };
+    let mut frames = |depth_of_field, render_scale| {
+        for _ in 0..24 {
+            let data = RenderData {
+                depth_of_field,
+                antialiasing: Antialiasing::Taa,
+                render_scale,
+                ..stores.data(viewport, viewpoint, &scene.draws)
+            };
+            render_without_ui(&mut renderer, data);
+        }
+        frame_pixels(&mut renderer)
+    };
+    let (full, half) = (frames(Some(focus), 1.0), frames(Some(focus), 0.5));
+    let (sharp, half_sharp) = (frames(None, 1.0), frames(None, 0.5));
+    shut_down(renderer);
+    // Within 8 pixels of the focused square's right and bottom edges, over the stripes far behind.
+    let [gx, gy] = pixel_of(viewpoint, size, scene.focused);
+    let right = (gx + 54..gx + 61).map(|x| [x, gy + 30]);
+    for [x, y] in right.chain((gy + 54..gy + 61).map(|y| [gx + 30, y])) {
+        let (got, want) = (
+            pixel_at(&half, WIDTH, [x, y]),
+            pixel_at(&half_sharp, WIDTH, [x, y]),
+        );
+        let off = (got.iter().zip(want)).map(|(&a, b)| a.abs_diff(b)).max();
+        assert!(
+            off <= Some(4),
+            "upscaled, the square in focus's edge at ({x}, {y}) is {got:?}, not {want:?}"
+        );
+    }
+    let (apart, effect) = (
+        linear_distance(&half, &full),
+        linear_distance(&sharp, &full),
+    );
+    assert!(
+        apart < effect / 5.0,
+        "upscaled, the view is {apart} from the view at its own size, which depth of field moves \
+         {effect}"
+    );
+}
+
+/// Motion blur, drawn at half the view's size and upscaled by TAA, smears as at the view's own
+/// size.
+///
+/// - A plate moving right of the view's middle blurs at its side edges: a pixel past each, over 40
+///   rows, differs from the plate unblurred by more than 0.02 on average in linear light: 0.03 and
+///   0.1, about half what the view at its own size differs, whose unblurred edge is sharper. Depth
+///   and motion read at the shown pixels' coordinates would be past the drawn ones there, and the
+///   plate wouldn't blur.
+/// - As the camera turns, stripes away from the plate are within a third of their blur from the
+///   view blurred at its own size. Velocities in drawn pixels would blur them half as far.
+fn motion_blur_smears_alike_under_antialiasing_upscaling() {
+    const WIDTH: u32 = 384;
+    const HEIGHT: u32 = 216;
+    let size = [WIDTH, HEIGHT];
+    let mut renderer = renderer(WIDTH, HEIGHT);
+    let mut stores = Stores::default();
+    let flat = flat_shader(&mut stores.shaders);
+    let square = square(&mut stores.meshes);
+    let plate = model_square(&mut stores.meshes);
+    let material = stores.materials.add(&Material {
+        base_color: Vec4::new(0.95, 0.75, 0.2, 1.0),
+        workflow: metallic(0.0, 0.7),
+        ..Material::default()
+    });
+    let draw = MeshDraw::with_material(plate, material, &stores.materials, &mut stores.shaders);
+    let mut draws = Draws::default();
+    draws.draw_scene();
+    for stripe in -30..30 {
+        let at = Vec3::new(0.1 + 0.2 * stripe as f32, 0.0, -10.0);
+        let at =
+            Mat4::from_scale_rotation_translation(Vec3::new(0.2, 12.0, 1.0), Quat::IDENTITY, at);
+        let shade = if stripe % 2 == 0 { 0.5 } else { 0.05 };
+        draws.push(square, flat, at, Vec4::new(shade, shade, shade * 1.2, 1.0));
+    }
+    let viewport = filling(size);
+    let seen = |turn: f32| Viewpoint {
+        rotation: Quat::from_rotation_y(math::to_radians(turn)),
+        projection: Projection::Perspective {
+            fov: FRAC_PI_4,
+            near: 0.1,
+        },
+        ..Viewpoint::default()
+    };
+    let at = |x: f32| Mat4::from_translation(Vec3::new(x, 0.0, -4.0));
+    stores.scene.set(0, at(0.0), &draw, 1);
+    settle(&mut renderer, &mut stores, viewport, seen(0.0), &draws);
+    // The last of 8 frames: the plate moving right to 0.45 right of the middle, or still there as
+    // the camera turns 4 degrees a frame.
+    let mut render = |motion_blur, render_scale, turning: bool| {
+        for frame in 0..8 {
+            let frame = frame as f32;
+            let x = if turning { 0.45 } else { 0.3 * frame - 1.65 };
+            stores.scene.set(0, at(x), &draw, 1);
+            let turn = if turning { 4.0 * frame - 14.0 } else { 0.0 };
+            let data = RenderData {
+                motion_blur,
+                antialiasing: Antialiasing::Taa,
+                render_scale,
+                ..stores.data(viewport, seen(turn), &draws)
+            };
+            render_without_ui(&mut renderer, data);
+        }
+        frame_pixels(&mut renderer)
+    };
+    let blur = Some(MotionBlur { shutter: 0.5 });
+    let (moved, moved_sharp) = (render(blur, 0.5, false), render(None, 0.5, false));
+    let (full, full_sharp) = (render(blur, 1.0, true), render(None, 1.0, true));
+    let half = render(blur, 0.5, true);
+    shut_down(renderer);
+    let [px, py] = pixel_of(seen(0.0), size, Vec3::new(0.45, 0.0, -4.0));
+    let apart = |a: &[u8], b: &[u8], x: u32| {
+        let rows = py - 20..py + 20;
+        let sum: f32 = (rows.clone())
+            .map(|y| {
+                let (a, b) = (pixel_at(a, WIDTH, [x, y]), pixel_at(b, WIDTH, [x, y]));
+                (0..3)
+                    .map(|c| (decoded(a[c]) - decoded(b[c])).abs())
+                    .sum::<f32>()
+                    / 3.0
+            })
+            .sum();
+        sum / rows.len() as f32
+    };
+    for x in [px - 34, px + 34] {
+        let blurs = apart(&moved, &moved_sharp, x);
+        assert!(
+            blurs > 0.02,
+            "upscaled, the moving plate's edge blurs {blurs} at {x}"
+        );
+    }
+    let band = |frame: &[u8]| region(frame, WIDTH, [0, 8], [WIDTH, 48]);
+    let (off, blurs) = (
+        linear_distance(&band(&half), &band(&full)),
+        linear_distance(&band(&full_sharp), &band(&full)),
+    );
+    assert!(
+        off < blurs / 3.0,
+        "upscaled, the turning view's stripes are {off} from the view blurred at its own size, \
+         which blurs them {blurs}"
+    );
 }
 
 /// [`edges_seen`] by SMAA against its reference beside the unaliased view.

@@ -231,8 +231,8 @@ pub struct RenderData<'a> {
     pub display: DisplayOutput,
     /// How the view is antialiased.
     ///
-    /// [`Antialiasing::Taa`] resolves each frame against the frames before if the last resolved the
-    /// view at its size. Otherwise it resolves from only this frame. [`Antialiasing::Smaa`] works
+    /// [`Antialiasing::Taa`] resolves each frame against the frames before if the last drew and
+    /// resolved the view at its sizes. Otherwise it resolves from only this frame. [`Antialiasing::Smaa`] works
     /// on each frame by itself. [`Antialiasing::None`] draws each pixel's center.
     pub antialiasing: Antialiasing,
     /// The view's pixels rendered per pixel it shows, across and down.
@@ -240,10 +240,12 @@ pub struct RenderData<'a> {
     /// 1 renders each pixel. Below 1 renders fewer, down to [`MIN_RENDER_SCALE`]. Out of range
     /// clamps, and a non-finite scale is 1.
     ///
-    /// - Everything before the canvas renders at the scaled size, then is upscaled to the view's.
+    /// - The view's draws render at the scaled size.
+    /// - [`Antialiasing::Taa`] resolves them at the view's size, so the passes after it run there.
+    ///   Its history starts afresh as the scale changes.
+    /// - Otherwise the passes after the draws run at the scaled size, then the colors are upscaled
+    ///   to the view's.
     /// - The canvas, the outline, picks and the view read back keep the view's own pixels.
-    /// - Antialiasing resolves at the scaled size, so its history starts afresh as the scale
-    ///   changes.
     pub render_scale: f32,
     /// What lit shading multiplies light by, unless `auto_exposure` adapts it.
     ///

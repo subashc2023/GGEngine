@@ -1,8 +1,11 @@
 //! The view rendered below its size and upscaled to it (`shaders/upscale.slang`), as
 //! [`RenderData::render_scale`](crate::RenderData::render_scale) asks.
 //!
-//! Everything before the canvas renders at the scaled size. The canvas, tonemap and outline draw at
-//! the view's own size.
+//! The view's draws render at the scaled size. Under TAA, the resolve upscales the colors
+//! ([`taa`](crate::taa)), so the passes after it run at the view's own size, and this pass upscales
+//! only the IDs, where something reads them. Otherwise the passes after the draws run at the scaled
+//! size, and this pass upscales the colors and IDs before the canvas. The canvas, tonemap and
+//! outline draw at the view's own size.
 
 use std::sync::Arc;
 
@@ -46,10 +49,12 @@ struct UpscalePush {
     size: [u32; 2],
 }
 
-/// Upscales the view's colors and IDs, or its colors alone where nothing reads the IDs.
+/// Upscales the view's colors and IDs, its colors alone where nothing reads the IDs, or its IDs
+/// alone where TAA upscaled the colors.
 pub(crate) struct UpscalePass {
     with_ids: Pipeline,
     colors: Pipeline,
+    ids: Pipeline,
 }
 
 impl UpscalePass {
@@ -62,6 +67,7 @@ impl UpscalePass {
         Ok(Self {
             with_ids: pipeline("upscale", c"fragment_main", with_ids, true)?,
             colors: pipeline("upscale colors", c"colors_main", Format::HDR, false)?,
+            ids: pipeline("upscale ids", c"ids_main", Format::IDS, false)?,
         })
     }
 
@@ -84,6 +90,26 @@ impl UpscalePass {
         let push = UpscalePush {
             colors,
             ids: ids.unwrap_or(0),
+            rendered,
+            size,
+        };
+        pass.push_constants(bytemuck::bytes_of(&push));
+        pass.draw(3, 1);
+    }
+
+    /// Draws the rendered `ids`, `rendered` pixels, by the nearest texel over the whole of `pass`'s
+    /// lone target of IDs, `size` pixels.
+    pub(crate) fn draw_ids(
+        &self,
+        pass: &mut Pass<'_, '_>,
+        ids: u32,
+        rendered: [u32; 2],
+        size: [u32; 2],
+    ) {
+        pass.set_pipeline(&self.ids);
+        let push = UpscalePush {
+            colors: 0,
+            ids,
             rendered,
             size,
         };

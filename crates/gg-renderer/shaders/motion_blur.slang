@@ -47,8 +47,10 @@ struct Seen {
 struct Push {
     // For the velocities.
     Seen* seen;
-    // The view's size, a tile's side, and the tiles each way.
+    // The view's size; its depth's and motion's, which may be less; a tile's side, and the tiles
+    // each way.
     uint2 size;
+    uint2 depth_size;
     uint2 tiles;
     uint tile;
     // Bindless textures: the view's colors, depth and motion, its velocities, and its tiles'
@@ -73,7 +75,9 @@ void velocity_main(uint3 pixel: SV_DispatchThreadID) {
     }
     // Loaded whole, as the model shaders load the frame's data.
     Seen seen = *push.seen;
-    int3 at = int3(pixel.xy, 0);
+    // The depth and motion under the pixel's center.
+    float2 under = (float2(pixel.xy) + 0.5) * float2(push.depth_size) / float2(push.size);
+    int3 at = int3(min(int2(under), int2(push.depth_size) - 1), 0);
     float depth = textures[push.depth].Load(at).r;
     float2 size = float2(push.size);
     float2 clip = (float2(pixel.xy) + 0.5) / size * 2.0 - 1.0;

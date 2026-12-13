@@ -203,8 +203,9 @@ pub(super) fn plan_frame(
     pass
 }
 
-/// The name of the blurred view's colors at its own size, in the graph of a frame that draws it.
-/// They're the last image written before the canvas.
+/// The name of the blurred view's colors at its own size, in the graph of a frame that draws it,
+/// as `upscaled` says whether the upscale pass drew its colors. They're the last image written
+/// before the canvas.
 pub(super) fn blurred_view(upscaled: bool) -> &'static str {
     if upscaled {
         UPSCALED
@@ -227,7 +228,7 @@ fn view_ids(graph: &mut Graph, view_size: [u32; 2], upscaled: bool) -> ImageId {
 }
 
 /// Plans a view that shows the blurred colors an earlier frame left ([`kept_view`]): its canvas,
-/// and what the view shows. `upscaled` says whether that frame upscaled them.
+/// and what the view shows. `upscaled` says whether that frame's upscale pass drew them.
 ///
 /// [`kept_view`]: crate::kept_view
 pub(super) fn plan_kept(
@@ -545,13 +546,17 @@ fn plan_draws(
 ///
 /// What each pass writes into:
 ///
-/// - TAA: one of its images. It also writes the view's colors apart if what follows writes over
-///   them in place, because the next frame resolves against what only the resolve wrote. SMAA:
-///   colors of its own, with no history.
+/// - TAA: one of its images, at the view's own size. It also writes the view's colors apart if
+///   what follows writes over them in place, because the next frame resolves against what only the
+///   resolve wrote. SMAA: colors of its own, with no history.
+/// - The passes after antialiasing run at [`Viewing::post_size`], reading depth and motion at the
+///   drawn size.
 /// - Depth of field: those colors. Motion blur and the lens: their own, because they read the
 ///   pixels round each.
 /// - Bloom and color grading: the colors the view shows.
 /// - The view's blur: its own.
+/// - The upscale, where the view is drawn below its size: colors of its own at the view's size,
+///   unless TAA resolved at it, and IDs of their own where they're read.
 /// - The canvas: colors of its own, at the view's own size, which its tonemapping lays over it.
 ///
 /// Reflections keep the colors before all of these, so a reflection holds none of them. Depth of
@@ -568,6 +573,7 @@ fn plan_post(
     let Viewing {
         size,
         view_size,
+        post_size,
         upscaled,
         ids_read,
         number,
@@ -585,10 +591,10 @@ fn plan_post(
         depth,
         ..
     } = *drawn;
-    let blooms = bloom::blooms(data.bloom, size);
+    let blooms = bloom::blooms(data.bloom, post_size);
     let grades = !data.color_grading.is_identity();
     let circle = (data.depth_of_field)
-        .and_then(|focus| depth_of_field::Circle::new(focus, &data.viewpoint, size));
+        .and_then(|focus| depth_of_field::Circle::new(focus, &data.viewpoint, post_size));
     let blur = data.motion_blur.filter(MotionBlur::blurs);
     let lensed = data.lens.shows();
     // Where the antialiasing's images start among the graph's own. A frame showing an image, drawn
@@ -601,7 +607,7 @@ fn plan_post(
         // before them.
         let apart = circle.is_some() || (blur.is_none() && (blooms || grades));
         let drawn = [hdr, depth, motion];
-        taa.plan(graph, resolved, number, size, drawn, apart)
+        taa.plan(graph, resolved, number, size, view_size, drawn, apart)
     });
     let smaa = smaa.then(|| SmaaPass::plan(graph, hdr, size));
     let unlisted = unlisted_from.map_or(0..0, |from| from..graph.images().count());
@@ -611,40 +617,52 @@ fn plan_post(
     // the last frame showing that light kept.
     let keep = (reflected)
         .filter(|_| data.view_mode.is_none())
-        .map(|_| ReflectionPass::plan_keep(graph, reflections_first, shown, size));
+        .map(|_| ReflectionPass::plan_keep(graph, reflections_first, shown, post_size, size));
     // The view is metered as resolved, before the camera's passes, bloom and the canvas. The
     // reasons: the canvas's UI isn't lit, blurring keeps about the mean of what it blurs, and a
     // lens's vignette and grain shouldn't move the exposure.
     let from_viewport = data.from_viewport;
     let metered = data.auto_exposure.is_some() && data.view_mode.is_none();
-    let exposure = metered.then(|| ExposurePass::plan(graph, shown, size, from_viewport));
-    let focus = circle.map(|circle| DepthOfFieldPass::plan(graph, circle, shown, depth, size));
-    let blur = blur.map(|blur| MotionBlurPass::plan(graph, blur, [shown, depth, motion], size));
+    let exposure = metered.then(|| ExposurePass::plan(graph, shown, post_size, from_viewport));
+    let focus =
+        circle.map(|circle| DepthOfFieldPass::plan(graph, circle, shown, depth, post_size, size));
+    let blur =
+        blur.map(|blur| MotionBlurPass::plan(graph, blur, [shown, depth, motion], post_size, size));
     let shown = blur.as_ref().map_or(shown, motion_blur::Plan::blurred);
-    let bloom = (blooms || grades).then(|| BloomPass::plan(graph, shown, size, blooms, grades));
-    let lens = lensed.then(|| LensPass::plan(graph, data.lens, shown, size));
+    let bloom =
+        (blooms || grades).then(|| BloomPass::plan(graph, shown, post_size, blooms, grades));
+    let lens = lensed.then(|| LensPass::plan(graph, data.lens, shown, post_size));
     let shown = lens.as_ref().map_or(shown, lens::Plan::lensed);
-    let defocus = ViewBlurPass::plan(graph, data.view_blur, shown, size);
+    let defocus = ViewBlurPass::plan(graph, data.view_blur, shown, post_size);
     let shown = defocus.as_ref().map_or(shown, view_blur::Plan::blurred);
-    // The view is upscaled to its own size, with IDs of its own for the canvas, where they're read.
-    let upscale = upscaled.then(|| {
-        let colors = graph.hdr(UPSCALED, view_size);
-        let ids_upscaled = view_ids(graph, view_size, true);
-        let pass = graph.render(label!("upscale")).sample(shown);
-        let pass = pass.clear(colors, data.clear_color);
-        let pass = if ids_read {
-            pass.sample(ids).ids(ids_upscaled)
-        } else {
-            pass
-        };
-        Upscale {
-            pass: pass.add(),
-            sampled: (shown, ids_read.then_some(ids)),
-            colors,
-            ids: ids_upscaled,
-        }
-    });
-    let (shown, ids) = (upscale.as_ref()).map_or((shown, ids), |up| (up.colors, up.ids));
+    // A view drawn below its size has IDs of its own size for the canvas, drawn by the nearest
+    // texel where they're read. Its colors are upscaled too, unless TAA resolved them at its size.
+    let scaled = size != view_size;
+    let colors = upscaled.then(|| graph.hdr(UPSCALED, view_size));
+    let ids_upscaled = scaled.then(|| view_ids(graph, view_size, true));
+    let upscale = ids_upscaled
+        .filter(|_| upscaled || ids_read)
+        .map(|ids_upscaled| {
+            let pass = match colors {
+                Some(colors) => {
+                    let pass = graph.render(label!("upscale")).sample(shown);
+                    let pass = pass.clear(colors, data.clear_color);
+                    if ids_read {
+                        pass.sample(ids).ids(ids_upscaled)
+                    } else {
+                        pass
+                    }
+                }
+                None => (graph.render(label!("upscale ids")))
+                    .sample(ids)
+                    .ids_alone(ids_upscaled),
+            };
+            Upscale {
+                pass: pass.add(),
+                sampled: (colors.map(|_| shown), ids_read.then_some(ids)),
+            }
+        });
+    let (shown, ids) = (colors.unwrap_or(shown), ids_upscaled.unwrap_or(ids));
     let canvas = plan_canvas(graph, data, viewing, ids, |pass| reads.canvas(pass));
     if data.list_images {
         view_mode::list(images, graph, unlisted);

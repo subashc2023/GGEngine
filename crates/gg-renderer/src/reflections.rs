@@ -367,6 +367,7 @@ impl Plan {
 pub(crate) struct Keep {
     pass: PassId,
     shown: ImageId,
+    shown_size: [u32; 2],
     kept: ImageId,
     size: [u32; 2],
 }
@@ -469,12 +470,13 @@ impl ReflectionPass {
 
     /// Declares in `graph` the keeping of `shown` for the next frame's reflections.
     ///
-    /// `shown` is the view's drawn and resolved colors at `size`. They are kept in the [`Images`]'
-    /// first, at target `first`.
+    /// `shown` is the view's drawn and resolved colors at `shown_size`, which TAA may have resolved
+    /// above the drawn `size`. They are kept at `size` in the [`Images`]' first, at target `first`.
     pub(crate) fn plan_keep(
         graph: &mut Graph,
         first: usize,
         shown: ImageId,
+        shown_size: [u32; 2],
         size: [u32; 2],
     ) -> Keep {
         let kept = graph.target(first);
@@ -485,6 +487,7 @@ impl ReflectionPass {
         Keep {
             pass,
             shown,
+            shown_size,
             kept,
             size,
         }
@@ -598,6 +601,7 @@ impl ReflectionPass {
         let mut pass = frame.compute(keep.pass);
         let push = Push {
             size: keep.size,
+            source_size: keep.shown_size,
             source: pass.sampled(keep.shown),
             target: pass.storage(keep.kept, 0),
             ..Push::default()

@@ -167,6 +167,7 @@ impl Circle {
 #[derive(Clone, Copy, NoUninit)]
 struct DepthOfFieldPush {
     size: [u32; 2],
+    depth_size: [u32; 2],
     halved_size: [u32; 2],
     tiles: [u32; 2],
     colors: u32,
@@ -183,7 +184,6 @@ struct DepthOfFieldPush {
     row: f32,
     rows: f32,
     per_row: f32,
-    unused: u32,
 }
 
 pub(crate) struct DepthOfFieldPass {
@@ -199,6 +199,8 @@ pub(crate) struct DepthOfFieldPass {
 pub(crate) struct Plan {
     circle: Circle,
     size: [u32; 2],
+    /// The depth's size: the drawn size, which may be below `size`.
+    depth_size: [u32; 2],
     halved_size: [u32; 2],
     tiles: [u32; 2],
     colors: ImageId,
@@ -224,13 +226,14 @@ impl DepthOfFieldPass {
     }
 
     /// Declares in `graph` the depth of field of the view's HDR `colors`, `size` pixels, from its
-    /// `depth`, in place.
+    /// `depth`, `depth_size` pixels, in place. `circle` is in `size`'s pixels.
     pub(crate) fn plan(
         graph: &mut Graph,
         circle: Circle,
         colors: ImageId,
         depth: ImageId,
         size: [u32; 2],
+        depth_size: [u32; 2],
     ) -> Plan {
         let halved_size = size.map(|side| side.div_ceil(2));
         let tiles = halved_size.map(|side| side.div_ceil(TILE));
@@ -254,6 +257,7 @@ impl DepthOfFieldPass {
         Plan {
             circle,
             size,
+            depth_size,
             halved_size,
             tiles,
             colors,
@@ -278,6 +282,7 @@ impl DepthOfFieldPass {
         } = plan.circle;
         let base = DepthOfFieldPush {
             size: plan.size,
+            depth_size: plan.depth_size,
             halved_size: plan.halved_size,
             tiles: plan.tiles,
             colors: 0,
@@ -294,7 +299,6 @@ impl DepthOfFieldPass {
             row,
             rows,
             per_row,
-            unused: 0,
         };
         let [downsample, tiles, dilate, gather, composite] = plan.passes;
         let groups =

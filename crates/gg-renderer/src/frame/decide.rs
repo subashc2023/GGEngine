@@ -44,7 +44,8 @@ pub(super) struct Facts {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Decided<'a> {
     pub(super) shows: Shows,
-    /// Whether the view renders below its own size, so it's upscaled before its canvas.
+    /// Whether the view renders below its own size without TAA, so its colors are upscaled before
+    /// its canvas. TAA resolves them at the view's size instead.
     pub(super) upscaled: bool,
     /// TAA, SMAA or neither, as the data asks, where the view renders.
     pub(super) antialiasing: Antialiasing,
@@ -102,7 +103,9 @@ pub(super) fn decide<'a>(data: &RenderData<'a>, facts: Facts) -> Decided<'a> {
     let composed = outlined || facts.ui_paints_view;
     Decided {
         shows,
-        upscaled: renders && facts.rendered != data.viewport.size,
+        upscaled: renders
+            && facts.rendered != data.viewport.size
+            && data.antialiasing != Antialiasing::Taa,
         antialiasing: if renders {
             data.antialiasing
         } else {
@@ -310,7 +313,7 @@ mod tests {
     }
 
     /// Only a view that renders is antialiased, upscaled, or shows an image or paths traced in
-    /// place of its light.
+    /// place of its light. Only a view without TAA is upscaled: TAA resolves at the view's size.
     #[test]
     fn only_a_view_that_renders_is_antialiased_upscaled_or_shown_otherwise() {
         let none = Draws::default();
@@ -324,18 +327,25 @@ mod tests {
         assert_eq!(antialiasing(SAME, SETTLED), Antialiasing::None);
         assert_eq!(antialiasing(smaa, SETTLED), Antialiasing::None);
 
-        let upscaled = |facts| decided(&none, SAME, facts, |d| d.upscaled);
+        let upscaled = |change, facts| decided(&none, change, facts, |d| d.upscaled);
         let below = Facts {
             rendered: [32, 16],
             ..DRAWN
         };
-        assert!(!upscaled(DRAWN));
-        assert!(upscaled(below));
-        assert!(!upscaled(Facts {
+        let unaliased: Change = |data| RenderData {
+            antialiasing: Antialiasing::None,
+            ..data
+        };
+        assert!(!upscaled(unaliased, DRAWN));
+        assert!(upscaled(unaliased, below));
+        assert!(upscaled(smaa, below));
+        assert!(!upscaled(SAME, below), "TAA resolves at the view's size");
+        let kept = Facts {
             settled: true,
             kept_held: true,
             ..below
-        }));
+        };
+        assert!(!upscaled(unaliased, kept));
 
         let modes = |change, facts| {
             decided(&none, change, facts, |d| {

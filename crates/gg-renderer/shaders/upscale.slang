@@ -1,4 +1,5 @@
-// The view rendered below its size, upscaled to it before the canvas draws over it.
+// The view rendered below its size, upscaled to it before the canvas draws over it, where TAA
+// doesn't resolve it at its size. Under TAA, only the IDs are upscaled here (`ids_main`).
 //
 // - Colors: a Catmull-Rom filter of the 4 by 4 texels round each pixel, less the corners, in five
 //   bilinear samples (Jimenez, "Filmic SMAA", 2016), as TAA samples its history. It's clamped to
@@ -72,14 +73,25 @@ float4 upscaled(float2 position) {
     return float4(clamp(sum / weights, least, most), colors.SampleLevel(filter, uv, 0.0).a);
 }
 
+// The rendered IDs at the texel nearest `position`.
+uint2 nearest_id(float2 position) {
+    float2 at = position / float2(push.size) * float2(push.rendered);
+    int2 nearest = min(int2(at), int2(push.rendered) - 1);
+    return pairs[push.ids].Load(int3(nearest, 0));
+}
+
 [shader("fragment")]
 Targets fragment_main(float4 position: SV_Position) {
     Targets out;
     out.color = upscaled(position.xy);
-    float2 at = position.xy / float2(push.size) * float2(push.rendered);
-    int2 nearest = min(int2(at), int2(push.rendered) - 1);
-    out.id = pairs[push.ids].Load(int3(nearest, 0));
+    out.id = nearest_id(position.xy);
     return out;
+}
+
+// The IDs alone, for a frame whose colors TAA resolved at the view's size.
+[shader("fragment")]
+uint2 ids_main(float4 position: SV_Position) : SV_Target0 {
+    return nearest_id(position.xy);
 }
 
 // The colors alone, for a frame that reads no IDs.
