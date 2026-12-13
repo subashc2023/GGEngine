@@ -22,7 +22,7 @@ use crate::exposure::rescale;
 static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/taa.spv"));
 
 /// Pixels across and down per workgroup: `GROUP` in `shaders/taa.slang`.
-const GROUP: u32 = 8;
+const GROUP: u32 = 16;
 
 /// How the view is antialiased, as [`RenderData::antialiasing`](crate::RenderData::antialiasing)
 /// names it. The canvas is drawn after and isn't antialiased.

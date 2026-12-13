@@ -53,7 +53,7 @@
 [[vk::binding(2, 0)]] [format("rgba16f")] RWTexture2DArray<float4> storage[];
 
 // Pixels across and down a workgroup: `GROUP` in src/taa.rs.
-static const uint GROUP = 8;
+static const uint GROUP = 16;
 
 // This frame's share once the history is that long. A still pixel: about the last 25 frames',
 // three cycles of the offsets. One moved a pixel or more, whose history blurs between pixels: the
@@ -236,7 +236,8 @@ float3 catmull_rom(Texture2D history, float2 uv, float2 size) {
 
 // A workgroup's pixels and a pixel round them: their colors as `weighed` has them, and depths. Each
 // is loaded once for the workgroup, not by each of up to 9 pixels: on an M3, that took a sixth off
-// the resolve, most of it the depths' loads.
+// the resolve, most of it the depths' loads. 16 by 16 pixels load a fifth fewer round them than 8
+// by 8 did.
 static const uint TILE = GROUP + 2;
 groupshared float3 tile_colors[TILE * TILE];
 groupshared float tile_depths[TILE * TILE];
@@ -244,12 +245,14 @@ groupshared float tile_depths[TILE * TILE];
 [shader("compute")]
 [numthreads(GROUP, GROUP, 1)]
 void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadID) {
-    // Loaded whole, as the model shaders load the frame's data.
-    Resolve resolve = *push.resolve;
+    // Read through, each field where it's used, as shading.slang's `lit` reads the frame. Loaded
+    // whole, its 208 bytes held registers through the resolve: 0.1 ms more at 3024×1890 on an M5
+    // Max. It holds no address, which AMD's driver miscompiles read through an address.
+    Resolve* resolve = push.resolve;
     int2 at = int2(pixel.xy);
-    int2 last = int2(resolve.size) - 1;
-    Texture2D colors = textures[resolve.colors];
-    Texture2D depths = textures[resolve.depth];
+    int2 last = int2(resolve->size) - 1;
+    Texture2D colors = textures[resolve->colors];
+    Texture2D depths = textures[resolve->depth];
     // The tile, clamped to the view, filled before any thread leaves.
     int2 origin = at - int2(local.xy) - 1;
     for (uint i = local.y * GROUP + local.x; i < TILE * TILE; i += GROUP * GROUP) {
@@ -258,16 +261,16 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
         tile_depths[i] = depths.Load(int3(p, 0)).r;
     }
     GroupMemoryBarrierWithGroupSync();
-    if (pixel.x >= resolve.size.x || pixel.y >= resolve.size.y) {
+    if (pixel.x >= resolve->size.x || pixel.y >= resolve->size.y) {
         return;
     }
     float4 drawn = colors.Load(int3(at, 0));
     // How much what blends covers the pixel.
-    float covered = saturate(textures[resolve.motion].Load(int3(at, 0)).w);
+    float covered = saturate(textures[resolve->motion].Load(int3(at, 0)).w);
     // The 3 by 3 pixels: their weighed mean, deviation, least and most; this frame's color, each
     // weighed by how far from the pixel's center the offset drew it; and the nearest, of the most
     // depth, as depth runs from 1 at the near plane.
-    float2 drawn_off = -resolve.jitter * float2(resolve.size) * 0.5;
+    float2 drawn_off = -resolve->jitter * float2(resolve->size) * 0.5;
     float3 current = float3(0.0);
     float weights = 0.0;
     float3 sum = float3(0.0);
@@ -312,40 +315,40 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
     bool still = false;
     float4 flicker = float4(current.x, 0.0, 0.0, 0.0);
     float2 from = float2(0.0);
-    if (resolve.held != 0) {
+    if (resolve->held != 0) {
         // The nearest pixel's point, homogeneous, at infinity for depth 0 under perspective, and
         // where it was before it moved.
-        float2 size = float2(resolve.size);
+        float2 size = float2(resolve->size);
         float2 seen = (float2(near) + 0.5) / size * 2.0 - 1.0;
-        float4 world = mul(resolve.world_from_clip, float4(seen, nearest, 1.0));
-        float3 moved = textures[resolve.motion].Load(int3(near, 0)).xyz;
-        float4 before = mul(resolve.previous_clip_from_world,
+        float4 world = mul(resolve->world_from_clip, float4(seen, nearest, 1.0));
+        float3 moved = textures[resolve->motion].Load(int3(near, 0)).xyz;
+        float4 before = mul(resolve->previous_clip_from_world,
                             float4(world.xyz - moved * world.w, world.w));
         // Its motion on screen, from the frame before to this one without its offset: back to
         // where its history is.
-        float2 motion = (seen - resolve.jitter) - before.xy / before.w;
+        float2 motion = (seen - resolve->jitter) - before.xy / before.w;
         float2 uv = (float2(at) + 0.5) / size - motion * 0.5;
         bool inside = all(uv >= 0.0) && all(uv <= 1.0);
         if (before.w > 0.0 && inside) {
-            float3 sampled = catmull_rom(textures[resolve.history], uv, size);
-            history = weighed(sampled * resolve.history_scale);
+            float3 sampled = catmull_rom(textures[resolve->history], uv, size);
+            history = weighed(sampled * resolve->history_scale);
             if (!any(isnan(history))) {
                 float pixels = length(motion * size * 0.5);
                 taken = true;
                 still = pixels <= STILL && covered == 0.0;
                 share = max(lerp(CURRENT_STILL, CURRENT_MOVED, saturate(pixels)),
-                            max(1.0 / (float(resolve.held) + 1.0), CURRENT_COVERED * covered));
+                            max(1.0 / (float(resolve->held) + 1.0), CURRENT_COVERED * covered));
                 from = uv;
-                float4 left = textures[resolve.flicker].SampleLevel(samplers[LINEAR_CLAMP], uv, 0.0);
+                float4 left = textures[resolve->flicker].SampleLevel(samplers[LINEAR_CLAMP], uv, 0.0);
                 if (!any(isnan(left))) {
                     flicker = left;
-                    if (resolve.history_scale != 1.0) {
+                    if (resolve->history_scale != 1.0) {
                         // In this frame's light, as the history: what it tried, and what's
                         // measured from that.
-                        float lit = relit(left.x, resolve.history_scale);
+                        float lit = relit(left.x, resolve->history_scale);
                         flicker.x = lit;
-                        flicker.y = relit(left.x + left.y, resolve.history_scale) - lit;
-                        flicker.z = relit(left.x + left.z, resolve.history_scale) - lit;
+                        flicker.y = relit(left.x + left.y, resolve->history_scale) - lit;
+                        flicker.z = relit(left.x + left.z, resolve->history_scale) - lit;
                     }
                 }
             }
@@ -353,35 +356,38 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
     }
     // What each offset drew: this one's, against the cycle before, where the pixel stood still;
     // where it moved, none of the others', which drew another point. A still pixel this offset
-    // draws otherwise changed.
+    // draws otherwise changed. A still pixel reads both images and writes only the one holding
+    // this offset; a moving one reads neither and writes both.
     uint3 to = uint3(pixel.xy, 0);
-    float4 first = storage[resolve.seen_first][to];
-    float4 second = storage[resolve.seen_second][to];
-    float seen[OFFSETS] = { first.x, first.y, first.z, first.w,
-                            second.x, second.y, second.z, second.w };
+    uint lane = resolve->phase % 4;
+    bool in_second = resolve->phase >= 4;
+    bool4 here = uint4(0, 1, 2, 3) == lane;
     float drew = max(current.x, 0.0) + KEPT_BLACK;
     bool changed = false;
+    // Whether every offset drew it as a cycle before, and their mean.
+    bool repeats = false;
+    float mean_drawn = 0.0;
     if (still) {
-        float before = abs(seen[resolve.phase]);
+        float4 first = storage[resolve->seen_first][to];
+        float4 second = storage[resolve->seen_second][to];
+        float4 held = in_second ? second : first;
+        // This offset's, as `here` picks it.
+        float before = abs(dot(held, float4(here)));
         bool same = abs(before - drew) <= SAME * drew;
         changed = before != 0.0 && !same;
-        seen[resolve.phase] = same ? drew : -drew;
+        float now = same ? drew : -drew;
+        float4 updated = select(here, now, held);
+        storage[in_second ? resolve->seen_second : resolve->seen_first][to] = updated;
+        first = in_second ? first : updated;
+        second = in_second ? updated : second;
+        repeats = all(first > 0.0) && all(second > 0.0);
+        mean_drawn = (dot(first + second, float4(1.0)) - float(OFFSETS) * KEPT_BLACK)
+            / float(OFFSETS);
     } else {
-        for (uint i = 0; i < OFFSETS; i++) {
-            seen[i] = 0.0;
-        }
-        seen[resolve.phase] = -drew;
+        float4 drawn_here = select(here, -drew, float4(0.0));
+        storage[resolve->seen_first][to] = in_second ? float4(0.0) : drawn_here;
+        storage[resolve->seen_second][to] = in_second ? drawn_here : float4(0.0);
     }
-    storage[resolve.seen_first][to] = float4(seen[0], seen[1], seen[2], seen[3]);
-    storage[resolve.seen_second][to] = float4(seen[4], seen[5], seen[6], seen[7]);
-    // Whether every offset drew it as a cycle before, and their mean.
-    bool repeats = still;
-    float mean_drawn = 0.0;
-    for (uint i = 0; i < OFFSETS; i++) {
-        repeats = repeats && seen[i] > 0.0;
-        mean_drawn += seen[i] - KEPT_BLACK;
-    }
-    mean_drawn /= float(OFFSETS);
     // The flicker test's luminance resolve: what it held, clamped to the 3 by 3 pixels, then
     // `TRIED` of the way to this frame's.
     float tried = clamp(flicker.x, least.x, most.x);
@@ -408,7 +414,7 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
         swing = sign(push) * undone;
     }
     float unsettled = (flicker.y + sign(push) * undone) * UNSETTLED_FADES + pull;
-    storage[resolve.flickers][to] = float4(tried + pull, unsettled, swing, evidence);
+    storage[resolve->flickers][to] = float4(tried + pull, unsettled, swing, evidence);
     // How far the pixel is taken to flicker, from 0 to 1.
     float flickers = saturate((evidence - FLICKERS_FROM) / (FLICKERS_BY - FLICKERS_FROM));
     if (taken) {
@@ -421,9 +427,9 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
                 // Its luminance, past the 3 by 3 pixels on the side the clamp pushed from, no
                 // further than the frames drew. Half Catmull-Rom, half bilinear: unclipped, the
                 // sharp filter alone darkens a lone line frame by frame, and bilinear fades it.
-                float3 plain = textures[resolve.history]
+                float3 plain = textures[resolve->history]
                     .SampleLevel(samplers[LINEAR_CLAMP], from, 0.0).rgb;
-                float smooth = weighed(plain * resolve.history_scale).x;
+                float smooth = weighed(plain * resolve->history_scale).x;
                 float past = abs(swing) / TRIED;
                 float wide = clamp(0.5 * (history.x + smooth), least.x - (swing > 0.0 ? past : 0.0),
                                    most.x + (swing < 0.0 ? past : 0.0));
@@ -435,8 +441,8 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
     }
     // Within a half float: unweighing a saturated color near the weighing's limit can pass it.
     float4 color = float4(finite(unweighed(resolved)), drawn.a);
-    storage[resolve.target][to] = color;
-    if (resolve.writes_resolved != 0) {
-        storage[resolve.resolved][to] = color;
+    storage[resolve->target][to] = color;
+    if (resolve->writes_resolved != 0) {
+        storage[resolve->resolved][to] = color;
     }
 }
