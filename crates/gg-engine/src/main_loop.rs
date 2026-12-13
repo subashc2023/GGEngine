@@ -9,7 +9,9 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use gg_core::Result;
-use gg_renderer::{Arenas, MemoryBudget, Renderer, Settings, Validation, Viewport, Vulkan};
+use gg_renderer::{
+    Arenas, MemoryBudget, Renderer, Settings, Tracing, Validation, Viewport, Vulkan,
+};
 use tracing::{debug, error, info, warn};
 
 use crate::Tick;
@@ -1109,9 +1111,13 @@ pub(crate) fn settings<'a>(app: &'a App, args: &'a Args) -> Settings<'a> {
                 && frame_rate::matches_monitor(app.embeds_game),
         uploads: None,
         mesh_shaders: None,
-        // Only development views trace. A device opened with ray queries takes about 10 MiB more
-        // of the GPU's memory, so a shipped game's opens without them.
-        ray_query: (!cfg!(feature = "dev")).then_some(false),
+        // Only development views trace: `Tracing::Off` says what tracing costs a renderer
+        // before any view asks for it.
+        tracing: if cfg!(feature = "dev") {
+            Tracing::Best
+        } else {
+            Tracing::Off
+        },
         visibility_buffer: true,
         half_size_occlusion: None,
         upload_budget: gg_renderer::DEFAULT_UPLOAD_BUDGET,

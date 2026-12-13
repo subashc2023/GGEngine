@@ -1392,6 +1392,11 @@ impl<'a> Frame<'a> {
         self.frames.submitted + 1
     }
 
+    /// The GPU time of the frame two before this one, as [`Frames::gpu_time`] says.
+    pub fn gpu_time(&self) -> Option<Duration> {
+        self.frames.gpu_time()
+    }
+
     /// What the frame two before this one read back ([`Frame::read_ids`]).
     ///
     /// That frame has finished, and it last used this one's resources. Returns its number, and the

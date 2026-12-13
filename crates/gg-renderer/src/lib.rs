@@ -17,8 +17,8 @@
 //! - Ambient occlusion from the view's depth, and reflections traced through that depth, in place
 //!   of specular light.
 //! - Opaque and masked meshes by their meshlets, shaded from a visibility buffer.
-//! - Paths traced through the view's models in place of the view's light, as a reference for it, on
-//!   GPUs with ray queries.
+//! - Paths traced through the view's models in place of the view's light, as a reference for it:
+//!   through ray queries, or the renderer's own hierarchies on a GPU without them.
 //! - Height fog, and a game's UI in the view's space.
 //! - With the `egui` feature, egui's UI over the view and in windows of its own.
 //!
@@ -109,7 +109,8 @@ pub use atmosphere::Atmosphere;
 pub use circle::Circle;
 pub use color_grading::ColorGrading;
 pub use data::{
-    DEFAULT_UPLOAD_BUDGET, DrawCounts, Pixels, RenderData, Settings, Streaming, Uploads, Viewport,
+    DEFAULT_UPLOAD_BUDGET, DrawCounts, Pixels, RenderData, Settings, Streaming, Tracing, Uploads,
+    Viewport,
 };
 pub use depth_of_field::{DepthOfField, TiltShift};
 pub use display::{ColorVision, DisplayOutput, Hdr};
@@ -190,8 +191,10 @@ pub struct Renderer {
     missing: Option<String>,
     /// The paths a pixel took in the last frame, if it traced.
     traced: Option<u32>,
-    /// Whether frames asking to trace without ray queries were warned of.
-    no_ray_query: bool,
+    /// Whether views may show paths traced ([`Tracing`]).
+    traces: bool,
+    /// Whether frames asking to trace of a renderer that traces nothing were warned of.
+    untraced_warned: bool,
     /// What [`Renderer::images`] gives.
     images: Vec<FrameImage>,
     /// An image sky's sun, as frames find it and read it back.
@@ -296,7 +299,7 @@ impl Renderer {
             Some(&surface),
             settings.uploads,
             settings.mesh_shaders,
-            settings.ray_query,
+            settings.tracing.ray_query(),
         )?;
         let swapchain = Swapchain::new(&device, surface, width, height, settings.vsync)?;
         Self::new(&instance, &device, Output::Window(swapchain), settings)
@@ -335,7 +338,7 @@ impl Renderer {
             None,
             settings.uploads,
             settings.mesh_shaders,
-            settings.ray_query,
+            settings.tracing.ray_query(),
         )?;
         let image = ColorImage::new(&device, width, height, OFFSCREEN)?;
         let output = Output::Offscreen(image, [width, height], ColorSpace::Srgb);
@@ -373,7 +376,8 @@ impl Renderer {
             passes,
             missing: None,
             traced: None,
-            no_ray_query: false,
+            traces: settings.tracing != Tracing::Off,
+            untraced_warned: false,
             images: Vec::new(),
             sky_sun: SkySun::default(),
             carried: Carried::default(),
@@ -753,8 +757,8 @@ impl Renderer {
         &self.images
     }
 
-    /// How many paths each pixel of the last frame took, if it showed [`ViewMode::PathTraced`] on a
-    /// GPU with ray queries.
+    /// How many paths each pixel of the last frame took, if it showed [`ViewMode::PathTraced`] and
+    /// the renderer traces ([`Tracing`]).
     ///
     /// It rises by up to a few each frame to the samples asked for. It starts over as what the
     /// paths read changes, as `ViewMode::PathTraced` says.

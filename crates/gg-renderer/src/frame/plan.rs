@@ -786,7 +786,7 @@ fn plan_finish(
     let ids = showing.ids;
     // In place of all that, the view may show an image the frame makes: the last of its name added
     // so far. Or it shows paths traced, sampling the sky's light where the frame prefilters it, or
-    // black without ray queries.
+    // black if the renderer traces nothing.
     let view_mode = match (image_shown, path_traced) {
         (Some(name), _) => {
             // A kept shadow map shows as it's kept: its box from its place, round its edges.

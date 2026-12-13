@@ -34,8 +34,8 @@ use gg_renderer::{
     Particles, PixelPick, Pixels, Pose, Projection, Reflections, RenderData, RenderLight,
     RenderLightKind, Renderer, Sampled, Sampler, Scene, Settings, Shader, Shaders, ShadowDrawn,
     ShadowMoved, ShadowQuality, SkinVertex, SkyImage, Sprite, SpriteSheet, Texels, Texture,
-    Textures, TiltShift, Tonemapper, UploadPath, Uploads, ViewCallback, ViewMode, Viewpoint,
-    Viewport, Vulkan, Workflow, Wrap, codes,
+    Textures, TiltShift, Tonemapper, Tracing, UploadPath, Uploads, ViewCallback, ViewMode,
+    Viewpoint, Viewport, Vulkan, Workflow, Wrap, codes,
 };
 
 /// Runs each test by name. With `uploading by`, it passes the upload path to each test and names
@@ -49,6 +49,9 @@ macro_rules! run {
     };
     ($tests:ident by meshlets $(, $test:ident)+ $(,)?) => {
         $($tests.run(&format!("{} by meshlets", stringify!($test)), $test);)+
+    };
+    ($tests:ident walking hierarchies $(, $test:ident)+ $(,)?) => {
+        $($tests.run(&format!("{} walking hierarchies", stringify!($test)), $test);)+
     };
 }
 
@@ -247,8 +250,33 @@ fn main() -> ExitCode {
         smaa_blends_light_up_to_a_half_floats_brightest,
         sprites_lit_at_their_corners_blend_smoothly,
     );
-    tests.run("path_traced_without_ray_queries_shows_black", || {
-        path_traced_without_ray_queries_shows_black(&log);
+    // The path tracer again, walking the renderer's own hierarchies as a GPU without ray queries
+    // has it, against the same numbers and references.
+    WALKED.store(true, Ordering::Relaxed);
+    run!(
+        tests walking hierarchies,
+        path_traced_metal_reflects_all_of_a_furnace,
+        path_traced_rough_metal_scatters_as_its_microsurface,
+        path_traced_half_metal_shades_as_gltf_mixes_it,
+        path_traced_light_bounces_until_it_leaves_a_box_of_white_metal,
+        path_traced_sunlight_matches_the_rasters,
+        the_rasters_sky_light_matches_paths_traced,
+        the_rasters_sky_light_matches_paths_traced_at_grazing,
+        the_rasters_lights_match_paths_traced,
+        path_traced_light_leaves_the_rasters_passes_alone,
+        path_traced_light_accumulates_until_the_view_moves,
+        path_traced_masks_cover_as_the_raster_draws_them,
+        path_traced_emission_shows_but_lights_nothing,
+        path_traced_tints_show_as_the_rasters,
+        emissive_draws_add_to_their_emission_when_drawn_and_traced,
+        path_traced_light_is_even_where_a_normal_map_turns_from_the_view,
+        path_traced_light_is_even_off_a_mirror_after_a_rough_bounce,
+        path_traced_sunlight_fades_across_a_coarse_spheres_terminator,
+    );
+    WALKED.store(false, Ordering::Relaxed);
+    run!(tests, walked_paths_find_what_ray_queries_find);
+    tests.run("a_renderer_tracing_nothing_shows_black", || {
+        a_renderer_tracing_nothing_shows_black(&log);
     });
     tests.run("culling_past_its_budget_draws_unculled", || {
         culling_past_its_budget_draws_unculled(&log);
@@ -388,7 +416,7 @@ fn settings(uploads: Option<UploadPath>) -> Settings<'static> {
         vsync: false,
         uploads,
         mesh_shaders: None,
-        ray_query: None,
+        tracing: Tracing::Best,
         visibility_buffer: true,
         half_size_occlusion: None,
         upload_budget: DEFAULT_UPLOAD_BUDGET,
@@ -4246,7 +4274,7 @@ fn tinted_models_match_their_reference() {
 /// Unlit white squares, tinted or not, show their tints when drawn and when traced.
 ///
 /// The squares are held by the scene or pushed, under no light or sky. A masked square tinted below
-/// its cutoff shows what's behind it. They are traced only on a GPU with ray queries.
+/// its cutoff shows what's behind it. Through ray queries, they are traced only on a GPU with them.
 fn path_traced_tints_show_as_the_rasters() {
     const SIZE: u32 = 64;
     let tracing = tracing_renderer(SIZE, SIZE);
@@ -4330,7 +4358,7 @@ fn path_traced_tints_show_as_the_rasters() {
 /// The squares are held by the scene or pushed. A sun shines up at their backs, and there's no sky,
 /// so only emission shows: with no light at all, surfaces show their base colors. Two emissives on
 /// one draw add. A blended square shows its emissive too; the path tracer traces only
-/// opaque and masked draws. They are traced only on a GPU with ray queries.
+/// opaque and masked draws. Through ray queries, they are traced only on a GPU with them.
 fn emissive_draws_add_to_their_emission_when_drawn_and_traced() {
     const SIZE: u32 = 64;
     let tracing = tracing_renderer(SIZE, SIZE);
@@ -10151,12 +10179,24 @@ fn sky_lit_spheres_match_their_reference() {
     check(renderer, "sky_lit_spheres", SIZE, SIZE);
 }
 
-/// A renderer of `width` by `height` pixels that traces rays through ray queries.
+/// Whether [`tracing_renderer`] traces by walking hierarchies, for `main`'s second run of the path
+/// tracer's tests.
 ///
-/// Returns `None` on a GPU without ray queries, and prints that.
+/// It can be a global because the tests run in turn.
+static WALKED: AtomicBool = AtomicBool::new(false);
+
+/// A renderer of `width` by `height` pixels that traces paths: through ray queries, or by walking
+/// hierarchies while [`WALKED`] is set.
+///
+/// Returns `None` for ray queries on a GPU without them, and prints that.
 fn tracing_renderer(width: u32, height: u32) -> Option<Renderer> {
+    let tracing = if WALKED.load(Ordering::Relaxed) {
+        Tracing::Walked
+    } else {
+        Tracing::Queried
+    };
     let settings = Settings {
-        ray_query: Some(true),
+        tracing,
         ..settings(None)
     };
     match Renderer::headless_on(&harness::instance(), &settings, width, height) {
@@ -11278,14 +11318,119 @@ fn path_traced_sunlight_fades_across_a_coarse_spheres_terminator() {
     );
 }
 
-/// Without ray queries, a view showing paths traced shows black.
+/// Paths walked through the renderer's hierarchies find what ray queries find.
 ///
-/// It warns `renderer.no_ray_query` once at any number of frames asking, and says no path was
+/// A ball, a mirrored ball and a masked fence stand over a floor, under a sun and a sky, seen with
+/// perspective. Traced both ways, a pixel's paths turn by the same numbers. So the two frames
+/// differ only where a ray meets a triangle's edge, which each way rounds its own way: in fewer
+/// than 2 pixels in 100. The walk runs on any GPU, and the comparison where there are ray queries.
+fn walked_paths_find_what_ray_queries_find() {
+    const SIZE: u32 = 96;
+    const BARS: u32 = 8;
+    let frame = |walked: bool| {
+        WALKED.store(walked, Ordering::Relaxed);
+        let renderer = tracing_renderer(SIZE, SIZE);
+        WALKED.store(false, Ordering::Relaxed);
+        let mut renderer = renderer?;
+        let mut stores = Stores::default();
+        let sky = sky_texture(&mut stores.textures, [8, 4], |_, _| [0.5; 3]);
+        stores.sky = Some(SkyImage {
+            texture: sky,
+            luminance: 1.0,
+            rotation: 0.0,
+        });
+        stores.lights = vec![RenderLight {
+            color: Vec3::splat(3.0),
+            ..sun(Vec3::new(-0.4, -1.0, -0.3).normalize(), None)
+        }];
+        let gray = stores.materials.add(&Material::default());
+        let texels: Vec<u8> = (0..2 * BARS)
+            .flat_map(|x| [0, 0, 0, if x % 2 == 0 { 255 } else { 0 }])
+            .collect();
+        let bars =
+            (stores.textures).add("bars", [2 * BARS, 1], &texels, Texels::Color(Mipmaps::None));
+        let fence = stores.materials.add(&Material {
+            base_color_texture: Sampled {
+                texture: bars.expect("a texture"),
+                nearest: true,
+                wrap: Wrap::Clamp,
+            },
+            alpha: AlphaMode::Mask { cutoff: 0.5 },
+            double_sided: true,
+            ..Material::default()
+        });
+        let square = model_square(&mut stores.meshes);
+        let ball = sphere(&mut stores.meshes, 1.0, 24, 48);
+        let (materials, shaders) = (&stores.materials, &mut stores.shaders);
+        let floor = MeshDraw::with_material(square, gray, materials, shaders);
+        let fence = MeshDraw::with_material(square, fence, materials, shaders);
+        let ball = MeshDraw::with_material(ball, gray, materials, shaders);
+        let mut draws = Draws::default();
+        let down = Mat4::from_translation(Vec3::new(0.0, -1.0, 0.0));
+        draws.push_draw(
+            down * Mat4::from_rotation_x(-FRAC_PI_2) * Mat4::from_scale(Vec3::splat(12.0)),
+            &floor,
+            0,
+        );
+        draws.push_draw(Mat4::from_translation(Vec3::new(-1.3, 0.0, 0.0)), &ball, 1);
+        // Mirrored, so its triangles wind the other way in the world.
+        let mirrored = Mat4::from_scale(Vec3::new(-1.0, 1.2, 0.8));
+        draws.push_draw(
+            Mat4::from_translation(Vec3::new(1.3, 0.2, -0.5)) * mirrored,
+            &ball,
+            2,
+        );
+        let turned = Mat4::from_rotation_y(0.5) * Mat4::from_scale(Vec3::splat(2.0));
+        draws.push_draw(
+            Mat4::from_translation(Vec3::new(0.0, 0.0, 1.5)) * turned,
+            &fence,
+            3,
+        );
+        let viewpoint = Viewpoint {
+            position: DVec3::new(0.0, 2.0, 6.0),
+            rotation: Quat::from_rotation_x(-0.3),
+            projection: Projection::Perspective {
+                fov: 0.8,
+                near: 0.1,
+            },
+        };
+        let viewport = filling([SIZE, SIZE]);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        let frame = traced(&mut renderer, &mut stores, viewport, viewpoint, &draws, 16);
+        Some(frame)
+    };
+    let walked = frame(true).expect("any GPU walks hierarchies");
+    // The sun lights the floor, and the balls and the fence shade it.
+    let lit = (walked.chunks(4)).filter(|pixel| pixel[1] > 128).count();
+    let shaded = (walked.chunks(4)).filter(|pixel| pixel[1] < 64).count();
+    let pixels = (SIZE * SIZE) as usize;
+    assert!(
+        lit * 10 > pixels && shaded * 20 > pixels,
+        "{lit} of {pixels} pixels are lit, and {shaded} shaded"
+    );
+    let Some(queried) = frame(false) else {
+        return;
+    };
+    let differing = (queried.chunks(4).zip(walked.chunks(4)))
+        .filter(|(queried, walked)| {
+            let levels = queried.iter().zip(*walked);
+            levels.into_iter().any(|(a, b)| a.abs_diff(*b) > 4)
+        })
+        .count();
+    assert!(
+        differing * 50 < pixels,
+        "{differing} of {pixels} pixels differ by more than 4 levels"
+    );
+}
+
+/// A view showing paths traced shows black if its renderer traces nothing.
+///
+/// It warns `renderer.no_tracing` once at any number of frames asking, and says no path was
 /// traced.
-fn path_traced_without_ray_queries_shows_black(log: &Path) {
+fn a_renderer_tracing_nothing_shows_black(log: &Path) {
     const SIZE: u32 = 8;
     let settings = Settings {
-        ray_query: Some(false),
+        tracing: Tracing::Off,
         ..settings(None)
     };
     let mut renderer =
@@ -11294,7 +11439,7 @@ fn path_traced_without_ray_queries_shows_black(log: &Path) {
     let draws = Draws::default();
     let viewport = filling([SIZE, SIZE]);
     let viewpoint = Viewpoint::default();
-    let warned = || logged(log, codes::RENDERER_NO_RAY_QUERY);
+    let warned = || logged(log, codes::RENDERER_NO_TRACING);
     let before = warned();
     for _ in 0..3 {
         let data = RenderData {

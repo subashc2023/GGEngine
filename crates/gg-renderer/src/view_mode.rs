@@ -45,8 +45,9 @@ pub enum ViewMode<'a> {
     ///
     /// It's a reference for the light the view shades, shown like a light channel is.
     /// `shaders/trace.slang` says what it computes and leaves out.
-    /// [`Renderer::path_traced`](crate::Renderer::path_traced) says how far it's got. Black without
-    /// ray queries, warning `renderer.no_ray_query` once.
+    /// [`Renderer::path_traced`](crate::Renderer::path_traced) says how far it's got. Black, warning
+    /// `renderer.no_tracing` once, if the renderer traces nothing
+    /// ([`Tracing::Off`](crate::Tracing::Off)).
     PathTraced { samples: u32 },
 }
 

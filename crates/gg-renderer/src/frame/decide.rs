@@ -34,8 +34,8 @@ pub(super) struct Facts {
     pub(super) pixels_shown: bool,
     /// The UI paints the view among its shapes. The UI comes to the frame apart from its data.
     pub(super) ui_paints_view: bool,
-    /// The GPU has ray queries.
-    pub(super) ray_query: bool,
+    /// The renderer traces paths ([`Tracing`](crate::Tracing)).
+    pub(super) traces: bool,
     /// The output shows HDR.
     pub(super) hdr_output: bool,
 }
@@ -58,7 +58,7 @@ pub(super) struct Decided<'a> {
     pub(super) image_shown: Option<&'a str>,
     /// How many paths a pixel takes, if the view renders paths traced.
     pub(super) samples: Option<u32>,
-    /// Whether the view shows paths traced: `Some(true)` on a device with ray queries.
+    /// Whether the view shows paths traced: `Some(true)` if the renderer traces.
     pub(super) path_traced: Option<bool>,
     /// Whether the frame keeps the view tonemapped in 8-bit sRGB: for a read back, and for an SDR
     /// output's outline, or UI that paints the view among its shapes.
@@ -118,7 +118,7 @@ pub(super) fn decide<'a>(data: &RenderData<'a>, facts: Facts) -> Decided<'a> {
             _ => None,
         },
         samples,
-        path_traced: samples.map(|_| facts.ray_query),
+        path_traced: samples.map(|_| facts.traces),
         sdr_kept: data.read_view || (composed && !facts.hdr_output),
         hdr_kept: composed && facts.hdr_output,
     }
@@ -147,7 +147,7 @@ mod tests {
         picks_waiting: false,
         pixels_shown: false,
         ui_paints_view: false,
-        ray_query: true,
+        traces: true,
         hdr_output: false,
     };
 
@@ -360,8 +360,8 @@ mod tests {
             view_mode: Some(ViewMode::PathTraced { samples: 4 }),
             ..data
         };
-        let no_queries = Facts {
-            ray_query: false,
+        let untraced = Facts {
+            traces: false,
             ..DRAWN
         };
         assert_eq!(
@@ -369,7 +369,7 @@ mod tests {
             (Some("view depth".to_owned()), None, None)
         );
         assert_eq!(modes(TRACED, DRAWN), (None, Some(4), Some(true)));
-        assert_eq!(modes(TRACED, no_queries), (None, Some(4), Some(false)));
+        assert_eq!(modes(TRACED, untraced), (None, Some(4), Some(false)));
         assert_eq!(modes(SAME, DRAWN), (None, None, None));
         let unseen: [Change; 2] = [|data| IMAGE(flat(data)), |data| TRACED(flat(data))];
         for change in unseen {

@@ -14,6 +14,7 @@ use gg_gpu::Format;
 use gg_gpu::{ComputePipeline, Device, Faces, GpuBuffer, Pipeline};
 use tracing::warn;
 
+use crate::trace::Source;
 use crate::{Draws, codes, model, parallel, shader};
 
 mod casters;
@@ -94,6 +95,8 @@ pub(crate) struct MeshPass {
     regions: Vec<([u32; 2], [u32; 2])>,
     /// Whether a run that doesn't fit was warned of ([`drawable`]). Only the first is.
     misfit_warned: AtomicBool,
+    /// Whether unskinned model meshes keep what the path tracer builds their hierarchies from.
+    keeps_sources: bool,
 }
 
 /// A run's mesh and shader, if both are drawable and fit each other.
@@ -215,6 +218,9 @@ struct GpuMesh {
     skinned: Option<u32>,
     /// For an unskinned model's mesh, its positions, which the path tracer reads in place.
     positions: Option<Positions>,
+    /// What the path tracer builds its hierarchy from, for such a mesh of a pass that keeps them
+    /// ([`MeshPass::new`]), until the tracer takes it.
+    source: Option<Box<Source>>,
 }
 
 /// What the pass holds for a mesh handle: nothing while it streams, what it draws with, or nothing
@@ -237,7 +243,16 @@ impl<T> Held<T> {
 impl MeshPass {
     /// A pass copying at most `budget` bytes a frame, with the pipelines of `shaders` made
     /// ([`Settings::shaders`](crate::Settings::shaders)).
-    pub(crate) fn new(device: &Arc<Device>, budget: u64, shaders: &[&str]) -> Result<Self> {
+    ///
+    /// With `keeps_sources`, each unskinned model mesh keeps its [`Source`] from when it streams
+    /// until [`take_traced_source`](Self::take_traced_source): for a renderer that traces paths
+    /// without ray queries.
+    pub(crate) fn new(
+        device: &Arc<Device>,
+        budget: u64,
+        shaders: &[&str],
+        keeps_sources: bool,
+    ) -> Result<Self> {
         let from_visibility = shader::non_uniform(visibility::SPIRV);
         let pipeline = |name, entry| ComputePipeline::new(device, name, &from_visibility, entry);
         // Each pipeline is made on a thread of its own, like `Renderer`'s passes.
@@ -278,6 +293,7 @@ impl MeshPass {
             uploaded: false,
             regions: Vec::new(),
             misfit_warned: AtomicBool::new(false),
+            keeps_sources,
         })
     }
 
@@ -338,6 +354,15 @@ impl MeshPass {
             triangles: level.count / 3,
             positions: mesh.positions?,
         })
+    }
+
+    /// Takes what the path tracer builds drawable mesh `index`'s hierarchy from, if the mesh
+    /// still keeps it.
+    pub(crate) fn take_traced_source(&mut self, index: u32) -> Option<Box<Source>> {
+        match self.meshes.get_mut(index as usize)? {
+            Held::Ready(mesh) => mesh.source.take(),
+            Held::Waiting | Held::Removed => None,
+        }
     }
 
     /// Puts into `out` the instances the path tracer traces: the scene's, then `draws`', of the

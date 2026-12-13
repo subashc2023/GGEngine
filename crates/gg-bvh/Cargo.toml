@@ -1,0 +1,15 @@
+[package]
+name = "gg-bvh"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+gg-core.workspace = true
+
+[lints]
+workspace = true

@@ -472,7 +472,7 @@ impl Baker {
             vsync: false,
             uploads: None,
             mesh_shaders: None,
-            ray_query: None,
+            tracing: gg_renderer::Tracing::Off,
             visibility_buffer: true,
             half_size_occlusion: None,
             upload_budget: DEFAULT_UPLOAD_BUDGET,

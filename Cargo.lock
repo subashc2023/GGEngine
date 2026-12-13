@@ -1205,6 +1205,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gg-bvh"
+version = "0.1.0"
+dependencies = [
+ "gg-core",
+]
+
+[[package]]
 name = "gg-core"
 version = "0.1.0"
 dependencies = [
@@ -1333,6 +1340,7 @@ dependencies = [
  "egui",
  "either",
  "epaint",
+ "gg-bvh",
  "gg-core",
  "gg-diag",
  "gg-gpu",

@@ -463,6 +463,40 @@ impl Pixels<'_> {
     }
 }
 
+/// How a renderer's rays find what they hit, for views that show [`ViewMode::PathTraced`].
+///
+/// Both ways find the same triangles, so a view shows the same light by either.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tracing {
+    /// It traces nothing, so such a view shows black, warning `renderer.no_tracing`.
+    ///
+    /// A shipped game's, because a renderer that traces holds memory before any view asks:
+    ///
+    /// - A device with ray queries takes about 10 MiB more of the GPU's memory.
+    /// - Without them, each unskinned model mesh's positions and level 0's indices stay on the CPU
+    ///   until it's first traced.
+    Off,
+    /// Through ray queries where the GPU has them, and else as [`Walked`](Self::Walked).
+    Best,
+    /// Through ray queries, to test them. A GPU without them keeps the renderer from starting
+    /// (`gpu.no_ray_query`).
+    Queried,
+    /// Through hierarchies of boxes the renderer builds on the CPU and walks in its shader, to
+    /// test them: the way of a GPU without ray queries, as macOS's are.
+    Walked,
+}
+
+impl Tracing {
+    /// Whether the device opens with ray queries, or `None` for as the GPU can.
+    pub(crate) fn ray_query(self) -> Option<bool> {
+        match self {
+            Self::Off | Self::Walked => Some(false),
+            Self::Best => None,
+            Self::Queried => Some(true),
+        }
+    }
+}
+
 /// How to set up a renderer.
 pub struct Settings<'a> {
     /// Use the GPU whose name contains this, ignoring case.
@@ -479,12 +513,8 @@ pub struct Settings<'a> {
     /// `shaders/model.slang` says how. Mesh shaders the GPU lacks keep the renderer from starting
     /// (`gpu.no_mesh_shaders`).
     pub mesh_shaders: Option<bool>,
-    /// Trace rays through ray queries or not, rather than as the GPU can, to test each, or to save
-    /// the ~10 MiB of GPU memory a device with them takes.
-    ///
-    /// [`ViewMode::PathTraced`] needs ray queries. Ray queries the GPU lacks keep the renderer from
-    /// starting (`gpu.no_ray_query`).
-    pub ray_query: Option<bool>,
+    /// How views that show [`ViewMode::PathTraced`] trace their paths.
+    pub tracing: Tracing,
     /// Shade models' opaque and masked materials drawn by meshlets from a visibility buffer, as
     /// `shaders/visibility.slang` says. Otherwise they shade like everything else draws, to test
     /// or measure each.

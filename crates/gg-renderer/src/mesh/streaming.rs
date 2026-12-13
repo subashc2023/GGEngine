@@ -11,6 +11,7 @@ use super::registry::{MeshletParts, Positions};
 use super::{Change, GpuMesh, Held, Lods, MeshPass};
 use crate::packed::MeshletBounds;
 use crate::texture::{self, Map, Texels};
+use crate::trace::Source;
 use crate::{Streaming, Uploads, codes, model};
 
 /// A texture's slot.
@@ -226,6 +227,8 @@ enum Asset {
         meshlets: Option<MeshletParts>,
         skinned: Option<u32>,
         positions: Option<Box<Positions>>,
+        /// What the path tracer builds its hierarchy from, if the pass keeps them.
+        source: Option<Box<Source>>,
         /// Once there's room. Boxed to keep the queue's items small.
         buffers: Option<Box<(GpuBuffer, GpuBuffer)>>,
     },
@@ -530,6 +533,18 @@ impl MeshPass {
             .retain(|item| !item.is(Kind::Mesh, added.index));
         let vertex_bytes = added.vertices.len() as u64;
         let total = vertex_bytes + (added.indices.len() * size_of::<u32>()) as u64;
+        // Taken now, while the pass has the mesh's bytes: they go once the GPU has them.
+        let source = (added.positions.as_deref())
+            .filter(|_| self.keeps_sources)
+            .and_then(|positions| {
+                let level = added.lods.levels.first()?;
+                let indices = &added.indices[level.start as usize..][..level.count as usize];
+                Some(Box::new(Source::new(
+                    &added.vertices,
+                    positions.count,
+                    indices,
+                )))
+            });
         self.streaming.push_back(Item {
             index: added.index,
             name: added.name,
@@ -545,6 +560,7 @@ impl MeshPass {
                 meshlets: added.meshlets,
                 skinned: added.skinned,
                 positions: added.positions,
+                source,
                 buffers: None,
             },
         });
@@ -728,6 +744,7 @@ impl MeshPass {
                 meshlets,
                 skinned,
                 positions,
+                source,
                 buffers,
             } => {
                 if buffers.is_none() {
@@ -796,6 +813,7 @@ impl MeshPass {
                     }),
                     skinned: *skinned,
                     positions: positions.take().map(|positions| *positions),
+                    source: source.take(),
                 };
                 let held = &mut meshes[item.index as usize];
                 // Draws' sizes are checked against it, so a replacement keeps its own type. That

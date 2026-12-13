@@ -287,8 +287,8 @@ struct Canvas {
 
 /// What the view shows, at its own size.
 struct Finish {
-    /// Shows an image the frame makes in the view's place, or black for paths traced without ray
-    /// queries.
+    /// Shows an image the frame makes in the view's place, or black for paths traced by a renderer
+    /// that traces nothing.
     view_mode: Option<view_mode::Plan>,
     /// Traces paths in the view's place.
     trace: Option<trace::Plan>,
@@ -478,7 +478,7 @@ struct Viewing<'a> {
     /// Whether the view's antialiasing is SMAA.
     smaa: bool,
     image_shown: Option<&'a str>,
-    /// Whether the view shows paths traced: `Some(true)` on a device with ray queries.
+    /// Whether the view shows paths traced: `Some(true)` if the renderer traces.
     path_traced: Option<bool>,
     atmosphere: Option<atmosphere::Seen>,
     shining: &'a [RenderLight],
@@ -768,7 +768,7 @@ impl Renderer {
             picks_waiting: self.picks.wait(),
             pixels_shown: pixels_shown.is_some(),
             ui_paints_view: ui.is_some_and(EguiFrame::draws_view),
-            ray_query: self.device.ray_query(),
+            traces: self.traces,
             hdr_output: light.hdr(),
         };
         let decided = decide(&data, facts);
@@ -1045,8 +1045,9 @@ impl Renderer {
                 exposure,
                 uploaded: self.passes.meshes.uploaded(),
                 samples,
+                gpu_time: frame.gpu_time(),
             };
-            trace.prepare(&mut frame, &self.passes.meshes, data.draws, &seen)?;
+            trace.prepare(&mut frame, &mut self.passes.meshes, data.draws, &seen)?;
         }
         self.passes.ui.write_textures(&mut frame)?;
         if let Some(smaa) = &mut self.passes.smaa {
@@ -1323,8 +1324,8 @@ impl Renderer {
 
     /// Makes the passes that show the view in place of its light, as `decided` says.
     ///
-    /// Without ray queries, a view that shows paths traced shows black, warned of once while
-    /// frames ask.
+    /// A view that shows paths traced, of a renderer that traces nothing, shows black, warned of
+    /// once while frames ask.
     fn modes(&mut self, decided: &Decided<'_>) -> Result<()> {
         if decided.image_shown.is_some() && self.passes.view_mode.is_none() {
             self.passes.view_mode = Some(ViewModePass::new(&self.device)?);
@@ -1334,19 +1335,19 @@ impl Renderer {
         }
         let path_traced = decided.path_traced;
         if path_traced == Some(false) {
-            if !self.no_ray_query {
+            if !self.untraced_warned {
                 warn!(
-                    code = codes::RENDERER_NO_RAY_QUERY.as_str(),
-                    gpu = self.device.name(),
-                    "the view shows paths traced, but the GPU has no ray queries: it shows black"
+                    code = codes::RENDERER_NO_TRACING.as_str(),
+                    "the view shows paths traced, but the renderer traces nothing, as a shipped \
+                     game's does: it shows black"
                 );
-                self.no_ray_query = true;
+                self.untraced_warned = true;
             }
             if self.passes.view_mode.is_none() {
                 self.passes.view_mode = Some(ViewModePass::new(&self.device)?);
             }
         } else {
-            self.no_ray_query = false;
+            self.untraced_warned = false;
         }
         if path_traced == Some(true) && self.passes.trace.is_none() {
             self.passes.trace = Some(TracePass::new(&self.device)?);

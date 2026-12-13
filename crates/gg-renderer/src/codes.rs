@@ -9,8 +9,8 @@ gg_diag::codes! {
     RENDERER_FRAME_SKIPPED = "renderer.frame_skipped";
     /// The view shows an image that the frame doesn't make, so it shows black.
     RENDERER_NO_IMAGE = "renderer.no_image";
-    /// The view shows paths traced, but the GPU has no ray queries, so it shows black.
-    RENDERER_NO_RAY_QUERY = "renderer.no_ray_query";
+    /// The view shows paths traced, but the renderer traces nothing, so it shows black.
+    RENDERER_NO_TRACING = "renderer.no_tracing";
     /// A frame asked for more of a kind, such as draws or skin joints, than the renderer keeps.
     RENDERER_TOO_MANY_DRAWS = "renderer.too_many_draws";
     /// A draw's mesh, shader, parameters or material don't fit together, so it draws nothing.
@@ -23,6 +23,8 @@ gg_diag::codes! {
     RENDERER_TOO_MANY_TEXTURES = "renderer.too_many_textures";
     /// A mesh reached the GPU: its bytes there, and the time since it was queued.
     RENDERER_MESH_STREAMED = "renderer.mesh_streamed";
+    /// A mesh's hierarchy was built to trace paths by: its triangles, its bytes, and the time taken.
+    RENDERER_MESH_HIERARCHY = "renderer.mesh_hierarchy";
     /// A texture reached the GPU: its size, its bytes there, and the time since it was queued.
     RENDERER_TEXTURE_STREAMED = "renderer.texture_streamed";
     /// An asset would take the GPU's memory past its budget, so it waits or goes ahead alone.

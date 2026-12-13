@@ -1,16 +1,25 @@
 //! The path tracer: a reference for the light the view shades.
 //!
-//! [`ViewMode::PathTraced`] shows it on a device with ray queries. `shaders/trace.slang` says what
-//! it computes. This module keeps what it traces and plans its pass.
+//! [`ViewMode::PathTraced`] shows it. `shaders/trace.slang` says what it computes. This module
+//! keeps what it traces and plans its pass.
 //!
-//! - A BLAS per drawable model mesh's level 0: the raster's own triangles up close. The first frame
-//!   that traces the mesh builds it. It is kept until the mesh goes or its buffers change.
-//! - A TLAS over the opaque and masked model instances, the scene's and the frame's draws'. Beside
-//!   it sits a table of what hits on each read. Both are written, and the TLAS built, as they
-//!   change.
-//! - Each pixel's light, summed unexposed over its paths in a graph buffer that frames keep by
-//!   name. A pixel takes up to [`PER_FRAME`] paths a frame, until the samples asked for. After
-//!   that, the image holds.
+//! Rays find what they hit one of two ways ([`Tracing`]), by the device:
+//!
+//! | | Ray queries | Without them |
+//! |---|---|---|
+//! | A model mesh's level 0 | A BLAS, reading its packed vertices in place | A hierarchy of boxes gg-bvh builds over its triangles, from its [`Source`], with the triangles' corners in its leaves' order |
+//! | The instances | A TLAS | [`Instance`]s, and gg-bvh's [`Scene`](gg_bvh::Scene): a hierarchy over the instances' parts |
+//!
+//! Either way:
+//!
+//! - The first frame that traces a mesh builds its BLAS or hierarchy: the raster's own triangles
+//!   up close. It is kept until the mesh goes or its buffers change.
+//! - The instances are the opaque and masked model instances, the scene's and the frame's draws'.
+//!   Beside them sits a table of what hits on each read. Both are written, and the TLAS or the
+//!   scene's hierarchy built, as they change.
+//! - Each pixel's light is summed, unexposed, over its paths in a graph buffer that frames keep by
+//!   name. A pixel takes the paths a frame that come nearest [`FRAME_TIME`] on the GPU, one at
+//!   least ([`Pace`]), until the samples asked for. After that, the image holds.
 //! - Tracing starts over as what it reads changes: the viewpoint or the view's size, the
 //!   instances, the lights, the sky, the exposure, a mesh, texture or material coming, changing or
 //!   going, or a frame that didn't trace.
@@ -19,28 +28,135 @@
 //! and the frame's draws hold. It's a reference mode, and a frame that doesn't trace costs nothing.
 //!
 //! [`ViewMode::PathTraced`]: crate::ViewMode::PathTraced
+//! [`Tracing`]: crate::Tracing
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use bytemuck::{NoUninit, Pod, Zeroable};
-use gg_core::math::{Mat4, Vec3};
+use gg_bvh::{Placed, Scene as Parts, Top};
+use gg_core::math::{DMat4, DVec3, Mat4, Vec3};
 use gg_core::{Result, label};
 use gg_gpu::{
     Blas, BufferId, ComputePass, ComputePipeline, Device, Frame, GpuBuffer, Graph, ImageId, PassId,
     Tlas, TlasInstance, Triangles,
 };
+use tracing::debug;
 
 use crate::mesh::{FrameData, MeshPass, TracedInstance};
 use crate::packed::HEADER_VERTICES;
-use crate::{Draws, PackedVertex, halves};
+use crate::{Draws, PackedVertex, codes, halves};
 
-static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/trace.spv"));
+static QUERIED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/trace.spv"));
+static WALKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/trace_walked.spv"));
 
 /// A workgroup's side, in pixels: `GROUP` in `shaders/trace.slang`.
 const GROUP: u32 = 8;
 
-/// The most paths a pixel takes in a frame.
-const PER_FRAME: u32 = 4;
+/// The most paths a pixel takes in a frame until a frame since tracing started over is timed.
+///
+/// So a view that keeps moving keeps its frame rate, and a view that just changed can't cost a
+/// frame the many paths the view before it fit.
+const FIRST: u32 = 4;
+
+/// The GPU time a frame's paths are fitted to: a frame of 30 a second.
+///
+/// A longer time takes little more off an image's. Once the GPU is busy the whole frame, more
+/// paths a frame only spread the frame's other passes over more of them.
+const FRAME_TIME: Duration = Duration::from_millis(33);
+
+/// The most times the paths of the frame two before it that a frame takes.
+///
+/// So a GPU time read too short costs one frame of about this many times [`FRAME_TIME`].
+const GROWTH: u32 = 4;
+
+/// How long a frame goes on starting builds of meshes' hierarchies, on the render thread.
+///
+/// A scene's meshes are first traced over as many frames as that takes, so the frames keep coming:
+/// `gg run` ends a game whose frames stop for 10 s. One build may take longer.
+const BUILD_TIME: Duration = Duration::from_millis(50);
+
+/// The most parts a scene opens one instance into.
+///
+/// Past a few tens, more take nothing off a walk: on Sponza and Bistro, 16 a mesh and 256 walk
+/// within a twentieth of each other.
+const TOP_PARTS: usize = 32;
+
+/// The most parts a scene of `instances` opens them into.
+///
+/// Sponza's 103 instances, a mesh a material, each as wide as the building, walk fastest opened
+/// into about 1,000 parts: a third fewer steps than unopened. Bistro's 2,906 walk a tenth fewer
+/// steps in twice as many parts, and its frames take longer again in eight times as many.
+fn most_parts(instances: usize) -> usize {
+    (instances * 2).max(1024)
+}
+
+/// How many paths a pixel takes a frame: those that come nearest [`FRAME_TIME`] on the GPU.
+///
+/// A frame is fitted by the frame two before it, the last whose GPU time is known: it takes that
+/// frame's paths times `FRAME_TIME` over its time, one at least.
+///
+/// - A scene whose paths are cheap isn't held to the frame rate. On an M5 Max, the welcome scene's
+///   1,024 paths at 1280×720 took 5.5 s at 4 a frame, a frame each 21 ms. Fitted, they take 2.0 s.
+/// - A scene whose paths are dear keeps its frames coming. Bistro's at 1280×720 came each 423 ms
+///   at 4 paths a frame. At 1, they come each 110 ms, and the image takes a twentieth longer.
+/// - The image doesn't depend on it. A pixel's paths are seeded by their numbers and summed in
+///   order, however frames share them.
+struct Pace {
+    /// The paths a pixel took in each of the two frames before, the earlier first: 0 in a frame
+    /// that traced none, or whose time isn't the one the next frame reads.
+    took: [u32; 2],
+    /// How many frames have traced since tracing started over, counted up to 255.
+    since: u8,
+    /// The paths a frame takes until one since tracing started over is timed: what the last
+    /// frame timed fit, [`FIRST`] at most.
+    first: u32,
+}
+
+impl Pace {
+    fn new() -> Self {
+        Self {
+            took: [0; 2],
+            since: 0,
+            first: FIRST,
+        }
+    }
+
+    /// Forgets the frames before: the frame before this one didn't trace, so the GPU time this
+    /// one reads isn't theirs.
+    fn forget(&mut self) {
+        self.took = [0; 2];
+    }
+
+    /// Tracing starts over with the next frame.
+    fn start_over(&mut self) {
+        self.since = 0;
+    }
+
+    /// How many paths a pixel takes in the next frame, of the `left` it has yet to take.
+    ///
+    /// `time` is the GPU time of the frame two before, if known.
+    fn next(&mut self, time: Option<Duration>, left: u32) -> u32 {
+        let [took, _] = self.took;
+        let fit = time.filter(|_| took > 0).map(|time| {
+            // A time of zero fits paths without end, which the cast holds to a `u32`'s most.
+            let fit = f64::from(took) * FRAME_TIME.as_secs_f64() / time.as_secs_f64();
+            (fit.round() as u32).max(1)
+        });
+        if let Some(fit) = fit {
+            self.first = fit.min(FIRST);
+        }
+        let paths = match fit {
+            // Only a frame since tracing started over says how far past `FIRST` to go.
+            Some(fit) if self.since >= 2 => fit.min(took.saturating_mul(GROWTH)),
+            _ => self.first,
+        };
+        let paths = paths.min(left);
+        self.took = [self.took[1], paths];
+        self.since = self.since.saturating_add(1);
+        paths
+    }
+}
 
 /// What hits on an instance read: `Traced` in `shaders/trace.slang`, field for field.
 #[repr(C)]
@@ -53,17 +169,41 @@ struct Traced {
     emissive: [f32; 3],
 }
 
+/// An instance as a walk finds it: `Instance` in `shaders/trace.slang`, field for field.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+struct Instance {
+    counts_from_world: [[f32; 4]; 3],
+    nodes: [u32; 2],
+    triangles: [u32; 2],
+    world_from_unorm: [[f32; 4]; 3],
+    unused: [u32; 4],
+}
+
+impl Instance {
+    /// In an instance's [`Placed::bits`]: rays find its back faces too. In a part's first word,
+    /// it's `BOTH_FACES` in `shaders/trace.slang`.
+    const BOTH_FACES: u32 = 1;
+    /// In an instance's [`Placed::bits`]: its material's cutoff masks it. In a part's first word,
+    /// it's `MASKED` in `shaders/trace.slang`.
+    const MASKED: u32 = 2;
+}
+
 /// `Trace` in `shaders/trace.slang`, field for field.
 #[repr(C)]
 #[derive(Clone, Copy, NoUninit)]
 struct TraceData {
     world_from_clip: [f32; 16],
-    tlas: [u32; 2],
+    scene: [u32; 2],
+    instances: [u32; 2],
     size: [u32; 2],
     taken: u32,
     samples: u32,
     target: u32,
-    unused: u32,
+    instance_count: u32,
+    parts: [u32; 2],
+    center: [f32; 3],
+    rows: [[f32; 3]; 3],
 }
 
 /// `TracePush` in `shaders/trace.slang`, field for field.
@@ -95,6 +235,8 @@ pub(crate) struct Seen<'a> {
     pub(crate) uploaded: bool,
     /// The paths a pixel takes in all: at least one.
     pub(crate) samples: u32,
+    /// The GPU time of the frame two before, if known ([`Frame::gpu_time`]).
+    pub(crate) gpu_time: Option<Duration>,
 }
 
 /// The tracer's pass in a frame's graph.
@@ -114,21 +256,421 @@ impl Plan {
     }
 }
 
-pub(crate) struct TracePass {
-    device: Arc<Device>,
-    pipeline: ComputePipeline,
+/// A model mesh's level 0 as its hierarchy is built from.
+///
+/// Where the renderer traces without ray queries, the mesh pass keeps one for each unskinned model
+/// mesh, from when the mesh streams until its first trace: 6 bytes a vertex and 12 a triangle.
+pub(crate) struct Source {
+    /// Each vertex's position, in counts.
+    positions: Vec<[u16; 3]>,
+    /// Level 0's indices.
+    indices: Vec<u32>,
+}
+
+impl Source {
+    /// Of the first `count` vertices of `vertices`, a model mesh's buffer with its header first,
+    /// and of `indices`, its level 0's.
+    ///
+    /// # Panics
+    ///
+    /// If `vertices` holds fewer vertices.
+    pub(crate) fn new(vertices: &[u8], count: u32, indices: &[u32]) -> Self {
+        let stride = size_of::<PackedVertex>();
+        let packed = &vertices[HEADER_VERTICES * stride..][..count as usize * stride];
+        let (packed, _) = packed.as_chunks::<{ size_of::<PackedVertex>() }>();
+        // A vertex's position is its first three 16-bit counts, as the GPU reads them.
+        let position = |vertex: &[u8; size_of::<PackedVertex>()]| {
+            [0, 2, 4].map(|at| u16::from_le_bytes([vertex[at], vertex[at + 1]]))
+        };
+        Self {
+            positions: packed.iter().map(position).collect(),
+            indices: indices.to_vec(),
+        }
+    }
+}
+
+/// A mesh's hierarchy on the GPU.
+struct Hierarchy {
+    /// The address of the vertices it was built from.
+    built_from: u64,
+    /// `Node`s and `MeshTriangle`s in `shaders/trace.slang`.
+    nodes: GpuBuffer,
+    triangles: GpuBuffer,
+    /// What frames have yet to copy into them.
+    copying: Option<gg_bvh::Mesh>,
+    /// What a scene opens its instances by.
+    top: Top,
+}
+
+impl Hierarchy {
+    /// Builds the hierarchy over `source`, of mesh `index`, whose vertices are at `built_from`.
+    fn new(device: &Arc<Device>, index: u32, built_from: u64, source: &Source) -> Result<Self> {
+        let began = Instant::now();
+        let mesh = gg_bvh::triangles(&source.positions, &source.indices);
+        let bytes = |slice: &[u8]| slice.len() as u64;
+        let nodes = bytes(bytemuck::cast_slice(&mesh.nodes));
+        let triangles = bytes(bytemuck::cast_slice(&mesh.triangles));
+        debug!(
+            code = codes::RENDERER_MESH_HIERARCHY.as_str(),
+            mesh = index,
+            triangles = mesh.triangles.len(),
+            bytes = nodes + triangles,
+            ms = gg_core::log::millis(began.elapsed()),
+            "Mesh's hierarchy built"
+        );
+        Ok(Self {
+            built_from,
+            nodes: GpuBuffer::new(device, nodes, "traced mesh's nodes")?,
+            triangles: GpuBuffer::new(device, triangles, "traced mesh's triangles")?,
+            top: mesh.top(TOP_PARTS),
+            copying: Some(mesh),
+        })
+    }
+
+    /// Copies what's left of it to the GPU, and returns whether the frame's shaders may read it.
+    ///
+    /// Through a transfer queue, that's a frame or more after the copies.
+    fn ready(&mut self, frame: &mut Frame<'_>) -> Result<bool> {
+        // Kept until every part is copied, so a copy that fails is tried again.
+        if let Some(mesh) = &self.copying {
+            let parts: [(&mut GpuBuffer, &[u8]); 2] = [
+                (&mut self.nodes, bytemuck::cast_slice(&mesh.nodes)),
+                (&mut self.triangles, bytemuck::cast_slice(&mesh.triangles)),
+            ];
+            for (buffer, bytes) in parts {
+                while buffer.streamed() < bytes.len() as u64 {
+                    frame.stream_buffer(buffer, bytes, u64::MAX)?;
+                }
+            }
+            self.copying = None;
+        }
+        Ok(frame.finish_buffer(&mut self.nodes)? && frame.finish_buffer(&mut self.triangles)?)
+    }
+}
+
+/// What rays find hits in through ray queries.
+struct Queried {
     tlas: Tlas,
     /// By mesh handle: the address of the vertices it was built from, and its BLAS.
     blases: Vec<Option<(u64, Blas)>>,
+    /// The TLAS's instances as last written, and the next frame's.
+    instances: Vec<TlasInstance>,
+    next: Vec<TlasInstance>,
+    /// Their table, and how many rows it holds.
+    table: Option<(GpuBuffer, usize)>,
+}
+
+impl Queried {
+    /// Puts the frame's instances into `next`, and what hits on each read into `traced`.
+    ///
+    /// Builds the BLASes of meshes newly drawn.
+    fn gather(
+        &mut self,
+        frame: &mut Frame<'_>,
+        meshes: &MeshPass,
+        found: &[TracedInstance],
+        traced: &mut Vec<Traced>,
+    ) -> Result<()> {
+        // A mesh gone or streamed anew has another BLAS made when next traced.
+        for (index, held) in self.blases.iter_mut().enumerate() {
+            let address = meshes
+                .traced_mesh(index as u32)
+                .map(|mesh| mesh.vertices.address());
+            if held
+                .as_ref()
+                .is_some_and(|&(built, _)| Some(built) != address)
+            {
+                *held = None;
+            }
+        }
+        self.next.clear();
+        for found in found {
+            let Some(mesh) = meshes.traced_mesh(found.mesh) else {
+                continue;
+            };
+            if mesh.triangles == 0 || mesh.positions.count == 0 {
+                continue;
+            }
+            let index = found.mesh as usize;
+            if self.blases.len() <= index {
+                self.blases.resize_with(index + 1, || None);
+            }
+            let first_index = u64::from(mesh.first_index) * 4;
+            if self.blases[index].is_none() {
+                let stride = size_of::<PackedVertex>() as u64;
+                let triangles = Triangles {
+                    vertices: mesh.vertices,
+                    first_vertex: HEADER_VERTICES as u64 * stride,
+                    vertex_stride: stride,
+                    vertex_count: mesh.positions.count,
+                    indices: mesh.indices,
+                    first_index,
+                    triangles: mesh.triangles,
+                    opaque: true,
+                };
+                let blas = frame.build_blas(&triangles, "traced mesh")?;
+                self.blases[index] = Some((mesh.vertices.address(), blas));
+            }
+            let (_, blas) = self.blases[index].as_ref().expect("just built");
+            let row = traced.len() as u32;
+            let faces = if found.both_faces {
+                TlasInstance::BOTH_FACES
+            } else {
+                0
+            };
+            let mask = if found.masked {
+                TlasInstance::NOT_OPAQUE
+            } else {
+                0
+            };
+            // Its BLAS holds the counts read as UNORM (`Triangles`).
+            let world_from_unorm = found.transform * mesh_from_unorm(mesh.positions);
+            self.next.push(TlasInstance {
+                transform: rows(world_from_unorm),
+                index_and_mask: row | 0xFF << 24,
+                offset_and_flags: faces | mask,
+                blas: blas.address(),
+            });
+            traced.push(Traced {
+                vertices: halves(mesh.vertices.address()),
+                indices: halves(mesh.indices.address() + first_index),
+                material: found.material,
+                tint: found.tint.to_array(),
+                emissive: found.emissive.to_array(),
+            });
+        }
+        Ok(())
+    }
+
+    fn changed(&self) -> bool {
+        bytemuck::cast_slice::<_, u8>(&self.next) != bytemuck::cast_slice::<_, u8>(&self.instances)
+            || self.table.is_none()
+    }
+
+    /// Takes the instances gathered, writes them into their table, and builds the TLAS over them.
+    fn write(&mut self, device: &Arc<Device>, frame: &mut Frame<'_>) -> Result<()> {
+        std::mem::swap(&mut self.instances, &mut self.next);
+        let table = &mut self.table;
+        let instances = write_table(device, frame, table, &self.instances, "traced instances")?;
+        frame.build_tlas(&mut self.tlas, instances, 0, self.instances.len() as u32)
+    }
+}
+
+/// What rays find hits in by walking hierarchies.
+struct Walked {
+    /// By mesh handle.
+    hierarchies: Vec<Option<Hierarchy>>,
+    /// The instances as last written, and the next frame's.
+    instances: Vec<Instance>,
+    next: Vec<Instance>,
+    /// Each of the next frame's instances' mesh, [`Placed::bits`] and transform from its mesh's
+    /// counts to the world.
+    placed: Vec<(u32, u32, DMat4)>,
+    /// The hierarchy over the instances as last written.
+    scene: Parts,
+    /// The instances' table, the scene's nodes' and its parts', and how many rows each holds.
+    instance_table: Option<(GpuBuffer, usize)>,
+    node_table: Option<(GpuBuffer, usize)>,
+    part_table: Option<(GpuBuffer, usize)>,
+}
+
+impl Walked {
+    /// Puts the frame's instances into `next`, and what hits on each read into `traced`.
+    ///
+    /// Builds the hierarchies of meshes newly drawn, for up to [`BUILD_TIME`], taking their sources
+    /// from `meshes`. An instance is left out until its mesh's hierarchy is built and frames have
+    /// copied it, and while its transform or its inverse isn't finite, like a TLAS leaves it out.
+    fn gather(
+        &mut self,
+        device: &Arc<Device>,
+        frame: &mut Frame<'_>,
+        meshes: &mut MeshPass,
+        found: &[TracedInstance],
+        traced: &mut Vec<Traced>,
+    ) -> Result<()> {
+        // A mesh gone or streamed anew has another hierarchy built when next traced.
+        for (index, held) in self.hierarchies.iter_mut().enumerate() {
+            let address = meshes
+                .traced_mesh(index as u32)
+                .map(|mesh| mesh.vertices.address());
+            if held
+                .as_ref()
+                .is_some_and(|built| Some(built.built_from) != address)
+            {
+                *held = None;
+            }
+        }
+        self.next.clear();
+        self.placed.clear();
+        let began = Instant::now();
+        let mut built_one = false;
+        for found in found {
+            let Some(mesh) = meshes.traced_mesh(found.mesh) else {
+                continue;
+            };
+            if mesh.triangles == 0 || mesh.positions.count == 0 {
+                continue;
+            }
+            let positions = mesh.positions;
+            let vertices = mesh.vertices.address();
+            let indices = mesh.indices.address() + u64::from(mesh.first_index) * 4;
+            let index = found.mesh as usize;
+            if self.hierarchies.len() <= index {
+                self.hierarchies.resize_with(index + 1, || None);
+            }
+            if self.hierarchies[index].is_none() {
+                // Later frames build the rest. A frame builds one whatever the time, so that
+                // gathering a large scene's instances never holds every build off.
+                if built_one && began.elapsed() >= BUILD_TIME {
+                    continue;
+                }
+                // A mesh keeps its source from when it streams, so only one whose hierarchy
+                // failed to build has none.
+                let Some(source) = meshes.take_traced_source(found.mesh) else {
+                    continue;
+                };
+                let built = Hierarchy::new(device, found.mesh, vertices, &source)?;
+                self.hierarchies[index] = Some(built);
+                built_one = true;
+            }
+            let hierarchy = self.hierarchies[index].as_mut().expect("just built");
+            if !hierarchy.ready(frame)? {
+                continue;
+            }
+            // In doubles: the inverse of a float's transform far from the origin loses the
+            // counts' last places.
+            let world_from_counts = found.transform.as_dmat4()
+                * DMat4::from_translation(positions.offset.as_dvec3())
+                * DMat4::from_scale(DVec3::splat(f64::from(positions.step)));
+            let counts_from_world = world_from_counts.inverse();
+            if !(counts_from_world.is_finite() && hierarchy.top.finite(&world_from_counts)) {
+                continue;
+            }
+            let faces = if found.both_faces {
+                Instance::BOTH_FACES
+            } else {
+                0
+            };
+            let mask = if found.masked { Instance::MASKED } else { 0 };
+            self.placed
+                .push((found.mesh, faces | mask, world_from_counts));
+            self.next.push(Instance {
+                counts_from_world: rows(counts_from_world.as_mat4()),
+                nodes: halves(hierarchy.nodes.address()),
+                triangles: halves(hierarchy.triangles.address()),
+                // As a TLAS's instance's transform, so what a hit reads is the same either way.
+                world_from_unorm: rows(found.transform * mesh_from_unorm(positions)),
+                unused: [0; 4],
+            });
+            traced.push(Traced {
+                vertices: halves(vertices),
+                indices: halves(indices),
+                material: found.material,
+                tint: found.tint.to_array(),
+                emissive: found.emissive.to_array(),
+            });
+        }
+        Ok(())
+    }
+
+    fn changed(&self) -> bool {
+        bytemuck::cast_slice::<_, u8>(&self.next) != bytemuck::cast_slice::<_, u8>(&self.instances)
+            || self.instance_table.is_none()
+    }
+
+    /// Takes the instances gathered, builds the scene's hierarchy over them, and writes both into
+    /// their tables.
+    fn write(&mut self, device: &Arc<Device>, frame: &mut Frame<'_>) -> Result<()> {
+        std::mem::swap(&mut self.instances, &mut self.next);
+        let placed: Vec<Placed<'_>> = (self.placed.iter())
+            .map(|&(mesh, bits, world_from_counts)| {
+                let hierarchy = self.hierarchies[mesh as usize].as_ref();
+                Placed {
+                    top: &hierarchy.expect("gathered with its hierarchy").top,
+                    world_from_counts,
+                    bits,
+                }
+            })
+            .collect();
+        gg_bvh::scene(&placed, most_parts(placed.len()), &mut self.scene);
+        let table = &mut self.instance_table;
+        write_table(device, frame, table, &self.instances, "traced instances")?;
+        let table = &mut self.node_table;
+        write_table(
+            device,
+            frame,
+            table,
+            &self.scene.nodes,
+            "traced scene's nodes",
+        )?;
+        let table = &mut self.part_table;
+        write_table(
+            device,
+            frame,
+            table,
+            &self.scene.parts,
+            "traced scene's parts",
+        )?;
+        Ok(())
+    }
+}
+
+/// From a mesh's counts read as UNORM, as a BLAS holds them, to the mesh's space, as `unpack` in
+/// `shaders/shading.slang` takes them.
+fn mesh_from_unorm(positions: crate::mesh::Positions) -> Mat4 {
+    Mat4::from_translation(positions.offset)
+        * Mat4::from_scale(Vec3::splat(positions.step * 65535.0))
+}
+
+/// `transform`'s first three rows: a 3x4, row-major.
+fn rows(transform: Mat4) -> [[f32; 4]; 3] {
+    let [x, y, z, w] = transform.to_cols_array_2d();
+    [0, 1, 2].map(|row| [x[row], y[row], z[row], w[row]])
+}
+
+/// Writes `rows` into `table`, and returns its buffer.
+///
+/// The table is made anew as the rows outgrow it. It holds a row however few there are, zeroed,
+/// because builds and shaders take only buffers frames have written.
+fn write_table<'a, T: Pod>(
+    device: &Arc<Device>,
+    frame: &mut Frame<'_>,
+    table: &'a mut Option<(GpuBuffer, usize)>,
+    rows: &[T],
+    name: &str,
+) -> Result<&'a GpuBuffer> {
+    let count = rows.len().max(1);
+    if table.as_ref().is_none_or(|&(_, room)| room < count) {
+        let room = count.next_power_of_two();
+        let buffer = GpuBuffer::new(device, (room * size_of::<T>()) as u64, name)?;
+        *table = Some((buffer, room));
+    }
+    let (buffer, _) = table.as_mut().expect("just made");
+    if rows.is_empty() {
+        frame.write_buffer(buffer, 0, bytemuck::bytes_of(&T::zeroed()))?;
+    } else {
+        frame.write_buffer(buffer, 0, bytemuck::cast_slice(rows))?;
+    }
+    Ok(buffer)
+}
+
+/// What rays find hits in, by whether the device has ray queries.
+enum Scene {
+    Queried(Queried),
+    Walked(Walked),
+}
+
+pub(crate) struct TracePass {
+    device: Arc<Device>,
+    pipeline: ComputePipeline,
+    scene: Scene,
     /// The instances the frame traces, kept so frames don't allocate.
     found: Vec<TracedInstance>,
-    /// The TLAS's instances and what hits on each read, as last written, and the next frame's.
-    instances: Vec<TlasInstance>,
+    /// What hits on each instance read, as last written, and the next frame's.
     traced: Vec<Traced>,
-    next_instances: Vec<TlasInstance>,
     next_traced: Vec<Traced>,
-    /// Their tables, and how many rows each holds.
-    tables: Option<(GpuBuffer, GpuBuffer, usize)>,
+    /// Their table, and how many rows it holds.
+    traced_table: Option<(GpuBuffer, usize)>,
     /// What the last frame that traced read besides its instances.
     number: u64,
     size: [u32; 2],
@@ -139,24 +681,46 @@ pub(crate) struct TracePass {
     /// The paths each pixel took before the frame being recorded, and those it takes.
     taken: u32,
     taking: u32,
+    pace: Pace,
 }
 
 impl TracePass {
-    /// # Panics
+    /// A tracer through the device's ray queries, or one that walks hierarchies on a device
+    /// without them.
     ///
-    /// If the device has no ray queries.
+    /// The second needs each traced mesh's [`Source`], which only a mesh pass told to keeps
+    /// ([`MeshPass::new`]).
     pub(crate) fn new(device: &Arc<Device>) -> Result<Self> {
+        let (scene, spirv, entry) = if device.ray_query() {
+            let queried = Queried {
+                tlas: Tlas::new(device, "traced instances")?,
+                blases: Vec::new(),
+                instances: Vec::new(),
+                next: Vec::new(),
+                table: None,
+            };
+            (Scene::Queried(queried), QUERIED, c"trace_main")
+        } else {
+            let walked = Walked {
+                hierarchies: Vec::new(),
+                instances: Vec::new(),
+                next: Vec::new(),
+                placed: Vec::new(),
+                scene: Parts::default(),
+                instance_table: None,
+                node_table: None,
+                part_table: None,
+            };
+            (Scene::Walked(walked), WALKED, c"walk_main")
+        };
         Ok(Self {
             device: device.clone(),
-            pipeline: ComputePipeline::new(device, "path trace", SPIRV, c"trace_main")?,
-            tlas: Tlas::new(device, "traced instances")?,
-            blases: Vec::new(),
+            pipeline: ComputePipeline::new(device, "path trace", spirv, entry)?,
+            scene,
             found: Vec::new(),
-            instances: Vec::new(),
             traced: Vec::new(),
-            next_instances: Vec::new(),
             next_traced: Vec::new(),
-            tables: None,
+            traced_table: None,
             number: 0,
             size: [0; 2],
             clip_from_world: Mat4::ZERO,
@@ -165,6 +729,7 @@ impl TracePass {
             exposure: 0.0,
             taken: 0,
             taking: 0,
+            pace: Pace::new(),
         })
     }
 
@@ -195,99 +760,43 @@ impl TracePass {
 
     /// Readies the frame's tracing, before its passes.
     ///
-    /// - Builds the BLASes of meshes newly drawn.
-    /// - Writes the instances and builds the TLAS if the instances changed.
+    /// - Builds the BLASes or hierarchies of meshes newly drawn. A hierarchy takes its mesh's
+    ///   [`Source`] from `meshes`.
+    /// - Writes the instances, and builds the TLAS or the hierarchy over them, if they changed.
     /// - Starts over if what it reads changed, as `seen` says.
     pub(crate) fn prepare(
         &mut self,
         frame: &mut Frame<'_>,
-        meshes: &MeshPass,
+        meshes: &mut MeshPass,
         draws: &Draws,
         seen: &Seen<'_>,
     ) -> Result<()> {
         let _zone = gg_core::zone!();
         meshes.traced_instances(draws, &mut self.found);
-        // A mesh gone or streamed anew has another BLAS made when next traced.
-        for (index, held) in self.blases.iter_mut().enumerate() {
-            let address = meshes
-                .traced_mesh(index as u32)
-                .map(|mesh| mesh.vertices.address());
-            if held
-                .as_ref()
-                .is_some_and(|&(built, _)| Some(built) != address)
-            {
-                *held = None;
+        let (device, found, traced) = (&self.device, &self.found, &mut self.next_traced);
+        traced.clear();
+        let changed = match &mut self.scene {
+            Scene::Queried(queried) => {
+                queried.gather(frame, meshes, found, traced)?;
+                queried.changed()
             }
-        }
-        self.next_instances.clear();
-        self.next_traced.clear();
-        for found in &self.found {
-            let Some(mesh) = meshes.traced_mesh(found.mesh) else {
-                continue;
-            };
-            if mesh.triangles == 0 || mesh.positions.count == 0 {
-                continue;
+            Scene::Walked(walked) => {
+                walked.gather(device, frame, meshes, found, traced)?;
+                walked.changed()
             }
-            let index = found.mesh as usize;
-            if self.blases.len() <= index {
-                self.blases.resize_with(index + 1, || None);
-            }
-            let first_index = u64::from(mesh.first_index) * 4;
-            if self.blases[index].is_none() {
-                let stride = size_of::<PackedVertex>() as u64;
-                let triangles = Triangles {
-                    vertices: mesh.vertices,
-                    first_vertex: HEADER_VERTICES as u64 * stride,
-                    vertex_stride: stride,
-                    vertex_count: mesh.positions.count,
-                    indices: mesh.indices,
-                    first_index,
-                    triangles: mesh.triangles,
-                    opaque: true,
-                };
-                let blas = frame.build_blas(&triangles, "traced mesh")?;
-                self.blases[index] = Some((mesh.vertices.address(), blas));
-            }
-            let (_, blas) = self.blases[index].as_ref().expect("just built");
-            let row = self.next_traced.len() as u32;
-            // Its BLAS holds the counts read as UNORM (`Triangles`). This maps them to the mesh's
-            // space, as `unpack` takes them, then to the world.
-            let mesh_from_counts = Mat4::from_translation(mesh.positions.offset)
-                * Mat4::from_scale(Vec3::splat(mesh.positions.step * 65535.0));
-            let [x, y, z, w] = (found.transform * mesh_from_counts).to_cols_array_2d();
-            let transform = [0, 1, 2].map(|r| [x[r], y[r], z[r], w[r]]);
-            let faces = if found.both_faces {
-                TlasInstance::BOTH_FACES
-            } else {
-                0
-            };
-            let mask = if found.masked {
-                TlasInstance::NOT_OPAQUE
-            } else {
-                0
-            };
-            self.next_instances.push(TlasInstance {
-                transform,
-                index_and_mask: row | 0xFF << 24,
-                offset_and_flags: faces | mask,
-                blas: blas.address(),
-            });
-            self.next_traced.push(Traced {
-                vertices: halves(mesh.vertices.address()),
-                indices: halves(mesh.indices.address() + first_index),
-                material: found.material,
-                tint: found.tint.to_array(),
-                emissive: found.emissive.to_array(),
-            });
-        }
-        let changed = bytemuck::cast_slice::<_, u8>(&self.next_instances)
-            != bytemuck::cast_slice::<_, u8>(&self.instances)
-            || self.next_traced != self.traced
-            || self.tables.is_none();
+        };
+        let changed = changed || self.next_traced != self.traced;
         if changed {
-            std::mem::swap(&mut self.instances, &mut self.next_instances);
             std::mem::swap(&mut self.traced, &mut self.next_traced);
-            self.write_tables(frame)?;
+            let table = &mut self.traced_table;
+            write_table(device, frame, table, &self.traced, "traced hits")?;
+            match &mut self.scene {
+                Scene::Queried(queried) => queried.write(device, frame)?,
+                Scene::Walked(walked) => walked.write(device, frame)?,
+            }
+        }
+        if seen.number != self.number + 1 {
+            self.pace.forget();
         }
         let restart = changed
             || seen.number != self.number + 1
@@ -300,6 +809,7 @@ impl TracePass {
             || seen.uploaded;
         if restart {
             self.taken = 0;
+            self.pace.start_over();
             self.size = seen.size;
             self.clip_from_world = seen.clip_from_world;
             self.lights.clear();
@@ -308,39 +818,9 @@ impl TracePass {
             self.exposure = seen.exposure;
         }
         self.number = seen.number;
-        self.taking = PER_FRAME.min(seen.samples.max(1).saturating_sub(self.taken));
+        let left = seen.samples.max(1).saturating_sub(self.taken);
+        self.taking = self.pace.next(seen.gpu_time, left);
         Ok(())
-    }
-
-    /// Writes the instances, and what hits on them read, into their tables, and builds the TLAS
-    /// over them.
-    ///
-    /// The tables are made anew as the instances outgrow them. A table holds a row however few
-    /// instances there are, because builds take only buffers frames have written.
-    fn write_tables(&mut self, frame: &mut Frame<'_>) -> Result<()> {
-        let count = self.instances.len();
-        if self
-            .tables
-            .as_ref()
-            .is_none_or(|&(.., room)| room < count.max(1))
-        {
-            let device = &self.device;
-            let room = count.max(1).next_power_of_two();
-            let bytes = |row: usize| (room * row) as u64;
-            let instances =
-                GpuBuffer::new(device, bytes(size_of::<TlasInstance>()), "traced instances")?;
-            let traced = GpuBuffer::new(device, bytes(size_of::<Traced>()), "traced hits")?;
-            self.tables = Some((instances, traced, room));
-        }
-        let (instances, traced, _) = self.tables.as_mut().expect("just made");
-        if count == 0 {
-            frame.write_buffer(instances, 0, &[0; size_of::<TlasInstance>()])?;
-            frame.write_buffer(traced, 0, &[0; size_of::<Traced>()])?;
-        } else {
-            frame.write_buffer(instances, 0, bytemuck::cast_slice(&self.instances))?;
-            frame.write_buffer(traced, 0, bytemuck::cast_slice(&self.traced))?;
-        }
-        frame.build_tlas(&mut self.tlas, instances, 0, count as u32)
     }
 
     /// Records `plan`'s pass.
@@ -356,21 +836,39 @@ impl TracePass {
         let mut pass = frame.compute(plan.pass);
         let shared = frame_data(&|image| pass.sampled(image));
         let shared = pass.upload(bytemuck::bytes_of(&shared))?.address();
-        let trace = TraceData {
+        let address = |table: &Option<(GpuBuffer, usize)>| {
+            let (buffer, _) = table.as_ref().expect("written as the frame began");
+            buffer.address()
+        };
+        let mut trace = TraceData {
             world_from_clip: self.clip_from_world.inverse().to_cols_array(),
-            tlas: halves(self.tlas.address()),
+            scene: [0; 2],
+            instances: [0; 2],
             size: plan.size,
             taken: self.taken,
             samples: self.taking,
             target: pass.storage(plan.shown, 0),
-            unused: 0,
+            instance_count: 0,
+            parts: [0; 2],
+            center: [0.0; 3],
+            rows: [[0.0; 3]; 3],
         };
+        match &self.scene {
+            Scene::Queried(queried) => trace.scene = halves(queried.tlas.address()),
+            Scene::Walked(walked) => {
+                trace.scene = halves(address(&walked.node_table));
+                trace.instances = halves(address(&walked.instance_table));
+                trace.instance_count = walked.instances.len() as u32;
+                trace.parts = halves(address(&walked.part_table));
+                trace.center = walked.scene.center;
+                trace.rows = walked.scene.rows;
+            }
+        }
         let trace = pass.upload(bytemuck::bytes_of(&trace))?.address();
-        let (_, traced, _) = self.tables.as_ref().expect("written as the frame began");
         let push = TracePush {
             trace,
             frame: shared,
-            traced: traced.address(),
+            traced: address(&self.traced_table),
             sums: pass.address(plan.sums),
         };
         pass.set_pipeline(&self.pipeline);
@@ -379,5 +877,76 @@ impl TracePass {
         pass.dispatch([across, down, 1]);
         self.taken += self.taking;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A pace, and the GPU times of the two frames before its next.
+    struct Paced {
+        pace: Pace,
+        times: [Option<Duration>; 2],
+    }
+
+    impl Paced {
+        fn new() -> Self {
+            Self {
+                pace: Pace::new(),
+                times: [None; 2],
+            }
+        }
+
+        /// The paths a pixel takes in each of the next `frames` frames. A frame's GPU time is
+        /// `fixed` microseconds and `each` more a path.
+        fn run(&mut self, frames: usize, fixed: u64, each: u64) -> Vec<u32> {
+            let frame = |_| {
+                let paths = self.pace.next(self.times[0], u32::MAX);
+                let time = Duration::from_micros(fixed + each * u64::from(paths));
+                self.times = [self.times[1], Some(time)];
+                paths
+            };
+            (0..frames).map(frame).collect()
+        }
+    }
+
+    #[test]
+    fn cheap_paths_grow_to_fill_a_frames_time() {
+        // 1 ms a frame and 0.1 ms a path: 320 paths fill the 33 ms.
+        let mut paced = Paced::new();
+        let paths = paced.run(16, 1_000, 100);
+        assert_eq!(paths[..8], [4, 4, 16, 16, 64, 64, 256, 256]);
+        assert!((318..=322).contains(&paths[15]), "{paths:?}");
+        // Tracing that starts over takes few again, then grows from those.
+        paced.pace.start_over();
+        let paths = paced.run(4, 1_000, 100);
+        assert_eq!(paths, [FIRST, FIRST, FIRST * GROWTH, FIRST * GROWTH]);
+    }
+
+    #[test]
+    fn dear_paths_come_one_a_frame() {
+        // 5 ms a frame and 72 ms a path: one path is over the 33 ms.
+        let mut paced = Paced::new();
+        assert_eq!(paced.run(6, 5_000, 72_000), [4, 4, 1, 1, 1, 1]);
+        // Starting over takes what last fit, not `FIRST`.
+        paced.pace.start_over();
+        assert_eq!(paced.run(3, 5_000, 72_000), [1, 1, 1]);
+        // Paths that got cheap grow again.
+        assert_eq!(paced.run(5, 1_000, 100), [1, 1, 4, 4, 16]);
+    }
+
+    #[test]
+    fn a_pace_takes_no_more_than_is_left_and_few_without_a_time() {
+        let mut pace = Pace::new();
+        assert_eq!(pace.next(None, 3), 3);
+        assert_eq!(pace.next(None, 0), 0);
+        // No GPU time, as on a GPU that writes no timestamps, leaves the first paths.
+        assert_eq!([(); 4].map(|()| pace.next(None, 100)), [FIRST; 4]);
+        // A time of zero grows them by `GROWTH`, no more.
+        assert_eq!(pace.next(Some(Duration::ZERO), 100), FIRST * GROWTH);
+        // Frames forgotten fit nothing: their times aren't the ones read.
+        pace.forget();
+        assert_eq!(pace.next(Some(Duration::ZERO), 100), FIRST);
     }
 }

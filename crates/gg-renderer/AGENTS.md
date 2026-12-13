@@ -41,6 +41,11 @@ xcrun xctrace export --input target/run.trace \
 - `MESA_KK_DEBUG=msl` prints the Metal source KosmicKrisp makes of each pipeline. A `scratch`
   array in it is a shader array indexed by a variable, kept in memory.
 - An M3 slows by a fifth over a long run: compare builds by turns, over the same frames.
+- A compute pass's threads run in step, in groups, so a thread waits out its neighbors' loops.
+  A loop inside a loop, each of counts that differ a thread, costs every thread the longest of
+  both. The path tracer's walk took 5 times as long for scattered rays as for neighbors' with a
+  mesh's loop inside the scene's, and 2.6 times as one loop over leaner hierarchies. A read or
+  a box test more in a loop's turn cost a twentieth beside that.
 - Time frames after the scene has loaded. Bistro's image sky arrives about 120 frames in, and
   with it ambient occlusion and the sky's light: 7 ms more at 3024×1890.
 

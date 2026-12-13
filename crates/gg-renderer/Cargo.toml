@@ -13,6 +13,8 @@ doctest = false
 # them, and push constants. min_const_generics, for arrays of any length among it.
 bytemuck = { workspace = true, features = ["derive", "min_const_generics"] }
 epaint = { workspace = true, optional = true }
+# Builds what the path tracer's rays walk on a GPU without ray queries (src/trace.rs).
+gg-bvh.workspace = true
 gg-core.workspace = true
 # Its codes (src/codes.rs).
 gg-diag.workspace = true

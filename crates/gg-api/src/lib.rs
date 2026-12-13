@@ -2273,9 +2273,8 @@ pub enum ViewMode {
     /// It's a reference for the light the view shades, read as [`ViewMode::DirectLight`]. It leaves
     /// out fog, haze, what blends, skinned meshes and games' own shaders. The view grows less noisy
     /// frame by frame. A capture waits until every pixel has taken all its paths, at
-    /// most 25 s. After that, it fails with `api.path_traced`, saying how many each took. It's
-    /// black where the GPU has no ray queries, as KosmicKrisp hasn't, warning
-    /// `renderer.no_ray_query`.
+    /// most 25 s. After that, it fails with `api.path_traced`, saying how many each took. A GPU
+    /// without ray queries, as macOS's are, traces the same light several times slower.
     PathTraced,
     /// An image the frame makes, by debug name, read by its kind:
     ///

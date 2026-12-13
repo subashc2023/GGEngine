@@ -26,8 +26,13 @@
 // - A masked material's triangles hit where its alpha, at level 0, is at least its cutoff, as the
 //   masked shader draws them.
 //
-// `Traced`, `Trace` and `TracePush` match `Traced`, `TraceData` and `TracePush` in src/trace.rs
-// field for field.
+// Rays find what they hit through ray queries (`trace_main`), or, on a GPU without them, by walking
+// the hierarchies of boxes src/trace.rs builds with gg-bvh (`walk_main`): one over the scene's
+// instances, and one over each mesh's triangles. Both find the same triangles, front faces and
+// masks.
+//
+// `Traced`, `Trace`, `TracePush` and `Instance` match `Traced`, `TraceData`, `TracePush` and
+// `Instance` in src/trace.rs field for field.
 
 #include "shading.slang"
 
@@ -56,8 +61,11 @@ float4 tint_of(Traced traced) {
 struct Trace {
     // From the view's clip space, unjittered, to the world.
     float4x4 world_from_clip;
-    // The TLAS's address, as two words.
-    uint2 tlas;
+    // What rays find their hits in, an address as two words: the TLAS, or for `walk_main` the
+    // nodes of the scene's hierarchy (`Node`).
+    uint2 scene;
+    // `walk_main`'s instances (`Instance`), an address as two words; else 0.
+    uint2 instances;
     // The view's size in pixels.
     uint2 size;
     // The paths each pixel took in earlier frames, and how many more it takes in this one.
@@ -65,7 +73,13 @@ struct Trace {
     uint samples;
     // The view's colors, a bindless storage image.
     uint target;
-    uint unused;
+    // How many instances `walk_main` walks: without any, its hierarchy has no node.
+    uint instance_count;
+    // The parts of `walk_main`'s scene, two words each, an address as two words; else 0.
+    uint2 parts;
+    // From the world to `walk_main`'s scene's counts: `rows * (world - center) + MIDDLE`.
+    float3 center;
+    float3 rows[3];
 };
 
 struct TracePush {
@@ -153,6 +167,15 @@ bool covers(Material* materials, uint instance, uint primitive, float2 weights) 
     return alpha >= material.cutoff;
 }
 
+// What paths find their hits in.
+interface IScene {
+    // The nearest front face `direction` finds from `origin`, or a double-sided material's back
+    // face.
+    Hit nearest(Material* materials, float3 origin, float3 direction);
+    // Whether nothing is within `reach` of `origin` along `direction`.
+    bool unoccluded(Material* materials, float3 origin, float3 direction, float reach);
+};
+
 // Commits `query`'s candidates that cover, as `covers` says, until it ends.
 void proceed<let Flags : uint>(inout RayQuery<Flags> query, Material* materials) {
     while (query.Proceed()) {
@@ -164,42 +187,352 @@ void proceed<let Flags : uint>(inout RayQuery<Flags> query, Material* materials)
     }
 }
 
-// The nearest front face `direction` finds from `origin`, or a double-sided material's back face.
-Hit nearest(RaytracingAccelerationStructure tlas, Material* materials, float3 origin,
-            float3 direction) {
-    RayDesc ray;
-    ray.Origin = origin;
-    ray.Direction = direction;
-    ray.TMin = 0.0;
-    ray.TMax = FARTHEST;
-    RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES> query;
-    query.TraceRayInline(tlas, RAY_FLAG_NONE, 0xFF, ray);
-    proceed(query, materials);
-    Hit hit = {};
-    hit.found = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
-    // Only of a hit: a miss's are undefined, and lavapipe reads them through a null instance.
-    if (hit.found) {
-        hit.instance = query.CommittedInstanceID();
-        hit.primitive = query.CommittedPrimitiveIndex();
-        hit.weights = query.CommittedTriangleBarycentrics();
-        hit.object_to_world = query.CommittedObjectToWorld3x4();
+// The instances as ray queries find them: a TLAS, by its address as two words.
+struct Queried : IScene {
+    uint2 address;
+
+    Hit nearest(Material* materials, float3 origin, float3 direction) {
+        RaytracingAccelerationStructure tlas =
+            RaytracingAccelerationStructure(bit_cast<uint64_t>(address));
+        RayDesc ray;
+        ray.Origin = origin;
+        ray.Direction = direction;
+        ray.TMin = 0.0;
+        ray.TMax = FARTHEST;
+        RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES> query;
+        query.TraceRayInline(tlas, RAY_FLAG_NONE, 0xFF, ray);
+        proceed(query, materials);
+        Hit hit = {};
+        hit.found = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+        // Only of a hit: a miss's are undefined, and lavapipe reads them through a null instance.
+        if (hit.found) {
+            hit.instance = query.CommittedInstanceID();
+            hit.primitive = query.CommittedPrimitiveIndex();
+            hit.weights = query.CommittedTriangleBarycentrics();
+            hit.object_to_world = query.CommittedObjectToWorld3x4();
+        }
+        return hit;
     }
-    return hit;
+
+    bool unoccluded(Material* materials, float3 origin, float3 direction, float reach) {
+        RaytracingAccelerationStructure tlas =
+            RaytracingAccelerationStructure(bit_cast<uint64_t>(address));
+        RayDesc ray;
+        ray.Origin = origin;
+        ray.Direction = direction;
+        ray.TMin = 0.0;
+        ray.TMax = reach;
+        RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH>
+            query;
+        query.TraceRayInline(tlas, RAY_FLAG_NONE, 0xFF, ray);
+        proceed(query, materials);
+        return query.CommittedStatus() == COMMITTED_NOTHING;
+    }
+};
+
+// In a node's link: the node is a leaf. gg-bvh's `LEAF`.
+static const uint LEAF = 0x80000000u;
+// The links a walk keeps at most: a node a level, down gg-bvh's `SCENE_DEPTH` and `MESH_DEPTH`.
+static const uint MOST_LINKS = 64;
+// A part's first word: its instance's index, and above it, that rays find the instance's back
+// faces too, and that its material's cutoff masks it.
+static const uint INSTANCE = 0x3FFFFFFFu;
+static const uint BOTH_FACES = 0x40000000u;
+static const uint MASKED = 0x80000000u;
+// The middle of a hierarchy's counts.
+static const float3 MIDDLE = float3(32767.5);
+
+// A node of a hierarchy, as gg-bvh builds it: its box in the hierarchy's counts, as 16-bit
+// halves, and its link.
+//
+// - A mesh's leaf's link is `LEAF`, one less than its triangle count in bits 28 to 30, and where
+//   its first triangle is among the mesh's `MeshTriangle`s in the low 28.
+// - The scene's leaf's link is `LEAF` and its part's index.
+// - Any other's is its first child's index, and its second child is the next node.
+struct Node {
+    uint least_xy;
+    uint least_z_most_x;
+    uint most_yz;
+    uint link;
+};
+
+float3 least_of(Node node) {
+    return float3(node.least_xy & 0xFFFF, node.least_xy >> 16, node.least_z_most_x & 0xFFFF);
 }
 
-// Whether nothing is within `reach` of `origin` along `direction`.
-bool unoccluded(RaytracingAccelerationStructure tlas, Material* materials, float3 origin,
-                float3 direction, float reach) {
-    RayDesc ray;
-    ray.Origin = origin;
-    ray.Direction = direction;
-    ray.TMin = 0.0;
-    ray.TMax = reach;
-    RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
-    query.TraceRayInline(tlas, RAY_FLAG_NONE, 0xFF, ray);
-    proceed(query, materials);
-    return query.CommittedStatus() == COMMITTED_NOTHING;
+float3 most_of(Node node) {
+    return float3(node.least_z_most_x >> 16, node.most_yz & 0xFFFF, node.most_yz >> 16);
 }
+
+// A triangle of a mesh's hierarchy, in its leaves' order: its corners in the mesh's counts, as
+// 16-bit halves, and its number among its mesh's level 0's.
+struct MeshTriangle {
+    uint a_xy;
+    uint a_z_b_x;
+    uint b_yz;
+    uint c_xy;
+    uint c_z;
+    uint number;
+};
+
+// An instance `walk_main`'s rays find, by its `Traced`'s index. A walk reads the first half as
+// it enters one of the instance's parts, and the second only of the instance it hit.
+struct Instance {
+    // From the world to its mesh's counts: a 3x4's rows.
+    float4 counts_from_world[3];
+    // Its mesh's nodes (`Node`) and triangles (`MeshTriangle`): addresses, as two words each.
+    uint2 nodes;
+    uint2 triangles;
+    // From its mesh's counts over 65535 to the world, as a TLAS's instance's transform is: a
+    // 3x4's rows, `Hit::object_to_world`.
+    float4 world_from_unorm[3];
+    uint unused[4];
+};
+
+// 1 over each of `direction`'s parts, a part of 0 as a tiny one: so no slab's end is 0 times
+// infinity, which is no number.
+float3 inverse_of(float3 direction) {
+    return 1.0 / select(abs(direction) < 1.0e-20, float3(1.0e-20), direction);
+}
+
+// Whether `origin + t * direction` is in the box from `least` to `most` for some t from `first` to
+// `last`, by the slabs between its faces, and the least such t. `inverse` is `inverse_of` the
+// direction.
+bool crosses(float3 least, float3 most, float3 origin, float3 inverse, float first, float last,
+             out float entered) {
+    float3 a = (least - origin) * inverse;
+    float3 b = (most - origin) * inverse;
+    float3 near = min(a, b);
+    float3 far = max(a, b);
+    entered = max(max(near.x, near.y), max(near.z, first));
+    float left = min(min(far.x, far.y), far.z);
+    // Later by more than the ends round off: a ray along a face of the box is in it (Ize, "Robust
+    // BVH Ray Traversal", 2013).
+    left += abs(left) * 4.0e-7;
+    return entered <= min(left, last);
+}
+
+// Where along the ray from `o` along `d`, in a hierarchy's counts, a walk counts t from.
+//
+// - From in or near the counts, the origin: a hit a hair along the ray stays apart from none.
+// - From far off, where the ray passes nearest the counts' middle. There the origin's counts are
+//   so large that corners' and faces' distances from it would round to whole counts or worse.
+//
+// It's the same for every part of an instance, so the ray shears a corner the same in each.
+float started(float3 o, float3 d) {
+    float3 off = abs(o - MIDDLE);
+    return max(max(off.x, off.y), off.z) <= 65536.0 ? 0.0 : dot(MIDDLE - o, d) / dot(d, d);
+}
+
+// The scene as `walk_main` finds it, as gg-bvh's `Scene` is: the nodes of its hierarchy, the
+// parts its leaves hold, its instances and how many there are, and its counts in the world.
+//
+// A part is a subtree of an instance's mesh's hierarchy: its two words are its instance's index
+// with `BOTH_FACES` and `MASKED`, and the subtree's root's link.
+struct Walked : IScene {
+    Node* nodes;
+    uint2* parts;
+    Instance* instances;
+    uint count;
+    float3 center;
+    float3 rows[3];
+
+    // What `direction` finds from `origin` before `reach`: the nearest, or with `any` the first
+    // the walk comes to. Front faces, or a double-sided material's back faces, where a masked
+    // material covers.
+    //
+    // A walk goes down the scene's hierarchy, and from each part whose box the ray crosses down
+    // the part's mesh's, nearer child first. It keeps the farther child's link for later: a
+    // node's link, read with its box, is all a walk needs of a node it comes back to.
+    //
+    // It walks both hierarchies in one loop, the ray in the counts of the one it's in. Boxes have
+    // a loop of their own inside it, and then comes a leaf. A GPU's threads run in step: in one
+    // loop of boxes and leaves, each turn would cost every thread its neighbors' leaves, and in a
+    // loop of meshes inside one of the scene, their whole meshes.
+    Hit walk(Material* materials, float3 origin, float3 direction, float reach, bool any) {
+        Hit hit = {};
+        if (count == 0) {
+            return hit;
+        }
+        float3 p = origin - center;
+        float3 scene_o = float3(dot(rows[0], p), dot(rows[1], p), dot(rows[2], p)) + MIDDLE;
+        float3 scene_d =
+            float3(dot(rows[0], direction), dot(rows[1], direction), dot(rows[2], direction));
+        float3 scene_inverse = inverse_of(scene_d);
+        float scene_start = started(scene_o, scene_d);
+        float3 scene_from = scene_o + scene_d * scene_start;
+        Node root = nodes[0];
+        float entered;
+        if (!crosses(least_of(root), most_of(root), scene_from, scene_inverse, -scene_start,
+                     reach - scene_start, entered)) {
+            return hit;
+        }
+        // Written before it's read: a link is kept before `kept` counts it.
+        uint links[MOST_LINKS];
+        uint kept = 0;
+        uint link = root.link;
+        // The ray where the walk is, in the scene's counts or a mesh's: from `o`, t counted from
+        // `start`, `inv` its direction's `inverse_of`.
+        bool in_mesh = false;
+        Node* at = nodes;
+        float3 o = scene_from;
+        float3 inv = scene_inverse;
+        float start = scene_start;
+        // The mesh the walk is in: the links its part's walk began over, its instance, and how
+        // the ray meets its triangles.
+        uint floor_kept = 0;
+        uint index = 0;
+        MeshTriangle* triangles = (MeshTriangle*)nodes;
+        bool both = false;
+        bool masked = false;
+        uint kx = 0;
+        uint ky = 1;
+        uint kz = 2;
+        float3 shear = float3(0.0);
+        for (;;) {
+            // Down the boxes to a leaf, or until no link is left.
+            bool left = false;
+            while ((link & LEAF) == 0) {
+                Node one = at[link];
+                Node other = at[link + 1];
+                float first;
+                float second;
+                bool in_first =
+                    crosses(least_of(one), most_of(one), o, inv, -start, reach - start, first);
+                bool in_second = crosses(least_of(other), most_of(other), o, inv, -start,
+                                         reach - start, second);
+                if (in_first && in_second) {
+                    bool first_nearer = first <= second;
+                    if (kept < MOST_LINKS) {
+                        links[kept++] = first_nearer ? other.link : one.link;
+                    }
+                    link = first_nearer ? one.link : other.link;
+                } else if (in_first || in_second) {
+                    link = in_first ? one.link : other.link;
+                } else {
+                    if (in_mesh && kept == floor_kept) {
+                        in_mesh = false;
+                        at = nodes;
+                        o = scene_from;
+                        inv = scene_inverse;
+                        start = scene_start;
+                    }
+                    if (kept == 0) {
+                        left = true;
+                        break;
+                    }
+                    link = links[--kept];
+                }
+            }
+            if (left) {
+                break;
+            }
+            if (!in_mesh) {
+                // A part: the walk goes on in its mesh's counts, from its subtree's root.
+                uint2 part = parts[link & ~LEAF];
+                index = part.x & INSTANCE;
+                both = (part.x & BOTH_FACES) != 0;
+                masked = (part.x & MASKED) != 0;
+                float4 to_counts[3] = instances[index].counts_from_world;
+                // The direction keeps its length there, so a t is the same t in the world.
+                float3 mesh_o = float3(dot(to_counts[0].xyz, origin) + to_counts[0].w,
+                                       dot(to_counts[1].xyz, origin) + to_counts[1].w,
+                                       dot(to_counts[2].xyz, origin) + to_counts[2].w);
+                float3 d = float3(dot(to_counts[0].xyz, direction),
+                                  dot(to_counts[1].xyz, direction),
+                                  dot(to_counts[2].xyz, direction));
+                at = bit_cast<Node*>(instances[index].nodes);
+                triangles = bit_cast<MeshTriangle*>(instances[index].triangles);
+                start = started(mesh_o, d);
+                o = mesh_o + d * start;
+                inv = inverse_of(d);
+                // Triangles are met in the space where the ray runs along +Z from `o`, sheared
+                // there, each edge by which side of it `o` is on. A corner shears the same for
+                // every triangle that has it, so no ray passes between two triangles that share
+                // an edge (Woop et al., "Watertight Ray/Triangle Intersection", 2013).
+                float3 size = abs(d);
+                kz = size.x > size.y ? (size.x > size.z ? 0 : 2) : (size.y > size.z ? 1 : 2);
+                kx = kz == 2 ? 0 : kz + 1;
+                ky = kx == 2 ? 0 : kx + 1;
+                if (d[kz] < 0.0) {
+                    uint swapped = kx;
+                    kx = ky;
+                    ky = swapped;
+                }
+                shear = float3(d[kx], d[ky], 1.0) / d[kz];
+                in_mesh = true;
+                floor_kept = kept;
+                link = part.y;
+                continue;
+            }
+            uint first = link & 0x0FFFFFFF;
+            uint held = ((link >> 28) & 7) + 1;
+            for (uint i = 0; i < held; i++) {
+                MeshTriangle met = triangles[first + i];
+                uint primitive = met.number;
+                float3 a = float3(met.a_xy & 0xFFFF, met.a_xy >> 16, met.a_z_b_x & 0xFFFF) - o;
+                float3 b = float3(met.a_z_b_x >> 16, met.b_yz & 0xFFFF, met.b_yz >> 16) - o;
+                float3 c = float3(met.c_xy & 0xFFFF, met.c_xy >> 16, met.c_z & 0xFFFF) - o;
+                float2 sa = float2(a[kx], a[ky]) - shear.xy * a[kz];
+                float2 sb = float2(b[kx], b[ky]) - shear.xy * b[kz];
+                float2 sc = float2(c[kx], c[ky]) - shear.xy * c[kz];
+                // Twice the areas `o` makes with each edge: the weights of the corners across
+                // from them, scaled alike. All positive from a front face, wound
+                // counterclockwise, and all negative from a back.
+                float u = sc.x * sb.y - sc.y * sb.x;
+                float v = sa.x * sc.y - sa.y * sc.x;
+                float w = sb.x * sa.y - sb.y * sa.x;
+                if ((u < 0.0 || v < 0.0 || w < 0.0) && (u > 0.0 || v > 0.0 || w > 0.0)) {
+                    continue;
+                }
+                float sum = u + v + w;
+                if (sum == 0.0 || (sum < 0.0 && !both)) {
+                    continue;
+                }
+                float t = (u * a[kz] + v * b[kz] + w * c[kz]) * shear.z / sum + start;
+                if (!(t > 0.0 && t < reach)) {
+                    continue;
+                }
+                float2 weights = float2(v, w) / sum;
+                if (masked && !covers(materials, index, primitive, weights)) {
+                    continue;
+                }
+                reach = t;
+                hit.found = true;
+                hit.instance = index;
+                hit.primitive = primitive;
+                hit.weights = weights;
+                if (any) {
+                    return hit;
+                }
+            }
+            if (kept == floor_kept) {
+                in_mesh = false;
+                at = nodes;
+                o = scene_from;
+                inv = scene_inverse;
+                start = scene_start;
+            }
+            if (kept == 0) {
+                break;
+            }
+            link = links[--kept];
+        }
+        if (hit.found) {
+            float4 to_world[3] = instances[hit.instance].world_from_unorm;
+            hit.object_to_world = float3x4(to_world[0], to_world[1], to_world[2]);
+        }
+        return hit;
+    }
+
+    Hit nearest(Material* materials, float3 origin, float3 direction) {
+        return walk(materials, origin, direction, FARTHEST, false);
+    }
+
+    bool unoccluded(Material* materials, float3 origin, float3 direction, float reach) {
+        return !walk(materials, origin, direction, reach, true).found;
+    }
+};
 
 // What a hit found of its mesh, in the world: its material, the point, its interpolated normal and
 // tangent as shading takes them, its UV, its vertices' color times its tint, the triangle's unit
@@ -403,8 +736,8 @@ float3 scattered_later(float3 v, float3 l, float alpha2, float3 f0, inout Random
 }
 
 // The light one path from `origin` along `direction` brings, unexposed.
-float3 path(Frame frame, RaytracingAccelerationStructure tlas, float3 origin, float3 direction,
-            inout Random random) {
+float3 path<S : IScene>(Frame frame, S scene, float3 origin, float3 direction,
+                        inout Random random) {
     SamplerState clamp_ = samplers[LINEAR_CLAMP];
     float3 light = float3(0.0);
     float3 throughput = float3(1.0);
@@ -414,7 +747,7 @@ float3 path(Frame frame, RaytracingAccelerationStructure tlas, float3 origin, fl
     // roughest, up to `MOST_ROUGHNESS_FLOOR`. It never falls, as each surface is at least it.
     float least_roughness = 0.0;
     for (uint bounce = 0; bounce < MOST_BOUNCES; bounce++) {
-        Hit hit = nearest(tlas, frame.materials, origin, direction);
+        Hit hit = scene.nearest(frame.materials, origin, direction);
         if (!hit.found) {
             if (frame.specular_levels > 0) {
                 float3 sky = cubes[frame.specular].SampleLevel(clamp_, direction, 0.0).rgb;
@@ -466,7 +799,7 @@ float3 path(Frame frame, RaytracingAccelerationStructure tlas, float3 origin, fl
                 dot(geometric, to_light) > 0.0 ? from : offset_ray(at.lifted, geometric);
             Light shining = frame.lights[i];
             float reach = shining.kind == 0 ? FARTHEST : length(shining.position - leaving);
-            if (unoccluded(tlas, frame.materials, leaving, to_light, reach)) {
+            if (scene.unoccluded(frame.materials, leaving, to_light, reach)) {
                 float3 l = float3(dot(to_light, t), dot(to_light, b), n_dot_l);
                 float3 later = scattered_later(v, l, lit.alpha2, lit.f0, random);
                 light += throughput * (brdf(lit, to_light, n_dot_l) * n_dot_l + later) * arrived;
@@ -519,31 +852,50 @@ float3 path(Frame frame, RaytracingAccelerationStructure tlas, float3 origin, fl
     return light;
 }
 
-[shader("compute")]
-[numthreads(GROUP, GROUP, 1)]
-void trace_main(uint3 pixel: SV_DispatchThreadID) {
-    Trace trace = *push.trace;
+// Traces `pixel`'s paths of this frame through `scene`, and writes its light so far.
+void traced<S : IScene>(Trace trace, S scene, uint2 pixel) {
     if (pixel.x >= trace.size.x || pixel.y >= trace.size.y) {
         return;
     }
     // Loaded whole, as model.slang's `shadow_main` says why.
     Frame frame = loadAligned<8>(push.frame);
-    RaytracingAccelerationStructure tlas =
-        RaytracingAccelerationStructure(bit_cast<uint64_t>(trace.tlas));
     uint index = pixel.y * trace.size.x + pixel.x;
     float3 sum = trace.taken > 0 ? push.sums[index].rgb : float3(0.0);
     for (uint s = 0; s < trace.samples; s++) {
-        Random random = seeded(pixel.xy, trace.taken + s);
-        float2 at = (float2(pixel.xy) + float2(next(random), next(random))) / float2(trace.size);
+        Random random = seeded(pixel, trace.taken + s);
+        float2 at = (float2(pixel) + float2(next(random), next(random))) / float2(trace.size);
         float4 clip = float4(at * 2.0 - 1.0, 1.0, 1.0);
         // Reversed depth: the near plane at 1, the far one (infinite for a perspective) at 0.
         float4 near = mul(trace.world_from_clip, clip);
         float4 far = mul(trace.world_from_clip, float4(clip.xy, 0.0, 1.0));
         float3 origin = near.xyz / near.w;
         float3 direction = normalize(far.xyz - origin * far.w);
-        sum += path(frame, tlas, origin, direction, random);
+        sum += path(frame, scene, origin, direction, random);
     }
     push.sums[index] = float4(sum, 0.0);
     float3 mean = sum / float(trace.taken + trace.samples);
-    storage[trace.target][uint3(pixel.xy, 0)] = float4(min(mean * frame.exposure, BRIGHTEST), 1.0);
+    storage[trace.target][uint3(pixel, 0)] = float4(min(mean * frame.exposure, BRIGHTEST), 1.0);
+}
+
+[shader("compute")]
+[numthreads(GROUP, GROUP, 1)]
+void trace_main(uint3 pixel: SV_DispatchThreadID) {
+    Trace trace = *push.trace;
+    Queried scene;
+    scene.address = trace.scene;
+    traced(trace, scene, pixel.xy);
+}
+
+[shader("compute")]
+[numthreads(GROUP, GROUP, 1)]
+void walk_main(uint3 pixel: SV_DispatchThreadID) {
+    Trace trace = *push.trace;
+    Walked scene;
+    scene.nodes = bit_cast<Node*>(trace.scene);
+    scene.parts = bit_cast<uint2*>(trace.parts);
+    scene.instances = bit_cast<Instance*>(trace.instances);
+    scene.count = trace.instance_count;
+    scene.center = trace.center;
+    scene.rows = trace.rows;
+    traced(trace, scene, pixel.xy);
 }

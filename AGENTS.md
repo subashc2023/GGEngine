@@ -16,6 +16,8 @@ crates/
   gg-diag/        diagnostics' codes, declared in each crate's codes.rs, and what one is about
   gg-gpu/         Vulkan through ash, and the render graph: the only crate that touches Vulkan
   gg-renderer/    passes and materials; gets plain render data, never the scene
+  gg-bvh/         the hierarchies the path tracer walks without ray queries, optimized in
+                  development builds
   gg-world/       the ECS, reflection and the world's state, which gg-engine re-exports
   gg-sim/         the simulations on the world: physics, animation, navigation, tiles, sand, hordes,
                   factories, colonies, players' input; gg-engine re-exports them

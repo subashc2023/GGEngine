@@ -128,6 +128,8 @@ Each phase's milestones, and what each deferred, are in git history.
 - **Shadow maps kept between frames, and TAA that upscales**: a frame draws only the tiles of each
   cascade's map that the view comes to read or where what holds still changed, and what moves over
   a copy of them. Under TAA a view drawn below its size resolves at its size (2026-12-12)
+- **Paths traced without ray queries**: gg-bvh's hierarchies, built on the CPU and walked in the
+  tracer's shader, so Macs show and capture `path_traced` (2026-12-12)
 
 ## Open
 

@@ -605,8 +605,8 @@ nothing opaque, yellow its own surface, cyan turned back, navy past its reach, b
 white out of steps), `diffuse_light` and `specular_light` (the light it diffuses and reflects, of
 all three). An unlit material, a sprite, a circle or text shows its base color, and black for the
 rest; particles don't show. Or `path_traced`: the light as 1,024 paths a pixel traced through its
-models find it, a reference for the rest, black without ray queries; a capture waits up to 25 s for
-them.
+models find it, a reference for the rest, slower on a GPU without ray queries; a capture waits up
+to 25 s for them.
 ",
             },
             Help {

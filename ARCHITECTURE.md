@@ -73,7 +73,7 @@ sandbox  editor   player       apps/: executables          gg  tools/: tools
             |
         gg-world - gg-macros
             |
-       gg-renderer
+       gg-renderer - gg-bvh
             |
           gg-gpu
             |
@@ -97,6 +97,9 @@ how crates depend on each other, and why each is a crate of its own.
     (`renderer.bad_draw`), except one whose shader or mesh was removed. What a game's shader's
     parameters name goes unchecked.
 - **`gg-renderer`:** owns the GPU resources and hands out handles to them.
+- **`gg-bvh`:** a crate of its own so that development builds can optimize it without optimizing
+  `gg-renderer`. They build a mesh's hierarchy as a view first traces it without ray queries
+  ([Reference path tracer](#reference-path-tracer)). Of the `gg-*` crates, it uses only `gg-core`.
 - **`gg-world`:** names nothing above it: no window, input, sound, physics or scripts. The
   simulation's modules hook their types into the ECS ([ECS](#ecs)).
   - It uses `gg-renderer` only for the plain data its components hold, such as sprites and
@@ -2595,7 +2598,7 @@ nothing.
 
 | Pass | What it does | Labels (images) | Code |
 |---|---|---|---|
-| Writes and uploads | Before any pass: the material table, the scene's changed records, streamed meshes and textures. For tracing paths: BLASes, instances and the TLAS | `build BLAS`, `build TLAS` | `frame.rs`, `trace.rs`, gg-gpu `frame/upload.rs`, `frame/builds.rs` |
+| Writes and uploads | Before any pass: the material table, the scene's changed records, streamed meshes and textures. For tracing paths: BLASes, instances and the TLAS, or without ray queries the meshes' and instances' hierarchies | `build BLAS`, `build TLAS` | `frame.rs`, `trace.rs`, gg-gpu `frame/upload.rs`, `frame/builds.rs` |
 | Atmosphere | Its tables, each as what it's made from changes: the air, then the sun and the viewer's height, then the view's way | `atmosphere transmittance`, `… multiple scattering`, `… sky view`, `… aerial perspective` | `atmosphere.rs` |
 | Sky light | Finds an image sky's sun and reads it back. Only as the sky changes, prefilters it into diffuse and specular cubes; makes the split sum's table once | `sky sun`, `read sky sun`, `sky cube`, `sky levels`, `sky light`, `split sum` | `sky.rs` |
 | Skin | Moves skinned meshes' vertices by their joints | `skin` (`skinned vertices`) | `skin.rs` |
@@ -2982,12 +2985,33 @@ A path tracer over the scene the raster draws is the reference for the raster's 
 ([`trace.rs`](crates/gg-renderer/src/trace.rs)). Tests and agents check the raster's light against
 it by numbers. It's not a mode games ship with.
 
-- It uses ray queries in a compute pass, on devices that have them.
-  - Only builds with `dev` open the device with ray queries. A device with them takes about 10 MiB
-    more of the GPU's memory, and a shipped game never traces.
-  - The TLAS is reached by address, like buffers are, so nothing is bound. That needs `shaderInt64`.
+- Its rays find what they hit in a compute pass, one of two ways.
+  - Through ray queries, on a device that has them. The TLAS is reached by address, like buffers
+    are, so nothing is bound. That needs `shaderInt64`.
+  - Else by walking hierarchies of boxes in the shader, which [gg-bvh](crates/gg-bvh/src/lib.rs)
+    builds on the CPU. No macOS driver has ray queries.
+    - A mesh's hierarchy is over its triangles. The scene's is over parts of its instances'
+      meshes: where instances' boxes overlap, as a building's meshes by material do, it opens an
+      instance into subtrees of its mesh, so a ray enters only those near it.
+    - The scene's hierarchy is built in the world turned to its largest instances' axes, where
+      that makes boxes smaller. A box turned from its axes is loose around what it holds.
+    - A walk is one loop over both hierarchies, with a loop of boxes inside it. A GPU's threads
+      run in step, so a loop of a mesh inside a loop of the scene cost every thread its
+      neighbors' meshes: scattered rays took 5 times as long as neighbors'.
+  - Both find the same triangles, front faces and masks, so both show the same light. The GPU
+    tests hold both to the same numbers and references.
+- Only builds with `dev` trace, because a renderer that traces holds memory before any view asks.
+  A shipped game's view that asks shows black and says so.
+  - A device with ray queries takes about 10 MiB more of the GPU's memory.
+  - Without them, each unskinned model mesh keeps its positions and level 0's indices on the CPU
+    until its first trace.
 - Each model mesh's level 0 has a BLAS, which reads its packed vertices in place, as counts.
+  Without ray queries, it has a hierarchy over the same triangles in the same counts.
   - Each instance's transform unpacks them.
+  - A walk meets a mesh's triangles from its ray's origin, or from far off, from where the ray
+    passes nearest the mesh's middle, sheared so the ray runs along an axis. A corner shears the
+    same for every triangle that has it, so no ray passes between two triangles that share an
+    edge.
   - The CPU gathers the instances, the scene's and the frame's draws', each frame that traces. A
     frame that doesn't trace costs nothing.
 - Paths use next-event estimation of the lights, which are deltas, and BSDF sampling of the sky.
@@ -3010,9 +3034,12 @@ it by numbers. It's not a mode games ship with.
     sees.
 - Light accumulates over frames until the samples asked for. It starts over when anything it reads
   changes.
+  - A frame takes the paths that come nearest 33 ms on the GPU, by the time of the last frame
+    measured: one at least, and 4 at most as tracing starts over. So cheap paths aren't held to
+    the frame rate, and dear ones don't hold the frames up.
+  - The image is the same however frames share the paths.
 - It sees only opaque and masked models: no fog, haze, blending, skinned meshes or games' own
   shaders.
-  - Without ray queries, as on KosmicKrisp, it shows black and says so.
 
 ### Antialiasing and post-processing
 

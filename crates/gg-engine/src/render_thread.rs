@@ -113,8 +113,8 @@ pub(crate) struct ExtractedDev {
     pub(crate) capture: bool,
     /// The view it read back, if asked and rendered.
     pub(crate) captured: Option<Result<Shot>>,
-    /// How many paths each pixel had taken, if the frame showed paths traced on a GPU with ray
-    /// queries ([`Renderer::path_traced`]).
+    /// How many paths each pixel had taken, if the frame showed paths traced
+    /// ([`Renderer::path_traced`]).
     pub(crate) path_traced: Option<u32>,
     /// The client the view is published to, as the tool API's `view` asked.
     pub(crate) publish: Option<Publish>,

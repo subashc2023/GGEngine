@@ -29,7 +29,7 @@ use crate::upscale::UpscalePass;
 use crate::view::{OutlinePass, ViewPass};
 use crate::view_blur::ViewBlurPass;
 use crate::view_mode::ViewModePass;
-use crate::{Settings, parallel};
+use crate::{Settings, Tracing, parallel};
 
 /// The renderer's passes: their pipelines, and what each keeps for itself between frames.
 ///
@@ -86,9 +86,14 @@ impl Passes {
         settings: &Settings<'_>,
     ) -> Result<Self> {
         let upload_budget = settings.upload_budget;
+        // Without ray queries, the path tracer builds each mesh's hierarchy from what the mesh
+        // pass keeps of it.
+        let keeps_sources = settings.tracing != Tracing::Off && !device.ray_query();
         thread::scope(|scope| {
             let shaders = settings.shaders;
-            let meshes = parallel::make(scope, || MeshPass::new(device, upload_budget, shaders));
+            let meshes = parallel::make(scope, || {
+                MeshPass::new(device, upload_budget, shaders, keeps_sources)
+            });
             let view = parallel::make(scope, || ViewPass::new(device, format));
             let bloom = parallel::make(scope, || BloomPass::new(device));
             let tonemap = parallel::make(scope, || TonemapPass::new(device, format));
