@@ -157,7 +157,8 @@ impl ViewMode {
 /// `hot` says whether the run can restart in place ([`gg_api::Session::hot`]), and why not if its
 /// app names its function ([`gg_api::Session::cold`]). `log` is the JSON log's path, if any. The
 /// log's last events are in gg-core's `log::EVENTS`. `player` is the peer's number in a lockstep
-/// session. `project` is the project manifest's path.
+/// session. `project` is the project manifest's path. `system` is the machine's readings, if the
+/// run reads them.
 ///
 /// Fails with `api.start` if the API can't start, such as when its port can't be bound or its
 /// session file can't be written. The run then goes on without the API and warns so. An embedded
@@ -169,12 +170,14 @@ pub(crate) fn start(
     player: Option<u8>,
     project: Option<&Path>,
     serve: bool,
+    system: Option<std::sync::Arc<crate::system::Shared>>,
 ) -> gg_core::Result<Option<Api>> {
     #[cfg(feature = "dev")]
     if serve {
-        return Api::start(app, hot, log, &gg_core::log::EVENTS, player, project).map(Some);
+        let events = &gg_core::log::EVENTS;
+        return Api::start(app, hot, log, events, player, project, system).map(Some);
     }
-    let _ = (app, hot, log, player, project, serve);
+    let _ = (app, hot, log, player, project, serve, system);
     Ok(None)
 }
 

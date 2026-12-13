@@ -1200,6 +1200,23 @@ starts.
 ",
             },
             Help {
+                name: "system",
+                usage: "system [--last <N>]",
+                summary: "What the machine does as it runs: CPU, other processes, power, heat",
+                details: "\
+Prints the readings a thread of the game takes each second, so at most a second old, even while
+frames hang: the first as it started (`start`), the latest (`now`), the last N (5) of the 300 it
+keeps (`recent`), and all of them summed up (`run`). A reading has the CPUs' busy share, of them
+all, 0 to 1; the game's share (`process_cpu`); the three busiest other processes; the load; memory;
+the battery and low-power mode; macOS's thermal pressure, `nominal` to `sleeping`; Linux's sensors
+in °C; and the GPU's busy share, with NVIDIA's temperature, clock and power. What an OS gives only
+to root is left out: macOS and Windows give no temperature, and macOS only the user's own
+processes, so `unlisted_cpu` is what root's, other users' and the kernel took. A game started with
+`--no-system` reads nothing (`api.no_system`). Each run logs `engine.system` as it starts and ends,
+the end's with the summary.
+",
+            },
+            Help {
                 name: "debug",
                 usage: "debug [break <SCRIPT> [<LINE>...] | pause | continue | into | over | out]
                 [--wait <SECONDS>]",
@@ -1918,8 +1935,8 @@ fn parse(args: &[String]) -> Result<Command, Failure> {
         }
         "input" | "press" | "capture" | "frames" | "viewport" | "overlays" | "pick" | "cast"
         | "world-to-screen" | "pixel" => view_args(name, &mut parsed)?,
-        "sessions" | "logs" | "entities" | "assets" | "entity" | "get" | "spectrogram"
-        | "fit-sound" | "refine-sound" => read_args(name, &mut parsed)?,
+        "sessions" | "logs" | "system" | "entities" | "assets" | "entity" | "get"
+        | "spectrogram" | "fit-sound" | "refine-sound" => read_args(name, &mut parsed)?,
         "apply" | "save-prefab" | "set" | "undo" | "redo" | "edits" => {
             edit_args(name, &mut parsed)?
         }
@@ -2535,6 +2552,14 @@ fn read_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
             };
             Command::Logs(parsed.pick()?, asked)
         }
+        "system" => {
+            parsed.positional(0, 0, "system [--last <N>]")?;
+            let last = gg_api::system::RECENT_READINGS;
+            let ask = gg_api::system::Ask {
+                last: Some(parsed.number("--last", last)?),
+            };
+            call(parsed, "system", serde_json::to_value(ask).expect("JSON"))?
+        }
         "entities" => {
             let usage = "entities [<COMPONENT>] [--roots | --parent <ENTITY>] [--name <TEXT>] \
                          [--fields <FIELDS>] [--skip <N>] [--take <N>] [--children <N>]";
@@ -2963,9 +2988,10 @@ mod tests {
     #[test]
     fn the_help_names_declared_codes() {
         // The engine's codes, which gg doesn't build with, and names shaped like codes.
-        const ELSEWHERE: [&str; 26] = [
+        const ELSEWHERE: [&str; 27] = [
             "api.forgotten",
             "api.no_action",
+            "api.no_system",
             "api.stopped",
             "api.unseen",
             "asset.no_font",
@@ -3857,6 +3883,18 @@ mod tests {
     }
 
     /// The method that the command of `args` calls.
+    #[test]
+    fn system_parses_with_its_last() {
+        let Ok(Command::Call { method, params, .. }) = parsed(&["system", "--last", "2"]) else {
+            panic!("a call");
+        };
+        assert_eq!((method.as_str(), params), ("system", json!({"last": 2})));
+        let Ok(Command::Call { params, .. }) = parsed(&["system"]) else {
+            panic!("a call");
+        };
+        assert_eq!(params, json!({"last": gg_api::system::RECENT_READINGS}));
+    }
+
     fn method_called(args: &[&str]) -> String {
         match parsed(args) {
             Ok(Command::Call { method, .. }) => method,
@@ -3870,7 +3908,7 @@ mod tests {
     /// added to gg-api gets a command, or a reason here.
     #[test]
     fn each_method_is_a_commands_or_says_why_not() {
-        let commands: [&[&str]; 28] = [
+        let commands: [&[&str]; 29] = [
             &["step"],
             &["scene", "save"],
             &["capture"],
@@ -3897,6 +3935,7 @@ mod tests {
             &["redo"],
             &["edits"],
             &["logs"],
+            &["system"],
             &["quit"],
             &["debug"],
         ];

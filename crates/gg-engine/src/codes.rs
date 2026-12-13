@@ -36,6 +36,8 @@ gg_diag::codes! {
     API_NO_SCENE = "api.no_scene";
     /// `stop` can't stop the game, saying why.
     API_NO_STOP = "api.no_stop";
+    /// `system` has no readings, because the run reads none of the machine (`--no-system`).
+    API_NO_SYSTEM = "api.no_system";
     /// A value names a texture that the world hasn't.
     API_NO_TEXTURE = "api.no_texture";
     /// A capture or pixel asks for what the view doesn't show: no view, no area, or none of it.

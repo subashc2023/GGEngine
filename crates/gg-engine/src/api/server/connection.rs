@@ -517,6 +517,7 @@ fn connection(
             reply.send(match method {
                 "ping" => Ok(serde_json::to_string(&pulse(shared)).expect("a pulse serializes")),
                 "logs" => logs(&request.params, shared),
+                "system" => system(&request.params, shared),
                 "note" => note(&request.params, &client),
                 "debug" => debug(&request.params, shared),
                 own => unreachable!("`OWN` names `{own}` without its answer"),
@@ -557,7 +558,7 @@ fn connection(
 }
 
 /// The methods a connection's own thread answers after `hello`. The main loop answers the rest.
-pub(super) const OWN: [&str; 4] = ["ping", "logs", "note", "debug"];
+pub(super) const OWN: [&str; 5] = ["ping", "logs", "system", "note", "debug"];
 
 /// What `ping` answers: frames run, and why they wait.
 ///
@@ -743,6 +744,30 @@ fn logs(params: &Value, shared: &Shared) -> Result<String, Failure> {
     }
     answer.push_str("]}");
     Ok(answer)
+}
+
+/// Answers `system` (see gg-api's docs) from the readings the run's `gg-system` thread keeps. It
+/// runs on the connection's thread, so it answers while frames pause or hang.
+///
+/// Fails with:
+///
+/// - `api.bad_params` for untaken parameters, or a `last` past
+///   [`gg_api::system::KEPT_READINGS`];
+/// - `api.no_system` for a run that reads none of the machine.
+fn system(params: &Value, shared: &Shared) -> Result<String, Failure> {
+    use gg_api::system::{Ask, KEPT_READINGS, RECENT_READINGS};
+    let method = "system";
+    let Ask { last } = take(method, params)?;
+    let last = last.unwrap_or(RECENT_READINGS);
+    if last > KEPT_READINGS {
+        let what = format!("answers at most the last {KEPT_READINGS} readings, not {last}");
+        return Err(bad_params(method, what));
+    }
+    let Some(system) = &shared.system else {
+        let message = "the run reads none of the machine, as `--no-system` asked";
+        return Err(Failure::new(codes::API_NO_SYSTEM, message));
+    };
+    Ok(serde_json::to_string(&system.readings(last)).expect("readings serialize"))
 }
 
 /// Answers `note` (see gg-api's docs) by logging its event.

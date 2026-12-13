@@ -31,9 +31,9 @@
 //! world holds, as behind a pause menu, until frames keep the blurred view and draw only the UI.
 //! Frames are counted again after each switch.
 //!
-//! The run is the engine's main loop, headless and without the tool API. Development runs'
-//! watchers of the assets' files allocate as they look. Each frame steps three fifths of a tick, so
-//! frames draw between ticks. Counting starts after the first frames. By then every image the
+//! The run is the engine's main loop, headless, without the tool API or readings of the machine
+//! (`--no-system`), whose threads allocate as they look. Each frame steps three fifths of a tick,
+//! so frames draw between ticks. Counting starts after the first frames. By then every image the
 //! attach added has decoded off the main thread and streamed to the GPU.
 //!
 //! Every frame before the hold outlines an entity, and picks at the view's middle, as the frame
@@ -1000,10 +1000,11 @@ fn main() {
         .seeded(SEED)
         .headless_step(Tick::DT * 3 / 5)
         .layer(scene);
-    // Four threads, so the job system has threads of its own on a two-CPU machine too.
+    // Four threads, so the job system has threads of its own on a two-CPU machine too. No readings
+    // of the machine: their thread allocates as it reads, once a second.
     let frames = FRAMES.to_string();
     let size = format!("{}x{}", SIZE[0], SIZE[1]);
-    let mut args = vec!["--frames", &frames, "--threads", "4"];
+    let mut args = vec!["--frames", &frames, "--threads", "4", "--no-system"];
     if !windowed {
         // No tool API: in a development build, its runs watch the assets' files on threads that
         // allocate as they look. See docs/PLAN.md's Deferred.

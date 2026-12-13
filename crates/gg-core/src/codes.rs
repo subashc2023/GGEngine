@@ -13,4 +13,6 @@ gg_diag::codes! {
     ACTIONS_BAD_FILE = "actions.bad_file";
     /// A run's frame times, ticks, memory, GPU and build, as it ends without an engine error.
     ENGINE_PERF = "engine.perf";
+    /// What the machine was doing as a run started or ended: CPU, other processes, power, heat.
+    ENGINE_SYSTEM = "engine.system";
 }

@@ -108,9 +108,13 @@ fn started(app: &str) -> (Api, Session) {
 }
 
 /// Like [`started`], but keeps the run's events in `events`.
+///
+/// The run's readings of the machine are [`readings`].
 fn started_keeping(app: &str, events: &'static Events) -> (Api, Session) {
     let project = Some(Path::new(PROJECT));
-    let api = Api::start(app, (false, None), None, events, None, project).expect("the API starts");
+    let system = Some(crate::system::Shared::of(&readings()));
+    let api = Api::start(app, (false, None), None, events, None, project, system);
+    let api = api.expect("the API starts");
     let pid = std::process::id();
     let file = crate::beside_exe("sessions").join(Session::file_name(app, pid));
     let text = fs::read(file).expect("the session file");
@@ -1596,6 +1600,79 @@ fn a_client_follows_the_logs_without_frames() {
             .map(|failure| failure.code);
         assert_eq!(code.as_deref(), Some("api.bad_params"), "{refused}");
     }
+}
+
+/// The readings of the machine a run [`started`] keeps: three, a second apart, the second on its
+/// battery and the third hot.
+fn readings() -> [crate::system::Reading; 3] {
+    use crate::system::{Process, Reading, Thermal};
+    let reading = |at: u64, busy: f32| Reading {
+        at_ms: at * 1000,
+        over_ms: 1000,
+        cpu_busy: Some(busy),
+        others: vec![Process {
+            pid: 7,
+            name: "indexer".to_owned(),
+            cpu: busy / 2.0,
+        }],
+        on_battery: Some(at == 1),
+        thermal: Some(if at == 2 {
+            Thermal::Heavy
+        } else {
+            Thermal::Nominal
+        }),
+        ..Reading::default()
+    };
+    [reading(0, 0.25), reading(1, 0.5), reading(2, 0.75)]
+}
+
+/// The connection's thread answers `system` from the run's readings while no frame serves: the
+/// last few and all of them summed up.
+#[test]
+fn a_client_reads_the_machine_without_frames() {
+    use gg_api::system::{Readings, Thermal};
+    let (_api, session) = started("Api System");
+    let mut client = Client::connect(&session, "test", DEADLINE).expect("it connects");
+    let readings: Readings = client
+        .call_as("system", json!({"last": 2}))
+        .expect("readings");
+    let at: Vec<u64> = readings
+        .recent
+        .iter()
+        .map(|reading| reading.at_ms)
+        .collect();
+    assert_eq!((at, readings.kept), (vec![1000, 2000], 3));
+    assert_eq!(readings.start.map(|start| start.at_ms), Some(0));
+    assert_eq!(readings.now.map(|now| now.at_ms), Some(2000));
+    let run = readings.run;
+    assert_eq!((run.readings, run.cpu_busy.mean), (3, Some(0.5)));
+    assert_eq!(
+        (run.thermal_worst, run.on_battery),
+        (Some(Thermal::Heavy), Some(true))
+    );
+    let busiest = run.other_cpu_max.expect("another process");
+    assert_eq!((busiest.name.as_str(), busiest.cpu), ("indexer", 0.375));
+    let all: Readings = client.call_as("system", Value::Null).expect("readings");
+    assert_eq!(all.recent.len(), 3);
+    for refused in [json!({"last": 301}), json!({"every": 1})] {
+        let code = client.call("system", refused.clone()).err();
+        let code = code.map(|failure| failure.code);
+        assert_eq!(code.as_deref(), Some("api.bad_params"), "{refused}");
+    }
+
+    // A run that reads none of the machine says so.
+    let app = "Api No System";
+    let events: &'static Events = Box::leak(Box::default());
+    let _api = Api::start(app, (false, None), None, events, None, None, None).expect("started");
+    let file = crate::beside_exe("sessions").join(Session::file_name(app, std::process::id()));
+    let session = serde_json::from_slice(&fs::read(file).expect("the session file"));
+    let session: Session = session.expect("a session");
+    let mut client = Client::connect(&session, "test", DEADLINE).expect("it connects");
+    let refused = client
+        .call("system", Value::Null)
+        .err()
+        .map(|failure| failure.code);
+    assert_eq!(refused.as_deref(), Some(codes::API_NO_SYSTEM.as_str()));
 }
 
 /// The connection's thread answers a note while no frame serves.

@@ -266,6 +266,8 @@ mod skins;
 mod snapshot;
 mod state;
 mod sync_test;
+// Each OS's readings of the machine allow unsafe code in their own modules.
+mod system;
 #[cfg(test)]
 mod testing;
 #[cfg(feature = "dev")]
@@ -1449,6 +1451,9 @@ fn run_logged(mut app: App, started: Instant, args: &Args, log: Option<&Path>) -
         error!(code = error.code().as_str(), "{error:#}");
         return ExitCode::FAILURE;
     }
+    // Once the run has opened, so a run that ends as it starts ends on its error. Dropped, as a
+    // replay ends, it reads and logs the end anyway.
+    let watch = args.system.then(|| system::Watch::start(started)).flatten();
     // SyncTest is set before the replay too, because the replay's ticks run again like a run's.
     if args.sync_test {
         app.stack.sync_test();
@@ -1472,8 +1477,13 @@ fn run_logged(mut app: App, started: Instant, args: &Args, log: Option<&Path>) -
             app.stack.record(recorder);
         }
         begin_session(&mut app, args)?;
-        run_started(&mut app, args, log, vulkan, snapshot)
+        let system = watch.as_ref().map(system::Watch::shared);
+        run_started(&mut app, args, log, vulkan, snapshot, system)
     });
+    // `engine.system`'s end comes before `engine.perf`.
+    if let Some(watch) = watch {
+        watch.finish();
+    }
     match ran {
         Ok(ran) => ran.report(started, args, app.stack.failed()),
         Err(error) => {
@@ -1574,12 +1584,15 @@ fn begin_session(app: &mut App, args: &Args) -> Result<()> {
 }
 
 /// Runs the app, once its session begins, as a server, headless, embedded or in a window.
+///
+/// `system` is the machine's readings, which the tool API answers, if the run reads them.
 fn run_started(
     app: &mut App,
     args: &Args,
     log: Option<&Path>,
     vulkan: Option<gg_renderer::Vulkan>,
     snapshot: Option<Snapshot>,
+    system: Option<Arc<system::Shared>>,
 ) -> Result<main_loop::Ran> {
     // A server renders nothing, so it serves no tool API: the API's tools look at frames.
     let Some(vulkan) = vulkan else {
@@ -1589,7 +1602,7 @@ fn run_started(
         }
         return main_loop::run_server(app, args, snapshot);
     };
-    let api = start_api(app, args, log)?;
+    let api = start_api(app, args, log, system)?;
     if args.headless || args.embedded {
         // An embedded run's tool ends it.
         if args.headless {
@@ -1606,7 +1619,12 @@ fn run_started(
 }
 
 /// Starts the tool API, before the renderer, so tools find a run that hangs starting.
-fn start_api(app: &App, args: &Args, log: Option<&Path>) -> Result<Option<api::Api>> {
+fn start_api(
+    app: &App,
+    args: &Args,
+    log: Option<&Path>,
+    system: Option<Arc<system::Shared>>,
+) -> Result<Option<api::Api>> {
     let player = args.net.as_ref().and_then(|net| match net {
         args::Net::Host(_) => Some(0),
         args::Net::Join(_) => Some(1),
@@ -1619,6 +1637,7 @@ fn start_api(app: &App, args: &Args, log: Option<&Path>) -> Result<Option<api::A
         player,
         app.manifest().map(|manifest| manifest.path.as_path()),
         args.api,
+        system,
     ) {
         Ok(api) => Ok(api),
         // An embedded run's tool reaches it only through the API, because its console is off.

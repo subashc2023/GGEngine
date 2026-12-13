@@ -1085,6 +1085,25 @@ const TOOLS: &[Tool] = &[
         },
         required: &[],
     },
+    Tool {
+        name: "system",
+        description: "What the machine does as the game runs, read each second: how busy the CPUs \
+                      are and the game's share, the busiest other processes, memory, battery and \
+                      low-power mode, heat, and the GPU. Call it when frames are slow or uneven, \
+                      before blaming the game.",
+        properties: || {
+            json!({
+                "last": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": gg_api::system::KEPT_READINGS,
+                    "default": gg_api::system::RECENT_READINGS,
+                    "description": "How many of the latest readings, a second apart",
+                },
+            })
+        },
+        required: &[],
+    },
 ];
 
 fn tools() -> Value {
@@ -1464,7 +1483,7 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
         // `scene`'s and `save_prefab`'s paths stay as given: from the asset root.
         "step" | "scene" | "pick" | "cast" | "world_to_screen" | "input" | "press" | "get"
         | "apply" | "save_prefab" | "undo" | "redo" | "assets" | "debug" | "overlays" | "types"
-        | "fit_sound" => call(name, Value::Object(arguments)),
+        | "fit_sound" | "system" => call(name, Value::Object(arguments)),
         "refine_sound" => {
             let pick = Pick {
                 timeout: pick.timeout.max(Duration::from_secs(REFINE_TIMEOUT_S)),
@@ -2043,6 +2062,7 @@ mod tests {
             ("debug", "debug", fields!(gg_api::Debug), &[], &[]),
             // A wait would hold the call; `from` reads on from an answer.
             ("logs", "logs", fields!(gg_api::Logs), &["wait_ms"], &[]),
+            ("system", "system", fields!(gg_api::system::Ask), &[], &[]),
         ];
         // Answered by gg itself, not by one of the game's methods.
         let gg_alone = [

@@ -50,6 +50,8 @@ pub(crate) struct Args {
     pub(crate) sync_test: bool,
     /// A development build serves the tool API.
     pub(crate) api: bool,
+    /// A thread reads the machine as the run goes, and the run logs `engine.system`.
+    pub(crate) system: bool,
     /// The snapshot to start from, instead of the world the layers attach.
     pub(crate) restore: Option<PathBuf>,
     /// Without a snapshot, the run starts stopped on the world as edited, until the tool API's
@@ -258,6 +260,7 @@ Options:
                       does, where it wouldn't: headless, under `gg run` or in the editor
   --no-menu           Open in the game's start scene, without its menus or the player's settings
   --threads <N>       Run the simulation's jobs on N threads, the main one among them (CPUs less 1)
+  --no-system         Read nothing of the machine as the run goes, and log no `engine.system`
   --mods <DIR>        Run DIR's mods, not those a windowed run runs from the game's per-user folder
   --package <PATH>    Read the asset root's files from the package at PATH, which `tools/cook`
                       writes, as a build without `dev` reads `<executable>.ggpk` beside it
@@ -316,7 +319,8 @@ diverge log `net.desync`, the joiner `net.desync_field`, naming the field and va
 
 Each run writes a JSON log, and logs its path as it starts: `logs` beside the executable in a
 development build, else in the user's state directory. A run that doesn't end in an error logs
-`engine.perf` as it ends: its frame times, where they went, and its memory.
+`engine.perf` as it ends: its frame times, where they went, and its memory. Each run logs
+`engine.system` as it starts and ends: the machine's CPU, busiest other processes, power and heat.
 
 Environment:
   RUST_LOG            The log filter, such as `debug`. Without it, info and above, and the engine's
@@ -384,6 +388,7 @@ fn parse_with(
         dump: None,
         sync_test: false,
         api: true,
+        system: true,
         restore: None,
         stopped: false,
         paused: false,
@@ -598,6 +603,7 @@ fn option(
         "--validation" => parsed.validation = true,
         "--no-validation" => parsed.validation = false,
         "--vsync" => parsed.vsync = true,
+        "--no-system" => parsed.system = false,
         "--frames" => {
             let frames = value_of(flag)?;
             let frames = frames.parse().map_err(|_| {
@@ -1124,6 +1130,7 @@ mod tests {
             assert!(paced.real_time && paced.net.is_some(), "{peer:?}");
         }
         assert!(!parse_strs(&["--no-api"]).unwrap().unwrap().api);
+        assert!(!parse_strs(&["--no-system"]).unwrap().unwrap().system);
         // An embedded run publishes through the API, which only development builds serve.
         let embedded = parse_strs(&["--embedded"]).map(|args| args.unwrap().embedded);
         let expected = if cfg!(feature = "dev") {

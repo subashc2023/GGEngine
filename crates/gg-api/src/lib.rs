@@ -128,6 +128,7 @@
 //! | `redo` | redoes the last edit undone | [`Undo`] | [`Edit`] or `null` | `write` |
 //! | `edits` | lists authors' edits | [`Edits`] | [`History`] | `read` |
 //! | `logs` | answers the game's log events | [`Logs`] | [`LogEvents`] | `read` |
+//! | `system` | answers what the machine is doing | [`system::Ask`] | [`system::Readings`] | `read` |
 //! | `note` | logs a client's event | [`Note`] | `{}` | `note` |
 //! | `quit` | ends the run | - | `{}` | `quit` |
 //! | `debug` | debugs the game's scripts | [`Debug`](struct@Debug) | [`Debugging`] | `debug` |
@@ -425,6 +426,11 @@
 //!   8 MiB of lines. A `from` given with another run's `run` reads from the oldest kept, so it
 //!   misses nothing it can still have. A client following the logs across a restart gives such a
 //!   `from`. `code` keeps only the events of a code, by its start, such as `script.`.
+//! - `system`: answers what the machine was doing as the game ran: CPU, the busiest other
+//!   processes, memory, power, heat and the GPU ([`system`]). A thread of the game's reads them
+//!   every second, so the answer is at most about a second old, and comes while frames pause or
+//!   hang. Fails with `api.bad_params` for a `last` past [`system::KEPT_READINGS`], and with
+//!   `api.no_system` for a game started with `--no-system`, which reads nothing.
 //! - `note`: has the game log an event the client gives. Those following its logs learn what the
 //!   client knows, as when `gg run` tells of a failed patch or rebuild. Fails with
 //!   `api.bad_params` for a code that isn't a stable code's shape (a dotted name such as
@@ -441,7 +447,8 @@
 //!
 //! # Threads
 //!
-//! The main thread answers all requests except `hello`, `ping`, `logs`, `note` and `debug`.
+//! The main thread answers all requests except `hello`, `ping`, `logs`, `system`, `note` and
+//! `debug`.
 //!
 //! - It answers them as a frame starts: those that came before that frame then, and the rest as
 //!   the next frame starts.
@@ -453,10 +460,10 @@
 //! - Requests wait while a file dialog or Windows' window menu holds the main thread, or while a
 //!   script has stopped.
 //!
-//! The connection's own thread answers `hello`, `ping`, `logs`, `note` and `debug` as it reads
-//! them. So a `logs` or `debug` that waits holds up the connection's later requests. Follow the
-//! logs, or wait for a script, on a connection of its own. At most [`MOST_IN_FLIGHT`] requests are
-//! in flight, so a `ping` behind that many requests waiting for the main thread waits too.
+//! The connection's own thread answers `hello`, `ping`, `logs`, `system`, `note` and `debug` as it
+//! reads them. So a `logs` or `debug` that waits holds up the connection's later requests. Follow
+//! the logs, or wait for a script, on a connection of its own. At most [`MOST_IN_FLIGHT`] requests
+//! are in flight, so a `ping` behind that many requests waiting for the main thread waits too.
 //!
 //! # Grants
 //!
@@ -521,6 +528,7 @@ pub mod luau;
 pub mod pixel;
 mod project;
 mod sheet;
+pub mod system;
 // It maps memory another process shares, which only unsafe code reaches.
 #[allow(unsafe_code)]
 pub mod view;
@@ -611,7 +619,7 @@ impl Method {
 ///
 /// The table, [`METHODS`], [`changes`], a game's grant checks and parser, and gg's MCP tools are
 /// checked against it or built from it.
-pub const METHOD_TABLE: [Method; 44] = [
+pub const METHOD_TABLE: [Method; 45] = [
     Method::reading("hello", &[], "opens a connection"),
     Method::reading("prove", &[], "proves the client holds the token"),
     Method::reading("ping", &[], "answers at once, frames or not"),
@@ -673,6 +681,7 @@ pub const METHOD_TABLE: [Method; 44] = [
     Method::changing("redo", &["write"], "redoes the last edit undone"),
     Method::reading("edits", &["read"], "lists authors' edits"),
     Method::reading("logs", &["read"], "answers the game's log events"),
+    Method::reading("system", &["read"], "answers what the machine is doing"),
     Method::changing("note", &["note"], "logs a client's event"),
     Method::changing("quit", &["quit"], "ends the run"),
     Method::changing("debug", &["debug"], "debugs the game's scripts"),
@@ -714,7 +723,7 @@ pub fn method(name: &str) -> Option<&'static Method> {
 ///
 /// A field added to an answer or the session file needs no bump: readers ignore fields they don't
 /// know, and take a missing field's default.
-pub const PROTOCOL: u32 = 6;
+pub const PROTOCOL: u32 = 7;
 
 /// A running game's session file: where it serves the API.
 ///

@@ -1701,6 +1701,9 @@ Diagnostics are data, so agents and tools can act on them as reliably as people 
     they went, the ticks, the process's and the world's memory, GPU and build. Agents compare builds by these runs.
   - A rendering run logs `engine.loaded` once loaded. Each load logs its time under its own code
     ([main_loop.rs](crates/gg-engine/src/main_loop.rs)).
+  - Each run logs `engine.system` as it starts and ends: what the machine was doing, so a slow run
+    shows whether another process, the battery or heat slowed it. The tool API's `system` answers
+    the readings as the run goes ([system.rs](crates/gg-engine/src/system.rs)).
 
 ## Events and layers
 
@@ -3231,6 +3234,15 @@ Sounds have two kinds of threads beside kira's.
 
 On macOS, rumble plays on its own thread, `gg-rumble`, from the run's first rumble, because opening
 a pad's haptics blocks. Elsewhere gilrs's own thread plays it, from the run's start.
+
+The machine's state is read on its own thread, `gg-system`, a quarter second after the run starts,
+then each second, and as it ends.
+
+- A reading lists every process, some 5 ms of work, which the main thread mustn't wait on or
+  allocate for.
+- The tool API's connections answer `system` from what it keeps, so the answer comes while frames
+  hang.
+- `--no-system` leaves it out, as the allocation test does: it allocates as it reads.
 
 A watchdog's thread, `gg-hang`, ends a run whose main thread hangs with a stranger in play
 ([Trust](#trust)).

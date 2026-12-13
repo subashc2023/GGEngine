@@ -93,8 +93,11 @@ windows-sys = { workspace = true, features = [
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_LibraryLoader",
     "Win32_System_Power",
     "Win32_System_ProcessStatus",
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
@@ -102,13 +105,13 @@ windows-sys = { workspace = true, features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
-# The process's memory, which the memory module reads through macOS's C functions, and Ctrl+C,
-# whose signal the interrupt module takes on every Unix.
+# The process's memory and the machine's state, which the memory and system modules read through
+# C functions, and Ctrl+C, whose signal the interrupt module takes on every Unix.
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
 # Apple's gamepads and their haptics, which the pads module reads and shakes. Also the display kept
-# on, AppKit's Quit, and the message box.
+# on, AppKit's Quit, the message box, and Low Power Mode.
 [target.'cfg(target_os = "macos")'.dependencies]
 block2.workspace = true
 dispatch2.workspace = true
@@ -117,10 +120,6 @@ objc2-core-foundation.workspace = true
 objc2-core-haptics.workspace = true
 objc2-foundation.workspace = true
 objc2-game-controller.workspace = true
-
-# The Windows modules' tests make windows of their own, which need the process's module handle.
-[target.'cfg(target_os = "windows")'.dev-dependencies]
-windows-sys = { workspace = true, features = ["Win32_System_LibraryLoader"] }
 
 # The allocation tests have mains of their own, so that no other test's threads allocate as they
 # count, and the job system's threads start once in their process, as in a run. `runs` starts a

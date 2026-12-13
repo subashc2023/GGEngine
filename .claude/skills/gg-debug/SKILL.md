@@ -10,6 +10,10 @@ description: Finding why a GGEngine game misbehaves, and measuring it. Read befo
 - **A run's performance.** A run that doesn't end in an error logs `engine.perf`: frame times,
   where they went, and memory. To compare builds, run release builds headless for the same number
   of frames.
+- **The machine.** Before blaming the game for slow or uneven frames, check `engine.system`, which
+  each run logs as it starts and ends, or `gg system` while it runs: the CPUs' load, the busiest
+  other processes, the battery and low-power mode, and heat. Compare only runs whose machine was
+  alike.
 - **Debug overlays** (`App::debug_overlays`). The key below Esc opens their bar, and
   `gg overlays --on colliders,velocities` turns them on. A capture shows world overlays, which
   draw lines. It doesn't show stats and panels, which are UI.

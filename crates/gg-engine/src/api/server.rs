@@ -290,6 +290,8 @@ struct Shared {
     debugger: Arc<Debugger>,
     /// The answers to requests given a key ([`connection::Keyed`]).
     keyed: Arc<Mutex<connection::Keyed>>,
+    /// The machine's readings, which `system` answers. `None` for a run that reads none.
+    system: Option<Arc<crate::system::Shared>>,
 }
 
 /// What a connection's thread sends the main loop.
@@ -320,6 +322,7 @@ impl Api {
     /// - `log`: the JSON log, if any.
     /// - `player`: the run's player in a lockstep session, if a peer.
     /// - `project`: the project's manifest, if a project's game.
+    /// - `system`: the machine's readings, which `system` answers, if the run reads them.
     ///
     /// The file is readable only by the game's user, from before it holds the token (see
     /// `dirs::write_private`). Only the token keeps another process from `patch` and from the
@@ -333,6 +336,7 @@ impl Api {
         events: &'static Events,
         player: Option<u8>,
         project: Option<&Path>,
+        system: Option<Arc<crate::system::Shared>>,
     ) -> Result<Self> {
         let failed =
             |what: String| move |error| Error::new(codes::API_START, what).with_source(error);
@@ -385,6 +389,7 @@ impl Api {
             run,
             debugger: Arc::default(),
             keyed: Arc::default(),
+            system,
         });
         let (pngs, to_write) = mpsc::channel();
         thread::Builder::new()
