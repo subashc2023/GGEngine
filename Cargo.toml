@@ -316,17 +316,17 @@ tracing-subscriber = { version = "0.3.23", features = ["json"] }
 # broadcast lets a viewer on this machine list it. It builds Tracy's C++ client, which keeps what it
 # records in memory until a viewer connects: so gg-core's `tracy` is off by default, and no shipping
 # build turns it on.
-tracy-client = { version = "0.19.0", default-features = false, features = [
+tracy-client = { version = "0.19.1", default-features = false, features = [
     "enable",
     "only-localhost",
     "broadcast",
 ] }
-# Pins Tracy 0.14.1, of which tracy-client takes a range: the viewer and its tools must be that
-# release to read the captures. Its own defaults would come back through feature unification
+# Pins Tracy 0.15.0, of which tracy-client takes a range: the viewer and its tools must be that
+# release to read the captures. Homebrew's `tracy` is that release. Its own defaults would come back through feature unification
 # without `default-features = false`. At run time, `TRACY_NO_EXIT=1` has a run wait before it
 # exits until a viewer or `tracy-capture` has taken everything, and `TRACY_NO_INVARIANT_CHECK=1`
 # lets Tracy run on x86 VMs, whose clocks it otherwise refuses.
-tracy-client-sys = { version = "=0.30.1", default-features = false }
+tracy-client-sys = { version = "=0.31.0", default-features = false }
 # winit's version, so that the two build once.
 uuid = "1.28.0"
 windows-sys = "0.52.0"

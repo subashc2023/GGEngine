@@ -1034,7 +1034,8 @@ impl App {
     /// For tests.
     ///
     /// The simulation steps like it does in windowed runs, so frames draw the world between ticks.
-    /// A `dt` under a tick runs at most one tick a frame, however long a tick takes.
+    /// A `dt` under a tick runs at most one tick a frame, however long a tick takes. `engine.perf`
+    /// still measures the time each frame took, not `dt`.
     #[doc(hidden)]
     #[must_use]
     pub fn headless_step(mut self, dt: Duration) -> Self {

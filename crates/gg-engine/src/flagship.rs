@@ -27,7 +27,10 @@
 //! and worst on one thread and on every core, then what a lockstep joiner receives, and the
 //! world's memory.
 //!
-//! [`Scale::SMALL`] is the same world at a hundredth, for tests.
+//! [`Scale::SMALL`] is the same world at a hundredth, for tests. [`frames`] measures what a frame
+//! of it costs, drawn on the GPU.
+
+mod frames;
 
 use std::time::Instant;
 
@@ -89,8 +92,6 @@ const EAT: u32 = 2;
 const SLEEP: u32 = 3;
 
 /// The game's own mod: ore and plates, and machines that turn each into the other.
-const MANIFEST: &str = "(name: \"flagship\", version: \"1.0.0\", game: \"\", \
-    capabilities: [\"read:Machine\"], data: [\"data.luau\"])";
 const DATA: &str = "data.extend({\n\
     {type = \"item\", name = \"ore\", color = vector.create(0.6, 0.4, 0.3)},\n\
     {type = \"item\", name = \"plate\", color = vector.create(0.8, 0.8, 0.9)},\n\
@@ -119,10 +120,15 @@ pub(crate) fn register(world: &mut World) {
     }
 }
 
-/// Loads the game's own mod into `cx`, its data the machines' recipes.
+/// Loads the game's own mod into `cx`, for the game `cx` runs, its data the machines' recipes.
 pub(crate) fn load_mod(cx: &mut Context) -> Mods {
+    let manifest = format!(
+        "(name: \"flagship\", version: \"1.0.0\", game: {:?}, \
+         capabilities: [\"read:Machine\"], data: [\"data.luau\"])",
+        cx.script.mods.game
+    );
     let own = GameMod {
-        manifest: MANIFEST,
+        manifest: &manifest,
         files: &[("data.luau", DATA)],
     };
     let mods = Mods::load_with(cx, Grant::all(), &[own]);

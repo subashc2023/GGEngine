@@ -212,6 +212,10 @@ pub(crate) fn run_headless(
             let since_last = clock.start_frame();
             let frame_started = Instant::now();
             let dt = app.headless_step.unwrap_or(since_last);
+            // A step sets how far frames go, not how long they take.
+            if app.headless_step.is_some() {
+                cx.frame.perf.measure_as(since_last);
+            }
             #[cfg(feature = "dev")]
             let ui = input.map(|input| (&egui, &mut dock, input));
             #[cfg(not(feature = "dev"))]

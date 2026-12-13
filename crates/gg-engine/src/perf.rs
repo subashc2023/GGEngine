@@ -18,7 +18,7 @@ use crate::{Context, DevUi};
 ///
 /// Means and maxima cover the whole run. The kept frames take 1,280 KiB from the first frame
 /// measured.
-const KEPT: usize = 16_384;
+pub(crate) const KEPT: usize = 16_384;
 
 /// The fewest frames the graph shows, at one pixel each.
 ///
@@ -105,6 +105,9 @@ pub(crate) struct Perf {
     pending: Option<Sample>,
     /// The GPU's time that came back last, 0 if none did with the last render.
     last_gpu: u64,
+    /// What the frame under way took, where the run measures it apart from the `dt` its frames
+    /// step by ([`measure_as`](Self::measure_as)).
+    took: Option<Duration>,
     /// The first frame's time.
     first: Option<u64>,
     measured: u64,
@@ -120,8 +123,16 @@ impl Perf {
     /// A zero `dt` drops the last frame instead, because its time would count the pause. The first
     /// frame and the first frame after a pause have a zero `dt`.
     pub(crate) fn start_frame(&mut self, dt: Duration) {
-        self.end(dt);
+        let took = self.took.take().unwrap_or(dt);
+        self.end(took);
         self.pending = Some(Sample::default());
+    }
+
+    /// Has the next [`start_frame`](Self::start_frame) measure the frame under way as taking
+    /// `took`, not its `dt`. A headless run whose frames step a set time apart
+    /// ([`App::headless_step`](crate::App::headless_step)) measures them as they took.
+    pub(crate) fn measure_as(&mut self, took: Duration) {
+        self.took = Some(took);
     }
 
     /// How long the last frame whose time came back took the GPU.
@@ -818,6 +829,26 @@ mod tests {
 
     fn iter_first(first: u64, rest: impl IntoIterator<Item = u64>) -> Vec<u64> {
         std::iter::once(first).chain(rest).collect()
+    }
+
+    /// Frames that step a set time apart are measured as they took, not as their step.
+    #[test]
+    fn frames_measured_apart_from_their_step_count_what_they_took() {
+        let mut perf = Perf::default();
+        let presented = rendered(Duration::ZERO, Duration::ZERO, DrawCounts::default(), true);
+        let step = Duration::from_micros(977);
+        for took in [0, 4, 2, 3] {
+            perf.measure_as(took * MS);
+            perf.start_frame(step);
+            perf.rendered(Duration::ZERO, Duration::ZERO, Some(&presented));
+        }
+        perf.finish(6 * MS);
+        let summary = perf.summary();
+        assert_eq!(summary.first_frame, Some(4.0));
+        assert_eq!(
+            (summary.frame.p50, summary.frame.max),
+            (Some(3.0), Some(6.0))
+        );
     }
 
     #[test]
