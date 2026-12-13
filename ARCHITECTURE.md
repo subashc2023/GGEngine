@@ -2620,7 +2620,7 @@ nothing.
 | Exposure meter | Luminance histogram and mean, read back two frames later | `exposure clear`, `exposure histogram`, `exposure average`, `read exposure` | `exposure.rs` |
 | Depth of field | Near and far fields gathered at half size | `depth of field downsample`, `… tiles`, `… dilate`, `… gather`, `depth of field` | `depth_of_field.rs` |
 | Motion blur | McGuire et al.'s reconstruction filter | `motion blur velocity`, `… tiles`, `… neighbors`, `motion blur` (`view blurred`) | `motion_blur.rs` |
-| Bloom and color grading | Downsample chain, upsample, blend; color grading in the same last pass | `bloom down 1`–`8`, `bloom up 1`–`7`, `bloom`, `bloom and color grading` or `color grading` (`bloom 1`–`8`) | `bloom.rs`, `color_grading.rs` |
+| Bloom and color grading | Downsample chain, upsample, blend; color grading in the same last pass. No last pass where the tonemapping blends the bloom in | `bloom down 1`–`8`, `bloom up 1`–`7`, `bloom`, `bloom and color grading` or `color grading` (`bloom 1`–`8`) | `bloom.rs`, `color_grading.rs` |
 | Lens | Chromatic aberration, vignette, grain | `lens` (`view lensed`) | `lens.rs` |
 | View blur | The view out of focus under its canvas, down and up bloom's chain | `view blur down 1`–`8`, `view blur up 1`–`7`, `view blur` (`view blur 1`–`8`, `view defocused`) | `view_blur.rs` |
 | Upscale | Below a render scale of 1, the colors to the view's size unless TAA resolved them there, and the IDs where something reads them | `upscale` (`view upscaled`, `view ids upscaled`) or `upscale ids` (`view ids upscaled`) | `upscale.rs` |
@@ -3046,6 +3046,9 @@ it by numbers. It's not a mode games ship with.
 - Order: antialiasing, the copy for reflections, the meter, depth of field, motion blur, bloom and
   color grading, lens, upscaling, tonemap with the canvas over it.
   - Depth of field and motion blur come before bloom, like Unreal orders them.
+  - Where the view isn't graded and no lens, blur or upscale reads it after the bloom, the
+    tonemapping blends the bloom in as it reads the view. Bloom's last pass would read and write
+    the view whole, and have TAA's resolve write its colors twice, because it writes over them.
 - Depth of field is a thin lens, or a tilt-shift's band of rows.
   - A tilt-shift's circle grows with a row's distance past the band, whatever the depth. So a
     perspective or orthographic view looks a miniature, as HD-2D's dioramas do.

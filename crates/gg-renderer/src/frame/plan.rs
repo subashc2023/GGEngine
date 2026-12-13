@@ -165,6 +165,7 @@ pub(super) fn plan_view(
         colors: shown,
         blurred: post.defocus.is_some(),
         canvas,
+        bloom: post.bloom.as_ref().and_then(bloom::Plan::late),
         ids,
         maps: before.shadows.as_ref().map(|shadows| shadows.maps),
     };
@@ -248,6 +249,8 @@ pub(super) fn plan_kept(
         colors,
         blurred: true,
         canvas: canvas.as_ref().map(|canvas| canvas.colors),
+        // The colors an earlier frame left bloomed before it blurred them.
+        bloom: None,
         ids,
         maps: None,
     };
@@ -624,7 +627,8 @@ fn plan_draws(
 ///   drawn size.
 /// - Depth of field: those colors. Motion blur and the lens: their own, because they read the
 ///   pixels round each.
-/// - Bloom and color grading: the colors the view shows.
+/// - Bloom and color grading: the colors the view shows. A bloom alone that only the tonemapping
+///   reads after writes none: the tonemapping blends it in ([`bloom::Late`]).
 /// - The view's blur: its own.
 /// - The upscale, where the view is drawn below its size: colors of its own at the view's size,
 ///   unless TAA resolved at it, and IDs of their own where they're read.
@@ -668,15 +672,18 @@ fn plan_post(
         .and_then(|focus| depth_of_field::Circle::new(focus, &data.viewpoint, post_size));
     let blur = data.motion_blur.filter(MotionBlur::blurs);
     let lensed = data.lens.shows();
+    // The tonemapping blends a bloom in where it reads the colors the bloom would write: no pass
+    // between them reads those colors, and bloom's last pass has no grading to do.
+    let late = blooms && !grades && !lensed && !upscaled && !view_blur::blurs(data.view_blur);
     // Where the antialiasing's images start among the graph's own. A frame showing an image, drawn
     // without antialiasing, doesn't make them, so the image list leaves them out and offers only
     // what a show finds.
     let unlisted_from = data.list_images.then(|| graph.images().count());
     let taa = antialiased.then(|| {
         // The resolve writes apart when what follows writes the resolved colors in place. That's
-        // depth of field, or bloom or color grading, unless motion blur wrote colors of its own
-        // before them.
-        let apart = circle.is_some() || (blur.is_none() && (blooms || grades));
+        // depth of field, or bloom's last pass, unless motion blur wrote colors of its own before
+        // it.
+        let apart = circle.is_some() || (blur.is_none() && (blooms || grades) && !late);
         let drawn = [hdr, depth, motion];
         taa.plan(graph, resolved, number, size, view_size, drawn, apart)
     });
@@ -700,8 +707,8 @@ fn plan_post(
     let blur =
         blur.map(|blur| MotionBlurPass::plan(graph, blur, [shown, depth, motion], post_size, size));
     let shown = blur.as_ref().map_or(shown, motion_blur::Plan::blurred);
-    let bloom =
-        (blooms || grades).then(|| BloomPass::plan(graph, shown, post_size, blooms, grades));
+    let bloom = (blooms || grades)
+        .then(|| BloomPass::plan(graph, shown, post_size, data.bloom, grades, late));
     let lens = lensed.then(|| LensPass::plan(graph, data.lens, shown, post_size));
     let shown = lens.as_ref().map_or(shown, lens::Plan::lensed);
     let defocus = ViewBlurPass::plan(graph, data.view_blur, shown, post_size);
@@ -760,6 +767,8 @@ struct Showing {
     /// Whether the view is blurred.
     blurred: bool,
     canvas: Option<ImageId>,
+    /// The bloom the tonemapping blends into the colors.
+    bloom: Option<bloom::Late>,
     ids: ImageId,
     /// The frame's shadow maps, which are targets: the graph finds none of them by name.
     maps: Option<[ImageId; CASCADES]>,
@@ -809,15 +818,18 @@ fn plan_finish(
         blurred: false,
         display: data.display,
     };
-    let (shown, canvas, look) = match (&view_mode, &trace) {
+    let (shown, canvas, bloom, look) = match (&view_mode, &trace) {
         (Some(plan), _) => {
             let tonemapper = plan.tonemapper(data.tonemapper);
-            (plan.shown(), None, Look { tonemapper, ..own })
+            (plan.shown(), None, None, Look { tonemapper, ..own })
         }
-        (None, Some(plan)) => (plan.shown(), None, own),
+        (None, Some(plan)) => (plan.shown(), None, None, own),
         (None, None) => {
-            let blurred = showing.blurred;
-            (showing.colors, showing.canvas, Look { blurred, ..own })
+            let look = Look {
+                blurred: showing.blurred,
+                ..own
+            };
+            (showing.colors, showing.canvas, showing.bloom, look)
         }
     };
     let read_ids = (viewing.picks_read).then(|| graph.read_ids(label!("read ids"), ids));
@@ -826,7 +838,8 @@ fn plan_finish(
         let tonemap = (graph.render(label))
             .clear(image, data.clear_color)
             .sample(shown);
-        let tonemap = canvas.into_iter().fold(tonemap, RenderPass::sample);
+        let level = bloom.map(|bloom| bloom.level);
+        let tonemap = (canvas.into_iter().chain(level)).fold(tonemap, RenderPass::sample);
         (image, tonemap.add())
     };
     let sdr = sdr_kept.then(|| {
@@ -851,6 +864,7 @@ fn plan_finish(
         trace,
         shown,
         canvas,
+        bloom,
         look,
         sdr,
         hdr,

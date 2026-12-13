@@ -5665,6 +5665,8 @@ fn colors_past_a_half_float_show_as_its_brightest() {
 /// A bright square in the world blooms evenly and fades, and one on the canvas doesn't bloom.
 ///
 /// The canvas draws after the bloom. Both hold with or without TAA. Without bloom, nothing spreads.
+/// Where the view isn't graded, the tonemapping blends the bloom in, as bloom's own last pass does
+/// where it is.
 /// No light passes the three levels' reach, 52.5 pixels in all:
 ///
 /// - each downsample into level k adds 2^(k + 1) pixels (13 taps, 2 texels out);
@@ -5709,13 +5711,14 @@ fn bloom_spreads_light_round_what_is_bright_and_no_further() {
     );
     let viewport = filling([WIDTH, HEIGHT]);
     settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
-    let render = |renderer: &mut Renderer, stores: &mut Stores, bloom, antialiasing| {
+    let render = |renderer: &mut Renderer, stores: &mut Stores, bloom, antialiasing, grading| {
         let mut pixels = Vec::new();
         // Enough frames for TAA's history to settle.
         for _ in 0..16 {
             let data = RenderData {
                 bloom,
                 antialiasing,
+                color_grading: grading,
                 canvas: &canvas,
                 ..stores.data(viewport, viewpoint, &draws)
             };
@@ -5736,14 +5739,29 @@ fn bloom_spreads_light_round_what_is_bright_and_no_further() {
             red(pixels, [64, 63 - d]),
         ]
     };
-    let unbloomed = render(&mut renderer, &mut stores, 0.0, Antialiasing::None);
+    let plain = ColorGrading::IDENTITY;
+    // A grading that changes no color by a level, which keeps bloom's last pass.
+    let barely = ColorGrading {
+        offset: Vec3::splat(1.0e-7),
+        ..plain
+    };
+    // How many bytes of two frames differ by more than a level.
+    let differing =
+        |a: &[u8], b: &[u8]| a.iter().zip(b).filter(|(a, b)| a.abs_diff(**b) > 1).count();
+    let unbloomed = render(&mut renderer, &mut stores, 0.0, Antialiasing::None, plain);
     for d in [2, 8] {
         assert!(
             close(pixel_at(&unbloomed, WIDTH, [64 + d, 64]), background),
             "without bloom, the square's light spreads {d} pixels"
         );
     }
-    let bloomed = render(&mut renderer, &mut stores, 0.25, Antialiasing::None);
+    let bloomed = render(&mut renderer, &mut stores, 0.25, Antialiasing::None, plain);
+    let by_its_pass = render(&mut renderer, &mut stores, 0.25, Antialiasing::None, barely);
+    assert_eq!(
+        differing(&bloomed, &by_its_pass),
+        0,
+        "the tonemapping blends the bloom in unlike bloom's last pass"
+    );
     let mut nearer = u8::MAX;
     for d in [2, 4, 8, 16, 24] {
         let light = around(&bloomed, d);
@@ -5782,8 +5800,16 @@ fn bloom_spreads_light_round_what_is_bright_and_no_further() {
         assert_eq!(red(pixels, [192, 64]), 255, "the canvas's square shows");
     };
     canvas_light(&bloomed);
-    let antialiased = render(&mut renderer, &mut stores, 0.25, Antialiasing::Taa);
+    let antialiased = render(&mut renderer, &mut stores, 0.25, Antialiasing::Taa, plain);
     canvas_light(&antialiased);
+    // Frames without TAA start the next TAA's history afresh, as they started this one's.
+    render(&mut renderer, &mut stores, 0.25, Antialiasing::None, plain);
+    let by_its_pass = render(&mut renderer, &mut stores, 0.25, Antialiasing::Taa, barely);
+    assert_eq!(
+        differing(&antialiased, &by_its_pass),
+        0,
+        "antialiased, the tonemapping blends the bloom in unlike bloom's last pass"
+    );
     let light = around(&antialiased, 8);
     assert!(
         light.iter().all(|&l| l > background[0]),

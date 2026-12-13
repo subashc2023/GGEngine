@@ -12,10 +12,11 @@
 //   into a blot.
 // - Up, from the smallest: each level lerps by its share toward a 3 by 3 tent of the level below,
 //   bilinear taps a texel of it apart, so it holds a weighted mean of itself and every level
-//   below, the weights summing to 1.
+//   below, the weights summing to 1. tent.slang takes the nine taps as four.
 // - The view lerps toward the first level's tent by the bloom's intensity: bloom spreads light,
 //   adding none. That pass also grades the view after, as color_grading.slang says, and runs to
-//   grade alone where nothing blooms.
+//   grade alone where nothing blooms. Where only the tonemapping reads the view after a bloom that
+//   doesn't grade, tonemap.slang lerps the view as it reads it, and this pass doesn't run.
 //
 // `Push` matches `BloomPush` in src/bloom.rs field for field.
 
@@ -116,17 +117,7 @@ void down_main(uint3 thread: SV_DispatchThreadID) {
     storage[push.target][uint3(thread.xy, 0)] = float4(sum, 1.0);
 }
 
-// The level below at the middle of the upper level's `texel`, by a 3 by 3 tent of bilinear taps a
-// texel of the level below apart.
-float3 tent(uint2 texel) {
-    float2 at = (float2(texel) + 0.5) * 0.5;
-    float3 sum = 4.0 * sampled(at);
-    sum += 2.0 * (sampled(at + float2(-1, 0)) + sampled(at + float2(1, 0))
-                  + sampled(at + float2(0, -1)) + sampled(at + float2(0, 1)));
-    sum += sampled(at + float2(-1, -1)) + sampled(at + float2(1, -1))
-        + sampled(at + float2(-1, 1)) + sampled(at + float2(1, 1));
-    return sum / 16.0;
-}
+#include "tent.slang"
 
 // Each level but the smallest, from the smallest up, lerped toward the level below, in place.
 [shader("compute")]

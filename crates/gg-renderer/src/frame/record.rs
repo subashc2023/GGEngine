@@ -807,9 +807,7 @@ impl Recorder<'_> {
             (self.passes.motion_blur).record(frame, plan, drawn, viewing.number, data.cut)?;
         }
         if let Some(plan) = &post.bloom {
-            self.passes
-                .bloom
-                .record(frame, plan, data.bloom, &data.color_grading);
+            (self.passes.bloom).record(frame, plan, &data.color_grading);
         }
         if let Some(plan) = &post.lens {
             self.passes.lens.record(frame, plan);
@@ -894,9 +892,7 @@ impl Recorder<'_> {
             };
             let mut pass =
                 (frame.render(tonemap)).expect("the graph's own images are always there");
-            let shown = pass.sampled(finish.shown);
-            let canvas = finish.canvas.map(|canvas| pass.sampled(canvas));
-            (self.passes.tonemap).draw(&mut pass, None, shown, canvas, finish.look, light);
+            (self.passes.tonemap).draw(&mut pass, None, finish.sources(), finish.look, light);
         }
         if let (Some(plan), Some(outline)) = (&finish.outline, data.outline) {
             self.passes.outline.record(frame, plan, outline)?;

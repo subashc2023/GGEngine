@@ -42,6 +42,11 @@ struct Reach {
     deepest: f32,
 }
 
+/// Whether a view blurs by `blur`: only above 0.
+pub(crate) fn blurs(blur: f32) -> bool {
+    blur > 0.0
+}
+
 impl Reach {
     /// The reach of `blur`, 0 to 1, for a view of `size` pixels. `None` for no blur.
     ///
@@ -49,7 +54,7 @@ impl Reach {
     /// evenly.
     fn new(blur: f32, size: [u32; 2]) -> Option<Self> {
         let shorter = size[0].min(size[1]) as f32;
-        if blur.is_nan() || blur <= 0.0 {
+        if !blurs(blur) {
             return None;
         }
         let deviation = blur.min(1.0) * WIDEST * shorter;

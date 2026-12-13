@@ -5,14 +5,18 @@
 //! in the target's bits. The canvas isn't tonemapped, so a game's UI shows its colors as given,
 //! under any tonemapper. Its light past white shows in HDR as it's drawn, past the peak too
 //! ([`Hdr`](crate::Hdr)).
+//!
+//! Before all that, it blends the bloom into the view's colors where bloom's last pass doesn't
+//! ([`Late`]).
 
 use std::sync::Arc;
 
 use bytemuck::NoUninit;
 use gg_core::Result;
-use gg_gpu::{Blend, ColorImage, Device, Format, GraphicsDesc, Pass};
+use gg_gpu::{Blend, ColorImage, Device, Format, GraphicsDesc, ImageId, Pass};
 
 use crate::Viewport;
+use crate::bloom::Late;
 use crate::display::{DisplayOutput, OutputLight};
 use crate::pipelines::Pipelines;
 
@@ -64,6 +68,30 @@ impl Tonemapper {
 /// The canvas's index when there's none: `NO_CANVAS` in `shaders/tonemap.slang`.
 const NO_CANVAS: u32 = u32::MAX;
 
+/// The bloom's level when none blends in: `NO_BLOOM` in `shaders/tonemap.slang`.
+const NO_BLOOM: u32 = u32::MAX;
+
+/// What the tonemapping reads of a view, in its frame's graph.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Sources {
+    /// The view's colors after all its passes, or an image shown in their place.
+    pub(crate) colors: ImageId,
+    /// The canvas's colors, laid over the view's.
+    pub(crate) canvas: Option<ImageId>,
+    /// The bloom blended into the view's colors first, where bloom's last pass doesn't run.
+    pub(crate) bloom: Option<Late>,
+}
+
+impl Sources {
+    /// The images a pass that tonemaps them samples.
+    pub(crate) fn images(&self) -> impl Iterator<Item = ImageId> + use<> {
+        let bloom = self.bloom.map(|bloom| bloom.level);
+        [Some(self.colors), self.canvas, bloom]
+            .into_iter()
+            .flatten()
+    }
+}
+
 /// How the view's colors and canvas show, in any target.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Look {
@@ -100,11 +128,11 @@ impl TonemapPass {
         self.pipelines.prepare(format)
     }
 
-    /// Draws the view's colors, with the canvas's over them, as `look` says, each of the view's
-    /// pixels onto one of the target's, which shows `light`.
+    /// Draws `sources`, the view's colors with the canvas's over them, as `look` says, each of the
+    /// view's pixels onto one of the target's, which shows `light`.
     ///
-    /// They go into `viewport` of the target, or over all of it without one. `colors` and `canvas`
-    /// are bindless indices, from [`Pass::sampled`].
+    /// They go into `viewport` of the target, or over all of it without one. `pass` samples
+    /// [`Sources::images`].
     ///
     /// # Panics
     ///
@@ -114,8 +142,7 @@ impl TonemapPass {
         &self,
         pass: &mut Pass<'_, '_>,
         viewport: Option<Viewport>,
-        colors: u32,
-        canvas: Option<u32>,
+        sources: Sources,
         look: Look,
         light: OutputLight,
     ) {
@@ -123,17 +150,22 @@ impl TonemapPass {
             pass.set_viewport(viewport.origin, viewport.size);
         }
         pass.set_pipeline(self.pipelines.of(pass.format()));
+        let bloom = sources.bloom;
         let push = TonemapPush {
             origin: viewport.map_or([0, 0], |viewport| viewport.origin),
-            image: colors,
+            image: pass.sampled(sources.colors),
             tonemapper: look.tonemapper.index(),
-            canvas: canvas.unwrap_or(NO_CANVAS),
+            canvas: (sources.canvas).map_or(NO_CANVAS, |canvas| pass.sampled(canvas)),
             blurred: look.blurred.into(),
             space: light.space,
             white: light.white,
             headroom: light.headroom,
             exponent: look.display.exponent(),
             color_vision: look.display.color_vision.index(),
+            bloom: bloom.map_or(NO_BLOOM, |bloom| pass.sampled(bloom.level)),
+            bloom_size: bloom.map_or([0; 2], |bloom| bloom.size),
+            bloom_share: bloom.map_or(0.0, |bloom| bloom.share),
+            unused: 0,
         };
         pass.push_constants(bytemuck::bytes_of(&push));
         pass.draw(3, 1);
@@ -160,4 +192,9 @@ struct TonemapPush {
     /// [color vision](crate::ColorVision::index).
     exponent: f32,
     color_vision: u32,
+    /// The bloom's first level's index, or [`NO_BLOOM`]; its size; and the bloom's share.
+    bloom: u32,
+    bloom_size: [u32; 2],
+    bloom_share: f32,
+    unused: u32,
 }

@@ -23,7 +23,7 @@ use crate::shadow::{self, CASCADES, Cascades, Piece, Step, Tiles};
 use crate::skin::SkinPlan;
 use crate::sky::{SkyData, SkyPass, Source};
 use crate::smaa::SmaaPass;
-use crate::tonemap::Look;
+use crate::tonemap::{self, Look};
 use crate::trace::{self, TracePass};
 use crate::upscale::{self, UpscalePass};
 use crate::view::{OutlinePlan, View};
@@ -298,6 +298,9 @@ struct Finish {
     /// The canvas's colors, laid over `shown` as it's tonemapped, unless an image or paths traced
     /// show in the view's place.
     canvas: Option<ImageId>,
+    /// The bloom the tonemapping blends into `shown`, where bloom's last pass doesn't run and the
+    /// view shows its own colors.
+    bloom: Option<bloom::Late>,
     look: Look,
     /// What the view shows, tonemapped in 8-bit sRGB, and the pass tonemapping it, if the frame
     /// keeps it ([`Viewing::sdr_kept`]).
@@ -313,13 +316,21 @@ struct Finish {
 }
 
 impl Finish {
+    /// What a pass that tonemaps the view reads.
+    fn sources(&self) -> tonemap::Sources {
+        tonemap::Sources {
+            colors: self.shown,
+            canvas: self.canvas,
+            bloom: self.bloom,
+        }
+    }
+
     /// The images the frame's pass samples to show the view.
     fn shows(&self) -> impl Iterator<Item = ImageId> + use<> {
-        let shown = match self.kept {
-            Some(image) => [Some(image), None],
-            None => [Some(self.shown), self.canvas],
-        };
-        shown.into_iter().flatten()
+        let tonemapped = self.kept.is_none().then(|| self.sources().images());
+        self.kept
+            .into_iter()
+            .chain(tonemapped.into_iter().flatten())
     }
 
     /// How the frame's pass shows the view.
@@ -327,8 +338,7 @@ impl Finish {
         match self.kept {
             Some(image) => Shown::Image(image),
             None => Shown::Tonemapped(Tonemapped {
-                colors: self.shown,
-                canvas: self.canvas,
+                sources: self.sources(),
                 look: self.look,
             }),
         }
@@ -443,8 +453,7 @@ enum Shown {
 
 /// The view's colors and canvas, as the frame's pass tonemaps them.
 struct Tonemapped {
-    colors: ImageId,
-    canvas: Option<ImageId>,
+    sources: tonemap::Sources,
     look: Look,
 }
 
@@ -669,10 +678,8 @@ impl Presenter<'_> {
             Some((Shown::Tonemapped(shown), size)) => {
                 let viewport = Some(Viewport { size, ..viewport });
                 pass.begin_label(c"view");
-                let colors = pass.sampled(shown.colors);
-                let canvas = shown.canvas.map(|canvas| pass.sampled(canvas));
                 let (look, light) = (shown.look, self.light);
-                (self.passes.tonemap).draw(&mut pass, viewport, colors, canvas, look, light);
+                (self.passes.tonemap).draw(&mut pass, viewport, shown.sources, look, light);
                 pass.end_label();
                 None
             }

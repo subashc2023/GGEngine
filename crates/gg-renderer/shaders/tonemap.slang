@@ -2,6 +2,8 @@
 // over them, onto the view's image, or the frame's output where the view shows. The canvas isn't
 // tonemapped, so a game's UI shows its colors as given.
 //
+// - Bloom first, where bloom.slang's last pass doesn't run: the view's light lerps toward the
+//   bloom's first level, as that pass would lerp it.
 // - Light: 1 is SDR's white. An SDR target ends there. An HDR one ends at `headroom`, which the
 //   tonemappers roll highlights off to instead. Below that roll-off, both show the same light.
 // - The canvas's light past 1 shows in an HDR target, past `headroom` too: up to 10,000 nits, where
@@ -18,6 +20,7 @@
 #include "output.slang"
 
 [[vk::binding(0, 0)]] Texture2D textures[];
+[[vk::binding(1, 0)]] SamplerState samplers[];
 
 struct Push {
     // The view's top left in the target, in pixels.
@@ -40,6 +43,12 @@ struct Push {
     float exponent;
     // `ColorVision::index` in src/display.rs.
     uint color_vision;
+    // The bloom's first level in the bindless set, or `NO_BLOOM`; its size; and how far the view's
+    // light goes toward it.
+    uint bloom;
+    uint2 bloom_size;
+    float bloom_share;
+    uint unused;
 };
 [[vk::push_constant]] ConstantBuffer<Push> push;
 
@@ -50,6 +59,18 @@ static const uint NONE = 3;
 
 // No canvas: `NO_CANVAS` in src/tonemap.rs.
 static const uint NO_CANVAS = 0xFFFFFFFFu;
+
+// No bloom to blend in: `NO_BLOOM` in src/tonemap.rs.
+static const uint NO_BLOOM = 0xFFFFFFFFu;
+
+// The bloom's first level's bilinear tap at `at`, in its texels from its top left: what
+// tent.slang's `tent` reads.
+float3 sampled(float2 at) {
+    float2 uv = at / float2(push.bloom_size);
+    return textures[push.bloom].SampleLevel(samplers[LINEAR_CLAMP], uv, 0.0).rgb;
+}
+
+#include "tent.slang"
 
 // A tonemapper's curve past its knee, for an HDR target: from the curve's value there, `at`, along
 // its `slope` there, rolling off to `headroom` as light grows without end. `past` is how far the
@@ -239,6 +260,9 @@ float4 fragment_main(float4 position: SV_Position) : SV_Target {
     float4 drawn = textures[push.image].Load(int3(pixel, 0));
     // What blends can leave below 0, and the tonemappers would make infinity NaN.
     float3 color = finite(drawn.rgb);
+    if (push.bloom != NO_BLOOM) {
+        color = lerp(color, tent(uint2(pixel)), push.bloom_share);
+    }
     switch (push.tonemapper) {
     case PBR_NEUTRAL:
         color = pbr_neutral(color);
