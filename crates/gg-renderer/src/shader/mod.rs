@@ -1702,6 +1702,25 @@ mod tests {
         }
     }
 
+    /// No SPIR-V the build compiled passes a ray query to a function: the RTX 4090's driver 621.24
+    /// ignores opacity micromaps for such a query, finding the same hits slower, which no image
+    /// shows (trace.slang's `proceed`). 621.47 doesn't. The tracer's SPIR-V declares some, which
+    /// the check would find.
+    #[test]
+    fn no_shader_passes_a_ray_query_to_a_function() {
+        let mut declared = 0;
+        for entry in std::fs::read_dir(env!("OUT_DIR")).expect("the build's SPIR-V") {
+            let path = entry.expect("an entry").path();
+            if path.extension().is_some_and(|extension| extension == "spv") {
+                let spirv = std::fs::read(&path).expect("SPIR-V");
+                let (queries, passed) = spirv::ray_queries(&spirv);
+                assert_eq!(passed, 0, "{}", path.display());
+                declared += queries;
+            }
+        }
+        assert!(declared > 0, "no shader declares a ray query");
+    }
+
     #[test]
     fn a_shader_compiled_again_lists_its_files_and_replaces_itself() {
         let dir = Scratch::new("compiled-again");

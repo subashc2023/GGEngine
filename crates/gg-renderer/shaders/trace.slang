@@ -42,7 +42,8 @@
 // - The first hit antialiased by jittering each path within its pixel.
 // - Back faces culled but where a material is double-sided, as the view's draws cull them.
 // - A masked material's triangles hit where its alpha, at level 0, is at least its cutoff, as the
-//   masked shader draws them.
+//   masked shader draws them. Over an opacity micromap (src/trace.rs), rays test only where
+//   opacity.slang left the answer unknown.
 // - A blended material's triangles cover their alpha's share, as glTF's coverage: paths pass them
 //   with the chance their alpha leaves, and shadow rays times that share. Passes count toward
 //   `MOST_BOUNCES`.
@@ -338,7 +339,11 @@ interface IScene {
     float3 visibility(Material* materials, float3 origin, float3 direction, float reach);
 };
 
-// Commits `query`'s candidates that cover, as `covers` says, until it ends.
+// Commits `query`'s candidates that cover, as `covers` says, until it ends. Inlined, as
+// `no_shader_passes_a_ray_query_to_a_function` checks: the RTX 4090's driver 621.24 ignores opacity
+// micromaps for a query passed to a function, though it finds the same hits
+// (`path_traced_micromaps_change_no_pixel`'s broken bound passed without it). 621.47 doesn't.
+[ForceInline]
 void proceed<let Flags : uint>(inout RayQuery<Flags> query, Material* materials) {
     while (query.Proceed()) {
         if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE

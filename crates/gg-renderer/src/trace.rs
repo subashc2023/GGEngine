@@ -21,6 +21,9 @@
 //!   (`TracedInstance::tested`), and take the rest as found. Through ray queries, a mesh's BLAS
 //!   meets each triangle once while an instance of it is tested, as shadow rays passing glass and
 //!   blends need.
+//! - Through ray queries on a device with micromaps, a mesh traced under a masked material also
+//!   has a BLAS over opacity micromaps, by which rays skip the alpha test where its answer is
+//!   certain, as [`Micromaps`] says.
 //! - The emitters, every triangle of the instances that give off light, are in a table written as
 //!   they change. A pass of their own builds a tree over them in a graph buffer, which paths pick
 //!   them by, as they change. As only what they read changes, it refits the tree, and builds it
@@ -46,7 +49,7 @@
 //! [`ViewMode::PathTraced`]: crate::ViewMode::PathTraced
 //! [`Tracing`]: crate::Tracing
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -55,8 +58,8 @@ use gg_bvh::{Placed, Scene as Parts, Top};
 use gg_core::math::{DMat4, DVec3, Mat4, Vec3};
 use gg_core::{Result, label};
 use gg_gpu::{
-    Blas, BufferId, ComputePass, ComputePipeline, Device, Frame, GpuBuffer, Graph, ImageId, PassId,
-    Tlas, TlasInstance, Triangles,
+    Blas, BufferId, ComputePass, ComputePipeline, Device, Frame, GpuBuffer, Graph, ImageId,
+    Opacity, PassId, Tlas, TlasInstance, Triangles,
 };
 use tracing::debug;
 
@@ -66,6 +69,19 @@ use crate::{Draws, Fireflies, PackedVertex, codes, halves};
 
 pub(crate) static QUERIED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/trace.spv"));
 pub(crate) static WALKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/trace_walked.spv"));
+static OPACITY_SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/opacity.spv"));
+
+/// The opacity micromaps' subdivision level, at most: 4^5 micro-triangles a triangle, its
+/// [`Opacity`] 268 bytes. On Bistro, the alpha tests' candidates on known micro-triangles were half
+/// at level 5, a fifth to a third at 4, and 59% at 6. `MOST_LEVEL` in `shaders/opacity.slang`.
+const MICROMAP_LEVEL: u32 = 5;
+
+/// The most bytes of micromaps' [`Opacity`] a frame bakes past its first mesh's: the rest wait.
+const MOST_BAKED: u64 = 64 << 20;
+
+/// The most workgroups across a dispatch of `opacity_main` (`shaders/opacity.slang`) takes, Vulkan's
+/// least `maxComputeWorkGroupCount`; the rest go down.
+const MOST_GROUPS: u32 = 65_535;
 
 /// A workgroup's side, in pixels: `GROUP` in `shaders/trace.slang`.
 const GROUP: u32 = 8;
@@ -311,6 +327,77 @@ struct TracePush {
     refitting: u32,
 }
 
+/// `OpacityPush` in `shaders/opacity.slang`, field for field, then to its alignment.
+#[repr(C)]
+#[derive(Clone, Copy, NoUninit)]
+struct OpacityPush {
+    vertices: u64,
+    indices: u64,
+    frame: u64,
+    opacity: u64,
+    records: u32,
+    indexed: u32,
+    material: u32,
+    triangles: u32,
+    level: u32,
+    padding: u32,
+}
+
+/// Where the device has micromaps: BLASes over opacity micromaps for the meshes of instances whose
+/// test is their material's mask alone, by which rays skip the test where its answer is certain.
+/// `shaders/opacity.slang` says how they're baked.
+///
+/// - A frame that traces such an instance queues its mesh and material, if it uploaded nothing.
+/// - The next bakes up to [`MOST_BAKED`] of them, and builds a micromap and BLAS of each.
+/// - The one after traces the new BLASes, which start tracing over.
+///
+/// Any upload that changed what's drawn, in a frame that traced or not, drops them all, queued and
+/// planned too: the meshes, textures or materials they read may have changed.
+struct Micromaps {
+    pipeline: ComputePipeline,
+    /// [`MICROMAP_LEVEL`], or the device's most if less.
+    level: u32,
+    /// The meshes' [`changes`](MeshPass::changes) the rest were found at.
+    changes: u64,
+    /// By mesh and material: the address of the vertices baked, and the BLAS.
+    built: HashMap<(u32, u32), (u64, Blas)>,
+    /// By mesh and material: found since the last frame planned its bakes, in order.
+    queued: Vec<(u32, u32)>,
+    /// What the next frame bakes, as the last frame that traced planned it; and the frame being
+    /// recorded.
+    planned: Vec<Bake>,
+    baking: Vec<Bake>,
+}
+
+/// A mesh and material a frame bakes: the mesh's triangles, and where their [`Opacity`] starts in
+/// the frame's buffer.
+#[derive(Clone, Copy)]
+struct Bake {
+    mesh: u32,
+    material: u32,
+    triangles: u32,
+    offset: u64,
+}
+
+impl Micromaps {
+    fn new(device: &Arc<Device>) -> Result<Self> {
+        Ok(Self {
+            pipeline: ComputePipeline::new(
+                device,
+                "path traced opacity",
+                OPACITY_SPIRV,
+                c"opacity_main",
+            )?,
+            level: MICROMAP_LEVEL.min(device.most_micromap_level()),
+            changes: 0,
+            built: HashMap::new(),
+            queued: Vec::new(),
+            planned: Vec::new(),
+            baking: Vec::new(),
+        })
+    }
+}
+
 /// What a frame that traces reads besides its instances.
 ///
 /// The tracer starts over or goes on by it.
@@ -337,6 +424,8 @@ pub(crate) struct Seen<'a> {
 
 /// The tracer's passes in a frame's graph.
 ///
+/// - Where it bakes micromaps, the bake's, writing their [`Opacity`], and the build's, building
+///   BLASes over them.
 /// - The emitters', which builds their `tree`.
 /// - The sky's, which makes its distribution, `sky`.
 /// - The paths', with the view's size, the light it sums into, and the colors it writes. The view
@@ -344,6 +433,7 @@ pub(crate) struct Seen<'a> {
 /// - For [`Fireflies::Reweighted`], the fireflies', which writes those colors in place of the
 ///   paths' pass, from the light that pass splits into `cascades`.
 pub(crate) struct Plan {
+    micromaps: Option<(PassId, PassId, BufferId)>,
     emitting: PassId,
     tree: BufferId,
     weighing: PassId,
@@ -461,6 +551,7 @@ struct Queried {
     blases: Vec<Option<(u64, bool, Blas)>>,
     /// By mesh handle: whether rays test what they find of an instance of it, this frame.
     tested: Vec<bool>,
+    micromaps: Option<Micromaps>,
     /// The TLAS's instances as last written, and the next frame's.
     instances: Vec<TlasInstance>,
     next: Vec<TlasInstance>,
@@ -472,12 +563,15 @@ impl Queried {
     /// Puts the frame's instances into `next`, what hits on each read into `traced`, and their
     /// emitters into `emitters`.
     ///
-    /// Builds the BLASes of meshes newly drawn, and again of those whose instances' testing
-    /// changed.
+    /// - Builds the BLASes of meshes newly drawn, and again of those whose instances' testing
+    ///   changed.
+    /// - Takes, drops and queues micromaps as [`Micromaps`] says, the frame having `uploaded` as
+    ///   [`MeshPass::uploaded`] says, and plans the next frame's bakes.
     fn gather(
         &mut self,
         frame: &mut Frame<'_>,
         meshes: &MeshPass,
+        uploaded: bool,
         found: &[TracedInstance],
         traced: &mut Vec<Traced>,
         emitters: &mut Vec<[u32; 2]>,
@@ -492,6 +586,16 @@ impl Queried {
                 .is_some_and(|&(built, _, _)| Some(built) != address)
             {
                 *held = None;
+            }
+        }
+        if let Some(micromaps) = &mut self.micromaps {
+            std::mem::swap(&mut micromaps.baking, &mut micromaps.planned);
+            micromaps.planned.clear();
+            if micromaps.changes != meshes.changes() {
+                micromaps.changes = meshes.changes();
+                micromaps.built.clear();
+                micromaps.queued.clear();
+                micromaps.baking.clear();
             }
         }
         self.tested.clear();
@@ -514,27 +618,33 @@ impl Queried {
             if self.blases.len() <= index {
                 self.blases.resize_with(index + 1, || None);
             }
-            let first_index = u64::from(mesh.first_index) * 4;
             // A mesh is opaque unless rays test an instance of it, whose triangles they then meet
             // each once (`NO_DUPLICATE_ANY_HIT`). Opaque, Bistro's paths took 2.5% less time.
             let opaque = !self.tested.get(index).is_some_and(|&tested| tested);
             let held = self.blases[index].as_ref();
             if held.is_none_or(|&(_, built_opaque, _)| built_opaque != opaque) {
-                let stride = size_of::<PackedVertex>() as u64;
-                let triangles = Triangles {
-                    vertices: mesh.vertices,
-                    first_vertex: HEADER_VERTICES as u64 * stride,
-                    vertex_stride: stride,
-                    vertex_count: mesh.positions.count,
-                    indices: mesh.indices,
-                    first_index,
-                    triangles: mesh.triangles,
-                    opaque,
-                };
-                let blas = frame.build_blas(&triangles, "traced mesh")?;
+                let blas = frame.build_blas(&triangles_of(&mesh, opaque), "traced mesh")?;
                 self.blases[index] = Some((mesh.vertices.address(), opaque, blas));
             }
-            let (_, _, blas) = self.blases[index].as_ref().expect("just built");
+            let (_, _, plain) = self.blases[index].as_ref().expect("just built");
+            let mut blas = plain;
+            // A micromap is baked for its material's alpha alone: an instance whose tint changes its
+            // alpha is tested by its own, in full.
+            let micromapped = found.masked && found.tint.w == 1.0;
+            if let (Some(micromaps), true) = (&mut self.micromaps, micromapped) {
+                let key = (found.mesh, found.material);
+                match micromaps.built.get(&key) {
+                    Some((baked, over)) if *baked == mesh.vertices.address() => blas = over,
+                    _ => {
+                        let planned = |bake: &Bake| (bake.mesh, bake.material) == key;
+                        let waiting =
+                            micromaps.queued.contains(&key) || micromaps.baking.iter().any(planned);
+                        if !uploaded && !waiting {
+                            micromaps.queued.push(key);
+                        }
+                    }
+                }
+            }
             let row = traced.len() as u32;
             let faces = if found.both_faces {
                 TlasInstance::BOTH_FACES
@@ -560,6 +670,9 @@ impl Queried {
                 blas: blas.address(),
             });
             traced.push(hits);
+        }
+        if let Some(micromaps) = &mut self.micromaps {
+            plan_bakes(micromaps, meshes);
         }
         Ok(())
     }
@@ -754,6 +867,103 @@ fn rows(transform: Mat4) -> [[f32; 4]; 3] {
     [0, 1, 2].map(|row| [x[row], y[row], z[row], w[row]])
 }
 
+/// What `mesh`'s BLAS is built from: its level 0's triangles, `opaque` or each a candidate seen
+/// once a ray, as shaders testing them need.
+fn triangles_of<'a>(mesh: &TracedMesh<'a>, opaque: bool) -> Triangles<'a> {
+    let stride = size_of::<PackedVertex>() as u64;
+    Triangles {
+        vertices: mesh.vertices,
+        first_vertex: HEADER_VERTICES as u64 * stride,
+        vertex_stride: stride,
+        vertex_count: mesh.positions.count,
+        indices: mesh.indices,
+        first_index: u64::from(mesh.first_index) * 4,
+        triangles: mesh.triangles,
+        opaque,
+    }
+}
+
+/// Plans the next frame's bakes from `micromaps`' queue: in order, as many of `meshes` as fit
+/// [`MOST_BAKED`], one at least, each from a multiple of 256 bytes. A mesh gone leaves the queue.
+fn plan_bakes(micromaps: &mut Micromaps, meshes: &MeshPass) {
+    let mut end = 0;
+    let mut taken = 0;
+    for &(mesh, material) in &micromaps.queued {
+        if let Some(traced) = meshes.traced_mesh(mesh) {
+            let bytes = Opacity::bytes(traced.triangles, micromaps.level).next_multiple_of(256);
+            if end > 0 && end + bytes > MOST_BAKED {
+                break;
+            }
+            micromaps.planned.push(Bake {
+                mesh,
+                material,
+                triangles: traced.triangles,
+                offset: end,
+            });
+            end += bytes;
+        }
+        taken += 1;
+    }
+    micromaps.queued.drain(..taken);
+}
+
+/// Records the bake's pass, `baking`, which writes the [`Opacity`] of what `micromaps` bakes into
+/// `opacity`, and the build's, `building`, which builds a micromap and BLAS over each. The bake
+/// reads `meshes` and the materials of the frame data at `partial`.
+fn bake(
+    micromaps: &mut Micromaps,
+    frame: &mut Frame<'_>,
+    meshes: &MeshPass,
+    baking: PassId,
+    building: PassId,
+    opacity: BufferId,
+    partial: u64,
+) -> Result<()> {
+    // The frame that queued them, and this one, uploaded nothing, or this one would bake nothing.
+    let traced = |bake: &Bake| {
+        (meshes.traced_mesh(bake.mesh))
+            .filter(|mesh| mesh.triangles == bake.triangles)
+            .expect("a mesh baked is as it was queued")
+    };
+    let level = micromaps.level;
+    let mut pass = frame.compute(baking);
+    pass.set_pipeline(&micromaps.pipeline);
+    let start = pass.address(opacity);
+    for bake in &micromaps.baking {
+        let mesh = traced(bake);
+        let push = OpacityPush {
+            vertices: mesh.vertices.address(),
+            indices: mesh.indices.address() + u64::from(mesh.first_index) * 4,
+            frame: partial,
+            opacity: start + bake.offset,
+            records: (Opacity::triangles_at(mesh.triangles, level) / 4) as u32,
+            indexed: (Opacity::indices_at(mesh.triangles, level) / 4) as u32,
+            material: bake.material,
+            triangles: mesh.triangles,
+            level,
+            padding: 0,
+        };
+        pass.push_constants(bytemuck::bytes_of(&push));
+        let groups = mesh.triangles.min(MOST_GROUPS);
+        pass.dispatch([groups, mesh.triangles.div_ceil(MOST_GROUPS), 1]);
+    }
+    drop(pass);
+    let mut build = frame.build(building);
+    for bake in micromaps.baking.drain(..) {
+        let mesh = traced(&bake);
+        let over = Opacity {
+            buffer: opacity,
+            offset: bake.offset,
+            triangles: mesh.triangles,
+            level,
+        };
+        let blas = build.blas(&triangles_of(&mesh, false), &over, "traced masked mesh")?;
+        let key = (bake.mesh, bake.material);
+        micromaps.built.insert(key, (mesh.vertices.address(), blas));
+    }
+    Ok(())
+}
+
 /// Writes `rows` into `table`, and returns its buffer.
 ///
 /// The table is made anew as the rows outgrow it. It holds a row however few there are, zeroed,
@@ -848,6 +1058,10 @@ impl TracePass {
                 tlas: Tlas::new(device, "traced instances")?,
                 blases: Vec::new(),
                 tested: Vec::new(),
+                micromaps: device
+                    .micromaps()
+                    .then(|| Micromaps::new(device))
+                    .transpose()?,
                 instances: Vec::new(),
                 next: Vec::new(),
                 table: None,
@@ -920,9 +1134,24 @@ impl TracePass {
         self.room
     }
 
-    /// Declares in `graph` the passes tracing the view, of `size` pixels: the emitters', building a
-    /// tree of up to `room` emitters, the sky's, the paths', then the fireflies' as `fireflies`
-    /// says.
+    /// The bytes of micromaps' [`Opacity`] the next frame bakes, as [`plan`](Self::plan) takes
+    /// them: 0 for none.
+    pub(crate) fn baking(&self) -> u64 {
+        let Scene::Queried(Queried {
+            micromaps: Some(micromaps),
+            ..
+        }) = &self.scene
+        else {
+            return 0;
+        };
+        (micromaps.planned.last()).map_or(0, |bake| {
+            bake.offset + Opacity::bytes(bake.triangles, micromaps.level)
+        })
+    }
+
+    /// Declares in `graph` the passes tracing the view, of `size` pixels: the bake's and the
+    /// build's, of `baking` bytes of micromaps' opacity, if any, the emitters', building a tree of
+    /// up to `room` emitters, the sky's, the paths', then the fireflies' as `fireflies` says.
     ///
     /// The sky's and the paths' sample `sky`, the sky's light, if the frame prefilters it.
     pub(crate) fn plan(
@@ -930,8 +1159,16 @@ impl TracePass {
         size: [u32; 2],
         sky: impl Iterator<Item = ImageId> + Clone,
         room: u32,
+        baking: u64,
         fireflies: Fireflies,
     ) -> Plan {
+        let micromaps = (baking > 0).then(|| {
+            let opacity = graph.buffer("path traced opacity", baking);
+            let baking = graph.compute(label!("path traced opacity"));
+            let baking = baking.write_buffer(opacity).add();
+            let building = graph.build(label!("build BLAS")).read_buffer(opacity).add();
+            (baking, building, opacity)
+        });
         let shown = graph.hdr("path traced", size);
         let pixels = u64::from(size[0]) * u64::from(size[1]);
         let sums = graph.buffer("path traced light", pixels * 16);
@@ -964,6 +1201,7 @@ impl TracePass {
             (pass.read_buffer(cascades).overwrite(shown).add(), cascades)
         });
         Plan {
+            micromaps,
             emitting,
             tree,
             weighing,
@@ -980,6 +1218,7 @@ impl TracePass {
     ///
     /// - Builds the BLASes or hierarchies of meshes newly drawn. A hierarchy takes its mesh's
     ///   [`Source`] from `meshes`.
+    /// - Takes, drops and queues micromaps as [`Micromaps`] says, and plans the next frame's bakes.
     /// - Writes the instances, and builds the TLAS or the hierarchy over them, if they changed.
     /// - Writes the emitters if they changed, and has the emitters' pass build their tree anew or
     ///   refit it.
@@ -1004,7 +1243,7 @@ impl TracePass {
         emitters.clear();
         let (changed, waiting) = match &mut self.scene {
             Scene::Queried(queried) => {
-                queried.gather(frame, meshes, found, traced, emitters)?;
+                queried.gather(frame, meshes, seen.uploaded, found, traced, emitters)?;
                 (queried.changed(), false)
             }
             Scene::Walked(walked) => {
@@ -1085,16 +1324,27 @@ impl TracePass {
 
     /// Records `plan`'s passes.
     ///
-    /// The emitters' reads only the materials of the frame's data that `partial` uploaded. The
-    /// sky's and the paths' read the frame's data that `frame_data` gives from the indices of the
-    /// images each samples.
+    /// The bake's and the emitters' read only the materials of the frame's data that `partial`
+    /// uploaded, the bake's `meshes` too. The sky's and the paths' read the frame's data that
+    /// `frame_data` gives from the indices of the images each samples.
     pub(crate) fn record(
         &mut self,
         frame: &mut Frame<'_>,
         plan: &Plan,
+        meshes: &MeshPass,
         partial: u64,
         frame_data: impl Fn(&dyn Fn(ImageId) -> u32) -> FrameData,
     ) -> Result<()> {
+        if let Some((baking, building, opacity)) = plan.micromaps {
+            let Scene::Queried(Queried {
+                micromaps: Some(micromaps),
+                ..
+            }) = &mut self.scene
+            else {
+                panic!("only a device with micromaps bakes");
+            };
+            bake(micromaps, frame, meshes, baking, building, opacity, partial)?;
+        }
         let address = |table: &Option<(GpuBuffer, usize)>| {
             let (buffer, _) = table.as_ref().expect("written as the frame began");
             buffer.address()

@@ -90,6 +90,8 @@ pub(crate) struct MeshPass {
     /// Whether the last frame's uploads changed what's drawn: a mesh, texture or material came,
     /// changed or went.
     uploaded: bool,
+    /// How many frames' uploads have changed what's drawn ([`changes`](Self::changes)).
+    changes: u64,
     /// The regions of a written texture's writes this frame, kept so writes allocate nothing once
     /// grown.
     regions: Vec<([u32; 2], [u32; 2])>,
@@ -293,6 +295,7 @@ impl MeshPass {
             skinned: Vec::new(),
             skinned_set: Vec::new(),
             uploaded: false,
+            changes: 0,
             regions: Vec::new(),
             misfit_warned: AtomicBool::new(false),
             keeps_sources,
@@ -343,6 +346,12 @@ impl MeshPass {
     /// changed or went.
     pub(crate) fn uploaded(&self) -> bool {
         self.uploaded
+    }
+
+    /// How many frames' uploads have changed what's drawn, as [`uploaded`](Self::uploaded) says:
+    /// while it holds, so do the meshes, textures and materials.
+    pub(crate) fn changes(&self) -> u64 {
+        self.changes
     }
 
     /// What the path tracer reads of drawable mesh `index`, if it's an unskinned model's.
@@ -396,6 +405,7 @@ impl MeshPass {
                     emissive: drawn.emissive,
                     both_faces: run.faces == Faces::Both,
                     tested: shader.masked || through(drawn.material),
+                    masked: shader.masked && !through(drawn.material),
                     glows: glows(drawn.material) || drawn.emissive != Vec3::ZERO,
                 });
             }
@@ -420,6 +430,7 @@ impl MeshPass {
                     emissive: drawn.emissive,
                     both_faces: run.faces == Faces::Both,
                     tested: shader.masked || through(drawn.material),
+                    masked: shader.masked && !through(drawn.material),
                     glows: glows(drawn.material) || drawn.emissive != Vec3::ZERO,
                 });
             }
@@ -437,9 +448,11 @@ pub(crate) struct TracedMesh<'a> {
     pub(crate) positions: Positions,
 }
 
-/// An instance the path tracer traces: its mesh, transform, material, tint, emissive, whether rays
-/// find its back faces, whether they test what they find of it, as its material masks or lets
-/// light through, and whether its material or its own emissive gives off light.
+/// An instance the path tracer traces: its mesh, transform, material, tint and emissive.
+///
+/// It also has whether rays find its back faces, and whether they test what they find of it, as
+/// its material masks or lets light through. `masked` says whether that test is the mask alone,
+/// and `glows` whether its material or its own emissive gives off light.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct TracedInstance {
     pub(crate) mesh: u32,
@@ -449,6 +462,7 @@ pub(crate) struct TracedInstance {
     pub(crate) emissive: Vec3,
     pub(crate) both_faces: bool,
     pub(crate) tested: bool,
+    pub(crate) masked: bool,
     pub(crate) glows: bool,
 }
 

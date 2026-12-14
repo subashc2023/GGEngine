@@ -2670,7 +2670,7 @@ nothing.
 | Upscale | Below a render scale of 1, the colors to the view's size unless TAA resolved them there, and the IDs where something reads them | `upscale` (`view upscaled`, `view ids upscaled`) or `upscale ids` (`view ids upscaled`) | `upscale.rs` |
 | Canvas | The game's UI, in the view's pixels, into colors of its own; its IDs into the view's | `canvas` (`canvas colors`) | `frame/record.rs` |
 | View mode | An image, by its debug name, in place of the view's light | `view mode` (`view shown`) | `view_mode.rs` |
-| Path trace | The emitters' tree, only as they change; the sky's distribution, only as the sky changes; paths through the models, in place of the view's light; their fireflies held back | `path traced emitters`, `path traced sky`, `path trace`, `path traced fireflies` (`path traced`) | `trace.rs` |
+| Path trace | Masked meshes' opacity micromaps and BLASes over them, as they come; the emitters' tree, only as they change; the sky's distribution, only as the sky changes; paths through the models, in place of the view's light; their fireflies held back | `path traced opacity`, `build BLAS`, `path traced emitters`, `path traced sky`, `path trace`, `path traced fireflies` (`path traced`) | `trace.rs` |
 | Picks | Reads the IDs at picked pixels, in a frame where a pick waits | `read ids` | `pick.rs` |
 | Tonemap | Into 8-bit sRGB, dithered, with the canvas over; only for the outline, a capture or a UI painting the view. For those of an HDR output, into 16-bit floats | `tonemap` (`view`), `tonemap hdr` (`view hdr`) | `tonemap.rs` |
 | Outline | Row distances, then band and glow | `outline distances`, `outline` | `view.rs` |
@@ -3103,6 +3103,13 @@ it by numbers. It's not a mode games ship with.
     edge.
   - The CPU gathers the instances, the scene's and the frame's draws', each frame that traces. A
     frame that doesn't trace costs nothing.
+- On devices with opacity micromaps, a mesh under a masked material gets a BLAS over one, baked on
+  the GPU from its alpha (`opacity.slang`).
+  - Each triangle is cut into 1,024 micro-triangles. One is marked opaque or transparent only
+    where the alpha test's answer is certain, else left to the test. So rays skip most tests and
+    find what testing finds.
+  - It's baked the frame after the mesh is first traced, and dropped as anything uploads.
+  - Only ray queries have them, not walks. They change no image, only time.
 - Paths use next-event estimation of the lights, which are deltas.
   - The sky leaves out its sun, because the sun is a light. It is sampled both by its light and by
     bounces, weighed by multiple importance sampling: bounces alone find the glow round its sun in

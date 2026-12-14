@@ -480,6 +480,7 @@ impl MeshPass {
         self.stream(frame)?;
         // What's drawable leaves the queue.
         self.uploaded = changes || self.streaming.len() < queued;
+        self.changes += u64::from(self.uploaded);
         // The meshlets of meshes that became drawable.
         self.meshlet_table.write(&self.device, frame)
     }

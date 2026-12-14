@@ -517,6 +517,11 @@ pub struct Settings<'a> {
     pub mesh_shaders: Option<bool>,
     /// How views that show [`ViewMode::PathTraced`] trace their paths.
     pub tracing: Tracing,
+    /// Let rays skip masked triangles' alpha tests through opacity micromaps or not, rather than
+    /// as the GPU can, to test or measure each: they change no image. Micromaps the GPU lacks, or
+    /// asked for without ray queries ([`Tracing`]), keep the renderer from starting
+    /// (`gpu.no_micromaps`).
+    pub micromaps: Option<bool>,
     /// Shade models' opaque and masked materials drawn by meshlets from a visibility buffer, as
     /// `shaders/visibility.slang` says. Otherwise they shade like everything else draws, to test
     /// or measure each.

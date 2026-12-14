@@ -1128,6 +1128,7 @@ pub(crate) fn settings<'a>(app: &'a App, args: &'a Args) -> Settings<'a> {
         } else {
             Tracing::Off
         },
+        micromaps: None,
         visibility_buffer: true,
         half_size_occlusion: None,
         upload_budget: gg_renderer::DEFAULT_UPLOAD_BUDGET,

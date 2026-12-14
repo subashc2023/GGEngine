@@ -727,3 +727,59 @@ Each step reverts on its own, later steps first. Reverting step 4 needs packages
     This machine's SDK is still 1.4.335.
   - `cargo gg gates` on the 4090: all pass, 4,341 tests, none failed. gg-gpu's 52 GPU tests and
     gg-renderer's 289 passed.
+- Step 10: done, committed. Paths skip masked triangles' alpha tests by opacity micromaps, through ray queries
+  only.
+  - Ported as `ad79af2d` has it. `opacity.slang` equals its byte for byte. `Micromaps`, `Bake`,
+    `OpacityPush`, `plan_bakes`, `bake`, spirv.rs's `ray_queries` and both tests equal its,
+    except `triangles_of`'s `opaque` (step 1's opaque BLASes) and the test's `Tracing::Queried`.
+  - The micromaps live in `Queried`, so a walk has none (D3). `TracedInstance::masked` and
+    `MeshPass::changes` come with them.
+  - `Settings::micromaps` reaches `Device::new` in place of step 9's `Some(false)`. Under
+    `Tracing::Walked` or `Off`, asking for them fails with `gpu.no_micromaps`, by gg-gpu's own
+    check.
+  - `path_traced_micromaps_change_no_pixel` passes on the 4090, tracing starting over once as the
+    BLASes come in. `no_shader_passes_a_ray_query_to_a_function` passes.
+  - Each piece reverted, by scratch `mutate10.ps1`:
+
+    | Reverted | Result |
+    |---|---|
+    | Unknown micro-triangles kept unknown, not opaque | fails: 2,651 pixels differ |
+    | The vertices' alpha in the bake | fails: 708 pixels |
+    | The curve's bits in order | fails: 3,089 pixels |
+    | Each bake at its own offset | fails: 2,215 pixels |
+    | The BLAS over micromaps traced | fails: tracing never starts over |
+    | Glass left out of `masked` | fails `path_traced_sunlight_passes_through_glass`: 0.003 under the pane, 0.626 open |
+    | `proceed` inlined | fails `no_shader_passes_a_ray_query_to_a_function`; the GPU test passes |
+    | The gather half a texel off | passes |
+    | The box grown by 1/16 texel | passes |
+    | `CUTOFF_MARGIN` | passes |
+    | Tinted instances left out | passes |
+    | Micromaps dropped as uploads change what's drawn | passes |
+    | None queued while uploading | passes |
+
+    - The test's two textures and their slant leave the bake's margins unprobed. It tints
+      nothing, and nothing uploads while it traces. These six stay as `ad79af2d` has them.
+  - Bistro, 1,024-path captures at 1280×720, without micromaps then with, twice each:
+    - With equals without, byte for byte, in all three views of both runs.
+    - The exception is the first run's café without micromaps, the first run after the builds. It
+      differs from its own build's second run too: 9,454 pixels, 9,334 by one level. That is step
+      8's first-run café.
+  - Timed as step 8 was, 8 paths a frame pinned, without against with in one build (scratch
+    `build10.ps1`, `alt10.ps1`). Medians of 4 alternated runs' frames: 29.67–30.02 ms without,
+    28.36–28.62 with, 4.3% less. `ad79af2d` read 3.6% off the pass. Paced captures take 4.4 to
+    4.7 s, against 4.5 to 5.1.
+  - One frame bakes all 42 masked meshes, 55 MB. It takes 99 to 102 ms of GPU time at 8 paths,
+    against 26 for the frame before, and 83 to 84 at 4, against 15: 68 to 76 ms more. `ad79af2d`
+    read about 59 by Tracy. The next three frames take 36 to 41 ms at 8 paths: cause not checked.
+    DEFECTS.md's bake row takes these numbers.
+  - The 4090's driver is now 621.47, and it reads micromaps for a query passed to a function. A
+    build without `proceed`'s `[ForceInline]` (scratch `build10b.ps1`) took 28.23–28.29 ms in 3
+    runs of 4, as inlined does (28.10–28.53), and baked in all 4. The fourth took 33.2 ms
+    throughout, slower than no micromaps, so not their loss. `ad79af2d` found 621.24 ignoring
+    them. `[ForceInline]` and its test stay, and their comments name both drivers.
+  - Docs: trace.slang's header and `proceed`, trace.rs's root, `Settings::micromaps`,
+    ARCHITECTURE.md's pass table and tracer section, and `ad79af2d`'s two DEFECTS.md rows.
+  - `cargo gg gates` on the 4090: 4,342 passed, 1 failed. All 290 gg-renderer GPU tests and
+    gg-gpu's 52 passed. The failure is gg-relay's
+    `a_relay_at_both_families_refuses_a_port_whose_loopback_another_socket_takes` (os error 10013).
+    It passed 3 of 3 alone.

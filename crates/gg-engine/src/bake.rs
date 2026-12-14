@@ -473,6 +473,7 @@ impl Baker {
             uploads: None,
             mesh_shaders: None,
             tracing: gg_renderer::Tracing::Off,
+            micromaps: None,
             visibility_buffer: true,
             half_size_occlusion: None,
             upload_budget: DEFAULT_UPLOAD_BUDGET,

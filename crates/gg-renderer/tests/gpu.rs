@@ -9,6 +9,7 @@
 #![allow(unsafe_code)]
 #![allow(clippy::let_underscore_must_use, reason = "tests discard freely")]
 
+use std::collections::HashSet;
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, FRAC_PI_6, PI, SQRT_2};
 use std::fs::{self, File};
 use std::io::BufWriter;
@@ -126,6 +127,7 @@ fn main() -> ExitCode {
         path_traced_light_leaves_the_rasters_passes_alone,
         path_traced_light_accumulates_until_the_view_moves,
         path_traced_masks_cover_as_the_raster_draws_them,
+        path_traced_micromaps_change_no_pixel,
         path_traced_glass_passes_its_share_of_whats_behind,
         path_traced_sunlight_passes_through_glass,
         path_traced_blends_cover_as_their_alpha,
@@ -432,6 +434,7 @@ fn settings(uploads: Option<UploadPath>) -> Settings<'static> {
         uploads,
         mesh_shaders: None,
         tracing: Tracing::Best,
+        micromaps: None,
         visibility_buffer: true,
         half_size_occlusion: None,
         upload_budget: DEFAULT_UPLOAD_BUDGET,
@@ -11388,6 +11391,143 @@ fn path_traced_masks_cover_as_the_raster_draws_them() {
         (traced - raster).abs() < 0.05,
         "the fence covers {traced:.3} of the view traced, {raster:.3} drawn"
     );
+}
+
+/// Opacity micromaps change no pixel. Two masked squares over a white floor, under a sky and a sun,
+/// seen at a slant: their texture's alpha is 1 in discs and 0 between, read twice across, one
+/// filtered bilinear and one nearest, times their vertices' alpha, 0.3 to 1, so the cutoff of 0.5
+/// crosses discs. Traced with micromaps and without (`Settings::micromaps: Some(false)`), the
+/// pixels are equal, byte for byte: a known micro-triangle changes no path, so one marked wrong
+/// would show. With micromaps, tracing starts over once, as their BLASes come in.
+fn path_traced_micromaps_change_no_pixel() {
+    const SIZE: u32 = 64;
+    const SAMPLES: u32 = 32;
+    let render = |micromaps: bool| {
+        let settings = Settings {
+            tracing: Tracing::Queried,
+            micromaps: Some(micromaps),
+            ..settings(None)
+        };
+        let mut renderer = match Renderer::headless_on(&harness::instance(), &settings, SIZE, SIZE)
+        {
+            Ok(renderer) => renderer,
+            Err(error) => {
+                let skipped = [
+                    gg_gpu::codes::GPU_NO_RAY_QUERY,
+                    gg_gpu::codes::GPU_NO_MICROMAPS,
+                ];
+                assert!(skipped.contains(&error.code()), "{error:#}");
+                println!("micromap test skipped: {error}");
+                return None;
+            }
+        };
+        let mut stores = Stores::default();
+        let sky = sky_texture(&mut stores.textures, [8, 4], |_, _| [0.3; 3]);
+        stores.sky = Some(SkyImage {
+            texture: sky,
+            luminance: 1.0,
+            rotation: 0.0,
+        });
+        stores.lights.push(sun(Vec3::new(-0.3, -1.0, -0.4), None));
+        // Discs of radius 11 texels every 32, of alpha 1 in a texture 64 across: a micro-triangle
+        // at level 5 reads about 6 texels across, so many fall inside a disc or between them.
+        let texels: Vec<u8> = (0..64 * 64)
+            .flat_map(|i| {
+                let (x, y) = ((i % 64) as f32 + 0.5, (i / 64) as f32 + 0.5);
+                let (dx, dy) = (x % 32.0 - 16.0, y % 32.0 - 16.0);
+                let alpha = if dx * dx + dy * dy < 121.0 { 255 } else { 0 };
+                [200, 120, 60, alpha]
+            })
+            .collect();
+        let discs = (stores.textures).add("discs", [64, 64], &texels, Texels::Color(Mipmaps::None));
+        let discs = discs.expect("a texture");
+        let masked = |nearest| Material {
+            base_color_texture: Sampled {
+                texture: discs,
+                nearest,
+                wrap: Wrap::Repeat,
+            },
+            alpha: AlphaMode::Mask { cutoff: 0.5 },
+            double_sided: true,
+            ..Material::default()
+        };
+        // As `model_square`, its texture twice across, its corners' alpha 0.3 to 1.
+        let corner = |[x, y]: [f32; 2], uv: [f32; 2], alpha| ModelVertex {
+            position: Vec3::new(x, y, 0.0),
+            uv: Vec2::from(uv),
+            color: Vec4::new(1.0, 1.0, 1.0, alpha),
+            normal: Vec3::Z,
+            tangent: Vec4::X,
+        };
+        let corners = [
+            corner([-0.5, -0.5], [0.0, 2.0], 0.3),
+            corner([0.5, -0.5], [2.0, 2.0], 1.0),
+            corner([0.5, 0.5], [2.0, 0.0], 1.0),
+            corner([-0.5, 0.5], [0.0, 0.0], 0.7),
+        ];
+        let faded = add_model(
+            &mut stores.meshes,
+            "faded square",
+            &corners,
+            &[0, 1, 2, 2, 3, 0],
+        );
+        let square = model_square(&mut stores.meshes);
+        let (materials, shaders) = (&mut stores.materials, &mut stores.shaders);
+        let mut draw = |mesh, material: &Material| {
+            let material = materials.add(material);
+            MeshDraw::with_material(mesh, material, materials, shaders)
+        };
+        let floor = draw(square, &Material::default());
+        let [bilinear, nearest] = [false, true].map(|nearest| draw(faded, &masked(nearest)));
+        let mut draws = Draws::default();
+        draws.push_draw(facing_up(20.0, Vec3::ZERO), &floor, 0);
+        let tilted = |angle: f32, at: Vec3| {
+            facing_up(2.5, at) * Mat4::from_rotation_y(angle) * Mat4::from_rotation_x(0.3)
+        };
+        draws.push_draw(tilted(0.4, Vec3::new(-0.6, 1.0, 0.2)), &bilinear, 0);
+        draws.push_draw(tilted(-0.5, Vec3::new(0.7, 1.8, -0.3)), &nearest, 0);
+        let viewpoint = Viewpoint {
+            position: DVec3::new(0.0, 4.0, 4.0),
+            rotation: Quat::from_rotation_x(-FRAC_PI_4),
+            projection: Projection::Perspective {
+                fov: 0.9,
+                near: 0.1,
+            },
+        };
+        let viewport = filling([SIZE, SIZE]);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        // Each frame's paths, until the pixels have taken them all.
+        let mut taken = Vec::new();
+        for _ in 0..4 * SAMPLES {
+            let data = RenderData {
+                view_mode: Some(ViewMode::PathTraced {
+                    samples: SAMPLES,
+                    fireflies: Fireflies::Kept,
+                }),
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+            taken.push(renderer.path_traced().expect("paths traced"));
+            if taken.last() == Some(&SAMPLES) {
+                break;
+            }
+        }
+        assert_eq!(taken.last(), Some(&SAMPLES), "{taken:?}");
+        let restarts = taken.windows(2).filter(|w| w[1] < w[0]).count();
+        assert_eq!(restarts, usize::from(micromaps), "{taken:?}");
+        Some(frame_pixels(&mut renderer))
+    };
+    let Some(over) = render(true) else {
+        return;
+    };
+    let tested = render(false).expect("a GPU with micromaps traces rays without");
+    let differ = (over.chunks(4).zip(tested.chunks(4)))
+        .filter(|(a, b)| a != b)
+        .count();
+    assert_eq!(differ, 0, "{differ} pixels differ with micromaps");
+    // Some of each: the squares, their holes, the floor through them, and the sky.
+    let distinct: HashSet<&[u8]> = over.chunks(4).collect();
+    assert!(distinct.len() > 64, "{} colors", distinct.len());
 }
 
 /// Path-traced emission shows but lights nothing.

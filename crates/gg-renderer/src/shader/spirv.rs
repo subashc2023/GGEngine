@@ -48,6 +48,8 @@ const OP_CONSTANT_NULL: u32 = 46;
 const OP_SPEC_CONSTANT: u32 = 50;
 const OP_SPEC_CONSTANT_OP: u32 = 52;
 const OP_FUNCTION: u32 = 54;
+#[cfg(test)]
+const OP_FUNCTION_PARAMETER: u32 = 55;
 const OP_FUNCTION_END: u32 = 56;
 const OP_VARIABLE: u32 = 59;
 const OP_STORE: u32 = 62;
@@ -65,6 +67,8 @@ const OP_U_LESS_THAN: u32 = 176;
 const OP_RETURN: u32 = 253;
 const OP_ATOMIC_STORE: u32 = 228;
 const OP_ATOMIC_FLAG_CLEAR: u32 = 319;
+#[cfg(test)]
+const OP_TYPE_RAY_QUERY: u32 = 4472;
 
 /// The instructions that make a value of a type, including a pointer.
 ///
@@ -646,6 +650,34 @@ pub(super) fn buffer_stores_in_return_block(spirv: &[u8], entry: &str) -> (usize
         }
     }
     (total, returning, returns)
+}
+
+/// How many ray queries `spirv` declares, and how many of its functions' parameters are or point
+/// at one: a query passed to a function rather than inlined.
+#[cfg(test)]
+pub(super) fn ray_queries(spirv: &[u8]) -> (usize, usize) {
+    let words = words(spirv).expect("SPIR-V");
+    let (mut queries, mut pointers) = (HashSet::new(), HashSet::new());
+    let (mut declared, mut passed) = (0, 0);
+    // Types come before what uses them, as SPIR-V's layout has them.
+    for instruction in instructions(&words) {
+        match instruction.expect("an instruction that can be read") {
+            (_, OP_TYPE_RAY_QUERY, &[id]) => {
+                queries.insert(id);
+            }
+            (_, OP_TYPE_POINTER, &[id, _, pointee]) if queries.contains(&pointee) => {
+                pointers.insert(id);
+            }
+            (_, OP_VARIABLE, &[ty, ..]) if pointers.contains(&ty) => declared += 1,
+            (_, OP_FUNCTION_PARAMETER, &[ty, _])
+                if queries.contains(&ty) || pointers.contains(&ty) =>
+            {
+                passed += 1;
+            }
+            _ => {}
+        }
+    }
+    (declared, passed)
 }
 
 #[cfg(test)]

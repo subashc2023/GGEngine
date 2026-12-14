@@ -32,7 +32,7 @@ const SHADERS: [&str; 17] = [
 ];
 
 /// Shaders that compute, with their entry points.
-const COMPUTE: [(&str, &[&str]); 24] = [
+const COMPUTE: [(&str, &[&str]); 25] = [
     (
         "ao",
         &[
@@ -78,6 +78,7 @@ const COMPUTE: [(&str, &[&str]); 24] = [
     ("gather", &["gather_main"]),
     ("lens", &["lens_main"]),
     ("meshlets", &["meshlets_main"]),
+    ("opacity", &["opacity_main"]),
     (
         "motion_blur",
         &[

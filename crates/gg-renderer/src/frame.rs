@@ -491,6 +491,8 @@ struct Viewing<'a> {
     path_traced: Option<bool>,
     /// The emitters the path tracer plans its tree's room for ([`TracePass::room`]).
     emitter_room: u32,
+    /// The bytes of micromaps the path tracer bakes ([`TracePass::baking`]).
+    baking: u64,
     /// How the paths traced show their fireflies; [`Fireflies::Kept`] without them.
     fireflies: Fireflies,
     atmosphere: Option<atmosphere::Seen>,
@@ -912,6 +914,7 @@ impl Renderer {
             image_shown: decided.image_shown,
             path_traced: decided.path_traced,
             emitter_room: self.passes.trace.as_ref().map_or(1, TracePass::room),
+            baking: self.passes.trace.as_ref().map_or(0, TracePass::baking),
             fireflies: decided.fireflies,
             atmosphere,
             shining,
