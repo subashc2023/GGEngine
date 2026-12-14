@@ -1,7 +1,7 @@
 # Path tracer port
 
 Status: approved as written (2026-12-13), with the open questions' recommendations. Steps 0 to 11
-are done; see Progress.
+and the final check are done; see Progress.
 
 ## Goal
 
@@ -831,3 +831,35 @@ Each step reverts on its own, later steps first. Reverting step 4 needs packages
     docs/PLAN.md gains the port's Done line.
   - `cargo gg gates` on the 4090: all pass, 4,345 tests, none failed. All 292 gg-renderer GPU
     tests and gg-gpu's 52 passed.
+- Final check: done. The port traces `ad79af2d`'s image, except where main reorders glTF runs'
+  triangles.
+  - `ad79af2d` built as it is, in a detached worktree with its own target and gg. `tracer-wip` had
+    moved 4 launcher commits past it, and is untouched. Bistro's three views at 1,024 paths,
+    1280×720, two runs each, alternated with HEAD's (scratch `alt12.ps1`, `run12.ps1`, `cmp12.py`).
+  - Walked at 640×360 matches queried, as in each step: 0.09% to 0.16% of pixels differ by more
+    than 4 levels, and means agree within 0.017%.
+  - Queried against `ad79af2d`: means agree within 0.006% (0.03% in the café), but the paths
+    aren't the same ones, unlike reruns (same seeds):
+
+    | Pixels past 4 levels, RMS a pixel | View | Shop | Café |
+    |---|---|---|---|
+    | `ad79af2d` against HEAD | 0.42%, 10.1% | 0.48%, 10.7% | 0.25%, 41% |
+    | HEAD against HEAD with seeds shifted 2^20 | 2.47%, 18.1% | 2.30%, 16.4% | 1.35%, 72% |
+    | `ad79af2d` against HEAD keeping glTF order | 0.00%, 0.41% | 0.00%, 0.07% | 0.01%, 3.1% |
+    | `ad79af2d`'s own reruns | 0.00%; 26,003 pixels differ | none differ | none differ |
+
+  - Main's `2c8f57fe` (glTF runs packed as packages are) reorders each mesh's triangles by
+    meshopt's vertex cache and overdraw passes. An emitter is a triangle, so the light tree breaks
+    Morton ties by other indices: another tree, as good. Split by scratch builds of both trees:
+    - Pacing isn't it: HEAD's image is the same byte for byte at 4 and 16 paths a frame,
+      reweighted or kept. Reweighting isn't it: kept, the gap is the same (0.44% past 4 levels).
+    - One bounce, the sun alone or with the sky's estimate: 1 to 304 pixels differ. With the
+      emitters' estimate: 52,923 to 147,612.
+    - The glowing instances are the same 113 in the same order in both.
+    - HEAD with level 0's two reorders taken out matches `ad79af2d` within its reruns' noise.
+    - Main alone, `ad79af2d`'s base against main's tip, changes paths traced by 0.00% to 0.06% of
+      pixels past 4 levels: its tracer had no light tree.
+  - HEAD's pixels are a little less noisy than `ad79af2d`'s: 12.8% against 13.6% RMS in the view,
+    11.6% against 12.1% at the shop, 50.9% against 54.1% in the café.
+  - The raster differs from `ad79af2d`'s as main's own does: 9.9% against 10.1% of the view's
+    pixels past 4 levels, from `2c8f57fe`'s levels of detail. Its glass looks the same.
