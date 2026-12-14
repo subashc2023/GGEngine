@@ -392,6 +392,20 @@ impl Texture {
         Ok(())
     }
 
+    /// An image of `size` pixels in `format`, one level, named as the texture is, for a frame to
+    /// show in its slot ([`Frame::show_cleared`](crate::Frame::show_cleared)).
+    ///
+    /// # Panics
+    ///
+    /// If a side is 0, or more than [`MAX_TEXTURE_SIZE`].
+    pub(crate) fn new_image(
+        &self,
+        [width, height]: [u32; 2],
+        format: TextureFormat,
+    ) -> Result<Image> {
+        Image::new(&self.device, width, height, format, false, &self.name)
+    }
+
     /// Drops the image being streamed into the texture, if any.
     ///
     /// The image retires, with whatever was copied into it, once the frames and copies that may

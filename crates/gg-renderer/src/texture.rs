@@ -236,6 +236,8 @@ pub(crate) struct Write {
     pub(crate) size: [u32; 2],
     /// Where its pixels start in the bytes beside the writes.
     pub(crate) start: usize,
+    /// Whether the texture holds data ([`Texels::Data`]), which no shadow's caster reads.
+    pub(crate) data: bool,
 }
 
 impl Write {
@@ -260,10 +262,14 @@ struct Entry {
 /// A change [`Uploads::take`](crate::Uploads::take) carries to a renderer.
 pub(crate) enum Change {
     /// A texture added: its slot, showing `kind`'s stand-in until an image arrives.
+    ///
+    /// A written texture's ([`Textures::reserve_written`]) has its size, and its image comes with
+    /// its first write, cleared.
     Reserved {
         index: u32,
         name: String,
         kind: Kind,
+        written: Option<[u32; 2]>,
     },
     /// A texture's first image, or a replacement.
     Image(Added),
@@ -279,6 +285,17 @@ pub(crate) struct Added {
     pub(crate) size: [u32; 2],
     pub(crate) pixels: Vec<u8>,
     pub(crate) texels: Texels,
+}
+
+impl Change {
+    /// Whether it's of a texture of data, like a page of glyphs, which no shadow's caster reads.
+    pub(crate) fn of_data(&self) -> bool {
+        match self {
+            Self::Reserved { kind, .. } => *kind == Kind::Data,
+            Self::Image(added) | Self::Written(added) => added.texels.kind() == Kind::Data,
+            Self::Removed(_) => false,
+        }
+    }
 }
 
 impl Textures {
@@ -351,6 +368,7 @@ impl Textures {
             index,
             name: name.to_owned(),
             kind,
+            written: None,
         });
         Ok(Texture { index })
     }
@@ -496,6 +514,57 @@ impl Textures {
         Ok(Texture { index })
     }
 
+    /// Hands out a handle for a written texture of `size` pixels of `texels` whose image comes with
+    /// its first [`write`](Self::write), cleared to zeros.
+    ///
+    /// Until then its slot shows the stand-in, and the texture takes none of the GPU's memory. It
+    /// suits textures a run may never need but whose handles are fixed at its start, so that no
+    /// other texture's index depends on when they're first wanted, such as fonts' pages of glyphs.
+    /// `name` names it in errors and GPU captures. It can't be [replaced](Self::replace).
+    ///
+    /// Fails like [`reserve`](Self::reserve).
+    ///
+    /// # Panics
+    ///
+    /// If `texels` aren't data or colors without mip levels, which are what frames write.
+    pub fn reserve_written(
+        &mut self,
+        name: &str,
+        size: [u32; 2],
+        texels: impl Into<Texels>,
+    ) -> Result<Texture> {
+        let texels = texels.into();
+        assert!(
+            matches!(texels, Texels::Data | Texels::Color(Mipmaps::None)),
+            "texture {name:?} is written, so its texels are data or colors without levels"
+        );
+        check_size(name, size)?;
+        let index = self.count();
+        if index == PLACED_TEXTURES {
+            return Err(Error::new(
+                codes::RENDERER_TOO_MANY_TEXTURES,
+                format!(
+                    "texture {name:?} is one more than the {PLACED_TEXTURES} a renderer holds, \
+                     the engine's white one among them"
+                ),
+            ));
+        }
+        let kind = texels.kind();
+        self.entries.push(Entry {
+            kind,
+            reserved: None,
+            removed: false,
+            written: Some(size),
+        });
+        self.changes.push(Change::Reserved {
+            index,
+            name: name.to_owned(),
+            kind,
+            written: Some(size),
+        });
+        Ok(Texture { index })
+    }
+
     /// Writes `pixels` into the `size` pixels of written `texture` at `origin`, from the frame
     /// that takes them.
     ///
@@ -530,6 +599,7 @@ impl Textures {
             origin,
             size,
             start: self.write_bytes.len(),
+            data: entry.kind == Kind::Data,
         };
         assert_eq!(
             pixels.len(),
@@ -1117,6 +1187,36 @@ mod tests {
                 Change::Reserved { .. } | Change::Written(_) | Change::Removed(_) => None,
             })
             .collect()
+    }
+
+    /// A written texture reserved takes a slot with no image, and frames write it. Its writes, and
+    /// a font's, change no caster's shadow, unlike a color texture's.
+    #[test]
+    fn a_written_texture_reserved_takes_a_slot_and_is_written() {
+        let mut textures = Textures::default();
+        let page = (textures.reserve_written("page", [4, 4], Texels::Data)).expect("a slot");
+        let sand = (textures.add_written("sand", [1, 1], &[0; 4])).expect("a texture");
+        let reserved = textures.changes.iter().any(|change| {
+            matches!(change, Change::Reserved {
+                index,
+                kind: Kind::Data,
+                written: Some([4, 4]),
+                ..
+            } if *index == page.index)
+        });
+        assert!(reserved, "a slot for the page, with its size");
+        textures.write(page, [2, 2], [2, 2], &[7; 16]);
+        let mut uploads = crate::Uploads::default();
+        uploads.textures.append(&mut textures.changes);
+        uploads.textures.retain(Change::of_data);
+        uploads.writes.append(&mut textures.writes);
+        assert!(
+            !uploads.changes_casters(),
+            "a font's page changes no shadow"
+        );
+        textures.write(sand, [0, 0], [1, 1], &[9; 4]);
+        uploads.writes.append(&mut textures.writes);
+        assert!(uploads.changes_casters(), "a color texture's pixels may");
     }
 
     #[test]

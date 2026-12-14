@@ -21,11 +21,14 @@ use crate::{Streaming, Uploads, codes, model};
 /// - Whether removed. A removed slot shows the stand-in for good, because stale handles may sample
 ///   it.
 /// - How many times it has switched images.
+/// - A written texture's size and format, until its first write gives it an image
+///   ([`Textures::reserve_written`](crate::Textures::reserve_written)).
 pub(super) struct TextureSlot {
     texture: GpuTexture,
     kind: texture::Kind,
     removed: bool,
     shown: u64,
+    unmade: Option<([u32; 2], TextureFormat)>,
 }
 
 /// Shown until images arrive.
@@ -587,6 +590,11 @@ impl MeshPass {
             if slot.removed {
                 continue;
             }
+            // A written texture reserved gets its image with its first write.
+            if let Some((size, format)) = slot.unmade.take() {
+                frame.show_cleared(&mut slot.texture, size, format)?;
+                slot.shown += 1;
+            }
             self.regions.clear();
             (self.regions).extend(run.iter().map(|write| (write.origin, write.size)));
             // A run's pixels follow each other, as its `Textures` wrote them.
@@ -609,7 +617,12 @@ impl MeshPass {
             ..
         } = self;
         match change {
-            texture::Change::Reserved { index, name, kind } => {
+            texture::Change::Reserved {
+                index,
+                name,
+                kind,
+                written,
+            } => {
                 assert_eq!(
                     index as usize,
                     textures.len(),
@@ -617,11 +630,16 @@ impl MeshPass {
                 );
                 // In the slot of its handle's index. Shaders sample it by that index.
                 let texture = GpuTexture::placed(device, index, stand_ins.of(kind), &name)?;
+                let format = match kind {
+                    texture::Kind::Data => Texels::Data,
+                    _ => Texels::Color(texture::Mipmaps::None),
+                };
                 textures.push(TextureSlot {
                     texture,
                     kind,
                     removed: false,
                     shown: 0,
+                    unmade: written.map(|size| (size, format.format())),
                 });
             }
             texture::Change::Image(added) => {
@@ -671,6 +689,7 @@ impl MeshPass {
                     kind: added.texels.kind(),
                     removed: false,
                     shown: 1,
+                    unmade: None,
                 });
             }
             texture::Change::Removed(index) => {

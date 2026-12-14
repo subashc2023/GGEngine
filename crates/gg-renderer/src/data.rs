@@ -153,12 +153,13 @@ impl Uploads {
 
     /// Whether it may change what casts a shadow other than by the scene's changes: a mesh, a
     /// shader, a texture or its pixels, or a material comes, changes or goes. A cut-out shadow
-    /// reads its material and texture.
+    /// reads its material and texture. Textures of data, like pages of glyphs, are read by no
+    /// caster.
     pub(crate) fn changes_casters(&self) -> bool {
         !(self.meshes.is_empty()
             && self.shaders.is_empty()
-            && self.textures.is_empty()
-            && self.writes.is_empty()
+            && self.textures.iter().all(texture::Change::of_data)
+            && self.writes.iter().all(|write| write.data)
             && self.materials.is_empty())
     }
 

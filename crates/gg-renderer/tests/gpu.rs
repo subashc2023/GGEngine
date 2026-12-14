@@ -220,6 +220,7 @@ fn main() -> ExitCode {
         a_scaled_view_upscales_under_its_canvas,
         a_scaled_view_samples_textures_as_at_its_own_size,
         removed_assets_draw_nothing_or_their_stand_in,
+        a_reserved_written_texture_shows_its_stand_in_until_its_first_write,
         frame_draws_that_dont_fit_draw_nothing,
         scene_instances_that_dont_fit_draw_nothing,
         indices_past_the_bindless_set_read_its_first_slot,
@@ -3653,6 +3654,77 @@ fn replaced_meshes_and_textures_draw_once_they_are_there(path: UploadPath) {
                 assert!(![red, green].contains(&right), "the clear color, {right:?}");
             }
             _ => {}
+        }
+    }
+    shut_down(renderer);
+}
+
+/// A written texture reserved shows its stand-in until its first write, then its image: cleared to
+/// transparent zeros, but where written.
+///
+/// Validation, synchronization included, sees the slot switch images between frames that may
+/// still sample the stand-in.
+fn a_reserved_written_texture_shows_its_stand_in_until_its_first_write() {
+    const SIZE: u32 = 16;
+    let mut renderer = renderer(SIZE, SIZE);
+    let mut stores = Stores::default();
+    let textured = (stores.shaders)
+        .add::<[f32; 5], Sampling>("textured", &shader("textured.slang"), Blend::Opaque)
+        .expect("a shader");
+    let whole = [
+        [-1.0, -1.0, 0.0, 0.0, 1.0],
+        [1.0, -1.0, 0.0, 1.0, 1.0],
+        [1.0, 1.0, 0.0, 1.0, 0.0],
+        [-1.0, 1.0, 0.0, 0.0, 0.0],
+    ];
+    let square = (stores.meshes)
+        .add("square", &whole, &[0, 1, 2, 2, 3, 0])
+        .expect("a mesh");
+    let page = (stores.textures)
+        .reserve_written("page", [4, 4], Mipmaps::None)
+        .expect("a texture");
+    let mut draws = Draws::default();
+    let sampling = Sampling {
+        texture: page,
+        sampler: Sampler::NearestClamp.index(),
+    };
+    draws.push(square, textured, Mat4::IDENTITY, sampling);
+    let viewpoint = Viewpoint::default();
+    let left_and_right = |renderer: &mut Renderer| {
+        let pixels = (renderer.read_back())
+            .expect("the frame's pixels")
+            .expect("a headless renderer's frame can be read back");
+        let at = |x: u32| {
+            let at = ((SIZE / 2 * SIZE + x) * 4) as usize;
+            <[u8; 4]>::try_from(&pixels[at..at + 4]).expect("a pixel")
+        };
+        [at(SIZE / 4), at(SIZE * 3 / 4)]
+    };
+    let (white, red) = ([255; 4], [255, 0, 0, 255]);
+    for frame in 0..6 {
+        if frame == 3 {
+            stores
+                .textures
+                .write(page, [0, 0], [2, 4], &red.repeat(2 * 4));
+        }
+        let data = stores.data(filling([SIZE, SIZE]), viewpoint, &draws);
+        render_without_ui(&mut renderer, data);
+        if frame == 0 || frame == 3 || frame == 5 {
+            settle(
+                &mut renderer,
+                &mut stores,
+                filling([SIZE, SIZE]),
+                viewpoint,
+                &draws,
+            );
+            let [left, right] = left_and_right(&mut renderer);
+            if frame == 0 {
+                assert_eq!([left, right], [white; 2], "the stand-in");
+            } else {
+                assert_eq!(left, red, "written on the left, frame {frame}");
+                // Transparent zeros, which draw nothing over the clear color.
+                assert!(![red, white].contains(&right), "the clear color, {right:?}");
+            }
         }
     }
     shut_down(renderer);

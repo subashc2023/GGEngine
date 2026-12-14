@@ -31,7 +31,9 @@ use super::{Frame, TransferCommands, begin_recording, command_buffer};
 use crate::buffer::Buffer;
 use crate::texture::{MAX_LEVELS, Part, next_part};
 use crate::vma::Memory;
-use crate::{COLOR_RANGE, Device, GpuBuffer, Texture, UploadPath, color_layers, copy_region};
+use crate::{
+    COLOR_RANGE, Device, GpuBuffer, Texture, TextureFormat, UploadPath, color_layers, copy_region,
+};
 
 /// The stages that read textures.
 ///
@@ -227,6 +229,82 @@ impl<'a> Frame<'a> {
             device.end_label(commands);
         }
         image.written = true;
+        Ok(())
+    }
+
+    /// Gives `texture`, whose slot shows a stand-in, an image of its own of `size` pixels in
+    /// `format`, one level, cleared to zeros.
+    ///
+    /// The slot shows the image from this frame's passes on, and frames then write it
+    /// ([`write_texture`](Self::write_texture)). It suits a texture placed before its pixels are
+    /// wanted, so that its index doesn't depend on when they are, such as a page of glyphs. The
+    /// graphics queue clears the image, so nothing is staged. The stand-in's image reaches the
+    /// other frames' sets as their next frames begin, as for [`finish_texture`](Self::finish_texture).
+    ///
+    /// # Panics
+    ///
+    /// - A forgotten pass is open, or a pass has begun in the frame.
+    /// - Another device made the texture, or it has an image of its own, shown or being streamed.
+    /// - A side is 0 or more than [`MAX_TEXTURE_SIZE`](crate::MAX_TEXTURE_SIZE), or `format` is
+    ///   compressed, which a clear can't fill.
+    pub fn show_cleared(
+        &mut self,
+        texture: &mut Texture,
+        size: [u32; 2],
+        format: TextureFormat,
+    ) -> Result<()> {
+        let commands = self.before_passes();
+        let device = &self.frames.device;
+        device.check_made("the texture cleared", texture.device());
+        assert!(
+            texture.shown().is_none() && texture.pending_mut().is_none(),
+            "texture {} is given a cleared image, but it has an image of its own",
+            texture.index()
+        );
+        assert!(
+            !format.compressed(),
+            "a compressed texture is streamed, not cleared"
+        );
+        let mut image = texture.new_image(size, format)?;
+        let to_clear = to_copy(image.raw)
+            .src_stage_mask(vk::PipelineStageFlags2::NONE)
+            .dst_stage_mask(vk::PipelineStageFlags2::CLEAR);
+        let to_read = to_read(image.raw).src_stage_mask(vk::PipelineStageFlags2::CLEAR);
+        let zeros = vk::ClearColorValue { float32: [0.0; 4] };
+        // SAFETY: the commands are recording outside a pass, and the image lives until the frame
+        // has finished: it retires until then. The clear's range is the image's one level.
+        unsafe {
+            device.begin_label(commands, c"clear texture");
+            device.raw().cmd_pipeline_barrier2(
+                commands,
+                &vk::DependencyInfo::default().image_memory_barriers(slice::from_ref(&to_clear)),
+            );
+            device.raw().cmd_clear_color_image(
+                commands,
+                image.raw,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                &zeros,
+                slice::from_ref(&COLOR_RANGE),
+            );
+            device.raw().cmd_pipeline_barrier2(
+                commands,
+                &vk::DependencyInfo::default().image_memory_barriers(slice::from_ref(&to_read)),
+            );
+            device.end_label(commands);
+        }
+        image.written = true;
+        // SAFETY: the view is of a live sampled image. The image retires by frames, so it lives
+        // until this frame has finished. It is in the shader-read-only layout before any pass of
+        // this frame, because the barrier just recorded leaves it there. The slot of the frame
+        // being recorded is this one's, and that set's last frame has finished.
+        unsafe {
+            device
+                .bindless()
+                .rewrite(device.raw(), image.view, texture.index(), self.slot)
+        };
+        if let Some(old) = texture.show(image) {
+            old.retire();
+        }
         Ok(())
     }
 
