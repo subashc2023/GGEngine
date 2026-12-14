@@ -104,7 +104,7 @@ const COMPUTE: [(&str, &[&str]); 24] = [
     ("skin", &["skin_main"]),
     ("smaa", &["edges_main", "weights_main", "blend_main"]),
     ("taa", &["resolve_main"]),
-    ("trace", &["trace_main"]),
+    ("trace", &["trace_main", "sky_main"]),
     ("visibility", &["shade_main", "normal_main"]),
     (
         "prefilter",
@@ -193,9 +193,10 @@ fn main() {
         let entries: Vec<_> = (entries.iter()).map(|&entry| (entry, "compute")).collect();
         jobs.add(shader, shader, &entries);
     }
-    // The path tracer without ray queries, compiled apart from the one with them. So a device
-    // without them takes no SPIR-V that needs them.
-    jobs.add("trace", "trace_walked", &[("walk_main", "compute")]);
+    // The path tracer without ray queries, compiled apart from the one with them, with the passes
+    // that trace nothing. So a device without them takes no SPIR-V that needs them.
+    let walked = &[("walk_main", "compute"), ("sky_main", "compute")];
+    jobs.add("trace", "trace_walked", walked);
     jobs.run(&slangc, &out);
 }
 

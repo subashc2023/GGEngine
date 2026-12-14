@@ -8,14 +8,19 @@
 // - At each hit, every light whose light reaches it by next-event estimation, with a shadow ray:
 //   the frame's lights are deltas, and the sky holds no sun a directional light stands for. A
 //   faint light's shadow ray is traced by chance (`FAINT`).
+// - At each hit too, the sky's light by next-event estimation: a way drawn by its light
+//   (`sky_direction`), weighed against a bounce finding the sky by multiple importance sampling,
+//   as pbrt-v4's image light is. Bounces alone find a small bright patch of sky, such as the glow
+//   round a sun cut out as a light, in a few paths in hundreds: specks.
 // - Then a bounce: the walk's way out (below), the cosine, or straight through, picked by their
 //   estimated shares.
 // - Straight through is glass: a smooth thin wall, as KHR_materials_transmission has it without a
 //   volume, passing its transmission's share of the diffuse, tinted. Shadow rays pass it times
 //   what it lets through (`visibility`). The lobe is a delta, with no next-event estimate of its
 //   own: lights behind a pane reach a path only by the shadow rays of points past it.
-// - The sky's light (its specular cube's level 0) where a path escapes, emission where it hits it,
-//   and an unlit material's color, each over the exposure, as the view shows them already exposed.
+// - The sky's light (its specular cube's level 0) where a path escapes, weighed against its
+//   next-event estimate after a bounce; emission where it hits it, and an unlit material's color,
+//   each over the exposure, as the view shows them already exposed.
 // - Emission and unlit colors only on paths whose every bounce took the specular lobe or went
 //   straight through, as the raster shows them: directly and in reflections, lighting nothing;
 //   lights stand for what glows.
@@ -46,6 +51,7 @@
 // `Instance` in src/trace.rs field for field.
 
 #include "shading.slang"
+#include "equirect.slang"
 
 [[vk::binding(2, 0)]] [format("rgba16f")] RWTexture2DArray<float4> storage[];
 
@@ -102,12 +108,17 @@ struct Trace {
     float3 rows[3];
 };
 
+// What the passes read: the paths' (`trace_main`, `walk_main`) all; the sky's (`sky_main`)
+// `frame`'s sky and `sky`.
 struct TracePush {
     Trace* trace;
     Frame* frame;
     Traced* traced;
     // Each pixel's light, summed over its paths, unexposed: RGB, by `y * width + x`.
     float4* sums;
+    // The sky's distribution, which `sky_main` makes: `SKY_TEXELS` + 1 sums, each of the texels'
+    // weights before it, the last their total. A total of 0 draws none.
+    float* sky;
 };
 [[vk::push_constant]] ConstantBuffer<TracePush> push;
 
@@ -859,6 +870,138 @@ float3 scattered_later(float3 v, float3 l, float alpha2, float3 f0, inout Random
     return sum;
 }
 
+// Light found two ways, by a bounce and by next-event estimation, is weighed by the power heuristic
+// against the other way's density (Veach, 1997, chapter 9). Both ways ignore the chance of passing
+// glass, blends and roulette, which costs variance only where it's low.
+
+// The power heuristic's weight for a way of density `mine` against one of density `other`.
+float weighed(float mine, float other) {
+    if (other <= 0.0) {
+        return 1.0;
+    }
+    float ratio = other / mine;
+    return 1.0 / (1.0 + ratio * ratio);
+}
+
+// The density, by solid angle, of the specular lobe's way `l` from view `v`, both about the normal,
+// as the walk's first scattering takes it: GGX's visible normals, G1(v) D(h) / (4 v.z).
+float lobe_density(float3 v, float3 l, float alpha2) {
+    float3 h = normalize(v + l);
+    float spread = h.z * h.z * (alpha2 - 1.0) + 1.0;
+    float distribution = alpha2 / (PI * spread * spread);
+    return distribution / ((1.0 + smith_lambda(v, alpha2)) * 4.0 * v.z);
+}
+
+// The sky as a light, as pbrt-v4's `ImageInfiniteLight` is, by a cube: next-event estimation draws
+// its ways by a distribution `sky_main` makes over faces of `SKY_FACE` texels a side, each texel
+// weighed by the luminance of the specular cube's level 0 over it times its solid angle. A texel
+// by binary search of its sums, then a point uniform on its square of the face. Paths read the
+// light at level 0, finer: still unbiased, as MIS gives bounces all the weight where the
+// distribution draws nothing. An alias table would draw in one step, not 15; the search costs
+// little beside the shadow ray.
+
+// Texels a side of the distribution's faces: about 1.4 degrees each, a third of the ring of glow
+// Bistro's sky keeps round its sun past prefilter.slang's `SUN_REACH`.
+static const uint SKY_FACE = 64;
+// Its texels, face by face and row by row in each, as `cube_direction` numbers them.
+static const uint SKY_TEXELS = 6 * SKY_FACE * SKY_FACE;
+
+// The density by solid angle of the sky's distribution drawing the way through point `st`, from -1
+// to 1, of its texel `i`: the texel's share over its square's area on the face, which a way through
+// `st` sees shrunk by (1 + st·st)^(3/2). Its total is above 0.
+float drawn_density(uint i, float2 st) {
+    float* sums = push.sky;
+    float area = 4.0 / float(SKY_FACE * SKY_FACE);
+    float squared = 1.0 + dot(st, st);
+    return (sums[i + 1] - sums[i]) / sums[SKY_TEXELS] * squared * sqrt(squared) / area;
+}
+
+// A way toward the sky drawn by its distribution, and the density by solid angle it's drawn with:
+// 0 for none.
+float3 sky_direction(inout Random random, out float density) {
+    float* sums = push.sky;
+    float total = sums[SKY_TEXELS];
+    density = 0.0;
+    if (!(total > 0.0)) {
+        return float3(0.0, 1.0, 0.0);
+    }
+    // The last texel whose sum before it is at most the number drawn, which the next sum passes:
+    // one of some weight, but where rounding takes the number to the total.
+    float drawn = next(random) * total;
+    uint low = 0;
+    uint high = SKY_TEXELS;
+    while (high - low > 1) {
+        uint middle = (low + high) / 2;
+        if (sums[middle] <= drawn) {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    uint face = low / (SKY_FACE * SKY_FACE);
+    uint2 texel = uint2(low % SKY_FACE, (low / SKY_FACE) % SKY_FACE);
+    float2 at = float2(texel) + float2(next(random), next(random));
+    density = drawn_density(low, at / float(SKY_FACE) * 2.0 - 1.0);
+    return cube_direction(face, at, float(SKY_FACE));
+}
+
+// The density by solid angle with which `sky_direction` draws unit `way`: 0 for none.
+float sky_density(float3 way) {
+    if (!(push.sky[SKY_TEXELS] > 0.0)) {
+        return 0.0;
+    }
+    uint face;
+    float2 st = cube_point(way, face);
+    float last = float(SKY_FACE - 1);
+    uint2 texel = uint2(clamp((st * 0.5 + 0.5) * float(SKY_FACE), 0.0, last));
+    return drawn_density((face * SKY_FACE + texel.y) * SKY_FACE + texel.x, st);
+}
+
+// The density by solid angle with which a bounce takes way `l` from view `v`, both about the
+// normal, as the sky's light is weighed against it: each lobe's by the chance it's picked, the
+// diffuse's the cosine's. The specular's mixes its first scattering's (`lobe_density`) with the
+// cosine's for the walks that scatter again, `again` of them at F0 1, as Cycles' multiscatter GGX
+// did. Weights need only add to 1 for each way, but by the first scattering's alone, rough metal
+// under an even sky took 4 times the noise.
+float bounce_density(float3 v, float3 l, float alpha2, float again, float specular_chance,
+                     float diffuse_chance) {
+    float specular = (1.0 - again) * lobe_density(v, l, alpha2) + again * l.z / PI;
+    return specular_chance * specular + diffuse_chance * l.z / PI;
+}
+
+// The sky's light that `lit` reflects toward its view, times `throughput`, by next-event
+// estimation: a way `sky_direction` draws and a shadow ray from `from` through `scene`, out of the
+// world. Weighed against a bounce finding the sky, by `bounce_density`. A faint way's shadow ray is
+// traced by chance, as a faint light's is. `t`, `b` and the normal make the lobe's basis, `v` the
+// view in it; `geometric` faces the view. Unexposed.
+float3 sky_reaching<S : IScene>(Frame frame, S scene, Surface lit, float3 from, float3 geometric,
+                                float3 t, float3 b, float3 v, float again, float specular_chance,
+                                float diffuse_chance, float3 throughput, inout Random random) {
+    float density;
+    float3 to_sky = sky_direction(random, density);
+    float n_dot_l = dot(lit.normal, to_sky);
+    if (!(density > 0.0) || n_dot_l <= 0.0 || dot(geometric, to_sky) <= 0.0) {
+        return float3(0.0);
+    }
+    SamplerState clamp_ = samplers[LINEAR_CLAMP];
+    float3 sky = cubes[frame.specular].SampleLevel(clamp_, to_sky, 0.0).rgb;
+    float3 l = float3(dot(to_sky, t), dot(to_sky, b), n_dot_l);
+    float weight = weighed(density, bounce_density(v, l, lit.alpha2, again, specular_chance,
+                                                   diffuse_chance));
+    float3 brought = throughput * sky * (frame.sky_luminance * weight / density);
+    float3 reflected = brdf(lit, to_sky, n_dot_l) * n_dot_l;
+    float kept = min(strongest(brought * reflected) * frame.exposure / FAINT, 1.0);
+    if (!(kept > 0.0) || next(random) >= kept) {
+        return float3(0.0);
+    }
+    float3 through = scene.visibility(frame.materials, from, to_sky, FARTHEST);
+    if (!any(through > 0.0)) {
+        return float3(0.0);
+    }
+    float3 later = scattered_later(v, l, lit.alpha2, lit.f0, random);
+    return brought * (reflected + later) * through / kept;
+}
+
 // The light one path from `origin` along `direction` brings, unexposed.
 float3 path<S : IScene>(Frame frame, S scene, float3 origin, float3 direction,
                         inout Random random) {
@@ -870,12 +1013,19 @@ float3 path<S : IScene>(Frame frame, S scene, float3 origin, float3 direction,
     // How rough surfaces are at least: the roughest the path has bounced off, a diffuse bounce the
     // roughest, up to `MOST_ROUGHNESS_FLOOR`. It never falls, as each surface is at least it.
     float least_roughness = 0.0;
+    // Whether the path has bounced off either lobe, and the density of its way there by
+    // `bounce_density`, for weighing the sky it escapes to. Passing straight through or by a blend
+    // keeps them.
+    bool scattered = false;
+    float scattered_density = 0.0;
     for (uint bounce = 0; bounce < MOST_BOUNCES; bounce++) {
         Hit hit = scene.nearest(frame.materials, origin, direction);
         if (!hit.found) {
             if (frame.specular_levels > 0) {
                 float3 sky = cubes[frame.specular].SampleLevel(clamp_, direction, 0.0).rgb;
-                light += throughput * sky * frame.sky_luminance;
+                float weight =
+                    scattered ? weighed(scattered_density, sky_density(direction)) : 1.0;
+                light += throughput * sky * (frame.sky_luminance * weight);
             }
             break;
         }
@@ -968,6 +1118,13 @@ float3 path<S : IScene>(Frame frame, S scene, float3 origin, float3 direction,
         if (shares <= 0.0) {
             break;
         }
+        float specular_chance = specular_share / shares;
+        float diffuse_chance = diffuse_share / shares;
+        float again = missed(missed_fit(sqrt(lit.alpha2)), v.z);
+        if (frame.specular_levels > 0) {
+            light += sky_reaching(frame, scene, lit, from, geometric, t, b, v, again,
+                                  specular_chance, diffuse_chance, throughput, random);
+        }
         float picked = next(random) * shares;
         if (picked < specular_share + diffuse_share) {
             float3 l;
@@ -994,6 +1151,9 @@ float3 path<S : IScene>(Frame frame, S scene, float3 origin, float3 direction,
             if (l.z <= 0.0 || dot(direction, geometric) <= 0.0) {
                 break;
             }
+            scattered = true;
+            scattered_density =
+                bounce_density(v, l, lit.alpha2, again, specular_chance, diffuse_chance);
         } else if (passing_share > 0.0) {
             // On the way it came, from the wall's far side: a delta, so it keeps `shown` and the
             // roughness floor.
@@ -1061,4 +1221,66 @@ void walk_main(uint3 pixel: SV_DispatchThreadID) {
     scene.center = trace.center;
     scene.rows = trace.rows;
     traced(trace, scene, pixel.xy);
+}
+
+// The weight of the sky's distribution's texel `i`: the luminance of the specular cube's level 0
+// over it, by 4 reads at its quarters, times its solid angle. The reads are its mean where level 0
+// is 128 or 256 texels a side (sky.rs's `MOST_SPECULAR`), each where 2 by 2 of its texels meet or
+// on one; coarser, they blend neighbors, which MIS leaves unbiased.
+float sky_weight(Frame frame, uint i) {
+    TextureCube cube = cubes[frame.specular];
+    SamplerState clamp_ = samplers[LINEAR_CLAMP];
+    uint face = i / (SKY_FACE * SKY_FACE);
+    float2 texel = float2(i % SKY_FACE, (i / SKY_FACE) % SKY_FACE);
+    float3 light = float3(0.0);
+    for (uint quarter = 0; quarter < 4; quarter++) {
+        float2 at = texel + float2(quarter & 1, quarter >> 1) * 0.5 + 0.25;
+        light += cube.SampleLevel(clamp_, cube_direction(face, at, float(SKY_FACE)), 0.0).rgb;
+    }
+    float2 st = (texel + 0.5) / float(SKY_FACE) * 2.0 - 1.0;
+    float squared = 1.0 + dot(st, st);
+    float solid = 4.0 / float(SKY_FACE * SKY_FACE) / (squared * sqrt(squared));
+    return luminance(light) * 0.25 * solid;
+}
+
+// The sky's pass's threads, in its one workgroup, and the texels each sums, a run in order.
+static const uint BUILDING = 256;
+static const uint SKY_RUN = SKY_TEXELS / BUILDING;
+groupshared float run_sums[BUILDING];
+
+// Makes the sky's distribution (`TracePush::sky`) from the frame's specular cube, all 0 without
+// one, in one workgroup: each thread sums its run of texels, a scan adds the runs before it. It
+// runs only as the sky changes (src/trace.rs). No atomics, so the sums are the same from run to
+// run.
+[shader("compute")]
+[numthreads(BUILDING, 1, 1)]
+void sky_main(uint3 thread: SV_GroupThreadID) {
+    // Loaded whole, as model.slang's `shadow_main` says why.
+    Frame frame = loadAligned<8>(push.frame);
+    float* sums = push.sky;
+    uint t = thread.x;
+    float sum = 0.0;
+    for (uint k = 0; k < SKY_RUN; k++) {
+        uint i = t * SKY_RUN + k;
+        sum += frame.specular_levels > 0 ? sky_weight(frame, i) : 0.0;
+        sums[i + 1] = sum;
+    }
+    // The runs' sums scanned by Hillis and Steele's doubling: each the sum of its run and those
+    // before it.
+    run_sums[t] = sum;
+    for (uint apart = 1; apart < BUILDING; apart *= 2) {
+        GroupMemoryBarrierWithGroupSync();
+        float before = t >= apart ? run_sums[t - apart] : 0.0;
+        GroupMemoryBarrierWithGroupSync();
+        run_sums[t] += before;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    // Each thread adds to the sums it wrote alone.
+    float runs_before = t > 0 ? run_sums[t - 1] : 0.0;
+    for (uint k = 0; k < SKY_RUN; k++) {
+        sums[t * SKY_RUN + k + 1] += runs_before;
+    }
+    if (t == 0) {
+        sums[0] = 0.0;
+    }
 }

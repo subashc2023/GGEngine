@@ -1,7 +1,7 @@
 //! The path tracer: a reference for the light the view shades.
 //!
 //! [`ViewMode::PathTraced`] shows it. `shaders/trace.slang` says what it computes. This module
-//! keeps what it traces and plans its pass.
+//! keeps what it traces and plans its passes.
 //!
 //! Rays find what they hit one of two ways ([`Tracing`]), by the device:
 //!
@@ -21,6 +21,8 @@
 //!   (`TracedInstance::tested`), and take the rest as found. Through ray queries, a mesh's BLAS
 //!   meets each triangle once while an instance of it is tested, as shadow rays passing glass and
 //!   blends need.
+//! - The sky's distribution, by which paths draw ways toward its light, is in a graph buffer that
+//!   a pass of its own makes as the sky changes.
 //! - Each pixel's light is summed, unexposed, over its paths in a graph buffer that frames keep by
 //!   name. A pixel takes the paths a frame that come nearest [`FRAME_TIME`] on the GPU, one at
 //!   least ([`Pace`]), until the samples asked for. After that, the image holds.
@@ -60,6 +62,10 @@ static WALKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/trace_walked.sp
 
 /// A workgroup's side, in pixels: `GROUP` in `shaders/trace.slang`.
 const GROUP: u32 = 8;
+
+/// The bytes the sky's distribution takes: `SKY_TEXELS` + 1 sums of an `f32`, as `sky_main` in
+/// `shaders/trace.slang` writes them.
+const SKY_BYTES: u64 = (6 * 64 * 64 + 1) * 4;
 
 /// The most paths a pixel takes in a frame until a frame since tracing started over is timed.
 ///
@@ -239,6 +245,7 @@ struct TracePush {
     frame: u64,
     traced: u64,
     sums: u64,
+    sky: u64,
 }
 
 /// What a frame that traces reads besides its instances.
@@ -264,11 +271,14 @@ pub(crate) struct Seen<'a> {
     pub(crate) gpu_time: Option<Duration>,
 }
 
-/// The tracer's pass in a frame's graph.
+/// The tracer's passes in a frame's graph.
 ///
-/// It holds the view's size, the light the pass sums into, and the colors it writes. The view shows
-/// those colors.
+/// - The sky's, which makes its distribution, `sky`.
+/// - The paths', with the view's size, the light it sums into, and the colors it writes. The view
+///   shows those colors.
 pub(crate) struct Plan {
+    weighing: PassId,
+    sky: BufferId,
     pass: PassId,
     size: [u32; 2],
     sums: BufferId,
@@ -710,6 +720,7 @@ enum Scene {
 pub(crate) struct TracePass {
     device: Arc<Device>,
     pipeline: ComputePipeline,
+    weighing: ComputePipeline,
     scene: Scene,
     /// The instances the frame traces, and their [`Bits`], kept so frames don't allocate.
     found: Vec<TracedInstance>,
@@ -732,6 +743,8 @@ pub(crate) struct TracePass {
     /// Whether the frame being recorded leaves out an instance until its hierarchy is built or
     /// copied, so its paths don't count.
     waiting: bool,
+    /// Whether the frame being recorded makes the sky's distribution.
+    weighing_sky: bool,
     pace: Pace,
 }
 
@@ -768,6 +781,7 @@ impl TracePass {
         Ok(Self {
             device: device.clone(),
             pipeline: ComputePipeline::new(device, "path trace", spirv, entry)?,
+            weighing: ComputePipeline::new(device, "path traced sky", spirv, c"sky_main")?,
             scene,
             found: Vec::new(),
             kept: HashSet::new(),
@@ -783,6 +797,7 @@ impl TracePass {
             taken: 0,
             taking: 0,
             waiting: false,
+            weighing_sky: false,
             pace: Pace::new(),
         })
     }
@@ -792,20 +807,32 @@ impl TracePass {
         self.taken
     }
 
-    /// Declares in `graph` the pass tracing the view, of `size` pixels.
+    /// Declares in `graph` the passes tracing the view, of `size` pixels: the sky's, then the
+    /// paths'.
     ///
-    /// The pass samples `sky`, the sky's light, if the frame prefilters it.
+    /// Both sample `sky`, the sky's light, if the frame prefilters it.
     pub(crate) fn plan(
         graph: &mut Graph,
         size: [u32; 2],
-        sky: impl Iterator<Item = ImageId>,
+        sky: impl Iterator<Item = ImageId> + Clone,
     ) -> Plan {
         let shown = graph.hdr("path traced", size);
         let bytes = u64::from(size[0]) * u64::from(size[1]) * 16;
         let sums = graph.buffer("path traced light", bytes);
+        let weights = graph.buffer("path traced sky", SKY_BYTES);
+        // Added every frame that traces, so the frames keep the sky's distribution: it's made only
+        // as the sky changes.
+        let weighing = (sky.clone()).fold(
+            graph.compute(label!("path traced sky")),
+            ComputePass::sample,
+        );
+        let weighing = weighing.write_buffer(weights).add();
         let pass = sky.fold(graph.compute(label!("path trace")), ComputePass::sample);
+        let pass = pass.read_buffer(weights).write_buffer(sums);
         Plan {
-            pass: pass.write_buffer(sums).overwrite(shown).add(),
+            weighing,
+            sky: weights,
+            pass: pass.overwrite(shown).add(),
             size,
             sums,
             shown,
@@ -857,6 +884,10 @@ impl TracePass {
         if seen.number != self.number + 1 {
             self.pace.forget();
         }
+        // The sky's distribution reads its light, which a frame prefiltering anew changes. The
+        // frames keep it only while each frame traces.
+        self.weighing_sky =
+            seen.number != self.number + 1 || seen.prefiltered || seen.sky != self.sky;
         // A waiting frame starts over too: one that went on would sum paths the next frame takes
         // again by the same seeds.
         let restart = changed
@@ -886,23 +917,39 @@ impl TracePass {
         Ok(())
     }
 
-    /// Records `plan`'s pass.
+    /// Records `plan`'s passes.
     ///
-    /// The pass reads the frame's data that `frame_data` gives from the indices of the images it
+    /// Each reads the frame's data that `frame_data` gives from the indices of the images it
     /// samples.
     pub(crate) fn record(
         &mut self,
         frame: &mut Frame<'_>,
         plan: &Plan,
-        frame_data: impl FnOnce(&dyn Fn(ImageId) -> u32) -> FrameData,
+        frame_data: impl Fn(&dyn Fn(ImageId) -> u32) -> FrameData,
     ) -> Result<()> {
-        let mut pass = frame.compute(plan.pass);
-        let shared = frame_data(&|image| pass.sampled(image));
-        let shared = pass.upload(bytemuck::bytes_of(&shared))?.address();
         let address = |table: &Option<(GpuBuffer, usize)>| {
             let (buffer, _) = table.as_ref().expect("written as the frame began");
             buffer.address()
         };
+        let mut push = TracePush {
+            trace: 0,
+            frame: 0,
+            traced: address(&self.traced_table),
+            sums: 0,
+            sky: 0,
+        };
+        let mut pass = frame.compute(plan.weighing);
+        if self.weighing_sky {
+            let shared = frame_data(&|image| pass.sampled(image));
+            push.frame = pass.upload(bytemuck::bytes_of(&shared))?.address();
+            push.sky = pass.address(plan.sky);
+            pass.set_pipeline(&self.weighing);
+            pass.push_constants(bytemuck::bytes_of(&push));
+            pass.dispatch([1, 1, 1]);
+        }
+        drop(pass);
+        let mut pass = frame.compute(plan.pass);
+        let shared = frame_data(&|image| pass.sampled(image));
         let mut trace = TraceData {
             world_from_clip: self.clip_from_world.inverse().to_cols_array(),
             scene: [0; 2],
@@ -927,13 +974,10 @@ impl TracePass {
                 trace.rows = walked.scene.rows;
             }
         }
-        let trace = pass.upload(bytemuck::bytes_of(&trace))?.address();
-        let push = TracePush {
-            trace,
-            frame: shared,
-            traced: address(&self.traced_table),
-            sums: pass.address(plan.sums),
-        };
+        push.trace = pass.upload(bytemuck::bytes_of(&trace))?.address();
+        push.frame = pass.upload(bytemuck::bytes_of(&shared))?.address();
+        push.sums = pass.address(plan.sums);
+        push.sky = pass.address(plan.sky);
         pass.set_pipeline(&self.pipeline);
         pass.push_constants(bytemuck::bytes_of(&push));
         let [across, down] = plan.size.map(|side| side.div_ceil(GROUP));

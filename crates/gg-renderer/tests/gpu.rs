@@ -116,6 +116,7 @@ fn main() -> ExitCode {
         sky_lit_spheres_match_their_reference,
         path_traced_metal_reflects_all_of_a_furnace,
         path_traced_rough_metal_scatters_as_its_microsurface,
+        path_traced_sky_light_is_drawn_toward_a_bright_patch,
         path_traced_half_metal_shades_as_gltf_mixes_it,
         path_traced_light_bounces_until_it_leaves_a_box_of_white_metal,
         path_traced_sunlight_matches_the_rasters,
@@ -262,6 +263,7 @@ fn main() -> ExitCode {
         tests walking hierarchies,
         path_traced_metal_reflects_all_of_a_furnace,
         path_traced_rough_metal_scatters_as_its_microsurface,
+        path_traced_sky_light_is_drawn_toward_a_bright_patch,
         path_traced_half_metal_shades_as_gltf_mixes_it,
         path_traced_light_bounces_until_it_leaves_a_box_of_white_metal,
         path_traced_sunlight_matches_the_rasters,
@@ -10476,11 +10478,7 @@ fn path_traced_rough_metal_scatters_as_its_microsurface() {
         luminance: 1.0,
         rotation: 0.0,
     });
-    // The directional albedo at 45 degrees.
-    let albedo = Vec3::new(0.8176, 0.6610, 0.4117);
-    // The sun, across the view's way, 63 degrees up, and the BRDF times the cosine toward it.
     const SUN: f32 = 2.0;
-    let toward_sun = Vec3::new(0.2345, 0.1858, 0.1110);
     let mut check = |stores: &mut Stores, what: &str, expected: Vec3| {
         settle(&mut renderer, stores, viewport, viewpoint, &draws);
         let frame = traced(&mut renderer, stores, viewport, viewpoint, &draws, 64);
@@ -10491,14 +10489,197 @@ fn path_traced_rough_metal_scatters_as_its_microsurface() {
             "{what}: {mean} against {expected}, {off:.3} off"
         );
     };
-    check(&mut stores, "the sky", albedo * SKY);
+    check(&mut stores, "the sky", ROUGH_METAL_ALBEDO * SKY);
     stores.sky = None;
     stores.lights = vec![RenderLight {
         color: Vec3::splat(SUN),
-        ..sun(Vec3::new(0.5, -1.0, 0.0), None)
+        ..sun(-ROUGH_METAL_SUN, None)
     }];
-    check(&mut stores, "the sun", toward_sun * SUN);
+    check(&mut stores, "the sun", ROUGH_METAL_TOWARD_SUN * SUN);
 }
+
+/// [`path_traced_rough_metal_scatters_as_its_microsurface`]'s references: its ground's directional
+/// albedo at 45 degrees, and its BRDF times the cosine toward [`ROUGH_METAL_SUN`], across the
+/// view's way, 63 degrees up.
+const ROUGH_METAL_ALBEDO: Vec3 = Vec3::new(0.8176, 0.6610, 0.4117);
+const ROUGH_METAL_TOWARD_SUN: Vec3 = Vec3::new(0.2345, 0.1858, 0.1110);
+const ROUGH_METAL_SUN: Vec3 = Vec3::new(-0.5, 1.0, 0.0);
+
+/// Path-traced sky light is drawn toward a bright patch of sky, as its light says.
+///
+/// [`path_traced_rough_metal_scatters_as_its_microsurface`]'s ground is under a sky of 0.5 above
+/// the horizon and black below: first even, then 40 times as bright within 3 degrees of
+/// [`ROUGH_METAL_SUN`], then of that way mirrored across the view's plane. The patch is too dim
+/// beside the sky round it to be cut out as a sun.
+///
+/// - Its mean light is the sky's by the ground's albedo, plus the patch's light past the sky's by
+///   the BRDF toward its middle, within 2% each channel.
+/// - Paths draw ways toward the sky by its light, weighed against their bounces'. So its pixels'
+///   luminance strays from their mean by under [`EVEN_SKY_STRAY`] of it under the even sky, and
+///   [`PATCHED_SKY_STRAY`] under the patch.
+/// - The patch comes after frames that don't trace, then moves while frames trace. Either way, the
+///   ways are drawn by the sky's new light.
+fn path_traced_sky_light_is_drawn_toward_a_bright_patch() {
+    const SIZE: u32 = 32;
+    let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
+        return;
+    };
+    let mut stores = Stores::default();
+    let square = model_square(&mut stores.meshes);
+    let metal = Material {
+        base_color: Vec4::new(0.9, 0.8, 0.6, 1.0),
+        workflow: metallic(1.0, 1.0),
+        ..Material::default()
+    };
+    let metal = stores.materials.add(&metal);
+    let floor = MeshDraw::with_material(square, metal, &stores.materials, &mut stores.shaders);
+    let mut draws = Draws::default();
+    draws.push_draw(facing_up(40.0, Vec3::ZERO), &floor, 0);
+    let viewpoint = Viewpoint {
+        position: DVec3::new(0.0, 10.0, 10.0),
+        rotation: Quat::from_rotation_x(-FRAC_PI_4),
+        projection: Projection::Orthographic {
+            height: 4.0,
+            near: 1.0,
+            far: 30.0,
+        },
+    };
+    let viewport = filling([SIZE, SIZE]);
+    const SKY_SIZE: [u32; 2] = [512, 256];
+    const SKY: f32 = 0.5;
+    const PATCH: f32 = 40.0 * SKY;
+    let [width, height] = SKY_SIZE.map(|side| side as f32);
+    // A texel's way, as an image sky maps it: center column toward +X, top row straight up.
+    let way = |x: u32, y: u32| {
+        let round = ((x as f32 + 0.5) / width - 0.5) * 2.0 * PI;
+        let down = (y as f32 + 0.5) / height * PI;
+        let (sine, cosine) = (math::libm::sinf(down), math::libm::cosf(down));
+        Vec3::new(
+            sine * math::libm::cosf(round),
+            cosine,
+            sine * math::libm::sinf(round),
+        )
+    };
+    let reach = math::libm::cosf(3.0 * PI / 180.0);
+    let in_patch = |x: u32, y: u32, toward: Vec3| way(x, y).dot(toward.normalize()) >= reach;
+    // The sky's pixels, with the patch toward `toward`, if any.
+    let pixels = |toward: Option<Vec3>| {
+        sky_pixels(SKY_SIZE, |x, y| {
+            if toward.is_some_and(|toward| in_patch(x, y, toward)) {
+                [PATCH; 3]
+            } else if y < SKY_SIZE[1] / 2 {
+                [SKY; 3]
+            } else {
+                [0.0; 3]
+            }
+        })
+    };
+    // The ground's mean light under the patch toward `toward`: the patch's light past the sky's, by
+    // each texel's solid angle, is its illuminance facing it.
+    let patched = |toward: Vec3| {
+        let mut illuminance = 0.0;
+        for y in 0..SKY_SIZE[1] {
+            let [top, bottom] = [y, y + 1].map(|row| math::libm::cosf(row as f32 / height * PI));
+            let solid = 2.0 * PI / width * (top - bottom);
+            let texels = (0..SKY_SIZE[0]).filter(|&x| in_patch(x, y, toward)).count();
+            illuminance += (PATCH - SKY) * solid * texels as f32;
+        }
+        ROUGH_METAL_ALBEDO * SKY + ROUGH_METAL_TOWARD_SUN * illuminance
+    };
+    // Checks the ground's mean light against `expected`, and that its pixels' luminance strays from
+    // their mean by under `most` of it.
+    let check =
+        |renderer: &mut Renderer, stores: &mut Stores, what: &str, expected: Vec3, most: f32| {
+            let frame = traced(renderer, stores, viewport, viewpoint, &draws, 64);
+            let mean = linear_mean(&frame, SIZE, [SIZE / 2, SIZE / 2], 8);
+            let off = (mean / expected - 1.0).abs().max_element();
+            assert!(
+                off < 0.02,
+                "{what}, the ground shows {mean} against {expected}, {off:.3} off"
+            );
+            let lights: Vec<f32> = (0..SIZE * SIZE)
+                .map(|i| linear_mean(&frame, SIZE, [i % SIZE, i / SIZE], 0))
+                .map(luminance)
+                .collect();
+            let mean = lights.iter().sum::<f32>() / lights.len() as f32;
+            let variance = lights
+                .iter()
+                .map(|light| (light - mean) * (light - mean))
+                .sum::<f32>()
+                / lights.len() as f32;
+            let stray = variance.sqrt() / mean;
+            assert!(
+                stray < most,
+                "{what}, the ground's pixels stray by {stray:.3} of their mean"
+            );
+        };
+    let sky = (stores.textures)
+        .add("sky", SKY_SIZE, pixels(None), Texels::Hdr)
+        .expect("a sky");
+    stores.sky = Some(SkyImage {
+        texture: sky,
+        luminance: 1.0,
+        rotation: 0.0,
+    });
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let even = ROUGH_METAL_ALBEDO * SKY;
+    let what = "under the even sky";
+    check(&mut renderer, &mut stores, what, even, EVEN_SKY_STRAY);
+    let replace = |stores: &mut Stores, toward: Vec3| {
+        (stores.textures)
+            .replace("sky", sky, SKY_SIZE, pixels(Some(toward)), Texels::Hdr)
+            .expect("a sky");
+    };
+    replace(&mut stores, ROUGH_METAL_SUN);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    // The frame after the patch streams shows it, and prefilters it. So only tracing starting over
+    // makes the sky's distribution anew.
+    render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
+    let expected = patched(ROUGH_METAL_SUN);
+    let what = "under the patch";
+    check(
+        &mut renderer,
+        &mut stores,
+        what,
+        expected,
+        PATCHED_SKY_STRAY,
+    );
+    // The patch moves across the view's plane, where the BRDF toward it is the same. Frames go on
+    // tracing while it streams, so only its prefiltering makes the sky's distribution anew.
+    let mirrored = ROUGH_METAL_SUN * Vec3::new(-1.0, 1.0, 1.0);
+    replace(&mut stores, mirrored);
+    for _ in 0..200 {
+        let data = RenderData {
+            view_mode: Some(ViewMode::PathTraced { samples: 64 }),
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        render_without_ui(&mut renderer, data);
+        if renderer.streaming().is_empty() {
+            break;
+        }
+    }
+    assert!(
+        renderer.streaming().is_empty(),
+        "the moved patch still streams after 200 frames"
+    );
+    let expected = patched(mirrored);
+    let what = "under the moved patch";
+    check(
+        &mut renderer,
+        &mut stores,
+        what,
+        expected,
+        PATCHED_SKY_STRAY,
+    );
+}
+
+/// How far [`path_traced_sky_light_is_drawn_toward_a_bright_patch`]'s pixels may stray from their
+/// mean under the even sky, as a share of it: 0.055 as traced, 0.092 with bounces weighed by their
+/// first scattering alone, 0.023 with no ways drawn toward the sky.
+const EVEN_SKY_STRAY: f32 = 0.07;
+/// And under the patch: 0.072 as traced, and 0.073 moved; 0.19 with no ways drawn toward the sky,
+/// and 0.17 moved with the ways still drawn toward where it was.
+const PATCHED_SKY_STRAY: f32 = 0.12;
 
 /// Path-traced half metal shades the way glTF mixes it, within 2% each channel.
 ///

@@ -445,8 +445,8 @@ Each step reverts on its own, later steps first. Reverting step 4 needs packages
     unlit material's transmission (0.5 for 0).
   - All 277 gg-renderer GPU tests pass on the 4090, their models' materials read from the 112-byte
     row. `cargo gg gates` passes: 4,324 tests.
-  - DEFECTS.md's material rows still said 108 bytes; step 5 fixes it.
-- Step 5: done, uncommitted. Glass and blends pass on both scenes, as D1 says.
+  - DEFECTS.md's material rows said 108 bytes; step 5 fixed it.
+- Step 5: done, committed. Glass and blends pass on both scenes, as D1 says.
   - Ported as `ad79af2d` has them: `passed`, Queried's `visibility`, `covers`' own cutoff check,
     `corners_of` and `world_from_mesh`, shading.slang's `diffuse_of`, the blend pass, the third
     lobe, `Added::model`, `Entry::lets_light_through`, and exact copies traced once.
@@ -500,3 +500,70 @@ Each step reverts on its own, later steps first. Reverting step 4 needs packages
     `a_relay_at_both_families_refuses_a_port_whose_loopback_another_socket_takes`, which got
     error 10013 (access forbidden) in place of "address in use" under the gates' load, and passed
     5 of 5 runs alone. All 283 gg-renderer GPU tests passed.
+- Step 6: done, committed. Paths estimate the sky's light at each hit, weighed against bounces by MIS.
+  - Ported as `ad79af2d` has them: `sky_main` and its graph buffer, `sky_direction`,
+    `sky_density`, `sky_reaching`, `weighed`, `lobe_density`, `bounce_density`, and equirect.slang's
+    `cube_point`. Each equals `ad79af2d`'s except the scenes' generics; the emitters' parts wait
+    for step 7.
+  - `path_traced_sky_light_is_drawn_toward_a_bright_patch` runs walked too, and walked equals
+    queried. Beyond `ad79af2d`, it has three runs: an even sky, a patch in its place before
+    tracing, and the patch moved while frames trace.
+    - The patch's prefilter lands on the frame after it streams. So a raster frame comes before
+      tracing, and only tracing starting over makes the distribution anew.
+    - Its strays at 64 paths: 0.055 even, 0.072 patched, 0.073 moved.
+  - Each piece reverted fails the test on both scenes (scratch `mutate6.ps1`), except one:
+
+    | Reverted | Fails |
+    |---|---|
+    | The sky's estimate | the even sky's mean, 0.504 off |
+    | Escapes weighed | the even sky's mean, 0.505 off |
+    | The estimate weighed | the even sky's mean, 0.515 off |
+    | `bounce_density`'s cosine, for walks that scatter again | the even sky's stray, 0.092 |
+    | The distribution made anew on a prefilter | the moved patch's stray, 0.169 |
+    | The distribution made anew as tracing starts | the patch's stray, 0.192 |
+    | `cube_point`'s +Y face mirrored | the patch's mean |
+    | `cube_point`'s ±X faces swapped | passes: the sky is even across x, and the patch lies toward +Y. ±X and ±Z are checked only by derivation |
+
+    - Bounces alone (the estimate and escapes' weight both reverted): strays 0.023 even, 0.192
+      patched. DEFECTS.md keeps the even sky's cost.
+  - Bistro, 1,024-path captures at 1280×720:
+    - Means in linear light, as step 3's: after differs from before by −0.00% (s.e. 0.02%) over
+      878 tiles, the darkest quarter by −0.03% (s.e. 0.05%).
+    - Each pixel's noise drops: median 5.7% to 4.0% where lit, p95 32% to 23%. The darkest
+      quarter's median goes from 11.5% to 8.6%.
+    - Isolated specks hold: 2,284 to 2,165 in the view, 2,427 to 2,468 at the shop, 797 to 790 in
+      the café. They're the emitters' (step 7).
+    - No walked Bistro capture finishes in 25 s now: they take 701 to 1,006 paths. Walked Sponza
+      matches queried as before: 0.08% of pixels differ by more than 4 levels, and means agree to
+      4 places.
+    - Sponza's noise isn't measured: a run's repeated captures share their seeds.
+  - Timed as step 3 was, paths a frame pinned (scratch `build6.ps1`, `alt6.ps1`). Medians of
+    alternated runs' frames, 1280×720, in ms:
+
+    | Scene | Paths a frame | Runs | Before | After |
+    |---|---|---|---|---|
+    | Queried Bistro | 8 | 8 | 17.00–17.47 | 21.91–21.96 in 3 runs (+27%), 25.42–25.70 in 5 (+48%) |
+    | Walked Bistro | 1 | 4 | 18.21–18.26 | 22.25–22.31 (+22%) |
+    | Queried Sponza | 32 | 4 | 26.22–26.90 | 36.54–36.71 (+37%) |
+    | Walked Sponza | 2 | 4 | 10.56–10.60 | 12.54–12.57 (+19%) |
+
+    - Queried Bistro's two regimes trace the same image, and before held one: cause not found.
+      Runs of one build have fallen into regimes before (step 1).
+    - Each hit adds a shadow ray toward the sky and a search of 15 steps. Still, Bistro's median
+      lit pixel takes 26% to 36% less GPU time for the same noise.
+  - Bistro's 1,024-path captures take about 3.5 s at 1280×720, against 2.3 s. At 1920×1080 they
+    take 13 to 17 s paced, against 4.8 to 6.0 s, but 7.6 s with 8 paths a frame pinned (5.9 s
+    before).
+    - Paced at 1080p, a capture falls to 2 paths a frame after one long frame (48 to 118 ms), and
+      stays there. Those frames read 29 ms on the GPU, though 2 pinned take 12.2 ms. 6 paths read
+      33 ms in the same run.
+    - The GPU is the limit then: the CPU's waits for it reach 29 ms (p95). The 4090 holds
+      2,760 MHz, with a kernel running 90% of the time. So it's no clock-down.
+    - Before step 6, frames after a long frame read near 30 ms too, but one short reading (3 paths
+      in 13.3 ms) lifts `Pace` back to 8. Dearer paths make such a reading rare.
+    - Cause not found: telling the passes apart needs Tracy's GPU zones, and Tracy 0.15 isn't
+      installed. DEFECTS.md keeps a row.
+  - `cargo gg gates` on the 4090: 4,333 passed, 1 failed. All 285 gg-renderer GPU tests passed.
+    The failure is main's `a_project_whose_manifest_doesnt_read_ends_the_run_as_it_starts`, which
+    passed alone. It looks for its log by PID with no prefix, and `max()` orders by name. So it
+    read an earlier embedded test's log of the same PID.
