@@ -26,7 +26,7 @@ pub(super) enum Stage {
     /// No player opened the run: the front end does nothing.
     #[default]
     Asleep,
-    /// The game's launcher, before the boot, over the world kept dark.
+    /// The game's launcher, in a run of its own, over the world kept dark.
     Launch,
     /// The engine's mark, then the game's cards, on black.
     Boot,
@@ -182,7 +182,7 @@ impl Flow {
 
     /// Whether the world holds still:
     ///
-    /// - Behind the launcher, which nobody sees or hears it behind.
+    /// - Behind the launcher, whose run plays nothing of the game.
     /// - While paused, until a scene on its way in needs a tick. That's once it's dark, so a paused
     ///   picture fades out as it stands.
     /// - While a level loads in the dark, so that it doesn't play unseen. Its first ticks run,
@@ -248,7 +248,7 @@ impl Flow {
             self.travel = None;
         }
         let covered = self.covered();
-        // The launcher shows over the world kept dark: the scene that loads behind it waits.
+        // The launcher shows over the world kept dark, as its run has nothing to show.
         let launch = self.stage == Stage::Launch;
         let all = !launch
             && (covered == Some(Cover::All) || matches!(self.stage, Stage::Boot | Stage::Leaving));

@@ -8,7 +8,7 @@ use std::num::NonZeroU32;
 
 use gg_renderer::MIN_RENDER_SCALE;
 
-use super::Gpus;
+use super::{Gpus, Launch};
 use crate::audio::Speaker;
 use crate::player_settings::{BRIGHTNESS, LOOK, PAPER_WHITE, PEAK, POINTER, TEXT};
 use crate::{
@@ -343,7 +343,40 @@ fn defaults(settings: &PlayerSettings, dense: bool, light: DisplayLight) -> Play
 
 impl Screens {
     /// Reads them. It asks the system, so it's for when a screen opens or a setting changes.
+    ///
+    /// In the launcher's run, the window is the game's as the player chose it, not the launcher's.
     pub(super) fn read(cx: &Context) -> Self {
+        let screens = Self::read_window(cx);
+        match &cx.ui.front.launch {
+            Some(launch) => screens.launched(launch),
+            None => screens,
+        }
+    }
+
+    /// As the game's window will be, as its launcher's player chose it in `launch`.
+    fn launched(self, launch: &Launch) -> Self {
+        let filled = self
+            .monitors
+            .get(launch.monitor)
+            .map(|monitor| monitor.size);
+        let (mode, size) = match launch.fullscreen {
+            true => (
+                WindowMode::Fullscreen {
+                    monitor: Some(launch.monitor),
+                },
+                filled.unwrap_or(launch.windowed),
+            ),
+            false => (WindowMode::Windowed, launch.windowed),
+        };
+        Self {
+            mode: Some(mode),
+            monitor: launch.monitor,
+            size,
+            ..self
+        }
+    }
+
+    fn read_window(cx: &Context) -> Self {
         #[cfg(test)]
         if let Some(window) = &cx.ui.front.window {
             return window.clone();
@@ -416,7 +449,20 @@ pub(super) enum WindowAsk {
 
 impl WindowAsk {
     /// Asks it. The window follows in its own time, and may not.
+    ///
+    /// In the launcher's run, it's the player's choice of the game's window instead, at once.
     pub(super) fn ask(self, cx: &mut Context) {
+        if let Some(launch) = &mut cx.ui.front.launch {
+            match self {
+                Self::Mode(WindowMode::Windowed) => launch.fullscreen = false,
+                Self::Mode(WindowMode::Fullscreen { monitor }) => {
+                    launch.fullscreen = true;
+                    launch.monitor = monitor.unwrap_or(launch.monitor);
+                }
+                Self::Size(size) => launch.windowed = size,
+            }
+            return;
+        }
         #[cfg(test)]
         if let Some(window) = &mut cx.ui.front.window {
             *window = window.with(self);

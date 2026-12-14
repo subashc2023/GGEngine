@@ -1,13 +1,14 @@
 //! The launcher: what a player picks before the game starts, on the settings' rows of
-//! [`Tab::Launch`]. Each applies as it changes, as in the settings, with the same questions.
+//! [`Tab::Launch`], in a run of its own that loads nothing of the game
+//! ([`App::launches`](crate::App::launches)).
 //!
-//! Play goes on to the boot. Where the player chose another GPU than the one in use, it starts the
-//! game again instead, which goes on past the launcher on that GPU.
+//! Play keeps them and ends the run, which then starts the game ([`launch`](crate::launch)).
 
 use super::Settings;
 use crate::front_end::rows::Tab;
 use crate::front_end::screen::{Go, Here, Screen};
 use crate::game_ui::UiEvent;
+use crate::{Event, MouseButton};
 
 pub(in crate::front_end) struct Launcher {
     /// The rows, as the settings page has them.
@@ -25,18 +26,13 @@ impl Default for Launcher {
 }
 
 impl Launcher {
-    /// Plays. A window the player stepped to is asked about first.
-    fn play(&mut self, here: &mut Here<'_>) -> Go {
-        if self.rows.stepped.is_some() {
-            return self.rows.ask_window(here);
-        }
-        // The game started again reads them as it starts.
+    /// Plays: the game starts as the launcher's run ends, and reads them as it starts.
+    fn play(here: &mut Here<'_>) -> Go {
         here.cx.keep_settings();
-        let restarts = (here.cx.ui.front.gpus).restarts(here.cx.player_settings());
-        if restarts && crate::front_end::start_again(here.cx) {
-            return Go::Quit;
+        if let Some(launch) = &mut here.cx.ui.front.launch {
+            launch.plays = true;
         }
-        Go::Boot
+        Go::Quit
     }
 }
 
@@ -54,10 +50,40 @@ impl Screen for Launcher {
         here.focus("play");
     }
 
+    /// A press of the main button on the title bar, off its buttons, moves the window. The window
+    /// moves only while that press is still held, so it's asked as the press comes.
+    fn raw(&mut self, here: &mut Here<'_>, event: &Event<'_>) -> Option<Go> {
+        let Event::MouseButton {
+            button: MouseButton::Left,
+            pressed: true,
+        } = event
+        else {
+            return None;
+        };
+        let on_bar = here.ui.pointer_in(here.cx, "bar") && here.ui.hovered(here.cx).is_none();
+        if !on_bar {
+            return None;
+        }
+        #[cfg(test)]
+        {
+            here.cx.ui.front.drags += 1;
+        }
+        if let Some(window) = here.cx.window() {
+            window.drag();
+        }
+        Some(Go::Stay)
+    }
+
     fn on(&mut self, here: &mut Here<'_>, event: &UiEvent) -> Go {
         match event {
-            UiEvent::Pressed(name) if &**name == "play" => self.play(here),
-            UiEvent::Pressed(name) if &**name == "quit" => Go::Quit,
+            UiEvent::Pressed(name) if &**name == "play" => Self::play(here),
+            UiEvent::Pressed(name) if matches!(&**name, "quit" | "close") => Go::Quit,
+            UiEvent::Pressed(name) if &**name == "minimize" => {
+                if let Some(window) = here.cx.window() {
+                    window.minimize();
+                }
+                Go::Stay
+            }
             // It has one tab, and no page under it to go back to.
             UiEvent::Next(_) | UiEvent::Back => Go::Stay,
             event => self.rows.on(here, event),

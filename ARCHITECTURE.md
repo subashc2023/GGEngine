@@ -1880,11 +1880,18 @@ needs no other code.
 - A shipped game first opens fullscreen, unless it asks for a window (`App::windowed`), and then as
   the player left it. So a first run times its graphics at the size they're played at. Development
   builds open windowed.
-- A game may open on a launcher before the mark (`FrontEnd::launcher`): the window, V-Sync, the
-  quality preset, the GPU, the sound and its output device, and the button prompts, then Play.
-  - It's a page in the game's window on the settings' own rows, so there's one UI and one
-    settings file, and a pad works it.
-  - It shows over the world held dark, at each start until the player turns it off in Settings.
+- A game may open on a launcher (`FrontEnd::launcher`): the game's window, V-Sync, the quality
+  preset, the GPU, the sound and its output device, and the button prompts, then Play
+  ([launch.rs](crates/gg-engine/src/launch.rs)).
+  - It's a run of the game's own executable that loads nothing of the game, in a small window
+    without the system's frame: its page draws the title bar. So one executable ships, with one
+    UI and one settings file, and a pad works it.
+  - Its window rows choose the game's window and ask nothing of its own, which is never
+    fullscreen.
+  - Play starts the executable again with `--launched`, and the launcher waits for the game to end
+    with its exit code. So whatever started the launcher sees one run, and a store or anti-cheat
+    has one process to start.
+  - It shows at each start until the player turns it off in Settings.
   - It offers no render API and no VR: the engine has one backend and no XR, and a choice that does
     nothing would mislead.
 - It takes the player's input above every layer while it shows, and in the dark that a level loads
@@ -1937,8 +1944,8 @@ The player's settings work in every game without its code
 - The output device is kept by cpal's ID, which stays across runs and tells two devices of one name
   apart. One that's gone plays on the default until a listing finds it back.
 - The GPU is kept by name, and read from the file before the renderer starts. A change takes the
-  game's start, so Settings asks to restart, and the launcher's Play restarts. One that's gone or
-  can't run the engine gives way to the engine's pick, and `--gpu` overrides it.
+  game's start, so Settings asks to restart, while the launcher's game starts on it anyway. One
+  that's gone or can't run the engine gives way to the engine's pick, and `--gpu` overrides it.
 - Only GPUs of the best kind present are offered. So a discrete GPU hides integrated ones, and any
   GPU hides a CPU renderer: those run games far slower. `--gpu` still picks any that can run.
 - With V-sync off, frames don't wait for the display. They tear only on drivers that can't replace a

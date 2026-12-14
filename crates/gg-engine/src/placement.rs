@@ -15,6 +15,7 @@ use winit::monitor::MonitorHandle;
 use winit::window::{Fullscreen, Window};
 
 use crate::codes;
+use crate::front_end::Launch;
 use crate::state::{Kept, Store};
 
 /// The file in the app's state directory that keeps the window's placement.
@@ -202,6 +203,38 @@ fn fit_within(size: [f64; 2], most: [f64; 2]) -> [f64; 2] {
     fitted
 }
 
+/// Where a window without a frame, of `size` in logical pixels, sits centered on `monitor`, as its
+/// outer position in physical pixels.
+pub(crate) fn centered(size: LogicalSize<f64>, monitor: &MonitorHandle) -> PhysicalPosition<i32> {
+    let size: PhysicalSize<i32> = size.to_physical(monitor.scale_factor());
+    let (at, room) = (monitor.position(), monitor.size().cast::<i32>());
+    PhysicalPosition::new(
+        at.x + (room.width - size.width) / 2,
+        at.y + (room.height - size.height) / 2,
+    )
+}
+
+/// The placement the game's window opens in, as its launcher's player chose it in `launch`, on a
+/// monitor called `name` of `scale` physical pixels per logical one.
+///
+/// It's placed as `kept` was, and maximized as it was unless the player chose another size.
+pub(crate) fn launched(
+    launch: &Launch,
+    name: Option<String>,
+    scale: f64,
+    kept: Option<&WindowPlacement>,
+) -> WindowPlacement {
+    let size: LogicalSize<f64> = PhysicalSize::<u32>::from(launch.windowed).to_logical(scale);
+    let size = [size.width, size.height].map(|side| side.round() as u32);
+    WindowPlacement {
+        size,
+        position: kept.and_then(|kept| kept.position),
+        maximized: kept.is_some_and(|kept| kept.maximized && kept.size == size),
+        fullscreen: launch.fullscreen,
+        monitor: name,
+    }
+}
+
 /// The monitor among `monitors` named `name`.
 pub(crate) fn named(monitors: &[MonitorHandle], name: Option<&str>) -> Option<MonitorHandle> {
     let name = name?;
@@ -269,6 +302,52 @@ mod tests {
         assert_eq!(opening_size(None, app), app);
         assert_eq!(opening_size(Some([0, 0]), app), app);
         assert_eq!(opening_size(Some([0, 900]), app), app);
+    }
+
+    /// The game's window opens as its launcher's player chose it, in logical pixels by the chosen
+    /// monitor's scale. It keeps its place, and stays maximized only at the size it had.
+    #[test]
+    fn the_games_window_opens_as_its_launcher_chose() {
+        let kept = WindowPlacement {
+            size: [1280, 720],
+            position: Some([40, 30]),
+            maximized: true,
+            fullscreen: true,
+            monitor: Some("A".to_owned()),
+        };
+        let chose = |fullscreen, windowed| Launch {
+            fullscreen,
+            monitor: 1,
+            windowed,
+            plays: true,
+        };
+        let windowed = launched(
+            &chose(false, [1600, 900]),
+            Some("B".into()),
+            1.25,
+            Some(&kept),
+        );
+        let expected = WindowPlacement {
+            fullscreen: false,
+            monitor: Some("B".to_owned()),
+            ..kept.clone()
+        };
+        assert_eq!(windowed, expected, "the same size");
+        let resized = launched(&chose(true, [2400, 1350]), None, 1.5, Some(&kept));
+        let expected = WindowPlacement {
+            size: [1600, 900],
+            maximized: false,
+            monitor: None,
+            ..kept.clone()
+        };
+        assert_eq!(resized, expected);
+        let first = launched(&chose(true, [1600, 900]), Some("A".into()), 1.25, None);
+        let expected = WindowPlacement {
+            position: None,
+            maximized: false,
+            ..kept
+        };
+        assert_eq!(first, expected, "a first run's");
     }
 
     /// A kept position holds only on a monitor there still.

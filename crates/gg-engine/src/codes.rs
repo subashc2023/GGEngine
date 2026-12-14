@@ -204,7 +204,7 @@ gg_diag::codes! {
     ENGINE_VIEWPORT = "engine.viewport";
     /// egui's deferred viewport doesn't open.
     ENGINE_VIEWPORT_DEFERRED = "engine.viewport_deferred";
-    /// The window system can't connect, its event loop fails, or a window can't be made.
+    /// The window system can't connect, its event loop fails, or a window can't be made or moved.
     ENGINE_WINDOW = "engine.window";
     /// A window can't take Windows' own frame.
     ENGINE_WINDOW_FRAME = "engine.window_frame";
@@ -262,6 +262,8 @@ gg_diag::codes! {
     ENGINE_HUNG = "engine.hung";
     /// Ctrl+C can't be taken, so it ends the process at once.
     ENGINE_INTERRUPT = "engine.interrupt";
+    /// The game's launcher can't start the game.
+    ENGINE_LAUNCH = "engine.launch";
     /// The run loaded: how long it took, and its memory then.
     ENGINE_LOADED = "engine.loaded";
     /// The threads that decode images can't start.

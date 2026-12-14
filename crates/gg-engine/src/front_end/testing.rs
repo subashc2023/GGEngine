@@ -17,7 +17,7 @@ use gg_ui::{Kind, Piece};
 
 use super::flow::Stage;
 use super::screen::{Page, Shell};
-use super::{FrontEnd, Level, Opens};
+use super::{FrontEnd, Launch, Level, Opens};
 use crate::dirs::tests::Scratch;
 use crate::game_ui::{GameUi, UiRect};
 use crate::layer::Stack;
@@ -172,6 +172,19 @@ impl Bench {
             played(),
             setup,
         )
+    }
+
+    /// The game's launcher's run, `name` telling its folder from other tests'. It offers the game's
+    /// window windowed at 1280 by 720 on the first monitor.
+    pub(super) fn launching(name: &str) -> Self {
+        Self::set_up(name, with_levels().launcher(), |cx| {
+            cx.ui.front.launch = Some(Launch {
+                fullscreen: false,
+                monitor: 0,
+                windowed: [1280, 720],
+                plays: false,
+            });
+        })
     }
 
     /// Like [`at_menu`](Self::at_menu), of a game that binds no actions.

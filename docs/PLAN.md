@@ -117,8 +117,9 @@ Each phase's milestones, and what each deferred, are in git history.
 - **HDR set by pictures**: a first run on an HDR display, and Settings' Calibrate display; UI files
   draw in nits (`light`) (2026-12-09); the peak and the paper white start from what Windows says of
   the display, which the peak's picture tells its own peak (2026-12-13)
-- **A launcher**: before the mark, in the game's window, with Settings' new rows: Custom picked back,
-  sound off, the output device, the GPU with a restart, and the button prompts (2026-12-13)
+- **A launcher**: a run of the game's executable in a small window of its own, which starts the
+  game with `--launched` and waits for it, with Settings' new rows: Custom picked back, sound off,
+  the output device, the GPU, and the button prompts (2026-12-13)
 - **gg-engine split in three**: gg-world and gg-sim under gg-engine, internal lifecycle calls
   sealed, gg-sim's drawing halves in gg-engine's `draw`, every code declared in a `codes.rs`, and
   `Context` in parts by concern (2026-12-11)

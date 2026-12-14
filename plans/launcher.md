@@ -1,6 +1,7 @@
 # Launcher
 
-Status: approved and implemented (2026-12-13), uncommitted. Awaiting the user's look at it.
+Status: approved and implemented (2026-12-13), committed (81f3ced2). A launcher process of its
+own, below, approved 2026-12-13 and in progress.
 
 ## Progress and decisions
 
@@ -46,6 +47,120 @@ Deviations from the plan:
 Not verified: the restart on another GPU. This PC's only other GPU is the AMD iGPU, which isn't
 offered and isn't to run without the user's approval. The unit tests cover the question and the
 choice; the E2E covered the saved GPU's early read and its fallback.
+
+## A launcher process of its own (approved 2026-12-13)
+
+The user: "It should never be fullscreen, it should be a small borderless custom decorated window."
+Then: "I definitely want a separate launcher that is like minimal right? And then clicking play
+there will launch the actual game executable", "that size looks good, Go ahead and continue". This
+replaces pick B above: the launcher is no longer a page in the game's window.
+
+| Option | For | Against |
+|---|---|---|
+| The game's executable runs as its own launcher. Play starts it again with `--launched` | One executable to ship. The launcher has the game's theme, name and settings code | The executable shows twice in Task Manager while the game runs |
+| A second executable per game, as Skyrim's and Hitman's | A file of its own to hook other things into, such as anti-cheat | Links the engine twice: double the build and ship size. `gg ship`, `gg run` and the cooker learn a second binary |
+| One process: the game's window opens small and grows into the game at Play | No second start | Not what the user asked for |
+
+Pick: the same executable. A second executable could later be a thin `main` over the same code.
+
+How it works:
+
+- A start is a launcher's when all of these hold (`App::launches`), decided once as the run
+  starts:
+  - The game has a launcher (`FrontEnd::launcher`), and the player keeps it on. The settings file
+    is read early for it, as for the GPU.
+  - The run opens on its menus, as a plain windowed run: no tool flag, `--headless`, `--restarted`
+    or `--launched`.
+- The launcher's run attaches no layer, so no world, scene, sound or mod of the game loads. It
+  doesn't take the record of mods in play, which the game's run takes.
+- Its window opens 960 by 600 logical pixels, fitted, centered on the monitor the game will open
+  on. It has no decorations, doesn't resize or maximize, and keeps the OS's shadow on Windows.
+  Alt+Enter does nothing there, and its own placement isn't kept.
+- launcher.ui draws a title bar: the game's name, then Minimize and Close. A left press on the bar,
+  off its buttons, moves the window (winit's `drag_window`).
+- The window rows choose the game's window: its mode, display and size. They start from the kept
+  placement and ask nothing of the launcher's window, so they ask no "Keep these settings?". The
+  GPU row asks no "Restart now?".
+- Play keeps the settings and the chosen placement, ends the launcher's run, then starts the
+  executable again with the same arguments and `--launched`.
+  - The launcher waits for the game and exits with its exit code. So a terminal, a script or Steam
+    sees one run, and a development build's game logs to the same console.
+  - Close and Quit end the launcher without the game.
+- The game's run opens as the kept placement says, and as it does today without a launcher.
+- Development builds do the same.
+
+Interfaces (crate-private):
+
+```rust
+// args.rs: a flag every app shares, in `--help`
+//   --launched   For the game its launcher starts: opens past the launcher
+// lib.rs
+impl App {
+    /// Whether the run `args` asks for is the game's launcher, where the player `keeps` it on.
+    fn launches(&self, args: &Args, keeps: bool) -> bool;
+}
+// front_end/mod.rs, a field of `Front`
+/// In a launcher's run, the game's window as the player chooses it, and whether they chose Play.
+pub(crate) launch: Option<Launch>,
+// launch.rs, new
+/// Starts the game from its launcher, with `args` and `--launched`, and waits for it.
+pub(crate) fn play(args: &[OsString]) -> ExitCode;
+// layer/window.rs
+impl Window {
+    /// Moves the window with the pointer while the button that pressed stays down.
+    pub(crate) fn drag(&self);
+    pub(crate) fn minimize(&self);
+}
+```
+
+Removed: `Front::restarted`, and the launcher page's restart on another GPU. The game's run reads
+the GPU as it starts.
+
+Tests:
+
+- `App::launches`, each condition (unit). It replaces the screen test of a run started again.
+- The chosen window to and from the kept placement: fullscreen on the monitor by name, the windowed
+  size in logical pixels by the monitor's scale (unit).
+- Front end bench, in a launcher's run:
+  - The window rows change the choice, ask nothing of the window and ask no question.
+  - Play keeps the placement and quits as it plays; Close and Quit quit without.
+  - A press on the bar asks for a drag, and one on a button doesn't.
+- `--launched` parses (unit).
+- E2E, release showcase, fresh first run on this PC:
+  - The launcher's window is 1200 by 750 pixels at 125%, centered, its rectangle its client area,
+    neither sizable nor maximizable. Its log loads no scene.
+  - Play: a second process opens fullscreen on the monitor. The launcher waits, and exits with the
+    game's code once the game quits.
+  - Windowed and 1600 by 900 chosen: the game opens windowed at that size.
+  - `--launched` alone opens the game without the launcher.
+- The user's check: the look, and dragging the bar by hand. Posted input can't drive the OS's move
+  loop.
+
+Steps, each green:
+
+1. `--launched`, `App::launches`, and the launcher's run: no layers, its small borderless window,
+   and Play starting the game. The page in the game's window goes.
+2. The window rows choosing the game's window.
+3. The title bar: drag, Minimize, Close.
+4. Docs: ARCHITECTURE.md's launcher, `FrontEnd::launcher`'s doc, PLAN.md.
+
+Progress (2026-12-13): steps 1 to 4 done, uncommitted.
+
+- `PlayerSettings::kept_gpu` became `kept_early`, which both early reads use. It's read only once
+  every other condition of `App::launches` holds.
+- `run_logged` ends `Ended::Plays` or `Ended::Code`, so the launcher shows no box of its own for
+  the game's failure: the game shows its own.
+- winit keeps `WS_CAPTION`'s bits on a window without decorations and draws no frame. The E2E
+  checks that the window's rectangle is its client area instead.
+- Not verified: a build without `dev`, which no package was cooked for. Its first launcher offers
+  Fullscreen, through the same `App::opens_fullscreen` the unit test covers.
+
+Risks and rollback:
+
+- Two engine starts: the game shows about a second later than from the page.
+- `drag_window` needs the press still held as it's called, so it's called from the press's event.
+- Wayland lets no app place its window, so the launcher isn't centered there.
+- Rollback: revert. Settings and placement files keep the same fields.
 
 ## Goal
 

@@ -332,19 +332,19 @@ impl PlayerSettings {
         settings.unwrap_or_else(starting).sanitized()
     }
 
-    /// The GPU the player chose ([`gpu`](Self::gpu)), as an earlier run of `app` kept it, read
-    /// before the renderer starts.
+    /// The settings an earlier run of `app` kept, read before the run reads them in full: whether
+    /// the run is the game's launcher, and the GPU before the renderer starts.
     ///
-    /// `None` if none is kept, or if the file doesn't read and has no backup. The run warns of that
-    /// as it reads the settings in full ([`read`](Self::read)).
-    pub(crate) fn kept_gpu(app: &crate::App) -> Option<String> {
+    /// `None` if none are kept, or if the file doesn't read and has no backup. The run warns of that
+    /// as it reads them in full ([`read`](Self::read)).
+    pub(crate) fn kept_early(app: &crate::App) -> Option<Self> {
         let store = crate::state::Store::new(app.user_dir(crate::dirs::Kind::Data)?);
         let read = |bytes: &[u8]| {
             let text = str::from_utf8(bytes).map_err(|error| error.to_string())?;
             ron::from_str::<Self>(text).map_err(|error| error.to_string())
         };
         match store.load(FILE, read) {
-            Kept::Read(settings) | Kept::Bad(_, Some(settings)) => settings.gpu,
+            Kept::Read(settings) | Kept::Bad(_, Some(settings)) => Some(settings),
             Kept::None | Kept::Bad(_, None) => None,
         }
     }

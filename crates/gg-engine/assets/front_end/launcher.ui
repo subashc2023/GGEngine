@@ -1,5 +1,6 @@
-// The launcher, before the game starts: a few settings on the left, and on the right what the focused
-// one does, with Play under it. It's on black, because the game's scene shows only once it starts.
+// The launcher, before the game starts, in a small window of its own: a few settings on the left,
+// and on the right what the focused one does, with Play under it. It's on black, because the game
+// doesn't run behind it.
 data {
     game: "GAME"
     tab: "launch"
@@ -39,14 +40,34 @@ style why: body { text.color: $color.text }
 
 style launcher.go: menu.item { width: 10em }
 
+// The window's own buttons, in its top right corner as a title bar has them. Close lights red.
+style launcher.window: widget {
+    width: 2.4em; height: 1.5em
+    align: center center
+    text.size: $type.head
+    sound.press: $sound.confirm
+    hover { fill: $color.text@0.12 }
+    focus { fill: $color.text@0.12 }
+}
+style launcher.close: launcher.window {
+    hover { fill: $color.danger; text.color: $color.text }
+    focus { fill: $color.danger; text.color: $color.text }
+}
+
 column page {
     width: fill; height: fill
-    padding: $margin.x $margin.y
     gap: $space.l
 
-    text "{game}" { style: title.page; wrap: true }
+    // The window has no other title bar. A press on it, off its buttons, moves the window.
+    row bar { width: fill
+        text "{game}" { style: title.page; wrap: true; width: fill
+                        margin: $margin.x $margin.y $space.l 0 }
+        button minimize "–" { style: launcher.window }
+        button close "×" { style: launcher.close }
+    }
 
-    row { width: fill; height: fill; gap: $space.xl; margin: 0 0 0 $space.l
+    row { width: fill; height: fill; gap: $space.xl
+          padding: $margin.x 0 $margin.x $margin.y; margin: 0 0 0 $space.l
         // Down from the last row goes on to Play.
         scroll rows { width: fill 3; max_width: 1100; height: fill; fade: 72
             focus: group

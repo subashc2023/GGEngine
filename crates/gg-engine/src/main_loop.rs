@@ -1169,6 +1169,8 @@ pub(crate) struct Ran {
     first_frame_at: Option<Instant>,
     shutdown: Duration,
     perf: Summary,
+    /// Whether the run was the game's launcher, and its player chose Play.
+    pub(crate) plays: bool,
 }
 
 impl Ran {
@@ -1216,6 +1218,7 @@ impl Ran {
             first_frame_at: clock.first,
             shutdown: stopping.elapsed(),
             perf: perf.summary(),
+            plays: false,
         }
     }
 

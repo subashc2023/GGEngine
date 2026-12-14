@@ -4,11 +4,11 @@ use std::cell::Cell;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use tracing::debug;
+use tracing::{debug, warn};
 use winit::monitor::MonitorHandle;
 use winit::window::Fullscreen;
 
-use crate::{Input, Key};
+use crate::{Input, Key, codes};
 
 /// The app's window.
 pub struct Window {
@@ -146,6 +146,22 @@ impl Window {
     /// Whether [`set_mode`](Self::set_mode) has set its mode, in place of the one it opened in.
     pub(crate) fn mode_asked(&self) -> bool {
         self.asked.get()
+    }
+
+    /// Moves the window with the pointer while the button that pressed stays down, as a title bar
+    /// does: for the launcher's window, which has none of the system's. It's called as the press
+    /// comes. Warns `engine.window` where the system can't.
+    pub(crate) fn drag(&self) {
+        if let Err(error) = self.raw.drag_window() {
+            warn!(
+                code = codes::ENGINE_WINDOW.as_str(),
+                "Can't move the window with the pointer: {error}"
+            );
+        }
+    }
+
+    pub(crate) fn minimize(&self) {
+        self.raw.set_minimized(true);
     }
 
     /// Toggles between windowed and fullscreen on the window's monitor.

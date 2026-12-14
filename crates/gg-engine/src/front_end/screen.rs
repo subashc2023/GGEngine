@@ -128,8 +128,6 @@ pub(super) enum Go {
     Ask(Question),
     /// Answers the question asked, by the answer's place.
     Answer(usize),
-    /// Goes on to the boot, from the launcher.
-    Boot,
     /// Opens on the title once what's behind it has loaded, from the boot. Goes back to it, from
     /// the main menu.
     Title,
@@ -485,14 +483,12 @@ impl Shell {
             opened,
             game,
         };
-        // A run that started again was on its way past the launcher.
-        let launches = game_launches(cx) && !cx.ui.front.restarted;
+        let launches = cx.ui.front.launch.is_some();
         shared
             .flow
             .open(cx.ui.front.opens, cx.world().scene(), launches);
-        // The scene behind the menus loads behind the mark. Its models are read behind the
-        // launcher, where it waits for the dark.
-        if matches!(shared.stage(), Stage::Launch | Stage::Boot)
+        // The scene behind the menus loads behind the mark. The launcher's run has none to load.
+        if shared.stage() == Stage::Boot
             && let Some(home) = shared
                 .home
                 .clone()
@@ -594,12 +590,13 @@ impl Shell {
         } = *event
             && toggles_mode(key, repeat, cx.raw_input(), cfg!(target_os = "macos"))
         {
-            if let Some(window) = cx.window() {
+            // The launcher's window is never fullscreen.
+            if let Some(window) = cx.window().filter(|_| cx.ui.front.launch.is_none()) {
                 window.toggle_mode();
             }
             return ControlFlow::Break(());
         }
-        // In the dark there's nothing to choose by. The launcher shows over a scene that waits for it.
+        // In the dark there's nothing to choose by, except the launcher, which has nothing behind.
         let shows = matches!(self.stage, Stage::Launch | Stage::Boot);
         if self.shared.flow.covered() != Some(Cover::All) || shows {
             self.give(cx, event);
@@ -841,7 +838,6 @@ impl Shell {
                 self.go(cx, go);
                 return;
             }
-            Go::Boot => flow.go(Stage::Boot),
             Go::Title if self.stage == Stage::Boot => flow.reveal(Stage::Title),
             Go::Title => flow.go(Stage::Title),
             Go::Menu => flow.go(Stage::Menu),
@@ -1106,12 +1102,6 @@ impl Shell {
         self.pages[Page::Boot as usize].ui.draw(cx);
         self.over_play.draw_above(cx, &self.shared, dt);
     }
-}
-
-/// Whether the game opens on its launcher, as the player has it ([`FrontEnd::launcher`]).
-fn game_launches(cx: &Context) -> bool {
-    let game = cx.ui.front.game.as_ref();
-    game.is_some_and(|game| game.launcher) && cx.player_settings().launcher
 }
 
 /// Darkens all that's drawn so far, from 0 for not at all to 1 for black, as evenly as it's seen.

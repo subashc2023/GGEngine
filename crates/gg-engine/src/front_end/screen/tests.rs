@@ -57,23 +57,18 @@ fn a_skipped_mark_waits_for_the_scene_behind_it() {
     assert_eq!(bench.cx.world().scene(), Some("scenes/caves.ron"));
 }
 
-/// A game with a launcher opens on it, over its world held and dark. A row applies as it changes,
-/// and the tabs' keys turn to no other tab. Play goes on to the mark, behind which the backdrop
-/// loads.
+/// The launcher's run opens on it, over black. A row applies as it changes, and the tabs' keys turn
+/// to no other tab. Play keeps the settings and ends the run, which then starts the game.
 #[test]
-fn a_launcher_opens_first_and_play_goes_on_to_the_boot() {
-    let front_end = with_levels().backdrop("scenes/caves.ron").launcher();
-    let mut bench = Bench::new("front-launches", front_end);
+fn a_launchers_run_opens_on_it_and_play_ends_it_to_start_the_game() {
+    let mut bench = Bench::launching("front-launches");
     assert_eq!(
         (bench.stage(), bench.page()),
         (Stage::Launch, Some(Page::Launcher))
     );
     bench.seconds(1.0);
-    assert!(bench.cx.world_held(), "nobody sees it");
     let flow = &bench.shell().shared().flow;
     assert_eq!((flow.veil(), flow.curtain()), (1.0, 0.0));
-    let backdrop = Some("scenes/caves.ron");
-    assert_ne!(bench.cx.world().scene(), backdrop, "it waits for the dark");
     assert!(bench.says("GAME"));
     assert_eq!(bench.focused().as_deref(), Some("play"));
     bench.press(Key::KeyE);
@@ -81,39 +76,49 @@ fn a_launcher_opens_first_and_play_goes_on_to_the_boot() {
     let vsync = bench.cx.player_settings().vsync;
     bench.click("row:vsync");
     assert_eq!(bench.cx.player_settings().vsync, !vsync);
-    assert_eq!(bench.cx.vsync(), !vsync, "applied");
+    assert!(bench.cx.ui.front.unkept.is_some());
     bench.click("play");
-    assert_eq!(
-        (bench.stage(), bench.page()),
-        (Stage::Boot, Some(Page::Boot))
-    );
-    bench.press(Key::Space);
-    bench.seconds(1.0);
-    assert_eq!(bench.stage(), Stage::Title);
-    assert_eq!(bench.cx.world().scene(), backdrop);
-    assert!(!bench.cx.world_held());
+    assert_eq!(bench.stage(), Stage::Leaving);
+    let launch = bench.cx.ui.front.launch.as_ref();
+    assert!(launch.is_some_and(|launch| launch.plays), "{launch:?}");
+    assert_eq!(bench.cx.ui.front.unkept, None, "kept for the game's run");
 }
 
-/// The launcher shows only in a game that has one, while the player has it, and not in a run that
-/// started again. Quit on it ends the run.
+/// Only the launcher's run opens on the launcher. Quit on it ends the run without the game.
 #[test]
-fn the_launcher_shows_while_the_player_has_it() {
-    let launches = || with_levels().launcher();
-    let off = Bench::set_up("front-launcher-off", launches(), |cx| {
-        cx.ui.front.settings.launcher = false;
-    });
-    assert_eq!(off.stage(), Stage::Boot);
-    let again = Bench::set_up("front-launcher-again", launches(), |cx| {
-        cx.ui.front.restarted = true;
-    });
-    assert_eq!(again.stage(), Stage::Boot);
-    assert_eq!(
-        Bench::new("front-no-launcher", with_levels()).stage(),
-        Stage::Boot
-    );
-    let mut quits = Bench::new("front-launcher-quits", launches());
+fn only_the_launchers_run_shows_it_and_quit_ends_it() {
+    let game = Bench::new("front-launcher-game", with_levels().launcher());
+    assert_eq!(game.stage(), Stage::Boot);
+    let mut quits = Bench::launching("front-launcher-quits");
     quits.click("quit");
     assert_eq!(quits.stage(), Stage::Leaving);
+    let launch = quits.cx.ui.front.launch.as_ref();
+    assert!(launch.is_some_and(|launch| !launch.plays), "{launch:?}");
+}
+/// A press on the launcher's title bar, off its buttons, moves the window, and one on a button
+/// doesn't. Close ends the run without the game.
+#[test]
+fn the_launchers_title_bar_moves_it_and_close_ends_it() {
+    let mut bench = Bench::launching("front-launcher-bar");
+    bench.seconds(1.0);
+    let bar = bench.rect("bar");
+    let minimize = bench.rect("minimize");
+    // Left of the buttons, level with them.
+    let at = gg_core::math::Vec2::new(minimize.at.x - 20.0, minimize.middle().y);
+    assert!(bar.contains(at));
+    bench.point(at);
+    bench.main_button(true);
+    bench.main_button(false);
+    assert_eq!(bench.cx.ui.front.drags, 1);
+    assert_eq!(bench.stage(), Stage::Launch);
+    bench.click("minimize");
+    assert_eq!(bench.cx.ui.front.drags, 1, "a button");
+    assert_eq!(bench.stage(), Stage::Launch);
+    bench.click("close");
+    assert_eq!(bench.cx.ui.front.drags, 1);
+    assert_eq!(bench.stage(), Stage::Leaving);
+    let launch = bench.cx.ui.front.launch.as_ref();
+    assert!(launch.is_some_and(|launch| !launch.plays), "{launch:?}");
 }
 
 /// A GPU the player chose takes the game's start only if it isn't the one in use, and only one

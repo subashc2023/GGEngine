@@ -573,6 +573,41 @@ fn a_new_gpu_asks_to_restart() {
     assert_eq!(bench.stage(), Stage::Menu);
 }
 
+/// In the launcher, the window's rows choose the game's window at once. They ask nothing of the
+/// launcher's own window and no question, and another GPU asks no restart: the game starts on it.
+#[test]
+fn the_launchers_rows_choose_the_games_window() {
+    let mut bench = Bench::launching("settings-launcher");
+    bench.cx.ui.front.window = Some(window());
+    bench.cx.ui.front.again = crate::hang::Again::new(Vec::new());
+    let chosen = |bench: &Bench| bench.cx.ui.front.launch.clone().expect("the launcher's");
+    bench.click("row:window_mode");
+    assert_eq!(bench.focused().as_deref(), Some("row:window_mode"));
+    assert!(!chosen(&bench).fullscreen);
+    bench.press(Key::ArrowRight);
+    assert!(chosen(&bench).fullscreen, "chosen at once");
+    assert!(bench.shows("2560 × 1440"), "the display's size");
+    bench.press(Key::ArrowDown);
+    bench.press(Key::ArrowRight);
+    assert_eq!(chosen(&bench).monitor, 1);
+    bench.seconds(WINDOW_RESTS + 0.5);
+    assert_eq!(bench.page(), Some(Page::Launcher), "nothing asked");
+    assert_eq!(bench.window().mode, Some(WindowMode::Windowed));
+    assert_eq!(bench.window().monitor, 0);
+    bench.press(Key::ArrowUp);
+    bench.press(Key::ArrowLeft);
+    assert!(!chosen(&bench).fullscreen);
+    bench.focus_down_to("row:window_size");
+    bench.press(Key::ArrowRight);
+    assert_eq!(chosen(&bench).windowed, [1280, 800]);
+    assert_eq!(bench.window().size, [1280, 720], "the launcher's own");
+    bench.focus_down_to("row:gpu");
+    bench.press(Key::ArrowRight);
+    bench.press(Key::ArrowRight);
+    assert_eq!(bench.settings().gpu.as_deref(), Some("Small GPU"));
+    assert_eq!(bench.page(), Some(Page::Launcher), "no restart asked");
+}
+
 /// A changed window asks to be kept, once the player stops stepping it, and goes back by itself
 /// after 15 s. So does HDR as it's turned on, which isn't kept for the next run until then.
 #[test]

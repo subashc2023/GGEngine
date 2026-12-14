@@ -24,6 +24,8 @@ pub(crate) struct Args {
     pub(crate) menu: Option<bool>,
     /// A run of the game that hung started this one ([`again`]).
     pub(crate) restarted: bool,
+    /// The game's launcher started this run, which opens past it.
+    pub(crate) launched: bool,
     /// A headless run ticks in real time instead of a tick a frame as fast as it can.
     pub(crate) real_time: bool,
     pub(crate) frames: Option<u64>,
@@ -194,13 +196,14 @@ pub(crate) enum Dump {
 }
 
 /// The run flags a replay refuses, because a replay renders, records and serves nothing.
-const NOT_REPLAYED: [&str; 30] = [
+const NOT_REPLAYED: [&str; 31] = [
     "--record",
     "--restore",
     "--headless",
     "--real-time",
     "--embedded",
     "--restarted",
+    "--launched",
     "--frames",
     "--size",
     "--capture",
@@ -242,6 +245,7 @@ Options:
                       hung, ends at once; a replay ends at its end alone
   --restarted         For the game itself, which starts again with it after a hang: wait up to 5 s
                       for the run before to end, and only end if this run hangs too
+  --launched          For the game its launcher starts: open past the launcher
   --real-time         With --headless, a tick's time a frame: a watched game, or peers over --link,
                       play as windowed ones do; --frames and --capture count frames as they come
   --frames <N>        Exit after N frames
@@ -372,6 +376,7 @@ fn parse_with(
         supervised: false,
         menu: None,
         restarted: false,
+        launched: false,
         real_time: false,
         frames: None,
         size: None,
@@ -601,6 +606,7 @@ fn option(
         "--menu" => parsed.menu = Some(true),
         "--no-menu" => parsed.menu = Some(false),
         "--restarted" => parsed.restarted = true,
+        "--launched" => parsed.launched = true,
         "--real-time" => parsed.real_time = true,
         "--validation" => parsed.validation = true,
         "--no-validation" => parsed.validation = false,
@@ -1050,6 +1056,8 @@ mod tests {
         }
         assert!(!parse_strs(&[]).unwrap().unwrap().restarted);
         assert!(parse_strs(&["--replay", "a", "--restarted"]).is_err());
+        assert!(parse_strs(&["--launched"]).unwrap().unwrap().launched);
+        assert!(parse_strs(&["--replay", "a", "--launched"]).is_err());
     }
 
     #[test]

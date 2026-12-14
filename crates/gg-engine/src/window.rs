@@ -26,9 +26,8 @@ use winit::event::{DeviceEvent, DeviceId, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 #[cfg(feature = "dev")]
 use winit::keyboard::{Key, NamedKey};
-#[cfg(feature = "dev")]
 use winit::monitor::MonitorHandle;
-use winit::window::{Icon, Window, WindowId};
+use winit::window::{Icon, Window, WindowAttributes, WindowButtons, WindowId};
 
 use crate::api::{self, Api, Waited, Waiting};
 use crate::args::Args;
@@ -43,7 +42,7 @@ use crate::dock::{self, Dock, Under};
 #[cfg(feature = "dev")]
 use crate::egui_context;
 use crate::frame_rate::{self, Limiter};
-use crate::front_end::{self, Gpus, Opens};
+use crate::front_end::{self, Gpus, Launch, Opens};
 use crate::input::Modifiers;
 use crate::interrupt;
 use crate::layer::Stack;
@@ -68,6 +67,9 @@ use crate::viewports::{self, Viewports, WindowInput};
 #[cfg(all(target_os = "windows", feature = "dev"))]
 use crate::windows_frame::Frame;
 use crate::{App, Context, Event, PlayerSettings, event};
+
+/// The size of the game's launcher's window, in logical pixels ([`App::launches`]).
+const LAUNCHER: [u32; 2] = [960, 600];
 
 /// Runs `app` in a window until it closes or, under `--supervised`, stdin ends.
 ///
@@ -321,7 +323,12 @@ impl Handler<'_> {
             .or_else(|| event_loop.primary_monitor());
         self.windowed =
             placement::opening_size(kept.as_ref().map(|kept| kept.size), self.app.window_size);
-        let size = placement::fit(self.windowed, monitor.as_ref());
+        // The launcher's window is its own, centered on the monitor the game opens on.
+        let launcher = self.app.launcher;
+        let size = placement::fit(
+            if launcher { LAUNCHER } else { self.windowed },
+            monitor.as_ref(),
+        );
         let icon = self.app.icon.and_then(|png| {
             window_icon(png)
                 .inspect_err(|error| warn!(code = error.code().as_str(), "{error:#}"))
@@ -336,16 +343,22 @@ impl Handler<'_> {
         let rects = monitors
             .iter()
             .map(|monitor| (monitor.position(), monitor.size()));
-        let at = (kept.as_ref())
-            .and_then(|kept| kept.position)
-            .and_then(|at| placement::on_screen(at, rects));
-        let maximized = kept.as_ref().is_some_and(|kept| kept.maximized);
+        let at = match launcher {
+            true => monitor
+                .as_ref()
+                .map(|monitor| placement::centered(size, monitor)),
+            false => (kept.as_ref())
+                .and_then(|kept| kept.position)
+                .and_then(|at| placement::on_screen(at, rects)),
+        };
+        let maximized = !launcher && kept.as_ref().is_some_and(|kept| kept.maximized);
         let attributes = attributes.with_maximized(maximized);
         let attributes = match at {
             Some(at) => attributes.with_position(at),
             None => attributes,
         };
         let fullscreen = match &kept {
+            _ if launcher => false,
             Some(kept) => kept.fullscreen,
             None => self.app.opens_fullscreen(self.opens),
         };
@@ -358,6 +371,10 @@ impl Handler<'_> {
         let attributes = attributes.with_window_icon(icon);
         #[cfg(feature = "dev")]
         let attributes = chrome::attributes(self.dev.chrome, attributes);
+        let attributes = match launcher {
+            true => launcher_attributes(attributes),
+            false => attributes,
+        };
         let window = event_loop.create_window(attributes).map_err(|error| {
             Error::new(codes::ENGINE_WINDOW, "can't create the window").with_source(error)
         })?;
@@ -389,7 +406,8 @@ impl Handler<'_> {
             ..settings(self.app, self.args)
         };
         // The player's GPU, where no flag names one.
-        let kept = (self.opens != Opens::Asleep).then(|| PlayerSettings::kept_gpu(self.app));
+        let kept = (self.opens != Opens::Asleep)
+            .then(|| PlayerSettings::kept_early(self.app).and_then(|kept| kept.gpu));
         if let (GpuChoice::Best, Some(Some(kept))) = (settings.gpu, &kept) {
             settings.gpu = GpuChoice::Preferred(kept);
         }
@@ -490,7 +508,7 @@ impl Handler<'_> {
                 named: self.args.gpu.is_some(),
             };
         }
-        self.cx.ui.front.restarted = self.args.restarted;
+        self.cx.ui.front.launch = self.app.launcher.then(|| self.offered(&window));
         api::debug(&self.api, &mut self.cx);
         crate::debug_overlays::start(&mut self.cx, self.args.overlays.as_deref());
     }
@@ -498,9 +516,13 @@ impl Handler<'_> {
     /// Keeps the window's placement for the next run, if it changed.
     ///
     /// Not if the window never showed, because the run failed as it started, nor while it's still
-    /// to fill its monitor or the player is asked whether to keep its mode.
+    /// to fill its monitor or the player is asked whether to keep its mode. Not the launcher's
+    /// window, which isn't the game's.
     fn keep_placement(&mut self) {
-        let keeps = self.shown && self.filling.is_none() && !self.cx.ui.front.tries_window;
+        let keeps = self.shown
+            && self.filling.is_none()
+            && !self.cx.ui.front.tries_window
+            && !self.app.launcher;
         let (Some(store), Some(window), true) = (&self.placements, &self.window, keeps) else {
             return;
         };
@@ -514,6 +536,46 @@ impl Handler<'_> {
             placement.save(store);
             self.placed = Some(placement);
         }
+    }
+
+    /// The game's window as its launcher first offers it, the launcher's window being `window`: as
+    /// the player left it, else as a first run opens it.
+    fn offered(&self, window: &Window) -> Launch {
+        let monitors: Vec<_> = window.available_monitors().collect();
+        let kept = self.placed.as_ref();
+        let on = (kept.and_then(|kept| placement::named(&monitors, kept.monitor.as_deref())))
+            .or_else(|| window.primary_monitor());
+        let monitor = on
+            .as_ref()
+            .and_then(|on| monitors.iter().position(|it| it == on));
+        let scale = on.as_ref().map_or(1.0, MonitorHandle::scale_factor);
+        let windowed: PhysicalSize<u32> =
+            placement::fit(self.windowed, on.as_ref()).to_physical(scale);
+        Launch {
+            fullscreen: kept.map_or_else(
+                || self.app.opens_fullscreen(self.opens),
+                |kept| kept.fullscreen,
+            ),
+            monitor: monitor.unwrap_or(0),
+            windowed: [windowed.width, windowed.height],
+            plays: false,
+        }
+    }
+
+    /// Keeps the game's window as its launcher's player chose it, for the game's run, if they
+    /// chose Play. Returns whether they did. A run with nowhere to keep it plays all the same.
+    fn keep_launch(&self) -> bool {
+        let front = &self.cx.ui.front;
+        let Some(launch) = front.launch.as_ref().filter(|launch| launch.plays) else {
+            return false;
+        };
+        if let (Some(store), Some(window)) = (&self.placements, &self.window) {
+            let on = window.available_monitors().nth(launch.monitor);
+            let scale = on.as_ref().map_or(1.0, MonitorHandle::scale_factor);
+            let name = on.and_then(|on| on.name());
+            placement::launched(launch, name, scale, self.placed.as_ref()).save(store);
+        }
+        true
     }
 
     /// Restarts the run in place, as `restart` says ([`Restart`]), in the window it has.
@@ -1360,6 +1422,7 @@ impl ApplicationHandler for Handler<'_> {
                         self.cx.raw_input(),
                         cfg!(target_os = "macos"),
                     )
+                    && !self.app.launcher
                     && let Some(window) = self.cx.window()
                 {
                     window.toggle_mode();
@@ -1471,6 +1534,7 @@ impl ApplicationHandler for Handler<'_> {
         #[cfg(feature = "dev")]
         self.dev.dock.save();
         self.keep_placement();
+        let plays = self.keep_launch();
         if let Some((renderer, last)) = stopped {
             match last.map(|last| last.presented) {
                 Some(Ok(true)) => self.frames += 1,
@@ -1489,7 +1553,7 @@ impl ApplicationHandler for Handler<'_> {
                 pipeline_cache::save(path, &renderer);
             }
             let perf = mem::take(&mut self.cx.frame.perf);
-            self.ran = Some(Ran::finish(
+            let mut ran = Ran::finish(
                 Some(renderer),
                 self.frames,
                 &self.clock,
@@ -1497,7 +1561,9 @@ impl ApplicationHandler for Handler<'_> {
                 perf,
                 stopping,
                 world_bytes,
-            ));
+            );
+            ran.plays = plays;
+            self.ran = Some(ran);
         }
         // A clean end, for the record of mods in play: with no error, the last frame's and the
         // layers' among them.
@@ -1522,6 +1588,21 @@ impl ApplicationHandler for Handler<'_> {
         // Waits for its last write, because a Mac that shuts down ends the process from here.
         self.placements = None;
     }
+}
+
+/// The launcher's window: without the system's frame, which its page draws, and never resized or
+/// maximized. Windows still shadows it.
+fn launcher_attributes(attributes: WindowAttributes) -> WindowAttributes {
+    let attributes = attributes
+        .with_decorations(false)
+        .with_resizable(false)
+        .with_enabled_buttons(WindowButtons::CLOSE | WindowButtons::MINIMIZE);
+    #[cfg(target_os = "windows")]
+    let attributes = {
+        use winit::platform::windows::WindowAttributesExtWindows as _;
+        attributes.with_undecorated_shadow(true)
+    };
+    attributes
 }
 
 /// The window's icon from `png`, decoded to RGBA.

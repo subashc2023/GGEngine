@@ -112,11 +112,15 @@ pub(crate) struct Front {
     /// How the game starts again, to render on the GPU the player chose. `None` where the run's
     /// arguments aren't its executable's.
     pub(crate) again: Option<crate::hang::Again>,
-    /// Whether the run started again, for a GPU the player chose or after a hang.
-    pub(crate) restarted: bool,
+    /// In the game's launcher's run, the game's window as the player chooses it. `None` in any
+    /// other run.
+    pub(crate) launch: Option<Launch>,
     /// The window of a test's run, which has none.
     #[cfg(test)]
     window: Option<rows::Screens>,
+    /// How often the launcher asked a test's window to move with the pointer.
+    #[cfg(test)]
+    drags: u32,
 }
 
 /// The GPUs the run could render on, as its renderer found them.
@@ -139,6 +143,19 @@ impl Gpus {
         let wanted = chosen.or(self.names.first().map(String::as_str));
         !self.named && wanted.is_some_and(|wanted| wanted != self.in_use)
     }
+}
+
+/// The game's window as its launcher's player chooses it ([`Front::launch`]), and whether they
+/// chose Play. The game's run opens it as the launcher keeps it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Launch {
+    /// Whether it fills `monitor`, else it's windowed.
+    pub(crate) fullscreen: bool,
+    /// The monitor it fills, among the launcher's window's ([`crate::Window::monitors`]).
+    pub(crate) monitor: usize,
+    /// Its size windowed, in physical pixels.
+    pub(crate) windowed: [u32; 2],
+    pub(crate) plays: bool,
 }
 
 /// Starts the game again in a process of its own, to render on the GPU the player chose. Returns
@@ -381,11 +398,15 @@ impl FrontEnd {
         }
     }
 
-    /// Opens the game on a launcher, before the engine's mark: the window, V-Sync, the quality
-    /// preset, the GPU, the sound and its device, and the button prompts, then Play.
+    /// Opens the game on a launcher, in a small window of its own: the game's window, V-Sync, the
+    /// quality preset, the GPU, the sound and its device, and the button prompts, then Play.
     ///
-    /// It shows at each start until the player turns it off, which Settings turns back on. A run
-    /// that starts again, for the GPU the player chose, goes on past it.
+    /// The launcher is a run of the game's executable that loads nothing of the game. Play starts
+    /// the executable again with the same arguments and `--launched`, and the launcher waits for
+    /// the game to end, with its exit code.
+    ///
+    /// It shows at each start until the player turns it off, which Settings turns back on. A tool's
+    /// run, and one started with `--launched` or again after a hang, goes on past it.
     pub fn launcher(mut self) -> Self {
         self.launcher = true;
         self

@@ -8,6 +8,8 @@
 //! - What changes the window waits until the player stops stepping, so that going from one size to
 //!   another doesn't show those between.
 //! - What could leave the player without a picture asks to be kept, and goes back by itself.
+//! - In the launcher, what's the window's is the player's choice of the game's window, which asks
+//!   nothing of the launcher's own.
 //! - The output devices are listed as the page opens and every [`LISTS`] seconds while it's open, on
 //!   the sound's thread, so one plugged in meanwhile shows.
 
@@ -415,6 +417,14 @@ impl Settings {
             Row::Bindings | Row::Calibrate | Row::Reset => return Go::Stay,
         };
         if let Some(asks) = asks {
+            // The launcher chooses the game's window, which nobody sees meanwhile, so it asks
+            // nothing of its own and needs neither a rest nor a question.
+            if here.cx.ui.front.launch.is_some() {
+                asks.ask(here.cx);
+                self.look(here.cx);
+                self.write(here);
+                return Go::Stay;
+            }
             // Back at what the window is, there's nothing to ask of it.
             let to = self.screens.with(asks);
             let same = (to.mode, to.monitor, to.size)
@@ -426,9 +436,11 @@ impl Settings {
         if !changed {
             return Go::Stay;
         }
+        // The launcher's game starts on the GPU chosen anyway.
         let restarts = row == Row::Setting(Setting::Gpu)
             && self.screens.gpus.restarts(&settings)
-            && here.cx.ui.front.again.is_some();
+            && here.cx.ui.front.again.is_some()
+            && here.cx.ui.front.launch.is_none();
         if restarts {
             self.change(here, settings);
             self.asked = Some(Asked::Restart);

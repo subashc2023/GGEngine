@@ -211,6 +211,7 @@ mod player_settings;
 // Installing the OS's Ctrl+C handler needs unsafe code, allowed only in this module.
 #[allow(unsafe_code)]
 mod interrupt;
+mod launch;
 // Without `dev`'s UI, `none.rs` holds the Inspector's items games name, doing nothing.
 #[cfg(feature = "dev")]
 pub mod inspector;
@@ -641,6 +642,9 @@ pub struct App {
     /// How the game starts again, as the player's settings may ask: `None` where the run's
     /// arguments aren't its executable's ([`run_with`]).
     again: Option<hang::Again>,
+    /// Whether the run is the game's launcher, which loads nothing of the game
+    /// ([`launches`](Self::launches)).
+    launcher: bool,
     /// How sessions the layers host and join start ([`Context::host`]).
     ///
     /// The run's arguments fill it in, except [`rollback`](Self::rollback).
@@ -688,6 +692,7 @@ impl App {
             hang_limit: None,
             started: None,
             again: None,
+            launcher: false,
             own_sessions: layer::OwnSessions::default(),
             embeds_game: false,
             #[cfg(feature = "dev")]
@@ -871,6 +876,22 @@ impl App {
             Some(_) => front_end::Opens::of(args, restored),
             None => front_end::Opens::Asleep,
         }
+    }
+
+    /// Whether a run of this app with `args` is the game's launcher, where the player `keeps` it
+    /// on ([`FrontEnd::launcher`]). `keeps` reads a file, so it's asked last.
+    ///
+    /// A plain windowed run that opens on the menus is, unless the launcher is behind it already
+    /// (`--launched`, `--restarted`). A tool's run, a headless one, a replay, and one whose
+    /// arguments aren't its executable's ([`run_with`]) never are, because the game's run couldn't
+    /// start as they did.
+    fn launches(&self, args: &args::Args, keeps: impl FnOnce() -> bool) -> bool {
+        let has = (self.front_end.as_ref()).is_some_and(|front_end| front_end.launcher);
+        let menus = self.opens(args, args.restore.is_some()) == front_end::Opens::OnMenus;
+        let tools = args.supervised || args.embedded || args.stopped || args.paused;
+        let plain = !tools && !args.headless && args.replay.is_none();
+        let behind = args.launched || args.restarted;
+        has && menus && plain && !behind && self.again.is_some() && keeps()
     }
 
     /// Shows the image `png`, a PNG's bytes, as the game's pointer in place of the OS's cursor.
@@ -1433,6 +1454,8 @@ fn run_args(
     // event twice.
     let log = gg_core::log::init(app.name, Some(&log_dir(app.name)), !args.embedded);
     let name = app.name;
+    // The game starts from its launcher with the launcher's own arguments.
+    let launched = own.clone();
     app.again = own.clone().and_then(hang::Again::new);
     let again = own.filter(|_| fatal::shown(&args) && !args.restarted);
     let _watching = hang::watch(app.hang_limit, again.and_then(hang::Again::new));
@@ -1440,7 +1463,21 @@ fn run_args(
         run_logged(app, started, &args, log.as_deref())
     }));
     match ran {
-        Ok(code) => {
+        Ok(Ended::Plays) => {
+            let own = launched.expect("a launcher's run has its executable's arguments");
+            match launch::play(own) {
+                // The game showed its own errors.
+                Ok(code) => code,
+                Err(error) => {
+                    error!(code = error.code().as_str(), "{error:#}");
+                    if fatal::shown(&args) {
+                        fatal::show(name, log.as_deref());
+                    }
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Ok(Ended::Code(code)) => {
             if code != ExitCode::SUCCESS && fatal::shown(&args) {
                 fatal::show(name, log.as_deref());
             }
@@ -1456,11 +1493,19 @@ fn run_args(
     }
 }
 
+/// How [`run_logged`] ended.
+enum Ended {
+    /// With the run's exit code.
+    Code(ExitCode),
+    /// As the game's launcher whose player chose Play, so the game starts ([`launch`]).
+    Plays,
+}
+
 /// [`run_args`] once the flags are parsed and the log, at `log`, has started.
-fn run_logged(mut app: App, started: Instant, args: &Args, log: Option<&Path>) -> ExitCode {
+fn run_logged(mut app: App, started: Instant, args: &Args, log: Option<&Path>) -> Ended {
     log_start(&app, args, log);
     if let Err(code) = open(&mut app, started, args) {
-        return code;
+        return Ended::Code(code);
     }
     // Vulkan loads while the jobs start and the window opens. A replay and a server render nothing.
     let serves = matches!(args.net, Some(args::Net::Serve(_)));
@@ -1468,7 +1513,7 @@ fn run_logged(mut app: App, started: Instant, args: &Args, log: Option<&Path>) -
     // Jobs start before the replay too, because the replay ticks on them like a run does.
     if let Err(error) = jobs::start(args.threads) {
         error!(code = error.code().as_str(), "{error:#}");
-        return ExitCode::FAILURE;
+        return Ended::Code(ExitCode::FAILURE);
     }
     // Once the run has opened, so a run that ends as it starts ends on its error. Dropped, as a
     // replay ends, it reads and logs the end anyway.
@@ -1480,7 +1525,7 @@ fn run_logged(mut app: App, started: Instant, args: &Args, log: Option<&Path>) -
     // The replay goes before any renderer, because a replay doesn't need one. A recording that
     // can't be written would also keep the renderer from starting.
     if let Some(path) = &args.replay {
-        return recording::replay(app, path, args.dump);
+        return Ended::Code(recording::replay(app, path, args.dump));
     }
     // The snapshot is read before the tool API starts. Tools treat a run serving the API as
     // started, so a snapshot the run can't restore must end it first.
@@ -1504,10 +1549,18 @@ fn run_logged(mut app: App, started: Instant, args: &Args, log: Option<&Path>) -
         watch.finish();
     }
     match ran {
-        Ok(ran) => ran.report(started, args, app.stack.failed()),
+        Ok(ran) => {
+            let plays = ran.plays;
+            let code = ran.report(started, args, app.stack.failed());
+            // A launcher that failed, as under validation, starts nothing.
+            match plays && code == ExitCode::SUCCESS {
+                true => Ended::Plays,
+                false => Ended::Code(code),
+            }
+        }
         Err(error) => {
             error!(code = error.code().as_str(), "{error:#}");
-            ExitCode::FAILURE
+            Ended::Code(ExitCode::FAILURE)
         }
     }
 }
@@ -1559,8 +1612,8 @@ fn log_start(app: &App, args: &Args, log: Option<&Path>) {
     );
 }
 
-/// Opens the project's package and mods, which the run starts from. A failure is logged and ends
-/// the run with its code.
+/// Opens the project's package and mods, which the run starts from, unless it's the game's
+/// launcher ([`App::launches`]). A failure is logged and ends the run with its code.
 fn open(app: &mut App, started: Instant, args: &Args) -> std::result::Result<(), ExitCode> {
     if let Some(Err(error)) = &app.project {
         error!(code = error.code().as_str(), "{error:#}");
@@ -1573,7 +1626,13 @@ fn open(app: &mut App, started: Instant, args: &Args) -> std::result::Result<(),
         return Err(ExitCode::FAILURE);
     }
     app.mods.clone_from(&args.mods);
-    if fatal::shown(args) {
+    let keeps = || PlayerSettings::kept_early(app).unwrap_or_default().launcher;
+    app.launcher = app.launches(args, keeps);
+    if app.launcher {
+        info!("The run is the game's launcher, which loads nothing of the game");
+        // The game's run attaches them, and keeps the record of mods in play.
+        app.stack = Stack::default();
+    } else if fatal::shown(args) {
         app.mods_in_play = app.record_mods(args.restarted).map(std::sync::Arc::new);
     }
     app.started = Some(started);
@@ -1899,6 +1958,53 @@ mod tests {
             assert!(app().fullscreen().opens_fullscreen(opens), "{opens:?}");
             assert!(!app().windowed().opens_fullscreen(opens), "{opens:?}");
         }
+    }
+
+    /// A plain windowed start of a game with a launcher is its launcher's run, while the player
+    /// keeps it on. The game's run, a tool's, a headless one, and one of a test's arguments aren't.
+    #[test]
+    fn a_plain_start_of_a_game_with_a_launcher_is_the_launchers() {
+        let game = || {
+            let mut app = App::new("Game").front_end(FrontEnd::new("GAME").launcher());
+            app.again = hang::Again::new(Vec::new());
+            app
+        };
+        let launches = |app: &App, given: &[&str], keeps| {
+            let args = args::parse_strs(given).unwrap().unwrap();
+            app.launches(&args, || keeps)
+        };
+        assert!(launches(&game(), &[], true));
+        assert!(!launches(&game(), &[], false), "turned off");
+        assert!(launches(&game(), &["--vsync", "--frames", "60"], true));
+        for behind in [
+            &["--launched"][..],
+            &["--restarted"],
+            &["--restore", "a.snapshot"],
+        ] {
+            assert!(!launches(&game(), behind, true), "{behind:?}");
+        }
+        // Not even with the menus open.
+        for tool in [
+            "--supervised",
+            "--embedded",
+            "--stopped",
+            "--paused",
+            "--headless",
+        ] {
+            for given in [&[tool][..], &[tool, "--menu"]] {
+                // `--embedded` takes a development build.
+                if let Ok(Some(args)) = args::parse_strs(given) {
+                    assert!(!game().launches(&args, || true), "{given:?}");
+                }
+            }
+        }
+        assert!(!launches(&game(), &["--no-menu"], true));
+        assert!(!launches(&game(), &["--replay", "a.recording"], true));
+        assert!(!launches(&game(), &["--host", "a:1"], true), "in a session");
+        let without = App::new("Game").front_end(FrontEnd::new("GAME"));
+        assert!(!launches(&without, &[], true), "no launcher");
+        let tests = App::new("Game").front_end(FrontEnd::new("GAME").launcher());
+        assert!(!launches(&tests, &[], true), "a test's arguments");
     }
 
     /// A run's sessions use the manifest's relay, its UIs the manifest's theme, its text the

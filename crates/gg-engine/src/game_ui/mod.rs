@@ -434,6 +434,15 @@ impl GameUi {
         uis.is_over(self, view, input.cursor())
     }
 
+    /// Whether the cursor is over the node `name`, where it was last drawn. `false` while it
+    /// doesn't show, and while the cursor is outside the view.
+    pub(crate) fn pointer_in(self, cx: &mut impl UiHost, name: &str) -> bool {
+        let Parts { uis, view, input } = cx.parts();
+        let at = events::cursor_on(view, input.cursor());
+        let rect = uis.state(self).ui.rect(name);
+        at.zip(rect).is_some_and(|(at, rect)| rect.contains(at))
+    }
+
     /// The UI itself, for tests to look into.
     #[cfg(test)]
     pub(crate) fn ui(self, cx: &mut Context) -> &gg_ui::UiInstance {
