@@ -235,10 +235,10 @@ static const uint LEAF = 0x80000000u;
 // The links a walk keeps at most: a node a level, down gg-bvh's `SCENE_DEPTH` and `MESH_DEPTH`.
 static const uint MOST_LINKS = 64;
 // A part's first word: its instance's index, and above it, that rays find the instance's back
-// faces too, and that its material's cutoff masks it.
+// faces too, and that they test what they find of it (`covers`).
 static const uint INSTANCE = 0x3FFFFFFFu;
 static const uint BOTH_FACES = 0x40000000u;
-static const uint MASKED = 0x80000000u;
+static const uint TESTED = 0x80000000u;
 // The middle of a hierarchy's counts.
 static const float3 MIDDLE = float3(32767.5);
 
@@ -328,7 +328,7 @@ float started(float3 o, float3 d) {
 // parts its leaves hold, its instances and how many there are, and its counts in the world.
 //
 // A part is a subtree of an instance's mesh's hierarchy: its two words are its instance's index
-// with `BOTH_FACES` and `MASKED`, and the subtree's root's link.
+// with `BOTH_FACES` and `TESTED`, and the subtree's root's link.
 struct Walked : IScene {
     Node* nodes;
     uint2* parts;
@@ -338,8 +338,8 @@ struct Walked : IScene {
     float3 rows[3];
 
     // What `direction` finds from `origin` before `reach`: the nearest, or with `any` the first
-    // the walk comes to. Front faces, or a double-sided material's back faces, where a masked
-    // material covers.
+    // the walk comes to. Front faces, or a double-sided material's back faces, where a tested
+    // instance's material covers.
     //
     // A walk goes down the scene's hierarchy, and from each part whose box the ray crosses down
     // the part's mesh's, nearer child first. It keeps the farther child's link for later: a
@@ -384,7 +384,7 @@ struct Walked : IScene {
         uint index = 0;
         MeshTriangle* triangles = (MeshTriangle*)nodes;
         bool both = false;
-        bool masked = false;
+        bool tested = false;
         uint kx = 0;
         uint ky = 1;
         uint kz = 2;
@@ -432,7 +432,7 @@ struct Walked : IScene {
                 uint2 part = parts[link & ~LEAF];
                 index = part.x & INSTANCE;
                 both = (part.x & BOTH_FACES) != 0;
-                masked = (part.x & MASKED) != 0;
+                tested = (part.x & TESTED) != 0;
                 float4 to_counts[3] = instances[index].counts_from_world;
                 // The direction keeps its length there, so a t is the same t in the world.
                 float3 mesh_o = float3(dot(to_counts[0].xyz, origin) + to_counts[0].w,
@@ -494,7 +494,7 @@ struct Walked : IScene {
                     continue;
                 }
                 float2 weights = float2(v, w) / sum;
-                if (masked && !covers(materials, index, primitive, weights)) {
+                if (tested && !covers(materials, index, primitive, weights)) {
                     continue;
                 }
                 reach = t;

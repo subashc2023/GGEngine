@@ -187,9 +187,9 @@ impl Instance {
     /// In an instance's [`Placed::bits`]: rays find its back faces too. In a part's first word,
     /// it's `BOTH_FACES` in `shaders/trace.slang`.
     const BOTH_FACES: u32 = 1;
-    /// In an instance's [`Placed::bits`]: its material's cutoff masks it. In a part's first word,
-    /// it's `MASKED` in `shaders/trace.slang`.
-    const MASKED: u32 = 2;
+    /// In an instance's [`Placed::bits`]: rays test what they find of it, as its material's cutoff
+    /// masks it. In a part's first word, it's `TESTED` in `shaders/trace.slang`.
+    const TESTED: u32 = 2;
 }
 
 /// `Trace` in `shaders/trace.slang`, field for field.
@@ -354,8 +354,11 @@ impl Hierarchy {
 /// What rays find hits in through ray queries.
 struct Queried {
     tlas: Tlas,
-    /// By mesh handle: the address of the vertices it was built from, and its BLAS.
-    blases: Vec<Option<(u64, Blas)>>,
+    /// By mesh handle: the address of the vertices it was built from, whether it's opaque, and
+    /// its BLAS.
+    blases: Vec<Option<(u64, bool, Blas)>>,
+    /// By mesh handle: whether rays test what they find of an instance of it, this frame.
+    tested: Vec<bool>,
     /// The TLAS's instances as last written, and the next frame's.
     instances: Vec<TlasInstance>,
     next: Vec<TlasInstance>,
@@ -366,7 +369,8 @@ struct Queried {
 impl Queried {
     /// Puts the frame's instances into `next`, and what hits on each read into `traced`.
     ///
-    /// Builds the BLASes of meshes newly drawn.
+    /// Builds the BLASes of meshes newly drawn, and again of those whose instances' testing
+    /// changed.
     fn gather(
         &mut self,
         frame: &mut Frame<'_>,
@@ -381,10 +385,18 @@ impl Queried {
                 .map(|mesh| mesh.vertices.address());
             if held
                 .as_ref()
-                .is_some_and(|&(built, _)| Some(built) != address)
+                .is_some_and(|&(built, _, _)| Some(built) != address)
             {
                 *held = None;
             }
+        }
+        self.tested.clear();
+        for found in found.iter().filter(|found| found.masked) {
+            let index = found.mesh as usize;
+            if self.tested.len() <= index {
+                self.tested.resize(index + 1, false);
+            }
+            self.tested[index] = true;
         }
         self.next.clear();
         for found in found {
@@ -399,7 +411,11 @@ impl Queried {
                 self.blases.resize_with(index + 1, || None);
             }
             let first_index = u64::from(mesh.first_index) * 4;
-            if self.blases[index].is_none() {
+            // A mesh is opaque unless rays test an instance of it, whose triangles they then meet
+            // each once (`NO_DUPLICATE_ANY_HIT`). Opaque, Bistro's paths took 2.5% less time.
+            let opaque = !self.tested.get(index).is_some_and(|&tested| tested);
+            let held = self.blases[index].as_ref();
+            if held.is_none_or(|&(_, built_opaque, _)| built_opaque != opaque) {
                 let stride = size_of::<PackedVertex>() as u64;
                 let triangles = Triangles {
                     vertices: mesh.vertices,
@@ -409,29 +425,31 @@ impl Queried {
                     indices: mesh.indices,
                     first_index,
                     triangles: mesh.triangles,
-                    opaque: true,
+                    opaque,
                 };
                 let blas = frame.build_blas(&triangles, "traced mesh")?;
-                self.blases[index] = Some((mesh.vertices.address(), blas));
+                self.blases[index] = Some((mesh.vertices.address(), opaque, blas));
             }
-            let (_, blas) = self.blases[index].as_ref().expect("just built");
+            let (_, _, blas) = self.blases[index].as_ref().expect("just built");
             let row = traced.len() as u32;
             let faces = if found.both_faces {
                 TlasInstance::BOTH_FACES
             } else {
                 0
             };
-            let mask = if found.masked {
-                TlasInstance::NOT_OPAQUE
-            } else {
+            // Rays test what they find of a masked instance (`covers`). They take the rest as
+            // found, even where another instance made their mesh's BLAS non-opaque.
+            let opaque = if found.masked {
                 0
+            } else {
+                TlasInstance::OPAQUE
             };
             // Its BLAS holds the counts read as UNORM (`Triangles`).
             let world_from_unorm = found.transform * mesh_from_unorm(mesh.positions);
             self.next.push(TlasInstance {
                 transform: rows(world_from_unorm),
                 index_and_mask: row | 0xFF << 24,
-                offset_and_flags: faces | mask,
+                offset_and_flags: faces | opaque,
                 blas: blas.address(),
             });
             traced.push(Traced {
@@ -559,9 +577,9 @@ impl Walked {
             } else {
                 0
             };
-            let mask = if found.masked { Instance::MASKED } else { 0 };
+            let tested = if found.masked { Instance::TESTED } else { 0 };
             self.placed
-                .push((found.mesh, faces | mask, world_from_counts));
+                .push((found.mesh, faces | tested, world_from_counts));
             self.next.push(Instance {
                 counts_from_world: rows(counts_from_world.as_mat4()),
                 nodes: halves(hierarchy.nodes.address()),
@@ -706,6 +724,7 @@ impl TracePass {
             let queried = Queried {
                 tlas: Tlas::new(device, "traced instances")?,
                 blases: Vec::new(),
+                tested: Vec::new(),
                 instances: Vec::new(),
                 next: Vec::new(),
                 table: None,

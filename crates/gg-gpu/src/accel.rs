@@ -48,8 +48,8 @@ pub struct Triangles<'a> {
     pub indices: &'a GpuBuffer,
     pub first_index: u64,
     pub triangles: u32,
-    /// Whether rays treat every triangle as opaque. Otherwise each triangle is a candidate that the
-    /// shader accepts or not, once. Masked materials need that.
+    /// Whether rays treat every triangle as opaque. Otherwise each triangle is a candidate that
+    /// shaders accept or not, once a ray, except in instances that are [`TlasInstance::OPAQUE`].
     pub opaque: bool,
 }
 
@@ -121,10 +121,9 @@ impl TlasInstance {
     /// its BLAS's right-handed space, like glTF winds them. This holds at any transform: rays find
     /// the BLAS's facing, as the RTX 4090 shows.
     pub const BOTH_FACES: u32 = 0x1 << 24;
-    /// In `offset_and_flags`: the instance's triangles are candidates that shaders accept or not,
-    /// no matter what its BLAS says (`VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR`). Masked
-    /// materials need this.
-    pub const NOT_OPAQUE: u32 = 0x8 << 24;
+    /// In `offset_and_flags`: rays take its triangles as opaque, whatever its BLAS says
+    /// (`VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR`).
+    pub const OPAQUE: u32 = 0x4 << 24;
 }
 
 /// An acceleration structure and the buffer it lives in.

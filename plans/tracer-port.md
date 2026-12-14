@@ -81,9 +81,11 @@ Pick B, with the walk generic over its mode.
     and `a_scenes_parts_hold_each_instances_triangles_once_within_its_boxes` pin it.
 - A part keeps two bits: `MASKED` becomes `TESTED`, "rays test what they find of it" (masked, glass,
   blends). `covers` checks the material's cutoff itself, as `ad79af2d`'s does.
-- On Queried, `ad79af2d`'s flip comes too: BLASes non-opaque, and instances `TlasInstance::OPAQUE`
-  unless tested. Main's opaque BLASes, forced non-opaque, lack `NO_DUPLICATE_ANY_HIT`. A duplicate
-  is harmless to `covers` but would multiply `passed` twice. Micromaps need the flip too.
+- On Queried, `ad79af2d`'s flip comes too, refined: a mesh's BLAS is non-opaque while an instance
+  of it is tested, and instances are `TlasInstance::OPAQUE` unless tested. Main's opaque BLASes,
+  forced non-opaque, lack `NO_DUPLICATE_ANY_HIT`. A duplicate is harmless to `covers` but would
+  multiply `passed` twice. Micromaps need the flip too.
+  - Every BLAS non-opaque, as `ad79af2d` had it, cost Bistro's paths 2.5% (step 1's timing).
 
 ### D2. Where the light tree reads transforms without a TLAS
 
@@ -215,8 +217,8 @@ Before committing, each step diffs its functions against `ad79af2d`'s, so a hand
 
 ### 1. Instances tested, not forced non-opaque (structural)
 
-- BLASes non-opaque, instances `OPAQUE` unless tested, `NOT_OPAQUE` gone. `TracedInstance::tested`
-  equals `masked` until step 5.
+- A mesh's BLAS non-opaque while an instance of it is tested, rebuilt as that changes; instances
+  `OPAQUE` unless tested; `NOT_OPAQUE` gone. Tested means masked until step 5.
 - The walk's `MASKED` bit becomes `TESTED`. `covers` checks the cutoff itself.
 - Check: every traced test passes unchanged on both scenes.
 - Time: Queried Bistro's `path trace`, before and after, by alternated Tracy runs. This is the
@@ -315,7 +317,8 @@ Before committing, each step diffs its functions against `ad79af2d`'s, so a hand
 ## Risks
 
 - Walked frames grow slower with each estimate (D3). Each step measures it; open question 3 decides.
-- `NO_DUPLICATE_ANY_HIT` on every BLAS may slow Queried's traversal. Step 1 measures it.
+- `NO_DUPLICATE_ANY_HIT` on every BLAS slowed Queried's traversal 2.5%. Step 1 keeps it to tested
+  meshes' BLASes. Step 5 makes glass and blends tested, so it measures again.
 - `emitters_main` takes 25 KiB of shared memory and sorts 64-bit keys. Desktop GPUs and lavapipe
   allow both; KosmicKrisp is unverified.
 - Only the 4090 runs the micromap tests: CI's lavapipe has no micromaps.
@@ -364,4 +367,23 @@ Each step reverts on its own, later steps first. Reverting step 4 needs packages
   `streaming()` is empty. Passes on the 4090; lavapipe sees one afresh frame, as before.
 - Step 0: done. A walked frame that leaves out an instance waiting for its hierarchy starts over
   and adds nothing to `taken`. The walked pair passes on the 4090.
-- Next: step 1.
+- Step 1: done, uncommitted. `TracedInstance::tested` and `covers`' own cutoff check wait for step
+  5: while tested equals masked, they'd change nothing.
+  - Timed by the wall time of the 2nd and 3rd 1,024-path `gg capture --view-mode path_traced` of
+    Bistro's view, release builds, alternated. Tracy wasn't used: the pin is now Tracy 0.15.0 and
+    0.14.1 is installed.
+  - Runs fall into regimes, fast (about 4.1 s) and slow (4.6 to 8.7 s), in every build. Compared
+    in the fast regime only:
+
+    | Build | Fast runs | Warm captures | Mean |
+    |---|---|---|---|
+    | Before step 1 | 12 | 4.09–4.20 s | 4.14 s |
+    | Every BLAS non-opaque, as `ad79af2d` | 6 | 4.20–4.29 s | 4.24 s (+2.5%) |
+    | Opaque BLASes with the new instance flags | 3 | 4.10–4.12 s | 4.11 s |
+    | Step 1: BLASes non-opaque only while tested | 4 | 4.12–4.18 s | 4.16 s |
+
+  - The GPU tests' `traced` gives walks 100 frames to wait for hierarchies: since step 0 a waiting
+    frame counts no paths, and the gates' load stretched a copy past `samples + 1` frames.
+  - `path_traced_masks_cover_as_the_raster_draws_them` traces its square opaque first. With the
+    rebuild left out, its queried run fails: "the fence covers 1.000 of the view traced, 0.497
+    drawn".

@@ -11078,6 +11078,9 @@ fn path_traced_light_accumulates_until_the_view_moves() {
 /// seen up close under a sky of one color. The share of the view it covers, traced, is within 0.05
 /// of the raster's, which draws each pixel's center. Its holes show the sky, and its bars hide it.
 /// So rays test a masked material's candidates by its cutoff.
+///
+/// The square is traced opaque first, so rays find it as built for that, until a masked instance
+/// needs it tested.
 fn path_traced_masks_cover_as_the_raster_draws_them() {
     const SIZE: u32 = 64;
     const BARS: u32 = 8;
@@ -11109,16 +11112,21 @@ fn path_traced_masks_cover_as_the_raster_draws_them() {
         ..Material::default()
     };
     let fence = stores.materials.add(&fence);
+    let solid = stores.materials.add(&Material {
+        unlit: true,
+        ..Material::default()
+    });
     let square = model_square(&mut stores.meshes);
     let fence = MeshDraw::with_material(square, fence, &stores.materials, &mut stores.shaders);
-    let mut draws = Draws::default();
+    let solid = MeshDraw::with_material(square, solid, &stores.materials, &mut stores.shaders);
     // The fence fills the view, a little turned, so bars' edges fall between pixels' centers.
     let turned = Quat::from_rotation_z(0.1);
-    draws.push_draw(
-        Mat4::from_rotation_translation(turned, Vec3::ZERO) * Mat4::from_scale(Vec3::splat(2.0)),
-        &fence,
-        0,
-    );
+    let placed =
+        Mat4::from_rotation_translation(turned, Vec3::ZERO) * Mat4::from_scale(Vec3::splat(2.0));
+    let mut draws = Draws::default();
+    draws.push_draw(placed, &fence, 0);
+    let mut solid_draws = Draws::default();
+    solid_draws.push_draw(placed, &solid, 0);
     let viewpoint = Viewpoint {
         position: DVec3::new(0.0, 0.0, 5.0),
         projection: Projection::Orthographic {
@@ -11129,7 +11137,21 @@ fn path_traced_masks_cover_as_the_raster_draws_them() {
         ..Viewpoint::default()
     };
     let viewport = filling([SIZE, SIZE]);
-    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    settle(
+        &mut renderer,
+        &mut stores,
+        viewport,
+        viewpoint,
+        &solid_draws,
+    );
+    traced(
+        &mut renderer,
+        &mut stores,
+        viewport,
+        viewpoint,
+        &solid_draws,
+        1,
+    );
     render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
     let raster = frame_pixels(&mut renderer);
     let traced = traced(&mut renderer, &mut stores, viewport, viewpoint, &draws, 64);
