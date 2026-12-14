@@ -409,6 +409,12 @@ const GROUPS: [Group; 7] = [
                 &[],
             ),
             (
+                "languages",
+                "Languages",
+                "Arabic and Hebrew right to left, among Latin and icons.",
+                &[],
+            ),
+            (
                 "shader",
                 "A shader of its own",
                 "A custom plasma shader with hot reload.",

@@ -23,6 +23,9 @@
 //!   a crate.
 //! - `shapes.ron`: circles, discs and rings, crisp and faded.
 //! - `text.ron`: the engine's font and the project's, aligned, sized, colored and turned.
+//! - `languages.ron`: Arabic and Hebrew running right to left, with Latin and digits among them and
+//!   they among Latin. A bold font falls back to the engine's bold Noto, and a button's picture
+//!   draws inside a sentence. Two texts set at Start show each direction's start side.
 //! - `hierarchy.ron`: children carried by their parents.
 //! - `physics.ron`: 2D boxes and circles, dynamic, kinematic and static.
 //! - `shader.ron`: the game's own shader, `shaders/plasma.slang`, reloading as it's saved.

@@ -130,6 +130,8 @@ Each phase's milestones, and what each deferred, are in git history.
   a copy of them. Under TAA a view drawn below its size resolves at its size (2026-12-12)
 - **Paths traced without ray queries**: gg-bvh's hierarchies, built on the CPU and walked in the
   tracer's shader, so Macs show and capture `path_traced` (2026-12-12)
+- **Text past Latin**: glyphs baked as text first draws them, fallback fonts with Noto Sans Arabic
+  and Hebrew, and text that runs both ways by gg-bidi's UAX #9 (2026-12-13)
 
 ## Open
 
@@ -167,10 +169,6 @@ stay as templates and tests.
 | 2000s | Worms, Dwarf Fortress, Braid |
 | 2010s | Terraria, Stardew Valley, Celeste, Dead Cells, Vampire Survivors |
 | 2020s | Octopath Traveler, Noita |
-
-**Text past Latin.** Glyphs baked as they're first used, fallback fonts and right-to-left text. It's
-what's left of replacing libraries: a study of every dependency (2026-12-07) keeps the rest, or has
-them replaced at a trigger, under Deferred.
 
 ## Deferred
 
@@ -302,7 +300,11 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 
 | Deferred | Add when |
 |---|---|
-| Text past the Roadmap's: ligatures, variable and color fonts; wrapping the world's `Text` and buttons | A game's language or look needs it |
+| Chinese, Japanese and Korean in the engine: a font of them shipped, and vertical text. A game names its own font in `fallback_fonts` | A game wants them without a font of its own, or written vertically |
+| Line breaks between words without spaces, as Chinese, Japanese, Korean and Thai are written (UAX #14, and a dictionary for Thai) | A game wraps text in those languages |
+| Justified text, and kashida, which justifies Arabic by stretching its joins; UIs mirrored for right-to-left languages, their rows and icons laid out from the right | A game ships in Arabic or Hebrew |
+| A chain of fallback fonts for each font, in place of the game's one | Two of a game's fonts want different fallbacks, as a title's and a body's |
+| Ligatures in Latin, variable and color fonts; wrapping the world's `Text` and buttons | A game's language or look needs it |
 | Conversations as files the editor edits, with their conditions and effects | A game's writers want them |
 | Dialogue a language model writes, its replies entered as input so recordings and peers keep them | Townsfolk must answer what players type |
 | Text facing the camera; multiline Inspector text | A 3D game labels, or long texts are edited |

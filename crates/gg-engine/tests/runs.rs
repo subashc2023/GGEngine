@@ -40,6 +40,9 @@ mod project;
 #[path = "runs/settings.rs"]
 mod settings;
 #[cfg(feature = "dev")]
+#[path = "runs/text.rs"]
+mod text;
+#[cfg(feature = "dev")]
 #[path = "runs/ui.rs"]
 mod ui;
 
@@ -101,6 +104,13 @@ const CASES: &[Case] = &[
         name: "settings::the_display_tab_draws_as_its_reference_in_both_themes",
         gpu: true,
         run: settings::run,
+    },
+    #[cfg(feature = "dev")]
+    Case {
+        key: "text",
+        name: "text::text_in_latin_arabic_and_hebrew_draws_as_its_reference",
+        gpu: true,
+        run: text::run,
     },
     #[cfg(feature = "dev")]
     Case {

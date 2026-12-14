@@ -6,7 +6,8 @@
 //! - Sprites, circles, meshes, glTF models and a skinned Fox.
 //! - A turning hierarchy, and wrapping drifters whose ticks despawn and spawn entities.
 //! - Colliders' outlines.
-//! - Text, also on the canvas.
+//! - Text, also on the canvas: Latin with Arabic and Hebrew among it, and Arabic and Hebrew
+//!   with Latin among them, their glyphs from the engine's fallback faces.
 //! - A UI from its file, its data set each frame, with input that changes nothing.
 //! - A second UI of that file with a scroll scrolled and a drop-down open.
 //! - A settings screen of 30 rows, its list written whole each frame and its focus moving through
@@ -256,6 +257,8 @@ struct Scene {
     asked: [Option<[Pick; 2]>; ASKED],
     /// Written again in its memory each frame.
     text: String,
+    /// Written again in its memory each frame: text that runs right to left.
+    rtl: String,
 }
 
 fn pressed(key: Key) -> Event<'static> {
@@ -673,11 +676,21 @@ impl Layer for Scene {
             ..Circle::default()
         };
         cx.draw_circle(Mat4::from_translation(Vec3::new(1.5, 5.0, 0.0)), ring);
-        // Same-length text shaped again each frame, kerned, over two lines. It's in the world, so
-        // it stays as the world holds.
+        // Same-length text shaped again each frame, kerned, over three lines, the last with
+        // Hebrew and Arabic among its Latin. It's in the world, so it stays as the world holds.
         self.text.clear();
         let shown = self.frames.min(HELD_FROM);
-        let written = write!(self.text, "Frame {shown:06}\nAVA Æ€ ‘f’ \u{7}漢");
+        let written = write!(
+            self.text,
+            "Frame {shown:06}\nAVA Æ€ ‘f’ \u{7}漢\nPeace: \u{5e9}\u{5dc}\u{5d5}\u{5dd} {shown:06} \u{633}\u{644}\u{627}\u{645}"
+        );
+        written.expect("a string takes any text");
+        // Arabic, then Hebrew, each line from the right, with the frame's number among them.
+        self.rtl.clear();
+        let written = write!(
+            self.rtl,
+            "\u{645}\u{631}\u{62d}\u{628}\u{627} {shown:06} GG\n\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{5e2}\u{5d5}\u{5dc}\u{5dd}"
+        );
         written.expect("a string takes any text");
         let style = TextStyle {
             font: Some(self.assets().font),
@@ -687,6 +700,8 @@ impl Layer for Scene {
         };
         let corner = Mat4::from_translation(Vec3::new(-6.0, -6.0, 0.0));
         cx.draw_text(corner, &self.text, &style);
+        let other = Mat4::from_translation(Vec3::new(6.0, -6.0, 0.0));
+        cx.draw_text(other, &self.rtl, &style);
         // Away from the view's middle. The cursor is found too, like a menu finds what it's over.
         let mut canvas = cx.canvas([Align::End, Align::Start]);
         let backing = Mat4::from_translation(Vec3::new(-200.0, -80.0, 0.0))

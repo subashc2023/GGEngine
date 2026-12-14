@@ -68,7 +68,8 @@ sandbox  editor   player       apps/: executables          gg  tools/: tools
             |  \  \_______________________________________ gg-api - gg-sha256
             |   \  \______________________________________ gg-ui
             |    \  \_________ gg-relay - relay
-            |     \___________ gg-msdf
+            |     \  \________ gg-msdf
+            |      \__________ gg-bidi
           gg-sim
             |
         gg-world - gg-macros
@@ -125,8 +126,11 @@ how crates depend on each other, and why each is a crate of its own.
   - A derive on a mirror (`#[reflect(remote = ..)]`) describes a struct of another crate, such as
     gg-renderer's ([ECS](#ecs)).
 - **`gg-msdf`:** a crate of its own so that development builds can optimize it without optimizing
-  `gg-engine`. They bake the fonts a game brings at each run's start. Of the `gg-*` crates, it uses
-  only `gg-core`.
+  `gg-engine`. They bake glyphs as text first draws them ([Text](#text)). Of the `gg-*` crates, it
+  uses only `gg-core`.
+- **`gg-bidi`:** a crate of its own so that development builds can optimize it without optimizing
+  `gg-engine`. They resolve each text's directions and scripts as it's shaped ([Text](#text)). It
+  uses no `gg-*` crate.
 - **`gg-ui`:** opens no window, file, font or sound. The engine lends it what it needs to know and
   draws the shapes and texts it gives back ([A game's UI](#a-games-ui)).
   - Of the `gg-*` crates, it uses only `gg-core` and `gg-diag`. So `gg ui check` reads UI files
@@ -257,8 +261,8 @@ The docs are a gate: rustdoc's warnings, including private items.
 A module becomes its own crate once it has its own responsibility and a second user, not before.
 
 - The package's formats stay in `gg-engine` although the cooker uses them.
-- The cooker builds with the engine anyway, baking fonts and compiling shaders through its hidden
-  `cook` module.
+- The cooker builds with the engine anyway, checking fonts and compiling shaders through its
+  hidden `cook` module.
 
 ## Game code
 
@@ -793,8 +797,9 @@ lines.
 - **Projects.** A game's project is its crate's directory.
   - Its manifest, `project.ron`, names the package, asset root, scenes folders and start scene
     ([project.rs](crates/gg-api/src/project.rs)).
-  - The manifest may also name the relay its sessions meet through, its icon, its UIs' theme, and
-    the images its code loads as textures by path (`textures`).
+  - The manifest may also name the relay its sessions meet through, its icon, its UIs' theme, the
+    fonts its text falls back to (`fallback_fonts`, [Text](#text)), and the images its code loads
+    as textures by path (`textures`).
   - Its `identifier`, such as `com.studio.game`, names the folders of a player's saves, settings and
     mods, and the macOS bundle. `gg ship` refuses the placeholder that `gg new` writes, because a
     game that changes it later loses its players' saves.
@@ -810,9 +815,11 @@ lines.
     - Each file in it that zstd makes an eighth smaller or more is compressed by itself, so a run
       still reads one without the others.
     - Textures are compressed already, so they and the models made of them stay as they are.
-  - It holds the manifest's asset root, start scene, relay and theme, and what runs load.
-  - Anything a load would make is cooked: font fields, SPIR-V, compressed textures, optimized
-    meshes. So a shipped run needs no slangc and decodes no PNG.
+  - It holds the manifest's asset root, start scene, relay, theme and fallback fonts, and what runs
+    load.
+  - Anything a load would make is cooked: SPIR-V, compressed textures, optimized meshes. So a
+    shipped run needs no slangc and decodes no PNG. A font goes as its file, because every build
+    bakes glyphs as text first draws them.
   - A model holds its images cooked, so the package leaves out an image that only models name.
     - Text that names the image keeps it as a texture: a scene, prefab, UI or script, by its ID or
       path.
@@ -2897,6 +2904,44 @@ nothing.
   - The world's `Clock` colors each map's sky by its daylight, so night darkens the surface and a
     day's cycle needs no script.
 
+### Text
+
+Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance fields
+([font.rs](crates/gg-engine/src/font.rs)).
+
+- **Glyphs bake as text first draws them**, in every build, from fonts' files.
+  - A frame's end bakes the glyphs its texts lacked, on the job system's threads: at most 64, and
+    about 64 letters' texels.
+  - A text missing a glyph draws nothing until all its glyphs are baked, so no text shows in part.
+    The run counts the glyphs waited for as loading, so a capture waits for them.
+  - Packages hold fonts' files only. The icons' outlines are code, in every build.
+- **Pages hold the glyphs.** A page is a texture of data 1,024 texels square, shared by every
+  font.
+  - A run reserves 16 pages' texture slots as it starts, so no other texture's index depends on
+    when text first draws. A page takes its 4 MiB of the GPU's memory from its first glyph on.
+  - Once every page is full, the page drawn least lately empties, and its glyphs bake again when
+    next drawn. A page drawn this frame never empties, so a frame draws what it baked.
+  - Glyphs a frame's texts want past what the pages hold wait, and warn `engine.glyphs_full` once.
+- **A character a text's font lacks falls back.** A text's chain of faces is its own font, the
+  game's `fallback_fonts`, Inter, Noto Sans Arabic, Noto Sans Hebrew, then the icons.
+  - A font of weight 600 or more falls back to the engine's bold faces.
+  - Each character draws from the first face that has it. Marks and joiners stay in the face of
+    the character before them. So do spaces, digits and punctuation, if that face has them. So a
+    word shapes whole.
+  - A character no face has draws the text's own font's `.notdef`.
+  - The engine ships no Chinese, Japanese or Korean font, because one takes several MiB, up to
+    some 20. A game that writes them names one in `fallback_fonts`, which holds at most 8 fonts.
+- **Text runs both ways.** gg-bidi resolves each line's directions by UAX #9 and its scripts by
+  UAX #24. harfrust shapes each run of one face, script and direction.
+  - A text's first strong character sets the direction of all its lines. `Align::Start` and `End`
+    are that direction's start and end sides.
+  - Latin, Greek and Cyrillic runs shape without optional ligatures and contextual alternates, so
+    carets and wraps fall between every letter. Arabic and Hebrew shape with the font's defaults.
+  - A text field places carets and clicks visually. Left and Right move visually on a line of one
+    direction, and by the text's order across directions.
+- Latin, Greek, Cyrillic, Arabic and Hebrew are covered. Line breaking by UAX #14, vertical text,
+  kashida and mirrored UIs aren't ([docs/PLAN.md](docs/PLAN.md)'s Deferred).
+
 ### Light
 
 - Models shade by glTF's metallic-roughness BRDF. Lights are KHR_lights_punctual's, binned into
@@ -3419,7 +3464,7 @@ The engine vendors Luau's C++, luau0-src, in
 | GPU API | Vulkan through `ash`: one backend, no multi-API abstraction layer |
 | GPU memory | VMA, through our own binding: budgets, aliasing, pools and defragmentation |
 | A game's UI | Our own, `gg-ui`, drawn on the canvas |
-| Text | Shaped by `harfrust`, drawn from distance fields by our own `gg-msdf`; Inter by default |
+| Text | Shaped by `harfrust`, ordered by our own `gg-bidi`, drawn from distance fields by our own `gg-msdf`; Inter, then Noto Sans Arabic and Hebrew |
 | Development UI | egui, drawn by `gg-renderer`, with a dock of our own |
 | Project state | RON in a canonical form, and UIs and themes in `gg-ui`'s language ([Project state](#project-state)) |
 | ECS, navigation | Our own ([ECS](#ecs), [Navigation](#navigation)) |
@@ -3432,8 +3477,8 @@ The license is `MIT OR Apache-2.0`, at the user's choice, like most Rust crates
 ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE)).
 
 - Contributions come under the same terms.
-- A file beside a license of its own keeps that license, such as the fonts' OFL and the fox's CC BY
-  4.0.
+- A file beside a license of its own keeps that license, such as the fonts' OFL, Unicode's data's
+  license and the fox's CC BY 4.0.
 - A game links the engine into its own executable. So a copyleft license such as the GPL would bind
   every game made with the engine, console games too, whose SDKs can't be opened.
 
