@@ -6,7 +6,8 @@
 // Unidirectional path tracing, at most `MOST_BOUNCES` bounces, Russian roulette after
 // `SURE_BOUNCES`:
 // - At each hit, every light whose light reaches it by next-event estimation, with a shadow ray:
-//   the frame's lights are deltas, and the sky holds no sun a directional light stands for.
+//   the frame's lights are deltas, and the sky holds no sun a directional light stands for. A
+//   faint light's shadow ray is traced by chance (`FAINT`).
 // - Then a bounce: the walk's way out (below), or the cosine, picked by their estimated shares.
 // - The sky's light (its specular cube's level 0) where a path escapes, emission where it hits it,
 //   and an unlit material's color, each over the exposure, as the view shows them already exposed.
@@ -110,6 +111,16 @@ static const uint SURE_BOUNCES = 3;
 // manhole; at 1, it loses nearly twice the light there, for a tenth fewer. Cycles' Filter Glossy,
 // at its default, floors GGX's alpha after a diffuse bounce at 0.41 or more; this, at 0.25.
 static const float MOST_ROUGHNESS_FLOOR = 0.5;
+// The least light a light's shadow ray is always traced for: what it reflects unshadowed, exposed,
+// in its strongest channel (`strongest`). A fainter one's is traced by chance, its light over the
+// chance, so none brings a path more than this in any channel; judged by luminance, a pure blue
+// one brought 14 times it. Bistro's 96 point lights' shadow rays were 40% of its paths' time.
+static const float FAINT = 0.01;
+
+// The strongest of a color's channels.
+float strongest(float3 color) {
+    return max(max(color.r, color.g), color.b);
+}
 
 // PCG's 32-bit generator (O'Neill, 2014), its state seeded by `pcg2d` from the pixel and the path.
 struct Random {
@@ -790,12 +801,29 @@ float3 path<S : IScene>(Frame frame, S scene, float3 origin, float3 direction,
         float3 view = -direction;
         float3 v = normalize(float3(dot(view, t), dot(view, b), lit.n_dot_v));
         for (uint i = 0; i < frame.light_count; i++) {
+            // Out of range: `arriving`'s window is 0 there, but it would weigh the cone first.
+            // Bistro's paths found 97% of its 96 lights out of range; skipping them here took a
+            // tenth off the pass.
+            Light shining = frame.lights[i];
+            float3 between = shining.position - at.world;
+            float reach2 = dot(between, between) * shining.inverse_range * shining.inverse_range;
+            if (shining.kind != 0 && reach2 >= 1.0) {
+                continue;
+            }
             float3 to_light;
             float3 arrived = arriving(frame.lights, i, at.world, to_light);
             float n_dot_l = dot(lit.normal, to_light);
-            // Lights out of range or cone skipped: under Bistro's 96 point lights, their shadow
-            // rays and walks would be most of a path's cost.
+            // Lights out of cone skipped too: under Bistro's 96 point lights, their shadow rays and
+            // walks would be most of a path's cost.
             if (n_dot_l <= 0.0 || !any(arrived > 0.0)) {
+                continue;
+            }
+            // A faint light's shadow ray is traced by chance, its light over the chance: what it
+            // reflects unshadowed, exposed, in its strongest channel, over `FAINT`.
+            float3 reflected = brdf(lit, to_light, n_dot_l) * n_dot_l;
+            float kept = min(strongest(throughput * reflected * arrived) * frame.exposure / FAINT,
+                             1.0);
+            if (!(kept > 0.0) || next(random) >= kept) {
                 continue;
             }
             // Where the triangle's face turns from the light before its normal does, a shadow ray
@@ -803,12 +831,11 @@ float3 path<S : IScene>(Frame frame, S scene, float3 origin, float3 direction,
             // steps along the terminator. It leaves the smooth surface instead.
             float3 leaving =
                 dot(geometric, to_light) > 0.0 ? from : offset_ray(at.lifted, geometric);
-            Light shining = frame.lights[i];
             float reach = shining.kind == 0 ? FARTHEST : length(shining.position - leaving);
             if (scene.unoccluded(frame.materials, leaving, to_light, reach)) {
                 float3 l = float3(dot(to_light, t), dot(to_light, b), n_dot_l);
                 float3 later = scattered_later(v, l, lit.alpha2, lit.f0, random);
-                light += throughput * (brdf(lit, to_light, n_dot_l) * n_dot_l + later) * arrived;
+                light += throughput * (reflected + later) * arrived / kept;
             }
         }
         // The next way: one lobe, picked by its estimated share, its light over the chance. The

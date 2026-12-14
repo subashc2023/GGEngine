@@ -131,6 +131,7 @@ fn main() -> ExitCode {
         path_traced_light_is_even_where_a_normal_map_turns_from_the_view,
         path_traced_light_is_even_off_a_mirror_after_a_rough_bounce,
         path_traced_sunlight_fades_across_a_coarse_spheres_terminator,
+        path_traced_faint_colored_light_is_judged_by_its_strongest_channel,
         specular_glossiness_shades_as_its_metallic_roughness_equal,
         a_skys_sun_lights_once,
         a_skys_bright_cloud_isnt_its_sun,
@@ -273,6 +274,7 @@ fn main() -> ExitCode {
         path_traced_light_is_even_where_a_normal_map_turns_from_the_view,
         path_traced_light_is_even_off_a_mirror_after_a_rough_bounce,
         path_traced_sunlight_fades_across_a_coarse_spheres_terminator,
+        path_traced_faint_colored_light_is_judged_by_its_strongest_channel,
     );
     WALKED.store(false, Ordering::Relaxed);
     run!(tests, walked_paths_find_what_ray_queries_find);
@@ -11441,6 +11443,61 @@ fn path_traced_sunlight_fades_across_a_coarse_spheres_terminator() {
          as (light, n·l): {:?}",
         dark.len(),
         &dark[..dark.len().min(8)]
+    );
+}
+
+/// A white diffuse floor, seen from above, lit straight down by a pure blue sun. It reflects half
+/// the least light whose shadow rays are always traced, so they're traced half the time, each
+/// bringing twice the light. Judged by luminance, they'd be traced 1 time in 28, each bringing 14
+/// times it. The floor's blue is the sun's within 10%, and its pixels' blue strays from their mean
+/// by under 0.3 of it: 0.12 as traced, 0.64 judged by luminance.
+fn path_traced_faint_colored_light_is_judged_by_its_strongest_channel() {
+    const SIZE: u32 = 32;
+    let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
+        return;
+    };
+    let mut stores = Stores::default();
+    let square = model_square(&mut stores.meshes);
+    // Diffuse alone: a specular color of 0 reflects nothing.
+    let white = Material {
+        base_color: Vec4::ONE,
+        workflow: Workflow::SpecularGlossiness {
+            specular: Vec3::ZERO,
+            glossiness: 0.0,
+        },
+        ..Material::default()
+    };
+    let white = stores.materials.add(&white);
+    let floor = MeshDraw::with_material(square, white, &stores.materials, &mut stores.shaders);
+    let mut draws = Draws::default();
+    draws.push_draw(facing_up(40.0, Vec3::ZERO), &floor, 0);
+    // What the floor reflects, exposed at 1: half of trace.slang's `FAINT`.
+    const REFLECTED: f32 = 0.005;
+    stores.lights = vec![RenderLight {
+        color: Vec3::new(0.0, 0.0, REFLECTED * PI),
+        ..sun(Vec3::NEG_Y, None)
+    }];
+    let viewpoint = looking_down(Vec3::new(0.0, 20.0, 0.0), 4.0, 22.0);
+    let viewport = filling([SIZE, SIZE]);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let frame = traced(&mut renderer, &mut stores, viewport, viewpoint, &draws, 64);
+    let blues: Vec<f32> = (frame.as_chunks::<4>().0.iter())
+        .map(|&[_, _, b, _]| decoded(b))
+        .collect();
+    let mean = blues.iter().sum::<f32>() / blues.len() as f32;
+    assert!(
+        (mean / REFLECTED - 1.0).abs() < 0.1,
+        "the floor's blue is {mean}, not {REFLECTED}"
+    );
+    let variance = blues
+        .iter()
+        .map(|blue| (blue - mean) * (blue - mean))
+        .sum::<f32>()
+        / blues.len() as f32;
+    let stray = variance.sqrt() / mean;
+    assert!(
+        stray < 0.3,
+        "the floor's pixels' blue strays by {stray:.3} of its mean"
     );
 }
 

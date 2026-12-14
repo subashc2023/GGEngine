@@ -387,7 +387,7 @@ Each step reverts on its own, later steps first. Reverting step 4 needs packages
   - `path_traced_masks_cover_as_the_raster_draws_them` traces its square opaque first. With the
     rebuild left out, its queried run fails: "the fence covers 1.000 of the view traced, 0.497
     drawn".
-- Step 2: done, uncommitted. Every traced test passes unchanged on both scenes.
+- Step 2: done, committed. Every traced test passes unchanged on both scenes.
   - Wall time can't time walked paths. `Pace` gives a frame a whole number of paths, and walked
     frames on the 4090 take 1 to 3. So a small change in a path's cost moves a capture's rate
     between a few levels.
@@ -409,3 +409,25 @@ Each step reverts on its own, later steps first. Reverting step 4 needs packages
     reading the row: the driver drops what's unused.
   - Walked was timed with `found` reading the transform from `Traced`. `nearest` reads it now, from
     the row `found` reads next.
+- Step 3: done, uncommitted. The light loop matches `ad79af2d`'s except `visibility` (step 5).
+  - `path_traced_faint_colored_light_is_judged_by_its_strongest_channel` passes on both scenes. It
+    also passes before step 3, where every shadow ray is traced. Judged by luminance it fails
+    (stray 0.641), and without dividing by the chance (mean 0.0025 of 0.005).
+  - Timed as step 2 was, with paths a frame pinned by a scratch env var in `Pace::next`, so both
+    builds take the same paths. Medians of 4 ABBA runs' frames, 1280×720, in ms:
+
+    | Scene | Paths a frame | Before | After |
+    |---|---|---|---|
+    | Queried Bistro | 8 | 27.33–27.53 | 14.92–15.15 (−45%) |
+    | Walked Bistro | 1 | 59.31–59.39 | 14.33–14.39 (−76%) |
+    | Walked Sponza | 2 | 12.86–12.89 | 10.42–10.43 (−19%) |
+    | Queried Sponza | 32 | 26.69–27.18 | 25.80–26.23, one run 28.80 |
+
+  - Paced freely, Bistro's 1,024 paths take 2.0 s against 4.5 s at 1280×720, and 4.6–6.3 s against
+    8.9 s at 1920×1080. Walked at 1280×720, 15–17 s; before, 377–405 paths in a capture's 25 s.
+  - Means in linear light: captures under `Tonemapper::None`, bloom 0, at EV 14.5, 10.5 and 7.5,
+    merged per pixel; two seed sets a build (a scratch offset in `seeded`). Queried Bistro's view
+    mean is 0.029148 before and after on one set, 0.029142 and 0.029140 on the other. Over 878
+    tiles of 32 pixels, after differs from before by +0.00% (s.e. 0.01%), the darkest quarter by
+    −0.01% (s.e. 0.04%). Each pixel's noise at 1,024 paths is unchanged: median 5.57% against
+    5.56%.

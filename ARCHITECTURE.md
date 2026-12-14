@@ -3109,6 +3109,7 @@ it by numbers. It's not a mode games ship with.
     light would end in steps at triangles' edges.
   - Emission shows only on paths whose every bounce was specular, because the raster lights nothing
     by emission.
+  - A faint light's shadow ray is traced by chance, its light over the chance, so none adds a speck.
   - GGX's specular light scattered more than once is exact, by Heitz et al.'s random walk on the
     microsurface, for the sky and every light.
   - The raster's fits are held to it, so what they miss shows as measured differences.
