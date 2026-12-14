@@ -84,6 +84,7 @@ fn main() -> ExitCode {
         textures_come_to_show_images_before_the_frames_passes,
         stand_ins_live_while_slots_show_them,
         free_slots_sample_the_stand_in,
+        pipelines_specialize_their_shaders_by_their_constants,
         missed_signals_end_waits_with_a_code(&log),
         images_past_the_devices_most_are_refused,
         buffers_past_the_devices_limit_are_refused,
@@ -1483,6 +1484,7 @@ fn shadow_maps_draw_depth_alone_and_sample_by_comparison() {
         ids_write: false,
         depth_bias,
         depth_clamp,
+        constants: &[],
     };
     let depth = Pipeline::graphics(&device, &desc(Format::DEPTH, None, 2.0, true))
         .expect("a pipeline of depth alone");
@@ -1637,6 +1639,7 @@ fn depth_pipelines(device: &Arc<Device>) -> DepthPipelines {
             ids_write: false,
             depth_bias: 0.0,
             depth_clamp: false,
+            constants: &[],
         };
         Pipeline::graphics(device, &desc).expect("a pipeline")
     };
@@ -3601,6 +3604,53 @@ fn free_slots_sample_the_stand_in() {
             assert_eq!(*pixel, expected, "frame {i}: slot {slot}");
         }
     }
+}
+
+/// A pipeline's constants specialize its shaders: `sample.slang` specialized to invert draws what it
+/// samples inverted. Without constants, it keeps the shader's default.
+fn pipelines_specialize_their_shaders_by_their_constants() {
+    let device = device();
+    let spirv = sampling_spirv();
+    let plain = sampling_pipeline(&device, &spirv);
+    let (format, blend) = (ColorImage::FORMAT, Blend::Opaque);
+    let inverted = GraphicsDesc {
+        constants: &[1],
+        ..GraphicsDesc::new("inverted probes", &spirv, c"fragment_main", format, blend)
+    };
+    let inverted = Pipeline::graphics(&device, &inverted).expect("a pipeline");
+    let mut image = ColorImage::new(&device, 2, 1, "specialized probes").expect("an image");
+    let mut frames = Frames::new(&device).expect("frames");
+    let (graph, passes) = clearing(1, [0.5; 4]);
+    let format = TextureFormat::Rgba8Srgb;
+    let texture = Texture::new(&device, 1, 1, format, false, "specialized texture");
+    let mut texture = texture.expect("a texture");
+    let mut frame = frames
+        .begin([Target::Image(&mut image)], &graph)
+        .expect("a frame")
+        .expect("an offscreen image can always be rendered into");
+    let written = frame.write_texture(&mut texture, [0, 0], [1, 1], &[255, 0, 0, 255]);
+    written.expect("a write");
+    let mut pass = frame
+        .render(passes[0])
+        .expect("an offscreen image is always there");
+    for (x, pipeline) in (0..).zip([&plain, &inverted]) {
+        pass.set_pipeline(pipeline);
+        pass.set_viewport([x, 0], [1, 1]);
+        // In the order `sample.slang` takes them.
+        let words = [
+            texture.index(),
+            Sampler::NearestClamp.index(),
+            0,
+            0.5f32.to_bits(),
+            0.5f32.to_bits(),
+        ];
+        pass.push_constants(&words.map(u32::to_ne_bytes).concat());
+        pass.draw(3, 1);
+    }
+    drop(pass);
+    frame.submit().expect("the frame's submission");
+    let pixels = image.read_back().expect("the image's pixels");
+    assert_eq!(pixels, [255, 0, 0, 255, 0, 255, 255, 255]);
 }
 
 /// A wait for a signal that never comes warns `gpu.slow_wait`, then fails with `gpu.hang` past its

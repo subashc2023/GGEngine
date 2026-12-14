@@ -2549,6 +2549,8 @@ A render scale below 1 draws the view at that share of its pixels each way
 - IDs stay at the drawn size until a pass upscales them by the nearest texel, for the canvas and
   what reads them.
 - Textures are sampled at the levels that the view's own size takes, so they blur once, not twice.
+  Apple's GPUs ignore a level's bias under anisotropic samplers, so there models draw a scaled
+  view by pipelines of their own, which scale the derivatives instead.
 - The canvas, tonemap, outline, picks and captures keep the view's own pixels.
 - Retina screens make it worth having. At 3024×1890 on an M5 Max, a scale of 0.75 takes Bistro's
   frames from 5.28 ms to 4.05, and the FPS demo's from 2.65 to 2.25. TAA's resolve, about 1 ms,

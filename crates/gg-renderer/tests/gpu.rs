@@ -5048,19 +5048,15 @@ fn picks_answer_what_their_frame_drew() {
 }
 
 /// A view rendered at half its size samples textures at the level its own size would, on sprites
-/// and models. Its canvas samples as ever.
+/// and on models of each alpha mode, with and without a visibility buffer. Its canvas samples as
+/// ever.
 ///
 /// The texture is a checkerboard of single texels, black and white, a texel a pixel. Its next level
 /// is gray all over. At half size, each pixel's middle is a white texel's, so the finest level
 /// shows white where the next would show gray.
-///
-/// Apple's GPUs show models drawn directly at the next level (docs/DEFECTS.md), and those drawn by
-/// meshlets as the others do.
 fn a_scaled_view_samples_textures_as_at_its_own_size() {
-    const WIDTH: u32 = 112;
+    const WIDTH: u32 = 192;
     const HEIGHT: u32 = 48;
-    let mut renderer = renderer(WIDTH, HEIGHT);
-    let mut stores = Stores::default();
     let viewport = filling([WIDTH, HEIGHT]);
     // A unit a pixel.
     let viewpoint = Viewpoint {
@@ -5077,19 +5073,6 @@ fn a_scaled_view_samples_textures_as_at_its_own_size() {
             [shade, shade, shade, 255]
         })
         .collect();
-    let checker = (stores.textures)
-        .add("fine checker", [32, 32], &checker, Mipmaps::Averaged)
-        .expect("a texture");
-    let sprite = Sprite {
-        texture: Some(checker),
-        ..Sprite::default()
-    };
-    let square = model_square(&mut stores.meshes);
-    let material = stores.materials.add(&Material {
-        base_color_texture: Sampled::of(checker),
-        ..Material::default()
-    });
-    let model = MeshDraw::with_material(square, material, &stores.materials, &mut stores.shaders);
     // 32 pixels a side, its top left `x` and 8.5 pixels from the view's.
     let placed = |x: f32| {
         let center = Vec3::new(
@@ -5099,36 +5082,72 @@ fn a_scaled_view_samples_textures_as_at_its_own_size() {
         );
         Mat4::from_translation(center) * Mat4::from_scale(Vec3::new(32.0, 32.0, 1.0))
     };
-    let mut draws = Draws::default();
-    draws.push_sprite(placed(8.5), sprite);
-    draws.push_draw(placed(72.5), &model, 0);
-    // Two texels a pixel, between them.
-    let mut canvas = Draws::default();
-    let at = Mat4::from_translation(Vec3::new(56.0, 24.0, 0.0));
-    canvas.push_sprite(at * Mat4::from_scale(Vec3::new(16.0, 16.0, 1.0)), sprite);
-    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
-    for (render_scale, drawn) in [(1.0, [188, 188, 188, 255]), (0.5, [255; 4])] {
-        for _ in 0..2 {
-            let data = RenderData {
-                render_scale,
-                canvas: &canvas,
-                ..stores.data(viewport, viewpoint, &draws)
-            };
-            render_without_ui(&mut renderer, data);
+    // Each model shader draws one square: opaque, masked and blended.
+    let modes = [
+        AlphaMode::Opaque,
+        AlphaMode::Mask { cutoff: 0.5 },
+        AlphaMode::Blend,
+    ];
+    let lefts = [72.5, 112.5, 152.5];
+    // Without a visibility buffer, models' meshlets draw by the model shaders' own pipelines.
+    for visibility_buffer in [true, false] {
+        let settings = Settings {
+            visibility_buffer,
+            ..settings(None)
+        };
+        let instance = harness::instance();
+        let renderer = Renderer::headless_on(&instance, &settings, WIDTH, HEIGHT);
+        let mut renderer = renderer.expect("a renderer");
+        let mut stores = Stores::default();
+        let checker = (stores.textures)
+            .add("fine checker", [32, 32], &checker, Mipmaps::Averaged)
+            .expect("a texture");
+        let sprite = Sprite {
+            texture: Some(checker),
+            ..Sprite::default()
+        };
+        let square = model_square(&mut stores.meshes);
+        let mut draws = Draws::default();
+        draws.push_sprite(placed(8.5), sprite);
+        for (alpha, left) in modes.into_iter().zip(lefts) {
+            let material = stores.materials.add(&Material {
+                base_color_texture: Sampled::of(checker),
+                alpha,
+                ..Material::default()
+            });
+            let (materials, shaders) = (&stores.materials, &mut stores.shaders);
+            let model = MeshDraw::with_material(square, material, materials, shaders);
+            draws.push_draw(placed(left), &model, 0);
         }
-        let shown = frame_pixels(&mut renderer);
-        let on_canvas = [188, 188, 188, 255];
-        let direct = cfg!(target_os = "macos") && !CUT_MESHLETS.load(Ordering::Relaxed);
-        let model = if direct { on_canvas } else { drawn };
-        for (pixel, expected) in [([24, 24], drawn), ([88, 24], model), ([56, 24], on_canvas)] {
-            let shown = pixel_at(&shown, WIDTH, pixel);
-            assert!(
-                close(shown, expected),
-                "{pixel:?} at {render_scale}: {shown:?}, not {expected:?}"
-            );
+        // Two texels a pixel, between them.
+        let mut canvas = Draws::default();
+        let at = Mat4::from_translation(Vec3::new(56.0, 24.0, 0.0));
+        canvas.push_sprite(at * Mat4::from_scale(Vec3::new(16.0, 16.0, 1.0)), sprite);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        for (render_scale, drawn) in [(1.0, [188, 188, 188, 255]), (0.5, [255; 4])] {
+            for _ in 0..2 {
+                let data = RenderData {
+                    render_scale,
+                    canvas: &canvas,
+                    ..stores.data(viewport, viewpoint, &draws)
+                };
+                render_without_ui(&mut renderer, data);
+            }
+            let shown = frame_pixels(&mut renderer);
+            let on_canvas = [188, 188, 188, 255];
+            let models = lefts.map(|left| ([left as u32 + 16, 24], drawn));
+            let others = [([24, 24], drawn), ([56, 24], on_canvas)];
+            for (pixel, expected) in others.into_iter().chain(models) {
+                let shown = pixel_at(&shown, WIDTH, pixel);
+                assert!(
+                    close(shown, expected),
+                    "{pixel:?} at {render_scale}, visibility buffer {visibility_buffer}: {shown:?}, \
+                     not {expected:?}"
+                );
+            }
         }
+        shut_down(renderer);
     }
-    shut_down(renderer);
 }
 
 /// A view rendered at half its size and upscaled, against the same view at its own size.

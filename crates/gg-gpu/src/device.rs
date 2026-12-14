@@ -239,6 +239,7 @@ pub struct Device {
     acceleration_structure_fn: Option<khr::acceleration_structure::Device>,
     /// `minAccelerationStructureScratchOffsetAlignment`, for a device that traces rays; else 0.
     scratch_alignment: u64,
+    ignores_anisotropic_bias: bool,
 }
 
 /// A device queue. Vulkan lets one thread at a time use a queue, hence the lock.
@@ -579,6 +580,7 @@ impl Device {
             limits: chosen.limits,
             buffer_limit: AtomicU64::new(chosen.buffer_limit),
             identity: chosen.identity,
+            ignores_anisotropic_bias: chosen.ignores_anisotropic_bias(),
             pipeline_cache: OnceLock::new(),
             allocator: ManuallyDrop::new(allocator),
             bindless,
@@ -643,6 +645,16 @@ impl Device {
     /// need them.
     pub fn mesh_shaders(&self) -> bool {
         self.mesh_shader_fn.is_some()
+    }
+
+    /// Whether its anisotropic samplers ([`Wrap::anisotropic`](crate::Wrap::anisotropic)) ignore a
+    /// level's bias
+    /// (`SampleBias`), as Apple's GPUs do.
+    ///
+    /// A shader keeping a scaled view's textures as sharp as at its own size scales the
+    /// derivatives there instead (`SampleGrad`).
+    pub fn ignores_anisotropic_bias(&self) -> bool {
+        self.ignores_anisotropic_bias
     }
 
     /// The mesh shaders' functions, for a device that draws through them.

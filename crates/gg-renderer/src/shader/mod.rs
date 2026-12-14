@@ -150,6 +150,9 @@ pub(crate) struct Added {
     /// What draws the meshlets a view keeps of a mesh. Only the engine's opaque and masked model
     /// shaders have it, because views draw meshlet meshes with them.
     pub(crate) meshlets: Option<Box<Meshlets>>,
+    /// Whether its fragment shaders scale their derivatives where specialized to
+    /// (`SCALED` in shaders/shading.slang): only the engine's model shaders'.
+    pub(crate) scales: bool,
 }
 
 /// A model shader's meshlet modules. Each module holds the entry points named:
@@ -178,12 +181,13 @@ pub(crate) struct Meshlets {
     pub(crate) vertices_normals: Vec<u8>,
 }
 
-/// A shader's modules, as [`Added`] keeps them.
+/// A shader's modules, as [`Added`] keeps them, and whether they scale ([`Added::scales`]).
 struct Modules<'a> {
     spirv: &'a [u8],
     shadow: Option<&'a [u8]>,
     canvas: Option<&'a [u8]>,
     meshlets: Option<&'a model::MeshletSpirv>,
+    scales: bool,
 }
 
 impl<'a> Modules<'a> {
@@ -194,6 +198,7 @@ impl<'a> Modules<'a> {
             shadow: None,
             canvas: None,
             meshlets: None,
+            scales: false,
         }
     }
 
@@ -319,7 +324,9 @@ impl Shaders {
     ///   - `reflections` are the view's [`Reflections`](crate::Reflections), which opaque fragments
     ///     sample at their pixel in place of the sky's specular light.
     ///   - `mip_bias` is below 0 in a view rendered below its size. A shader that samples with
-    ///     `SampleBias` by it keeps its textures as sharp as the engine's.
+    ///     `SampleBias` by it keeps its textures as sharp as the engine's, except through an
+    ///     anisotropic sampler on Apple's GPUs, which ignore the bias. `SampleGrad` by the
+    ///     derivatives times `exp2(mip_bias)` keeps them as sharp there.
     /// - It reads only the vertex at `SV_VulkanVertexID` and the instance at `SV_VulkanInstanceID`:
     ///   no vertex attributes, and not `SV_VertexID` or `SV_InstanceID`, which need a feature the
     ///   engine doesn't enable. A fragment shader reading its instance's parameters gets the
@@ -490,6 +497,7 @@ impl Shaders {
             shadow: None,
             canvas: None,
             meshlets: None,
+            scales: false,
         }));
     }
 
@@ -557,6 +565,7 @@ impl Shaders {
                     vertices_normals: module(meshlets.vertices_normals),
                 })
             }),
+            scales: modules.scales,
         }));
         index
     }
@@ -599,6 +608,7 @@ impl Shaders {
         let modules = Modules {
             shadow,
             meshlets: meshlets.as_ref(),
+            scales: true,
             ..Modules::of(spirv)
         };
         self.lazy(slot, modules, blend, true)

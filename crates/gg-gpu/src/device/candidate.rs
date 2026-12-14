@@ -327,6 +327,12 @@ impl Candidate {
         }
     }
 
+    /// Whether the GPU's anisotropic samplers ignore a level's bias, as Apple's do. Samplers that
+    /// don't filter anisotropically ([`anisotropy`](Self::anisotropy)) take it.
+    pub(super) fn ignores_anisotropic_bias(&self) -> bool {
+        self.anisotropy && self.identity.vendor == APPLE
+    }
+
     /// Whether compute shaders trace rays: as `wanted` says if given, else if the GPU can.
     ///
     /// Fails with `gpu.no_ray_query` if they're wanted and the GPU can't.
@@ -413,6 +419,9 @@ fn has_depth(instance: &Instance, physical: vk::PhysicalDevice) -> bool {
         | vk::FormatFeatureFlags2::TRANSFER_DST;
     features3.optimal_tiling_features.contains(needed)
 }
+
+/// Apple's PCI vendor ID, which KosmicKrisp gives Apple's GPUs.
+const APPLE: u32 = 0x106B;
 
 /// The least `maxBufferSize` and `maxMemoryAllocationSize` Vulkan allows: 1 GiB.
 const MIN_BUFFER_LIMIT: u64 = 1 << 30;
@@ -896,6 +905,19 @@ mod tests {
         assert_eq!(preferred(&candidates, "Gone GPU"), 3);
         // `--gpu` still names a GPU that isn't offered.
         assert_eq!(pick(&candidates, GpuChoice::Named("amd")).unwrap().index, 1);
+    }
+
+    #[test]
+    fn only_apples_anisotropic_samplers_ignore_a_bias() {
+        let mut gpu = candidate(0, "Apple M5 Max", vk::PhysicalDeviceType::INTEGRATED_GPU, 0);
+        assert!(!gpu.ignores_anisotropic_bias(), "another vendor's");
+        gpu.identity.vendor = APPLE;
+        assert!(gpu.ignores_anisotropic_bias());
+        gpu.anisotropy = false;
+        assert!(
+            !gpu.ignores_anisotropic_bias(),
+            "without anisotropic filtering"
+        );
     }
 
     #[test]
