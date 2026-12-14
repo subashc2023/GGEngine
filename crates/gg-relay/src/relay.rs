@@ -66,7 +66,7 @@ pub(crate) const REFUSAL_LOGS: Rate = Rate {
     burst: 10,
 };
 
-/// How long [`takes_ipv4`] waits for its own connection.
+/// How long [`owns`] waits for each of its own connections and datagrams.
 const PROBE: Duration = Duration::from_secs(1);
 
 /// A relay [`serve`] started.
@@ -496,7 +496,8 @@ impl Shared {
 ///
 /// Fails with `InvalidInput` if a rate of `limits` is 0 a second. Also fails if it can't bind both,
 /// at `address` or at any port it tries for port 0, if the OS gives no random numbers for its
-/// secret, or if it can't start its threads.
+/// secret, or if it can't start its threads. At an unspecified address, a port counts as taken
+/// where another socket takes what's sent to the loopback there.
 pub fn serve(address: &str, limits: Limits) -> io::Result<Relay> {
     serve_within(address, limits, Times::default())
 }
@@ -697,18 +698,26 @@ fn listen(address: &str) -> io::Result<Vec<(TcpListener, UdpSocket)>> {
 /// Binds [`both`] at `at`, and, at IPv6's unspecified address, at IPv4's too.
 ///
 /// - Where an IPv6 socket takes IPv4 too, as by default on Linux and macOS, it's the one socket of
-///   each protocol. IPv4's bind then fails as taken, and [`takes_ipv4`] checks that the relay's
-///   own socket took it.
+///   each protocol. IPv4's bind then fails as taken.
 /// - Where it doesn't, as on Windows, IPv4 gets sockets of its own.
 /// - Where IPv6 fails to bind other than as taken, as on a host without IPv6, the relay listens on
 ///   IPv4 only, and warns (`relay.ipv6`).
+///
+/// At an unspecified address, the sockets must take what's sent to the loopback of each family they
+/// serve ([`owns`]). Otherwise the port fails as taken, and [`listen`] picks another for port 0.
 fn families(at: &[SocketAddr]) -> io::Result<Vec<(TcpListener, UdpSocket)>> {
     let any = (at.first()).filter(|at| at.ip() == IpAddr::V6(Ipv6Addr::UNSPECIFIED));
     let Some(&any) = any else {
-        return both(at).map(|bound| vec![bound]);
+        let bound = both(at)?;
+        match bound.0.local_addr()?.ip() {
+            IpAddr::V4(ip) if ip.is_unspecified() => owns(&bound, Ipv4Addr::LOCALHOST.into())?,
+            IpAddr::V6(ip) if ip.is_unspecified() => owns(&bound, Ipv6Addr::LOCALHOST.into())?,
+            _ => {}
+        }
+        return Ok(vec![bound]);
     };
     let v4 = SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), any.port());
-    let (listener, udp) = match both(&[any]) {
+    let ipv6 = match both(&[any]) {
         Ok(bound) => bound,
         Err(error) if error.kind() == ErrorKind::AddrInUse => return Err(error),
         Err(error) => {
@@ -716,47 +725,111 @@ fn families(at: &[SocketAddr]) -> io::Result<Vec<(TcpListener, UdpSocket)>> {
                 code = codes::RELAY_IPV6.as_str(),
                 "Listening on IPv4 only, because IPv6 can't be bound: {error}"
             );
-            return both(&[v4]).map(|bound| vec![bound]);
+            let ipv4 = both(&[v4])?;
+            owns(&ipv4, Ipv4Addr::LOCALHOST.into())?;
+            return Ok(vec![ipv4]);
         }
     };
+    owns(&ipv6, Ipv6Addr::LOCALHOST.into())?;
     match both(&[v4]) {
-        Ok(bound) => Ok(vec![(listener, udp), bound]),
-        Err(error) if error.kind() == ErrorKind::AddrInUse && takes_ipv4(&listener)? => {
-            Ok(vec![(listener, udp)])
+        Ok(ipv4) => {
+            owns(&ipv4, Ipv4Addr::LOCALHOST.into())?;
+            Ok(vec![ipv6, ipv4])
+        }
+        // Taken by the IPv6 sockets themselves, if they take IPv4 too.
+        Err(error) if error.kind() == ErrorKind::AddrInUse => {
+            owns(&ipv6, Ipv4Addr::LOCALHOST.into())?;
+            Ok(vec![ipv6])
         }
         Err(error) => Err(error),
     }
 }
 
-/// Whether `listener`, at IPv6's unspecified address, takes IPv4 connections too.
+/// Fails as taken unless what's sent to `loopback` at `bound`'s port reaches `bound`'s sockets.
 ///
-/// std can neither read nor set `IPV6_V6ONLY`. So this connects to the listener's port on IPv4's
-/// loopback, and looks whether `listener` takes the connection within [`PROBE`]. It drops any other
-/// connection taken meanwhile, because the relay hasn't started.
-fn takes_ipv4(listener: &TcpListener) -> io::Result<bool> {
-    let port = listener.local_addr()?.port();
-    let at = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port);
+/// Windows lets a socket at a specific address share a port with one at the unspecified address,
+/// and so does macOS for TCP. The specific socket then takes what's sent to its address, such as a
+/// test's connection to the relay at `127.0.0.1`. So the relay connects to the loopback at its port
+/// and sends a datagram there. Its own sockets must take both within [`PROBE`]. That also tells
+/// whether IPv6's sockets take IPv4, which std can't read.
+///
+/// - It checks only as the relay starts. A socket bound there later still takes what's sent there.
+/// - A loopback that can't be bound, as `::1` on a host without IPv6, takes nothing, so it passes.
+fn owns((listener, udp): &(TcpListener, UdpSocket), loopback: IpAddr) -> io::Result<()> {
+    let at = SocketAddr::new(loopback, listener.local_addr()?.port());
+    let Ok(probe) = UdpSocket::bind(SocketAddr::new(loopback, 0)) else {
+        return Ok(());
+    };
+    if takes_connection(listener, at)? && takes_datagram(udp, &probe, at)? {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        ErrorKind::AddrInUse,
+        format!("what's sent to {at} doesn't reach the relay: another socket holds the port there"),
+    ))
+}
+
+/// Whether `listener` takes a connection to `at` within [`PROBE`].
+fn takes_connection(listener: &TcpListener, at: SocketAddr) -> io::Result<bool> {
     let Ok(probe) = TcpStream::connect_timeout(&at, PROBE) else {
         return Ok(false);
     };
     let ours = probe.local_addr()?;
     listener.set_nonblocking(true)?;
-    let deadline = Instant::now() + PROBE;
-    let took = loop {
-        match listener.accept() {
-            Ok((_, from)) if canonical(from) == ours => break Ok(true),
-            Ok(_) => {}
-            Err(error) if error.kind() == ErrorKind::WouldBlock => {
-                if Instant::now() >= deadline {
-                    break Ok(false);
-                }
-                thread::sleep(Duration::from_millis(1));
-            }
-            Err(error) => break Err(error),
-        }
-    };
+    let took = polled(|| listener.accept().map(|(_, from)| canonical(from) == ours));
     listener.set_nonblocking(false)?;
     took
+}
+
+/// Whether `udp` reads a datagram that `probe` sends to `at` within [`PROBE`].
+///
+/// The datagram is [`DATAGRAM`] alone, which no relay answers or forwards.
+fn takes_datagram(udp: &UdpSocket, probe: &UdpSocket, at: SocketAddr) -> io::Result<bool> {
+    probe.send_to(DATAGRAM, at)?;
+    let ours = probe.local_addr()?;
+    // Room for any datagram: Windows fails a read of one that doesn't fit.
+    let mut buffer = vec![0; 1 << 16];
+    udp.set_nonblocking(true)?;
+    let took = polled(|| {
+        udp.recv_from(&mut buffer)
+            .map(|(_, from)| canonical(from) == ours)
+    });
+    udp.set_nonblocking(false)?;
+    took
+}
+
+/// Calls `poll` on a nonblocking socket until it answers `true`, for up to [`PROBE`]. Returns
+/// whether it did.
+///
+/// `poll` answers `false` for anything else it took, which is dropped, because the relay hasn't
+/// started.
+fn polled(mut poll: impl FnMut() -> io::Result<bool>) -> io::Result<bool> {
+    let deadline = Instant::now() + PROBE;
+    loop {
+        let waiting = match poll() {
+            Ok(true) => return Ok(true),
+            Ok(false) => false,
+            Err(error) if error.kind() == ErrorKind::WouldBlock => true,
+            // A connection reset before it was taken, or a call interrupted: not the probe.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::ConnectionReset
+                        | ErrorKind::ConnectionAborted
+                        | ErrorKind::Interrupted
+                ) =>
+            {
+                false
+            }
+            Err(error) => return Err(error),
+        };
+        if Instant::now() >= deadline {
+            return Ok(false);
+        }
+        if waiting {
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
 }
 
 /// TCP's listener at the first of `at` it can bind, and UDP's socket at the same address.
