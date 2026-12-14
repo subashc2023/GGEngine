@@ -1,7 +1,7 @@
 # Path tracer port
 
-Status: approved as written (2026-12-13), with the open questions' recommendations. Steps 0 to 11
-and the final check are done; see Progress.
+Status: approved as written (2026-12-13), with the open questions' recommendations. Steps 0 to 11,
+the final check and lavapipe's GPU tests are done; see Progress.
 
 ## Goal
 
@@ -863,3 +863,9 @@ Each step reverts on its own, later steps first. Reverting step 4 needs packages
     11.6% against 12.1% at the shop, 50.9% against 54.1% in the café.
   - The raster differs from `ad79af2d`'s as main's own does: 9.9% against 10.1% of the view's
     pixels past 4 levels, from `2c8f57fe`'s levels of detail. Its glass looks the same.
+- Lavapipe: done, at `04be1b99`, in the `gg-ci` container (Debian trixie, llvmpipe, layer 1.4.309).
+  - gg-renderer's 292 GPU tests pass, queried and walked, glass included. Only the micromap test
+    skips: llvmpipe lacks `VK_EXT_opacity_micromap`.
+  - gg-gpu's 52 GPU tests and 74 unit tests pass. Its micromap test and 4 transfer-queue tests skip.
+  - The glass shader's only scalar varying, `instance`, is read by both its fragment entry points,
+    so 1.4.309's unread-output warning can't fire.
