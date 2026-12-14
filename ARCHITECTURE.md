@@ -2670,7 +2670,7 @@ nothing.
 | Upscale | Below a render scale of 1, the colors to the view's size unless TAA resolved them there, and the IDs where something reads them | `upscale` (`view upscaled`, `view ids upscaled`) or `upscale ids` (`view ids upscaled`) | `upscale.rs` |
 | Canvas | The game's UI, in the view's pixels, into colors of its own; its IDs into the view's | `canvas` (`canvas colors`) | `frame/record.rs` |
 | View mode | An image, by its debug name, in place of the view's light | `view mode` (`view shown`) | `view_mode.rs` |
-| Path trace | The emitters' tree, only as they change; the sky's distribution, only as the sky changes; paths through the models, in place of the view's light | `path traced emitters`, `path traced sky`, `path trace` (`path traced`) | `trace.rs` |
+| Path trace | The emitters' tree, only as they change; the sky's distribution, only as the sky changes; paths through the models, in place of the view's light; their fireflies held back | `path traced emitters`, `path traced sky`, `path trace`, `path traced fireflies` (`path traced`) | `trace.rs` |
 | Picks | Reads the IDs at picked pixels, in a frame where a pick waits | `read ids` | `pick.rs` |
 | Tonemap | Into 8-bit sRGB, dithered, with the canvas over; only for the outline, a capture or a UI painting the view. For those of an HDR output, into 16-bit floats | `tonemap` (`view`), `tonemap hdr` (`view hdr`) | `tonemap.rs` |
 | Outline | Row distances, then band and glow | `outline distances`, `outline` | `view.rs` |
@@ -3144,6 +3144,12 @@ it by numbers. It's not a mode games ship with.
     measured: one at least, and 4 at most as tracing starts over. So cheap paths aren't held to
     the frame rate, and dear ones don't hold the frames up.
   - The image is the same however frames share the paths.
+- The view and captures hold back fireflies, rare bright paths, by Zirr et al.'s reweighting
+  (2018).
+  - Light is summed into 7 cascades by brightness. A pass counts each cascade's light as far as
+    paths as bright confirm it.
+  - Its weights reach 1 as paths grow, so it converges as the plain mean does.
+  - The GPU tests read the plain mean (`Fireflies::Kept`), which allocates nothing more.
 - It sees only models: no fog, haze, skinned meshes or games' own shaders.
 
 ### Antialiasing and post-processing

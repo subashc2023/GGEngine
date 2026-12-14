@@ -158,7 +158,7 @@ pub use texture::{add_levels, add_map_mipmaps, widen_by_normals};
 pub use tonemap::Tonemapper;
 pub use upscale::MIN_RENDER_SCALE;
 pub use view::{ImagePlacement, Outline};
-pub use view_mode::{Channel, FrameImage, ViewMode};
+pub use view_mode::{Channel, Fireflies, FrameImage, ViewMode};
 pub use viewpoint::{Projection, Viewpoint};
 pub use vulkan::Vulkan;
 

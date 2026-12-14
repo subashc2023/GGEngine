@@ -636,3 +636,64 @@ Each step reverts on its own, later steps first. Reverting step 4 needs packages
   - `cargo gg gates` on the 4090: 4,336 passed, 1 failed. All 287 gg-renderer GPU tests passed.
     The failure is main's runs test again, reading an earlier front-end test's log of the same
     PID. It passed alone.
+- Step 8: done, committed. Paths hold back fireflies by Zirr et al.'s reweighting, on both scenes.
+  - Ported as `ad79af2d` has them: `Fireflies`, the cascades' graph buffer, `split`,
+    `fireflies_main` and its pass. Each function equals `ad79af2d`'s except the scenes' generics.
+    The engine's view and captures reweight; the GPU tests read `Kept`.
+  - `path_traced_fireflies_are_held_back_until_confirmed` passes on both scenes with `ad79af2d`'s
+    numbers. At 64 paths, the brightest floor pixel is 5.65 times the converged mean kept, 2.13
+    reweighted. At 1,024, reweighted is 0.008% off kept.
+  - Beyond `ad79af2d`: the test's sun comes while reweighting. In `ad79af2d`'s order, reweighted
+    runs followed kept ones, which leave no cascades. So the cascades' clearing as tracing starts
+    over went untested, and in the view a moved camera would keep the old view's light.
+  - Each piece reverted fails it on both scenes (scratch `mutate8.ps1`):
+
+    | Reverted | Fails |
+    |---|---|
+    | Reweighting | the brightest pixel, 5.65 times |
+    | Starting over as the fireflies change | under the sky alone: reweighted reads 0 |
+    | The cascades cleared as tracing starts over | at 1,024: mean 5.3% off |
+    | The split's upper cascade | the brightest pixel, 5.65 times |
+    | The 3×3 neighbors' count | the brightest pixel, 4.93 times |
+    | The brightness term | at 1,024: mean 2.85% off |
+
+    - Not covered: the engine choosing `Reweighted` for its view and captures.
+  - Bistro, 1,024-path captures at 1280×720:
+    - `Kept` equals step 7 byte for byte in all three views, in 4 runs of 5. The first run of
+      step 8's shaders, which the driver compiled afresh, differed in the café: 4,406 pixels,
+      4,360 by one level, as many up as down. Step 7's build gave one café in 7 runs of 7, and
+      reweighted in 3 of 3. Cause not found.
+    - False specks, isolated and over twice the 1,024-path kept image plus 0.02, as `ad79af2d`
+      counted them: at 40 paths, kept → reweighted, 462 → 30 (−94%) in the view, 479 → 44 (−91%)
+      at the shop, 210 → 48 (−77%) in the café. At 1,024, none. `ad79af2d`'s road views: −94% to
+      −95%.
+    - Light, in linear light at the scene's EV 10.5, the view only, over an 8×8 grid of regions.
+      At 40 paths, reweighted is 0.52% under kept's same paths, 7.9% in the worst region. At
+      1,024, 0.10% under, 1.32% in the worst. `ad79af2d`: 5.9% at 40, 0.61% at 1,024, against a
+      done-when of 1%.
+      - The worst region is round a lantern: its candle's light reaches the wall through glass,
+        by rare paths. Kept at 40, that region is 6.5% under kept at 1,024.
+      - At EV 14.5, 16 times dimmer as exposed, reweighting holds back more: 3.2% at 40 paths
+        (26% in the worst region), 0.68% at 1,024 (6.0%).
+    - Isolated specks (step 7's count) fall a little: 1,081 to 1,003 in the view, 1,140 to 1,071
+      at the shop, 151 to 119 in the café.
+    - Walked at 640×360 matches queried, reweighted: 0.09% to 0.16% of pixels differ by more than
+      4 levels, and means agree within 0.03%.
+  - Timed as step 3 was, paths a frame pinned, kept against reweighted in one build (scratch
+    `build8.ps1`, `alt8.ps1`). Medians of 4 alternated runs' frames, 1280×720, in ms:
+
+    | Scene | Paths a frame | Kept | Reweighted |
+    |---|---|---|---|
+    | Queried Bistro | 8 | 29.46–29.91 | 29.73–29.98 (+0.6%) |
+    | Walked Bistro | 1 | 23.46–23.49 | 23.60–23.64 (+0.6%) |
+
+    - Tracy 0.15 isn't installed, so the pass isn't timed apart: `ad79af2d` read 0.12 ms.
+  - Bistro's 1,024-path captures take about 5 s at 1280×720, as kept. At 1920×1080 paced, they
+    take 11.6 to 12.3 s, against 9.1 to 12.3 kept.
+    - Frames of 4 paths read 31.6 to 33.6 ms there, about `Pace`'s 33. So `Pace` holds 3 a frame
+      in some runs and 4 in others, kept too. Reweighted held 3 in both runs.
+  - Docs: `Fireflies::Reweighted` gives these numbers in place of `ad79af2d`'s. DEFECTS.md's timing
+    and `Pace` rows take the 1080p captures'.
+  - `cargo gg gates` on the 4090: 4,338 passed, 1 failed. All 289 gg-renderer GPU tests passed.
+    The failure is main's `builds_in_one_target_directory_take_turns` in gg: under the gates'
+    load, its second build queued 65 ms of the 250 it asks. It passed 5 of 5 runs alone.

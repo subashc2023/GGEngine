@@ -27,11 +27,11 @@ use gg_gpu::harness::{self, Tests};
 use gg_renderer::{
     AlphaMode, AmbientOcclusion, Antialiasing, Atmosphere, AutoExposure, Births, Blend, Bursts,
     Channel, Circle, ColorGrading, ColorVision, CutBefore, DEFAULT_UPLOAD_BUDGET, DepthOfField,
-    DisplayOutput, DrawCounts, Draws, EguiFrame, Emission, EmitterShape, Fog, FrameImage, Glyph,
-    Grid, GridLines, Hdr, ImageKind, KeptSprite, KeptSprites, Lens, Line, Lod, Lods,
-    MAX_MESHLET_TRIANGLES, MAX_MESHLET_VERTICES, Map, Material, Materials, Mesh, MeshDraw, Meshes,
-    Meshlet, Meshlets, Mipmaps, ModelMesh, ModelVertex, MotionBlur, Outline, PackedVertex, Panel,
-    Particles, PixelPick, Pixels, Pose, Projection, Reflections, RenderData, RenderLight,
+    DisplayOutput, DrawCounts, Draws, EguiFrame, Emission, EmitterShape, Fireflies, Fog,
+    FrameImage, Glyph, Grid, GridLines, Hdr, ImageKind, KeptSprite, KeptSprites, Lens, Line, Lod,
+    Lods, MAX_MESHLET_TRIANGLES, MAX_MESHLET_VERTICES, Map, Material, Materials, Mesh, MeshDraw,
+    Meshes, Meshlet, Meshlets, Mipmaps, ModelMesh, ModelVertex, MotionBlur, Outline, PackedVertex,
+    Panel, Particles, PixelPick, Pixels, Pose, Projection, Reflections, RenderData, RenderLight,
     RenderLightKind, Renderer, Sampled, Sampler, Scene, Settings, Shader, Shaders, ShadowDrawn,
     ShadowMoved, ShadowQuality, SkinVertex, SkyImage, Sprite, SpriteSheet, Texels, Texture,
     Textures, TiltShift, Tonemapper, Tracing, UploadPath, Uploads, ViewCallback, ViewMode,
@@ -137,6 +137,7 @@ fn main() -> ExitCode {
         path_traced_light_is_even_off_a_mirror_after_a_rough_bounce,
         path_traced_sunlight_fades_across_a_coarse_spheres_terminator,
         path_traced_faint_colored_light_is_judged_by_its_strongest_channel,
+        path_traced_fireflies_are_held_back_until_confirmed,
         specular_glossiness_shades_as_its_metallic_roughness_equal,
         a_skys_sun_lights_once,
         a_skys_bright_cloud_isnt_its_sun,
@@ -285,6 +286,7 @@ fn main() -> ExitCode {
         path_traced_light_is_even_off_a_mirror_after_a_rough_bounce,
         path_traced_sunlight_fades_across_a_coarse_spheres_terminator,
         path_traced_faint_colored_light_is_judged_by_its_strongest_channel,
+        path_traced_fireflies_are_held_back_until_confirmed,
     );
     WALKED.store(false, Ordering::Relaxed);
     run!(tests, walked_paths_find_what_ray_queries_find);
@@ -10321,8 +10323,8 @@ fn tracing_renderer(width: u32, height: u32) -> Option<Renderer> {
     }
 }
 
-/// Renders the stores' frame showing paths traced, `samples` a pixel, until each pixel has taken
-/// them all, and returns its pixels.
+/// Renders the stores' frame showing paths traced, `samples` a pixel, their fireflies kept, until
+/// each pixel has taken them all, and returns its pixels.
 ///
 /// A frame takes a path a pixel at least, except while a walk waits for a mesh's hierarchy: a GPU
 /// with a transfer queue copies it over a frame or more, more under load.
@@ -10334,10 +10336,26 @@ fn traced(
     draws: &Draws,
     samples: u32,
 ) -> Vec<u8> {
+    let fireflies = Fireflies::Kept;
+    traced_as(
+        renderer, stores, viewport, viewpoint, draws, samples, fireflies,
+    )
+}
+
+/// As [`traced`], their fireflies as `fireflies` says.
+fn traced_as(
+    renderer: &mut Renderer,
+    stores: &mut Stores,
+    viewport: Viewport,
+    viewpoint: Viewpoint,
+    draws: &Draws,
+    samples: u32,
+    fireflies: Fireflies,
+) -> Vec<u8> {
     let frames = samples + 100;
     for _ in 0..frames {
         let data = RenderData {
-            view_mode: Some(ViewMode::PathTraced { samples }),
+            view_mode: Some(ViewMode::PathTraced { samples, fireflies }),
             ..stores.data(viewport, viewpoint, draws)
         };
         render_without_ui(renderer, data);
@@ -10652,7 +10670,10 @@ fn path_traced_sky_light_is_drawn_toward_a_bright_patch() {
     replace(&mut stores, mirrored);
     for _ in 0..200 {
         let data = RenderData {
-            view_mode: Some(ViewMode::PathTraced { samples: 64 }),
+            view_mode: Some(ViewMode::PathTraced {
+                samples: 64,
+                fireflies: Fireflies::Kept,
+            }),
             ..stores.data(viewport, viewpoint, &draws)
         };
         render_without_ui(&mut renderer, data);
@@ -11252,7 +11273,10 @@ fn path_traced_light_accumulates_until_the_view_moves() {
     );
     let moved = looking_down(Vec3::new(0.1, 2.0, 0.0), 4.0, 4.0);
     let data = RenderData {
-        view_mode: Some(ViewMode::PathTraced { samples: 256 }),
+        view_mode: Some(ViewMode::PathTraced {
+            samples: 256,
+            fireflies: Fireflies::Kept,
+        }),
         ..stores.data(viewport, moved, &draws)
     };
     render_without_ui(&mut renderer, data);
@@ -11939,6 +11963,108 @@ fn over_and_beside(frame: &[u8]) -> [Vec3; 2] {
     [[16, 32], [48, 32]].map(|center| linear_mean(frame, 64, center, 8))
 }
 
+/// Bistro's railing in small: a white diffuse floor under a sky of one color, seen from above
+/// through a small plate of white metal at roughness 0.4 over it. The sun lights the plate but not
+/// the floor, so the floor's diffuse bounces find the sun's light off the plate about once in 450
+/// paths, each bringing about 70 times the floor's mean:
+/// - Under the sky alone, which paths find alike, reweighted shows as kept, within 0.5% (as
+///   traced, equal).
+/// - Under the sun at 64 paths, kept, the floor's brightest pixel is over 3 times its mean at
+///   1,024 (as traced, 1, clipped, 5.7 times); reweighted, under 3 times (2.1).
+/// - At 1,024 paths, reweighted, the floor's mean is kept's within 2% (0.01%).
+fn path_traced_fireflies_are_held_back_until_confirmed() {
+    const SIZE: u32 = 32;
+    let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
+        return;
+    };
+    let mut stores = Stores::default();
+    const SKY: f32 = 0.15;
+    let sky = sky_texture(&mut stores.textures, [8, 4], |_, _| [SKY; 3]);
+    stores.sky = Some(SkyImage {
+        texture: sky,
+        luminance: 1.0,
+        rotation: 0.0,
+    });
+    let square = model_square(&mut stores.meshes);
+    // Diffuse alone: a specular color of 0 reflects nothing.
+    let diffuse = Workflow::SpecularGlossiness {
+        specular: Vec3::ZERO,
+        glossiness: 0.0,
+    };
+    let [floor, plate] = [diffuse, metallic(1.0, 0.4)].map(|workflow| {
+        let material = Material {
+            base_color: Vec4::ONE,
+            workflow,
+            ..Material::default()
+        };
+        let material = stores.materials.add(&material);
+        MeshDraw::with_material(square, material, &stores.materials, &mut stores.shaders)
+    });
+    let mut draws = Draws::default();
+    draws.push_draw(facing_up(40.0, Vec3::ZERO), &floor, 0);
+    // 4 above the floor, facing down and toward -X, so it reflects the sun straight down.
+    let tilted = Quat::from_rotation_z(3.0 * FRAC_PI_4) * Quat::from_rotation_x(-FRAC_PI_2);
+    let placed = Mat4::from_scale_rotation_translation(
+        Vec3::new(0.4, 0.4, 1.0),
+        tilted,
+        Vec3::new(0.0, 4.0, 0.0),
+    );
+    draws.push_draw(placed, &plate, 0);
+    // From above, through the plate's back, which is culled.
+    let viewpoint = looking_down(Vec3::new(0.0, 20.0, 0.0), 4.0, 22.0);
+    let viewport = filling([SIZE, SIZE]);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let mut floor_lights = |stores: &mut Stores, samples: u32, fireflies: Fireflies| {
+        let frame = traced_as(
+            &mut renderer,
+            stores,
+            viewport,
+            viewpoint,
+            &draws,
+            samples,
+            fireflies,
+        );
+        let lights: Vec<f32> = (frame.as_chunks::<4>().0.iter())
+            .map(|&[r, g, b, _]| luminance(Vec3::new(decoded(r), decoded(g), decoded(b))))
+            .collect();
+        let mean = lights.iter().sum::<f32>() / lights.len() as f32;
+        let brightest = lights.iter().copied().fold(0.0, f32::max);
+        (mean, brightest)
+    };
+    let (kept, _) = floor_lights(&mut stores, 64, Fireflies::Kept);
+    let (reweighted, _) = floor_lights(&mut stores, 64, Fireflies::Reweighted);
+    assert!(
+        (reweighted / kept - 1.0).abs() < 0.005,
+        "under the sky alone, the floor's mean is {reweighted} reweighted, {kept} kept"
+    );
+    // Toward +X and a little up, behind the floor's face.
+    const SUN: f32 = 20.0;
+    stores.lights = vec![RenderLight {
+        color: Vec3::splat(SUN),
+        ..sun(Vec3::new(1.0, 0.02, 0.0), None)
+    }];
+    // Each run goes on from the last except where the lights or the fireflies change, which
+    // starts over. The sun comes while reweighting, so the sky's split light must go.
+    let (_, reweighted_brightest) = floor_lights(&mut stores, 64, Fireflies::Reweighted);
+    let (reweighted, _) = floor_lights(&mut stores, 1024, Fireflies::Reweighted);
+    let (_, kept_brightest) = floor_lights(&mut stores, 64, Fireflies::Kept);
+    let (converged, _) = floor_lights(&mut stores, 1024, Fireflies::Kept);
+    assert!(
+        kept_brightest > 3.0 * converged,
+        "kept, the floor's brightest pixel at 64 paths is {kept_brightest}, its mean at 1,024 \
+         {converged}: the plate makes no fireflies"
+    );
+    assert!(
+        reweighted_brightest < 3.0 * converged,
+        "reweighted, the floor's brightest pixel at 64 paths is {reweighted_brightest}, its mean \
+         at 1,024 {converged}"
+    );
+    assert!(
+        (reweighted / converged - 1.0).abs() < 0.02,
+        "at 1,024 paths, the floor's mean is {reweighted} reweighted, {converged} kept"
+    );
+}
+
 /// A pane of glass, smooth and thin, of color C and transmission 0.8, seen straight down over an
 /// unlit floor, under no sky or lights. Through it, the floor shows times what the pane's diffuse
 /// passes, 0.8 (1 - F) C, F Schlick's 0.04 head-on, as KHR_materials_transmission's thin walls
@@ -12233,7 +12359,10 @@ fn a_renderer_tracing_nothing_shows_black(log: &Path) {
     let before = warned();
     for _ in 0..3 {
         let data = RenderData {
-            view_mode: Some(ViewMode::PathTraced { samples: 4 }),
+            view_mode: Some(ViewMode::PathTraced {
+                samples: 4,
+                fireflies: Fireflies::Kept,
+            }),
             ..stores.data(viewport, viewpoint, &draws)
         };
         render_without_ui(&mut renderer, data);

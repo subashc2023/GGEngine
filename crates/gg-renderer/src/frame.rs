@@ -29,10 +29,10 @@ use crate::upscale::{self, UpscalePass};
 use crate::view::{OutlinePlan, View};
 use crate::view_mode::ViewModePass;
 use crate::{
-    AmbientOcclusion, Antialiasing, DrawCounts, Fog, Hdr, ImagePlacement, OFFSCREEN, Output,
-    Pixels, Projection, Reflections, RenderData, RenderLight, RenderLightKind, Renderer, Viewpoint,
-    Viewport, ao, atmosphere, bloom, codes, depth_of_field, exposure, fog, lens, mesh, motion_blur,
-    reflections, sky, smaa, taa, view_blur, view_mode,
+    AmbientOcclusion, Antialiasing, DrawCounts, Fireflies, Fog, Hdr, ImagePlacement, OFFSCREEN,
+    Output, Pixels, Projection, Reflections, RenderData, RenderLight, RenderLightKind, Renderer,
+    Viewpoint, Viewport, ao, atmosphere, bloom, codes, depth_of_field, exposure, fog, lens, mesh,
+    motion_blur, reflections, sky, smaa, taa, view_blur, view_mode,
 };
 
 mod carried;
@@ -491,6 +491,8 @@ struct Viewing<'a> {
     path_traced: Option<bool>,
     /// The emitters the path tracer plans its tree's room for ([`TracePass::room`]).
     emitter_room: u32,
+    /// How the paths traced show their fireflies; [`Fireflies::Kept`] without them.
+    fireflies: Fireflies,
     atmosphere: Option<atmosphere::Seen>,
     shining: &'a [RenderLight],
     sky: Option<(Source, f32)>,
@@ -910,6 +912,7 @@ impl Renderer {
             image_shown: decided.image_shown,
             path_traced: decided.path_traced,
             emitter_room: self.passes.trace.as_ref().map_or(1, TracePass::room),
+            fireflies: decided.fireflies,
             atmosphere,
             shining,
             sky,
@@ -1055,6 +1058,7 @@ impl Renderer {
                 exposure,
                 uploaded: self.passes.meshes.uploaded(),
                 samples,
+                fireflies: decided.fireflies,
                 gpu_time: frame.gpu_time(),
             };
             trace.prepare(&mut frame, &mut self.passes.meshes, data.draws, &seen)?;

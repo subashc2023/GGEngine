@@ -788,6 +788,7 @@ fn plan_finish(
         image_shown,
         path_traced,
         emitter_room,
+        fireflies,
         plan,
         sdr_kept,
         hdr_kept,
@@ -811,7 +812,7 @@ fn plan_finish(
     };
     let trace = (path_traced == Some(true)).then(|| {
         let sky = plan.iter().flat_map(sky::Plan::sampled);
-        TracePass::plan(graph, view_size, sky, emitter_room)
+        TracePass::plan(graph, view_size, sky, emitter_room, fireflies)
     });
     // What's shown in the view's place shows without the canvas.
     let own = Look {

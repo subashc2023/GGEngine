@@ -47,6 +47,10 @@
 //   with the chance their alpha leaves, and shadow rays times that share. Passes count toward
 //   `MOST_BOUNCES`.
 //
+// Where `Trace::reweighting`, each path's light is also split by brightness into cascades
+// (`split`), and `fireflies_main` writes the view's colors from them in place of the mean: a lone
+// bright path counts in part until paths as bright confirm it, which it otherwise shows as a speck.
+//
 // Rays find what they hit through ray queries (`trace_main`), or, on a GPU without them, by walking
 // the hierarchies of boxes src/trace.rs builds with gg-bvh (`walk_main`): one over the scene's
 // instances, and one over each mesh's triangles. Both find the same triangles, front faces and
@@ -113,8 +117,11 @@ struct Trace {
     // The paths each pixel took in earlier frames, and how many more it takes in this one.
     uint taken;
     uint samples;
-    // The view's colors, a bindless storage image.
+    // The view's colors, a bindless storage image, which the paths' pass writes but where it
+    // reweights; then `fireflies_main` does.
     uint target;
+    // 1 where the paths' light also goes into `TracePush::cascades`, for `fireflies_main`.
+    uint reweighting;
     // How many instances `walk_main` walks: without any, its hierarchy has no node.
     uint instance_count;
     // The parts of `walk_main`'s scene, two words each, an address as two words; else 0.
@@ -125,14 +132,18 @@ struct Trace {
 };
 
 // What the passes read: the paths' (`trace_main`, `walk_main`) all; the emitters'
-// (`emitters_main`) all but `trace`, `sums` and `sky`, and only the materials of `frame`; the
-// sky's (`sky_main`) `frame`'s sky and `sky`.
+// (`emitters_main`) all but `trace`, `sums`, `cascades` and `sky`, and only the materials of
+// `frame`; the sky's (`sky_main`) `frame`'s sky and `sky`; the fireflies' (`fireflies_main`)
+// `trace` and `cascades`.
 struct TracePush {
     Trace* trace;
     Frame* frame;
     Traced* traced;
     // Each pixel's light, summed over its paths, unexposed: RGB, by `y * width + x`.
     float4* sums;
+    // Where `Trace::reweighting`, each pixel's light again, exposed, split by brightness into
+    // `BRIGHTNESS_CASCADES` sums (`split`): RGB, by `(cascade * height + y) * width + x`.
+    float* cascades;
     // Each emitter, a triangle whose material gives off light: its instance's index in `traced`
     // and its index in the instance's mesh.
     uint2* emitters;
@@ -1398,7 +1409,65 @@ float3 path<S : IScene>(Frame frame, S scene, float3 origin, float3 direction,
     return light;
 }
 
-// Traces `pixel`'s paths of this frame through `scene`, and writes its light so far.
+// Fireflies held back until enough paths confirm them: Zirr, Hanika and Dachsbacher's reweighting
+// ("Reweighting Firefly Samples for Improved Finite-Sample Monte Carlo Estimates", 2018), as its
+// split.cpp and reweight.fs have it. Each path's light goes to the two cascades whose scales
+// bracket its brightness (`split`); `fireflies_main` counts a cascade's light as far as paths of
+// that brightness confirm it. Weights reach 1 as paths grow, so the mean is the same in the end.
+// The cascades: 7 did as well as 8 on Bistro, each `CASCADE_BASE` times the last's scale.
+static const uint BRIGHTNESS_CASCADES = 7;
+static const float CASCADE_BASE = 8.0;
+// The first cascade's scale, exposed; the last's is 4,096. At the paper's 1, Bistro's shade, near
+// 0.02, lost 57% of its light at 16 paths.
+static const float FIRST_CASCADE = 1.0 / 64.0;
+// How many paths of a brightness count it in full: the paper's 1 converges fastest. At 4, Bistro
+// lost 14% of a region's light at 16 paths.
+static const float KAPPA = 1.0;
+// Light as bright as this, exposed, always counts in full: the paper's "minimum image brightness
+// that we always consider reliable".
+static const float RELIABLE = 0.05;
+
+// Cascade `k`'s scale, exposed.
+float cascade_scale(uint k) {
+    return FIRST_CASCADE * pow(CASCADE_BASE, float(k));
+}
+
+// Where pixel `index`'s light in cascade `k` starts in `TracePush::cascades`, of `pixels`.
+uint cascade_at(uint k, uint pixels, uint index) {
+    return (k * pixels + index) * 3;
+}
+
+void add_to_cascade(uint k, uint pixels, uint index, float3 light) {
+    uint at = cascade_at(k, pixels, index);
+    push.cascades[at] += light.r;
+    push.cascades[at + 1] += light.g;
+    push.cascades[at + 2] += light.b;
+}
+
+float3 cascade(uint k, uint pixels, uint index) {
+    uint at = cascade_at(k, pixels, index);
+    return float3(push.cascades[at], push.cascades[at + 1], push.cascades[at + 2]);
+}
+
+// Adds a path's `light`, exposed, to pixel `index`'s two cascades whose scales bracket its
+// luminance, by the paper's hyperbolic weights (its Eq. 16), which sum to 1. Past the last scale,
+// that scale's worth alone, as split.cpp keeps: 4,096 times white tone-maps to white anyway.
+void split(uint pixels, uint index, float3 light) {
+    float l = luminance(light);
+    uint j = l > FIRST_CASCADE ? uint(log2(l / FIRST_CASCADE) / log2(CASCADE_BASE)) : 0u;
+    j = min(j, BRIGHTNESS_CASCADES - 2);
+    float lower = cascade_scale(j);
+    float upper = lower * CASCADE_BASE;
+    // Rounding may take `l` past `upper` below the last cascade: then all of it to the upper one.
+    float below = l <= lower ? 1.0
+        : max((lower / l - 1.0 / CASCADE_BASE) / (1.0 - 1.0 / CASCADE_BASE), 0.0);
+    float above = j == BRIGHTNESS_CASCADES - 2 && l > upper ? upper / l : 1.0 - below;
+    add_to_cascade(j, pixels, index, light * below);
+    add_to_cascade(j + 1, pixels, index, light * above);
+}
+
+// Traces `pixel`'s paths of this frame through `scene`, and writes its light so far, or splits it
+// for `fireflies_main` to write where `Trace::reweighting`.
 void traced<S : IScene>(Trace trace, S scene, uint2 pixel) {
     if (pixel.x >= trace.size.x || pixel.y >= trace.size.y) {
         return;
@@ -1406,7 +1475,16 @@ void traced<S : IScene>(Trace trace, S scene, uint2 pixel) {
     // Loaded whole, as model.slang's `shadow_main` says why.
     Frame frame = loadAligned<8>(push.frame);
     uint index = pixel.y * trace.size.x + pixel.x;
+    uint pixels = trace.size.x * trace.size.y;
     float3 sum = trace.taken > 0 ? push.sums[index].rgb : float3(0.0);
+    if (trace.reweighting != 0 && trace.taken == 0) {
+        for (uint k = 0; k < BRIGHTNESS_CASCADES; k++) {
+            uint at = cascade_at(k, pixels, index);
+            push.cascades[at] = 0.0;
+            push.cascades[at + 1] = 0.0;
+            push.cascades[at + 2] = 0.0;
+        }
+    }
     for (uint s = 0; s < trace.samples; s++) {
         Random random = seeded(pixel, trace.taken + s);
         float2 at = (float2(pixel) + float2(next(random), next(random))) / float2(trace.size);
@@ -1416,11 +1494,19 @@ void traced<S : IScene>(Trace trace, S scene, uint2 pixel) {
         float4 far = mul(trace.world_from_clip, float4(clip.xy, 0.0, 1.0));
         float3 origin = near.xyz / near.w;
         float3 direction = normalize(far.xyz - origin * far.w);
-        sum += path(frame, scene, origin, direction, random);
+        float3 light = path(frame, scene, origin, direction, random);
+        sum += light;
+        // After each path, so its registers don't hold the cascades across `path`.
+        if (trace.reweighting != 0) {
+            split(pixels, index, light * frame.exposure);
+        }
     }
     push.sums[index] = float4(sum, 0.0);
-    float3 mean = sum / float(trace.taken + trace.samples);
-    storage[trace.target][uint3(pixel, 0)] = float4(min(mean * frame.exposure, BRIGHTEST), 1.0);
+    if (trace.reweighting == 0) {
+        float3 mean = sum / float(trace.taken + trace.samples);
+        storage[trace.target][uint3(pixel, 0)] =
+            float4(min(mean * frame.exposure, BRIGHTEST), 1.0);
+    }
 }
 
 [shader("compute")]
@@ -1444,6 +1530,71 @@ void walk_main(uint3 pixel: SV_DispatchThreadID) {
     scene.center = trace.center;
     scene.rows = trace.rows;
     traced(trace, scene, pixel.xy);
+}
+
+// Writes the view's colors from the cascades, as reweight.fs does: from the dimmest cascade up,
+// each weighed by two terms, clamped to 0..1.
+// - How many paths of its brightness there are, less 1 over `KAPPA`: its and its neighbors' light
+//   over their scales. Below 0 over the 3×3 pixels about it, a lone path's, it's held back; else
+//   the pixel's own count weighs it.
+// - How bright the picture the dimmer cascades show is, at least `RELIABLE`, against its scale:
+//   light no brighter than what's there already counts in full.
+[shader("compute")]
+[numthreads(GROUP, GROUP, 1)]
+void fireflies_main(uint3 pixel: SV_DispatchThreadID) {
+    Trace trace = *push.trace;
+    if (pixel.x >= trace.size.x || pixel.y >= trace.size.y) {
+        return;
+    }
+    uint pixels = trace.size.x * trace.size.y;
+    float paths = float(trace.taken + trace.samples);
+    // Each cascade's light at the pixel, and its luminance over its scale, at the pixel and summed
+    // over the 3×3 about it, the view's edge repeated.
+    float3 light[BRIGHTNESS_CASCADES];
+    float own[BRIGHTNESS_CASCADES];
+    float near[BRIGHTNESS_CASCADES];
+    for (uint k = 0; k < BRIGHTNESS_CASCADES; k++) {
+        own[k] = 0.0;
+        near[k] = 0.0;
+    }
+    for (int dy = -1; dy <= 1; dy++) {
+        for (int dx = -1; dx <= 1; dx++) {
+            int2 at = clamp(int2(pixel.xy) + int2(dx, dy), int2(0), int2(trace.size) - 1);
+            uint index = uint(at.y) * trace.size.x + uint(at.x);
+            for (uint k = 0; k < BRIGHTNESS_CASCADES; k++) {
+                float3 held = cascade(k, pixels, index);
+                float count = luminance(held) / cascade_scale(k);
+                near[k] += count;
+                if (dx == 0 && dy == 0) {
+                    light[k] = held;
+                    own[k] = count;
+                }
+            }
+        }
+    }
+    // reweight.fs's factor on the second term, 1 at a `KAPPA` of 1 or less.
+    float valued = lerp(lerp(1.0, CASCADE_BASE, 0.6), 1.0, saturate(1.0 / KAPPA));
+    float3 picture = float3(0.0);
+    for (uint j = 0; j < BRIGHTNESS_CASCADES; j++) {
+        float counted = near[j];
+        float counted_here = own[j];
+        if (j > 0) {
+            counted += near[j - 1];
+            counted_here += own[j - 1];
+        }
+        if (j + 1 < BRIGHTNESS_CASCADES) {
+            counted += near[j + 1];
+            counted_here += own[j + 1];
+        }
+        float confirmed = (counted / 9.0 - 1.0) / KAPPA;
+        if (confirmed >= 0.0) {
+            confirmed = (counted_here - 1.0) / KAPPA;
+        }
+        float shown = max(luminance(picture) / paths, RELIABLE);
+        float bright = shown * paths / (KAPPA * cascade_scale(j)) * valued;
+        picture += saturate((confirmed + bright) * 0.5) * light[j];
+    }
+    storage[trace.target][uint3(pixel.xy, 0)] = float4(min(picture / paths, BRIGHTEST), 1.0);
 }
 
 // Emitter `emitter`'s corners, `transform` taking them to the world, and their places there, a row
