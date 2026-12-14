@@ -3,7 +3,8 @@
 //! The relay cuts a corner: it uses threads, not polling.
 //!
 //! - It runs a thread per connection, and two for a host's (to read and to write).
-//! - It runs one thread for all datagrams, which also frees the rooms kept past [`KEPT`].
+//! - It runs a thread for each UDP socket's datagrams, and one that frees the rooms kept past
+//!   [`KEPT`].
 //! - It runs one thread that closes refused connections.
 //!
 //! Its ceiling is some thousands of connections, under [`MOST`](super::MOST) by default, and the
@@ -31,7 +32,8 @@ use super::{
     read_line, write_line,
 };
 
-/// How often the datagrams' thread looks whether the relay is stopping.
+/// How often the relay frees rooms kept past [`Times::kept`], and how long a datagrams' thread
+/// waits after a failed read.
 const WAKE: Duration = Duration::from_millis(250);
 
 /// Where [`listen`] picks a port for port 0, and how many ports it tries.
@@ -71,15 +73,16 @@ const PROBE: Duration = Duration::from_secs(1);
 
 /// A relay [`serve`] started.
 ///
-/// It runs until [`stop`](Self::stop), not until dropped, because std's blocking accept can't be
-/// interrupted otherwise.
+/// It runs until [`stop`](Self::stop), not until dropped, because std's blocking accept and read
+/// can't be interrupted otherwise.
 pub struct Relay {
     /// Each listener's address: one, or IPv6's then IPv4's ([`listen`]).
     addresses: Vec<SocketAddr>,
     shared: Arc<Shared>,
-    /// A thread for each listener, and one for each UDP socket.
+    /// A thread for each listener, one for each UDP socket, and the one that runs [`free`].
     accepting: Vec<JoinHandle<()>>,
     forwarding: Vec<JoinHandle<()>>,
+    freeing: JoinHandle<()>,
 }
 
 /// The relay's UDP sockets: one for each family it listens on.
@@ -527,7 +530,6 @@ pub(crate) fn serve_within(address: &str, limits: Limits, times: Times) -> io::R
     let mut datagrams = Datagrams::default();
     for (listener, udp) in &bound {
         addresses.push(listener.local_addr()?);
-        udp.set_read_timeout(Some(WAKE))?;
         let sending = Some(udp.try_clone()?);
         match udp.local_addr()? {
             SocketAddr::V4(_) => datagrams.v4 = sending,
@@ -565,6 +567,10 @@ pub(crate) fn serve_within(address: &str, limits: Limits, times: Times) -> io::R
         );
     }
     drop(close);
+    let frees = Arc::clone(&shared);
+    let freeing = thread::Builder::new()
+        .name("gg-relay-free".to_owned())
+        .spawn(move || free(&frees))?;
     let at = (addresses.iter())
         .map(SocketAddr::to_string)
         .collect::<Vec<_>>()
@@ -594,6 +600,7 @@ pub(crate) fn serve_within(address: &str, limits: Limits, times: Times) -> io::R
         shared,
         accepting,
         forwarding,
+        freeing,
     })
 }
 
@@ -625,7 +632,10 @@ impl Relay {
     /// Waits until [`stop`](Self::stop) stops the relay. It's for the `gg-relay` executable, which
     /// relays until the process ends.
     pub fn wait(self) {
-        for thread in self.accepting.into_iter().chain(self.forwarding) {
+        let threads = (self.accepting.into_iter())
+            .chain(self.forwarding)
+            .chain([self.freeing]);
+        for thread in threads {
             #[expect(
                 clippy::let_underscore_must_use,
                 reason = "a panicked thread has already reported its panic"
@@ -637,18 +647,26 @@ impl Relay {
     /// Shuts every connection, ends every thread, and closes the relay's port.
     pub fn stop(self) {
         self.shared.stopping.store(true, Ordering::SeqCst);
-        // Wakes each thread that accepts, which then ends.
+        // Wakes each thread that accepts or reads datagrams, which then ends. A thread that isn't
+        // blocked is taking connections or datagrams, and sees `stopping` at its next one.
         for address in &self.addresses {
             let ip = match address.ip() {
                 IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
                 IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
                 ip => ip,
             };
+            let at = SocketAddr::new(ip, address.port());
             #[expect(
                 clippy::let_underscore_must_use,
                 reason = "the wake only ends a blocked accept, and a refused connect needs none"
             )]
-            let _ = TcpStream::connect_timeout(&SocketAddr::new(ip, address.port()), ANSWER);
+            let _ = TcpStream::connect_timeout(&at, ANSWER);
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the wake only ends a blocked read, as the connect does a blocked accept"
+            )]
+            let _ =
+                UdpSocket::bind(SocketAddr::new(ip, 0)).and_then(|waker| waker.send_to(&[], at));
         }
         #[expect(
             clippy::iter_over_hash_type,
@@ -1497,31 +1515,28 @@ fn end(shared: &Shared, number: u64, side: usize, bytes: u64, held: Duration) {
     );
 }
 
-/// Takes datagrams until the relay stops, and frees rooms kept past [`Times::kept`] each [`WAKE`].
+/// Frees each room kept past [`Times::kept`], each [`WAKE`], until the relay stops.
+fn free(shared: &Shared) {
+    while !shared.stopping.load(Ordering::SeqCst) {
+        thread::sleep(WAKE);
+        shared.free_lapsed(Instant::now());
+    }
+}
+
+/// Takes datagrams until the relay stops.
 ///
 /// A bind is answered as [`bind`] says. Any other datagram from a bound socket goes to the other
 /// end's socket, within the sending end's rates, while that socket's proof holds.
 ///
-/// It reads `udp`. It sends from the socket of `datagrams` that has the receiver's family.
+/// It reads `udp` with no timeout, because on Windows a datagram that comes as a read times out can
+/// be lost: with 1 ms timeouts, 9 of 20,000 on the loopback. [`Relay::stop`] wakes it with a
+/// datagram. It sends from the socket of `datagrams` that has the receiver's family.
 fn forward(udp: &UdpSocket, datagrams: &Datagrams, shared: &Shared) {
     let mut buffer = [0; MAX_DATAGRAM + 1];
-    let mut freed = Instant::now();
     while !shared.stopping.load(Ordering::SeqCst) {
-        let now = Instant::now();
-        if now.saturating_duration_since(freed) >= WAKE {
-            shared.free_lapsed(now);
-            freed = now;
-        }
         let (size, from) = match udp.recv_from(&mut buffer) {
             Ok((size, from)) => (size, canonical(from)),
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
-                ) =>
-            {
-                continue;
-            }
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
             // Windows' answer to a datagram sent where nothing listens, such as to an end that's
             // gone.
             Err(error) if error.kind() == ErrorKind::ConnectionReset => continue,
