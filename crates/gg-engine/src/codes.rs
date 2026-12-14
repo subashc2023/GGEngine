@@ -318,7 +318,7 @@ gg_diag::codes! {
     ENGINE_DOCK_LAYOUT = "engine.dock_layout";
     /// The front end asked for a scene, but the world's scene hasn't changed to it.
     FRONT_END_SCENE_IGNORED = "front_end.scene_ignored";
-    /// The graphics of a first run were timed, and lowered or not.
+    /// A first run's graphics were timed, and lowered or not: past the lowest preset, the scale.
     FRONT_END_TUNED = "front_end.tuned";
     /// A UI's name that several of its nodes have.
     UI_AMBIGUOUS_NODE = "ui.ambiguous_node";

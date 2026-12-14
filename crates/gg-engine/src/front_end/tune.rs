@@ -1,5 +1,5 @@
 //! Picks a first run's graphics: the best preset that this machine runs the scene behind the title
-//! by.
+//! by, and past the lowest, a render scale it runs it at.
 //!
 //! It times the GPU from the top preset down, where nobody sees the picture change: behind the
 //! mark, and then behind the first run's page, which is black. The player sees what it picked on
@@ -12,7 +12,7 @@ use crate::Graphics;
 ///
 /// A GPU with less to do slows its clock, so a short time says little. One as long as this is a GPU
 /// that's busy, at its full speed.
-const MOST: f32 = 13.0;
+pub(super) const MOST: f32 = 13.0;
 
 /// The frames that a preset's images take to be made and to come back timed.
 const SETTLES: usize = 16;
@@ -23,8 +23,9 @@ const TIMED: usize = 31;
 /// The timing of one preset.
 #[derive(Debug, Default)]
 pub(super) struct Tune {
-    /// The one that's timed. Another in the settings is the player's choice.
-    pub(super) preset: Option<Graphics>,
+    /// The graphics and the player's render scale that are timed. Others in the settings are the
+    /// player's choice.
+    pub(super) timing: Option<(Graphics, Option<f32>)>,
     /// The view's size in pixels, as it's timed.
     pub(super) size: [u32; 2],
     /// Frames since the preset was set.

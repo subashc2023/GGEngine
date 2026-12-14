@@ -476,7 +476,7 @@ impl Settings {
     fn slide(&mut self, here: &mut Here<'_>, row: Row, fraction: f32) {
         let mut settings = here.cx.player_settings().clone();
         let changed = match row {
-            Row::Setting(setting) => setting.slide(fraction, &mut settings),
+            Row::Setting(setting) => setting.slide(fraction, &mut settings, &self.screens),
             Row::Own(at) => {
                 Self::own(here, at).is_some_and(|own| own.slide(fraction, &mut settings))
             }
@@ -564,7 +564,7 @@ impl Settings {
                     .set("label", setting.label())
                     .set("shape", setting.shape().id())
                     .set("text", &*text)
-                    .set("fraction", setting.fraction(&settings))
+                    .set("fraction", setting.fraction(&settings, &screens))
                     .set("on", setting.on(&settings))
                     .set("enabled", setting.locked(&screens).is_none());
             }
@@ -669,7 +669,7 @@ impl Settings {
         let written = match setting {
             Setting::RenderScale => {
                 let size = cx.view().map_or([0; 2], |view| view.size);
-                let scale = cx.player_settings().render_scale;
+                let scale = cx.player_settings().render_scale_on(screens.dense);
                 let [width, height] = size.map(|side| (side as f32 * scale).round());
                 write!(text, "Renders at {width} × {height}.")
             }

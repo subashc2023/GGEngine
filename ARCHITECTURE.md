@@ -1922,6 +1922,9 @@ The player's settings work in every game without its code
   down, while the mark and the first run's pages are up
   ([tune.rs](crates/gg-engine/src/front_end/tune.rs)). A reset of the graphics goes back to that
   preset.
+- Past the lowest preset, the first run takes the render scale down, to what the GPU's time asks
+  if it went with the pixels, until the machine runs the scene. The first run's page then shows the
+  scale beside the preset.
 - Each setting of the picture is judged by a picture drawn through what the setting changes
   ([gg.ui](crates/gg-ui/assets/gg.ui)). Settings shows it beside the row. A first run on an HDR
   display goes through them a step at a time, and so does Settings' Calibrate display
@@ -2556,15 +2559,18 @@ A render scale below 1 draws the view at that share of its pixels each way
   frames from 5.28 ms to 4.05, and the FPS demo's from 2.65 to 2.25. TAA's resolve, about 1 ms,
   stays at the view's size.
 
-A player's first run on a high-density display starts at a render scale of 0.75. Such a display has
-2 or more physical pixels per logical pixel, as a Retina screen has.
+Until the player sets a render scale, a run with menus renders at its display's own: 0.75 on a
+high-density display, and 1 elsewhere. Such a display has 2 or more physical pixels per logical
+pixel, as a Retina screen has.
 
-- The graphics presets leave the render scale alone, and so does the first run's tuning. Its Reset
-  goes back to the display's starting scale.
-- A scale that the player's settings keep holds on any display.
+- The run follows the display that its window is on, as the window moves between displays.
+- The graphics presets leave the render scale alone. Past the lowest preset, a first run's tuning
+  takes it down, no lower than 0.5, and the display's own scale stays under that. The scale's Reset
+  goes back to the display's own.
+- A scale that the player sets holds on any display.
 - Every other run starts at 1: a tool's, a test's and a headless run, and an app's without menus. So
   what an agent captures is the same on every screen.
-- `--render-scale` holds over the player's scale.
+- `--render-scale` holds over the player's scale and the display's.
 - A game's settings menu sets its players' scale, trading sharpness for speed.
 - The editor's title bar sets its game's scale.
 - On a Mac, the 16 Bistros at 1280×720 are held to 16.7 ms at the 95th percentile, 60 frames a

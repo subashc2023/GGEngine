@@ -80,8 +80,8 @@ impl Context {
     /// Renders the game's view at `scale` of its pixels across and down from this frame on.
     ///
     /// `scale` is from [`MIN_RENDER_SCALE`] to 1, and the render is upscaled to the view's size,
-    /// like a game's graphics settings do. 1 renders every pixel. A run starts at 1, or at the
-    /// player's scale where it opens its menus
+    /// like a game's graphics settings do. 1 renders every pixel. A run starts at 1, or where it
+    /// opens its menus, at the scale of the player's settings
     /// ([`PlayerSettings::render_scale`](crate::PlayerSettings::render_scale)), and
     /// `--render-scale` holds over both. The GPU's work on most of a frame shrinks with the scale's
     /// square. The game's UI, picks and captures keep the view's own pixels, as

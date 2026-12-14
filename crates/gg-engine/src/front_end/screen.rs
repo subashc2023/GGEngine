@@ -980,6 +980,7 @@ impl Shell {
             let go = held.screen.update(&mut here, dt);
             self.go(cx, go);
         }
+        cx.follow_display();
         self.tune(cx);
         self.rest(cx, dt);
         self.surround(cx, dt);
@@ -990,6 +991,7 @@ impl Shell {
     }
 
     /// Times a first run's graphics, and takes them a preset down if the machine can't run them.
+    /// Past the lowest, it takes the render scale down, where the run renders at the settings'.
     fn tune(&mut self, cx: &mut Context) {
         let Some(tune) = &mut self.tune else {
             return;
@@ -997,8 +999,9 @@ impl Shell {
         // A first run's pages, whatever they ask on top.
         let opening = matches!(self.stage, Stage::Launch | Stage::Boot);
         let unseen = opening || self.stack.contains(&Page::First);
-        let now = cx.player_settings().graphics();
-        let players = *tune.preset.get_or_insert(now) != now;
+        let settings = cx.player_settings();
+        let now = (settings.graphics(), settings.render_scale);
+        let players = *tune.timing.get_or_insert(now) != now;
         if !unseen || players {
             self.tune = None;
             return;
@@ -1019,11 +1022,18 @@ impl Shell {
             return;
         }
         let mut settings = cx.player_settings().clone();
-        let lower = match timed {
-            Timed::TooMuch(_) => rows::lower(&mut settings),
-            _ => None,
+        let dense = rows::dense(cx);
+        // A scale that a flag set for the run isn't the settings' to lower.
+        let scales = cx.render_scale() == settings.render_scale_on(dense);
+        let (lower, scale) = match timed {
+            Timed::TooMuch(ms) => match rows::lower(&mut settings) {
+                Some(preset) => (Some(preset), None),
+                None if scales => (None, rows::lower_scale(&mut settings, dense, ms)),
+                None => (None, None),
+            },
+            _ => (None, None),
         };
-        tune.preset = Some(settings.graphics());
+        tune.timing = Some((settings.graphics(), settings.render_scale));
         if let Some(picked) = lower {
             settings.picked_preset = Some(picked.to_owned());
         }
@@ -1031,11 +1041,12 @@ impl Shell {
             code = codes::FRONT_END_TUNED.as_str(),
             ?timed,
             lower,
+            scale,
             "Timed the graphics of a first run"
         );
-        match lower {
-            Some(_) => cx.try_settings(settings),
-            None => self.tune = None,
+        match lower.is_some() || scale.is_some() {
+            true => cx.try_settings(settings),
+            false => self.tune = None,
         }
     }
 

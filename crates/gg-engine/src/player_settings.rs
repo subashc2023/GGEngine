@@ -30,6 +30,11 @@ const VOLUME_FADE: Duration = Duration::from_millis(60);
 /// times a second, and keeping them waits for the disk.
 const KEPT_AFTER: f32 = 0.4;
 
+/// The render scale of a high-density display ([`dense`](crate::front_end::dense)), where the
+/// player set none. At 2 physical pixels per logical pixel, 0.75 still draws 1.5. ARCHITECTURE.md's
+/// The view says what it saves.
+const DENSE_SCALE: f32 = 0.75;
+
 /// How the view antialiases, where the game has it antialias at all.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AntialiasingChoice {
@@ -114,10 +119,12 @@ pub struct PlayerSettings {
     /// next run starts, and `--gpu` overrides it. One that's gone or can't run the engine gives way
     /// to the engine's pick.
     pub gpu: Option<String>,
-    /// The share of the view's pixels rendered across and down ([`Context::set_render_scale`]).
-    /// A player's first run starts at 0.75 on a high-density display, of 2 or more physical pixels
-    /// per logical pixel, such as a Retina display.
-    pub render_scale: f32,
+    /// The share of the view's pixels rendered across and down ([`Context::set_render_scale`]), as
+    /// the player set it. `None` until they set one: the run then renders at its display's own
+    /// scale, 0.75 on a high-density display and 1 elsewhere. A high-density display has 2 or more
+    /// physical pixels per logical pixel, as a Retina display has. A scale that the first run
+    /// picked for the machine caps it ([`picked_render_scale`](Self::picked_render_scale)).
+    pub render_scale: Option<f32>,
     pub antialiasing: AntialiasingChoice,
     pub shadows: ShadowChoice,
     /// Whether each of the scenes' effects shows. Off leaves it out wherever a scene has it.
@@ -182,6 +189,9 @@ pub struct PlayerSettings {
     /// `Balanced`. The settings screen resets the graphics to it. `None` if the machine runs the
     /// highest.
     pub picked_preset: Option<String>,
+    /// The render scale that the first run picked for this machine past the lowest preset, by
+    /// timing it, such as 0.6. `None` if the machine runs a preset at its display's own scale.
+    pub picked_render_scale: Option<f32>,
     /// The graphics of the player's own, kept as a preset was picked over them, which the quality
     /// preset's Custom picks back. `None` until then.
     pub custom: Option<Graphics>,
@@ -202,7 +212,7 @@ impl Default for PlayerSettings {
             brightness: 1.0,
             show_fps: false,
             gpu: None,
-            render_scale: 1.0,
+            render_scale: None,
             antialiasing: AntialiasingChoice::Game,
             shadows: ShadowChoice::VeryHigh,
             bloom: true,
@@ -235,6 +245,7 @@ impl Default for PlayerSettings {
             reduce_motion: false,
             text_size: 1.0,
             picked_preset: None,
+            picked_render_scale: None,
             custom: None,
             game: BTreeMap::new(),
         }
@@ -279,6 +290,14 @@ impl PlayerSettings {
         } = graphics;
     }
 
+    /// The render scale that the run renders at on a display that's `dense` or not
+    /// ([`render_scale`](Self::render_scale)).
+    pub(crate) fn render_scale_on(&self, dense: bool) -> f32 {
+        let own = if dense { DENSE_SCALE } else { 1.0 };
+        let picked = self.picked_render_scale.unwrap_or(1.0);
+        self.render_scale.unwrap_or(own.min(picked))
+    }
+
     /// The settings with each number held to what it may be, and one that isn't finite at its
     /// default. A file edited by hand can't then black the picture out.
     fn sanitized(mut self) -> Self {
@@ -293,8 +312,13 @@ impl PlayerSettings {
         hold(&mut self.paper_white, PAPER_WHITE, default.paper_white);
         hold(&mut self.peak, PEAK, default.peak);
         hold(&mut self.brightness, BRIGHTNESS, default.brightness);
-        let scales = [MIN_RENDER_SCALE, 1.0];
-        hold(&mut self.render_scale, scales, default.render_scale);
+        // A scale that isn't finite is none.
+        let scale = |scale: Option<f32>| {
+            let scale = scale.filter(|scale| scale.is_finite());
+            scale.map(|scale| scale.clamp(MIN_RENDER_SCALE, 1.0))
+        };
+        self.render_scale = scale(self.render_scale);
+        self.picked_render_scale = scale(self.picked_render_scale);
         for volume in [
             &mut self.main_volume,
             &mut self.music_volume,
@@ -317,10 +341,8 @@ impl PlayerSettings {
         self
     }
 
-    /// The settings `cx` kept in an earlier run. Those a player starts with in its window if none
-    /// are kept, or, warning `engine.state`, if they don't read
-    /// ([`starting_settings`](crate::front_end::starting_settings)): the defaults, at the render
-    /// scale of the window's display.
+    /// The settings `cx` kept in an earlier run. The defaults if none are kept, or, warning
+    /// `engine.state`, if they don't read.
     ///
     /// A setting the file lacks takes its default, and one the engine no longer has is left out, so
     /// an update keeps the rest.
@@ -328,8 +350,7 @@ impl PlayerSettings {
         let named = ["the player's settings", "the defaults apply"];
         let read = |text: &str| ron::from_str(text).map_err(|error| error.to_string());
         let settings: Option<Self> = cx.kept(FILE, named, Some("Your settings"), read);
-        let starting = || crate::front_end::starting_settings(cx);
-        settings.unwrap_or_else(starting).sanitized()
+        settings.unwrap_or_default().sanitized()
     }
 
     /// The settings an earlier run of `app` kept, read before the run reads them in full: whether
@@ -490,7 +511,11 @@ impl Context {
     /// Of what a flag may have set for the run, it applies only what isn't as `before`.
     fn apply_settings(&mut self, before: Option<&PlayerSettings>) {
         let settings = &self.ui.front.settings;
-        let (vsync, max_fps, scale) = (settings.vsync, settings.max_fps, settings.render_scale);
+        let (vsync, max_fps) = (settings.vsync, settings.max_fps);
+        let scales =
+            |settings: &PlayerSettings| (settings.render_scale, settings.picked_render_scale);
+        let scale = before.is_none_or(|before| scales(before) != scales(settings));
+        let scale = scale.then(|| settings.render_scale_on(crate::front_end::dense(self)));
         let kind = match settings.software_pointer {
             true => PointerKind::Software,
             false => PointerKind::Hardware,
@@ -506,13 +531,28 @@ impl Context {
         if before.is_none_or(|before| before.max_fps != max_fps) {
             self.set_max_fps(max_fps);
         }
-        if before.is_none_or(|before| before.render_scale != scale) {
+        if let Some(scale) = scale {
+            self.ui.front.scale = Some(scale);
             self.set_render_scale(scale);
         }
         self.follow_speakers();
         self.apply_volumes();
         self.apply_output();
         self.set_pointer(pointer);
+    }
+
+    /// Renders at the scale of the display that the window is on now, where the player set none
+    /// ([`PlayerSettings::render_scale`]). A scale that a flag or the game set for the run holds.
+    pub(crate) fn follow_display(&mut self) {
+        let Some(applied) = self.ui.front.scale else {
+            return;
+        };
+        let dense = crate::front_end::dense(self);
+        let scale = self.ui.front.settings.render_scale_on(dense);
+        if scale != applied && self.render_scale() == applied {
+            self.ui.front.scale = Some(scale);
+            self.set_render_scale(scale);
+        }
     }
 
     fn apply_output(&mut self) {
@@ -578,7 +618,7 @@ mod tests {
         assert_eq!(settings, PlayerSettings::default());
         settings.vsync = false;
         settings.max_fps = NonZeroU32::new(120);
-        settings.render_scale = 0.75;
+        settings.render_scale = Some(0.75);
         settings.interface_volume = 0.5;
         settings.hdr = true;
         settings.peak = 1_600.0;
@@ -630,7 +670,7 @@ mod tests {
             (cx.render_scale(), cx.max_fps()),
             (0.5, NonZeroU32::new(30))
         );
-        settings.render_scale = 0.75;
+        settings.render_scale = Some(0.75);
         cx.set_player_settings(settings);
         assert_eq!(
             (cx.render_scale(), cx.max_fps()),
@@ -681,9 +721,14 @@ mod tests {
         assert_eq!(partly.vibration, 1.0, "a file from before it shakes fully");
         assert_eq!(read("(vibration: 2.5)").vibration, 1.0);
         assert_eq!(read("(vibration: NaN)").vibration, 1.0);
-        let wild = read("(brightness: 0.0, render_scale: 9.0, text_size: NaN, main_volume: -3.0)");
-        assert_eq!((wild.brightness, wild.render_scale), (BRIGHTNESS[0], 1.0));
+        let wild = "(brightness: 0.0, render_scale: Some(9.0), text_size: NaN, main_volume: -3.0)";
+        let wild = read(wild);
+        assert_eq!(
+            (wild.brightness, wild.render_scale),
+            (BRIGHTNESS[0], Some(1.0))
+        );
         assert_eq!((wild.text_size, wild.main_volume), (1.0, 0.0));
+        assert_eq!(read("(render_scale: Some(NaN))").render_scale, None);
         assert_eq!(read("(peak: 300.0)").peak, 300.0, "below a 450-nit panel's");
         assert_eq!(read("not settings"), PlayerSettings::default());
     }
