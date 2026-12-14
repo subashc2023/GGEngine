@@ -102,10 +102,9 @@ Pick A.
 
 - `Traced` gains `world_from_unorm` (12 floats), then `emitters` and a flags word (`BOTH_FACES`)
   with the light tree.
-- `Hit` drops `object_to_world`. `found` and `passed` read `Traced`. Walked's `Instance` drops its
-  own copy.
-- Step 2 times both scenes' pass before and after. If Queried's hits slow past run-to-run noise,
-  they keep the query's transform.
+- Walked's hits read it, and Walked's `Instance` drops its own copy and padding: 128 bytes to 64.
+- Queried's hits keep the query's transform in `Hit::object_to_world`. Read from `Traced`, Bistro's
+  traced frames took 0.4% longer (step 2's timing).
 
 ### D3. Which features are Queried-only
 
@@ -158,7 +157,8 @@ interface IScene {
     float3 visibility(Material* materials, float3 origin, float3 direction, float reach);
 };
 
-struct Hit { bool found; uint instance; uint primitive; float2 weights; };
+// `object_to_world`: Queried's from the query, Walked's from `Traced`.
+struct Hit { bool found; uint instance; uint primitive; float2 weights; float3x4 object_to_world; };
 
 struct Traced {
     uint2 vertices;
@@ -226,8 +226,8 @@ Before committing, each step diffs its functions against `ad79af2d`'s, so a hand
 
 ### 2. Instance transforms in `Traced` (structural, D2)
 
-- `Traced::world_from_unorm`; `Hit` drops `object_to_world`; `found` reads `Traced`; `Instance` drops
-  its copy.
+- `Traced::world_from_unorm`, which Walked's hits read; `Instance` drops its copy. Queried's hits
+  keep the query's transform (D2).
 - Check: every traced test passes unchanged. Time both scenes' pass on Sponza and Bistro.
 
 ### 3. Lights' shadow rays: out of range skipped, faint ones by chance
@@ -367,8 +367,8 @@ Each step reverts on its own, later steps first. Reverting step 4 needs packages
   `streaming()` is empty. Passes on the 4090; lavapipe sees one afresh frame, as before.
 - Step 0: done. A walked frame that leaves out an instance waiting for its hierarchy starts over
   and adds nothing to `taken`. The walked pair passes on the 4090.
-- Step 1: done, uncommitted. `TracedInstance::tested` and `covers`' own cutoff check wait for step
-  5: while tested equals masked, they'd change nothing.
+- Step 1: done, committed. `TracedInstance::tested` and `covers`' own cutoff check wait for step 5:
+  while tested equals masked, they'd change nothing.
   - Timed by the wall time of the 2nd and 3rd 1,024-path `gg capture --view-mode path_traced` of
     Bistro's view, release builds, alternated. Tracy wasn't used: the pin is now Tracy 0.15.0 and
     0.14.1 is installed.
@@ -387,3 +387,25 @@ Each step reverts on its own, later steps first. Reverting step 4 needs packages
   - `path_traced_masks_cover_as_the_raster_draws_them` traces its square opaque first. With the
     rebuild left out, its queried run fails: "the fence covers 1.000 of the view traced, 0.497
     drawn".
+- Step 2: done, uncommitted. Every traced test passes unchanged on both scenes.
+  - Wall time can't time walked paths. `Pace` gives a frame a whole number of paths, and walked
+    frames on the 4090 take 1 to 3. So a small change in a path's cost moves a capture's rate
+    between a few levels.
+  - So a scratch line printed each frame's GPU time (`Frame::gpu_time`) beside the paths that
+    frame took. Runs at 1280×720, alternated in ABBA order, compared frames taking the same paths.
+    A run's median frame, in ms:
+
+    | Scene | Paths a frame | Runs | Before | After |
+    |---|---|---|---|---|
+    | Queried Bistro, hits reading `Traced` | 8 | 8 | 31.83 | 31.98 (+0.5%) |
+    | Queried Bistro, the query's transform | 8 | 4 | 31.84 | 31.92 (+0.3%) |
+    | Queried Bistro, the query's transform | 9 | 3 | 32.20 | 32.01 (−0.6%) |
+    | Walked Bistro | 1 | 4 | 59.72 | 59.71 |
+    | Walked Sponza | 1 | 4 | 26.05 | 25.91 (−0.5%), one run 22.16 left out |
+    | Walked Sponza | 3 | 4 | 31.91 | 31.92 |
+
+  - Queried Sponza takes 35 to 40 paths a frame, too few frames at each count to compare.
+  - `covers` reading only the fields it uses, where SPIR-V loads the whole row, read the same as
+    reading the row: the driver drops what's unused.
+  - Walked was timed with `found` reading the transform from `Traced`. `nearest` reads it now, from
+    the row `found` reads next.

@@ -170,6 +170,8 @@ struct Traced {
     material: u32,
     tint: [f32; 4],
     emissive: [f32; 3],
+    /// As its TLAS instance's transform, so a hit reads the same however rays found it.
+    world_from_unorm: [[f32; 4]; 3],
 }
 
 /// An instance as a walk finds it: `Instance` in `shaders/trace.slang`, field for field.
@@ -179,8 +181,6 @@ struct Instance {
     counts_from_world: [[f32; 4]; 3],
     nodes: [u32; 2],
     triangles: [u32; 2],
-    world_from_unorm: [[f32; 4]; 3],
-    unused: [u32; 4],
 }
 
 impl Instance {
@@ -445,9 +445,9 @@ impl Queried {
                 TlasInstance::OPAQUE
             };
             // Its BLAS holds the counts read as UNORM (`Triangles`).
-            let world_from_unorm = found.transform * mesh_from_unorm(mesh.positions);
+            let world_from_unorm = rows(found.transform * mesh_from_unorm(mesh.positions));
             self.next.push(TlasInstance {
-                transform: rows(world_from_unorm),
+                transform: world_from_unorm,
                 index_and_mask: row | 0xFF << 24,
                 offset_and_flags: faces | opaque,
                 blas: blas.address(),
@@ -458,6 +458,7 @@ impl Queried {
                 material: found.material,
                 tint: found.tint.to_array(),
                 emissive: found.emissive.to_array(),
+                world_from_unorm,
             });
         }
         Ok(())
@@ -584,9 +585,6 @@ impl Walked {
                 counts_from_world: rows(counts_from_world.as_mat4()),
                 nodes: halves(hierarchy.nodes.address()),
                 triangles: halves(hierarchy.triangles.address()),
-                // As a TLAS's instance's transform, so what a hit reads is the same either way.
-                world_from_unorm: rows(found.transform * mesh_from_unorm(positions)),
-                unused: [0; 4],
             });
             traced.push(Traced {
                 vertices: halves(vertices),
@@ -594,6 +592,7 @@ impl Walked {
                 material: found.material,
                 tint: found.tint.to_array(),
                 emissive: found.emissive.to_array(),
+                world_from_unorm: rows(found.transform * mesh_from_unorm(positions)),
             });
         }
         Ok(waiting)

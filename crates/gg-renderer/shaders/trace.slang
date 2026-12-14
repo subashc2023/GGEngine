@@ -50,11 +50,20 @@ struct Traced {
     uint material;
     float tint[4];
     float emissive[3];
+    // From its mesh's counts read as UNORM, as its BLAS holds them, to the world: a 3x4's rows, as
+    // its TLAS instance's transform.
+    float world_from_unorm[12];
 };
 
 // `traced`'s tint.
 float4 tint_of(Traced traced) {
     return float4(traced.tint[0], traced.tint[1], traced.tint[2], traced.tint[3]);
+}
+
+// `traced`'s transform, from its mesh's counts read as UNORM to the world.
+float3x4 world_from_unorm_of(Traced traced) {
+    float m[12] = traced.world_from_unorm;
+    return float3x4(m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11]);
 }
 
 // The view, and how many paths its pixels have taken.
@@ -132,7 +141,7 @@ float3 offset_ray(float3 p, float3 n) {
 }
 
 // What a ray found: its instance's custom index, its triangle and the weights of its second and
-// third corners there, and the instance's transform.
+// third corners there, and the instance's transform (`Traced::world_from_unorm`).
 struct Hit {
     bool found;
     uint instance;
@@ -209,6 +218,7 @@ struct Queried : IScene {
             hit.instance = query.CommittedInstanceID();
             hit.primitive = query.CommittedPrimitiveIndex();
             hit.weights = query.CommittedTriangleBarycentrics();
+            // The query's own: read from `Traced`, Bistro's traced frames took 0.4% longer.
             hit.object_to_world = query.CommittedObjectToWorld3x4();
         }
         return hit;
@@ -275,18 +285,14 @@ struct MeshTriangle {
     uint number;
 };
 
-// An instance `walk_main`'s rays find, by its `Traced`'s index. A walk reads the first half as
-// it enters one of the instance's parts, and the second only of the instance it hit.
+// An instance `walk_main`'s rays find, by its `Traced`'s index: what a walk reads as it enters one
+// of the instance's parts.
 struct Instance {
     // From the world to its mesh's counts: a 3x4's rows.
     float4 counts_from_world[3];
     // Its mesh's nodes (`Node`) and triangles (`MeshTriangle`): addresses, as two words each.
     uint2 nodes;
     uint2 triangles;
-    // From its mesh's counts over 65535 to the world, as a TLAS's instance's transform is: a
-    // 3x4's rows, `Hit::object_to_world`.
-    float4 world_from_unorm[3];
-    uint unused[4];
 };
 
 // 1 over each of `direction`'s parts, a part of 0 as a tiny one: so no slab's end is 0 times
@@ -518,15 +524,15 @@ struct Walked : IScene {
             }
             link = links[--kept];
         }
-        if (hit.found) {
-            float4 to_world[3] = instances[hit.instance].world_from_unorm;
-            hit.object_to_world = float3x4(to_world[0], to_world[1], to_world[2]);
-        }
         return hit;
     }
 
     Hit nearest(Material* materials, float3 origin, float3 direction) {
-        return walk(materials, origin, direction, FARTHEST, false);
+        Hit hit = walk(materials, origin, direction, FARTHEST, false);
+        if (hit.found) {
+            hit.object_to_world = world_from_unorm_of(push.traced[hit.instance]);
+        }
+        return hit;
     }
 
     bool unoccluded(Material* materials, float3 origin, float3 direction, float reach) {
