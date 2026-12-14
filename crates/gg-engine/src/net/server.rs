@@ -1958,7 +1958,8 @@ mod tests {
 
     /// A server and three clients play over a link that slows.
     ///
-    /// - Each client predicts its own player exactly, though the server applies its commands late.
+    /// - Each client predicts its own player exactly once its ticks have applied its commands,
+    ///   though the server applies them late.
     /// - Each command applies once, though commands come late, lost and out of order.
     /// - A client's ticks go ahead as the link slows, so inputs come in time again.
     /// - Each client, corrected toward the server's states, comes to the server's world. There is
@@ -2045,14 +2046,19 @@ mod tests {
                     _ => {}
                 }
                 client.turn();
-                // Once the client's ticks took all it queued, its own player's points are all it
-                // queued.
+                // Once the client's ticks took all it queued, and its world holds what they took,
+                // its own player's points are all it queued. A correction to a state at or past
+                // its next tick leaves out the commands the server hadn't applied, until that tick
+                // applies them. A turn shorter than a tick may end first. Such states come once the
+                // client drops ticks, as when its corrections take longer than a tick on a loaded
+                // runner.
                 let mine = client.cx.player().map(usize::from).filter(|&mine| mine < 2);
                 let taken = client
                     .stack
                     .commands_of(0)
                     .is_some_and(|queue| queue.is_empty());
-                if let Some(mine) = mine.filter(|_| taken) {
+                let holds = client.client().holds_its_commands();
+                if let Some(mine) = mine.filter(|_| taken && holds) {
                     assert_eq!(client.score()[mine], queued[mine], "player {mine}'s");
                 }
             }
