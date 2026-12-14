@@ -1007,6 +1007,50 @@ fn sleep_the_ticks_thread() {
     assert!(done[1], "the ticks' thread didn't sleep in 10 s");
 }
 
+/// Has each of the job system's `threads` other threads sleep, as each does when it finds no job.
+///
+/// On macOS a thread's first sleep allocates, because std makes the condition variable then.
+/// `jobs::start` gives each thread 10 ms to sleep, which a loaded machine may not run it in, and
+/// the counted ticks mustn't catch that sleep. So each pool thread holds a job until all hold one,
+/// which names the other threads, and each of those is then waited for ([`asleep`]).
+#[cfg(target_os = "macos")]
+fn sleep_the_workers(threads: usize) {
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicUsize;
+
+    // A job for each of the pool's threads, the ticks' thread included.
+    let all = threads + 1;
+    let holding = AtomicUsize::new(0);
+    let workers = Mutex::new(Vec::new());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let held = gg_engine::jobs::in_order(vec![(); all], &|()| {
+        if on_a_worker() {
+            workers.lock().expect("unpoisoned").push(this_thread());
+        }
+        holding.fetch_add(1, Ordering::Relaxed);
+        while holding.load(Ordering::Relaxed) < all && Instant::now() < deadline {
+            thread::yield_now();
+        }
+        holding.load(Ordering::Relaxed) == all
+    });
+    assert!(
+        held.iter().all(|&held| held),
+        "the job system's {threads} other threads didn't each take a job in 10 s"
+    );
+    let workers = workers.into_inner().expect("unpoisoned");
+    assert_eq!(workers.len(), threads, "the job system's other threads");
+    for worker in workers {
+        assert!(
+            asleep(worker, deadline),
+            "a pool thread didn't sleep in 10 s"
+        );
+    }
+}
+
+/// On other OSes a first sleep allocates nothing.
+#[cfg(not(target_os = "macos"))]
+fn sleep_the_workers(_: usize) {}
+
 /// The calling thread in the form [`asleep`] reads: its Mach port.
 #[cfg(target_os = "macos")]
 fn this_thread() -> libc::mach_port_t {
@@ -1128,6 +1172,7 @@ fn main() {
             let threads = NonZeroUsize::new(threads).expect("nonzero");
             gg_engine::jobs::start(threads).expect("the job system's threads start");
             sleep_the_ticks_thread();
+            sleep_the_workers(threads.get());
         }
         ticks(&mut movers, &mut cx, &mut number, WARM_UP);
         let on = if threads == 1 {

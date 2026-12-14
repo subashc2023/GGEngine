@@ -18,7 +18,8 @@ use gg_core::{Error, Result};
 /// was started before in the process.
 ///
 /// Returns with every thread warm, so steady frames allocate nothing. Each thread allocates at two
-/// first times. Both happen here, before it returns:
+/// first times. Both happen here, before it returns, unless a loaded machine doesn't run the
+/// thread within the 10 ms it's given:
 ///
 /// - The first time it looks for a job to steal, because crossbeam-epoch records it.
 /// - On macOS, the first time it sleeps for want of a job, because std makes the mutex and
