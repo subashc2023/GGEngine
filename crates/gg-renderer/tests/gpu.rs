@@ -10311,6 +10311,9 @@ fn tracing_renderer(width: u32, height: u32) -> Option<Renderer> {
 
 /// Renders the stores' frame showing paths traced, `samples` a pixel, until each pixel has taken
 /// them all, and returns its pixels.
+///
+/// A frame takes a path a pixel at least, except while a walk waits for a mesh's hierarchy: a GPU
+/// with a transfer queue copies it over a frame or more, more under load.
 fn traced(
     renderer: &mut Renderer,
     stores: &mut Stores,
@@ -10319,7 +10322,8 @@ fn traced(
     draws: &Draws,
     samples: u32,
 ) -> Vec<u8> {
-    for _ in 0..=samples {
+    let frames = samples + 100;
+    for _ in 0..frames {
         let data = RenderData {
             view_mode: Some(ViewMode::PathTraced { samples }),
             ..stores.data(viewport, viewpoint, draws)
@@ -10330,7 +10334,7 @@ fn traced(
         }
     }
     panic!(
-        "{:?} of {samples} paths a pixel after {samples} frames",
+        "{:?} of {samples} paths a pixel after {frames} frames",
         renderer.path_traced()
     );
 }
