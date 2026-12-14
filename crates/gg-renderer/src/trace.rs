@@ -21,6 +21,10 @@
 //!   (`TracedInstance::tested`), and take the rest as found. Through ray queries, a mesh's BLAS
 //!   meets each triangle once while an instance of it is tested, as shadow rays passing glass and
 //!   blends need.
+//! - The emitters, every triangle of the instances that give off light, are in a table written as
+//!   they change. A pass of their own builds a tree over them in a graph buffer, which paths pick
+//!   them by, as they change. As only what they read changes, it refits the tree, and builds it
+//!   anew once that stops.
 //! - The sky's distribution, by which paths draw ways toward its light, is in a graph buffer that
 //!   a pass of its own makes as the sky changes.
 //! - Each pixel's light is summed, unexposed, over its paths in a graph buffer that frames keep by
@@ -53,15 +57,19 @@ use gg_gpu::{
 };
 use tracing::debug;
 
-use crate::mesh::{FrameData, MeshPass, TracedInstance};
+use crate::mesh::{FrameData, MeshPass, TracedInstance, TracedMesh};
 use crate::packed::HEADER_VERTICES;
 use crate::{Draws, PackedVertex, codes, halves};
 
-static QUERIED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/trace.spv"));
-static WALKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/trace_walked.spv"));
+pub(crate) static QUERIED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/trace.spv"));
+pub(crate) static WALKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/trace_walked.spv"));
 
 /// A workgroup's side, in pixels: `GROUP` in `shaders/trace.slang`.
 const GROUP: u32 = 8;
+
+/// The bytes the emitters' tree takes for each emitter it has room for, at most: two nodes of 48, a
+/// key of 8 and three words, as `parts_of` in `shaders/emitter_tree.slang` lays them out.
+const TREE_BYTES: u64 = 116;
 
 /// The bytes the sky's distribution takes: `SKY_TEXELS` + 1 sums of an `f32`, as `sky_main` in
 /// `shaders/trace.slang` writes them.
@@ -179,17 +187,59 @@ struct Traced {
     vertices: [u32; 2],
     indices: [u32; 2],
     material: u32,
+    /// Its first triangle's index among the emitters, or [`NO_EMITTERS`].
+    emitters: u32,
     tint: [f32; 4],
     emissive: [f32; 3],
     /// As its TLAS instance's transform, so a hit reads the same however rays found it.
     world_from_unorm: [[f32; 4]; 3],
+    /// [`Traced::BOTH_FACES`].
+    flags: u32,
+}
+
+impl Traced {
+    /// In [`Traced::flags`]: rays find the instance's back faces too. `TRACED_BOTH_FACES` in
+    /// `shaders/trace.slang`.
+    const BOTH_FACES: u32 = 1;
+
+    /// What hits on `found`, of `mesh`, read, but its emitters, which [`emitting`] gives.
+    fn new(found: &TracedInstance, mesh: &TracedMesh<'_>) -> Self {
+        Self {
+            vertices: halves(mesh.vertices.address()),
+            indices: halves(mesh.indices.address() + u64::from(mesh.first_index) * 4),
+            material: found.material,
+            emitters: NO_EMITTERS,
+            tint: found.tint.to_array(),
+            emissive: found.emissive.to_array(),
+            world_from_unorm: rows(found.transform * mesh_from_unorm(mesh.positions)),
+            flags: if found.both_faces {
+                Self::BOTH_FACES
+            } else {
+                0
+            },
+        }
+    }
+}
+
+/// [`Traced::emitters`] of an instance that gives off no light.
+const NO_EMITTERS: u32 = u32::MAX;
+
+/// [`Traced::emitters`] of `found`, of `triangles` triangles, in row `row` of the table. If it
+/// gives off light, its triangles are pushed onto `emitters`.
+fn emitting(found: &TracedInstance, row: u32, triangles: u32, emitters: &mut Vec<[u32; 2]>) -> u32 {
+    if !found.glows {
+        return NO_EMITTERS;
+    }
+    let first = emitters.len() as u32;
+    emitters.extend((0..triangles).map(|triangle| [row, triangle]));
+    first
 }
 
 /// A [`TracedInstance`]'s fields, its transform as bits: equal only for exact copies.
-type Bits = (u32, u32, [bool; 2], [u32; 16], [u32; 7]);
+type Bits = (u32, u32, [bool; 3], [u32; 16], [u32; 7]);
 
 fn bits(found: &TracedInstance) -> Bits {
-    let flags = [found.both_faces, found.tested];
+    let flags = [found.both_faces, found.tested, found.glows];
     let transform = found.transform.to_cols_array().map(f32::to_bits);
     let [r, g, b, a] = found.tint.to_array().map(f32::to_bits);
     let [x, y, z] = found.emissive.to_array().map(f32::to_bits);
@@ -245,7 +295,11 @@ struct TracePush {
     frame: u64,
     traced: u64,
     sums: u64,
+    emitters: u64,
+    tree: u64,
     sky: u64,
+    emitter_count: u32,
+    refitting: u32,
 }
 
 /// What a frame that traces reads besides its instances.
@@ -273,10 +327,13 @@ pub(crate) struct Seen<'a> {
 
 /// The tracer's passes in a frame's graph.
 ///
+/// - The emitters', which builds their `tree`.
 /// - The sky's, which makes its distribution, `sky`.
 /// - The paths', with the view's size, the light it sums into, and the colors it writes. The view
 ///   shows those colors.
 pub(crate) struct Plan {
+    emitting: PassId,
+    tree: BufferId,
     weighing: PassId,
     sky: BufferId,
     pass: PassId,
@@ -399,7 +456,8 @@ struct Queried {
 }
 
 impl Queried {
-    /// Puts the frame's instances into `next`, and what hits on each read into `traced`.
+    /// Puts the frame's instances into `next`, what hits on each read into `traced`, and their
+    /// emitters into `emitters`.
     ///
     /// Builds the BLASes of meshes newly drawn, and again of those whose instances' testing
     /// changed.
@@ -409,6 +467,7 @@ impl Queried {
         meshes: &MeshPass,
         found: &[TracedInstance],
         traced: &mut Vec<Traced>,
+        emitters: &mut Vec<[u32; 2]>,
     ) -> Result<()> {
         // A mesh gone or streamed anew has another BLAS made when next traced.
         for (index, held) in self.blases.iter_mut().enumerate() {
@@ -476,22 +535,18 @@ impl Queried {
             } else {
                 TlasInstance::OPAQUE
             };
+            let hits = Traced {
+                emitters: emitting(found, row, mesh.triangles, emitters),
+                ..Traced::new(found, &mesh)
+            };
             // Its BLAS holds the counts read as UNORM (`Triangles`).
-            let world_from_unorm = rows(found.transform * mesh_from_unorm(mesh.positions));
             self.next.push(TlasInstance {
-                transform: world_from_unorm,
+                transform: hits.world_from_unorm,
                 index_and_mask: row | 0xFF << 24,
                 offset_and_flags: faces | opaque,
                 blas: blas.address(),
             });
-            traced.push(Traced {
-                vertices: halves(mesh.vertices.address()),
-                indices: halves(mesh.indices.address() + first_index),
-                material: found.material,
-                tint: found.tint.to_array(),
-                emissive: found.emissive.to_array(),
-                world_from_unorm,
-            });
+            traced.push(hits);
         }
         Ok(())
     }
@@ -529,7 +584,8 @@ struct Walked {
 }
 
 impl Walked {
-    /// Puts the frame's instances into `next`, and what hits on each read into `traced`.
+    /// Puts the frame's instances into `next`, what hits on each read into `traced`, and their
+    /// emitters into `emitters`.
     ///
     /// Builds the hierarchies of meshes newly drawn, for up to [`BUILD_TIME`], taking their sources
     /// from `meshes`. An instance is left out until its mesh's hierarchy is built and frames have
@@ -543,6 +599,7 @@ impl Walked {
         meshes: &mut MeshPass,
         found: &[TracedInstance],
         traced: &mut Vec<Traced>,
+        emitters: &mut Vec<[u32; 2]>,
     ) -> Result<bool> {
         // A mesh gone or streamed anew has another hierarchy built when next traced.
         for (index, held) in self.hierarchies.iter_mut().enumerate() {
@@ -570,7 +627,9 @@ impl Walked {
             }
             let positions = mesh.positions;
             let vertices = mesh.vertices.address();
-            let indices = mesh.indices.address() + u64::from(mesh.first_index) * 4;
+            let triangles = mesh.triangles;
+            // Made while the mesh borrows `meshes`: taking its source below borrows it mutably.
+            let hits = Traced::new(found, &mesh);
             let index = found.mesh as usize;
             if self.hierarchies.len() <= index {
                 self.hierarchies.resize_with(index + 1, || None);
@@ -618,13 +677,10 @@ impl Walked {
                 nodes: halves(hierarchy.nodes.address()),
                 triangles: halves(hierarchy.triangles.address()),
             });
+            let row = traced.len() as u32;
             traced.push(Traced {
-                vertices: halves(vertices),
-                indices: halves(indices),
-                material: found.material,
-                tint: found.tint.to_array(),
-                emissive: found.emissive.to_array(),
-                world_from_unorm: rows(found.transform * mesh_from_unorm(positions)),
+                emitters: emitting(found, row, triangles, emitters),
+                ..hits
             });
         }
         Ok(waiting)
@@ -720,6 +776,7 @@ enum Scene {
 pub(crate) struct TracePass {
     device: Arc<Device>,
     pipeline: ComputePipeline,
+    emitting: ComputePipeline,
     weighing: ComputePipeline,
     scene: Scene,
     /// The instances the frame traces, and their [`Bits`], kept so frames don't allocate.
@@ -730,6 +787,22 @@ pub(crate) struct TracePass {
     next_traced: Vec<Traced>,
     /// Their table, and how many rows it holds.
     traced_table: Option<(GpuBuffer, usize)>,
+    /// Each emitter's instance, by its row in the tables, and its triangle in the instance's mesh,
+    /// as last written, and the next frame's.
+    emitters: Vec<[u32; 2]>,
+    next_emitters: Vec<[u32; 2]>,
+    /// Their table, and how many rows it holds.
+    emitter_table: Option<(GpuBuffer, usize)>,
+    /// The emitters the next frame plans their tree's room for: the last frame's, at least one, to
+    /// the next power of two.
+    room: u32,
+    /// How many emitters paths pick from in the frame being recorded: 0 where its tree was planned
+    /// with too little room for them, until the next frame's.
+    picked: u32,
+    /// Whether the frame being recorded builds their tree anew, or refits it: keeps its order and
+    /// hierarchy, for the same emitters.
+    building: bool,
+    refitting: bool,
     /// What the last frame that traced read besides its instances.
     number: u64,
     size: [u32; 2],
@@ -781,6 +854,12 @@ impl TracePass {
         Ok(Self {
             device: device.clone(),
             pipeline: ComputePipeline::new(device, "path trace", spirv, entry)?,
+            emitting: ComputePipeline::new(
+                device,
+                "path traced emitters",
+                spirv,
+                c"emitters_main",
+            )?,
             weighing: ComputePipeline::new(device, "path traced sky", spirv, c"sky_main")?,
             scene,
             found: Vec::new(),
@@ -788,6 +867,13 @@ impl TracePass {
             traced: Vec::new(),
             next_traced: Vec::new(),
             traced_table: None,
+            emitters: Vec::new(),
+            next_emitters: Vec::new(),
+            emitter_table: None,
+            room: 1,
+            picked: 0,
+            building: false,
+            refitting: false,
             number: 0,
             size: [0; 2],
             clip_from_world: Mat4::ZERO,
@@ -807,29 +893,43 @@ impl TracePass {
         self.taken
     }
 
-    /// Declares in `graph` the passes tracing the view, of `size` pixels: the sky's, then the
-    /// paths'.
+    /// The emitters the next frame plans their tree's room for, as [`plan`](Self::plan) takes them.
+    pub(crate) fn room(&self) -> u32 {
+        self.room
+    }
+
+    /// Declares in `graph` the passes tracing the view, of `size` pixels: the emitters', building a
+    /// tree of up to `room` emitters, the sky's, then the paths'.
     ///
-    /// Both sample `sky`, the sky's light, if the frame prefilters it.
+    /// The sky's and the paths' sample `sky`, the sky's light, if the frame prefilters it.
     pub(crate) fn plan(
         graph: &mut Graph,
         size: [u32; 2],
         sky: impl Iterator<Item = ImageId> + Clone,
+        room: u32,
     ) -> Plan {
         let shown = graph.hdr("path traced", size);
         let bytes = u64::from(size[0]) * u64::from(size[1]) * 16;
         let sums = graph.buffer("path traced light", bytes);
+        let tree = graph.buffer("path traced emitters", u64::from(room) * TREE_BYTES);
         let weights = graph.buffer("path traced sky", SKY_BYTES);
-        // Added every frame that traces, so the frames keep the sky's distribution: it's made only
-        // as the sky changes.
+        // Added every frame that traces, so the frames keep the tree and the sky's distribution:
+        // each is made only as what it reads changes.
+        let emitting = graph.compute(label!("path traced emitters"));
+        let emitting = emitting.write_buffer(tree).add();
         let weighing = (sky.clone()).fold(
             graph.compute(label!("path traced sky")),
             ComputePass::sample,
         );
         let weighing = weighing.write_buffer(weights).add();
         let pass = sky.fold(graph.compute(label!("path trace")), ComputePass::sample);
-        let pass = pass.read_buffer(weights).write_buffer(sums);
+        let pass = pass
+            .read_buffer(tree)
+            .read_buffer(weights)
+            .write_buffer(sums);
         Plan {
+            emitting,
+            tree,
             weighing,
             sky: weights,
             pass: pass.overwrite(shown).add(),
@@ -844,6 +944,8 @@ impl TracePass {
     /// - Builds the BLASes or hierarchies of meshes newly drawn. A hierarchy takes its mesh's
     ///   [`Source`] from `meshes`.
     /// - Writes the instances, and builds the TLAS or the hierarchy over them, if they changed.
+    /// - Writes the emitters if they changed, and has the emitters' pass build their tree anew or
+    ///   refit it.
     /// - Starts over if what it reads changed, as `seen` says, or if it leaves out an instance
     ///   until its hierarchy is built or copied.
     pub(crate) fn prepare(
@@ -856,18 +958,20 @@ impl TracePass {
         let _zone = gg_core::zone!();
         meshes.traced_instances(draws, &mut self.found);
         // An exact copy is traced once. A path finds only one of two coincident surfaces, but
-        // shadow rays would pass both.
+        // emitters picked from both would count its light twice, and shadow rays pass both.
         self.kept.clear();
         self.found.retain(|found| self.kept.insert(bits(found)));
-        let (device, found, traced) = (&self.device, &self.found, &mut self.next_traced);
+        let (device, found) = (&self.device, &self.found);
+        let (traced, emitters) = (&mut self.next_traced, &mut self.next_emitters);
         traced.clear();
+        emitters.clear();
         let (changed, waiting) = match &mut self.scene {
             Scene::Queried(queried) => {
-                queried.gather(frame, meshes, found, traced)?;
+                queried.gather(frame, meshes, found, traced, emitters)?;
                 (queried.changed(), false)
             }
             Scene::Walked(walked) => {
-                let waiting = walked.gather(device, frame, meshes, found, traced)?;
+                let waiting = walked.gather(device, frame, meshes, found, traced, emitters)?;
                 (walked.changed(), waiting)
             }
         };
@@ -881,25 +985,48 @@ impl TracePass {
                 Scene::Walked(walked) => walked.write(device, frame)?,
             }
         }
-        if seen.number != self.number + 1 {
+        let emitters_changed = self.next_emitters != self.emitters || self.emitter_table.is_none();
+        if emitters_changed {
+            std::mem::swap(&mut self.emitters, &mut self.next_emitters);
+            let table = &mut self.emitter_table;
+            write_table(device, frame, table, &self.emitters, "traced emitters")?;
+        }
+        // The tree this frame planned has room for `room` emitters: with fewer than it has, paths
+        // pick none until the next frame's plan holds them all.
+        let count = self.emitters.len() as u32;
+        let picked = if count <= self.room { count } else { 0 };
+        self.room = count.max(1).next_power_of_two();
+        let followed = seen.number == self.number + 1;
+        if !followed {
             self.pace.forget();
         }
+        // Their tree reads the instances, their meshes and materials, and the textures. The frames
+        // keep it only while each frame traces with as many emitters. A refit keeps the order the
+        // emitters had where they were built, which grows loose as they move: once what it reads
+        // stops changing, it's built anew.
+        let moved = changed || seen.uploaded;
+        let fresh = emitters_changed || !followed || picked != self.picked;
+        let settled = self.refitting && !moved;
+        self.building = picked > 0 && (fresh || settled);
+        self.refitting = picked > 0 && !self.building && moved;
         // The sky's distribution reads its light, which a frame prefiltering anew changes. The
         // frames keep it only while each frame traces.
-        self.weighing_sky =
-            seen.number != self.number + 1 || seen.prefiltered || seen.sky != self.sky;
+        self.weighing_sky = !followed || seen.prefiltered || seen.sky != self.sky;
         // A waiting frame starts over too: one that went on would sum paths the next frame takes
         // again by the same seeds.
         let restart = changed
+            || emitters_changed
             || waiting
-            || seen.number != self.number + 1
+            || !followed
             || seen.size != self.size
             || seen.clip_from_world != self.clip_from_world
             || seen.lights != &self.lights[..]
             || seen.sky != self.sky
             || seen.prefiltered
             || seen.exposure != self.exposure
-            || seen.uploaded;
+            || seen.uploaded
+            || picked != self.picked;
+        self.picked = picked;
         if restart {
             self.taken = 0;
             self.pace.start_over();
@@ -919,12 +1046,14 @@ impl TracePass {
 
     /// Records `plan`'s passes.
     ///
-    /// Each reads the frame's data that `frame_data` gives from the indices of the images it
-    /// samples.
+    /// The emitters' reads only the materials of the frame's data that `partial` uploaded. The
+    /// sky's and the paths' read the frame's data that `frame_data` gives from the indices of the
+    /// images each samples.
     pub(crate) fn record(
         &mut self,
         frame: &mut Frame<'_>,
         plan: &Plan,
+        partial: u64,
         frame_data: impl Fn(&dyn Fn(ImageId) -> u32) -> FrameData,
     ) -> Result<()> {
         let address = |table: &Option<(GpuBuffer, usize)>| {
@@ -936,8 +1065,21 @@ impl TracePass {
             frame: 0,
             traced: address(&self.traced_table),
             sums: 0,
+            emitters: address(&self.emitter_table),
+            tree: 0,
             sky: 0,
+            emitter_count: self.picked,
+            refitting: u32::from(self.refitting),
         };
+        let mut pass = frame.compute(plan.emitting);
+        if self.building || self.refitting {
+            push.frame = partial;
+            push.tree = pass.address(plan.tree);
+            pass.set_pipeline(&self.emitting);
+            pass.push_constants(bytemuck::bytes_of(&push));
+            pass.dispatch([1, 1, 1]);
+        }
+        drop(pass);
         let mut pass = frame.compute(plan.weighing);
         if self.weighing_sky {
             let shared = frame_data(&|image| pass.sampled(image));
@@ -977,6 +1119,7 @@ impl TracePass {
         push.trace = pass.upload(bytemuck::bytes_of(&trace))?.address();
         push.frame = pass.upload(bytemuck::bytes_of(&shared))?.address();
         push.sums = pass.address(plan.sums);
+        push.tree = pass.address(plan.tree);
         push.sky = pass.address(plan.sky);
         pass.set_pipeline(&self.pipeline);
         pass.push_constants(bytemuck::bytes_of(&push));

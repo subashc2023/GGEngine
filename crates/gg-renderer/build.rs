@@ -104,7 +104,7 @@ const COMPUTE: [(&str, &[&str]); 24] = [
     ("skin", &["skin_main"]),
     ("smaa", &["edges_main", "weights_main", "blend_main"]),
     ("taa", &["resolve_main"]),
-    ("trace", &["trace_main", "sky_main"]),
+    ("trace", &["trace_main", "emitters_main", "sky_main"]),
     ("visibility", &["shade_main", "normal_main"]),
     (
         "prefilter",
@@ -195,7 +195,11 @@ fn main() {
     }
     // The path tracer without ray queries, compiled apart from the one with them, with the passes
     // that trace nothing. So a device without them takes no SPIR-V that needs them.
-    let walked = &[("walk_main", "compute"), ("sky_main", "compute")];
+    let walked = &[
+        ("walk_main", "compute"),
+        ("emitters_main", "compute"),
+        ("sky_main", "compute"),
+    ];
     jobs.add("trace", "trace_walked", walked);
     jobs.run(&slangc, &out);
 }

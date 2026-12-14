@@ -2670,7 +2670,7 @@ nothing.
 | Upscale | Below a render scale of 1, the colors to the view's size unless TAA resolved them there, and the IDs where something reads them | `upscale` (`view upscaled`, `view ids upscaled`) or `upscale ids` (`view ids upscaled`) | `upscale.rs` |
 | Canvas | The game's UI, in the view's pixels, into colors of its own; its IDs into the view's | `canvas` (`canvas colors`) | `frame/record.rs` |
 | View mode | An image, by its debug name, in place of the view's light | `view mode` (`view shown`) | `view_mode.rs` |
-| Path trace | The sky's distribution, only as the sky changes; paths through the models, in place of the view's light | `path traced sky`, `path trace` (`path traced`) | `trace.rs` |
+| Path trace | The emitters' tree, only as they change; the sky's distribution, only as the sky changes; paths through the models, in place of the view's light | `path traced emitters`, `path traced sky`, `path trace` (`path traced`) | `trace.rs` |
 | Picks | Reads the IDs at picked pixels, in a frame where a pick waits | `read ids` | `pick.rs` |
 | Tonemap | Into 8-bit sRGB, dithered, with the canvas over; only for the outline, a capture or a UI painting the view. For those of an HDR output, into 16-bit floats | `tonemap` (`view`), `tonemap hdr` (`view hdr`) | `tonemap.rs` |
 | Outline | Row distances, then band and glow | `outline distances`, `outline` | `view.rs` |
@@ -3112,7 +3112,11 @@ it by numbers. It's not a mode games ship with.
     light would end in steps at triangles' edges.
   - Emission shows only on paths whose every bounce was specular or passed straight through glass,
     because the raster lights nothing by emission.
-  - A faint light's shadow ray is traced by chance, its light over the chance, so none adds a speck.
+  - There, emitters are lights too. A light tree built on the GPU picks them by where they are and
+    face, and in part by the specular lobe. Multiple importance sampling weighs them against
+    hitting them, so a small one in a rough reflection doesn't come in a few paths in thousands.
+  - A faint light's or emitter's shadow ray is traced by chance, its light over the chance, so none
+    adds a speck.
   - GGX's specular light scattered more than once is exact, by Heitz et al.'s random walk on the
     microsurface, for the sky and every light.
   - The raster's fits are held to it, so what they miss shows as measured differences.

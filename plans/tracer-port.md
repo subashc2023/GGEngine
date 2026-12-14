@@ -319,8 +319,8 @@ Before committing, each step diffs its functions against `ad79af2d`'s, so a hand
 - Walked frames grow slower with each estimate (D3). Each step measures it; open question 3 decides.
 - `NO_DUPLICATE_ANY_HIT` on every BLAS slowed Queried's traversal 2.5%. Step 1 keeps it to tested
   meshes' BLASes. Step 5 makes glass and blends tested, so it measures again.
-- `emitters_main` takes 25 KiB of shared memory and sorts 64-bit keys. Desktop GPUs and lavapipe
-  allow both; KosmicKrisp is unverified.
+- `emitters_main` takes 25 KiB of shared memory. Desktop GPUs and lavapipe allow it; KosmicKrisp
+  is unverified. Its keys are two words, not 64-bit integers, as step 7 says.
 - Only the 4090 runs the micromap tests: CI's lavapipe has no micromaps.
 - Step 0's defect class, tests on a GPU with a transfer queue, runs only here.
 
@@ -567,3 +567,72 @@ Each step reverts on its own, later steps first. Reverting step 4 needs packages
     The failure is main's `a_project_whose_manifest_doesnt_read_ends_the_run_as_it_starts`, which
     passed alone. It looks for its log by PID with no prefix, and `max()` orders by name. So it
     read an earlier embedded test's log of the same PID.
+- Step 7: done, committed. Paths pick emitters by a light tree and estimate their light, weighed against
+  hitting them by MIS.
+  - Ported as `ad79af2d` has them: emitter_tree.slang, `emitters_main` and its sort,
+    `picked_emitter`, `emitter_chance`, `glow_reaching`, `hit_weight`, `emitted`, `Found::area`,
+    the emitters' table and the tree's room, builds and refits, `Traced::emitters` and `flags`,
+    `TracedInstance::glows` and `Entry::glows`. Each function equals `ad79af2d`'s except the scenes'
+    generics, `Traced` in place of the TLAS's instance rows (D2), and the keys below.
+  - Beyond `ad79af2d`: the tree's keys are two words, index then Morton code, not a `uint64_t`.
+    gg-gpu enables `shaderInt64` only with ray queries, and the walked module holds
+    `emitters_main`. So `ad79af2d`'s keys would put Int64 in `trace_walked.spv`, and a device
+    without ray queries, the walk's only real target, would refuse it.
+    - `the_walked_tracer_needs_nothing_ray_queries_bring` reads both modules' capabilities. With a
+      64-bit compare in `key_after`, the walked module declares Int64 and it fails.
+    - Building the tree each frame takes Bistro's frames from 29.3–29.7 ms to 37.2–37.4 ms (one run
+      43.4): 7.6 to 7.9 ms a build, against `ad79af2d`'s 8.0 with 64-bit keys.
+  - `Traced::new` and `emitting` make both scenes' rows, which each gather made apart. `record`
+    takes `partial`, the frame's data for the emitters' pass, as `ad79af2d`'s does; step 10's bake
+    reads it too.
+  - DEFECTS.md: `ad79af2d`'s two light-tree rows replace the emitters' specks row. Their numbers
+    are `ad79af2d`'s, not measured again. The timing and `Pace` rows take this step's numbers.
+  - `path_traced_emitters_in_rough_reflections_converge` passes on both scenes. Its worst case,
+    beside the hidden squares, shows 0.73 to 1.57 times the light; every case's mean is within
+    1.0%.
+  - Each piece reverted fails it on both scenes (scratch `mutate7.ps1`):
+
+    | Reverted | Fails |
+    |---|---|
+    | The emitters' estimate | small squares: black |
+    | Hits weighed against it | small squares: up to 13 times their light, mean 0.912 off |
+    | The estimate weighed | large squares: mean 0.120 off |
+    | The lobe's half of each share | beside hidden ones: 0.20 to 2.25 times |
+    | `glow_chance`'s floor by the lobe's absolute share | beside hidden ones: 0.30 to 1.76 times |
+    | Exact copies traced once | the facing one twice: 1.98 to 2.06 times |
+    | Keys sorted by index before code | among far ones: 0.42 to 0.58 times |
+    | Every emitter lit from both faces | small squares: 1.45 to 3.23 times |
+    | A hit's triangle area | small squares: up to 3.90 times |
+
+    - Not covered: refits, both faces never set, and a tree's room outgrown. Each costs noise
+      only, as long as picks and chances read the same tree.
+  - Bistro, 1,024-path captures at 1280×720:
+    - Means in linear light, as step 3's: after differs from before by +0.03% (s.e. 0.02%) over
+      878 tiles, the darkest quarter by +0.03% (s.e. 0.03%).
+    - Each pixel's noise drops a little: median 4.03% to 3.96% where lit, p95 22.9% to 21.6%. The
+      darkest quarter's median goes from 8.6% to 8.4%.
+    - Isolated specks halve or better: 2,165 to 1,081 in the view, 2,468 to 1,140 at the shop, 790
+      to 151 in the café. Step 5 found 1,033, 1,100 and 28 before glass.
+    - Walked at 640×360, where its captures finish, matches queried: 0.09% to 0.18% of pixels
+      differ by more than 4 levels (0.28% to 0.56% before), and means agree to 4 places. Its specks
+      fall as queried's do: 690, 760 and 232 to 388, 421 and 66.
+  - Timed as step 3 was, paths a frame pinned (scratch `build7.ps1`, `alt7.ps1`). Medians of 4
+    alternated runs' frames, 1280×720, in ms:
+
+    | Scene | Paths a frame | Before | After |
+    |---|---|---|---|
+    | Queried Bistro | 8 | 25.38–25.79 | 29.34–29.74 (+16%) |
+    | Walked Bistro | 1 | 22.24–22.32 | 23.18–23.23 (+4%) |
+    | Queried Sponza | 32 | 36.51–36.67 | 38.26–38.37 (+5%) |
+    | Walked Sponza | 2 | 12.55–12.57 | 12.60–12.62 (+0.4%) |
+
+    - Queried Bistro's before ran in its slower regime in all 4 runs, step 6's 25.4–25.7.
+  - Bistro's 1,024-path captures take about 5.0 s at 1280×720, against 3.5 s (5.2 to 6.1 s in the
+    slower regime). At 1920×1080 they take 9.0 to 10.5 s paced, against 12.5 to 16.8 s, and 10.1
+    to 10.3 s with 8 a frame pinned, against 7.6 to 7.7 s.
+    - Paced at 1080p, frames hold at 4 paths and read 31 ms, a fit that holds: 8 pinned take 63 to
+      65 ms. Before, they held at 2 and read 29 ms.
+    - Frames of 1 to 3 paths still read 26 to 30 ms. DEFECTS.md's row now gives that floor.
+  - `cargo gg gates` on the 4090: 4,336 passed, 1 failed. All 287 gg-renderer GPU tests passed.
+    The failure is main's runs test again, reading an earlier front-end test's log of the same
+    PID. It passed alone.

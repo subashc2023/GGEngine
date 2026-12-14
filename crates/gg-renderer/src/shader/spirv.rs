@@ -419,6 +419,12 @@ fn string(words: &[u32]) -> Option<(String, usize)> {
     Some((text, end / 4 + 1))
 }
 
+/// The capabilities `spirv` declares.
+#[cfg(test)]
+pub(super) fn capabilities(spirv: &[u8]) -> Vec<u32> {
+    Module::read(spirv).expect("SPIR-V").capabilities
+}
+
 /// The locations `spirv`'s fragment shaders return, in order.
 #[cfg(test)]
 pub(super) fn fragment_locations(spirv: &[u8]) -> Vec<u32> {

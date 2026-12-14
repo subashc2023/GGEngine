@@ -381,6 +381,10 @@ impl MeshPass {
             let entry = self.materials.entries.get(material as usize);
             entry.is_some_and(model::Entry::lets_light_through)
         };
+        let glows = |material: u32| {
+            let entry = self.materials.entries.get(material as usize);
+            entry.is_some_and(model::Entry::glows)
+        };
         for (run, transform, params) in self.scene.instances() {
             if let Some(shader) = traced(run.shader) {
                 let drawn = model::model_draw(params);
@@ -392,6 +396,7 @@ impl MeshPass {
                     emissive: drawn.emissive,
                     both_faces: run.faces == Faces::Both,
                     tested: shader.masked || through(drawn.material),
+                    glows: glows(drawn.material) || drawn.emissive != Vec3::ZERO,
                 });
             }
         }
@@ -415,6 +420,7 @@ impl MeshPass {
                     emissive: drawn.emissive,
                     both_faces: run.faces == Faces::Both,
                     tested: shader.masked || through(drawn.material),
+                    glows: glows(drawn.material) || drawn.emissive != Vec3::ZERO,
                 });
             }
         }
@@ -432,8 +438,8 @@ pub(crate) struct TracedMesh<'a> {
 }
 
 /// An instance the path tracer traces: its mesh, transform, material, tint, emissive, whether rays
-/// find its back faces, and whether they test what they find of it, as its material masks or lets
-/// light through.
+/// find its back faces, whether they test what they find of it, as its material masks or lets
+/// light through, and whether its material or its own emissive gives off light.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct TracedInstance {
     pub(crate) mesh: u32,
@@ -443,6 +449,7 @@ pub(crate) struct TracedInstance {
     pub(crate) emissive: Vec3,
     pub(crate) both_faces: bool,
     pub(crate) tested: bool,
+    pub(crate) glows: bool,
 }
 
 #[cfg(test)]

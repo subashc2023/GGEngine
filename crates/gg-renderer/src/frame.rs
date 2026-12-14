@@ -489,6 +489,8 @@ struct Viewing<'a> {
     image_shown: Option<&'a str>,
     /// Whether the view shows paths traced: `Some(true)` if the renderer traces.
     path_traced: Option<bool>,
+    /// The emitters the path tracer plans its tree's room for ([`TracePass::room`]).
+    emitter_room: u32,
     atmosphere: Option<atmosphere::Seen>,
     shining: &'a [RenderLight],
     sky: Option<(Source, f32)>,
@@ -907,6 +909,7 @@ impl Renderer {
             smaa: decided.antialiasing == Antialiasing::Smaa,
             image_shown: decided.image_shown,
             path_traced: decided.path_traced,
+            emitter_room: self.passes.trace.as_ref().map_or(1, TracePass::room),
             atmosphere,
             shining,
             sky,

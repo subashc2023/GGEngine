@@ -23,7 +23,12 @@
 //   each over the exposure, as the view shows them already exposed.
 // - Emission and unlit colors only on paths whose every bounce took the specular lobe or went
 //   straight through, as the raster shows them: directly and in reflections, lighting nothing;
-//   lights stand for what glows.
+//   lights stand for what glows. There, the specular lobe also takes an emitter's light by
+//   next-event estimation, one picked by a light tree (emitter_tree.slang) by where it is and
+//   faces and, in part, by the lobe, weighed against hitting it by multiple importance sampling:
+//   a small emitter in a rough reflection would come in a few paths in thousands. It's tried as
+//   often as the lobe is picked, at least a quarter of the time (`glow_chance`), and a faint
+//   emitter's shadow ray is traced by chance (`FAINT`), each its light over the chance.
 // - Materials as shading.slang's `surface_of` reads them, their maps at level 0, by its `brdf`.
 //   Specular light scattered more than once, which `brdf`'s GGX loses, by Heitz et al.'s random
 //   walk on the microsurface (`walked`): exact, where compensations such as Turquin's and the
@@ -51,6 +56,7 @@
 // `Instance` in src/trace.rs field for field.
 
 #include "shading.slang"
+#include "emitter_tree.slang"
 #include "equirect.slang"
 
 [[vk::binding(2, 0)]] [format("rgba16f")] RWTexture2DArray<float4> storage[];
@@ -61,16 +67,26 @@ struct Traced {
     // each, as visibility.slang's runs hold them.
     uint2 vertices;
     uint2 indices;
-    // Its material's index, its tint, linear RGBA multiplying the base color, alpha included, and
-    // its emissive, linear RGB added to its emission: arrays, as vectors would align the struct to 16
-    // bytes.
+    // Its material's index.
     uint material;
+    // Its first triangle's index among the emitters, its others' following in order; `NO_EMITTERS`
+    // where it gives off no light.
+    uint emitters;
+    // Its tint, linear RGBA multiplying the base color, alpha included, and its emissive, linear RGB
+    // added to its emission: arrays, as vectors would align the struct to 16 bytes.
     float tint[4];
     float emissive[3];
     // From its mesh's counts read as UNORM, as its BLAS holds them, to the world: a 3x4's rows, as
     // its TLAS instance's transform.
     float world_from_unorm[12];
+    // `TRACED_BOTH_FACES`.
+    uint flags;
 };
+
+static const uint NO_EMITTERS = 0xFFFFFFFF;
+
+// In `Traced::flags`: rays find the instance's back faces too.
+static const uint TRACED_BOTH_FACES = 1;
 
 // `traced`'s tint.
 float4 tint_of(Traced traced) {
@@ -108,17 +124,28 @@ struct Trace {
     float3 rows[3];
 };
 
-// What the passes read: the paths' (`trace_main`, `walk_main`) all; the sky's (`sky_main`)
-// `frame`'s sky and `sky`.
+// What the passes read: the paths' (`trace_main`, `walk_main`) all; the emitters'
+// (`emitters_main`) all but `trace`, `sums` and `sky`, and only the materials of `frame`; the
+// sky's (`sky_main`) `frame`'s sky and `sky`.
 struct TracePush {
     Trace* trace;
     Frame* frame;
     Traced* traced;
     // Each pixel's light, summed over its paths, unexposed: RGB, by `y * width + x`.
     float4* sums;
+    // Each emitter, a triangle whose material gives off light: its instance's index in `traced`
+    // and its index in the instance's mesh.
+    uint2* emitters;
+    // The emitters' tree (emitter_tree.slang), which `emitters_main` builds.
+    EmitterNode* tree;
     // The sky's distribution, which `sky_main` makes: `SKY_TEXELS` + 1 sums, each of the texels'
     // weights before it, the last their total. A total of 0 draws none.
     float* sky;
+    // How many emitters there are: 0 for none, or where `tree` holds too few rows for them.
+    uint emitter_count;
+    // For the emitters' pass: 1 to keep the tree's order and hierarchy, refitting its nodes, as the
+    // emitters are those it was built over.
+    uint refitting;
 };
 [[vk::push_constant]] ConstantBuffer<TracePush> push;
 
@@ -135,7 +162,8 @@ static const float MOST_ROUGHNESS_FLOOR = 0.5;
 // The least light a light's shadow ray is always traced for: what it reflects unshadowed, exposed,
 // in its strongest channel (`strongest`). A fainter one's is traced by chance, its light over the
 // chance, so none brings a path more than this in any channel; judged by luminance, a pure blue
-// one brought 14 times it. Bistro's 96 point lights' shadow rays were 40% of its paths' time.
+// one brought 14 times it. Bistro's 96 point lights' shadow rays were 40% of its paths' time. An
+// emitter's shadow ray is traced by the same rule, by what its point reflects singly scattered.
 static const float FAINT = 0.01;
 
 // The strongest of a color's channels.
@@ -230,6 +258,12 @@ float4x4 world_from_mesh(Header header, float3x4 object_to_world) {
     float4x4 world_from_counts = float4x4(object_to_world[0], object_to_world[1],
                                           object_to_world[2], float4(0.0, 0.0, 0.0, 1.0));
     return mul(world_from_counts, counts_from_mesh);
+}
+
+// From the space of the mesh whose header is `header` to the world, by the transform of the
+// instance of custom index `instance`.
+float4x4 world_from_traced(Header header, uint instance) {
+    return world_from_mesh(header, world_from_unorm_of(push.traced[instance]));
 }
 
 // Whether candidate `primitive` of the instance of custom index `instance` covers where its second
@@ -686,8 +720,9 @@ struct Walked : IScene {
 };
 
 // What a hit found of its mesh, in the world: its material, the point, its interpolated normal and
-// tangent as shading takes them, its UV, its vertices' color times its tint, the triangle's unit
-// normal on the side its mesh winds counterclockwise, and whether the ray came from that side.
+// tangent as shading takes them, its UV, its vertices' color times its tint, its emissive, the
+// triangle's unit normal on the side its mesh winds counterclockwise, whether the ray came from that
+// side, and the triangle's area.
 struct Found {
     Material material;
     float3 world;
@@ -702,6 +737,7 @@ struct Found {
     // came from: onto each corner's tangent plane it lies under, weighted as the point is (Hanika,
     // "Hacking the Shadow Terminator", Ray Tracing Gems II, 2021).
     float3 lifted;
+    float area;
 };
 
 // How far `p` lies under the plane through `corner` square to unit `normal`, as a vector along
@@ -731,13 +767,15 @@ Found found(Material* materials, Hit hit, float3 direction) {
     out.uv = w.x * a.uv + w.y * b.uv + w.z * c.uv;
     out.color = (w.x * a.color + w.y * b.color + w.z * c.color) * corners.tint;
     out.emissive = corners.emissive;
+    float3 crossed = cross(wb - wa, wc - wa);
     // A mirroring transform reverses the winding the cross product follows.
-    out.geometric = normalize(cross(wb - wa, wc - wa)) * ta.side;
+    out.geometric = normalize(crossed) * ta.side;
     out.front = dot(out.geometric, direction) < 0.0;
     float toward = out.front ? 1.0 : -1.0;
     out.lifted = out.world - w.x * under(out.world, wa, normalize(ta.normal) * toward)
         - w.y * under(out.world, wb, normalize(tb.normal) * toward)
         - w.z * under(out.world, wc, normalize(tc.normal) * toward);
+    out.area = 0.5 * length(crossed);
     return out;
 }
 
@@ -870,9 +908,21 @@ float3 scattered_later(float3 v, float3 l, float alpha2, float3 f0, inout Random
     return sum;
 }
 
-// Light found two ways, by a bounce and by next-event estimation, is weighed by the power heuristic
-// against the other way's density (Veach, 1997, chapter 9). Both ways ignore the chance of passing
-// glass, blends and roulette, which costs variance only where it's low.
+// Emitters, the triangles whose materials give off light, found two ways where that light counts:
+// by hitting them, and by next-event estimation (`glow_reaching`). Each way's light is weighed by
+// the power heuristic against the other's density (Veach, 1997, chapter 9). Weights need only add
+// to 1 for each path, so the lobe's density is its first scattering's (`lobe_density`). Both ways
+// ignore the chance of passing glass, blends and roulette, which costs variance only where it's
+// low.
+
+// The light a material gives off where its color, maps', vertices' and tint's, is `color`, at `uv`,
+// with its instance's `emissive`: an unlit one's color, else its emission. Unexposed.
+float3 emitted(Material material, float4 color, float2 uv, float3 emissive) {
+    if ((material.flags & UNLIT) != 0) {
+        return color.rgb;
+    }
+    return sampled_at(material, 4, uv).rgb * material.emissive + emissive;
+}
 
 // The power heuristic's weight for a way of density `mine` against one of density `other`.
 float weighed(float mine, float other) {
@@ -890,6 +940,154 @@ float lobe_density(float3 v, float3 l, float alpha2) {
     float spread = h.z * h.z * (alpha2 - 1.0) + 1.0;
     float distribution = alpha2 / (PI * spread * spread);
     return distribution / ((1.0 + smith_lambda(v, alpha2)) * 4.0 * v.z);
+}
+
+// The emitter a walk of the tree picks at `p`, on a surface of normal `n` and specular lobe `lobe`,
+// drawing a number at each node, and its chance: 0 where none can light `p`. A tree of one emitter
+// picks it where its power is above 0.
+uint picked_emitter(float3 p, float3 n, Lobe lobe, inout Random random, out float chance) {
+    uint count = push.emitter_count;
+    TreeParts tree = parts_of(push.tree, count);
+    if (count == 1) {
+        chance = tree.nodes[0].power > 0.0 ? 1.0 : 0.0;
+        return 0;
+    }
+    chance = 1.0;
+    uint row = 0;
+    for (uint depth = 0; depth < MOST_DEPTH; depth++) {
+        EmitterNode node = tree.nodes[row];
+        uint2 children = children_of(node, count);
+        float share = left_share(tree.nodes[children.x], tree.nodes[children.y], p, n, lobe);
+        if (share < 0.0) {
+            break;
+        }
+        bool left = next(random) < share;
+        chance *= left ? share : 1.0 - share;
+        row = left ? children.x : children.y;
+        if ((node.packed & (left ? LEFT_LEAF : RIGHT_LEAF)) != 0) {
+            return tree.keys[row - (count - 1)].x;
+        }
+    }
+    chance = 0.0;
+    return 0;
+}
+
+// The chance `picked_emitter` picks `emitter` at `p`, on a surface of normal `n` and specular lobe
+// `lobe`: the same shares, multiplied in the same order, on the way to its sorted position.
+float emitter_chance(uint emitter, float3 p, float3 n, Lobe lobe) {
+    uint count = push.emitter_count;
+    TreeParts tree = parts_of(push.tree, count);
+    if (count == 1) {
+        return tree.nodes[0].power > 0.0 ? 1.0 : 0.0;
+    }
+    uint position = tree.positions[emitter];
+    float chance = 1.0;
+    uint row = 0;
+    for (uint depth = 0; depth < MOST_DEPTH; depth++) {
+        EmitterNode node = tree.nodes[row];
+        uint2 children = children_of(node, count);
+        float share = left_share(tree.nodes[children.x], tree.nodes[children.y], p, n, lobe);
+        if (share < 0.0) {
+            break;
+        }
+        bool left = position <= (node.packed & SPLIT);
+        chance *= left ? share : 1.0 - share;
+        row = left ? children.x : children.y;
+        if ((node.packed & (left ? LEFT_LEAF : RIGHT_LEAF)) != 0) {
+            return chance;
+        }
+    }
+    return 0.0;
+}
+
+// The light of an emitter that the specular lobe of `lit`, at `x`, reflects toward its view, by
+// next-event estimation: an emitter picked by the tree, a point on it uniformly, and a shadow ray
+// from `from` through `scene`. Weighed against the lobe finding it, which it's taken with chance
+// `lobe_share`. `t`, `b` and the normal make the lobe's basis, `v` the view in it; `geometric` faces
+// the view. `throughput` is what the path carries to `x`, which judges whether the light is faint.
+// Exposed, as emission is.
+float3 glow_reaching<S : IScene>(Frame frame, S scene, Surface lit, float3 x, float3 from,
+                                 float3 geometric, float3 t, float3 b, float3 v, float lobe_share,
+                                 float3 throughput, inout Random random) {
+    float chance;
+    Lobe lobe = { lit.view, lit.alpha2 };
+    uint picked = picked_emitter(x, lit.normal, lobe, random, chance);
+    if (!(chance > 0.0)) {
+        return float3(0.0);
+    }
+    uint2 emitter = push.emitters[picked];
+    Corners corners = corners_of(emitter.x, emitter.y);
+    float4x4 transform = world_from_traced(corners.header, emitter.x);
+    float3 pa = mul(transform, float4(corners.a.position, 1.0)).xyz;
+    float3 pb = mul(transform, float4(corners.b.position, 1.0)).xyz;
+    float3 pc = mul(transform, float4(corners.c.position, 1.0)).xyz;
+    // A point uniform on the triangle, by its corners' weights.
+    float root = sqrt(next(random));
+    float u = next(random);
+    float3 w = float3(1.0 - root, root * (1.0 - u), root * u);
+    float3 crossed = cross(pb - pa, pc - pa);
+    // Its side that rays find, as `found` takes it.
+    float3 front = normalize(crossed) * (determinant((float3x3)transform) < 0.0 ? -1.0 : 1.0);
+    float3 to = w.x * pa + w.y * pb + w.z * pc - x;
+    float distance2 = dot(to, to);
+    float3 to_light = to * rsqrt(distance2);
+    float n_dot_l = dot(lit.normal, to_light);
+    float facing = -dot(front, to_light);
+    bool both = (push.traced[emitter.x].flags & TRACED_BOTH_FACES) != 0;
+    if (n_dot_l <= 0.0 || dot(geometric, to_light) <= 0.0 || facing == 0.0
+        || (facing < 0.0 && !both)) {
+        return float3(0.0);
+    }
+    Material material = frame.materials[corners.material];
+    float2 uv = w.x * corners.a.uv + w.y * corners.b.uv + w.z * corners.c.uv;
+    float4 vertices = w.x * corners.a.color + w.y * corners.b.color + w.z * corners.c.color;
+    float4 color = sampled_at(material, 0, uv) * material.base_color * vertices * corners.tint;
+    // Paths pass a mask's holes, and a blend with the chance its alpha leaves.
+    if (color.a < material.cutoff) {
+        return float3(0.0);
+    }
+    float covered = (material.flags & BLENDED) != 0 ? saturate(color.a) : 1.0;
+    float3 given = emitted(material, color, uv, corners.emissive) * covered;
+    if (!any(given > 0.0)) {
+        return float3(0.0);
+    }
+    float density = chance * distance2 / (0.5 * length(crossed) * abs(facing));
+    float3 l = float3(dot(to_light, t), dot(to_light, b), n_dot_l);
+    Surface specular = lit;
+    specular.diffuse_color = float3(0.0);
+    float3 first = brdf(specular, to_light, n_dot_l) * n_dot_l;
+    float weight = weighed(density, lobe_share * lobe_density(v, l, lit.alpha2));
+    // A faint one's shadow ray is traced by chance, as a light's is. `given` is already exposed.
+    float kept = min(strongest(throughput * first * given * (weight / density)) / FAINT, 1.0);
+    if (!(kept > 0.0) || next(random) >= kept) {
+        return float3(0.0);
+    }
+    // To just short of it, so the shadow ray doesn't find it.
+    float3 short_of = offset_ray(x + to, facing > 0.0 ? front : -front) - from;
+    float reach = length(short_of);
+    float3 through = scene.visibility(frame.materials, from, short_of / reach, reach);
+    if (!any(through > 0.0)) {
+        return float3(0.0);
+    }
+    float3 reflected = first + scattered_later(v, l, lit.alpha2, lit.f0, random);
+    return reflected * given * through * (weight / (density * kept));
+}
+
+// What a path that last bounced off a specular lobe at `bounced_at`, of shading normal
+// `bounced_normal` and lobe `bounced_lobe`, its way's density there `bounced_density`, weighs the
+// light of what it hit, `at`, along `direction`, against next-event estimation picking it: 1 if it
+// hasn't bounced, as none estimates it, or the hit isn't an emitter paths pick.
+float hit_weight(Hit hit, Found at, float3 direction, bool bounced, float3 bounced_at,
+                 float3 bounced_normal, Lobe bounced_lobe, float bounced_density) {
+    uint first = push.traced[hit.instance].emitters;
+    if (!bounced || push.emitter_count == 0 || first == NO_EMITTERS) {
+        return 1.0;
+    }
+    float3 to = at.world - bounced_at;
+    float facing = abs(dot(at.geometric, direction));
+    float chance = emitter_chance(first + hit.primitive, bounced_at, bounced_normal, bounced_lobe);
+    float density = chance * dot(to, to) / (at.area * facing);
+    return weighed(bounced_density, density);
 }
 
 // The sky as a light, as pbrt-v4's `ImageInfiniteLight` is, by a cube: next-event estimation draws
@@ -961,8 +1159,8 @@ float sky_density(float3 way) {
 // normal, as the sky's light is weighed against it: each lobe's by the chance it's picked, the
 // diffuse's the cosine's. The specular's mixes its first scattering's (`lobe_density`) with the
 // cosine's for the walks that scatter again, `again` of them at F0 1, as Cycles' multiscatter GGX
-// did. Weights need only add to 1 for each way, but by the first scattering's alone, rough metal
-// under an even sky took 4 times the noise.
+// did. Weights need only add to 1 for each way, as for emitters, but by the first scattering's
+// alone, rough metal under an even sky took 4 times the noise.
 float bounce_density(float3 v, float3 l, float alpha2, float again, float specular_chance,
                      float diffuse_chance) {
     float specular = (1.0 - again) * lobe_density(v, l, alpha2) + again * l.z / PI;
@@ -1013,6 +1211,14 @@ float3 path<S : IScene>(Frame frame, S scene, float3 origin, float3 direction,
     // How rough surfaces are at least: the roughest the path has bounced off, a diffuse bounce the
     // roughest, up to `MOST_ROUGHNESS_FLOOR`. It never falls, as each surface is at least it.
     float least_roughness = 0.0;
+    // Whether the path has bounced off a specular lobe, where it last did, its shading normal and
+    // lobe there, and the density of its way there, for `hit_weight`. Passing straight through or
+    // by a blend keeps them.
+    bool bounced = false;
+    float3 bounced_at = float3(0.0);
+    float3 bounced_normal = float3(0.0);
+    Lobe bounced_lobe = { float3(0.0), 1.0 };
+    float bounced_density = 0.0;
     // Whether the path has bounced off either lobe, and the density of its way there by
     // `bounce_density`, for weighing the sky it escapes to. Passing straight through or by a blend
     // keeps them.
@@ -1040,18 +1246,17 @@ float3 path<S : IScene>(Frame frame, S scene, float3 origin, float3 direction,
             origin = offset_ray(at.world, -geometric);
             continue;
         }
+        if (shown) {
+            float weight = hit_weight(hit, at, direction, bounced, bounced_at, bounced_normal,
+                                      bounced_lobe, bounced_density);
+            float3 given = emitted(material, color, at.uv, at.emissive);
+            light += throughput * given * (weight / frame.exposure);
+        }
         if ((material.flags & UNLIT) != 0) {
-            if (shown) {
-                light += throughput * color.rgb / frame.exposure;
-            }
             break;
         }
         float4 surface = sampled_at(material, 1, at.uv);
         float2 mapped = sampled_at(material, 2, at.uv).xy * 2.0 - 1.0;
-        if (shown) {
-            float3 emission = sampled_at(material, 4, at.uv).rgb * material.emissive + at.emissive;
-            light += throughput * emission / frame.exposure;
-        }
         float roughness = max(roughness_of(material, surface), least_roughness);
         float metallic;
         Surface lit = surface_of(material, at.world, -direction, at.normal, at.tangent, at.front,
@@ -1120,6 +1325,18 @@ float3 path<S : IScene>(Frame frame, S scene, float3 origin, float3 direction,
         }
         float specular_chance = specular_share / shares;
         float diffuse_chance = diffuse_share / shares;
+        // Emitters' light comes only by the specular lobe, so it's tried as often as the lobe is
+        // picked, at least a quarter of the time, its light over the chance: on Bistro, mostly
+        // diffuse, a tenth off the pass for 2% more variance. A dull black floor shows only what it
+        // reflects, so it tries every time; by its absolute share of 0.04, a quarter of the time,
+        // pixels held 0.3 to 1.8 times their light at 256 paths. A chance of 1 draws no number.
+        float glow_chance = max(specular_chance, 0.25);
+        if (shown && push.emitter_count > 0 && specular_share > 0.0
+            && (glow_chance >= 1.0 || next(random) < glow_chance)) {
+            light += throughput * glow_reaching(frame, scene, lit, at.world, from, geometric, t, b,
+                                                v, specular_chance, throughput, random)
+                / (frame.exposure * glow_chance);
+        }
         float again = missed(missed_fit(sqrt(lit.alpha2)), v.z);
         if (frame.specular_levels > 0) {
             light += sky_reaching(frame, scene, lit, from, geometric, t, b, v, again,
@@ -1135,6 +1352,12 @@ float3 path<S : IScene>(Frame frame, S scene, float3 origin, float3 direction,
                 }
                 throughput *= carried * (shares / specular_share);
                 least_roughness = min(roughness, MOST_ROUGHNESS_FLOOR);
+                bounced = true;
+                bounced_at = at.world;
+                bounced_normal = lit.normal;
+                bounced_lobe.view = view;
+                bounced_lobe.alpha2 = lit.alpha2;
+                bounced_density = specular_share / shares * lobe_density(v, l, lit.alpha2);
             } else {
                 float2 u = float2(next(random), next(random));
                 float r = sqrt(u.x);
@@ -1223,6 +1446,226 @@ void walk_main(uint3 pixel: SV_DispatchThreadID) {
     traced(trace, scene, pixel.xy);
 }
 
+// Emitter `emitter`'s corners, `transform` taking them to the world, and their places there, a row
+// each.
+float3x3 placed_corners(uint2 emitter, out Corners corners, out float4x4 transform) {
+    corners = corners_of(emitter.x, emitter.y);
+    transform = world_from_traced(corners.header, emitter.x);
+    return float3x3(mul(transform, float4(corners.a.position, 1.0)).xyz,
+                    mul(transform, float4(corners.b.position, 1.0)).xyz,
+                    mul(transform, float4(corners.c.position, 1.0)).xyz);
+}
+
+// The power of an emitter of `corners`, at `a`, `b` and `c` in the world, as a guide to picking it:
+// its area times the luminance it gives off, unexposed, at its UV's center, times its alpha where
+// it blends. Its maps are read at the level whose texels cover it.
+float power_of(Material* materials, Corners corners, float3 a, float3 b, float3 c) {
+    float area = 0.5 * length(cross(b - a, c - a));
+    Material material = materials[corners.material];
+    float2 uv = (corners.a.uv + corners.b.uv + corners.c.uv) / 3.0;
+    float2 across = corners.b.uv - corners.a.uv;
+    float2 down = corners.c.uv - corners.a.uv;
+    float4 vertices = (corners.a.color + corners.b.color + corners.c.color) / 3.0;
+    float4 color = sampled_by(material, 0, uv, across, down) * material.base_color * vertices
+                   * corners.tint;
+    float3 emission = sampled_by(material, 4, uv, across, down).rgb * material.emissive
+                      + corners.emissive;
+    float3 given = (material.flags & UNLIT) != 0 ? color.rgb : emission;
+    float covered = (material.flags & BLENDED) != 0 ? saturate(color.a) : 1.0;
+    return area * luminance(given) * covered;
+}
+
+// Emitter `emitter`'s leaf: its triangle's box, its power, and its normal on the face rays find.
+EmitterNode leaf_of(Material* materials, uint2 emitter) {
+    Corners corners;
+    float4x4 transform;
+    float3x3 at = placed_corners(emitter, corners, transform);
+    float3 crossed = cross(at[1] - at[0], at[2] - at[0]);
+    EmitterNode leaf;
+    leaf.lo = min(at[0], min(at[1], at[2]));
+    leaf.hi = max(at[0], max(at[1], at[2]));
+    leaf.power = power_of(materials, corners, at[0], at[1], at[2]);
+    bool both = (push.traced[emitter.x].flags & TRACED_BOTH_FACES) != 0;
+    leaf.packed = both ? TWO_SIDED : 0;
+    // As `glow_reaching` takes it; any way for a triangle of no area, whose power is 0.
+    float side = determinant((float3x3)transform) < 0.0 ? -1.0 : 1.0;
+    leaf.axis = dot(crossed, crossed) > 0.0 ? normalize(crossed) * side : float3(0.0, 0.0, 1.0);
+    leaf.spread = 1.0;
+    return leaf;
+}
+
+// The threads of the emitters' pass and of the sky's, each in its one workgroup.
+static const uint BUILDING = 256;
+groupshared float3 lows[BUILDING];
+groupshared float3 highs[BUILDING];
+groupshared uint deepest[BUILDING];
+
+// The keys a chunk of the sort holds in shared memory: 16 KiB, about 25 with the pass's other
+// arrays. Desktop GPUs and lavapipe allow that, though Vulkan guarantees only 16.
+static const uint LOCAL_KEYS = 2048;
+groupshared uint2 chunk_keys[LOCAL_KEYS];
+
+// The bitonic sort's stages for runs of `first` to `last` in size whose pairs lie within a chunk of
+// `chunk` keys, in shared memory, a chunk at a time. In the buffer, each stage would read and write
+// every key once.
+void sorted_in_chunks(uint2* keys, uint rows, uint chunk, uint first, uint last, uint t) {
+    for (uint base = 0; base < rows; base += chunk) {
+        for (uint i = t; i < chunk; i += BUILDING) {
+            chunk_keys[i] = keys[base + i];
+        }
+        GroupMemoryBarrierWithGroupSync();
+        for (uint size = first; size <= last; size *= 2) {
+            for (uint stride = min(size, chunk) / 2; stride > 0; stride /= 2) {
+                for (uint pair = t; pair < chunk / 2; pair += BUILDING) {
+                    uint i = ((pair & ~(stride - 1)) << 1) | (pair & (stride - 1));
+                    uint2 a = chunk_keys[i];
+                    uint2 b = chunk_keys[i + stride];
+                    if (key_after(a, b) == (((base + i) & size) == 0)) {
+                        chunk_keys[i] = b;
+                        chunk_keys[i + stride] = a;
+                    }
+                }
+                GroupMemoryBarrierWithGroupSync();
+            }
+        }
+        for (uint i = t; i < chunk; i += BUILDING) {
+            keys[base + i] = chunk_keys[i];
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+}
+
+// Builds the emitters' tree (emitter_tree.slang), in phases each after a barrier: the keys, their
+// sort, the hierarchy and the inner nodes' depths, unless it refits (`TracePush::refitting`); then
+// the leaves, and the inner nodes' bounds from the deepest. It runs only as the emitters or what
+// they read change (src/trace.rs). No atomics, so the tree is the same from run to run.
+[shader("compute")]
+[numthreads(BUILDING, 1, 1)]
+void emitters_main(uint3 thread: SV_GroupThreadID) {
+    // Loaded whole, as model.slang's `shadow_main` says why.
+    Frame frame = loadAligned<8>(push.frame);
+    uint count = push.emitter_count;
+    TreeParts tree = parts_of(push.tree, count);
+    uint t = thread.x;
+    if (push.refitting == 0) {
+        ordered(tree, count, t);
+    }
+    for (uint s = t; s < count; s += BUILDING) {
+        tree.nodes[count - 1 + s] = leaf_of(frame.materials, push.emitters[tree.keys[s].x]);
+    }
+    uint most = 0;
+    for (uint k = t; k + 1 < count; k += BUILDING) {
+        most = max(most, tree.depths[k]);
+    }
+    deepest[t] = most;
+    for (uint half = BUILDING / 2; half > 0; half /= 2) {
+        GroupMemoryBarrierWithGroupSync();
+        if (t < half) {
+            deepest[t] = max(deepest[t], deepest[t + half]);
+        }
+    }
+    AllMemoryBarrierWithGroupSync();
+    most = deepest[0];
+    for (int depth = int(most); depth >= 0; depth--) {
+        for (uint k = t; k + 1 < count; k += BUILDING) {
+            if (tree.depths[k] == uint(depth)) {
+                EmitterNode node = tree.nodes[k];
+                uint2 children = children_of(node, count);
+                EmitterNode bounds = joined(tree.nodes[children.x], tree.nodes[children.y]);
+                bounds.packed |= node.packed & ~TWO_SIDED;
+                tree.nodes[k] = bounds;
+            }
+        }
+        AllMemoryBarrierWithGroupSync();
+    }
+}
+
+// The emitters' order and the hierarchy over it, for `emitters_main`: each sorted position's key,
+// each emitter's position, and each inner node's split, parent and depth.
+void ordered(TreeParts tree, uint count, uint t) {
+    uint rows = sorted_rows(count);
+    // The centroids, kept in the leaves' rows by the threads that make their keys, and their box.
+    float3 lo = float3(FARTHEST);
+    float3 hi = float3(-FARTHEST);
+    for (uint i = t; i < count; i += BUILDING) {
+        Corners corners;
+        float4x4 transform;
+        float3x3 at = placed_corners(push.emitters[i], corners, transform);
+        float3 centroid = (at[0] + at[1] + at[2]) / 3.0;
+        tree.nodes[count - 1 + i].lo = centroid;
+        lo = min(lo, centroid);
+        hi = max(hi, centroid);
+    }
+    lows[t] = lo;
+    highs[t] = hi;
+    for (uint half = BUILDING / 2; half > 0; half /= 2) {
+        GroupMemoryBarrierWithGroupSync();
+        if (t < half) {
+            lows[t] = min(lows[t], lows[t + half]);
+            highs[t] = max(highs[t], highs[t + half]);
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+    for (uint i = t; i < rows; i += BUILDING) {
+        uint2 key = uint2(0xFFFFFFFFu);
+        if (i < count) {
+            key = uint2(i, morton(tree.nodes[count - 1 + i].lo, lows[0], highs[0]));
+        }
+        tree.keys[i] = key;
+    }
+    AllMemoryBarrierWithGroupSync();
+    // A bitonic sort: each stage compares each pair `stride` apart, toward ascending runs of `size`.
+    // Stages whose pairs lie within a chunk run in shared memory: of the 153 stages for Bistro's
+    // 2^17 keys, 21 run in the buffer. Its build takes 8.0 ms on an RTX 4090, against 10.8 with
+    // every stage in the buffer.
+    uint chunk = min(rows, LOCAL_KEYS);
+    sorted_in_chunks(tree.keys, rows, chunk, 2, chunk, t);
+    AllMemoryBarrierWithGroupSync();
+    for (uint size = 2 * chunk; size <= rows; size *= 2) {
+        for (uint stride = size / 2; stride >= chunk; stride /= 2) {
+            for (uint pair = t; pair < rows / 2; pair += BUILDING) {
+                uint i = ((pair & ~(stride - 1)) << 1) | (pair & (stride - 1));
+                uint2 a = tree.keys[i];
+                uint2 b = tree.keys[i + stride];
+                if (key_after(a, b) == ((i & size) == 0)) {
+                    tree.keys[i] = b;
+                    tree.keys[i + stride] = a;
+                }
+            }
+            AllMemoryBarrierWithGroupSync();
+        }
+        sorted_in_chunks(tree.keys, rows, chunk, size, size, t);
+        AllMemoryBarrierWithGroupSync();
+    }
+    for (uint k = t; k + 1 < count; k += BUILDING) {
+        uint2 split = split_of(tree.keys, count, int(k));
+        uint packed = split.x;
+        if (split.x == min(k, split.y)) {
+            packed |= LEFT_LEAF;
+        } else {
+            tree.parents[split.x] = k;
+        }
+        if (split.x + 1 == max(k, split.y)) {
+            packed |= RIGHT_LEAF;
+        } else {
+            tree.parents[split.x + 1] = k;
+        }
+        tree.nodes[k].packed = packed;
+    }
+    for (uint s = t; s < count; s += BUILDING) {
+        tree.positions[tree.keys[s].x] = s;
+    }
+    AllMemoryBarrierWithGroupSync();
+    // Each thread reads back only the depths it wrote.
+    for (uint k = t; k + 1 < count; k += BUILDING) {
+        uint depth = 0;
+        for (uint up = k; up != 0 && depth < MOST_DEPTH; up = tree.parents[up]) {
+            depth++;
+        }
+        tree.depths[k] = depth;
+    }
+}
+
 // The weight of the sky's distribution's texel `i`: the luminance of the specular cube's level 0
 // over it, by 4 reads at its quarters, times its solid angle. The reads are its mean where level 0
 // is 128 or 256 texels a side (sky.rs's `MOST_SPECULAR`), each where 2 by 2 of its texels meet or
@@ -1243,8 +1686,7 @@ float sky_weight(Frame frame, uint i) {
     return luminance(light) * 0.25 * solid;
 }
 
-// The sky's pass's threads, in its one workgroup, and the texels each sums, a run in order.
-static const uint BUILDING = 256;
+// The texels each of the sky's pass's threads sums, a run in order.
 static const uint SKY_RUN = SKY_TEXELS / BUILDING;
 groupshared float run_sums[BUILDING];
 

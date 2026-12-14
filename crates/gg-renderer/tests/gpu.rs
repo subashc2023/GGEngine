@@ -132,6 +132,7 @@ fn main() -> ExitCode {
         path_traced_emission_shows_but_lights_nothing,
         path_traced_tints_show_as_the_rasters,
         emissive_draws_add_to_their_emission_when_drawn_and_traced,
+        path_traced_emitters_in_rough_reflections_converge,
         path_traced_light_is_even_where_a_normal_map_turns_from_the_view,
         path_traced_light_is_even_off_a_mirror_after_a_rough_bounce,
         path_traced_sunlight_fades_across_a_coarse_spheres_terminator,
@@ -279,6 +280,7 @@ fn main() -> ExitCode {
         path_traced_emission_shows_but_lights_nothing,
         path_traced_tints_show_as_the_rasters,
         emissive_draws_add_to_their_emission_when_drawn_and_traced,
+        path_traced_emitters_in_rough_reflections_converge,
         path_traced_light_is_even_where_a_normal_map_turns_from_the_view,
         path_traced_light_is_even_off_a_mirror_after_a_rough_bounce,
         path_traced_sunlight_fades_across_a_coarse_spheres_terminator,
@@ -11426,6 +11428,234 @@ fn path_traced_emission_shows_but_lights_nothing() {
         "the mirror shows {mirror}"
     );
     assert!(floor.max_element() < 0.01, "the floor shows {floor}");
+}
+
+/// A black dielectric floor of roughness 0.5 under two glowing squares, one facing it and one away,
+/// and no other light, seen straight down: small squares, then small ones over a pane of
+/// transmission 0.8, then large ones, then small ones with the facing one drawn twice in one place,
+/// then small ones among 16 squares 50 away, each of 1,000 times their power, half facing the floor,
+/// then small ones beside 16 squares low to the side, each of 10 times their power, behind a wall
+/// that hides them from the reflection. Each pixel the reflection covers shows within half to twice
+/// its light, and their mean within 2% of it: GGX's single scattering (Smith's height-correlated G,
+/// Schlick's F) integrated over each square facing the floor in f64, times what the pane passes.
+/// Paths that find a small square only by hitting it bring all its light in a few: most pixels
+/// black, some far too bright. The large one, which both ways find, checks they weigh each other
+/// right. A square drawn twice shows once, as a path hits one copy: picked from both, nearly twice.
+/// Picked by power alone, the near square would be picked once in 16,000 among the far ones. The
+/// hidden squares lie far off the floor's lobe: weighed without it, they take most picks, and pixels
+/// show 0.2 to 2.25 times their light.
+fn path_traced_emitters_in_rough_reflections_converge() {
+    const SIZE: u32 = 64;
+    const HEIGHT: f32 = 1.5;
+    const ROUGHNESS: f32 = 0.5;
+    // Each case: its squares' side and light, whether the pane is between, whether the facing
+    // square is drawn twice, whether the far squares are there, and whether the hidden ones are.
+    let cases = [
+        (0.05, 5000.0, false, false, false, false),
+        (0.05, 5000.0, true, false, false, false),
+        (1.0, 7.0, false, false, false, false),
+        (0.05, 5000.0, false, true, false, false),
+        (0.05, 5000.0, false, false, true, false),
+        (0.05, 5000.0, false, false, false, true),
+    ];
+    let facing = Vec3::new(-0.15, HEIGHT, 0.0);
+    // Unit squares in a row along Z, every other one facing the floor.
+    let far: [Vec3; 16] = std::array::from_fn(|i| Vec3::new(50.0, HEIGHT, 2.0 * i as f32 - 15.0));
+    // Squares of side 0.2 in a row along Z, facing the floor, 14 degrees over its horizon from the
+    // reflection, behind a wall at x 1.2 and 1 high.
+    let hidden: [Vec3; 16] = std::array::from_fn(|i| Vec3::new(2.0, 0.5, 0.2 * i as f32 - 1.5));
+    // The light the floor reflects straight up at `p` from a square facing it at `center`, of
+    // `side` and giving off `glow`, times what passes toward it at each way's cosine.
+    let reflected = |p: DVec3, center: Vec3, side: f64, glow: f64, passed: &dyn Fn(f64) -> f64| {
+        const STEPS: u32 = 16;
+        let alpha2 = math::libm::pow(f64::from(ROUGHNESS), 4.0);
+        let lambda = |cosine: f64| {
+            let tangent2 = (1.0 - cosine * cosine) / (cosine * cosine);
+            0.5 * ((1.0 + alpha2 * tangent2).sqrt() - 1.0)
+        };
+        let across = |k: u32| side * ((f64::from(k) + 0.5) / f64::from(STEPS) - 0.5);
+        let mut sum = 0.0;
+        for i in 0..STEPS {
+            for j in 0..STEPS {
+                let q = center.as_dvec3() + DVec3::new(across(i), 0.0, across(j));
+                let to = q - p;
+                let distance2 = to.length_squared();
+                let l = to / distance2.sqrt();
+                let h = (l + DVec3::Y).normalize();
+                let spread = h.y * h.y * (alpha2 - 1.0) + 1.0;
+                let distribution = alpha2 / (std::f64::consts::PI * spread * spread);
+                let masking = 1.0 / (1.0 + lambda(l.y));
+                let fresnel = 0.04 + 0.96 * math::libm::pow(1.0 - h.y, 5.0);
+                // The BRDF times the cosine, D G F / 4 with the view on the normal, times the
+                // square's solid angle, its area times its cosine, l.y, over the distance squared.
+                sum += distribution * masking * fresnel / 4.0 * l.y / distance2 * passed(l.y);
+            }
+        }
+        sum * glow * side * side / f64::from(STEPS * STEPS)
+    };
+    let through_pane =
+        |cosine: f64| 0.8 * (1.0 - (0.04 + 0.96 * math::libm::pow(1.0 - cosine, 5.0)));
+    for (side, glow, pane, twice, far_too, hidden_too) in cases {
+        let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
+            return;
+        };
+        let mut stores = Stores::default();
+        let square = model_square(&mut stores.meshes);
+        let materials = [
+            Material {
+                base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+                workflow: metallic(0.0, ROUGHNESS),
+                ..Material::default()
+            },
+            Material {
+                base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+                workflow: metallic(1.0, 1.0),
+                emissive: Vec3::splat(glow),
+                ..Material::default()
+            },
+            Material {
+                base_color: Vec4::ONE,
+                workflow: metallic(0.0, 0.0),
+                double_sided: true,
+                transmission: 0.8,
+                ..Material::default()
+            },
+            // Black, with a specular color of 0: it reflects nothing.
+            Material {
+                base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+                workflow: Workflow::SpecularGlossiness {
+                    specular: Vec3::ZERO,
+                    glossiness: 0.0,
+                },
+                ..Material::default()
+            },
+        ];
+        let [floor, glowing, glass, wall] = materials.map(|material| {
+            let material = stores.materials.add(&material);
+            MeshDraw::with_material(square, material, &stores.materials, &mut stores.shaders)
+        });
+        let mut draws = Draws::default();
+        draws.push_draw(facing_up(40.0, Vec3::ZERO), &floor, 0);
+        // Above where the view's rays start, 1 above the floor, so only reflections show them.
+        let down = Quat::from_rotation_x(FRAC_PI_2);
+        let scale = Vec3::new(side, side, 1.0);
+        let facing_down = Mat4::from_scale_rotation_translation(scale, down, facing);
+        draws.push_draw(facing_down, &glowing, 0);
+        if twice {
+            draws.push_draw(facing_down, &glowing, 0);
+        }
+        let away = facing + Vec3::new(side + 0.25, 0.0, 0.0);
+        draws.push_draw(facing_up(side, away), &glowing, 0);
+        let far_glow = 1000.0 * glow * side * side;
+        let brighter = Material {
+            base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+            workflow: metallic(1.0, 1.0),
+            emissive: Vec3::splat(far_glow),
+            ..Material::default()
+        };
+        let brighter = stores.materials.add(&brighter);
+        let brighter =
+            MeshDraw::with_material(square, brighter, &stores.materials, &mut stores.shaders);
+        for (i, &at) in far.iter().enumerate().filter(|_| far_too) {
+            let placed = if i % 2 == 0 {
+                Mat4::from_rotation_translation(down, at)
+            } else {
+                facing_up(1.0, at)
+            };
+            draws.push_draw(placed, &brighter, 0);
+        }
+        if hidden_too {
+            let hidden_glow = 10.0 * glow * side * side / 0.04;
+            let hidden_material = Material {
+                base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+                workflow: metallic(1.0, 1.0),
+                emissive: Vec3::splat(hidden_glow),
+                ..Material::default()
+            };
+            let hidden_material = stores.materials.add(&hidden_material);
+            let hidden_draw = MeshDraw::with_material(
+                square,
+                hidden_material,
+                &stores.materials,
+                &mut stores.shaders,
+            );
+            let small = Vec3::new(0.2, 0.2, 1.0);
+            for &at in &hidden {
+                let placed = Mat4::from_scale_rotation_translation(small, down, at);
+                draws.push_draw(placed, &hidden_draw, 0);
+            }
+            // Facing the reflection, from z -3 to 3 and y -1 to 1.
+            let toward = Quat::from_rotation_y(-FRAC_PI_2);
+            let placed = Mat4::from_scale_rotation_translation(
+                Vec3::new(6.0, 2.0, 1.0),
+                toward,
+                Vec3::new(1.2, 0.0, 0.0),
+            );
+            draws.push_draw(placed, &wall, 0);
+        }
+        if pane {
+            draws.push_draw(facing_up(4.0, Vec3::new(0.0, 1.25, 0.0)), &glass, 0);
+        }
+        let viewpoint = looking_down(Vec3::new(0.0, 2.0, 0.0), 4.0, 4.0);
+        let viewport = filling([SIZE, SIZE]);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        let frame = traced(&mut renderer, &mut stores, viewport, viewpoint, &draws, 256);
+        let passed: &dyn Fn(f64) -> f64 = if pane { &through_pane } else { &|_| 1.0 };
+        // 16 pixels a unit, from -2; each pixel's light the mean of 4 by 4 points across it.
+        let at = |pixel: u32, k: u32| (f64::from(pixel) + (f64::from(k) + 0.5) / 4.0) / 16.0 - 2.0;
+        let mut sums = [0.0f64; 2];
+        let mut ratios = [f64::INFINITY, 0.0f64];
+        for y in 24..=40 {
+            for x in 24..=40 {
+                let mut expected = 0.0;
+                for a in 0..4 {
+                    for b in 0..4 {
+                        let p = DVec3::new(at(x, a), 0.0, at(y, b));
+                        let near = reflected(p, facing, f64::from(side), f64::from(glow), passed);
+                        let far_light: f64 = (far.iter().step_by(2).filter(|_| far_too))
+                            .map(|&at| reflected(p, at, 1.0, f64::from(far_glow), passed))
+                            .sum();
+                        expected += (near + far_light) / 16.0;
+                    }
+                }
+                let [r, g, b, _] = pixel_at(&frame, SIZE, [x, y]);
+                let shown = f64::from(decoded(r) + decoded(g) + decoded(b)) / 3.0;
+                sums[0] += shown;
+                sums[1] += expected;
+                ratios = [
+                    ratios[0].min(shown / expected),
+                    ratios[1].max(shown / expected),
+                ];
+            }
+        }
+        let case = format!(
+            "squares of side {side}{}{}{}{}",
+            if pane { " over the pane" } else { "" },
+            if twice { ", the facing one twice" } else { "" },
+            if far_too {
+                " among far brighter ones"
+            } else {
+                ""
+            },
+            if hidden_too {
+                " beside hidden brighter ones"
+            } else {
+                ""
+            }
+        );
+        assert!(
+            ratios[0] > 0.5 && ratios[1] < 2.0,
+            "{case}: pixels show {:.2} to {:.2} times their light",
+            ratios[0],
+            ratios[1]
+        );
+        let [shown, expected] = sums.map(|sum| sum / 289.0);
+        let off = (shown / expected - 1.0).abs();
+        assert!(
+            off < 0.02,
+            "{case}: the reflection shows {shown:.4} against {expected:.4}, {off:.3} off"
+        );
+    }
 }
 
 /// Path-traced light is even where a normal map turns the normal from the view.

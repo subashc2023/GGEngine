@@ -389,6 +389,11 @@ impl Entry {
         self.transmission > 0.0 || self.flags & BLENDED != 0
     }
 
+    /// Whether paths traced find light it gives off: it's unlit, or it emits.
+    pub(crate) fn glows(&self) -> bool {
+        self.flags & UNLIT != 0 || self.emissive.max_element() > 0.0
+    }
+
     fn new(material: &Material) -> Self {
         let cutoff = match material.alpha {
             AlphaMode::Mask { cutoff } => cutoff,
