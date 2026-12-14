@@ -4,8 +4,8 @@
 //! The view's draws render at the scaled size. Under TAA, the resolve upscales the colors
 //! ([`taa`](crate::taa)), so the passes after it run at the view's own size, and this pass upscales
 //! only the IDs, where something reads them. Otherwise the passes after the draws run at the scaled
-//! size, and this pass upscales the colors and IDs before the canvas. The canvas, tonemap and
-//! outline draw at the view's own size.
+//! size, and this pass upscales the colors and IDs before the canvas. The tonemapping sharpens the
+//! colors it upscaled ([`SHARPNESS`]). The canvas, tonemap and outline draw at the view's own size.
 
 use std::sync::Arc;
 
@@ -17,6 +17,14 @@ static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/upscale.spv"));
 
 /// The least render scale. Below it, the view would blur past use.
 pub const MIN_RENDER_SCALE: f32 = 0.25;
+
+/// How far the tonemapping sharpens the colors this pass upscales: half of RCAS's most
+/// (`shaders/tonemap.slang`'s `sharpened`).
+///
+/// Sharpening trades softness for flicker in motion, about one for one. Half keeps a third more
+/// fine detail for a quarter more flicker. At full strength, a scale of 0.75 under SMAA is as
+/// sharp as scale 1 and flickers twice as much as unsharpened (docs/DEFECTS.md's Rendering).
+pub(crate) const SHARPNESS: f32 = 0.5;
 
 /// The size a view of `size` pixels renders at by `scale`, as
 /// [`RenderData::render_scale`](crate::RenderData::render_scale) says. A non-finite scale renders

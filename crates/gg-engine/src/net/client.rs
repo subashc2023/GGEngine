@@ -1128,6 +1128,16 @@ impl Client {
         (self.world.as_ref()).expect("the copy is home once its read is done")
     }
 
+    /// Whether the world holds every command the client's ticks took.
+    ///
+    /// It doesn't between a correction to a state at or past the client's next tick and that
+    /// tick. The state's world lacks the commands the server hadn't applied, and that tick applies
+    /// them ([`settle`](Self::settle)).
+    #[cfg(test)]
+    pub(super) fn holds_its_commands(&self) -> bool {
+        (self.ours.range(self.local..)).all(|(_, inputs)| inputs.commands.is_empty())
+    }
+
     pub(crate) fn rolled_back(&mut self, from: u64, next: u64) {
         let ticks = next.saturating_sub(from);
         let [corrections, again, most, _] = &mut self.corrected;

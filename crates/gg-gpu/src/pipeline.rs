@@ -280,6 +280,11 @@ pub struct GraphicsDesc<'a> {
     /// Clamping lets a shadow map's casters between the light and its near plane still cast
     /// shadows.
     pub depth_clamp: bool,
+    /// Its shaders' specialization constants, by ID from 0, each 32 bits: a `bool`'s as 0 or 1.
+    ///
+    /// A constant past the slice keeps its shader's default, and one the shaders don't declare is
+    /// ignored.
+    pub constants: &'a [u32],
 }
 
 impl<'a> GraphicsDesc<'a> {
@@ -287,7 +292,8 @@ impl<'a> GraphicsDesc<'a> {
     /// `blend`.
     ///
     /// It writes neither depth nor IDs, and neither biases nor clamps depth, as passes that draw over
-    /// their targets do. Struct update syntax sets the other fields.
+    /// their targets do. Its shaders keep their constants' defaults. Struct update syntax sets the
+    /// other fields.
     pub const fn new(
         name: &'a str,
         spirv: &'a [u8],
@@ -307,6 +313,7 @@ impl<'a> GraphicsDesc<'a> {
             ids_write: false,
             depth_bias: 0.0,
             depth_clamp: false,
+            constants: &[],
         }
     }
 }
@@ -386,16 +393,34 @@ impl Pipeline {
         } else {
             vk::ShaderStageFlags::VERTEX
         };
-        let vertex = vk::PipelineShaderStageCreateInfo::default()
-            .stage(geometry)
-            .module(mesh.unwrap_or(module))
-            .name(desc.vertex);
-        let fragment = desc.fragment.map(|entry| {
-            vk::PipelineShaderStageCreateInfo::default()
-                .stage(vk::ShaderStageFlags::FRAGMENT)
+        // Every stage takes every constant. A `bool`'s takes a VkBool32's 32 bits
+        // (VUID-VkSpecializationMapEntry-constantID-00776).
+        let entries: Vec<_> = (0..desc.constants.len() as u32)
+            .map(|id| {
+                vk::SpecializationMapEntry::default()
+                    .constant_id(id)
+                    .offset(id * 4)
+                    .size(4)
+            })
+            .collect();
+        let values: &[u8] = bytemuck::cast_slice(desc.constants);
+        let constants = vk::SpecializationInfo::default()
+            .map_entries(&entries)
+            .data(values);
+        let stage = |stage, module, entry| {
+            let info = vk::PipelineShaderStageCreateInfo::default()
+                .stage(stage)
                 .module(module)
-                .name(entry)
-        });
+                .name(entry);
+            if entries.is_empty() {
+                info
+            } else {
+                info.specialization_info(&constants)
+            }
+        };
+        let vertex = stage(geometry, mesh.unwrap_or(module), desc.vertex);
+        let fragment =
+            (desc.fragment).map(|entry| stage(vk::ShaderStageFlags::FRAGMENT, module, entry));
         let stages: Vec<_> = iter::once(vertex).chain(fragment).collect();
         let vertex_input = vk::PipelineVertexInputStateCreateInfo::default();
         let input_assembly = vk::PipelineInputAssemblyStateCreateInfo::default()
@@ -478,11 +503,12 @@ impl Pipeline {
             .push_next(&mut rendering)
             .push_next(&mut feedback_info);
         // SAFETY: the modules, the layout and the pipeline cache, if any, are live, and the infos
-        // outlive the call. The modules can go once the pipeline is made. The modules are trusted
-        // to have their entry points and keep to the layout, as `GraphicsDesc::spirv` says. The
-        // device has depth clamp, which `Candidate::new` checked. For a mesh shader's pipeline, the
-        // device has mesh shaders, as asserted. Vulkan ignores the vertex input and input assembly
-        // of a pipeline with a mesh shader.
+        // outlive the call. Each constant's entry lies within the constants' data. The modules
+        // can go once the pipeline is made. The modules are trusted to have their entry points and
+        // keep to the layout, as `GraphicsDesc::spirv` says. The device has depth clamp, which
+        // `Candidate::new` checked. For a mesh shader's pipeline, the device has mesh shaders, as
+        // asserted. Vulkan ignores the vertex input and input assembly of a pipeline with a mesh
+        // shader.
         let made = unsafe {
             let cache = device.raw_pipeline_cache();
             let made = raw_device.create_graphics_pipelines(cache, &[info], None);

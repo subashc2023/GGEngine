@@ -167,6 +167,9 @@ pub(crate) struct Added {
     /// Whether it's one of the engine's model shaders, whose draws' parameters are a
     /// [`model::Params`]: the path tracer traces their materials.
     pub(crate) model: bool,
+    /// Whether its fragment shaders scale their derivatives where specialized to
+    /// (`SCALED` in shaders/shading.slang): only the engine's model shaders'.
+    pub(crate) scales: bool,
 }
 
 /// A model shader's meshlet modules. Each module holds the entry points named:
@@ -195,13 +198,14 @@ pub(crate) struct Meshlets {
     pub(crate) vertices_normals: Vec<u8>,
 }
 
-/// A shader's modules, as [`Added`] keeps them.
+/// A shader's modules, as [`Added`] keeps them, and whether they scale ([`Added::scales`]).
 struct Modules<'a> {
     spirv: &'a [u8],
     shadow: Option<&'a [u8]>,
     canvas: Option<&'a [u8]>,
     through: Option<&'a [u8]>,
     meshlets: Option<&'a model::MeshletSpirv>,
+    scales: bool,
 }
 
 impl<'a> Modules<'a> {
@@ -213,6 +217,7 @@ impl<'a> Modules<'a> {
             canvas: None,
             through: None,
             meshlets: None,
+            scales: false,
         }
     }
 
@@ -338,7 +343,9 @@ impl Shaders {
     ///   - `reflections` are the view's [`Reflections`](crate::Reflections), which opaque fragments
     ///     sample at their pixel in place of the sky's specular light.
     ///   - `mip_bias` is below 0 in a view rendered below its size. A shader that samples with
-    ///     `SampleBias` by it keeps its textures as sharp as the engine's.
+    ///     `SampleBias` by it keeps its textures as sharp as the engine's, except through an
+    ///     anisotropic sampler on Apple's GPUs, which ignore the bias. `SampleGrad` by the
+    ///     derivatives times `exp2(mip_bias)` keeps them as sharp there.
     /// - It reads only the vertex at `SV_VulkanVertexID` and the instance at `SV_VulkanInstanceID`:
     ///   no vertex attributes, and not `SV_VertexID` or `SV_InstanceID`, which need a feature the
     ///   engine doesn't enable. A fragment shader reading its instance's parameters gets the
@@ -511,6 +518,7 @@ impl Shaders {
             through: None,
             meshlets: None,
             model: false,
+            scales: false,
         }));
     }
 
@@ -581,6 +589,7 @@ impl Shaders {
                     vertices_normals: module(meshlets.vertices_normals),
                 })
             }),
+            scales: modules.scales,
         }));
         index
     }
@@ -623,6 +632,7 @@ impl Shaders {
         let modules = Modules {
             shadow,
             meshlets: meshlets.as_ref(),
+            scales: true,
             ..Modules::of(spirv)
         };
         self.lazy(slot, modules, blend, true)
@@ -636,6 +646,7 @@ impl Shaders {
     pub(crate) fn glass(&mut self) -> Shader<PackedVertex, model::Params> {
         let modules = Modules {
             through: Some(model::GLASS_THROUGH_SPIRV),
+            scales: true,
             ..Modules::of(model::GLASS_SPIRV)
         };
         self.lazy(3, modules, Blend::PremultipliedAlpha, true)

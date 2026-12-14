@@ -120,7 +120,7 @@ impl Calibrate {
         here.set("label", setting.label());
         here.set("shape", setting.shape().id());
         here.set("text", &*self.value);
-        here.set("fraction", setting.fraction(&settings));
+        here.set("fraction", setting.fraction(&settings, &self.screens));
         here.set("on", setting.on(&settings));
         let back = !self.first || self.next(here, self.step, false).is_some();
         here.set("back", if back { "Back" } else { "" });
@@ -194,7 +194,7 @@ impl Screen for Calibrate {
                 setting.step(1, true, to, on).0
             }),
             UiEvent::Changed(name, UiValue::Number(along)) => {
-                self.change(here, name, |setting, to, _| setting.slide(*along, to))
+                self.change(here, name, |setting, to, on| setting.slide(*along, to, on))
             }
             _ => Go::Stay,
         }

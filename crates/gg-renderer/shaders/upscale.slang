@@ -7,6 +7,8 @@
 // - Alpha: bilinear.
 // - IDs: the nearest texel's, as they don't blend.
 //
+// The tonemapping then sharpens the colors (tonemap.slang's `sharpened`).
+//
 // `Push` matches `UpscalePush` in src/upscale.rs.
 
 #include "common.slang"

@@ -14,7 +14,7 @@ use crate::image::image_view;
 use crate::surface::Headroom;
 use crate::wait::{self, Watch};
 use crate::{
-    COLOR_RANGE, ColorSpace, Device, DisplayLight, HdrLight, Surface, vk_error, vk_failed,
+    COLOR_RANGE, ColorSpace, Device, DisplayLight, HdrLight, Surface, loader, vk_error, vk_failed,
 };
 
 /// The images a window presents, in turn.
@@ -790,7 +790,7 @@ impl Swapchain {
         // its views or its semaphores. Creating the new swapchain retires the old one. The new
         // one's objects are live as they're named.
         unsafe {
-            let created = swapchain_fn.create_swapchain(&info, None);
+            let created = loader::walking(|| swapchain_fn.create_swapchain(&info, None));
             if created.is_err() {
                 // The old swapchain is destroyed here, and the next rebuild starts afresh. The old
                 // swapchain is retired whether or not the new one is made, and a create may name

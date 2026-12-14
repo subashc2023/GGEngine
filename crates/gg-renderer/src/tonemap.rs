@@ -6,8 +6,9 @@
 //! under any tonemapper. Its light past white shows in HDR as it's drawn, past the peak too
 //! ([`Hdr`](crate::Hdr)).
 //!
-//! Before all that, it blends the bloom into the view's colors where bloom's last pass doesn't
-//! ([`Late`]).
+//! Before all that, it sharpens the view's colors where the upscale pass drew them
+//! ([`upscale::SHARPNESS`](crate::upscale::SHARPNESS)), and blends the bloom into them where
+//! bloom's last pass doesn't ([`Late`]).
 
 use std::sync::Arc;
 
@@ -100,6 +101,9 @@ pub(crate) struct Look {
     pub(crate) blurred: bool,
     /// What the player set. The target says whether it shows HDR.
     pub(crate) display: DisplayOutput,
+    /// How far the view's colors are sharpened before they're tonemapped, from 0 to 1
+    /// ([`upscale::SHARPNESS`](crate::upscale::SHARPNESS)). 0 leaves them as drawn.
+    pub(crate) sharpness: f32,
 }
 
 /// Maps the view's HDR colors into a target's light, pixel for pixel, and lays its canvas over
@@ -165,7 +169,7 @@ impl TonemapPass {
             bloom: bloom.map_or(NO_BLOOM, |bloom| pass.sampled(bloom.level)),
             bloom_size: bloom.map_or([0; 2], |bloom| bloom.size),
             bloom_share: bloom.map_or(0.0, |bloom| bloom.share),
-            unused: 0,
+            sharpness: look.sharpness,
         };
         pass.push_constants(bytemuck::bytes_of(&push));
         pass.draw(3, 1);
@@ -196,5 +200,5 @@ struct TonemapPush {
     bloom: u32,
     bloom_size: [u32; 2],
     bloom_share: f32,
-    unused: u32,
+    sharpness: f32,
 }

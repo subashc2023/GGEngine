@@ -9,24 +9,29 @@ use gg_core::{Error, Result};
 use gg_gpu::{Blend, Device, Format, GraphicsDesc, Pipeline};
 use tracing::warn;
 
-use super::{DepthOnly, GpuShader, MeshPass, scene};
+use super::{DepthOnly, Drawing, GpuShader, MeshPass, Scaled, scene};
 use crate::parallel::{self, Making};
 use crate::{Shaders, Uploads, shader, shadow};
 
 /// A shader's geometry for its pipelines.
 ///
 /// It holds the shader's module (`name`), its cut-out shadows' module
-/// ([`shader::Added::shadow`]), and a model shader's normals module ([`shader::Meshlets`]). It
-/// also holds its geometry's entry point in each module, or in `mesh`, a separate mesh-shader
-/// module ([`GraphicsDesc::mesh`]).
+/// ([`shader::Added::shadow`]), a model shader's normals module ([`shader::Meshlets`]), and glass's
+/// module of what passes through ([`shader::Added::through`]). It also holds its geometry's entry
+/// point in each module, or in `mesh`, a separate mesh-shader module ([`GraphicsDesc::mesh`]).
 struct Geometry<'a> {
     name: &'a str,
     spirv: &'a [u8],
     shadow: Option<&'a [u8]>,
     normals: Option<&'a [u8]>,
+    through: Option<&'a [u8]>,
     entry: &'a CStr,
     mesh: Option<&'a [u8]>,
 }
+
+/// The constants that specialize a model shader to scale its derivatives: `SCALED`, constant 0, as
+/// true (shaders/shading.slang).
+const SCALED: [u32; 1] = [1];
 
 impl Geometry<'_> {
     /// Makes its pipeline into the game's view, with `fragment_main`.
@@ -34,19 +39,23 @@ impl Geometry<'_> {
     /// The pipeline blends by `blend`, and writes IDs if `ids` ([`shader::Added::ids`]). If it
     /// writes depth, this also makes its depth-only pipelines, by its geometry, and by
     /// `shadow_main` if its shadows are cut out. If it writes depth, this also makes its normals
-    /// pipeline by `normal_main`, if it has their module.
+    /// pipeline by `normal_main`, if it has their module. With a module of what passes through, it
+    /// also makes the pipeline that multiplies the view's colors by that first. If `scaled`, it
+    /// also makes those that sample the view's textures again, specialized to scale their
+    /// derivatives ([`Scaled`]).
     fn pipelines(
         &self,
         device: &Arc<Device>,
         blend: Blend,
         ids: bool,
-    ) -> Result<(Pipeline, Option<DepthOnly>)> {
+        scaled: bool,
+    ) -> Result<Drawing> {
         let writes_depth = shader::writes_depth(blend);
-        let pipeline = || {
+        let shaded = |name: &str, constants: &[u32]| {
             Pipeline::graphics(
                 device,
                 &GraphicsDesc {
-                    name: self.name,
+                    name,
                     spirv: self.spirv,
                     vertex: self.entry,
                     mesh: self.mesh,
@@ -57,12 +66,13 @@ impl Geometry<'_> {
                     ids_write: ids,
                     depth_bias: 0.0,
                     depth_clamp: false,
+                    constants,
                 },
             )
         };
         // What's opaque casts shadows by its own geometry. It also draws depth that way for the
         // view's ambient occlusion.
-        let depth_only = |name: &str, shadow: bool| {
+        let depth_only = |name: &str, shadow: bool, constants: &[u32]| {
             Pipeline::graphics(
                 device,
                 &GraphicsDesc {
@@ -77,16 +87,17 @@ impl Geometry<'_> {
                     ids_write: false,
                     depth_bias: if shadow { shadow::DEPTH_BIAS } else { 0.0 },
                     depth_clamp: shadow,
+                    constants,
                 },
             )
         };
         // Normals go into an HDR-format image. They test against the depth-only depth without
         // writing it, so only what's nearest there draws.
-        let normals = |spirv| {
+        let normals = |name: &str, spirv, constants: &[u32]| {
             Pipeline::graphics(
                 device,
                 &GraphicsDesc {
-                    name: &format!("{} normals", self.name),
+                    name,
                     spirv,
                     vertex: self.entry,
                     mesh: self.mesh,
@@ -97,26 +108,75 @@ impl Geometry<'_> {
                     ids_write: false,
                     depth_bias: 0.0,
                     depth_clamp: false,
+                    constants,
                 },
             )
         };
+        // What passes through, by `through_main`. It writes no IDs, depth or motion.
+        let through = |name: &str, spirv, constants: &[u32]| {
+            let format = Format::HDR.with_ids().with_motion().with_depth();
+            let desc = GraphicsDesc::new(name, spirv, c"through_main", format, Blend::Multiply);
+            let desc = GraphicsDesc {
+                vertex: self.entry,
+                mesh: self.mesh,
+                constants,
+                ..desc
+            };
+            Pipeline::graphics(device, &desc)
+        };
+        let name = self.name;
+        // Only what writes depth draws its normals.
+        let normals_spirv = self.normals.filter(|_| writes_depth);
         // Each on a thread of its own, because a driver compiles a pipeline's shaders as it's made.
         thread::scope(|scope| {
-            let (depth_only, normals) = (&depth_only, &normals);
-            let pipeline = parallel::make(scope, pipeline);
-            let depth_only = writes_depth.then(|| {
-                let (shadow, view) = (
-                    format!("{} shadow", self.name),
-                    format!("{} depth", self.name),
-                );
+            let (shaded, depth_only, normals, through) = (&shaded, &depth_only, &normals, &through);
+            let pipeline = parallel::make(scope, move || shaded(name, &[]));
+            let passing = (self.through).map(|spirv| {
+                parallel::make(scope, move || {
+                    through(&format!("{name} through"), spirv, &[])
+                })
+            });
+            let depth = writes_depth.then(|| {
+                let (shadow, view) = (format!("{name} shadow"), format!("{name} depth"));
                 // One after the other: they share shaders, and the second finds them compiled.
-                let both = move || Ok((depth_only(&shadow, true)?, depth_only(&view, false)?));
-                let normals =
-                    (self.normals).map(|spirv| parallel::make(scope, move || normals(spirv)));
+                let both = move || {
+                    Ok((
+                        depth_only(&shadow, true, &[])?,
+                        depth_only(&view, false, &[])?,
+                    ))
+                };
+                let normals = normals_spirv.map(|spirv| {
+                    parallel::make(scope, move || {
+                        normals(&format!("{name} normals"), spirv, &[])
+                    })
+                });
                 (parallel::make(scope, both), normals)
             });
-            let pipeline = pipeline.made()?;
-            let depth_only = depth_only.map(|(both, normals)| {
+            // Depth samples the view's textures only through `shadow_main`, and shadow maps have
+            // their own pixels.
+            let scaled = scaled.then(|| {
+                let made =
+                    parallel::make(scope, move || shaded(&format!("{name} scaled"), &SCALED));
+                let depth = (writes_depth && self.shadow.is_some()).then(|| {
+                    parallel::make(scope, move || {
+                        depth_only(&format!("{name} depth scaled"), false, &SCALED)
+                    })
+                });
+                let normals = normals_spirv.map(|spirv| {
+                    parallel::make(scope, move || {
+                        normals(&format!("{name} normals scaled"), spirv, &SCALED)
+                    })
+                });
+                let passing = (self.through).map(|spirv| {
+                    parallel::make(scope, move || {
+                        through(&format!("{name} through scaled"), spirv, &SCALED)
+                    })
+                });
+                (made, depth, normals, passing)
+            });
+            let shaded = pipeline.made()?;
+            let through = passing.map(Making::made).transpose()?;
+            let depth_only = depth.map(|(both, normals)| {
                 let (shadow, view) = both.made()?;
                 let normals = normals.map(Making::made).transpose()?;
                 Ok::<_, Error>(DepthOnly {
@@ -125,7 +185,20 @@ impl Geometry<'_> {
                     normals,
                 })
             });
-            Ok((pipeline, depth_only.transpose()?))
+            let scaled = scaled.map(|(made, depth, normals, passing)| {
+                Ok::<_, Error>(Scaled {
+                    shaded: made.made()?,
+                    depth: depth.map(Making::made).transpose()?,
+                    normals: normals.map(Making::made).transpose()?,
+                    through: passing.map(Making::made).transpose()?,
+                })
+            });
+            Ok(Drawing {
+                shaded,
+                depth_only: depth_only.transpose()?,
+                through,
+                scaled: scaled.transpose()?,
+            })
         })
     }
 }
@@ -167,19 +240,9 @@ fn visibility_pipeline(
             ids_write: true,
             depth_bias: 0.0,
             depth_clamp: false,
+            constants: &[],
         },
     )
-}
-
-/// Multiplies the view's colors by what passes through shader `name`, by `spirv`'s vertex shader
-/// and `through_main` ([`shader::Added::through`]), before its own pipeline draws.
-///
-/// It writes no IDs, depth or motion.
-fn through_pipeline(device: &Arc<Device>, name: &str, spirv: &[u8]) -> Result<Pipeline> {
-    let name = format!("{name} through");
-    let format = Format::HDR.with_ids().with_motion().with_depth();
-    let desc = GraphicsDesc::new(&name, spirv, c"through_main", format, Blend::Multiply);
-    Pipeline::graphics(device, &desc)
 }
 
 /// Draws shader `added` on the canvas, from `spirv`, its [module](shader::Added::canvas) for that.
@@ -229,33 +292,36 @@ impl Early {
 
 /// A shader's pipelines.
 struct Made {
-    /// Its geometry's, with its depth-only ones.
-    view: (Pipeline, Option<DepthOnly>),
+    /// Its geometry's.
+    view: Drawing,
     canvas: Option<Pipeline>,
     /// Its meshlets', likewise, and its visibility buffer's. A shader without meshlets has neither.
-    meshlets: Option<(Pipeline, Option<DepthOnly>)>,
+    meshlets: Option<Drawing>,
     visibility: Option<Pipeline>,
-    /// What passes through it, for a shader with [`shader::Added::through`].
-    through: Option<Pipeline>,
 }
 
 /// Starts making `added`'s pipelines on `scope`'s threads, each group on a thread of its own.
+///
+/// A model shader on a device whose anisotropic samplers ignore a level's bias gets its
+/// [`Scaled`] pipelines too.
 fn making<'scope>(
     scope: &'scope Scope<'scope, '_>,
     device: &'scope Arc<Device>,
     added: &'scope shader::Added,
 ) -> Making<'scope, Made> {
     let normals = (added.meshlets.as_deref()).map(|meshlets| meshlets.normals.as_slice());
+    let scaled = added.scales && device.ignores_anisotropic_bias();
     let view = parallel::make(scope, move || {
         let geometry = Geometry {
             name: &added.name,
             spirv: &added.spirv,
             shadow: added.shadow.as_deref(),
             normals,
+            through: added.through.as_deref(),
             entry: c"vertex_main",
             mesh: None,
         };
-        geometry.pipelines(device, added.blend, added.ids)
+        geometry.pipelines(device, added.blend, added.ids, scaled)
     });
     let canvas = (added.canvas.as_deref())
         .map(|spirv| parallel::make(scope, move || canvas_pipeline(device, added, spirv)));
@@ -270,6 +336,7 @@ fn making<'scope>(
                     spirv: &added.spirv,
                     shadow: added.shadow.as_deref(),
                     normals,
+                    through: None,
                     entry: c"mesh_main",
                     mesh: Some(&meshlets.mesh),
                 }
@@ -279,11 +346,12 @@ fn making<'scope>(
                     spirv: &meshlets.vertices,
                     shadow: meshlets.vertices_shadow.as_deref(),
                     normals: Some(&meshlets.vertices_normals),
+                    through: None,
                     entry: c"meshlet_vertex_main",
                     mesh: None,
                 }
             };
-            geometry.pipelines(device, added.blend, added.ids)
+            geometry.pipelines(device, added.blend, added.ids, scaled)
         })
     });
     // And into the visibility buffer.
@@ -292,15 +360,12 @@ fn making<'scope>(
             visibility_pipeline(device, &added.name, meshlets)
         })
     });
-    let through = (added.through.as_deref())
-        .map(|spirv| parallel::make(scope, move || through_pipeline(device, &added.name, spirv)));
     parallel::make(scope, move || {
         Ok(Made {
             view: view.made()?,
             canvas: canvas.map(Making::made).transpose()?,
             meshlets: meshlets.map(Making::made).transpose()?,
             visibility: visibility.map(Making::made).transpose()?,
-            through: through.map(Making::made).transpose()?,
         })
     })
 }
@@ -397,10 +462,9 @@ impl MeshPass {
         match self.shaders.get_mut(index) {
             Some(Some(old)) => match made {
                 Ok(made) => {
-                    (old.pipeline, old.depth_only) = made.view;
+                    old.geometry = made.view;
                     old.canvas = made.canvas;
                     (old.meshlets, old.visibility) = (made.meshlets, made.visibility);
-                    old.through = made.through;
                     old.writes_depth = writes_depth;
                 }
                 Err(error) => warn!(
@@ -412,17 +476,14 @@ impl MeshPass {
             Some(None) => unreachable!("its `Shaders` drops a removed shader's replacement"),
             None => {
                 let Made {
-                    view: (pipeline, depth_only),
+                    view,
                     canvas,
                     meshlets,
                     visibility,
-                    through,
                 } = made?;
                 self.shaders.push(Some(GpuShader {
-                    pipeline,
+                    geometry: view,
                     canvas,
-                    depth_only,
-                    through,
                     meshlets,
                     visibility,
                     // A name with a nul is labeled up to it.

@@ -61,7 +61,7 @@ use crate::assets;
 use crate::{Context, Event, Key, PadButton, PlayerSettings};
 
 use progress::Progress;
-pub(crate) use rows::starting_settings;
+pub(crate) use rows::dense;
 use screen::Shell;
 
 /// What the front end asks of a run, and the player's settings, in its [`Context`].
@@ -97,6 +97,10 @@ pub(crate) struct Front {
     /// Whether the window is still to fill its monitor as it opened to, so its size will change.
     pub(crate) fills: bool,
     pub(crate) settings: PlayerSettings,
+    /// The render scale that the settings last set the run to, on the display the window was on
+    /// then ([`Context::follow_display`](crate::Context::follow_display)). `None` until they're
+    /// applied.
+    pub(crate) scale: Option<f32>,
     /// How many seconds until the settings are kept, if they changed since.
     pub(crate) unkept: Option<f32>,
     progress: Progress,

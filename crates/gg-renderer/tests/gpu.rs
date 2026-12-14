@@ -229,6 +229,7 @@ fn main() -> ExitCode {
         picks_see_through_the_grid,
         a_scaled_view_upscales_under_its_canvas,
         a_scaled_view_samples_textures_as_at_its_own_size,
+        a_scaled_view_is_sharpened_within_its_neighbors,
         removed_assets_draw_nothing_or_their_stand_in,
         a_reserved_written_texture_shows_its_stand_in_until_its_first_write,
         frame_draws_that_dont_fit_draw_nothing,
@@ -5066,19 +5067,16 @@ fn picks_answer_what_their_frame_drew() {
 }
 
 /// A view rendered at half its size samples textures at the level its own size would, on sprites
-/// and models. Its canvas samples as ever.
+/// and on models of each alpha mode and glass, with and without a visibility buffer. Its canvas
+/// samples as ever.
 ///
 /// The texture is a checkerboard of single texels, black and white, a texel a pixel. Its next level
 /// is gray all over. At half size, each pixel's middle is a white texel's, so the finest level
-/// shows white where the next would show gray.
-///
-/// Apple's GPUs show models drawn directly at the next level (docs/DEFECTS.md), and those drawn by
-/// meshlets as the others do.
+/// shows white where the next would show gray. Without lights, glass passes nothing, so it shows
+/// its color as the others do.
 fn a_scaled_view_samples_textures_as_at_its_own_size() {
-    const WIDTH: u32 = 112;
+    const WIDTH: u32 = 232;
     const HEIGHT: u32 = 48;
-    let mut renderer = renderer(WIDTH, HEIGHT);
-    let mut stores = Stores::default();
     let viewport = filling([WIDTH, HEIGHT]);
     // A unit a pixel.
     let viewpoint = Viewpoint {
@@ -5095,19 +5093,6 @@ fn a_scaled_view_samples_textures_as_at_its_own_size() {
             [shade, shade, shade, 255]
         })
         .collect();
-    let checker = (stores.textures)
-        .add("fine checker", [32, 32], &checker, Mipmaps::Averaged)
-        .expect("a texture");
-    let sprite = Sprite {
-        texture: Some(checker),
-        ..Sprite::default()
-    };
-    let square = model_square(&mut stores.meshes);
-    let material = stores.materials.add(&Material {
-        base_color_texture: Sampled::of(checker),
-        ..Material::default()
-    });
-    let model = MeshDraw::with_material(square, material, &stores.materials, &mut stores.shaders);
     // 32 pixels a side, its top left `x` and 8.5 pixels from the view's.
     let placed = |x: f32| {
         let center = Vec3::new(
@@ -5117,36 +5102,74 @@ fn a_scaled_view_samples_textures_as_at_its_own_size() {
         );
         Mat4::from_translation(center) * Mat4::from_scale(Vec3::new(32.0, 32.0, 1.0))
     };
-    let mut draws = Draws::default();
-    draws.push_sprite(placed(8.5), sprite);
-    draws.push_draw(placed(72.5), &model, 0);
-    // Two texels a pixel, between them.
-    let mut canvas = Draws::default();
-    let at = Mat4::from_translation(Vec3::new(56.0, 24.0, 0.0));
-    canvas.push_sprite(at * Mat4::from_scale(Vec3::new(16.0, 16.0, 1.0)), sprite);
-    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
-    for (render_scale, drawn) in [(1.0, [188, 188, 188, 255]), (0.5, [255; 4])] {
-        for _ in 0..2 {
-            let data = RenderData {
-                render_scale,
-                canvas: &canvas,
-                ..stores.data(viewport, viewpoint, &draws)
-            };
-            render_without_ui(&mut renderer, data);
+    // Each model shader draws one square: opaque, masked, blended and glass, by transmission.
+    let looks = [
+        (AlphaMode::Opaque, 0.0),
+        (AlphaMode::Mask { cutoff: 0.5 }, 0.0),
+        (AlphaMode::Blend, 0.0),
+        (AlphaMode::Opaque, 0.8),
+    ];
+    let lefts = [72.5, 112.5, 152.5, 192.5];
+    // Without a visibility buffer, models' meshlets draw by the model shaders' own pipelines.
+    for visibility_buffer in [true, false] {
+        let settings = Settings {
+            visibility_buffer,
+            ..settings(None)
+        };
+        let instance = harness::instance();
+        let renderer = Renderer::headless_on(&instance, &settings, WIDTH, HEIGHT);
+        let mut renderer = renderer.expect("a renderer");
+        let mut stores = Stores::default();
+        let checker = (stores.textures)
+            .add("fine checker", [32, 32], &checker, Mipmaps::Averaged)
+            .expect("a texture");
+        let sprite = Sprite {
+            texture: Some(checker),
+            ..Sprite::default()
+        };
+        let square = model_square(&mut stores.meshes);
+        let mut draws = Draws::default();
+        draws.push_sprite(placed(8.5), sprite);
+        for ((alpha, transmission), left) in looks.into_iter().zip(lefts) {
+            let material = stores.materials.add(&Material {
+                base_color_texture: Sampled::of(checker),
+                alpha,
+                transmission,
+                ..Material::default()
+            });
+            let (materials, shaders) = (&stores.materials, &mut stores.shaders);
+            let model = MeshDraw::with_material(square, material, materials, shaders);
+            draws.push_draw(placed(left), &model, 0);
         }
-        let shown = frame_pixels(&mut renderer);
-        let on_canvas = [188, 188, 188, 255];
-        let direct = cfg!(target_os = "macos") && !CUT_MESHLETS.load(Ordering::Relaxed);
-        let model = if direct { on_canvas } else { drawn };
-        for (pixel, expected) in [([24, 24], drawn), ([88, 24], model), ([56, 24], on_canvas)] {
-            let shown = pixel_at(&shown, WIDTH, pixel);
-            assert!(
-                close(shown, expected),
-                "{pixel:?} at {render_scale}: {shown:?}, not {expected:?}"
-            );
+        // Two texels a pixel, between them.
+        let mut canvas = Draws::default();
+        let at = Mat4::from_translation(Vec3::new(56.0, 24.0, 0.0));
+        canvas.push_sprite(at * Mat4::from_scale(Vec3::new(16.0, 16.0, 1.0)), sprite);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        for (render_scale, drawn) in [(1.0, [188, 188, 188, 255]), (0.5, [255; 4])] {
+            for _ in 0..2 {
+                let data = RenderData {
+                    render_scale,
+                    canvas: &canvas,
+                    ..stores.data(viewport, viewpoint, &draws)
+                };
+                render_without_ui(&mut renderer, data);
+            }
+            let shown = frame_pixels(&mut renderer);
+            let on_canvas = [188, 188, 188, 255];
+            let models = lefts.map(|left| ([left as u32 + 16, 24], drawn));
+            let others = [([24, 24], drawn), ([56, 24], on_canvas)];
+            for (pixel, expected) in others.into_iter().chain(models) {
+                let shown = pixel_at(&shown, WIDTH, pixel);
+                assert!(
+                    close(shown, expected),
+                    "{pixel:?} at {render_scale}, visibility buffer {visibility_buffer}: {shown:?}, \
+                     not {expected:?}"
+                );
+            }
         }
+        shut_down(renderer);
     }
-    shut_down(renderer);
 }
 
 /// A view rendered at half its size and upscaled, against the same view at its own size.
@@ -5302,6 +5325,105 @@ fn a_scaled_view_upscales_under_its_canvas() {
             "the outline reaches {pixel:?} upscaled: {shown:?}"
         );
     }
+    shut_down(renderer);
+}
+
+/// A view drawn at half its size without TAA is sharpened as it's tonemapped, against its upscaled
+/// colors shown in its place.
+///
+/// - Flat insides show as upscaled.
+/// - The edges between grays get steeper: the Laplacian's energy grows by more than a quarter.
+/// - No pixel leaves the range of the five round it as upscaled, so an edge gets no halo.
+fn a_scaled_view_is_sharpened_within_its_neighbors() {
+    const WIDTH: u32 = 96;
+    const HEIGHT: u32 = 64;
+    let mut renderer = renderer(WIDTH, HEIGHT);
+    let mut stores = Stores::default();
+    let viewport = filling([WIDTH, HEIGHT]);
+    // A unit a pixel.
+    let viewpoint = Viewpoint {
+        projection: Projection::Orthographic {
+            height: HEIGHT as f32,
+            near: -1.0,
+            far: 1.0,
+        },
+        ..Viewpoint::default()
+    };
+    // In view pixels from its top left.
+    let over = |[x0, y0]: [f32; 2], [x1, y1]: [f32; 2]| {
+        let center = Vec3::new(
+            (x0 + x1) / 2.0 - WIDTH as f32 / 2.0,
+            HEIGHT as f32 / 2.0 - (y0 + y1) / 2.0,
+            0.0,
+        );
+        Mat4::from_translation(center) * Mat4::from_scale(Vec3::new(x1 - x0, y1 - y0, 1.0))
+    };
+    let flat = flat_shader(&mut stores.shaders);
+    let square = square(&mut stores.meshes);
+    let gray = |level| MeshDraw::new(square, flat, Vec4::new(level, level, level, 1.0));
+    let (light, dark) = (gray(0.45), gray(0.12));
+    // A wide square, and bars 2 to 6 pixels wide, lighter and darker than the gray round them.
+    let mut draws = Draws::default();
+    draws.push_draw(over([8.0, 8.0], [40.0, 56.0]), &light, 0);
+    for (i, width) in [2.0, 3.0, 4.0, 6.0].into_iter().enumerate() {
+        let x = 48.0 + 11.0 * i as f32;
+        draws.push_draw(over([x, 8.0], [x + width, 28.0]), &light, 0);
+        draws.push_draw(over([x, 36.0], [x + width, 56.0]), &dark, 0);
+    }
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let mut frame = |view_mode| {
+        for _ in 0..2 {
+            let data = RenderData {
+                clear_color: [0.25, 0.25, 0.25, 1.0],
+                render_scale: 0.5,
+                view_mode,
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+        }
+        frame_pixels(&mut renderer)
+    };
+    let sharpened = frame(None);
+    let upscaled = frame(Some(ViewMode::Image("view upscaled")));
+    for pixel in [[24, 32], [4, 4], [90, 60]] {
+        let [shown, expected] = [&sharpened, &upscaled].map(|frame| pixel_at(frame, WIDTH, pixel));
+        assert!(
+            close(shown, expected),
+            "the flat {pixel:?} shows {shown:?} sharpened, not {expected:?}"
+        );
+    }
+    // Grays, so red stands for each channel. Pixels past the edges take the edge's.
+    let at = |frame: &[u8], x: i32, y: i32| {
+        let [x, y] = [x.clamp(0, WIDTH as i32 - 1), y.clamp(0, HEIGHT as i32 - 1)];
+        i32::from(pixel_at(frame, WIDTH, [x as u32, y as u32])[0])
+    };
+    let mut energies = [0; 2];
+    for y in 0..HEIGHT as i32 {
+        for x in 0..WIDTH as i32 {
+            let round = [(0, 0), (-1, 0), (1, 0), (0, -1), (0, 1)];
+            let (low, high) = (round.iter()).fold((i32::MAX, i32::MIN), |(low, high), (dx, dy)| {
+                let level = at(&upscaled, x + dx, y + dy);
+                (low.min(level), high.max(level))
+            });
+            let shown = at(&sharpened, x, y);
+            assert!(
+                low - 1 <= shown && shown <= high + 1,
+                "({x}, {y}) shows {shown} sharpened, past the {low} to {high} round it upscaled"
+            );
+            for (frame, energy) in [&sharpened, &upscaled].into_iter().zip(&mut energies) {
+                let laplacian = 4 * at(frame, x, y)
+                    - (round[1..].iter())
+                        .map(|(dx, dy)| at(frame, x + dx, y + dy))
+                        .sum::<i32>();
+                *energy += i64::from(laplacian * laplacian);
+            }
+        }
+    }
+    let [sharp, soft] = energies;
+    assert!(
+        sharp * 4 > soft * 5,
+        "the Laplacian's energy is {sharp} sharpened and {soft} upscaled"
+    );
     shut_down(renderer);
 }
 

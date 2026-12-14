@@ -74,6 +74,7 @@ fn draw_canvas(
         pass,
         canvas,
         canvas_data,
+        false,
         view_size,
         on,
         on_canvas,
@@ -324,7 +325,7 @@ impl Recorder<'_> {
                 let cascade = runs(before.cull.as_ref(), slot);
                 let way = Way::Shadows(cast);
                 (self.passes.meshes).draw(
-                    &mut pass, clip, casting, map, draws, uploaded, cascade, way, None,
+                    &mut pass, clip, casting, false, map, draws, uploaded, cascade, way, None,
                 )?;
                 drop(pass);
                 if let Some((copy, tiles)) = copied {
@@ -366,7 +367,7 @@ impl Recorder<'_> {
                     let cascade = runs(before.cull.as_ref(), slot);
                     let way = Way::Shadows(Casting::Moving);
                     (self.passes.meshes).draw(
-                        &mut pass, clip, casting, map, draws, uploaded, cascade, way, None,
+                        &mut pass, clip, casting, false, map, draws, uploaded, cascade, way, None,
                     )?;
                 }
             }
@@ -426,6 +427,7 @@ impl Recorder<'_> {
             clusters,
             ..
         } = *prepared;
+        let biased = shared.mip_bias != 0.0;
         let (before, drawn) = (&view.before, &view.drawn);
         let cull = before.cull.as_ref();
         let meshes = &self.passes.meshes;
@@ -509,7 +511,9 @@ impl Recorder<'_> {
         // reflections, or the runs' normals, as `way` says.
         let draw_alone = |pass: &mut Pass<'_, '_>, runs: Runs<'_>, way| {
             let (draws, at) = (data.draws, view_projection);
-            meshes.draw(pass, at, partial, size, draws, uploaded, runs, way, None)
+            meshes.draw(
+                pass, at, partial, biased, size, draws, uploaded, runs, way, None,
+            )
         };
         let draw_depth = |pass: &mut Pass<'_, '_>, runs: Runs<'_>, beside_visibility| {
             draw_alone(pass, runs, Way::Depth { beside_visibility })
@@ -558,7 +562,7 @@ impl Recorder<'_> {
                 let first = Runs::Culled(plan, FIRST);
                 let at = view_projection;
                 meshes.draw(
-                    &mut pass, at, partial, size, draws, uploaded, first, visible, None,
+                    &mut pass, at, partial, biased, size, draws, uploaded, first, visible, None,
                 )?;
                 drop(pass);
                 meshes.cull_second(frame, plan)?;
@@ -566,7 +570,7 @@ impl Recorder<'_> {
                     (frame.render(second)).expect("the graph's own images are always there");
                 let second = Runs::Culled(plan, plan.second());
                 meshes.draw(
-                    &mut pass, at, partial, size, draws, uploaded, second, visible, None,
+                    &mut pass, at, partial, biased, size, draws, uploaded, second, visible, None,
                 )?;
                 drop(pass);
                 if let Some(early) = early {
@@ -683,7 +687,7 @@ impl Recorder<'_> {
             let (at, draws) = (view_projection, data.draws);
             let first = runs(FIRST);
             meshes.draw(
-                &mut pass, at, shared, size, draws, uploaded, first, way, born,
+                &mut pass, at, shared, biased, size, draws, uploaded, first, way, born,
             )?
         };
         // Draws what the first pass didn't draw, over the first pass. It draws in its own pass,
@@ -708,7 +712,7 @@ impl Recorder<'_> {
             };
             let (at, draws) = (view_projection, data.draws);
             counts += meshes.draw(
-                &mut pass, at, shared, size, draws, uploaded, rest, way, born,
+                &mut pass, at, shared, biased, size, draws, uploaded, rest, way, born,
             )?;
         }
         // In fog, what's opaque is fogged, the sky included. Then what blends draws over it in its
@@ -725,7 +729,7 @@ impl Recorder<'_> {
             };
             let (at, draws) = (view_projection, data.draws);
             counts += meshes.draw(
-                &mut pass, at, shared, size, draws, uploaded, rest, way, born,
+                &mut pass, at, shared, biased, size, draws, uploaded, rest, way, born,
             )?;
         }
         // The canvas's data. It has no ambient occlusion or reflections, because those are of the

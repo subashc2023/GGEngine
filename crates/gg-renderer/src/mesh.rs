@@ -172,19 +172,13 @@ fn drawable<'a>(
 }
 
 struct GpuShader {
-    pipeline: Pipeline,
+    /// Draws its geometry by its vertex shader.
+    geometry: Drawing,
     /// Draws on the canvas, for what draws there ([`shader::Added::canvas`]).
     canvas: Option<Pipeline>,
-    /// Draws only the shader's depth, if it writes depth. It uses its vertex shader, and
-    /// `shadow_main` if its shadows are cut out ([`shader::Added::shadow`]).
-    depth_only: Option<DepthOnly>,
-    /// Draws first, multiplying the view's colors by what passes through it, if it has
-    /// [`shader::Added::through`].
-    through: Option<Pipeline>,
-    /// For a model shader: draws a view's kept meshlets, and draws only their depth. It draws
-    /// through mesh shaders where the device has them, otherwise through vertex shaders
-    /// ([`shader::Added::meshlets`]).
-    meshlets: Option<(Pipeline, Option<DepthOnly>)>,
+    /// For a model shader: draws a view's kept meshlets. It draws through mesh shaders where the
+    /// device has them, otherwise through vertex shaders ([`shader::Added::meshlets`]).
+    meshlets: Option<Drawing>,
     /// Draws the kept meshlets into the visibility buffer, likewise.
     visibility: Option<Pipeline>,
     /// Labels its runs of draws in captures.
@@ -205,8 +199,22 @@ impl GpuShader {
     ///
     /// Those of one that doesn't write depth, glass's, draw with what blends.
     fn culled(&self) -> bool {
-        self.writes_depth || self.through.is_some()
+        self.writes_depth || self.geometry.through.is_some()
     }
+}
+
+/// What draws a shader's geometry one way: by its vertex shader, or by a model shader's meshlets.
+struct Drawing {
+    shaded: Pipeline,
+    /// Draws only its depth, if it writes depth. It uses its vertex shader, and `shadow_main` if
+    /// its shadows are cut out ([`shader::Added::shadow`]).
+    depth_only: Option<DepthOnly>,
+    /// Draws first, multiplying the view's colors by what passes through it, if it has
+    /// [`shader::Added::through`].
+    through: Option<Pipeline>,
+    /// What stands in for the pipelines that sample the view's textures, in a view rendered below
+    /// its size, where the device needs it.
+    scaled: Option<Scaled>,
 }
 
 /// Draws only a shader's depth.
@@ -218,6 +226,21 @@ struct DepthOnly {
     shadow: Pipeline,
     view: Pipeline,
     normals: Option<Pipeline>,
+}
+
+/// A model shader's pipelines for a view rendered below its size, on a device whose anisotropic
+/// samplers ignore a level's bias ([`Device::ignores_anisotropic_bias`]).
+///
+/// Each stands in for its namesake in [`Drawing`] or [`DepthOnly`]. Their fragment shaders scale
+/// their derivatives in place of the bias (`SCALED` in shaders/shading.slang). They're pipelines of
+/// their own because scaling took 1.5% of Bistro's GPU time at full size, with a branch on the bias
+/// or without.
+struct Scaled {
+    shaded: Pipeline,
+    /// For a shader whose depth samples its textures: the masked one's, by `shadow_main`.
+    depth: Option<Pipeline>,
+    normals: Option<Pipeline>,
+    through: Option<Pipeline>,
 }
 
 struct GpuMesh {

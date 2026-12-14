@@ -160,10 +160,11 @@ impl Tab {
 
 /// What a first run asks before the title: what decides whether the rest can be seen and heard, and
 /// the graphics it picked ([`tune`](super::tune)).
-pub(super) const FIRST: [Setting; 7] = [
+pub(super) const FIRST: [Setting; 8] = [
     Setting::Brightness,
     Setting::Hdr,
     Setting::Preset,
+    Setting::RenderScale,
     Setting::MainVolume,
     Setting::TextSize,
     Setting::ColorFilter,
@@ -288,13 +289,9 @@ pub(super) struct Screens {
 /// Physical pixels per logical pixel from which a display is dense, as a Retina display is.
 const DENSE: f64 = 2.0;
 
-/// The render scale that a player starts at on a dense display. At 2 physical pixels per logical
-/// pixel, 0.75 still draws 1.5. ARCHITECTURE.md's The view says what it saves.
-const DENSE_SCALE: f32 = 0.75;
-
 /// Whether `cx`'s window is on a dense display, as [`Screens::dense`] says, without asking the
 /// system for the rest. Not in a run without a window.
-fn dense(cx: &Context) -> bool {
+pub(crate) fn dense(cx: &Context) -> bool {
     #[cfg(test)]
     if let Some(window) = &cx.ui.front.window {
         return window.dense;
@@ -302,24 +299,11 @@ fn dense(cx: &Context) -> bool {
     cx.window().is_some_and(|window| window.scale() >= DENSE)
 }
 
-/// The settings that a player starts with in `cx`'s window, as none are kept: the defaults, at the
-/// render scale of the window's display ([`defaults`]). The first run's calibration starts HDR's.
-pub(crate) fn starting_settings(cx: &Context) -> PlayerSettings {
-    defaults(
-        &PlayerSettings::default(),
-        dense(cx),
-        DisplayLight::default(),
-    )
-}
-
-/// The settings as they are by default on the machine of `settings`, on a display that's `dense` or
-/// not, whose light is `light`: the first run picked their graphics, the display their render
-/// scale, and HDR's start from the light, to the sliders' steps.
-fn defaults(settings: &PlayerSettings, dense: bool, light: DisplayLight) -> PlayerSettings {
+/// The settings as they are by default on the machine of `settings`, on a display whose light is
+/// `light`: the first run picked their graphics, and HDR's start from the light, to the sliders'
+/// steps. The render scale is the display's ([`PlayerSettings::render_scale`]).
+fn defaults(settings: &PlayerSettings, light: DisplayLight) -> PlayerSettings {
     let mut default = PlayerSettings::default();
-    if dense {
-        default.render_scale = DENSE_SCALE;
-    }
     let picked = settings.picked_preset.as_deref();
     if let Some((_, preset)) = PRESETS.iter().find(|(name, _)| picked == Some(name)) {
         default.set_graphics(*preset);
@@ -511,13 +495,15 @@ impl Shape {
 }
 
 /// The reference to `$settings`' field that `$setting` is, shared or `mut`, if it's one of those.
+///
+/// The render scale's is none, because it's the player's only once they set it
+/// ([`Setting::number`]).
 macro_rules! number {
     ($setting:expr, $settings:ident $(, $mut:tt)?) => {
         match $setting {
             Setting::PaperWhite => Some(&$($mut)? $settings.paper_white),
             Setting::Peak => Some(&$($mut)? $settings.peak),
             Setting::Brightness => Some(&$($mut)? $settings.brightness),
-            Setting::RenderScale => Some(&$($mut)? $settings.render_scale),
             Setting::MainVolume => Some(&$($mut)? $settings.main_volume),
             Setting::MusicVolume => Some(&$($mut)? $settings.music_volume),
             Setting::SoundsVolume => Some(&$($mut)? $settings.sounds_volume),
@@ -564,7 +550,7 @@ macro_rules! flag {
 /// A graphics preset: what it's called, and what it sets.
 ///
 /// The last is the highest of every setting it sets, and the defaults are it. None sets the render
-/// scale, which starts by the display ([`defaults`]).
+/// scale, which is the display's until the player sets it ([`PlayerSettings::render_scale`]).
 const PRESETS: [(&str, Graphics); 4] = [
     (
         "Performance",
@@ -641,6 +627,28 @@ pub(super) fn lower(settings: &mut PlayerSettings) -> Option<&'static str> {
     let (name, lower) = PRESETS[at.checked_sub(1)?];
     settings.set_graphics(lower);
     Some(name)
+}
+
+/// Takes the render scale of `settings` down at the lowest preset, on a display that's `dense` or
+/// not, where a frame took the GPU `ms` milliseconds. Returns the scale, which it keeps as picked.
+///
+/// The scale goes to what would take the GPU [`MOST`](super::tune::MOST) if the time went with the
+/// pixels, by a step at least, and no lower than the slider's least. Frames' time also has a part
+/// the pixels don't change, so the next timing may take it down again. `None` above the lowest
+/// preset, at the least, and for a scale or graphics of the player's own.
+pub(super) fn lower_scale(settings: &mut PlayerSettings, dense: bool, ms: f32) -> Option<f32> {
+    if preset_of(settings.graphics()) != Some(0) || settings.render_scale.is_some() {
+        return None;
+    }
+    let ([least, most], step) = Setting::RenderScale.range();
+    let scale = settings.render_scale_on(dense);
+    if scale < least + step * 0.5 {
+        return None;
+    }
+    let fits = scale * (super::tune::MOST / ms).sqrt();
+    let to = stepped(fits.min(scale - step), least, most, step);
+    settings.picked_render_scale = Some(to);
+    Some(to)
 }
 
 const ANTIALIASING: [(AntialiasingChoice, &str); 4] = [
@@ -867,7 +875,7 @@ impl Setting {
             Shape::Choice
         } else if flag!(self, settings).is_some() {
             Shape::Toggle
-        } else if number!(self, settings).is_some() {
+        } else if self == Self::RenderScale || number!(self, settings).is_some() {
             Shape::Slider
         } else {
             Shape::Choice
@@ -904,26 +912,53 @@ impl Setting {
         }
     }
 
-    /// How far along a slider is, from 0 to 1.
-    pub(super) fn fraction(self, settings: &PlayerSettings) -> f32 {
+    /// A slider's value on the display of `screens`. `None` for what's no slider.
+    fn number(self, settings: &PlayerSettings, screens: &Screens) -> Option<f32> {
+        match self {
+            Self::RenderScale => Some(settings.render_scale_on(screens.dense)),
+            _ => number!(self, settings).copied(),
+        }
+    }
+
+    /// Sets a slider's value to `to`, on the display of `screens`. Returns whether it changed. The
+    /// render scale becomes the player's once it moves.
+    fn set_number(self, to: f32, settings: &mut PlayerSettings, screens: &Screens) -> bool {
+        if self == Self::RenderScale {
+            let moved = settings.render_scale_on(screens.dense) != to;
+            if moved {
+                settings.render_scale = Some(to);
+            }
+            return moved;
+        }
+        number!(self, settings, mut).is_some_and(|value| std::mem::replace(value, to) != to)
+    }
+
+    /// How far along a slider is on the display of `screens`, from 0 to 1.
+    pub(super) fn fraction(self, settings: &PlayerSettings, screens: &Screens) -> f32 {
         let ([least, most], _) = self.range();
-        let value = number!(self, settings).copied().unwrap_or(least);
+        let value = self.number(settings, screens).unwrap_or(least);
         ((value - least) / (most - least)).clamp(0.0, 1.0)
     }
 
-    /// Sets a slider to the step nearest `fraction` along. Returns whether it changed.
-    pub(super) fn slide(self, fraction: f32, settings: &mut PlayerSettings) -> bool {
-        let ([least, most], step) = self.range();
-        let Some(value) = number!(self, settings, mut) else {
+    /// Sets a slider to the step nearest `fraction` along, on the display of `screens`. Returns
+    /// whether it changed.
+    pub(super) fn slide(
+        self,
+        fraction: f32,
+        settings: &mut PlayerSettings,
+        screens: &Screens,
+    ) -> bool {
+        if self.number(settings, screens).is_none() {
             return false;
-        };
+        }
+        let ([least, most], step) = self.range();
         let to = stepped(
             least + fraction.clamp(0.0, 1.0) * (most - least),
             least,
             most,
             step,
         );
-        std::mem::replace(value, to) != to
+        self.set_number(to, settings, screens)
     }
 
     /// Its choice and how many there are, for a choice. A count of 0 has none.
@@ -1073,9 +1108,11 @@ impl Setting {
             }
             Shape::Slider => {
                 let ([least, most], step) = self.range();
-                let value = number!(self, settings, mut).expect("a slider is a number");
-                let to = stepped(*value + by as f32 * step, least, most, step);
-                (std::mem::replace(value, to) != to, None)
+                let value = self
+                    .number(settings, screens)
+                    .expect("a slider is a number");
+                let to = stepped(value + by as f32 * step, least, most, step);
+                (self.set_number(to, settings, screens), None)
             }
             Shape::Choice => {
                 let (at, count) = self.choice(settings, screens);
@@ -1090,7 +1127,7 @@ impl Setting {
     /// Puts it back as it is by default on this machine and the display of `screens`
     /// ([`defaults`]). Returns whether it changed. What's the window's stays.
     pub(super) fn reset(self, settings: &mut PlayerSettings, screens: &Screens) -> bool {
-        let default = defaults(settings, screens.dense, screens.light);
+        let default = defaults(settings, screens.light);
         let before = settings.clone();
         if let (Some(value), Some(to)) = (number!(self, settings, mut), number!(self, default)) {
             *value = *to;
@@ -1098,6 +1135,7 @@ impl Setting {
             *on = *to;
         } else {
             match self {
+                Self::RenderScale => settings.render_scale = default.render_scale,
                 Self::MaxFps => settings.max_fps = default.max_fps,
                 Self::Preset => {
                     keep_custom(settings);
@@ -1139,7 +1177,7 @@ impl Setting {
                 Shape::Toggle if self.on(settings) => write!(into, "On"),
                 Shape::Toggle => write!(into, "Off"),
                 Shape::Slider => {
-                    let value = number!(self, settings).copied().unwrap_or(0.0);
+                    let value = self.number(settings, screens).unwrap_or(0.0);
                     write!(into, "{:.0}%", value * 100.0)
                 }
                 Shape::Choice => self.write_choice(settings, screens, into),
@@ -1538,13 +1576,13 @@ mod tests {
         ] {
             for setting in graphics {
                 let mut settings = PlayerSettings {
-                    render_scale: 0.5,
+                    render_scale: Some(0.5),
                     reflections: !reflections,
                     picked_preset: picked.map(str::to_owned),
                     ..PlayerSettings::default()
                 };
                 assert!(setting.reset(&mut settings, &none), "{setting:?}");
-                let scaled = settings.render_scale == 1.0;
+                let scaled = settings.render_scale.is_none();
                 let reflects = settings.reflections == reflections;
                 let wants = match setting {
                     Setting::RenderScale => (true, false),
@@ -1564,19 +1602,19 @@ mod tests {
         for setting in all().filter(|setting| setting.shape() == Shape::Slider) {
             let mut settings = PlayerSettings::default();
             while setting.step(1, true, &mut settings, &none).0 {}
-            assert_eq!(setting.fraction(&settings), 1.0, "{setting:?}");
+            assert_eq!(setting.fraction(&settings, &none), 1.0, "{setting:?}");
             let mut steps = 0;
             while setting.step(-1, true, &mut settings, &none).0 {
                 steps += 1;
             }
-            assert_eq!(setting.fraction(&settings), 0.0, "{setting:?}");
+            assert_eq!(setting.fraction(&settings, &none), 0.0, "{setting:?}");
             for _ in 0..steps {
                 assert!(setting.step(1, true, &mut settings, &none).0, "{setting:?}");
             }
-            assert_eq!(setting.fraction(&settings), 1.0, "{setting:?}");
-            assert!(setting.slide(0.0, &mut settings));
-            assert_eq!(setting.fraction(&settings), 0.0, "{setting:?}");
-            assert!(!setting.slide(-1.0, &mut settings), "past its end");
+            assert_eq!(setting.fraction(&settings, &none), 1.0, "{setting:?}");
+            assert!(setting.slide(0.0, &mut settings, &none));
+            assert_eq!(setting.fraction(&settings, &none), 0.0, "{setting:?}");
+            assert!(!setting.slide(-1.0, &mut settings, &none), "past its end");
         }
     }
 
@@ -1610,47 +1648,53 @@ mod tests {
         assert_eq!(highest, PlayerSettings::default().graphics());
     }
 
-    /// A dense display starts at three quarters of the render scale. The presets, a first run's
-    /// tuning and the preset's Reset leave the scale alone, and the scale leaves the preset.
+    /// A render scale the player never set is the display's: three quarters on a dense display.
+    /// The presets and the preset's Reset leave it alone, and the scale leaves the preset. Once the
+    /// player moves it, it's theirs on any display, until its Reset.
     #[test]
-    fn a_dense_display_starts_at_three_quarters_whatever_the_preset() {
+    fn an_unset_scale_is_the_displays_whatever_the_preset() {
         let other = Screens::default();
         let dense = Screens {
             dense: true,
             ..Screens::default()
         };
-        let name = |settings: &PlayerSettings| {
+        let write = |setting: Setting, settings: &PlayerSettings, screens: &Screens| {
             let mut value = String::new();
-            Setting::Preset.write(settings, &dense, &mut value);
+            setting.write(settings, screens, &mut value);
             value
         };
-        let unsaid = DisplayLight::default();
-        let scale = |dense| defaults(&PlayerSettings::default(), dense, unsaid).render_scale;
-        assert_eq!((scale(true), scale(false)), (0.75, 1.0));
-        let mut settings = defaults(&PlayerSettings::default(), true, unsaid);
-        assert_eq!(name(&settings), "Cinematic");
+        let shown = |settings: &PlayerSettings| {
+            [&dense, &other].map(|screens| write(Setting::RenderScale, settings, screens))
+        };
+        let mut settings = PlayerSettings::default();
+        assert_eq!(shown(&settings), ["75%", "100%"]);
+        assert_eq!(write(Setting::Preset, &settings, &dense), "Cinematic");
         assert!(!Setting::RenderScale.changed(&settings, &dense));
-        assert!(Setting::RenderScale.changed(&settings, &other));
+        assert!(!Setting::RenderScale.changed(&settings, &other));
         assert_eq!(lower(&mut settings), Some("Quality"));
         assert!(Setting::Preset.step(-1, false, &mut settings, &dense).0);
-        assert_eq!(name(&settings), "Balanced");
-        assert_eq!(settings.render_scale, 0.75);
+        assert_eq!(write(Setting::Preset, &settings, &dense), "Balanced");
+        assert_eq!(settings.render_scale, None);
         let (moved, _) = Setting::RenderScale.step(-1, false, &mut settings, &dense);
         assert!(moved);
-        assert_eq!(name(&settings), "Balanced");
+        assert_eq!(write(Setting::Preset, &settings, &dense), "Balanced");
+        assert_eq!(shown(&settings), ["70%", "70%"]);
         settings.picked_preset = Some("Balanced".to_owned());
         assert!(!Setting::Preset.changed(&settings, &dense));
-        assert!(Setting::RenderScale.reset(&mut settings, &dense));
-        assert_eq!(settings.render_scale, 0.75);
+        assert!(Setting::RenderScale.changed(&settings, &other));
         assert!(Setting::RenderScale.reset(&mut settings, &other));
-        assert_eq!(settings.render_scale, 1.0);
+        assert_eq!(shown(&settings), ["75%", "100%"]);
+        // A slider let go where it was leaves the scale the display's.
+        assert!(!Setting::RenderScale.slide(0.5, &mut settings, &dense));
+        assert_eq!(settings.render_scale, None);
     }
 
-    /// A first run starts at the render scale of its window's display, as no settings are kept.
-    /// Once they're kept, the player's scale holds on any display.
+    /// A render scale the player never set follows the display that the window is on: a first
+    /// run's, a later run's, and as the window moves, unless a flag set the run's. Once the player
+    /// sets one, it holds on any display.
     #[test]
-    fn a_first_run_starts_at_its_displays_scale() {
-        let scratch = Scratch::new("starting-scale");
+    fn a_scale_the_player_never_set_follows_the_display() {
+        let scratch = Scratch::new("display-scale");
         let run = |dense: bool| {
             let mut cx = Context::seeded(1);
             cx.keep_state_in(scratch.0.clone());
@@ -1662,15 +1706,72 @@ mod tests {
             cx.read_settings();
             cx
         };
+        let moves = |cx: &mut Context, dense: bool| {
+            cx.ui.front.window.as_mut().expect("a window").dense = dense;
+            cx.follow_display();
+            cx.render_scale()
+        };
         assert_eq!(run(false).render_scale(), 1.0);
         let mut cx = run(true);
         let scales = (cx.render_scale(), cx.player_settings().render_scale);
-        assert_eq!(scales, (0.75, 0.75));
+        assert_eq!(scales, (0.75, None));
         let mut settings = cx.player_settings().clone();
         settings.music_volume = 0.5;
         cx.set_player_settings(settings);
         cx.keep_settled(0.0, true);
-        assert_eq!(run(false).render_scale(), 0.75);
+        assert_eq!(run(false).render_scale(), 1.0);
+        assert_eq!(moves(&mut cx, false), 1.0);
+        assert_eq!(moves(&mut cx, true), 0.75);
+        cx.set_render_scale(0.5);
+        assert_eq!(moves(&mut cx, false), 0.5, "the flag's");
+        let mut settings = cx.player_settings().clone();
+        settings.render_scale = Some(0.6);
+        cx.set_player_settings(settings);
+        cx.keep_settled(0.0, true);
+        assert_eq!(moves(&mut cx, true), 0.6);
+        assert_eq!(run(false).render_scale(), 0.6);
+    }
+
+    /// A first run on a machine too slow for the lowest preset takes the render scale down, from
+    /// the display's, by what the GPU's time asks and a step at least, no lower than 0.5. It
+    /// leaves a higher preset's, and one the player set. The display's scale then stays under it,
+    /// and the scale's Reset goes back to it.
+    #[test]
+    fn a_first_run_takes_the_scale_down_past_the_lowest_preset() {
+        let (performance, balanced) = (PRESETS[0].1, PRESETS[1].1);
+        let mut settings = PlayerSettings::default();
+        settings.set_graphics(balanced);
+        assert_eq!(
+            lower_scale(&mut settings, false, 40.0),
+            None,
+            "above the lowest"
+        );
+        settings.set_graphics(performance);
+        // 13 ms of 40 keeps about 0.57 of each side.
+        assert_eq!(lower_scale(&mut settings, false, 40.0), Some(0.55));
+        assert_eq!(settings.picked_render_scale, Some(0.55));
+        assert_eq!(settings.render_scale_on(true), 0.55);
+        assert_eq!(
+            lower_scale(&mut settings, false, 13.5),
+            Some(0.5),
+            "a step at least"
+        );
+        assert_eq!(
+            lower_scale(&mut settings, false, 40.0),
+            None,
+            "at the least"
+        );
+        let mut dense = PlayerSettings::default();
+        dense.set_graphics(performance);
+        assert_eq!(lower_scale(&mut dense, true, 14.0), Some(0.7));
+        assert_eq!(dense.render_scale_on(false), 0.7);
+        let screens = Screens::default();
+        assert!(!Setting::RenderScale.changed(&dense, &screens));
+        assert!(Setting::RenderScale.step(1, false, &mut dense, &screens).0);
+        assert_eq!(dense.render_scale, Some(0.75));
+        assert_eq!(lower_scale(&mut dense, true, 40.0), None, "the player's");
+        assert!(Setting::RenderScale.reset(&mut dense, &screens));
+        assert_eq!(dense.render_scale_on(false), 0.7);
     }
 
     /// A preset sets its whole page but the render scale, and a change after it is Custom.
@@ -1686,7 +1787,7 @@ mod tests {
         assert_eq!(name(&settings), "Cinematic", "the defaults change nothing");
         assert!(Setting::Preset.step(1, true, &mut settings, &none).0);
         assert_eq!(name(&settings), "Performance");
-        assert_eq!((settings.render_scale, settings.reflections), (1.0, false));
+        assert_eq!((settings.render_scale, settings.reflections), (None, false));
         assert!(Setting::Bloom.step(1, true, &mut settings, &none).0);
         assert_eq!(name(&settings), "Custom");
     }

@@ -1,7 +1,7 @@
 # Path tracer port
 
 Status: approved as written (2026-12-13), with the open questions' recommendations. Steps 0 to 11,
-the final check and lavapipe's GPU tests are done; see Progress.
+the final check, lavapipe's GPU tests and the merge with main are done; see Progress.
 
 ## Goal
 
@@ -869,3 +869,15 @@ Each step reverts on its own, later steps first. Reverting step 4 needs packages
   - gg-gpu's 52 GPU tests and 74 unit tests pass. Its micromap test and 4 transfer-queue tests skip.
   - The glass shader's only scalar varying, `instance`, is read by both its fragment entry points,
     so 1.4.309's unread-output warning can't fire.
+- Merged with main at `57c3c3f4`, 7 commits on: conflicts in 4 files, kept from both sides.
+  - Micromaps' functions are found under main's loader lock, `loader::walking`.
+  - Glass `scales`: on Apple's GPUs a scaled view draws it, and what passes through, by pipelines
+    that scale the derivatives (main's `Scaled`). `through` moved into `Drawing` beside them.
+    `a_scaled_view_samples_textures_as_at_its_own_size` draws a glass square too. Only a Mac runs
+    that path.
+  - `cargo gg gates` on the 4090: 4,349 passed, 1 failed. All 293 gg-renderer GPU tests passed.
+    The failure is gg-relay's
+    `a_relay_at_both_families_refuses_a_port_whose_loopback_another_socket_takes`, error 10013.
+    Windows excludes some ports for UDP or TCP alone, and the OS's pick can land there. Its fix
+    waits in main's checkout. It passed alone.
+  - Lavapipe in `gg-ci`: gg-renderer's 293 GPU tests and gg-gpu's 53 pass; only micromaps skip.

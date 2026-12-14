@@ -47,18 +47,20 @@ impl First {
                 .set("label", setting.label())
                 .set("shape", setting.shape().id())
                 .set("text", &*self.value)
-                .set("fraction", setting.fraction(&settings))
+                .set("fraction", setting.fraction(&settings, &self.screens))
                 .set("on", setting.on(&settings));
         }
         self.written = Some(settings);
     }
 
     /// Whether the page has a row for `setting`. HDR is set in the picture's steps alone, and so is
-    /// brightness on a display that takes HDR.
+    /// brightness on a display that takes HDR. The render scale has one where the first run lowered
+    /// it.
     fn asks(&self, setting: Setting, settings: &crate::PlayerSettings) -> bool {
         match setting {
             Setting::Hdr => false,
             Setting::Brightness => !self.screens.hdr,
+            Setting::RenderScale => settings.picked_render_scale.is_some(),
             setting => setting.shows(settings, &self.screens),
         }
     }
@@ -115,7 +117,7 @@ impl Screen for First {
                 setting.step(1, true, to, on).0
             }),
             UiEvent::Changed(name, UiValue::Number(along)) => {
-                self.change(here, name, |setting, to, _| setting.slide(*along, to))
+                self.change(here, name, |setting, to, on| setting.slide(*along, to, on))
             }
             _ => Go::Stay,
         }

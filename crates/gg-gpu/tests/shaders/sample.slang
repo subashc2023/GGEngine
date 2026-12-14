@@ -14,6 +14,9 @@ struct Push {
 };
 [[vk::push_constant]] ConstantBuffer<Push> push;
 
+// Specialized to true, it draws what it samples inverted, for the test of pipelines' constants.
+[vk::constant_id(0)] const bool INVERTED = false;
+
 [shader("vertex")]
 float4 vertex_main(uint index: SV_VulkanVertexID) : SV_Position {
     // One triangle that covers clip space.
@@ -25,5 +28,9 @@ float4 vertex_main(uint index: SV_VulkanVertexID) : SV_Position {
 float4 fragment_main() : SV_Target0 {
     Texture2D texture = textures[NonUniformResourceIndex(push.texture)];
     SamplerState sampler = samplers[NonUniformResourceIndex(push.sampler)];
-    return texture.SampleLevel(sampler, float2(push.u, push.v), push.level);
+    float4 color = texture.SampleLevel(sampler, float2(push.u, push.v), push.level);
+    if (INVERTED) {
+        return float4(1.0 - color.rgb, color.a);
+    }
+    return color;
 }

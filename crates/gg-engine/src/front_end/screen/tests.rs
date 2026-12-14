@@ -674,15 +674,15 @@ fn a_first_run_s_answers_take_effect_at_once() {
     bench.press(Key::ArrowRight);
     assert_eq!(bench.cx.player_settings().brightness, 1.05);
     assert!(says(&mut bench, "105%"));
-    bench.focus_down_to("row:4");
+    bench.focus_down_to("row:5");
     bench.frames(1);
     assert!(says(&mut bench, "Sets the size of menu and game text."));
     bench.press(Key::ArrowRight);
     assert_eq!(bench.cx.player_settings().text_size, 1.1);
-    bench.focus_down_to("row:5");
+    bench.focus_down_to("row:6");
     bench.press(Key::Enter);
     assert!(says(&mut bench, "Protanopia"));
-    bench.focus_down_to("row:6");
+    bench.focus_down_to("row:7");
     bench.press(Key::Enter);
     assert!(bench.cx.player_settings().reduce_motion);
     assert!(says(&mut bench, "On"));
@@ -985,18 +985,20 @@ fn a_scene_that_doesnt_come_leaves_the_player_where_they_were() {
     assert_eq!(bench.cx.world().scene(), None);
 }
 
+/// The name of the graphics preset that `bench`'s settings are at.
+fn preset(bench: &Bench) -> String {
+    let mut name = String::new();
+    let settings = bench.cx.player_settings();
+    let screens = crate::front_end::rows::Screens::default();
+    crate::front_end::rows::Setting::Preset.write(settings, &screens, &mut name);
+    name
+}
+
 /// A first run on a machine that the scene behind the title is too much for goes down a preset at a
 /// time, while nothing is seen of it, until the machine runs it. The page says which. One the
 /// player chooses stays.
 #[test]
 fn a_first_run_picks_graphics_the_machine_runs() {
-    let preset = |bench: &Bench| {
-        let mut name = String::new();
-        let settings = bench.cx.player_settings();
-        let screens = crate::front_end::rows::Screens::default();
-        crate::front_end::rows::Setting::Preset.write(settings, &screens, &mut name);
-        name
-    };
     // Each preset's GPU time, from the lowest.
     let runs = |bench: &mut Bench, times: [f32; 4], frames: u32| {
         for _ in 0..frames {
@@ -1043,6 +1045,41 @@ fn a_first_run_picks_graphics_the_machine_runs() {
     away.cx.ui.front.away = false;
     runs(&mut away, [6.0, 11.0, 18.0, 25.0], 200);
     assert_eq!(preset(&away), "Balanced");
+}
+
+/// A first run on a machine that the lowest preset is too much for takes the render scale down
+/// until the machine runs it, and the page shows it. A scale that a flag set holds.
+#[test]
+fn a_first_run_takes_the_scale_down_past_the_lowest_preset() {
+    // The GPU's time goes with the pixels, or with `flat` milliseconds whatever the scale.
+    let runs = |bench: &mut Bench, flat: Option<f32>, frames: u32| {
+        for _ in 0..frames {
+            let scale = bench.cx.render_scale();
+            let ms = flat.unwrap_or(30.0 * scale * scale);
+            (bench.cx.frame.perf).took(Duration::from_secs_f32(ms / 1_000.0));
+            bench.frames(1);
+        }
+    };
+    let mut slow = first_run("front-tunes-scale");
+    runs(&mut slow, None, 400);
+    assert_eq!(preset(&slow), "Performance");
+    // 13 ms of 30 keeps about 0.66 of each side, where the GPU takes 12.7 ms.
+    let settings = slow.cx.player_settings();
+    let scales = (settings.render_scale, settings.picked_render_scale);
+    assert_eq!(scales, (None, Some(0.65)));
+    assert_eq!(slow.cx.render_scale(), 0.65);
+    assert!(
+        slow.says("Render resolution") && slow.says("65%"),
+        "{:?}",
+        slow.texts()
+    );
+    let mut flagged = first_run("front-tunes-flag");
+    flagged.cx.set_render_scale(0.5);
+    runs(&mut flagged, Some(40.0), 400);
+    assert_eq!(preset(&flagged), "Performance");
+    assert_eq!(flagged.cx.player_settings().picked_render_scale, None);
+    assert_eq!(flagged.cx.render_scale(), 0.5);
+    assert!(!flagged.says("Render resolution"));
 }
 
 /// What a tick asks is carried out when it can be: in a new level's first ticks, after a session as

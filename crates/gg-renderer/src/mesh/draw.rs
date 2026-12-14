@@ -9,6 +9,8 @@ use gg_core::math::{Mat4, Vec2, Vec3, Vec4};
 use gg_gpu::Format;
 use gg_gpu::{Faces, Frame, Pass};
 
+#[cfg(doc)]
+use super::Scaled;
 use super::casters::Moves;
 use super::{CullPlan, FIRST, GpuMesh, Lods, MeshPass, drawable};
 use crate::draws::Run;
@@ -49,7 +51,8 @@ impl MeshPass {
 
     /// Draws `runs` of `draws` and the scene into the pass's target (`view` pixels).
     ///
-    /// `frame` is a [`FrameData`]'s address. Returns what it drew of the unculled runs.
+    /// `frame` is a [`FrameData`]'s address, and `biased` says whether its `mip_bias` is other than
+    /// 0. Returns what it drew of the unculled runs.
     ///
     /// - Culled runs writing depth draw first, then the rest in the draws' order, with the scene's
     ///   at its place.
@@ -60,6 +63,8 @@ impl MeshPass {
     /// - Runs of undrawable or removed meshes or shaders draw nothing, as do runs that aren't
     ///   [`drawable`].
     /// - Particles draw in their place where the pass shades.
+    /// - Where `biased`, a model shader's runs sample the view's textures by its [`Scaled`]
+    ///   pipelines, if it has them.
     ///
     /// # Panics
     ///
@@ -75,6 +80,7 @@ impl MeshPass {
         pass: &mut Pass<'_, '_>,
         view_projection: Mat4,
         frame: u64,
+        biased: bool,
         view: [u32; 2],
         draws: &Draws,
         uploaded: Uploaded,
@@ -177,10 +183,14 @@ impl MeshPass {
             // A run culled by meshlets draws by its shader's meshlet geometry.
             let by_meshlets = (culled.zip(culled_run))
                 .is_some_and(|(culled, run)| self.by_meshlets(culled, run, way));
-            let (geometry, depth_only) = match &shader.meshlets {
-                Some((geometry, depth_only)) if by_meshlets => (geometry, depth_only),
-                _ => (&shader.pipeline, &shader.depth_only),
+            let drawing = match &shader.meshlets {
+                Some(meshlets) if by_meshlets => meshlets,
+                _ => &shader.geometry,
             };
+            let depth_only = &drawing.depth_only;
+            // A biased pass samples by the pipelines that scale the derivatives, where the device
+            // has them.
+            let scaled = drawing.scaled.as_ref().filter(|_| biased);
             // A model shader's run culled by meshlets draws into the view's visibility buffer, if
             // the view has one.
             let visible = shader.visibility.as_ref().filter(|_| by_meshlets);
@@ -189,7 +199,7 @@ impl MeshPass {
                     if beside_visibility && visible.is_some() {
                         continue;
                     }
-                    geometry
+                    scaled.map_or(&drawing.shaded, |scaled| &scaled.shaded)
                 }
                 (Way::Shadows(_), _) => {
                     let Some(depth_only) = depth_only else {
@@ -204,7 +214,9 @@ impl MeshPass {
                     if beside_visibility && visible.is_some() {
                         continue;
                     }
-                    &depth_only.view
+                    scaled
+                        .and_then(|scaled| scaled.depth.as_ref())
+                        .unwrap_or(&depth_only.view)
                 }
                 (Way::Normals { beside_visibility }, visible) => {
                     let Some(normals) = depth_only.as_ref().and_then(|d| d.normals.as_ref()) else {
@@ -213,13 +225,17 @@ impl MeshPass {
                     if beside_visibility && visible.is_some() {
                         continue;
                     }
-                    normals
+                    scaled
+                        .and_then(|scaled| scaled.normals.as_ref())
+                        .unwrap_or(normals)
                 }
                 (Way::BackFaces, _) => {
                     let Some(depth_only) = depth_only else {
                         continue;
                     };
-                    &depth_only.view
+                    scaled
+                        .and_then(|scaled| scaled.depth.as_ref())
+                        .unwrap_or(&depth_only.view)
                 }
                 (Way::Visibility, Some(visible)) => visible,
                 (Way::Visibility, None) => continue,
@@ -290,8 +306,9 @@ impl MeshPass {
             };
             // Where it shades, a shader with a through pipeline multiplies what's behind it by what
             // passes through first.
-            if let (Way::Shaded { .. }, Some(through)) = (way, &shader.through) {
-                pass.set_pipeline(through);
+            if let (Way::Shaded { .. }, Some(through)) = (way, &drawing.through) {
+                let scaled = scaled.and_then(|scaled| scaled.through.as_ref());
+                pass.set_pipeline(scaled.unwrap_or(through));
                 drawn += draw_once(pass);
                 pass.set_pipeline(pipeline);
             }
