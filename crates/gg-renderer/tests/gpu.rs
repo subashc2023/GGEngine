@@ -18322,8 +18322,9 @@ fn kept_shadows_follow_a_skin() {
 }
 
 /// A frame whose light turns, whose maps change size, whose origin moves or that a mesh comes in
-/// draws every shadow map afresh. The frame after draws them whole to keep, and the next holds
-/// them. Each shows what a renderer that kept nothing shows.
+/// draws every shadow map afresh, as does each frame while the mesh is on its way to the GPU. The
+/// frame after draws them whole to keep, and the next holds them. Each shows what a renderer that
+/// kept nothing shows.
 fn kept_shadows_are_drawn_afresh_when_all_may_have_changed() {
     const SIZE: u32 = Plated::SIZE;
     let viewport = filling([SIZE, SIZE]);
@@ -18344,11 +18345,12 @@ fn kept_shadows_are_drawn_afresh_when_all_may_have_changed() {
     let first = frame_pixels(&mut renderer);
     let shaded = pixels_shaded(&first);
     assert!(shaded > 200, "{shaded} pixels of shadow");
-    // Renders a frame after `change`, and checks that it and the two after draw the maps afresh,
-    // whole, then not at all, all three showing the same.
+    // Renders a frame after `change`, and checks that it and the frames after draw the maps afresh
+    // while anything streams, then whole, then not at all, the last three showing the same.
     let mut afresh = |world: &mut Plated, what: &str, change: &dyn Fn(&mut RenderData<'_>)| {
         let mut frames = Vec::new();
-        for expected in ["afresh", "whole", "held"] {
+        let mut expected = "afresh";
+        loop {
             let mut data = world.stores.data(viewport, viewpoint, &draws);
             change(&mut data);
             render_without_ui(&mut renderer, data);
@@ -18361,13 +18363,29 @@ fn kept_shadows_are_drawn_afresh_when_all_may_have_changed() {
             };
             assert!(as_expected, "{what}: {drawn:?}, not {expected}");
             frames.push(frame_pixels(&mut renderer));
+            // A GPU with a transfer queue copies a mesh over a frame or more after it comes.
+            expected = match expected {
+                "afresh" if !renderer.streaming().is_empty() => {
+                    assert!(
+                        frames.len() < 200,
+                        "{what}: still streaming after 200 frames"
+                    );
+                    "afresh"
+                }
+                "afresh" => "whole",
+                "whole" => "held",
+                _ => break,
+            };
         }
-        shadows_match(what, SIZE, &frames[1], &frames[0]);
+        let [.., fresh, whole, held] = &frames[..] else {
+            unreachable!("three frames or more");
+        };
+        shadows_match(what, SIZE, whole, fresh);
         assert!(
-            frames[1] == frames[2],
+            whole == held,
             "{what}: a held map shows as the frame before"
         );
-        frames.swap_remove(0)
+        fresh.clone()
     };
     let very_high = afresh(&mut world, "larger maps", &|data| {
         data.shadow_quality = ShadowQuality::VeryHigh;
