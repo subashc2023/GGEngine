@@ -93,7 +93,9 @@ struct Owned(CFTypeRef);
 impl Owned {
     /// Takes `object`, which a function named Create or Copy returned. `None` for null.
     fn of(object: CFTypeRef) -> Option<Self> {
-        (!object.is_null()).then_some(Self(object))
+        // Not `then_some`, which would make and drop an `Owned` of null: `CFRelease` crashes on
+        // null.
+        (!object.is_null()).then(|| Self(object))
     }
 
     /// A string of `text`.
@@ -499,4 +501,16 @@ fn sysctl<T: Integer>(name: &CStr) -> Option<T> {
         )
     };
     (status == 0 && size == mem::size_of::<T>()).then_some(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A null object, which a Create or Copy function returns for what the machine lacks, is never
+    /// owned, so nothing releases it.
+    #[test]
+    fn a_null_object_is_never_owned() {
+        assert!(Owned::of(ptr::null()).is_none());
+    }
 }

@@ -125,7 +125,9 @@ impl Library {
         // SAFETY: the name is NUL-terminated. Loading runs the library's initializers, which are
         // NVIDIA's driver's.
         let handle = unsafe { libc::dlopen(c"libnvidia-ml.so.1".as_ptr(), libc::RTLD_NOW) };
-        (!handle.is_null()).then_some(Self(handle))
+        // Not `then_some`, which would make and drop a `Library` of a null handle: glibc's
+        // `dlclose` crashes on null.
+        (!handle.is_null()).then(|| Self(handle))
     }
 
     #[cfg(target_os = "windows")]
@@ -138,7 +140,9 @@ impl Library {
         // installs it, is searched. Loading runs the library's initializers, which are the
         // driver's.
         let module = unsafe { LoadLibraryExW(name.as_ptr(), 0, LOAD_LIBRARY_SEARCH_SYSTEM32) };
-        (module != 0).then_some(Self(module as *mut c_void))
+        // Not `then_some`, which would make and drop a `Library` of a null module, freeing what
+        // never loaded.
+        (module != 0).then(|| Self(module as *mut c_void))
     }
 
     /// Function `name` of the library.
