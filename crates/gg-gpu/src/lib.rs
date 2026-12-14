@@ -30,6 +30,7 @@ mod frame;
 pub mod harness;
 mod image;
 mod instance;
+mod loader;
 mod pipeline;
 mod pipeline_cache;
 mod storage;

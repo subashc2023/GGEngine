@@ -13,7 +13,7 @@ use gg_core::{Error, Result};
 use tracing::{debug, info, trace, warn};
 
 use crate::codes;
-use crate::{Device, Version, capture, vk_error, vk_failed, window_system};
+use crate::{Device, Version, capture, loader, vk_error, vk_failed, window_system};
 
 const VALIDATION_LAYER: &CStr = c"VK_LAYER_KHRONOS_validation";
 
@@ -273,7 +273,8 @@ impl Instance {
             }
         }
         // SAFETY: every pointer in the create info refers to locals that outlive the call.
-        let raw = unsafe { entry.create_instance(&create_info, None) }.map_err(|e| {
+        let made = loader::changing(|| unsafe { entry.create_instance(&create_info, None) });
+        let raw = made.map_err(|e| {
             let layers = if validating {
                 "the validation layer"
             } else {
@@ -389,12 +390,12 @@ impl Drop for Instance {
     fn drop(&mut self) {
         // SAFETY: devices and surfaces hold an Arc to their instance, so none is left. A null
         // messenger is allowed.
-        unsafe {
+        loader::changing(|| unsafe {
             if let Some(debug_utils) = &self.debug_utils {
                 debug_utils.destroy_debug_utils_messenger(self.messenger, None);
             }
             self.raw.destroy_instance(None);
-        }
+        });
     }
 }
 

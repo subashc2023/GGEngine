@@ -22,7 +22,7 @@ use crate::image::image_view;
 use crate::pipeline_cache::{self, Identity, Refusal};
 use crate::vma::{Allocation, Allocator, Memory};
 use crate::wait::{self, Waited, Watch};
-use crate::{COLOR_RANGE, Instance, Surface, Version, vk_error, vk_failed};
+use crate::{COLOR_RANGE, Instance, Surface, Version, loader, vk_error, vk_failed};
 pub use candidate::GpuChoice;
 use candidate::{Candidate, pick, ranked};
 
@@ -304,10 +304,12 @@ impl Device {
         if let Some(surface) = surface {
             surface.check_instance(instance);
         }
+        // The instance's first enumeration unloads the drivers that found no GPU (`loader`).
         // SAFETY: the instance is live.
-        let physicals = unsafe { instance.raw().enumerate_physical_devices() }.map_err(
-            vk_failed("vkEnumeratePhysicalDevices", "the instance's GPUs"),
-        )?;
+        let physicals =
+            loader::changing(|| unsafe { instance.raw().enumerate_physical_devices() }).map_err(
+                vk_failed("vkEnumeratePhysicalDevices", "the instance's GPUs"),
+            )?;
         let candidates: Vec<Candidate> = physicals
             .iter()
             .enumerate()
@@ -463,15 +465,18 @@ impl Device {
         // anisotropy, independent blending, dynamic indexing of storage images and indirect draws'
         // first instance, and the extensions their features (vk.xml's feature requirements). The
         // create info's pointers outlive the call.
-        let raw = unsafe { instance.raw().create_device(physical, &create_info, None) }.map_err(
-            vk_failed(
-                "vkCreateDevice",
-                format_args!("device {:?}, uploading by {uploads}", chosen.name),
-            ),
-        )?;
+        let made = loader::changing(|| unsafe {
+            instance.raw().create_device(physical, &create_info, None)
+        });
+        let raw = made.map_err(vk_failed(
+            "vkCreateDevice",
+            format_args!("device {:?}, uploading by {uploads}", chosen.name),
+        ))?;
+        // Finding the functions of the device's extensions walks the loader's lists, here and in
+        // the fields below.
         let debug_utils = instance
             .has_debug_utils()
-            .then(|| ext::debug_utils::Device::new(instance.raw(), &raw));
+            .then(|| loader::walking(|| ext::debug_utils::Device::new(instance.raw(), &raw)));
         // SAFETY: the device was just made from this physical device, with buffer device
         // addresses and, if the GPU has it, the memory budget extension. `Device` keeps the
         // instance alive and drops the allocator first. The debug utils are the device's.
@@ -490,7 +495,7 @@ impl Device {
             Ok(allocator) => allocator,
             Err(error) => {
                 // SAFETY: nothing has been made from the device yet.
-                unsafe { raw.destroy_device(None) };
+                loader::changing(|| unsafe { raw.destroy_device(None) });
                 return Err(error);
             }
         };
@@ -500,7 +505,7 @@ impl Device {
             Err(error) => {
                 drop(allocator);
                 // SAFETY: nothing else has been made from the device.
-                unsafe { raw.destroy_device(None) };
+                loader::changing(|| unsafe { raw.destroy_device(None) });
                 return Err(error);
             }
         };
@@ -529,36 +534,43 @@ impl Device {
             transfer: transfer.map(queue),
             compute: compute.map(queue),
             families,
-            host_image_copy_fn: (uploads == UploadPath::HostImageCopy)
-                .then(|| ext::host_image_copy::Device::new(instance.raw(), &raw)),
+            host_image_copy_fn: (uploads == UploadPath::HostImageCopy).then(|| {
+                loader::walking(|| ext::host_image_copy::Device::new(instance.raw(), &raw))
+            }),
             uploads,
             copy_granularity,
             timestamp_bits: chosen.timestamp_bits,
             compute_timestamp_bits: chosen.compute_timestamp_bits,
             calibrated: calibrated.map(|name| {
-                if name == vk::KHR_CALIBRATED_TIMESTAMPS_NAME {
-                    let functions = khr::calibrated_timestamps::Device::new(instance.raw(), &raw);
-                    functions.fp().get_calibrated_timestamps_khr
-                } else {
-                    let functions = ext::calibrated_timestamps::Device::new(instance.raw(), &raw);
-                    functions.fp().get_calibrated_timestamps_ext
-                }
+                loader::walking(|| {
+                    if name == vk::KHR_CALIBRATED_TIMESTAMPS_NAME {
+                        let functions =
+                            khr::calibrated_timestamps::Device::new(instance.raw(), &raw);
+                        functions.fp().get_calibrated_timestamps_khr
+                    } else {
+                        let functions =
+                            ext::calibrated_timestamps::Device::new(instance.raw(), &raw);
+                        functions.fp().get_calibrated_timestamps_ext
+                    }
+                })
             }),
             device_local_heaps,
             renderdoc,
             mesh_shader_fn: mesh_shaders
-                .then(|| ext::mesh_shader::Device::new(instance.raw(), &raw)),
-            acceleration_structure_fn: ray_query
-                .then(|| khr::acceleration_structure::Device::new(instance.raw(), &raw)),
+                .then(|| loader::walking(|| ext::mesh_shader::Device::new(instance.raw(), &raw))),
+            acceleration_structure_fn: ray_query.then(|| {
+                loader::walking(|| khr::acceleration_structure::Device::new(instance.raw(), &raw))
+            }),
             scratch_alignment: if ray_query {
                 scratch_alignment(instance, physical)
             } else {
                 0
             },
             debug_utils,
-            swapchain_fn: surface.map(|_| khr::swapchain::Device::new(instance.raw(), &raw)),
+            swapchain_fn: surface
+                .map(|_| loader::walking(|| khr::swapchain::Device::new(instance.raw(), &raw))),
             hdr_metadata_fn: hdr_metadata
-                .then(|| ext::hdr_metadata::Device::new(instance.raw(), &raw)),
+                .then(|| loader::walking(|| ext::hdr_metadata::Device::new(instance.raw(), &raw))),
             present_fences: present_fences.is_some(),
             instance: instance.clone(),
             physical,
@@ -1012,7 +1024,8 @@ impl Device {
                 #[expect(clippy::let_underscore_must_use, reason = "a name only aids debugging")]
                 // SAFETY: the semaphore is live. A name is a debugging aid, so a failure is
                 // ignored.
-                let _ = unsafe { debug_utils.set_debug_utils_object_name(&info) };
+                let _ =
+                    loader::walking(|| unsafe { debug_utils.set_debug_utils_object_name(&info) });
             }
         }
         Ok(())
@@ -1548,7 +1561,7 @@ impl Device {
         #[expect(clippy::let_underscore_must_use, reason = "a name only aids debugging")]
         // SAFETY: the caller guarantees the handle. Names are a debugging aid, so a failure to
         // set one is ignored.
-        let _ = unsafe { debug_utils.set_debug_utils_object_name(&info) };
+        let _ = loader::walking(|| unsafe { debug_utils.set_debug_utils_object_name(&info) });
     }
 
     /// Names `commands` again, just begun, while the device can capture. RenderDoc forgets a
@@ -1637,7 +1650,7 @@ impl Drop for Device {
             for queue in queues.into_iter().flatten() {
                 self.raw.destroy_semaphore(queue.idle, None);
             }
-            self.raw.destroy_device(None);
+            loader::changing(|| self.raw.destroy_device(None));
         }
     }
 }

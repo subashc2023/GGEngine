@@ -15,7 +15,7 @@ use gg_core::Result;
 use tracing::error;
 
 use crate::codes;
-use crate::vk_error;
+use crate::{loader, vk_error};
 
 // bindgen's output keeps VMA's C names, and the engine calls only part of its API. Clippy's
 // pedantic and nursery groups aren't for generated code. They are allowed, because the gates run
@@ -205,10 +205,12 @@ impl Allocator {
             pTypeExternalMemoryHandleTypes: ptr::null(),
         };
         let mut raw = ptr::null_mut();
+        // VMA finds the device's functions as it starts, which walks the loader's lists. It
+        // allocates no memory, so `name_memory` doesn't walk them within.
         // SAFETY: the caller guarantees the handles. The info, functions and callbacks outlive the
         // call, and the call copies the callbacks. The callbacks' user data lives as long as the
         // allocator.
-        let result = unsafe { vmaCreateAllocator(&info, &mut raw) };
+        let result = loader::walking(|| unsafe { vmaCreateAllocator(&info, &mut raw) });
         check(
             "vmaCreateAllocator",
             format_args!("device {name:?}"),
@@ -569,7 +571,7 @@ unsafe extern "C" fn name_memory(
     #[expect(clippy::let_underscore_must_use, reason = "a name only aids debugging")]
     // SAFETY: the memory was just allocated, so no other thread uses it yet. A failed name is
     // ignored: names only aid debugging.
-    let _ = unsafe { debug_utils.set_debug_utils_object_name(&info) };
+    let _ = loader::walking(|| unsafe { debug_utils.set_debug_utils_object_name(&info) });
 }
 
 /// Where VMA reports a failed assert. `vma.cpp` routes asserts here.
