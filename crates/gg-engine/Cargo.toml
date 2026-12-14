@@ -13,6 +13,7 @@ egui = { workspace = true, optional = true }
 egui-winit = { workspace = true, optional = true }
 gilrs.workspace = true
 gg-api = { workspace = true, optional = true }
+gg-bidi.workspace = true
 gg-core.workspace = true
 gg-diag.workspace = true
 gg-msdf.workspace = true

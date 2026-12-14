@@ -508,7 +508,7 @@ impl Layer for Scene {
         let glass = world.spawn((at(1.5, 0.0, 0.0), glass));
         let sprite = world.spawn((at(-1.5, 0.0, 0.0), assets.sheet.sprite([0, 1], [1, 1])));
         let grandchild = world.spawn((at(0.0, 1.0, 0.0), Sprite::default()));
-        // The font bakes as the first frame draws it.
+        // Its glyphs bake as the first frame draws it.
         let label = Text {
             text: "Turning".to_owned(),
             size: 0.4,

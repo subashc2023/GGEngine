@@ -18,7 +18,7 @@ Cooks the game's project in the directory PROJECT, which holds its `project.ron`
 at PACKAGE, which a build of the game without `dev` runs from as `<executable>.ggpk` beside its
 executable, or as `--package <PATH>` names it: the files under its asset root that its runs load,
 textures compressed to BC7, models' meshes optimized with levels of detail and their images
-compressed, fonts baked into their fields, shaders compiled to SPIR-V, the rest as they are, and
+compressed, fonts checked, shaders compiled to SPIR-V, the rest as they are, and
 each asset's ID. It leaves out an image that only models name, unless the manifest's `textures`
 names it for code or mods that load it. Prints a line of JSON for each file the package holds,
 its path, kind, ID and size once read; one, `cook.model_images`, for the images it left out; then
@@ -66,7 +66,7 @@ fn main() -> ExitCode {
     });
     let (project, package) = (PathBuf::from(project), PathBuf::from(package));
     let start = Instant::now();
-    // Files cook on the job system's threads, and fonts bake there as a run's do.
+    // Files cook on the job system's threads.
     let threads = std::thread::available_parallelism().unwrap_or(NonZeroUsize::MIN);
     let cooked = gg_engine::jobs::start(threads).and_then(|()| cook::cook(&project, &package));
     let cook::Cook { cooked, left_out } = match cooked {

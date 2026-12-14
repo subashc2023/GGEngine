@@ -45,7 +45,8 @@ path = "ucd/LICENSE.txt"
 license = "Unicode-3.0"
 checksum = "e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96"
 
-# Inter's Regular, the font game UI draws in by default, which gg-engine holds.
+# The fonts gg-engine holds: Inter, which text and game UI draw in by default, and Noto Sans
+# Arabic and Hebrew, which draw what Inter lacks of those scripts.
 [gg-engine.clarify]
 license = "(MIT OR Apache-2.0) AND OFL-1.1"
 
@@ -53,3 +54,13 @@ license = "(MIT OR Apache-2.0) AND OFL-1.1"
 path = "assets/fonts/Inter/LICENSE.txt"
 license = "OFL-1.1"
 checksum = "262481e844521b326f5ecd053e59b98c8b2da78c8ee1bdbb6e8174305e54935a"
+
+[[gg-engine.clarify.files]]
+path = "assets/fonts/NotoSansArabic/LICENSE.txt"
+license = "OFL-1.1"
+checksum = "a7a5a25eb188bf1cd96982030d53e23c33485c69b1044a562254226857ee13af"
+
+[[gg-engine.clarify.files]]
+path = "assets/fonts/NotoSansHebrew/LICENSE.txt"
+license = "OFL-1.1"
+checksum = "e08036dbb38d9e7a033a721e0ca60befde2ed9d1a8075922dbd3429093dd793b"

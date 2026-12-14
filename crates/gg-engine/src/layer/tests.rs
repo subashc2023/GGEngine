@@ -2321,6 +2321,7 @@ fn an_unknown_id_the_fetch_list_gives_names_what_fetches_it() {
         scenes: vec!["content/scenes".to_owned()],
         start: "content/scenes/main.ron".to_owned(),
         theme: None,
+        fallback_fonts: Vec::new(),
         relay: None,
         icon: None,
         textures: Vec::new(),
@@ -2924,7 +2925,7 @@ fn a_saved_used_file_and_a_saved_theme_reach_the_uis() {
     assert_eq!(menu.focused(&mut cx).as_deref(), Some("b"), "kept");
 }
 
-/// A UI lays out again when a font it writes in bakes again.
+/// A UI lays out again when a font it writes in reloads.
 ///
 /// It also lays out again when a texture an image shows reloads at another size, because the image
 /// fits the texture.
@@ -2963,7 +2964,7 @@ fn a_ui_lays_out_again_as_its_font_or_texture_reloads() {
     assert_eq!(size(&mut cx, "logo"), [4.0, 1.0], "fit to its new size");
 
     let font = cx.project.assets.font("ui/a.ttf").expect("loaded");
-    let bold = font::bake("a", &fonts.join("Inter-Bold.ttf")).expect("baked");
+    let bold = font::read("a", &fonts.join("Inter-Bold.ttf")).expect("read");
     cx.reload_font(font, &font_path, bold);
     let bolder = size(&mut cx, "label");
     assert!(
@@ -3088,7 +3089,7 @@ fn a_scene_names_a_texts_font_by_its_id_which_bakes_again_as_it_changes() {
     assert!(saved.contains(&format!("font: Some(\"{id}\")")), "{saved}");
     assert!(saved.contains("font: None"), "{saved}");
 
-    // How wide the font's W is.
+    // How wide the font's W is, once its glyph is baked.
     let width = |cx: &mut Context| {
         let style = TextStyle {
             font: Some(title),
@@ -3096,6 +3097,11 @@ fn a_scene_names_a_texts_font_by_its_id_which_bakes_again_as_it_changes() {
             color: Vec4::ONE,
             align: [font::Align::Start; 2],
         };
+        cx.gpu
+            .fonts
+            .lay_out(Mat4::IDENTITY, "W", &style, 0)
+            .for_each(drop);
+        while cx.gpu.fonts.place(&mut cx.gpu.textures) > 0 {}
         let mut glyphs = cx.gpu.fonts.lay_out(Mat4::IDENTITY, "W", &style, 0);
         glyphs.next().expect("a W").0.x_axis.x
     };
@@ -3167,6 +3173,44 @@ fn text_naming_by_id_what_a_layer_added_notes_nothing_however_the_run_names_it()
     assert_eq!(notes[0], notes[1]);
 }
 
+/// A project's fallback fonts load with it, and text falls back to them in order.
+///
+/// One that doesn't load warns with its error's code, and text falls back to the others.
+#[cfg(feature = "dev")]
+#[test]
+fn a_projects_fallback_fonts_load_with_it() {
+    let logged = crate::testing::logged();
+    let scratch = crate::dirs::tests::Scratch::new("fallback-fonts");
+    let dir = scratch.0.join("game");
+    std::fs::create_dir_all(dir.join("fonts")).expect("a directory");
+    let fonts = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/fonts");
+    let hebrew = fonts.join("NotoSansHebrew/NotoSansHebrew-Regular.ttf");
+    std::fs::copy(hebrew, dir.join("fonts/hebrew.ttf")).expect("a font");
+    let project = gg_api::Project {
+        game: "tested".to_owned(),
+        identifier: None,
+        assets: ".".to_owned(),
+        scenes: vec!["scenes".to_owned()],
+        start: "scenes/main.ron".to_owned(),
+        theme: None,
+        fallback_fonts: vec!["fonts/gone.ttf".to_owned(), "fonts/hebrew.ttf".to_owned()],
+        relay: None,
+        icon: None,
+        textures: Vec::new(),
+    };
+    std::fs::write(dir.join(gg_api::Project::FILE), project.text()).expect("written");
+    let cx = Context::seeded(0)
+        .project(&dir)
+        .expect("its manifest reads");
+    let hebrew = cx.project.assets.font("fonts/hebrew.ttf").expect("loaded");
+    assert_eq!(cx.gpu.fonts.fallback(), [hebrew]);
+    let bad = logged
+        .codes
+        .try_iter()
+        .filter(|code| code == "asset.bad_font");
+    assert_eq!(bad.count(), 1, "the missing font warns");
+}
+
 /// A font a run following another can't load stands in.
 ///
 /// So a scene naming the font loads, and its text draws in the engine's own font.
@@ -3189,13 +3233,26 @@ fn a_font_that_cant_be_loaded_stands_in_for_a_following_run() {
              \x20               font: Some(\"{name}\"),\n            ),\n        ),\n    }},\n)\n"
     );
     cx.world_mut().load_scene(&text).expect("loaded");
+    let inter = font::Text::default().style();
     let style = TextStyle {
         font: Some(stand_in),
-        ..font::Text::default().style()
+        ..inter
     };
-    let inter = cx.gpu.fonts.inter_field();
-    let mut glyphs = cx.gpu.fonts.lay_out(Mat4::IDENTITY, "Hi", &style, 0);
-    assert!(glyphs.all(|(_, glyph, _)| glyph.field == inter));
+    let drawn = |cx: &mut Context, style: &TextStyle| -> Vec<_> {
+        cx.gpu
+            .fonts
+            .lay_out(Mat4::IDENTITY, "Hi", style, 0)
+            .collect()
+    };
+    drawn(&mut cx, &style);
+    cx.gpu.fonts.place(&mut cx.gpu.textures);
+    let stood_in = drawn(&mut cx, &style);
+    assert_eq!(stood_in.len(), 2, "a glyph a letter");
+    assert_eq!(
+        stood_in,
+        drawn(&mut cx, &inter),
+        "as a text naming no font draws"
+    );
 }
 
 /// A model's file added again gives the first model, adding none of its meshes or images again.
@@ -3224,7 +3281,7 @@ fn a_model_added_twice_loads_once() {
 
 /// Each texture, model, scene file, prefab, font, UI, sound and music loaded logs how long it took.
 ///
-/// The time includes a texture's decode, a model's images and a font's bake. A file added again
+/// The time includes a texture's decode, a model's images and a font's read. A file added again
 /// logs nothing. A scene that fails to load logs nothing either, and its error says why.
 #[test]
 fn loads_log_how_long_they_took() {
@@ -3297,10 +3354,8 @@ fn loads_log_how_long_they_took() {
             "asset.texture_loaded",
             "scene.loaded",
             "asset.prefab_loaded",
-            "asset.font_baked",
+            "asset.font_read",
             "asset.font_loaded",
-            // The engine's bold, which its styles name.
-            "asset.font_baked",
             "asset.ui_loaded",
             "asset.sound_loaded",
             "asset.music_loaded",

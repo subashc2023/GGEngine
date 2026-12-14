@@ -431,6 +431,8 @@ pub(crate) fn run_server(app: &mut App, args: &Args, snapshot: Option<Snapshot>)
 /// and by path until the host's world comes. The snapshot's textures are found where the run's
 /// database has their IDs, as after a rename (`Snapshot::follow`).
 ///
+/// The project's fallback fonts load next, before the layers (`Context::add_fallback_fonts`).
+///
 /// Fails as `Stack::attach` and `Stack::restore` do.
 pub(crate) fn start(
     stack: &mut Stack,
@@ -462,6 +464,7 @@ pub(crate) fn start(
             snapshot.map_or(paused, |snapshot| snapshot.paused),
         );
     }
+    cx.add_fallback_fonts();
     let (stopped, paused) = match snapshot {
         Some(snapshot) => {
             let (ticks, stopped) = stack.restore(cx, &snapshot, serves)?;

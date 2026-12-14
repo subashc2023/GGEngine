@@ -1078,7 +1078,9 @@ fn each_text_is_measured_once() {
     let list = named(&ui, "list");
     ui.tree.boxes[list].size[0] = Size::Fixed(300.0);
     let asked = again(&mut ui, 1440.0);
-    assert!(asked > 0 && asked < 8, "only the two that break: {asked}");
+    // The cut text measures a start of its line a halving, 6 for its 39 bytes, and the rest would
+    // add 4 more.
+    assert!(asked > 0 && asked <= 12, "only the two that break: {asked}");
 }
 
 /// Laying a warmed tree out, settling it and scrolling it allocates nothing, though its broken

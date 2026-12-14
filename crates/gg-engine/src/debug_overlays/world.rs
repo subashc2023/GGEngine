@@ -795,14 +795,19 @@ mod tests {
     };
 
     /// How many draws a frame of `cx` has with only `overlay` on, or none.
+    ///
+    /// It's the second of two frames alike: the first bakes the glyphs its labels lack, which
+    /// draw nothing until baked.
     fn drawn(cx: &mut Context, overlay: Option<Overlay>) -> usize {
         cx.dev.overlays.all_off();
         if let Some(overlay) = overlay {
             cx.dev.overlays.set(overlay, true);
         }
         let mut frame = Extracted::default();
-        cx.draw_world(1.0, 0.0, 0);
-        cx.extract(&mut frame, VIEWPORT);
+        for _ in 0..2 {
+            cx.draw_world(1.0, 0.0, 0);
+            cx.extract(&mut frame, VIEWPORT);
+        }
         frame.draws.len()
     }
 

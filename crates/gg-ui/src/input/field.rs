@@ -64,6 +64,12 @@ pub(super) fn step(ui: &mut UiState, node: u32, on: bool, selects: bool) {
     put_caret(ui, node, to, selects);
 }
 
+/// Whether field `node`'s text runs right to left, as layout last measured it.
+fn right_to_left(tree: &Tree, node: u32) -> bool {
+    let label = part_of(tree, node, Part::Label);
+    label.is_some_and(|label| tree.measured[label as usize].rtl)
+}
+
 /// Applies `edit` to field `node`. `shift` selects as far as the caret goes.
 pub(super) fn edit(ui: &mut UiState, node: u32, edit: Edit, shift: bool) -> Option<UiEvent> {
     let (at, from) = caret(&ui.tree, node);
@@ -71,7 +77,9 @@ pub(super) fn edit(ui: &mut UiState, node: u32, edit: Edit, shift: bool) -> Opti
     let text = text(&ui.tree, node)?;
     let cut = match edit {
         Edit::Left | Edit::Right => {
-            step(ui, node, edit == Edit::Right, shift);
+            // Left goes on in a text that runs right to left.
+            let on = (edit == Edit::Right) != right_to_left(&ui.tree, node);
+            step(ui, node, on, shift);
             return None;
         }
         Edit::Home => {

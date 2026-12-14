@@ -621,6 +621,9 @@ pub struct App {
     relay: Option<String>,
     /// The UIs' theme, from the manifest or the package, by its path from the asset root.
     theme: Option<String>,
+    /// The fonts text falls back to, from the manifest or the package, by their paths from the
+    /// asset root.
+    fallback_fonts: Vec<String>,
     /// Set by [`from_package`](Self::from_package).
     from_package: bool,
     /// Where the run reads files under its asset root: the package once opened, else the disk.
@@ -671,6 +674,7 @@ impl App {
             project: None,
             start: None,
             theme: None,
+            fallback_fonts: Vec::new(),
             relay: None,
             from_package: false,
             files: Files::default(),
@@ -902,10 +906,11 @@ impl App {
     /// `dir` is the game's directory, `env!("CARGO_MANIFEST_DIR")` (ARCHITECTURE.md's Project
     /// state). The layers' assets are named from the project's asset root, like
     /// [`root`](Self::root). [`Context::load_start_scene`] loads its start scene. Its UIs draw by
-    /// its `theme`, until a layer sets another ([`Context::set_ui_theme`]). Its `identifier` keys
-    /// the player's folders, like [`identifier`](Self::identifier) says. The tool API's session
-    /// file names the manifest, so tools inside the project find the run. A manifest that doesn't
-    /// read ends the run as it starts, with its error.
+    /// its `theme`, until a layer sets another ([`Context::set_ui_theme`]). Text falls back to its
+    /// `fallback_fonts`, which load as the run starts, for characters its own font lacks. Its
+    /// `identifier` keys the player's folders, like [`identifier`](Self::identifier) says. The
+    /// tool API's session file names the manifest, so tools inside the project find the run. A
+    /// manifest that doesn't read ends the run as it starts, with its error.
     ///
     /// A build without `dev` reads no manifest. Shipping builds run from cooked data: the game's
     /// package, which `tools/cook` writes. The package holds the asset root's files and names the
@@ -925,6 +930,7 @@ impl App {
                 self.start = Some(manifest.start.clone());
                 self.relay.clone_from(&manifest.relay);
                 self.theme.clone_from(&manifest.theme);
+                (self.fallback_fonts).clone_from(&manifest.fallback_fonts);
                 (self.project_identifier).clone_from(&manifest.identifier);
             }
             self.project = Some(manifest);
@@ -1011,6 +1017,7 @@ impl App {
         self.start = package.start().map(|start| package::under(&dir, start));
         self.relay = package.relay().map(str::to_owned);
         self.theme = package.theme().map(str::to_owned);
+        self.fallback_fonts = package.fallback_fonts().map(str::to_owned).collect();
         // An app that runs any package doesn't let one choose its folder.
         if !self.from_package {
             self.project_identifier = package.identifier().map(str::to_owned);
@@ -1669,6 +1676,8 @@ pub(crate) struct Manifest {
     #[cfg(feature = "dev")]
     pub(crate) theme: Option<String>,
     #[cfg(feature = "dev")]
+    pub(crate) fallback_fonts: Vec<String>,
+    #[cfg(feature = "dev")]
     pub(crate) identifier: Option<String>,
     #[cfg(feature = "dev")]
     pub(crate) scenes: Vec<PathBuf>,
@@ -1698,6 +1707,7 @@ impl Manifest {
                 scenes: project.scene_dirs(dir),
                 relay: project.relay,
                 theme: project.theme,
+                fallback_fonts: project.fallback_fonts,
                 identifier: project.identifier,
             })
         }
@@ -1884,8 +1894,8 @@ mod tests {
         }
     }
 
-    /// A run's sessions use the manifest's relay, its UIs the manifest's theme, and its folders the
-    /// manifest's identifier, like its start scene.
+    /// A run's sessions use the manifest's relay, its UIs the manifest's theme, its text the
+    /// manifest's fallback fonts, and its folders the manifest's identifier, like its start scene.
     ///
     /// A run from a package uses the package's, or none. An app for any package names its folders
     /// itself.
@@ -1902,6 +1912,7 @@ mod tests {
             scenes: vec!["scenes".to_owned()],
             start: "scenes/main.ron".to_owned(),
             theme: Some("ui/manifest.theme".to_owned()),
+            fallback_fonts: vec!["fonts/manifest.ttf".to_owned()],
             relay: Some("manifest.example.com:7800".to_owned()),
             icon: None,
             textures: Vec::new(),
@@ -1910,6 +1921,7 @@ mod tests {
         let app = App::new("Relayed").project(dir);
         assert_eq!(app.relay.as_deref(), Some("manifest.example.com:7800"));
         assert_eq!(app.theme.as_deref(), Some("ui/manifest.theme"));
+        assert_eq!(app.fallback_fonts, ["fonts/manifest.ttf"]);
         let keyed = |app: &App, by: &str| {
             let dir = app.user_dir(dirs::Kind::Data).expect("the OS's folders");
             assert!(dir.ends_with(by), "{} for {by}", dir.display());
@@ -1921,13 +1933,22 @@ mod tests {
             let identifier = relay.map(|_| "com.studio.package");
             let writer = package::Writer::new(".", Some("scenes/main.ron"), relay);
             let writer = writer.theme(theme).identifier(identifier);
-            writer.write(&path).expect("written");
+            let fonts: &[&str] = if relay.is_some() {
+                &["fonts/package.otf"]
+            } else {
+                &[]
+            };
+            writer
+                .fallback_fonts(fonts.iter().copied())
+                .write(&path)
+                .expect("written");
             let any = App::new("Any").from_package().package(&path);
             let stem = format!("{}", relay.is_some());
             keyed(&any.unwrap_or_else(|error| panic!("{error:#}")), &stem);
             let app = App::new("Relayed").project(dir).package(&path);
             let app = app.unwrap_or_else(|error| panic!("{error:#}"));
             assert_eq!((app.relay.as_deref(), app.theme.as_deref()), (relay, theme));
+            assert_eq!(app.fallback_fonts, fonts);
             keyed(&app, identifier.unwrap_or("Relayed"));
         }
     }

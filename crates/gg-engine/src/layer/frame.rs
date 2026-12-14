@@ -1195,8 +1195,8 @@ impl Context {
         (self.player.pointers).draw(&mut self.gpu.textures, &mut frame.canvas, viewport, scale);
         self.ui.uis.handed_off();
         self.gpu.loader.take(&mut self.gpu.textures);
-        frame.loading = self.gpu.loader.pending();
-        self.gpu.fonts.place(&mut self.gpu.textures);
+        let glyphs = self.gpu.fonts.place(&mut self.gpu.textures);
+        frame.loading = self.gpu.loader.pending() + glyphs;
         (frame.uploads).take(
             &mut self.gpu.meshes,
             &mut self.gpu.shaders,

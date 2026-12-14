@@ -2743,8 +2743,7 @@ mod tests {
     /// blending meshes.
     ///
     /// Its glyphs are its entity's draws, placed by its transform. Text naming no font uses the
-    /// engine's own font, baked on first draw. That font's field waits to go in the texture every
-    /// context keeps for it.
+    /// engine's own font. Its glyphs bake as it's first drawn, into the pages every context keeps.
     #[test]
     fn text_draws_over_circles_and_under_meshes() {
         let mut shaders = Shaders::default();
@@ -2760,6 +2759,9 @@ mod tests {
         let id = |entity: Entity| world.id(entity).expect("alive").get();
         let mut textures = Textures::default();
         let mut fonts = Fonts::new(&mut textures);
+        let unbaked = fonts.lay_out(Mat4::IDENTITY, &text.text, &text.style(), 0);
+        assert_eq!(unbaked.count(), 0, "drawn once its glyphs are baked");
+        fonts.place(&mut textures);
         let mut want = Draws::default();
         want.draw_scene();
         let glyphs = |fonts: &mut Fonts, at: Transform, entity| {
@@ -2774,7 +2776,7 @@ mod tests {
             assert_eq!(laid.len(), 2, "a glyph a letter");
             assert!(
                 laid.iter()
-                    .all(|(_, glyph, _)| glyph.field == fonts.inter_field())
+                    .all(|(_, glyph, _)| glyph.field == fonts.pages()[0])
             );
             laid
         };
@@ -2857,6 +2859,14 @@ mod tests {
         shaders: &mut Shaders,
     ) -> Draws {
         past.resolve(world);
+        let mut textures = Textures::default();
+        let mut fonts = Fonts::new(&mut textures);
+        // The glyphs of the tests' texts baked, so they draw.
+        let style = Text::default().style();
+        fonts
+            .lay_out(Mat4::IDENTITY, "Hi", &style, 0)
+            .for_each(drop);
+        fonts.place(&mut textures);
         let mut draws = Draws::default();
         draw_world(
             world,
@@ -2868,7 +2878,7 @@ mod tests {
             0,
             &mut draws,
             shaders,
-            &mut Fonts::new(&mut Textures::default()),
+            &mut fonts,
             scratch,
         );
         draws

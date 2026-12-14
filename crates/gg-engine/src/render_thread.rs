@@ -95,7 +95,8 @@ pub(crate) struct Extracted {
     /// Where the pixels show in the view and how large
     /// ([`Context::place_pixels`](crate::Context::place_pixels)).
     pub(crate) pixels_placed: Option<([i32; 2], [u32; 2])>,
-    /// Textures whose images were being decoded at handoff; the frame shows their stand-ins.
+    /// Textures whose images were being decoded at handoff, whose stand-ins the frame shows, and
+    /// glyphs the frame's texts waited for, which it leaves out.
     pub(crate) loading: u32,
     /// What the renderer was still streaming to the GPU after the frame ([`Renderer::streaming`]).
     /// Empty once everything added before is drawable.

@@ -118,29 +118,12 @@ impl Measure for Texts<'_> {
         self.fonts.caret(text, &style(font, size), tracking, at)
     }
 
-    /// By halves, because carets go on across a line.
     fn byte_at(&mut self, text: &str, font: FontId, size: f32, tracking: f32, x: f32) -> usize {
-        let style = style(font, size);
-        let byte = |nth: usize| {
-            text.char_indices()
-                .nth(nth)
-                .map_or(text.len(), |(at, _)| at)
-        };
-        let mut caret = |nth: usize| self.fonts.caret(text, &style, tracking, byte(nth));
-        let (mut low, mut high) = (0, text.chars().count());
-        while low < high {
-            let middle = (low + high) / 2;
-            if caret(middle) < x {
-                low = middle + 1;
-            } else {
-                high = middle;
-            }
-        }
-        // The first caret at or past `x`. The one before it may be nearer.
-        if low > 0 && x - caret(low - 1) < caret(low) - x {
-            low -= 1;
-        }
-        byte(low)
+        self.fonts.byte_at(text, &style(font, size), tracking, x)
+    }
+
+    fn right_to_left(&mut self, text: &str) -> bool {
+        crate::font::right_to_left(text)
     }
 }
 

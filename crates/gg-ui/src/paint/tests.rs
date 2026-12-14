@@ -641,6 +641,31 @@ fn a_text_is_one_piece() {
     }
 }
 
+/// A text that runs right to left starts at its box's right, and ends at its left.
+///
+/// The host lays it out from its start side too, so its align goes as given.
+#[test]
+fn a_right_to_left_text_starts_on_the_right() {
+    let ui = laid(
+        "column { anchor: start start
+            text start \"\u{5e9}\u{5dc}\u{5d5}\u{5dd}\" { width: 200; text.size: 20 }
+            text end \"\u{5e9}\u{5dc}\u{5d5}\u{5dd}\" { width: 200; text.size: 20; text.align: end }
+            text latin \"Shalom\" { width: 200; text.size: 20 } }",
+    );
+    let paint = painted(&ui);
+    let texts = paint.pieces.iter().filter_map(|piece| match piece {
+        Piece::Text { at, align, .. } => Some((at.x, align[0])),
+        _ => None,
+    });
+    let texts: Vec<_> = texts.collect();
+    let [start, end, latin] = texts[..] else {
+        panic!("{paint:#?}");
+    };
+    assert_eq!(start, (200.0, Align::Start), "its start on the right");
+    assert_eq!(end, (0.0, Align::End), "its end on the left");
+    assert_eq!(latin, (0.0, Align::Start));
+}
+
 /// A border is a pixel at least, whole pixels while its node is still, and scales with it.
 #[test]
 fn a_border_is_never_thinner_than_a_pixel() {

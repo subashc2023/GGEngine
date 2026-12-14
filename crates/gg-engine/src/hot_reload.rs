@@ -40,7 +40,7 @@ use tracing::{debug, warn};
 use crate::assets::Catalog;
 use crate::audio::{self, Encoded};
 use crate::codes;
-use crate::font::{self, Bake};
+use crate::font::{self, Face};
 use crate::game_ui;
 use crate::gltf::{self, Imported};
 use crate::image::{self, Image};
@@ -251,11 +251,11 @@ impl Source {
             Self::Font {
                 font, name, path, ..
             } => {
-                let bake = Box::new(font::bake(name, path)?);
+                let face = Box::new(font::read(name, path)?);
                 let reloaded = Reloaded::Font {
                     font: *font,
                     path: path.clone(),
-                    bake,
+                    face,
                 };
                 Ok((reloaded, vec![path.clone()]))
             }
@@ -348,11 +348,11 @@ pub(crate) enum Reloaded {
         path: PathBuf,
         imported: Imported,
     },
-    /// Boxed, because a bake is over 2 KiB and the rest are small.
+    /// Boxed, because a face is far larger than the rest.
     Font {
         font: Font,
         path: PathBuf,
-        bake: Box<Bake>,
+        face: Box<Face>,
     },
     Prefab {
         prefab: Prefab,

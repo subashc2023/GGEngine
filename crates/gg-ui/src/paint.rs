@@ -537,7 +537,11 @@ impl Painter<'_> {
         }
         let boxed = &tree.boxes[drawn.i];
         let align = [boxed.text_align, boxed.align[1]];
-        let shares = Vec2::new(align[0].share(), align[1].share());
+        let mut shares = Vec2::new(align[0].share(), align[1].share());
+        // A text that runs right to left starts on the right, and the host aligns it so.
+        if tree.measured[drawn.i].rtl {
+            shares.x = 1.0 - shares.x;
+        }
         let placed = |rect: Rect, scale: f32| {
             let room = rect.inside(lengths(&boxed.padding).map(|units| units * scale));
             room.at + room.size * shares

@@ -20,12 +20,18 @@ const PAGE: f32 = 5.0;
 const PAGES: usize = 3;
 
 /// What's the engine's of the credits, under the game's.
-const ENGINE: [(&str, &str); 5] = [
-    ("Engine", "GGEngine"),
-    ("Physics", "Rapier by Dimforge"),
-    ("Scripts", "Luau by Roblox"),
-    ("Sound", "Kira by Andrew Minnich"),
-    ("Type", "Inter by The Inter Project Authors"),
+const ENGINE: [(&str, &[&str]); 5] = [
+    ("Engine", &["GGEngine"]),
+    ("Physics", &["Rapier by Dimforge"]),
+    ("Scripts", &["Luau by Roblox"]),
+    ("Sound", &["Kira by Andrew Minnich"]),
+    (
+        "Type",
+        &[
+            "Inter by The Inter Project Authors",
+            "Noto Sans Arabic and Hebrew by The Noto Project Authors",
+        ],
+    ),
 ];
 
 #[derive(Default)]
@@ -61,9 +67,9 @@ impl Screen for Credits {
         let game = here.shared.game.clone();
         here.set("title", &*game.title);
         write(here, "game", &game.credits);
-        let engine = ENGINE.map(|(heading, name)| Credit {
+        let engine = ENGINE.map(|(heading, names)| Credit {
             heading: heading.to_owned(),
-            names: vec![name.to_owned()],
+            names: names.iter().map(|&name| name.to_owned()).collect(),
         });
         write(here, "engine", &engine);
     }

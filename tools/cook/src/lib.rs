@@ -107,8 +107,8 @@ impl Take {
 ///   mod's text keeps it, because mods aren't the package's.
 ///
 /// Textures go to one level of BC7, or of BC6H for a Radiance HDR, like a layer's texture. Models
-/// are optimized and their images compressed, as `model` says. Fonts are baked into their fields.
-/// Shaders are compiled, except a file that doesn't compile alone and that another includes. A
+/// are optimized and their images compressed, as `model` says. Fonts go as their files, checked as
+/// a run reads them. Shaders are compiled, except a file that doesn't compile alone and that another includes. A
 /// baked sheet's description, `.sheet`, goes as the cells a run draws by. The rest go as they are.
 /// Each texture, model, font, prefab and UI keeps the ID its ID file holds.
 ///
@@ -123,7 +123,8 @@ impl Take {
 ///   it, `asset.meta_unknown` for one holding settings this cooker doesn't know, and
 ///   `asset.duplicate_id` for an ID two assets' ID files hold;
 /// - `asset.no_font`, `asset.no_texture` or `asset.no_sound` for a font, texture or sound that a UI
-///   or a theme names and a run from the package wouldn't find there;
+///   or a theme names and a run from the package wouldn't find there, and `asset.no_font` for a
+///   fallback font the manifest names that the package doesn't hold;
 /// - `cook.uncompressed` for a texture that doesn't compress;
 /// - `asset.bad_sheet` for a sheet's description that doesn't read;
 /// - `cook.no_start` if the start scene isn't among what it holds, as in a folder the scan skips,
@@ -173,7 +174,8 @@ pub fn cook(dir: &Path, out: &Path) -> Result<Cook> {
             project.relay.as_deref(),
         )
         .theme(project.theme.as_deref())
-        .identifier(project.identifier.as_deref()),
+        .identifier(project.identifier.as_deref())
+        .fallback_fonts(project.fallback_fonts.iter().map(String::as_str)),
         cooked: BTreeMap::new(),
     };
     // An image only models name is left out before anything is made, so it's never compressed.
@@ -248,6 +250,15 @@ pub fn cook(dir: &Path, out: &Path) -> Result<Cook> {
             root.display()
         );
         return Err(Error::new(codes::COOK_NO_THEME, message));
+    }
+    for font in &project.fallback_fonts {
+        if !(package.cooked.get(font)).is_some_and(|cooked| cooked.kind == Kind::Font) {
+            let message = format!(
+                "the fallback font {font} isn't under the asset root, {}, where the cook looks",
+                root.display()
+            );
+            return Err(Error::new(gg_engine::world_codes::ASSET_NO_FONT, message));
+        }
     }
     package.writer.write(out)?;
     let cooked = package.cooked.into_values().collect();
@@ -382,7 +393,7 @@ fn make(found: &Found, take: Take, exact: bool, root: &Path, theme: Option<&str>
             Made::Entry(Kind::Texture, ktx2)
         }
         Take::Model => Made::Entry(Kind::Model, model(path, file)),
-        Take::Font => Made::Entry(Kind::Font, cook::bake_font(path, file)),
+        Take::Font => Made::Entry(Kind::Font, cook::read_font(path, file)),
         Take::Shader => Made::Shader(cook::compile_shader(path, file)),
         Take::Ui => Made::Ui(cook::read_ui(path, root, theme)),
         Take::Theme => Made::Ui(cook::read_theme(path, root)),
@@ -1295,6 +1306,27 @@ Targets fragment_main(Varyings input) {
         let project = PROJECT.replace("\"scenes", "\"tests");
         let files = [("project.ron", &*project), ("tests/main.ron", SCENE)];
         refused("nostart", &files, codes::COOK_NO_START.as_str());
+    }
+
+    /// A package holds the fallback fonts that the manifest names, as fonts. One that isn't there
+    /// is refused with `asset.no_font`.
+    #[test]
+    fn a_package_holds_its_project_s_fallback_fonts() {
+        let fonts = "    fallback_fonts: [\n        \"fonts/inter.ttf\",\n    ],\n";
+        let project = PROJECT.replace(")\n", &format!("{fonts})\n"));
+        let files = [("project.ron", &*project), ("scenes/main.ron", SCENE)];
+        let fixture = Fixture::new("fallback", &files);
+        let engine = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/gg-engine");
+        let inter = fs::read(engine.join("assets/fonts/Inter/Inter-Regular.ttf"));
+        fixture.write("fonts/inter.ttf", &inter.expect("the engine's font"));
+        let out = fixture.0.join("target/game.ggpk");
+        let cooked = cook(&fixture.0, &out).unwrap_or_else(|error| panic!("{error:#}"));
+        let font = cooked
+            .cooked
+            .iter()
+            .find(|cooked| cooked.path == "fonts/inter.ttf");
+        assert!(font.is_some_and(|font| font.kind == Kind::Font), "a font");
+        refused("no_fallback", &files[..1], "asset.no_font");
     }
 
     /// A package holds the theme that the manifest names, and its UIs may read its tokens. A theme

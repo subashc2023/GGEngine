@@ -1,28 +1,28 @@
 //! Text laid out: its glyphs placed in aligned lines, measured, wrapped, and its carets.
 
 use std::mem;
+use std::ops::Range;
 use std::vec::Drain;
 
 use gg_core::math::{Mat4, Vec2};
-use gg_renderer::{Glyph, Texture};
+use gg_renderer::Glyph;
 use tracing::warn;
 
 use super::bake::RANGE;
-use super::baked::{Bake, Baked, INTER, Lines};
+use super::face::Lines;
 #[cfg(doc)]
 use super::shapes::Shapes;
-use super::shapes::{MOST_FRAME_TEXT, Shaped, shape};
-use super::{Align, Font, Fonts, Slot, TextEffects, TextStyle};
+use super::shapes::{MOST_FRAME_TEXT, Shaped, Shaper};
+use super::{Align, Fonts, TextEffects, TextStyle};
 use crate::EntityId;
 use crate::codes;
 
 /// The most bytes of a text that draw, measure and wrap: 64 KiB.
 ///
 /// A longer text does so only for its start, cut at a character's start, and warns
-/// `engine.text_too_long` once a run. Shaping keeps 56 bytes a glyph (with glam's `scalar-math`),
-/// so a text from a stranger, such as a server's state, keeps about 3.5 MiB. The cut also keeps a
-/// glyph's byte offset, [`Shaped::at`], within its `u32`. The engine's and the repo's games' texts
-/// are at most 0.5 KiB.
+/// `engine.text_too_long` once a run. Shaping keeps 32 bytes a glyph, so a text from a stranger,
+/// such as a server's state, keeps about 2 MiB. The cut also keeps a glyph's byte offset,
+/// [`Shaped::at`], within its `u32`. The engine's and the repo's games' texts are at most 0.5 KiB.
 pub(crate) const MOST_TEXT: usize = 1 << 16;
 
 impl Fonts {
@@ -30,11 +30,11 @@ impl Fonts {
     ///
     /// Each is a transform and glyph, for entity `id` (0 for none), as [`Context::draw_text`] says.
     /// A text drawn in the same font in recent frames isn't shaped again: [`Shapes`] keeps it.
-    /// Inter draws if the style names no font, or for a stand-in. Inter loads the first time, and
-    /// its field waits for [`place`](Self::place).
+    /// Inter draws if the style names no font, or for a stand-in.
     ///
-    /// Only `text`'s first [`MOST_TEXT`] bytes draw. A text that would take the frame past
-    /// [`MOST_FRAME_TEXT`] bytes draws nothing, and is neither hashed nor shaped.
+    /// A text with a glyph not baked yet draws nothing, and its glyphs bake at the frame's
+    /// [`place`](Self::place). Only `text`'s first [`MOST_TEXT`] bytes draw. A text that would take
+    /// the frame past [`MOST_FRAME_TEXT`] bytes draws nothing, and is neither hashed nor shaped.
     ///
     /// # Panics
     ///
@@ -85,21 +85,28 @@ impl Fonts {
             return self.glyphs.drain(..);
         }
         self.laid_out += text.len();
-        let shaped_in = self.shaped_in(style);
+        let at = self.shaped(text, style);
         let Self {
-            inter,
-            unplaced,
-            fonts,
-            buffer,
+            faces,
+            pages,
             glyphs,
             shapes,
             baseline: first,
             ..
         } = self;
-        let (field, baked) = baked(inter, unplaced, fonts, style.font);
-        let at = shapes.of(baked, shaped_in, text, buffer);
         let shape = &shapes.entries[at as usize];
-        let lines = baked.lines;
+        let laid = &shapes.glyphs[shape.glyphs.clone()];
+        // It draws whole or not at all, so a text never shows with letters missing.
+        let mut ready = true;
+        for shaped in laid.iter().filter(|shaped| (shaped.at as usize) < shown) {
+            if let Some(glyph) = shaped.glyph {
+                ready &= pages.ready(glyph);
+            }
+        }
+        if !ready {
+            return glyphs.drain(..);
+        }
+        let lines = lines_of(faces, shape.face);
         let advance = lines.advance_of(effects.line);
         let widths = &shapes.widths[shape.widths.clone()];
         let height = lines.height(widths.len(), advance);
@@ -108,13 +115,13 @@ impl Fonts {
             Align::Center => height / 2.0,
             Align::End => height,
         };
-        let start = |width: f32| match style.align[0] {
+        let across = start_side(style.align[0], shape.rtl);
+        let start = |width: f32| match across {
             Align::Start => 0.0,
             Align::Center => -width / 2.0,
             Align::End => -width,
         };
         *first = (top - lines.ascent) * style.size;
-        let laid = &shapes.glyphs[shape.glyphs.clone()];
         // Of line `line`, whose glyphs start at `from`.
         let width = |line: u32, from: usize| {
             widths[line as usize] + tracked(&laid[from..], line, effects.tracking)
@@ -138,7 +145,8 @@ impl Fonts {
                 }
                 let origin = Vec2::new(pen + shaped.offset.x, baseline + shaped.offset.y);
                 pen += shaped.advance + effects.tracking;
-                let Some(placed) = shaped.placed.filter(|_| (shaped.at as usize) < shown) else {
+                let glyph = shaped.glyph.filter(|_| (shaped.at as usize) < shown);
+                let Some((page, placed)) = glyph.and_then(|glyph| pages.drawn(glyph)) else {
                     continue;
                 };
                 let [low, high] = placed.plane;
@@ -148,7 +156,7 @@ impl Fonts {
                     Mat4::from_translation(middle.extend(0.0)) * Mat4::from_scale(size.extend(1.0));
                 let glyph = Glyph {
                     color: coat.color.with_w(coat.color.w * alpha),
-                    field,
+                    field: page,
                     rect: placed.rect,
                     range: RANGE as f32,
                     grow: coat.grow,
@@ -194,16 +202,31 @@ impl Fonts {
         cut
     }
 
-    /// The font `style`'s text is shaped in, as [`Shapes`] keeps it: `None` for Inter, drawn for no
-    /// font or a stand-in.
-    fn shaped_in(&self, style: &TextStyle) -> Option<u32> {
-        let font = style.font?;
-        let slot = self.fonts.get(font.index())?;
-        slot.baked.is_some().then_some(font.index() as u32)
+    /// The entry of [`Shapes`] holding `text` shaped in `style`'s font, shaped now unless it's
+    /// kept.
+    ///
+    /// # Panics
+    ///
+    /// If `style`'s font is another context's.
+    pub(super) fn shaped(&mut self, text: &str, style: &TextStyle) -> u32 {
+        let chain = self.chain(self.face_of(style.font));
+        let Self {
+            faces,
+            pages,
+            scratch,
+            shapes,
+            ..
+        } = self;
+        let mut shaper = Shaper {
+            chain,
+            faces,
+            pages,
+            scratch,
+        };
+        shapes.of(&mut shaper, text)
     }
 
-    /// What `read` makes of `text` shaped in `style`'s font: its line metrics, glyphs and lines'
-    /// widths, in ems.
+    /// What `read` makes of `text` shaped in `style`'s font.
     ///
     /// The text is kept shaped for drawing and the next read, like one drawn. Where that would keep
     /// more than [`MOST_FRAME_TEXT`], it's shaped for this read alone, because reads aren't counted
@@ -212,36 +235,40 @@ impl Fonts {
     /// # Panics
     ///
     /// If `style`'s font is another context's.
-    fn read<R>(
-        &mut self,
-        text: &str,
-        style: &TextStyle,
-        read: impl FnOnce(Lines, &[Shaped], &[f32]) -> R,
-    ) -> R {
-        let shaped_in = self.shaped_in(style);
+    fn read<R>(&mut self, text: &str, style: &TextStyle, read: impl FnOnce(Read<'_>) -> R) -> R {
+        let chain = self.chain(self.face_of(style.font));
+        let lines = lines_of(&self.faces, chain.first());
         let Self {
-            inter,
-            unplaced,
-            fonts,
-            buffer,
+            faces,
+            pages,
+            scratch,
             shapes,
             ..
         } = self;
-        let (_, baked) = baked(inter, unplaced, fonts, style.font);
+        let mut shaper = Shaper {
+            chain,
+            faces,
+            pages,
+            scratch,
+        };
         if shapes.live.max(shapes.live_text) + text.len() <= MOST_FRAME_TEXT {
-            let at = shapes.of(baked, shaped_in, text, buffer);
+            let at = shapes.of(&mut shaper, text);
             let shape = &shapes.entries[at as usize];
-            let glyphs = &shapes.glyphs[shape.glyphs.clone()];
-            return read(baked.lines, glyphs, &shapes.widths[shape.widths.clone()]);
+            return read(Read {
+                lines,
+                rtl: shape.rtl,
+                glyphs: &shapes.glyphs[shape.glyphs.clone()],
+                widths: &shapes.widths[shape.widths.clone()],
+            });
         }
         let (glyphs, widths) = (shapes.glyphs.len(), shapes.widths.len());
-        let into = (&mut shapes.glyphs, &mut shapes.widths);
-        shape(baked, text, buffer, into);
-        let made = read(
-            baked.lines,
-            &shapes.glyphs[glyphs..],
-            &shapes.widths[widths..],
-        );
+        let rtl = shaper.shape(text, (&mut shapes.glyphs, &mut shapes.widths));
+        let made = read(Read {
+            lines,
+            rtl,
+            glyphs: &shapes.glyphs[glyphs..],
+            widths: &shapes.widths[widths..],
+        });
         shapes.glyphs.truncate(glyphs);
         shapes.widths.truncate(widths);
         made
@@ -257,7 +284,8 @@ impl Fonts {
     /// `style.size` units.
     ///
     /// It is the widest line's advance and the box's height, which [`lay_out`](Self::lay_out)
-    /// aligns by. A game's UI fits nodes to text with it. It shares `lay_out`'s memory and baking.
+    /// aligns by. A game's UI fits nodes to text with it. It shares `lay_out`'s memory, and bakes
+    /// nothing.
     /// It measures only what draws: `text`'s first [`MOST_TEXT`] bytes.
     ///
     /// # Panics
@@ -270,7 +298,13 @@ impl Fonts {
         effects: &TextEffects,
     ) -> Vec2 {
         let text = self.cut(text, 0);
-        let size = self.read(text, style, |lines, glyphs, widths| {
+        let size = self.read(text, style, |read| {
+            let Read {
+                lines,
+                glyphs,
+                widths,
+                ..
+            } = read;
             let (mut widest, mut from) = (0.0_f32, 0);
             for (line, width) in (0..).zip(widths) {
                 widest = widest.max(width + tracked(&glyphs[from..], line, effects.tracking));
@@ -282,32 +316,58 @@ impl Fonts {
         size * style.size
     }
 
-    /// How far across its line byte `at` of `text` starts, in `style.size` units, with `tracking`
-    /// ems more between letters: where a caret goes.
+    /// How far across its line the caret before byte `at` of `text` is, from the line's left, in
+    /// `style.size` units, with `tracking` ems more between letters.
     ///
-    /// It reads the whole text's shape, so asking for each byte of a text shapes it once.
+    /// The caret is on the side `at`'s character starts on: its left if it runs left to right,
+    /// its right if right to left. Past a line's last character, it's on the side that character
+    /// ends on. Within characters that draw as one glyph, such as a ligature, it's as far across
+    /// the glyph as `at` is into their bytes. It reads the whole text's shape, so asking for each
+    /// byte of a text shapes it once.
     ///
     /// # Panics
     ///
     /// If `style`'s font is another context's.
     pub(crate) fn caret(&mut self, text: &str, style: &TextStyle, tracking: f32, at: usize) -> f32 {
         let text = self.cut(text, 0);
-        let start = &text.as_bytes()[..at.min(text.len())];
-        let line = start.iter().filter(|&&byte| byte == b'\n').count();
-        let across = self.read(text, style, |_, glyphs, _| {
-            let glyphs = glyphs.iter().filter(|glyph| glyph.line as usize == line);
-            let before = glyphs.take_while(|glyph| (glyph.at as usize) < at);
-            before.map(|glyph| glyph.advance + tracking).sum::<f32>()
+        let at = at.min(text.len());
+        let (line, bytes) = line_of(text, at);
+        let across = self.read(text, style, |read| {
+            caret_in(read.line(line), bytes, at, tracking, read.rtl)
         });
         across * style.size
+    }
+
+    /// The byte of `text`'s first line whose caret is nearest `x` across it, from its left, in
+    /// `style.size` units, with `tracking` ems more between letters.
+    ///
+    /// It's where a click puts the caret: [`caret`](Self::caret) puts it back at about `x`.
+    ///
+    /// # Panics
+    ///
+    /// If `style`'s font is another context's.
+    pub(crate) fn byte_at(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        tracking: f32,
+        x: f32,
+    ) -> usize {
+        let text = self.cut(text, 0);
+        let (_, bytes) = line_of(text, 0);
+        let x = x / style.size;
+        self.read(text, style, |read| {
+            byte_in(read.line(0), &text[..bytes.end], x, tracking)
+        })
     }
 
     /// Writes `text` into `into` with a space made a line break wherever the line would be wider
     /// than `width` canvas units in `style`, with `tracking` ems more between letters.
     ///
     /// Only spaces break, each into a `\n`, so `into` has the same characters at the same bytes.
-    /// A word wider than `width` overflows its own line. Allocates nothing once `into` has grown.
-    /// It writes only what draws: `text`'s first [`MOST_TEXT`] bytes.
+    /// A word wider than `width` overflows its own line. A line's width is its characters'
+    /// advances, in text order. Allocates nothing once `into` and what it keeps have grown. It
+    /// writes only what draws: `text`'s first [`MOST_TEXT`] bytes.
     pub(crate) fn wrap(
         &mut self,
         text: &str,
@@ -320,38 +380,196 @@ impl Fonts {
         into.clear();
         into.push_str(text);
         let width = width / style.size;
-        self.read(text, style, |_, glyphs, _| {
-            // The glyphs not passed yet, how far the line has come, tracking after its last glyph
-            // included, and its last space: its byte and how far the line came past it.
-            let (mut glyphs, mut pen, mut space) = (glyphs, 0.0, None::<(usize, f32)>);
-            let mut pass = |pen: &mut f32, end: usize| {
-                let count = glyphs.partition_point(|glyph| (glyph.at as usize) < end);
-                for glyph in &glyphs[..count] {
-                    *pen += glyph.advance + tracking;
-                }
-                glyphs = &glyphs[count..];
-            };
-            let ends = text.match_indices([' ', '\n']).map(|(at, _)| at);
-            for end in ends.chain([text.len()]) {
-                pass(&mut pen, end);
-                if pen - tracking > width
-                    && let Some((at, past)) = space.take()
-                {
-                    into.replace_range(at..=at, "\n");
-                    // The word may be too wide still: it's alone on its line now, and overflows it.
-                    pen -= past;
-                }
-                match text.as_bytes().get(end) {
-                    Some(b'\n') => (pen, space) = (0.0, None),
-                    Some(_) => {
-                        pass(&mut pen, end + 1);
-                        space = Some((end, pen));
-                    }
-                    None => {}
-                }
+        // What each byte's cluster advances the pen, tracking included.
+        let mut advances = mem::take(&mut self.scratch.advances);
+        advances.clear();
+        advances.resize(text.len() + 1, 0.0);
+        self.read(text, style, |read| {
+            for glyph in read.glyphs {
+                advances[glyph.at as usize] += glyph.advance + tracking;
             }
         });
+        // The bytes passed, how far the line has come, tracking after its last glyph included, and
+        // its last space: its byte and how far the line came past it.
+        let (mut passed, mut pen, mut space) = (0, 0.0, None::<(usize, f32)>);
+        let mut pass = |pen: &mut f32, end: usize| {
+            *pen += advances[passed.min(end)..end].iter().sum::<f32>();
+            passed = passed.max(end);
+        };
+        let ends = text.match_indices([' ', '\n']).map(|(at, _)| at);
+        for end in ends.chain([text.len()]) {
+            pass(&mut pen, end);
+            if pen - tracking > width
+                && let Some((at, past)) = space.take()
+            {
+                into.replace_range(at..=at, "\n");
+                // The word may be too wide still: it's alone on its line now, and overflows it.
+                pen -= past;
+            }
+            match text.as_bytes().get(end) {
+                Some(b'\n') => (pen, space) = (0.0, None),
+                Some(_) => {
+                    pass(&mut pen, end + 1);
+                    space = Some((end, pen));
+                }
+                None => {}
+            }
+        }
+        self.scratch.advances = advances;
     }
+}
+
+/// What [`Fonts::read`] gives: a text's line metrics, whether it runs right to left, and its glyphs
+/// and lines' widths, in ems.
+struct Read<'a> {
+    lines: Lines,
+    rtl: bool,
+    glyphs: &'a [Shaped],
+    widths: &'a [f32],
+}
+
+impl<'a> Read<'a> {
+    /// The glyphs of line `line`, as shown, left to right.
+    fn line(&self, line: u32) -> &'a [Shaped] {
+        let start = self.glyphs.partition_point(|glyph| glyph.line < line);
+        let end = self.glyphs.partition_point(|glyph| glyph.line <= line);
+        &self.glyphs[start..end]
+    }
+}
+
+/// The line metrics of face `face` in `faces`, which is read.
+fn lines_of(faces: &[Option<super::Face>], face: super::FaceId) -> Lines {
+    let face = faces[face as usize].as_ref();
+    face.expect("a text's own face is read as its chain is made")
+        .lines
+}
+
+/// Which side of its box a text's origin is across, left to right: `align`'s side of a text that
+/// runs right to left if `rtl`. A right-to-left text starts on the right.
+fn start_side(align: Align, rtl: bool) -> Align {
+    match (align, rtl) {
+        (Align::Start, true) => Align::End,
+        (Align::End, true) => Align::Start,
+        (align, _) => align,
+    }
+}
+
+/// The number of `text`'s line that byte `at` is on, and its bytes, without a `\r` before its
+/// `\n`.
+fn line_of(text: &str, at: usize) -> (u32, Range<usize>) {
+    let bytes = text.as_bytes();
+    let start = bytes[..at].iter().rposition(|&byte| byte == b'\n');
+    let start = start.map_or(0, |end| end + 1);
+    let line = bytes[..start].iter().filter(|&&byte| byte == b'\n').count();
+    let end = bytes[start..].iter().position(|&byte| byte == b'\n');
+    let end = end.map_or(text.len(), |end| start + end);
+    let end = end - usize::from(bytes[start..end].ends_with(b"\r"));
+    (line as u32, start..end)
+}
+
+/// A cluster of glyphs on a line: its characters' first byte, its left and right across the line,
+/// with the tracking after it, and whether it runs right to left.
+#[derive(Clone, Copy)]
+struct Cluster {
+    at: usize,
+    left: f32,
+    right: f32,
+    rtl: bool,
+}
+
+/// `glyphs`' clusters, left to right: a cluster's glyphs are side by side, and share its first byte.
+fn clusters(glyphs: &[Shaped], tracking: f32) -> impl Iterator<Item = Cluster> {
+    let mut pen = 0.0;
+    let mut glyphs = glyphs.iter().peekable();
+    std::iter::from_fn(move || {
+        let first = glyphs.next()?;
+        let left = pen;
+        pen += first.advance + tracking;
+        while let Some(next) = glyphs.next_if(|next| next.at == first.at) {
+            pen += next.advance + tracking;
+        }
+        Some(Cluster {
+            at: first.at as usize,
+            left,
+            right: pen,
+            rtl: first.rtl,
+        })
+    })
+}
+
+/// Where the cluster of `glyphs` that starts at byte `start` ends: where the next one starts, or
+/// `end`.
+fn cluster_end(glyphs: &[Shaped], start: usize, end: usize) -> usize {
+    let starts = glyphs.iter().map(|glyph| glyph.at as usize);
+    starts
+        .filter(|&at| at > start)
+        .min()
+        .unwrap_or(end)
+        .min(end)
+}
+
+/// How far across a line of `glyphs`, in ems, the caret before byte `at` goes: see
+/// [`Fonts::caret`]. The line is `line`'s bytes of its text, which runs right to left if `rtl`.
+fn caret_in(glyphs: &[Shaped], line: Range<usize>, at: usize, tracking: f32, rtl: bool) -> f32 {
+    // The cluster holding `at`: the last to start at or before it.
+    let start = glyphs.iter().map(|glyph| glyph.at as usize);
+    let Some(start) = start.filter(|&start| start <= at).max() else {
+        let width = clusters(glyphs, tracking)
+            .last()
+            .map_or(0.0, |last| last.right);
+        return if rtl { width } else { 0.0 };
+    };
+    let end = cluster_end(glyphs, start, line.end);
+    let (mut left, mut right, mut backwards) = (f32::INFINITY, f32::NEG_INFINITY, false);
+    for cluster in clusters(glyphs, tracking).filter(|cluster| cluster.at == start) {
+        (left, right, backwards) = (
+            left.min(cluster.left),
+            right.max(cluster.right),
+            cluster.rtl,
+        );
+    }
+    let share = match at < end {
+        true => (at - start) as f32 / (end - start) as f32,
+        false => 1.0,
+    };
+    match backwards {
+        false => left + (right - left) * share,
+        true => right - (right - left) * share,
+    }
+}
+
+/// The byte of `line`, a line of text whose glyphs are `glyphs`, whose caret is nearest `x` ems
+/// across it: see [`Fonts::byte_at`].
+fn byte_in(glyphs: &[Shaped], line: &str, x: f32, tracking: f32) -> usize {
+    let mut found = None;
+    for cluster in clusters(glyphs, tracking) {
+        found = Some(cluster);
+        if x < cluster.right {
+            break;
+        }
+    }
+    let Some(Cluster {
+        at: start,
+        left,
+        right,
+        rtl,
+    }) = found
+    else {
+        return 0;
+    };
+    let end = cluster_end(glyphs, start, line.len());
+    // The caret across the cluster before byte `at` of its characters.
+    let across = |at: usize| {
+        let share = (at - start) as f32 / (end - start).max(1) as f32;
+        match rtl {
+            false => left + (right - left) * share,
+            true => right - (right - left) * share,
+        }
+    };
+    let bytes = line[start..end].char_indices().map(|(at, _)| start + at);
+    let bytes = bytes.chain([end]);
+    let nearest = bytes.min_by(|&a, &b| (across(a) - x).abs().total_cmp(&(across(b) - x).abs()));
+    nearest.unwrap_or(start)
 }
 
 /// How many glyphs `glyphs` starts with that are on `line`.
@@ -366,36 +584,4 @@ fn tracked(glyphs: &[Shaped], line: u32, tracking: f32) -> f32 {
         return 0.0;
     }
     tracking * on_line(glyphs, line).saturating_sub(1) as f32
-}
-
-/// The field and baked font of `font` in `fonts`, or `inter`'s for none or a stand-in.
-///
-/// It loads Inter the first time, and Inter's field waits in `unplaced` for [`Fonts::place`].
-///
-/// # Panics
-///
-/// If `font` is another context's.
-fn baked<'f>(
-    inter: &'f mut Slot,
-    unplaced: &mut Option<([u32; 2], Vec<u8>)>,
-    fonts: &'f [Slot],
-    font: Option<Font>,
-) -> (Texture, &'f Baked) {
-    let slot = font.map(|font| match fonts.get(font.index()) {
-        Some(slot) => slot,
-        None => panic!("{font:?} is a font of another context"),
-    });
-    if let Some(found) = slot.and_then(|slot| Some((slot.field, slot.baked.as_ref()?))) {
-        return found;
-    }
-    let baked = inter.baked.get_or_insert_with(|| {
-        let Bake {
-            size,
-            pixels,
-            baked,
-        } = INTER.load();
-        *unplaced = Some((size, pixels));
-        baked
-    });
-    (inter.field, &*baked)
 }

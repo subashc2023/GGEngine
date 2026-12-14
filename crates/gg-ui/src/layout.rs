@@ -803,13 +803,6 @@ impl Face {
         let across = measure.caret(text, self.font, self.size, self.tracking, at);
         tame(Vec2::splat(across)).x
     }
-
-    fn byte_at(&self, measure: &mut dyn Measure, text: &str, x: f32) -> usize {
-        match self.size > 0.0 {
-            true => measure.byte_at(text, self.font, self.size, self.tracking, x),
-            false => 0,
-        }
-    }
 }
 
 /// What node `i` says, no line broken.
@@ -874,6 +867,7 @@ fn read(tree: &mut Tree, measure: &mut dyn Measure, i: usize) {
     if was.version != 0 && was.version == version && read_as == face && was.broke == broke {
         return;
     }
+    let rtl = measure.right_to_left(said(tree, i));
     let mut shown = std::mem::take(&mut tree.laid.scratch);
     let natural = match said(tree, i) {
         text if too_long(text, broke.1) => {
@@ -895,6 +889,7 @@ fn read(tree: &mut Tree, measure: &mut dyn Measure, i: usize) {
         is: natural,
         broke,
         natural,
+        rtl,
         ..Measured::default()
     };
 }
@@ -1011,17 +1006,19 @@ fn cut(
         if room < 0.0 {
             continue;
         }
-        let mut end = line.len();
-        if face.caret(measure, line, end) > room {
-            // It's the nearest, so it may be a character past.
-            end = line.floor_char_boundary(face.byte_at(measure, line, room));
-            for _ in 0..2 {
-                if face.caret(measure, line, end) > room {
-                    end = line.floor_char_boundary(end.saturating_sub(1));
-                }
+        // The longest start that fits, measured as its own text: a caret's place isn't a start's
+        // width in text that runs both ways.
+        let (mut fits, mut over) = (0, line.len() + 1);
+        while over - fits > 1 {
+            let middle = line.floor_char_boundary((fits + over) / 2).max(fits + 1);
+            let middle = (middle..over).find(|&at| line.is_char_boundary(at));
+            match middle {
+                Some(at) if face.measure(measure, &line[..at]).x <= room => fits = at,
+                Some(at) => over = at,
+                None => break,
             }
         }
-        into.push_str(line[..end].trim_end_matches(' '));
+        into.push_str(line[..fits].trim_end_matches(' '));
         into.push_str(ELLIPSIS);
     }
 }

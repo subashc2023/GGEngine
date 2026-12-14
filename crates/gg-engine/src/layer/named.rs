@@ -11,7 +11,7 @@ use std::time::SystemTime;
 use gg_api::asset::AssetId;
 use gg_core::{Error, Result};
 use gg_diag::About;
-use gg_renderer::{Mipmaps, Texels, Texture};
+use gg_renderer::{Mipmaps, Texture};
 use tracing::{debug, warn};
 
 use super::Context;
@@ -633,27 +633,10 @@ impl Context {
 
     /// Like [`stand_in`](Self::stand_in), with a font that draws in the engine's.
     ///
-    /// Its field is a one-texel texture. In a run that reloads assets, its file's field replaces
-    /// it once baked. Else the field of the asset whose ID `name` is replaces it, once an asset
-    /// has that ID.
+    /// In a run that reloads assets, its file's font takes its place once read. Else the font of
+    /// the asset whose ID `name` is takes it, once an asset has that ID.
     fn stand_in_font(&mut self, name: &str, path: Option<&str>, why: &Error) {
-        let field = (self.gpu.textures).add(
-            &format!("{name} field"),
-            [1, 1],
-            [0; 4].as_slice(),
-            Texels::Data,
-        );
-        let field = match field {
-            Ok(field) => field,
-            Err(error) => {
-                warn!(
-                    code = error.code().as_str(),
-                    name, "Can't stand in for font `{name}`: {error:#}"
-                );
-                return;
-            }
-        };
-        let font = self.gpu.fonts.push(field, None);
+        let font = self.gpu.fonts.push(None);
         let (path, named, file): (Arc<str>, Arc<str>, _) = match path {
             Some(path) => {
                 let root = self.project.root.as_deref();
@@ -672,7 +655,6 @@ impl Context {
         #[cfg(not(feature = "dev"))]
         let _ = file;
         self.add_assets(|assets| {
-            assets.add_unnamed(field);
             assets.add_font(font, path.clone(), named);
             assets.alias_font(font, name.into());
         });

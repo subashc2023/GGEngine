@@ -705,6 +705,31 @@ fn a_text_field_takes_typed_text_at_its_caret() {
     assert_eq!(bench.send(edit(Edit::Left)), None);
 }
 
+/// In a field whose text runs right to left, Left goes on through the text and Right goes back, as
+/// the caret moves on the screen.
+#[test]
+fn arrows_move_a_right_to_left_fields_caret_as_it_shows() {
+    let mut bench = widgets();
+    let over = bench.on("player", 0.9);
+    bench.click(over);
+    bench.send(Input::Typed("\u{5d0}\u{5d1}\u{5d2}"));
+    // As layout measures it: the bench lays nothing out.
+    let label = bench.part("player", Part::Label, 0);
+    bench.ui.tree.measured[label as usize].rtl = true;
+    bench.send(edit(Edit::Home));
+    bench.send(edit(Edit::Left));
+    assert_eq!(
+        caret(&mut bench),
+        (2, 2),
+        "on, past its first letter's two bytes"
+    );
+    bench.send(edit(Edit::Right));
+    assert_eq!(caret(&mut bench), (0, 0), "back");
+    bench.send(select(Edit::Left));
+    bench.send(select(Edit::Left));
+    assert_eq!(caret(&mut bench), (0, 4));
+}
+
 /// A click puts the caret at the nearest character, and a drag selects to the pointer. The test's
 /// letters are half an em of 28 units, so 14 wide.
 #[test]

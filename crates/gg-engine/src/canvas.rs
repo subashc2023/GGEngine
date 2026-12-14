@@ -332,6 +332,11 @@ mod tests {
             align: [Align::Start; 2],
         };
         let top_right = [Align::End, Align::Start];
+        // Its glyphs baked, so it draws.
+        fonts
+            .lay_out(Mat4::IDENTITY, "Hi", &style, 0)
+            .for_each(drop);
+        fonts.place(&mut textures);
         let mut canvas = Canvas::new(&mut drawn, &mut fonts, &mut shaders, top_right, None, None);
         canvas.draw_text(Mat4::IDENTITY, "Hi", &style);
         canvas.draw_sprite(at, Sprite::default());

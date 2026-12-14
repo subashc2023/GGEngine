@@ -55,6 +55,15 @@ pub struct Project {
     /// own look.
     #[serde(default)]
     pub theme: Option<String>,
+    /// Fonts that draw what a text's own font lacks, first to last, before the engine's, as
+    /// `.ttf` or `.otf` files by their paths from `assets`, such as `fonts/NotoSansJP-Regular.otf`.
+    ///
+    /// The engine's own fall back to Noto Sans Arabic and Hebrew, then the icons. A game writing
+    /// Chinese, Japanese or Korean names a font of those here. The game's package names them too,
+    /// for builds without `dev`. At most [`MOST_FALLBACK_FONTS`](Self::MOST_FALLBACK_FONTS);
+    /// empty, left out of the manifest, by default.
+    #[serde(default)]
+    pub fallback_fonts: Vec<String>,
     /// The relay the game's own sessions meet through, `host:port`, such as
     /// `relay.example.com:7800`.
     ///
@@ -87,6 +96,11 @@ impl Project {
 
     /// What a new game's `identifier` starts with, before its name. `gg ship` refuses it.
     pub const PLACEHOLDER: &str = "com.example.";
+
+    /// The most fonts [`fallback_fonts`](Self::fallback_fonts) may name.
+    ///
+    /// gg-engine's font module keeps a text's faces in an array this long, and more.
+    pub const MOST_FALLBACK_FONTS: usize = 8;
 
     /// Reads a manifest's text, and checks it like [`check`](Self::check).
     ///
@@ -132,6 +146,8 @@ impl Project {
     /// - `scenes`: at least one folder, each once and inside `assets`. `start`: a `.ron` file in
     ///   one of them;
     /// - `theme`, if any: a relative path ending in `.theme`;
+    /// - `fallback_fonts`: each a relative path ending in `.ttf` or `.otf`, each once, and at most
+    ///   [`MOST_FALLBACK_FONTS`](Self::MOST_FALLBACK_FONTS);
     /// - `relay`, if any: `host:port`, its host letters, digits, `.` and `-`, or an IPv6 address
     ///   in brackets, and its port 1 to 65535;
     /// - `icon`, if any: a relative path ending in `.png`;
@@ -147,6 +163,8 @@ impl Project {
         let strings = strings.chain(self.scenes.iter().map(|scene| ("scenes", scene)));
         let strings = strings.chain([("start", &self.start)]);
         let strings = strings.chain(self.theme.iter().map(|theme| ("theme", theme)));
+        let fallbacks = self.fallback_fonts.iter();
+        let strings = strings.chain(fallbacks.map(|font| ("fallback_fonts", font)));
         let strings = strings.chain(self.relay.iter().map(|relay| ("relay", relay)));
         let strings = strings.chain(self.icon.iter().map(|icon| ("icon", icon)));
         let strings = strings.chain(self.textures.iter().map(|texture| ("textures", texture)));
@@ -214,6 +232,24 @@ impl Project {
                 return bad(format!("`theme` is `{theme}`, which isn't a `.theme` file"));
             }
         }
+        for (index, font) in self.fallback_fonts.iter().enumerate() {
+            relative("fallback_fonts", font)?;
+            if !(font.ends_with(".ttf") || font.ends_with(".otf")) {
+                return bad(format!(
+                    "`fallback_fonts` holds `{font}`, which isn't a `.ttf` or `.otf` file"
+                ));
+            }
+            if self.fallback_fonts[..index].contains(font) {
+                return bad(format!("`fallback_fonts` holds `{font}` twice"));
+            }
+        }
+        if self.fallback_fonts.len() > Self::MOST_FALLBACK_FONTS {
+            return bad(format!(
+                "`fallback_fonts` names {} fonts, more than the {} a game may have",
+                self.fallback_fonts.len(),
+                Self::MOST_FALLBACK_FONTS
+            ));
+        }
         if let Some(relay) = self.relay.as_deref().filter(|&relay| !is_relay(relay)) {
             return bad(format!(
                 "`relay` is `{relay}`, which isn't a relay's `host:port`: its host letters, digits, \
@@ -248,7 +284,8 @@ impl Project {
     ///
     /// For a project [`check`](Self::check) passes, the text reads back unchanged. It has a part to
     /// a line, four spaces to a level, a comma after each part, and lines ending in `\n`. It has no
-    /// line for an identifier, a theme, a relay, an icon or textures the project doesn't have.
+    /// line for an identifier, a theme, fallback fonts, a relay, an icon or textures the project
+    /// doesn't have.
     pub fn text(&self) -> String {
         let (game, assets, start) = (&self.game, &self.assets, &self.start);
         let mut text = format!("(\n    game: \"{game}\",\n");
@@ -264,6 +301,13 @@ impl Project {
         writeln!(text, "    ],\n    start: \"{start}\",").expect("a string takes any text");
         if let Some(theme) = &self.theme {
             writeln!(text, "    theme: Some(\"{theme}\"),").expect("a string takes any text");
+        }
+        if !self.fallback_fonts.is_empty() {
+            text.push_str("    fallback_fonts: [\n");
+            for font in &self.fallback_fonts {
+                writeln!(text, "        \"{font}\",").expect("a string takes any text");
+            }
+            text.push_str("    ],\n");
         }
         if let Some(relay) = &self.relay {
             writeln!(text, "    relay: Some(\"{relay}\"),").expect("a string takes any text");
@@ -450,6 +494,7 @@ mod tests {
             scenes: vec!["scenes".to_owned()],
             start: "scenes/arena.ron".to_owned(),
             theme: None,
+            fallback_fonts: Vec::new(),
             relay: None,
             icon: None,
             textures: Vec::new(),
@@ -467,6 +512,7 @@ mod tests {
             scenes: vec!["content/levels".to_owned(), "content/menus".to_owned()],
             start: "content/menus/title/main.ron".to_owned(),
             theme: None,
+            fallback_fonts: Vec::new(),
             relay: None,
             icon: None,
             textures: Vec::new(),
@@ -489,6 +535,17 @@ mod tests {
         };
         assert_eq!(project.text(), themed);
         assert_eq!(Project::parse(&themed), Ok(project));
+        // Fallback fonts, their lines after the theme's.
+        let fonts =
+            "    fallback_fonts: [\n        \"fonts/jp.otf\",\n        \"fonts/kr.ttf\",\n    ],\n";
+        let fallen = themed.replace(")\n", &format!("{fonts})\n"));
+        let project = Project {
+            theme: Some("ui/night.theme".to_owned()),
+            fallback_fonts: vec!["fonts/jp.otf".to_owned(), "fonts/kr.ttf".to_owned()],
+            ..shards()
+        };
+        assert_eq!(project.text(), fallen);
+        assert_eq!(Project::parse(&fallen), Ok(project));
         // A relay, its line there without a theme.
         let relayed = SHARDS.replace(")\n", "    relay: Some(\"relay.example.com:7800\"),\n)\n");
         let project = Project {
@@ -579,7 +636,7 @@ mod tests {
             change(&mut project);
             project
         };
-        let cases: [(Change, &str); 43] = [
+        let cases: [(Change, &str); 47] = [
             (|p| p.identifier = Some(String::new()), "identifier"),
             (|p| p.identifier = Some("shards".to_owned()), "identifier"),
             (
@@ -605,6 +662,22 @@ mod tests {
             (|p| p.theme = Some("../night.theme".to_owned()), "theme"),
             (|p| p.theme = Some("/night.theme".to_owned()), "theme"),
             (|p| p.theme = Some("ui/night.ui".to_owned()), "theme"),
+            (
+                |p| p.fallback_fonts = vec!["../jp.otf".to_owned()],
+                "fallback_fonts",
+            ),
+            (
+                |p| p.fallback_fonts = vec!["fonts/jp.woff2".to_owned()],
+                "fallback_fonts",
+            ),
+            (
+                |p| p.fallback_fonts = vec!["a.ttf".to_owned(), "a.ttf".to_owned()],
+                "fallback_fonts",
+            ),
+            (
+                |p| p.fallback_fonts = (0..9).map(|n| format!("{n}.ttf")).collect(),
+                "fallback_fonts",
+            ),
             (|p| p.textures = vec!["../art".to_owned()], "textures"),
             (|p| p.textures = vec!["/art".to_owned()], "textures"),
             (

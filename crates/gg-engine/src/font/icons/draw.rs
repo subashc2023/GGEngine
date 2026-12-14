@@ -9,10 +9,10 @@ use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::DrawSettings;
 use skrifa::{FontRef, MetadataProvider};
 
-use super::{BEARING, GLYPHS, Held, ICONS, Icon, Mark};
+use super::{BEARING, Held, ICONS, Icon, Mark};
 use crate::Direction;
-use crate::font::bake::Pen;
-use crate::font::baked::INTER_BOLD;
+use crate::font::bake::{self, Outline, Pen};
+use crate::font::face::INTER_BOLD;
 
 /// The middle of a capital's height, above the baseline.
 const MIDDLE: f64 = 0.364;
@@ -70,25 +70,33 @@ fn turned([low, lower, upper, high]: [f64; 4], left: bool) -> [f64; 4] {
     }
 }
 
-/// Every icon's glyph and its contours, in a font's units, `units` to an em.
-pub(in crate::font) fn outlines(units: f64) -> Vec<(u32, Vec<Vec<Curve>>)> {
+/// The outline of icon `id`, its place among the icons, in cell texels, as a font's glyph's.
+///
+/// `None` for no icon. An icon's outline always bakes.
+pub(in crate::font) fn outline(id: u32) -> Result<Option<Outline>, String> {
+    match contours(id) {
+        Some(contours) => bake::outline(id, &contours, 1.0),
+        None => Ok(None),
+    }
+}
+
+/// The contours of icon `id`, its place among the icons, in ems about the origin on the baseline.
+///
+/// `None` for no icon.
+pub(in crate::font) fn contours(id: u32) -> Option<Vec<Vec<Curve>>> {
+    let icon = ICONS.get(id as usize)?;
     let font = FontRef::new(INTER_BOLD.file).expect("the engine's font reads");
-    let drawn = ICONS.iter().zip(GLYPHS..).map(|(icon, id)| {
-        let mut on = Drawing {
-            font: &font,
-            contours: Vec::new(),
-        };
-        icon.draw(&mut on);
-        let origin = DVec2::new(icon.half().x + BEARING, MIDDLE);
-        let placed = on.contours.iter().map(|contour| {
-            let curves = contour.iter();
-            curves
-                .map(|curve| curve.map(|at| (at + origin) * units))
-                .collect()
-        });
-        (id, placed.collect())
+    let mut on = Drawing {
+        font: &font,
+        contours: Vec::new(),
+    };
+    icon.draw(&mut on);
+    let origin = DVec2::new(icon.half().x + BEARING, MIDDLE);
+    let contours = on.contours.iter().map(|contour| {
+        let curves = contour.iter();
+        curves.map(|curve| curve.map(|at| at + origin)).collect()
     });
-    drawn.collect()
+    Some(contours.collect())
 }
 
 /// What an icon is drawn on: contours, in ems, about its middle.

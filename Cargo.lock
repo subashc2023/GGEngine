@@ -1253,6 +1253,7 @@ dependencies = [
  "egui",
  "egui-winit",
  "gg-api",
+ "gg-bidi",
  "gg-core",
  "gg-diag",
  "gg-msdf",

@@ -73,7 +73,7 @@ impl Context {
                     path,
                     imported,
                 } => self.reload_model(&file, &path, imported, recorded),
-                Reloaded::Font { font, path, bake } => self.reload_font(font, &path, *bake),
+                Reloaded::Font { font, path, face } => self.reload_font(font, &path, *face),
                 Reloaded::Prefab { prefab, path, text } => {
                     self.reload_prefab(prefab, &path, text, recorded);
                 }
@@ -117,15 +117,14 @@ impl Context {
         }
     }
 
-    /// Puts `bake` in place of what `font` drew, at any size, logging `Font reloaded`
-    /// (`font.reloaded`).
+    /// Puts `face` in place of what `font` drew, logging `Font reloaded` (`font.reloaded`).
     ///
-    /// `bake` is `font` baked again from `path`. A later add of its file, by any path, gives the
+    /// `face` is `font` read again from `path`. A later add of its file, by any path, gives the
     /// font, as for a stand-in whose file came. A stand-in keeps its place rather than take a file
-    /// outside the asset root, warning `asset.outside_root`. Text uses the new bake from the next
-    /// frame.
+    /// outside the asset root, warning `asset.outside_root`. Text uses the new face from the next
+    /// frame, its glyphs baked again as it draws them.
     #[cfg(feature = "dev")]
-    pub(super) fn reload_font(&mut self, font: Font, path: &Path, bake: font::Bake) {
+    pub(super) fn reload_font(&mut self, font: Font, path: &Path, face: font::Face) {
         let named = assets::name_of(self.project.root.as_deref(), path);
         let was_loaded = (self.project.loaded.fonts.values()).any(|&loaded| loaded == font);
         if !was_loaded && let Err(error) = self.within_root(&named, path) {
@@ -137,23 +136,7 @@ impl Context {
             );
             return;
         }
-        let font::Bake {
-            size,
-            pixels,
-            baked,
-        } = bake;
-        let field = self.gpu.fonts.field(font);
-        let replaced = (self.gpu.textures).replace(&named, field, size, pixels, Texels::Data);
-        if let Err(error) = replaced {
-            let consequence = "the font keeps drawing as it did";
-            warn!(
-                code = error.code().as_str(),
-                font = &*named,
-                "{error:#}; {consequence}"
-            );
-            return;
-        }
-        self.gpu.fonts.set(font, baked);
+        self.gpu.fonts.set(font, face);
         self.ui.uis.refresh();
         if let Some(file) = assets::file_of(path) {
             self.project.loaded.fonts.entry(file).or_insert(font);
@@ -162,7 +145,6 @@ impl Context {
             code = gg_api::events::FONT_RELOADED,
             font = &*named,
             path = %path.display(),
-            ?size,
             "Font reloaded"
         );
     }

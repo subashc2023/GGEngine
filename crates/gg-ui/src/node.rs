@@ -87,6 +87,8 @@ pub(crate) struct Measured {
     pub(crate) broke: (bool, u32),
     /// What it comes to in any width, which it fits to.
     pub(crate) natural: Vec2,
+    /// Whether it runs right to left, so it starts on its box's right.
+    pub(crate) rtl: bool,
     /// How wide its longest word is, if it was asked: a text that wraps gets no narrower.
     pub(crate) word: Option<f32>,
     /// A stepper's or a drop-down's options, as a hash, and the widest one's width. 0 for none.

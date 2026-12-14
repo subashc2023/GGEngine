@@ -74,6 +74,7 @@ impl Context {
         cx.project.files = app.files.clone();
         cx.project.start.clone_from(&app.start);
         cx.project.theme.clone_from(&app.theme);
+        cx.project.fallback_fonts.clone_from(&app.fallback_fonts);
         cx.run.load_started = app.started;
         cx.session.own = app.own_sessions.clone();
         #[cfg(feature = "dev")]
@@ -132,7 +133,8 @@ impl Context {
     /// context.
     ///
     /// See [`App::project`](crate::App::project). It names assets like [`root`](Self::root),
-    /// loads the project's start scene, and draws UIs by the project's theme, like a run.
+    /// loads the project's start scene, draws UIs by the project's theme, and has text fall back
+    /// to its fallback fonts, like a run.
     ///
     /// Fails like reading the manifest does in `App::project`.
     #[doc(hidden)]
@@ -143,9 +145,11 @@ impl Context {
         #[cfg(feature = "dev")]
         {
             cx.project.theme = manifest.theme;
+            cx.project.fallback_fonts = manifest.fallback_fonts;
             cx.dev.folders = manifest.scenes;
             cx.dev.project_dir = Some(dir.as_ref().to_owned());
         }
+        cx.add_fallback_fonts();
         Ok(cx)
     }
 
@@ -294,7 +298,9 @@ impl Context {
         registered.expect("the engine's components describe themselves");
         let gpu = GpuPart::default();
         let mut assets = Assets::default();
-        assets.add_unnamed(gpu.fonts.inter_field());
+        for &page in gpu.fonts.pages() {
+            assets.add_unnamed(page);
+        }
         let assets = Arc::new(assets);
         world.share_assets(&assets);
         let project = ProjectPart {
@@ -302,6 +308,7 @@ impl Context {
             files: Files::default(),
             start: None,
             theme: None,
+            fallback_fonts: Vec::new(),
             assets,
             loaded: Loaded::default(),
             refused: Vec::new(),

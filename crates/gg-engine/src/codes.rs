@@ -72,8 +72,10 @@ gg_diag::codes! {
     // Assets: their files, IDs and loading.
     /// A sprite sheet's cells are 0 pixels on a side, or larger than its image.
     ASSET_BAD_SHEET_CELLS = "asset.bad_sheet_cells";
-    /// A font's file can't be read, or doesn't bake.
+    /// A font's file can't be read, or isn't a font of outlines.
     ASSET_BAD_FONT = "asset.bad_font";
+    /// A glyph of a font can't bake: its outline is too large, or crosses itself too often.
+    ASSET_BAD_GLYPH = "asset.bad_glyph";
     /// A model's file can't be read, or isn't glTF the engine reads.
     ASSET_BAD_MODEL = "asset.bad_model";
     /// A music file can't be read or decoded.
@@ -88,10 +90,10 @@ gg_diag::codes! {
     ASSET_DUPLICATE_ID = "asset.duplicate_id";
     /// A prefab's save would overwrite a file, or an ID file a deleted asset left.
     ASSET_EXISTS = "asset.exists";
-    /// A font's glyphs baked: their count, the atlas's size, and how long it took.
-    ASSET_FONT_BAKED = "asset.font_baked";
     /// A font loaded, and how long it took.
     ASSET_FONT_LOADED = "asset.font_loaded";
+    /// A font's file was read, and how long it took.
+    ASSET_FONT_READ = "asset.font_read";
     /// An asset's ID file holds another ID now, which the asset takes at the next run.
     ASSET_ID_CHANGED = "asset.id_changed";
     /// An asset's ID file was written.
@@ -250,6 +252,8 @@ gg_diag::codes! {
     ENGINE_ERROR = "engine.error";
     /// gilrs can't start, so the gamepads it reads are off.
     ENGINE_GAMEPADS = "engine.gamepads";
+    /// A frame's texts draw more glyphs than the pages of glyphs hold, so a text waits.
+    ENGINE_GLYPHS_FULL = "engine.glyphs_full";
     /// The thread that watches assets' files can't start.
     ENGINE_HOT_RELOAD = "engine.hot_reload";
     /// A region of the run took past its limit, so the run is taken as hung and ends.

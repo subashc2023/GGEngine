@@ -20,7 +20,7 @@ pub(crate) const MOST_UNITS: f32 = 1e6;
 /// The most nits a `light` may be: the most an HDR display's signal holds.
 const MOST_LIGHT: f32 = 10_000.0;
 
-/// How far a font's field reaches past its letters, in ems: the most of an outline or a blur.
+/// How far a glyph's cell reaches past its letter, in ems: the most of an outline or a blur.
 pub(crate) const MOST_REACH: f32 = 0.08;
 
 /// The most parts a value has, its tokens' parts counted.

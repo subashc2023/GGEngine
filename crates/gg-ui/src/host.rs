@@ -52,6 +52,14 @@ pub trait Measure {
 
     /// The byte of a line of text whose caret is nearest `x` canvas units across.
     fn byte_at(&mut self, text: &str, font: FontId, size: f32, tracking: f32, x: f32) -> usize;
+
+    /// Whether `text` runs right to left, by its first strong character.
+    ///
+    /// Its `text.align` start is then its box's right, and a field's Left and Right keys swap.
+    fn right_to_left(&mut self, text: &str) -> bool {
+        let _ = text;
+        false
+    }
 }
 
 /// What the host gives: names to handles, and what's written on keys and buttons.
@@ -278,7 +286,8 @@ pub struct Frame<'a> {
 
 /// Where a text or a node goes along an axis: `start`, `center` or `end`.
 ///
-/// Today `start` across is the left.
+/// `start` across is the left, except for a text that runs right to left, whose `text.align`
+/// starts on its box's right. Nodes lay out from the left in any language.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Align {
     #[default]

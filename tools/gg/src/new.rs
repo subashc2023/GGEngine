@@ -503,6 +503,9 @@ column {
   components to start from, such as `menu.item`, `hud.value` and `Menu`, and every file sees them.
 - A theme, a `.theme` file, gives the whole game other colors, type, motion and sounds. Name it in
   `project.ron`, after `start`: `theme: Some("ui/night.theme"),`.
+- Text draws Latin, Greek, Cyrillic, Arabic and Hebrew, right to left where it runs so. For
+  Chinese, Japanese or Korean, name a font of them in `project.ron`, after the theme:
+  `fallback_fonts: ["fonts/NotoSansJP-Regular.otf"],`.
 - `gg ui check` checks every UI file and theme without running the game, and says what to write
   instead. Run it after an edit.
 
@@ -639,6 +642,7 @@ pub(crate) fn project(name: &str) -> Project {
         scenes: vec!["scenes".to_owned()],
         start: "scenes/main.ron".to_owned(),
         theme: None,
+        fallback_fonts: Vec::new(),
         relay: None,
         icon: None,
         textures: Vec::new(),

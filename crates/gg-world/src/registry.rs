@@ -612,7 +612,7 @@ impl Assets {
         }
     }
 
-    /// Adds `texture`, the next added, which no text names, such as a font's field.
+    /// Adds `texture`, the next added, which no text names, such as a page of glyphs.
     pub fn add_unnamed(&mut self, texture: Texture) {
         self.put_texture(texture, None);
     }

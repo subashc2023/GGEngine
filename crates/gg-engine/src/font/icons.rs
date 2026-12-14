@@ -1,27 +1,22 @@
-//! Icons: pictures of what a player presses, which the engine's own fonts draw as characters.
+//! Icons: pictures of what a player presses, which text draws as characters.
 //!
-//! An icon is a character of Unicode's private use area, so a text holds one like a letter, and
-//! it's drawn from the font's field, as sharp as the letters at any size. `Source::icon` gives a
-//! button's. The engine's fonts have them all, and a game's own font has none.
-//!
-//! The fonts' fields ship with them. So only the test that writes those fields draws them
-//! (`draw`), and no game links it.
+//! An icon is a character of Unicode's private use area, so a text holds one like a letter. It
+//! bakes from the outline `draw` makes as text first draws it, like a font's glyph, and draws as
+//! sharp as the letters at any size. `Source::icon` gives a button's. Every font's chain of faces
+//! ends in them, so a font draws them unless it has characters of its own there.
 
-#[cfg(test)]
 mod draw;
 
 use gg_core::math::DVec2;
 
 #[cfg(test)]
-pub(in crate::font) use draw::outlines;
+pub(super) use draw::contours;
+pub(super) use draw::outline;
 
 use crate::{Direction, Stick};
 
 /// The first icon's character. Inter has characters of its own from U+E000 to U+EEE1.
 const FIRST: u32 = 0xf000;
-
-/// The glyph ID of the first icon, past every ID a font file can give.
-const GLYPHS: u32 = 0x1_0000;
 
 /// What's left free on both sides of an icon.
 const BEARING: f64 = 0.07;
@@ -173,11 +168,12 @@ impl Icon {
     }
 }
 
-/// The glyph of `character`, if it's an icon's, and how far on the next one is, in ems.
+/// The glyph of `character`, if it's an icon's, and how far on the next one is, in ems. The glyph
+/// is its place among the icons.
 pub(super) fn glyph_of(character: char) -> Option<(u32, f32)> {
     let at = (character as u32).checked_sub(FIRST)?;
     let icon = ICONS.get(at as usize)?;
-    Some((GLYPHS + at, icon.advance() as f32))
+    Some((at, icon.advance() as f32))
 }
 
 /// `text` with each icon by its name, for who reads it without seeing it, such as an agent: `[A]`,

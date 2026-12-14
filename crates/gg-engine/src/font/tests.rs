@@ -9,39 +9,83 @@ use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::DrawSettings;
 use skrifa::{FontRef, GlyphId, MetadataProvider};
 
-use super::bake::{Field, Pen, RANGE, characters, field, field_with, outline};
-use super::baked::{bake_bytes, field_of};
+use super::bake::{Cell, Pen, RANGE, outline};
+use super::pages::{PAGE, State};
 use super::shapes::{KEPT_FRAMES, MOST_FRAME_TEXT, Shaped};
 use super::*;
-use crate::jobs;
 
 /// Inter, as it ships.
-fn inter() -> Baked {
-    INTER.load().baked
+fn inter() -> Face {
+    INTER.load()
 }
 
-/// The field's red, green and blue at `uv`, 0 to 1, linearly filtered and edge-clamped like the
-/// GPU's sampler.
-fn sample(field: &Field, uv: Vec2) -> [f32; 3] {
-    let [width, height] = field.size;
+impl Fonts {
+    /// Bakes every glyph texts wait for, however many: frames' ends until none waits.
+    fn bake_waiting(&mut self, textures: &mut Textures) {
+        while self.place(textures) > 0 {}
+    }
+
+    /// The glyphs drawing `text`, once its glyphs are baked.
+    fn baked(
+        &mut self,
+        textures: &mut Textures,
+        text: &str,
+        style: &TextStyle,
+    ) -> Vec<(Mat4, Glyph, u64)> {
+        self.lay_out(Mat4::IDENTITY, text, style, 0).for_each(drop);
+        self.bake_waiting(textures);
+        self.lay_out(Mat4::IDENTITY, text, style, 0).collect()
+    }
+
+    /// The faces each glyph of `text` in `style` draws from, as shown, left to right.
+    fn faces_of(&mut self, text: &str, style: &TextStyle) -> Vec<FaceId> {
+        let at = self.shaped(text, style);
+        let shape = &self.shapes.entries[at as usize];
+        let glyphs = self.shapes.glyphs[shape.glyphs.clone()].iter();
+        let keys = glyphs.filter_map(|glyph| Some(self.pages.glyphs[glyph.glyph? as usize].key));
+        keys.map(|key| (key >> 32) as FaceId).collect()
+    }
+}
+
+/// A style of `font` at size 2, aligned at its start.
+fn style_of(font: Option<Font>) -> TextStyle {
+    TextStyle {
+        font,
+        size: 2.0,
+        color: Vec4::ONE,
+        align: [Align::Start; 2],
+    }
+}
+
+/// Each glyph's middle, across and up.
+fn middles(glyphs: &[(Mat4, Glyph, u64)]) -> Vec<Vec2> {
+    let middles = glyphs
+        .iter()
+        .map(|(at, ..)| at.w_axis.truncate().truncate());
+    middles.collect()
+}
+
+/// The cell's red, green and blue at `uv`, 0 to 1 across it from its bottom left, linearly
+/// filtered and edge-clamped like the GPU's sampler.
+fn sample(cell: &Cell, uv: Vec2) -> [f32; 3] {
+    let [width, height] = cell.size;
     let texel = |x: i64, y: i64| {
         let x = x.clamp(0, i64::from(width) - 1) as usize;
         let y = y.clamp(0, i64::from(height) - 1) as usize;
-        let at = (y * width as usize + x) * 4;
-        [0, 1, 2].map(|c| f32::from(field.pixels[at + c]) / 255.0)
+        let texel = cell.texels[y * width as usize + x];
+        [0, 1, 2].map(|c| f32::from(texel[c]) / 255.0)
     };
     let x = uv.x * width as f32 - 0.5;
     let y = uv.y * height as f32 - 0.5;
     let (x0, y0) = (x.floor(), y.floor());
     let (fx, fy) = (x - x0, y - y0);
     let (x0, y0) = (x0 as i64, y0 as i64);
-    let corners = [texel(x0, y0), texel(x0 + 1, y0), texel(x0, y0 + 1)];
-    let [a, b, c] = corners;
+    let [a, b, c] = [texel(x0, y0), texel(x0 + 1, y0), texel(x0, y0 + 1)];
     let d = texel(x0 + 1, y0 + 1);
     [0, 1, 2].map(|i| {
-        let top = a[i] + (b[i] - a[i]) * fx;
-        let bottom = c[i] + (d[i] - c[i]) * fx;
-        top + (bottom - top) * fy
+        let bottom = a[i] + (b[i] - a[i]) * fx;
+        let top = c[i] + (d[i] - c[i]) * fx;
+        bottom + (top - bottom) * fy
     })
 }
 
@@ -59,161 +103,304 @@ fn contours(font: &FontRef, id: u32) -> Vec<Vec<Curve>> {
     pen.contours
 }
 
-/// How far what the text shader draws of glyph `id` from `field` is from what its `contours` cover,
+/// How far what the text shader draws of `cell` is from what its `contours`, `units` an em, cover,
 /// for each pixel either covers of a square `pixels` across an em.
-fn misses(contours: &[Vec<Curve>], field: &Field, id: u32, pixels: u32) -> Vec<f32> {
-    let glyph = field.glyphs.binary_search_by_key(&id, |&(id, _)| id);
-    let Some(placed) = field.glyphs[glyph.expect("its glyph is in the field")].1 else {
-        return Vec::new();
-    };
+fn misses(contours: &[Vec<Curve>], units: f64, cell: &Cell, pixels: u32) -> Vec<f32> {
     let per_em = pixels as f32;
-    let per_unit = f64::from(per_em / field.units_per_em);
-    let [low, high] = placed.plane;
+    let per_unit = f64::from(per_em) / units;
+    let low = cell.low;
+    let high = low + Vec2::new(cell.size[0] as f32, cell.size[1] as f32) / EM as f32;
     let (from, to) = ((low * per_em).floor(), (high * per_em).ceil());
     let size = to - from;
     let [width, height] = [size.x as usize, size.y as usize];
     let place = |point: DVec2| point * per_unit - from.as_dvec2();
     let real = gg_msdf::truth::coverage(contours, place, [width, height]);
-    // View pixels the field's range spans, as the shader finds it.
+    // View pixels the cell's range spans, as the shader finds it.
     let range = (RANGE as f32 * per_em / EM as f32).max(1.0);
     let misses = real.into_iter().enumerate().filter_map(|(pixel, real)| {
         let at = Vec2::new((pixel % width) as f32, (pixel / width) as f32);
-        let across = ((from + at + 0.5) / per_em - low) / (high - low);
-        let [top_left, bottom_right] = placed.rect;
-        let uv = Vec2::new(
-            top_left.x + (bottom_right.x - top_left.x) * across.x,
-            bottom_right.y + (top_left.y - bottom_right.y) * across.y,
-        );
-        let inside = (median(sample(field, uv)) - 0.5) * range;
+        // Coverage's rows go up from `from`, as a cell's do.
+        let uv = ((from + at + 0.5) / per_em - low) / (high - low);
+        let inside = (median(sample(cell, uv)) - 0.5) * range;
         let drawn = (inside + 0.5).clamp(0.0, 1.0);
         (real > 0.0 || drawn > 0.0).then_some((drawn - real).abs())
     });
     misses.collect()
 }
 
-/// The engine's fonts' fields draw every glyph as its outline covers pixels, from small text to
-/// text far above the field's own size.
+/// The engine's faces' cells draw their glyphs as their outlines cover pixels, from small text to
+/// text far above the cells' own size, and so do the icons'.
 ///
-/// The bounds are just above what the fields draw. A misplaced, flipped or misscaled cell, or a
-/// wrong side of an edge, would be far past them.
+/// The bounds are just above what the cells draw. A misplaced, flipped or misscaled cell, or a
+/// wrong side of an edge, would be far past them. The glyphs are Windows-1252's printable
+/// characters and some of Arabic's and Hebrew's.
 #[test]
-fn the_engines_fields_draw_their_glyphs_as_their_outlines_cover() {
-    for own in [&INTER, &INTER_BOLD] {
+fn the_engines_glyphs_draw_as_their_outlines_cover() {
+    // Inter has no soft hyphen, which draws nothing.
+    let latin = (' '..='~')
+        .chain('\u{a1}'..='\u{ff}')
+        .filter(|&c| c != '\u{ad}');
+    let arabic = "\u{627}\u{628}\u{62a}\u{62c}\u{62f}\u{631}\u{633}\u{639}\u{641}\u{642}\u{643}\u{644}\u{645}\u{646}\u{647}\u{648}\u{64a}";
+    let hebrew = '\u{5d0}'..='\u{5ea}';
+    let faces: [(&face::Own, Vec<char>); 4] = [
+        (&INTER, latin.clone().collect()),
+        (&INTER_BOLD, latin.collect()),
+        (face::OWN[ARABIC_FACE as usize], arabic.chars().collect()),
+        (face::OWN[HEBREW_FACE as usize], hebrew.collect()),
+    ];
+    let mut glyphs: Vec<(Vec<Vec<Curve>>, f64, Cell)> = Vec::new();
+    for (own, characters) in faces {
         let font = FontRef::new(own.file).expect("it reads");
-        let field = own.field().expect("it ships");
-        let icons = icons::outlines(f64::from(field.units_per_em));
-        let first = icons[0].0;
-        let letters = (field.glyphs.iter().map(|&(id, _)| id)).filter(|&id| id < first);
-        let letters = letters.map(|id| (id, contours(&font, id)));
-        let glyphs: Vec<(u32, Vec<Vec<Curve>>)> = letters.chain(icons).collect();
-        for (pixels, mean, over_half) in [(12, 0.032, 0.0), (48, 0.0085, 0.0), (96, 0.006, 2e-5)] {
-            let misses: Vec<f32> = (glyphs.iter())
-                .flat_map(|(id, contours)| misses(contours, &field, *id, pixels))
-                .collect();
-            let count = misses.len() as f32;
-            let missed = misses.iter().sum::<f32>() / count;
-            let wrong = misses.iter().filter(|miss| **miss > 0.5).count() as f32 / count;
-            assert!(
-                missed <= mean && wrong <= over_half,
-                "{} at {pixels} pixels an em: {missed} off on average, {wrong} over half",
-                own.name
-            );
+        let units = f64::from(own.load().units_per_em);
+        for character in characters {
+            let id = font
+                .charmap()
+                .map(character)
+                .expect("it has the character")
+                .to_u32();
+            let outline = bake::glyph(own.file, id, units).expect("it bakes");
+            if let Some(outline) = outline {
+                let cell = bake::cell(&outline).expect("its cell is made");
+                glyphs.push((contours(&font, id), units, cell));
+            }
         }
     }
-}
-
-/// The engine's fonts ship with the fields they bake into, so nothing bakes them.
-///
-/// The bake is the same on every platform, and on any number of threads. `GG_UPDATE_REFERENCES=1`
-/// writes the fields again instead, after a change meant to change what fonts bake into.
-#[test]
-fn the_engines_fonts_ship_as_they_bake() {
-    let update = std::env::var_os("GG_UPDATE_REFERENCES").is_some_and(|value| value == "1");
-    for own in [&INTER, &INTER_BOLD] {
-        let baked = jobs::on_threads(3, || field_with(own.file, icons::outlines));
-        let baked = baked.expect("it bakes");
-        if update {
-            let bytes = zstd::bulk::compress(&baked.bytes(), 22).expect("compressed");
-            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/fonts/Inter");
-            std::fs::write(path.join(own.name).with_extension("field"), bytes).expect("written");
-            continue;
-        }
-        let ships = own.field().map(|ships| ships.bytes() == baked.bytes());
-        assert_eq!(
-            ships,
-            Ok(true),
-            "{} ships another field than it bakes into; after a change meant to change it, \
-             `GG_UPDATE_REFERENCES=1 cargo test -p gg-engine font` writes it again",
-            own.name
+    for id in 0..48 {
+        let outline = icons::outline(id).expect("it bakes").expect("it draws");
+        // In ems about the origin, as the icon's cell is.
+        let contours = icons::contours(id).expect("an icon");
+        glyphs.push((
+            contours,
+            1.0,
+            bake::cell(&outline).expect("its cell is made"),
+        ));
+    }
+    for (pixels, mean, over_half) in [(12, 0.032, 0.0), (48, 0.0085, 0.0), (96, 0.006, 2e-5)] {
+        let misses: Vec<f32> = (glyphs.iter())
+            .flat_map(|(contours, units, cell)| misses(contours, *units, cell, pixels))
+            .collect();
+        let count = misses.len() as f32;
+        let missed = misses.iter().sum::<f32>() / count;
+        let wrong = misses.iter().filter(|miss| **miss > 0.5).count() as f32 / count;
+        assert!(
+            missed <= mean && wrong <= over_half,
+            "at {pixels} pixels an em: {missed} off on average, {wrong} over half"
         );
-        let (_, ahead) = field_of(own.file).expect("it loads");
-        assert!(ahead, "{} bakes as it's loaded", own.name);
     }
 }
 
-/// A font reads back from what a package holds of it.
-///
-/// Bytes cut short, bytes past the field, or under 1 unit per em (positions divide by it) are
-/// refused.
+/// A font reads back from what a package holds of it: its file, checked as a run reads it.
 #[test]
 fn a_cooked_font_reads_back_from_its_bytes() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/fonts/Inter/Inter-Regular.ttf");
     let bytes = cook("Inter", &path).expect("it cooks");
-    let read = Bake::read(&bytes).expect("it reads back");
-    let bake = INTER.load();
-    assert_eq!(read.size, bake.size);
-    assert_eq!(read.pixels, bake.pixels);
-    assert_eq!(read.baked.glyphs, bake.baked.glyphs);
-    assert_eq!(read.baked.units_per_em, bake.baked.units_per_em);
-    assert_eq!(read.baked.lines, bake.baked.lines);
-    assert_eq!(read.baked.bytes, bake.baked.bytes);
-    assert!(Bake::read(&bytes[..bytes.len() - 1]).is_err(), "cut short");
-    // Units per em, after the file and its length, and the field's width and height.
-    let at = 8 + INTER.file.len() + 8;
-    for units in [0.0_f32, -2048.0, 0.5] {
-        let mut unitless = bytes.clone();
-        unitless[at..at + 4].copy_from_slice(&units.to_le_bytes());
-        let error = Bake::read(&unitless).err();
-        assert!(
-            error.is_some_and(|error| error.contains("units per em")),
-            "{units}"
-        );
-    }
-    let mut longer = bytes;
-    longer.push(0);
-    assert!(Bake::read(&longer).is_err(), "a byte past its field");
+    assert_eq!(bytes, INTER.file, "the file alone");
+    let read = Face::new("Inter", bytes.into()).expect("it reads back");
+    let inter = inter();
+    assert_eq!(read.units_per_em, inter.units_per_em);
+    assert_eq!(read.lines, inter.lines);
+    assert_eq!(read.weight, 400.0);
+    assert_eq!(INTER_BOLD.load().weight, 700.0);
 }
 
-/// A field holds a glyph per mapped character of Windows-1252 and the arrows, and the `.notdef`.
+/// Glyphs bake as text first draws them, a frame's at most [`MOST_BAKED`], and a text missing one
+/// draws nothing until all of them are baked.
 ///
-/// A space's glyph has no cell. The `.notdef` draws for a character the font lacks, except
-/// whitespace or controls. The field fits a texture every device takes.
+/// The frame's end says how many glyphs its texts waited for. A text drawn again draws from the
+/// glyphs baked, and bakes nothing.
 #[test]
-fn a_field_holds_windows_1252s_glyphs_and_the_arrows() {
-    let Bake {
-        size: [width, height],
-        pixels,
-        baked,
-    } = INTER.load();
-    let font = FontRef::new(INTER.file).expect("Inter reads");
-    let charmap = font.charmap();
-    for character in characters() {
-        let id = charmap
-            .map(character)
-            .expect("Inter maps them all")
-            .to_u32();
-        let held = baked.glyphs.binary_search_by_key(&id, |&(id, _)| id);
-        assert!(held.is_ok(), "{character:?}");
+fn glyphs_bake_as_text_first_draws_them() {
+    let mut textures = Textures::default();
+    let mut fonts = Fonts::new(&mut textures);
+    let style = style_of(None);
+    let drawn =
+        |fonts: &mut Fonts, text: &str| fonts.lay_out(Mat4::IDENTITY, text, &style, 0).count();
+    assert_eq!(drawn(&mut fonts, "Hi"), 0, "unbaked");
+    assert_eq!(fonts.place(&mut textures), 2);
+    assert_eq!(drawn(&mut fonts, "Hi"), 2, "baked at the frame's end");
+    assert_eq!(fonts.place(&mut textures), 0, "nothing more to bake");
+    assert_eq!(fonts.waited(), 0);
+    // More new glyphs than a frame bakes take frames, and the text draws once all are baked.
+    let many: String = ('\u{410}'..='\u{44f}')
+        .chain('\u{391}'..='\u{3a1}')
+        .collect();
+    let count = many.chars().count();
+    assert!(count > MOST_BAKED);
+    assert_eq!(drawn(&mut fonts, &many), 0);
+    assert_eq!(fonts.place(&mut textures) as usize, count);
+    assert_eq!(drawn(&mut fonts, &many), 0, "some still unbaked");
+    assert_eq!(fonts.place(&mut textures) as usize, count - MOST_BAKED);
+    assert_eq!(drawn(&mut fonts, &many), count);
+}
+
+/// A character Inter lacks draws from the first face that has it: Noto Sans Arabic for Arabic,
+/// Noto Sans Hebrew for Hebrew, the icons' for a button. The rest stays in the text's own face,
+/// spaces, digits and marks with the letters they're among.
+///
+/// A bold font falls back to the engine's bold faces. A game's fallback font comes ahead of the
+/// engine's. A character no face has draws the text's own face's `.notdef`, and whitespace and
+/// control characters draw nothing.
+#[test]
+fn characters_a_font_lacks_draw_from_its_chain() {
+    let mut textures = Textures::default();
+    let mut fonts = Fonts::new(&mut textures);
+    let regular = style_of(None);
+    let [inter, arabic, hebrew] = [INTER_FACE, ARABIC_FACE, HEBREW_FACE];
+    assert_eq!(fonts.faces_of("Hi", &regular), [inter; 2]);
+    // Bayt, house. Noto Sans Arabic draws its letters' dots as glyphs of their own.
+    let bayt = "\u{628}\u{64a}\u{62a}";
+    let faces = fonts.faces_of(bayt, &regular);
+    assert!(
+        faces.len() >= 3 && faces.iter().all(|&face| face == arabic),
+        "{faces:?}"
+    );
+    // The space between Arabic words is Arabic's face's, so they shape as one piece.
+    let faces = fonts.faces_of(&format!("{bayt} {bayt}"), &regular);
+    assert!(faces.iter().all(|&face| face == arabic), "{faces:?}");
+    let faces = fonts.faces_of("\u{5e9}\u{5dc}\u{5d5}\u{5dd}", &regular);
+    assert_eq!(faces, [hebrew; 4]);
+    let a = icons::Icon::Button("A").character().expect("an icon");
+    let faces = fonts.faces_of(&format!("Press {a}"), &regular);
+    assert_eq!(faces.last(), Some(&ICONS_FACE));
+    let bold = fonts.push_bold();
+    let faces = fonts.faces_of("A\u{5d0}", &style_of(Some(bold)));
+    assert_eq!(
+        faces,
+        [INTER_BOLD_FACE, hebrew + 1],
+        "bold falls back to bold"
+    );
+    // A game's fallback comes first: Inter Bold, as a font of the game's, has Latin.
+    let hebrew_font = fonts.push(Some(face::OWN[HEBREW_FACE as usize].load()));
+    let own = fonts.fonts[hebrew_font.index()].expect("a face");
+    let game = fonts.push(Some(INTER_BOLD.load()));
+    let game_face = fonts.fonts[game.index()].expect("a face");
+    fonts.set_fallback(&[game]);
+    let in_hebrew = style_of(Some(hebrew_font));
+    assert_eq!(fonts.faces_of("\u{5d0}", &in_hebrew), [own]);
+    let faces = fonts.faces_of("A", &in_hebrew);
+    assert_eq!(faces, [game_face], "the game's fallback ahead of Inter");
+    // What no face has: the text's own `.notdef`; whitespace and controls draw nothing.
+    let at = fonts.shaped("\u{6f22}\t\u{7}", &regular);
+    let shape = &fonts.shapes.entries[at as usize];
+    let glyphs = &fonts.shapes.glyphs[shape.glyphs.clone()];
+    let notdef = glyphs[0]
+        .glyph
+        .map(|glyph| fonts.pages.glyphs[glyph as usize].key);
+    assert_eq!(notdef, Some(pages::key(INTER_FACE, 0)));
+    assert!(glyphs[1..].iter().all(|glyph| glyph.glyph.is_none()));
+    // A glyph of no outline, a space, bakes to nothing, and draws nothing.
+    assert_eq!(fonts.baked(&mut textures, "a b", &regular).len(), 2);
+}
+
+/// A text whose first strong character is right to left runs right to left: its first character
+/// is shown rightmost, and its start alignment puts its right at the origin.
+///
+/// In a left-to-right text, a run of Hebrew shows from its end, between the words around it. A
+/// number in Hebrew text runs left to right. Each line of a text runs its first strong
+/// character's way.
+#[test]
+fn text_runs_both_ways_as_its_characters_do() {
+    let mut textures = Textures::default();
+    let mut fonts = Fonts::new(&mut textures);
+    let style = style_of(None);
+    let ats = |fonts: &mut Fonts, text: &str| -> Vec<u32> {
+        let at = fonts.shaped(text, &style);
+        let shape = &fonts.shapes.entries[at as usize];
+        let glyphs = fonts.shapes.glyphs[shape.glyphs.clone()].iter();
+        glyphs.map(|glyph| glyph.at).collect()
+    };
+    // Shalom: its bytes from the end.
+    assert_eq!(
+        ats(&mut fonts, "\u{5e9}\u{5dc}\u{5d5}\u{5dd}"),
+        [6, 4, 2, 0]
+    );
+    // `ab`, then the Hebrew from its end, then `cd`.
+    assert_eq!(
+        ats(&mut fonts, "ab \u{5d0}\u{5d1} cd"),
+        [0, 1, 2, 5, 3, 7, 8, 9]
+    );
+    // In Hebrew, `12` keeps its order, and the Hebrew around it runs from the right.
+    assert_eq!(ats(&mut fonts, "\u{5d0} 12 \u{5d1}"), [6, 5, 3, 4, 2, 0]);
+    // The second line runs right to left too, though it's Latin's.
+    assert_eq!(ats(&mut fonts, "\u{5d0}\nab"), [0, 3, 4]);
+    // Its right at the origin, at its start. Cells reach a little past letters.
+    let text = "\u{5e9}\u{5dc}\u{5d5}\u{5dd}";
+    let extent = |glyphs: Vec<(Mat4, Glyph, u64)>| {
+        let sides = glyphs
+            .iter()
+            .map(|(at, ..)| (at.w_axis.x, at.x_axis.x / 2.0));
+        let sides = sides.map(|(middle, half)| (middle - half, middle + half));
+        sides.fold(
+            (f32::INFINITY, f32::NEG_INFINITY),
+            |(left, right), (low, high)| (left.min(low), right.max(high)),
+        )
+    };
+    let (left, right) = extent(fonts.baked(&mut textures, text, &style));
+    assert!(
+        right.abs() < 0.3 && left < -2.0,
+        "its right at the origin: {left} to {right}"
+    );
+    let ended = TextStyle {
+        align: [Align::End, Align::Start],
+        ..style
+    };
+    let (left, right) = extent(fonts.baked(&mut textures, text, &ended));
+    assert!(
+        left.abs() < 0.3 && right > 2.0,
+        "its end, its left: {left} to {right}"
+    );
+}
+
+/// A caret goes on the side its character starts on, and a click finds the nearest caret, in text
+/// running either way.
+///
+/// Right to left, the first character's caret is the line's right, and the end's its left. Where
+/// directions meet, a byte's caret is its own character's.
+#[test]
+fn carets_and_clicks_go_where_characters_start_both_ways() {
+    let mut fonts = Fonts::new(&mut Textures::default());
+    let style = style_of(None);
+    let hebrew = "\u{5e9}\u{5dc}\u{5d5}\u{5dd}";
+    let width = fonts.measure(hebrew, &style).x;
+    let caret = |fonts: &mut Fonts, text: &str, at| fonts.caret(text, &style, 0.0, at);
+    assert!(
+        (caret(&mut fonts, hebrew, 0) - width).abs() < 1e-4,
+        "its start, its right"
+    );
+    assert_eq!(
+        caret(&mut fonts, hebrew, hebrew.len()),
+        0.0,
+        "its end, its left"
+    );
+    let (first, second) = (caret(&mut fonts, hebrew, 2), caret(&mut fonts, hebrew, 4));
+    assert!(
+        width > first && first > second && second > 0.0,
+        "{first} {second}"
+    );
+    for at in [0, 2, 4, 6, 8] {
+        let x = caret(&mut fonts, hebrew, at);
+        assert_eq!(fonts.byte_at(hebrew, &style, 0.0, x), at, "clicked at {x}");
     }
-    let space = charmap.map(' ').expect("a space").to_u32();
-    assert_eq!(baked.placed(space, " ", 0), None);
-    let notdef = baked.placed(0, "漢", 0).expect("the .notdef");
-    assert_eq!(baked.placed(0, "\t", 0), None);
-    assert_eq!(baked.placed(0, "\u{7}", 0), None);
-    let a = charmap.map('a').expect("an a").to_u32();
-    assert_ne!(baked.placed(a, "a", 0), Some(notdef));
-    assert!(width <= 1024 && height <= 1024, "{width}x{height}");
-    assert_eq!(pixels.len(), width as usize * height as usize * 4);
+    assert_eq!(
+        fonts.byte_at(hebrew, &style, 0.0, width + 5.0),
+        0,
+        "past its right"
+    );
+    assert_eq!(
+        fonts.byte_at(hebrew, &style, 0.0, -5.0),
+        hebrew.len(),
+        "past its left"
+    );
+    // `ab א`: the Hebrew's caret is its right, past the space.
+    let mixed = "ab \u{5d0}";
+    let ab = fonts.measure("ab ", &style).x;
+    let aleph = fonts.measure(mixed, &style).x;
+    assert!((caret(&mut fonts, mixed, 3) - aleph).abs() < 1e-4);
+    assert!(
+        (caret(&mut fonts, mixed, mixed.len()) - ab).abs() < 1e-4,
+        "after it: its left"
+    );
+    assert_eq!(fonts.byte_at(mixed, &style, 0.0, 0.0), 0);
 }
 
 /// Text lays out in lines a line apart, aligned as the style says, and kerned.
@@ -221,43 +408,37 @@ fn a_field_holds_windows_1252s_glyphs_and_the_arrows() {
 /// `AV` is narrower than `A` and `V` apart.
 #[test]
 fn text_lays_out_in_aligned_lines_kerned() {
-    let baked = inter();
-    let mut fonts = Fonts::new(&mut Textures::default());
-    let font = fonts.push(Texture::WHITE, Some(baked));
+    let mut textures = Textures::default();
+    let mut fonts = Fonts::new(&mut textures);
+    let font = fonts.push(Some(inter()));
     let style = |align| TextStyle {
-        font: Some(font),
-        size: 2.0,
-        color: Vec4::ONE,
         align,
+        ..style_of(Some(font))
     };
-    // Each glyph's middle, across and up.
-    let middles = |fonts: &mut Fonts, text: &str, align| -> Vec<Vec2> {
-        let glyphs = fonts.lay_out(Mat4::IDENTITY, text, &style(align), 0);
-        glyphs
-            .map(|(at, ..)| at.w_axis.truncate().truncate())
-            .collect()
+    let mut drawn = |fonts: &mut Fonts, text: &str, align| -> Vec<Vec2> {
+        middles(&fonts.baked(&mut textures, text, &style(align)))
     };
     let start = [Align::Start; 2];
-    let [a, v] = middles(&mut fonts, "A V", start)[..] else {
+    let [a, v] = drawn(&mut fonts, "A V", start)[..] else {
         panic!("an A and a V, the space drawing nothing")
     };
-    let [a_kerned, v_kerned] = middles(&mut fonts, "AV", start)[..] else {
+    let [a_kerned, v_kerned] = drawn(&mut fonts, "AV", start)[..] else {
         panic!("an A and a V")
     };
     assert_eq!(a, a_kerned);
     assert!(v_kerned.x < v.x, "{v_kerned} is kerned toward the A");
     // The first line's ascent is at the top, and the next baseline is a line below.
-    let lines = fonts.fonts[0].baked.as_ref().expect("baked").lines;
+    let lines = lines(&fonts, font);
     assert!(a.y < 0.0 && a.y > -lines.ascent * 2.0, "{a}");
-    let [first, second] = middles(&mut fonts, "A\nA", start)[..] else {
+    let [first, second] = drawn(&mut fonts, "A\nA", start)[..] else {
         panic!("two As")
     };
     assert_eq!(first, a);
     let below = first.y - lines.advance() * 2.0;
     assert!((second.y - below).abs() < 1e-5, "{second} on the next line");
     // Middle, then bottom, at the origin: the same box, a line tall.
-    let middle = middles(&mut fonts, "A", [Align::Center; 2])[0];
-    let end = middles(&mut fonts, "A", [Align::End; 2])[0];
+    let middle = drawn(&mut fonts, "A", [Align::Center; 2])[0];
+    let end = drawn(&mut fonts, "A", [Align::End; 2])[0];
     let tall = (lines.ascent - lines.descent) * 2.0;
     assert!((middle.y - (a.y + tall / 2.0)).abs() < 1e-5, "{middle}");
     assert!((end.y - (a.y + tall)).abs() < 1e-5, "{end}");
@@ -265,11 +446,17 @@ fn text_lays_out_in_aligned_lines_kerned() {
     assert!(end.x < middle.x && middle.x < a.x, "{a} {middle} {end}");
     assert!(((a.x - middle.x) * 2.0 - (a.x - end.x)).abs() < 1e-5);
     // Each line aligns on its own: the shorter line's middle is the longer's.
-    let [_, _, b] = middles(&mut fonts, "AA\nB", [Align::Center, Align::Start])[..] else {
+    let [_, _, b] = drawn(&mut fonts, "AA\nB", [Align::Center, Align::Start])[..] else {
         panic!("three letters")
     };
-    let centered = middles(&mut fonts, "B", [Align::Center, Align::Start])[0];
+    let centered = drawn(&mut fonts, "B", [Align::Center, Align::Start])[0];
     assert!((b.x - centered.x).abs() < 1e-5, "{b} {centered}");
+}
+
+/// The line metrics of `font`'s face.
+fn lines(fonts: &Fonts, font: Font) -> face::Lines {
+    let face = fonts.fonts[font.index()].expect("a face of its own");
+    fonts.faces[face as usize].as_ref().expect("read").lines
 }
 
 /// Text kept shaped draws bit for bit as text shaped afresh, at any style, while texts come and
@@ -278,12 +465,12 @@ fn text_lays_out_in_aligned_lines_kerned() {
 /// The fresh fonts forget each text by ending more frames than a text is kept.
 #[test]
 fn text_kept_shaped_draws_as_text_shaped_afresh() {
-    let baked = inter();
-    let more = inter();
-    let mut kept = Fonts::new(&mut Textures::default());
-    let mut fresh = Fonts::new(&mut Textures::default());
-    let font = kept.push(Texture::WHITE, Some(baked));
-    fresh.push(Texture::WHITE, Some(more));
+    // Each its own textures, so their pages are the same textures'.
+    let (mut textures, mut fresh_textures) = (Textures::default(), Textures::default());
+    let mut kept = Fonts::new(&mut textures);
+    let mut fresh = Fonts::new(&mut fresh_textures);
+    let font = kept.push(Some(inter()));
+    fresh.push(Some(inter()));
     let aligns = [
         [Align::Start; 2],
         [Align::Center; 2],
@@ -302,8 +489,14 @@ fn text_kept_shaped_draws_as_text_shaped_afresh() {
             fonts.lay_out(at, text, &style, 7).collect::<Vec<_>>()
         )
     };
-    let mut textures = Textures::default();
     let texts = ["AV", "A V\nWWW", "", "\n\nx", "Kept", "Ünïcode ½"];
+    // Their glyphs baked, in the same pages' places for both.
+    let all = format!(
+        "{} frame 0123456789 draws this line and this",
+        texts.concat()
+    );
+    kept.baked(&mut textures, &all, &style_of(Some(font)));
+    fresh.baked(&mut fresh_textures, &all, &style_of(Some(font)));
     for frame in 0..200_u32 {
         // A text of its own each frame, so texts leave unused and the arenas compact.
         let own = format!("frame {frame} draws this line\nand this");
@@ -314,7 +507,7 @@ fn text_kept_shaped_draws_as_text_shaped_afresh() {
             let want = drawn(&mut fresh, text, size, align);
             assert_eq!(got, want, "{text:?} in frame {frame}");
             for _ in 0..=KEPT_FRAMES {
-                fresh.place(&mut textures);
+                fresh.place(&mut fresh_textures);
             }
         }
         kept.place(&mut textures);
@@ -338,29 +531,30 @@ fn kept_shapes_of_a_text_new_each_frame_allocate_nothing_once_steady() {
         offset: Vec2::ZERO,
         line: 0,
         at: 0,
-        placed: None,
+        glyph: None,
+        rtl: false,
     };
     let mut text = String::with_capacity(32);
     for run in 0..256 {
         let mut shapes = Shapes::default();
         let mut frame = |shapes: &mut Shapes, frame: u32| {
             for constant in ["Score", "Lives"] {
-                let key = shapes.keyed.hash_one((None::<u32>, constant));
-                if shapes.find(key, None, constant).is_none() {
+                let key = shapes.keyed.hash_one((0_u32, constant));
+                if shapes.find(key, 0, constant).is_none() {
                     let from = (shapes.glyphs.len(), shapes.widths.len());
                     shapes.glyphs.extend([glyph; 5]);
                     shapes.widths.push(2.5);
-                    shapes.keep(key, None, constant, from);
+                    shapes.keep(key, 0, false, constant, from);
                 }
             }
             text.clear();
             write!(text, "Frame {frame:06}").expect("a string takes text");
-            let key = shapes.keyed.hash_one((None::<u32>, text.as_str()));
-            assert!(shapes.find(key, None, &text).is_none(), "a text of its own");
+            let key = shapes.keyed.hash_one((0_u32, text.as_str()));
+            assert!(shapes.find(key, 0, &text).is_none(), "a text of its own");
             let from = (shapes.glyphs.len(), shapes.widths.len());
             shapes.glyphs.extend([glyph; 12]);
             shapes.widths.push(6.0);
-            shapes.keep(key, None, &text, from);
+            shapes.keep(key, 0, false, &text, from);
             shapes.end_frame();
         };
         for at in 0..WARM_UP {
@@ -381,16 +575,16 @@ fn kept_shapes_of_a_text_new_each_frame_allocate_nothing_once_steady() {
 /// per line. Empty text is a line tall, with no width.
 #[test]
 fn text_measures_as_it_lays_out() {
-    let baked = inter();
-    let mut fonts = Fonts::new(&mut Textures::default());
-    let font = fonts.push(Texture::WHITE, Some(baked));
+    let mut textures = Textures::default();
+    let mut fonts = Fonts::new(&mut textures);
+    let font = fonts.push(Some(inter()));
     let style = TextStyle {
         font: Some(font),
         size: 2.0,
         color: Vec4::ONE,
         align: [Align::Start; 2],
     };
-    let lines = fonts.fonts[0].baked.as_ref().expect("baked").lines;
+    let lines = lines(&fonts, font);
     let [a, v, av] = ["A", "V", "AV"].map(|text| fonts.measure(text, &style));
     assert!(av.x < a.x + v.x, "kerned: {av} against {a} and {v}");
     let tall = (lines.ascent - lines.descent) * 2.0;
@@ -400,10 +594,10 @@ fn text_measures_as_it_lays_out() {
     assert!((two.y - tall - lines.advance() * 2.0).abs() < 1e-5, "{two}");
     assert_eq!(fonts.measure("", &style), Vec2::new(0.0, a.y));
     // Aligned right, it starts as far left of the origin as it's wide.
-    let first = |fonts: &mut Fonts, align| {
+    let mut first = |fonts: &mut Fonts, align| {
         let style = TextStyle { align, ..style };
-        let mut glyphs = fonts.lay_out(Mat4::IDENTITY, "AV", &style, 0);
-        let (at, ..) = glyphs.next().expect("an A");
+        let glyphs = fonts.baked(&mut textures, "AV", &style);
+        let (at, ..) = glyphs.first().expect("an A");
         at.w_axis.x
     };
     let start = first(&mut fonts, [Align::Start; 2]);
@@ -429,42 +623,40 @@ fn inter_of(units: u16) -> Vec<u8> {
     bytes
 }
 
-/// A font too large for a field is refused with `asset.bad_font` before any cell is made, saying
-/// which.
+/// A glyph too large for a page draws nothing, and warns `asset.bad_glyph` once for its font,
+/// before its cell is made. So does an outline with a point that isn't a finite number.
 ///
-/// Too large means a cell larger than a field can be, or cells totaling more than one holds. Inter
-/// at 1 unit to the em has cells of tens of gigabytes each. At 64, its cells are megabytes each and
-/// gigabytes together. Either would otherwise be made, or fail and abort. A non-finite outline
-/// point is refused too.
+/// Inter at 1 unit to the em has cells of tens of gigabytes each.
 #[test]
-fn a_font_too_large_for_a_field_is_refused_before_its_cells_are_made() {
-    let path = Path::new("large.ttf");
-    let refused = bake_bytes("large", path, inter_of(1).into());
-    let error = refused.err().expect("refused");
-    assert_eq!(error.code(), "asset.bad_font");
-    let message = error.to_string();
-    let alone = "too large for a field of 8192 texels square: its cell, at 48 texels an em";
-    assert!(message.contains(alone), "{message}");
-    let error = field(&inter_of(64)).err().expect("refused");
-    assert!(
-        error.contains("has glyphs too large together for a field"),
-        "{error}"
-    );
+fn a_glyph_too_large_for_a_page_draws_nothing_and_warns_once() {
+    let bytes = inter_of(1);
+    let a = FontRef::new(&bytes).expect("it reads").charmap().map('A');
+    let a = a.expect("an A").to_u32();
+    let error = bake::glyph(&bytes, a, 1.0).err().expect("refused");
+    assert!(error.contains("too large for a page of glyphs"), "{error}");
     let contour = vec![Curve::Line([DVec2::ZERO, DVec2::new(f64::NAN, 1.0)])];
     let error = outline(1, &[contour], 2048.0).err().expect("refused");
     assert!(error.contains("isn't a finite number"), "{error}");
+    let logged = crate::testing::logged();
+    let mut textures = Textures::default();
+    let mut fonts = Fonts::new(&mut textures);
+    let large = fonts.push(Some(Face::new("large", bytes.into()).expect("it reads")));
+    let drawn = fonts.baked(&mut textures, "AV", &style_of(Some(large)));
+    assert!(drawn.is_empty(), "too large to draw");
+    assert_eq!(codes(&logged), ["asset.bad_glyph"], "once for its font");
 }
 
 /// A file that isn't a font, or is one without outlines, is refused, saying why.
 #[test]
 fn what_isnt_a_font_of_outlines_is_refused() {
-    let error = field(b"not a font").err().expect("refused");
+    let error = Face::new("text", b"not a font".to_vec().into()).err();
+    let error = error.expect("refused");
     assert!(
         error.contains("isn't a TrueType or OpenType font"),
         "{error}"
     );
     let path = Path::new("no such folder/title.ttf");
-    let error = bake("title", path).err().expect("refused");
+    let error = face::read("title", path).err().expect("refused");
     assert_eq!(error.code(), "asset.bad_font");
     assert!(error.to_string().contains("\"title\""), "{error}");
 }
@@ -473,9 +665,9 @@ fn what_isnt_a_font_of_outlines_is_refused() {
 /// width overflows its own line.
 #[test]
 fn text_wraps_at_spaces_within_a_width() {
-    let baked = inter();
-    let mut fonts = Fonts::new(&mut Textures::default());
-    let font = fonts.push(Texture::WHITE, Some(baked));
+    let mut textures = Textures::default();
+    let mut fonts = Fonts::new(&mut textures);
+    let font = fonts.push(Some(inter()));
     let style = TextStyle {
         font: Some(font),
         size: 2.0,
@@ -503,9 +695,9 @@ fn text_wraps_at_spaces_within_a_width() {
 /// wrapping counts tracking.
 #[test]
 fn carets_and_wraps_read_the_whole_texts_shape() {
-    let baked = inter();
-    let mut fonts = Fonts::new(&mut Textures::default());
-    let font = fonts.push(Texture::WHITE, Some(baked));
+    let mut textures = Textures::default();
+    let mut fonts = Fonts::new(&mut textures);
+    let font = fonts.push(Some(inter()));
     let style = TextStyle {
         font: Some(font),
         size: 2.0,
@@ -547,9 +739,9 @@ fn carets_and_wraps_read_the_whole_texts_shape() {
 /// Measuring past what a frame may keep keeps nothing more, and measures alike.
 #[test]
 fn measuring_past_the_cap_keeps_nothing() {
-    let baked = inter();
-    let mut fonts = Fonts::new(&mut Textures::default());
-    let font = fonts.push(Texture::WHITE, Some(baked));
+    let mut textures = Textures::default();
+    let mut fonts = Fonts::new(&mut textures);
+    let font = fonts.push(Some(inter()));
     let style = TextStyle {
         font: Some(font),
         size: 1.0,
@@ -576,9 +768,9 @@ fn measuring_past_the_cap_keeps_nothing() {
 /// hollow text, its letters clear, fades its outline too.
 #[test]
 fn effects_draw_under_the_whole_text_and_fade_by_line() {
-    let baked = inter();
-    let mut fonts = Fonts::new(&mut Textures::default());
-    let font = fonts.push(Texture::WHITE, Some(baked));
+    let mut textures = Textures::default();
+    let mut fonts = Fonts::new(&mut textures);
+    let font = fonts.push(Some(inter()));
     let style = TextStyle {
         font: Some(font),
         size: 10.0,
@@ -595,6 +787,7 @@ fn effects_draw_under_the_whole_text_and_fade_by_line() {
         ..TextEffects::default()
     };
     let text = "AV\nW";
+    fonts.baked(&mut textures, text, &style);
     let mut drawn = |style: &TextStyle, effects: &TextEffects| -> Vec<(Mat4, Glyph, u64)> {
         let shown = text.len();
         let glyphs = fonts.lay_out_with(Mat4::IDENTITY, text, style, 7, shown, effects);
@@ -635,9 +828,9 @@ fn effects_draw_under_the_whole_text_and_fade_by_line() {
 /// A text's start draws only its first characters' glyphs, each where the whole text puts it.
 #[test]
 fn a_texts_start_draws_where_the_whole_text_puts_it() {
-    let baked = inter();
-    let mut fonts = Fonts::new(&mut Textures::default());
-    let font = fonts.push(Texture::WHITE, Some(baked));
+    let mut textures = Textures::default();
+    let mut fonts = Fonts::new(&mut textures);
+    let font = fonts.push(Some(inter()));
     let style = TextStyle {
         font: Some(font),
         size: 2.0,
@@ -645,6 +838,7 @@ fn a_texts_start_draws_where_the_whole_text_puts_it() {
         align: [Align::Center; 2],
     };
     let text = "AV wave\nAV";
+    fonts.baked(&mut textures, text, &style);
     let at = |fonts: &mut Fonts, shown: usize| -> Vec<Vec2> {
         let effects = TextEffects::default();
         let glyphs = fonts.lay_out_with(Mat4::IDENTITY, text, &style, 0, shown, &effects);
@@ -671,9 +865,9 @@ fn codes(logged: &crate::testing::Logged) -> Vec<String> {
 /// Its start is one line of words, and the cut falls inside an `é`, so it's cut before it.
 #[test]
 fn a_text_past_its_cap_draws_measures_and_wraps_as_its_start() {
-    let baked = inter();
-    let mut fonts = Fonts::new(&mut Textures::default());
-    let font = fonts.push(Texture::WHITE, Some(baked));
+    let mut textures = Textures::default();
+    let mut fonts = Fonts::new(&mut textures);
+    let font = fonts.push(Some(inter()));
     let style = TextStyle {
         font: Some(font),
         size: 1.0,
@@ -684,6 +878,9 @@ fn a_text_past_its_cap_draws_measures_and_wraps_as_its_start() {
     start.truncate(MOST_TEXT - 1);
     let long = format!("{start}é{}", "past it ".repeat(512));
     assert_eq!(long.floor_char_boundary(MOST_TEXT), start.len());
+    fonts.baked(&mut textures, "abcdefg ", &style);
+    // So what's kept is the long text's alone.
+    fonts.shapes.forget();
     let logged = crate::testing::logged();
     let drawn = |fonts: &mut Fonts, text: &str| -> Vec<(Mat4, Glyph, u64)> {
         fonts.lay_out(Mat4::IDENTITY, text, &style, 7).collect()
@@ -735,9 +932,9 @@ fn a_cut_text_s_warning_names_its_start() {
         }
     }
 
-    let baked = inter();
-    let mut fonts = Fonts::new(&mut Textures::default());
-    let font = fonts.push(Texture::WHITE, Some(baked));
+    let mut textures = Textures::default();
+    let mut fonts = Fonts::new(&mut textures);
+    let font = fonts.push(Some(inter()));
     let style = TextStyle {
         font: Some(font),
         size: 1.0,
@@ -759,16 +956,18 @@ fn a_cut_text_s_warning_names_its_start() {
 /// It warns once. The texts are [`MOST_TEXT`] bytes each, so 16 fill a frame.
 #[test]
 fn a_frames_text_past_its_cap_draws_nothing_until_the_next_frame() {
-    let baked = inter();
     let mut textures = Textures::default();
     let mut fonts = Fonts::new(&mut textures);
-    let font = fonts.push(Texture::WHITE, Some(baked));
+    let font = fonts.push(Some(inter()));
     let style = TextStyle {
         font: Some(font),
         size: 1.0,
         color: Vec4::ONE,
         align: [Align::Start; 2],
     };
+    fonts.baked(&mut textures, "0123456789aHi", &style);
+    // A frame of its own, so the bake's text isn't counted against it.
+    fonts.place(&mut textures);
     let fill = MOST_FRAME_TEXT / MOST_TEXT;
     let texts: Vec<String> = (0..=fill)
         .map(|text| format!("{text:02}{}", "a".repeat(MOST_TEXT - 2)))
@@ -801,14 +1000,15 @@ fn texts_kept_past_their_cap_keep_only_the_last_frames() {
         offset: Vec2::ZERO,
         line: 0,
         at: 0,
-        placed: None,
+        glyph: None,
+        rtl: false,
     };
     let keep = |shapes: &mut Shapes, text: &str, glyphs: usize| -> u64 {
-        let key = shapes.keyed.hash_one((None::<u32>, text));
+        let key = shapes.keyed.hash_one((0_u32, text));
         let from = (shapes.glyphs.len(), shapes.widths.len());
         shapes.glyphs.extend(std::iter::repeat_n(glyph, glyphs));
         shapes.widths.push(0.5);
-        shapes.keep(key, None, text, from);
+        shapes.keep(key, 0, false, text, from);
         key
     };
     let big = "b".repeat(MOST_FRAME_TEXT);
@@ -816,13 +1016,13 @@ fn texts_kept_past_their_cap_keep_only_the_last_frames() {
         let mut shapes = Shapes::default();
         let old = keep(&mut shapes, first, glyphs);
         shapes.end_frame();
-        assert!(shapes.find(old, None, first).is_some(), "at its cap");
+        assert!(shapes.find(old, 0, first).is_some(), "at its cap");
         shapes.end_frame();
         let new = keep(&mut shapes, "new", 1);
         shapes.end_frame();
-        assert!(shapes.find(old, None, first).is_none(), "past its cap");
+        assert!(shapes.find(old, 0, first).is_none(), "past its cap");
         assert!(
-            shapes.find(new, None, "new").is_some(),
+            shapes.find(new, 0, "new").is_some(),
             "drawn in the ending frame"
         );
         assert_eq!(shapes.live, 1);
@@ -844,10 +1044,10 @@ fn texts_without_glyphs_keep_their_arenas_compacted() {
         text.clear();
         write!(text, "{frame:04}").expect("a string takes text");
         text.push_str(&"\n".repeat(996));
-        let key = shapes.keyed.hash_one((None::<u32>, text.as_str()));
+        let key = shapes.keyed.hash_one((0_u32, text.as_str()));
         let from = (shapes.glyphs.len(), shapes.widths.len());
         shapes.widths.extend([0.0; 100]);
-        shapes.keep(key, None, &text, from);
+        shapes.keep(key, 0, false, &text, from);
         shapes.end_frame();
     }
     let kept = KEPT_FRAMES as usize + 1;
@@ -855,4 +1055,44 @@ fn texts_without_glyphs_keep_their_arenas_compacted() {
     assert!(texts <= 2 * kept * 1000, "{texts} bytes of texts");
     let widths = shapes.widths.len();
     assert!(widths <= 2 * kept * 100, "{widths} widths");
+}
+
+/// Once every page is full, the page drawn least lately empties for the glyphs wanted, and its
+/// glyphs bake again when next drawn. A page drawn this frame never empties.
+#[test]
+fn the_page_drawn_least_lately_empties_once_all_are_full() {
+    let mut textures = Textures::default();
+    let mut pages = Pages::new(&mut textures);
+    // A cell as large as a page can hold takes a page.
+    let side = PAGE - 2 * bake::GAP;
+    let cell = Cell {
+        size: [side, side],
+        low: Vec2::ZERO,
+        texels: vec![[0; 4]; (side * side) as usize],
+    };
+    let most = pages::MOST_PAGES;
+    let glyphs: Vec<u32> = (0..=most as u32)
+        .map(|id| pages.glyph(pages::key(7, id)))
+        .collect();
+    for &glyph in &glyphs[..most] {
+        assert!(pages.put(glyph, Some(&cell), &mut textures), "a page each");
+    }
+    let last = glyphs[most];
+    assert!(
+        !pages.put(last, Some(&cell), &mut textures),
+        "every page took one this frame"
+    );
+    pages.end_frame();
+    // Every page but the third drawn this frame.
+    for (at, &glyph) in glyphs[..most].iter().enumerate() {
+        if at != 2 {
+            pages.drawn(glyph).expect("baked");
+        }
+    }
+    assert!(
+        pages.put(last, Some(&cell), &mut textures),
+        "the third emptied"
+    );
+    assert_eq!(pages.glyphs[glyphs[2] as usize].state, State::Unbaked);
+    assert_eq!(pages.drawn(last).map(|(_, placed)| placed.page), Some(2));
 }

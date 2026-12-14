@@ -1,17 +1,24 @@
 //! Text shaped, in ems, and kept between frames, so text drawn again isn't shaped again.
+//!
+//! A line is shaped in pieces of one face, one script and one direction, in the order they're
+//! shown, left to right. gg-bidi resolves its directions, as the text's first strong character sets
+//! the direction of all its lines.
 
 use std::collections::HashMap;
 use std::hash::BuildHasher;
 use std::ops::Range;
-use std::panic::{self, AssertUnwindSafe};
 
+use gg_bidi::{Bidi, Class};
 use gg_core::math::Vec2;
-use harfrust::{Direction, Feature, ShapeOptions, ShapePlan, ShaperData, Tag, UnicodeBuffer};
-use skrifa::FontRef;
+use harfrust::{Direction, ShapeOptions, Tag, UnicodeBuffer};
+use skrifa::charmap::Charmap;
+use skrifa::{FontRef, MetadataProvider};
 
 #[cfg(doc)]
 use super::Fonts;
-use super::baked::{Baked, Placed};
+use super::face::{self, Face};
+use super::pages::{self, Pages};
+use super::{Chain, FaceId, ICONS_FACE, MOST_CHAIN, icons};
 use crate::ecs::hasher::{Keyed, Mixed};
 
 /// Frames a shaped text is kept unused before its room is taken back.
@@ -55,64 +62,67 @@ pub(super) struct Shapes {
     spare_widths: Vec<f32>,
 }
 
-/// A text shaped in a font: its key, the font baked (`None` for Inter), and its ranges in the
-/// arenas. `used` is the last frame that drew it; `None` while not in use.
+/// A text shaped: its key, the face it's shaped in first, whether it runs right to left, and its
+/// ranges in the arenas. `used` is the last frame that drew it; `None` while not in use.
 pub(super) struct Kept {
     key: u64,
-    font: Option<u32>,
+    pub(super) face: FaceId,
+    pub(super) rtl: bool,
     text: Range<usize>,
     pub(super) glyphs: Range<usize>,
     pub(super) widths: Range<usize>,
     pub(super) used: Option<u64>,
 }
 
-/// A glyph shaped, in ems: its advance, its offset from the pen, its line and its place in the
-/// field (`None` if it draws nothing).
+/// A glyph shaped, in ems: its advance, its offset from the pen, its line, and which glyph it is.
+///
+/// A line's glyphs are in the order they're shown, left to right.
 #[derive(Clone, Copy)]
 pub(super) struct Shaped {
     pub(super) advance: f32,
     pub(super) offset: Vec2,
     pub(super) line: u32,
-    /// Where its character starts in the whole text, in bytes, for drawing only a text's start.
+    /// Where its cluster's characters start in the whole text, in bytes.
     pub(super) at: u32,
-    pub(super) placed: Option<Placed>,
+    /// Its place in [`Pages::glyphs`]. `None` draws nothing: whitespace or a control character
+    /// that no font has.
+    pub(super) glyph: Option<u32>,
+    /// Whether its piece runs right to left, so its cluster's characters go from its right.
+    pub(super) rtl: bool,
 }
 
 impl Shapes {
-    /// The entry holding `text` in `font`, if kept, marked used this frame.
-    pub(super) fn find(&mut self, key: u64, font: Option<u32>, text: &str) -> Option<u32> {
+    /// The entry holding `text` shaped in face `face` first, if kept, marked used this frame.
+    pub(super) fn find(&mut self, key: u64, face: FaceId, text: &str) -> Option<u32> {
         let &at = self.by_key.get(&key)?;
         let shape = &mut self.entries[at as usize];
-        if shape.font != font || self.texts[shape.text.clone()] != *text {
+        if shape.face != face || self.texts[shape.text.clone()] != *text {
             return None;
         }
         shape.used = Some(self.frame);
         Some(at)
     }
 
-    /// The entry holding `text` in `font`, which `baked` is, shaped now unless it's kept.
-    pub(super) fn of(
-        &mut self,
-        baked: &Baked,
-        font: Option<u32>,
-        text: &str,
-        buffer: &mut Option<UnicodeBuffer>,
-    ) -> u32 {
-        let key = self.keyed.hash_one((font, text));
-        if let Some(at) = self.find(key, font, text) {
+    /// The entry holding `text` shaped by `shaper`, shaped now unless it's kept.
+    pub(super) fn of(&mut self, shaper: &mut Shaper<'_>, text: &str) -> u32 {
+        let face = shaper.chain.first();
+        let key = self.keyed.hash_one((face, text));
+        if let Some(at) = self.find(key, face, text) {
             return at;
         }
         let from = (self.glyphs.len(), self.widths.len());
-        shape(baked, text, buffer, (&mut self.glyphs, &mut self.widths));
-        self.keep(key, font, text, from);
+        let rtl = shaper.shape(text, (&mut self.glyphs, &mut self.widths));
+        self.keep(key, face, rtl, text, from);
         self.by_key[&key]
     }
 
-    /// Keeps the glyphs and lines shaped last, from `glyphs` and `widths` on, as `text` in `font`.
+    /// Keeps the glyphs and lines shaped last, from `glyphs` and `widths` on, as `text` shaped in
+    /// face `face` first, running right to left if `rtl`.
     pub(super) fn keep(
         &mut self,
         key: u64,
-        font: Option<u32>,
+        face: FaceId,
+        rtl: bool,
         text: &str,
         (glyphs, widths): (usize, usize),
     ) {
@@ -120,7 +130,8 @@ impl Shapes {
         self.texts.push_str(text);
         let shape = Kept {
             key,
-            font,
+            face,
+            rtl,
             text: start..self.texts.len(),
             glyphs: glyphs..self.glyphs.len(),
             widths: widths..self.widths.len(),
@@ -222,8 +233,7 @@ impl Shapes {
         std::mem::swap(&mut self.widths, widths);
     }
 
-    /// Forgets every text, as when a font's glyphs change.
-    #[cfg(feature = "dev")]
+    /// Forgets every text, as when a font's glyphs or the fallback fonts change.
     pub(super) fn forget(&mut self) {
         self.by_key.clear();
         self.free.clear();
@@ -240,80 +250,237 @@ impl Shapes {
     }
 }
 
-/// Shapes `text` in `baked`, appending its glyphs and each line's width, in ems, to `into`.
-///
-/// `buffer` is what shaping takes and gives back between texts.
-pub(super) fn shape(
-    baked: &Baked,
-    text: &str,
-    buffer: &mut Option<UnicodeBuffer>,
-    (glyphs, widths): (&mut Vec<Shaped>, &mut Vec<f32>),
-) {
-    let font = FontRef::new(&baked.bytes).expect("it read as it baked");
-    let shaper = baked.shaping.shaper(&font).build();
-    let features = features();
-    let units = baked.units_per_em;
-    let mut unshaped = buffer.take().unwrap_or_default();
-    let mut start = 0;
-    for (number, line) in (0..).zip(text.split('\n')) {
-        let line_start = start;
-        start += line.len() + 1;
-        let line = line.strip_suffix('\r').unwrap_or(line);
-        unshaped.push_str(line);
-        // Set as the plan was made for, because shaping checks it.
-        unshaped.set_direction(Direction::LeftToRight);
-        unshaped.set_script(harfrust::script::LATIN);
-        let options = ShapeOptions::new().plan(Some(&baked.plan));
-        let shaped = shaper.shape(unshaped, options.features(&features));
-        let mut width = 0.0;
-        for (info, at) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
-            // An icon isn't in the font's file, so to the shaper it's missing.
-            let icon = (info.glyph_id == 0).then(|| baked.icon(line, info.cluster));
-            let (id, advance) =
-                (icon.flatten()).unwrap_or((info.glyph_id, at.x_advance as f32 / units));
-            width += advance;
+/// What a text is shaped by: its chain of faces, the faces, the glyphs they've been shaped into,
+/// and what shaping reuses.
+pub(super) struct Shaper<'a> {
+    pub(super) chain: Chain,
+    pub(super) faces: &'a mut [Option<Face>],
+    pub(super) pages: &'a mut Pages,
+    pub(super) scratch: &'a mut Scratch,
+}
+
+/// What shaping reuses between texts, so it allocates nothing once it has shaped a line as long.
+#[derive(Default)]
+pub(crate) struct Scratch {
+    buffer: Option<UnicodeBuffer>,
+    bidi: Bidi,
+    /// A line's runs of one face, in text order: where each starts, and its face.
+    faces: Vec<(usize, FaceId)>,
+    /// A line's runs of one script, in text order, as `faces`.
+    scripts: Vec<(usize, gg_bidi::Script)>,
+    /// A line's pieces, in the order they're shown.
+    pieces: Vec<Piece>,
+    /// What each byte's cluster advances the pen, as [`Fonts::wrap`] reads a text.
+    pub(super) advances: Vec<f32>,
+}
+
+/// Bytes of a line in one face, one script and one direction.
+struct Piece {
+    bytes: Range<usize>,
+    face: FaceId,
+    script: gg_bidi::Script,
+    rtl: bool,
+}
+
+impl Shaper<'_> {
+    /// Shapes `text`, appending its glyphs and each line's width, in ems, to `into`. Returns
+    /// whether it runs right to left, by its first strong character.
+    pub(super) fn shape(&mut self, text: &str, into: (&mut Vec<Shaped>, &mut Vec<f32>)) -> bool {
+        let (glyphs, widths) = into;
+        let rtl = super::right_to_left(text);
+        let mut start = 0;
+        for (number, line) in (0..).zip(text.split('\n')) {
+            let line_start = start;
+            start += line.len() + 1;
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            self.pieces(line, rtl);
+            let mut width = 0.0;
+            for at in 0..self.scratch.pieces.len() {
+                width += self.shape_piece(line, at, (&mut *glyphs, (line_start, number)));
+            }
+            widths.push(width);
+        }
+        rtl
+    }
+
+    /// Splits `line` into pieces, in the order they're shown, in a text running right to left if
+    /// `rtl`.
+    fn pieces(&mut self, line: &str, rtl: bool) {
+        let Scratch {
+            bidi,
+            faces,
+            scripts,
+            pieces,
+            ..
+        } = &mut *self.scratch;
+        pieces.clear();
+        if line.is_empty() {
+            return;
+        }
+        faces.clear();
+        itemize(self.faces, &self.chain, line, |at, face| {
+            faces.push((at, face))
+        });
+        scripts.clear();
+        gg_bidi::script_runs(line, |bytes, script| scripts.push((bytes.start, script)));
+        let way = match rtl {
+            true => gg_bidi::Direction::RightToLeft,
+            false => gg_bidi::Direction::LeftToRight,
+        };
+        bidi.resolve(line, Some(way));
+        for run in bidi.runs() {
+            let (from, rtl) = (pieces.len(), run.level % 2 == 1);
+            let mut at = run.bytes.start;
+            while at < run.bytes.end {
+                let (face, face_end) = run_at(faces, at, line.len());
+                let (script, script_end) = run_at(scripts, at, line.len());
+                let end = face_end.min(script_end).min(run.bytes.end);
+                pieces.push(Piece {
+                    bytes: at..end,
+                    face,
+                    script,
+                    rtl,
+                });
+                at = end;
+            }
+            // A right-to-left run shows its pieces from its end.
+            if rtl {
+                pieces[from..].reverse();
+            }
+        }
+    }
+
+    /// Shapes the piece of `line` at `at` in the line's pieces, appending its glyphs to `into`'s
+    /// with its line's start in the text and number. Returns its width in ems.
+    fn shape_piece(
+        &mut self,
+        line: &str,
+        at: usize,
+        (glyphs, (line_start, number)): (&mut Vec<Shaped>, (usize, u32)),
+    ) -> f32 {
+        let piece = &self.scratch.pieces[at];
+        let (bytes, face_id, script, rtl) =
+            (piece.bytes.clone(), piece.face, piece.script, piece.rtl);
+        let mut push = |pages: &mut Pages, glyph: Option<(FaceId, u32)>, byte, advance, offset| {
             glyphs.push(Shaped {
                 advance,
-                offset: Vec2::new(at.x_offset as f32 / units, at.y_offset as f32 / units),
+                offset,
                 line: number,
-                at: (line_start + info.cluster as usize) as u32,
-                placed: baked.placed(id, line, info.cluster),
+                at: (line_start + byte) as u32,
+                glyph: glyph.map(|(face, id)| pages.glyph(pages::key(face, id))),
+                rtl,
             });
+            advance
+        };
+        if face_id == ICONS_FACE {
+            let icons = line[bytes.clone()].char_indices();
+            let mut shaped = |(byte, character)| {
+                let (id, advance) = icons::glyph_of(character).unwrap_or((0, 0.0));
+                let glyph = Some((ICONS_FACE, id));
+                push(self.pages, glyph, bytes.start + byte, advance, Vec2::ZERO)
+            };
+            return match rtl {
+                true => icons.rev().map(&mut shaped).sum(),
+                false => icons.map(&mut shaped).sum(),
+            };
         }
-        widths.push(width);
-        unshaped = shaped.clear();
+        let first = self.chain.first();
+        let read = &mut self.faces[face_id as usize];
+        let face = read.get_or_insert_with(|| face::OWN[face_id as usize].load());
+        let units = face.units_per_em;
+        let script = harfrust::Script::from_iso15924_tag(Tag::new(&script.tag()));
+        let script = script.unwrap_or(harfrust::script::UNKNOWN);
+        let direction = match rtl {
+            true => Direction::RightToLeft,
+            false => Direction::LeftToRight,
+        };
+        let features = face::features(script);
+        let (font, data, plan) = face.shaping(script, direction);
+        let shaper = data.shaper(&font).build();
+        let mut unshaped = self.scratch.buffer.take().unwrap_or_default();
+        unshaped.push_str(&line[bytes.clone()]);
+        unshaped.set_pre_context(&line[..bytes.start]);
+        unshaped.set_post_context(&line[bytes.end..]);
+        // Set as the plan was made for, because shaping checks it.
+        unshaped.set_direction(direction);
+        unshaped.set_script(script);
+        let options = ShapeOptions::new().plan(Some(plan)).features(features);
+        let shaped = shaper.shape(unshaped, options);
+        let mut width = 0.0;
+        for (info, at) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
+            let byte = bytes.start + info.cluster as usize;
+            // A character no face has went to the text's own, whose `.notdef` draws for it.
+            let glyph = match info.glyph_id {
+                0 if line[byte..].starts_with(|c: char| c.is_whitespace() || c.is_control()) => {
+                    None
+                }
+                0 => Some((first, 0)),
+                id => Some((face_id, id)),
+            };
+            let advance = at.x_advance as f32 / units;
+            let offset = Vec2::new(at.x_offset as f32, at.y_offset as f32) / units;
+            width += push(self.pages, glyph, byte, advance, offset);
+        }
+        self.scratch.buffer = Some(shaped.clear());
+        width
     }
-    *buffer = Some(unshaped);
 }
 
-/// Features text is shaped without: glyph substitutions the field may lack (ligatures, contextual
-/// alternates).
-///
-/// Kerning and mark positioning stay.
-pub(super) fn features() -> [Feature; 5] {
-    let off = |tag: &[u8; 4]| Feature::new(Tag::new(tag), 0, ..);
-    [
-        off(b"liga"),
-        off(b"clig"),
-        off(b"dlig"),
-        off(b"calt"),
-        off(b"rlig"),
-    ]
+/// The value of the run of `runs` that holds byte `at`, and where that run ends: the next run's
+/// start, or `end`.
+fn run_at<T: Copy>(runs: &[(usize, T)], at: usize, end: usize) -> (T, usize) {
+    let next = runs.partition_point(|&(start, _)| start <= at);
+    let ends = runs.get(next).map_or(end, |&(start, _)| start);
+    (runs[next - 1].1, ends)
 }
 
-/// What shapes left-to-right Latin text in the font in `bytes`, without [`features`].
+/// Gives each run of `line`'s characters drawn from one face of `chain`, in order: where it starts
+/// and its face.
 ///
-/// The error says what's wrong with the font, a panic in reading it included.
-pub(super) fn shaping(bytes: &[u8]) -> std::result::Result<(ShaperData, ShapePlan), String> {
-    // harfrust can panic on a malformed font. The panic is the file's doing.
-    let shaping = panic::catch_unwind(AssertUnwindSafe(|| {
-        let font = FontRef::new(bytes).map_err(|error| error.to_string())?;
-        let shaping = ShaperData::new(&font);
-        let shaper = shaping.shaper(&font).build();
-        let direction = Direction::LeftToRight;
-        let latin = Some(harfrust::script::LATIN);
-        let plan = ShapePlan::new(&shaper, direction, latin, None, &features());
-        Ok((shaping, plan))
-    }));
-    shaping.unwrap_or_else(|_| Err("its reading panicked on it".to_owned()))
+/// A character draws from the first face that has it, with two exceptions that keep a piece of one
+/// face whole:
+///
+/// - A mark or a joiner (bidirectional class NSM or BN) stays in the face of the character before
+///   it.
+/// - A character of no script of its own (Common or Inherited), such as a space, a digit or
+///   punctuation, stays in that face if the face has it.
+///
+/// A character no face has goes to the chain's first face, which draws its `.notdef`.
+fn itemize(faces: &[Option<Face>], chain: &Chain, line: &str, mut run: impl FnMut(usize, FaceId)) {
+    let chained = chain.faces();
+    // Each face's character map, read as first needed.
+    let mut maps: [Option<Option<Charmap<'_>>>; MOST_CHAIN] = Default::default();
+    let mut has = |at: usize, character: char| {
+        let face = chained[at];
+        if face == ICONS_FACE {
+            return icons::glyph_of(character).is_some();
+        }
+        let map = maps[at].get_or_insert_with(|| {
+            let bytes = match faces.get(face as usize) {
+                Some(Some(read)) => &*read.bytes,
+                _ => face::OWN.get(face as usize)?.file,
+            };
+            Some(FontRef::new(bytes).ok()?.charmap())
+        });
+        map.as_ref().is_some_and(|map| map.map(character).is_some())
+    };
+    let mut current = None;
+    for (byte, character) in line.char_indices() {
+        let kept = current.filter(|&at| {
+            matches!(gg_bidi::class(character), Class::NSM | Class::BN)
+                || matches!(
+                    gg_bidi::script(character),
+                    gg_bidi::Script::COMMON | gg_bidi::Script::INHERITED
+                ) && has(at, character)
+        });
+        let at = kept.unwrap_or_else(|| {
+            (0..chained.len())
+                .find(|&at| has(at, character))
+                .unwrap_or(0)
+        });
+        if current != Some(at) {
+            run(byte, chained[at]);
+            current = Some(at);
+        }
+    }
 }

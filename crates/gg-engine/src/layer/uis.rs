@@ -308,7 +308,7 @@ impl Context {
         match kind {
             AssetKind::Font if name == "inter" => {}
             AssetKind::Font if name == "inter-bold" => {
-                self.add_bold()?;
+                self.add_bold();
             }
             AssetKind::Font => {
                 self.load_named([Asset::Font(name)], self.session.follows);

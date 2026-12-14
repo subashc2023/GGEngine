@@ -1657,7 +1657,7 @@ fn a_panel_shows_through_its_mask_once_that_has_streamed() {
 /// How far the distances of [`ring_and_square`]'s field reach, in its texels.
 const FIELD_RANGE: f32 = 8.0;
 
-/// A field of two cells, a ring then a square, as a font's field holds glyphs.
+/// A field of two cells, a ring then a square, as a page of glyphs holds them.
 fn ring_and_square(stores: &mut Stores) -> Texture {
     /// Each cell's texels across and down.
     const CELL: u32 = 32;

@@ -3,7 +3,8 @@
 //! The cooker's output is what a run makes of each file. It takes:
 //!
 //! - the package's [`Writer`];
-//! - fonts, shaders, textures, models and mip levels made, and cooked models read, as a run does;
+//! - fonts read, and shaders, textures, models and mip levels made, and cooked models read, as a
+//!   run does;
 //! - [`in_order`], to make them on the job system's threads.
 
 use std::path::{Path, PathBuf};
@@ -20,11 +21,13 @@ use crate::package::Files;
 pub use crate::package::{Kind, Writer};
 pub use crate::sheet::SheetCells;
 
-/// Font `name`'s file at `path`, baked as [`Context::add_font`](crate::Context::add_font) bakes
-/// it, on the threads [`jobs::start`](crate::jobs::start) starts.
+/// Font `name`'s file at `path`, checked as [`Context::add_font`](crate::Context::add_font) reads
+/// it.
+///
+/// The package holds the file, and a run bakes its glyphs as text first draws them.
 ///
 /// Fails as `add_font` does.
-pub fn bake_font(name: &str, path: &Path) -> Result<Vec<u8>> {
+pub fn read_font(name: &str, path: &Path) -> Result<Vec<u8>> {
     crate::font::cook(name, path)
 }
 

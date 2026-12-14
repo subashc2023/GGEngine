@@ -257,7 +257,7 @@
 //! | `text.size` | a length: `$type.body` by default, times the player's text size |
 //! | `text.color` | a color: `$color.text` by default |
 //! | `text.case` | `upper`, `lower` or `as_written` |
-//! | `text.align` | where lines go across the text's box: `start`, `center` or `end` |
+//! | `text.align` | where lines go across the text's box: `start`, `center` or `end`, `start` the right for text that runs right to left |
 //! | `text.tracking` | ems more between letters |
 //! | `text.line` | ems between baselines, 0 for the font's own |
 //! | `text.outline` | a width in ems, at most 0.08, and a color |

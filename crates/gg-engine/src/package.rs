@@ -3,20 +3,23 @@
 //! `tools/cook` writes it (see its root), and a build without `dev` runs from it. A file is cooked
 //! in two cases:
 //!
-//! - the engine would otherwise make something of it as it loads (a font's field, a shader's
-//!   SPIR-V);
+//! - the engine would otherwise make something of it as it loads (a shader's SPIR-V);
 //! - it draws faster cooked (a compressed texture, a model's optimized meshes).
+//!
+//! A font goes as its file, checked as a run reads it, because glyphs bake as text first draws
+//! them.
 //!
 //! [`Files`] is where a run reads the files: its package or the disk.
 //!
 //! The format, every number little-endian:
 //!
 //! ```text
-//! header   56 bytes: "GGPK", the version (10), the number of entries, the string table's length,
+//! header   64 bytes: "GGPK", the version (11), the number of entries, the string table's length,
 //!          then the asset root's path and the start scene's, each from the project's directory,
-//!          the project's relay, its UIs' theme's path from the asset root, and its identifier, as
-//!          its manifest gives them, each its start and length in the string table, all but the
-//!          asset root's 0 long for none
+//!          the project's relay, its UIs' theme's path from the asset root, its identifier, and its
+//!          fallback fonts' paths from the asset root, `\n` between them, as its manifest gives
+//!          them, each its start and length in the string table, all but the asset root's 0 long
+//!          for none
 //! entries  40 bytes each, in the order of their paths' bytes: an ID (0 for none), the offset and
 //!          length of its data, its length once read, its path's start in the string table, its
 //!          path's length (16 bits), its kind and its codec (8 bits each)
@@ -51,10 +54,11 @@ use crate::{dirs, jobs};
 const MAGIC: &[u8; 4] = b"GGPK";
 /// The format's version.
 ///
-/// It changes whenever the format changes, or what an entry of some kind holds (a baked font's
-/// layout, a cooked model's). It is 10 since the header names the game's identifier.
-const VERSION: u32 = 10;
-const HEADER: usize = 56;
+/// It changes whenever the format changes, or what an entry of some kind holds (a font's, a cooked
+/// model's). It is 11 since a font's entry holds its file alone, and the header names the
+/// fallback fonts.
+const VERSION: u32 = 11;
+const HEADER: usize = 64;
 const ENTRY: usize = 40;
 /// Each entry's data starts at a multiple of this, so mapped data is aligned for any of the GPU's
 /// types.
@@ -119,7 +123,7 @@ impl Kind {
     fn words(self) -> &'static str {
         match self {
             Self::File => "a file",
-            Self::Font => "a baked font",
+            Self::Font => "a font's file",
             Self::Shader => "a compiled shader",
             Self::Texture => "a compressed texture",
             Self::Model => "a cooked model",
@@ -161,6 +165,8 @@ pub(crate) struct Package {
     theme: Option<Box<str>>,
     /// A folder's name on every OS.
     identifier: Option<Box<str>>,
+    /// The paths of the fallback fonts from the asset root, first to last.
+    fallback_fonts: Vec<Box<str>>,
 }
 
 impl Package {
@@ -172,8 +178,8 @@ impl Package {
     /// - `package.bad`: the file isn't a package of this version, or its table doesn't hold
     ///   together. That covers an entry past the file's end, and a path that isn't UTF-8 or isn't
     ///   inside the asset root on every OS (like [`Writer::add`] refuses). It also covers paths out
-    ///   of order or twice, an ID twice, a kind or codec this engine doesn't know, and lengths its
-    ///   codec can't have.
+    ///   of order or twice, an ID twice, a kind or codec this engine doesn't know, lengths its
+    ///   codec can't have, and more fallback fonts than a manifest may name.
     pub(crate) fn open(path: &Path) -> Result<Self> {
         let unreadable = |error: io::Error| {
             let message = format!("can't read the package {}", path.display());
@@ -232,6 +238,19 @@ impl Package {
         let relay = optional(32).map_err(bad)?;
         let theme = optional(40).map_err(bad)?;
         let identifier = optional(48).map_err(bad)?;
+        let fallback_fonts: Vec<Box<str>> = (optional(56).map_err(bad)?.iter())
+            .flat_map(|fonts| fonts.split('\n'))
+            .map(Box::from)
+            .collect();
+        if fallback_fonts.len() > crate::font::MOST_FALLBACK_FONTS {
+            let most = crate::font::MOST_FALLBACK_FONTS;
+            return Err(bad(format!("it names more than {most} fallback fonts")));
+        }
+        if fallback_fonts.iter().any(|font| !inside(font)) {
+            return Err(bad(
+                "a fallback font isn't a path inside the asset root".to_owned()
+            ));
+        }
         if identifier
             .as_deref()
             .is_some_and(|identifier| !dirs::is_folder_name(identifier))
@@ -314,6 +333,7 @@ impl Package {
             relay,
             theme,
             identifier,
+            fallback_fonts,
         })
     }
 
@@ -340,6 +360,11 @@ impl Package {
     /// The game's identifier, as the manifest gives it, if any.
     pub(crate) fn identifier(&self) -> Option<&str> {
         self.identifier.as_deref()
+    }
+
+    /// The paths of the fallback fonts from the asset root, as the manifest gives them.
+    pub(crate) fn fallback_fonts(&self) -> impl Iterator<Item = &str> {
+        self.fallback_fonts.iter().map(|font| &**font)
     }
 
     /// Whether it holds any model.
@@ -668,6 +693,8 @@ pub struct Writer {
     relay: Option<String>,
     theme: Option<String>,
     identifier: Option<String>,
+    /// `\n` between them, as the header holds them; `None` for none.
+    fallback_fonts: Option<String>,
     /// Each entry's ID (0 for none), kind and data, by path.
     entries: BTreeMap<String, (u64, Kind, Vec<u8>)>,
 }
@@ -684,6 +711,7 @@ impl Writer {
             relay: relay.map(str::to_owned),
             theme: None,
             identifier: None,
+            fallback_fonts: None,
             entries: BTreeMap::new(),
         }
     }
@@ -699,6 +727,17 @@ impl Writer {
     #[must_use]
     pub fn identifier(mut self, identifier: Option<&str>) -> Self {
         self.identifier = identifier.map(str::to_owned);
+        self
+    }
+
+    /// Names the fallback fonts, by their paths from the asset root, as the project's manifest
+    /// does.
+    ///
+    /// The manifest's checks keep their number and paths to what a run reads.
+    #[must_use]
+    pub fn fallback_fonts<'a>(mut self, fonts: impl IntoIterator<Item = &'a str>) -> Self {
+        let fonts: Vec<&str> = fonts.into_iter().collect();
+        self.fallback_fonts = (!fonts.is_empty()).then(|| fonts.join("\n"));
         self
     }
 
@@ -766,6 +805,7 @@ impl Writer {
         let relay = optional(&self.relay)?;
         let theme = optional(&self.theme)?;
         let identifier = optional(&self.identifier)?;
+        let fallback_fonts = optional(&self.fallback_fonts)?;
         let mut paths = Vec::with_capacity(self.entries.len());
         for path in self.entries.keys() {
             paths.push(string(path)?);
@@ -788,6 +828,8 @@ impl Writer {
             theme.1,
             identifier.0,
             identifier.1,
+            fallback_fonts.0,
+            fallback_fonts.1,
         ] {
             bytes.extend_from_slice(&number.to_le_bytes());
         }
@@ -849,11 +891,16 @@ mod tests {
     /// What's written reads back.
     ///
     /// That covers each entry by path and kind, its ID both ways, the asset root, the start scene,
-    /// the relay and the theme. The same entries, added in any order, make the same bytes.
+    /// the relay, the theme and the fallback fonts. The same entries, added in any order, make the
+    /// same bytes.
     #[test]
     fn a_package_reads_back_what_was_written() {
         let (relay, theme) = (Some("relay.example.com:7800"), Some("ui/night.theme"));
-        let named = |writer: Writer| writer.theme(theme).identifier(Some("com.studio.game"));
+        let fonts = ["fonts/jp.otf", "fonts/kr.ttf"];
+        let named = |writer: Writer| {
+            let writer = writer.theme(theme).identifier(Some("com.studio.game"));
+            writer.fallback_fonts(fonts)
+        };
         let mut writer = named(Writer::new(".", Some("scenes/arena.ron"), relay));
         let id = 0x5f3c_9a1e_07b2_d846;
         writer
@@ -871,6 +918,7 @@ mod tests {
         assert_eq!(package.start(), Some("scenes/arena.ron"));
         assert_eq!((package.relay(), package.theme()), (relay, theme));
         assert_eq!(package.identifier(), Some("com.studio.game"));
+        assert!(package.fallback_fonts().eq(fonts));
         let stone = package
             .read("textures/stone.png", Kind::File, u64::MAX)
             .unwrap();
@@ -936,7 +984,7 @@ mod tests {
     ///
     /// - A file that isn't a package.
     /// - A table that doesn't hold together.
-    /// - An asset root, start scene, theme or identifier a manifest couldn't have.
+    /// - An asset root, start scene, theme, identifier or fallback fonts a manifest couldn't have.
     /// - An entry's path outside the root, or one that shares its bytes with another's.
     ///
     /// A file that isn't there is `package.unreadable`.
@@ -954,6 +1002,7 @@ mod tests {
         let package = Package::open(&path).unwrap();
         assert_eq!((package.start(), package.relay()), (None, None));
         assert_eq!((package.theme(), package.identifier()), (None, None));
+        assert_eq!(package.fallback_fonts().count(), 0);
         let mut cases: Vec<(&str, Vec<u8>)> = Vec::new();
         let mut magic = good.clone();
         magic[0] = b'X';
@@ -1028,6 +1077,18 @@ mod tests {
             let path = written(&Writer::new(assets, start, None).theme(theme), "outside");
             let error = Package::open(&path).unwrap_err();
             assert_eq!(error.code(), "package.bad", "{assets}: {error:#}");
+            let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        }
+        let many: Vec<String> = (0..=crate::font::MOST_FALLBACK_FONTS)
+            .map(|font| format!("{font}.ttf"))
+            .collect();
+        for fonts in [
+            vec!["a.ttf", "../b.ttf"],
+            many.iter().map(String::as_str).collect(),
+        ] {
+            let path = written(&Writer::new(".", None, None).fallback_fonts(fonts), "fonts");
+            let error = Package::open(&path).unwrap_err();
+            assert_eq!(error.code(), "package.bad", "{error:#}");
             let _ = std::fs::remove_dir_all(path.parent().unwrap());
         }
         for identifier in ["..", "com.studio/game", "/tmp", ""] {

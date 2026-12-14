@@ -347,6 +347,7 @@ impl Context {
     pub fn loading(&self) -> Loading {
         Loading {
             decoding: self.gpu.loader.pending(),
+            glyphs: self.gpu.fonts.waited(),
             streaming: self.gpu.streamed,
         }
     }
@@ -604,7 +605,7 @@ impl Context {
     ///
     /// # Panics
     ///
-    /// - If `texture` is the engine's white texture or a font's field, which aren't removed.
+    /// - If `texture` is the engine's white texture or a page of glyphs, which aren't removed.
     /// - If `texture` is a model's image, which goes with its [model](Self::remove_model).
     /// - If `texture` is another context's.
     pub fn remove_texture(&mut self, texture: Texture) {
@@ -686,7 +687,7 @@ impl Context {
     pub(super) fn unremovable(&self, texture: Texture) -> Option<&'static str> {
         if self.project.assets.name(texture).is_none() {
             return Some(
-                "is the engine's white texture, a font's field or another context's texture, none \
+                "is the engine's white texture, a page of glyphs or another context's texture, none \
                  of which is removed",
             );
         }
@@ -748,29 +749,23 @@ impl Context {
 
     /// Loads the TrueType or OpenType font at `path`, a `.ttf` or `.otf` file, to draw text in.
     ///
-    /// [`draw_text`](Self::draw_text) draws text in the font through the handle. Loading bakes the
-    /// font's field: a data texture of multi-channel signed distance fields. The field has one for
-    /// each glyph the font has of the characters Windows-1252 prints and the arrows `←↑→↓`, and one
-    /// for its `.notdef`. The `.notdef` draws for characters the font or field lacks, except
-    /// whitespace and control characters. The outlines are the default instance's (a variable
-    /// font's at its axes' defaults). They're unhinted, because the field draws at any size.
+    /// [`draw_text`](Self::draw_text) draws text in the font through the handle. Loading reads the
+    /// file, and checks it's a font of outlines. Glyphs bake as text first draws them, from the
+    /// outlines of the default instance (a variable font's at its axes' defaults), unhinted
+    /// because they draw at any size. A character the font lacks draws from the game's fallback
+    /// fonts or the engine's. `name` names the font in errors. The add logs `asset.font_loaded`
+    /// with its duration.
     ///
-    /// `name` names the font in errors and its field in GPU captures, as `<name> field`. Frames
-    /// stream the field to the GPU, and text draws nothing until it's there. The field grows as
-    /// glyphs bake. The add logs `asset.font_loaded` with its duration.
-    ///
-    /// A file added again, by any form of its path, gives the first font without baking again. So
-    /// does an asset's file renamed or moved since, by its ID. Scenes, snapshots, recordings and
-    /// the tool API name the font by its asset ID where its file has one, else by its path, like a
-    /// texture. In a development run that serves the tool API, the font bakes again off the main
-    /// thread as its file changes.
+    /// A file added again, by any form of its path, gives the first font without reading it
+    /// again. So does an asset's file renamed or moved since, by its ID. Scenes, snapshots,
+    /// recordings and the tool API name the font by its asset ID where its file has one, else by
+    /// its path, like a texture. In a development run that serves the tool API, the font is read
+    /// again off the main thread as its file changes.
     ///
     /// # Errors
     ///
-    /// - `asset.bad_font` if the file can't be read, isn't a regular file, is over 256 MiB, isn't
-    ///   a TrueType or OpenType font with outlines (a bitmap-only font isn't), or has glyphs over
-    ///   8,192 texels across at 48 an em, or of over 8,388,608 texels together.
-    /// - `renderer.too_many_textures` if the renderer hasn't room for its field.
+    /// - `asset.bad_font` if the file can't be read, isn't a regular file, is over 256 MiB, or
+    ///   isn't a TrueType or OpenType font with outlines (a bitmap-only font isn't).
     pub fn add_font(&mut self, name: &str, path: impl AsRef<Path>) -> Result<Font> {
         // `ping` says the game is loading, so `gg run` gives the load longer than a hang.
         #[cfg(feature = "dev")]
@@ -790,29 +785,18 @@ impl Context {
                 let started = Instant::now();
                 #[cfg(feature = "dev")]
                 let read_at = SystemTime::now();
-                let font::Bake {
-                    size,
-                    pixels,
-                    baked,
-                } = font::load(name, path, &self.project.files)?;
-                let field =
-                    (self.gpu.textures).add(&format!("{name} field"), size, pixels, Texels::Data);
-                let field = field?;
+                let face = font::load(name, path, &self.project.files)?;
                 let id = self.texture_name(&named, path, file.as_deref(), None);
-                let font = self.gpu.fonts.push(field, Some(baked));
+                let font = self.gpu.fonts.push(Some(face));
                 #[cfg(feature = "dev")]
                 self.watch_font(font, name, path, read_at, &id);
-                self.add_assets(|assets| {
-                    assets.add_unnamed(field);
-                    assets.add_font(font, named.clone(), id);
-                });
+                self.add_assets(|assets| assets.add_font(font, named.clone(), id));
                 if let Some(file) = file {
                     self.project.loaded.fonts.insert(file, font);
                 }
                 info!(
                     code = codes::ASSET_FONT_LOADED.as_str(),
                     font = &*named,
-                    ?size,
                     ms = perf::millis(started.elapsed()),
                     "Font loaded"
                 );
@@ -823,27 +807,40 @@ impl Context {
         Ok(font)
     }
 
-    /// Adds the engine's bold font, for its own UI.
+    /// Loads the project's fallback fonts, and has text draw from them, ahead of the engine's
+    /// faces, the characters its own font lacks.
     ///
-    /// Fails with `renderer.too_many_textures` if the renderer hasn't room for its field.
-    pub(crate) fn add_bold(&mut self) -> Result<Font> {
+    /// A font that doesn't load warns with its error, and text falls back to the others. See
+    /// [`App::project`](crate::App::project).
+    pub(crate) fn add_fallback_fonts(&mut self) {
+        let Some(root) = self.project.root.clone() else {
+            return;
+        };
+        let paths = self.project.fallback_fonts.clone();
+        let mut fonts = Vec::with_capacity(paths.len());
+        for path in &paths {
+            match self.add_font(path, package::under(&root, path)) {
+                Ok(font) => fonts.push(font),
+                Err(error) => warn!(
+                    code = error.code().as_str(),
+                    font = &**path,
+                    "Text doesn't fall back to {path}, which doesn't load: {error:#}"
+                ),
+            }
+        }
+        self.gpu.fonts.set_fallback(&fonts);
+    }
+
+    /// Adds the engine's bold font, for its own UI.
+    pub(crate) fn add_bold(&mut self) -> Font {
         use crate::game_ui::BOLD as NAME;
 
         if let Some(font) = self.project.assets.font(NAME) {
-            return Ok(font);
+            return font;
         }
-        let font::Bake {
-            size,
-            pixels,
-            baked,
-        } = font::INTER_BOLD.load();
-        let field = (self.gpu.textures).add("Inter Bold field", size, pixels, Texels::Data)?;
-        let font = self.gpu.fonts.push(field, Some(baked));
-        self.add_assets(|assets| {
-            assets.add_unnamed(field);
-            assets.add_font(font, NAME.into(), NAME.into());
-        });
-        Ok(font)
+        let font = self.gpu.fonts.push_bold();
+        self.add_assets(|assets| assets.add_font(font, NAME.into(), NAME.into()));
+        font
     }
 
     /// Adds `png`, an image the engine embeds for its own UI, with mip levels, so that it draws

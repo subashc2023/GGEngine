@@ -119,6 +119,12 @@ impl Measure for Host {
             .nth(place)
             .map_or(text.len(), |(at, _)| at)
     }
+
+    /// Text whose first letter is Hebrew's or Arabic's runs right to left.
+    fn right_to_left(&mut self, text: &str) -> bool {
+        let first = text.chars().find(|c| c.is_alphabetic());
+        first.is_some_and(|c| ('\u{590}'..='\u{8ff}').contains(&c))
+    }
 }
 
 /// Reads no file.
