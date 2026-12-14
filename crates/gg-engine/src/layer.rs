@@ -696,7 +696,7 @@ pub(crate) struct DrawingPart {
     ///
     /// Entities whose transforms changed at or after it draw on their way between ticks.
     tick_started: u64,
-    /// What the renderer's scene holds of the world's opaque meshes, and what's changed since a
+    /// What the renderer's scene holds of the world's batched meshes, and what's changed since a
     /// frame last took it.
     opaque: OpaqueMeshes,
     /// The skinned entities' own meshes, and their joints. The scene draws the entities by these

@@ -31,7 +31,7 @@ use std::ops::Range;
 use gg_core::math::{Mat4, Vec2, Vec4};
 use gg_gpu::Faces;
 
-use super::cull::culled_shader;
+use super::cull::casting_shader;
 use super::{GpuMesh, GpuShader, Held, MeshPass, scene};
 use crate::Draws;
 use crate::draws::Run;
@@ -138,7 +138,7 @@ type Registered<'a> = (&'a [Held<GpuMesh>], &'a [Option<GpuShader>]);
 /// Whether every instance of `mesh` drawn by `shader` moves: a game's shader may move its vertices,
 /// and a skinned mesh's joints move them. `None` for a shader that casts nothing.
 fn moves_whole((meshes, shaders): Registered<'_>, mesh: u32, shader: u32) -> Option<bool> {
-    let shader = culled_shader(shaders, shader)?;
+    let shader = casting_shader(shaders, shader)?;
     let mesh = meshes.get(mesh as usize).and_then(Held::ready);
     Some(shader.meshlets.is_none() || mesh.is_some_and(|mesh| mesh.skinned.is_some()))
 }
@@ -327,7 +327,7 @@ impl MeshPass {
         // vertices, or its joints moved.
         let anew = |casters: &Casters, mesh: u32, shader: u32| {
             let moves = |shader: &GpuShader| shader.meshlets.is_none();
-            culled_shader(shaders, shader).is_some_and(moves) || casters.posed(mesh)
+            casting_shader(shaders, shader).is_some_and(moves) || casters.posed(mesh)
         };
         // The scene's runs that move whole.
         casters.scene_runs.resize(scene.runs().len(), Moves::None);
@@ -349,7 +349,7 @@ impl MeshPass {
         // Its other instances that move.
         for (index, transform) in scene.moving() {
             let run = &scene.runs()[index];
-            let casts = culled_shader(shaders, run.shader).is_some();
+            let casts = casting_shader(shaders, run.shader).is_some();
             if casters.scene_runs[index] == Moves::All || !casts {
                 continue;
             }
@@ -470,7 +470,7 @@ impl MeshPass {
             return;
         }
         for run in &draws.runs {
-            if culled_shader(shaders, run.shader).is_none() {
+            if casting_shader(shaders, run.shader).is_none() {
                 continue;
             }
             if last.transforms.len() + run.instances.len() > MOST_COMPARED {

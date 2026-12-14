@@ -1468,8 +1468,8 @@ fn reflections_parts(reflections: &Reflections) -> [&dyn Reflect; 3] {
     [distance, thickness, max_roughness]
 }
 
-/// A snapshot keeps the mesh's and shader's indices, whether the shader is opaque, whether it
-/// culls, and the parameters' bytes in hex.
+/// A snapshot keeps the mesh's and shader's indices, whether it's batched ([`MeshDraw::batch`]),
+/// whether it culls, and the parameters' bytes in hex.
 ///
 /// An example is `1 2 true false x0a0b`. A restart takes the snapshot back into a run whose layers
 /// added the same assets in the same order, so the indices name the same assets. The snapshot's
@@ -1480,8 +1480,8 @@ fn reflections_parts(reflections: &Reflections) -> [&dyn Reflect; 3] {
 /// world's draw into its own draws skips that check, and must make it itself.
 impl Component for MeshDraw {
     fn save_opaque(&self) -> Option<String> {
-        let (mesh, shader, opaque, culls, params) = self.parts();
-        let mut text = format!("{mesh} {shader} {opaque} {culls} x");
+        let (mesh, shader, batched, culls, params) = self.parts();
+        let mut text = format!("{mesh} {shader} {batched} {culls} x");
         for byte in params {
             write!(text, "{byte:02x}").expect("a string takes any text");
         }
@@ -1495,7 +1495,7 @@ impl Component for MeshDraw {
         };
         // Five parts, taken in place: text of more parts makes nothing of them.
         let mut parts = text.split(' ');
-        let (Some(mesh), Some(shader), Some(opaque), Some(culls), Some(params), None) = (
+        let (Some(mesh), Some(shader), Some(batched), Some(culls), Some(params), None) = (
             parts.next(),
             parts.next(),
             parts.next(),
@@ -1513,7 +1513,7 @@ impl Component for MeshDraw {
         MeshDraw::from_parts(
             mesh.parse().map_err(|_| bad())?,
             shader.parse().map_err(|_| bad())?,
-            opaque.parse().map_err(|_| bad())?,
+            batched.parse().map_err(|_| bad())?,
             culls.parse().map_err(|_| bad())?,
             &bytes.ok_or_else(bad)?,
         )

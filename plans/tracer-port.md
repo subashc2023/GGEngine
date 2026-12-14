@@ -1,7 +1,7 @@
 # Path tracer port
 
 Status: approved as written (2026-12-13), with the open questions' recommendations. Steps 0 to 11
-are in progress; see Progress.
+are done; see Progress.
 
 ## Goal
 
@@ -783,3 +783,51 @@ Each step reverts on its own, later steps first. Reverting step 4 needs packages
     gg-gpu's 52 passed. The failure is gg-relay's
     `a_relay_at_both_families_refuses_a_port_whose_loopback_another_socket_takes` (os error 10013).
     It passed 3 of 3 alone.
+- Step 11: done, committed. The raster shows what's behind glass, batched in the GPU scene.
+  - Ported as `ad79af2d` has it. `model_glass.slang` equals its byte for byte, and model.slang
+    whole, since main's equals its base. The rest equals its changed lines, beside main's eleventh
+    lazy shader ("sprite kept", now slot 10) and `GraphicsDesc::new` for the through pipeline.
+  - Main's kept shadow maps came after `ad79af2d`. Their casters stay the depth-writing shaders
+    (`casting_shader` beside `culled_shader`): culled glass has no meshlets, so `moves_whole`
+    would take it as moving, redrawing the maps each frame.
+  - `the_rasters_glass_matches_paths_traced` joins both runs, with a fifth case `ad79af2d` ran
+    only as a scratch: the scene's pane in fog of opacity 0, which draws glass in the fog's pass.
+    Through the pane the raster is 0.79%, 0.28% and 0.82% off 256 paths (bound 2%; `ad79af2d`:
+    0.75%, 0.23%, 0.69%), beside it 0, walked as queried.
+  - Each piece reverted, by scratch `mutate11.ps1`:
+
+    | Reverted | Result |
+    |---|---|
+    | Glass routed to its shader | fails: 0.868 off; model.rs's unit test fails |
+    | The through pass | fails: 0.649 off |
+    | Transmission's share off `lit`'s diffuse | fails: 0.741 off |
+    | Fresnel in `passing` | fails: 0.036 off |
+    | The cull-turn rule (`ad79af2d`'s old one) | fails: 0.318 off (`ad79af2d`: 0.32) |
+    | Both passes' kept instances drawn | fails: 0.404 off, the floor alone |
+    | The fog's pass reading the culling | fails: the graph panics, a pass reading a buffer it wasn't added reading |
+    | `by_indices` leaving glass out | cull.rs's unit test fails |
+    | Glass kept out of the casters | passes: it only costs time |
+  - Bistro at 1280×720, step 10's build against step 11's, twice each (scratch `build11.ps1`,
+    `run11.ps1`, `alt11.ps1`, `cmp11.py`):
+    - The raster's windows, shop window and café glass show what's behind them, where they showed
+      white panes. 45,000 to 51,000 pixels change by over 8 levels in the scene's view and the
+      shop window, and 254,000 in the café, which looks out through its windows.
+    - Paths traced don't change. In each view one run equals step 10's byte for byte; the other
+      differs in 7,886 to 20,062 pixels, 3 by over 8 levels (at most 23), as step 8's runs did.
+  - Frame cost, glass routed off against on in one build, 4 alternated runs each:
+
+    | | Off | On |
+    |---|---|---|
+    | GPU p50, the scene's view | 557–592 µs | 577–610 µs |
+    | GPU p50, the shop window | 527–533 µs | 531–540 µs |
+    | Draws | 388, 363 | 412, 393 |
+    | Render thread, mean of the run | 0.97–1.09 ms | 1.02–1.12 ms |
+
+    - Update time is 0.017 ms in both. `ad79af2d` read +0.06 ms GPU and +0.1 ms render for 16
+      Bistros.
+  - Docs: model.slang's and shading.slang's, the shader registry's, culling's and drawing's,
+    `Material::transmission`, `add_model`'s, the snapshot text's; ARCHITECTURE.md's GPU-driven
+    geometry, Glass and Light; DEFECTS.md's opaque-glass row gives way to `ad79af2d`'s three.
+    docs/PLAN.md gains the port's Done line.
+  - `cargo gg gates` on the 4090: all pass, 4,345 tests, none failed. All 292 gg-renderer GPU
+    tests and gg-gpu's 52 passed.

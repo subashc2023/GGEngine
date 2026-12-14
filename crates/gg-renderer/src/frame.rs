@@ -186,7 +186,7 @@ enum ViewPlan<'a> {
 struct Before {
     skin: Option<SkinPlan>,
     particles: Option<ParticlePlan>,
-    /// Culls the view's opaque runs and the shadows' casters.
+    /// Culls the view's batched runs and the shadows' casters.
     cull: Option<CullPlan>,
     clusters: Option<ClusterPlan>,
     shadows: Option<ShadowPasses>,

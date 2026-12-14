@@ -11,12 +11,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
 /// Shaders that draw, each a vertex and a fragment shader.
-const SHADERS: [&str; 17] = [
+const SHADERS: [&str; 18] = [
     "circle",
     "egui",
     "grid",
     "line",
     "model",
+    "model_glass",
     "model_masked",
     "model_opaque",
     "outline",
@@ -155,6 +156,9 @@ fn main() {
     jobs.add("model_masked", "model_masked_shadow", shadow);
     // The cut sprite shader's shadows, likewise.
     jobs.add("sprite_cut", "sprite_cut_shadow", shadow);
+    // What passes through glass, likewise apart.
+    let through = &[("vertex_main", "vertex"), ("through_main", "fragment")];
+    jobs.add("model_glass", "model_glass_through", through);
     // What draws on the canvas, for that pass, whose target holds what shows through it.
     let canvas = &[("vertex_main", "vertex"), ("canvas_main", "fragment")];
     for name in ["circle", "panel", "sprite", "text"] {

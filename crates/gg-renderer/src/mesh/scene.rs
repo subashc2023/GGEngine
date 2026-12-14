@@ -1,5 +1,5 @@
-//! The world's opaque meshes: [`Scene`], the changes the engine fills, and [`Kept`], what a
-//! renderer keeps of them on the GPU.
+//! The world's batched meshes, opaque and glass: [`Scene`], the changes the engine fills, and
+//! [`Kept`], what a renderer keeps of them on the GPU.
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -13,12 +13,13 @@ use super::casters::STILL_AFTER;
 use crate::draws::too_many;
 use crate::{MeshDraw, halves};
 
-/// The world's opaque meshes, as changes since [`Uploads::take_scene`](crate::Uploads::take_scene)
-/// last took them.
+/// The world's batched meshes, as changes since
+/// [`Uploads::take_scene`](crate::Uploads::take_scene) last took them.
 ///
-/// Renderers keep them on the GPU. Each is an instance of a mesh with a depth-writing shader, with
-/// a transform, parameters and ID, in a slot its caller picks. Frames draw them at
-/// [`Draws::draw_scene`](crate::Draws::draw_scene), culled and batched like other opaque runs: by
+/// Renderers keep them on the GPU. Each is an instance of a mesh with a batched shader
+/// ([`MeshDraw::batch`]): one writing depth, or the engine's glass shader. Each has a transform,
+/// parameters and ID, in a slot its caller picks. Frames draw them at
+/// [`Draws::draw_scene`](crate::Draws::draw_scene), culled and batched like other such runs: by
 /// shader, mesh, faces and ID. A frame without changes writes nothing, and one changing no more
 /// than the last allocates nothing.
 #[derive(Debug, Default)]
@@ -52,11 +53,11 @@ impl Scene {
     ///
     /// # Panics
     ///
-    /// - If `draw`'s shader doesn't write depth.
+    /// - If `draw` isn't batched.
     pub fn set(&mut self, slot: u32, transform: Mat4, draw: &MeshDraw, id: u64) {
         assert!(
             draw.batch().is_some(),
-            "a scene's meshes draw with shaders that write depth"
+            "a scene's meshes draw with batched shaders"
         );
         self.changes.push(Change::Set {
             slot,
@@ -666,7 +667,7 @@ mod tests {
 
     use super::*;
 
-    /// A draw of mesh `n` with opaque shader `n`.
+    /// A draw of mesh `n` with batched shader `n`.
     fn draw(n: u32) -> MeshDraw {
         MeshDraw::from_parts(n, n, true, false, &7u32.to_ne_bytes()).expect("four bytes")
     }

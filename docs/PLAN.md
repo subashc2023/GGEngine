@@ -136,6 +136,8 @@ Each phase's milestones, and what each deferred, are in git history.
   tracer's shader, so Macs show and capture `path_traced` (2026-12-12)
 - **Text past Latin**: glyphs baked as text first draws them, fallback fonts with Noto Sans Arabic
   and Hebrew, and text that runs both ways by gg-bidi's UAX #9 (2026-12-13)
+- **The tracer's light through glass**: glass and blends traced, the sky and emitters by MIS,
+  fireflies held back, micromaps; the raster's glass shows what's behind it (2026-12-14)
 
 ## Open
 

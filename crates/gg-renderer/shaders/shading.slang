@@ -174,6 +174,11 @@ float pow5(float x) {
     return x2 * x2 * x;
 }
 
+// Schlick's Fresnel of head-on color `f0` at cosine `c` to the normal.
+float3 schlick(float3 f0, float c) {
+    return f0 + (1.0 - f0) * pow5(1.0 - saturate(c));
+}
+
 // `scattered`'s q and w, by roughness's powers 0 to 2 down and the cosine's across.
 static const float3x3 AGAIN = float3x3(-0.0282046, 1.94727, -2.29303,
                                        -0.78294, -1.61628, 3.18146,
@@ -856,6 +861,20 @@ Surface surface_of(Material material, float3 world, float3 view, float3 interpol
     return out;
 }
 
+// What of the light behind a point of glass of `material`, with `lit`'s arguments (`base`, its
+// color's RGB), passes straight through toward the view: its transmission's share of its diffuse,
+// less Fresnel's share at its shading normal, as paths traced pass it. 0 for all but glass.
+// `frame` is read through, as `lit` says why.
+float3 passing(Frame* frame, Material material, float3 world, float3 interpolated, float4 tangent,
+               bool front, float3 base, float4 surface, float roughness, float2 mapped) {
+    float3 view = normalize(frame.eye.xyz - world * frame.eye.w);
+    float metallic;
+    Surface glass = surface_of(material, world, view, interpolated, tangent, front, base, surface,
+                               roughness, mapped, metallic);
+    return material.transmission * glass.diffuse_color
+        * (1.0 - schlick(glass.diffuse_f0, glass.n_dot_v));
+}
+
 // The color of a point of `material`, lit or unlit. `front`: whether its triangle shows the side
 // its mesh winds counterclockwise, which a mirroring transform reverses. `color` (vertices' and
 // factor's in), `surface`, `mapped` (X and Y, -1 to 1), `occlusion`, `emission`: its maps there.
@@ -884,11 +903,14 @@ float4 lit(Frame* frame, Light* lights, Material material, float3 world, float3 
     float metallic;
     Surface lit = surface_of(material, world, view, interpolated, tangent, front, color.rgb,
                              surface, roughness, mapped, metallic);
+    // Glass's transmission's share of its diffuse passes straight through instead (`passing`).
+    float diffused = 1.0 - material.transmission;
+    lit.diffuse_color *= diffused;
     float3 normal = lit.normal;
     // For the sky's light, a dielectric's colors, which `sky_light` mixes with a metal's by how
     // metallic it is.
     bool glossy = (material.flags & SPECULAR_GLOSSINESS) != 0;
-    float3 sky_diffuse = glossy ? lit.diffuse_color : color.rgb;
+    float3 sky_diffuse = glossy ? lit.diffuse_color : color.rgb * diffused;
     float3 sky_f0 = glossy ? lit.f0 : float3(0.04);
     // Showing diffuse or specular light alone, the lights shade without the other.
     if (frame.view_mode == VIEW_MODE_SPECULAR_LIGHT) {

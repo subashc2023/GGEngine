@@ -134,6 +134,8 @@ pub enum Blend {
     /// floats hold a share near 0 to 11 bits, where a coverage near 1 has steps of 2^-11. Over
     /// bright light, those steps show as bands in the dark.
     Through,
+    /// It's multiplied by the output's color, as by what a filter lets through; its alpha stays.
+    Multiply,
 }
 
 impl Blend {
@@ -164,6 +166,14 @@ impl Blend {
                 .color_blend_op(vk::BlendOp::ADD)
                 .src_alpha_blend_factor(vk::BlendFactor::ZERO)
                 .dst_alpha_blend_factor(vk::BlendFactor::SRC_ALPHA)
+                .alpha_blend_op(vk::BlendOp::ADD),
+            Self::Multiply => vk::PipelineColorBlendAttachmentState::default()
+                .blend_enable(true)
+                .src_color_blend_factor(vk::BlendFactor::ZERO)
+                .dst_color_blend_factor(vk::BlendFactor::SRC_COLOR)
+                .color_blend_op(vk::BlendOp::ADD)
+                .src_alpha_blend_factor(vk::BlendFactor::ZERO)
+                .dst_alpha_blend_factor(vk::BlendFactor::ONE)
                 .alpha_blend_op(vk::BlendOp::ADD),
         }
         .color_write_mask(vk::ColorComponentFlags::RGBA)

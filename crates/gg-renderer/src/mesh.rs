@@ -178,6 +178,9 @@ struct GpuShader {
     /// Draws only the shader's depth, if it writes depth. It uses its vertex shader, and
     /// `shadow_main` if its shadows are cut out ([`shader::Added::shadow`]).
     depth_only: Option<DepthOnly>,
+    /// Draws first, multiplying the view's colors by what passes through it, if it has
+    /// [`shader::Added::through`].
+    through: Option<Pipeline>,
     /// For a model shader: draws a view's kept meshlets, and draws only their depth. It draws
     /// through mesh shaders where the device has them, otherwise through vertex shaders
     /// ([`shader::Added::meshlets`]).
@@ -195,6 +198,15 @@ struct GpuShader {
     /// Whether it's the engine's masked model shader, whose draws the path tracer tests by their
     /// materials' cutoffs.
     masked: bool,
+}
+
+impl GpuShader {
+    /// Whether its runs are culled, as their draws are batched ([`shader::batched`]).
+    ///
+    /// Those of one that doesn't write depth, glass's, draw with what blends.
+    fn culled(&self) -> bool {
+        self.writes_depth || self.through.is_some()
+    }
 }
 
 /// Draws only a shader's depth.

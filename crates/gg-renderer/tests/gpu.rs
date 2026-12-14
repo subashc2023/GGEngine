@@ -123,6 +123,7 @@ fn main() -> ExitCode {
         path_traced_sunlight_matches_the_rasters,
         the_rasters_sky_light_matches_paths_traced,
         the_rasters_sky_light_matches_paths_traced_at_grazing,
+        the_rasters_glass_matches_paths_traced,
         the_rasters_lights_match_paths_traced,
         path_traced_light_leaves_the_rasters_passes_alone,
         path_traced_light_accumulates_until_the_view_moves,
@@ -273,6 +274,7 @@ fn main() -> ExitCode {
         path_traced_sunlight_matches_the_rasters,
         the_rasters_sky_light_matches_paths_traced,
         the_rasters_sky_light_matches_paths_traced_at_grazing,
+        the_rasters_glass_matches_paths_traced,
         the_rasters_lights_match_paths_traced,
         path_traced_light_leaves_the_rasters_passes_alone,
         path_traced_light_accumulates_until_the_view_moves,
@@ -11069,6 +11071,125 @@ const SKY_LIGHT_ERROR: f32 = 0.05;
 /// The same for the metal strips, by roughness. Roughness 0.75 misses by 5.4%, as docs/DEFECTS.md
 /// keeps.
 const METAL_SKY_LIGHT_ERROR: [f32; 5] = [0.05, 0.05, 0.05, 0.07, 0.05];
+
+/// The raster's glass checked against paths traced: a smooth pane of color C and transmission 0.8,
+/// double-sided, 1 above an unlit floor, under the graded sky, which lights the pane's own diffuse
+/// and reflection. Seen straight down, then 60 degrees from it, then blending at alpha 0.5 straight
+/// down, then in the scene straight down, as a world's glass is, without fog and in fog of opacity
+/// 0. That fog changes no pixel, but glass then draws in the fog's pass for what blends. Through the
+/// pane, the raster's mean light is within 2% each channel of 256 paths', and beside it within 1%.
+/// Drawn opaque, the pane would show its own light alone.
+fn the_rasters_glass_matches_paths_traced() {
+    const SIZE: u32 = 64;
+    let floor = Material {
+        base_color: Vec4::new(0.8, 0.8, 0.8, 1.0),
+        unlit: true,
+        ..Material::default()
+    };
+    let pane = Material {
+        base_color: Vec4::new(0.9, 0.8, 0.7, 1.0),
+        workflow: metallic(0.0, 0.0),
+        double_sided: true,
+        transmission: 0.8,
+        ..Material::default()
+    };
+    let blending = Material {
+        base_color: Vec4::new(0.9, 0.8, 0.7, 0.5),
+        alpha: AlphaMode::Blend,
+        ..pane
+    };
+    // 60 degrees from straight down, toward -Z, at the pane's middle from 6 away. The pane spans
+    // the view's middle half across and quarter down.
+    let way = Vec3::new(0.0, -0.5, -math::libm::cosf(PI / 6.0));
+    let tilted = Viewpoint {
+        position: (Vec3::new(-1.0, 1.0, 0.0) - 6.0 * way).as_dvec3(),
+        rotation: Quat::from_rotation_x(-PI / 6.0),
+        projection: Projection::Orthographic {
+            height: 4.0,
+            near: 1.0,
+            far: 20.0,
+        },
+    };
+    let down = looking_down(Vec3::new(0.0, 3.0, 0.0), 4.0, 10.0);
+    // Each case: its pane, its view, whether the pane is in the scene, its fog, and the pixels
+    // through the pane and beside it, each a center and how far round it.
+    let middles = [([16, 32], 8), ([48, 32], 8)];
+    let clear = Some(Fog {
+        density: 0.5,
+        opacity: 0.0,
+        ..Fog::default()
+    });
+    let cases = [
+        ("straight down", pane, down, false, None, middles),
+        (
+            "60 degrees from it",
+            pane,
+            tilted,
+            false,
+            None,
+            [([32, 32], 5), ([58, 32], 4)],
+        ),
+        (
+            "blending at alpha 0.5",
+            blending,
+            down,
+            false,
+            None,
+            middles,
+        ),
+        ("in the scene", pane, down, true, None, middles),
+        (
+            "in the scene, in clear fog",
+            pane,
+            down,
+            true,
+            clear,
+            middles,
+        ),
+    ];
+    for (name, pane, viewpoint, in_scene, fog, [through, beside]) in cases {
+        let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
+            return;
+        };
+        let mut stores = Stores::default();
+        stores.sky = Some(graded_sky(&mut stores.textures));
+        let draws = if in_scene {
+            let square = model_square(&mut stores.meshes);
+            let [floor, pane] = [&floor, &pane].map(|material| {
+                let material = stores.materials.add(material);
+                MeshDraw::with_material(square, material, &stores.materials, &mut stores.shaders)
+            });
+            let mut draws = Draws::default();
+            draws.push_draw(facing_up(40.0, Vec3::ZERO), &floor, 0);
+            draws.draw_scene();
+            stores
+                .scene
+                .set(0, facing_up(2.0, Vec3::new(-1.0, 1.0, 0.0)), &pane, 1);
+            draws
+        } else {
+            square_over_a_floor(&mut stores, &floor, &pane)
+        };
+        let viewport = filling([SIZE, SIZE]);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        let data = stores.data(viewport, viewpoint, &draws);
+        render_without_ui(&mut renderer, RenderData { fog, ..data });
+        let raster = frame_pixels(&mut renderer);
+        let traced = traced(&mut renderer, &mut stores, viewport, viewpoint, &draws, 256);
+        let places = [
+            (through, 0.02, "through the pane"),
+            (beside, 0.01, "beside it"),
+        ];
+        for ((center, half), bound, place) in places {
+            let [raster, traced] =
+                [&raster, &traced].map(|frame| linear_mean(frame, SIZE, center, half));
+            let off = (raster / traced - 1.0).abs().max_element();
+            assert!(
+                off < bound,
+                "{name}, {place}: raster {raster}, traced {traced}: {off:.4} off"
+            );
+        }
+    }
+}
 
 /// The raster's lights match the path tracer's on rough colored metal.
 ///

@@ -35,8 +35,8 @@ const SLANGC: &str = env!("GG_SLANGC");
 /// A shader from [`Shaders::add`], drawing meshes of vertex type `V` with per-draw parameters `P`.
 pub struct Shader<V, P = ()> {
     pub(crate) index: u32,
-    /// Whether it writes depth ([`writes_depth`]).
-    pub(crate) opaque: bool,
+    /// Whether its draws are batched and culled ([`batched`]).
+    pub(crate) batched: bool,
     types: PhantomData<fn() -> (V, P)>,
 }
 
@@ -50,10 +50,10 @@ impl<V, P> Clone for Shader<V, P> {
 impl<V, P> Copy for Shader<V, P> {}
 
 impl<V, P> Shader<V, P> {
-    pub(crate) const fn new(index: u32, opaque: bool) -> Self {
+    pub(crate) const fn new(index: u32, batched: bool) -> Self {
         Self {
             index,
-            opaque,
+            batched,
             types: PhantomData,
         }
     }
@@ -71,6 +71,13 @@ pub(crate) fn non_uniform(spirv: &[u8]) -> Vec<u8> {
 /// doesn't, so what's behind shows through it, like through its transparent margins.
 pub(crate) fn writes_depth(blend: Blend) -> bool {
     blend == Blend::Opaque
+}
+
+/// Whether the draws of a shader blending as `blend`, with a through pipeline if `through`
+/// ([`Added::through`]), are batched and culled: if it writes depth, as they hide by depth in any
+/// order, or if it's glass, whose order barely shows (ARCHITECTURE.md's Glass).
+pub(crate) fn batched(blend: Blend, through: bool) -> bool {
+    writes_depth(blend) || through
 }
 
 impl<V, P> fmt::Debug for Shader<V, P> {
@@ -100,10 +107,11 @@ pub struct Shaders {
 
 /// The names of the engine's shaders added when first asked for, by slot: the model shaders, then
 /// circle, line, grid, text, the cut sprite shader and panel.
-const LAZY: [&str; 10] = [
+const LAZY: [&str; 11] = [
     "model",
     "model masked",
     "model blended",
+    "model glass",
     "circle",
     "line",
     "grid",
@@ -113,7 +121,7 @@ const LAZY: [&str; 10] = [
     "sprite kept",
 ];
 /// How many of [`LAZY`]'s slots, the first, hold model shaders ([`Added::model`]).
-const MODELS: usize = 3;
+const MODELS: usize = 4;
 
 /// A change to a renderer's shaders, carried by [`Uploads::take`](crate::Uploads::take).
 pub(crate) enum Change {
@@ -149,6 +157,10 @@ pub(crate) struct Added {
     ///
     /// The engine's sprites, circles, glyphs and panels have one. No other shader draws there.
     pub(crate) canvas: Option<Vec<u8>>,
+    /// What draws first where it blends, multiplying the view's colors by what passes through it.
+    ///
+    /// It's a module of its vertex shader and `through_main`. The engine's glass shader has one.
+    pub(crate) through: Option<Vec<u8>>,
     /// What draws the meshlets a view keeps of a mesh. Only the engine's opaque and masked model
     /// shaders have it, because views draw meshlet meshes with them.
     pub(crate) meshlets: Option<Box<Meshlets>>,
@@ -188,6 +200,7 @@ struct Modules<'a> {
     spirv: &'a [u8],
     shadow: Option<&'a [u8]>,
     canvas: Option<&'a [u8]>,
+    through: Option<&'a [u8]>,
     meshlets: Option<&'a model::MeshletSpirv>,
 }
 
@@ -198,6 +211,7 @@ impl<'a> Modules<'a> {
             spirv,
             shadow: None,
             canvas: None,
+            through: None,
             meshlets: None,
         }
     }
@@ -398,7 +412,7 @@ impl Shaders {
             files,
             compiled_at,
         });
-        Ok(Shader::new(index, writes_depth(blend)))
+        Ok(Shader::new(index, batched(blend, false)))
     }
 
     /// Adds a game's shader `name` from `spirv`, which [`compile_shader`] compiled from `path` into
@@ -430,7 +444,7 @@ impl Shaders {
             files: Vec::new(),
             compiled_at: SystemTime::now(),
         });
-        Ok(Shader::new(index, writes_depth(blend)))
+        Ok(Shader::new(index, batched(blend, false)))
     }
 
     /// The shader [`add`](Self::add) gave for a file whose path `same` accepts, if any.
@@ -445,7 +459,7 @@ impl Shaders {
         let types = Types::of::<V, P>();
         let source = (self.sources.iter())
             .find(|source| source.blend == blend && source.types == types && same(&source.path))?;
-        Some(Shader::new(source.index, writes_depth(blend)))
+        Some(Shader::new(source.index, batched(blend, false)))
     }
 
     /// Games' shaders in order added, for hot reload to compile again as their files change. The
@@ -494,6 +508,7 @@ impl Shaders {
             ids: true,
             shadow: None,
             canvas: None,
+            through: None,
             meshlets: None,
             model: false,
         }));
@@ -551,6 +566,7 @@ impl Shaders {
             model,
             shadow: modules.shadow.map(module),
             canvas: modules.canvas.map(module),
+            through: modules.through.map(module),
             meshlets: modules.meshlets.map(|meshlets| {
                 let shadow = meshlets.vertices_shadow;
                 Box::new(Meshlets {
@@ -612,6 +628,19 @@ impl Shaders {
         self.lazy(slot, modules, blend, true)
     }
 
+    /// The engine's model shader for glass, whatever its alpha mode, added like [`model`](Self::model)
+    /// adds those.
+    ///
+    /// It draws twice where it blends: first multiplying what's behind by what passes through
+    /// ([`Added::through`]), then adding its own light, premultiplied.
+    pub(crate) fn glass(&mut self) -> Shader<PackedVertex, model::Params> {
+        let modules = Modules {
+            through: Some(model::GLASS_THROUGH_SPIRV),
+            ..Modules::of(model::GLASS_SPIRV)
+        };
+        self.lazy(3, modules, Blend::PremultipliedAlpha, true)
+    }
+
     /// Whether shader `index` is one of the engine's model shaders, whose draws take
     /// [`model::Params`]: the first [`MODELS`] of [`LAZY`]'s slots.
     pub(crate) fn is_model(&self, index: u32) -> bool {
@@ -631,7 +660,7 @@ impl Shaders {
         self.removed.contains(&index)
     }
 
-    /// Adds the engine's model shader for each alpha mode not yet asked for.
+    /// Adds the engine's model shader for each alpha mode, and for glass, not yet asked for.
     ///
     /// [`MeshDraw::with_material`](crate::MeshDraw::with_material) does the same on first use.
     /// After this, a material made later, such as by a model read again, adds no shader. Adding one
@@ -645,28 +674,29 @@ impl Shaders {
         for alpha in modes {
             self.model(alpha);
         }
+        self.glass();
     }
 
     /// Added when first asked for, as the model shaders are.
     pub(crate) fn circle(&mut self) -> Shader<Corner, circle::Params> {
         let modules = Modules::with_canvas(circle::SPIRV, circle::CANVAS_SPIRV);
-        self.lazy(3, modules, Blend::Alpha, true)
+        self.lazy(4, modules, Blend::Alpha, true)
     }
 
     /// Added when first asked for, as the model shaders are.
     pub(crate) fn line(&mut self) -> Shader<Corner, line::Params> {
-        self.lazy(4, Modules::of(line::SPIRV), Blend::Alpha, true)
+        self.lazy(5, Modules::of(line::SPIRV), Blend::Alpha, true)
     }
 
     /// Added when first asked for, as the model shaders are.
     pub(crate) fn grid(&mut self) -> Shader<Vec2, grid::Params> {
-        self.lazy(5, Modules::of(grid::SPIRV), Blend::Alpha, false)
+        self.lazy(6, Modules::of(grid::SPIRV), Blend::Alpha, false)
     }
 
     /// Added when first asked for, as the model shaders are.
     pub(crate) fn text(&mut self) -> Shader<Corner, text::Params> {
         let modules = Modules::with_canvas(text::SPIRV, text::CANVAS_SPIRV);
-        self.lazy(6, modules, Blend::Alpha, true)
+        self.lazy(7, modules, Blend::Alpha, true)
     }
 
     /// The sprite shader for sprites drawn opaque, cut out below their cutoffs, with their shadows
@@ -676,19 +706,19 @@ impl Shaders {
             shadow: Some(sprite::CUT_SHADOW_SPIRV),
             ..Modules::of(sprite::CUT_SPIRV)
         };
-        self.lazy(7, modules, Blend::Opaque, true)
+        self.lazy(8, modules, Blend::Opaque, true)
     }
 
     /// Added when first asked for, as the model shaders are.
     pub(crate) fn panel(&mut self) -> Shader<Corner, panel::Params> {
         let modules = Modules::with_canvas(panel::SPIRV, panel::CANVAS_SPIRV);
-        self.lazy(8, modules, Blend::Alpha, true)
+        self.lazy(9, modules, Blend::Alpha, true)
     }
 
     /// The sprite shader for kept sprites ([`KeptSprites`](crate::KeptSprites)), each instance a
     /// slot of the renderer's table. Added when first asked for, as the model shaders are.
     pub(crate) fn sprite_kept(&mut self) -> Shader<Corner, u32> {
-        self.lazy(9, Modules::of(sprite::KEPT_SPIRV), Blend::Alpha, true)
+        self.lazy(10, Modules::of(sprite::KEPT_SPIRV), Blend::Alpha, true)
     }
 
     /// The engine's shaders added so far when first asked for, each with its name and index.
@@ -714,12 +744,13 @@ impl Shaders {
             0 => self.model(AlphaMode::Opaque).index,
             1 => self.model(AlphaMode::Mask { cutoff: 0.5 }).index,
             2 => self.model(AlphaMode::Blend).index,
-            3 => self.circle().index,
-            4 => self.line().index,
-            5 => self.grid().index,
-            6 => self.text().index,
-            7 => self.sprite_cut().index,
-            8 => self.panel().index,
+            3 => self.glass().index,
+            4 => self.circle().index,
+            5 => self.line().index,
+            6 => self.grid().index,
+            7 => self.text().index,
+            8 => self.sprite_cut().index,
+            9 => self.panel().index,
             _ => self.sprite_kept().index,
         };
         Some(shader)
@@ -735,6 +766,7 @@ impl Shaders {
         blend: Blend,
         ids: bool,
     ) -> Shader<V, P> {
+        let through = modules.through.is_some();
         let index = match self.lazy[slot] {
             Some(index) => index,
             None => {
@@ -744,7 +776,7 @@ impl Shaders {
                 *self.lazy[slot].insert(index)
             }
         };
-        Shader::new(index, writes_depth(blend))
+        Shader::new(index, batched(blend, through))
     }
 }
 

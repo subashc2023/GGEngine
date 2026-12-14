@@ -602,7 +602,7 @@ fn plan_draws(
         let sky_light = plan.iter().flat_map(sky::Plan::sampled);
         FogPasses {
             plan: FogPass::plan(graph, size, depth, hdr, sky_light),
-            blended: shading(graph, label!("view blended"), None, [None; 3]),
+            blended: shading(graph, label!("view blended"), cull, [None; 3]),
         }
     });
     Drawn {

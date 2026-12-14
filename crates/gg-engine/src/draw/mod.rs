@@ -83,9 +83,9 @@ pub(crate) struct Scratch {
     groups: Vec<Group>,
     /// The world and its version when `items` were sorted.
     sorted: Option<(u64, u64)>,
-    /// By table: its row count and the rows whose meshes blend and check ([`checked`]). Both are
-    /// as of the change tick in `meshes_seen`, of the world whose serial `meshes_seen` holds, and
-    /// checked by `checked_by`.
+    /// By table: its row count and the rows whose meshes aren't batched and check ([`checked`]).
+    /// Both are as of the change tick in `meshes_seen`, of the world whose serial `meshes_seen`
+    /// holds, and checked by `checked_by`.
     blending: Vec<(usize, Vec<u32>)>,
     meshes_seen: Option<(u64, u64)>,
     /// How many materials the run holds, which meshes' draws are checked by. The frame sets it.
@@ -215,8 +215,9 @@ struct Group {
 /// Draws into `draws` every entity of `world` that has a [`Transform`] and something to draw.
 ///
 /// Something to draw is a [`TileMap`], [`TileWorld`], [`Sprite`], [`Circle`], [`Text`],
-/// [`MeshDraw`] whose shader blends, or [`ParticleEmitter`]. These draw after the renderer's scene
-/// draw. The scene draw holds the depth-writing meshes, as [`OpaqueMeshes`] has them.
+/// [`MeshDraw`] that isn't batched, or [`ParticleEmitter`]. These draw after the renderer's scene
+/// draw. The scene draw holds the batched meshes, depth-writing and glass, as [`OpaqueMeshes`] has
+/// them.
 ///
 /// - Order: back to front along the view, where the latest tick left each entity. An entity goes
 ///   by how far its origin is toward `facing`'s view, which seen straight down, as 2D cameras
@@ -233,9 +234,10 @@ struct Group {
 /// - Particles come from `scratch`'s emitters, `alpha` of the way through the latest of `ticks`
 ///   ticks. See [`Emitters::emit`]. Emitters gone since an earlier frame draw their particles
 ///   last, until they die ([`Emitters::finish`]).
-/// - Only a table's blending meshes are looked at. A mesh whose draw doesn't check against
-///   `shaders` and `scratch`'s count of materials draws nothing ([`checked`]). They are found again
-///   when the table's meshes or rows change, or once `shaders` hands out more or the count grows.
+/// - Only a table's meshes that aren't batched are looked at. A mesh whose draw doesn't check
+///   against `shaders` and `scratch`'s count of materials draws nothing ([`checked`]). They are
+///   found again when the table's meshes or rows change, or once `shaders` hands out more or the
+///   count grows.
 /// - `shaders` adds the circle and text shaders on first use. Text is laid out in its font of
 ///   `fonts`. See [`Fonts::lay_out`].
 /// - Between ticks, each entity draws `alpha` of the way from what `past` has it draw from to where
@@ -418,9 +420,9 @@ impl Scratch {
                 continue;
             };
             let meshes = mesh.and_then(|id| rows.column::<MeshDraw>(id));
-            // The rows whose meshes blend and check. They are found again when the table's meshes
-            // or rows change, or what they're checked by. A row joining marks the table; a row
-            // leaving only shortens it.
+            // The rows whose meshes aren't batched and check. They are found again when the
+            // table's meshes or rows change, or what they're checked by. A row joining marks the
+            // table; a row leaving only shortens it.
             let (had, blending_rows) = &mut blending[index];
             match (meshes, mesh) {
                 (Some(meshes), Some(id)) => {

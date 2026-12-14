@@ -58,8 +58,8 @@ impl<V> fmt::Debug for Mesh<V> {
 pub struct MeshDraw {
     pub(crate) mesh: u32,
     pub(crate) shader: u32,
-    /// Whether its shader writes depth.
-    pub(super) opaque: bool,
+    /// Whether its shader's draws are batched ([`Shader`]'s `batched`).
+    pub(super) batched: bool,
     /// Whether it draws only its mesh's fronts, as a material that isn't double-sided does.
     pub(crate) culls: bool,
     pub(crate) params: [u8; MeshDraw::MAX_PARAMS],
@@ -88,7 +88,7 @@ impl MeshDraw {
         Self {
             mesh: mesh.index,
             shader: shader.index,
-            opaque: shader.opaque,
+            batched: shader.batched,
             culls: false,
             params: copy,
             len: bytes.len() as u8,
@@ -105,12 +105,13 @@ impl MeshDraw {
         }
     }
 
-    /// Its batch key, if its shader is opaque.
+    /// Its batch key, if its shader writes depth or is the engine's glass shader.
     ///
     /// The key is equal for draws of one mesh and shader, and orders by shader then mesh. Opaque
-    /// draws hide by depth in any order, so sorting by the key makes each run one instanced draw.
+    /// draws hide by depth in any order, and glass's order barely shows. So sorting by the key
+    /// makes each run one instanced draw.
     pub fn batch(&self) -> Option<u64> {
-        self.opaque
+        self.batched
             .then(|| (u64::from(self.shader) << 32) | u64::from(self.mesh))
     }
 
@@ -119,10 +120,11 @@ impl MeshDraw {
     }
 
     /// Its parts as a snapshot keeps them, for [`from_parts`](Self::from_parts): its mesh's and
-    /// shader's indices, whether its shader is opaque, whether it culls, and its parameters' bytes.
+    /// shader's indices, whether it's batched ([`batch`](Self::batch)), whether it culls, and its
+    /// parameters' bytes.
     #[doc(hidden)]
     pub fn parts(&self) -> (u32, u32, bool, bool, &[u8]) {
-        let parts = (self.mesh, self.shader, self.opaque, self.culls);
+        let parts = (self.mesh, self.shader, self.batched, self.culls);
         (parts.0, parts.1, parts.2, parts.3, self.params())
     }
 
@@ -137,7 +139,7 @@ impl MeshDraw {
     pub fn from_parts(
         mesh: u32,
         shader: u32,
-        opaque: bool,
+        batched: bool,
         culls: bool,
         params: &[u8],
     ) -> Option<Self> {
@@ -146,7 +148,7 @@ impl MeshDraw {
         Some(Self {
             mesh,
             shader,
-            opaque,
+            batched,
             culls,
             params: copy,
             len: params.len() as u8,

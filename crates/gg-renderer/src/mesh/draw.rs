@@ -51,8 +51,10 @@ impl MeshPass {
     ///
     /// `frame` is a [`FrameData`]'s address. Returns what it drew of the unculled runs.
     ///
-    /// - Culled runs draw first, then the rest in the draws' order, with the scene's at its place.
-    /// - A culled run draws what its view kept, a draw per level.
+    /// - Culled runs writing depth draw first, then the rest in the draws' order, with the scene's
+    ///   at its place.
+    /// - A culled run draws what its view kept, a draw per level. Culled glass draws with the rest,
+    ///   what both the view's passes kept.
     /// - Any other run is one instanced draw, or one draw per stretch of instances at one level.
     /// - The scene's runs draw only culled.
     /// - Runs of undrawable or removed meshes or shaders draw nothing, as do runs that aren't
@@ -97,7 +99,8 @@ impl MeshPass {
         let (culled, culled_drawn, rest) = match runs {
             Runs::Culled(plan, slot) => (Some((plan, slot)), true, false),
             Runs::CulledThenRest(plan, slot) => (Some((plan, slot)), true, true),
-            // The culled runs aren't drawn, so their slot is never read.
+            // Culled glass draws both of the view's passes' kept instances, and other culled runs
+            // aren't drawn, so the slot is never read.
             Runs::Rest(plan) => (Some((plan, FIRST)), false, true),
             Runs::All => (None, false, true),
         };
@@ -122,8 +125,8 @@ impl MeshPass {
                 }
             };
             let (mesh, shader, run_faces, run) = run;
-            // Each run draws in its turn, and the scene's runs draw only culled.
-            if culled_run.is_some() != culling || (run.is_none() && culled_run.is_none()) {
+            // The scene's runs draw only culled.
+            if run.is_none() && culled_run.is_none() {
                 continue;
             }
             // A shadow map of what holds still leaves out the runs that all move, and one of what
@@ -144,6 +147,11 @@ impl MeshPass {
             let Some((mesh, shader)) = drawable(registered, warned, (mesh, shader), params) else {
                 continue;
             };
+            // Each run draws in its turn: culled runs writing depth with the culled, the rest after,
+            // culled glass among them.
+            if (culled_run.is_some() && shader.writes_depth) != culling {
+                continue;
+            }
             // The run's clip as a scissor. A run whose clip the view doesn't show draws nothing.
             let clip = run.and_then(|run| run.clip);
             if clip != clipped {
@@ -251,13 +259,24 @@ impl MeshPass {
                 previous: 0,
             };
             pass.begin_label(&shader.label);
-            match (culled, culled_run, run) {
-                (Some(culled), Some(culled_run), _) => {
-                    self.draw_culled(pass, mesh, push, culled, culled_run, way);
+            let transforms = &draws.transforms;
+            // The run drawn once: what the view kept of it if culled, glass's in both its passes;
+            // else its instances.
+            let draw_once = |pass: &mut Pass<'_, '_>| match (culled, culled_run, run) {
+                (Some((plan, slot)), Some(culled_run), _) => {
+                    let slots: &[usize] = if shader.writes_depth {
+                        &[slot]
+                    } else {
+                        &[FIRST, plan.second()]
+                    };
+                    for &slot in slots {
+                        self.draw_culled(pass, mesh, push, (plan, slot), culled_run, way);
+                    }
+                    DrawCounts::default()
                 }
                 (_, _, Some(run)) if let Some(slots) = &run.slots => {
                     let table = self.kept_sprites.address();
-                    drawn += draw_kept(pass, mesh, push, (table, uploaded.slots), slots.clone());
+                    draw_kept(pass, mesh, push, (table, uploaded.slots), slots.clone())
                 }
                 (_, _, Some(run)) => {
                     let instances = Instances {
@@ -265,10 +284,18 @@ impl MeshPass {
                         uploaded,
                         params_size: shader.params_size,
                     };
-                    drawn += draw_run(pass, mesh, push, instances, &lod_view, &draws.transforms);
+                    draw_run(pass, mesh, push, instances, &lod_view, transforms)
                 }
                 _ => unreachable!("the scene's runs draw only as they're culled"),
+            };
+            // Where it shades, a shader with a through pipeline multiplies what's behind it by what
+            // passes through first.
+            if let (Way::Shaded { .. }, Some(through)) = (way, &shader.through) {
+                pass.set_pipeline(through);
+                drawn += draw_once(pass);
+                pass.set_pipeline(pipeline);
             }
+            drawn += draw_once(pass);
             pass.end_label();
         }
         if clipped.is_some() {
@@ -386,8 +413,8 @@ pub(crate) enum Runs<'p> {
     Culled(&'p CullPlan, usize),
     /// What the culling's view in that slot kept, then the rest: the game's view's second pass.
     CulledThenRest(&'p CullPlan, usize),
-    /// Only the unculled runs: the game's view's pass after fog. Fog fogs the earlier passes. The
-    /// unculled runs are what blends, and opaque runs past the culling's budget.
+    /// Only the unculled runs and culled glass: the game's view's pass after fog. Fog fogs the
+    /// earlier passes. The unculled runs are what blends, and opaque runs past the culling's budget.
     Rest(&'p CullPlan),
     /// Every run, at CPU-picked levels: the canvas, or a view whose frame culls none.
     All,

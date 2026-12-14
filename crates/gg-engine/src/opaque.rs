@@ -1,6 +1,7 @@
-//! The world's opaque meshes in the renderer's scene, kept so drawing costs what changed.
+//! The world's batched meshes in the renderer's scene, opaque and glass, kept so drawing costs what
+//! changed.
 //!
-//! Each entity with a transform and a [`MeshDraw`] whose shader writes depth has a scene slot. The
+//! Each entity with a transform and a batched [`MeshDraw`] ([`MeshDraw::batch`]) has a scene slot. The
 //! slot is set as the entity's draw, place, tint, emissive or table changes, and cleared as the entity
 //! goes.
 
@@ -16,7 +17,7 @@ use crate::skins::Skins;
 use crate::transform::from_origin;
 use crate::{Entity, Transform, World};
 
-/// What the scene holds of the world's opaque meshes, by entity slot.
+/// What the scene holds of the world's batched meshes, by entity slot.
 ///
 /// It is kept from frame to frame, so it allocates nothing once grown.
 #[derive(Default)]
@@ -48,7 +49,7 @@ pub(crate) struct OpaqueMeshes {
 }
 
 impl OpaqueMeshes {
-    /// Has `scene` hold `world`'s opaque meshes as `placed` has them draw this frame.
+    /// Has `scene` hold `world`'s batched meshes as `placed` has them draw this frame.
     ///
     /// A skinned entity draws with `skins`' mesh of its own. Meshes are tinted and emissive as `placed`
     /// says, through `shaders`' model shaders. A mesh whose draw doesn't check against `shaders` and
@@ -61,7 +62,7 @@ impl OpaqueMeshes {
     /// - `placed` placed again (its shade is among what it places), or draws between ticks, or did
     ///   last frame and doesn't now;
     /// - `skins` gave a mesh of its own this frame;
-    /// - is held and went, lost its transform or mesh, or has a mesh that no longer writes depth.
+    /// - is held and went, lost its transform or mesh, or has a mesh that's no longer batched.
     ///   These are found by looking over all held entities, once entities' rows changed;
     /// - is held, set from `origin` (the frame's) once `origin` differs from the last frame's.
     ///
@@ -267,7 +268,7 @@ pub(crate) fn checked(
     false
 }
 
-/// `entity`'s mesh, if alive with a transform and a shader that writes depth.
+/// `entity`'s mesh, if alive with a transform and batched.
 ///
 /// It finds them by the component ids `(mesh, transform)`, so it hashes nothing.
 fn opaque(

@@ -2522,9 +2522,9 @@ Three choices shape it:
   - The `Graph` aliases the graph's own images in shared memory.
   - The `Graph` splits passes between the graphics and compute queues.
 - **GPU-driven opaque geometry.** The CPU's cost per frame follows what changed, not what's drawn.
-  - The world's opaque meshes stay on the GPU from frame to frame.
+  - The world's opaque meshes, and its glass, stay on the GPU from frame to frame.
   - Compute passes cull them and pick their levels of detail.
-  - Their meshlets draw into a visibility buffer, and a compute pass shades it.
+  - Opaque meshlets draw into a visibility buffer, and a compute pass shades it.
 
 ### The view
 
@@ -2772,6 +2772,15 @@ nothing.
     sort wrong against each other. Against opaque draws, the order is always right.
   - Of two opaque draws at one depth, the later goes over. The exception is the frame in which the
     earlier one comes into view, because it then draws in the second pass.
+- **Glass.** A lit material with transmission draws by the glass model shader, whatever its alpha
+  mode.
+  - Each run draws twice: first multiplying what's behind by what passes through it, then adding
+    its own light.
+  - Two panes in the wrong order differ only by a share of their own light. So glass is batched by
+    mesh in the GPU scene and culled as opaque meshes are, unsorted.
+  - It draws with what blends, from what both culled passes kept, before the world's other blends.
+  - Sorted by z per frame instead, 16 Bistros split it into one run per pane, costing the render
+    thread 4 ms.
 - **Parallax is drawing's alone.** A `Parallax` entity, and what it carries, draws shifted by the
   game's view: its camera's, or a viewpoint a layer sets.
   - Transforms, physics, hashes and snapshots never see the shift, so layers cost the simulation
@@ -2989,6 +2998,10 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
   it. It does not lose what the surface reflects.
   - glTF's BRDF doesn't conserve energy: a white rough dielectric under a white sky shows 2.6% less
     than the sky.
+- Glass is a thin wall, as paths traced take it. Its transmission's share of its diffuse passes
+  what's behind straight through, tinted, less Fresnel's share toward the view.
+  - As what blends, it casts no shadow and takes neither ambient occlusion nor the view's
+    reflections.
 - One directional light casts shadows: the brightest one that casts. It uses four cascades, kept
   steady in the world as the view moves.
   - The player's shadow quality sets how fine their maps are. The lowest also leaves out casters

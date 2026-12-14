@@ -1,8 +1,9 @@
-//! GPU culling of a frame's opaque runs, per view.
+//! GPU culling of a frame's batched runs, opaque and glass, per view.
 //!
 //! It culls the draws' runs and the scene's runs. The views are the game's view's two passes and
 //! the shadow cascades the frame draws: one for a cascade's map of what holds still, and one for
 //! what moves over it. The second pass also tests the depth pyramid of the first pass's depth.
+//! Glass, which writes no depth, draws what both passes kept, with what blends.
 //!
 //! `shaders/gather.slang` gathers the instances, `shaders/cull.slang` culls them and picks their
 //! levels of detail, and `shaders/meshlets.slang` culls kept instances' meshlets. Each view draws
@@ -165,10 +166,16 @@ impl Budget {
     }
 }
 
-/// Shader `shader` of `shaders`, if it's there and writes depth: a shader whose runs the culling
-/// counts.
+/// Shader `shader` of `shaders`, if it's there and culled ([`GpuShader::culled`]): a shader whose
+/// runs the culling counts.
 pub(super) fn culled_shader(shaders: &[Option<GpuShader>], shader: u32) -> Option<&GpuShader> {
-    (shaders.get(shader as usize)?.as_ref()).filter(|shader| shader.writes_depth)
+    (shaders.get(shader as usize)?.as_ref()).filter(|shader| shader.culled())
+}
+
+/// Shader `shader` of `shaders`, if it's culled and writes depth: a shader whose runs cast
+/// shadows. Glass is culled, and casts none.
+pub(super) fn casting_shader(shaders: &[Option<GpuShader>], shader: u32) -> Option<&GpuShader> {
+    culled_shader(shaders, shader).filter(|shader| shader.writes_depth)
 }
 
 /// `source_params` of a copy from the scene: `SCENE` in `shaders/gather.slang`.
@@ -336,7 +343,7 @@ pub(crate) struct Bounds {
     params_words: u64,
     /// Per view, [`meshlet_words`] of each run drawn by them, up to [`MOST_MESHLET_WORDS`].
     meshlet_words: u64,
-    /// Runs drawn by indices: those without meshlets or past [`MOST_MESHLET_WORDS`].
+    /// Runs writing depth drawn by indices: those without meshlets or past [`MOST_MESHLET_WORDS`].
     by_indices: u64,
     /// Whether the cascades also cull and draw by meshlets, which they do through mesh shaders.
     ///
@@ -350,8 +357,15 @@ pub(crate) struct Bounds {
 impl Bounds {
     /// Adds a run of `count` instances of `params_words` words each.
     ///
-    /// The run draws by `placed` meshlets as far as [`MOST_MESHLET_WORDS`] holds, else by indices.
-    fn add(&mut self, count: u64, params_words: u64, placed: Option<&PlacedMeshlets>) {
+    /// A run that `writes_depth` draws by `placed` meshlets as far as [`MOST_MESHLET_WORDS`] holds,
+    /// else by indices. Glass draws by indices, with what blends.
+    fn add(
+        &mut self,
+        count: u64,
+        params_words: u64,
+        placed: Option<&PlacedMeshlets>,
+        writes_depth: bool,
+    ) {
         self.runs += 1;
         self.instances += count;
         self.blocks += count.div_ceil(BLOCK);
@@ -362,7 +376,7 @@ impl Bounds {
                 self.by_indices += u64::from(words > MOST_MESHLET_WORDS);
                 self.meshlet_words = words.min(MOST_MESHLET_WORDS);
             }
-            None => self.by_indices += 1,
+            None => self.by_indices += u64::from(writes_depth),
         }
     }
 
@@ -991,9 +1005,9 @@ fn planes(clip_from_world: &Mat4, clamped: bool) -> [Vec4; 6] {
 impl MeshPass {
     /// The most culling that `draws` and the scene take ([`Bounds::add`]).
     ///
-    /// It counts their runs with opaque shaders, the scene's first, within [`MOST_CULLED`] and
-    /// [`MOST_CULLED_BYTES`] ([`Budget`]). What's past them is warned of once a run
-    /// (`renderer.too_many_draws`). For the runs drawn by meshlets, it counts the meshlets of
+    /// It counts their runs with culled shaders ([`GpuShader::culled`]), the scene's first, within
+    /// [`MOST_CULLED`] and [`MOST_CULLED_BYTES`] ([`Budget`]). What's past them is warned of once
+    /// a run (`renderer.too_many_draws`). For the runs drawn by meshlets, it counts the meshlets of
     /// meshes drawable now. `None` if no run is counted.
     pub(crate) fn cull_bounds(&self, draws: &Draws) -> Option<Bounds> {
         let mut bounds = Bounds {
@@ -1016,7 +1030,12 @@ impl MeshPass {
                 let mesh = self.meshes.get(mesh as usize).and_then(Held::ready);
                 let placed = mesh.and_then(|mesh| mesh.meshlets.as_ref());
                 let placed = placed.filter(|_| shader.meshlets.is_some());
-                bounds.add(count, (shader.params_size / 4) as u64, placed);
+                bounds.add(
+                    count,
+                    (shader.params_size / 4) as u64,
+                    placed,
+                    shader.writes_depth,
+                );
             }
         }
         budget.warn(&self.culling.capped);
@@ -1027,12 +1046,12 @@ impl MeshPass {
     pub(crate) fn casts(&self, draws: &Draws) -> bool {
         let scene = self.scene.runs().iter().map(|run| run.shader);
         let mut shaders = scene.chain(draws.runs.iter().map(|run| run.shader));
-        shaders.any(|shader| culled_shader(&self.shaders, shader).is_some())
+        shaders.any(|shader| casting_shader(&self.shaders, shader).is_some())
     }
 
     /// Culls the runs of `draws` and the scene for the first pass, as `plan` declared.
     ///
-    /// It culls the runs with drawable meshes and opaque shaders, for the view (`seen`) and
+    /// It culls the runs with drawable meshes and culled shaders, for the view (`seen`) and
     /// `cascades`, within the [`Budget`] as [`MeshPass::cull_bounds`] counted them. It first
     /// gathers their instances: `uploaded` for the draws, and the scene's table for the scene's
     /// own. It records the frame's next passes. Returns whether it culled any run. If it culled
@@ -1505,7 +1524,7 @@ impl Culling {
     /// Adds `run` to the culled runs, with its blocks and copies, and returns its index.
     ///
     /// The run has `count` instances at `source`, of which `moves` move. It's added only if it's
-    /// [`drawable`] (warning through `warned`) and its shader opaque; else this returns `None`. If
+    /// [`drawable`] (warning through `warned`) and its shader culled; else this returns `None`. If
     /// its mesh has meshlets and its shader draws them, the run is drawn by meshlets, given room
     /// the frame planned.
     ///
@@ -1523,7 +1542,7 @@ impl Culling {
     ) -> Option<u32> {
         let parts = (run.mesh(), run.shader());
         let (mesh, shader) = drawable(registered, warned, parts, run.params())?;
-        if !shader.writes_depth {
+        if !shader.culled() {
             return None;
         }
         let GpuMesh { lods, .. } = mesh;
@@ -1707,18 +1726,21 @@ mod tests {
         // Each run takes a draw, and 2 words for each of 3 instances' 2 meshlets.
         let small_words = MESHLET_DRAW + 2 * 6;
         let mut bounds = Bounds::default();
-        bounds.add(3, 1, Some(&small));
-        bounds.add(3, 1, Some(&small));
+        bounds.add(3, 1, Some(&small), true);
+        bounds.add(3, 1, Some(&small), true);
         assert_eq!(bounds.by_indices, 0);
-        bounds.add(5, 1, None);
+        bounds.add(5, 1, None, true);
         assert_eq!(bounds.meshlet_words, 2 * small_words, "each run's own");
         assert_eq!(bounds.by_indices, 1, "the run without meshlets");
+        // Glass draws by indices with what blends, outside the view's opaque passes.
+        bounds.add(4, 1, None, false);
+        assert_eq!((bounds.runs, bounds.by_indices), (4, 1));
         // Instances enough of the large mesh for the most meshlets a draw takes.
         let many = (MOST_MESHLETS / 64) as u32;
         let runs = [(&small, 3), (&large, many), (&small, 3), (&large, many)];
         let mut bounds = Bounds::default();
         for &(placed, count) in &runs {
-            bounds.add(u64::from(count), 1, Some(placed));
+            bounds.add(u64::from(count), 1, Some(placed), true);
         }
         assert_eq!(bounds.meshlet_words, MOST_MESHLET_WORDS);
         assert_eq!(bounds.by_indices, 3, "each run once the room is full");

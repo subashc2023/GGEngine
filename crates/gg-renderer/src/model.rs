@@ -15,16 +15,20 @@ use crate::{Mesh, MeshDraw, PackedVertex, Shaders, Texture, codes};
 
 /// The model shaders, compiled by the build.
 ///
-/// `shaders/model.slang` is for blending materials. The two files that include it are for opaque
-/// and masked ones.
+/// `shaders/model.slang` is for blending materials. The three files that include it are for opaque
+/// ones, masked ones and glass.
 pub(crate) static BLENDED_SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/model.spv"));
 pub(crate) static OPAQUE_SPIRV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/model_opaque.spv"));
 pub(crate) static MASKED_SPIRV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/model_masked.spv"));
+pub(crate) static GLASS_SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/model_glass.spv"));
 /// The masked vertex shader again, with `shadow_main`, which draws its shadows cut out.
 pub(crate) static MASKED_SHADOW_SPIRV: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/model_masked_shadow.spv"));
+/// The glass vertex shader again, with `through_main`, multiplying what's behind by what passes.
+pub(crate) static GLASS_THROUGH_SPIRV: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/model_glass_through.spv"));
 
 /// The opaque and masked shaders again, for devices without mesh shaders.
 ///
@@ -137,7 +141,8 @@ pub enum AlphaMode {
     Opaque,
     /// Wholly where alpha is at least `cutoff`, and not at all elsewhere.
     Mask { cutoff: f32 },
-    /// By straight alpha, sorted with other blending draws by world z.
+    /// By straight alpha, sorted with other blending draws by world z, but for glass
+    /// ([`Material::transmission`]).
     Blend,
 }
 
@@ -220,10 +225,9 @@ pub struct Material {
     /// Whether it draws only its base color, at any lights the frame has.
     pub unlit: bool,
     /// The share of its dielectric's diffuse light that passes straight through instead, tinted by
-    /// its color, as glTF's KHR_materials_transmission has a thin wall: 0 none, 1 all.
-    ///
-    /// An unlit material passes none. Paths traced pass it, and the raster draws it as 0: it
-    /// covers as `alpha` says.
+    /// its color, as glTF's KHR_materials_transmission has a thin wall: 0 none, 1 all. Over 0, it's
+    /// glass, which blends whatever its alpha mode, batched and culled as opaque draws are; an
+    /// unlit material passes none.
     pub transmission: f32,
 }
 
@@ -304,7 +308,26 @@ pub struct Materials {
     /// Written since last taken, in order: each material's index and entry.
     pub(crate) changes: Vec<(u32, Entry)>,
     /// How each material draws. Its draws take their shader and faces from this.
-    drawn: Vec<(AlphaMode, bool)>,
+    drawn: Vec<Drawn>,
+}
+
+/// What a material's draws take their shader and faces from.
+#[derive(Clone, Copy)]
+struct Drawn {
+    alpha: AlphaMode,
+    /// Lit, with transmission: it takes the glass shader whatever its alpha mode.
+    glass: bool,
+    double_sided: bool,
+}
+
+impl Drawn {
+    fn of(material: &Material) -> Self {
+        Self {
+            alpha: material.alpha,
+            glass: material.transmission > 0.0 && !material.unlit,
+            double_sided: material.double_sided,
+        }
+    }
 }
 
 impl Materials {
@@ -313,7 +336,7 @@ impl Materials {
     /// Draws from [`MeshDraw::with_material`] take it from the frame that writes it.
     pub fn add(&mut self, material: &Material) -> MaterialId {
         let index = u32::try_from(self.drawn.len()).expect("fewer than 2^32 materials");
-        self.drawn.push((material.alpha, material.double_sided));
+        self.drawn.push(Drawn::of(material));
         self.changes.push((index, Entry::new(material)));
         MaterialId { index }
     }
@@ -321,7 +344,7 @@ impl Materials {
     /// Puts `material` in place of `id`'s, replacing any writes still waiting.
     ///
     /// Draws take it from the frame that writes it. Existing draws keep their shader and faces, so
-    /// a change of alpha mode or sidedness needs them made again.
+    /// a change of alpha mode or sidedness, or into or out of glass, needs them made again.
     ///
     /// # Panics
     ///
@@ -330,7 +353,7 @@ impl Materials {
         let Some(drawn) = self.drawn.get_mut(id.index as usize) else {
             panic!("material {} is one of another `Materials`", id.index);
         };
-        *drawn = (material.alpha, material.double_sided);
+        *drawn = Drawn::of(material);
         let entry = Entry::new(material);
         match self
             .changes
@@ -468,8 +491,8 @@ impl MeshDraw {
     /// A draw of `mesh` with `material`, one of `materials`, with its faces, untinted and not
     /// emissive.
     ///
-    /// It draws through the engine's model shader for the material's alpha mode. `shaders` adds
-    /// that shader when first asked.
+    /// It draws through the engine's model shader for the material's alpha mode, or for glass.
+    /// `shaders` adds that shader when first asked.
     ///
     /// # Panics
     ///
@@ -480,16 +503,21 @@ impl MeshDraw {
         materials: &Materials,
         shaders: &mut Shaders,
     ) -> Self {
-        let Some(&(alpha, double_sided)) = materials.drawn.get(material.index as usize) else {
+        let Some(&drawn) = materials.drawn.get(material.index as usize) else {
             panic!("material {} is one of another `Materials`", material.index);
+        };
+        let shader = if drawn.glass {
+            shaders.glass()
+        } else {
+            shaders.model(drawn.alpha)
         };
         let params = Params {
             material,
             tint: [1.0; 4],
             emissive: [0.0; 3],
         };
-        let mut draw = Self::new(mesh, shaders.model(alpha), params);
-        draw.culls = !double_sided;
+        let mut draw = Self::new(mesh, shader, params);
+        draw.culls = !drawn.double_sided;
         draw
     }
 
@@ -667,40 +695,53 @@ mod tests {
     }
 
     #[test]
-    fn a_material_draws_with_the_model_shader_for_its_alpha_added_once() {
+    fn a_material_draws_with_the_model_shader_for_its_alpha_or_glass_added_once() {
         let mut meshes = Meshes::default();
         let mut shaders = Shaders::default();
         let mut materials = Materials::default();
         let packed = crate::ModelMesh::pack("a", &[corner(); 3], vec![0, 1, 2], Vec::new());
         let packed = packed.unwrap();
         let mesh = meshes.add_model("a", &packed).unwrap();
-        let mut draw = |alpha, double_sided| {
-            let material = Material {
-                alpha,
-                double_sided,
-                ..Material::default()
-            };
+        let mut draw = |material: Material| {
             let id = materials.add(&material);
             MeshDraw::with_material(mesh, id, &materials, &mut shaders)
         };
-        let opaque = draw(AlphaMode::Opaque, false);
-        let masked = draw(AlphaMode::Mask { cutoff: 0.25 }, true);
-        let blended = draw(AlphaMode::Blend, false);
-        let opaque_again = draw(AlphaMode::Opaque, true);
+        let of = |alpha, double_sided| Material {
+            alpha,
+            double_sided,
+            ..Material::default()
+        };
+        let opaque = draw(of(AlphaMode::Opaque, false));
+        let masked = draw(of(AlphaMode::Mask { cutoff: 0.25 }, true));
+        let blended = draw(of(AlphaMode::Blend, false));
+        let opaque_again = draw(of(AlphaMode::Opaque, true));
+        // Glass, whatever its alpha mode; but an unlit material passes no light.
+        let glass = |alpha| Material {
+            transmission: 0.5,
+            ..of(alpha, false)
+        };
+        let opaque_glass = draw(glass(AlphaMode::Opaque));
+        let masked_glass = draw(glass(AlphaMode::Mask { cutoff: 0.25 }));
+        let unlit_glass = draw(Material {
+            unlit: true,
+            ..glass(AlphaMode::Opaque)
+        });
         // After the engine's sprite shader, each when first asked for.
         let shader = |draw: &MeshDraw| draw.shader;
-        assert_eq!(
-            [&opaque, &masked, &blended, &opaque_again].map(shader),
-            [1, 2, 3, 1]
-        );
+        let draws = [&opaque, &masked, &blended, &opaque_again];
+        assert_eq!(draws.map(shader), [1, 2, 3, 1]);
+        let draws = [&opaque_glass, &masked_glass, &unlit_glass];
+        assert_eq!(draws.map(shader), [4, 4, 1]);
         assert_eq!(
             shaders.changes.len(),
-            4,
-            "the sprite shader and three model ones"
+            5,
+            "the sprite shader and four model ones"
         );
-        // Masked materials write depth where they draw, like opaque ones.
+        // Masked materials write depth where they draw, like opaque ones. Glass blends, but is
+        // batched, unlike what else blends.
         assert!(opaque.batch().is_some() && masked.batch().is_some());
         assert_eq!(blended.batch(), None);
+        assert!(opaque_glass.batch().is_some() && masked_glass.batch().is_some());
         assert_eq!((opaque.culls, masked.culls), (true, false));
         // Each draw's parameters are its material's table index, then its tint, white, then its
         // emissive, none.
@@ -879,18 +920,6 @@ mod tests {
             glossy.glossiness,
         );
         assert_eq!(surface, (0.0, 0.0, Vec3::splat(0.5), 0.25));
-        let glass = Material {
-            transmission: 0.5,
-            alpha: AlphaMode::Blend,
-            ..Material::default()
-        };
-        let unlit = Entry::new(&Material {
-            unlit: true,
-            ..glass
-        });
-        let glass = Entry::new(&glass);
-        assert_eq!((glass.transmission, glass.flags), (0.5, BLENDED));
-        assert_eq!((unlit.transmission, unlit.flags), (0.0, UNLIT | BLENDED));
         materials.changes.clear();
         materials.replace(second, &Material::default());
         assert_eq!(materials.changes, [(1, plain)]);

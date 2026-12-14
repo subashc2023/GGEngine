@@ -817,11 +817,6 @@ float3 visible_normal(float3 v, float alpha, float2 u) {
     return normalize(float3(alpha * h.x, alpha * h.y, max(h.z, 0.0)));
 }
 
-// Schlick's Fresnel of head-on color `f0` at cosine `c` to the normal.
-float3 schlick(float3 f0, float c) {
-    return f0 + (1.0 - f0) * pow5(1.0 - saturate(c));
-}
-
 // Specular light on a GGX microsurface by Heitz et al.'s random walk ("Multiple-Scattering
 // Microfacet BSDFs with the Smith Model", 2016, its conductor): heights uniform from -1 to 1,
 // directions about +Z. A walk from the top meets the surface where Smith's masking says, reflects

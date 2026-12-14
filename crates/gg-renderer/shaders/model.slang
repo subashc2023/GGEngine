@@ -10,6 +10,8 @@
 //   without a fragment shader.
 // - Both draw normals by `normal_main` for the view's reflections, where they aren't drawn into
 //   the visibility buffer.
+// model_glass.slang includes it with GLASS defined, for glass in any alpha mode: `through_main`
+// multiplies what's behind by what passes through it, then `fragment_main` adds its own light.
 //
 // What blends fogs itself (fog.slang); the fog's pass fogs what's opaque.
 //
@@ -200,6 +202,11 @@ Shaded fragment_main(Varyings input, bool front: SV_IsFrontFace) {
     if (color.a < material.cutoff) {
         discard;
     }
+#elif defined(GLASS)
+    color.a = covered(material, color.a);
+    if (color.a == 0.0) {
+        discard;
+    }
 #elif !defined(OPAQUE)
     if (color.a == 0.0) {
         discard;
@@ -224,11 +231,76 @@ Shaded fragment_main(Varyings input, bool front: SV_IsFrontFace) {
     out.color = lit(frame, whole.lights, material, input.world, input.normal, input.tangent,
                     shows_front, color, surface, roughness, mapped, occlusion, emission, reflected);
     out.motion = float4(input.moved, 0.0);
-#if !defined(OPAQUE) && !defined(MASKED)
+#if defined(GLASS)
+    // Its light where it covers, `a`, added to what `through_main` left of what's behind, which is
+    // hazed and fogged already: hazed and fogged by what it hides of that, a (1 - T).
+    float a = color.a;
+    float3 passed = glass_passing(frame, material, input, shows_front, color, surface, roughness,
+                                  mapped);
+    float3 inscattered = float3(0.0);
+    if (frame.view_mode == VIEW_MODE_LIGHT) {
+        inscattered = hazed(frame, input.world, float3(0.0));
+    }
+    float3 own = a * (out.color.rgb - passed * inscattered);
+    float4 fog = fog_at(*frame, input.world);
+    out.color = float4(min(own * fog.a + fog.rgb * (a * (1.0 - passed)), BRIGHTEST), 0.0);
+#elif !defined(OPAQUE) && !defined(MASKED)
     out.color = fogged(fog_at(*frame, input.world), out.color);
 #endif
     return out;
 }
+
+#if defined(GLASS)
+// How much of what's behind glass of `material` it covers at `alpha`: its alpha where it blends,
+// else all; 0 in a mask's holes, which discard.
+float covered(Material material, float alpha) {
+    if (alpha < material.cutoff) {
+        return 0.0;
+    }
+    return (material.flags & BLENDED) != 0 ? alpha : 1.0;
+}
+
+// What passes straight through glass toward the view (`passing`); none where the view shows an
+// input, or has no light to see by, where it covers as other materials do.
+float3 glass_passing(Frame* frame, Material material, Varyings input, bool shows_front,
+                     float4 color, float4 surface, float roughness, float2 mapped) {
+    bool input_shown = frame.view_mode != VIEW_MODE_LIGHT && frame.view_mode < VIEW_MODE_DIRECT_LIGHT;
+    if (input_shown || (frame.light_count == 0 && frame.specular_levels == 0)) {
+        return float3(0.0);
+    }
+    return passing(frame, material, input.world, input.normal, input.tangent, shows_front,
+                   color.rgb, surface, roughness, mapped);
+}
+
+// What of the view's colors behind glass shows through it, 1 less what it hides, a (1 - T), which
+// they're multiplied by (`Blend::Multiply`) before `fragment_main` adds its own light.
+[shader("fragment")]
+Shaded through_main(Varyings input, bool front: SV_IsFrontFace) {
+    // Loaded whole for its addresses, as `fragment_main`'s is; the rest read through `frame`.
+    Frame whole = loadAligned<8>(push.frame);
+    Frame* frame = push.frame;
+    Material material = whole.materials[push.params[input.instance].material];
+    // Sampled before the discard, as `fragment_main` says why.
+    float4 color =
+        sampled(material, 0, input.uv, whole.mip_bias) * material.base_color * input.color
+        * tint_of(input.instance);
+    float4 surface = sampled(material, 1, input.uv, whole.mip_bias);
+    float2 mapped = sampled(material, 2, input.uv, whole.mip_bias).xy * 2.0 - 1.0;
+    float a = covered(material, color.a);
+    if (a == 0.0) {
+        discard;
+    }
+    bool shows_front = front != (input.side.x < 0.0);
+    // Roughness changes nothing that passes.
+    float3 passed = glass_passing(frame, material, input, shows_front, color, surface,
+                                  roughness_of(material, surface), mapped);
+    Shaded out;
+    out.color = float4(1.0 - a * (1.0 - passed), 1.0);
+    out.id = input.id;
+    out.motion = float4(input.moved, 0.0);
+    return out;
+}
+#endif
 
 #if defined(MASKED)
 // A masked material's shadow: none below its cutoff, where it draws nothing.

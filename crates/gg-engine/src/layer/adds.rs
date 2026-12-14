@@ -424,8 +424,7 @@ impl Context {
     ///   strength; emissive factor times KHR_materials_emissive_strength, and its texture; each
     ///   texture's wrapping and whether it magnifies to the nearest texel; alpha mode and cutoff;
     ///   double-sidedness (else only triangles' fronts draw); KHR_materials_unlit;
-    ///   KHR_materials_transmission's factor, which paths traced pass. The raster draws the
-    ///   material as its alpha mode says.
+    ///   KHR_materials_transmission's factor, which makes it glass, showing what's behind it.
     /// - Buffers in files in the model's folder, named by URIs relative to the model's and read no
     ///   further than their byteLength, in base64 data URIs, or in a GLB's BIN chunk. Images there
     ///   or in buffer views: PNGs or JPEGs like `add_texture`'s, or BC7 DDS files with one level

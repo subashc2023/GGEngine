@@ -171,6 +171,17 @@ fn visibility_pipeline(
     )
 }
 
+/// Multiplies the view's colors by what passes through shader `name`, by `spirv`'s vertex shader
+/// and `through_main` ([`shader::Added::through`]), before its own pipeline draws.
+///
+/// It writes no IDs, depth or motion.
+fn through_pipeline(device: &Arc<Device>, name: &str, spirv: &[u8]) -> Result<Pipeline> {
+    let name = format!("{name} through");
+    let format = Format::HDR.with_ids().with_motion().with_depth();
+    let desc = GraphicsDesc::new(&name, spirv, c"through_main", format, Blend::Multiply);
+    Pipeline::graphics(device, &desc)
+}
+
 /// Draws shader `added` on the canvas, from `spirv`, its [module](shader::Added::canvas) for that.
 fn canvas_pipeline(device: &Arc<Device>, added: &shader::Added, spirv: &[u8]) -> Result<Pipeline> {
     let name = format!("{} canvas", added.name);
@@ -224,6 +235,8 @@ struct Made {
     /// Its meshlets', likewise, and its visibility buffer's. A shader without meshlets has neither.
     meshlets: Option<(Pipeline, Option<DepthOnly>)>,
     visibility: Option<Pipeline>,
+    /// What passes through it, for a shader with [`shader::Added::through`].
+    through: Option<Pipeline>,
 }
 
 /// Starts making `added`'s pipelines on `scope`'s threads, each group on a thread of its own.
@@ -279,12 +292,15 @@ fn making<'scope>(
             visibility_pipeline(device, &added.name, meshlets)
         })
     });
+    let through = (added.through.as_deref())
+        .map(|spirv| parallel::make(scope, move || through_pipeline(device, &added.name, spirv)));
     parallel::make(scope, move || {
         Ok(Made {
             view: view.made()?,
             canvas: canvas.map(Making::made).transpose()?,
             meshlets: meshlets.map(Making::made).transpose()?,
             visibility: visibility.map(Making::made).transpose()?,
+            through: through.map(Making::made).transpose()?,
         })
     })
 }
@@ -384,6 +400,7 @@ impl MeshPass {
                     (old.pipeline, old.depth_only) = made.view;
                     old.canvas = made.canvas;
                     (old.meshlets, old.visibility) = (made.meshlets, made.visibility);
+                    old.through = made.through;
                     old.writes_depth = writes_depth;
                 }
                 Err(error) => warn!(
@@ -399,11 +416,13 @@ impl MeshPass {
                     canvas,
                     meshlets,
                     visibility,
+                    through,
                 } = made?;
                 self.shaders.push(Some(GpuShader {
                     pipeline,
                     canvas,
                     depth_only,
+                    through,
                     meshlets,
                     visibility,
                     // A name with a nul is labeled up to it.
