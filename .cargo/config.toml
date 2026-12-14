@@ -50,6 +50,13 @@ opt-level = 3
 [profile.dev.package.gg-msdf]
 opt-level = 3
 
+# Debug builds resolve the directions and scripts of each text they shape, so of a text drawn anew
+# each frame, such as a counter, every frame: each of the algorithm's rules passes over the text,
+# and each character past Latin-1 searches the tables. gg-bidi's tests run some 860,000 of
+# Unicode's conformance cases.
+[profile.dev.package.gg-bidi]
+opt-level = 3
+
 # Debug builds optimize a model's meshes, make their levels of detail and cut their meshlets as a
 # layer adds it: Bistro's 1.75 million triangles in about 0.5 s unoptimized, 0.2 s so, on an M5
 # Max's threads.

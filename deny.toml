@@ -52,7 +52,7 @@ deny = [
     { crate = "object", wrappers = ["gg"], reason = "gg builds patches on macOS; games link nothing of it" },
     { crate = "meshopt", wrappers = ["gg-engine"], reason = "gg-engine's model module optimizes models' meshes and cuts their meshlets as runs read them, which the cooker does through it" },
     { crate = "ktx2", wrappers = ["ctt"], reason = "gg-engine's image module reads the KTX2 that ctt writes for the cooker, itself" },
-    { crate = "zstd", wrappers = ["gg-engine", "ctt"], reason = "gg-engine's package module compresses a package's files, its image module decompresses the KTX2 that ctt supercompresses for the cooker, and its net module compresses a server's states" },
+    { crate = "zstd", wrappers = ["gg-engine", "ctt", "gg-bidi"], reason = "gg-engine's package module compresses a package's files, its image module decompresses the KTX2 that ctt supercompresses for the cooker, its net module compresses a server's states, and gg-bidi's tests read Unicode's data and conformance tests, compressed" },
     { crate = "snow", wrappers = ["gg-engine"], reason = "gg-engine's net module keys and seals sessions' links" },
     { crate = "tracy-client", wrappers = ["gg-core"], reason = "gg-core's profile module is the way into Tracy" },
     { crate = "tracy-client-sys", wrappers = ["tracy-client", "gg-core"], reason = "gg-core's profile module is the way into Tracy" },

@@ -36,6 +36,15 @@ path = "vendor/Vulkan-Headers/LICENSES/MIT.txt"
 license = "MIT"
 checksum = "1ca3502222d967f3be5751c55f6b7ee735b5383909c3b501495f54b216dbf227"
 
+# gg-bidi's tables, made from the Unicode Character Database, under Unicode's license.
+[gg-bidi.clarify]
+license = "(MIT OR Apache-2.0) AND Unicode-3.0"
+
+[[gg-bidi.clarify.files]]
+path = "ucd/LICENSE.txt"
+license = "Unicode-3.0"
+checksum = "e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96"
+
 # Inter's Regular, the font game UI draws in by default, which gg-engine holds.
 [gg-engine.clarify]
 license = "(MIT OR Apache-2.0) AND OFL-1.1"

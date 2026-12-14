@@ -32,6 +32,7 @@ publish = false
 # twice, once for `gg run`'s `-p` builds and once for the gates' `--workspace` ones.
 [workspace.dependencies]
 gg-api = { path = "crates/gg-api" }
+gg-bidi = { path = "crates/gg-bidi" }
 gg-bvh = { path = "crates/gg-bvh" }
 gg-core = { path = "crates/gg-core" }
 gg-diag = { path = "crates/gg-diag" }

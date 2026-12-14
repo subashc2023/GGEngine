@@ -1,0 +1,16 @@
+[package]
+name = "gg-bidi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+doctest = false
+
+# The tests read Unicode's data and conformance tests from ucd/, compressed.
+[dev-dependencies]
+zstd.workspace = true
+
+[lints]
+workspace = true

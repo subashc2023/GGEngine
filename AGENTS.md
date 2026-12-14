@@ -25,6 +25,7 @@ crates/
                   vendor/luau0-src, Luau's C++ as the engine patches it
   gg-macros/      the derives gg-engine re-exports
   gg-msdf/        glyphs' distance fields from their outlines, optimized in development builds
+  gg-bidi/        text's directions and scripts by Unicode's rules, optimized in development builds
   gg-ui/          a game's UI: the language of `.ui` files and themes, layout, motion, focus
   gg-api/         the tool API's protocol, a game's shared view, manifests, asset ID files
   gg-sha256/      SHA-256 and HMAC-SHA-256, optimized in development builds
