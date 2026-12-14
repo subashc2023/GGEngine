@@ -59,7 +59,8 @@ struct Material {
     float occlusion_strength;
     // The alpha below which the masked shader discards.
     float cutoff;
-    // 1 if it's unlit, 2 if it has a normal map, and 4 if it's a specular-glossiness material.
+    // 1 if it's unlit, 2 if it has a normal map, 4 if it's a specular-glossiness material, and 8 if
+    // it blends, which no shader reads yet.
     uint flags;
     // Each texture's index and its sampler's: base color, metallic-roughness (or
     // specular-glossiness), normal, occlusion and emissive maps.
@@ -67,6 +68,9 @@ struct Material {
     // A specular-glossiness material's specular color, linear RGB, and glossiness, 0 for the other.
     float3 specular;
     float glossiness;
+    // The share of its dielectric's diffuse light passing straight through, a thin wall's: glass's.
+    // 0 for an unlit material. No shader reads it yet.
+    float transmission;
 };
 
 static const uint CASCADES = 4;

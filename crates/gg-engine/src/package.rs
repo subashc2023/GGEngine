@@ -14,7 +14,7 @@
 //! The format, every number little-endian:
 //!
 //! ```text
-//! header   64 bytes: "GGPK", the version (11), the number of entries, the string table's length,
+//! header   64 bytes: "GGPK", the version (12), the number of entries, the string table's length,
 //!          then the asset root's path and the start scene's, each from the project's directory,
 //!          the project's relay, its UIs' theme's path from the asset root, its identifier, and its
 //!          fallback fonts' paths from the asset root, `\n` between them, as its manifest gives
@@ -55,9 +55,8 @@ const MAGIC: &[u8; 4] = b"GGPK";
 /// The format's version.
 ///
 /// It changes whenever the format changes, or what an entry of some kind holds (a font's, a cooked
-/// model's). It is 11 since a font's entry holds its file alone, and the header names the
-/// fallback fonts.
-const VERSION: u32 = 11;
+/// model's). It is 12 since a cooked model's materials hold their transmission.
+const VERSION: u32 = 12;
 const HEADER: usize = 64;
 const ENTRY: usize = 40;
 /// Each entry's data starts at a multiple of this, so mapped data is aligned for any of the GPU's
@@ -1007,7 +1006,7 @@ mod tests {
         let mut magic = good.clone();
         magic[0] = b'X';
         cases.push(("magic", magic));
-        // The next version's, and the last version's, whose header is shorter.
+        // The next version's, and the last version's.
         for number in [VERSION + 1, VERSION - 1] {
             let mut version = good.clone();
             version[4..8].copy_from_slice(&number.to_le_bytes());

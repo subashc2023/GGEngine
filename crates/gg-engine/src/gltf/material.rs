@@ -37,6 +37,8 @@ pub(crate) struct Material {
     /// Whether its name ends in `_tint`, any case: a bake draws where it shows into a tint sheet,
     /// for a game to color by team or player.
     pub(crate) tint: bool,
+    /// KHR_materials_transmission's factor, 0 to 1.
+    pub(crate) transmission: f32,
 }
 
 impl Default for Material {
@@ -54,6 +56,7 @@ impl Default for Material {
             double_sided: false,
             unlit: false,
             tint: false,
+            transmission: 0.0,
         }
     }
 }
@@ -75,7 +78,13 @@ impl Material {
             AlphaMode::Mask { cutoff } => cutoff,
             AlphaMode::Opaque | AlphaMode::Blend => 0.0,
         };
-        let numbers = [self.normal_scale, self.occlusion_strength, cutoff].into_iter();
+        let numbers = [
+            self.normal_scale,
+            self.occlusion_strength,
+            cutoff,
+            self.transmission,
+        ]
+        .into_iter();
         workflow && (numbers.chain(self.base_color).chain(self.emissive)).all(f32::is_finite)
     }
 
@@ -181,6 +190,21 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
         };
         let pbr = &material.pbr_metallic_roughness;
         let extensions = &material.extensions;
+        let transmission = extensions.transmission.as_ref();
+        let transmission_factor =
+            (transmission.and_then(|read| read.transmission_factor)).unwrap_or(0.0);
+        if !(0.0..=1.0).contains(&transmission_factor) {
+            return Err(model.bad(format!(
+                "material {index}'s transmissionFactor is {transmission_factor}, outside 0 to 1"
+            )));
+        }
+        if transmission.is_some_and(|read| read.transmission_texture.is_some()) {
+            // Once, though each primitive of the material reads it.
+            let note = format!("material {index}'s transmissionTexture");
+            if !self.imported.ignored.contains(&note) {
+                self.imported.ignored.push(note);
+            }
+        }
         let strength = (extensions.emissive_strength.as_ref())
             .and_then(|strength| strength.emissive_strength)
             .unwrap_or(1.0);
@@ -227,6 +251,7 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
             unlit: extensions.unlit.is_some(),
             tint: (material.name.as_deref())
                 .is_some_and(|name| name.to_ascii_lowercase().ends_with("_tint")),
+            transmission: transmission_factor,
             ..Material::default()
         };
         // The emissive factor times its strength can pass f32's range, even if each one is in it.

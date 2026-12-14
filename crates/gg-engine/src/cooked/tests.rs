@@ -89,6 +89,7 @@ fn model() -> (Imported, Vec<Vec<u8>>) {
             double_sided: true,
             unlit: true,
             tint: false,
+            transmission: 0.5,
         },
         joints: Vec::new(),
         weights: Vec::new(),

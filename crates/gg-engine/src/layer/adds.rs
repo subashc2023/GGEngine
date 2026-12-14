@@ -423,7 +423,9 @@ impl Context {
     ///   KHR_materials_pbrSpecularGlossiness in its place; normal map and scale; occlusion map and
     ///   strength; emissive factor times KHR_materials_emissive_strength, and its texture; each
     ///   texture's wrapping and whether it magnifies to the nearest texel; alpha mode and cutoff;
-    ///   double-sidedness (else only triangles' fronts draw); KHR_materials_unlit.
+    ///   double-sidedness (else only triangles' fronts draw); KHR_materials_unlit;
+    ///   KHR_materials_transmission's factor, which nothing draws yet: the material covers as its
+    ///   alpha mode says.
     /// - Buffers in files in the model's folder, named by URIs relative to the model's and read no
     ///   further than their byteLength, in base64 data URIs, or in a GLB's BIN chunk. Images there
     ///   or in buffer views: PNGs or JPEGs like `add_texture`'s, or BC7 DDS files with one level
@@ -441,7 +443,8 @@ impl Context {
     /// - cameras, animation channels of morph weights or of nodes outside the scene, JOINTS_1 and
     ///   WEIGHTS_1, and extensions that the model uses without requiring and this doesn't read;
     /// - a material's texture that reads other texture coordinates than its others, or whose image
-    ///   another texture samples as what it doesn't, as data where it samples colors;
+    ///   another texture samples as what it doesn't, as data where it samples colors; its
+    ///   KHR_materials_transmission texture;
     /// - a primitive's TANGENT with non-finite numbers, which glTF forbids: it draws without
     ///   tangents.
     ///
@@ -457,18 +460,18 @@ impl Context {
     ///   that aren't triangle lists, sparse accessors, accessors without a buffer view, morph
     ///   weights other than 0, a sampler that wraps across and down differently, a texture without
     ///   an image, a required extension except KHR_materials_unlit, KHR_lights_punctual,
-    ///   KHR_materials_emissive_strength, KHR_materials_pbrSpecularGlossiness and
-    ///   MSFT_texture_dds, or over 8 GiB to read (buffers, images as read and as decoded, vertices
-    ///   and nodes).
+    ///   KHR_materials_emissive_strength, KHR_materials_pbrSpecularGlossiness,
+    ///   KHR_materials_transmission and MSFT_texture_dds, or over 8 GiB to read (buffers, images as
+    ///   read and as decoded, vertices and nodes).
     /// - `asset.bad_model` for a file that can't be read, isn't a regular file or isn't glTF, as
     ///   far as reading checks: an accessor past its buffer view; an index past its vertices; a
     ///   skinned primitive without JOINTS_0 and WEIGHTS_0 or moved by a joint past its skin's; a
     ///   skin's joint outside the scene; animation times that don't go up from 0; a node with two
     ///   parents; a matrix that isn't a translation, rotation and scale; a light the extension
-    ///   doesn't allow; a URI that's neither a data URI nor a relative path, or has a `..`; an
-    ///   image that isn't a PNG, JPEG or BC7 DDS as far as its header; integers written as floats,
-    ///   such as `1.0`, though glTF allows them; positions that span more than the packed vertices
-    ///   reach with an f32, like -f32::MAX beside 0.
+    ///   doesn't allow; a transmission factor outside 0 to 1; a URI that's neither a data URI nor a
+    ///   relative path, or has a `..`; an image that isn't a PNG, JPEG or BC7 DDS as far as its
+    ///   header; integers written as floats, such as `1.0`, though glTF allows them; positions that
+    ///   span more than the packed vertices reach with an f32, like -f32::MAX beside 0.
     /// - `renderer.too_many_textures` if the renderer hasn't room for its images.
     pub fn add_model(&mut self, name: &str, path: impl AsRef<Path>) -> Result<Model> {
         let zone = gg_core::zone!();

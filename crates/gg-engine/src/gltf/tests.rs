@@ -133,8 +133,9 @@ pub(crate) fn model() -> Vec<u8> {
             "KHR_texture_transform",
             "KHR_lights_punctual",
             "KHR_materials_emissive_strength",
+            "KHR_materials_transmission",
         ],
-        "extensionsRequired": ["KHR_materials_unlit"],
+        "extensionsRequired": ["KHR_materials_unlit", "KHR_materials_transmission"],
         "extensions": {"KHR_lights_punctual": {"lights": [
             {"type": "point", "color": [1, 0.5, 0.25], "intensity": 40, "range": 6},
         ]}},
@@ -238,6 +239,11 @@ pub(crate) fn model() -> Vec<u8> {
                 "emissiveTexture": {"index": 1, "texCoord": 1},
                 "alphaMode": "BLEND",
                 "doubleSided": true,
+                // Its factor read, its texture left out.
+                "extensions": {"KHR_materials_transmission": {
+                    "transmissionFactor": 0.75,
+                    "transmissionTexture": {"index": 2},
+                }},
             },
         ],
         // Two textures of one image, and one of a second.
@@ -382,6 +388,7 @@ fn a_model_reads_into_parts_primitives_and_images() {
                     ],
                     alpha: AlphaMode::Blend,
                     double_sided: true,
+                    transmission: 0.75,
                     ..Material::default()
                 },
                 joints: Vec::new(),
@@ -437,6 +444,7 @@ fn a_model_reads_into_parts_primitives_and_images() {
             "extension KHR_texture_transform",
             "material 0's occlusionTexture, which samples image 0 as values where another \
                  texture samples it as colors",
+            "material 1's transmissionTexture",
             "material 1's emissiveTexture, which reads TEXCOORD_1 where its others read \
                  TEXCOORD_0",
         ]
@@ -1198,6 +1206,10 @@ fn what_the_engine_doesnt_draw_or_that_isnt_gltf_is_refused_with_its_code() {
         (bad, "alphaCutoff", |g| {
             g["materials"][0]["alphaMode"] = json!("MASK");
             g["materials"][0]["alphaCutoff"] = json!(-1);
+        }),
+        (bad, "transmissionFactor is 1.5, outside 0 to 1", |g| {
+            let transmission = json!({"transmissionFactor": 1.5});
+            g["materials"][0]["extensions"]["KHR_materials_transmission"] = transmission;
         }),
         (bad, "wrap mode 1234", |g| {
             g["samplers"][0] = json!({"wrapS": 1234, "wrapT": 1234});

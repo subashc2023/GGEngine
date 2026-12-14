@@ -416,6 +416,7 @@ MarkedTargets shown(Varyings input) {
     material.flags = 0;
     material.specular = float3(0.0);
     material.glossiness = 0.0;
+    material.transmission = 0.0;
     float2 mapped = float2(0.0);
     if ((sprite.flags & NORMAL_MAP) != 0) {
         Texture2D normals = textures[NonUniformResourceIndex(sprite.normal_map)];

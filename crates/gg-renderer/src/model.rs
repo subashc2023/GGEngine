@@ -219,6 +219,12 @@ pub struct Material {
     pub double_sided: bool,
     /// Whether it draws only its base color, at any lights the frame has.
     pub unlit: bool,
+    /// The share of its dielectric's diffuse light that passes straight through instead, tinted by
+    /// its color, as glTF's KHR_materials_transmission has a thin wall: 0 none, 1 all.
+    ///
+    /// An unlit material passes none. The raster and paths traced pass none yet: it covers as
+    /// `alpha` says.
+    pub transmission: f32,
 }
 
 impl Default for Material {
@@ -238,6 +244,7 @@ impl Default for Material {
             alpha: AlphaMode::Opaque,
             double_sided: false,
             unlit: false,
+            transmission: 0.0,
         }
     }
 }
@@ -354,7 +361,7 @@ pub(crate) struct Entry {
     occlusion_strength: f32,
     /// The alpha below which the masked shader discards; the others read none.
     cutoff: f32,
-    /// [`UNLIT`], [`NORMAL_MAPPED`] and [`SPECULAR_GLOSSINESS`].
+    /// [`UNLIT`], [`NORMAL_MAPPED`], [`SPECULAR_GLOSSINESS`] and [`BLENDED`].
     flags: u32,
     /// Each texture's index and sampler: base color, metallic-roughness, normal map, occlusion and
     /// emissive.
@@ -362,6 +369,8 @@ pub(crate) struct Entry {
     /// A [`Workflow::SpecularGlossiness`]'s; 0 for the other.
     specular: Vec3,
     glossiness: f32,
+    /// 0 for an unlit material.
+    transmission: f32,
 }
 
 /// Drawn unlit.
@@ -370,6 +379,9 @@ const UNLIT: u32 = 1;
 const NORMAL_MAPPED: u32 = 2;
 /// Its surface is a [`Workflow::SpecularGlossiness`].
 const SPECULAR_GLOSSINESS: u32 = 4;
+/// It covers what's behind it by its alpha ([`AlphaMode::Blend`]). The raster blends by its shader
+/// instead, and paths traced don't read it yet.
+const BLENDED: u32 = 8;
 
 impl Entry {
     fn new(material: &Material) -> Self {
@@ -390,7 +402,8 @@ impl Entry {
         let specular_glossiness = matches!(material.workflow, Workflow::SpecularGlossiness { .. });
         let flags = (u32::from(material.unlit) * UNLIT)
             | (u32::from(material.normal_texture.is_some()) * NORMAL_MAPPED)
-            | (u32::from(specular_glossiness) * SPECULAR_GLOSSINESS);
+            | (u32::from(specular_glossiness) * SPECULAR_GLOSSINESS)
+            | (u32::from(matches!(material.alpha, AlphaMode::Blend)) * BLENDED);
         let sampled = |sampled: Sampled| [sampled.texture.index, sampled.sampler()];
         Self {
             base_color: material.base_color,
@@ -410,6 +423,11 @@ impl Entry {
                 sampled(material.occlusion_texture),
                 sampled(material.emissive_texture),
             ],
+            transmission: if material.unlit {
+                0.0
+            } else {
+                material.transmission
+            },
         }
     }
 }
@@ -796,7 +814,7 @@ mod tests {
     /// Each material's entry is written when added and replaced.
     ///
     /// The last waiting write replaces earlier ones. Each texture samples as it says. A material
-    /// without a normal map is flagged so.
+    /// without a normal map is flagged so, and so is one that blends. An unlit one passes no light.
     #[test]
     fn materials_are_written_as_they_are_added_and_replaced() {
         let mut materials = Materials::default();
@@ -851,6 +869,18 @@ mod tests {
             glossy.glossiness,
         );
         assert_eq!(surface, (0.0, 0.0, Vec3::splat(0.5), 0.25));
+        let glass = Material {
+            transmission: 0.5,
+            alpha: AlphaMode::Blend,
+            ..Material::default()
+        };
+        let unlit = Entry::new(&Material {
+            unlit: true,
+            ..glass
+        });
+        let glass = Entry::new(&glass);
+        assert_eq!((glass.transmission, glass.flags), (0.5, BLENDED));
+        assert_eq!((unlit.transmission, unlit.flags), (0.0, UNLIT | BLENDED));
         materials.changes.clear();
         materials.replace(second, &Material::default());
         assert_eq!(materials.changes, [(1, plain)]);

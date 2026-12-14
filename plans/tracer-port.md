@@ -409,7 +409,7 @@ Each step reverts on its own, later steps first. Reverting step 4 needs packages
     reading the row: the driver drops what's unused.
   - Walked was timed with `found` reading the transform from `Traced`. `nearest` reads it now, from
     the row `found` reads next.
-- Step 3: done, uncommitted. The light loop matches `ad79af2d`'s except `visibility` (step 5).
+- Step 3: done, committed. The light loop matches `ad79af2d`'s except `visibility` (step 5).
   - `path_traced_faint_colored_light_is_judged_by_its_strongest_channel` passes on both scenes. It
     also passes before step 3, where every shadow ray is traced. Judged by luminance it fails
     (stray 0.641), and without dividing by the chance (mean 0.0025 of 0.005).
@@ -431,3 +431,17 @@ Each step reverts on its own, later steps first. Reverting step 4 needs packages
     tiles of 32 pixels, after differs from before by +0.00% (s.e. 0.01%), the darkest quarter by
     −0.01% (s.e. 0.04%). Each pixel's noise at 1,024 paths is unchanged: median 5.57% against
     5.56%.
+- Step 4: done, uncommitted. The glTF and cooked changes are `ad79af2d`'s, applied as they were.
+  - Main's package format was already 11, for fonts, so transmission makes it 12. Format 11's
+    header is as long as 12's, so the package test's "whose header is shorter" note goes.
+  - The docs of `Material::transmission`, `BLENDED`, mesh.slang's fields and `add_model` say no
+    shader reads them yet. Steps 5 and 11 take that back.
+  - Beyond `ad79af2d`: gg-art's lint reads `KHR_materials_transmission` too. Its list mirrors the
+    engine's, and without it the lint calls a model requiring the extension refused.
+  - Beyond `ad79af2d`: `materials_are_written_as_they_are_added_and_replaced` checks the row's
+    transmission and `BLENDED`, and `a_material_takes_its_images_textures` the conversion.
+  - Each piece reverted fails a test: the glTF read (0.0 for 0.75), the range check (1.5
+    accepted), the cooked round trip, the conversion (0.0 for 0.25), `BLENDED` (0 for 8), and an
+    unlit material's transmission (0.5 for 0).
+  - All 277 gg-renderer GPU tests pass on the 4090, their models' materials read from the 112-byte
+    row. `cargo gg gates` passes: 4,324 tests.

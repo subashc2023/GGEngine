@@ -16,11 +16,12 @@ use gg_diag::Code;
 use crate::codes;
 
 /// The extensions the engine reads, as gg-engine's glTF reader lists them.
-const READ: [&str; 5] = [
+const READ: [&str; 6] = [
     "KHR_materials_unlit",
     "KHR_lights_punctual",
     "KHR_materials_emissive_strength",
     "KHR_materials_pbrSpecularGlossiness",
+    "KHR_materials_transmission",
     "MSFT_texture_dds",
 ];
 
