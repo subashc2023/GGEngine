@@ -23,6 +23,9 @@
 //! - Tracing starts over as what it reads changes: the viewpoint or the view's size, the
 //!   instances, the lights, the sky, the exposure, a mesh, texture or material coming, changing or
 //!   going, or a frame that didn't trace.
+//! - A frame that leaves out an instance whose hierarchy has yet to build or copy shows what it
+//!   traced, but its paths don't count: the next frame starts over. So an image counted whole has
+//!   every instance.
 //!
 //! The instances are gathered again in each frame that traces. That costs the CPU what the scene
 //! and the frame's draws hold. It's a reference mode, and a frame that doesn't trace costs nothing.
@@ -480,6 +483,8 @@ impl Walked {
     /// Builds the hierarchies of meshes newly drawn, for up to [`BUILD_TIME`], taking their sources
     /// from `meshes`. An instance is left out until its mesh's hierarchy is built and frames have
     /// copied it, and while its transform or its inverse isn't finite, like a TLAS leaves it out.
+    ///
+    /// Returns whether it left out an instance until its hierarchy is built or copied.
     fn gather(
         &mut self,
         device: &Arc<Device>,
@@ -487,7 +492,7 @@ impl Walked {
         meshes: &mut MeshPass,
         found: &[TracedInstance],
         traced: &mut Vec<Traced>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         // A mesh gone or streamed anew has another hierarchy built when next traced.
         for (index, held) in self.hierarchies.iter_mut().enumerate() {
             let address = meshes
@@ -504,6 +509,7 @@ impl Walked {
         self.placed.clear();
         let began = Instant::now();
         let mut built_one = false;
+        let mut waiting = false;
         for found in found {
             let Some(mesh) = meshes.traced_mesh(found.mesh) else {
                 continue;
@@ -522,6 +528,7 @@ impl Walked {
                 // Later frames build the rest. A frame builds one whatever the time, so that
                 // gathering a large scene's instances never holds every build off.
                 if built_one && began.elapsed() >= BUILD_TIME {
+                    waiting = true;
                     continue;
                 }
                 // A mesh keeps its source from when it streams, so only one whose hierarchy
@@ -535,6 +542,7 @@ impl Walked {
             }
             let hierarchy = self.hierarchies[index].as_mut().expect("just built");
             if !hierarchy.ready(frame)? {
+                waiting = true;
                 continue;
             }
             // In doubles: the inverse of a float's transform far from the origin loses the
@@ -570,7 +578,7 @@ impl Walked {
                 emissive: found.emissive.to_array(),
             });
         }
-        Ok(())
+        Ok(waiting)
     }
 
     fn changed(&self) -> bool {
@@ -681,6 +689,9 @@ pub(crate) struct TracePass {
     /// The paths each pixel took before the frame being recorded, and those it takes.
     taken: u32,
     taking: u32,
+    /// Whether the frame being recorded leaves out an instance until its hierarchy is built or
+    /// copied, so its paths don't count.
+    waiting: bool,
     pace: Pace,
 }
 
@@ -729,6 +740,7 @@ impl TracePass {
             exposure: 0.0,
             taken: 0,
             taking: 0,
+            waiting: false,
             pace: Pace::new(),
         })
     }
@@ -763,7 +775,8 @@ impl TracePass {
     /// - Builds the BLASes or hierarchies of meshes newly drawn. A hierarchy takes its mesh's
     ///   [`Source`] from `meshes`.
     /// - Writes the instances, and builds the TLAS or the hierarchy over them, if they changed.
-    /// - Starts over if what it reads changed, as `seen` says.
+    /// - Starts over if what it reads changed, as `seen` says, or if it leaves out an instance
+    ///   until its hierarchy is built or copied.
     pub(crate) fn prepare(
         &mut self,
         frame: &mut Frame<'_>,
@@ -775,14 +788,14 @@ impl TracePass {
         meshes.traced_instances(draws, &mut self.found);
         let (device, found, traced) = (&self.device, &self.found, &mut self.next_traced);
         traced.clear();
-        let changed = match &mut self.scene {
+        let (changed, waiting) = match &mut self.scene {
             Scene::Queried(queried) => {
                 queried.gather(frame, meshes, found, traced)?;
-                queried.changed()
+                (queried.changed(), false)
             }
             Scene::Walked(walked) => {
-                walked.gather(device, frame, meshes, found, traced)?;
-                walked.changed()
+                let waiting = walked.gather(device, frame, meshes, found, traced)?;
+                (walked.changed(), waiting)
             }
         };
         let changed = changed || self.next_traced != self.traced;
@@ -798,7 +811,10 @@ impl TracePass {
         if seen.number != self.number + 1 {
             self.pace.forget();
         }
+        // A waiting frame starts over too: one that went on would sum paths the next frame takes
+        // again by the same seeds.
         let restart = changed
+            || waiting
             || seen.number != self.number + 1
             || seen.size != self.size
             || seen.clip_from_world != self.clip_from_world
@@ -818,6 +834,7 @@ impl TracePass {
             self.exposure = seen.exposure;
         }
         self.number = seen.number;
+        self.waiting = waiting;
         let left = seen.samples.max(1).saturating_sub(self.taken);
         self.taking = self.pace.next(seen.gpu_time, left);
         Ok(())
@@ -875,7 +892,9 @@ impl TracePass {
         pass.push_constants(bytemuck::bytes_of(&push));
         let [across, down] = plan.size.map(|side| side.div_ceil(GROUP));
         pass.dispatch([across, down, 1]);
-        self.taken += self.taking;
+        if !self.waiting {
+            self.taken += self.taking;
+        }
         Ok(())
     }
 }

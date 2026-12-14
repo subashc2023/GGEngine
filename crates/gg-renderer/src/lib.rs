@@ -773,7 +773,8 @@ impl Renderer {
     /// the renderer traces ([`Tracing`]).
     ///
     /// It rises by up to a few each frame to the samples asked for. It starts over as what the
-    /// paths read changes, as `ViewMode::PathTraced` says.
+    /// paths read changes, as `ViewMode::PathTraced` says. Walking hierarchies, it stays 0 while a
+    /// frame leaves out an instance until its mesh's hierarchy is built and copied.
     pub fn path_traced(&self) -> Option<u32> {
         self.traced
     }

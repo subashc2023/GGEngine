@@ -1,0 +1,367 @@
+# Path tracer port
+
+Status: approved as written (2026-12-13), with the open questions' recommendations. Steps 0 to 11
+are in progress; see Progress.
+
+## Goal
+
+Bring the tracer features of `ad79af2d` (branch `tracer-wip`, local only) onto main. Each feature is
+one commit and works on both of main's scenes: ray queries (`Queried`) and walked hierarchies
+(`Walked`). Each commit leaves the gates at least as green as main's baseline.
+
+No git merge: the trial merge has 52 conflict hunks in 20 files. Each step re-applies one feature by
+hand onto main's structure, from `git show ad79af2d:<path>`. `tracer-wip` stays as it is.
+
+The port keeps every choice `ad79af2d` made and measured: κ = 1, `FAINT` 0.01, 64 texels a sky
+face, micromaps at level 5, and the rest. It re-decides only what main's walker changes (D1 to D5).
+
+## Baseline: main at 4cb1a328, RTX 4090
+
+- Four GPU tests fail. Step 0 fixes the walked pair below. Both runs of
+  `kept_shadows_are_drawn_afresh_when_all_may_have_changed` are the shadow cache's, outside this
+  plan.
+- clippy fails on dead code at `crates/gg-engine/src/system.rs:136`, `:172` and
+  `system/nvml.rs:46`. The session that started this one reported it; I didn't re-run it.
+
+### Why the walked pair fails (verified here)
+
+- `path_traced_tints_show_as_the_rasters walking hierarchies` and
+  `emissive_draws_add_to_their_emission_when_drawn_and_traced walking hierarchies` fail with every
+  square black. Their queried and meshlet runs pass.
+- Cause: on a GPU with a transfer queue, a mesh's hierarchy is ready a frame after its first trace
+  (`Hierarchy::ready`). `Walked::gather` leaves its instances out of that frame, but the frame's
+  paths still count.
+- These are the only traced tests that ask for 4 paths, Pace's `FIRST`. So their first frame
+  finishes the image over an empty scene.
+- Check: at 8 paths both pass (a scratch edit, reverted).
+- It's a defect, not a test fault: `Renderer::path_traced()` reports every path taken for an image
+  missing instances. `BUILD_TIME` spreads a large scene's builds over frames, so Bistro hits it on
+  any GPU at few paths.
+- CI can't see it: lavapipe has no transfer queue.
+
+## What ad79af2d holds
+
+| Feature | Its parts | Step |
+|---|---|---|
+| Lights' shadow rays | Out-of-range lights skipped; faint ones traced by chance (`FAINT`) | 3 |
+| Glass and blends in paths | `Material.transmission`, `BLENDED`, `passed`, `visibility`, a third lobe, blended instances traced, exact copies once | 4, 5 |
+| The sky by MIS | `sky_main`, `sky_direction`, `sky_reaching`, `bounce_density`, `cube_point` | 6 |
+| Emitters by a light tree, by MIS | `emitter_tree.slang`, `emitters_main`, `glow_reaching`, `hit_weight`, `glow_chance` | 7 |
+| Firefly reweighting | `Fireflies`, `fireflies_main`, the cascades | 8 |
+| Opacity micromaps | gg-gpu's builds, `opacity.slang`, `Settings::micromaps`, `gpu.no_micromaps` | 9, 10 |
+| Glass in the raster | `model_glass.slang`, through pipelines, glass batched in the GPU scene | 11 (open question 1) |
+| A paths-a-frame budget | `per_frame`, `frame.dev`'s `traced_frame` and `capturing` | Dropped (D4) |
+| Tests | About 1,000 lines of gg-renderer's GPU tests, 327 of gg-gpu's | With their steps |
+| `plans/*.md` | Ten plans, with their measurements | Stay on `tracer-wip` (open question 4) |
+
+## Decisions
+
+### D1. Shadow rays through glass on the walk
+
+| Option | For | Against |
+|---|---|---|
+| A. `visibility` beside `unoccluded`, a third `IScene` method | `unoccluded` untouched | Two shadow queries to keep in step; no caller wants the `bool` once glass exists |
+| **B. `visibility` replaces `unoccluded`** | One shadow query | None found: see below |
+| C. Visibility by repeated `nearest` from each crossing | No new walk code | A whole walk per pane, and an offset at each |
+
+Pick B, with the walk generic over its mode.
+
+- Every shadow ray wants color once glass and blends exist. Where nothing is tested, the first
+  triangle found ends either query, so they cost the same. Queried's untested instances are opaque;
+  the walk returns black at an untested part's first triangle.
+- The walk becomes `walk<let MODE : uint>`, `NEAREST` or `THROUGH`, still one loop. Slang
+  specializes the mode, so neither mode pays for the other's branches.
+- `THROUGH` meets every triangle within reach. An untested one returns black. A tested one
+  multiplies `through` by `passed`, and the walk returns once that's black.
+- `passed`'s product needs each triangle met once. Ray queries get that from
+  `NO_DUPLICATE_ANY_HIT`. The walk gets it because gg-bvh splits objects, not space:
+  - A build sorts each triangle into one leaf.
+  - A mesh's top and a scene's parts are disjoint subtrees, and a walk visits each leaf once.
+  - Its tests `a_mesh_holds_each_triangle_once_within_its_boxes`, `a_tops_parts_hold_each_triangle_once`
+    and `a_scenes_parts_hold_each_instances_triangles_once_within_its_boxes` pin it.
+- A part keeps two bits: `MASKED` becomes `TESTED`, "rays test what they find of it" (masked, glass,
+  blends). `covers` checks the material's cutoff itself, as `ad79af2d`'s does.
+- On Queried, `ad79af2d`'s flip comes too: BLASes non-opaque, and instances `TlasInstance::OPAQUE`
+  unless tested. Main's opaque BLASes, forced non-opaque, lack `NO_DUPLICATE_ANY_HIT`. A duplicate
+  is harmless to `covers` but would multiply `passed` twice. Micromaps need the flip too.
+
+### D2. Where the light tree reads transforms without a TLAS
+
+`ad79af2d`'s emitters read each emitter's transform and `BOTH_FACES` from the TLAS's instance
+buffer (`Placed`).
+
+| Option | For | Against |
+|---|---|---|
+| **A. `Traced`, the table both scenes share, holds the transform** | One home for it; one `emitters_main` for both scenes; hits read it too | Traced grows from 48 to 104 bytes a row: 300 KB on Bistro's 2,906 instances |
+| B. An `IScene` method for an instance's transform and faces | Nothing new stored | `emitters_main` needs an entry point and pipeline per scene |
+| C. A table of transforms beside `Traced` | `Traced` stays small | A third table to write and keep in step |
+
+Pick A.
+
+- `Traced` gains `world_from_unorm` (12 floats), then `emitters` and a flags word (`BOTH_FACES`)
+  with the light tree.
+- `Hit` drops `object_to_world`. `found` and `passed` read `Traced`. Walked's `Instance` drops its
+  own copy.
+- Step 2 times both scenes' pass before and after. If Queried's hits slow past run-to-run noise,
+  they keep the query's transform.
+
+### D3. Which features are Queried-only
+
+- Opacity micromaps only.
+  - They're a property of ray queries' BLASes (`VK_EXT_opacity_micromap`), with nothing like them in
+    a walk.
+  - They change no image, only time: 3.6% off Bistro's pass. `path_traced_micromaps_change_no_pixel`
+    and byte-identical Bistro captures showed it.
+  - `Settings::micromaps: Option<bool>` stays. Asked for under `Tracing::Walked` or `Off`, it fails
+    with `gpu.no_micromaps`, as on a GPU without them.
+  - `proceed` stays `[ForceInline]`, and `no_shader_passes_a_ray_query_to_a_function` guards it.
+- Everything else runs on both scenes. Both keep one image, and every traced test runs walking too.
+- The passes that trace nothing (`emitters_main`, `sky_main`, `fireflies_main`) compile into both
+  SPIR-V modules: build.rs's walked job takes them. A device loads only its own module.
+- The walk gets dearer: the sky's and emitters' estimates add a shadow walk at a bounce, and `FAINT`
+  takes some back. Each step times Sponza and Bistro walked on the 4090. Open question 3 covers a
+  feature that slows the walk's convergence.
+
+### D4. Pacing
+
+| Option | For | Against |
+|---|---|---|
+| **A. Main's `Pace`** | Fits paths to measured GPU time on every run; no engine plumbing | The view holds 30 fps while tracing |
+| B. `ad79af2d`'s `per_frame` | Windowed and embedded views hold near 60 fps | `frame.dev` plumbing (`traced_frame`, `capturing`); 4 fixed paths a headless frame |
+| C. `Pace` fitted to a budget from `frame.dev` | 60 fps on Pace's fitting | B's plumbing again, for one gain |
+
+Pick A. `Pace` already does what B was made for, on every run. C stays a small follow-up if wanted
+(open question 2). `per_frame`, its unit tests and `path_traced_paths_a_frame_follow_their_budget`
+drop.
+
+### D5. Order
+
+- Step 0 first: walked tests can't be trusted until it lands.
+- Structural steps come before the features that use them.
+- Shadow-ray trims come before the features that add shadow rays.
+- Glass comes before the sky and emitters: `visibility` is what their shadow rays cast through.
+- Micromaps come late, because they change no image.
+- Raster glass comes last. It touches no tracer code, and main's culling changed most since.
+
+## Interfaces
+
+`shaders/trace.slang`, at the end of the port:
+
+```slang
+interface IScene {
+    // As now.
+    Hit nearest(Material* materials, float3 origin, float3 direction);
+    // What reaches `origin` of the light along `direction` from within `reach`: the product of
+    // what each tested triangle lets through (`passed`), 0 behind an untested one.
+    float3 visibility(Material* materials, float3 origin, float3 direction, float reach);
+};
+
+struct Hit { bool found; uint instance; uint primitive; float2 weights; };
+
+struct Traced {
+    uint2 vertices;
+    uint2 indices;
+    uint material;
+    uint emitters;                // NO_EMITTERS where it gives off no light
+    float tint[4];
+    float emissive[3];
+    float world_from_unorm[12];   // A 3x4's rows, as a TLAS instance's transform
+    uint flags;                   // BOTH_FACES
+};
+
+// Walked's: NEAREST shortens `reach` at each hit; THROUGH multiplies `through`.
+Hit walk<let MODE : uint>(Material* materials, float3 origin, float3 direction, float reach,
+                          inout float3 through);
+
+// `S scene` takes the place of ad79af2d's `RaytracingAccelerationStructure tlas` in `path`,
+// `glow_reaching` and `sky_reaching`.
+float3 path<S : IScene>(Frame frame, S scene, float3 origin, float3 direction, inout Random random);
+```
+
+Rust:
+
+- `gg_renderer::Material::transmission: f32`, glTF's `KHR_materials_transmission` factor. The GPU
+  material row grows from 108 to 112 bytes. The package format becomes 12.
+- `TracedInstance` gains `tested` and `glows`; `masked` means the mask alone, as in `ad79af2d`.
+- `trace.rs`: `Instance::TESTED` replaces `Instance::MASKED`; `Instance` drops `world_from_unorm`.
+  `Walked::gather` returns whether an instance waits for its hierarchy.
+- `ViewMode::PathTraced { samples, fireflies: Fireflies }`, `Fireflies::{Kept, Reweighted}`. No
+  `budget`.
+- `Settings::micromaps: Option<bool>`; `gg_gpu::codes::GPU_NO_MICROMAPS`.
+- gg-gpu: `TlasInstance::OPAQUE` replaces `NOT_OPAQUE`. New: `Opacity`, `Graph::build` and
+  `BuildPass`, `Frame::build` and `Build::blas`, `Device::micromaps`, `Device::most_micromap_level`,
+  and `Device::new`'s `micromaps`.
+- No new dependency.
+
+## Steps
+
+Each step is a commit, made when you say. Each carries its docs: trace.slang's header, trace.rs's
+root, ARCHITECTURE.md, its DEFECTS.md rows from `ad79af2d`, and docs/PLAN.md. Every new traced GPU
+test joins the walked run, except the micromaps'.
+
+Before committing, each step diffs its functions against `ad79af2d`'s, so a hand port drops nothing.
+
+### 0. Walked frames that wait for a hierarchy count no paths (a fix to main)
+
+- A frame that leaves out an instance whose hierarchy has yet to build or copy traces what's ready.
+  The view shows it, but `taken` stays 0, so `path_traced()` reads 0 and the next frame starts over.
+- An instance never taken doesn't count as waiting: one whose build failed, or whose transform isn't
+  finite.
+- Rejected: tracing nothing while waiting (a black view for the frames Bistro's builds take);
+  waiting for builds and copies (frames stall past `BUILD_TIME`, and a transfer queue's copy takes a
+  frame anyway); settling the tests on traced frames (it leaves the defect).
+- Check: the walked pair fails before and passes after, on the 4090.
+- It stands alone: it can land even if the rest of this plan waits.
+
+### 1. Instances tested, not forced non-opaque (structural)
+
+- BLASes non-opaque, instances `OPAQUE` unless tested, `NOT_OPAQUE` gone. `TracedInstance::tested`
+  equals `masked` until step 5.
+- The walk's `MASKED` bit becomes `TESTED`. `covers` checks the cutoff itself.
+- Check: every traced test passes unchanged on both scenes.
+- Time: Queried Bistro's `path trace`, before and after, by alternated Tracy runs. This is the
+  `NO_DUPLICATE_ANY_HIT` risk.
+
+### 2. Instance transforms in `Traced` (structural, D2)
+
+- `Traced::world_from_unorm`; `Hit` drops `object_to_world`; `found` reads `Traced`; `Instance` drops
+  its copy.
+- Check: every traced test passes unchanged. Time both scenes' pass on Sponza and Bistro.
+
+### 3. Lights' shadow rays: out of range skipped, faint ones by chance
+
+- `ad79af2d`'s range check before `arriving`, and `FAINT`, on both scenes.
+- Check: `path_traced_faint_colored_light_is_judged_by_its_strongest_channel`, both scenes.
+- Bistro: means within run-to-run noise in linear light; the pass's time.
+
+### 4. Materials carry transmission (data only)
+
+- glTF reads `KHR_materials_transmission`'s factor and refuses one outside 0 to 1. Its texture is
+  reported ignored.
+- Cooked models hold it, and the package format is 12. The GPU material row holds it, with the
+  `BLENDED` flag. sprite.slang's material sets it to 0.
+- The raster and paths still ignore it, so no image changes.
+- Check: `ad79af2d`'s gltf and cooked unit tests.
+
+### 5. Paths pass glass and blends
+
+- D1 on both scenes: `visibility` replaces `unoccluded`, `walk<MODE>`, `passed`.
+- Paths take glass as a third lobe and pass blends by the chance their alpha leaves.
+- The engine's blended model instances are traced (`Added::model`, `GpuShader::model`).
+- Exact copies are traced once: shadow rays would pass both.
+- Checks, both scenes: `path_traced_glass_passes_its_share_of_whats_behind`,
+  `path_traced_sunlight_passes_through_glass`, `path_traced_blends_cover_as_their_alpha`.
+- `walked_paths_find_what_ray_queries_find` gains a pane and a blend, so it compares the two scenes'
+  `visibility`.
+- Bistro: interiors show through windows, queried and walked.
+
+### 6. The sky sampled by MIS
+
+- `sky_main` and its graph buffer, `sky_direction`, `sky_density`, `sky_reaching`, `bounce_density`,
+  and equirect.slang's `cube_point`. Paths that escape weigh the sky against its estimate.
+- Check: `path_traced_sky_light_is_drawn_toward_a_bright_patch`, both scenes.
+
+### 7. Emitters picked by a light tree, by MIS
+
+- `emitter_tree.slang`, `emitters_main`, the emitters' table, the tree's graph buffer, and its room,
+  picks and refits.
+- `glow_reaching`, `hit_weight` and `glow_chance`; `Traced::emitters` and `flags`;
+  `TracedInstance::glows`.
+- Check: `path_traced_emitters_in_rough_reflections_converge`, both scenes.
+
+### 8. Fireflies reweighted
+
+- `Fireflies`, the cascades' graph buffer, `fireflies_main`, and gg-api's docs.
+- The engine's view and captures show `Reweighted`. The GPU tests read `Kept`.
+- Check: `path_traced_fireflies_are_held_back_until_confirmed`, both scenes.
+
+### 9. gg-gpu builds BLASes over opacity micromaps
+
+- The device extension and its feature, `Micromap`, `Opacity`, the build pass, `BufferUse::BuildRead`,
+  and buffers aligned to 256 bytes for builds.
+- Check: gg-gpu's `rays_find_what_micromaps_say`, on the 4090 only.
+
+### 10. Paths skip alpha tests by micromaps (Queried only)
+
+- `opacity.slang`, `Micromaps` and their bakes, `MeshPass::changes`, `Settings::micromaps`.
+- Checks: `path_traced_micromaps_change_no_pixel`, `no_shader_passes_a_ray_query_to_a_function`.
+- Bistro: byte-identical captures with micromaps on and off; the pass's time.
+
+### 11. Glass in the raster (open question 1)
+
+- `model_glass.slang`, `Blend::Multiply`, `Added::through` and its pipelines.
+- Glass is batched in the GPU scene: `MeshDraw`'s `opaque` becomes `batched`, the snapshot text's
+  third field included. It's culled with opaque runs and drawn with what blends.
+- `lit` takes transmission's share off the diffuse; shading.slang gains `passing`.
+- Check: `the_rasters_glass_matches_paths_traced`, both scenes.
+- Main's culling changed most since `ad79af2d`, so this step may split further when it comes.
+
+## End-to-end check
+
+- Each step: `cargo gg gates` on the 4090, with no failure past the baseline, and both runs of the
+  traced tests.
+- Each step that changes a shader: gg-renderer's GPU tests on lavapipe in the `gg-ci` Docker image,
+  before any push.
+- Each behavioral step: `gg capture --show path_traced` of the showcase's `bistro` scene at 1,024
+  paths, from fixed views.
+  - Queried, and walked by a scratch `Tracing::Walked` in main_loop.rs, never committed.
+  - Means compared in linear light, by a scratch HDR dump as `ad79af2d`'s plans did.
+  - Times by alternated Tracy runs.
+- At the end: the same views against `ad79af2d`'s own captures, built in a worktree of `tracer-wip`.
+  Queried must match within run-to-run noise, and walked must match queried.
+- Not covered here: macOS under KosmicKrisp, the walker's real target. The walk's added cost and
+  `emitters_main`'s limits there are for a run on the M5 Max.
+
+## Risks
+
+- Walked frames grow slower with each estimate (D3). Each step measures it; open question 3 decides.
+- `NO_DUPLICATE_ANY_HIT` on every BLAS may slow Queried's traversal. Step 1 measures it.
+- `emitters_main` takes 25 KiB of shared memory and sorts 64-bit keys. Desktop GPUs and lavapipe
+  allow both; KosmicKrisp is unverified.
+- Only the 4090 runs the micromap tests: CI's lavapipe has no micromaps.
+- Step 0's defect class, tests on a GPU with a transfer queue, runs only here.
+
+## Rollback
+
+Each step reverts on its own, later steps first. Reverting step 4 needs packages cooked again
+(format 12 back to 11).
+
+## Observable changes
+
+| Step | Change |
+|---|---|
+| 0 | `path_traced()` reads 0 while a walked scene's hierarchies build |
+| 4 | `Material` gains a public field: literals without `..Material::default()` stop compiling. Package format 12; packages need cooking again. glTF stops reporting `KHR_materials_transmission` as ignored |
+| 5 | Traced images change wherever there's glass or blending; blended models are traced |
+| 3, 6, 7 | Traced images keep their means and lose noise and specks |
+| 8 | `ViewMode::PathTraced` gains `fireflies`. The editor's view and captures reweight: 84 more bytes a pixel, 174 MB at 1080p, while tracing |
+| 10 | `Settings` gains `micromaps`; a new code, `gpu.no_micromaps`. Bistro's first traced frames bake for about 59 ms of GPU time |
+| 11 | The raster shows what's behind glass |
+
+## Open questions (yours)
+
+1. **Raster glass (step 11) in this task?** I recommend yes, last. Without it, glTF glass shows
+   opaque white in the raster while paths pass light through it, kept as a DEFECTS.md row meanwhile.
+2. **A 60 fps budget for windowed and embedded traced views (D4's C)?** I recommend not now: main's
+   30 fps while tracing is what it ships.
+3. **A feature that makes the walk converge slower per second: keep it on the walk?** I recommend
+   yes, so both scenes keep one image and every traced test runs walking. Revisit with M5 Max
+   numbers.
+4. **`ad79af2d`'s plans:** I recommend they stay on `tracer-wip`. Each step's commit message carries
+   its numbers, and this plan names the source.
+5. **Main's own failures**, clippy's dead code and the `kept_shadows` pair: I recommend separate
+   commits before step 0, outside this plan, so each step is measured against green gates.
+
+## Progress
+
+- Open questions, settled by approving the plan as written: raster glass is step 11; no 60 fps
+  budget; features stay on the walk; `ad79af2d`'s plans stay on `tracer-wip`; main's own failures
+  are fixed first, apart.
+- Main's clippy: fixed on main by `c6fca80f` before this work began.
+- `kept_shadows_are_drawn_afresh_when_all_may_have_changed`, both runs: a test fault. The renderer
+  draws the maps afresh while anything streams (`casters_unsteady` in frame.rs). On a transfer
+  queue a new mesh streams for a frame after it comes, so the test now expects afresh frames until
+  `streaming()` is empty. Passes on the 4090; lavapipe sees one afresh frame, as before.
+- Step 0: done. A walked frame that leaves out an instance waiting for its hierarchy starts over
+  and adds nothing to `taken`. The walked pair passes on the 4090.
+- Next: step 1.
