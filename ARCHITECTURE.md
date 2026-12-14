@@ -2542,7 +2542,10 @@ A render scale below 1 draws the view at that share of its pixels each way
   near it over the offsets, and the history is the view's size. The passes after the resolve run at
   the view's size, reading depth and motion at the drawn size.
 - Without TAA, the passes after the draws run at the drawn size. A pass then upscales the colors
-  to the view's size, by a Catmull-Rom filter clamped to the nearest texels.
+  to the view's size, by a Catmull-Rom filter clamped to the nearest texels. The tonemapping
+  sharpens them at half of RCAS's strength, within the range of the pixels beside each. Sharpening
+  trades softness for flicker in motion, so it stops at half ([DEFECTS.md](docs/DEFECTS.md)'s
+  Rendering).
 - IDs stay at the drawn size until a pass upscales them by the nearest texel, for the canvas and
   what reads them.
 - Textures are sampled at the levels that the view's own size takes, so they blur once, not twice.
@@ -2672,7 +2675,7 @@ nothing.
 | View mode | An image, by its debug name, in place of the view's light | `view mode` (`view shown`) | `view_mode.rs` |
 | Path trace | Paths through the opaque and masked models, in place of the view's light | `path trace` (`path traced`) | `trace.rs` |
 | Picks | Reads the IDs at picked pixels, in a frame where a pick waits | `read ids` | `pick.rs` |
-| Tonemap | Into 8-bit sRGB, dithered, with the canvas over; only for the outline, a capture or a UI painting the view. For those of an HDR output, into 16-bit floats | `tonemap` (`view`), `tonemap hdr` (`view hdr`) | `tonemap.rs` |
+| Tonemap | Into 8-bit sRGB, dithered, with the canvas over, after sharpening what the upscale drew; only for the outline, a capture or a UI painting the view. For those of an HDR output, into 16-bit floats | `tonemap` (`view`), `tonemap hdr` (`view hdr`) | `tonemap.rs` |
 | Outline | Row distances, then band and glow | `outline distances`, `outline` | `view.rs` |
 | Frame | Shows the view under the UI, tonemapping it there unless the tonemap pass ran; the other windows' UI | `frame`, `window` | `frame.rs` |
 

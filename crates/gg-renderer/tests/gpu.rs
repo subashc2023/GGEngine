@@ -219,6 +219,7 @@ fn main() -> ExitCode {
         picks_see_through_the_grid,
         a_scaled_view_upscales_under_its_canvas,
         a_scaled_view_samples_textures_as_at_its_own_size,
+        a_scaled_view_is_sharpened_within_its_neighbors,
         removed_assets_draw_nothing_or_their_stand_in,
         a_reserved_written_texture_shows_its_stand_in_until_its_first_write,
         frame_draws_that_dont_fit_draw_nothing,
@@ -5283,6 +5284,105 @@ fn a_scaled_view_upscales_under_its_canvas() {
             "the outline reaches {pixel:?} upscaled: {shown:?}"
         );
     }
+    shut_down(renderer);
+}
+
+/// A view drawn at half its size without TAA is sharpened as it's tonemapped, against its upscaled
+/// colors shown in its place.
+///
+/// - Flat insides show as upscaled.
+/// - The edges between grays get steeper: the Laplacian's energy grows by more than a quarter.
+/// - No pixel leaves the range of the five round it as upscaled, so an edge gets no halo.
+fn a_scaled_view_is_sharpened_within_its_neighbors() {
+    const WIDTH: u32 = 96;
+    const HEIGHT: u32 = 64;
+    let mut renderer = renderer(WIDTH, HEIGHT);
+    let mut stores = Stores::default();
+    let viewport = filling([WIDTH, HEIGHT]);
+    // A unit a pixel.
+    let viewpoint = Viewpoint {
+        projection: Projection::Orthographic {
+            height: HEIGHT as f32,
+            near: -1.0,
+            far: 1.0,
+        },
+        ..Viewpoint::default()
+    };
+    // In view pixels from its top left.
+    let over = |[x0, y0]: [f32; 2], [x1, y1]: [f32; 2]| {
+        let center = Vec3::new(
+            (x0 + x1) / 2.0 - WIDTH as f32 / 2.0,
+            HEIGHT as f32 / 2.0 - (y0 + y1) / 2.0,
+            0.0,
+        );
+        Mat4::from_translation(center) * Mat4::from_scale(Vec3::new(x1 - x0, y1 - y0, 1.0))
+    };
+    let flat = flat_shader(&mut stores.shaders);
+    let square = square(&mut stores.meshes);
+    let gray = |level| MeshDraw::new(square, flat, Vec4::new(level, level, level, 1.0));
+    let (light, dark) = (gray(0.45), gray(0.12));
+    // A wide square, and bars 2 to 6 pixels wide, lighter and darker than the gray round them.
+    let mut draws = Draws::default();
+    draws.push_draw(over([8.0, 8.0], [40.0, 56.0]), &light, 0);
+    for (i, width) in [2.0, 3.0, 4.0, 6.0].into_iter().enumerate() {
+        let x = 48.0 + 11.0 * i as f32;
+        draws.push_draw(over([x, 8.0], [x + width, 28.0]), &light, 0);
+        draws.push_draw(over([x, 36.0], [x + width, 56.0]), &dark, 0);
+    }
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let mut frame = |view_mode| {
+        for _ in 0..2 {
+            let data = RenderData {
+                clear_color: [0.25, 0.25, 0.25, 1.0],
+                render_scale: 0.5,
+                view_mode,
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+        }
+        frame_pixels(&mut renderer)
+    };
+    let sharpened = frame(None);
+    let upscaled = frame(Some(ViewMode::Image("view upscaled")));
+    for pixel in [[24, 32], [4, 4], [90, 60]] {
+        let [shown, expected] = [&sharpened, &upscaled].map(|frame| pixel_at(frame, WIDTH, pixel));
+        assert!(
+            close(shown, expected),
+            "the flat {pixel:?} shows {shown:?} sharpened, not {expected:?}"
+        );
+    }
+    // Grays, so red stands for each channel. Pixels past the edges take the edge's.
+    let at = |frame: &[u8], x: i32, y: i32| {
+        let [x, y] = [x.clamp(0, WIDTH as i32 - 1), y.clamp(0, HEIGHT as i32 - 1)];
+        i32::from(pixel_at(frame, WIDTH, [x as u32, y as u32])[0])
+    };
+    let mut energies = [0; 2];
+    for y in 0..HEIGHT as i32 {
+        for x in 0..WIDTH as i32 {
+            let round = [(0, 0), (-1, 0), (1, 0), (0, -1), (0, 1)];
+            let (low, high) = (round.iter()).fold((i32::MAX, i32::MIN), |(low, high), (dx, dy)| {
+                let level = at(&upscaled, x + dx, y + dy);
+                (low.min(level), high.max(level))
+            });
+            let shown = at(&sharpened, x, y);
+            assert!(
+                low - 1 <= shown && shown <= high + 1,
+                "({x}, {y}) shows {shown} sharpened, past the {low} to {high} round it upscaled"
+            );
+            for (frame, energy) in [&sharpened, &upscaled].into_iter().zip(&mut energies) {
+                let laplacian = 4 * at(frame, x, y)
+                    - (round[1..].iter())
+                        .map(|(dx, dy)| at(frame, x + dx, y + dy))
+                        .sum::<i32>();
+                *energy += i64::from(laplacian * laplacian);
+            }
+        }
+    }
+    let [sharp, soft] = energies;
+    assert!(
+        sharp * 4 > soft * 5,
+        "the Laplacian's energy is {sharp} sharpened and {soft} upscaled"
+    );
     shut_down(renderer);
 }
 

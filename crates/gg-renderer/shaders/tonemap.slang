@@ -2,7 +2,8 @@
 // over them, onto the view's image, or the frame's output where the view shows. The canvas isn't
 // tonemapped, so a game's UI shows its colors as given.
 //
-// - Bloom first, where bloom.slang's last pass doesn't run: the view's light lerps toward the
+// - Sharpening first, where the upscale pass drew the view's colors (`sharpened`).
+// - Then bloom, where bloom.slang's last pass doesn't run: the view's light lerps toward the
 //   bloom's first level, as that pass would lerp it.
 // - Light: 1 is SDR's white. An SDR target ends there. An HDR one ends at `headroom`, which the
 //   tonemappers roll highlights off to instead. Below that roll-off, both show the same light.
@@ -48,7 +49,8 @@ struct Push {
     uint bloom;
     uint2 bloom_size;
     float bloom_share;
-    uint unused;
+    // How far the view's colors are sharpened, from 0 to 1 of RCAS's most. 0 leaves them as drawn.
+    float sharpness;
 };
 [[vk::push_constant]] ConstantBuffer<Push> push;
 
@@ -216,6 +218,56 @@ float most(float3 color) {
     return max(color.r, max(color.g, color.b));
 }
 
+// The most negative lobe of AMD's RCAS, `FSR_RCAS_LIMIT` in ffx_fsr1.h: sharpening past it looks
+// unnatural.
+static const float RCAS_LIMIT = 0.25 - 1.0 / 16.0;
+
+// Light from 0 up, compressed into 0 to 1 for RCAS, which takes colors there: scaled by
+// 1 / (1 + its brightest channel), as TAA weighs colors. `expanded` takes it back.
+float3 compressed(float3 color) {
+    return color / (1.0 + most(color));
+}
+
+float3 expanded(float3 color) {
+    return color / (1.0 - most(color));
+}
+
+// The view's color at `pixel`, compressed. Pixels past its edges take the edge's.
+float3 compressed_at(Texture2D view, int2 pixel, int2 last) {
+    return compressed(finite(view.Load(int3(clamp(pixel, int2(0, 0), last), 0)).rgb));
+}
+
+// `center`, the view's color at `pixel`, sharpened from the four pixels beside it by AMD's RCAS
+// (`FsrRcasF` in FidelityFX Super Resolution 1's ffx_fsr1.h, under the MIT license):
+// https://github.com/GPUOpen-Effects/FidelityFX-FSR/blob/master/ffx-fsr/ffx_fsr1.h
+//
+// - Each channel's lobe goes only as far as keeps the channel within 0 to 1. So high contrast
+//   sharpens less, and a dark side beside a bright one hardly at all. The channels take the
+//   weakest of their lobes, so hues hold.
+// - Then each channel is clamped to the five pixels' least and most, so an edge gets no halo.
+float3 sharpened(int2 pixel, float3 center) {
+    Texture2D view = textures[push.image];
+    uint2 size;
+    view.GetDimensions(size.x, size.y);
+    int2 last = int2(size) - 1;
+    float3 e = compressed(center);
+    float3 b = compressed_at(view, pixel + int2(0, -1), last);
+    float3 d = compressed_at(view, pixel + int2(-1, 0), last);
+    float3 f = compressed_at(view, pixel + int2(1, 0), last);
+    float3 h = compressed_at(view, pixel + int2(0, 1), last);
+    float3 ring_low = min(min(b, d), min(f, h));
+    float3 ring_high = max(max(b, d), max(f, h));
+    float3 low = min(ring_low, e);
+    float3 high = max(ring_high, e);
+    // RCAS's `hitMin` and `hitMax`: the lobes at which a channel would reach 0 or 1.
+    float3 to_black = low / max(4.0 * ring_high, 1.0e-6);
+    float3 to_white = (1.0 - high) / (4.0 * ring_low - 4.0);
+    float3 lobes = max(-to_black, to_white);
+    float lobe = max(-RCAS_LIMIT, min(max(lobes.r, max(lobes.g, lobes.b)), 0.0)) * push.sharpness;
+    float3 sharp = (lobe * (b + d + f + h) + e) / (4.0 * lobe + 1.0);
+    return finite(expanded(clamp(sharp, low, high)));
+}
+
 // `color` daltonized: what the eye loses of it, shifted to channels it tells apart.
 float3 told_apart(float3 color) {
     // The matrices keep gray as it is, to within their digits. Taking the gray off first keeps it
@@ -260,6 +312,9 @@ float4 fragment_main(float4 position: SV_Position) : SV_Target {
     float4 drawn = textures[push.image].Load(int3(pixel, 0));
     // What blends can leave below 0, and the tonemappers would make infinity NaN.
     float3 color = finite(drawn.rgb);
+    if (push.sharpness > 0.0) {
+        color = sharpened(pixel, color);
+    }
     if (push.bloom != NO_BLOOM) {
         color = lerp(color, tent(uint2(pixel)), push.bloom_share);
     }

@@ -248,7 +248,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | HDR from the OS: the peak's and the paper white's defaults from Wayland's color management, and HDR offered on Windows only with the display's HDR mode on (DEFECTS' Windows and the dock) | Someone can test on a Linux HDR display, or a player without HDR sees the setting |
 | Culling shadow casters by what's hidden, spots by their cones, blended draws, the canvas, layers' own meshes | A profile shows them |
 | Less work a frame: lights that changed, rows that left tables, culling in place, IDs only when picked, a one-pass depth pyramid | A profile shows it |
-| The render scale in Luau; sharpening after its upscale | A script sets it, or a scale below 1 looks soft |
+| The render scale in Luau | A script sets it |
 | Visibility buffer for skinned meshes and games' opaque shaders (and in the pyramid); shading by material | A profile shows the cost |
 | Several views (split screen, the editor's beside the game's), a camera's own aspect, glTF's `zfar` | A game or the editor draws several |
 | Picks: the world point under the cursor, more than 64 a frame, answers a frame sooner | Placing at the cursor, many touches, or hover latency |

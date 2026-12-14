@@ -30,7 +30,7 @@ use crate::view_blur::ViewBlurPass;
 use crate::view_mode::ViewModePass;
 use crate::{
     FrameImage, MotionBlur, Outline, RenderData, atmosphere, bloom, depth_of_field, lens,
-    motion_blur, sky, smaa, taa, view_blur, view_mode,
+    motion_blur, sky, smaa, taa, upscale, view_blur, view_mode,
 };
 
 /// `pass`, taking what `cull` keeps, if the frame culls.
@@ -817,6 +817,7 @@ fn plan_finish(
         tonemapper: data.tonemapper,
         blurred: false,
         display: data.display,
+        sharpness: 0.0,
     };
     let (shown, canvas, bloom, look) = match (&view_mode, &trace) {
         (Some(plan), _) => {
@@ -825,8 +826,11 @@ fn plan_finish(
         }
         (None, Some(plan)) => (plan.shown(), None, None, own),
         (None, None) => {
+            // What the upscale pass drew is sharpened, unless it's blurred.
+            let sharpened = viewing.upscaled && !showing.blurred;
             let look = Look {
                 blurred: showing.blurred,
+                sharpness: if sharpened { upscale::SHARPNESS } else { 0.0 },
                 ..own
             };
             (showing.colors, showing.canvas, showing.bloom, look)
