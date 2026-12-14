@@ -112,6 +112,8 @@ const LAZY: [&str; 10] = [
     "panel",
     "sprite kept",
 ];
+/// How many of [`LAZY`]'s slots, the first, hold model shaders ([`Added::model`]).
+const MODELS: usize = 3;
 
 /// A change to a renderer's shaders, carried by [`Uploads::take`](crate::Uploads::take).
 pub(crate) enum Change {
@@ -150,6 +152,9 @@ pub(crate) struct Added {
     /// What draws the meshlets a view keeps of a mesh. Only the engine's opaque and masked model
     /// shaders have it, because views draw meshlet meshes with them.
     pub(crate) meshlets: Option<Box<Meshlets>>,
+    /// Whether it's one of the engine's model shaders, whose draws' parameters are a
+    /// [`model::Params`]: the path tracer traces their materials.
+    pub(crate) model: bool,
 }
 
 /// A model shader's meshlet modules. Each module holds the entry points named:
@@ -383,7 +388,7 @@ impl Shaders {
         let compiled_at = SystemTime::now();
         let (spirv, files) = compile(Path::new(SLANGC), name, path)?;
         let spirv = checked(name, path, spirv, &types)?;
-        let index = self.push(name, Modules::of(&spirv), blend, true, types);
+        let index = self.push(name, Modules::of(&spirv), blend, true, false, types);
         self.sources.push(ShaderSource {
             index,
             name: name.to_owned(),
@@ -415,7 +420,7 @@ impl Shaders {
     ) -> Result<Shader<V, P>> {
         let types = Types::of::<V, P>();
         let spirv = checked(name, path, spirv, &types)?;
-        let index = self.push(name, Modules::of(&spirv), blend, true, types);
+        let index = self.push(name, Modules::of(&spirv), blend, true, false, types);
         self.sources.push(ShaderSource {
             index,
             name: name.to_owned(),
@@ -490,6 +495,7 @@ impl Shaders {
             shadow: None,
             canvas: None,
             meshlets: None,
+            model: false,
         }));
     }
 
@@ -519,14 +525,15 @@ impl Shaders {
     /// Takes shader `name` and gives its handle's index.
     ///
     /// Its own module draws meshes of `types` and is made [`prepared`]. The others get their
-    /// sampled images decorated per [`spirv::decorate_non_uniform`]. It also takes `blend` and
-    /// `ids` ([`Added::ids`]).
+    /// sampled images decorated per [`spirv::decorate_non_uniform`]. It also takes `blend`, `ids`
+    /// ([`Added::ids`]) and `model` ([`Added::model`]).
     fn push(
         &mut self,
         name: &str,
         modules: Modules<'_>,
         blend: Blend,
         ids: bool,
+        model: bool,
         types: Types,
     ) -> u32 {
         let module = |spirv: &[u8]| spirv::decorate_non_uniform(spirv.to_vec());
@@ -541,6 +548,7 @@ impl Shaders {
             params_size: types.params_size,
             blend,
             ids,
+            model,
             shadow: modules.shadow.map(module),
             canvas: modules.canvas.map(module),
             meshlets: modules.meshlets.map(|meshlets| {
@@ -605,9 +613,9 @@ impl Shaders {
     }
 
     /// Whether shader `index` is one of the engine's model shaders, whose draws take
-    /// [`model::Params`]: the first three of [`LAZY`]'s slots.
+    /// [`model::Params`]: the first [`MODELS`] of [`LAZY`]'s slots.
     pub(crate) fn is_model(&self, index: u32) -> bool {
-        self.lazy[..3].contains(&Some(index))
+        self.lazy[..MODELS].contains(&Some(index))
     }
 
     /// The bytes of parameters shader `index` takes, if it's a game's: one of
@@ -731,7 +739,8 @@ impl Shaders {
             Some(index) => index,
             None => {
                 let types = Types::of::<V, P>();
-                let index = self.push(LAZY[slot], modules, blend, ids, types);
+                let model = slot < MODELS;
+                let index = self.push(LAZY[slot], modules, blend, ids, model, types);
                 *self.lazy[slot].insert(index)
             }
         };
@@ -754,6 +763,7 @@ impl Default for Shaders {
             Modules::with_canvas(sprite::SPIRV, sprite::CANVAS_SPIRV),
             Blend::Alpha,
             true,
+            false,
             types,
         );
         assert_eq!(index, sprite::SHADER.index, "the sprite shader comes first");

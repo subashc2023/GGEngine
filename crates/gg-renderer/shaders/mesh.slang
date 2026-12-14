@@ -60,7 +60,7 @@ struct Material {
     // The alpha below which the masked shader discards.
     float cutoff;
     // 1 if it's unlit, 2 if it has a normal map, 4 if it's a specular-glossiness material, and 8 if
-    // it blends, which no shader reads yet.
+    // it blends, which only paths traced read.
     uint flags;
     // Each texture's index and its sampler's: base color, metallic-roughness (or
     // specular-glossiness), normal, occlusion and emissive maps.
@@ -69,7 +69,7 @@ struct Material {
     float3 specular;
     float glossiness;
     // The share of its dielectric's diffuse light passing straight through, a thin wall's: glass's.
-    // 0 for an unlit material. No shader reads it yet.
+    // 0 for an unlit material. Only paths traced read it.
     float transmission;
 };
 

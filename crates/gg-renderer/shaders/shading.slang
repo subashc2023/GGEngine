@@ -134,6 +134,7 @@ static const float LEAST_ROUGHNESS = 0.045;
 static const uint UNLIT = 1;
 static const uint NORMAL_MAPPED = 2;
 static const uint SPECULAR_GLOSSINESS = 4;
+static const uint BLENDED = 8;
 // `MARGIN` in src/shadow.rs: the texels inside its sphere's sides a cascade keeps its points to.
 static const float MARGIN = 8.0;
 // The share of its map's side that a cascade's sphere spans: a tile of the map's 32 less than all
@@ -820,6 +821,19 @@ float4 surface_in_mode(uint view_mode, Material material, float3 interpolated, f
     return float4(stored_as(value), color.a);
 }
 
+// The diffuse color of `material` of base color `base` where its surface map holds `surface` and
+// its specular color is `f0`, and `diffuse_f0`, the head-on color whose Fresnel the diffuse loses
+// (`Surface` says which).
+float3 diffuse_of(Material material, float3 base, float4 surface, float3 f0,
+                  out float3 diffuse_f0) {
+    if ((material.flags & SPECULAR_GLOSSINESS) != 0) {
+        diffuse_f0 = f0;
+        return base * (1.0 - max(max(f0.r, f0.g), f0.b));
+    }
+    diffuse_f0 = float3(0.04);
+    return base * (1.0 - saturate(material.metallic * surface.b));
+}
+
 // What the lights shade at `world` of a point of `material` seen from `view`, with `lit`'s
 // arguments (`base`, its color's RGB); `metallic`: how metallic it is, 0 for specular-glossiness.
 Surface surface_of(Material material, float3 world, float3 view, float3 interpolated,
@@ -831,15 +845,9 @@ Surface surface_of(Material material, float3 world, float3 view, float3 interpol
     out.view = view;
     out.n_dot_v = max(dot(out.normal, view), 1e-4);
     out.f0 = specular_color(material, base, surface);
-    if ((material.flags & SPECULAR_GLOSSINESS) != 0) {
-        metallic = 0.0;
-        out.diffuse_color = base * (1.0 - max(max(out.f0.r, out.f0.g), out.f0.b));
-        out.diffuse_f0 = out.f0;
-    } else {
-        metallic = saturate(material.metallic * surface.b);
-        out.diffuse_color = base * (1.0 - metallic);
-        out.diffuse_f0 = float3(0.04);
-    }
+    out.diffuse_color = diffuse_of(material, base, surface, out.f0, out.diffuse_f0);
+    bool glossy = (material.flags & SPECULAR_GLOSSINESS) != 0;
+    metallic = glossy ? 0.0 : saturate(material.metallic * surface.b);
     float alpha = roughness * roughness;
     out.alpha2 = alpha * alpha;
     out.specular_weight = float3(1.0);

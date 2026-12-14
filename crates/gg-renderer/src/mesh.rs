@@ -188,6 +188,8 @@ struct GpuShader {
     params_size: usize,
     /// As [`shader::writes_depth`] says.
     writes_depth: bool,
+    /// As [`shader::Added::model`] says: the path tracer traces its draws.
+    model: bool,
     /// Whether it's the engine's masked model shader, whose draws the path tracer tests by their
     /// materials' cutoffs.
     masked: bool,
@@ -366,17 +368,21 @@ impl MeshPass {
     }
 
     /// Puts into `out` the instances the path tracer traces: the scene's, then `draws`', of the
-    /// engine's opaque and masked model shaders. A mesh not yet drawable is included, though
+    /// engine's model shaders. A mesh not yet drawable is included, though
     /// [`traced_mesh`](Self::traced_mesh) leaves it out.
     pub(crate) fn traced_instances(&self, draws: &Draws, out: &mut Vec<TracedInstance>) {
         out.clear();
         let traced = |shader: u32| {
             (self.shaders.get(shader as usize))
                 .and_then(Option::as_ref)
-                .filter(|shader| shader.meshlets.is_some())
+                .filter(|shader| shader.model)
+        };
+        let through = |material: u32| {
+            let entry = self.materials.entries.get(material as usize);
+            entry.is_some_and(model::Entry::lets_light_through)
         };
         for (run, transform, params) in self.scene.instances() {
-            if traced(run.shader).is_some() {
+            if let Some(shader) = traced(run.shader) {
                 let drawn = model::model_draw(params);
                 out.push(TracedInstance {
                     mesh: run.mesh,
@@ -385,7 +391,7 @@ impl MeshPass {
                     tint: drawn.tint,
                     emissive: drawn.emissive,
                     both_faces: run.faces == Faces::Both,
-                    masked: traced(run.shader).is_some_and(|shader| shader.masked),
+                    tested: shader.masked || through(drawn.material),
                 });
             }
         }
@@ -408,7 +414,7 @@ impl MeshPass {
                     tint: drawn.tint,
                     emissive: drawn.emissive,
                     both_faces: run.faces == Faces::Both,
-                    masked: shader.masked,
+                    tested: shader.masked || through(drawn.material),
                 });
             }
         }
@@ -426,7 +432,8 @@ pub(crate) struct TracedMesh<'a> {
 }
 
 /// An instance the path tracer traces: its mesh, transform, material, tint, emissive, whether rays
-/// find its back faces, and whether its material's cutoff masks it.
+/// find its back faces, and whether they test what they find of it, as its material masks or lets
+/// light through.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct TracedInstance {
     pub(crate) mesh: u32,
@@ -435,7 +442,7 @@ pub(crate) struct TracedInstance {
     pub(crate) tint: Vec4,
     pub(crate) emissive: Vec3,
     pub(crate) both_faces: bool,
-    pub(crate) masked: bool,
+    pub(crate) tested: bool,
 }
 
 #[cfg(test)]

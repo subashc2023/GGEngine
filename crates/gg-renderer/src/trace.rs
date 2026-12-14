@@ -14,9 +14,13 @@
 //!
 //! - The first frame that traces a mesh builds its BLAS or hierarchy: the raster's own triangles
 //!   up close. It is kept until the mesh goes or its buffers change.
-//! - The instances are the opaque and masked model instances, the scene's and the frame's draws'.
-//!   Beside them sits a table of what hits on each read. Both are written, and the TLAS or the
-//!   scene's hierarchy built, as they change.
+//! - The instances are the model instances, the scene's and the frame's draws', each exact copy of
+//!   one left out. Beside them sits a table of what hits on each read. Both are written, and the
+//!   TLAS or the scene's hierarchy built, as they change.
+//! - Rays test what they find of an instance whose material masks or lets light through
+//!   (`TracedInstance::tested`), and take the rest as found. Through ray queries, a mesh's BLAS
+//!   meets each triangle once while an instance of it is tested, as shadow rays passing glass and
+//!   blends need.
 //! - Each pixel's light is summed, unexposed, over its paths in a graph buffer that frames keep by
 //!   name. A pixel takes the paths a frame that come nearest [`FRAME_TIME`] on the GPU, one at
 //!   least ([`Pace`]), until the samples asked for. After that, the image holds.
@@ -33,6 +37,7 @@
 //! [`ViewMode::PathTraced`]: crate::ViewMode::PathTraced
 //! [`Tracing`]: crate::Tracing
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -174,6 +179,23 @@ struct Traced {
     world_from_unorm: [[f32; 4]; 3],
 }
 
+/// A [`TracedInstance`]'s fields, its transform as bits: equal only for exact copies.
+type Bits = (u32, u32, [bool; 2], [u32; 16], [u32; 7]);
+
+fn bits(found: &TracedInstance) -> Bits {
+    let flags = [found.both_faces, found.tested];
+    let transform = found.transform.to_cols_array().map(f32::to_bits);
+    let [r, g, b, a] = found.tint.to_array().map(f32::to_bits);
+    let [x, y, z] = found.emissive.to_array().map(f32::to_bits);
+    (
+        found.mesh,
+        found.material,
+        flags,
+        transform,
+        [r, g, b, a, x, y, z],
+    )
+}
+
 /// An instance as a walk finds it: `Instance` in `shaders/trace.slang`, field for field.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
@@ -187,8 +209,8 @@ impl Instance {
     /// In an instance's [`Placed::bits`]: rays find its back faces too. In a part's first word,
     /// it's `BOTH_FACES` in `shaders/trace.slang`.
     const BOTH_FACES: u32 = 1;
-    /// In an instance's [`Placed::bits`]: rays test what they find of it, as its material's cutoff
-    /// masks it. In a part's first word, it's `TESTED` in `shaders/trace.slang`.
+    /// In an instance's [`Placed::bits`]: rays test what they find of it, as its material masks or
+    /// lets light through. In a part's first word, it's `TESTED` in `shaders/trace.slang`.
     const TESTED: u32 = 2;
 }
 
@@ -391,7 +413,7 @@ impl Queried {
             }
         }
         self.tested.clear();
-        for found in found.iter().filter(|found| found.masked) {
+        for found in found.iter().filter(|found| found.tested) {
             let index = found.mesh as usize;
             if self.tested.len() <= index {
                 self.tested.resize(index + 1, false);
@@ -437,9 +459,9 @@ impl Queried {
             } else {
                 0
             };
-            // Rays test what they find of a masked instance (`covers`). They take the rest as
-            // found, even where another instance made their mesh's BLAS non-opaque.
-            let opaque = if found.masked {
+            // Rays test what they find of a tested instance (`covers`, `passed`). They take the rest
+            // as found, even where another instance made their mesh's BLAS non-opaque.
+            let opaque = if found.tested {
                 0
             } else {
                 TlasInstance::OPAQUE
@@ -578,7 +600,7 @@ impl Walked {
             } else {
                 0
             };
-            let tested = if found.masked { Instance::TESTED } else { 0 };
+            let tested = if found.tested { Instance::TESTED } else { 0 };
             self.placed
                 .push((found.mesh, faces | tested, world_from_counts));
             self.next.push(Instance {
@@ -689,8 +711,9 @@ pub(crate) struct TracePass {
     device: Arc<Device>,
     pipeline: ComputePipeline,
     scene: Scene,
-    /// The instances the frame traces, kept so frames don't allocate.
+    /// The instances the frame traces, and their [`Bits`], kept so frames don't allocate.
     found: Vec<TracedInstance>,
+    kept: HashSet<Bits>,
     /// What hits on each instance read, as last written, and the next frame's.
     traced: Vec<Traced>,
     next_traced: Vec<Traced>,
@@ -747,6 +770,7 @@ impl TracePass {
             pipeline: ComputePipeline::new(device, "path trace", spirv, entry)?,
             scene,
             found: Vec::new(),
+            kept: HashSet::new(),
             traced: Vec::new(),
             next_traced: Vec::new(),
             traced_table: None,
@@ -804,6 +828,10 @@ impl TracePass {
     ) -> Result<()> {
         let _zone = gg_core::zone!();
         meshes.traced_instances(draws, &mut self.found);
+        // An exact copy is traced once. A path finds only one of two coincident surfaces, but
+        // shadow rays would pass both.
+        self.kept.clear();
+        self.found.retain(|found| self.kept.insert(bits(found)));
         let (device, found, traced) = (&self.device, &self.found, &mut self.next_traced);
         traced.clear();
         let (changed, waiting) = match &mut self.scene {

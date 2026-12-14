@@ -431,7 +431,7 @@ Each step reverts on its own, later steps first. Reverting step 4 needs packages
     tiles of 32 pixels, after differs from before by +0.00% (s.e. 0.01%), the darkest quarter by
     −0.01% (s.e. 0.04%). Each pixel's noise at 1,024 paths is unchanged: median 5.57% against
     5.56%.
-- Step 4: done, uncommitted. The glTF and cooked changes are `ad79af2d`'s, applied as they were.
+- Step 4: done, committed. The glTF and cooked changes are `ad79af2d`'s, applied as they were.
   - Main's package format was already 11, for fonts, so transmission makes it 12. Format 11's
     header is as long as 12's, so the package test's "whose header is shorter" note goes.
   - The docs of `Material::transmission`, `BLENDED`, mesh.slang's fields and `add_model` say no
@@ -445,3 +445,58 @@ Each step reverts on its own, later steps first. Reverting step 4 needs packages
     unlit material's transmission (0.5 for 0).
   - All 277 gg-renderer GPU tests pass on the 4090, their models' materials read from the 112-byte
     row. `cargo gg gates` passes: 4,324 tests.
+  - DEFECTS.md's material rows still said 108 bytes; step 5 fixes it.
+- Step 5: done, uncommitted. Glass and blends pass on both scenes, as D1 says.
+  - Ported as `ad79af2d` has them: `passed`, Queried's `visibility`, `covers`' own cutoff check,
+    `corners_of` and `world_from_mesh`, shading.slang's `diffuse_of`, the blend pass, the third
+    lobe, `Added::model`, `Entry::lets_light_through`, and exact copies traced once.
+  - New for the walk: `walk<NEAREST|THROUGH>`. `passed` takes Walked's transform from `Traced`
+    and Queried's from the query, as D2 has hits do.
+  - `TracedInstance::masked` becomes `tested`. Nothing reads the mask alone until step 10, which
+    brings `masked` back.
+  - Left for later steps: `glows`, emitters and the sky (6, 7); `schlick` in shading.slang,
+    `passing` and the glass shader slot (11).
+  - Beyond `ad79af2d`: its three tests run walked too, and the sunlight test draws its pane twice,
+    which pins exact copies traced once. `walked_paths_find_what_ray_queries_find` gains a pane
+    and a blended square, lit and casting shadows in view.
+  - Each piece reverted fails a test (scratch `mutate5.ps1`), both scenes where it's shared:
+
+    | Reverted | Fails |
+    |---|---|
+    | The glass lobe | glass passes its share: black through the pane |
+    | Queried's or the walk's `passed` | sunlight through glass on that scene; the walked comparison, 534 of 9,216 pixels |
+    | The blend pass | blends cover as their alpha: the square's own color |
+    | Blended models traced | blends cover as their alpha: the floor |
+    | Exact copies once | sunlight through glass: 0.315 off |
+    | Glass tested | sunlight through glass: black under the pane |
+    | Glass's diffuse taken off | sunlight through glass: 2.45 off |
+  - Bistro, 1,024-path captures at 1280×720 of its view, a shop window and the café (scratch
+    `run5.ps1`). From inside the café, the sunlit terrace shows through the windows, which were
+    black. The shop windows show the dark shop, where they were milky white.
+  - Walked captures match queried: 0.77% of the view's pixels differ by more than 4 levels, 0.68%
+    before, and linear means agree to 4 places.
+  - Isolated specks, counted on the captures, double: 1,033 to 2,284 in the view, 1,100 to 2,427
+    at the shop, 28 to 797 in the café. `ad79af2d` saw the same, from lantern candles seen through
+    glass in rough reflections. Step 7's light tree is the fix; DEFECTS.md has a row until then.
+  - Built without `NO_DUPLICATE_ANY_HIT`, the three captures differ from those with it in 6, 16
+    and 1 of their 921,600 pixels.
+  - Timed as step 3 was, paths a frame pinned (scratch `build5t.ps1`, `alt5t.ps1`). Medians of 4
+    alternated runs' frames, 1280×720, in ms:
+
+    | Scene | Paths a frame | Before | After | After, without `NO_DUPLICATE_ANY_HIT` |
+    |---|---|---|---|---|
+    | Queried Bistro | 8 | 14.91–15.17 | 16.75–17.29 (+13%) | 17.37–17.80 |
+    | Walked Bistro | 1 | 14.35–14.38 | 18.21–18.24 (+27%) | |
+    | Queried Sponza | 32 | 26.34–27.58 | 26.98–28.34 | |
+    | Walked Sponza | 2 | 10.41–10.43 | 10.56–10.58 (+1.4%) | |
+
+    - Paths and shadow rays now go on through Bistro's windows and lanterns. `ad79af2d` measured
+      its glass at +41% for the view's 1,024 paths.
+    - `NO_DUPLICATE_ANY_HIT` on tested meshes' BLASes costs nothing: without it, each round's
+      frames took 0.2 to 0.6 ms longer.
+  - Bistro's 1,024-path captures take about 2.3 s at 1280×720 and 4.7 s at 1920×1080. Walked,
+    19 to 23 s at 1280×720; the café's took over 25 s before and after, so its capture fails.
+  - `cargo gg gates` on the 4090: 4,331 passed, 1 failed. The failure is main's new
+    `a_relay_at_both_families_refuses_a_port_whose_loopback_another_socket_takes`, which got
+    error 10013 (access forbidden) in place of "address in use" under the gates' load, and passed
+    5 of 5 runs alone. All 283 gg-renderer GPU tests passed.

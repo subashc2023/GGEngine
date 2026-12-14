@@ -2670,7 +2670,7 @@ nothing.
 | Upscale | Below a render scale of 1, the colors to the view's size unless TAA resolved them there, and the IDs where something reads them | `upscale` (`view upscaled`, `view ids upscaled`) or `upscale ids` (`view ids upscaled`) | `upscale.rs` |
 | Canvas | The game's UI, in the view's pixels, into colors of its own; its IDs into the view's | `canvas` (`canvas colors`) | `frame/record.rs` |
 | View mode | An image, by its debug name, in place of the view's light | `view mode` (`view shown`) | `view_mode.rs` |
-| Path trace | Paths through the opaque and masked models, in place of the view's light | `path trace` (`path traced`) | `trace.rs` |
+| Path trace | Paths through the models, in place of the view's light | `path trace` (`path traced`) | `trace.rs` |
 | Picks | Reads the IDs at picked pixels, in a frame where a pick waits | `read ids` | `pick.rs` |
 | Tonemap | Into 8-bit sRGB, dithered, with the canvas over; only for the outline, a capture or a UI painting the view. For those of an HDR output, into 16-bit floats | `tonemap` (`view`), `tonemap hdr` (`view hdr`) | `tonemap.rs` |
 | Outline | Row distances, then band and glow | `outline distances`, `outline` | `view.rs` |
@@ -3086,8 +3086,9 @@ it by numbers. It's not a mode games ship with.
     - A walk is one loop over both hierarchies, with a loop of boxes inside it. A GPU's threads
       run in step, so a loop of a mesh inside a loop of the scene cost every thread its
       neighbors' meshes: scattered rays took 5 times as long as neighbors'.
-  - Both find the same triangles, front faces and masks, so both show the same light. The GPU
-    tests hold both to the same numbers and references.
+  - Both find the same triangles, front faces and masks, and shadow rays pass the same glass and
+    blends, so both show the same light. The GPU tests hold both to the same numbers and
+    references.
 - Only builds with `dev` trace, because a renderer that traces holds memory before any view asks.
   A shipped game's view that asks shows black and says so.
   - A device with ray queries takes about 10 MiB more of the GPU's memory.
@@ -3107,8 +3108,8 @@ it by numbers. It's not a mode games ship with.
   - Where a triangle's face turns from a light its normals face, the shadow ray leaves the smooth
     surface the normals describe, by Hanika's offset. From the face it would find the triangle, so
     light would end in steps at triangles' edges.
-  - Emission shows only on paths whose every bounce was specular, because the raster lights nothing
-    by emission.
+  - Emission shows only on paths whose every bounce was specular or passed straight through glass,
+    because the raster lights nothing by emission.
   - A faint light's shadow ray is traced by chance, its light over the chance, so none adds a speck.
   - GGX's specular light scattered more than once is exact, by Heitz et al.'s random walk on the
     microsurface, for the sky and every light.
@@ -3121,14 +3122,23 @@ it by numbers. It's not a mode games ship with.
     in thousands, as specks. Blurred, it comes in many.
   - The raster's diffuse light leaves that light out, and its reflections show only what the view
     sees.
+- Glass is a thin wall, as KHR_materials_transmission has it without a volume. Its transmission's
+  share of the diffuse passes straight through, tinted.
+  - Paths take it as a third lobe. Shadow rays pass it times what it lets through, so sunlight
+    reaches rooms behind windows.
+- A blended surface covers its alpha's share. Paths pass it by that chance, and shadow rays times
+  the rest.
+- Shadow rays meet each triangle once, as what they pass multiplies.
+  - A ray query's BLAS is built for that while an instance of its mesh lets light through, and
+    gg-bvh holds each triangle in one leaf.
+  - An exact copy of an instance is traced once, because shadow rays would pass both.
 - Light accumulates over frames until the samples asked for. It starts over when anything it reads
   changes.
   - A frame takes the paths that come nearest 33 ms on the GPU, by the time of the last frame
     measured: one at least, and 4 at most as tracing starts over. So cheap paths aren't held to
     the frame rate, and dear ones don't hold the frames up.
   - The image is the same however frames share the paths.
-- It sees only opaque and masked models: no fog, haze, blending, skinned meshes or games' own
-  shaders.
+- It sees only models: no fog, haze, skinned meshes or games' own shaders.
 
 ### Antialiasing and post-processing
 

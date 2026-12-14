@@ -125,6 +125,9 @@ fn main() -> ExitCode {
         path_traced_light_leaves_the_rasters_passes_alone,
         path_traced_light_accumulates_until_the_view_moves,
         path_traced_masks_cover_as_the_raster_draws_them,
+        path_traced_glass_passes_its_share_of_whats_behind,
+        path_traced_sunlight_passes_through_glass,
+        path_traced_blends_cover_as_their_alpha,
         path_traced_emission_shows_but_lights_nothing,
         path_traced_tints_show_as_the_rasters,
         emissive_draws_add_to_their_emission_when_drawn_and_traced,
@@ -268,6 +271,9 @@ fn main() -> ExitCode {
         path_traced_light_leaves_the_rasters_passes_alone,
         path_traced_light_accumulates_until_the_view_moves,
         path_traced_masks_cover_as_the_raster_draws_them,
+        path_traced_glass_passes_its_share_of_whats_behind,
+        path_traced_sunlight_passes_through_glass,
+        path_traced_blends_cover_as_their_alpha,
         path_traced_emission_shows_but_lights_nothing,
         path_traced_tints_show_as_the_rasters,
         emissive_draws_add_to_their_emission_when_drawn_and_traced,
@@ -11501,12 +11507,184 @@ fn path_traced_faint_colored_light_is_judged_by_its_strongest_channel() {
     );
 }
 
+/// Draws of [`model_square`] facing up: of `floor`, 40 across at the origin, and of `over`, 2
+/// across and 1 above it, over the left half of a 64-pixel view [`looking_down`] from 3 up, 4
+/// across. [`over_and_beside`] reads it.
+fn square_over_a_floor(stores: &mut Stores, floor: &Material, over: &Material) -> Draws {
+    let square = model_square(&mut stores.meshes);
+    let [floor, over] = [floor, over].map(|material| {
+        let material = stores.materials.add(material);
+        MeshDraw::with_material(square, material, &stores.materials, &mut stores.shaders)
+    });
+    let mut draws = Draws::default();
+    draws.push_draw(facing_up(40.0, Vec3::ZERO), &floor, 0);
+    draws.push_draw(facing_up(2.0, Vec3::new(-1.0, 1.0, 0.0)), &over, 0);
+    draws
+}
+
+/// The linear means of `frame`, as [`square_over_a_floor`] lays it out, over the square and
+/// beside it.
+fn over_and_beside(frame: &[u8]) -> [Vec3; 2] {
+    [[16, 32], [48, 32]].map(|center| linear_mean(frame, 64, center, 8))
+}
+
+/// A pane of glass, smooth and thin, of color C and transmission 0.8, seen straight down over an
+/// unlit floor, under no sky or lights. Through it, the floor shows times what the pane's diffuse
+/// passes, 0.8 (1 - F) C, F Schlick's 0.04 head-on, as KHR_materials_transmission's thin walls
+/// pass light. Within 2% each channel. Opaque, the pane shows black; a path through it that stopped
+/// showing unlit colors would too.
+fn path_traced_glass_passes_its_share_of_whats_behind() {
+    const SIZE: u32 = 64;
+    let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
+        return;
+    };
+    let mut stores = Stores::default();
+    const FLOOR: f32 = 0.8;
+    let tint = Vec3::new(0.9, 0.8, 0.7);
+    let floor = Material {
+        base_color: Vec4::new(FLOOR, FLOOR, FLOOR, 1.0),
+        unlit: true,
+        ..Material::default()
+    };
+    let pane = Material {
+        base_color: tint.extend(1.0),
+        workflow: metallic(0.0, 0.0),
+        transmission: 0.8,
+        ..Material::default()
+    };
+    let draws = square_over_a_floor(&mut stores, &floor, &pane);
+    let viewpoint = looking_down(Vec3::new(0.0, 3.0, 0.0), 4.0, 10.0);
+    let viewport = filling([SIZE, SIZE]);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let frame = traced(&mut renderer, &mut stores, viewport, viewpoint, &draws, 64);
+    let [through, beside] = over_and_beside(&frame);
+    let expected = 0.8 * 0.96 * tint * FLOOR;
+    let off = (through / expected - 1.0).abs().max_element();
+    assert!(
+        off < 0.02,
+        "through the pane, {through} against {expected}: {off:.3} off"
+    );
+    assert!(
+        (beside - FLOOR).abs().max_element() < 0.01,
+        "beside it, {beside}"
+    );
+}
+
+/// A white diffuse floor under the sun, 10 degrees from straight down, with no sky, and a pane of
+/// glass of color C that passes all its diffuse light, double-sided, 2 above it, seen straight
+/// down. Under the pane, where the sun comes through it, the floor shows the open floor's light
+/// times what the pane passes on each crossing, (1 - F) C, F Schlick's at the sun's cosine and then
+/// the view's. Within 3% each channel: what the pane reflects between them adds under 1%. Shadow
+/// rays that the pane stops leave the floor under it black, and an opaque pane shows its own color.
+/// The pane is drawn twice in one place, and passes light once: an exact copy is traced once.
+fn path_traced_sunlight_passes_through_glass() {
+    const SIZE: u32 = 64;
+    let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
+        return;
+    };
+    let mut stores = Stores::default();
+    let square = model_square(&mut stores.meshes);
+    let tint = Vec3::new(0.9, 0.8, 0.7);
+    let materials = [
+        // Diffuse alone: a specular color of 0 reflects nothing.
+        Material {
+            base_color: Vec4::new(0.5, 0.5, 0.5, 1.0),
+            workflow: Workflow::SpecularGlossiness {
+                specular: Vec3::ZERO,
+                glossiness: 0.0,
+            },
+            ..Material::default()
+        },
+        Material {
+            base_color: tint.extend(1.0),
+            workflow: metallic(0.0, 0.0),
+            double_sided: true,
+            transmission: 1.0,
+            ..Material::default()
+        },
+    ];
+    let [floor, pane] = materials.map(|material| {
+        let material = stores.materials.add(&material);
+        MeshDraw::with_material(square, material, &stores.materials, &mut stores.shaders)
+    });
+    let mut draws = Draws::default();
+    draws.push_draw(facing_up(40.0, Vec3::ZERO), &floor, 0);
+    // From x -1.8 to 0.6; the sun's light through it falls 0.35 further along +X.
+    for _ in 0..2 {
+        draws.push_draw(facing_up(2.4, Vec3::new(-0.6, 2.0, 0.0)), &pane, 0);
+    }
+    let cosine = math::libm::cosf(math::to_radians(10.0));
+    let sine = math::libm::sinf(math::to_radians(10.0));
+    stores.lights = vec![RenderLight {
+        color: Vec3::splat(4.0),
+        ..sun(Vec3::new(sine, -cosine, 0.0), None)
+    }];
+    // 6 units across, about 10.7 pixels a unit.
+    let viewpoint = looking_down(Vec3::new(0.0, 5.0, 0.0), 6.0, 10.0);
+    let viewport = filling([SIZE, SIZE]);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let frame = traced(&mut renderer, &mut stores, viewport, viewpoint, &draws, 64);
+    // Under the pane, x -0.9 to 0, where both the sun and the view come through it; and the open
+    // floor, x 1.7 to 2.6.
+    let [under, open] = [[27, 32], [55, 32]].map(|center| linear_mean(&frame, SIZE, center, 5));
+    let schlick = |cosine: f32| 0.04 + 0.96 * math::libm::powf(1.0 - cosine, 5.0);
+    let passed = (1.0 - schlick(cosine)) * (1.0 - schlick(1.0)) * tint * tint;
+    let off = (under / open / passed - 1.0).abs().max_element();
+    assert!(
+        off < 0.03,
+        "under the pane, {under} against {open} open: {:.3} passed, not {passed}, {off:.3} off",
+        under / open
+    );
+}
+
+/// An unlit square blending at alpha 0.5 over an unlit floor, seen straight down: traced, it shows
+/// what the raster blends, half its color and half the floor's, within 2% each channel, as paths
+/// pass a blended surface with the chance its alpha leaves. Without blended models traced, it
+/// shows the floor.
+fn path_traced_blends_cover_as_their_alpha() {
+    const SIZE: u32 = 64;
+    let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
+        return;
+    };
+    let mut stores = Stores::default();
+    let floor = Material {
+        base_color: Vec4::new(0.2, 0.5, 0.9, 1.0),
+        unlit: true,
+        ..Material::default()
+    };
+    let blended = Material {
+        base_color: Vec4::new(0.9, 0.5, 0.2, 0.5),
+        alpha: AlphaMode::Blend,
+        unlit: true,
+        ..Material::default()
+    };
+    let draws = square_over_a_floor(&mut stores, &floor, &blended);
+    let viewpoint = looking_down(Vec3::new(0.0, 3.0, 0.0), 4.0, 10.0);
+    let viewport = filling([SIZE, SIZE]);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
+    let raster = frame_pixels(&mut renderer);
+    let traced = traced(&mut renderer, &mut stores, viewport, viewpoint, &draws, 64);
+    let [raster, traced] = [&raster, &traced].map(|frame| over_and_beside(frame)[0]);
+    let half = Vec3::new(0.55, 0.5, 0.55);
+    assert!(
+        (raster - half).abs().max_element() < 0.02,
+        "the raster blends {raster}"
+    );
+    let off = (traced / raster - 1.0).abs().max_element();
+    assert!(
+        off < 0.02,
+        "traced, {traced} against the raster's {raster}: {off:.3} off"
+    );
+}
+
 /// Paths walked through the renderer's hierarchies find what ray queries find.
 ///
-/// A ball, a mirrored ball and a masked fence stand over a floor, under a sun and a sky, seen with
-/// perspective. Traced both ways, a pixel's paths turn by the same numbers. So the two frames
-/// differ only where a ray meets a triangle's edge, which each way rounds its own way: in fewer
-/// than 2 pixels in 100. The walk runs on any GPU, and the comparison where there are ray queries.
+/// A ball, a mirrored ball, a masked fence, a pane of glass and a blended square stand over a
+/// floor, under a sun and a sky, seen with perspective. Traced both ways, a pixel's paths turn by
+/// the same numbers, and shadow rays pass the pane and the square alike. So the two frames differ
+/// only where a ray meets a triangle's edge, which each way rounds its own way: in fewer than 2
+/// pixels in 100. The walk runs on any GPU, and the comparison where there are ray queries.
 fn walked_paths_find_what_ray_queries_find() {
     const SIZE: u32 = 96;
     const BARS: u32 = 8;
@@ -11542,11 +11720,26 @@ fn walked_paths_find_what_ray_queries_find() {
             double_sided: true,
             ..Material::default()
         });
+        let pane = stores.materials.add(&Material {
+            base_color: Vec4::new(0.9, 0.8, 0.7, 1.0),
+            workflow: metallic(0.0, 0.0),
+            double_sided: true,
+            transmission: 0.9,
+            ..Material::default()
+        });
+        let blended = stores.materials.add(&Material {
+            base_color: Vec4::new(0.9, 0.3, 0.2, 0.5),
+            alpha: AlphaMode::Blend,
+            double_sided: true,
+            ..Material::default()
+        });
         let square = model_square(&mut stores.meshes);
         let ball = sphere(&mut stores.meshes, 1.0, 24, 48);
         let (materials, shaders) = (&stores.materials, &mut stores.shaders);
         let floor = MeshDraw::with_material(square, gray, materials, shaders);
         let fence = MeshDraw::with_material(square, fence, materials, shaders);
+        let pane = MeshDraw::with_material(square, pane, materials, shaders);
+        let blended = MeshDraw::with_material(square, blended, materials, shaders);
         let ball = MeshDraw::with_material(ball, gray, materials, shaders);
         let mut draws = Draws::default();
         let down = Mat4::from_translation(Vec3::new(0.0, -1.0, 0.0));
@@ -11569,6 +11762,9 @@ fn walked_paths_find_what_ray_queries_find() {
             &fence,
             3,
         );
+        // Behind the balls, their light and shadows on the floor in view.
+        draws.push_draw(facing_up(2.4, Vec3::new(1.5, 0.3, -2.6)), &pane, 4);
+        draws.push_draw(facing_up(2.4, Vec3::new(-1.5, 0.0, -2.6)), &blended, 5);
         let viewpoint = Viewpoint {
             position: DVec3::new(0.0, 2.0, 6.0),
             rotation: Quat::from_rotation_x(-0.3),

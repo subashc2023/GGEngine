@@ -1,36 +1,46 @@
-// Traces paths through the view's opaque and masked models, as src/trace.rs plans it: a reference
-// for the light the view shades. Each pixel, a thread, traces `Trace::samples` paths from the
-// camera, adds what they bring to the light its earlier paths brought, unexposed, and writes the
-// mean, exposed, into the view's colors for the tonemap pass.
+// Traces paths through the view's models, as src/trace.rs plans it: a reference for the light the
+// view shades. Each pixel, a thread, traces `Trace::samples` paths from the camera, adds what they
+// bring to the light its earlier paths brought, unexposed, and writes the mean, exposed, into the
+// view's colors for the tonemap pass.
 //
 // Unidirectional path tracing, at most `MOST_BOUNCES` bounces, Russian roulette after
 // `SURE_BOUNCES`:
 // - At each hit, every light whose light reaches it by next-event estimation, with a shadow ray:
 //   the frame's lights are deltas, and the sky holds no sun a directional light stands for. A
 //   faint light's shadow ray is traced by chance (`FAINT`).
-// - Then a bounce: the walk's way out (below), or the cosine, picked by their estimated shares.
+// - Then a bounce: the walk's way out (below), the cosine, or straight through, picked by their
+//   estimated shares.
+// - Straight through is glass: a smooth thin wall, as KHR_materials_transmission has it without a
+//   volume, passing its transmission's share of the diffuse, tinted. Shadow rays pass it times
+//   what it lets through (`visibility`). The lobe is a delta, with no next-event estimate of its
+//   own: lights behind a pane reach a path only by the shadow rays of points past it.
 // - The sky's light (its specular cube's level 0) where a path escapes, emission where it hits it,
 //   and an unlit material's color, each over the exposure, as the view shows them already exposed.
-// - Emission and unlit colors only on paths whose every bounce took the specular lobe, as the
-//   raster shows them: directly and in reflections, lighting nothing; lights stand for what glows.
+// - Emission and unlit colors only on paths whose every bounce took the specular lobe or went
+//   straight through, as the raster shows them: directly and in reflections, lighting nothing;
+//   lights stand for what glows.
 // - Materials as shading.slang's `surface_of` reads them, their maps at level 0, by its `brdf`.
 //   Specular light scattered more than once, which `brdf`'s GGX loses, by Heitz et al.'s random
 //   walk on the microsurface (`walked`): exact, where compensations such as Turquin's and the
 //   raster's Fdez-Agüera's are 10% off for a rough colored metal.
-// - After a bounce, surfaces at least as rough as the roughest the path has bounced off, a diffuse
-//   bounce the roughest, up to `MOST_ROUGHNESS_FLOOR`: path space regularization (Kaplanyan and
-//   Dachsbacher, 2013). A rough bounce rarely finds a smooth surface's peak toward a light, so a
-//   few paths bring all its light: specks. It blurs that light, which the raster's diffuse light
-//   leaves out and its reflections show only as the view sees it.
+// - After a bounce, surfaces at least as rough as the roughest the path has bounced off (passing
+//   straight through isn't bouncing off), a diffuse bounce the roughest, up to
+//   `MOST_ROUGHNESS_FLOOR`: path space regularization (Kaplanyan and Dachsbacher, 2013). A rough
+//   bounce rarely finds a smooth surface's peak toward a light, so a few paths bring all its light:
+//   specks. It blurs that light, which the raster's diffuse light leaves out and its reflections
+//   show only as the view sees it.
 // - The first hit antialiased by jittering each path within its pixel.
 // - Back faces culled but where a material is double-sided, as the view's draws cull them.
 // - A masked material's triangles hit where its alpha, at level 0, is at least its cutoff, as the
 //   masked shader draws them.
+// - A blended material's triangles cover their alpha's share, as glTF's coverage: paths pass them
+//   with the chance their alpha leaves, and shadow rays times that share. Passes count toward
+//   `MOST_BOUNCES`.
 //
 // Rays find what they hit through ray queries (`trace_main`), or, on a GPU without them, by walking
 // the hierarchies of boxes src/trace.rs builds with gg-bvh (`walk_main`): one over the scene's
 // instances, and one over each mesh's triangles. Both find the same triangles, front faces and
-// masks.
+// masks, and shadow rays pass the same glass and blends.
 //
 // `Traced`, `Trace`, `TracePush` and `Instance` match `Traced`, `TraceData`, `TracePush` and
 // `Instance` in src/trace.rs field for field.
@@ -166,25 +176,99 @@ float4 sampled_at(Material material, uint which, float2 uv) {
     return sampled_by(material, which, uv, float2(0.0), float2(0.0));
 }
 
-// Whether candidate `primitive` of the instance of custom index `instance`, a masked material's
-// triangle, covers where its second and third corners weigh `weights`: where its alpha, its color
-// map's at level 0 times its factor's, its vertices' and its tint's, is at least its cutoff.
-bool covers(Material* materials, uint instance, uint primitive, float2 weights) {
+// Triangle `primitive` of the instance of custom index `instance`: its mesh's header, its corners
+// in mesh space, and the instance's material, tint and emissive, as `Traced` has them.
+struct Corners {
+    Header header;
+    Vertex a;
+    Vertex b;
+    Vertex c;
+    uint material;
+    float4 tint;
+    float3 emissive;
+};
+
+Corners corners_of(uint instance, uint primitive) {
     Traced traced = push.traced[instance];
     uint* words = bit_cast<uint*>(traced.vertices);
-    Header header = *(Header*)words;
     uint* indices = bit_cast<uint*>(traced.indices);
     uint first = 3 * primitive;
     uint3 index = uint3(indices[first], indices[first + 1], indices[first + 2]);
-    Vertex a = unpack(header, ((PackedVertex*)words)[HEADER + index.x]);
-    Vertex b = unpack(header, ((PackedVertex*)words)[HEADER + index.y]);
-    Vertex c = unpack(header, ((PackedVertex*)words)[HEADER + index.z]);
+    Corners out;
+    out.header = *(Header*)words;
+    out.a = unpack(out.header, ((PackedVertex*)words)[HEADER + index.x]);
+    out.b = unpack(out.header, ((PackedVertex*)words)[HEADER + index.y]);
+    out.c = unpack(out.header, ((PackedVertex*)words)[HEADER + index.z]);
+    out.material = traced.material;
+    out.tint = tint_of(traced);
+    out.emissive = float3(traced.emissive[0], traced.emissive[1], traced.emissive[2]);
+    return out;
+}
+
+// From the space of the mesh whose header is `header` to the world, by the instance's transform,
+// which takes the counts its BLAS holds, read as UNORM (trace.rs): this one takes the mesh's
+// positions, `offset + steps * step`.
+float4x4 world_from_mesh(Header header, float3x4 object_to_world) {
+    float scale = header.step * 65535.0;
+    float3 moved = -header.offset / scale;
+    float4x4 counts_from_mesh = float4x4(
+        1.0 / scale, 0.0, 0.0, moved.x,
+        0.0, 1.0 / scale, 0.0, moved.y,
+        0.0, 0.0, 1.0 / scale, moved.z,
+        0.0, 0.0, 0.0, 1.0);
+    float4x4 world_from_counts = float4x4(object_to_world[0], object_to_world[1],
+                                          object_to_world[2], float4(0.0, 0.0, 0.0, 1.0));
+    return mul(world_from_counts, counts_from_mesh);
+}
+
+// Whether candidate `primitive` of the instance of custom index `instance` covers where its second
+// and third corners weigh `weights`: where its alpha, its color map's at level 0 times its
+// factor's, its vertices' and its tint's, is at least its material's cutoff, which only a masked one
+// has.
+bool covers(Material* materials, uint instance, uint primitive, float2 weights) {
+    Material material = materials[push.traced[instance].material];
+    if (material.cutoff <= 0.0) {
+        return true;
+    }
+    Corners corners = corners_of(instance, primitive);
     float3 w = float3(1.0 - weights.x - weights.y, weights);
-    float2 uv = w.x * a.uv + w.y * b.uv + w.z * c.uv;
-    float alpha = w.x * a.color.a + w.y * b.color.a + w.z * c.color.a;
-    Material material = materials[traced.material];
-    alpha *= sampled_at(material, 0, uv).a * material.base_color.a * tint_of(traced).a;
+    float2 uv = w.x * corners.a.uv + w.y * corners.b.uv + w.z * corners.c.uv;
+    float alpha = w.x * corners.a.color.a + w.y * corners.b.color.a + w.z * corners.c.color.a;
+    alpha *= sampled_at(material, 0, uv).a * material.base_color.a * corners.tint.a;
     return alpha >= material.cutoff;
+}
+
+// What candidate `primitive` of the instance of custom index `instance` lets straight through of
+// light along `direction`, where its second and third corners weigh `weights`: all where it
+// doesn't cover, as `covers` says. Else what its alpha leaves if it blends, and of what it covers,
+// its transmission's share of its diffuse, less Fresnel's share at its triangle's normal, as
+// shadow rays read no normal map. `object_to_world` is the instance's transform.
+float3 passed(Material* materials, uint instance, uint primitive, float2 weights,
+              float3x4 object_to_world, float3 direction) {
+    Corners corners = corners_of(instance, primitive);
+    Material material = materials[corners.material];
+    float3 w = float3(1.0 - weights.x - weights.y, weights);
+    float2 uv = w.x * corners.a.uv + w.y * corners.b.uv + w.z * corners.c.uv;
+    float4 vertices = w.x * corners.a.color + w.y * corners.b.color + w.z * corners.c.color;
+    float4 color = sampled_at(material, 0, uv) * material.base_color * vertices * corners.tint;
+    if (color.a < material.cutoff) {
+        return float3(1.0);
+    }
+    float left = (material.flags & BLENDED) != 0 ? 1.0 - saturate(color.a) : 0.0;
+    if (material.transmission <= 0.0) {
+        return float3(left);
+    }
+    float4 surface = sampled_at(material, 1, uv);
+    float3 f0 = specular_color(material, color.rgb, surface);
+    float3 diffuse_f0;
+    float3 diffuse = diffuse_of(material, color.rgb, surface, f0, diffuse_f0);
+    float4x4 transform = world_from_mesh(corners.header, object_to_world);
+    float3 a = mul(transform, float4(corners.a.position, 1.0)).xyz;
+    float3 b = mul(transform, float4(corners.b.position, 1.0)).xyz;
+    float3 c = mul(transform, float4(corners.c.position, 1.0)).xyz;
+    float cosine = abs(dot(normalize(cross(b - a, c - a)), direction));
+    float3 through = material.transmission * diffuse * (1.0 - schlick(diffuse_f0, cosine));
+    return left + (1.0 - left) * through;
 }
 
 // What paths find their hits in.
@@ -192,8 +276,10 @@ interface IScene {
     // The nearest front face `direction` finds from `origin`, or a double-sided material's back
     // face.
     Hit nearest(Material* materials, float3 origin, float3 direction);
-    // Whether nothing is within `reach` of `origin` along `direction`.
-    bool unoccluded(Material* materials, float3 origin, float3 direction, float reach);
+    // What reaches `origin` of the light coming along `direction` from within `reach`: the product
+    // of what each tested triangle lets through (`passed`), 0 behind an untested one. Each
+    // triangle is met once.
+    float3 visibility(Material* materials, float3 origin, float3 direction, float reach);
 };
 
 // Commits `query`'s candidates that cover, as `covers` says, until it ends.
@@ -235,7 +321,9 @@ struct Queried : IScene {
         return hit;
     }
 
-    bool unoccluded(Material* materials, float3 origin, float3 direction, float reach) {
+    // A tested instance's candidates are non-opaque, met once each as their BLAS says (trace.rs);
+    // an untested one's are opaque, and the first ends the search.
+    float3 visibility(Material* materials, float3 origin, float3 direction, float reach) {
         RaytracingAccelerationStructure tlas =
             RaytracingAccelerationStructure(bit_cast<uint64_t>(address));
         RayDesc ray;
@@ -246,8 +334,20 @@ struct Queried : IScene {
         RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH>
             query;
         query.TraceRayInline(tlas, RAY_FLAG_NONE, 0xFF, ray);
-        proceed(query, materials);
-        return query.CommittedStatus() == COMMITTED_NOTHING;
+        float3 through = float3(1.0);
+        while (query.Proceed()) {
+            if (query.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE) {
+                continue;
+            }
+            through *= passed(materials, query.CandidateInstanceID(),
+                              query.CandidatePrimitiveIndex(), query.CandidateTriangleBarycentrics(),
+                              query.CandidateObjectToWorld3x4(), direction);
+            // Nothing passes: committed, it ends the search as an opaque triangle does.
+            if (!any(through > 0.0)) {
+                query.CommitNonOpaqueTriangleHit();
+            }
+        }
+        return query.CommittedStatus() == COMMITTED_NOTHING ? through : float3(0.0);
     }
 };
 
@@ -256,12 +356,15 @@ static const uint LEAF = 0x80000000u;
 // The links a walk keeps at most: a node a level, down gg-bvh's `SCENE_DEPTH` and `MESH_DEPTH`.
 static const uint MOST_LINKS = 64;
 // A part's first word: its instance's index, and above it, that rays find the instance's back
-// faces too, and that they test what they find of it (`covers`).
+// faces too, and that they test what they find of it (`covers` and `passed`).
 static const uint INSTANCE = 0x3FFFFFFFu;
 static const uint BOTH_FACES = 0x40000000u;
 static const uint TESTED = 0x80000000u;
 // The middle of a hierarchy's counts.
 static const float3 MIDDLE = float3(32767.5);
+// What a walk is for: the nearest hit, or what passes along the ray (`IScene::visibility`).
+static const uint NEAREST = 0;
+static const uint THROUGH = 1;
 
 // A node of a hierarchy, as gg-bvh builds it: its box in the hierarchy's counts, as 16-bit
 // halves, and its link.
@@ -354,9 +457,15 @@ struct Walked : IScene {
     float3 center;
     float3 rows[3];
 
-    // What `direction` finds from `origin` before `reach`: the nearest, or with `any` the first
-    // the walk comes to. Front faces, or a double-sided material's back faces, where a tested
-    // instance's material covers.
+    // What `direction` finds from `origin` before `reach`: front faces, or a double-sided
+    // material's back faces.
+    //
+    // - `NEAREST`: the nearest, where a tested instance's material covers. Each hit shortens
+    //   `reach`.
+    // - `THROUGH`: every triangle within `reach`, each once, as gg-bvh holds each triangle in one
+    //   leaf and a walk visits each leaf once. `through` is multiplied by what each tested one lets
+    //   through (`passed`), and set to 0 at an untested one. The walk ends once it's 0, and finds
+    //   no hit.
     //
     // A walk goes down the scene's hierarchy, and from each part whose box the ray crosses down
     // the part's mesh's, nearer child first. It keeps the farther child's link for later: a
@@ -366,7 +475,8 @@ struct Walked : IScene {
     // a loop of their own inside it, and then comes a leaf. A GPU's threads run in step: in one
     // loop of boxes and leaves, each turn would cost every thread its neighbors' leaves, and in a
     // loop of meshes inside one of the scene, their whole meshes.
-    Hit walk(Material* materials, float3 origin, float3 direction, float reach, bool any) {
+    Hit walk<let MODE : uint>(Material* materials, float3 origin, float3 direction, float reach,
+                              inout float3 through) {
         Hit hit = {};
         if (count == 0) {
             return hit;
@@ -511,6 +621,19 @@ struct Walked : IScene {
                     continue;
                 }
                 float2 weights = float2(v, w) / sum;
+                if (MODE == THROUGH) {
+                    if (tested) {
+                        float3x4 world_from_unorm = world_from_unorm_of(push.traced[index]);
+                        through *= passed(materials, index, primitive, weights, world_from_unorm,
+                                          direction);
+                    } else {
+                        through = float3(0.0);
+                    }
+                    if (!any(through > 0.0)) {
+                        return hit;
+                    }
+                    continue;
+                }
                 if (tested && !covers(materials, index, primitive, weights)) {
                     continue;
                 }
@@ -519,9 +642,6 @@ struct Walked : IScene {
                 hit.instance = index;
                 hit.primitive = primitive;
                 hit.weights = weights;
-                if (any) {
-                    return hit;
-                }
             }
             if (kept == floor_kept) {
                 in_mesh = false;
@@ -539,15 +659,18 @@ struct Walked : IScene {
     }
 
     Hit nearest(Material* materials, float3 origin, float3 direction) {
-        Hit hit = walk(materials, origin, direction, FARTHEST, false);
+        float3 unused = float3(1.0);
+        Hit hit = walk<NEAREST>(materials, origin, direction, FARTHEST, unused);
         if (hit.found) {
             hit.object_to_world = world_from_unorm_of(push.traced[hit.instance]);
         }
         return hit;
     }
 
-    bool unoccluded(Material* materials, float3 origin, float3 direction, float reach) {
-        return !walk(materials, origin, direction, reach, true).found;
+    float3 visibility(Material* materials, float3 origin, float3 direction, float reach) {
+        float3 through = float3(1.0);
+        walk<THROUGH>(materials, origin, direction, reach, through);
+        return through;
     }
 };
 
@@ -577,27 +700,11 @@ float3 under(float3 p, float3 corner, float3 normal) {
 }
 
 Found found(Material* materials, Hit hit, float3 direction) {
-    Traced traced = push.traced[hit.instance];
-    uint* words = bit_cast<uint*>(traced.vertices);
-    Header header = *(Header*)words;
-    uint* indices = bit_cast<uint*>(traced.indices);
-    uint first = 3 * hit.primitive;
-    uint3 index = uint3(indices[first], indices[first + 1], indices[first + 2]);
-    Vertex a = unpack(header, ((PackedVertex*)words)[HEADER + index.x]);
-    Vertex b = unpack(header, ((PackedVertex*)words)[HEADER + index.y]);
-    Vertex c = unpack(header, ((PackedVertex*)words)[HEADER + index.z]);
-    // The instance's transform takes the counts its BLAS holds, read as UNORM (trace.rs); this
-    // one takes the mesh's positions, `offset + steps * step`.
-    float scale = header.step * 65535.0;
-    float3 moved = -header.offset / scale;
-    float4x4 counts_from_mesh = float4x4(
-        1.0 / scale, 0.0, 0.0, moved.x,
-        0.0, 1.0 / scale, 0.0, moved.y,
-        0.0, 0.0, 1.0 / scale, moved.z,
-        0.0, 0.0, 0.0, 1.0);
-    float4x4 transform = mul(float4x4(hit.object_to_world[0], hit.object_to_world[1],
-                                      hit.object_to_world[2], float4(0.0, 0.0, 0.0, 1.0)),
-                             counts_from_mesh);
+    Corners corners = corners_of(hit.instance, hit.primitive);
+    Vertex a = corners.a;
+    Vertex b = corners.b;
+    Vertex c = corners.c;
+    float4x4 transform = world_from_mesh(corners.header, hit.object_to_world);
     Turned ta = turned(a, transform);
     Turned tb = turned(b, transform);
     Turned tc = turned(c, transform);
@@ -606,13 +713,13 @@ Found found(Material* materials, Hit hit, float3 direction) {
     float3 wb = mul(transform, float4(b.position, 1.0)).xyz;
     float3 wc = mul(transform, float4(c.position, 1.0)).xyz;
     Found out;
-    out.material = materials[traced.material];
+    out.material = materials[corners.material];
     out.world = w.x * wa + w.y * wb + w.z * wc;
     out.normal = w.x * ta.normal + w.y * tb.normal + w.z * tc.normal;
     out.tangent = w.x * ta.tangent + w.y * tb.tangent + w.z * tc.tangent;
     out.uv = w.x * a.uv + w.y * b.uv + w.z * c.uv;
-    out.color = (w.x * a.color + w.y * b.color + w.z * c.color) * tint_of(traced);
-    out.emissive = float3(traced.emissive[0], traced.emissive[1], traced.emissive[2]);
+    out.color = (w.x * a.color + w.y * b.color + w.z * c.color) * corners.tint;
+    out.emissive = corners.emissive;
     // A mirroring transform reverses the winding the cross product follows.
     out.geometric = normalize(cross(wb - wa, wc - wa)) * ta.side;
     out.front = dot(out.geometric, direction) < 0.0;
@@ -758,7 +865,7 @@ float3 path<S : IScene>(Frame frame, S scene, float3 origin, float3 direction,
     SamplerState clamp_ = samplers[LINEAR_CLAMP];
     float3 light = float3(0.0);
     float3 throughput = float3(1.0);
-    // Whether every bounce so far took the specular lobe.
+    // Whether every bounce so far took the specular lobe or went straight through.
     bool shown = true;
     // How rough surfaces are at least: the roughest the path has bounced off, a diffuse bounce the
     // roughest, up to `MOST_ROUGHNESS_FLOOR`. It never falls, as each surface is at least it.
@@ -775,6 +882,14 @@ float3 path<S : IScene>(Frame frame, S scene, float3 origin, float3 direction,
         Found at = found(frame.materials, hit, direction);
         Material material = at.material;
         float4 color = sampled_at(material, 0, at.uv) * material.base_color * at.color;
+        // Facing the side the ray came from.
+        float3 geometric = at.front ? at.geometric : -at.geometric;
+        // A blended surface covers its alpha's share: the rest of the paths go on from its far
+        // side, as if it weren't there.
+        if ((material.flags & BLENDED) != 0 && next(random) >= color.a) {
+            origin = offset_ray(at.world, -geometric);
+            continue;
+        }
         if ((material.flags & UNLIT) != 0) {
             if (shown) {
                 light += throughput * color.rgb / frame.exposure;
@@ -791,8 +906,9 @@ float3 path<S : IScene>(Frame frame, S scene, float3 origin, float3 direction,
         float metallic;
         Surface lit = surface_of(material, at.world, -direction, at.normal, at.tangent, at.front,
                                  color.rgb, surface, roughness, mapped, metallic);
-        // Facing the side the ray came from.
-        float3 geometric = at.front ? at.geometric : -at.geometric;
+        // The share of the diffuse that passes straight through instead.
+        float3 passing = material.transmission * lit.diffuse_color;
+        lit.diffuse_color -= passing;
         float3 from = offset_ray(at.world, geometric);
         // Ways about the shading normal, for the walk.
         float3 t;
@@ -832,44 +948,59 @@ float3 path<S : IScene>(Frame frame, S scene, float3 origin, float3 direction,
             float3 leaving =
                 dot(geometric, to_light) > 0.0 ? from : offset_ray(at.lifted, geometric);
             float reach = shining.kind == 0 ? FARTHEST : length(shining.position - leaving);
-            if (scene.unoccluded(frame.materials, leaving, to_light, reach)) {
+            float3 through = scene.visibility(frame.materials, leaving, to_light, reach);
+            if (any(through > 0.0)) {
                 float3 l = float3(dot(to_light, t), dot(to_light, b), n_dot_l);
                 float3 later = scattered_later(v, l, lit.alpha2, lit.f0, random);
-                light += throughput * (reflected + later) * arrived / kept;
+                light += throughput * (reflected + later) * arrived * through / kept;
             }
         }
         // The next way: one lobe, picked by its estimated share, its light over the chance. The
         // diffuse's share takes the reflectance head-on, which bounds its weight. The reflectance
         // toward the view is nearly 1 where a normal map turns the normal from it: the diffuse
-        // would be taken once in thousands of paths and weighed thousands of times.
+        // would be taken once in thousands of paths and weighed thousands of times. Straight
+        // through's share is its weight: what passes, less Fresnel's share toward the view.
+        passing *= 1.0 - schlick(lit.diffuse_f0, lit.n_dot_v);
         float specular_share = luminance(schlick(lit.f0, lit.n_dot_v));
         float diffuse_share = luminance(lit.diffuse_color * (1.0 - lit.diffuse_f0));
-        if (specular_share + diffuse_share <= 0.0) {
+        float passing_share = luminance(passing);
+        float shares = specular_share + diffuse_share + passing_share;
+        if (shares <= 0.0) {
             break;
         }
-        float specular_chance = specular_share / (specular_share + diffuse_share);
-        float3 l;
-        if (next(random) < specular_chance) {
-            float3 carried;
-            if (!walked(v, lit.alpha2, lit.f0, random, l, carried)) {
+        float picked = next(random) * shares;
+        if (picked < specular_share + diffuse_share) {
+            float3 l;
+            if (picked < specular_share) {
+                float3 carried;
+                if (!walked(v, lit.alpha2, lit.f0, random, l, carried)) {
+                    break;
+                }
+                throughput *= carried * (shares / specular_share);
+                least_roughness = min(roughness, MOST_ROUGHNESS_FLOOR);
+            } else {
+                float2 u = float2(next(random), next(random));
+                float r = sqrt(u.x);
+                float phi = 2.0 * PI * u.y;
+                l = float3(r * cos(phi), r * sin(phi), sqrt(1.0 - u.x));
+                // `brdf`'s diffuse over the cosine's density, l.z over π.
+                float3 halfway = normalize(v + l);
+                throughput *= (1.0 - schlick(lit.diffuse_f0, dot(v, halfway))) * lit.diffuse_color
+                    * (shares / diffuse_share);
+                shown = false;
+                least_roughness = MOST_ROUGHNESS_FLOOR;
+            }
+            direction = t * l.x + b * l.y + lit.normal * l.z;
+            if (l.z <= 0.0 || dot(direction, geometric) <= 0.0) {
                 break;
             }
-            throughput *= carried / specular_chance;
-            least_roughness = min(roughness, MOST_ROUGHNESS_FLOOR);
+        } else if (passing_share > 0.0) {
+            // On the way it came, from the wall's far side: a delta, so it keeps `shown` and the
+            // roughness floor.
+            throughput *= passing * (shares / passing_share);
+            from = offset_ray(at.world, -geometric);
         } else {
-            float2 u = float2(next(random), next(random));
-            float r = sqrt(u.x);
-            float phi = 2.0 * PI * u.y;
-            l = float3(r * cos(phi), r * sin(phi), sqrt(1.0 - u.x));
-            // `brdf`'s diffuse over the cosine's density, l.z over π.
-            float3 halfway = normalize(v + l);
-            throughput *= (1.0 - schlick(lit.diffuse_f0, dot(v, halfway))) * lit.diffuse_color
-                / (1.0 - specular_chance);
-            shown = false;
-            least_roughness = MOST_ROUGHNESS_FLOOR;
-        }
-        float3 out_way = t * l.x + b * l.y + lit.normal * l.z;
-        if (l.z <= 0.0 || dot(out_way, geometric) <= 0.0) {
+            // Only rounding takes `picked` past the shares.
             break;
         }
         if (bounce + 1 >= SURE_BOUNCES) {
@@ -880,7 +1011,6 @@ float3 path<S : IScene>(Frame frame, S scene, float3 origin, float3 direction,
             throughput /= kept;
         }
         origin = from;
-        direction = out_way;
     }
     return light;
 }

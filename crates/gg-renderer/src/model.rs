@@ -222,8 +222,8 @@ pub struct Material {
     /// The share of its dielectric's diffuse light that passes straight through instead, tinted by
     /// its color, as glTF's KHR_materials_transmission has a thin wall: 0 none, 1 all.
     ///
-    /// An unlit material passes none. The raster and paths traced pass none yet: it covers as
-    /// `alpha` says.
+    /// An unlit material passes none. Paths traced pass it, and the raster draws it as 0: it
+    /// covers as `alpha` says.
     pub transmission: f32,
 }
 
@@ -379,11 +379,16 @@ const UNLIT: u32 = 1;
 const NORMAL_MAPPED: u32 = 2;
 /// Its surface is a [`Workflow::SpecularGlossiness`].
 const SPECULAR_GLOSSINESS: u32 = 4;
-/// It covers what's behind it by its alpha ([`AlphaMode::Blend`]). The raster blends by its shader
-/// instead, and paths traced don't read it yet.
+/// It covers what's behind it by its alpha ([`AlphaMode::Blend`]), as paths traced read it. The
+/// raster blends by its shader instead.
 const BLENDED: u32 = 8;
 
 impl Entry {
+    /// Whether paths traced pass light through it, so rays test what they find of it.
+    pub(crate) fn lets_light_through(&self) -> bool {
+        self.transmission > 0.0 || self.flags & BLENDED != 0
+    }
+
     fn new(material: &Material) -> Self {
         let cutoff = match material.alpha {
             AlphaMode::Mask { cutoff } => cutoff,
