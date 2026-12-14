@@ -43,7 +43,7 @@ pub(super) struct Nvml {
     device: Device,
     name: Option<String>,
     /// Closes after [`Drop`] shuts NVML down, as the last field.
-    library: Library,
+    _library: Library,
 }
 
 impl Nvml {
@@ -80,7 +80,7 @@ impl Nvml {
                 functions,
                 device,
                 name,
-                library,
+                _library: library,
             })
         }
     }

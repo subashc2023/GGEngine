@@ -132,6 +132,10 @@ pub(crate) struct Gpu {
 
 /// macOS's thermal pressure, as `OSThermalNotification.h` numbers it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(
+    not(target_os = "macos"),
+    allow(dead_code, reason = "only macOS reads it")
+)]
 pub(crate) enum Thermal {
     Nominal,
     Moderate,
@@ -168,6 +172,10 @@ impl Thermal {
 
 /// macOS's memory pressure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(
+    not(target_os = "macos"),
+    allow(dead_code, reason = "only macOS reads it")
+)]
 pub(crate) enum Pressure {
     Normal,
     Warn,
