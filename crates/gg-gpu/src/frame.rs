@@ -14,8 +14,8 @@
 //!   That frame reuses the first frame's resources once the first has finished.
 //! - On a device that uploads through a transfer queue, a frame's copies go in a submission of
 //!   their own. Another timeline paces those submissions, and no frame waits for it.
-//! - On a device with ray queries, a frame builds acceleration structures before its passes (see
-//!   `builds`).
+//! - On a device with ray queries, a frame builds acceleration structures before its passes. On one
+//!   with micromaps, build passes also build BLASes over micromaps (see `builds`).
 
 mod batches;
 mod builds;
@@ -52,10 +52,11 @@ use timer::Timer;
 use transients::Transients;
 use upload::Arena;
 
+pub use builds::Build;
 pub use compute::Compute;
 pub use graph::{
-    BufferId, ComputePass, Graph, ImageId, ImageKind, MAX_BUFFER_READ, MAX_BUFFER_READS, PassId,
-    RenderPass,
+    BufferId, BuildPass, ComputePass, Graph, ImageId, ImageKind, MAX_BUFFER_READ, MAX_BUFFER_READS,
+    PassId, RenderPass,
 };
 pub use pass::{Indices, Pass};
 pub use transients::UNDECLARED_FRAMES;

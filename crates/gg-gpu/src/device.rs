@@ -6,6 +6,7 @@ use std::ffi::{CStr, CString};
 use std::fmt;
 use std::mem::ManuallyDrop;
 use std::path::Path;
+use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
@@ -46,6 +47,8 @@ pub(crate) enum Retired {
     Pipeline(vk::Pipeline),
     /// An acceleration structure. It's retired before the buffer it lives in, so it goes first.
     AccelerationStructure(vk::AccelerationStructureKHR),
+    /// A micromap, likewise.
+    Micromap(vk::MicromapEXT),
 }
 
 /// Retired resources and how far frames and copies have got.
@@ -239,6 +242,10 @@ pub struct Device {
     acceleration_structure_fn: Option<khr::acceleration_structure::Device>,
     /// `minAccelerationStructureScratchOffsetAlignment`, for a device that traces rays; else 0.
     scratch_alignment: u64,
+    /// The opacity micromaps' functions, for a device whose BLASes take them, and the most
+    /// subdivision level of their 4-state micromaps; else 0.
+    micromap_fn: Option<ext::opacity_micromap::Device>,
+    micromap_level: u32,
 }
 
 /// A device queue. Vulkan lets one thread at a time use a queue, hence the lock.
@@ -281,6 +288,8 @@ impl Device {
     /// - It uploads by `uploads` if given, else by the GPU's best way.
     /// - It draws through mesh shaders as `mesh_shaders` says if given, else if the GPU has them.
     /// - It traces rays from compute shaders as `ray_query` says if given, else if the GPU can.
+    /// - It builds BLASes over opacity micromaps as `micromaps` says if given, else if the GPU can
+    ///   and traces rays.
     ///
     /// Fails with:
     ///
@@ -288,6 +297,7 @@ impl Device {
     /// - `gpu.no_upload_path` if the GPU hasn't the upload path asked for.
     /// - `gpu.no_mesh_shaders` if it hasn't the mesh shaders asked for.
     /// - `gpu.no_ray_query` if it hasn't the ray queries asked for.
+    /// - `gpu.no_micromaps` if it hasn't the micromaps asked for, or traces no rays.
     ///
     /// # Panics
     ///
@@ -299,6 +309,7 @@ impl Device {
         uploads: Option<UploadPath>,
         mesh_shaders: Option<bool>,
         ray_query: Option<bool>,
+        micromaps: Option<bool>,
     ) -> Result<Arc<Self>> {
         let _zone = gg_core::zone!();
         if let Some(surface) = surface {
@@ -325,6 +336,7 @@ impl Device {
                 compute = candidate.compute,
                 host_image_copy = candidate.host_copy.name(),
                 ray_query = candidate.ray_query,
+                micromap_level = candidate.micromap_level,
                 problem = candidate.problem.as_deref(),
                 "GPU found"
             );
@@ -333,6 +345,7 @@ impl Device {
         let uploads = chosen.upload_path(uploads)?;
         let mesh_shaders = chosen.mesh_shaders(mesh_shaders)?;
         let ray_query = chosen.ray_query(ray_query)?;
+        let micromaps = chosen.micromaps(micromaps, ray_query)?;
         let physical = chosen.physical;
         let graphics = chosen
             .graphics
@@ -399,6 +412,9 @@ impl Device {
                 extensions.push(vk::KHR_RAY_TRACING_PIPELINE_NAME.as_ptr());
             }
         }
+        if micromaps {
+            extensions.push(vk::EXT_OPACITY_MICROMAP_NAME.as_ptr());
+        }
         // Scalar block layout lets shaders read vertices laid out like `#[repr(C)]` lays them out.
         let mut vulkan12 = bindless_features()
             .timeline_semaphore(true)
@@ -418,6 +434,7 @@ impl Device {
         let mut swapchain_maintenance =
             vk::PhysicalDeviceSwapchainMaintenance1FeaturesEXT::default()
                 .swapchain_maintenance1(true);
+        let mut micromap = vk::PhysicalDeviceOpacityMicromapFeaturesEXT::default().micromap(true);
         // The features below are for, in order: models' textures, which recede from the camera.
         // Passes that render IDs beside colors, whose targets blend apart because integers don't
         // blend. Games' cooked textures, compressed as BC7. Compute shaders that pick storage
@@ -456,13 +473,16 @@ impl Device {
         if present_fences.is_some() {
             create_info = create_info.push_next(&mut swapchain_maintenance);
         }
+        if micromaps {
+            create_info = create_info.push_next(&mut micromap);
+        }
         // SAFETY: the physical device came from this instance. Every Vulkan 1.4 device has these
         // features, except some that `Candidate::new` checked: the bindless ones, BC texture
         // compression, depth clamp, host image copy, mesh and geometry shaders, ray queries,
-        // acceleration structures and 64-bit integers in shaders. Vulkan 1.4 requires sampler
-        // anisotropy, independent blending, dynamic indexing of storage images and indirect draws'
-        // first instance, and the extensions their features (vk.xml's feature requirements). The
-        // create info's pointers outlive the call.
+        // acceleration structures, micromaps and 64-bit integers in shaders. Vulkan 1.4 requires
+        // sampler anisotropy, independent blending, dynamic indexing of storage images and indirect
+        // draws' first instance, and the extensions their features (vk.xml's feature requirements).
+        // The create info's pointers outlive the call.
         let raw = unsafe { instance.raw().create_device(physical, &create_info, None) }.map_err(
             vk_failed(
                 "vkCreateDevice",
@@ -555,6 +575,9 @@ impl Device {
             } else {
                 0
             },
+            micromap_fn: micromaps
+                .then(|| ext::opacity_micromap::Device::new(instance.raw(), &raw)),
+            micromap_level: if micromaps { chosen.micromap_level } else { 0 },
             debug_utils,
             swapchain_fn: surface.map(|_| khr::swapchain::Device::new(instance.raw(), &raw)),
             hdr_metadata_fn: hdr_metadata
@@ -601,6 +624,7 @@ impl Device {
             compute_queue = compute.is_some(),
             mesh_shaders,
             ray_query,
+            micromaps,
             memory_budget = chosen.memory_budget,
             present_fences = present_fences.is_some(),
             "GPU selected"
@@ -652,6 +676,27 @@ impl Device {
     pub(crate) fn acceleration_structure_fn(&self) -> &khr::acceleration_structure::Device {
         (self.acceleration_structure_fn.as_ref())
             .expect("only a device with ray queries has acceleration structures")
+    }
+
+    /// Whether BLASes take opacity micromaps (`VK_EXT_opacity_micromap`, 4-state): only where
+    /// [`Device::ray_query`].
+    pub fn micromaps(&self) -> bool {
+        self.micromap_fn.is_some()
+    }
+
+    /// The most subdivision level of a micromap's triangles: at least 3 where
+    /// [`Device::micromaps`], else 0.
+    pub fn most_micromap_level(&self) -> u32 {
+        self.micromap_level
+    }
+
+    /// The micromaps' functions.
+    ///
+    /// # Panics
+    ///
+    /// If the device has no micromaps.
+    pub(crate) fn micromap_fn(&self) -> &ext::opacity_micromap::Device {
+        (self.micromap_fn.as_ref()).expect("only a device with micromaps has micromaps")
     }
 
     /// What builds' scratch addresses are multiples of; 0 without ray queries.
@@ -1166,6 +1211,14 @@ impl Device {
                 Retired::AccelerationStructure(structure) => self
                     .acceleration_structure_fn()
                     .destroy_acceleration_structure(structure, None),
+                Retired::Micromap(micromap) => {
+                    let functions = self.micromap_fn();
+                    (functions.fp().destroy_micromap_ext)(
+                        functions.device(),
+                        micromap,
+                        ptr::null(),
+                    );
+                }
             }
         }
     }

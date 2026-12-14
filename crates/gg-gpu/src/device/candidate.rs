@@ -68,6 +68,9 @@ pub(super) struct Candidate {
     /// Whether the GPU lists `VK_KHR_ray_tracing_pipeline`. Slang before 2026.11 declares that
     /// extension's SPIR-V extension beside ray queries.
     pub(super) ray_tracing_pipeline: bool,
+    /// The most subdivision level of its 4-state opacity micromaps (`VK_EXT_opacity_micromap`'s
+    /// `maxOpacity4StateSubdivisionLevel`, at least 3), where it has them and ray queries; else 0.
+    pub(super) micromap_level: u32,
     /// Whether the GPU's samplers filter anisotropically: every GPU except lavapipe (llvmpipe),
     /// Mesa's CPU driver.
     ///
@@ -240,6 +243,26 @@ impl Candidate {
         } else {
             None
         };
+        // Like mesh shaders, the extensions require their features (`accelerationStructure`
+        // and `rayQuery`), so those aren't queried. Shaders that take a TLAS by address declare
+        // SPIR-V's Int64, which `shaderInt64` gives.
+        let ray_query = properties.api_version >= REQUIRED_VERSION
+            && [
+                vk::KHR_ACCELERATION_STRUCTURE_NAME,
+                vk::KHR_RAY_QUERY_NAME,
+                vk::KHR_DEFERRED_HOST_OPERATIONS_NAME,
+            ]
+            .iter()
+            .all(|name| has_extension(&extensions, name))
+            && core.shader_int64 == vk::TRUE
+            && builds_from_packed_vertices(instance, physical);
+        // Likewise, the extension requires its `micromap` feature.
+        let micromap_level =
+            if ray_query && has_extension(&extensions, vk::EXT_OPACITY_MICROMAP_NAME) {
+                most_micromap_level(instance, physical)
+            } else {
+                0
+            };
         Self {
             index,
             physical,
@@ -280,20 +303,9 @@ impl Candidate {
             mesh_shaders: properties.api_version >= REQUIRED_VERSION
                 && has_extension(&extensions, vk::EXT_MESH_SHADER_NAME)
                 && core.geometry_shader == vk::TRUE,
-            // Like mesh shaders, the extensions require their features (`accelerationStructure`
-            // and `rayQuery`), so those aren't queried. Shaders that take a TLAS by address declare
-            // SPIR-V's Int64, which `shaderInt64` gives.
-            ray_query: properties.api_version >= REQUIRED_VERSION
-                && [
-                    vk::KHR_ACCELERATION_STRUCTURE_NAME,
-                    vk::KHR_RAY_QUERY_NAME,
-                    vk::KHR_DEFERRED_HOST_OPERATIONS_NAME,
-                ]
-                .iter()
-                .all(|name| has_extension(&extensions, name))
-                && core.shader_int64 == vk::TRUE
-                && builds_from_packed_vertices(instance, physical),
+            ray_query,
             ray_tracing_pipeline: has_extension(&extensions, vk::KHR_RAY_TRACING_PIPELINE_NAME),
+            micromap_level,
             anisotropy: driver_id != vk::DriverId::MESA_LLVMPIPE,
             problem,
         }
@@ -343,6 +355,31 @@ impl Candidate {
             }
             Some(wanted) => Ok(wanted),
             None => Ok(self.ray_query),
+        }
+    }
+
+    /// Whether BLASes take opacity micromaps: as `wanted` says, else if the GPU can; never where
+    /// the device traces no rays, as `ray_query` says.
+    ///
+    /// Fails with `gpu.no_micromaps` if they're wanted and the GPU hasn't them or traces no rays.
+    pub(super) fn micromaps(&self, wanted: Option<bool>, ray_query: bool) -> Result<bool> {
+        let can = ray_query && self.micromap_level > 0;
+        match wanted {
+            Some(true) if !can => {
+                let message = if ray_query {
+                    format!(
+                        "opacity micromaps were asked for, but {} hasn't them \
+                         (VK_EXT_opacity_micromap)",
+                        self.name
+                    )
+                } else {
+                    "opacity micromaps were asked for without ray queries, which they need"
+                        .to_owned()
+                };
+                Err(Error::new(codes::GPU_NO_MICROMAPS, message))
+            }
+            Some(wanted) => Ok(wanted),
+            None => Ok(can),
         }
     }
 
@@ -491,6 +528,19 @@ fn present_fences(
     // these are.
     unsafe { (instance.raw()).get_physical_device_features2(physical, &mut features) };
     (feature.swapchain_maintenance1 == vk::TRUE).then_some(name)
+}
+
+/// The most subdivision level of a GPU's 4-state opacity micromaps. Called for one with
+/// `VK_EXT_opacity_micromap`, whose properties these are.
+fn most_micromap_level(instance: &Instance, physical: vk::PhysicalDevice) -> u32 {
+    let mut micromaps = vk::PhysicalDeviceOpacityMicromapPropertiesEXT::default();
+    let mut properties = vk::PhysicalDeviceProperties2::default().push_next(&mut micromaps);
+    // SAFETY: the physical device came from this instance and has the extension whose properties
+    // these are; they outlive the call.
+    unsafe {
+        (instance.raw()).get_physical_device_properties2(physical, &mut properties);
+    }
+    micromaps.max_opacity4_state_subdivision_level
 }
 
 /// The device's extensions; none, if they can't be listed.
@@ -836,6 +886,7 @@ mod tests {
             mesh_shaders: false,
             ray_query: false,
             ray_tracing_pipeline: false,
+            micromap_level: 0,
             anisotropy: true,
             problem: None,
         }
@@ -1079,5 +1130,29 @@ mod tests {
         // A driver that leaves them unset.
         assert_eq!(buffer_limit_of(0, 0), MIN_BUFFER_LIMIT);
         assert_eq!(buffer_limit_of(u64::MAX, 1 << 20), MIN_BUFFER_LIMIT);
+    }
+
+    #[test]
+    fn micromaps_are_used_where_the_gpu_has_them_and_traces_rays_unless_asked_otherwise() {
+        let gpu = |micromap_level| Candidate {
+            ray_query: true,
+            micromap_level,
+            ..candidate(0, "Some GPU", vk::PhysicalDeviceType::DISCRETE_GPU, 8192)
+        };
+        let (with, without) = (gpu(12), gpu(0));
+        let used = |gpu: &Candidate, wanted, rays| gpu.micromaps(wanted, rays).expect("a choice");
+        assert!(used(&with, None, true) && used(&with, Some(true), true));
+        assert!(!used(&with, Some(false), true));
+        assert!(!used(&with, None, false) && !used(&with, Some(false), false));
+        assert!(!used(&without, None, true) && !used(&without, Some(false), true));
+        let error = without.micromaps(Some(true), true).expect_err("none");
+        assert_eq!(error.code(), codes::GPU_NO_MICROMAPS);
+        assert!(
+            error.to_string().contains("Some GPU hasn't them"),
+            "{error}"
+        );
+        let error = with.micromaps(Some(true), false).expect_err("no rays");
+        assert_eq!(error.code(), codes::GPU_NO_MICROMAPS);
+        assert!(error.to_string().contains("without ray queries"), "{error}");
     }
 }

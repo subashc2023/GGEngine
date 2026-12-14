@@ -300,6 +300,8 @@ impl Renderer {
             settings.uploads,
             settings.mesh_shaders,
             settings.tracing.ray_query(),
+            // No pass builds BLASes over micromaps.
+            Some(false),
         )?;
         let swapchain = Swapchain::new(&device, surface, width, height, settings.vsync)?;
         Self::new(&instance, &device, Output::Window(swapchain), settings)
@@ -339,6 +341,8 @@ impl Renderer {
             settings.uploads,
             settings.mesh_shaders,
             settings.tracing.ray_query(),
+            // No pass builds BLASes over micromaps.
+            Some(false),
         )?;
         let image = ColorImage::new(&device, width, height, OFFSCREEN)?;
         let output = Output::Offscreen(image, [width, height], ColorSpace::Srgb);

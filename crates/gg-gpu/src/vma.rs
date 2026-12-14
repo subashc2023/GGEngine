@@ -247,16 +247,18 @@ impl Allocator {
         Ok(())
     }
 
-    /// Makes the buffer `name` and binds memory to it.
+    /// Makes the buffer `name` and binds memory to it, from a multiple of `alignment` bytes at
+    /// least.
     pub(crate) fn create_buffer(
         &self,
         info: &vk::BufferCreateInfo<'_>,
         memory: Memory,
+        alignment: u64,
         name: &str,
     ) -> Result<(vk::Buffer, Allocation)> {
         let size = info.size;
         let subject = || format!("buffer {name:?} of {size} bytes in {memory:?} memory");
-        self.within_limit(size, "vmaCreateBuffer", subject)?;
+        self.within_limit(size, "vmaCreateBufferWithAlignment", subject)?;
         let mut buffer = vk::Buffer::null();
         let mut raw = ptr::null_mut();
         // SAFETY: zero is valid for every field of this plain-data struct, which VMA fills.
@@ -264,17 +266,18 @@ impl Allocator {
         // SAFETY: the allocator is live, and the infos outlive the call. The buffer info's
         // lifetime only constrains its pointers, and VMA reads them during the call.
         let result = unsafe {
-            vmaCreateBuffer(
+            vmaCreateBufferWithAlignment(
                 self.raw,
                 ptr::from_ref(info).cast(),
                 &creation(memory),
+                alignment,
                 &mut buffer,
                 &mut raw,
                 &mut allocation_info,
             )
         };
         check(
-            "vmaCreateBuffer",
+            "vmaCreateBufferWithAlignment",
             format_args!("buffer {name:?} of {size} bytes in {memory:?} memory"),
             result,
         )?;

@@ -29,7 +29,7 @@ use gg_gpu::harness::{self, Tests, check};
 use gg_gpu::{
     Arenas, Blend, COMPARISON_SAMPLER, ColorImage, ColorSpace, ComputePipeline, CopyRegion,
     DepthImage, Device, Format, Frame, Frames, GpuBuffer, GpuChoice, Graph, GraphicsDesc, ImageId,
-    Instance, InstanceDesc, MAX_READS, PLACED_TEXTURES, Pass, PassId, Pipeline, Sampler,
+    Instance, InstanceDesc, MAX_READS, Opacity, PLACED_TEXTURES, Pass, PassId, Pipeline, Sampler,
     StorageImage, Target, Texture, TextureFormat, Tlas, TlasInstance, Triangles, UNDECLARED_FRAMES,
     UploadPath, mip_sizes,
 };
@@ -57,6 +57,7 @@ fn main() -> ExitCode {
         graph_buffers_hold_zeros_where_nothing_wrote,
         compute_queue_passes_run_beside_the_graphics_queues,
         rays_find_a_blas_of_packed_vertices,
+        rays_find_what_micromaps_say,
         passes_over_keep_what_their_target_holds,
         images_read_back_once_their_frame_has_finished,
         rgba16f_textures_write_regions_and_hdr_images_read_back,
@@ -160,7 +161,7 @@ fn device() -> Arc<Device> {
 
 /// A device of the GPU that draws best, on `instance`.
 fn device_on(instance: &Arc<Instance>) -> Arc<Device> {
-    Device::new(instance, GpuChoice::Best, None, None, None, None)
+    Device::new(instance, GpuChoice::Best, None, None, None, None, None)
         .expect("a GPU that supports Vulkan 1.4")
 }
 
@@ -1069,6 +1070,283 @@ fn rays_find_a_blas_of_packed_vertices() {
 
     drop((frames, image, trace, tlas, blas, instances, index_buffer));
     drop((vertex_buffer, device));
+}
+
+/// Rays find what opacity micromaps say of a BLAS's two triangles, built over them in a build pass
+/// from states a pass wrote, at subdivision levels 1, 2 and 5: nothing on a transparent
+/// micro-triangle, an opaque hit on an opaque one, a candidate on an unknown one. A ray aims at
+/// each micro-triangle's centroid, and the two triangles' states differ, which pins the spec's
+/// order of micro-triangles ([`micro_triangle`]) and each triangle taking its own states. Under
+/// synchronization validation.
+fn rays_find_what_micromaps_say() {
+    const LEVELS: [u32; 3] = [1, 2, 5];
+    let device = device();
+    if !device.micromaps() {
+        println!("micromaps skipped: {} has none", device.name());
+        return;
+    }
+    let spirv = spirv(
+        "micromap",
+        &[("copy_main", "compute"), ("trace_main", "compute")],
+    );
+    let copy = ComputePipeline::new(&device, "copy", &spirv, c"copy_main").expect("a pipeline");
+    let trace = ComputePipeline::new(&device, "trace", &spirv, c"trace_main").expect("a pipeline");
+    let mut image = ColorImage::new(&device, 1, 1, "micromap target").expect("an image");
+    let mut frames = Frames::new(&device).expect("frames");
+
+    // Each triangle's micro-triangle k's state: all four, neighbors apart, the triangles apart.
+    let state = |triangle: u32, k: u32| (k * 5 + triangle * 2 + k / 7) % 4;
+    let opacities = LEVELS.map(|level| {
+        let mut bytes = vec![0u8; Opacity::bytes(2, level) as usize];
+        let states = Opacity::state_bytes(level) as usize;
+        for triangle in 0..2 {
+            for k in 0..1u32 << (2 * level) {
+                let byte = triangle as usize * states + k as usize / 4;
+                bytes[byte] |= (state(triangle, k) << (2 * (k % 4))) as u8;
+            }
+            let at = Opacity::triangles_at(2, level) as usize + 8 * triangle as usize;
+            let offset = triangle * states as u32;
+            bytes[at..at + 4].copy_from_slice(&offset.to_ne_bytes());
+            bytes[at + 4..at + 6].copy_from_slice(&(level as u16).to_ne_bytes());
+            bytes[at + 6..at + 8].copy_from_slice(&2u16.to_ne_bytes());
+            let at = Opacity::indices_at(2, level) as usize + 4 * triangle as usize;
+            bytes[at..at + 4].copy_from_slice(&triangle.to_ne_bytes());
+        }
+        bytes
+    });
+    // Each level's from a multiple of 256 bytes of one buffer.
+    let mut offsets = [0; 3];
+    for i in 1..3 {
+        offsets[i] = offsets[i - 1] + (opacities[i - 1].len() as u64).next_multiple_of(256);
+    }
+    let all = offsets[2] + opacities[2].len() as u64;
+
+    // A quad, as `rays_find_a_blas_of_packed_vertices` has it: its counts, 0 to 1, taken to -1 to
+    // 1 across and down. Triangle 0 is (-1, -1), (1, -1), (1, 1); triangle 1, (-1, -1), (1, 1),
+    // (-1, 1). An instance per level, at x = -3, 0 and 3 and z = -5.
+    let full = u16::MAX;
+    let vertices: Vec<u8> = [[0, 0], [full, 0], [full, full], [0, full]]
+        .iter()
+        .flat_map(|&[x, y]| {
+            let mut vertex = [0; 24];
+            vertex[..8].copy_from_slice(bytemuck::cast_slice(&[x, y, 0, 0]));
+            vertex
+        })
+        .collect();
+    let indices: &[u32] = &[0, 1, 2, 0, 2, 3];
+    let corners = [
+        [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0]],
+        [[-1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]],
+    ];
+    let across = |i: usize| 3.0 * i as f32 - 3.0;
+    // A ray at each micro-triangle's centroid, and what it should find.
+    let mut rays = Vec::new();
+    for (placed, level) in LEVELS.into_iter().enumerate() {
+        let n = (1u32 << level) as f32;
+        for (triangle, [a, b, c]) in (0..2).zip(corners) {
+            let mut aim = |u: f32, v: f32| {
+                let k = micro_triangle(u, v, level);
+                let expected = [0, 1, 2, 2][state(triangle, k) as usize];
+                let w = 1.0 - u - v;
+                let x = w * a[0] + u * b[0] + v * c[0] + across(placed);
+                let y = w * a[1] + u * b[1] + v * c[1];
+                rays.extend([x.to_bits(), y.to_bits(), expected, 0]);
+            };
+            // Row `down` of the grid of n steps along each edge from the first corner holds
+            // n - `down` micro-triangles pointing as the triangle does and one fewer between them.
+            for down in 0..n as u32 {
+                for along in 0..n as u32 - down {
+                    let (along, down) = (along as f32, down as f32);
+                    aim((along + 1.0 / 3.0) / n, (down + 1.0 / 3.0) / n);
+                    if along + down < n - 1.0 {
+                        aim((along + 2.0 / 3.0) / n, (down + 2.0 / 3.0) / n);
+                    }
+                }
+            }
+        }
+    }
+    let count = (rays.len() / 4) as u32;
+    assert_eq!(count, 2 * (4 + 16 + 1024), "a ray a micro-triangle");
+
+    let mut building = Graph::default();
+    let opacity = building.buffer("test opacity", all);
+    let copied = building
+        .compute(label!("write opacity"))
+        .write_buffer(opacity)
+        .add();
+    let built = building
+        .build(label!("build BLAS"))
+        .read_buffer(opacity)
+        .add();
+    let mut tracing = Graph::default();
+    let found = tracing.buffer("test found", 16);
+    let traced = tracing.compute(label!("trace")).write_buffer(found).add();
+    let read = tracing.read_back(label!("read found"), found);
+
+    let buffer =
+        |bytes: usize, name| GpuBuffer::new(&device, bytes as u64, name).expect("a buffer");
+    let mut vertex_buffer = buffer(vertices.len(), "micromap quad vertices");
+    let mut index_buffer = buffer(indices.len() * 4, "micromap quad indices");
+    let mut instances = buffer(3 * size_of::<TlasInstance>(), "micromap instances");
+    let mut tlas = Tlas::new(&device, "micromap TLAS").expect("a TLAS");
+    let mut blases = Vec::new();
+    let mut reads = Vec::new();
+    for i in 0..5 {
+        let graph = if i == 0 { &building } else { &tracing };
+        let mut frame = frames
+            .begin([Target::Image(&mut image)], graph)
+            .expect("a frame")
+            .expect("an offscreen image can always be rendered into");
+        // None from the first frame, which builds.
+        let (_, bytes) = frame.buffer_read("test found");
+        if !bytes.is_empty() {
+            reads.push(bytes.to_vec());
+        }
+        if i == 0 {
+            frame
+                .write_buffer(&mut vertex_buffer, 0, &vertices)
+                .expect("vertices");
+            let indices = bytemuck::cast_slice(indices);
+            frame
+                .write_buffer(&mut index_buffer, 0, indices)
+                .expect("indices");
+            let mut pass = frame.compute(copied);
+            pass.set_pipeline(&copy);
+            for (offset, bytes) in offsets.into_iter().zip(&opacities) {
+                let from = pass.upload(bytes).expect("states").address();
+                let words = (bytes.len() / 4) as u32;
+                let to = pass.address(opacity) + offset;
+                let push = [0, from, to, 0, 0].map(u64::to_ne_bytes);
+                pass.push_constants(&[&push.concat()[..], &words.to_ne_bytes()].concat());
+                pass.dispatch([words.div_ceil(64), 1, 1]);
+            }
+            drop(pass);
+            let quad = Triangles {
+                vertices: &vertex_buffer,
+                first_vertex: 0,
+                vertex_stride: 24,
+                vertex_count: 4,
+                indices: &index_buffer,
+                first_index: 0,
+                triangles: 2,
+                opaque: false,
+            };
+            let mut build = frame.build(built);
+            for (offset, level) in offsets.into_iter().zip(LEVELS) {
+                let opacity = Opacity {
+                    buffer: opacity,
+                    offset,
+                    triangles: 2,
+                    level,
+                };
+                let blas = build
+                    .blas(&quad, &opacity, "micromap quad")
+                    .expect("a BLAS");
+                blases.push(blas);
+            }
+            drop(build);
+        } else {
+            let placed: Vec<TlasInstance> = (blases.iter().enumerate())
+                .map(|(i, blas)| TlasInstance {
+                    transform: [
+                        [2.0, 0.0, 0.0, across(i) - 1.0],
+                        [0.0, 2.0, 0.0, -1.0],
+                        [0.0, 0.0, 2.0, -5.0],
+                    ],
+                    index_and_mask: i as u32 | 0xff << 24,
+                    offset_and_flags: 0,
+                    blas: blas.address(),
+                })
+                .collect();
+            let placed = bytemuck::cast_slice(&placed);
+            frame
+                .write_buffer(&mut instances, 0, placed)
+                .expect("instances");
+            frame
+                .build_tlas(&mut tlas, &instances, 0, 3)
+                .expect("a TLAS");
+            let mut pass = frame.compute(traced);
+            pass.set_pipeline(&trace);
+            let given = pass.upload(bytemuck::cast_slice(&rays)).expect("rays");
+            let push = [tlas.address(), 0, 0, given.address(), pass.address(found)];
+            let push = push.map(u64::to_ne_bytes).concat();
+            pass.push_constants(&[&push[..], &count.to_ne_bytes()].concat());
+            pass.dispatch([count.div_ceil(64), 1, 1]);
+            drop(pass);
+            frame.read_back(read).expect("a read back");
+        }
+        frame.submit().expect("the frame's submission");
+    }
+
+    // Two tracing frames' counts came back, each of the rays all frames found otherwise.
+    assert_eq!(reads.len(), 2, "two frames' counts read back");
+    for bytes in &reads {
+        let [wrong, ray, found, expected] = bytemuck::pod_read_unaligned::<[u32; 4]>(bytes);
+        assert_eq!(
+            wrong, 0,
+            "{wrong} of {count} rays found otherwise; ray {ray} found {found}, not {expected} (0 \
+             nothing, 1 an opaque hit, 2 a candidate alone)"
+        );
+    }
+
+    drop((
+        frames,
+        image,
+        copy,
+        trace,
+        tlas,
+        blases,
+        instances,
+        index_buffer,
+    ));
+    drop((vertex_buffer, device));
+}
+
+/// The index of the micro-triangle at weights `u` and `v` of a triangle's second and third corners
+/// among a triangle's micro-triangles at subdivision `level`, in their space-filling order: the
+/// Vulkan specification's `BarycentricsToSpaceFillingCurveIndex` (appendix VK_EXT_opacity_micromap,
+/// "Reference Code"), ported. Copyright 2022-2026 The Khronos Group Inc., CC-BY-4.0.
+fn micro_triangle(u: f32, v: f32, level: u32) -> u32 {
+    let (u, v) = (u.clamp(0.0, 1.0), v.clamp(0.0, 1.0));
+    let n = 1u32 << level;
+    // Quantize barycentric coordinates.
+    let (fu, fv) = (u * n as f32, v * n as f32);
+    let (mut iu, mut iv) = (fu as u32, fv as u32);
+    let (uf, vf) = (fu - iu as f32, fv - iv as f32);
+    if iu >= n {
+        iu = n - 1;
+    }
+    if iv >= n {
+        iv = n - 1;
+    }
+    let iuv = iu + iv;
+    if iuv >= n {
+        iu -= iuv - n + 1;
+    }
+    let mut iw = !(iu + iv);
+    if uf + vf >= 1.0 && iuv < n - 1 {
+        iw = iw.wrapping_sub(1);
+    }
+    let mut b0 = !(iu ^ iw);
+    b0 &= n - 1;
+    let t = (iu ^ iv) & b0;
+    let mut f = t;
+    f ^= f >> 1;
+    f ^= f >> 2;
+    f ^= f >> 4;
+    f ^= f >> 8;
+    let mut b1 = ((f ^ iu) & !b0) | t;
+    // Interleave bits.
+    for (shift, mask) in [
+        (8, 0x00ff_00ff),
+        (4, 0x0f0f_0f0f),
+        (2, 0x3333_3333),
+        (1, 0x5555_5555),
+    ] {
+        b0 = (b0 | (b0 << shift)) & mask;
+        b1 = (b1 | (b1 << shift)) & mask;
+    }
+    b0 | (b1 << 1)
 }
 
 /// The compute pass of [`compute_passes_write_buffers_that_draws_take_commands_from`] on the
@@ -2974,6 +3252,7 @@ fn streamed_textures_can_be_written_over_on_every_path() {
             Some(path),
             None,
             None,
+            None,
         ) {
             Ok(device) => device,
             Err(error) => {
@@ -3055,6 +3334,7 @@ fn bc7_textures_stream_and_decode_on_every_path() {
             GpuChoice::Best,
             None,
             Some(path),
+            None,
             None,
             None,
         ) {
@@ -3152,6 +3432,7 @@ fn textures_refill_between_rgba8_and_bc7_on_every_path() {
             GpuChoice::Best,
             None,
             Some(path),
+            None,
             None,
             None,
         ) {
@@ -3257,6 +3538,7 @@ fn textures_and_buffers_stream_by_parts_on_every_path() {
             GpuChoice::Best,
             None,
             Some(path),
+            None,
             None,
             None,
         ) {
@@ -4534,6 +4816,7 @@ mod appkit {
                 None,
                 None,
                 None,
+                None,
             );
             let device = device.expect("a GPU that supports Vulkan 1.4");
             let mut swapchains: Vec<Swapchain> = (surfaces.into_iter())
@@ -4626,8 +4909,16 @@ mod appkit {
             let validation = instance.validation();
             let surface =
                 Surface::new(&instance, window.clone(), "hung window").expect("a surface");
-            let device = Device::new(&instance, GpuChoice::Best, Some(&surface), None, None, None)
-                .expect("a GPU that supports Vulkan 1.4");
+            let device = Device::new(
+                &instance,
+                GpuChoice::Best,
+                Some(&surface),
+                None,
+                None,
+                None,
+                None,
+            )
+            .expect("a GPU that supports Vulkan 1.4");
             let swapchain = Swapchain::new(&device, surface, 64, 32, true).expect("a swapchain");
             let (slice, deadline) = (Duration::from_millis(20), Duration::from_millis(100));
             let error = harness::miss_a_signal(&device, slice, deadline).expect_err("a hang");

@@ -310,6 +310,8 @@ pub(crate) enum BufferUse {
     Indirect,
     /// Copied from, as a read back is.
     CopySource,
+    /// Read by its builds, as micromaps' states and triangles, and BLASes' indices into them.
+    BuildRead,
 }
 
 impl BufferUse {
@@ -346,6 +348,12 @@ impl BufferUse {
                 A::NONE,
             ),
             Self::CopySource => access(S::COPY, A::TRANSFER_READ, A::NONE),
+            // As the spec has micromap and acceleration structure builds read their inputs.
+            Self::BuildRead => access(
+                S::MICROMAP_BUILD_EXT | S::ACCELERATION_STRUCTURE_BUILD_KHR,
+                A::SHADER_READ,
+                A::NONE,
+            ),
         }
     }
 }
@@ -416,6 +424,8 @@ pub(crate) enum PassKind {
     ReadBack,
     /// Copies depth into a depth target, as [`Frame::copy_depth`](crate::Frame::copy_depth) does.
     CopyDepth,
+    /// Builds BLASes over micromaps, as [`Frame::build`](crate::Frame::build) records them.
+    Build,
 }
 
 impl Graph {
@@ -633,6 +643,19 @@ impl Graph {
             label,
             start,
             queue: Queue::Graphics,
+        }
+    }
+
+    /// A pass, named `label`, that builds BLASes over opacity micromaps from buffers earlier passes
+    /// wrote, as [`Frame::build`](crate::Frame::build) records it, on the graphics queue.
+    ///
+    /// The builder takes the buffers it reads before [`BuildPass::add`] adds it.
+    pub fn build(&mut self, label: Label) -> BuildPass<'_> {
+        let start = (self.uses.len(), self.buffer_uses.len());
+        BuildPass {
+            graph: self,
+            label,
+            start,
         }
     }
 
@@ -1182,6 +1205,34 @@ impl ComputePass<'_> {
             );
         }
         graph.add_pass(label, PassKind::Compute, queue, start)
+    }
+}
+
+/// A pass that builds BLASes over opacity micromaps, being built: the buffers it reads.
+///
+/// [`BuildPass::add`] adds it to its graph.
+#[must_use = "a pass is in its graph once it's added"]
+pub struct BuildPass<'g> {
+    graph: &'g mut Graph,
+    label: Label,
+    /// Where its image and buffer uses start in the graph's.
+    start: (usize, usize),
+}
+
+impl BuildPass<'_> {
+    /// Builds from `buffer` as an earlier pass wrote it: an [`Opacity`](crate::Opacity)'s.
+    pub fn read_buffer(self, buffer: BufferId) -> Self {
+        (self.graph.buffer_uses).push((buffer, BufferUse::BuildRead));
+        self
+    }
+
+    /// Adds the pass to its graph.
+    ///
+    /// # Panics
+    ///
+    /// If it reads a buffer twice, or one no earlier pass wrote.
+    pub fn add(self) -> PassId {
+        (self.graph).add_pass(self.label, PassKind::Build, Queue::Graphics, self.start)
     }
 }
 

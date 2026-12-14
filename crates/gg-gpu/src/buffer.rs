@@ -29,7 +29,7 @@ impl Buffer {
     ///
     /// One queue reads what another wrote once it has waited for that queue, through frames'
     /// semaphores, without a handover. Sharing can cost an image its compression; buffers have
-    /// none.
+    /// none. One that micromap builds read starts at a multiple of 256 bytes, as their inputs must.
     ///
     /// Fails with `gpu.buffer_too_large` past [`Device::buffer_limit`], before Vulkan is asked.
     pub(crate) fn new(
@@ -57,7 +57,14 @@ impl Buffer {
         } else {
             info.sharing_mode(vk::SharingMode::EXCLUSIVE)
         };
-        let (raw, allocation) = device.allocator().create_buffer(&info, memory, name)?;
+        let alignment = if usage.contains(vk::BufferUsageFlags::MICROMAP_BUILD_INPUT_READ_ONLY_EXT)
+        {
+            256
+        } else {
+            1
+        };
+        let (raw, allocation) =
+            (device.allocator()).create_buffer(&info, memory, alignment, name)?;
         let address = if usage.contains(vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS) {
             let info = vk::BufferDeviceAddressInfo::default().buffer(raw);
             // SAFETY: the buffer is live, bound to memory, and made for device addresses.

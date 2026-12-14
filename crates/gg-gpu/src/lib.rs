@@ -1,9 +1,9 @@
 //! The Vulkan layer, built on `ash`.
 //!
 //! It owns instance and device setup, memory, buffers and images, bindless descriptors,
-//! pipelines, acceleration structures, swapchains, synchronization and submission, and RenderDoc
-//! captures. It also owns the render graph, which places a frame's barriers and makes its own
-//! images and buffers.
+//! pipelines, acceleration structures and opacity micromaps, swapchains, synchronization and
+//! submission, and RenderDoc captures. It also owns the render graph, which places a frame's
+//! barriers and makes its own images and buffers.
 //!
 //! `gg-renderer` is its only client. The engine reaches the GPU through the renderer.
 
@@ -45,7 +45,7 @@ use std::fmt;
 use ash::vk;
 use gg_core::Error;
 
-pub use accel::{Blas, Tlas, TlasInstance, Triangles};
+pub use accel::{Blas, Opacity, Tlas, TlasInstance, Triangles};
 pub use bindless::{COMPARISON_SAMPLER, PLACED_TEXTURES, SAMPLERS, Sampler, TEXTURES, Wrap};
 pub use buffer::GpuBuffer;
 pub use capture::Capture;
@@ -53,9 +53,9 @@ pub use color_space::{ColorSpace, HdrLight};
 pub use device::{Device, GpuChoice, MemoryBudget, SHADER_CAPABILITIES, UploadPath};
 pub use display_light::DisplayLight;
 pub use frame::{
-    Arenas, BufferId, Compute, ComputePass, CopyRegion, Frame, Frames, Graph, ImageId, ImageKind,
-    ImageRead, Indices, MAX_BUFFER_READ, MAX_BUFFER_READS, MAX_READS, Pass, PassId, RenderPass,
-    Target, UNDECLARED_FRAMES, Upload,
+    Arenas, BufferId, Build, BuildPass, Compute, ComputePass, CopyRegion, Frame, Frames, Graph,
+    ImageId, ImageKind, ImageRead, Indices, MAX_BUFFER_READ, MAX_BUFFER_READS, MAX_READS, Pass,
+    PassId, RenderPass, Target, UNDECLARED_FRAMES, Upload,
 };
 pub use image::{ColorImage, DepthImage};
 pub use instance::{Instance, InstanceDesc, Validation};

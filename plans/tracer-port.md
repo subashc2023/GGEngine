@@ -697,3 +697,33 @@ Each step reverts on its own, later steps first. Reverting step 4 needs packages
   - `cargo gg gates` on the 4090: 4,338 passed, 1 failed. All 289 gg-renderer GPU tests passed.
     The failure is main's `builds_in_one_target_directory_take_turns` in gg: under the gates'
     load, its second build queued 65 ms of the 250 it asks. It passed 5 of 5 runs alone.
+- Step 9: done, committed. gg-gpu builds BLASes over opacity micromaps, in build passes.
+  - Ported as `ad79af2d` has it, by a 3-way apply of its gg-gpu diff. accel.rs, buffer.rs, vma.rs,
+    builds.rs and transients.rs equal `ad79af2d`'s byte for byte, and so do the test and its
+    shader. The other files' changed lines equal its, beside main's `CopyDepth`, `CopyRegion` and
+    `gpu.missing`. `Blend::Multiply` waits for step 11.
+  - The renderer asks for no micromaps (`Some(false)`): no pass builds over them until step 10,
+    which passes `Settings::micromaps`. So no image, frame time or memory changes here.
+  - `rays_find_what_micromaps_say` passes on the 4090, and so does the candidate's unit test.
+  - Each piece reverted, by scratch `mutate9.ps1`:
+
+    | Reverted | Result |
+    |---|---|
+    | Each triangle's own index (stride 0) | fails: 1,044 of 2,088 rays find otherwise |
+    | The `micromap` feature enabled | fails: validation, 13 messages |
+    | The micromap destroyed | fails: validation at the device's destroy |
+    | A triangle's states, 1 bit each | fails in the test's packing, which uses `Opacity`'s layout |
+    | The barrier between the micromap's build and the BLAS's | passes |
+    | `BuildRead`'s stages, as compute | passes |
+    | Graph buffers' build-input usage | passes |
+    | The BLAS keeping its micromap | passes |
+    | Buffers that builds read aligned to 256 | passes |
+
+    - Synchronization validation reported neither missing barrier, and core validation not the
+      missing usage. The 4090 reads right without the BLAS keeping its micromap, and its buffers
+      came out at multiples of 256 bytes without asking: cause not checked. These five stay as
+      `ad79af2d` has them, untested.
+  - DEFECTS.md: `ad79af2d`'s row on `Opacity`'s indices, which SDK 1.4.335's validation needs.
+    This machine's SDK is still 1.4.335.
+  - `cargo gg gates` on the 4090: all pass, 4,341 tests, none failed. gg-gpu's 52 GPU tests and
+    gg-renderer's 289 passed.
