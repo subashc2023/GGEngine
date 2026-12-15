@@ -10,12 +10,13 @@
 mod lookup;
 
 use std::sync::Arc;
+use std::thread;
 
 use bytemuck::NoUninit;
 use gg_core::{Result, label};
 use gg_gpu::{ComputePipeline, Device, Frame, Graph, ImageId, PassId, Texture, TextureFormat};
 
-use crate::{ColorGrading, Tonemapper};
+use crate::{ColorGrading, Tonemapper, parallel};
 
 static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/smaa.spv"));
 
@@ -77,8 +78,9 @@ impl Plan {
 }
 
 impl SmaaPass {
+    /// Makes the pipelines, each on a thread of its own: [`parallel`] says why.
     pub(crate) fn new(device: &Arc<Device>) -> Result<Self> {
-        let pipeline = |name, entry| ComputePipeline::new(device, name, SPIRV, entry);
+        let _zone = gg_core::zone!();
         let texture = |[width, height]: [u32; 2], name| {
             Texture::new(
                 device,
@@ -89,13 +91,25 @@ impl SmaaPass {
                 name,
             )
         };
-        Ok(Self {
-            edges: pipeline("smaa edges", c"edges_main")?,
-            weights: pipeline("smaa weights", c"weights_main")?,
-            blend: pipeline("smaa blend", c"blend_main")?,
-            area: texture(lookup::AREA_SIZE, "smaa area")?,
-            search: texture(lookup::SEARCH_SIZE, "smaa search")?,
-            written: false,
+        thread::scope(|scope| {
+            let pipeline = |name, entry| {
+                parallel::make(scope, move || {
+                    ComputePipeline::new(device, name, SPIRV, entry)
+                })
+            };
+            let edges = pipeline("smaa edges", c"edges_main");
+            let weights = pipeline("smaa weights", c"weights_main");
+            let blend = pipeline("smaa blend", c"blend_main");
+            let area = texture(lookup::AREA_SIZE, "smaa area")?;
+            let search = texture(lookup::SEARCH_SIZE, "smaa search")?;
+            Ok(Self {
+                edges: edges.made()?,
+                weights: weights.made()?,
+                blend: blend.made()?,
+                area,
+                search,
+                written: false,
+            })
         })
     }
 

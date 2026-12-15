@@ -68,6 +68,7 @@ impl StorageImage {
         cube: bool,
         name: &str,
     ) -> Result<Self> {
+        let _zone = gg_core::zone!();
         let [width, height] = size;
         let sides = 1..=crate::MAX_TEXTURE_SIZE;
         assert!(

@@ -10,6 +10,7 @@
 //! from a cube its sky table makes without the sun's disk.
 
 use std::sync::Arc;
+use std::thread;
 
 use bytemuck::NoUninit;
 use gg_core::math::{Mat4, Quat, Vec2, Vec3, libm, to_degrees};
@@ -21,7 +22,7 @@ use gg_gpu::{
 use tracing::{info, warn};
 
 use crate::atmosphere::{self, Lit};
-use crate::{RenderLight, RenderLightKind, Texture, Viewpoint, codes, taa};
+use crate::{RenderLight, RenderLightKind, Texture, Viewpoint, codes, parallel, taa};
 
 pub(crate) static PREFILTER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/prefilter.spv"));
 static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sky.spv"));
@@ -281,30 +282,47 @@ pub(crate) struct SkyPass {
 }
 
 impl SkyPass {
+    /// Makes the pipelines, each on a thread of its own: [`parallel`] says why.
     pub(crate) fn new(device: &Arc<Device>) -> Result<Self> {
-        let compute = |name, entry| ComputePipeline::new(device, name, PREFILTER, entry);
-        Ok(Self {
-            sun: compute("sky sun", c"sun_main")?,
-            cube: compute("sky cube", c"cube_main")?,
-            downsample: compute("sky levels", c"downsample_main")?,
-            irradiance: compute("sky irradiance", c"irradiance_main")?,
-            specular: compute("sky specular", c"specular_main")?,
-            table: compute("split sum", c"brdf_main")?,
-            draw: Pipeline::graphics(
-                device,
-                &GraphicsDesc {
-                    ids_write: true,
-                    // Drawn first, at depth 0, which the cleared depth passes. It writes no depth
-                    // or motion.
-                    ..GraphicsDesc::new(
-                        "sky",
-                        SPIRV,
-                        c"fragment_main",
-                        Format::HDR.with_ids().with_motion().with_depth(),
-                        Blend::Opaque,
-                    )
-                },
-            )?,
+        let _zone = gg_core::zone!();
+        thread::scope(|scope| {
+            let compute = |name, entry| {
+                parallel::make(scope, move || {
+                    ComputePipeline::new(device, name, PREFILTER, entry)
+                })
+            };
+            let sun = compute("sky sun", c"sun_main");
+            let cube = compute("sky cube", c"cube_main");
+            let downsample = compute("sky levels", c"downsample_main");
+            let irradiance = compute("sky irradiance", c"irradiance_main");
+            let specular = compute("sky specular", c"specular_main");
+            let table = compute("split sum", c"brdf_main");
+            let draw = parallel::make(scope, || {
+                Pipeline::graphics(
+                    device,
+                    &GraphicsDesc {
+                        ids_write: true,
+                        // Drawn first, at depth 0, which the cleared depth passes. It writes no
+                        // depth or motion.
+                        ..GraphicsDesc::new(
+                            "sky",
+                            SPIRV,
+                            c"fragment_main",
+                            Format::HDR.with_ids().with_motion().with_depth(),
+                            Blend::Opaque,
+                        )
+                    },
+                )
+            });
+            Ok(Self {
+                sun: sun.made()?,
+                cube: cube.made()?,
+                downsample: downsample.made()?,
+                irradiance: irradiance.made()?,
+                specular: specular.made()?,
+                table: table.made()?,
+                draw: draw.made()?,
+            })
         })
     }
 

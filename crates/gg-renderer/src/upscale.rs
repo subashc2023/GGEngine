@@ -8,10 +8,13 @@
 //! colors it upscaled ([`SHARPNESS`]). The canvas, tonemap and outline draw at the view's own size.
 
 use std::sync::Arc;
+use std::thread;
 
 use bytemuck::NoUninit;
 use gg_core::Result;
 use gg_gpu::{Blend, Device, Format, GraphicsDesc, Pass, Pipeline};
+
+use crate::parallel;
 
 static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/upscale.spv"));
 
@@ -66,16 +69,24 @@ pub(crate) struct UpscalePass {
 }
 
 impl UpscalePass {
+    /// Makes the pipelines, each on a thread of its own: [`parallel`] says why.
     pub(crate) fn new(device: &Arc<Device>) -> Result<Self> {
-        let pipeline = |name, fragment, format, ids_write| {
-            let desc = GraphicsDesc::new(name, SPIRV, fragment, format, Blend::Opaque);
-            Pipeline::graphics(device, &GraphicsDesc { ids_write, ..desc })
-        };
-        let with_ids = Format::HDR.with_ids();
-        Ok(Self {
-            with_ids: pipeline("upscale", c"fragment_main", with_ids, true)?,
-            colors: pipeline("upscale colors", c"colors_main", Format::HDR, false)?,
-            ids: pipeline("upscale ids", c"ids_main", Format::IDS, false)?,
+        let _zone = gg_core::zone!();
+        thread::scope(|scope| {
+            let pipeline = |name, fragment, format, ids_write| {
+                parallel::make(scope, move || {
+                    let desc = GraphicsDesc::new(name, SPIRV, fragment, format, Blend::Opaque);
+                    Pipeline::graphics(device, &GraphicsDesc { ids_write, ..desc })
+                })
+            };
+            let with_ids = pipeline("upscale", c"fragment_main", Format::HDR.with_ids(), true);
+            let colors = pipeline("upscale colors", c"colors_main", Format::HDR, false);
+            let ids = pipeline("upscale ids", c"ids_main", Format::IDS, false);
+            Ok(Self {
+                with_ids: with_ids.made()?,
+                colors: colors.made()?,
+                ids: ids.made()?,
+            })
         })
     }
 

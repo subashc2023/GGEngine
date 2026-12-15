@@ -342,6 +342,7 @@ impl Pipeline {
     /// - Its targets have IDs but no color, or motion but no IDs.
     /// - Its geometry is a mesh shader and the device draws through none.
     pub fn graphics(device: &Arc<Device>, desc: &GraphicsDesc<'_>) -> Result<Self> {
+        let _zone = gg_core::zone!();
         let depth = desc.format.has_depth();
         // The locations below follow the color's. Without color, IDs would be at location 0, but
         // shaders write them at 1. No pass draws IDs without color.
@@ -578,6 +579,7 @@ impl ComputePipeline {
     /// pipeline cache if it has one. The module is trusted as [`GraphicsDesc::spirv`] says, and
     /// also to write only the bindless set's storage images. Fails like [`Pipeline::graphics`].
     pub fn new(device: &Arc<Device>, name: &str, spirv: &[u8], entry: &CStr) -> Result<Self> {
+        let _zone = gg_core::zone!();
         let module = shader_module(device, name, spirv)?;
         let stage = vk::PipelineShaderStageCreateInfo::default()
             .stage(vk::ShaderStageFlags::COMPUTE)

@@ -15,6 +15,7 @@
 //! transmittance from the viewer toward the sun. The CPU sums it the same way the GPU's table does.
 
 use std::sync::Arc;
+use std::thread;
 
 use bytemuck::NoUninit;
 use gg_core::math::{Mat4, Vec2, Vec3, libm};
@@ -24,7 +25,7 @@ use gg_gpu::{
     Pipeline, StorageImage, Target,
 };
 
-use crate::{RenderLight, RenderLightKind, Viewpoint, sky, taa};
+use crate::{RenderLight, RenderLightKind, Viewpoint, parallel, sky, taa};
 
 static COMPUTE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/atmosphere.spv"));
 static SKY: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/atmosphere_sky.spv"));
@@ -681,29 +682,45 @@ pub(crate) struct AtmospherePass {
 }
 
 impl AtmospherePass {
+    /// Makes the pipelines, each on a thread of its own: [`parallel`] says why.
     pub(crate) fn new(device: &Arc<Device>) -> Result<Self> {
-        let compute = |name, entry| ComputePipeline::new(device, name, COMPUTE, entry);
-        Ok(Self {
-            transmittance: compute("atmosphere transmittance", c"transmittance_main")?,
-            multiple: compute("atmosphere multiple scattering", c"multiple_main")?,
-            sky_view: compute("atmosphere sky view", c"sky_view_main")?,
-            aerial: compute("atmosphere aerial perspective", c"aerial_main")?,
-            cube: compute("atmosphere cube", c"cube_main")?,
-            draw: Pipeline::graphics(
-                device,
-                &GraphicsDesc {
-                    ids_write: true,
-                    // Drawn first, at depth 0, which passes against the cleared depth. Like an
-                    // image sky, it writes no depth or motion.
-                    ..GraphicsDesc::new(
-                        "atmosphere sky",
-                        SKY,
-                        c"fragment_main",
-                        Format::HDR.with_ids().with_motion().with_depth(),
-                        Blend::Opaque,
-                    )
-                },
-            )?,
+        let _zone = gg_core::zone!();
+        thread::scope(|scope| {
+            let compute = |name, entry| {
+                parallel::make(scope, move || {
+                    ComputePipeline::new(device, name, COMPUTE, entry)
+                })
+            };
+            let transmittance = compute("atmosphere transmittance", c"transmittance_main");
+            let multiple = compute("atmosphere multiple scattering", c"multiple_main");
+            let sky_view = compute("atmosphere sky view", c"sky_view_main");
+            let aerial = compute("atmosphere aerial perspective", c"aerial_main");
+            let cube = compute("atmosphere cube", c"cube_main");
+            let draw = parallel::make(scope, || {
+                Pipeline::graphics(
+                    device,
+                    &GraphicsDesc {
+                        ids_write: true,
+                        // Drawn first, at depth 0, which passes against the cleared depth. Like an
+                        // image sky, it writes no depth or motion.
+                        ..GraphicsDesc::new(
+                            "atmosphere sky",
+                            SKY,
+                            c"fragment_main",
+                            Format::HDR.with_ids().with_motion().with_depth(),
+                            Blend::Opaque,
+                        )
+                    },
+                )
+            });
+            Ok(Self {
+                transmittance: transmittance.made()?,
+                multiple: multiple.made()?,
+                sky_view: sky_view.made()?,
+                aerial: aerial.made()?,
+                cube: cube.made()?,
+                draw: draw.made()?,
+            })
         })
     }
 

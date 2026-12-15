@@ -3467,7 +3467,8 @@ Vulkan loads on its own thread, `gg-vulkan`, while the job system starts and the
 
 Pipelines are made on their own threads, `gg-pipelines`, which start and end with each batch.
 
-- A batch is the renderer's passes' pipelines, or each added shader's.
+- A batch is the renderer's passes' pipelines, or each added shader's. The sky's, the atmosphere's,
+  SMAA's and the upscale's are each a batch, made by the first frame that needs them.
 - The renderer's batch has the engine's shaders that the first frame is known to draw with: the
   sprites', the menus', and the models' if the game's package holds a model.
 - Drivers compile shaders as pipelines are made, and Metal compiles each anew the first time an app
