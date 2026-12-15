@@ -121,7 +121,7 @@ impl Dx {
         if own_patches() {
             return self.own_build();
         }
-        let (_held, queued) = self.hold()?;
+        let (_held, queued) = self.hold(event)?;
         let started = SystemTime::now();
         // dx makes the cache too, but says less if it can't.
         #[expect(
@@ -183,7 +183,7 @@ impl Dx {
 
     /// Builds a patchable executable in gg ([`hotpatch::base_build`]), without running `dx`.
     fn own_build(&self) -> Result<Fat, Failure> {
-        let (_held, queued) = self.hold()?;
+        let (_held, queued) = self.hold(event)?;
         let started = SystemTime::now();
         let mut progress = Progress::new(Instant::now());
         let base = hotpatch::Base {
@@ -250,8 +250,8 @@ impl Dx {
 
     /// Takes the lock of dx's builds in the target directory.
     ///
-    /// The lock is held until the file drops. If another process holds the lock, this first prints
-    /// `building` at stage `queued`.
+    /// The lock is held until the file drops. If another process holds the lock, this passes
+    /// `building` at stage `queued` to `say` (the builds pass [`event`]), then waits.
     ///
     /// dx links each game against an archive of the game's libraries. The archive is written beside
     /// the executable and named by a hash of the libraries' names, sizes and times. Games with the
@@ -261,7 +261,7 @@ impl Dx {
     /// Returns the file and how long it waited for the lock: zero if the lock was free.
     ///
     /// Fails with `gg.build` if the file can't be opened or locked.
-    fn hold(&self) -> Result<(File, Duration), Failure> {
+    fn hold(&self, say: impl FnOnce(&Value)) -> Result<(File, Duration), Failure> {
         let failed = |error: io::Error| {
             let message = format!("can't lock {}: {error}", self.lock.display());
             Failure::new(codes::GG_BUILD, message)
@@ -284,10 +284,12 @@ impl Dx {
             Err(TryLockError::WouldBlock) => {}
             Err(TryLockError::Error(error)) => return Err(failed(error)),
         }
+        // The wait counts from before `say`, so it lasts at least as long as the lock is held after
+        // `say` returns. The test of turns relies on that.
+        let queued = Instant::now();
         let why = "another `gg run` builds with dx in this target directory, and two of dx's links \
                    at once can fail";
-        event(&json!({"event": "building", "stage": "queued", "why": why}));
-        let queued = Instant::now();
+        say(&json!({"event": "building", "stage": "queued", "why": why}));
         file.lock().map_err(failed)?;
         Ok((file, queued.elapsed()))
     }
@@ -1086,8 +1088,8 @@ mod tests {
         assert_eq!(left, ["link_args.json"]);
     }
 
-    /// Two packages' builds in one target directory take turns: the second waits for the first's
-    /// lock to drop.
+    /// Two packages' builds in one target directory take turns: the second says it's queued, waits
+    /// for the first's lock to drop, and counts its wait.
     #[test]
     fn builds_in_one_target_directory_take_turns() {
         let target = std::env::temp_dir().join(format!("gg-dx-lock-{}", std::process::id()));
@@ -1102,31 +1104,36 @@ mod tests {
             gcc_ld: Arc::default(),
         };
         let (rts, fps) = (dx("rts"), dx("fps"));
-        let (held, free) = rts.hold().expect("the lock");
-        let (asking, asked) = std::sync::mpsc::channel();
+        let (held, free) = rts
+            .hold(|said| panic!("a free lock queues: {said}"))
+            .expect("the lock");
+        let (tell, told) = std::sync::mpsc::channel();
         let (sent, got) = std::sync::mpsc::channel();
         let waiting = thread::spawn(move || {
-            let _ = asking.send(());
-            let held = fps.hold();
+            let held = fps.hold(|said| {
+                let _ = tell.send(said.clone());
+            });
             let _ = sent.send(());
             held.ok().map(|(_, queued)| queued)
         });
-        // The first holds the lock for 500 ms from the second's ask, not from its thread's spawn,
-        // which a loaded machine can delay. The 250 ms beyond the 250 ms the wait must reach cover
-        // the second's steps before it queues.
-        asked
+        // The first holds the lock for 500 ms after the second says it's queued. The second counts
+        // its wait from before it says so, so the wait reaches 500 ms however late a loaded machine
+        // runs either thread.
+        let said = told
             .recv_timeout(Duration::from_secs(60))
-            .expect("the second asks");
-        let blocked = got.recv_timeout(Duration::from_millis(500)).is_err();
+            .expect("the second says it's queued");
+        let held_for = Duration::from_millis(500);
+        let blocked = got.recv_timeout(held_for).is_err();
         drop(held);
         let took = got.recv_timeout(Duration::from_secs(60)).is_ok();
         let queued = waiting.join().expect("no panic");
         let _ = fs::remove_dir_all(&target);
+        assert_eq!(said["stage"], "queued", "{said}");
         assert!(blocked, "the second waits while the first holds it");
         assert!(took, "then takes it");
         assert_eq!(free, Duration::ZERO, "a free lock queues no time");
         assert!(
-            queued.is_some_and(|queued| queued >= Duration::from_millis(250)),
+            queued.is_some_and(|queued| queued >= held_for),
             "the wait is the queue's: {queued:?}"
         );
     }
