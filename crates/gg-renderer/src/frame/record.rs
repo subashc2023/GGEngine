@@ -459,7 +459,13 @@ impl Recorder<'_> {
                 shadow_places,
                 clusters,
                 ambient_occlusion: occlusion.map_or(0, sampled),
-                fog: FogData::new(data.fog, sky, shining, exposure),
+                fog: FogData::new(
+                    data.fog,
+                    sky,
+                    shining,
+                    exposure,
+                    viewing.fog_volume.map(|_| unjittered),
+                ),
                 aerial: aerial.unwrap_or_default(),
                 reflections: (reflections.zip(traced))
                     .map(|(plan, (settings, _))| plan.data(sampled, &settings))
@@ -715,9 +721,14 @@ impl Recorder<'_> {
         // own pass, and fogs itself.
         if let Some(fog) = &drawn.fog {
             drop(pass);
-            self.passes
-                .fog
-                .record(frame, &fog.plan, view_projection, shared);
+            let fogged = self.passes.fog.record(
+                frame,
+                &fog.plan,
+                view_projection,
+                unjittered,
+                &frame_data,
+                shared,
+            )?;
             pass = (frame.render(fog.blended)).expect("the graph's own images are always there");
             let rest = match cull {
                 Some(plan) => Runs::Rest(plan),
@@ -725,7 +736,7 @@ impl Recorder<'_> {
             };
             let (at, draws) = (view_projection, data.draws);
             counts += meshes.draw(
-                &mut pass, at, shared, biased, size, draws, uploaded, rest, way, born,
+                &mut pass, at, fogged, biased, size, draws, uploaded, rest, way, born,
             )?;
         }
         // The canvas's data. It has no ambient occlusion or reflections, because those are of the

@@ -504,6 +504,8 @@ struct Viewing<'a> {
     held: Option<SkyData>,
     /// Whether the frame's fog shows.
     fogged: bool,
+    /// What the frame takes of the fog's volume, if it fogs through one.
+    fog_volume: Option<fog::Volumed>,
     visibility_buffer: bool,
     occluded: Option<AmbientOcclusion>,
     occluded_against: Option<Mat4>,
@@ -574,6 +576,8 @@ struct Effects {
     occluded_against: Option<Mat4>,
     reflected: Option<Reflections>,
     traced: Option<(Reflections, (Mat4, f32))>,
+    /// Whether the view fogs through a volume ([`fog::volumed`]).
+    volumed: bool,
 }
 
 /// Reads what the frame two before `frame` found, which has finished: the IDs its `picks` asked
@@ -886,6 +890,7 @@ impl Renderer {
             ao: effects.occluded.is_some(),
             tables: atmosphere.is_some(),
             sky_light: self.carried.prefilters(sky),
+            fog: effects.volumed,
             shadows: shadowed.is_some(),
             moving_shadows: shadowed
                 .is_some_and(|(_, steps)| steps.iter().any(|step| step.moving.is_some())),
@@ -924,6 +929,10 @@ impl Renderer {
             plan: &plan,
             held,
             fogged: data.fog.is_some_and(|fog| fog.shows()),
+            fog_volume: effects.volumed.then(|| {
+                let reach = data.fog.map_or(0.0, |fog| fog.volume);
+                (self.carried.fog).volumed(firsts.fog, drawing, rendered, reach, data.cut)
+            }),
             visibility_buffer: self.visibility_buffer,
             occluded: effects.occluded,
             occluded_against: effects.occluded_against,
@@ -1167,6 +1176,11 @@ impl Renderer {
         if accumulates {
             (self.carried.ao).accumulated(drawing, rendered, view_projection, unjittered);
         }
+        if effects.volumed {
+            let reach = data.fog.map_or(0.0, |fog| fog.volume);
+            let eye = data.viewpoint.position.as_vec3();
+            (self.carried.fog).lit(drawing, rendered, reach, unjittered, eye);
+        }
         self.waited = self.frames.waited();
         Ok(true)
     }
@@ -1283,6 +1297,7 @@ impl Renderer {
             self.passes.taa.moved(moved);
             self.carried.ao.moved(moved);
             self.carried.reflections.moved(moved);
+            self.carried.fog.moved(moved);
             self.passes.motion_blur.moved(moved);
         }
         // TAA's history is of the view before the cut. It's forgotten even if this frame doesn't
@@ -1403,12 +1418,21 @@ impl Renderer {
         // Reflections trace against the colors the frame before kept, if it kept them at this
         // size. They also take how that frame drew the colors.
         let traced = reflected.zip(self.carried.reflections.traced_against(number, rendered));
+        // Within its reach, fog under a perspective is lit in a volume of froxels, in images kept
+        // at the froxels' size. A frame rendering the view without it lets them go.
+        let volumed = renders_view && fog::volumed(data.fog, perspective);
+        if volumed {
+            self.carried.fog.prepare(&self.device, rendered)?;
+        } else if renders_view {
+            self.carried.fog.forget();
+        }
         Ok(Effects {
             occluded,
             occlusion_size,
             occluded_against,
             reflected,
             traced,
+            volumed,
         })
     }
 }

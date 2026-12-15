@@ -12,10 +12,12 @@
 // - `Reflected`: `ReflectionData` in src/reflections.rs.
 // - `Push` and `Frame`: `Push` and `FrameData` in src/mesh/draw.rs.
 
-// The bindless set: cube textures, as the sky's prefiltered light is, through `cubes`; the sampler
-// that compares depth, `COMPARISON_SAMPLER`, through `comparisons`.
+// The bindless set: cube textures, as the sky's prefiltered light is, through `cubes`; volumes, as
+// the fog's is, through `volumes`; the sampler that compares depth, `COMPARISON_SAMPLER`, through
+// `comparisons`.
 [[vk::binding(0, 0)]] Texture2D textures[];
 [[vk::binding(0, 0)]] TextureCube cubes[];
+[[vk::binding(0, 0)]] Texture3D volumes[];
 [[vk::binding(1, 0)]] SamplerState samplers[];
 [[vk::binding(1, 0)]] SamplerComparisonState comparisons[];
 
@@ -136,7 +138,8 @@ struct Clusters {
 };
 
 // The view's height fog (fog.slang): densest low down, thinning exponentially with height, lit
-// from all around and by the sun.
+// from all around and by the sun, and within its volume's reach read from the volume's sums,
+// where lamps light it too.
 struct Fog {
     // The ambient light it scatters toward the eye, exposed; with a sky, times the sky's
     // `irradiance` the way the eye looks.
@@ -156,6 +159,22 @@ struct Fog {
     float least;
     // Henyey-Greenstein's g, for the sun's light, from 0 up to 1.
     float anisotropy;
+    // What `sun` is scaled by where the sun's shadows aren't taken: outside the volume.
+    float sun_share;
+    // From the world to clip space, unjittered: where a point falls among the volume's froxels.
+    float4x4 clip_from_world;
+    // The volume's sums, a bindless `Texture3D` of froxels: in each, the light scattered toward the
+    // eye and the share let through, from the eye to the froxel's far side. 0 for no volume, and in
+    // every pass but those that sample it.
+    uint sums;
+    // How far from the eye the volume reaches.
+    float reach;
+    // Where a distance falls among the slices: fog.slang's `volume_depth`.
+    float near;
+    float depth_scale;
+    // The share of the light reaching it that it scatters toward the eye, exposed: its color
+    // times the exposure. The volume's lamps are lit by it.
+    float3 scattered;
     uint unused;
 };
 

@@ -542,7 +542,8 @@ impl Module {
             };
             breaches.push(format!(
                 "it binds {}, {}, {at}, where a shader binds only the bindless set's \
-                 `Texture2D textures[]` or `TextureCube cubes[]` at set 0, binding 0, and \
+                 `Texture2D textures[]`, `TextureCube cubes[]` or `Texture3D volumes[]` at set 0, \
+                 binding 0, and \
                  `SamplerState samplers[]` or `SamplerComparisonState comparisons[]` at binding 1",
                 self.resource(variable),
                 self.name(variable.id)

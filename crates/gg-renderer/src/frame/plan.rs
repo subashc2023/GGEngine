@@ -600,10 +600,16 @@ fn plan_draws(
     };
     let fog = fogged.then(|| {
         let sky_light = plan.iter().flat_map(sky::Plan::sampled);
-        FogPasses {
-            plan: FogPass::plan(graph, size, depth, hdr, sky_light),
-            blended: shading(graph, label!("view blended"), cull, [None; 3]),
-        }
+        let clusters = reads.clusters.map(|clusters| clusters.buffer);
+        let volume = (viewing.fog_volume).map(|volumed| (volumed, reads.lit(), clusters));
+        let plan = FogPass::plan(graph, size, depth, hdr, sky_light, volume);
+        let blended = reads.shading(graph.render(label!("view blended")), cull, [None; 3]);
+        let blended = match plan.sums() {
+            Some(sums) => blended.sample(sums),
+            None => blended,
+        };
+        let blended = blended.keep(hdr).keep(ids).keep(motion).keep(depth).add();
+        FogPasses { plan, blended }
     });
     Drawn {
         hdr,

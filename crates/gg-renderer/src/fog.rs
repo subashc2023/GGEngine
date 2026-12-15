@@ -1,9 +1,13 @@
-//! Height fog, and the pass that applies it.
+//! Height fog, and the passes that apply it.
 //!
 //! The fog thins exponentially with height. It dims the light from what the view shows by its
 //! optical depth to the eye, integrated in closed form. It scatters the sky's light and the sun's
 //! toward the eye (`shaders/fog.slang`). The pass fogs what's opaque, the sky included, from the
 //! view's depth. The pass runs before what blends. What blends fogs itself as it draws.
+//!
+//! Within [`Fog::volume`] of a perspective's eye, the fog is lit and summed in a volume of froxels
+//! first (`shaders/fog_volume.slang`), so it takes the sun's shadows and lamps light it. Past it,
+//! the closed form goes on from the volume's far side.
 //!
 //! Under an atmosphere, the fog is nearer the eye than the air's haze. What's lit is hazed as it
 //! shades and fogged after. The sky from the atmosphere's table is treated the same way. The
@@ -12,16 +16,48 @@
 use std::sync::Arc;
 
 use bytemuck::NoUninit;
-use gg_core::math::{Mat4, Vec3};
+use gg_core::math::{Mat4, Vec3, libm};
 use gg_core::{Result, label};
-use gg_gpu::{ComputePass, ComputePipeline, Device, Frame, Graph, ImageId, PassId};
+use gg_gpu::{
+    BufferId, ComputePass, ComputePipeline, Device, Frame, Graph, ImageId, PassId, StorageImage,
+    Target,
+};
 
+use crate::mesh::FrameData;
+use crate::taa::halton;
 use crate::{RenderLight, RenderLightKind};
 
 static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/fogging.spv"));
+static VOLUME_SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/fog_volume.spv"));
 
 /// Pixels across and down per workgroup: `GROUP` in `shaders/fogging.slang`.
 const GROUP: u32 = 8;
+
+/// Pixels of the drawn view across and down per froxel.
+const FROXEL: u32 = 16;
+
+/// The most froxels across or down: Vulkan's least `maxImageDimension3D`. Past 4,096 pixels, froxels
+/// widen.
+const MOST_FROXELS: u32 = 256;
+
+/// The volume's slices from the eye: `FOG_SLICES` in `shaders/fog.slang`.
+const SLICES: u32 = 64;
+
+/// The distance from the eye, in world units, within which the volume's slices are about alike in
+/// thickness. Past it, they thicken in step with the distance: a slice is 1/15 as thick as it is far
+/// at 64 slices to 64 units.
+const NEAR: f32 = 1.0;
+
+/// Frame targets [`Volume`] takes: the froxels' light in two images that take turns, then their
+/// sums.
+pub(crate) const TARGETS: usize = 3;
+
+/// How many places in a froxel the volume's light cycles through, by Halton's bases 2, 3 and 5.
+const JITTERS: u64 = 16;
+
+/// The share of a frame's light the volume keeps when it blends into the last frame's: Unreal's
+/// (`r.VolumetricFog.HistoryWeight` 0.9). A moving shadow's shaft trails about 10 frames.
+const BLEND: f32 = 0.1;
 
 /// The largest Henyey-Greenstein g of the sun's lobe. At 1 the lobe narrows to an infinitely bright
 /// point.
@@ -32,8 +68,9 @@ const MOST_ANISOTROPIC: f32 = 0.99;
 /// The fog's density is `density` at `height`. It thins exponentially above by `falloff` and
 /// thickens below. It starts at `start` along the way from the eye. It scatters `color` of the
 /// light reaching it. That light is the sky's from all around (`luminance` without a sky), and the
-/// sun's (the brightest directional light) in a lobe as narrow as `anisotropy` makes it. The fog
-/// casts and takes no shadows, so `sun` scales the sun's light.
+/// sun's (the brightest directional light) in a lobe as narrow as `anisotropy` makes it. Within
+/// `volume` of the eye, the sun's shadows dim the sun's light, and point and spot lights light the
+/// fog too, in lobes alike. Past it, `sun` scales the sun's light.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Fog {
     /// The extinction at `height`: the share of light taken out per world unit.
@@ -61,14 +98,22 @@ pub struct Fog {
     /// The luminance of the light from all around in a world without a sky, in cd/m², before
     /// exposure. 10,000 by default, about a bright day's sky.
     pub luminance: f32,
-    /// How much of the sun's light reaches the fog. 1 (the default) is the open. Less stands in for
-    /// shadows the fog doesn't take, such as a courtyard's walls.
+    /// How much of the sun's light reaches the fog past `volume`. 1 (the default) is the open. Less
+    /// stands in for shadows the fog doesn't take there, such as a courtyard's walls.
     pub sun: f32,
     /// How much more of the sun's light the fog scatters forward than other ways.
     ///
     /// This is Henyey-Greenstein's g. At 0 the fog scatters alike every way. Toward 1, a glow round
     /// the sun narrows and brightens. Clamped to 0.99. 0.6 by default.
     pub anisotropy: f32,
+    /// How far from the eye the fog takes the sun's shadows and the frame's point and spot
+    /// lights, in world units. 64 by default.
+    ///
+    /// Within it, the fog is lit in froxels, 16 pixels across and 64 slices deep, so a shadow
+    /// narrower than a froxel blurs. Point and spot lights cast no shadows into it. Past it, and in
+    /// an orthographic view, every point is lit alike by the sky and the sun, as if nothing
+    /// shadowed it. 0 for nowhere, which costs nothing.
+    pub volume: f32,
 }
 
 impl Default for Fog {
@@ -83,6 +128,7 @@ impl Default for Fog {
             luminance: 10_000.0,
             sun: 1.0,
             anisotropy: 0.6,
+            volume: 64.0,
         }
     }
 }
@@ -104,6 +150,7 @@ impl Fog {
             ("luminance", self.luminance),
             ("sun", self.sun),
             ("anisotropy", self.anisotropy),
+            ("volume", self.volume),
         ];
         (numbers.into_iter()).find_map(|(name, number)| (!number.is_finite()).then_some(name))
     }
@@ -129,6 +176,14 @@ pub(crate) struct FogData {
     start: f32,
     least: f32,
     anisotropy: f32,
+    sun_share: f32,
+    clip_from_world: Mat4,
+    /// The sums' texture slot, set only for the passes that sample them ([`FogData::summed`]).
+    sums: u32,
+    reach: f32,
+    near: f32,
+    depth_scale: f32,
+    scattered: Vec3,
     unused: u32,
 }
 
@@ -136,12 +191,14 @@ impl FogData {
     /// Returns `fog`'s data at `exposure`, or the default if the fog doesn't show.
     ///
     /// The fog is lit from all around by the sky's luminance `sky`, or by its own without a sky.
-    /// It's also lit by [`sun`].
+    /// It's also lit by [`sun`]. With `volume`, the frame's world-to-clip matrix without
+    /// antialiasing's offset, it reaches [`Fog::volume`] in a volume: see [`FogPass`].
     pub(crate) fn new(
         fog: Option<Fog>,
         sky: Option<f32>,
         lights: &[RenderLight],
         exposure: f32,
+        volume: Option<Mat4>,
     ) -> Self {
         let Some(fog) = fog.filter(Fog::shows) else {
             return Self::default();
@@ -149,21 +206,42 @@ impl FogData {
         let scattered = fog.color.max(Vec3::ZERO) * exposure;
         let around = sky.unwrap_or(fog.luminance).max(0.0);
         let sun = sun(lights);
+        let reach = if volume.is_some() { fog.volume } else { 0.0 };
         Self {
             ambient: scattered * around,
             density: fog.density,
-            sun: sun.map_or(Vec3::ZERO, |(_, light)| {
-                scattered * light * fog.sun.max(0.0)
-            }),
+            sun: sun.map_or(Vec3::ZERO, |(_, light)| scattered * light),
             falloff: fog.falloff.max(0.0),
             to_sun: sun.map_or(Vec3::Y, |(to_sun, _)| to_sun),
             height: fog.height,
             start: fog.start.max(0.0),
             least: 1.0 - fog.opacity.clamp(0.0, 1.0),
             anisotropy: fog.anisotropy.clamp(0.0, MOST_ANISOTROPIC),
+            sun_share: fog.sun.max(0.0),
+            clip_from_world: volume.unwrap_or(Mat4::ZERO),
+            sums: 0,
+            reach,
+            near: NEAR,
+            depth_scale: if reach > 0.0 {
+                1.0 / libm::log2f(1.0 + reach / NEAR)
+            } else {
+                0.0
+            },
+            scattered,
             unused: 0,
         }
     }
+
+    /// The data with the volume's sums at texture slot `sums`, for a pass that samples them.
+    fn summed(self, sums: u32) -> Self {
+        Self { sums, ..self }
+    }
+}
+
+/// Whether a frame fogs within [`Fog::volume`] through a volume: in fog that shows, with a
+/// volume, through a perspective.
+pub(crate) fn volumed(fog: Option<Fog>, perspective: bool) -> bool {
+    perspective && fog.is_some_and(|fog| fog.shows() && fog.volume > 0.0)
 }
 
 /// Returns the way toward the sun, a unit vector, and the sun's light in lux.
@@ -195,9 +273,181 @@ struct FogPush {
     target: u32,
 }
 
-/// Fogs the view's colors from its depth.
+/// `VolumePush` in `shaders/fog_volume.slang`, field for field.
+#[repr(C)]
+#[derive(Clone, Copy, NoUninit)]
+struct VolumePush {
+    frame: u64,
+    volume: u64,
+    size: [u32; 2],
+    light: u32,
+    sums: u32,
+    history: u32,
+    unused: u32,
+}
+
+/// `VolumeFrame` in `shaders/fog_volume.slang`, field for field.
+#[repr(C)]
+#[derive(Clone, Copy, NoUninit)]
+struct VolumeFrame {
+    world_from_clip: Mat4,
+    last_clip_from_world: Mat4,
+    last_eye: Vec3,
+    blend: f32,
+    jitter: Vec3,
+    unused: u32,
+}
+
+/// The fog's volume, kept from frame to frame in storage images, made at the froxels' size: the
+/// froxels' light in two images that take turns, then their sums.
+///
+/// Each frame lights one light image, blending into the other, which the frame before lit, where
+/// each froxel's point was then. It's apart from [`FogPass`] because a frame takes its images as
+/// targets while recording.
+#[derive(Default)]
+pub(crate) struct Volume {
+    images: Option<[StorageImage; TARGETS]>,
+    last: Option<Lit>,
+    /// Frames lit. The count picks each frame's place in its froxels and its light image.
+    lit: u64,
+}
+
+/// The last frame that lit the volume: its number, the froxels across and down, the volume's
+/// reach, its world-to-clip matrix without antialiasing's offset, and its eye.
+#[derive(Clone, Copy)]
+struct Lit {
+    frame: u64,
+    size: [u32; 2],
+    reach: f32,
+    clip_from_world: Mat4,
+    eye: Vec3,
+}
+
+/// What a frame fogging through the volume takes of it ([`Volume::volumed`]).
+#[derive(Clone, Copy)]
+pub(crate) struct Volumed {
+    /// Its first target.
+    first: usize,
+    /// Which of its two light images the frame lights.
+    turn: usize,
+    /// The last frame's world-to-clip matrix without antialiasing's offset and its eye, if the
+    /// frame blends into its light.
+    history: Option<(Mat4, Vec3)>,
+    /// Where in its froxel the frame samples, 0 to 1 each way, before each froxel's own turn. A
+    /// frame without history samples the middles.
+    jitter: Vec3,
+}
+
+impl Volume {
+    /// Makes its images for a view drawn at `size`, if there are none or they're another size.
+    /// Images made again hold nothing to blend into.
+    pub(crate) fn prepare(&mut self, device: &Arc<Device>, size: [u32; 2]) -> Result<()> {
+        let froxels = froxels(size);
+        let made = |image: &StorageImage| image.size() == [froxels[0], froxels[1]];
+        if (self.images.as_ref()).is_some_and(|images| made(&images[0])) {
+            return Ok(());
+        }
+        // The old ones retire once the GPU is done with them.
+        self.forget();
+        let image = |name| StorageImage::volume(device, froxels, name);
+        self.images = Some([
+            image("fog volume light 0")?,
+            image("fog volume light 1")?,
+            image("fog volume sums")?,
+        ]);
+        Ok(())
+    }
+
+    /// Drops its images and what they hold, like a frame fogging without a volume does.
+    pub(crate) fn forget(&mut self) {
+        self.images = None;
+        self.last = None;
+    }
+
+    /// Moves what it keeps into the space of a frame whose origin is `by` further along.
+    ///
+    /// What was at `p` is at `p - by`: see [`RenderData::origin`](crate::RenderData::origin).
+    pub(crate) fn moved(&mut self, by: Vec3) {
+        if let Some(last) = &mut self.last {
+            last.clip_from_world *= Mat4::from_translation(by);
+            last.eye -= by;
+        }
+    }
+
+    /// What frame `frame`, drawn at `size` and reaching `reach`, takes of the volume, whose first
+    /// target is `first`.
+    ///
+    /// It blends into the light of the frame before, if that lit the volume at this size and
+    /// reach, and the view isn't `cut`.
+    pub(crate) fn volumed(
+        &self,
+        first: usize,
+        frame: u64,
+        size: [u32; 2],
+        reach: f32,
+        cut: bool,
+    ) -> Volumed {
+        let [across, down, _] = froxels(size);
+        let history = (self.last)
+            .filter(|last| {
+                !cut && last.frame + 1 == frame
+                    && last.size == [across, down]
+                    && last.reach == reach
+            })
+            .map(|last| (last.clip_from_world, last.eye));
+        let index = self.lit % JITTERS + 1;
+        let jitter = Vec3::new(halton(index, 2), halton(index, 3), halton(index, 5));
+        Volumed {
+            first,
+            turn: (self.lit % 2) as usize,
+            history,
+            jitter,
+        }
+    }
+
+    /// Notes that submitted frame `frame` lit the volume, drawn at `size` and reaching `reach`, by
+    /// `clip_from_world` without antialiasing's offset, from `eye`.
+    pub(crate) fn lit(
+        &mut self,
+        frame: u64,
+        size: [u32; 2],
+        reach: f32,
+        clip_from_world: Mat4,
+        eye: Vec3,
+    ) {
+        let [across, down, _] = froxels(size);
+        self.lit += 1;
+        self.last = Some(Lit {
+            frame,
+            size: [across, down],
+            reach,
+            clip_from_world,
+            eye,
+        });
+    }
+
+    /// The images, as a frame that fogs through the volume takes them as targets.
+    ///
+    /// # Panics
+    ///
+    /// - [`Volume::prepare`] hasn't made them.
+    pub(crate) fn targets(&mut self) -> [Target<'_>; TARGETS] {
+        let images = (self.images.as_mut()).expect("a frame binds the volume it prepared");
+        images.each_mut().map(Target::Storage)
+    }
+}
+
+/// The volume's froxels across, down and deep for a view drawn at `size`.
+fn froxels(size: [u32; 2]) -> [u32; 3] {
+    let [across, down] = size.map(|side| side.div_ceil(FROXEL).clamp(1, MOST_FROXELS));
+    [across, down, SLICES]
+}
+
+/// Fogs the view's colors from its depth, through the volume within its reach.
 pub(crate) struct FogPass {
     pipeline: ComputePipeline,
+    light: ComputePipeline,
+    sum: ComputePipeline,
 }
 
 pub(crate) struct Plan {
@@ -205,49 +455,163 @@ pub(crate) struct Plan {
     size: [u32; 2],
     depth: ImageId,
     colors: ImageId,
+    volume: Option<VolumePlan>,
+}
+
+/// The fog's volume in a frame's graph.
+struct VolumePlan {
+    light_pass: PassId,
+    sum_pass: PassId,
+    light: ImageId,
+    /// The light the frame before lit, if the frame blends into it.
+    last: Option<ImageId>,
+    sums: ImageId,
+    froxels: [u32; 3],
+    volumed: Volumed,
+}
+
+impl Plan {
+    /// The volume's sums, which the passes that draw what blends sample, if the frame has a
+    /// volume.
+    pub(crate) fn sums(&self) -> Option<ImageId> {
+        self.volume.as_ref().map(|volume| volume.sums)
+    }
 }
 
 impl FogPass {
     pub(crate) fn new(device: &Arc<Device>) -> Result<Self> {
         Ok(Self {
             pipeline: ComputePipeline::new(device, "fog", SPIRV, c"fog_main")?,
+            light: ComputePipeline::new(device, "fog volume light", VOLUME_SPIRV, c"light_main")?,
+            sum: ComputePipeline::new(device, "fog volume sums", VOLUME_SPIRV, c"sum_main")?,
         })
     }
 
     /// Declares the pass that fogs `colors` from `depth` in `graph`. It also samples `lit`, the
     /// sky's light images, in the frame that prefilters them.
+    ///
+    /// With `volume`, what the frame takes of the volume, what its light samples (the sky's
+    /// light, the atmosphere's tables and the shadow maps) and the lights' clusters, the volume's
+    /// passes come first.
     pub(crate) fn plan(
         graph: &mut Graph,
         size: [u32; 2],
         depth: ImageId,
         colors: ImageId,
         lit: impl Iterator<Item = ImageId>,
+        volume: Option<(Volumed, impl Iterator<Item = ImageId>, Option<BufferId>)>,
     ) -> Plan {
+        let volume = volume.map(|(volumed, sampled, clusters)| {
+            let Volumed { first, turn, .. } = volumed;
+            let light = graph.target(first + turn);
+            let last = volumed.history.map(|_| graph.target(first + 1 - turn));
+            let sums = graph.target(first + 2);
+            let light_pass = sampled.chain(last).fold(
+                graph.compute(label!("fog volume light")),
+                ComputePass::sample,
+            );
+            let light_pass = match clusters {
+                Some(clusters) => light_pass.read_buffer(clusters),
+                None => light_pass,
+            };
+            VolumePlan {
+                light_pass: light_pass.overwrite(light).add(),
+                sum_pass: (graph.compute(label!("fog volume sums")))
+                    .sample(light)
+                    .overwrite(sums)
+                    .add(),
+                light,
+                last,
+                sums,
+                froxels: froxels(size),
+                volumed,
+            }
+        });
         let pass = lit.fold(
             graph.compute(label!("fog")).sample(depth),
             ComputePass::sample,
         );
+        let pass = match &volume {
+            Some(volume) => pass.sample(volume.sums),
+            None => pass,
+        };
         Plan {
             pass: pass.write(colors).add(),
             size,
             depth,
             colors,
+            volume,
         }
     }
 
-    /// Records `plan`'s pass as the frame's next. `clip_from_world` includes antialiasing's offset.
-    /// `data` is the frame's data, read by the fog and sky shaders.
+    /// Records `plan`'s passes as the frame's next. `clip_from_world` includes antialiasing's
+    /// offset; `unjittered` doesn't. `data` is the frame's data, uploaded at `data_at`, which the
+    /// fog and sky shaders read.
+    ///
+    /// Returns the address of the frame's data for what blends after: with the volume's sums, if
+    /// it has a volume.
     pub(crate) fn record(
         &self,
         frame: &mut Frame<'_>,
         plan: &Plan,
         clip_from_world: Mat4,
-        data: u64,
-    ) {
+        unjittered: Mat4,
+        data: &FrameData,
+        data_at: u64,
+    ) -> Result<u64> {
+        if let Some(volume) = &plan.volume {
+            let [across, down, deep] = volume.froxels;
+            let Volumed {
+                history, jitter, ..
+            } = volume.volumed;
+            let (last_clip_from_world, last_eye) = history.unwrap_or((Mat4::ZERO, Vec3::ZERO));
+            let lit = VolumeFrame {
+                world_from_clip: unjittered.inverse(),
+                last_clip_from_world,
+                last_eye,
+                blend: BLEND,
+                jitter,
+                unused: 0,
+            };
+            let mut pass = frame.compute(volume.light_pass);
+            let push = VolumePush {
+                frame: data_at,
+                volume: pass.upload(bytemuck::bytes_of(&lit))?.address(),
+                size: [across, down],
+                light: pass.storage(volume.light, 0),
+                sums: 0,
+                history: volume.last.map_or(0, |last| pass.sampled(last)),
+                unused: 0,
+            };
+            pass.set_pipeline(&self.light);
+            pass.push_constants(bytemuck::bytes_of(&push));
+            // `light_main`'s workgroups are 4 froxels each way.
+            pass.dispatch([across.div_ceil(4), down.div_ceil(4), deep.div_ceil(4)]);
+            drop(pass);
+            let mut pass = frame.compute(volume.sum_pass);
+            let push = VolumePush {
+                light: pass.sampled(volume.light),
+                sums: pass.storage(volume.sums, 0),
+                ..push
+            };
+            pass.set_pipeline(&self.sum);
+            pass.push_constants(bytemuck::bytes_of(&push));
+            pass.dispatch([across.div_ceil(GROUP), down.div_ceil(GROUP), 1]);
+        }
         let mut pass = frame.compute(plan.pass);
+        let fogged = match &plan.volume {
+            Some(volume) => {
+                let summed = FrameData {
+                    fog: data.fog.summed(pass.sampled(volume.sums)),
+                    ..*data
+                };
+                pass.upload(bytemuck::bytes_of(&summed))?.address()
+            }
+            None => data_at,
+        };
         let push = FogPush {
             world_from_clip: clip_from_world.inverse(),
-            frame: data,
+            frame: fogged,
             size: plan.size,
             depth: pass.sampled(plan.depth),
             target: pass.storage(plan.colors, 0),
@@ -256,6 +620,7 @@ impl FogPass {
         pass.push_constants(bytemuck::bytes_of(&push));
         let [across, down] = plan.size.map(|side| side.div_ceil(GROUP));
         pass.dispatch([across, down, 1]);
+        Ok(fogged)
     }
 }
 
@@ -275,7 +640,7 @@ mod tests {
     }
 
     /// Fog that doesn't show fogs nothing. Each light is multiplied by the exposure. At least what
-    /// the opacity leaves comes through.
+    /// the opacity leaves comes through. The sun's share scales the sun only outside a volume.
     #[test]
     fn fog_takes_its_light_from_the_sky_or_its_own_and_the_brightest_sun() {
         let lights = [
@@ -295,22 +660,26 @@ mod tests {
             opacity: 0.75,
             ..Fog::default()
         };
-        assert_eq!(FogData::new(None, None, &lights, 1.0), FogData::default());
+        assert_eq!(
+            FogData::new(None, None, &lights, 1.0, None),
+            FogData::default()
+        );
         let thin = Fog {
             density: 0.0,
             ..fog
         };
         assert_eq!(
-            FogData::new(Some(thin), None, &lights, 1.0),
+            FogData::new(Some(thin), None, &lights, 1.0, None),
             FogData::default()
         );
-        let unlit = FogData::new(Some(fog), None, &lights, 0.5);
+        let unlit = FogData::new(Some(fog), None, &lights, 0.5, None);
         assert_eq!(unlit.ambient, Vec3::new(50.0, 25.0, 12.5));
         // The first of the two equally bright. The point light and the one of no way are skipped.
         assert_eq!(unlit.to_sun, Vec3::Z);
-        assert_eq!(unlit.sun, Vec3::new(0.25, 0.5, 0.0625));
+        assert_eq!(unlit.sun, Vec3::new(0.5, 1.0, 0.125));
+        assert_eq!(unlit.sun_share, 0.5);
         assert_eq!(unlit.least, 0.25);
-        let lit = FogData::new(Some(fog), Some(8.0), &[], 0.5);
+        let lit = FogData::new(Some(fog), Some(8.0), &[], 0.5, None);
         assert_eq!(lit.ambient, Vec3::new(4.0, 2.0, 1.0));
         assert_eq!(lit.sun, Vec3::ZERO);
         let sharp = Fog {
@@ -318,9 +687,35 @@ mod tests {
             ..fog
         };
         assert_eq!(
-            FogData::new(Some(sharp), None, &[], 1.0).anisotropy,
+            FogData::new(Some(sharp), None, &[], 1.0, None).anisotropy,
             MOST_ANISOTROPIC
         );
+    }
+
+    /// Fog that shows, with a volume, fogs through one under a perspective. Its slices reach the
+    /// volume, and the volume's slot comes only with the pass that samples it.
+    #[test]
+    fn fog_with_a_volume_reaches_it_in_slices() {
+        let fog = Fog::default();
+        assert!(volumed(Some(fog), true));
+        assert!(!volumed(Some(fog), false), "orthographic");
+        assert!(!volumed(None, true));
+        let none = Fog { volume: 0.0, ..fog };
+        assert!(!volumed(Some(none), true));
+        let thin = Fog {
+            density: 0.0,
+            ..fog
+        };
+        assert!(!volumed(Some(thin), true));
+        let at = Mat4::from_translation(Vec3::X);
+        let data = FogData::new(Some(fog), None, &[], 1.0, Some(at));
+        assert_eq!((data.clip_from_world, data.reach, data.sums), (at, 64.0, 0));
+        // The last slice's far side is the reach: `volume_distance` of 1 in `shaders/fog.slang`.
+        let far = data.near * libm::exp2f(1.0 / data.depth_scale) - data.near;
+        assert!((far - 64.0).abs() < 1e-3, "{far}");
+        assert_eq!(data.summed(7).sums, 7);
+        let closed = FogData::new(Some(fog), None, &[], 1.0, None);
+        assert_eq!((closed.reach, closed.depth_scale), (0.0, 0.0));
     }
 
     /// Its light would turn the view black.
@@ -392,12 +787,19 @@ mod tests {
                 },
                 "anisotropy",
             ),
+            (
+                Fog {
+                    volume: f32::INFINITY,
+                    ..finite
+                },
+                "volume",
+            ),
         ];
         for (fog, name) in broken {
             assert_eq!(fog.non_finite(), Some(name), "{fog:?}");
             assert!(!fog.shows(), "{fog:?} shows");
             assert_eq!(
-                FogData::new(Some(fog), None, &[], 1.0),
+                FogData::new(Some(fog), None, &[], 1.0, None),
                 FogData::default(),
                 "{fog:?}"
             );

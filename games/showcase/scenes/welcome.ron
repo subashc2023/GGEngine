@@ -30,6 +30,7 @@
                     luminance: 10000.0,
                     sun: 30.0,
                     anisotropy: 0.88,
+                    volume: 0.0,
                 )),
                 reflections: Some((
                     distance: 100.0,

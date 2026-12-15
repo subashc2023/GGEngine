@@ -17,9 +17,13 @@
 //   light from round that way would scatter; without a sky, the fog's color alone.
 // - the sun's: Henyey-Greenstein's phase function, a lobe toward the sun as narrow as `anisotropy`
 //   makes it, normalized over the sphere so it scatters no more than reaches it (Henyey and
-//   Greenstein, "Diffuse Radiation in the Galaxy", 1941).
+//   Greenstein, "Diffuse Radiation in the Galaxy", 1941). It's scaled by `sun_share`.
 //
-// What's let through is `least` or more, the opacity's cap.
+// Within the fog's volume (`sums` not 0), the way to a point is read from the sums that
+// fog_volume.slang adds up front to back, where the sun's light is shadowed instead of scaled. Past
+// the volume's reach, the closed form goes on from its far side.
+//
+// What's let through is `least` or more, the opacity's cap, over the whole way.
 
 #include "common.slang"
 
@@ -30,14 +34,18 @@ static const float PER_STERADIAN = 0.0795774715;
 static const float DENSEST = 60.0;
 // The most optical depth taken: e^-80 lets through less than a half float holds.
 static const float DEEPEST = 80.0;
+// The volume's slices from the eye: `SLICES` in src/fog.rs.
+static const float FOG_SLICES = 64.0;
 
-// The share of the light, 0 to 1, the fog lets through from `along` past its start, `way` from
-// `origin`, or from infinitely far if `endless`.
-float transmittance(Fog fog, float3 origin, float3 way, float along, bool endless) {
+// The share of the light, 0 to 1, the fog lets through between `from` and `to` along `way` from
+// `origin`, or from `from` to infinitely far if `endless`. Neither end is nearer than its start.
+float transmittance(Fog fog, float3 origin, float3 way, float from, float to, bool endless) {
+    from = max(from, fog.start);
+    float along = to - from;
     if (!endless && !(along > 0.0)) {
         return 1.0;
     }
-    float y = origin.y + way.y * fog.start;
+    float y = origin.y + way.y * from;
     float k = fog.falloff;
     float rising = k * way.y;
     float depth;
@@ -58,6 +66,49 @@ float transmittance(Fog fog, float3 origin, float3 way, float along, bool endles
     return exp(-min(depth, DEEPEST));
 }
 
+// Henyey-Greenstein's phase function of `g`, per steradian, for light coming from `to_light` seen
+// along `way`, both unit vectors.
+float fog_phase(float g, float3 way, float3 to_light) {
+    float spread = 1.0 + g * g - 2.0 * g * dot(way, to_light);
+    return PER_STERADIAN * (1.0 - g * g) / (spread * sqrt(spread));
+}
+
+// The light the fog scatters toward the eye, exposed, per unit of light it takes out, seen along
+// `way`: the ambient light, and the sun's times its phase and `sunlit`.
+float3 fog_light(Frame frame, float3 way, float sunlit) {
+    Fog fog = frame.fog;
+    float3 light = fog.ambient;
+    if (frame.specular_levels > 0) {
+        SamplerState clamp_ = samplers[LINEAR_CLAMP];
+        light *= cubes[frame.irradiance].SampleLevel(clamp_, way, 0.0).rgb;
+    }
+    return light + fog.sun * (sunlit * fog_phase(fog.anisotropy, way, fog.to_sun));
+}
+
+// How deep among the volume's slices `distance` from the eye is: 0 at the eye, 1 at its reach. The
+// slices thicken with distance, like the clusters' do.
+float volume_depth(Fog fog, float distance) {
+    return log2(1.0 + distance / fog.near) * fog.depth_scale;
+}
+
+// The distance from the eye `depth` among the volume's slices is: `volume_depth` undone.
+float volume_distance(Fog fog, float depth) {
+    return fog.near * (exp2(depth / fog.depth_scale) - 1.0);
+}
+
+// The volume's sums to `distance` along `way` from `origin`, within its reach: rgb, the light
+// scattered toward the eye; a, the share let through. Each slice's sum is at its far side, and the
+// first slice's starts from nothing at the eye.
+float4 volume_sums(Fog fog, float3 origin, float3 way, float distance) {
+    float4 clip = mul(fog.clip_from_world, float4(origin + way * distance, 1.0));
+    float2 uv = clip.xy / clip.w * 0.5 + 0.5;
+    float slices = volume_depth(fog, distance) * FOG_SLICES;
+    float3 at = float3(uv, (max(slices, 1.0) - 0.5) / FOG_SLICES);
+    float4 sums = volumes[fog.sums].SampleLevel(samplers[LINEAR_CLAMP], at, 0.0);
+    float near = saturate(slices);
+    return float4(sums.rgb * near, lerp(1.0, sums.a, near));
+}
+
 // What the frame's fog does to light from `distance` along `way`, a unit vector, from `origin`, or
 // from infinitely far if `endless`: rgb, the light it scatters toward the eye, exposed; a, the
 // share it lets through.
@@ -66,17 +117,22 @@ float4 fog_along(Frame frame, float3 origin, float3 way, float distance, bool en
     if (!(fog.density > 0.0)) {
         return float4(0.0, 0.0, 0.0, 1.0);
     }
-    float through =
-        max(transmittance(fog, origin, way, distance - fog.start, endless), fog.least);
-    float3 light = fog.ambient;
-    if (frame.specular_levels > 0) {
-        SamplerState clamp_ = samplers[LINEAR_CLAMP];
-        light *= cubes[frame.irradiance].SampleLevel(clamp_, way, 0.0).rgb;
+    float3 light = fog_light(frame, way, fog.sun_share);
+    if (fog.sums == 0) {
+        float through = max(transmittance(fog, origin, way, 0.0, distance, endless), fog.least);
+        return float4(light * (1.0 - through), through);
     }
-    float g = fog.anisotropy;
-    float spread = 1.0 + g * g - 2.0 * g * dot(way, fog.to_sun);
-    light += fog.sun * (PER_STERADIAN * (1.0 - g * g) / (spread * sqrt(spread)));
-    return float4(light * (1.0 - through), through);
+    bool past = endless || distance > fog.reach;
+    float4 sums = volume_sums(fog, origin, way, past ? fog.reach : distance);
+    if (past) {
+        float rest = transmittance(fog, origin, way, fog.reach, distance, endless);
+        sums = float4(sums.rgb + sums.a * light * (1.0 - rest), sums.a * rest);
+    }
+    // The opacity's cap on the whole way. Where the light is alike all along, this is the closed
+    // form's `light * (1 - through)`.
+    float through = max(sums.a, fog.least);
+    float lost = 1.0 - sums.a;
+    return float4(lost > 1e-6 ? sums.rgb * ((1.0 - through) / lost) : sums.rgb, through);
 }
 
 // The ray the view sees a point along, and the point's distance on it.

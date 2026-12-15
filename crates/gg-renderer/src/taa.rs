@@ -75,7 +75,7 @@ const OFFSETS: u64 = 8;
 pub(crate) const TARGETS: usize = 6;
 
 /// The `index`th base-`base` Halton number: its digits mirrored about the point.
-fn halton(mut index: u64, base: u64) -> f32 {
+pub(crate) fn halton(mut index: u64, base: u64) -> f32 {
     let (mut fraction, mut result) = (1.0, 0.0);
     while index > 0 {
         fraction /= base as f32;

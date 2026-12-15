@@ -163,7 +163,7 @@ fn every_setting_has_its_row() {
             seen += 1;
         }
     }
-    assert_eq!(seen, 44);
+    assert_eq!(seen, 45);
     for (name, kind) in [
         ("row:own0", Kind::Toggle),
         ("row:own1", Kind::Stepper),
@@ -229,6 +229,7 @@ fn acted_on(bench: &mut Bench, setting: Setting) -> String {
             bloom: 0.04,
             ambient_occlusion: Some(gg_renderer::AmbientOcclusion::default()),
             reflections: Some(gg_renderer::Reflections::default()),
+            fog: Some(gg_renderer::Fog::default()),
             depth_of_field: Some(gg_renderer::DepthOfField::default()),
             motion_blur: Some(gg_renderer::MotionBlur::default()),
             lens: gg_renderer::Lens {
@@ -244,6 +245,7 @@ fn acted_on(bench: &mut Bench, setting: Setting) -> String {
             frame.bloom,
             frame.ambient_occlusion.is_some(),
             frame.reflections.is_some(),
+            frame.fog.map(|fog| fog.volume),
             frame.depth_of_field.is_some(),
             frame.motion_blur.is_some(),
             frame.lens == gg_renderer::Lens::NONE,
@@ -268,6 +270,7 @@ fn acted_on(bench: &mut Bench, setting: Setting) -> String {
         | Setting::Shadows
         | Setting::AmbientOcclusion
         | Setting::Reflections
+        | Setting::VolumetricFog
         | Setting::Bloom
         | Setting::DepthOfField
         | Setting::MotionBlur

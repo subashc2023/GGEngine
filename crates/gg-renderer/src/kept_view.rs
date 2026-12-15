@@ -7,7 +7,8 @@
 //!
 //! - Only a blurred view is kept. A sharp one would show the noise of the frame it stopped at.
 //! - What accumulates over frames goes by the frames that drew, as [`KeptView::shown`] counts the
-//!   rest. So antialiasing, ambient occlusion, reflections and motion blur go on where they were.
+//!   rest. So antialiasing, ambient occlusion, reflections, motion blur and the fog's volume go on
+//!   where they were.
 //! - What reads more than the view's colors draws the view: a pick, an outline, a view mode, a list
 //!   of the frame's images, and a lit sprite on the canvas.
 //!

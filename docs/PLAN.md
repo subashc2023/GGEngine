@@ -294,7 +294,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Shadows from point and spot lights and several suns, for models and sprites alike; blended cascades, a setting for their count, soft and contact shadows | A game needs them |
 | A model's lights left out where a scene places it: the 16 Bistros shine 16 suns | A scene places a sun-holding model more than once |
 | Skies: clouds, night, space, sunlight dimmed at each point, haze on unlit draws; image skies turned, mipped, prefiltered over frames | A sky needs it |
-| Volumetric fog, lit and shadowed in froxels; local fog volumes; fog that drifts | A game needs shafts or mist |
+| Fog: the sky's light occluded in it, local volumes, fog that drifts, lamps' shadows in it, a scattering scale per light, quality levels, orthographic views' volume, its passes on the compute queue | Shafts indoors, a game needs mist or shadowed lamps, or cheaper fog |
 | AO: bent normals, normal maps' horizons, ortho views, quality settings, a visibility bitmask, ray traced | A look, projection or device needs it |
 | Reflections: probes, rays sampled by roughness, cheaper traces, ortho views, TAA's history reused | Interiors, rough glossy floors, slow devices |
 | HD-2D: sprites in reflections, which needs their normals written; billboards casting turned to the sun, not the view, whose side light now thins their shadows; sprite shadows' and tilt-shift's frame times measured | A scene's water should mirror its sprites, a side sun looks wrong, or a profile asks |

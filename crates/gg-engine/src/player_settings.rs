@@ -64,6 +64,7 @@ pub struct Graphics {
     pub shadows: ShadowChoice,
     pub ambient_occlusion: bool,
     pub reflections: bool,
+    pub volumetric_fog: bool,
     pub bloom: bool,
     pub depth_of_field: bool,
     pub motion_blur: bool,
@@ -131,6 +132,8 @@ pub struct PlayerSettings {
     pub bloom: bool,
     pub ambient_occlusion: bool,
     pub reflections: bool,
+    /// Fog that takes the sun's shadows and lamps' light (`Fog::volume` in gg-renderer).
+    pub volumetric_fog: bool,
     pub depth_of_field: bool,
     pub motion_blur: bool,
     /// Vignette, chromatic aberration and film grain.
@@ -218,6 +221,7 @@ impl Default for PlayerSettings {
             bloom: true,
             ambient_occlusion: true,
             reflections: true,
+            volumetric_fog: true,
             depth_of_field: true,
             motion_blur: true,
             lens_effects: true,
@@ -270,6 +274,7 @@ impl PlayerSettings {
             shadows: self.shadows,
             ambient_occlusion: self.ambient_occlusion,
             reflections: self.reflections,
+            volumetric_fog: self.volumetric_fog,
             bloom: self.bloom,
             depth_of_field: self.depth_of_field,
             motion_blur: self.motion_blur,
@@ -283,6 +288,7 @@ impl PlayerSettings {
             shadows: self.shadows,
             ambient_occlusion: self.ambient_occlusion,
             reflections: self.reflections,
+            volumetric_fog: self.volumetric_fog,
             bloom: self.bloom,
             depth_of_field: self.depth_of_field,
             motion_blur: self.motion_blur,
@@ -384,6 +390,11 @@ impl PlayerSettings {
         }
         if !self.reflections {
             frame.reflections = None;
+        }
+        if !self.volumetric_fog
+            && let Some(fog) = &mut frame.fog
+        {
+            fog.volume = 0.0;
         }
         if !self.depth_of_field {
             frame.depth_of_field = None;
@@ -734,12 +745,13 @@ mod tests {
     }
 
     /// Effects that are off leave the frame, and antialiasing changes only where a scene has it.
-    /// The defaults leave a frame as it was.
+    /// Volumetric fog off leaves the fog without its volume. The defaults leave a frame as it was.
     #[test]
     fn effects_that_are_off_leave_the_frame() {
         let full = || Extracted {
             bloom: 0.04,
             ambient_occlusion: Some(gg_renderer::AmbientOcclusion::default()),
+            fog: Some(gg_renderer::Fog::default()),
             antialiasing: Antialiasing::Taa,
             ..Extracted::default()
         };
@@ -748,19 +760,28 @@ mod tests {
             (
                 frame.bloom,
                 frame.ambient_occlusion.is_some(),
+                frame.fog.map(|fog| fog.volume),
                 frame.antialiasing,
             )
         };
         let mut settings = PlayerSettings::default();
-        assert_eq!(limited(&settings, full()), (0.04, true, Antialiasing::Taa));
+        let volume = gg_renderer::Fog::default().volume;
+        assert_eq!(
+            limited(&settings, full()),
+            (0.04, true, Some(volume), Antialiasing::Taa)
+        );
         settings.bloom = false;
         settings.ambient_occlusion = false;
+        settings.volumetric_fog = false;
         settings.antialiasing = AntialiasingChoice::Smaa;
-        assert_eq!(limited(&settings, full()), (0.0, false, Antialiasing::Smaa));
+        assert_eq!(
+            limited(&settings, full()),
+            (0.0, false, Some(0.0), Antialiasing::Smaa)
+        );
         let pixels = Extracted {
             antialiasing: Antialiasing::None,
             ..full()
         };
-        assert_eq!(limited(&settings, pixels).2, Antialiasing::None);
+        assert_eq!(limited(&settings, pixels).3, Antialiasing::None);
     }
 }

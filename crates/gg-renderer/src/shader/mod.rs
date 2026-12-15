@@ -358,6 +358,8 @@ impl Shaders {
     ///     through `NonUniformResourceIndex`, because one draw's instances can differ;
     ///   - the cubes the frame's data names, through `[[vk::binding(0, 0)]] TextureCube cubes[]`,
     ///     the same binding;
+    ///   - the fog's volume the frame's data names, through `[[vk::binding(0, 0)]] Texture3D
+    ///     volumes[]`, the same binding, as `shaders/fog.slang` reads it;
     ///   - the shadow maps the frame's data names, only by comparison (`SampleCmp`), through
     ///     `[[vk::binding(1, 0)]] SamplerComparisonState comparisons[]`, the samplers' binding, at
     ///     [`COMPARISON_SAMPLER`](gg_gpu::COMPARISON_SAMPLER). That sampler samples nothing else,
@@ -1508,7 +1510,7 @@ mod tests {
             refusal::<Vertex, Color>("push_extra.slang"),
             &[
                 "its push constants' view isn't a float2",
-                "its frame's data, Frame, take 596 bytes, past the 592 the engine's take",
+                "its frame's data, Frame, take 692 bytes, past the 688 the engine's take",
                 "it reads brightness from its push constants, past the 128 bytes",
             ],
         );

@@ -117,6 +117,7 @@ const BASE_INSTANCE: u32 = 4425;
 const DRAW_INDEX: u32 = 4426;
 
 const DIM_2D: u32 = 1;
+const DIM_3D: u32 = 2;
 const DIM_CUBE: u32 = 3;
 
 /// A type, as far as the check reads types.
@@ -170,7 +171,7 @@ struct Image {
 impl Image {
     /// A sampled 2D image or cube, like the bindless set's textures.
     fn is_texture(&self) -> bool {
-        matches!(self.dim, DIM_2D | DIM_CUBE)
+        matches!(self.dim, DIM_2D | DIM_3D | DIM_CUBE)
             && (self.arrayed, self.multisampled, self.usage) == (false, false, 1)
     }
 }

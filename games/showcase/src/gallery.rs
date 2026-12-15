@@ -25,6 +25,12 @@ const GROUPS: [Group; 7] = [
                 &[("Walk", "Walk"), ("Jump", "Jump")],
             ),
             (
+                "volumetrics",
+                "Volumetric fog",
+                "Moonlight and fire bowls lighting Sponza's fog.",
+                &[],
+            ),
+            (
                 "bistro",
                 "Bistro",
                 "A street corner lit by 96 lamps at dusk.",
@@ -312,7 +318,7 @@ const SCREENS: [&str; 1] = ["interface"];
 
 /// What `cargo gg fetch` fetches, and the scenes that need it.
 const FETCHED: [(&str, &[&str]); 2] = [
-    ("models/sponza", &["sponza"]),
+    ("models/sponza", &["sponza", "volumetrics"]),
     ("models/bistro", &["bistro", "bistro_grid"]),
 ];
 

@@ -567,8 +567,8 @@ impl Reflect for Fog {
                     Show::Plain,
                     amount,
                     base.sun.to_value(),
-                    "How much of the sun's light reaches it: 1 as out in the open, less where \
-                     shadows it doesn't take would keep much of it out.",
+                    "How much of the sun's light reaches it past its volume: 1 as out in the open, \
+                     less where shadows it doesn't take there would keep much of it out.",
                 ),
                 field(
                     "anisotropy",
@@ -579,6 +579,15 @@ impl Reflect for Fog {
                     "How much more of the sun's light it scatters on along the way the light goes, \
                      Henyey-Greenstein's g: 0 alike every way, toward 1 a narrow glow round the \
                      sun.",
+                ),
+                field(
+                    "volume",
+                    Type::F32,
+                    Show::Plain,
+                    amount,
+                    base.volume.to_value(),
+                    "How far from the eye, in units, it takes the sun's shadows, lit in froxels; \
+                     past it every point is lit alike. 0 for nowhere, which costs nothing.",
                 ),
             ];
             Ok(Shape::Struct {
@@ -631,9 +640,10 @@ impl Reflect for Fog {
             luminance,
             sun,
             anisotropy,
+            volume,
         } = self;
-        let parts: [&mut dyn Reflect; 9] = [
-            density, falloff, height, start, opacity, color, luminance, sun, anisotropy,
+        let parts: [&mut dyn Reflect; 10] = [
+            density, falloff, height, start, opacity, color, luminance, sun, anisotropy, volume,
         ];
         parts.into_iter().nth(index as usize)
     }
@@ -660,7 +670,7 @@ impl Reflect for Fog {
     }
 }
 
-const FOG_FIELDS: [&str; 9] = [
+const FOG_FIELDS: [&str; 10] = [
     "density",
     "falloff",
     "height",
@@ -670,11 +680,12 @@ const FOG_FIELDS: [&str; 9] = [
     "luminance",
     "sun",
     "anisotropy",
+    "volume",
 ];
 
 /// `fog`'s fields in [`FOG_FIELDS`]' order, taken apart whole, so a field `gg-renderer` adds fails
 /// to compile here until described.
-fn fog_parts(fog: &Fog) -> [&dyn Reflect; 9] {
+fn fog_parts(fog: &Fog) -> [&dyn Reflect; 10] {
     let Fog {
         density,
         falloff,
@@ -685,9 +696,10 @@ fn fog_parts(fog: &Fog) -> [&dyn Reflect; 9] {
         luminance,
         sun,
         anisotropy,
+        volume,
     } = fog;
     [
-        density, falloff, height, start, opacity, color, luminance, sun, anisotropy,
+        density, falloff, height, start, opacity, color, luminance, sun, anisotropy, volume,
     ]
 }
 

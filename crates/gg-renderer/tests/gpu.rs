@@ -179,6 +179,10 @@ fn main() -> ExitCode {
         fog_dims_and_lights_as_its_integral_says,
         fog_of_no_density_or_opacity_changes_nothing,
         fogged_scenes_match_their_reference,
+        fog_takes_the_suns_shadows,
+        volumetric_fog_settles_in_a_still_view,
+        lamps_light_the_fog_round_them,
+        a_sprite_fogs_as_what_is_behind_it,
         shadows_fall_where_their_casters_put_them,
         culling_keeps_what_each_view_sees,
         the_scene_draws_as_draws_do,
@@ -16620,6 +16624,7 @@ fn fog_dims_and_lights_as_its_integral_says() {
         opacity: 1.0,
         color: Vec3::ONE,
         luminance: 1.0,
+        volume: 0.0,
         ..Fog::default()
     };
     let sunlit = Fog {
@@ -16632,6 +16637,7 @@ fn fog_dims_and_lights_as_its_integral_says() {
         luminance: 0.25,
         sun: 1.0,
         anisotropy: 0.5,
+        volume: 0.0,
     };
     let to_sun = Vec3::new(1.0, 0.2, -1.0).normalize();
     let sun_light = RenderLight {
@@ -16655,9 +16661,21 @@ fn fog_dims_and_lights_as_its_integral_says() {
     };
     let mut walled = vec![wall_patch];
     walled.extend_from_slice(&patches);
-    // Through perspective, before and after its start, then lit by the sun too.
+    // Fog lit and thinning about alike everywhere, through a volume reaching past the wall and
+    // short of the farther quads, so its froxels hold what the pixels' ways would. The sun's share
+    // is 1, which the volume's light takes for no shadows.
+    let even = Fog {
+        density: 0.12,
+        falloff: 0.05,
+        start: 2.0,
+        anisotropy: 0.0,
+        volume: 12.0,
+        ..sunlit
+    };
+    // Through perspective, before and after its start, then lit by the sun too, then through a
+    // volume.
     let pixels = seen(&looking, &quads);
-    for (fog, sun) in [(low, None), (sunlit, sunlight)] {
+    for (fog, sun) in [(low, None), (sunlit, sunlight), (even, sunlight)] {
         stores.lights = sun.map_or(Vec::new(), |_| vec![sun_light]);
         let (renderer, stores) = (&mut renderer, &mut stores);
         let frame = fogged_frame(
@@ -16752,6 +16770,7 @@ fn fog_dims_and_lights_as_its_integral_says() {
         luminance: 1.0,
         sun: 1.0,
         anisotropy: 0.0,
+        volume: 0.0,
     };
     let mut draws = Draws::default();
     draws.push_draw(floor, &model, 0);
@@ -16974,8 +16993,9 @@ impl FoggedScene {
 /// Fog of no density or opacity draws [`FoggedScene`] as no fog.
 ///
 /// Fog of no opacity still runs the fog's pass. Fog that takes light changes the scene. The same
-/// holds with ambient occlusion, with the sky fogged alike. Frames are compared 8 apart, because a
-/// still view cycles 8 frames' noise.
+/// holds with ambient occlusion, with the sky fogged alike. Frames are compared 8 apart with it,
+/// because a still view cycles 8 frames' noise, and 2 apart without. So each fogged frame follows
+/// one without fog, and its volume starts afresh, with nothing to blend into.
 fn fog_of_no_density_or_opacity_changes_nothing() {
     const SIZE: [u32; 2] = [96, 64];
     let mut scene = FoggedScene::new(SIZE[0], SIZE[1]);
@@ -17009,7 +17029,7 @@ fn fog_of_no_density_or_opacity_changes_nothing() {
             }
             8
         } else {
-            1
+            2
         };
         let without = scene.render(None);
         for (name, fog) in [("no density", thin), ("no opacity", clear)] {
@@ -17052,9 +17072,302 @@ fn fogged_scenes_match_their_reference() {
         luminance: 1.0,
         sun: 1.0,
         anisotropy: 0.65,
+        volume: 0.0,
     };
     scene.render(Some(fog));
     check(scene.renderer, "fog", WIDTH, HEIGHT);
+}
+
+/// Black models in fog lit by a sun alone: a roof with a slot along the view, a floor and a wall
+/// ahead, `along` the sun's way.
+fn under_a_slotted_roof(stores: &mut Stores) -> Draws {
+    let square = model_square(&mut stores.meshes);
+    let black = Material {
+        base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+        unlit: true,
+        ..Material::default()
+    };
+    let black = stores.materials.add(&black);
+    let model = MeshDraw::with_material(square, black, &stores.materials, &mut stores.shaders);
+    let turned = Quat::from_rotation_x(-FRAC_PI_2);
+    let mut draws = Draws::default();
+    // The roof's halves, 10 up, 2 apart, from behind the eye to past the wall.
+    for x in [-10.5, 10.5] {
+        let half = Vec3::new(19.0, 50.0, 1.0);
+        let at = Vec3::new(x, 10.0, -20.0);
+        draws.push_draw(
+            Mat4::from_scale_rotation_translation(half, turned, at),
+            &model,
+            0,
+        );
+    }
+    draws.push_draw(facing_up(100.0, Vec3::new(0.0, 0.0, -20.0)), &model, 0);
+    let wall = Vec3::new(0.0, 5.0, -30.0);
+    let wall =
+        Mat4::from_scale_rotation_translation(Vec3::new(60.0, 20.0, 1.0), Quat::IDENTITY, wall);
+    draws.push_draw(wall, &model, 0);
+    draws
+}
+
+/// Fog under a roof with a slot along the view, lit by a sun from above alone, takes its shadows.
+///
+/// The air under the slot shows brighter than the air in the roof's shade beside it. With no
+/// volume, the fog takes no shadows, and the two show alike.
+fn fog_takes_the_suns_shadows() {
+    const SIZE: [u32; 2] = [96, 64];
+    let mut renderer = renderer(SIZE[0], SIZE[1]);
+    let mut stores = Stores::default();
+    let draws = under_a_slotted_roof(&mut stores);
+    let mut sun = sun(Vec3::new(0.05, -1.0, 0.02), Some(60.0));
+    sun.color = Vec3::splat(8.0);
+    stores.lights = vec![sun];
+    let looking = Viewpoint {
+        position: DVec3::new(0.0, 4.0, 0.0),
+        projection: Projection::Perspective {
+            fov: 1.0,
+            near: 0.1,
+        },
+        ..Viewpoint::default()
+    };
+    settle(&mut renderer, &mut stores, filling(SIZE), looking, &draws);
+    let fog = Fog {
+        density: 0.1,
+        falloff: 0.0,
+        luminance: 0.0,
+        anisotropy: 0.0,
+        ..Fog::default()
+    };
+    let none = Draws::default();
+    let unaliased = Antialiasing::None;
+    let mut fogged = |fog| {
+        let (renderer, stores) = (&mut renderer, &mut stores);
+        fogged_frame(
+            renderer, stores, SIZE, looking, &draws, &none, fog, unaliased,
+        )
+    };
+    let shafted = fogged(fog);
+    let unshadowed = fogged(Fog { volume: 0.0, ..fog });
+    // Along the slot, and a quarter of the view to its left, at the eye's height.
+    let (slot, shade) = ([48, 32], [24, 32]);
+    let [lit, dark] = [slot, shade].map(|at| pixel_at(&shafted, SIZE[0], at));
+    assert!(
+        dark[0] + 40 < lit[0],
+        "the air under the slot shows {lit:?}, too near the shaded air's {dark:?}"
+    );
+    let [open, beside] = [slot, shade].map(|at| pixel_at(&unshadowed, SIZE[0], at));
+    assert!(
+        close(open, beside),
+        "without a volume, the air under the slot shows {open:?}, unlike the air beside's \
+         {beside:?}"
+    );
+    shut_down(renderer);
+}
+
+/// Fog's shafts settle in a still view: after 32 frames, each frame shows within 3 levels of the one
+/// before, though each moves the points its froxels are lit at.
+///
+/// The shafts' edges run along the view, so every slice of a pixel's way crosses them. Without
+/// blending into the frames before, frames differ there by up to 20 levels.
+fn volumetric_fog_settles_in_a_still_view() {
+    const SIZE: [u32; 2] = [96, 64];
+    let mut renderer = renderer(SIZE[0], SIZE[1]);
+    let mut stores = Stores::default();
+    let draws = under_a_slotted_roof(&mut stores);
+    let mut sun = sun(Vec3::new(0.05, -1.0, 0.02), Some(60.0));
+    sun.color = Vec3::splat(8.0);
+    stores.lights = vec![sun];
+    let looking = Viewpoint {
+        position: DVec3::new(0.0, 4.0, 0.0),
+        projection: Projection::Perspective {
+            fov: 1.0,
+            near: 0.1,
+        },
+        ..Viewpoint::default()
+    };
+    settle(&mut renderer, &mut stores, filling(SIZE), looking, &draws);
+    let fog = Fog {
+        density: 0.1,
+        falloff: 0.0,
+        luminance: 0.0,
+        anisotropy: 0.0,
+        ..Fog::default()
+    };
+    let none = Draws::default();
+    let frames: Vec<Vec<u8>> = (0..34)
+        .map(|_| {
+            let (renderer, stores) = (&mut renderer, &mut stores);
+            fogged_frame(
+                renderer,
+                stores,
+                SIZE,
+                looking,
+                &draws,
+                &none,
+                fog,
+                Antialiasing::None,
+            )
+        })
+        .collect();
+    for (number, pair) in (32..).zip(frames[32..].windows(2)) {
+        let most = (pair[0].iter().zip(&pair[1]))
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap_or(0);
+        assert!(
+            most <= 3,
+            "frame {number} differs from the one before by up to {most} levels"
+        );
+    }
+    shut_down(renderer);
+}
+
+/// A lamp in fog in the dark lights the air round it.
+///
+/// The air the lamp is seen through shows brighter than the air a quarter of the view aside. With
+/// no volume, lamps light no fog, and the two show alike.
+fn lamps_light_the_fog_round_them() {
+    const SIZE: [u32; 2] = [96, 64];
+    let mut renderer = renderer(SIZE[0], SIZE[1]);
+    let mut stores = Stores::default();
+    let square = model_square(&mut stores.meshes);
+    let black = Material {
+        base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+        unlit: true,
+        ..Material::default()
+    };
+    let black = stores.materials.add(&black);
+    let model = MeshDraw::with_material(square, black, &stores.materials, &mut stores.shaders);
+    let mut draws = Draws::default();
+    let wall = Vec3::new(0.0, 2.0, -20.0);
+    let wall =
+        Mat4::from_scale_rotation_translation(Vec3::new(80.0, 60.0, 1.0), Quat::IDENTITY, wall);
+    draws.push_draw(wall, &model, 0);
+    stores.lights = vec![RenderLight {
+        kind: RenderLightKind::Point,
+        position: Vec3::new(0.0, 2.0, -8.0),
+        direction: Vec3::NEG_Z,
+        color: Vec3::splat(40.0),
+        range: Some(8.0),
+        shadow_distance: None,
+    }];
+    let looking = Viewpoint {
+        position: DVec3::new(0.0, 2.0, 0.0),
+        projection: Projection::Perspective {
+            fov: 1.0,
+            near: 0.1,
+        },
+        ..Viewpoint::default()
+    };
+    settle(&mut renderer, &mut stores, filling(SIZE), looking, &draws);
+    let fog = Fog {
+        density: 0.1,
+        falloff: 0.0,
+        luminance: 0.0,
+        anisotropy: 0.0,
+        ..Fog::default()
+    };
+    let none = Draws::default();
+    let mut fogged = |fog| {
+        let (renderer, stores) = (&mut renderer, &mut stores);
+        fogged_frame(
+            renderer,
+            stores,
+            SIZE,
+            looking,
+            &draws,
+            &none,
+            fog,
+            Antialiasing::None,
+        )
+    };
+    let lit = fogged(fog);
+    let unlit = fogged(Fog { volume: 0.0, ..fog });
+    let (through, aside) = ([48, 32], [24, 32]);
+    let [near, far] = [through, aside].map(|at| pixel_at(&lit, SIZE[0], at));
+    assert!(
+        far[0] + 40 < near[0],
+        "the air through the lamp shows {near:?}, too near the air aside's {far:?}"
+    );
+    let [near, far] = [through, aside].map(|at| pixel_at(&unlit, SIZE[0], at));
+    assert!(
+        close(near, far),
+        "without a volume, the air through the lamp shows {near:?}, unlike the air aside's {far:?}"
+    );
+    shut_down(renderer);
+}
+
+/// A sprite just before a wall, of its color, fogs as the wall behind it does.
+///
+/// Within the volume, the sun lights the fog though its share is 0, which only the closed form
+/// takes. So a sprite fogged by the closed form would show darker than the wall beside it.
+fn a_sprite_fogs_as_what_is_behind_it() {
+    const SIZE: [u32; 2] = [64, 48];
+    let mut renderer = renderer(SIZE[0], SIZE[1]);
+    let mut stores = Stores::default();
+    let square = model_square(&mut stores.meshes);
+    let gray = Material {
+        base_color: Vec4::new(0.3, 0.3, 0.3, 1.0),
+        unlit: true,
+        ..Material::default()
+    };
+    let gray = stores.materials.add(&gray);
+    let model = MeshDraw::with_material(square, gray, &stores.materials, &mut stores.shaders);
+    let mut draws = Draws::default();
+    let wall = Vec3::new(0.0, 2.0, -12.0);
+    let wall =
+        Mat4::from_scale_rotation_translation(Vec3::new(40.0, 30.0, 1.0), Quat::IDENTITY, wall);
+    draws.push_draw(wall, &model, 0);
+    let sprite = Sprite {
+        color: Vec4::new(0.3, 0.3, 0.3, 1.0),
+        ..Sprite::default()
+    };
+    let placed =
+        Mat4::from_translation(Vec3::new(0.0, 2.0, -11.95)) * Mat4::from_scale(Vec3::splat(3.0));
+    draws.push_sprite(placed, sprite);
+    let mut sun = sun(Vec3::new(1.0, -0.5, -1.0), None);
+    sun.color = Vec3::splat(8.0);
+    stores.lights = vec![sun];
+    let looking = Viewpoint {
+        position: DVec3::new(0.0, 2.0, 0.0),
+        projection: Projection::Perspective {
+            fov: 1.0,
+            near: 0.1,
+        },
+        ..Viewpoint::default()
+    };
+    settle(&mut renderer, &mut stores, filling(SIZE), looking, &draws);
+    let fog = Fog {
+        density: 0.08,
+        falloff: 0.0,
+        luminance: 0.1,
+        sun: 0.0,
+        anisotropy: 0.0,
+        ..Fog::default()
+    };
+    let none = Draws::default();
+    let (renderer_, stores_) = (&mut renderer, &mut stores);
+    let frame = fogged_frame(
+        renderer_,
+        stores_,
+        SIZE,
+        looking,
+        &draws,
+        &none,
+        fog,
+        Antialiasing::None,
+    );
+    // The sprite's middle, and the wall a little left of its edge, which is 8 pixels away.
+    let [sprite, wall] = [[32, 24], [20, 24]].map(|at| pixel_at(&frame, SIZE[0], at));
+    let unfogged = encoded(0.3);
+    assert!(
+        wall[0] > unfogged + 20,
+        "the wall shows {wall:?}, too near its unfogged {unfogged}: the sun doesn't light the fog"
+    );
+    assert!(
+        sprite.iter().zip(wall).all(|(&a, b)| a.abs_diff(b) <= 3),
+        "the sprite shows {sprite:?}, unlike the wall behind's {wall:?}"
+    );
+    shut_down(renderer);
 }
 
 /// The unit way toward a sun `elevation` above the horizon, `azimuth` round from -Z toward +X.

@@ -8,10 +8,11 @@ use gg_gpu::{Device, Graph, Target};
 
 use crate::atmosphere::AtmosphereData;
 use crate::sky::{SkyData, SkyLight, Source};
-use crate::{ao, atmosphere, reflections, shadow, sky, taa};
+use crate::{ao, atmosphere, fog, reflections, shadow, sky, taa};
 
 /// The images frames carry from one to the next: TAA's history, the reflections' kept colors, the
-/// ambient occlusion's history, the atmosphere's tables, the sky's light and the shadow maps.
+/// ambient occlusion's history, the atmosphere's tables, the sky's light, the fog's volume and the
+/// shadow maps.
 ///
 /// They're kept apart from their passes, because a frame takes their images as targets while
 /// recording. A frame binds the sets it uses as its targets after its output and other windows, in
@@ -24,6 +25,7 @@ pub(crate) struct Carried {
     pub(super) ao: ao::History,
     pub(super) tables: atmosphere::Tables,
     pub(super) sky_light: SkyLight,
+    pub(super) fog: fog::Volume,
     pub(crate) shadows: shadow::Maps,
 }
 
@@ -36,6 +38,7 @@ pub(super) struct Bound {
     pub(super) ao: bool,
     pub(super) tables: bool,
     pub(super) sky_light: bool,
+    pub(super) fog: bool,
     /// The shadows' still maps, and their moving maps beside them.
     pub(super) shadows: bool,
     pub(super) moving_shadows: bool,
@@ -50,6 +53,7 @@ pub(super) struct Firsts {
     pub(super) ao: usize,
     pub(super) tables: usize,
     pub(super) sky_light: usize,
+    pub(super) fog: usize,
     pub(super) shadows: usize,
     pub(super) moving_shadows: usize,
 }
@@ -64,7 +68,8 @@ impl Bound {
         let ao = after(reflections, self.reflections, reflections::TARGETS);
         let tables = after(ao, self.ao, ao::TARGETS);
         let sky_light = after(tables, self.tables, atmosphere::TARGETS);
-        let shadows = after(sky_light, self.sky_light, sky::TARGETS);
+        let fog = after(sky_light, self.sky_light, sky::TARGETS);
+        let shadows = after(fog, self.fog, fog::TARGETS);
         let moving_shadows = after(shadows, self.shadows, shadow::TARGETS);
         Firsts {
             taa,
@@ -72,6 +77,7 @@ impl Bound {
             ao,
             tables,
             sky_light,
+            fog,
             shadows,
             moving_shadows,
         }
@@ -169,6 +175,7 @@ impl Carried {
             ao,
             tables,
             sky_light,
+            fog,
             shadows,
         } = self;
         let firsts = bound.firsts();
@@ -183,6 +190,8 @@ impl Carried {
         let targets = targets.chain(joined(next, firsts.tables, aired));
         let lit = bound.sky_light.then(|| sky_light.targets());
         let targets = targets.chain(joined(next, firsts.sky_light, lit));
+        let fogged = bound.fog.then(|| fog.targets());
+        let targets = targets.chain(joined(next, firsts.fog, fogged));
         let [still, moving] = if bound.shadows {
             shadows.targets(bound.moving_shadows)
         } else {

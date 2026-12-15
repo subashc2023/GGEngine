@@ -91,7 +91,15 @@ impl Tab {
                     "Quality",
                     &[S::Preset, S::RenderScale, S::Antialiasing, S::Shadows],
                 ),
-                ("Lighting", &[S::AmbientOcclusion, S::Reflections, S::Bloom]),
+                (
+                    "Lighting",
+                    &[
+                        S::AmbientOcclusion,
+                        S::Reflections,
+                        S::VolumetricFog,
+                        S::Bloom,
+                    ],
+                ),
                 ("Effects", &[S::DepthOfField, S::MotionBlur, S::LensEffects]),
                 ("Hardware", &[S::Gpu]),
             ],
@@ -229,6 +237,7 @@ pub(super) enum Setting {
     Shadows,
     AmbientOcclusion,
     Reflections,
+    VolumetricFog,
     Bloom,
     DepthOfField,
     MotionBlur,
@@ -529,6 +538,7 @@ macro_rules! flag {
             Setting::ShowFps => Some(&$($mut)? $settings.show_fps),
             Setting::AmbientOcclusion => Some(&$($mut)? $settings.ambient_occlusion),
             Setting::Reflections => Some(&$($mut)? $settings.reflections),
+            Setting::VolumetricFog => Some(&$($mut)? $settings.volumetric_fog),
             Setting::Bloom => Some(&$($mut)? $settings.bloom),
             Setting::DepthOfField => Some(&$($mut)? $settings.depth_of_field),
             Setting::MotionBlur => Some(&$($mut)? $settings.motion_blur),
@@ -559,6 +569,7 @@ const PRESETS: [(&str, Graphics); 4] = [
             shadows: ShadowChoice::Low,
             ambient_occlusion: false,
             reflections: false,
+            volumetric_fog: false,
             bloom: true,
             depth_of_field: false,
             motion_blur: false,
@@ -572,6 +583,7 @@ const PRESETS: [(&str, Graphics); 4] = [
             shadows: ShadowChoice::High,
             ambient_occlusion: true,
             reflections: false,
+            volumetric_fog: true,
             bloom: true,
             depth_of_field: true,
             motion_blur: false,
@@ -585,6 +597,7 @@ const PRESETS: [(&str, Graphics); 4] = [
             shadows: ShadowChoice::High,
             ambient_occlusion: true,
             reflections: true,
+            volumetric_fog: true,
             bloom: true,
             depth_of_field: true,
             motion_blur: false,
@@ -598,6 +611,7 @@ const PRESETS: [(&str, Graphics); 4] = [
             shadows: ShadowChoice::VeryHigh,
             ambient_occlusion: true,
             reflections: true,
+            volumetric_fog: true,
             bloom: true,
             depth_of_field: true,
             motion_blur: true,
@@ -700,6 +714,7 @@ impl Setting {
             Self::Shadows => "shadows",
             Self::AmbientOcclusion => "ambient_occlusion",
             Self::Reflections => "reflections",
+            Self::VolumetricFog => "volumetric_fog",
             Self::Bloom => "bloom",
             Self::DepthOfField => "depth_of_field",
             Self::MotionBlur => "motion_blur",
@@ -755,6 +770,7 @@ impl Setting {
             Self::Shadows => "Shadow quality",
             Self::AmbientOcclusion => "Ambient occlusion",
             Self::Reflections => "Screen-space reflections",
+            Self::VolumetricFog => "Volumetric fog",
             Self::Bloom => "Bloom",
             Self::DepthOfField => "Depth of field",
             Self::MotionBlur => "Motion blur",
@@ -805,6 +821,7 @@ impl Setting {
             Self::Shadows => "Sets shadow detail. Ultra uses 256 MB of video memory.",
             Self::AmbientOcclusion => "Adds soft shadows where surfaces meet.",
             Self::Reflections => "Adds reflections to shiny surfaces. High performance cost.",
+            Self::VolumetricFog => "Lets light shafts and lamps show in fog. Off is faster.",
             Self::Bloom => "Adds a glow around bright lights.",
             Self::DepthOfField => "Blurs objects outside the camera's focus.",
             Self::MotionBlur => "Blurs fast movement.",
@@ -1428,7 +1445,7 @@ mod tests {
             setting.write(&settings, &windowed, &mut value);
             assert!(!value.is_empty(), "{setting:?} shows no value");
         }
-        assert_eq!(labels.len(), 44);
+        assert_eq!(labels.len(), 45);
         // Without a window there's none to change, nor HDR.
         let none = Screens::default();
         let hidden = all().filter(|setting| !setting.shows(&settings, &none));

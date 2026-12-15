@@ -2671,7 +2671,7 @@ nothing.
 | Ambient occlusion | XeGTAO from the depth, denoised, accumulated over frames; at half size past 1920×1080 pixels, upsampled by depth | `ambient occlusion prefilter`, `ambient occlusion`, `ambient occlusion denoise`, `ambient occlusion upsample` | `ao.rs` |
 | Reflections | Mirror rays traced through a pyramid of the nearest front and farthest back depths; levels of the reflections and their surfaces, by which shading blurs them | `reflections depth`, `reflections`, `reflections blur` | `reflections.rs` |
 | Shading | Shades the visibility buffer, then draws the rest: sky, other opaque runs, what blends. Without a buffer, the forward `view` pass | `view shading`, `view rest`, `view` | `mesh/visibility.rs`, `mesh.rs` |
-| Fog | Fogs what's opaque from depth; then what blends draws and fogs itself | `fog`, `view blended` | `fog.rs` |
+| Fog | Under a perspective, lights a volume of froxels within its reach, blended into the last frame's, and sums it front to back. Fogs what's opaque from depth; then what blends draws and fogs itself | `fog volume light`, `fog volume sums`, `fog`, `view blended` | `fog.rs` |
 | Antialiasing | TAA's resolve, at the view's size; or SMAA | `taa resolve` (`view resolved`); `smaa edges`, `smaa weights`, `smaa blend` (`view antialiased`) | `taa.rs`, `smaa.rs` |
 | Keep | Copies the antialiased colors for the next frame's reflections | `reflections keep` | `reflections.rs` |
 | Exposure meter | Luminance histogram and mean, read back two frames later | `exposure clear`, `exposure histogram`, `exposure average`, `read exposure` | `exposure.rs` |
@@ -3069,6 +3069,12 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
   - What blends fogs itself as it draws. A pass over the colors would fog it as far away as what's
     behind it.
   - A game's blending shader draws unfogged unless it fogs itself, like `shaders/fog.slang` does.
+  - Within its volume's reach under a perspective, the fog is lit in 3D images of froxels, 16 pixels
+    across and 64 slices deep: the sun's light shadowed, and lamps' unshadowed. Each frame's light
+    is blended a tenth into the last's, at jittered points, then summed front to back. The fog's
+    pass and what blends read the sums, and the closed form goes on past them.
+  - Froxels, not a march per pixel: what blends reads the same volume, and the cost is per froxel.
+    So a shaft narrower than a froxel blurs.
 - Ambient occlusion and reflections need opaque depth before anything shades.
   - Without a visibility buffer, the view's two passes draw only depth, and a third draws everything
     shaded.

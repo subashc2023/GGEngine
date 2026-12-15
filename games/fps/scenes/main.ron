@@ -721,6 +721,7 @@
                     luminance: 8000.0,
                     sun: 1.0,
                     anisotropy: 0.7,
+                    volume: 0.0,
                 )),
                 reflections: None,
                 depth_of_field: None,
