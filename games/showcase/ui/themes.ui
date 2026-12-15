@@ -1,13 +1,35 @@
-// ui_themes.ron's page, in whichever theme the run has: a menu, rows of settings, widgets in boxes,
-// and a HUD over the live scene. It names no color, font or motion itself, so a theme reaches all.
-data { brutal: false }
+// interface.ron's page, in whichever theme the run has: a menu, rows of settings, widgets in boxes,
+// a scrolling list and a HUD over the live scene. It names no color, font or motion itself, so a
+// theme reaches all. Keys, WASD, a pad and the mouse move the focus. The layer hears each press and
+// change, which reach the world as commands, and sets what it counted.
+data {
+    brutal: false
+    seconds: 0
+    presses: 0
+    changed: ""             // the last press or change: a control's name, then what it holds
+    focused: "volume"
+    volume: 0.7
+    saves: [
+        { key: harbour, place: "The harbour", day: 2 }
+        { key: market, place: "The market", day: 3 }
+        { key: bridge, place: "The bridge", day: 5 }
+        { key: tower, place: "The tower", day: 8 }
+        { key: crypt, place: "The crypt", day: 9 }
+        { key: garden, place: "The garden", day: 12 }
+        { key: mines, place: "The mines", day: 14 }
+        { key: docks, place: "The docks", day: 15 }
+        { key: keep, place: "The keep", day: 19 }
+        { key: summit, place: "The summit", day: 23 }
+    ]
+}
 focus: volume
+wasd: true
 
 Shade
 
 row { anchor: start start; margin: $margin.x $margin.y; gap: $space.xl
     column { width: 290; gap: $space.l
-        text "Themes" { style: title.page }
+        text "Interface" { style: title.page }
         Menu {
             button resume "Resume" { style: menu.item }
             button levels "Levels" { style: menu.item; disabled: true }
@@ -20,8 +42,9 @@ row { anchor: start start; margin: $margin.x $margin.y; gap: $space.xl
             text "The engine's own" { style: title.page }
         }
         column { width: fill; focus: group; highlight: MenuHighlight
-            slider volume { style: setting.row; value: 0.7; step: 0.05
+            slider volume { style: setting.row; value: {volume}; step: 0.05
                 text "Volume" { style: setting.label }
+                text "{volume:%}" { style: setting.number }
             }
             toggle subtitles { style: setting.row; on: true
                 text "Subtitles" { style: setting.label }
@@ -31,7 +54,7 @@ row { anchor: start start; margin: $margin.x $margin.y; gap: $space.xl
                 text "Difficulty" { style: setting.label }
             }
         }
-        field name { width: fill; hint: "Type a name" }
+        field name { width: fill; hint: "Type a name"; most: 24 }
         dropdown size { width: fill; options: ["Small", "Medium", "Large"]; choice: 1 }
         row { gap: $space.m
             button apply "Apply"
@@ -39,15 +62,32 @@ row { anchor: start start; margin: $margin.x $margin.y; gap: $space.xl
             button erase "Erase" { disabled: true }
         }
     }
+    column { width: 420; gap: $space.l
+        text "Saves" { style: title.page }
+        scroll saves { width: fill; height: 14.4em; fade: 48        // seven rows
+            focus: group; highlight: MenuHighlight
+            for save in saves {
+                button save { style: setting.button
+                    text "{save.place}" { style: setting.label }
+                    text "Day {save.day}" { style: setting.number }
+                }
+            }
+        }
+    }
 }
 
 column { anchor: end start; margin: $margin.x $margin.y; gap: $space.m
     row { gap: $space.xl
-        Stat { label: "Wave"; value: "7" }
-        Stat { label: "Score"; value: "12480" }
+        Stat { label: "Presses"; value: {presses} }
+        Stat { label: "Time"; value: "{seconds:time}" }
     }
     bar { value: 0.64 }
     bar { value: 0.18; flag low: true }
 }
 
-Footer { confirm: "Select"; alt: "Other theme" }
+column { anchor: start end; margin: $margin.x $space.l; gap: $space.xs
+    text "On {focused}" { style: prompt.label }
+    text "{changed}" { style: hud.label; show: {changed != ""} }
+}
+
+Footer { confirm: "Select"; back: "Back"; alt: "Other theme" }

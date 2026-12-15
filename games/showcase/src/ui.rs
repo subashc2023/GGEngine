@@ -5,10 +5,14 @@ use std::fmt::Write as _;
 use gg_engine::prelude::*;
 use gg_engine::{Collector2D, GameUi, Horde2D, Name, Rewind, SwarmSpawner2D, UiValue};
 
-use crate::components::{Dialogue, Hud, Menu, Themes, View, Widgets, shown};
+use crate::components::{Dialogue, Hud, Themes, View, shown};
 
 /// How far the HUD's labels are from the canvas's edges, in its units.
 const HUD_INSET: f32 = 36.0;
+
+/// How much higher the HUD's bottom labels stand in a scene with views, clear of the views' bar:
+/// `ui/views.ui`'s panel and its margin, about 86 units, and a gap.
+const VIEWS_BAR: f32 = 64.0;
 
 /// The HUD's edge and corner labels, by anchor, across then down.
 const ANCHORED: [([Align; 2], &str); 8] = [
@@ -25,34 +29,6 @@ const ANCHORED: [([Align; 2], &str); 8] = [
 /// The HUD's button: its middle and its half size, from the canvas's middle.
 const BUTTON: (Vec2, Vec2) = (Vec2::new(0.0, -40.0), Vec2::new(190.0, 56.0));
 
-/// Shows the menu's UI while the world has a [`Menu`], with what it counted and where the focus is.
-///
-/// A UI that's hidden is drawn all the same, as these are, so that it's seen to leave.
-pub(crate) fn drive_menu(cx: &mut Context, ui: GameUi) {
-    let (mut uis, world) = cx.uis_and_world();
-    let menu = world.query::<&Menu>().next();
-    ui.show(&mut uis, menu.is_some());
-    if let Some(menu) = menu {
-        ui.set(&mut uis, "seconds", (Tick::DT * menu.ticks).as_secs());
-        ui.set(&mut uis, "presses", menu.presses);
-        ui.set(&mut uis, "pressed", &menu.pressed);
-        let focused = ui.focused(&mut uis);
-        ui.set(&mut uis, "focused", focused.as_deref().unwrap_or("nothing"));
-    }
-    ui.draw(cx);
-}
-
-/// Shows the widgets' UI while the world has [`Widgets`], with the last change.
-pub(crate) fn drive_widgets(cx: &mut Context, ui: GameUi) {
-    let (mut uis, world) = cx.uis_and_world();
-    let widgets = world.query::<&Widgets>().next();
-    ui.show(&mut uis, widgets.is_some());
-    if let Some(widgets) = widgets {
-        ui.set(&mut uis, "changed", &widgets.changed);
-    }
-    ui.draw(cx);
-}
-
 /// Shows the dialogue's UI while the world has a [`Dialogue`]. `talk.ron`'s script sets its data.
 pub(crate) fn drive_dialogue(cx: &mut Context, ui: GameUi) {
     let talk = cx.world().query::<&Dialogue>().next().is_some();
@@ -60,14 +36,15 @@ pub(crate) fn drive_dialogue(cx: &mut Context, ui: GameUi) {
     ui.draw(cx);
 }
 
-/// Shows the themes' page while the world has [`Themes`] that apply ([`shown`]), in the theme they
-/// say.
+/// Shows the page while the world has [`Themes`] that apply ([`shown`]), in the theme they say,
+/// with what they counted and where the focus is.
 ///
 /// The theme is the run's, the front end's too, so it goes as the [`Themes`] do. `brutal` is
-/// whether the run has it.
+/// whether the run has it. A UI that's hidden is drawn all the same, as these are, so that it's
+/// seen to leave.
 pub(crate) fn drive_themes(cx: &mut Context, ui: GameUi, brutal: &mut bool) {
-    let themes = shown::<Themes>(cx.world()).copied();
-    let wanted = themes.is_some_and(|themes| themes.brutal);
+    let page = shown::<Themes>(cx.world()).is_some();
+    let wanted = shown::<Themes>(cx.world()).is_some_and(|themes| themes.brutal);
     if wanted != *brutal {
         *brutal = wanted;
         if !wanted {
@@ -76,8 +53,16 @@ pub(crate) fn drive_themes(cx: &mut Context, ui: GameUi, brutal: &mut bool) {
             warn!(code = error.code().as_str(), "{error:#}");
         }
     }
-    ui.show(cx, themes.is_some());
-    ui.set(cx, "brutal", wanted);
+    let (mut uis, world) = cx.uis_and_world();
+    ui.show(&mut uis, page);
+    ui.set(&mut uis, "brutal", wanted);
+    if let Some(themes) = shown::<Themes>(world) {
+        ui.set(&mut uis, "seconds", (Tick::DT * themes.ticks).as_secs());
+        ui.set(&mut uis, "presses", themes.changes);
+        ui.set(&mut uis, "changed", &themes.changed);
+        let focused = ui.focused(&mut uis);
+        ui.set(&mut uis, "focused", focused.as_deref().unwrap_or("nothing"));
+    }
     ui.draw(cx);
 }
 
@@ -141,7 +126,7 @@ pub(crate) fn drive_views(cx: &mut Context, ui: GameUi) {
     ui.draw(cx);
 }
 
-/// A widget's `value`, as [`Widgets`] records it.
+/// A widget's `value`, as [`Themes`] record it.
 pub(crate) fn said(value: &UiValue) -> String {
     match value {
         UiValue::Number(number) => format!("{number:.2}"),
@@ -168,15 +153,24 @@ pub(crate) fn draw_hud(cx: &mut Context, hud: Hud, font: Font, text: &mut String
     };
     let at = |x: f32, y: f32| Mat4::from_translation(Vec3::new(x, y, 0.0));
     let dim = Vec4::new(0.62, 0.66, 0.78, 1.0);
+    let viewed = cx.world().query::<&View>().next().is_some();
+    let bottom = if viewed {
+        HUD_INSET + VIEWS_BAR
+    } else {
+        HUD_INSET
+    };
     for (anchor, label) in ANCHORED {
         // Inward from the edges it's anchored to: across from the left or the right, and down from
         // the top or up from the bottom.
-        let inward = |align: Align, toward: f32| match align {
+        let inward = |align: Align, toward: f32, end: f32| match align {
             Align::Start => toward * HUD_INSET,
             Align::Center => 0.0,
-            Align::End => -toward * HUD_INSET,
+            Align::End => -toward * end,
         };
-        let place = at(inward(anchor[0], 1.0), inward(anchor[1], -1.0));
+        let place = at(
+            inward(anchor[0], 1.0, HUD_INSET),
+            inward(anchor[1], -1.0, bottom),
+        );
         cx.canvas(anchor)
             .draw_text(place, label, &style(30.0, dim, anchor));
     }

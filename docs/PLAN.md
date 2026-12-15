@@ -138,6 +138,8 @@ Each phase's milestones, and what each deferred, are in git history.
   and Hebrew, and text that runs both ways by gg-bidi's UAX #9 (2026-12-13)
 - **The tracer's light through glass**: glass and blends traced, the sky and emitters by MIS,
   fireflies held back, micromaps; the raster's glass shows what's behind it (2026-12-14)
+- **The showcase in fewer scenes**: a camera's own Environment, and scenes of views picked by a
+  bar or keys; 69 gallery scenes to 40, each feature shown once (2026-12-14)
 
 ## Open
 

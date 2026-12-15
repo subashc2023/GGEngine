@@ -44,6 +44,344 @@
                 scale: (5.0, 0.3, 1.0),
             ),
         ),
+        "024775350adb4fe5": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (-3.0, 5.28, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.68, 1.344, 1.0),
+            ),
+        ),
+        "04c6da498443b4f8": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (-50.0, 6.85, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (2.1, 1.68, 1.0),
+            ),
+        ),
+        "06c97f139e41c077": (
+            Parent: ("7d482140938dfb80"),
+            Sprite: (
+                color: (0.18, 0.1, 0.08, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (-2.5, 0.7, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.35, 3.4, 1.0),
+            ),
+        ),
+        "06f163a502727321": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.14, 0.12, 0.28, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (-36.0, -1.0, 0.0),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (8.0, 8.0, 1.0),
+            ),
+        ),
+        "0783603f637e06fd": (
+            Parent: ("4a4e457e417d5468"),
+            Sprite: (
+                color: (0.02, 0.04, 0.03, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (0.2, -3.4, 0.0),
+                rotation: (0.0, 0.0, 0.1247, 0.9922),
+                scale: (0.16, 2.4, 1.0),
+            ),
+        ),
+        "07dcff00fec99900": (
+            Name: ("Legend panel"),
+            Parent: ("a02d9523b044ba47"),
+            Sprite: (
+                color: (0.0, 0.0, 0.02, 0.55),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (8.35, 6.25, -0.01),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (3.3, 3.5, 1.0),
+            ),
+        ),
+        "08aad6c101125275": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (-28.08, 7.2, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.92, 1.536, 1.0),
+            ),
+        ),
+        "0917456a7990390b": (
+            Parent: ("7d482140938dfb80"),
+            Sprite: (
+                color: (0.18, 0.1, 0.08, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (-20.5, 0.7, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.35, 3.4, 1.0),
+            ),
+        ),
+        "14612df7f75611a5": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.14, 0.12, 0.28, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (24.0, -1.0, 0.0),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (8.0, 8.0, 1.0),
+            ),
+        ),
+        "1502d324fd36d603": (
+            Parent: ("7d482140938dfb80"),
+            Sprite: (
+                color: (0.18, 0.1, 0.08, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (-25.0, 0.3, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.35, 2.6, 1.0),
+            ),
+        ),
+        "1a2f5be8afe979b7": (
+            Circle: (
+                color: (0.02, 0.04, 0.03, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("4a4e457e417d5468"),
+            Transform: (
+                translation: (10.0, -4.1, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (4.5, 3.375, 1.0),
+            ),
+        ),
+        "1c6540306999afe8": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.12, 0.1, 0.26, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (-18.0, -1.0, 0.0),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (5.0, 5.0, 1.0),
+            ),
+        ),
+        "1e8e470a817a6c1d": (
+            Parent: ("7d482140938dfb80"),
+            Sprite: (
+                color: (0.18, 0.1, 0.08, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (11.0, 0.3, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.35, 2.6, 1.0),
+            ),
+        ),
+        "1ea61df7c00ea0a6": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (46.2, 7.2, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.8, 1.44, 1.0),
+            ),
+        ),
+        "1f147d1d690f3837": (
+            Circle: (
+                color: (0.07, 0.36, 0.2, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("7d482140938dfb80"),
+            Transform: (
+                translation: (-2.5, 3.0, 0.01),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (2.2, 2.4, 1.0),
+            ),
+        ),
+        "1fdf1ca22fc9401d": (
+            Circle: (
+                color: (0.07, 0.36, 0.2, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("7d482140938dfb80"),
+            Transform: (
+                translation: (-14.0, 2.5, 0.01),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (2.2, 2.4, 1.0),
+            ),
+        ),
+        "21857506f7069e9a": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.12, 0.1, 0.26, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (18.0, -1.0, 0.0),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (6.0, 6.0, 1.0),
+            ),
+        ),
+        "227b3d103b58d6bc": (
+            Circle: (
+                color: (0.02, 0.04, 0.03, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("4a4e457e417d5468"),
+            Transform: (
+                translation: (-22.0, -4.1, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (4.5, 3.375, 1.0),
+            ),
+        ),
+        "2527c94ef2582186": (
+            Name: ("Clouds"),
+            Parallax: (
+                scroll: (0.25, 0.1),
+                repeat: (36.0, 0.0),
+                anchor: (0.0, 2.1),
+            ),
+            Transform: (
+                translation: (0.0, 0.0, -7.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
         "25ef886b79073377": (
             BoxCollider2D: (
                 offset: (0.0, 0.0),
@@ -84,6 +422,155 @@
                 scale: (10.0, 1.0, 1.0),
             ),
         ),
+        "25f8fab8eff80231": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (9.0, 7.62, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (2.52, 2.016, 1.0),
+            ),
+        ),
+        "26c380b24bded3fa": (
+            Parent: ("a02d9523b044ba47"),
+            Text: (
+                text: "PARALLAX",
+                font: None,
+                size: 0.6,
+                color: (0.92, 0.94, 1.0, 1.0),
+                align: [
+                    Start,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (-10.0, 7.6, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "28b9dae0326f57d7": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (33.8, 5.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.2, 0.96, 1.0),
+            ),
+        ),
+        "2e4fe7ef3c009e8d": (
+            Circle: (
+                color: (0.07, 0.36, 0.2, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("7d482140938dfb80"),
+            Transform: (
+                translation: (-25.0, 2.2, 0.01),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (2.2, 2.4, 1.0),
+            ),
+        ),
+        "3329f9a5940843ce": (
+            Circle: (
+                color: (0.07, 0.36, 0.2, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("7d482140938dfb80"),
+            Transform: (
+                translation: (-7.0, 2.2, 0.01),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (2.2, 2.4, 1.0),
+            ),
+        ),
+        "356cfeb9dc98a91c": (
+            Parent: ("7d482140938dfb80"),
+            Sprite: (
+                color: (0.18, 0.1, 0.08, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (-14.0, 0.45, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.35, 2.9, 1.0),
+            ),
+        ),
+        "3faad7a88d4f77c4": (
+            Circle: (
+                color: (0.02, 0.04, 0.03, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("4a4e457e417d5468"),
+            Transform: (
+                translation: (20.0, -4.1, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (5.0, 3.75, 1.0),
+            ),
+        ),
+        "43a9a7c8529efc1a": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.6, 0.58, 0.8, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (-6.0, 3.4123, 0.01),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (1.76, 1.76, 1.0),
+            ),
+        ),
+        "44ce197aee6a96f6": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.6, 0.58, 0.8, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (12.0, 1.7577, 0.01),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (1.1, 1.1, 1.0),
+            ),
+        ),
         "458223af9a1211d3": (
             BoxCollider2D: (
                 offset: (0.0, 0.0),
@@ -122,6 +609,19 @@
                 translation: (15.0, 5.0, 0.1),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (0.8, 0.8, 1.0),
+            ),
+        ),
+        "4a4e457e417d5468": (
+            Name: ("Foreground"),
+            Parallax: (
+                scroll: (1.4, 1.0),
+                repeat: (16.0, 0.0),
+                anchor: (0.0, 2.1),
+            ),
+            Transform: (
+                translation: (0.0, 0.0, 4.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
             ),
         ),
         "4b1a369b11131d75": (
@@ -169,6 +669,81 @@
                 scale: (2.5, 0.3, 1.0),
             ),
         ),
+        "4c609d42c5b43f58": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.6, 0.58, 0.8, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (42.0, 1.7577, 0.01),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (1.1, 1.1, 1.0),
+            ),
+        ),
+        "4eb7bb2fd501672d": (
+            Parent: ("4a4e457e417d5468"),
+            Sprite: (
+                color: (0.02, 0.04, 0.03, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (16.6, -3.4, 0.0),
+                rotation: (0.0, 0.0, -0.05, 0.9988),
+                scale: (0.16, 3.0, 1.0),
+            ),
+        ),
+        "5043dbd87ceebdec": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (-27.0, 7.62, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (2.52, 2.016, 1.0),
+            ),
+        ),
+        "506feb2042190ece": (
+            Parent: ("a02d9523b044ba47"),
+            Text: (
+                text: "TREES  0.7",
+                font: None,
+                size: 0.26,
+                color: (0.45, 0.85, 0.5, 1.0),
+                align: [
+                    Start,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (7.0, 5.8, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
         "509e57faa7a7e4b0": (
             BoxCollider2D: (
                 offset: (0.0, 0.0),
@@ -207,6 +782,41 @@
                 translation: (13.5, 3.5, 0.1),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (0.8, 0.8, 1.0),
+            ),
+        ),
+        "5335f831293914da": (
+            Circle: (
+                color: (0.02, 0.04, 0.03, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("4a4e457e417d5468"),
+            Transform: (
+                translation: (-6.0, -4.1, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (4.5, 3.375, 1.0),
+            ),
+        ),
+        "535505e78fc38769": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.6, 0.58, 0.8, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (24.0, 3.4123, 0.01),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (1.76, 1.76, 1.0),
             ),
         ),
         "5750fea21a973863": (
@@ -254,6 +864,54 @@
                 scale: (2.5, 0.3, 1.0),
             ),
         ),
+        "59a6ade6df693197": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (-50.9, 6.5, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.6, 1.28, 1.0),
+            ),
+        ),
+        "5c7c234d3556ed56": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (-49.0, 6.5, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.5, 1.2, 1.0),
+            ),
+        ),
+        "5d2addd92da29def": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.12, 0.1, 0.26, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (12.0, -1.0, 0.0),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (5.0, 5.0, 1.0),
+            ),
+        ),
         "5f252ec649fc761e": (
             Text: (
                 text: "SWEEPER",
@@ -269,6 +927,287 @@
                 translation: (38.0, 2.6, 0.5),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "65bd85ee291fddd8": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.6, 0.58, 0.8, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (-18.0, 1.7577, 0.01),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (1.1, 1.1, 1.0),
+            ),
+        ),
+        "665fc45a58778e52": (
+            Parent: ("a02d9523b044ba47"),
+            Text: (
+                text: "MOUNTAINS  0.1",
+                font: None,
+                size: 0.26,
+                color: (0.75, 0.65, 0.95, 1.0),
+                align: [
+                    Start,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (7.0, 7.15, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "66dabc7709a9e7fb": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.6, 0.58, 0.8, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (-12.0, 2.3092, 0.01),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (1.32, 1.32, 1.0),
+            ),
+        ),
+        "6a6597cd0b1de3b4": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (23.0, 6.5, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.5, 1.2, 1.0),
+            ),
+        ),
+        "6a6776f6fd66d6a2": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.135, 0.115, 0.275, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (-23.0, -1.0, 0.0),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (7.0, 7.0, 1.0),
+            ),
+        ),
+        "6abbbfaab3dab06f": (
+            Circle: (
+                color: (0.11, 0.23, 0.21, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("c9686b0740d09866"),
+            Transform: (
+                translation: (0.0, -2.6, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (10.0, 4.5, 1.0),
+            ),
+        ),
+        "6ae7650cf94f7bb6": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (-39.72, 5.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.28, 1.024, 1.0),
+            ),
+        ),
+        "6c792b9d53cdb58f": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (32.28, 5.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.28, 1.024, 1.0),
+            ),
+        ),
+        "6d2ef35c92026256": (
+            Name: ("Sky"),
+            Parallax: (
+                scroll: (0.0, 0.0),
+                repeat: (0.0, 0.0),
+                anchor: (0.0, 2.1),
+            ),
+            Transform: (
+                translation: (0.0, 0.0, -9.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "6e50476658e19f0a": (
+            Circle: (
+                color: (0.07, 0.36, 0.2, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("7d482140938dfb80"),
+            Transform: (
+                translation: (-20.5, 3.0, 0.01),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (2.2, 2.4, 1.0),
+            ),
+        ),
+        "6e80baf910347969": (
+            Circle: (
+                color: (0.02, 0.04, 0.03, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("4a4e457e417d5468"),
+            Transform: (
+                translation: (-12.0, -4.1, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (5.0, 3.75, 1.0),
+            ),
+        ),
+        "6e83d52c6493ef55": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.6, 0.58, 0.8, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (37.0, 2.8608, 0.01),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (1.54, 1.54, 1.0),
+            ),
+        ),
+        "6e916a5198f28d9e": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.135, 0.115, 0.275, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (7.0, -1.0, 0.0),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (7.0, 7.0, 1.0),
+            ),
+        ),
+        "6f382f893f132e2f": (
+            Parent: ("a02d9523b044ba47"),
+            Text: (
+                text: "WORLD  1",
+                font: None,
+                size: 0.26,
+                color: (0.95, 0.9, 0.75, 1.0),
+                align: [
+                    Start,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (7.0, 5.35, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "7008c4dad338f387": (
+            Parent: ("a02d9523b044ba47"),
+            Text: (
+                text: "SKY  0",
+                font: None,
+                size: 0.26,
+                color: (0.6, 0.65, 1.0, 1.0),
+                align: [
+                    Start,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (7.0, 7.6, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "71f2a8dca31383d7": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (-39.0, 5.28, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.68, 1.344, 1.0),
+            ),
+        ),
+        "7317b3fbf554f7a7": (
+            Circle: (
+                color: (0.11, 0.23, 0.21, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("c9686b0740d09866"),
+            Transform: (
+                translation: (-24.0, -2.6, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (10.0, 4.5, 1.0),
             ),
         ),
         "756a118812519f61": (
@@ -311,6 +1250,28 @@
                 scale: (4.0, 0.3, 1.0),
             ),
         ),
+        "75c940a39943b481": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.14, 0.12, 0.28, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (-6.0, -1.0, 0.0),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (8.0, 8.0, 1.0),
+            ),
+        ),
         "7870dedbd1158d11": (
             Text: (
                 text: "TURNING",
@@ -326,6 +1287,32 @@
                 translation: (51.0, 6.2, 0.5),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "7a3b240cf20f65ef": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (-13.0, 6.5, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.5, 1.2, 1.0),
+            ),
+        ),
+        "7a905089c3808bca": (
+            Circle: (
+                color: (0.08, 0.2, 0.18, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("c9686b0740d09866"),
+            Transform: (
+                translation: (-9.0, -2.6, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (14.0, 6.3, 1.0),
             ),
         ),
         "7ac6d4f84566c6b4": (
@@ -368,6 +1355,168 @@
                 scale: (0.8, 0.8, 1.0),
             ),
         ),
+        "7c568954dadc1d77": (
+            Circle: (
+                color: (0.07, 0.36, 0.2, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("7d482140938dfb80"),
+            Transform: (
+                translation: (4.0, 2.5, 0.01),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (2.2, 2.4, 1.0),
+            ),
+        ),
+        "7d482140938dfb80": (
+            Name: ("Trees"),
+            Parallax: (
+                scroll: (0.7, 0.8),
+                repeat: (18.0, 0.0),
+                anchor: (0.0, 2.1),
+            ),
+            Transform: (
+                translation: (0.0, 0.0, -5.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "7ed47f6db5f194d7": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.12, 0.1, 0.26, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (-42.0, -1.0, 0.0),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (6.0, 6.0, 1.0),
+            ),
+        ),
+        "80f5358c305f5098": (
+            Name: ("Mountains"),
+            Parallax: (
+                scroll: (0.1, 0.05),
+                repeat: (30.0, 0.0),
+                anchor: (0.0, 2.1),
+            ),
+            Transform: (
+                translation: (0.0, 0.0, -8.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "81dbb02408c245b8": (
+            Parent: ("4a4e457e417d5468"),
+            Sprite: (
+                color: (0.02, 0.04, 0.03, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (1.0, -3.4, 0.0),
+                rotation: (0.0, 0.0, -0.1741, 0.9847),
+                scale: (0.16, 2.2, 1.0),
+            ),
+        ),
+        "855b19675a85300f": (
+            Parent: ("4a4e457e417d5468"),
+            Sprite: (
+                color: (0.02, 0.04, 0.03, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (17.0, -3.4, 0.0),
+                rotation: (0.0, 0.0, -0.1741, 0.9847),
+                scale: (0.16, 2.2, 1.0),
+            ),
+        ),
+        "87f1f2b936e6c226": (
+            Parent: ("7d482140938dfb80"),
+            Sprite: (
+                color: (0.18, 0.1, 0.08, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (15.5, 0.7, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.35, 3.4, 1.0),
+            ),
+        ),
+        "8c0ebb6e54dce222": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.135, 0.115, 0.275, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (37.0, -1.0, 0.0),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (7.0, 7.0, 1.0),
+            ),
+        ),
+        "8c8602cc9fbca55b": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (21.1, 6.5, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.6, 1.28, 1.0),
+            ),
+        ),
         "8d28880ae7ba52df": (
             BoxCollider2D: (
                 offset: (0.0, 0.0),
@@ -406,6 +1555,19 @@
                 translation: (28.5, 6.3, 0.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (4.0, 0.3, 1.0),
+            ),
+        ),
+        "8e5c61edecabfcec": (
+            Circle: (
+                color: (0.08, 0.2, 0.18, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("c9686b0740d09866"),
+            Transform: (
+                translation: (15.0, -2.6, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (14.0, 6.3, 1.0),
             ),
         ),
         "8edc8c6fb0ad330e": (
@@ -474,6 +1636,133 @@
                 scale: (1.0, 20.0, 1.0),
             ),
         ),
+        "91123daa3f9a49e8": (
+            Parent: ("4a4e457e417d5468"),
+            Sprite: (
+                color: (0.02, 0.04, 0.03, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (0.6, -3.4, 0.0),
+                rotation: (0.0, 0.0, -0.05, 0.9988),
+                scale: (0.16, 3.0, 1.0),
+            ),
+        ),
+        "92bc4eb50f805c9e": (
+            Circle: (
+                color: (0.08, 0.2, 0.18, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("c9686b0740d09866"),
+            Transform: (
+                translation: (-33.0, -2.6, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (14.0, 6.3, 1.0),
+            ),
+        ),
+        "936a7359fcf873d3": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.6, 0.58, 0.8, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (1.0, 2.0335, 0.01),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (1.21, 1.21, 1.0),
+            ),
+        ),
+        "943669c7dcf16b1f": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (10.2, 7.2, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.8, 1.44, 1.0),
+            ),
+        ),
+        "94691d7409518909": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.12, 0.1, 0.26, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (-12.0, -1.0, 0.0),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (6.0, 6.0, 1.0),
+            ),
+        ),
+        "96b036c64116e9cb": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (45.0, 7.62, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (2.52, 2.016, 1.0),
+            ),
+        ),
+        "9855570e502978b3": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.12, 0.1, 0.26, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (31.0, -1.0, 0.0),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (5.5, 5.5, 1.0),
+            ),
+        ),
         "99b6b6570bb592cf": (
             BoxCollider2D: (
                 offset: (0.0, 0.0),
@@ -512,6 +1801,106 @@
                 translation: (18.5, 4.25, 0.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (4.0, 0.3, 1.0),
+            ),
+        ),
+        "99e8899c791a1d69": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (33.0, 5.28, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.68, 1.344, 1.0),
+            ),
+        ),
+        "9b685fd5b288e7f3": (
+            Circle: (
+                color: (0.02, 0.04, 0.03, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("4a4e457e417d5468"),
+            Transform: (
+                translation: (12.6, -4.1, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (3.0, 2.25, 1.0),
+            ),
+        ),
+        "a02d9523b044ba47": (
+            Name: ("Screen"),
+            Parallax: (
+                scroll: (0.0, 0.0),
+                repeat: (0.0, 0.0),
+                anchor: (0.0, 2.1),
+            ),
+            Transform: (
+                translation: (0.0, 0.0, 6.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "a1658bf5179a03a1": (
+            Circle: (
+                color: (0.09, 0.21, 0.19, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("c9686b0740d09866"),
+            Transform: (
+                translation: (-16.0, -2.6, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (12.0, 5.4, 1.0),
+            ),
+        ),
+        "a459e97bffce9b69": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (-14.0, 6.85, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (2.1, 1.68, 1.0),
+            ),
+        ),
+        "a68a2f13a6946830": (
+            Circle: (
+                color: (0.02, 0.04, 0.03, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("4a4e457e417d5468"),
+            Transform: (
+                translation: (4.0, -4.1, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (5.0, 3.75, 1.0),
+            ),
+        ),
+        "a981233bce84c6b2": (
+            Parent: ("7d482140938dfb80"),
+            Sprite: (
+                color: (0.18, 0.1, 0.08, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (-7.0, 0.3, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.35, 2.6, 1.0),
             ),
         ),
         "aa934fc29ad7fa8a": (
@@ -594,6 +1983,20 @@
                 scale: (2.5, 0.3, 1.0),
             ),
         ),
+        "b0a512bfffd1c941": (
+            Circle: (
+                color: (1.0, 0.72, 0.38, 1.0),
+                thickness: 1.0,
+                fade: 0.15,
+            ),
+            Name: ("Sun"),
+            Parent: ("6d2ef35c92026256"),
+            Transform: (
+                translation: (3.5, 4.2, 0.03),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (2.4, 2.4, 1.0),
+            ),
+        ),
         "b15f6b5371d5fc22": (
             BoxCollider2D: (
                 offset: (0.0, 0.0),
@@ -674,6 +2077,41 @@
                 scale: (2.5, 0.3, 1.0),
             ),
         ),
+        "b33798594f6ff231": (
+            Circle: (
+                color: (0.07, 0.36, 0.2, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("7d482140938dfb80"),
+            Transform: (
+                translation: (11.0, 2.2, 0.01),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (2.2, 2.4, 1.0),
+            ),
+        ),
+        "b662acc5a505f929": (
+            Parent: ("4a4e457e417d5468"),
+            Sprite: (
+                color: (0.02, 0.04, 0.03, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (-15.0, -3.4, 0.0),
+                rotation: (0.0, 0.0, -0.1741, 0.9847),
+                scale: (0.16, 2.2, 1.0),
+            ),
+        ),
         "b69a649f362d3037": (
             Text: (
                 text: "SLOPES",
@@ -689,6 +2127,46 @@
                 translation: (-0.5, 4.5, 0.5),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "b6efc00e0e577785": (
+            Parent: ("a02d9523b044ba47"),
+            Text: (
+                text: "FOREGROUND  1.4",
+                font: None,
+                size: 0.26,
+                color: (0.7, 0.7, 0.7, 1.0),
+                align: [
+                    Start,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (7.0, 4.9, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "b84cd3397c8a3d62": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.6, 0.58, 0.8, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (-36.0, 3.4123, 0.01),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (1.76, 1.76, 1.0),
             ),
         ),
         "b89d8501b595d1b4": (
@@ -708,6 +2186,63 @@
                 scale: (1.0, 1.0, 1.0),
             ),
         ),
+        "b9c42fc937c7d684": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.12, 0.1, 0.26, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (42.0, -1.0, 0.0),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (5.0, 5.0, 1.0),
+            ),
+        ),
+        "bb7821caeb14b5e9": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (-3.72, 5.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.28, 1.024, 1.0),
+            ),
+        ),
+        "c0258e034864e2a9": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.6, 0.58, 0.8, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (18.0, 2.3092, 0.01),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (1.32, 1.32, 1.0),
+            ),
+        ),
         "c1adbf9850e04d58": (
             Text: (
                 text: "TOO STEEP",
@@ -725,6 +2260,90 @@
                 scale: (1.0, 1.0, 1.0),
             ),
         ),
+        "c3434beec14ecb72": (
+            Name: ("Glow"),
+            Parent: ("6d2ef35c92026256"),
+            Sprite: (
+                color: (0.95, 0.5, 0.3, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (0.0, -2.5, 0.02),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (48.0, 3.0, 1.0),
+            ),
+        ),
+        "c6e026d275bec7d2": (
+            Parent: ("7d482140938dfb80"),
+            Sprite: (
+                color: (0.18, 0.1, 0.08, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (22.0, 0.45, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.35, 2.9, 1.0),
+            ),
+        ),
+        "c771954a4f842772": (
+            Circle: (
+                color: (0.09, 0.21, 0.19, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("c9686b0740d09866"),
+            Transform: (
+                translation: (32.0, -2.6, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (12.0, 5.4, 1.0),
+            ),
+        ),
+        "c9676d4b23862f5d": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (7.92, 7.2, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.92, 1.536, 1.0),
+            ),
+        ),
+        "c9686b0740d09866": (
+            Name: ("Hills"),
+            Parallax: (
+                scroll: (0.4, 0.2),
+                repeat: (24.0, 0.0),
+                anchor: (0.0, 2.1),
+            ),
+            Transform: (
+                translation: (0.0, 0.0, -6.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
         "c9708b416db4f359": (
             Text: (
                 text: "JUMP UP THROUGH · DOWN AND JUMP DROPS",
@@ -738,6 +2357,59 @@
             ),
             Transform: (
                 translation: (16.5, 8.2, 0.5),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "cb6df16d1e2e1854": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (-25.8, 7.2, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.8, 1.44, 1.0),
+            ),
+        ),
+        "cf084c5d8321e784": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.6, 0.58, 0.8, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (7.0, 2.8608, 0.01),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (1.54, 1.54, 1.0),
+            ),
+        ),
+        "cf27a91c0e367e6b": (
+            Parent: ("a02d9523b044ba47"),
+            Text: (
+                text: "HILLS  0.4",
+                font: None,
+                size: 0.26,
+                color: (0.4, 0.8, 0.6, 1.0),
+                align: [
+                    Start,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (7.0, 6.25, 0.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
@@ -830,6 +2502,28 @@
                 scale: (0.8, 1.2, 1.0),
             ),
         ),
+        "d3c6f9066d8d275a": (
+            Parent: ("4a4e457e417d5468"),
+            Sprite: (
+                color: (0.02, 0.04, 0.03, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (16.2, -3.4, 0.0),
+                rotation: (0.0, 0.0, 0.1247, 0.9922),
+                scale: (0.16, 2.4, 1.0),
+            ),
+        ),
         "d57d67d586bbcf8d": (
             Text: (
                 text: "LIFT",
@@ -845,6 +2539,41 @@
                 translation: (25.5, 8.4, 0.5),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "d7c9cc74e566fb8f": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.6, 0.58, 0.8, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (-29.0, 2.0335, 0.01),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (1.21, 1.21, 1.0),
+            ),
+        ),
+        "db820d813b4b591e": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (-38.2, 5.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.2, 0.96, 1.0),
             ),
         ),
         "dd0e688ef4281326": (
@@ -887,6 +2616,29 @@
                 scale: (45.0, 5.0, 1.0),
             ),
         ),
+        "ddaff348e1c91487": (
+            Name: ("Dusk"),
+            Parent: ("6d2ef35c92026256"),
+            Sprite: (
+                color: (0.55, 0.22, 0.28, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (0.0, -0.5, 0.01),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (48.0, 6.0, 1.0),
+            ),
+        ),
         "de6f5807ec53153b": (
             BoxCollider2D: (
                 offset: (0.0, 0.0),
@@ -925,6 +2677,103 @@
                 translation: (14.5, 2.05, 0.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (4.0, 0.3, 1.0),
+            ),
+        ),
+        "e028ee70e2e9e884": (
+            Circle: (
+                color: (0.02, 0.04, 0.03, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("4a4e457e417d5468"),
+            Transform: (
+                translation: (-3.4, -4.1, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (3.0, 2.25, 1.0),
+            ),
+        ),
+        "e64d9476e44e9b83": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (-2.2, 5.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.2, 0.96, 1.0),
+            ),
+        ),
+        "e81137065cc47c37": (
+            Name: ("Sky color"),
+            Parent: ("6d2ef35c92026256"),
+            Sprite: (
+                color: (0.06, 0.09, 0.32, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (0.0, 4.5, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (48.0, 16.0, 1.0),
+            ),
+        ),
+        "e85727f82084cd24": (
+            Circle: (
+                color: (0.11, 0.23, 0.21, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("c9686b0740d09866"),
+            Transform: (
+                translation: (24.0, -2.6, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (10.0, 4.5, 1.0),
+            ),
+        ),
+        "ebd9df00c0b1ce13": (
+            Circle: (
+                color: (0.07, 0.36, 0.2, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("7d482140938dfb80"),
+            Transform: (
+                translation: (15.5, 3.0, 0.01),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (2.2, 2.4, 1.0),
+            ),
+        ),
+        "f0716a4313fd5011": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.6, 0.58, 0.8, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (31.0, 2.0335, 0.01),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (1.21, 1.21, 1.0),
             ),
         ),
         "f0d011d3f0c87d10": (
@@ -967,6 +2816,199 @@
                 scale: (2.4415, 0.3, 1.0),
             ),
         ),
+        "f34d2289e55b3323": (
+            Parent: ("4a4e457e417d5468"),
+            Sprite: (
+                color: (0.02, 0.04, 0.03, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (-15.4, -3.4, 0.0),
+                rotation: (0.0, 0.0, -0.05, 0.9988),
+                scale: (0.16, 3.0, 1.0),
+            ),
+        ),
+        "f3b49db04b6a16b9": (
+            Circle: (
+                color: (0.07, 0.36, 0.2, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("7d482140938dfb80"),
+            Transform: (
+                translation: (22.0, 2.5, 0.01),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (2.2, 2.4, 1.0),
+            ),
+        ),
+        "f6025c5912b21583": (
+            Circle: (
+                color: (0.02, 0.04, 0.03, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("4a4e457e417d5468"),
+            Transform: (
+                translation: (-19.4, -4.1, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (3.0, 2.25, 1.0),
+            ),
+        ),
+        "f7365ea830a9ed2d": (
+            Circle: (
+                color: (0.09, 0.21, 0.19, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("c9686b0740d09866"),
+            Transform: (
+                translation: (8.0, -2.6, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (12.0, 5.4, 1.0),
+            ),
+        ),
+        "f80ccb7b909ea089": (
+            Parent: ("a02d9523b044ba47"),
+            Text: (
+                text: "CLOUDS  0.25",
+                font: None,
+                size: 0.26,
+                color: (1.0, 0.82, 0.8, 1.0),
+                align: [
+                    Start,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (7.0, 6.7, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "fa23396aa910aa5b": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (43.92, 7.2, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.92, 1.536, 1.0),
+            ),
+        ),
+        "fa71da49373b8ea1": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.12, 0.1, 0.26, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (1.0, -1.0, 0.0),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (5.5, 5.5, 1.0),
+            ),
+        ),
+        "fc10bfa5b182aa51": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (22.0, 6.85, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (2.1, 1.68, 1.0),
+            ),
+        ),
+        "fc53d383d383c274": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.6, 0.58, 0.8, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (-42.0, 2.3092, 0.01),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (1.32, 1.32, 1.0),
+            ),
+        ),
+        "fc6fd9161aa46bf8": (
+            Parent: ("4a4e457e417d5468"),
+            Sprite: (
+                color: (0.02, 0.04, 0.03, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (-15.8, -3.4, 0.0),
+                rotation: (0.0, 0.0, 0.1247, 0.9922),
+                scale: (0.16, 2.4, 1.0),
+            ),
+        ),
+        "fcd2a0e7e0af0e25": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.6, 0.58, 0.8, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (-23.0, 2.8608, 0.01),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (1.54, 1.54, 1.0),
+            ),
+        ),
         "fcf471d2bf2a8b8f": (
             BoxCollider2D: (
                 offset: (0.0, 0.0),
@@ -1005,6 +3047,63 @@
                 translation: (8.9002, 1.0, 0.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (0.9996, 2.0, 1.0),
+            ),
+        ),
+        "fe4683cc7bd8a3bf": (
+            Parent: ("7d482140938dfb80"),
+            Sprite: (
+                color: (0.18, 0.1, 0.08, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (4.0, 0.45, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.35, 2.9, 1.0),
+            ),
+        ),
+        "fe81ec655ba27730": (
+            Parent: ("80f5358c305f5098"),
+            Sprite: (
+                color: (0.12, 0.1, 0.26, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (-29.0, -1.0, 0.0),
+                rotation: (0.0, 0.0, 0.3827, 0.9239),
+                scale: (5.5, 5.5, 1.0),
+            ),
+        ),
+        "fedb8898be164de9": (
+            Circle: (
+                color: (1.0, 0.8, 0.78, 0.9),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Parent: ("2527c94ef2582186"),
+            Transform: (
+                translation: (-14.9, 6.5, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.6, 1.28, 1.0),
             ),
         ),
         "ff2181b8ef89da8c": (

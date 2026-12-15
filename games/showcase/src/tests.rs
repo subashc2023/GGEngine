@@ -11,7 +11,7 @@ use gg_engine::reflect::Value;
 use gg_engine::{ParticleEmitter, UiValue};
 
 use super::*;
-use crate::components::{Burster, Chime, Plasma, StateLabel, Themes, Widgets};
+use crate::components::{Burster, Chime, Plasma, StateLabel, Themes};
 use crate::systems::RING;
 
 /// The game's project's directory.
@@ -169,7 +169,7 @@ fn fetched_files_stay_out_of_the_repository() {
 #[test]
 fn every_scene_loads_and_saves_as_it_is() {
     let scenes = scenes();
-    assert_eq!(scenes.len(), 48, "{scenes:?}");
+    assert_eq!(scenes.len(), 41, "{scenes:?}");
     let unfetched = unfetched();
     // One context serves every scene, and each scene loads into an empty world. A scene finds what
     // it names, by ID or path, whether or not an earlier scene loaded it. The prefabs' own tests
@@ -274,8 +274,9 @@ fn the_world_s_made_cells_load_and_save_as_they_are() {
 ///
 /// A new recording is a run under `cargo gg run
 /// --release -- --headless --real-time --record tests/references/crossing.recording`. It goes from
-/// the welcome to the world by Page Down twice, through `cargo gg input`. It quits through `cargo
-/// gg quit` some 2,160 ticks after the world's cells came in, with both fliers across.
+/// the welcome to the world by Page Down, through `cargo gg input`. It quits through `cargo gg
+/// quit` some 2,160 ticks after the world's cells came in, with both fliers across. The recording
+/// kept passes through `interface.ron` on its way, as an older gallery's order did.
 #[test]
 fn the_crossing_replays_to_its_hashes() {
     let path = dir().join("tests/references/crossing.recording");
@@ -842,18 +843,20 @@ fn a_hud_counts_ticks_and_clicks_and_a_plasma_draws() {
     assert_ne!(world.get::<MeshDraw>(square), Some(&drawn));
 }
 
-/// The menu's UI takes input only while a menu is in the world.
+/// The interface's page takes input only while its [`Themes`] apply.
 ///
-/// - A key moves its focus, past its disabled button and round from its top to its end.
-/// - Enter presses the button with the focus.
-/// - Escape asks for back.
+/// - The right arrow steps its slider, and the down arrow and Enter flip its toggle.
+/// - In its menu, a key moves the focus past its disabled button and round from its end to its top.
+/// - Enter presses the button with the focus, and Escape asks for back.
 ///
-/// Each press queues a command that the next tick records on the menu. The menu also counts its
-/// ticks.
+/// Each press and change queues a command that the next tick records on the Themes, which count
+/// their ticks too.
 #[test]
-fn the_menus_presses_reach_the_world_as_commands() {
+fn the_interface_pages_presses_and_changes_reach_the_world_as_commands() {
+    use crate::components::shown;
+
     let (mut cx, mut showcase) = loaded();
-    let ui = showcase.assets.as_ref().expect("loaded").menu;
+    let ui = showcase.assets.as_ref().expect("loaded").themes;
     let frame = Duration::from_millis(16);
     let key = |key| Event::Key {
         key,
@@ -861,43 +864,56 @@ fn the_menus_presses_reach_the_world_as_commands() {
         repeat: false,
     };
     // The arrows also walk the walkers, and that queues commands of their own.
-    let presses = |showcase: &Showcase| -> Vec<Command> {
-        let presses = queued(&showcase.commands).into_iter();
-        let presses = presses.filter(|command| matches!(command, Command::Press { .. }));
-        presses.collect()
+    let changes = |showcase: &Showcase| -> Vec<Command> {
+        let changes = queued(&showcase.commands).into_iter();
+        let changes = changes.filter(|command| matches!(command, Command::Change { .. }));
+        changes.collect()
     };
     showcase.update(&mut cx, frame);
-    let _ = showcase.event(&mut cx, &key(Key::ArrowDown));
-    let _ = showcase.event(&mut cx, &key(Key::Enter));
-    assert_eq!(presses(&showcase), [], "no menu, no input");
+    let _ = showcase.event(&mut cx, &key(Key::ArrowRight));
+    assert_eq!(changes(&showcase), [], "no page, no input");
 
-    let scene = dir().join("scenes").join("menu.ron");
+    let scene = dir().join("scenes").join("interface.ron");
     cx.load_scene_file(&scene).expect("the scene loads");
     showcase.update(&mut cx, frame);
-    assert_eq!(
-        ui.focused(&mut cx).as_deref(),
-        Some("new_game"),
-        "the file's"
-    );
+    assert_eq!(ui.focused(&mut cx).as_deref(), Some("volume"), "the file's");
+    for pressed in [Key::ArrowRight, Key::ArrowDown, Key::Enter] {
+        let _ = showcase.event(&mut cx, &key(pressed));
+    }
+    ui.focus(&mut cx, "resume").expect("the menu's first");
     for (way, name) in [
-        (Key::ArrowUp, "quit"),
-        (Key::ArrowDown, "new_game"),
-        (Key::ArrowDown, "options"),
+        (Key::ArrowDown, "settings"),
+        (Key::ArrowDown, "quit"),
+        (Key::ArrowDown, "resume"),
     ] {
         let _ = showcase.event(&mut cx, &key(way));
         assert_eq!(ui.focused(&mut cx).as_deref(), Some(name));
     }
     let _ = showcase.event(&mut cx, &key(Key::Enter));
     let _ = showcase.event(&mut cx, &key(Key::Escape));
-    let press = |button: &str| Command::Press {
-        button: button.to_owned(),
+    let change = |widget: &str, value: &str| Command::Change {
+        widget: widget.to_owned(),
+        value: value.to_owned(),
     };
-    assert_eq!(presses(&showcase), [press("options"), press("back")]);
+    let expected = [
+        change("volume", "0.75"),
+        change("subtitles", "off"),
+        change("resume", "pressed"),
+        change("back", "pressed"),
+    ];
+    assert_eq!(changes(&showcase), expected);
     showcase.tick(cx.world_mut(), Tick { number: 0 });
-    let menu = cx.world().query::<&Menu>().next().cloned();
-    let menu = menu.expect("the scene's menu");
-    assert_eq!((menu.ticks, menu.presses, &*menu.pressed), (1, 2, "back"));
+    let themes = shown::<Themes>(cx.world()).cloned();
+    let themes = themes.expect("the page's");
+    assert_eq!(
+        (themes.ticks, themes.changes, &*themes.changed),
+        (1, 4, "back pressed")
+    );
     showcase.update(&mut cx, frame);
+    let Ok(UiValue::Number(volume)) = ui.value(&mut cx, "volume") else {
+        panic!("the slider's value");
+    };
+    assert!((volume - 0.75).abs() < 1e-5, "{volume}");
 }
 
 /// Page Down and Page Up step through the scenes in the Scenes menu's order, from the start scene,
@@ -981,55 +997,6 @@ fn the_views_keys_pick_their_cameras() {
     assert_eq!(seen(cx.world())[0].0, 1);
 }
 
-/// The widgets' UI takes input only while widgets are in the world.
-///
-/// - The right arrow steps its slider.
-/// - The down arrow and Enter flip its toggle.
-///
-/// Each change queues a command that the next tick records on the widgets.
-#[test]
-fn the_widgets_changes_reach_the_world_as_commands() {
-    let (mut cx, mut showcase) = loaded();
-    let ui = showcase.assets.as_ref().expect("loaded").widgets;
-    let frame = Duration::from_millis(16);
-    let key = |key| Event::Key {
-        key,
-        pressed: true,
-        repeat: false,
-    };
-    // The arrows also walk the walkers, and that queues commands of their own.
-    let changes = |showcase: &Showcase| -> Vec<Command> {
-        let changes = queued(&showcase.commands).into_iter();
-        let changes = changes.filter(|command| matches!(command, Command::Change { .. }));
-        changes.collect()
-    };
-    showcase.update(&mut cx, frame);
-    let _ = showcase.event(&mut cx, &key(Key::ArrowRight));
-    assert_eq!(changes(&showcase), [], "no widgets, no input");
-
-    let scene = dir().join("scenes").join("widgets.ron");
-    cx.load_scene_file(&scene).expect("the scene loads");
-    showcase.update(&mut cx, frame);
-    for pressed in [Key::ArrowRight, Key::ArrowDown, Key::Enter] {
-        let _ = showcase.event(&mut cx, &key(pressed));
-    }
-    let change = |widget: &str, value: &str| Command::Change {
-        widget: widget.to_owned(),
-        value: value.to_owned(),
-    };
-    let expected = [change("volume", "0.75"), change("subtitles", "off")];
-    assert_eq!(changes(&showcase), expected);
-    showcase.tick(cx.world_mut(), Tick { number: 0 });
-    let widgets = cx.world().query::<&Widgets>().next().cloned();
-    let widgets = widgets.expect("the scene's widgets");
-    assert_eq!((widgets.changes, &*widgets.changed), (2, "subtitles off"));
-    showcase.update(&mut cx, frame);
-    let Ok(UiValue::Number(volume)) = ui.value(&mut cx, "volume") else {
-        panic!("the slider's value");
-    };
-    assert!((volume - 0.75).abs() < 1e-5, "{volume}");
-}
-
 /// The themes' page swaps the run's theme by R, through a command, while [`Themes`] are in the
 /// world. The run has the engine's look back once they're gone.
 #[test]
@@ -1051,7 +1018,7 @@ fn the_themes_page_swaps_the_theme_by_a_key() {
     };
     showcase.update(&mut cx, frame);
     assert!(!swap(&mut cx, &mut showcase), "no page, no input");
-    let scene = dir().join("scenes").join("ui_themes.ron");
+    let scene = dir().join("scenes").join("interface.ron");
     cx.load_scene_file(&scene).expect("the scene loads");
     showcase.update(&mut cx, frame);
     assert!(swap(&mut cx, &mut showcase));
@@ -2106,14 +2073,13 @@ fn the_bullets_scenes_boss_and_ship_trade_hits() {
     assert!(label(&cx, "BULLETS  "));
 }
 
-/// The parallax scene's hero runs right by keys to the first step, its camera following. Its
-/// legend gives each layer's scroll as its `Parallax` has it.
+/// The platforms scene's parallax legend gives each layer's scroll as its `Parallax` has it.
 #[test]
-fn the_parallax_scenes_layers_scroll_as_its_legend_says() {
+fn the_parallax_layers_scroll_as_their_legend_says() {
     use gg_engine::{Name, Parallax, Text};
 
-    let (mut cx, mut showcase) = loaded();
-    let scene = dir().join("scenes").join("parallax.ron");
+    let (mut cx, _showcase) = loaded();
+    let scene = dir().join("scenes").join("platforms.ron");
     cx.load_scene_file(&scene).expect("the scene loads");
     let named = |world: &World, name: &str| {
         let mut found = world.query::<(gg_engine::Entity, &Name)>();
@@ -2135,39 +2101,6 @@ fn the_parallax_scenes_layers_scroll_as_its_legend_says() {
         assert_eq!(format!("{}  {scroll}", layer.to_uppercase()), shown);
         assert!(legend.iter().any(|text| text == shown), "{shown}");
     }
-    let (hero, camera) = (named(cx.world(), "Hero"), named(cx.world(), "Camera"));
-    let x = |cx: &Context, entity| {
-        cx.world()
-            .get::<Transform>(entity)
-            .expect("placed")
-            .translation
-            .x
-    };
-    let frame = Duration::from_millis(16);
-    let mut ticks = (0..).map(|number| Tick { number });
-    let mut run = |showcase: &mut Game, cx: &mut Context, count: usize| {
-        for tick in ticks.by_ref().take(count) {
-            cx.tick_with(&mut showcase.ticks, tick);
-            showcase.update(cx, frame);
-        }
-    };
-    let key = |showcase: &mut Game, cx: &mut Context, pressed: bool| {
-        let event = Event::Key {
-            key: Key::ArrowRight,
-            pressed,
-            repeat: false,
-        };
-        let _ = showcase.event(cx, &event);
-    };
-    run(&mut showcase, &mut cx, 16);
-    key(&mut showcase, &mut cx, true);
-    run(&mut showcase, &mut cx, 192);
-    key(&mut showcase, &mut cx, false);
-    run(&mut showcase, &mut cx, 64);
-    // Stopped by the first step, its side at 23.5, which a jump clears.
-    let ran = x(&cx, hero);
-    assert!(ran > 22.5 && ran < 23.5, "at the first step: {ran}");
-    assert!((x(&cx, camera) - x(&cx, hero)).abs() < 0.5, "followed");
 }
 
 /// The hitboxes scene's rival walks in and swings. A punch by Space lands once, takes 6 from the

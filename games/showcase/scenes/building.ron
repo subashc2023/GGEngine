@@ -109,7 +109,10 @@
             ),
             Explorer: (
                 figure: "Figure",
+                rest: (0.0, 0.0, 0.0),
+                rested: false,
                 speed: 5.0,
+                view: "Explore",
             ),
             Name: ("Explorer"),
             Transform: (

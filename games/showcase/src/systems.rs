@@ -10,7 +10,7 @@ use gg_engine::{
 };
 
 use crate::components::{
-    Burster, Chime, Hud, Launch, Menu, Plasma, Quarry, StateLabel, Tether, Themes, View, Widgets,
+    Burster, Chime, Hud, Launch, Plasma, Quarry, StateLabel, Tether, Themes, View,
 };
 use crate::{Command, Play, Waves};
 
@@ -32,22 +32,16 @@ pub(crate) fn apply(world: &mut World, command: &Command) {
                 hud.clicks = hud.clicks.saturating_add(1);
             }
         }
-        Command::Press { ref button } => {
-            for menu in world.query_mut::<&mut Menu>() {
-                menu.presses = menu.presses.saturating_add(1);
-                menu.pressed.clone_from(button);
-            }
-        }
         Command::Change {
             ref widget,
             ref value,
         } => {
-            for widgets in world.query_mut::<&mut Widgets>() {
-                widgets.changes = widgets.changes.saturating_add(1);
-                widgets.changed.clear();
-                widgets.changed.push_str(widget);
-                widgets.changed.push(' ');
-                widgets.changed.push_str(value);
+            for themes in world.query_mut::<&mut Themes>() {
+                themes.changes = themes.changes.saturating_add(1);
+                themes.changed.clear();
+                themes.changed.push_str(widget);
+                themes.changed.push(' ');
+                themes.changed.push_str(value);
             }
         }
         Command::SwapTheme => {

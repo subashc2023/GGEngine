@@ -1,6 +1,6 @@
 # Fewer showcase scenes
 
-Status: approved (2026-12-14), in progress.
+Status: approved and implemented (2026-12-14): a454bf34, 3830751e and the commit after.
 
 ## Progress and decisions
 
@@ -32,8 +32,22 @@ Decisions made while building:
   exposed two stops brighter, because it lost its dim sun.
 - Sponza's walk moves 3 m down the nave, behind the atrium's camera; the building stays.
 
-Left: Interface (menu, widgets, ui into ui_themes, with the crossing recording), Sound (sounds and
-music into listen), terrain (roofs), platforms (parallax).
+- The last four, in one commit: Interface (`interface.ron`: one page from menu, widgets and
+  ui_themes, and ui's code-drawn HUD as a view), Sound (listen, sounds, music), terrain (roofs),
+  platforms (parallax's layers and legend). 48 scenes to 41: 40 in the gallery and the welcome.
+  - `ui/menu.ui`, `ui/widgets.ui`, `Menu`, `Widgets` and `Command::Press` are gone; `Themes`
+    records the page's presses and changes, and `Command::Change` carries both.
+  - The crossing recording's scene command names `interface.ron`. Its world hashes are unchanged;
+    only the column that carries on from earlier ticks was rewritten.
+  - Survey moves the world, so it acts only while its view shows and otherwise rests the world at
+    the origin; the explorer walks only in its own view, holding its place in the others.
+  - Look, Jukebox and the HUD apply only while their camera is seen. The HUD lifts its bottom
+    labels over the views' bar in a scene with views.
+  - Captions that the bar covered (terrain's two, Sound's panning) moved up, and the panning and
+    hierarchy cameras down half a unit.
+
+Not done, the user's to decide: AGENTS.md still calls the showcase "a scene per feature", and it
+can't be edited without approval.
 
 ## Goal
 

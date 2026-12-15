@@ -17,7 +17,7 @@ pub(crate) enum Tone {
 }
 
 /// Rings its tone from its entity every `every` seconds of the world's ticks.
-/// It is the chimes of `sounds.ron` and `listen.ron`. A `Circle` on the entity flashes as it rings.
+/// It is the chimes of `sound.ron`. A `Circle` on the entity flashes as it rings.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 pub(crate) struct Chime {
     /// What it rings.
@@ -40,8 +40,8 @@ pub(crate) struct Burster {
     pub(crate) time: f32,
 }
 
-/// Plays `music/loop.ogg` while its entity is in the world, in `music.ron`.
-/// The music fades in, fades out once no jukebox is left, and plays on through a pause.
+/// Plays `music/loop.ogg` while it applies ([`shown`]), in `sound.ron`'s Music view.
+/// The music fades in, fades out once no jukebox applies, and plays on through a pause.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 pub(crate) struct Jukebox {
     /// How loud the music's bus plays the music: 1 is as loud as the music is, and 0 is silent.
@@ -49,8 +49,8 @@ pub(crate) struct Jukebox {
     pub(crate) volume: f32,
 }
 
-/// Has the showcase draw its HUD on the view's canvas while its entity is in the world.
-/// It is used in `ui.ron`. Clicks on its button reach the world as commands.
+/// Has the showcase draw its HUD on the view's canvas while it applies ([`shown`]).
+/// It is used in `interface.ron`. Clicks on its button reach the world as commands.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 pub(crate) struct Hud {
     /// The ticks it has been in the world for.
@@ -59,43 +59,26 @@ pub(crate) struct Hud {
     pub(crate) clicks: u32,
 }
 
-/// Has the showcase draw `ui/menu.ui` and give it input while its entity is in the world.
-///
-/// It is used in `menu.ron`. The menu's presses reach the world as commands, and the commands
-/// record them here.
-#[derive(Clone, Debug, PartialEq, Component)]
-pub(crate) struct Menu {
-    /// The ticks it has been in the world for.
-    pub(crate) ticks: u32,
-    /// The presses of its buttons and of back, then the name of the last one pressed.
-    pub(crate) presses: u32,
-    pub(crate) pressed: String,
-}
-
-/// Has the showcase draw `ui/widgets.ui` and give it input while its entity is in the world.
-///
-/// It is used in `widgets.ron`. The widgets' changes reach the world as commands, and the commands
-/// record the last change here.
-#[derive(Clone, Debug, PartialEq, Component)]
-pub(crate) struct Widgets {
-    /// How many changes and presses there have been, then the last: a widget's name and value.
-    pub(crate) changes: u32,
-    pub(crate) changed: String,
-}
-
 /// Has the showcase draw `ui/dialogue.ui` and give it input while its entity is in the world.
 ///
 /// It is used in `talk.ron`, whose `Talker` script sets what the UI shows and reads its choices.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
 pub(crate) struct Dialogue;
 
-/// Has the showcase draw `ui/themes.ui` and give it input while its entity is in the world.
+/// Has the showcase draw `ui/themes.ui` and give it input while it applies ([`shown`]).
 ///
-/// It is used in `ui_themes.ron`. Alt on the page swaps the theme, as a command.
-#[derive(Clone, Copy, Debug, PartialEq, Component)]
+/// It is used in `interface.ron`. Alt on the page swaps the theme, as a command. Each press and
+/// change on the page reaches the world as a command too, which records it here.
+#[derive(Clone, Debug, PartialEq, Component)]
 pub(crate) struct Themes {
     /// Whether the run's theme is `ui/brutal.theme`, and not the engine's own look.
     pub(crate) brutal: bool,
+    /// The ticks it has been in the world for.
+    pub(crate) ticks: u32,
+    /// How many presses and changes there have been, then the last: a control's name, then its
+    /// value or `pressed`. Back is `back pressed`.
+    pub(crate) changes: u32,
+    pub(crate) changed: String,
 }
 
 /// Has the game's shader, `shaders/plasma.slang`, draw its entity as a unit square of drifting
@@ -206,6 +189,6 @@ pub(crate) fn shown<T: Component>(world: &World) -> Option<&T> {
 /// Its scenes, the Inspector's Add Component and the tool API then know them before any entity has
 /// one.
 pub(crate) fn register(world: &mut World) -> Result<(), Error> {
-    world.register_all::<(Chime, Burster, Jukebox, Hud, Menu, Widgets, Plasma, Look)>()?;
+    world.register_all::<(Chime, Burster, Jukebox, Hud, Plasma, Look)>()?;
     world.register_all::<(StateLabel, Tether, Launch, Dialogue, Themes, Quarry, View)>()
 }

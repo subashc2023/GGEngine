@@ -79,14 +79,8 @@ const GROUPS: [Group; 7] = [
             (
                 "terrain",
                 "Terrain",
-                "Endless generated terrain with seas, rivers and ruins.",
+                "Endless terrain with seas and ruins, and roofs that hide inside.",
                 &[("Walk", "Travel"), ("Dash", "Faster"), ("Time", "Zoom")],
-            ),
-            (
-                "roofs",
-                "Under the mountain",
-                "Roofs that hide when you go inside.",
-                &[("Walk", "Walk")],
             ),
             (
                 "building",
@@ -184,7 +178,7 @@ const GROUPS: [Group; 7] = [
             (
                 "platforms",
                 "Platforms",
-                "Slopes, lifts, a rotating bar and one-way ledges.",
+                "Slopes, lifts and ledges, in front of parallax layers.",
                 &[("Walk", "Run"), ("Jump", "Jump")],
             ),
             (
@@ -210,12 +204,6 @@ const GROUPS: [Group; 7] = [
                 "Swarm",
                 "400 units following your flag around obstacles.",
                 &[("Walk", "Move the flag")],
-            ),
-            (
-                "parallax",
-                "Parallax",
-                "Mountains, clouds, hills and trees in parallax layers.",
-                &[("Walk", "Run"), ("Jump", "Jump")],
             ),
         ],
     ),
@@ -304,48 +292,23 @@ const GROUPS: [Group; 7] = [
         "INTERFACE AND SOUND",
         &[
             (
-                "menu",
-                "A menu",
-                "Menu buttons for keyboard, controller and mouse.",
+                "interface",
+                "Interface",
+                "A menu, widgets and a list in two themes, and a HUD drawn by code.",
                 &[],
             ),
             (
-                "widgets",
-                "Widgets",
-                "Sliders, switches, choices, text fields and scrolling lists.",
+                "sound",
+                "Sound",
+                "Chimes to turn toward, panned bells and a seamless music loop.",
                 &[],
             ),
-            (
-                "ui_themes",
-                "Themes",
-                "One page in two themes, each a single file.",
-                &[],
-            ),
-            (
-                "ui",
-                "A heads-up display",
-                "HUD labels anchored to the screen edges.",
-                &[],
-            ),
-            (
-                "listen",
-                "Listen",
-                "Spatial chimes in the dark. Turn to find them.",
-                &[],
-            ),
-            (
-                "sounds",
-                "Sounds in place",
-                "Panned bells and a passing hum.",
-                &[],
-            ),
-            ("music", "Music", "A seamless music loop.", &[]),
         ],
     ),
 ];
 
 /// The scenes whose own screens, drawn by the showcase's UIs, say what they are.
-const SCREENS: [&str; 4] = ["menu", "widgets", "ui_themes", "ui"];
+const SCREENS: [&str; 1] = ["interface"];
 
 /// What `cargo gg fetch` fetches, and the scenes that need it.
 const FETCHED: [(&str, &[&str]); 2] = [
