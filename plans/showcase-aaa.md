@@ -1,7 +1,7 @@
 # The showcase at an AAA console bar
 
-Status: audit done and first fixes made (2026-12-14). Items 1 (as option A) and 2 done
-(2026-12-15); items 3 to 6 open.
+Status: audit done and first fixes made (2026-12-14). Items 1 (as option A), 2, 3 and 4 done
+(2026-12-15); items 5 and 6 open.
 
 ## Goal
 
@@ -57,7 +57,7 @@ Measured with `gg status` over 4 s, RTX 4090, 1600x900, frames uncapped.
 
 | Scene | Development build | Release build |
 |---|---|---|
-| Terrain, Survey | 7 | 154 |
+| Terrain, Survey | 7 | 154; about 870 headless after item 3 |
 | Fox | 12 to 28 | 1,625 |
 | 3D physics | 12 to 20 | 1,907 |
 | Lab's slowest views | 26 to 47 | 1,665 to 2,092 |
@@ -66,9 +66,9 @@ Measured with `gg status` over 4 s, RTX 4090, 1600x900, frames uncapped.
 
 - Fox and 3D physics run at 450 to 500 fps paused in the development build, so their cost there is
   the ticks' unoptimized code. Frames wait for the ticks. This slows only the edit-as-it-runs loop.
-- Terrain's Survey runs at 7 fps paused too, so its cost is drawing. At 6.5 ms a frame on a 4090
-  it's the one scene a console GPU would drop below 60 fps. Survey draws the whole map, a sprite
-  per tree. DEFECTS' first Rendering row covers sprites built on the CPU.
+- Terrain's Survey ran at 7 fps paused too, so its cost was drawing. It was the main thread's, not
+  the GPU's: the main thread built every tile sprite it shows, each frame. Item 3 fixed that; the
+  development build wasn't measured again.
 
 ## Ranked work (my recommendation)
 
@@ -110,7 +110,17 @@ Measured with `gg status` over 4 s, RTX 4090, 1600x900, frames uncapped.
        Cells' grounds are plain concrete with few props (item 6).
      - World's cells can't stream in under a flier crossing 31 km a second, so no ground shows
        until it stops.
-3. **Terrain's Survey drawing cost**: profile it, then fix what dominates.
+3. **Terrain's Survey drawing cost**: done (2026-12-15). Survey's frame took 6.2 ms (p50, release,
+   headless at 1600x900), nearly all of it the main thread building its three tile worlds'
+   sprites. It now takes 1.15 ms; the GPU takes 0.13 ms. The four scenes with tile worlds capture
+   the same byte for byte.
+   - The chunks round those seen are made too. Each chunk reads the tiles round it, and those
+     outside every made chunk came from the generator one at a time, every frame: about 1.5 ms.
+   - A chunk of spaces draws nothing. The two bridge worlds spent about 1.1 ms walking 24 empty
+     chunks each, for 7 sprites.
+   - Chunks are built, and their sprites handed to the renderer, on the job system's threads:
+     [tile-world-drawing.md](tile-world-drawing.md).
+   - Left: every sprite is still built each frame, as docs/DEFECTS.md says.
 4. **gg.ui's widget chrome**: done (2026-12-15), as [widget-chrome.md](widget-chrome.md) says.
    Menu rows already had their highlight. Option rows show their arrows at rest, buttons are
    raised above fields, and the footer is inside the title-safe area.

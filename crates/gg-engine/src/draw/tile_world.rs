@@ -5,14 +5,16 @@ mod roofed;
 use std::collections::HashSet;
 
 use gg_core::math::{DAffine3, DVec2, DVec3, Mat4, Vec2, Vec3, Vec4};
-use gg_renderer::{Draws, Sprite};
+use gg_renderer::{Draws, Sprite, SpriteSlots};
 
 use self::roofed::{COVERED, HIDES, Roofs};
+use super::chunks::ROWS;
 use super::tile_light::TileLights;
 use super::tile_map::{
     Cells, CornerPieces, Spot, cell_in, cell_of, is_ground, join_piece, look_under, quarter_turns,
     tile_look,
 };
+use crate::jobs;
 use crate::sheet::Described;
 use crate::tile_gen::{Generator, Maker, levels};
 use crate::tile_map::{Lookup, one};
@@ -61,23 +63,15 @@ pub(crate) struct WorldsDrawn {
     keys: Vec<ChunkKey>,
     /// `keys` and the chunks round them, as [`ringed`] puts them.
     ringed: Vec<ChunkKey>,
-    /// Each ground piece's sprite: where, its sprite, its world's ID, where it stands, for light,
-    /// and its corners' shade by their levels.
-    sprites: Vec<Drawn>,
-    /// Each sprite ordered among what stands: ground above the lowest level, cliffs, ramps and
-    /// objects, drawn after every chunk's lowest ground, which reaches half a tile into the chunks
-    /// beside it. Each chunk's are by [`Rows`].
-    over: Vec<Drawn>,
-    /// A row of corners' pieces that draw after the row of tiles above them, until it's drawn.
-    late: Vec<Drawn>,
-    /// Where each chunk's sprites begin in `over`, by the slot they draw in.
-    rows: Vec<Rows>,
+    /// What each of `keys` draws, by its place in them. Those past the keys keep their room for
+    /// later frames.
+    chunks: Vec<ChunkDrawn>,
     /// What stands on the world for others ([`Stands`](crate::Stands)), with the chunk and slot
     /// it draws in: the chunk's row, the slot, the chunk's place in the keys, and how far down
     /// its tile it stands.
     walkers: Vec<((i32, u32, u32, f64), Drawn)>,
-    /// `over` and `walkers` in the order drawn: slot by slot across all the chunks of a row of
-    /// chunks.
+    /// The chunks' `over` and `walkers` in the order drawn, after every chunk's lowest ground: slot
+    /// by slot across all the chunks of a row of chunks.
     ordered: Vec<Drawn>,
     /// What stands on the world this frame, as it was given.
     stood: Vec<Standing>,
@@ -91,8 +85,33 @@ pub(crate) struct WorldsDrawn {
     passing: Vec<[i64; 2]>,
 }
 
-/// Where a chunk's sprites begin in [`WorldsDrawn`]'s `over`, by the slot they draw in, and where
-/// they end. Tile row `y` has three slots, nearest last:
+/// What a chunk draws, as [`Looks::chunk`] builds it.
+struct ChunkDrawn {
+    /// The lowest level's ground pieces, drawn before every chunk's `over`: they reach half a
+    /// tile into the chunks beside it.
+    under: Vec<Drawn>,
+    /// What's ordered among what stands: ground above the lowest level, cliffs, ramps and
+    /// objects, by slot.
+    over: Vec<Drawn>,
+    /// A row of corners' pieces that draw after the row of tiles above them, until it's drawn.
+    late: Vec<Drawn>,
+    /// Where each slot's sprites begin in `over`.
+    rows: Rows,
+}
+
+impl Default for ChunkDrawn {
+    fn default() -> Self {
+        Self {
+            under: Vec::new(),
+            over: Vec::new(),
+            late: Vec::new(),
+            rows: [0; SLOTS + 1],
+        }
+    }
+}
+
+/// Where a chunk's sprites begin in its [`ChunkDrawn`]'s `over`, by the slot they draw in, and
+/// where they end. Tile row `y` has three slots, nearest last:
 ///
 /// - `3 y`: the pieces of the corners below the row that draw before it, as each rises no higher
 ///   in front than behind;
@@ -117,7 +136,8 @@ pub(super) struct Standing {
     pub(super) cell: Mat4,
 }
 
-/// A tile's sprite as [`WorldsDrawn`] keeps it.
+/// A tile's sprite as [`WorldsDrawn`] keeps it: where, its sprite, its world's ID, where it
+/// stands, for light, and its corners' shade by their levels.
 type Drawn = (Mat4, Sprite, u64, Spot, [f32; 4]);
 
 impl WorldsDrawn {
@@ -272,27 +292,29 @@ impl WorldsDrawn {
             room_roof: roofs,
             ..looks
         };
-        self.sprites.clear();
-        self.over.clear();
-        self.rows.clear();
-        for &key in &keys {
+        if self.chunks.len() < keys.len() {
+            self.chunks.resize_with(keys.len(), ChunkDrawn::default);
+        }
+        let build = |key: ChunkKey, chunk: &mut ChunkDrawn| {
+            chunk.under.clear();
+            chunk.over.clear();
             let Some(layers) = made.get(key) else {
-                self.rows.push([self.over.len() as u32; SLOTS + 1]);
-                continue;
+                chunk.rows = [0; SLOTS + 1];
+                return;
             };
             let [column, row] = chunk_corner(key);
             let corner = DVec3::new(column as f64, -(row as f64), 0.0);
             let at = from_origin(placed.matrix * DAffine3::from_translation(corner), origin);
             let edits = [tiles.edits.chunk(key), tiles.floors.chunk(key)];
-            let rows = looks.chunk(
+            chunk.rows = looks.chunk(
                 (made, layers, edits),
                 [column, row],
                 at,
                 id,
-                [&mut self.sprites, &mut self.over, &mut self.late],
+                [&mut chunk.under, &mut chunk.over, &mut chunk.late],
             );
-            self.rows.push(rows);
-        }
+        };
+        build_chunks(&keys, &mut self.chunks[..keys.len()], &build);
         // What stands on the world for others, raised to the ground under it.
         self.walkers.clear();
         let up = placed.matrix.matrix3.y_axis.as_vec3();
@@ -336,31 +358,37 @@ impl WorldsDrawn {
                 .then(a.3.total_cmp(&b.3))
                 .then(drawn_a.2.cmp(&drawn_b.2))
         });
-        order(
-            &keys,
-            (&self.rows, &self.over),
-            &self.walkers,
-            &mut self.ordered,
-        );
+        let chunks = &self.chunks[..keys.len()];
+        self.ordered.clear();
+        order(&keys, chunks, &self.walkers, &mut self.ordered);
         self.keys = keys;
-        self.over.clear();
         self.walkers.clear();
-        let sprites = self.sprites.drain(..).chain(self.ordered.drain(..));
+        let unders: usize = chunks.iter().map(|chunk| chunk.under.len()).sum();
+        let slots = draws.sprite_slots(unders + self.ordered.len());
+        let sprites = (chunks, &self.ordered[..]);
         let shaded =
             |light: [Vec3; 4], shade: [f32; 4]| std::array::from_fn(|at| light[at] * shade[at]);
         match (lights.map(id.get()), looks.shades()) {
-            (Some(lit), _) => {
-                draws.extend_shaded_sprites(sprites.map(|(at, sprite, id, spot, shade)| {
-                    (at, sprite, shaded(lights.shade(lit, spot), shade), id)
-                }))
-            }
-            (None, true) => draws.extend_shaded_sprites(
-                sprites.map(|(at, sprite, id, _, shade)| (at, sprite, shade.map(Vec3::splat), id)),
+            (Some(lit), _) => fill_all(
+                sprites,
+                slots,
+                &|slots, slot, &(at, sprite, id, spot, shade)| {
+                    let light = shaded(lights.shade(lit, spot), shade);
+                    slots.set_shaded(slot, at, &sprite, light, id)
+                },
             ),
-            (None, false) => {
-                draws.extend_sprites(sprites.map(|(at, sprite, id, ..)| (at, sprite, id)))
-            }
+            (None, true) => fill_all(
+                sprites,
+                slots,
+                &|slots, slot, &(at, sprite, id, _, shade)| {
+                    slots.set_shaded(slot, at, &sprite, shade.map(Vec3::splat), id)
+                },
+            ),
+            (None, false) => fill_all(sprites, slots, &|slots, slot, &(at, sprite, id, ..)| {
+                slots.set(slot, at, &sprite, id)
+            }),
         }
+        self.ordered.clear();
     }
 
     /// The chunks of the world of ID `id`, made by `generator`, once each of `keys` is made, as
@@ -396,20 +424,108 @@ fn made_for<'w>(
     made
 }
 
+/// Runs `build` on each of `keys` with its chunk of `chunks`, the one in its place.
+///
+/// Splits the keys in two, for two jobs, until a job has a chunk.
+fn build_chunks(
+    keys: &[ChunkKey],
+    chunks: &mut [ChunkDrawn],
+    build: &(impl Fn(ChunkKey, &mut ChunkDrawn) + Sync),
+) {
+    if keys.len() < 2 {
+        for (&key, chunk) in keys.iter().zip(chunks) {
+            let _zone = gg_core::zone!("tile chunk");
+            build(key, chunk);
+        }
+        return;
+    }
+    let mid = keys.len() / 2;
+    let (keys_a, keys_b) = keys.split_at(mid);
+    let (chunks_a, chunks_b) = chunks.split_at_mut(mid);
+    jobs::join(
+        || build_chunks(keys_a, chunks_a, build),
+        || build_chunks(keys_b, chunks_b, build),
+    );
+}
+
+/// Runs `fill` on each sprite of `chunks` and `ordered` with `slots` and its slot, in the order
+/// drawn: every chunk's `under`, then `ordered`. Past the draws' cap, `slots` has room for only
+/// the first sprites.
+fn fill_all(
+    (chunks, ordered): (&[ChunkDrawn], &[Drawn]),
+    slots: SpriteSlots<'_>,
+    fill: &(impl Fn(&mut SpriteSlots<'_>, usize, &Drawn) + Sync),
+) {
+    let unders = chunks.iter().map(|chunk| chunk.under.len()).sum::<usize>();
+    let unders = unders.min(slots.len());
+    let (under, rest) = slots.split_at(unders);
+    let ordered = &ordered[..rest.len()];
+    jobs::join(
+        || fill_unders(chunks, under, fill),
+        || fill_slots(ordered, rest, fill),
+    );
+}
+
+/// Runs `fill` on each of `chunks`' `under` sprites with `slots` and its slot, in turn. `slots`
+/// may have room for only the first.
+///
+/// Splits the chunks in two, for two jobs, until a job has a chunk.
+fn fill_unders(
+    chunks: &[ChunkDrawn],
+    slots: SpriteSlots<'_>,
+    fill: &(impl Fn(&mut SpriteSlots<'_>, usize, &Drawn) + Sync),
+) {
+    match chunks {
+        [] => {}
+        [chunk] => fill_slots(&chunk.under[..slots.len()], slots, fill),
+        _ => {
+            let mid = chunks.len() / 2;
+            let unders = chunks[..mid].iter().map(|chunk| chunk.under.len());
+            let unders = unders.sum::<usize>().min(slots.len());
+            let (slots_a, slots_b) = slots.split_at(unders);
+            let (chunks_a, chunks_b) = chunks.split_at(mid);
+            jobs::join(
+                || fill_unders(chunks_a, slots_a, fill),
+                || fill_unders(chunks_b, slots_b, fill),
+            );
+        }
+    }
+}
+
+/// Runs `fill` on each of `sprites` with `slots` and its slot, the one in its place.
+///
+/// Splits sprites in two at a multiple of [`ROWS`], for two jobs, until runs are that many or
+/// fewer.
+fn fill_slots(
+    sprites: &[Drawn],
+    mut slots: SpriteSlots<'_>,
+    fill: &(impl Fn(&mut SpriteSlots<'_>, usize, &Drawn) + Sync),
+) {
+    let len = sprites.len();
+    if len <= ROWS {
+        let _zone = (len == ROWS).then(|| gg_core::zone!("tile sprites"));
+        for (slot, drawn) in sprites.iter().enumerate() {
+            fill(&mut slots, slot, drawn);
+        }
+        return;
+    }
+    let mid = len.div_ceil(ROWS) / 2 * ROWS;
+    let (slots_a, slots_b) = slots.split_at(mid);
+    let (sprites_a, sprites_b) = sprites.split_at(mid);
+    jobs::join(
+        || fill_slots(sprites_a, slots_a, fill),
+        || fill_slots(sprites_b, slots_b, fill),
+    );
+}
+
 /// What stands on a world for others, by where it draws: its chunk's row, its slot, its chunk's
 /// place in the keys, how far down its tile it stands; then its sprite.
 type Walker = ((i32, u32, u32, f64), Drawn);
 
-/// Puts `over`'s sprites onto `ordered` nearest last: slot by slot ([`Rows`]), each slot across
-/// the chunks of its row of chunks, whose sprites `rows` says begin where, a chunk each of `keys`,
-/// rows of chunks first. Each of `walkers`, in the order they draw, follows its chunk's slot.
-fn order(
-    keys: &[ChunkKey],
-    (rows, over): (&[Rows], &[Drawn]),
-    walkers: &[Walker],
-    ordered: &mut Vec<Drawn>,
-) {
-    ordered.clear();
+/// Pushes `chunks`' `over` sprites onto `ordered` nearest last: slot by slot ([`Rows`]), each slot
+/// across the chunks of its row of chunks, a chunk each of `keys`, rows of chunks first. Each of
+/// `walkers`, in the order they draw, follows its chunk's slot.
+fn order(keys: &[ChunkKey], chunks: &[ChunkDrawn], walkers: &[Walker], ordered: &mut Vec<Drawn>) {
     let mut walkers = walkers.iter().peekable();
     let mut first = 0;
     while first < keys.len() {
@@ -418,9 +534,9 @@ fn order(
             .find(|&at| keys[at][1] != row)
             .unwrap_or(keys.len());
         for slot in 0..SLOTS {
-            for (index, chunk) in (first..last).zip(&rows[first..last]) {
-                let [from, to] = [chunk[slot], chunk[slot + 1]].map(|at| at as usize);
-                ordered.extend_from_slice(&over[from..to]);
+            for (index, chunk) in (first..last).zip(&chunks[first..last]) {
+                let [from, to] = [chunk.rows[slot], chunk.rows[slot + 1]].map(|at| at as usize);
+                ordered.extend_from_slice(&chunk.over[from..to]);
                 let here = (row, slot as u32, index as u32);
                 while let Some((_, drawn)) =
                     walkers.next_if(|((row, slot, index, _), _)| (*row, *slot, *index) == here)
@@ -1088,10 +1204,12 @@ mod tests {
         let (tiles, described) = (trees(), described());
         let left = chunk(&tiles, &described, [0, 0], &[10 * SIDE as u16 + 31]);
         let right = chunk(&tiles, &described, [SIDE as i64, 0], &[2 * SIDE as u16]);
-        let mut over = left.1.clone();
-        let mut shifted = right.2;
-        shifted.iter_mut().for_each(|at| *at += over.len() as u32);
-        over.extend(right.1.iter().copied());
+        let drawn = |(under, over, rows)| ChunkDrawn {
+            under,
+            over,
+            late: Vec::new(),
+            rows,
+        };
         let walker = |x: f32| {
             let at = Mat4::from_translation(Vec3::new(x, 0.0, 0.0));
             (at, Sprite::default(), 2, Spot::Tile([0, 0]), [1.0; 4])
@@ -1101,12 +1219,8 @@ mod tests {
             ((0, 31, 1, 0.5), walker(40.5)),
         ];
         let mut ordered = Vec::new();
-        order(
-            &[[0, 0], [1, 0]],
-            (&[left.2, shifted], &over),
-            &walkers,
-            &mut ordered,
-        );
+        let chunks = [drawn(left), drawn(right)];
+        order(&[[0, 0], [1, 0]], &chunks, &walkers, &mut ordered);
         let rows: Vec<f32> = (ordered.iter())
             .map(|(at, ..)| at.transform_point3(Vec3::ZERO).x)
             .collect();

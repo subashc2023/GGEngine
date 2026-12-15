@@ -240,11 +240,31 @@ impl<'a> SpriteSlots<'a> {
     ///
     /// - If `slot` is past the slots.
     pub fn set(&mut self, slot: usize, transform: Mat4, sprite: &Sprite, id: u64) {
+        self.put(slot, transform, &sprite.params(), id);
+    }
+
+    /// Fills slot `slot` like [`set`](Self::set), the sprite's colors times its `corners`' light,
+    /// as [`Draws::extend_shaded_sprites`] would draw it.
+    ///
+    /// # Panics
+    ///
+    /// - If `slot` is past the slots.
+    pub fn set_shaded(
+        &mut self,
+        slot: usize,
+        transform: Mat4,
+        sprite: &Sprite,
+        corners: [Vec3; 4],
+        id: u64,
+    ) {
+        self.put(slot, transform, &sprite.params_in(corners), id);
+    }
+
+    fn put(&mut self, slot: usize, transform: Mat4, params: &sprite::Params, id: u64) {
         let bytes = size_of::<sprite::Params>();
         self.transforms[slot] = transform;
         self.ids[slot] = halves(id);
-        let params = sprite.params();
-        self.params[slot * bytes..(slot + 1) * bytes].copy_from_slice(bytemuck::bytes_of(&params));
+        self.params[slot * bytes..(slot + 1) * bytes].copy_from_slice(bytemuck::bytes_of(params));
     }
 }
 
@@ -1434,6 +1454,31 @@ mod tests {
         assert!(filled.sprite_slots(0).is_empty());
         filled.take_back(before);
         assert_eq!(filled, two);
+    }
+
+    /// Sprite slots filled shaded draw as the shaded sprites extended do, lit sprites and unlit.
+    #[test]
+    fn shaded_sprite_slots_draw_as_extended_shaded_sprites() {
+        let corners = [0.1, 0.4, 0.7, 1.0].map(|light| Vec3::new(light, 0.5, 0.25));
+        let sprites: Vec<_> = (0..2)
+            .map(|n| {
+                let sprite = Sprite {
+                    lit: n == 1,
+                    texture: Some(Texture { index: n }),
+                    ..Sprite::default()
+                };
+                let at = Mat4::from_translation(Vec3::new(n as f32, 0.0, 0.0));
+                (at, sprite, corners, u64::from(n) + 1)
+            })
+            .collect();
+        let mut extended = Draws::default();
+        extended.extend_shaded_sprites(sprites.iter().copied());
+        let mut filled = Draws::default();
+        let mut slots = filled.sprite_slots(2);
+        for (slot, (transform, sprite, corners, id)) in sprites.iter().enumerate() {
+            slots.set_shaded(slot, *transform, sprite, *corners, *id);
+        }
+        assert_eq!(filled, extended);
     }
 
     /// Draws past [`MAX_DRAWS`] are dropped from the end and counted, however they come: pushed,
