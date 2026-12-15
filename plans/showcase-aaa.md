@@ -88,7 +88,8 @@ Measured with `gg status` over 4 s, RTX 4090, 1600x900, frames uncapped.
      on went, and words at the focus distance ("In focus at 7 m") stand in open sky.
    - World labels under about 14 px capitals at 900p were raised to about 16 px, measured by
      `world-to-screen` in every view: Village, Bullets, Physics3d, Tweens, Prefabs, Sound, Fields,
-     Sand, Building, Text, Fox. Labels at 14.4 to 15.7 px2. **Scene polish, no engine work**: done (2026-12-15), except what needs the engine or art.
+     Sand, Building, Text, Fox. Labels at 14.4 to 15.7 px stayed.
+2. **Scene polish, no engine work**: done (2026-12-15), except what needs the engine or art.
    - Inside the title-safe area now: Scout's minimap, Platforms' legend, Talk's gold and prompts,
      Hitboxes' bars and legends, the views bar, and Interface's HUD view. Climb's time is in the
      HUD beside the card, as the other counts are. Interface's saves list has room.
@@ -110,7 +111,6 @@ Measured with `gg status` over 4 s, RTX 4090, 1600x900, frames uncapped.
        Cells' grounds are plain concrete with few props (item 6).
      - World's cells can't stream in under a flier crossing 31 km a second, so no ground shows
        until it stops.
-ay view.
 3. **Terrain's Survey drawing cost**: profile it, then fix what dominates.
 4. **gg.ui's widget chrome**: a selection pill on menu rows, arrows on option rows, filled buttons
    with hover and press states. The interface scene is C+ against console menus.
