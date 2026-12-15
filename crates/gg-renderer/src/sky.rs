@@ -38,6 +38,9 @@ const LEAST_CUBE: u32 = 8;
 /// The cube's most levels: its full chain at [`MOST_CUBE`].
 const CUBE_LEVELS: u32 = MOST_CUBE.ilog2() + 1;
 
+// A plan holds a pass per level of a cube up to `MOST_CUBE`'s, so the atmosphere's cube must fit.
+const _: () = assert!(atmosphere::CUBE <= MOST_CUBE);
+
 /// The specular light's most texels a side at its first level, roughness 0. The first level has the
 /// cube's, up to this. Its last level, roughness 1, has `LEAST_SPECULAR`, or the first's if fewer.
 const MOST_SPECULAR: u32 = 256;
@@ -160,12 +163,13 @@ pub(crate) fn report(sun: Option<Found>, luminance: f32, lights: &[RenderLight])
 
 /// The sky a frame shows, as [`RenderData::sky`](crate::RenderData::sky) gives it.
 ///
-/// Its sun lights once, as a light. The sun is its brightest texel, if at least 100 times the
-/// median of the sky 6° to 12° round it, plus what's past the median within 4° of that texel. The
-/// sky's light leaves the sun out. The sun lights in place of the frame's directional lights,
-/// casting shadows as far as the brightest of them would. It does so from the fourth frame showing
-/// the image, and until then the directional lights light. A sky without a sun, such as an
-/// overcast one, lights by all of itself.
+/// Its sun lights once, as a light. The sun is what's past the median of the sky 6° to 12° round
+/// its brightest texel, within 4° of that texel. There's a sun if that texel is at least 100 times
+/// the median, and what's past it is at least a tenth of the sky's light. So the brightest star of
+/// a starry sky isn't one, nor a lamp in a bright room. The sky's light leaves the sun out. The sun
+/// lights in place of the frame's directional lights, casting shadows as far as the brightest of
+/// them would. It does so from the fourth frame showing the image, and until then the directional
+/// lights light. A sky without a sun, such as an overcast one, lights by all of itself.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SkyImage {
     /// Its equirectangular image of the world around.
@@ -183,6 +187,16 @@ pub struct SkyImage {
     /// toward -Z). Its sun turns with it. A turn prefilters it again, and searches for its sun
     /// again too.
     pub rotation: f32,
+}
+
+impl SkyImage {
+    /// The name of the first field that's a NaN or an infinity, if any.
+    ///
+    /// Such a sky would show and light black, and prefilter again every frame, so it shows as none.
+    pub fn non_finite(&self) -> Option<&'static str> {
+        let numbers = [("luminance", self.luminance), ("rotation", self.rotation)];
+        (numbers.into_iter()).find_map(|(name, number)| (!number.is_finite()).then_some(name))
+    }
 }
 
 /// What a frame prefilters the sky's light from.
@@ -337,15 +351,14 @@ impl SkyPass {
     ///
     /// - The plan's sky isn't an image.
     pub(crate) fn image_to_cube(&self, frame: &mut Frame<'_>, plan: &Plan) -> Result<()> {
-        let (Source::Image { sky, size, .. }, Some((sun, find, read))) = (plan.source, plan.sun)
-        else {
+        let (Source::Image { sky, .. }, Some((sun, find, read))) = (plan.source, plan.sun) else {
             panic!("an image sky is turned into a cube, and the plan's isn't one");
         };
         let mut pass = frame.compute(find);
         pass.set_pipeline(&self.sun);
         let push = PrefilterPush {
             sun: pass.address(sun),
-            source_size: size,
+            source_size: [0; 2],
             source: sky.texture.index,
             target: 0,
             size: 0,
@@ -362,7 +375,7 @@ impl SkyPass {
         pass.set_pipeline(&self.cube);
         let push = PrefilterPush {
             sun: pass.address(sun),
-            source_size: size,
+            source_size: [0; 2],
             source: sky.texture.index,
             target: pass.storage(plan.images[0], 0),
             size: face,
@@ -602,6 +615,7 @@ impl SkyLight {
         source: Source,
         sampled: Option<ImageId>,
     ) -> Result<Plan> {
+        let _zone = gg_core::zone!();
         let face = match source {
             Source::Image { size, .. } => (size[0] / 4)
                 .max(1)
@@ -713,7 +727,8 @@ impl SkyLight {
 /// the readback comes.
 #[derive(Default)]
 pub(crate) struct SkySun {
-    /// The frame that last found an image sky's sun, and that sky, until its readback comes.
+    /// The first frame that searched an image sky's showing for its sun, and that sky, until that
+    /// frame's readback or a later one's comes.
     finding: Option<(u64, Source)>,
     /// The image sky whose sun last read back, and that sun, if it has one, unturned.
     found: Option<(Source, Option<Found>)>,
@@ -731,24 +746,42 @@ impl SkySun {
 
     /// Notes that frame `number` has prefiltered by `plan`, finding an image sky's sun.
     pub(crate) fn prefiltered(&mut self, plan: &Plan, number: u64) {
-        if let Source::Image { .. } = plan.source {
-            self.finding = Some((number, plan.source));
+        self.searched(plan.source, number);
+    }
+
+    /// Notes that frame `number` searched `source` for its sun, if it's an image sky.
+    ///
+    /// A search of the same showing still to read back stays. The search is of the image unturned,
+    /// so every frame since found the same sun. A sky turned every frame then reads its sun back
+    /// two frames after it first shows, as a sky held still does.
+    fn searched(&mut self, source: Source, number: u64) {
+        let showing = source.showing();
+        if showing.is_some() && self.finding.is_none_or(|(_, was)| was.showing() != showing) {
+            self.finding = Some((number, source));
         }
     }
 
-    /// Takes the sun the frame two before `frame` found and read back, turned as that sky was.
+    /// Takes the sun the frame two before `frame` found and read back, turned as the sky was when
+    /// its search began.
     ///
-    /// It gives the sun only if that frame did find and read it back, and that showing of its image
-    /// hadn't found it already. `Some(None)` for a sky without a sun. A turned sky searches again,
-    /// and finds the same sun.
+    /// It gives the sun only if that frame found and read it back, as the search or after it, and
+    /// that showing of its image hadn't found it already. `Some(None)` for a sky without a sun. A
+    /// turned sky searches again, and finds the same sun.
     pub(crate) fn read(&mut self, frame: &Frame<'_>) -> Option<Option<Found>> {
-        let (number, source) = self.finding?;
         let (read, bytes) = frame.buffer_read(SUN);
-        if read != number {
+        self.take(read, bytes)
+    }
+
+    /// [`SkySun::read`], of what frame `read` read back: `bytes`, none if it didn't search.
+    fn take(&mut self, read: u64, bytes: &[u8]) -> Option<Option<Found>> {
+        let (number, source) = self.finding?;
+        // A frame before the search may have searched another showing. One since searched the
+        // same, or `searched` would have begun the search anew.
+        if read < number {
             return None;
         }
-        self.finding = None;
         let sun = found(bytes)?;
+        self.finding = None;
         let again = (self.found)
             .is_some_and(|(held, was)| held.showing() == source.showing() && was == sun);
         self.found = Some((source, sun));
@@ -760,19 +793,21 @@ impl SkySun {
 mod tests {
     use super::*;
 
+    /// A sun's readback as `sun_main` writes it: whether it was found, its way and its color.
+    fn bytes(found: u32, way: [f32; 3], color: [f32; 3]) -> Vec<u8> {
+        let mut words = [0u32; 12];
+        words[3] = found;
+        for i in 0..3 {
+            words[4 + i] = way[i].to_bits();
+            words[8 + i] = color[i].to_bits();
+        }
+        words.map(u32::to_ne_bytes).concat()
+    }
+
     /// As `sun_main` writes it: a found sun's way, made a unit vector, and its color. None if not
     /// found, of no light, or of no way.
     #[test]
     fn a_found_sun_reads_back_as_its_way_and_color() {
-        let bytes = |found: u32, way: [f32; 3], color: [f32; 3]| {
-            let mut words = [0u32; 12];
-            words[3] = found;
-            for i in 0..3 {
-                words[4 + i] = way[i].to_bits();
-                words[8 + i] = color[i].to_bits();
-            }
-            words.map(u32::to_ne_bytes).concat()
-        };
         let sun = found(&bytes(1, [0.0, 2.0, 0.0], [0.5, 0.4, 0.3]));
         let up = Found {
             way: Vec3::Y,
@@ -787,5 +822,38 @@ mod tests {
         assert_eq!(found(&bytes(1, [0.0; 3], [1.0; 3])), Some(None));
         assert_eq!(found(&bytes(1, [0.0, 1.0, 0.0], [f32::NAN; 3])), Some(None));
         assert_eq!(found(&[]), None);
+    }
+
+    /// A sky turned every frame from its first showing reads its sun back from its first search,
+    /// two frames later, and reports it once. The sun then lights turned as the sky is.
+    #[test]
+    fn a_sky_turned_every_frame_finds_its_sun() {
+        let sky = |rotation: f32| Source::Image {
+            sky: SkyImage {
+                texture: Texture { index: 1 },
+                luminance: 1.0,
+                rotation,
+            },
+            size: [64, 32],
+            shown: 1,
+        };
+        let readback = bytes(1, [1.0, 0.0, 0.0], [0.5; 3]);
+        let mut sun = SkySun::default();
+        let mut reported = Vec::new();
+        // Each frame takes what the frame two before read back, then searches the sky turned on.
+        for number in 1..=6_u64 {
+            let read = number.saturating_sub(2);
+            let bytes: &[u8] = if read > 0 { &readback } else { &[] };
+            if let Some(found) = sun.take(read, bytes) {
+                reported.push((number, found));
+            }
+            sun.searched(sky(0.1 * number as f32), number);
+        }
+        let unturned = Found {
+            way: Vec3::X,
+            color: Vec3::splat(0.5),
+        };
+        assert_eq!(reported, [(3, Some(unturned.turned(&sky(0.1))))]);
+        assert_eq!(sun.of(&sky(0.7)), Some(unturned.turned(&sky(0.7))));
     }
 }

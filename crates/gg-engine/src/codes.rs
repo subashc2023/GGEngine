@@ -210,6 +210,8 @@ gg_diag::codes! {
     ENGINE_WINDOW_FRAME = "engine.window_frame";
     /// The world's fog has a field that isn't finite, so the view draws without fog.
     FOG_NOT_FINITE = "fog.not_finite";
+    /// The world's image sky's luminance or rotation isn't finite, so the view draws without it.
+    SKY_NOT_FINITE = "sky.not_finite";
 
     // Cells the world streams.
     /// An entity's Cells has a size that isn't finite and positive.

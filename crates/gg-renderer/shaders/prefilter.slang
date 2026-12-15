@@ -9,7 +9,7 @@
 //   height-correlated visibility: view cosine across, roughness down (Karis, "Real Shading in
 //   Unreal Engine 4", 2013).
 //
-// `Push` matches `Push` in src/sky.rs field for field.
+// `Push` matches `PrefilterPush` in src/sky.rs field for field.
 
 #include "equirect.slang"
 
@@ -29,7 +29,8 @@
 struct Push {
     // The image sky's sun, which `sun_main` writes and `cube_main` reads.
     uint* sun;
-    // The size read, in texels: the sky's width and height, or a cube's first level's side, twice.
+    // The size read, in texels: a cube's first level's side, twice. The image sky's passes read
+    // its size from its texture, because the frame's upload may have just replaced its image.
     uint2 source_size;
     // What's read: the sky's texture, the cube's, or a level's storage slot.
     uint source;
@@ -49,9 +50,12 @@ struct Push {
 // A sun is a texel at least `CONTRAST` times the median luminance of the sky between `RING_NEAR`
 // and `RING_FAR` round it: a clear noon sun is tens of thousands of times its sky, a cloud's lit
 // edge under ten. It's what's past that median within `SUN_REACH` of it, which holds Bistro's sky's
-// sun but for 1.5% of its light, spread round it. A sky too coarse to have texels in that ring has
-// no sun told from it.
+// sun but for 1.5% of its light, spread round it. It's a sun only if that's at least `SUN_SHARE` of
+// the sky's light: a star outshines a black sky's median any number of times, and a sun of less
+// would light in place of the frame's directional lights for little. Bistro's sky's sun is 52% of
+// its light. A sky too coarse to have texels in that ring has no sun told from it.
 static const float CONTRAST = 100.0;
+static const float SUN_SHARE = 0.1;
 static const float SUN_REACH = 4.0 * PI / 180.0;
 static const float RING_NEAR = 6.0 * PI / 180.0;
 static const float RING_FAR = 12.0 * PI / 180.0;
@@ -89,26 +93,34 @@ float3 sky_texel(uint2 at) {
 
 groupshared float brightest[SUN_GROUP];
 groupshared uint brightest_at[SUN_GROUP];
+groupshared float light[SUN_GROUP];
 groupshared uint ring[SUN_GROUP];
 groupshared float ring_median;
 groupshared float3 added[SUN_GROUP];
 groupshared float3 weighted[SUN_GROUP];
 
 // The image sky's sun, by one workgroup, so its sums come out alike from run to run: its brightest
-// texel, the median of the sky round it, and, if that texel is a sun's, what the texels near it add
-// over that median. A scan of every texel, then of the rows near it: 0.3 ms for a 1K sky on an RTX
-// 4090. Past 4K, the scan would take a workgroup's partial result each, then a reduce.
+// texel and the sky's light, the median of the sky round that texel, and, if that texel is a sun's,
+// what the texels near it add over that median. A scan of every texel, then of the rows near it:
+// 0.3 ms for a 1K sky on an RTX 4090. Past 4K, the scan would take a workgroup's partial result
+// each, then a reduce.
 [shader("compute")]
 [numthreads(SUN_GROUP, 1, 1)]
 void sun_main(uint3 id: SV_DispatchThreadID) {
     uint thread = id.x;
-    uint2 size = push.source_size;
+    uint2 size;
+    textures[push.source].GetDimensions(size.x, size.y);
     uint texels = size.x * size.y;
-    // The brightest texel, the first among equals.
+    // The brightest texel, the first among equals, and the sky's light: its luminance times solid
+    // angle, as `texel_way` gives each texel's.
     float most = -1.0;
     uint most_at = 0;
+    float whole = 0.0;
+    float per_sine = 2.0 * PI * PI / float(texels);
     for (uint i = thread; i < texels; i += SUN_GROUP) {
-        float bright = luminance(sky_texel(uint2(i % size.x, i / size.x)));
+        uint2 at = uint2(i % size.x, i / size.x);
+        float bright = luminance(sky_texel(at));
+        whole += bright * per_sine * sin(PI * (float(at.y) + 0.5) / float(size.y));
         if (bright > most) {
             most = bright;
             most_at = i;
@@ -116,6 +128,7 @@ void sun_main(uint3 id: SV_DispatchThreadID) {
     }
     brightest[thread] = most;
     brightest_at[thread] = most_at;
+    light[thread] = whole;
     ring[thread] = 0;
     if (thread == 0) {
         ring_median = 0.0;
@@ -130,11 +143,13 @@ void sun_main(uint3 id: SV_DispatchThreadID) {
                 brightest[thread] = other;
                 brightest_at[thread] = other_at;
             }
+            light[thread] += light[thread + apart];
         }
         GroupMemoryBarrierWithGroupSync();
     }
     most = brightest[0];
     most_at = brightest_at[0];
+    whole = light[0];
     float3 peak = texel_way(uint2(most_at % size.x, most_at / size.x), size).xyz;
     // The sky round it, into the histogram.
     uint2 rows = rows_near(peak, RING_FAR, size.y);
@@ -206,6 +221,7 @@ void sun_main(uint3 id: SV_DispatchThreadID) {
     bool has_way = dot(way, way) > 0.0;
     way = select(bool3(has_way), normalize(select(bool3(has_way), way, float3(1.0, 0.0, 0.0))), peak);
     float3 color = added[0];
+    found = found && luminance(color) >= SUN_SHARE * whole;
     uint slot = thread % 12;
     uint word = 0;
     word = select(slot == 0, asuint(peak.x), word);
@@ -234,6 +250,8 @@ void cube_main(uint3 id: SV_DispatchThreadID) {
         return;
     }
     Texture2D sky = textures[push.source];
+    uint2 sky_size;
+    sky.GetDimensions(sky_size.x, sky_size.y);
     SamplerState repeat = samplers[LINEAR_REPEAT];
     bool leaves = push.sun[3] != 0;
     float3 sun_peak = asfloat(uint3(push.sun[0], push.sun[1], push.sun[2]));
@@ -247,7 +265,8 @@ void cube_main(uint3 id: SV_DispatchThreadID) {
         // Turned back about +Y, from the world's way to the image's, where the sun was found.
         float3 direction = float3(turn_cos * world.x - turn_sin * world.z, world.y,
                                   turn_sin * world.x + turn_cos * world.z);
-        float3 color = equirect(sky, repeat, float2(push.source_size), direction);
+        // Kept finite, as the sun's search keeps the texels: a game's own texels may not be.
+        float3 color = finite(equirect(sky, repeat, float2(sky_size), direction));
         float bright = luminance(color);
         if (leaves && dot(direction, sun_peak) >= cos(SUN_REACH) && bright > sun_median) {
             color *= sun_median / bright;
@@ -291,8 +310,9 @@ float3 in_world(float3x3 frame, float3 local) {
 }
 
 // The cube level for one of `count` samples of density `pdf` over solid angle: the level whose
-// texels cover as much as the sample, by Křivánek and Colbert's formula for cubes, as the Sample
-// Renderer has it.
+// texels cover as much as the sample, by Křivánek and Colbert's formula for cubes without its 4π,
+// as the Sample Renderer has it. That's about 1.8 levels coarser than theirs: blurrier, and less
+// noisy.
 float level_of(float pdf, uint count) {
     float side = float(push.source_size.x);
     return max(0.5 * log2(6.0 * side * side / (float(count) * pdf)), 0.0);

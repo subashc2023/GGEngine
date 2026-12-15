@@ -20,7 +20,7 @@ use crate::{Streaming, Uploads, codes, model};
 /// - Its kind, which picks its stand-in.
 /// - Whether removed. A removed slot shows the stand-in for good, because stale handles may sample
 ///   it.
-/// - How many times it has switched images.
+/// - How many times its pixels have changed: each image it switched to, and each frame's writes.
 /// - A written texture's size and format, until its first write gives it an image
 ///   ([`Textures::reserve_written`](crate::Textures::reserve_written)).
 pub(super) struct TextureSlot {
@@ -591,10 +591,9 @@ impl MeshPass {
             if slot.removed {
                 continue;
             }
-            // A written texture reserved gets its image with its first write.
+            // A written texture reserved gets its image with its first write, which counts it.
             if let Some((size, format)) = slot.unmade.take() {
                 frame.show_cleared(&mut slot.texture, size, format)?;
-                slot.shown += 1;
             }
             self.regions.clear();
             (self.regions).extend(run.iter().map(|write| (write.origin, write.size)));
@@ -602,6 +601,7 @@ impl MeshPass {
             let start = run[0].start;
             let pixels = &bytes[start..][..run.iter().map(texture::Write::bytes).sum::<usize>()];
             frame.write_texture_regions(&mut slot.texture, &self.regions, pixels)?;
+            slot.shown += 1;
         }
         uploads.writes.clear();
         uploads.write_bytes.clear();
@@ -906,8 +906,9 @@ impl MeshPass {
 
     /// What `texture`'s slot shows, if its own image rather than a stand-in.
     ///
-    /// It gives the image's size, and how many times the slot has switched images. The count tells
-    /// this image from earlier ones. `None` for a texture that isn't the pass's.
+    /// It gives the image's size, and how many times the slot's pixels have changed: images it
+    /// switched to, and frames' writes. The count tells these pixels from earlier ones, so a sky
+    /// prefilters its light again. `None` for a texture that isn't the pass's.
     pub(crate) fn texture_shown(&self, texture: crate::Texture) -> Option<([u32; 2], u64)> {
         let slot = self.textures.get(texture.index as usize)?;
         let size = slot.texture.size();

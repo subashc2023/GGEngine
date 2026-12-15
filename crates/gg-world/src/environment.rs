@@ -50,7 +50,8 @@ pub struct Environment {
     /// - None.
     pub antialiasing: Antialiasing,
     /// What shows behind the world in place of the clear color, and lights models from all around
-    /// ([`Sky`]). Default: none.
+    /// ([`Sky`]). Default: none. An image sky with a non-finite `sky_luminance` or `sky_rotation`
+    /// is drawn as none, with a warning (`sky.not_finite`).
     pub sky: Sky,
     /// Candela per square meter that 1 in an image sky's texels stands for.
     ///

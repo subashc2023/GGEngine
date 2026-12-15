@@ -333,6 +333,36 @@ fn fog_that_isnt_finite_is_left_out_of_the_frame_with_a_warning() {
     assert_eq!(warnings(), ["fog.not_finite"], "anew after good fog");
 }
 
+/// The frame draws without an image sky whose luminance or rotation set from code isn't finite,
+/// because that sky would show and light black. It warns once (`sky.not_finite`) for as long as
+/// the sky lasts.
+#[test]
+fn a_sky_that_isnt_finite_is_left_out_of_the_frame_with_a_warning() {
+    let logged = crate::testing::logged();
+    let mut cx = Context::seeded(1);
+    let environment = |rotation| Environment {
+        sky: crate::Sky::Image(Texture::WHITE),
+        sky_rotation: rotation,
+        ..Environment::default()
+    };
+    let id = cx.world_mut().spawn(environment(f32::NAN));
+    let rotation = |cx: &mut Context| handed_off(cx).sky.map(|sky| sky.rotation);
+    let warnings = || logged.codes.try_iter().collect::<Vec<_>>();
+    assert_eq!(rotation(&mut cx), None);
+    assert_eq!(rotation(&mut cx), None);
+    assert_eq!(warnings(), ["sky.not_finite"], "once");
+    *cx.world_mut().get_mut::<Environment>(id).expect("alive") = environment(0.5);
+    assert_eq!(rotation(&mut cx), Some(0.5));
+    assert!(warnings().is_empty());
+    let dark = Environment {
+        sky_luminance: f32::INFINITY,
+        ..environment(0.5)
+    };
+    *cx.world_mut().get_mut::<Environment>(id).expect("alive") = dark;
+    assert_eq!(rotation(&mut cx), None);
+    assert_eq!(warnings(), ["sky.not_finite"], "anew after a good sky");
+}
+
 struct Sends(crate::GameUi);
 
 impl Layer for Sends {

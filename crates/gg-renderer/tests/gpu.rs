@@ -144,7 +144,9 @@ fn main() -> ExitCode {
         specular_glossiness_shades_as_its_metallic_roughness_equal,
         a_skys_sun_lights_once,
         a_skys_bright_cloud_isnt_its_sun,
+        a_starry_sky_has_no_sun,
         a_turned_sky_shows_and_lights_as_its_image_turned,
+        a_sky_turned_every_frame_lights_by_its_sun,
         atmospheres_match_their_references,
         the_suns_disk_shows_the_transmittance,
         the_haze_dims_and_lights_what_is_far,
@@ -16002,6 +16004,73 @@ fn a_skys_bright_cloud_isnt_its_sun() {
     shut_down(renderer);
 }
 
+/// A starry sky has no sun, though each star outshines the black round it any number of times.
+///
+/// No star holds the share of the sky's light a sun must, so a directional light lights as given.
+fn a_starry_sky_has_no_sun() {
+    const SIZE: u32 = 8;
+    const SKY: [u32; 2] = [512, 256];
+    let mut renderer = renderer(SIZE, SIZE);
+    let mut stores = Stores::default();
+    let viewpoint = looking_down(Vec3::new(0.0, 5.0, 0.0), 1.0, 10.0);
+    // 112 stars of 0.1 on black, 22.5° apart across and down, none within 22° of a pole. Each
+    // holds at most 1.2% of the sky's light, and adds under a tenth of a level to the floor.
+    let texel = |stars: bool| {
+        move |x: u32, y: u32| {
+            if stars && x.is_multiple_of(32) && y.is_multiple_of(32) && (32..=224).contains(&y) {
+                [0.1; 3]
+            } else {
+                [0.0; 3]
+            }
+        }
+    };
+    let sky = sky_texture(&mut stores.textures, SKY, texel(true));
+    stores.sky = Some(SkyImage {
+        texture: sky,
+        luminance: 1.0e6,
+        rotation: 0.0,
+    });
+    stores.lights = vec![RenderLight {
+        color: Vec3::splat(1.0e5),
+        ..sun(Vec3::NEG_Y, None)
+    }];
+    let square = model_square(&mut stores.meshes);
+    let white = Material {
+        base_color: Vec4::ONE,
+        workflow: metallic(0.0, 1.0),
+        ..Material::default()
+    };
+    let white = stores.materials.add(&white);
+    let floor = MeshDraw::with_material(square, white, &stores.materials, &mut stores.shaders);
+    let mut draws = Draws::default();
+    draws.push_draw(facing_up(2.0, Vec3::ZERO), &floor, 0);
+    let viewport = filling([SIZE, SIZE]);
+    // The light at about 0.06 on the floor. A sun would read back two frames after the sky's
+    // prefiltered, and light from the frame after in the light's place.
+    let floor_shows = |renderer: &mut Renderer, stores: &mut Stores| {
+        settle(renderer, stores, viewport, viewpoint, &draws);
+        for _ in 0..6 {
+            let data = RenderData {
+                exposure: 2.0e-6,
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(renderer, data);
+        }
+        pixel_at(&frame_pixels(renderer), SIZE, [SIZE / 2, SIZE / 2])
+    };
+    let starry = floor_shows(&mut renderer, &mut stores);
+    let black = sky_pixels(SKY, texel(false));
+    let replaced = (stores.textures).replace("sky", sky, SKY, black, Texels::Hdr);
+    replaced.expect("a sky without its stars");
+    let black = floor_shows(&mut renderer, &mut stores);
+    assert!(
+        close(starry, black),
+        "lit by the light, the floor shows {starry:?} under the stars, where under a black sky \
+         it shows {black:?}: a star lit in the light's place"
+    );
+    shut_down(renderer);
+}
+
 /// An image sky turned a quarter turn shows and lights like a sky whose texels are turned.
 ///
 /// That holds behind the world, in the light from all around, and in its sun's light, which
@@ -16104,6 +16173,90 @@ fn a_turned_sky_shows_and_lights_as_its_image_turned() {
                 pixel_at(&turned, SIZE, at)
             );
         }
+    }
+    shut_down(renderer);
+}
+
+/// A sky turned every frame from its first lights by its sun, as a sky held still does.
+///
+/// Each turn prefilters the sky and searches it for its sun again. The search is of the image
+/// unturned, so the sun one frame finds holds for the frames after it.
+fn a_sky_turned_every_frame_lights_by_its_sun() {
+    const SIZE: u32 = 64;
+    const SKY: [u32; 2] = [512, 256];
+    let mut renderer = renderer(SIZE, SIZE);
+    let mut stores = Stores::default();
+    let viewpoint = looking_down(Vec3::new(0.0, 5.0, 0.0), 8.0, 21.0);
+    let viewport = filling([SIZE, SIZE]);
+    // The floor's pixel at `x`, `z` from the origin, the view's center.
+    let at = |x: f32, z: f32| [(32.0 + 8.0 * x) as u32, (32.0 + 8.0 * z) as u32];
+    // `a_skys_sun_lights_once`'s floor, plate and sun, 61° up toward +X, and a directional light
+    // another way, which gives way to the sun. The plate shadows the floor about a unit along -X
+    // under the sun, and a unit along -Z under the other light.
+    let square = model_square(&mut stores.meshes);
+    let white = Material {
+        base_color: Vec4::ONE,
+        workflow: metallic(0.0, 1.0),
+        ..Material::default()
+    };
+    let white = stores.materials.add(&white);
+    let draw = MeshDraw::with_material(square, white, &stores.materials, &mut stores.shaders);
+    let mut draws = Draws::default();
+    draws.push_draw(facing_up(20.0, Vec3::ZERO), &draw, 0);
+    draws.push_draw(facing_up(1.0, Vec3::new(0.0, 2.0, 0.0)), &draw, 0);
+    stores.lights = vec![RenderLight {
+        color: Vec3::splat(1.0e6),
+        ..sun(Vec3::new(0.0, -2.0, -1.0), Some(100.0))
+    }];
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    // A texel of 1 is 10⁶ cd/m², exposed as `a_skys_sun_lights_once` exposes it.
+    let shows = |renderer: &mut Renderer, stores: &mut Stores| {
+        let data = RenderData {
+            exposure: 2.0e-6,
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        render_without_ui(renderer, data);
+    };
+    let sky = sky_texture(&mut stores.textures, SKY, |x, y| {
+        if [x, y] == [256, 40] {
+            [6260.0; 3]
+        } else {
+            [0.1; 3]
+        }
+    });
+    let turned = |rotation| SkyImage {
+        texture: sky,
+        luminance: 1.0e6,
+        rotation,
+    };
+    // A thousandth of a radian a frame from the sky's first frame, while its image uploads. The
+    // sun reads back two frames after the sky first shows, and lights from the frame after. The
+    // plate's shadow moves about a hundredth of a pixel a frame.
+    for turn in 0..16 {
+        stores.sky = Some(turned(turn as f32 * 1.0e-3));
+        shows(&mut renderer, &mut stores);
+    }
+    let turning = frame_pixels(&mut renderer);
+    for _ in 0..6 {
+        shows(&mut renderer, &mut stores);
+    }
+    let still = frame_pixels(&mut renderer);
+    let [from_sun, from_other, open] = [at(-1.1, 0.0), at(0.0, -1.0), at(2.0, 2.0)];
+    let pixel = |frame: &[u8], at| pixel_at(frame, SIZE, at);
+    assert!(
+        pixel(&still, from_sun)[0] + 32 <= pixel(&still, open)[0],
+        "held still, the sky's sun casts no shadow: the floor shows {:?} behind the plate, too \
+         near the open floor's {:?}",
+        pixel(&still, from_sun),
+        pixel(&still, open)
+    );
+    for (name, at) in [("sun's", from_sun), ("other's", from_other), ("open", open)] {
+        let [got, want] = [pixel(&turning, at), pixel(&still, at)];
+        assert!(
+            close(got, want),
+            "turned every frame, the sky shows the floor {got:?} at the {name} shadow, where held \
+             still it shows {want:?}"
+        );
     }
     shut_down(renderer);
 }

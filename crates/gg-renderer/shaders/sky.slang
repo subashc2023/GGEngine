@@ -1,6 +1,6 @@
 // The sky behind the world: each pixel the sky's equirectangular image the way it sees, times its
-// luminance and the exposure. Drawn first, at depth 0 (the farthest), writing no ID. `Push`
-// matches `Push` in src/sky.rs field for field.
+// luminance and the exposure. Drawn first, at depth 0 (the farthest), writing ID 0, no entity's.
+// `Push` matches `DrawPush` in src/sky.rs field for field.
 
 #include "common.slang"
 #include "equirect.slang"
@@ -36,7 +36,7 @@ Varyings vertex_main(uint index: SV_VulkanVertexID) {
     return out;
 }
 
-// The color, no ID, and zero motion: the pipeline doesn't write motion, but lavapipe may, as
+// The color, ID 0, and zero motion: the pipeline doesn't write motion, but lavapipe may, as
 // `GraphicsDesc::format` in gg-gpu says.
 struct Targets {
     float4 color : SV_Target0;
@@ -54,7 +54,8 @@ Targets fragment_main(Varyings input) {
     sky.GetDimensions(width, height);
     float3 color = equirect(sky, samplers[LINEAR_REPEAT], float2(width, height), way);
     Targets out;
-    out.color = float4(min(color * push.scale, BRIGHTEST), 1.0);
+    // Kept finite: a game's own texels may not be, and `min` keeps a NaN.
+    out.color = float4(finite(color * push.scale), 1.0);
     out.id = uint2(0, 0);
     out.motion = float4(0.0);
     return out;

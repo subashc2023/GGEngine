@@ -1076,7 +1076,21 @@ impl Context {
         self.view.display.extract(frame);
         frame.exposure = self.drawing.environment.unwrap_or_default().light_scale();
         frame.auto_exposure = self.drawing.environment.and_then(|seen| seen.auto_exposure);
-        frame.sky = self.drawing.environment.and_then(|seen| seen.sky());
+        let sky = self.drawing.environment.and_then(|seen| seen.sky());
+        let broken = sky.and_then(|sky| Some((sky, sky.non_finite()?)));
+        if let Some((sky, field)) = broken
+            && !mem::replace(&mut self.view.sky_warned, true)
+        {
+            warn!(
+                code = codes::SKY_NOT_FINITE.as_str(),
+                field,
+                "the world's environment has a sky_{field} that isn't finite, {sky:?}: the view \
+                 draws without its sky"
+            );
+        }
+        // The next streak of a broken sky warns anew.
+        self.view.sky_warned &= broken.is_some();
+        frame.sky = sky.filter(|_| broken.is_none());
         // Without an environment, it isn't bloomed or graded either.
         frame.bloom = self.drawing.environment.map_or(0.0, |seen| seen.bloom);
         frame.color_grading = self

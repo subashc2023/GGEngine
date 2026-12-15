@@ -569,6 +569,8 @@ pub(crate) struct ViewPart {
     projection: camera::Projected<Seer>,
     /// Whether the fog's current streak of non-finite frames has warned.
     fog_warned: bool,
+    /// Whether the image sky's current streak of non-finite frames has warned.
+    sky_warned: bool,
     /// Where the game's view was in the last handed-off frame, while it had an area.
     area: Option<Viewport>,
     /// The viewpoint the last handed-off frame drew from, once one has.
@@ -594,6 +596,7 @@ impl Default for ViewPart {
             camera_cut: false,
             projection: camera::Projected::default(),
             fog_warned: false,
+            sky_warned: false,
             area: None,
             drawn: None,
             colliders: false,
