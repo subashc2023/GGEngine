@@ -53,6 +53,7 @@ fn main() -> ExitCode {
         arenas_hold_more_than_a_frame_took,
         sampled_images_keep_their_layout,
         compute_passes_write_cubes_that_passes_sample,
+        a_volume_samples_between_its_slices,
         compute_passes_write_buffers_that_draws_take_commands_from,
         graph_buffers_hold_zeros_where_nothing_wrote,
         compute_queue_passes_run_beside_the_graphics_queues,
@@ -683,6 +684,84 @@ fn compute_passes_write_cubes_that_passes_sample() {
         let _ = frames.begin([Target::Image(&mut image)], &graph);
     });
     assert!(refused.contains("no pass writes as storage"), "{refused}");
+}
+
+/// A compute pass writes each slice of a volume its index, and a render pass samples the volume
+/// between its slices.
+///
+/// The samples, by depth: slice 2's middle reads 2; halfway between slices 2 and 3 reads 2.5;
+/// past either end reads the end slice, clamped. A volume past the device's most is refused.
+fn a_volume_samples_between_its_slices() {
+    let device = device();
+    let spirv = spirv(
+        "volume",
+        &[
+            ("fill_main", "compute"),
+            ("vertex_main", "vertex"),
+            ("fragment_main", "fragment"),
+        ],
+    );
+    let fill = ComputePipeline::new(&device, "fill volume", &spirv, c"fill_main").expect("fill");
+    let (format, blend) = (ColorImage::FORMAT, Blend::Opaque);
+    let desc = GraphicsDesc::new("sample volume", &spirv, c"fragment_main", format, blend);
+    let draw = Pipeline::graphics(&device, &desc).expect("a pipeline");
+    // `SLICES` in `volume.slang`.
+    let slices = 8;
+    let mut volume =
+        StorageImage::volume(&device, [2, 2, slices], "test volume").expect("a volume");
+    assert_eq!((volume.size(), volume.depth()), ([2, 2], slices));
+    // Each probe's depth, 0 to 1, and the slice it reads.
+    let probes = [(2.5 / 8.0, 2.0), (3.0 / 8.0, 2.5), (0.0, 0.0), (1.0, 7.0)];
+    let mut image =
+        ColorImage::new(&device, probes.len() as u32, 1, "volume samples").expect("an image");
+    let mut frames = Frames::new(&device).expect("frames");
+    let mut graph = Graph::default();
+    let (color, written) = (graph.target(0), graph.target(1));
+    let filled = graph.compute(label!("fill")).overwrite(written).add();
+    let drawn = (graph.render(label!("draw")))
+        .clear(color, [0.0; 4])
+        .sample(written)
+        .add();
+    let targets = [Target::Image(&mut image), Target::Storage(&mut volume)];
+    let mut frame = frames
+        .begin(targets, &graph)
+        .expect("a frame")
+        .expect("an offscreen image can always be rendered into");
+    // In the order `volume.slang` takes them: the slot, the sampler's, two unused, then the size or
+    // the point.
+    let mut pass = frame.compute(filled);
+    pass.set_pipeline(&fill);
+    let [across, down, deep] = [2.0f32, 2.0, slices as f32].map(f32::to_bits);
+    let words = [pass.storage(written, 0), 0, 0, 0, across, down, deep, 0];
+    pass.push_constants(&words.map(u32::to_ne_bytes).concat());
+    pass.dispatch([1, 1, slices / 4]);
+    drop(pass);
+    let mut pass = frame
+        .render(drawn)
+        .expect("an offscreen image is always there");
+    pass.set_pipeline(&draw);
+    let index = pass.sampled(written);
+    for (x, &(depth, _)) in (0..).zip(&probes) {
+        pass.set_viewport([x, 0], [1, 1]);
+        let [x, y, z] = [0.5f32, 0.5, depth].map(f32::to_bits);
+        let words = [index, Sampler::LinearClamp.index(), 0, 0, x, y, z, 0];
+        pass.push_constants(&words.map(u32::to_ne_bytes).concat());
+        pass.draw(3, 1);
+    }
+    drop(pass);
+    frame.submit().expect("the frame's submission");
+    let pixels = image.read_back().expect("the image's pixels");
+    let read: Vec<f32> = (pixels.as_chunks::<4>().0.iter())
+        .map(|pixel| srgb_to_linear(f32::from(pixel[0]) / 255.0) * slices as f32)
+        .collect();
+    let expected = probes.map(|(_, slice)| slice);
+    let near = (read.iter().zip(&expected)).all(|(read, slice)| (read - slice).abs() < 0.05);
+    assert!(near, "slices {read:?}, not {expected:?}");
+
+    let refused = panics(|| {
+        let _ = StorageImage::volume(&device, [1, 1, 1 << 20], "too deep");
+    });
+    assert!(refused.contains("\"too deep\" is 1x1x1048576"), "{refused}");
 }
 
 /// A compute pass writes graph buffers that a render pass draws by.

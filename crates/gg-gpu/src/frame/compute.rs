@@ -89,7 +89,8 @@ impl<'a> Compute<'_, 'a> {
     /// Shaders write and read that level through the index, only during the pass. The pass must
     /// write `image`, as its graph declared.
     ///
-    /// The storage image is a `RWTexture2DArray` of the layers. A cube's layers are its six faces
+    /// The storage image is a `RWTexture2DArray` of the layers, or a `RWTexture3D` for a volume
+    /// ([`StorageImage::volume`](crate::StorageImage::volume)). A cube's layers are its six faces
     /// in Vulkan's order (+X, -X, +Y, -Y, +Z, -Z). Its texels are 16-bit floats in RGBA, or a
     /// 32-bit float for an image of scalars ([`Graph::scalar`](crate::Graph::scalar)). A graph's
     /// own image has one layer and one level.

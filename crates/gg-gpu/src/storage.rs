@@ -1,8 +1,8 @@
 //! Storage images: images that compute passes write and shaders then sample.
 //!
 //! Compute passes write them a mip level at a time, through storage slots in the bindless sets.
-//! Shaders then sample them whole, as a 2D image or a cube, through a texture slot. Frames take
-//! them as targets, and they keep the layout frames leave them in.
+//! Shaders then sample them whole, as a 2D image, a cube or a volume, through a texture slot.
+//! Frames take them as targets, and they keep the layout frames leave them in.
 
 use std::sync::Arc;
 
@@ -18,13 +18,13 @@ use crate::vma::{Allocation, Memory};
 
 /// An image that compute passes write and shaders sample, in GPU memory.
 ///
-/// It has [`StorageImage::FORMAT`], one layer for a 2D image or six for a cube, with mip levels.
-/// Its contents are undefined until a pass writes them. Dropping it retires it and its slots until
-/// the GPU is done with it.
+/// It has [`StorageImage::FORMAT`]: one layer for a 2D image or six for a cube, with mip levels, or
+/// a volume of one level. Its contents are undefined until a pass writes them. Dropping it retires
+/// it and its slots until the GPU is done with it.
 pub struct StorageImage {
     device: Arc<Device>,
     raw: vk::Image,
-    /// What shaders sample: every level, as a 2D image or a cube.
+    /// What shaders sample: every level, as a 2D image, a cube or a volume.
     view: vk::ImageView,
     /// Each level's view of every layer, with its storage slot. Compute shaders write and read
     /// these views.
@@ -32,7 +32,9 @@ pub struct StorageImage {
     /// Taken when the image is dropped.
     allocation: Option<Allocation>,
     size: [u32; 2],
-    cube: bool,
+    /// Texels deep: 1 except for a volume.
+    depth: u32,
+    shape: Shape,
     /// The layout the work submitted so far leaves the image in.
     layout: vk::ImageLayout,
     /// What that work's last uses left for a later frame's first use to wait for, on the
@@ -85,19 +87,69 @@ impl StorageImage {
             !cube || width == height,
             "storage image {name:?} is a cube, whose faces are square, but it's {width}x{height}"
         );
-        let layers = if cube { 6 } else { 1 };
+        let shape = if cube { Shape::Cube } else { Shape::Flat };
+        Self::make(device, [width, height, 1], levels, shape, name)
+    }
+
+    /// A volume of `size` texels across, down and deep, with one level.
+    ///
+    /// Compute passes write it as a `RWTexture3D` through its storage slot. Shaders sample it as a
+    /// `Texture3D` through its texture slot, filtered between slices. It takes a slot of each kind
+    /// like [`StorageImage::new`]'s images do.
+    ///
+    /// # Panics
+    ///
+    /// - A side is 0 or more than the device's `maxImageDimension3D`.
+    pub fn volume(device: &Arc<Device>, size: [u32; 3], name: &str) -> Result<Self> {
+        let _zone = gg_core::zone!();
+        let most = device.limits().max_image_dimension3_d;
+        let [width, height, depth] = size;
+        assert!(
+            size.iter().all(|side| (1..=most).contains(side)),
+            "storage volume {name:?} is {width}x{height}x{depth}, but device {:?} makes volumes of \
+             1 to {most} texels a side",
+            device.name()
+        );
+        Self::make(device, size, 1, Shape::Volume, name)
+    }
+
+    /// An image of `shape` and `size` texels with `levels` levels, checked as its maker says.
+    fn make(
+        device: &Arc<Device>,
+        size: [u32; 3],
+        levels: u32,
+        shape: Shape,
+        name: &str,
+    ) -> Result<Self> {
+        let [width, height, depth] = size;
+        let (image_type, flags, sampled, layers) = match shape {
+            Shape::Flat => (
+                vk::ImageType::TYPE_2D,
+                vk::ImageCreateFlags::empty(),
+                vk::ImageViewType::TYPE_2D,
+                1,
+            ),
+            Shape::Cube => (
+                vk::ImageType::TYPE_2D,
+                vk::ImageCreateFlags::CUBE_COMPATIBLE,
+                vk::ImageViewType::CUBE,
+                6,
+            ),
+            Shape::Volume => (
+                vk::ImageType::TYPE_3D,
+                vk::ImageCreateFlags::empty(),
+                vk::ImageViewType::TYPE_3D,
+                1,
+            ),
+        };
         let info = vk::ImageCreateInfo::default()
-            .flags(if cube {
-                vk::ImageCreateFlags::CUBE_COMPATIBLE
-            } else {
-                vk::ImageCreateFlags::empty()
-            })
-            .image_type(vk::ImageType::TYPE_2D)
+            .flags(flags)
+            .image_type(image_type)
             .format(Self::FORMAT)
             .extent(vk::Extent3D {
                 width,
                 height,
-                depth: 1,
+                depth,
             })
             .mip_levels(levels)
             .array_layers(layers)
@@ -107,12 +159,8 @@ impl StorageImage {
         let (raw, allocation) = device.allocator().create_image(&info, Memory::Gpu, name)?;
         // SAFETY: the image is live.
         unsafe { device.set_name(raw, name) };
-        let (shape, all) = if cube {
-            (vk::ImageViewType::CUBE, range(6))
-        } else {
-            (vk::ImageViewType::TYPE_2D, range(1))
-        };
-        let view = match image_view(device, raw, shape, Self::FORMAT, all, name) {
+        let all = range(layers);
+        let view = match image_view(device, raw, sampled, Self::FORMAT, all, name) {
             Ok(view) => view,
             Err(error) => {
                 device.retire(Retired::Image(raw, vk::ImageView::null(), allocation));
@@ -135,8 +183,9 @@ impl StorageImage {
             view,
             levels: Vec::new(),
             allocation: Some(allocation),
-            size,
-            cube,
+            size: [width, height],
+            depth,
+            shape,
             layout: vk::ImageLayout::UNDEFINED,
             hazard: Hazard::ANYTHING,
             index,
@@ -149,8 +198,12 @@ impl StorageImage {
                 ..all
             };
             let name = format!("{name} level {level}");
-            let array = vk::ImageViewType::TYPE_2D_ARRAY;
-            let level_view = image_view(device, raw, array, Self::FORMAT, range, &name)?;
+            let written = if shape == Shape::Volume {
+                vk::ImageViewType::TYPE_3D
+            } else {
+                vk::ImageViewType::TYPE_2D_ARRAY
+            };
+            let level_view = image_view(device, raw, written, Self::FORMAT, range, &name)?;
             // SAFETY: the view is of one level of a live storage image of the device. Shaders write
             // the image only in a pass that declares it, and that pass puts it in the general
             // layout.
@@ -176,6 +229,11 @@ impl StorageImage {
         self.size
     }
 
+    /// Its texels deep: a volume's slices, and 1 for the rest.
+    pub fn depth(&self) -> u32 {
+        self.depth
+    }
+
     /// How many mip levels it has.
     pub fn levels(&self) -> u32 {
         self.levels.len() as u32
@@ -183,10 +241,10 @@ impl StorageImage {
 
     /// Its slot in the bindless sets, for fragment shaders in any pass to sample.
     ///
-    /// Shaders sample it as a `Texture2D`, or as a `TextureCube` for a cube. It is `Some` once the
-    /// frames submitted have left it in the shader-read-only layout, as a last use that sampled it
-    /// does. It is `None` until then, for example while its last use wrote it. A pass that
-    /// declares it gets its slot from the pass.
+    /// Shaders sample it as a `Texture2D`, a `TextureCube` for a cube, or a `Texture3D` for a
+    /// volume. It is `Some` once the frames submitted have left it in the shader-read-only layout,
+    /// as a last use that sampled it does. It is `None` until then, for example while its last use
+    /// wrote it. A pass that declares it gets its slot from the pass.
     pub fn sampled(&self) -> Option<u32> {
         (self.layout == vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL).then_some(self.index)
     }
@@ -199,7 +257,7 @@ impl StorageImage {
 
     /// Every level of every layer: what its barriers cover.
     pub(crate) fn range(&self) -> vk::ImageSubresourceRange {
-        range(if self.cube { 6 } else { 1 })
+        range(if self.shape == Shape::Cube { 6 } else { 1 })
     }
 
     /// Its texture slot.
@@ -254,6 +312,15 @@ impl Drop for StorageImage {
             ));
         }
     }
+}
+
+/// What a storage image is shaped as.
+#[derive(Clone, Copy, PartialEq)]
+enum Shape {
+    Flat,
+    Cube,
+    /// 3D: written as a `RWTexture3D`, sampled as a `Texture3D`.
+    Volume,
 }
 
 /// Every level of `layers` layers of a color image.
