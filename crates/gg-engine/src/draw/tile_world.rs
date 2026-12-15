@@ -59,6 +59,8 @@ pub(crate) struct WorldsDrawn {
     worlds: Vec<(EntityId, Made, u64)>,
     frame: u64,
     keys: Vec<ChunkKey>,
+    /// `keys` and the chunks round them, as [`ringed`] puts them.
+    ringed: Vec<ChunkKey>,
     /// Each ground piece's sprite: where, its sprite, its world's ID, where it stands, for light,
     /// and its corners' shade by their levels.
     sprites: Vec<Drawn>,
@@ -147,7 +149,8 @@ impl WorldsDrawn {
     ///
     /// The chunks seen reach as many rows further down as the highest level drawn and the tallest
     /// cell rise, and half a row further up: those rows' raised tiles, their cells and the corners
-    /// above draw in the view.
+    /// above draw in the view. Where tiles join or levels draw, the chunks round those seen are
+    /// made too.
     #[expect(clippy::too_many_arguments, reason = "what a world draws by")]
     pub(super) fn draw(
         &mut self,
@@ -206,7 +209,16 @@ impl WorldsDrawn {
             ),
         }
         let keys = std::mem::take(&mut self.keys);
-        let made = &*made_for(&mut self.worlds, self.frame, (id, generator), &keys);
+        // A chunk's joins and levels read the tiles round it. Those no made chunk holds would be
+        // made one at a time, every frame, so the chunks round those drawn are made too.
+        let wanted = match looks.neighbors {
+            true => {
+                ringed(&keys, &mut self.ringed);
+                &self.ringed
+            }
+            false => &keys,
+        };
+        let made = &*made_for(&mut self.worlds, self.frame, (id, generator), wanted);
         self.stood.clear();
         self.stood.extend(standing);
         let tile_of = |standing: &Standing| {
@@ -419,6 +431,20 @@ fn order(
         }
         first = last;
     }
+}
+
+/// Puts into `ringed` each of `keys` and the 8 chunks round it, once each.
+fn ringed(keys: &[ChunkKey], ringed: &mut Vec<ChunkKey>) {
+    ringed.clear();
+    for &[column, row] in keys {
+        for row in row.saturating_sub(1)..=row.saturating_add(1) {
+            for column in column.saturating_sub(1)..=column.saturating_add(1) {
+                ringed.push([column, row]);
+            }
+        }
+    }
+    ringed.sort_unstable();
+    ringed.dedup();
 }
 
 /// Pushes onto `keys` the chunks overlapping the quadrilateral of `corners`, columns and rows of
@@ -768,6 +794,17 @@ impl<'w> Looks<'w> {
                     (*symbol, *floor) = (roof, NO_FLOOR);
                 }
             }
+        }
+        // Spaces without floors draw nothing where levels don't draw, no room's roof covers them
+        // and the legend has no space: as most of a world without a generator does.
+        if !self.levels
+            && self.room_roof.is_none()
+            && self.lookup.tile(' ').is_none()
+            && self.lookup.ground(' ').is_none()
+            && ring.iter().all(|&symbol| symbol == ' ')
+            && floors.iter().all(|&floor| floor == NO_FLOOR)
+        {
+            return [out.len() as u32; SLOTS + 1];
         }
         // Each tile's ground: its floor's, else its character's.
         let ground_of = |at: usize| {
