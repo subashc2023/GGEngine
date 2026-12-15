@@ -54,7 +54,7 @@ use crate::main_loop::{keeps_egui, load_vulkan, tessellate};
 use crate::pads::Gamepads;
 use crate::pipeline_cache;
 use crate::placement::{self, Filling, WindowPlacement};
-use crate::pointer::WindowPointer;
+use crate::pointer::{self, Shown, WindowPointer};
 use crate::render_thread::{FrameUi, RenderThread};
 #[cfg(feature = "dev")]
 use crate::restart::{self, Restart};
@@ -961,7 +961,9 @@ impl Handler<'_> {
             )]
             let _ = window.set_cursor_grab(winit::window::CursorGrabMode::None);
         }
-        window.set_cursor_visible(!grab && !self.cx.player.pointers.hidden());
+        // A pointer hidden apart from a grab is a clear cursor on Windows, which the pointer shows.
+        let hidden = self.cx.player.pointers.hidden() && pointer::HIDES == Shown::Hidden;
+        window.set_cursor_visible(!grab && !hidden);
         debug!(grabbed = grab, "Cursor grab");
     }
 

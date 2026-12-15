@@ -9,7 +9,7 @@
 //! - A gamepad's stick can move it ([`Context::set_stick_as_mouse`]). The engine draws it then,
 //!   because the OS's cursor stays where the mouse left it.
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use gg_core::math::{Mat4, Vec2, Vec3};
@@ -95,7 +95,25 @@ pub(crate) enum Shown {
     Hidden,
     /// The pointer's image, as the OS's cursor ([`Pointers::cursor`]).
     Image,
+    /// On Windows, a clear pixel as the OS's cursor while the pointer is hidden and no grab holds
+    /// the cursor.
+    ///
+    /// There winit clips a confined cursor that's hidden to the window's middle pixel
+    /// (`refresh_os_cursor` in its `window_state.rs`). The cursor would stay there and send no
+    /// moves, so the mouse could bring no pointer back. A clear cursor is clipped to the window.
+    Clear,
 }
+
+/// What shows of the OS's cursor while the pointer is hidden and no grab holds the cursor.
+pub(crate) const HIDES: Shown = if cfg!(windows) {
+    Shown::Clear
+} else {
+    Shown::Hidden
+};
+
+/// [`Shown::Clear`]'s image, a pixel of RGBA. egui-winit keeps the cursor it made of an image while
+/// the image's allocation is the same, so it makes this one once.
+static CLEAR: LazyLock<Arc<[u8]>> = LazyLock::new(|| Arc::from(&[0; 4][..]));
 
 /// The pointer's image at a size it shows at, as RGBA8 rows, top first, alpha not multiplied in.
 #[derive(Debug, Clone, PartialEq)]
@@ -484,7 +502,7 @@ impl Context {
         (pointers.draws, pointers.hidden) = (false, false);
         if pointers.steers && over {
             pointers.hidden = true;
-            return Shown::Hidden;
+            return if grabbed { Shown::Hidden } else { HIDES };
         }
         let Some(pointer) = pointers.set.filter(|_| over) else {
             return Shown::Os;
@@ -493,8 +511,10 @@ impl Context {
         let software = pointer.kind == PointerKind::Software && focused && !pointers.broken;
         pointers.draws = software && !away && !grabbed;
         pointers.hidden = software || away;
-        if pointers.hidden || grabbed {
+        if grabbed {
             Shown::Hidden
+        } else if pointers.hidden {
+            HIDES
         } else {
             Shown::Image
         }
@@ -515,6 +535,13 @@ impl Context {
         match self.show_pointer(over, grabbed, focused) {
             Shown::Os => {}
             Shown::Hidden => output.cursor_icon = egui::CursorIcon::None,
+            Shown::Clear => {
+                output.cursor_image = Some(egui::CustomCursorImage {
+                    rgba: Arc::clone(&CLEAR),
+                    size: [1, 1],
+                    hotspot: [0, 0],
+                });
+            }
             Shown::Image => {
                 let scale = self.scale();
                 let Made {
@@ -541,6 +568,8 @@ pub(crate) struct WindowPointer {
     /// What [`confine`](Self::confine) last looked at, and whether it confined the cursor.
     looked: Option<(bool, bool, u32)>,
     confined: bool,
+    /// [`Shown::Clear`]'s cursor, made the first time it shows.
+    clear: Option<CustomCursor>,
 }
 
 impl WindowPointer {
@@ -584,6 +613,13 @@ impl WindowPointer {
         if self.told.replace(told) == Some(told) {
             return;
         }
+        if shown == Shown::Clear {
+            let clear = self.clear.get_or_insert_with(|| {
+                let source = CustomCursor::from_rgba(CLEAR.to_vec(), 1, 1, 0, 0);
+                event_loop.create_custom_cursor(source.expect("a pixel is an image"))
+            });
+            window.set_cursor(clear.clone());
+        }
         if shown == Shown::Image {
             let [width, height] = made.size;
             let [x, y] = made.hotspot;
@@ -595,7 +631,7 @@ impl WindowPointer {
                 ),
             }
         }
-        window.set_cursor_visible(shown == Shown::Image);
+        window.set_cursor_visible(shown != Shown::Hidden);
     }
 
     /// Keeps the cursor inside `window` while it's fullscreen, in focus and not `grabbed`, if the
@@ -719,7 +755,7 @@ mod tests {
         assert_eq!(drawn, expected(&mut stack, &cx, None));
 
         cx.set_pointer(software());
-        assert_eq!(cx.show_pointer(true, false, true), Shown::Hidden);
+        assert_eq!(cx.show_pointer(true, false, true), HIDES);
         let drawn = canvas(&mut stack, &mut cx);
         let there = expected(&mut stack, &cx, Some([200.0, 150.0]));
         assert_eq!(drawn, there, "in the view's own pixels");
@@ -774,7 +810,7 @@ mod tests {
                 pressed: true,
             };
             let _ = stack.event(&mut cx, &press);
-            assert_eq!(cx.show_pointer(true, false, true), Shown::Hidden);
+            assert_eq!(cx.show_pointer(true, false, true), HIDES);
             assert!(cx.player.pointers.hidden() && !cx.player.pointers.draws);
             assert_eq!(cx.show_pointer(false, false, true), Shown::Os, "over egui");
             for x in [10.0, 30.0] {
@@ -819,7 +855,7 @@ mod tests {
         let [_, up] = cx.input().cursor().expect("a pointer");
         assert!((y - up - way / 4.0).abs() < 1e-3, "{up}");
         assert_ne!(cx.input_device(), InputDevice::KeyboardMouse);
-        assert_eq!(cx.show_pointer(true, false, true), Shown::Hidden);
+        assert_eq!(cx.show_pointer(true, false, true), HIDES);
         let drawn = canvas(&mut stack, &mut cx);
         let there = [x - 100.0, up - 50.0].map(|at| at.floor() as f32);
         assert_eq!(drawn, expected(&mut Stack::default(), &cx, Some(there)));
