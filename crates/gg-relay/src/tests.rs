@@ -1,7 +1,7 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, TcpListener, UdpSocket};
 use std::thread;
 
-use super::relay::{HOST_LINES, REFUSAL_LOGS, Refusals, Times, key, serve_within};
+use super::relay::{DYNAMIC, HOST_LINES, PICKS, REFUSAL_LOGS, Refusals, Times, key, serve_within};
 use super::*;
 
 const ROOM: Room = Room([7; 16]);
@@ -982,14 +982,40 @@ fn a_relay_at_both_families_refuses_a_port_whose_loopback_another_socket_takes()
         IpAddr::from(Ipv4Addr::LOCALHOST),
         Ipv6Addr::LOCALHOST.into(),
     ] {
-        let at = SocketAddr::new(loopback, 0);
-        let Ok(listener) = TcpListener::bind(at) else {
+        if TcpListener::bind(SocketAddr::new(loopback, 0)).is_err() {
             continue;
-        };
-        refused(listener.local_addr().expect("an address").port());
-        let udp = UdpSocket::bind(at).expect("bound");
-        refused(udp.local_addr().expect("an address").port());
+        }
+        let (_listener, port) = holding(loopback, TcpListener::bind);
+        refused(port);
+        let (_udp, port) = holding(loopback, UdpSocket::bind);
+        refused(port);
     }
+}
+
+/// What `hold` binds on `loopback`, at a dynamic port that TCP and UDP both bind on each loopback,
+/// and the port.
+///
+/// The OS's own pick for port 0 won't do. Windows can pick a port it excludes for the other
+/// protocol, where a relay fails as forbidden, not as taken (`listen`).
+fn holding<T>(loopback: IpAddr, hold: impl Fn(SocketAddr) -> io::Result<T>) -> (T, u16) {
+    let free = |ip: IpAddr, port| {
+        let at = SocketAddr::new(ip, port);
+        // A loopback that can't be bound, as `::1` on a host without IPv6, binds no relay either.
+        UdpSocket::bind(SocketAddr::new(ip, 0)).is_err()
+            || (TcpListener::bind(at).is_ok() && UdpSocket::bind(at).is_ok())
+    };
+    for _ in 0..PICKS {
+        let [low, high, ..] = random().expect("random numbers");
+        // The dynamic ports are 0xC000 to 0xFFFF: the low 14 bits pick one.
+        let port = DYNAMIC | (u16::from_le_bytes([low, high]) & 0x3FFF);
+        if free(Ipv4Addr::LOCALHOST.into(), port)
+            && free(Ipv6Addr::LOCALHOST.into(), port)
+            && let Ok(held) = hold(SocketAddr::new(loopback, port))
+        {
+            return (held, port);
+        }
+    }
+    panic!("no dynamic port that TCP and UDP both bind in {PICKS} picks");
 }
 
 /// An end tries a relay's IPv4 addresses first, and goes on to the next address when one fails.

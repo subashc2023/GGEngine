@@ -40,8 +40,8 @@ const WAKE: Duration = Duration::from_millis(250);
 ///
 /// It picks among IANA's dynamic ports, from 0xC000. Where Hyper-V excludes ranges for one
 /// protocol, about one pick in six fails. So all 32 fail about once in 10^25.
-const DYNAMIC: u16 = 0xC000;
-const PICKS: u32 = 32;
+pub(crate) const DYNAMIC: u16 = 0xC000;
+pub(crate) const PICKS: u32 = 32;
 
 /// How many refused connections wait to close, and how long each is read.
 ///
