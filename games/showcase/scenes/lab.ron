@@ -1154,9 +1154,9 @@
                 depth_of_field: None,
                 motion_blur: None,
                 lens: (
-                    vignette: 0.6,
-                    chromatic_aberration: 1.0,
-                    grain: 0.08,
+                    vignette: 0.8,
+                    chromatic_aberration: 0.35,
+                    grain: 0.05,
                 ),
             ),
             Name: ("Lens"),
