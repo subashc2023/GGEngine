@@ -218,15 +218,19 @@ impl World {
     ///   resources changed since in either.
     /// - The copy's change tick moves past `source`'s, so what drawing changes in the copy is
     ///   marked past what was copied.
-    /// - Then `source`'s change tick moves 2²⁴ on, past every tick that drawing the copy reaches.
-    ///   So what the ticks mark is past what drawing saw.
+    /// - Then `source`'s change tick moves 2²⁴ past the copy's, past every tick that drawing the
+    ///   copy reaches. So what the ticks mark is past what drawing saw. The copy's tick, not
+    ///   `source`'s, because a `source` newer than the copy, such as a scene's new world, counts
+    ///   from far behind it.
     #[doc(hidden)]
     pub fn copy_to_draw(&mut self, source: &mut World, drawn: Option<u64>) -> u64 {
         let now = source.change_tick.now();
         self.copy_from(source, drawn.filter(|_| self.serial == source.serial));
         self.serial = source.serial;
         self.change_tick.reach(now + 1);
-        source.change_tick.reach(now + DRAWN_TICKS);
+        source
+            .change_tick
+            .reach(self.change_tick.now() + DRAWN_TICKS);
         now
     }
 
@@ -516,6 +520,33 @@ mod tests {
         world.rewind(&snapshot);
         copy.copy_to_draw(&mut world, Some(drawn));
         check(&world, &copy, "a rewind");
+    }
+
+    /// A drawn copy may be of a world newer than itself, as a scene's new world is, whose change
+    /// ticks count from far behind the copy's. What joins that world after the first copy is still
+    /// placed when the copy is next drawn.
+    #[test]
+    fn a_drawn_copy_of_a_newer_world_places_what_joins_it() {
+        use crate::placed::Placements;
+        use crate::{Transform, WorldInternal};
+
+        // The copy has drawn a long run, so its ticks are far past a new world's.
+        let (mut old, mut copy) = (World::default(), World::default());
+        let mut drawn = copy.copy_to_draw(&mut old, None);
+        for _ in 0..4 {
+            drawn = copy.copy_to_draw(&mut old, Some(drawn));
+        }
+        let mut world = World::default();
+        let pile = world.spawn((Transform::default(),));
+        let mut placed = Placements::default();
+        let drawn = copy.copy_to_draw(&mut world, None);
+        placed.place(&copy, None);
+        world.advance();
+        let label = world.spawn((Transform::default(),));
+        world.set_parent(label, Some(pile)).expect("no cycle");
+        copy.copy_to_draw(&mut world, Some(drawn));
+        placed.place(&copy, None);
+        assert!(placed.kept(&copy, label).is_some(), "what joined is placed");
     }
 
     /// Two worlds take the same random steps, and one of them snapshots and restores each round.
