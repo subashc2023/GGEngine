@@ -610,6 +610,8 @@ fn logged(log: &Path, code: Code) -> usize {
 }
 
 /// `CLEAR`, sRGB-encoded, as a frame reads back.
+///
+/// Compare by [`close`]: lavapipe rounds it otherwise.
 const CLEARED: [u8; 4] = [39, 48, 63, 255];
 
 /// A linear channel in 8-bit sRGB, as the frame's target encodes it.
@@ -4853,8 +4855,7 @@ fn particles_stretch_along_their_motion() {
         let mut bounds = [u32::MAX, u32::MAX, 0, 0];
         for y in rows.clone() {
             for x in 0..WIDTH {
-                let at = ((y * WIDTH + x) * 4) as usize;
-                if pixels[at..at + 4] != CLEARED {
+                if !close(pixel_at(&pixels, WIDTH, [x, y]), CLEARED) {
                     bounds = [
                         bounds[0].min(x),
                         bounds[1].min(y),
