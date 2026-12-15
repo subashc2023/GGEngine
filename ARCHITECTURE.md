@@ -3138,10 +3138,13 @@ with.
   - It's baked the frame after the mesh is first traced, and dropped as anything uploads.
   - Only ray queries have them, not walks. They change no image, only time.
 - The paths are textbook: unidirectional, with next-event estimation, as pbrt-v4's
-  `PathIntegrator` traces them. Nothing is clamped, reweighted, blurred or dropped by chance. So the
-  mean of the paths is the light, and their only error is noise.
-  - At each point, each light by a shadow ray, because lights are deltas; one emitter, picked by a
-    light tree by where it is and faces; and the sky, by a way drawn by its light.
+  `PathIntegrator` traces them. Nothing is clamped or blurred, and what's taken by chance, a light,
+  a lobe or a path's going on, is weighed by 1 over its chance. So the mean of the paths is the
+  light, and their only error is noise.
+  - At each point, one light by a shadow ray, because lights are deltas. It's picked by its share
+    of the light they all would reflect there unshadowed, in one pass over them.
+  - One emitter, picked by a light tree by where it is and faces; and the sky, by a way drawn by
+    its light.
   - Emitters and the sky are found both ways, by next-event estimation and by bouncing into them,
     weighed by the power heuristic.
   - Emission lights what it faces, and an unlit material's color is its emission. The raster lights
@@ -3151,16 +3154,20 @@ with.
   Fresnel, and GGX scattering once, as pbrt-v4's and Cycles' plain GGX do. Light the microsurface
   scatters more than once is lost ([DEFECTS.md](docs/DEFECTS.md)).
 - A path bounces at most as many times as the view mode says, counted as Cycles' Max Bounces
-  counts them: 16 by default. Nothing ends a path sooner but its leaving or scattering nothing.
+  counts them: 16 by default. From the second bounce, Russian roulette ends dim paths sooner, as
+  pbrt-v4's does: a path goes on with the chance of its throughput's largest part, below 1.
 - The GPU tests hold the paths to Cycles in the Cornell box, at 1 and at 8 bounces: every pixel's
   mean within its standard errors and Cycles'
-  (`paths_traced_through_the_cornell_box_match_cycles`).
+  (`paths_traced_through_the_cornell_box_match_cycles`). The box is lit by its ceiling's emitter,
+  then by point lights and the sun, a hundredfold apart.
   - A headless Blender renders the references from the same scene file
     ([`cycles_reference.py`](tools/blender/cycles_reference.py)). It sets Cycles to a plain path
     tracer: no clamping, glossy filter, light threshold, adaptive sampling or denoising, and a box
     filter a pixel wide.
   - Each pixel is held to Cycles within 6 of their standard errors, each 8-pixel square within 5,
-    and the image within 4: at 1,024 paths a pixel, a bias of 0.2% of the light fails.
+    and the image within 4: at 1,024 paths a pixel, a bias of 0.25% of the light fails.
+  - A pixel's error is the larger of its own and its neighbors' mean. A pixel whose paths missed
+    the rare bright ones, as roulette makes, reads dark and claims little noise.
   - Other tests hold paths to glTF's BRDF integrated in f64.
 - Glass is a thin wall, as KHR_materials_transmission has it without a volume. Its transmission's
   share of the diffuse passes straight through, tinted.

@@ -5,8 +5,11 @@ Rules for work on rendering, beside the workspace's [AGENTS.md](../../AGENTS.md)
 ## Holding paths traced to Cycles
 
 `paths_traced_through_the_cornell_box_match_cycles` compares paths traced with Cycles' renders of
-[tests/references/cornell_box.txt](tests/references/cornell_box.txt), at 1 and 8 bounces. After
-changing the scene file, render each reference again in a headless Blender, by absolute paths:
+two boxes, at 1 and 8 bounces:
+[tests/references/cornell_box.txt](tests/references/cornell_box.txt), lit by an emitter, and
+[cornell_box_lights.txt](tests/references/cornell_box_lights.txt), by point lights and the sun.
+After changing a scene file, render each of its references again in a headless Blender, by
+absolute paths:
 
 ```sh
 gg art run tools/blender/cycles_reference.py --args \
@@ -14,10 +17,10 @@ gg art run tools/blender/cycles_reference.py --args \
     "out": "<repo>/crates/gg-renderer/tests/references/cornell_box_8", "bounces": 8}'
 ```
 
-- It takes about 40 s a reference on an M5 Max's GPU.
-- `GG_CORNELL_PATHS=65536` checks to 0.025% of the light, in about 22 s there.
+- It takes 40 to 60 s a reference on an M5 Max's GPU.
+- `GG_CORNELL_PATHS=65536` checks to 0.04% of the light, in about 50 s there.
 - The test writes its light, and each pixel's difference over the errors, in
-  `target/tmp/cornell_box`.
+  `target/tmp/cornell_box` and `target/tmp/cornell_box_lights`.
 
 ## Profiling with Tracy
 

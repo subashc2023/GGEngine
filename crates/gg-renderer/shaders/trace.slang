@@ -4,8 +4,9 @@
 // the mean, exposed, into the view's colors for the tonemap pass.
 //
 // Unidirectional path tracing with next-event estimation, as pbrt-v4's `PathIntegrator` has it:
-// - At each point a path reaches, the light of each of the frame's lights, by a shadow ray: lights
-//   are deltas. The sky holds no sun a directional light stands for.
+// - At each point a path reaches, the light of one of the frame's lights, by a shadow ray: lights
+//   are deltas. It's picked by its share of the light they all would reflect there unshadowed
+//   (`light_reaching`). The sky holds no sun a directional light stands for.
 // - The light of one emitter, a triangle whose material gives off light: one a light tree picks by
 //   where it is and faces (emitter_tree.slang), a point uniform on it, and a shadow ray.
 // - The sky's light: a way drawn by its light (`sky_direction`), and a shadow ray.
@@ -19,7 +20,10 @@
 // - Bounces count as Cycles' Max Bounces counts them: at `Trace::bounces` of 0, points are lit only
 //   straight from lights, emitters and the sky. Next-event estimation runs at the camera's point
 //   and after each of the first `bounces` bounces; one bounce more finds only emission and the sky,
-//   weighed against it. Nothing ends a path sooner but its leaving the world or scattering nothing.
+//   weighed against it.
+// - From the second bounce on, Russian roulette ends dim paths, as pbrt-v4's does: a path whose
+//   throughput's largest part is below 1 goes on with that chance, weighed by 1 over it. Else
+//   nothing ends a path sooner but its leaving the world or scattering nothing.
 // - Materials as shading.slang's `surface_of` reads them, their maps at level 0, by its `brdf`:
 //   glTF's BRDF, GGX scattering once.
 // - Glass is a thin wall, as KHR_materials_transmission has it without a volume, passing its
@@ -912,12 +916,25 @@ float emitter_chance(uint emitter, float3 p, float3 n) {
     return 0.0;
 }
 
-// The light the frame's lights give `lit`, at `x`, that it reflects toward its view, each by a
-// shadow ray from `from` through `scene`. Each is a delta, which only next-event estimation finds.
-// `geometric` faces the view. Unexposed.
-float3 lights_reaching<S : IScene>(Frame frame, S scene, Surface lit, float3 x, float3 from,
-                                   float3 geometric) {
-    float3 light = float3(0.0);
+// The light of one of the frame's lights that `lit`, at `x`, reflects toward its view, by a shadow
+// ray from `from` through `scene`, weighed by 1 over the chance it was picked. Each light is a
+// delta, which only next-event estimation finds. `geometric` faces the view. Unexposed.
+//
+// - A light's chance is its share of the light they all would reflect there unshadowed, by
+//   luminance: what pbrt-v4's light samplers bound by each light's importance, here exact. A light
+//   that would reflect none is never picked, and adds none.
+// - The pick takes one pass, by weighted reservoir sampling (Chao, 1982), as pbrt-v4's
+//   `WeightedReservoirSampler` does: each light takes the place of the one held with the chance of
+//   its share of the shares so far, so it's held at the end with the chance of its share of all.
+float3 light_reaching<S : IScene>(Frame frame, S scene, Surface lit, float3 x, float3 from,
+                                  float3 geometric, inout Random random) {
+    // The shares so far, and the held light's: its share, what it would reflect, its way and how
+    // far its shadow ray reaches.
+    float total = 0.0;
+    float held = 0.0;
+    float3 unshadowed = float3(0.0);
+    float3 to_held = float3(0.0);
+    float reach = 0.0;
     for (uint i = 0; i < frame.light_count; i++) {
         // Past its range a light's window is 0: skipped before `arriving` weighs its cone.
         Light shining = frame.lights[i];
@@ -932,11 +949,24 @@ float3 lights_reaching<S : IScene>(Frame frame, S scene, Surface lit, float3 x, 
         if (n_dot_l <= 0.0 || dot(geometric, to_light) <= 0.0 || !any(arrived > 0.0)) {
             continue;
         }
-        float reach = shining.kind == 0 ? FARTHEST : length(shining.position - from);
-        float3 through = scene.visibility(frame.materials, from, to_light, reach);
-        light += brdf(lit, to_light, n_dot_l) * n_dot_l * arrived * through;
+        float3 reflected = brdf(lit, to_light, n_dot_l) * n_dot_l * arrived;
+        float share = luminance(reflected);
+        if (!(share > 0.0)) {
+            continue;
+        }
+        total += share;
+        if (next(random) * total < share) {
+            held = share;
+            unshadowed = reflected;
+            to_held = to_light;
+            reach = shining.kind == 0 ? FARTHEST : length(shining.position - from);
+        }
     }
-    return light;
+    if (!(held > 0.0)) {
+        return float3(0.0);
+    }
+    float3 through = scene.visibility(frame.materials, from, to_held, reach);
+    return unshadowed * through * (total / held);
 }
 
 // The light of an emitter that `lit`, at `x`, reflects toward its view, by next-event estimation:
@@ -1179,7 +1209,7 @@ float3 path<S : IScene>(Frame frame, S scene, float3 origin, float3 direction, u
         float3 view = -direction;
         float3 v = normalize(float3(dot(view, t), dot(view, b), lit.n_dot_v));
         Lobes lobes = lobes_of(lit, v, passing);
-        light += throughput * lights_reaching(frame, scene, lit, at.world, from, geometric);
+        light += throughput * light_reaching(frame, scene, lit, at.world, from, geometric, random);
         if (push.emitter_count > 0) {
             light += throughput * emitter_reaching(frame, scene, lit, lobes, at.world, from,
                                                    geometric, t, b, random);
@@ -1226,6 +1256,16 @@ float3 path<S : IScene>(Frame frame, S scene, float3 origin, float3 direction, u
         last_normal = lit.normal;
         bounce++;
         origin = from;
+        // Russian roulette, as pbrt-v4's `PathIntegrator` plays it: from the second bounce on, a
+        // path whose throughput's largest part is below 1 goes on with that part's chance, and
+        // what it brings is weighed by 1 over it. It ends dim paths, and leaves the mean as it was.
+        float most = max(throughput.r, max(throughput.g, throughput.b));
+        if (bounce > 1 && most < 1.0) {
+            if (next(random) < 1.0 - most) {
+                break;
+            }
+            throughput /= most;
+        }
     }
     return light;
 }

@@ -10492,87 +10492,35 @@ const CYCLES_PATHS: f64 = 262_144.0;
 /// Paths traced through the Cornell box match Cycles' render of it, pixel by pixel.
 ///
 /// The box is `references/cornell_box.txt`: Lambertian walls and blocks lit only by the light in
-/// its ceiling, an emitter. It's traced bouncing at most once, then at most 8 times. Cycles
-/// rendered each with the same camera and box filter, by `tools/blender/cycles_reference.py`: 16
-/// batches of 16,384 paths a pixel, their mean `cornell_box_B.pfm` and its standard error
-/// `cornell_box_B_error.pfm`, B the bounces. At once, a bounce counted wrong is 14% of the light;
-/// at 8, the light of 9 bounces and more is 0.08%. The engine traces
-/// [`CORNELL_PATHS`] paths a pixel and reads its light back as floats after each of
-/// [`CORNELL_BATCHES`] batches, so each pixel's spread over them gives its standard error. That's
-/// at least what Cycles' spread says a path of its varies by: where a pixel's light comes by rare
-/// paths, as at a penumbra's end, its batches may miss them all and claim no noise. Each mean's
-/// difference from Cycles', over both standard errors:
+/// its ceiling, an emitter. Then it's `references/cornell_box_lights.txt`, the box lit instead by
+/// three point lights and the sun, a hundredfold apart, so the light each point picks changes
+/// across it. Each is traced bouncing at most once, then at most 8 times. Cycles rendered each
+/// with the same camera and box filter, by `tools/blender/cycles_reference.py`: 16 batches of
+/// 16,384 paths a pixel, their mean `BOX_B.pfm` and its standard error `BOX_B_error.pfm`, BOX the
+/// box's file and B the bounces. At once, a bounce counted wrong is 14% of the light; at 8, the
+/// light of 9 bounces and more is 0.08%. The engine traces [`CORNELL_PATHS`] paths a pixel and
+/// reads its light back as floats after each of [`CORNELL_BATCHES`] batches, so each pixel's
+/// spread over them gives its standard error. That's at least what Cycles' spread says a path of
+/// its varies by: where a pixel's light comes by rare paths, as at a penumbra's end, its batches
+/// may miss them all and claim no noise. Each mean's difference from Cycles', over both standard
+/// errors:
 ///
-/// - lies within 6 at every pixel, in each channel: chance alone takes one past it in about 200
-///   runs;
+/// - lies within 6 at every pixel, in each channel, the engine's error there the larger of its
+///   own and its 3 by 3 neighbors' mean;
 /// - lies within 5 for each square of 8 pixels a side;
-/// - lies within 4 for the whole image, each channel's: at 1,024 paths a pixel, a bias of 0.2%
-///   fails, and of 0.025% at 65,536.
+/// - lies within 4 for the whole image, each channel's: at 1,024 paths a pixel, a bias of 0.25%
+///   fails, and of 0.04% at 65,536.
 ///
-/// A mean of the pixels' differences over their errors would lean below 0 though nothing does: a
-/// pixel whose batches missed its rare paths reads dark and claims little noise.
+/// A pixel whose batches missed its rare paths reads dark and claims little noise, while its
+/// neighbors, lit alike, don't all miss theirs. Roulette makes such paths, as it weighs up those it
+/// keeps. At 8 bounces, on their own errors, 302 of the first box's channels read 3 below Cycles
+/// and 15 above, and one 6.2 below; on their neighbors', 39 and 13, and none past 4. So a mean of
+/// the pixels' differences over their errors would lean below 0 though nothing does.
 ///
 /// `GG_CORNELL_PATHS`, a multiple of the batches, checks more closely. The test writes the
 /// engine's light and each pixel's difference over the errors as PFMs, and both as PNGs, the
 /// difference red where the engine's is brighter and blue where it's darker, and says where.
 fn paths_traced_through_the_cornell_box_match_cycles() {
-    let scene = CornellBox::read(include_str!("references/cornell_box.txt"));
-    let [width, height] = scene.size;
-    let Some(mut renderer) = tracing_renderer(width, height) else {
-        return;
-    };
-    renderer.read_path_traced(true);
-    let mut stores = Stores::default();
-    let mut draws = Draws::default();
-    for (name, reflectance, emission) in &scene.materials {
-        let quads = (scene.quads.iter()).filter(|(of, _)| of == name);
-        // Each triangle flat, its corners its own.
-        let mut vertices = Vec::new();
-        for (_, [a, b, c, d]) in quads {
-            for corners in [[*a, *b, *c], [*a, *c, *d]] {
-                let normal = (corners[1] - corners[0])
-                    .cross(corners[2] - corners[0])
-                    .normalize();
-                vertices.extend(corners.map(|position| ModelVertex {
-                    position,
-                    uv: Vec2::ZERO,
-                    color: Vec4::ONE,
-                    normal,
-                    tangent: normal.any_orthonormal_vector().extend(1.0),
-                }));
-            }
-        }
-        if vertices.is_empty() {
-            continue;
-        }
-        let indices: Vec<u32> = (0..vertices.len() as u32).collect();
-        let mesh = add_model(&mut stores.meshes, name, &vertices, &indices);
-        let material = Material {
-            base_color: reflectance.extend(1.0),
-            workflow: metallic(0.0, 1.0),
-            specular: 0.0,
-            emissive: *emission,
-            double_sided: true,
-            ..Material::default()
-        };
-        let material = stores.materials.add(&material);
-        let draw = MeshDraw::with_material(mesh, material, &stores.materials, &mut stores.shaders);
-        draws.push_draw(Mat4::IDENTITY, &draw, 0);
-    }
-    let (eye, toward, fov) = scene.camera;
-    let forward = (toward - eye).normalize();
-    let right = forward.cross(Vec3::Y).normalize();
-    let up = right.cross(forward);
-    let viewpoint = Viewpoint {
-        position: eye.as_dvec3(),
-        rotation: Quat::from_mat3(&math::Mat3::from_cols(right, up, -forward)),
-        projection: Projection::Perspective {
-            fov: math::to_radians(fov),
-            near: 0.01,
-        },
-    };
-    let viewport = filling(scene.size);
-    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
     let paths = std::env::var("GG_CORNELL_PATHS").map_or(CORNELL_PATHS, |paths| {
         paths.parse().expect("GG_CORNELL_PATHS is a count")
     });
@@ -10580,49 +10528,148 @@ fn paths_traced_through_the_cornell_box_match_cycles() {
         paths > 0 && paths.is_multiple_of(CORNELL_BATCHES),
         "GG_CORNELL_PATHS is a multiple of {CORNELL_BATCHES}"
     );
-    let view = (viewport, viewpoint, &draws);
-    let references: [(u32, &[u8], &[u8]); 2] = [
+    let boxes: [(&str, &str, [CyclesRender; 2]); 2] = [
         (
-            1,
-            include_bytes!("references/cornell_box_1.pfm"),
-            include_bytes!("references/cornell_box_1_error.pfm"),
+            "cornell_box",
+            include_str!("references/cornell_box.txt"),
+            [
+                (
+                    1,
+                    include_bytes!("references/cornell_box_1.pfm"),
+                    include_bytes!("references/cornell_box_1_error.pfm"),
+                ),
+                (
+                    8,
+                    include_bytes!("references/cornell_box_8.pfm"),
+                    include_bytes!("references/cornell_box_8_error.pfm"),
+                ),
+            ],
         ),
         (
-            8,
-            include_bytes!("references/cornell_box_8.pfm"),
-            include_bytes!("references/cornell_box_8_error.pfm"),
+            "cornell_box_lights",
+            include_str!("references/cornell_box_lights.txt"),
+            [
+                (
+                    1,
+                    include_bytes!("references/cornell_box_lights_1.pfm"),
+                    include_bytes!("references/cornell_box_lights_1_error.pfm"),
+                ),
+                (
+                    8,
+                    include_bytes!("references/cornell_box_lights_8.pfm"),
+                    include_bytes!("references/cornell_box_lights_8_error.pfm"),
+                ),
+            ],
         ),
     ];
-    for (bounces, reference, error) in references {
-        let (size, cycles) = read_pfm(reference);
-        let (_, cycles_error) = read_pfm(error);
-        assert_eq!(size, scene.size, "the reference is of the scene's size");
-        let light = (&cycles[..], &cycles_error[..]);
-        compared_with_cycles(
-            &mut renderer,
-            &mut stores,
-            view,
-            size,
-            paths,
-            bounces,
-            light,
-        );
+    for (name, text, references) in boxes {
+        let scene = CornellBox::read(text);
+        let [width, height] = scene.size;
+        let Some(mut renderer) = tracing_renderer(width, height) else {
+            return;
+        };
+        renderer.read_path_traced(true);
+        let mut stores = Stores {
+            lights: scene.lights.clone(),
+            ..Stores::default()
+        };
+        let mut draws = Draws::default();
+        for (material_name, reflectance, emission) in &scene.materials {
+            let quads = (scene.quads.iter()).filter(|(of, _)| of == material_name);
+            // Each triangle flat, its corners its own.
+            let mut vertices = Vec::new();
+            for (_, [a, b, c, d]) in quads {
+                for corners in [[*a, *b, *c], [*a, *c, *d]] {
+                    let normal = (corners[1] - corners[0])
+                        .cross(corners[2] - corners[0])
+                        .normalize();
+                    vertices.extend(corners.map(|position| ModelVertex {
+                        position,
+                        uv: Vec2::ZERO,
+                        color: Vec4::ONE,
+                        normal,
+                        tangent: normal.any_orthonormal_vector().extend(1.0),
+                    }));
+                }
+            }
+            if vertices.is_empty() {
+                continue;
+            }
+            let indices: Vec<u32> = (0..vertices.len() as u32).collect();
+            let mesh = add_model(&mut stores.meshes, material_name, &vertices, &indices);
+            let material = Material {
+                base_color: reflectance.extend(1.0),
+                workflow: metallic(0.0, 1.0),
+                specular: 0.0,
+                emissive: *emission,
+                double_sided: true,
+                ..Material::default()
+            };
+            let material = stores.materials.add(&material);
+            let draw =
+                MeshDraw::with_material(mesh, material, &stores.materials, &mut stores.shaders);
+            draws.push_draw(Mat4::IDENTITY, &draw, 0);
+        }
+        let (eye, toward, fov) = scene.camera;
+        let forward = (toward - eye).normalize();
+        let right = forward.cross(Vec3::Y).normalize();
+        let up = right.cross(forward);
+        let viewpoint = Viewpoint {
+            position: eye.as_dvec3(),
+            rotation: Quat::from_mat3(&math::Mat3::from_cols(right, up, -forward)),
+            projection: Projection::Perspective {
+                fov: math::to_radians(fov),
+                near: 0.01,
+            },
+        };
+        let viewport = filling(scene.size);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        let view = (viewport, viewpoint, &draws);
+        for (bounces, reference, error) in references {
+            let (size, cycles) = read_pfm(reference);
+            let (_, cycles_error) = read_pfm(error);
+            assert_eq!(size, scene.size, "the reference is of the scene's size");
+            let rendered = Rendered {
+                name,
+                size,
+                mean: &cycles,
+                error: &cycles_error,
+            };
+            compared_with_cycles(&mut renderer, &mut stores, view, paths, bounces, rendered);
+        }
     }
 }
 
+/// A Cornell box's reference: the most a path bounces, then Cycles' mean and its standard error as
+/// PFMs.
+type CyclesRender = (u32, &'static [u8], &'static [u8]);
+
+/// Cycles' render of a Cornell box at some bounces: the box's name, which names the folder the
+/// test writes in, the render's size, and each pixel's mean and its standard error, top row first.
+struct Rendered<'a> {
+    name: &'a str,
+    size: [u32; 2],
+    mean: &'a [Vec3],
+    error: &'a [Vec3],
+}
+
 /// Checks the light `view` shows, traced `paths` a pixel bouncing at most `bounces` times, against
-/// Cycles' `light`, the mean and standard error of each pixel of `size`, as
-/// [`paths_traced_through_the_cornell_box_match_cycles`] says.
+/// Cycles' render of it, as [`paths_traced_through_the_cornell_box_match_cycles`] says.
 fn compared_with_cycles(
     renderer: &mut Renderer,
     stores: &mut Stores,
     view: (Viewport, Viewpoint, &Draws),
-    size: [u32; 2],
     paths: u32,
     bounces: u32,
-    light: (&[Vec3], &[Vec3]),
+    rendered: Rendered,
 ) {
-    let ([width, height], (cycles, cycles_error)) = (size, light);
+    let Rendered {
+        name,
+        size,
+        mean: cycles,
+        error: cycles_error,
+    } = rendered;
+    let [width, height] = size;
     let pixels = (width * height) as usize;
     // Each pixel's mean so far, and the sum of its batches' squared means.
     let mut mean = vec![Vec3::ZERO; pixels];
@@ -10641,17 +10688,38 @@ fn compared_with_cycles(
             *before = *now;
         }
     }
-    // Each mean's variance about Cycles': both standard errors squared, and the rounding of the
-    // engine's to a half float, a part in 2^11, taken as a part in 1,000.
+    // The variance of each pixel's mean: its batches' spread, or at least what Cycles' spread says a
+    // path of its varies by.
     let batches = f64::from(CORNELL_BATCHES);
-    let variance = |i: usize, channel: usize| {
-        let engine_mean = f64::from(mean[i][channel]);
-        let spread = squares[i][channel] - batches * engine_mean * engine_mean;
+    let engine: Vec<DVec3> = (mean.iter().zip(&squares).zip(cycles_error))
+        .map(|((mean, squares), cycles_error)| {
+            let mean = mean.as_dvec3();
+            let spread = (*squares - batches * mean * mean) / (batches - 1.0);
+            let error = cycles_error.as_dvec3();
+            (spread.max(DVec3::ZERO) / batches).max(error * error * CYCLES_PATHS / f64::from(paths))
+        })
+        .collect();
+    // What a pixel's own difference is held to: the larger of that and its 3 by 3 neighbors' mean.
+    let pooled: Vec<DVec3> = (0..pixels)
+        .map(|i| {
+            let [x, y] = [i as u32 % width, i as u32 / width];
+            let (mut sum, mut count) = (DVec3::ZERO, 0.0);
+            for near_y in y.saturating_sub(1)..=(y + 1).min(height - 1) {
+                for near_x in x.saturating_sub(1)..=(x + 1).min(width - 1) {
+                    sum += engine[(near_y * width + near_x) as usize];
+                    count += 1.0;
+                }
+            }
+            engine[i].max(sum / count)
+        })
+        .collect();
+    // Each mean's variance about Cycles', of the engine's `variances`: both standard errors
+    // squared, and the rounding of the engine's to a half float, a part in 2^11, taken as a part in
+    // 1,000.
+    let variance = |variances: &[DVec3], i: usize, channel: usize| {
         let reference = f64::from(cycles_error[i][channel]) * f64::from(cycles_error[i][channel]);
-        let engine = ((spread / (batches - 1.0)).max(0.0) / batches)
-            .max(reference * CYCLES_PATHS / f64::from(paths));
         let rounding = 1e-3 * f64::from(mean[i][channel].max(cycles[i][channel])) + 1e-6;
-        engine + reference + rounding * rounding
+        variances[i][channel] + reference + rounding * rounding
     };
     let difference =
         |i: usize, channel: usize| f64::from(mean[i][channel]) - f64::from(cycles[i][channel]);
@@ -10659,7 +10727,7 @@ fn compared_with_cycles(
     let mut worst = (0.0, 0, 0);
     for (i, z) in z.iter_mut().enumerate() {
         for channel in 0..3 {
-            z[channel] = difference(i, channel) / variance(i, channel).sqrt();
+            z[channel] = difference(i, channel) / variance(&pooled, i, channel).sqrt();
             if z[channel].abs() > f64::abs(worst.0) {
                 worst = (z[channel], i, channel);
             }
@@ -10673,7 +10741,7 @@ fn compared_with_cycles(
         (z.iter().map(|z| z.length_squared()).sum::<f64>() / count - mean_z * mean_z).sqrt();
     let image_z: [f64; 3] = std::array::from_fn(|channel| {
         let differs: f64 = (0..pixels).map(|i| difference(i, channel)).sum();
-        let varies: f64 = (0..pixels).map(|i| variance(i, channel)).sum();
+        let varies: f64 = (0..pixels).map(|i| variance(&engine, i, channel)).sum();
         differs / varies.sqrt()
     });
     const SQUARE: u32 = 8;
@@ -10686,7 +10754,7 @@ fn compared_with_cycles(
                     for x in left..(left + SQUARE).min(width) {
                         let i = (y * width + x) as usize;
                         differs += difference(i, channel);
-                        varies += variance(i, channel);
+                        varies += variance(&engine, i, channel);
                     }
                 }
                 let z = differs / f64::sqrt(varies);
@@ -10698,7 +10766,7 @@ fn compared_with_cycles(
     }
     let image_mean = |light: &[Vec3]| light.iter().copied().sum::<Vec3>() / pixels as f32;
     let (traced_mean, cycles_mean) = (image_mean(&mean), image_mean(cycles));
-    let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cornell_box");
+    let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     fs::create_dir_all(&out).expect("a folder for the test's images");
     let z_light: Vec<Vec3> = z.iter().map(|z| z.as_vec3()).collect();
     write_pfm(&out.join(format!("traced_{bounces}.pfm")), size, &mean);
@@ -10734,7 +10802,7 @@ fn compared_with_cycles(
         [i as u32 % width, i as u32 / width],
         out.display()
     );
-    println!("the Cornell box: {summary}");
+    println!("{name}: {summary}");
     assert!(z.abs() < 6.0, "a pixel strays too far: {summary}");
     assert!(square_z.abs() < 5.0, "a square strays too far: {summary}");
     let image_z = image_z
@@ -10781,7 +10849,8 @@ fn traced_light(
     );
 }
 
-/// A scene file of the Cornell box's format, as `references/cornell_box.txt` says.
+/// A scene file of the Cornell box's format, as `references/cornell_box.txt` says, with the lights
+/// `references/cornell_box_lights.txt` adds.
 struct CornellBox {
     size: [u32; 2],
     /// Where the camera is, a point it looks at, and its field of view from top to bottom, in
@@ -10791,6 +10860,8 @@ struct CornellBox {
     materials: Vec<(String, Vec3, Vec3)>,
     /// Each quad's material and corners.
     quads: Vec<(String, [Vec3; 4])>,
+    /// Its point lights and suns, at an exposure of 1.
+    lights: Vec<RenderLight>,
 }
 
 impl CornellBox {
@@ -10799,6 +10870,7 @@ impl CornellBox {
         let mut camera = None;
         let mut materials = Vec::new();
         let mut quads = Vec::new();
+        let mut lights = Vec::new();
         let numbers = |words: &[&str]| -> Vec<f32> {
             (words.iter())
                 .map(|word| word.parse().expect("a number"))
@@ -10830,6 +10902,23 @@ impl CornellBox {
                     let corner = |i: usize| Vec3::from_slice(&read[3 * i..3 * i + 3]);
                     quads.push((rest[0].to_owned(), std::array::from_fn(corner)));
                 }
+                "point" | "sun" => {
+                    let read = numbers(rest);
+                    let (at, color) = (Vec3::from_slice(&read[..3]), Vec3::from_slice(&read[3..6]));
+                    let point = kind == "point";
+                    lights.push(RenderLight {
+                        kind: if point {
+                            RenderLightKind::Point
+                        } else {
+                            RenderLightKind::Directional
+                        },
+                        position: if point { at } else { Vec3::ZERO },
+                        direction: if point { Vec3::NEG_Y } else { at.normalize() },
+                        color,
+                        range: None,
+                        shadow_distance: None,
+                    });
+                }
                 _ => panic!("no line of the Cornell box starts {kind:?}"),
             }
         }
@@ -10838,6 +10927,7 @@ impl CornellBox {
             camera: camera.expect("a camera"),
             materials,
             quads,
+            lights,
         }
     }
 }

@@ -1,0 +1,49 @@
+# The Cornell box of cornell_box.txt, its light's hole in the ceiling closed, lit instead by three
+# point lights and the sun through its open front. gpu.rs's
+# `paths_traced_through_the_cornell_box_match_cycles` traces it, and tools/blender's
+# cycles_reference.py renders its references with Cycles, each of a number of bounces.
+#
+# Its format is cornell_box.txt's, with two lines more, both linear Rec. 709 at an exposure of 1:
+#
+# point X Y Z  R G B            where it is, and its intensity: candela to the engine, watts a
+#                               steradian to Cycles
+# sun X Y Z  R G B              the way it shines, of any length, and the light it gives a surface
+#                               facing it: lux to the engine, watts a square metre to Cycles
+#
+# The lights differ by a hundredfold, and the blocks shadow them, so which light each point should
+# pick changes across the box: a bright warm one below the ceiling, a dim blue one low in the front
+# left corner, a dim orange one behind the tall block, and the sun, falling in from the left.
+
+size 128 128
+camera 0.278 0.273 -0.8  0.278 0.273 0  39.3077
+point 0.278 0.4 0.28  0.25 0.2 0.13
+point 0.06 0.05 0.06  0.002 0.004 0.012
+point 0.5 0.25 0.48  0.04 0.012 0.004
+sun 0.3 -0.5 0.81  1 1 1.1
+material white  0.725 0.71 0.68  0 0 0
+material red  0.63 0.065 0.05  0 0 0
+material green  0.14 0.45 0.091  0 0 0
+
+quad white 0.5528 0 0  0 0 0  0 0 0.5592  0.5496 0 0.5592
+quad white 0 0.5488 0  0.213 0.5488 0  0.213 0.5488 0.227  0 0.5488 0.227
+quad white 0 0.5488 0.227  0.213 0.5488 0.227  0.213 0.5488 0.332  0 0.5488 0.332
+quad white 0 0.5488 0.332  0.213 0.5488 0.332  0.213 0.5488 0.5592  0 0.5488 0.5592
+quad white 0.213 0.5488 0  0.343 0.5488 0  0.343 0.5488 0.227  0.213 0.5488 0.227
+quad white 0.213 0.5488 0.332  0.343 0.5488 0.332  0.343 0.5488 0.5592  0.213 0.5488 0.5592
+quad white 0.343 0.5488 0  0.556 0.5488 0  0.556 0.5488 0.227  0.343 0.5488 0.227
+quad white 0.343 0.5488 0.227  0.556 0.5488 0.227  0.556 0.5488 0.332  0.343 0.5488 0.332
+quad white 0.343 0.5488 0.332  0.556 0.5488 0.332  0.556 0.5488 0.5592  0.343 0.5488 0.5592
+quad white 0.5496 0 0.5592  0 0 0.5592  0 0.5488 0.5592  0.556 0.5488 0.5592
+quad green 0 0 0.5592  0 0 0  0 0.5488 0  0 0.5488 0.5592
+quad red 0.5528 0 0  0.5496 0 0.5592  0.556 0.5488 0.5592  0.556 0.5488 0
+quad white 0.13 0.165 0.065  0.082 0.165 0.225  0.24 0.165 0.272  0.29 0.165 0.114
+quad white 0.29 0 0.114  0.29 0.165 0.114  0.24 0.165 0.272  0.24 0 0.272
+quad white 0.13 0 0.065  0.13 0.165 0.065  0.29 0.165 0.114  0.29 0 0.114
+quad white 0.082 0 0.225  0.082 0.165 0.225  0.13 0.165 0.065  0.13 0 0.065
+quad white 0.24 0 0.272  0.24 0.165 0.272  0.082 0.165 0.225  0.082 0 0.225
+quad white 0.423 0.33 0.247  0.265 0.33 0.296  0.314 0.33 0.456  0.472 0.33 0.406
+quad white 0.423 0 0.247  0.423 0.33 0.247  0.472 0.33 0.406  0.472 0 0.406
+quad white 0.472 0 0.406  0.472 0.33 0.406  0.314 0.33 0.456  0.314 0 0.456
+quad white 0.314 0 0.456  0.314 0.33 0.456  0.265 0.33 0.296  0.265 0 0.296
+quad white 0.265 0 0.296  0.265 0.33 0.296  0.423 0.33 0.247  0.423 0 0.247
+quad white 0.343 0.5488 0.227  0.343 0.5488 0.332  0.213 0.5488 0.332  0.213 0.5488 0.227

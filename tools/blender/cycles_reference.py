@@ -6,8 +6,8 @@ Run it in a worker::
     gg art run tools/blender/cycles_reference.py --args '{"scene": SCENE, "out": OUT,
         "bounces": 8, "batches": 16, "samples": 16384}'
 
-`scene` is a file of the format crates/gg-renderer/tests/references/cornell_box.txt describes.
-`bounces` is the most a path bounces, as Cycles' Max Bounces counts them. `out` is the path the
+`scene` is a file of the format crates/gg-renderer/tests/references/cornell_box.txt describes,
+with the lights cornell_box_lights.txt adds. `bounces` is the most a path bounces, as Cycles' Max Bounces counts them. `out` is the path the
 images go to, without an extension:
 
 - OUT.pfm: each pixel's light, the mean of the batches, linear Rec. 709 RGB.
@@ -20,7 +20,8 @@ independent. The settings make Cycles a plain path tracer: no clamping, glossy f
 threshold, adaptive sampling or denoising, every kind of bounce up to `bounces`, and a box filter
 a pixel wide, as the engine's paths jitter within their pixels. Its
 materials are a Diffuse BSDF of roughness 0, Lambertian, and an Emission, both faces of every
-triangle flat, in a black world.
+triangle flat, in a black world. Its point lights have no radius and its suns no angle: deltas,
+as the engine's lights are.
 
 It sets `result` to what it rendered: Blender's version, the device, the seconds each batch took,
 and each channel's mean over the image.
@@ -39,7 +40,7 @@ from mathutils import Matrix, Vector
 
 def read_scene(path):
     """The scene in the file at `path`, as a dict."""
-    scene = {'materials': {}, 'quads': []}
+    scene = {'materials': {}, 'quads': [], 'lights': []}
     with open(path, encoding='utf-8') as file:
         for number, line in enumerate(file, 1):
             words = line.split('#', 1)[0].split()
@@ -58,6 +59,9 @@ def read_scene(path):
                 values = [float(word) for word in rest[1:]]
                 corners = [Vector(values[i:i + 3]) for i in range(0, 12, 3)]
                 scene['quads'].append((rest[0], corners))
+            elif kind in ('point', 'sun'):
+                values = [float(word) for word in rest]
+                scene['lights'].append((kind.upper(), Vector(values[0:3]), values[3:6]))
             else:
                 raise ValueError(f'{path}:{number}: no line starts {kind!r}')
     return scene
@@ -122,6 +126,27 @@ def build(read, bounces):
         thing.cycles.shadow_terminator_geometry_offset = 0.0
         thing.cycles.shadow_terminator_offset = 0.0
         scene.collection.objects.link(thing)
+    for kind, where, color in read['lights']:
+        strongest = max(color)
+        if strongest <= 0.0:
+            continue
+        light = bpy.data.lights.new(kind.lower(), kind)
+        light.color = [channel / strongest for channel in color]
+        held = bpy.data.objects.new(kind.lower(), light)
+        if kind == 'POINT':
+            # A point's power is its flux: each steradian gets a 4π-th of it.
+            light.energy = 4.0 * math.pi * strongest
+            light.shadow_soft_size = 0.0
+            if hasattr(light, 'use_soft_falloff'):
+                light.use_soft_falloff = False
+            held.matrix_world = UP @ Matrix.Translation(where)
+        else:
+            # A sun's strength is what it gives a surface facing it. It shines down its -Z.
+            light.energy = strongest
+            light.angle = 0.0
+            way = (UP.to_3x3() @ where).normalized()
+            held.matrix_world = way.to_track_quat('-Z', 'Y').to_matrix().to_4x4()
+        scene.collection.objects.link(held)
     eye, toward, fov = read['camera']
     camera = bpy.data.cameras.new('camera')
     camera.sensor_fit = 'VERTICAL'
