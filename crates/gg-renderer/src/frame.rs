@@ -25,7 +25,7 @@ use crate::sky::{SkyData, SkyPass, Source};
 use crate::smaa::SmaaPass;
 use crate::tonemap::{self, Look};
 use crate::trace::{self, TracePass};
-use crate::upscale::{self, UpscalePass};
+use crate::upscale;
 use crate::view::{OutlinePlan, View};
 use crate::view_mode::ViewModePass;
 use crate::{
@@ -635,21 +635,19 @@ fn record_sky(
     frame: &mut Frame<'_>,
     tables: &Option<atmosphere::Plan>,
     plan: &Option<sky::Plan>,
-    atmosphere: &Option<AtmospherePass>,
-    sky: &Option<SkyPass>,
+    atmosphere: &AtmospherePass,
+    sky: &SkyPass,
 ) -> Result<Option<u64>> {
-    let made = || atmosphere.as_ref().expect("made for an atmosphere to show");
     let air = match tables {
-        Some(tables) => Some(made().record(frame, tables)?),
+        Some(tables) => Some(atmosphere.record(frame, tables)?),
         None => None,
     };
     if let Some(plan) = plan {
-        let pass = sky.as_ref().expect("made for a sky to show");
         match (tables, air) {
-            (Some(tables), Some(air)) => made().cube(frame, plan, tables, air),
-            _ => pass.image_to_cube(frame, plan)?,
+            (Some(tables), Some(air)) => atmosphere.cube(frame, plan, tables, air),
+            _ => sky.image_to_cube(frame, plan)?,
         }
-        pass.prefilter(frame, plan);
+        sky.prefilter(frame, plan);
     }
     Ok(air)
 }
@@ -1207,11 +1205,6 @@ impl Renderer {
         drawing: u64,
     ) -> Result<Ready> {
         let renders_view = decided.shows == Shows::View;
-        // Under TAA, a scaled view's IDs are still upscaled.
-        let scaled = renders_view && rendered != data.viewport.size;
-        if scaled && self.passes.upscale.is_none() {
-            self.passes.upscale = Some(UpscalePass::new(&self.device)?);
-        }
         // Antialiased temporally, the view except its canvas is drawn off by the frame's offset,
         // and culled as drawn. Antialiased by SMAA, the view is drawn as it is.
         let smaa = decided.antialiasing == Antialiasing::Smaa;
@@ -1254,12 +1247,7 @@ impl Renderer {
                 Some((Source::Image { sky, size, shown }, sky.luminance))
             }),
         };
-        if sky.is_some() && self.passes.sky.is_none() {
-            self.passes.sky = Some(SkyPass::new(&self.device)?);
-        }
-        if atmosphere.is_some() && self.passes.atmosphere.is_none() {
-            self.passes.atmosphere = Some(AtmospherePass::new(&self.device)?);
-        } else if atmosphere.is_none() && renders_view {
+        if atmosphere.is_none() && renders_view {
             self.carried.tables.forget();
         }
         let effects = self.effects(data, renders_view, sky.is_some(), rendered, drawing)?;

@@ -45,16 +45,13 @@ pub(crate) struct Passes {
     pub(crate) taa: TaaPass,
     /// Made by the first frame that uses SMAA.
     pub(crate) smaa: Option<SmaaPass>,
-    /// Made by the first frame that renders the view below its size.
-    pub(crate) upscale: Option<UpscalePass>,
+    pub(crate) upscale: UpscalePass,
     /// Made by the first frame that shows an image.
     pub(crate) view_mode: Option<ViewModePass>,
     /// Made by the first frame that traces paths.
     pub(crate) trace: Option<TracePass>,
-    /// Made by the first frame with a sky.
-    pub(crate) sky: Option<SkyPass>,
-    /// Made by the first frame with an atmosphere.
-    pub(crate) atmosphere: Option<AtmospherePass>,
+    pub(crate) sky: SkyPass,
+    pub(crate) atmosphere: AtmospherePass,
     /// The frame's lights as shaders read them, and their binning into the view's clusters.
     pub(crate) lighting: Lighting,
     pub(crate) skinning: Skinning,
@@ -78,8 +75,12 @@ impl Passes {
     /// Makes the passes for an output of `format`.
     ///
     /// Each pass makes its pipelines on a thread of its own, because drivers compile shaders as
-    /// pipelines are made. On macOS, that's seconds of a first start. The passes some frames need
-    /// wait for the first of those frames.
+    /// pipelines are made. On macOS, that's seconds of a first start.
+    ///
+    /// - The upscale's, the sky's and the atmosphere's are made here, even for games that never
+    ///   use them. Made by the first frame that needed them, each held a first start's first frame
+    ///   about 0.1 s on an M5 Max. Here they're made beside view shading's, which takes 0.64 s.
+    /// - SMAA's, the path tracer's and the view modes' wait for the first frame that uses them.
     pub(crate) fn new(
         device: &Arc<Device>,
         format: Format,
@@ -110,6 +111,9 @@ impl Passes {
             let motion_blur = parallel::make(scope, || MotionBlurPass::new(device));
             let lens = parallel::make(scope, || LensPass::new(device));
             let view_blur = parallel::make(scope, || ViewBlurPass::new(device));
+            let upscale = parallel::make(scope, || UpscalePass::new(device));
+            let sky = parallel::make(scope, || SkyPass::new(device));
+            let atmosphere = parallel::make(scope, || AtmospherePass::new(device));
             Ok(Self {
                 meshes: meshes.made()?,
                 view: view.made()?,
@@ -119,11 +123,11 @@ impl Passes {
                 fog: fog.made()?,
                 taa: taa.made()?,
                 smaa: None,
-                upscale: None,
+                upscale: upscale.made()?,
                 view_mode: None,
                 trace: None,
-                sky: None,
-                atmosphere: None,
+                sky: sky.made()?,
+                atmosphere: atmosphere.made()?,
                 lighting: lighting.made()?,
                 skinning: skinning.made()?,
                 particles: particles.made()?,

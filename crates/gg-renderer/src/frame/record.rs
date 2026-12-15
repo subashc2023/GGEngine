@@ -655,11 +655,7 @@ impl Recorder<'_> {
         // color, unless the view shows a part of shading.
         let draws_sky = !view_mode::shading(data.view_mode);
         if draws_sky && let (Some(seen), Some(tables), Some(air)) = (&atmosphere, tables, air) {
-            let made = self
-                .passes
-                .atmosphere
-                .as_ref()
-                .expect("made for an atmosphere to show");
+            let made = &self.passes.atmosphere;
             let drawn = atmosphere::Drawn {
                 atmosphere: air,
                 transmittance: pass.sampled(tables.transmittance()),
@@ -672,7 +668,7 @@ impl Recorder<'_> {
             && lit.is_some()
             && let Some((Source::Image { sky, .. }, _)) = sky
         {
-            let drawn = self.passes.sky.as_ref().expect("made for a sky to show");
+            let drawn = &self.passes.sky;
             drawn.draw(&mut pass, &data.viewpoint, aspect, jitter, &sky, exposure);
         }
         let way = Way::Shaded {
@@ -825,11 +821,7 @@ impl Recorder<'_> {
         if let Some(plan) = &post.upscale {
             let mut pass =
                 (frame.render(plan.pass)).expect("the graph's own images are always there");
-            let upscale = self
-                .passes
-                .upscale
-                .as_ref()
-                .expect("made by the frame that planned it");
+            let upscale = &self.passes.upscale;
             let (colors, ids) = plan.sampled;
             let (colors, ids) = (
                 colors.map(|c| pass.sampled(c)),

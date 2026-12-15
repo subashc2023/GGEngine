@@ -3467,10 +3467,13 @@ Vulkan loads on its own thread, `gg-vulkan`, while the job system starts and the
 
 Pipelines are made on their own threads, `gg-pipelines`, which start and end with each batch.
 
-- A batch is the renderer's passes' pipelines, or each added shader's. The sky's, the atmosphere's,
-  SMAA's and the upscale's are each a batch, made by the first frame that needs them.
+- A batch is the renderer's passes' pipelines, or each added shader's. SMAA's is a batch of its
+  own, made by the first frame that uses SMAA.
 - The renderer's batch has the engine's shaders that the first frame is known to draw with: the
   sprites', the menus', and the models' if the game's package holds a model.
+- It also has the upscale's, the sky's and the atmosphere's pipelines, even for a game without
+  them. Made by the first frame that needed them, each held a first start's first frame about
+  0.1 s.
 - Drivers compile shaders as pipelines are made, and Metal compiles each anew the first time an app
   starts. Made one after another, pipelines would hold that start back for seconds.
 - Pipelines don't use the job system's threads: gg-renderer doesn't own them, and a tick may hold
