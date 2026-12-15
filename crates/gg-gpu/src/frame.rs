@@ -309,7 +309,8 @@ impl ImageRead<'_> {
     /// Copies the image's pixels into `out`, without allocating.
     ///
     /// The pixels are tightly packed rows in the image's format, top row first: sRGB RGBA8 for a
-    /// graph color image or sRGB target, or as the target's [`ColorSpace`] has them.
+    /// graph color image or sRGB target, linear RGBA in 16-bit floats for a graph HDR image, or as
+    /// the target's [`ColorSpace`] has them.
     ///
     /// # Panics
     ///

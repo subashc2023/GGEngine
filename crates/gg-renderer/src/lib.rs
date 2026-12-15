@@ -9,15 +9,15 @@
 //!   the engine's.
 //! - Emitters' particles, born on the GPU into a pool of birth records. Only age carries a particle
 //!   on from its record.
-//! - Models, by glTF's metallic-roughness materials or KHR_materials_pbrSpecularGlossiness's, under
-//!   the frame's lights.
+//! - Models, by glTF's metallic-roughness materials, with KHR_materials_specular's factor, or
+//!   KHR_materials_pbrSpecularGlossiness's, under the frame's lights.
 //! - A directional light's shadows, in cascades fitted to the view.
 //! - A sky behind it all, an image or an atmosphere made from its sun, prefiltered on the GPU. The
 //!   atmosphere hazes what's far.
 //! - Ambient occlusion from the view's depth, and reflections traced through that depth, in place
 //!   of specular light.
 //! - Opaque and masked meshes by their meshlets, shaded from a visibility buffer.
-//! - Paths traced through the view's models in place of the view's light, as a reference for it:
+//! - Paths traced through the view's models in place of the view's light, as Cycles renders it:
 //!   through ray queries, or the renderer's own hierarchies on a GPU without them.
 //! - Height fog, and a game's UI in the view's space.
 //! - With the `egui` feature, egui's UI over the view and in windows of its own.
@@ -158,7 +158,7 @@ pub use texture::{add_levels, add_map_mipmaps, widen_by_normals};
 pub use tonemap::Tonemapper;
 pub use upscale::MIN_RENDER_SCALE;
 pub use view::{ImagePlacement, Outline};
-pub use view_mode::{Channel, Fireflies, FrameImage, ViewMode};
+pub use view_mode::{Channel, FrameImage, TRACED_BOUNCES, ViewMode};
 pub use viewpoint::{Projection, Viewpoint};
 pub use vulkan::Vulkan;
 
@@ -213,6 +213,10 @@ pub struct Renderer {
     pixels: Option<(GpuTexture, bool)>,
     /// The last frame's number if it read the view back, else 0: [`Renderer::view_read`]'s frame.
     view_read: u64,
+    /// Whether frames showing paths traced read their colors back
+    /// ([`Renderer::read_path_traced`]), and the last frame's number if it did, else 0.
+    read_traced: bool,
+    traced_read: u64,
     /// From asked to answered.
     picks: Picks,
     instance: Arc<Instance>,
@@ -388,6 +392,8 @@ impl Renderer {
             window_passes: Vec::new(),
             pixels: None,
             view_read: 0,
+            read_traced: false,
+            traced_read: 0,
             picks: Picks::default(),
             instance: instance.clone(),
             device: device.clone(),
@@ -666,6 +672,7 @@ impl Renderer {
         self.waited = Duration::ZERO;
         self.drawn = DrawCounts::default();
         self.view_read = 0;
+        self.traced_read = 0;
         self.picks.ask(data.picks);
         if self.failed {
             return Err(Error::new(
@@ -884,6 +891,29 @@ impl Renderer {
             return Ok(None);
         }
         self.frames.image_read(self.view_read)
+    }
+
+    /// Has later frames that show [`ViewMode::PathTraced`] read the paths' colors back, as
+    /// [`Renderer::path_traced_read`] gives them. For the GPU tests, which compare them with other
+    /// renderers' as floats.
+    ///
+    /// A frame that reads its view back ([`RenderData::read_view`]) reads none.
+    #[doc(hidden)]
+    pub fn read_path_traced(&mut self, read: bool) {
+        self.read_traced = read;
+    }
+
+    /// The paths' colors as the last [`Renderer::render`] read them back
+    /// ([`Renderer::read_path_traced`]): each pixel's mean light, exposed, as linear RGBA in 16-bit
+    /// floats. For the GPU tests.
+    ///
+    /// Waits for the GPU to finish that frame, holding back the next. `None` if that call read none.
+    #[doc(hidden)]
+    pub fn path_traced_read(&self) -> Result<Option<ImageRead<'_>>> {
+        if self.traced_read == 0 {
+            return Ok(None);
+        }
+        self.frames.image_read(self.traced_read)
     }
 
     /// What validation reports. It outlives the renderer, so it also counts reports during

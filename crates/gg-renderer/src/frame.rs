@@ -29,10 +29,10 @@ use crate::upscale;
 use crate::view::{OutlinePlan, View};
 use crate::view_mode::ViewModePass;
 use crate::{
-    AmbientOcclusion, Antialiasing, DrawCounts, Fireflies, Fog, Hdr, ImagePlacement, OFFSCREEN,
-    Output, Pixels, Projection, Reflections, RenderData, RenderLight, RenderLightKind, Renderer,
-    Viewpoint, Viewport, ao, atmosphere, bloom, codes, depth_of_field, exposure, fog, lens, mesh,
-    motion_blur, reflections, sky, smaa, taa, view_blur, view_mode,
+    AmbientOcclusion, Antialiasing, DrawCounts, Fog, Hdr, ImagePlacement, OFFSCREEN, Output,
+    Pixels, Projection, Reflections, RenderData, RenderLight, RenderLightKind, Renderer, Viewpoint,
+    Viewport, ao, atmosphere, bloom, codes, depth_of_field, exposure, fog, lens, mesh, motion_blur,
+    reflections, sky, smaa, taa, view_blur, view_mode,
 };
 
 mod carried;
@@ -493,8 +493,9 @@ struct Viewing<'a> {
     emitter_room: u32,
     /// The bytes of micromaps the path tracer bakes ([`TracePass::baking`]).
     baking: u64,
-    /// How the paths traced show their fireflies; [`Fireflies::Kept`] without them.
-    fireflies: Fireflies,
+    /// Whether the paths' colors are read back ([`Renderer::read_path_traced`]). A frame reads one
+    /// image back, so never in a frame reading its view back.
+    read_traced: bool,
     atmosphere: Option<atmosphere::Seen>,
     shining: &'a [RenderLight],
     sky: Option<(Source, f32)>,
@@ -533,6 +534,8 @@ struct Viewing<'a> {
 struct Recorder<'a> {
     passes: &'a mut Passes,
     view_read: &'a mut u64,
+    /// The number of the last frame that read the paths' colors back.
+    traced_read: &'a mut u64,
     picks: &'a mut Picks,
 }
 
@@ -913,7 +916,7 @@ impl Renderer {
             path_traced: decided.path_traced,
             emitter_room: self.passes.trace.as_ref().map_or(1, TracePass::room),
             baking: self.passes.trace.as_ref().map_or(0, TracePass::baking),
-            fireflies: decided.fireflies,
+            read_traced: self.read_traced && !data.read_view,
             atmosphere,
             shining,
             sky,
@@ -1059,7 +1062,7 @@ impl Renderer {
                 exposure,
                 uploaded: self.passes.meshes.uploaded(),
                 samples,
-                fireflies: decided.fireflies,
+                bounces: decided.bounces,
                 gpu_time: frame.gpu_time(),
             };
             trace.prepare(&mut frame, &mut self.passes.meshes, data.draws, &seen)?;
@@ -1088,6 +1091,7 @@ impl Renderer {
         let recorder = Recorder {
             passes: &mut self.passes,
             view_read: &mut self.view_read,
+            traced_read: &mut self.traced_read,
             picks: &mut self.picks,
         };
         // What the view shows, the area it covers, what its unculled draws drew, and whether the

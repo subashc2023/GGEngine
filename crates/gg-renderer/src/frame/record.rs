@@ -874,7 +874,8 @@ impl Recorder<'_> {
             // The micromaps' bake and the emitters' pass read only the materials of `shared`.
             let partial = frame.upload(bytemuck::bytes_of(shared))?.address();
             let trace = (self.passes.trace.as_mut()).expect("made by the frame that planned it");
-            trace.record(frame, plan, &self.passes.meshes, partial, traced_data)?;
+            *self.traced_read =
+                trace.record(frame, plan, &self.passes.meshes, partial, traced_data)?;
         }
         if let Some(read) = finish.read_ids {
             let picked = self.picks.take(frame.number(), Some(viewing.view_size));

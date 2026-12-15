@@ -12,8 +12,9 @@
 //   highlight narrower than a pixel spreads over it rather than flickering as it moves.
 // - The sky's prefiltered light by the split sum, looked up toward the normal as roughness grows.
 //   Its diffuse loses to Fresnel what glTF's BRDF does (`diffuse_fresnel`).
-// - GGX's light scattered more than once, which glTF's BRDF loses, fitted to trace.slang's walk:
-//   the sky's in its reflectance (`scattered`), the lights' by Kulla and Conty's lobe (`lobe`).
+// - GGX's light scattered more than once, which glTF's BRDF loses, fitted to Heitz et al.'s random
+//   walk on the microsurface, run offline: the sky's in its reflectance (`scattered`), the lights'
+//   by Kulla and Conty's lobe (`lobe`). Paths traced leave it out.
 // - Occlusion, the map's and the view's, darkens only the sky's light (`ambient`).
 // - The view's reflections replace the sky's specular light where found (`reflection`).
 // - The shadow-casting light lights only what its shadow maps see.
@@ -181,9 +182,9 @@ float pow5(float x) {
     return x2 * x2 * x;
 }
 
-// Schlick's Fresnel of head-on color `f0` at cosine `c` to the normal.
-float3 schlick(float3 f0, float c) {
-    return f0 + (1.0 - f0) * pow5(1.0 - saturate(c));
+// Schlick's Fresnel of head-on color `f0` and grazing color `f90` at cosine `c` to the normal.
+float3 schlick(float3 f0, float f90, float c) {
+    return f0 + (f90 - f0) * pow5(1.0 - saturate(c));
 }
 
 // `scattered`'s q and w, by roughness's powers 0 to 2 down and the cosine's across.
@@ -198,13 +199,14 @@ static const float3x3 FLOOR = float3x3(1.05864, -1.45373, 0.426679,
 // `missed`, that at F0 1: 1 less the single scattering's albedo there. Kulla and Conty's form
 // ("Revisiting Physically Based Shading at Imageworks", 2017), missed (1 - q) F² / (1 - q F) with
 // F = F0 + (1 - F0) w, where they take q as 1 less the albedo's mean and w as 1/21. Here q and w
-// are quadratics fitted to trace.slang's walk: within 0.31% of the albedo for F0 0.2 and up, and
-// 0.19% of the single scattering's below. At F0 1 it's `missed`, so nothing is lost.
-float3 scattered(float3 f0, float roughness, float n_dot, float missed) {
+// are quadratics fitted to Heitz et al.'s random walk on the microsurface, run offline: within
+// 0.31% of the albedo for F0 0.2 and up, and 0.19% of the single scattering's below. At F0 1 it's
+// `missed`, so nothing is lost. `f90` scales Fresnel at grazing, as `schlick`'s does.
+float3 scattered(float3 f0, float f90, float roughness, float n_dot, float missed) {
     float3 by_roughness = float3(1.0, roughness, roughness * roughness);
     float3 by_cosine = float3(1.0, n_dot, n_dot * n_dot);
     float q = dot(by_roughness, mul(AGAIN, by_cosine));
-    float3 f = f0 + (1.0 - f0) * dot(by_roughness, mul(FLOOR, by_cosine));
+    float3 f = f0 + (f90 - f0) * dot(by_roughness, mul(FLOOR, by_cosine));
     return missed * (1.0 - q) * f * f / (1.0 - q * f);
 }
 
@@ -256,11 +258,11 @@ float missed_mean(float roughness) {
         + roughness * (1.97411 + roughness * -1.21803)));
 }
 
-// How much of the sky's light GGX reflects at a cosine of `n_dot_v`, by the split sum's `table`
-// there: once, plus `scattered`.
-float3 sky_reflectance(float3 f0, float roughness, float n_dot_v, float2 table) {
-    float3 once = f0 * table.x + table.y;
-    return once + scattered(f0, roughness, n_dot_v, 1.0 - (table.x + table.y));
+// How much of the sky's light GGX of Fresnel `f0` to `f90` reflects at a cosine of `n_dot_v`, by
+// the split sum's `table` there: once, plus `scattered`.
+float3 sky_reflectance(float3 f0, float f90, float roughness, float n_dot_v, float2 table) {
+    float3 once = f0 * table.x + f90 * table.y;
+    return once + scattered(f0, f90, roughness, n_dot_v, 1.0 - (table.x + table.y));
 }
 
 // What Fresnel takes of glTF's diffuse, (1 - F(v.h)) c / pi, past F0, from a uniform sky seen at a
@@ -280,14 +282,16 @@ float specular_occlusion(float n_dot_v, float occlusion, float roughness) {
 }
 
 // The sky's light diffused, as luminance before the exposure, and reflected, in `specular_light`:
-// a dielectric (`diffuse_color`, `f0`) mixed by `metallic` with a metal, which diffuses none.
+// a dielectric (`diffuse_color`, its Fresnel `f0` to `f90`) mixed by `metallic` with a metal, which
+// diffuses none.
 // Specular takes `specular_occlusion` and 1 less `taken`, the reflection's share. `reflectance`:
 // how much of a reflection's light it reflects. Diffuse loses to Fresnel what glTF's BRDF does
 // (`diffuse_fresnel`), as lights and paths take it: 1 less the reflectance, as Fdez-Agüera has it,
 // is a third darker at grazing views.
-float3 sky_light(Frame* frame, float3 diffuse_color, float3 f0, float3 metal, float metallic,
-                 float roughness, float3 normal, float3 view, float n_dot_v, float occlusion,
-                 float taken, out float3 reflectance, out float3 specular_light) {
+float3 sky_light(Frame* frame, float3 diffuse_color, float3 f0, float f90, float3 metal,
+                 float metallic, float roughness, float3 normal, float3 view, float n_dot_v,
+                 float occlusion, float taken, out float3 reflectance,
+                 out float3 specular_light) {
     SamplerState clamp_ = samplers[LINEAR_CLAMP];
     float3 diffuse = cubes[frame.irradiance].SampleLevel(clamp_, normal, 0.0).rgb * diffuse_color
         * occlusion;
@@ -301,11 +305,12 @@ float3 sky_light(Frame* frame, float3 diffuse_color, float3 f0, float3 metal, fl
     float3 specular = cubes[frame.specular].SampleLevel(clamp_, reflected, level).rgb
         * (specular_occlusion(n_dot_v, occlusion, roughness) * (1.0 - taken));
     float2 table = textures[frame.brdf].SampleLevel(clamp_, float2(n_dot_v, roughness), 0.0).rg;
-    float3 dielectric_reflectance = sky_reflectance(f0, roughness, n_dot_v, table);
-    float3 metal_reflectance = sky_reflectance(metal, roughness, n_dot_v, table);
+    float3 dielectric_reflectance = sky_reflectance(f0, f90, roughness, n_dot_v, table);
+    float3 metal_reflectance = sky_reflectance(metal, 1.0, roughness, n_dot_v, table);
     reflectance = lerp(dielectric_reflectance, metal_reflectance, metallic);
     specular_light = specular * reflectance * frame.sky_luminance;
-    float3 kept = (1.0 - f0) * ((1.0 - diffuse_fresnel(n_dot_v)) * (1.0 - metallic));
+    // 1 less the mean Fresnel, F0 + (F90 - F0)(1 - v.h)^5, over the ways in.
+    float3 kept = (1.0 - f0 - (f90 - f0) * diffuse_fresnel(n_dot_v)) * (1.0 - metallic);
     return diffuse * kept * frame.sky_luminance;
 }
 
@@ -392,13 +397,17 @@ struct Surface {
     float3 vertex_normal;
     float3 view;
     float n_dot_v;
-    // Diffuse and head-on colors; `alpha2`, roughness to the fourth power.
+    // Diffuse color, specular colors head-on and at grazing, and `alpha2`, roughness to the fourth
+    // power.
     float3 diffuse_color;
     float3 f0;
+    float f90;
     float alpha2;
-    // The head-on color whose Fresnel the diffuse loses: the dielectric's 0.04, as glTF mixes a
-    // dielectric with a metal; a specular-glossiness material's `f0`, as its extension has it.
+    // The colors head-on and at grazing whose Fresnel the diffuse loses: the dielectric's 0.04 and
+    // 1, as glTF mixes a dielectric with a metal, each times its specular factor; a
+    // specular-glossiness material's `f0` and 1, as its extension has it.
     float3 diffuse_f0;
+    float diffuse_f90;
     // What specular light is scaled by: 1, or 0 where the view shows diffuse light alone (a
     // diffuse color of 0 shows specular alone).
     float3 specular_weight;
@@ -444,14 +453,14 @@ float3 brdf(Surface surface, float3 to_light, float n_dot_l) {
     float3 halfway = normalize(to_light + view);
     float n_dot_h = saturate(dot(normal, halfway));
     float v_dot_h = saturate(dot(view, halfway));
-    float3 fresnel = f0 + (1.0 - f0) * pow5(1.0 - v_dot_h);
+    float3 fresnel = schlick(f0, surface.f90, v_dot_h);
     float spread = n_dot_h * n_dot_h * (alpha2 - 1.0) + 1.0;
     float distribution = alpha2 / (PI * spread * spread);
     float visibility = 0.5
         / (n_dot_l * sqrt(n_dot_v * n_dot_v * (1.0 - alpha2) + alpha2)
             + n_dot_v * sqrt(n_dot_l * n_dot_l * (1.0 - alpha2) + alpha2));
     float3 specular = fresnel * (distribution * visibility * surface.specular_weight);
-    float3 lost = surface.diffuse_f0 + (1.0 - surface.diffuse_f0) * pow5(1.0 - v_dot_h);
+    float3 lost = schlick(surface.diffuse_f0, surface.diffuse_f90, v_dot_h);
     float3 diffuse = (1.0 - lost) * surface.diffuse_color / PI;
     return diffuse + specular;
 }
@@ -497,13 +506,14 @@ float shadow_of(Frame* frame, Light* lights, Surface surface) {
 // What Kulla and Conty's lobe reflects per unit of `reflected`'s `spread`: `scattered` at the view
 // over pi and `missed`'s mean, so the lights of every way sum to `scattered`. Taken once, after the
 // lights, as alpha's terms are (`missed_fit`): the lobe costs Bistro's view pass 3%, half what it
-// cost taken per light. Against trace.slang's walk, which paths take in its place: within 12% at
+// cost taken per light. Against Heitz et al.'s random walk, run offline: within 12% at
 // roughness 0.75 and 1. Smoother surfaces glow with lights behind them, where they reflect little:
 // 37% over at 0.5.
 float3 lobe(Surface surface, float roughness) {
     float missed_here = missed(missed_fit(roughness * roughness), surface.n_dot_v);
     float lobe_roughness = max(roughness, LEAST_LOBE_ROUGHNESS);
-    return scattered(surface.f0, roughness, surface.n_dot_v, missed_here) * surface.specular_weight
+    return scattered(surface.f0, surface.f90, roughness, surface.n_dot_v, missed_here)
+        * surface.specular_weight
         / (PI * missed_mean(lobe_roughness));
 }
 
@@ -788,13 +798,23 @@ float3 shading_normal(Material material, float3 interpolated, float4 tangent, bo
 }
 
 // What `material` reflects head-on, of base color `base` where its metallic-roughness map holds
-// `surface`: a specular-glossiness material's specular color, or 0.04 mixed with `base` by how
-// metallic it is.
+// `surface`: a specular-glossiness material's specular color, or the dielectric's 0.04 times its
+// specular factor mixed with `base` by how metallic it is.
 float3 specular_color(Material material, float3 base, float4 surface) {
     if ((material.flags & SPECULAR_GLOSSINESS) != 0) {
         return material.specular * surface.rgb;
     }
-    return lerp(float3(0.04), base, saturate(material.metallic * surface.b));
+    float3 dielectric = float3(0.04 * material.specular_factor);
+    return lerp(dielectric, base, saturate(material.metallic * surface.b));
+}
+
+// What `material` reflects at grazing, where its metallic-roughness map holds `surface`: 1, but
+// for a metallic-roughness material's dielectric, its specular factor.
+float specular_edge(Material material, float4 surface) {
+    if ((material.flags & SPECULAR_GLOSSINESS) != 0) {
+        return 1.0;
+    }
+    return lerp(material.specular_factor, 1.0, saturate(material.metallic * surface.b));
 }
 
 // The input of shading that `view_mode`, below `VIEW_MODE_DIRECT_LIGHT`, names, of `lit`'s
@@ -834,15 +854,17 @@ float4 surface_in_mode(uint view_mode, Material material, float3 interpolated, f
 }
 
 // The diffuse color of `material` of base color `base` where its surface map holds `surface` and
-// its specular color is `f0`, and `diffuse_f0`, the head-on color whose Fresnel the diffuse loses
-// (`Surface` says which).
+// its specular color is `f0`, and `diffuse_f0` and `diffuse_f90`, the colors head-on and at grazing
+// whose Fresnel the diffuse loses (`Surface` says which).
 float3 diffuse_of(Material material, float3 base, float4 surface, float3 f0,
-                  out float3 diffuse_f0) {
+                  out float3 diffuse_f0, out float diffuse_f90) {
     if ((material.flags & SPECULAR_GLOSSINESS) != 0) {
         diffuse_f0 = f0;
+        diffuse_f90 = 1.0;
         return base * (1.0 - max(max(f0.r, f0.g), f0.b));
     }
-    diffuse_f0 = float3(0.04);
+    diffuse_f0 = float3(0.04 * material.specular_factor);
+    diffuse_f90 = material.specular_factor;
     return base * (1.0 - saturate(material.metallic * surface.b));
 }
 
@@ -857,7 +879,9 @@ Surface surface_of(Material material, float3 world, float3 view, float3 interpol
     out.view = view;
     out.n_dot_v = max(dot(out.normal, view), 1e-4);
     out.f0 = specular_color(material, base, surface);
-    out.diffuse_color = diffuse_of(material, base, surface, out.f0, out.diffuse_f0);
+    out.f90 = specular_edge(material, surface);
+    out.diffuse_color = diffuse_of(material, base, surface, out.f0, out.diffuse_f0,
+                                   out.diffuse_f90);
     bool glossy = (material.flags & SPECULAR_GLOSSINESS) != 0;
     metallic = glossy ? 0.0 : saturate(material.metallic * surface.b);
     float alpha = roughness * roughness;
@@ -879,7 +903,7 @@ float3 passing(Frame* frame, Material material, float3 world, float3 interpolate
     Surface glass = surface_of(material, world, view, interpolated, tangent, front, base, surface,
                                roughness, mapped, metallic);
     return material.transmission * glass.diffuse_color
-        * (1.0 - schlick(glass.diffuse_f0, glass.n_dot_v));
+        * (1.0 - schlick(glass.diffuse_f0, glass.diffuse_f90, glass.n_dot_v));
 }
 
 // The color of a point of `material`, lit or unlit. `front`: whether its triangle shows the side
@@ -918,7 +942,8 @@ float4 lit(Frame* frame, Light* lights, Material material, float3 world, float3 
     // metallic it is.
     bool glossy = (material.flags & SPECULAR_GLOSSINESS) != 0;
     float3 sky_diffuse = glossy ? lit.diffuse_color : color.rgb * diffused;
-    float3 sky_f0 = glossy ? lit.f0 : float3(0.04);
+    float3 sky_f0 = lit.diffuse_f0;
+    float sky_f90 = lit.diffuse_f90;
     // Showing diffuse or specular light alone, the lights shade without the other.
     if (frame.view_mode == VIEW_MODE_SPECULAR_LIGHT) {
         lit.diffuse_color = float3(0.0);
@@ -939,9 +964,9 @@ float4 lit(Frame* frame, Light* lights, Material material, float3 world, float3 
     float3 sky_reflected = float3(0.0);
     if (frame.specular_levels > 0) {
         float3 reflectance;
-        sky_diffused = sky_light(frame, sky_diffuse, sky_f0, color.rgb, metallic, roughness, normal,
-                                 view, lit.n_dot_v, occlusion, reflection.a, reflectance,
-                                 sky_reflected);
+        sky_diffused = sky_light(frame, sky_diffuse, sky_f0, sky_f90, color.rgb, metallic,
+                                 roughness, normal, view, lit.n_dot_v, occlusion, reflection.a,
+                                 reflectance, sky_reflected);
         mirrored = reflection.rgb * reflection.a * reflectance;
     }
     float exposure = frame.exposure;

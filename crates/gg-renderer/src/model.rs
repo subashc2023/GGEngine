@@ -229,6 +229,12 @@ pub struct Material {
     /// glass, which blends whatever its alpha mode, batched and culled as opaque draws are; an
     /// unlit material passes none.
     pub transmission: f32,
+    /// How strongly a [`Workflow::MetallicRoughness`]'s dielectric reflects, as glTF's
+    /// KHR_materials_specular's factor has it: its Fresnel, head-on and at grazing, times this.
+    ///
+    /// 1 reflects as glTF's metallic-roughness does, and 0 not at all: a dielectric of 0 is
+    /// Lambertian diffuse alone. A specular-glossiness material ignores it.
+    pub specular: f32,
 }
 
 impl Default for Material {
@@ -249,6 +255,7 @@ impl Default for Material {
             double_sided: false,
             unlit: false,
             transmission: 0.0,
+            specular: 1.0,
         }
     }
 }
@@ -394,6 +401,10 @@ pub(crate) struct Entry {
     glossiness: f32,
     /// 0 for an unlit material.
     transmission: f32,
+    /// [`Material::specular`]; 1 for a specular-glossiness material.
+    specular_factor: f32,
+    /// To a multiple of `base_color`'s alignment, so nothing pads it.
+    unused: [f32; 3],
 }
 
 /// Drawn unlit.
@@ -461,6 +472,12 @@ impl Entry {
             } else {
                 material.transmission
             },
+            specular_factor: if specular_glossiness {
+                1.0
+            } else {
+                material.specular
+            },
+            unused: [0.0; 3],
         }
     }
 }

@@ -55,8 +55,8 @@ const MAGIC: &[u8; 4] = b"GGPK";
 /// The format's version.
 ///
 /// It changes whenever the format changes, or what an entry of some kind holds (a font's, a cooked
-/// model's). It is 12 since a cooked model's materials hold their transmission.
-const VERSION: u32 = 12;
+/// model's). It is 13 since a cooked model's materials hold their specular factor.
+const VERSION: u32 = 13;
 const HEADER: usize = 64;
 const ENTRY: usize = 40;
 /// Each entry's data starts at a multiple of this, so mapped data is aligned for any of the GPU's

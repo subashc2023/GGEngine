@@ -91,8 +91,8 @@ pub enum ImageKind {
     /// sample them and frames read them back.
     Color,
     /// Colors of high dynamic range, as 16-bit floats in linear RGBA, [`Format::HDR`]. Passes
-    /// render into and blend over them, past 1 too, and later ones sample them. Vulkan requires
-    /// every device to render into the format, blend in it and sample it.
+    /// render into and blend over them, past 1 too, later ones sample them, and frames read them
+    /// back. Vulkan requires every device to render into the format, blend in it and sample it.
     ///
     /// [`Format::HDR`]: crate::Format::HDR
     Hdr,
@@ -148,10 +148,16 @@ impl ImageKind {
                     | vk::ImageUsageFlags::SAMPLED
                     | vk::ImageUsageFlags::TRANSFER_SRC
             }
-            // These are never read back, because a frame reads back what it shows. Compute passes
-            // write them as storage, and Vulkan requires every device to support storage in the
-            // format.
-            Self::Hdr | Self::Motion | Self::Normals => {
+            // Compute passes write these as storage, and Vulkan requires every device to support
+            // storage in the format. Frames read HDR images back too: the GPU tests read the paths
+            // traced as floats.
+            Self::Hdr => {
+                vk::ImageUsageFlags::COLOR_ATTACHMENT
+                    | vk::ImageUsageFlags::SAMPLED
+                    | vk::ImageUsageFlags::STORAGE
+                    | vk::ImageUsageFlags::TRANSFER_SRC
+            }
+            Self::Motion | Self::Normals => {
                 vk::ImageUsageFlags::COLOR_ATTACHMENT
                     | vk::ImageUsageFlags::SAMPLED
                     | vk::ImageUsageFlags::STORAGE
@@ -711,15 +717,20 @@ impl Graph {
     }
 
     /// A pass, named `label`, that reads `image` back as an earlier pass left it. `image` is a
-    /// target or a graph color image. [`Frame::read_image`](crate::Frame::read_image) records it.
+    /// target, or a graph color or HDR image. [`Frame::read_image`](crate::Frame::read_image)
+    /// records it.
     ///
     /// # Panics
     ///
-    /// If `image` is neither, or is a graph image that no earlier pass wrote.
+    /// If `image` is none of those, or is a graph image that no earlier pass wrote.
     pub fn read_image(&mut self, label: Label, image: ImageId) -> PassId {
         assert!(
-            matches!(self.kind(image), None | Some(ImageKind::Color)),
-            "pass {label:?} reads back a target or a color image, which image {} isn't",
+            matches!(
+                self.kind(image),
+                None | Some(ImageKind::Color | ImageKind::Hdr)
+            ),
+            "pass {label:?} reads back a target, a color image or an HDR image, which image {} \
+             isn't",
             image.0
         );
         self.read(label, PassKind::ReadImage, image)
@@ -1816,10 +1827,10 @@ mod tests {
         }));
     }
 
-    /// HDR colors draw and are drawn over like colors, beside IDs and depth. They're sampled but
-    /// not read back.
+    /// HDR colors draw and are drawn over like colors, beside IDs and depth. They're sampled and
+    /// read back.
     #[test]
-    fn colors_of_high_dynamic_range_draw_and_sample_but_arent_read_back() {
+    fn colors_of_high_dynamic_range_draw_sample_and_read_back() {
         let mut graph = Graph::default();
         let (hdr, ids, depth) = (
             graph.hdr("hdr", [4, 4]),
@@ -1838,11 +1849,9 @@ mod tests {
             .sample(hdr)
             .add();
         assert_eq!(graph.uses(mapped)[1], (hdr, Use::Sampled));
-        assert_eq!(graph.lifetime(hdr), Some((0, 2)));
-        let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            graph.read_image(label(), hdr)
-        }));
-        assert!(read.is_err(), "read back");
+        let read = graph.read_image(label(), hdr);
+        assert_eq!(graph.uses(read), [(hdr, Use::CopySource)]);
+        assert_eq!(graph.lifetime(hdr), Some((0, 3)));
     }
 
     /// A graph image is found by name, with its kind: the last image of that name added. A target

@@ -39,6 +39,9 @@ pub(crate) struct Material {
     pub(crate) tint: bool,
     /// KHR_materials_transmission's factor, 0 to 1.
     pub(crate) transmission: f32,
+    /// KHR_materials_specular's factor, 0 to 1: how strongly a metallic-roughness material's
+    /// dielectric reflects.
+    pub(crate) specular: f32,
 }
 
 impl Default for Material {
@@ -57,6 +60,7 @@ impl Default for Material {
             unlit: false,
             tint: false,
             transmission: 0.0,
+            specular: 1.0,
         }
     }
 }
@@ -83,6 +87,7 @@ impl Material {
             self.occlusion_strength,
             cutoff,
             self.transmission,
+            self.specular,
         ]
         .into_iter();
         workflow && (numbers.chain(self.base_color).chain(self.emissive)).all(f32::is_finite)
@@ -205,6 +210,35 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
                 self.imported.ignored.push(note);
             }
         }
+        let specular = extensions.specular.as_ref();
+        let specular_factor = (specular.and_then(|read| read.specular_factor)).unwrap_or(1.0);
+        if !(0.0..=1.0).contains(&specular_factor) {
+            return Err(model.bad(format!(
+                "material {index}'s specularFactor is {specular_factor}, outside 0 to 1"
+            )));
+        }
+        if let Some(specular) = specular {
+            let ignored = [
+                (specular.specular_texture.is_some(), "specularTexture"),
+                (
+                    specular
+                        .specular_color_factor
+                        .is_some_and(|color| color != [1.0; 3]),
+                    "specularColorFactor",
+                ),
+                (
+                    specular.specular_color_texture.is_some(),
+                    "specularColorTexture",
+                ),
+            ];
+            for (_, what) in ignored.into_iter().filter(|(read, _)| *read) {
+                // Once, though each primitive of the material reads it.
+                let note = format!("material {index}'s {what}");
+                if !self.imported.ignored.contains(&note) {
+                    self.imported.ignored.push(note);
+                }
+            }
+        }
         let strength = (extensions.emissive_strength.as_ref())
             .and_then(|strength| strength.emissive_strength)
             .unwrap_or(1.0);
@@ -252,6 +286,7 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
             tint: (material.name.as_deref())
                 .is_some_and(|name| name.to_ascii_lowercase().ends_with("_tint")),
             transmission: transmission_factor,
+            specular: specular_factor,
             ..Material::default()
         };
         // The emissive factor times its strength can pass f32's range, even if each one is in it.

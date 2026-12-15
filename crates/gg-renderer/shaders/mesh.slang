@@ -69,8 +69,14 @@ struct Material {
     float3 specular;
     float glossiness;
     // The share of its dielectric's diffuse light passing straight through, a thin wall's: glass's.
-    // 0 for an unlit material. Only paths traced read it.
+    // 0 for an unlit material.
     float transmission;
+    // How strongly a metallic-roughness material's dielectric reflects, KHR_materials_specular's
+    // factor: its Fresnel, head-on and at grazing, times this, from 0, none, to 1. 1 for a
+    // specular-glossiness material.
+    float specular_factor;
+    // To 128 bytes, as model.rs's `Entry` is.
+    float3 unused;
 };
 
 static const uint CASCADES = 4;

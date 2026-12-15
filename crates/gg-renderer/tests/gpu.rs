@@ -28,14 +28,14 @@ use gg_gpu::harness::{self, Tests};
 use gg_renderer::{
     AlphaMode, AmbientOcclusion, Antialiasing, Atmosphere, AutoExposure, Births, Blend, Bursts,
     Channel, Circle, ColorGrading, ColorVision, CutBefore, DEFAULT_UPLOAD_BUDGET, DepthOfField,
-    DisplayOutput, DrawCounts, Draws, EguiFrame, Emission, EmitterShape, Fireflies, Fog,
-    FrameImage, Glyph, Grid, GridLines, Hdr, ImageKind, KeptSprite, KeptSprites, Lens, Line, Lod,
-    Lods, MAX_MESHLET_TRIANGLES, MAX_MESHLET_VERTICES, Map, Material, Materials, Mesh, MeshDraw,
-    Meshes, Meshlet, Meshlets, Mipmaps, ModelMesh, ModelVertex, MotionBlur, Outline, PackedVertex,
-    Panel, Particles, PixelPick, Pixels, Pose, Projection, Reflections, RenderData, RenderLight,
+    DisplayOutput, DrawCounts, Draws, EguiFrame, Emission, EmitterShape, Fog, FrameImage, Glyph,
+    Grid, GridLines, Hdr, ImageKind, KeptSprite, KeptSprites, Lens, Line, Lod, Lods,
+    MAX_MESHLET_TRIANGLES, MAX_MESHLET_VERTICES, Map, Material, Materials, Mesh, MeshDraw, Meshes,
+    Meshlet, Meshlets, Mipmaps, ModelMesh, ModelVertex, MotionBlur, Outline, PackedVertex, Panel,
+    Particles, PixelPick, Pixels, Pose, Projection, Reflections, RenderData, RenderLight,
     RenderLightKind, Renderer, Sampled, Sampler, Scene, Settings, Shader, Shaders, ShadowDrawn,
-    ShadowMoved, ShadowQuality, SkinVertex, SkyImage, Sprite, SpriteSheet, Texels, Texture,
-    Textures, TiltShift, Tonemapper, Tracing, UploadPath, Uploads, ViewCallback, ViewMode,
+    ShadowMoved, ShadowQuality, SkinVertex, SkyImage, Sprite, SpriteSheet, TRACED_BOUNCES, Texels,
+    Texture, Textures, TiltShift, Tonemapper, Tracing, UploadPath, Uploads, ViewCallback, ViewMode,
     Viewpoint, Viewport, Vulkan, Workflow, Wrap, codes,
 };
 
@@ -115,16 +115,13 @@ fn main() -> ExitCode {
         a_uniform_sky_lights_white_as_itself,
         the_sky_shows_each_way_behind_the_world,
         sky_lit_spheres_match_their_reference,
-        path_traced_metal_reflects_all_of_a_furnace,
-        path_traced_rough_metal_scatters_as_its_microsurface,
+        paths_traced_through_the_cornell_box_match_cycles,
+        path_traced_ground_shades_as_gltfs_brdf_scattering_once,
         path_traced_sky_light_is_drawn_toward_a_bright_patch,
-        path_traced_half_metal_shades_as_gltf_mixes_it,
-        path_traced_light_bounces_until_it_leaves_a_box_of_white_metal,
         path_traced_sunlight_matches_the_rasters,
         the_rasters_sky_light_matches_paths_traced,
         the_rasters_sky_light_matches_paths_traced_at_grazing,
         the_rasters_glass_matches_paths_traced,
-        the_rasters_lights_match_paths_traced,
         path_traced_light_leaves_the_rasters_passes_alone,
         path_traced_light_accumulates_until_the_view_moves,
         path_traced_masks_cover_as_the_raster_draws_them,
@@ -132,15 +129,10 @@ fn main() -> ExitCode {
         path_traced_glass_passes_its_share_of_whats_behind,
         path_traced_sunlight_passes_through_glass,
         path_traced_blends_cover_as_their_alpha,
-        path_traced_emission_shows_but_lights_nothing,
         path_traced_tints_show_as_the_rasters,
         emissive_draws_add_to_their_emission_when_drawn_and_traced,
         path_traced_emitters_in_rough_reflections_converge,
         path_traced_light_is_even_where_a_normal_map_turns_from_the_view,
-        path_traced_light_is_even_off_a_mirror_after_a_rough_bounce,
-        path_traced_sunlight_fades_across_a_coarse_spheres_terminator,
-        path_traced_faint_colored_light_is_judged_by_its_strongest_channel,
-        path_traced_fireflies_are_held_back_until_confirmed,
         specular_glossiness_shades_as_its_metallic_roughness_equal,
         a_skys_sun_lights_once,
         a_skys_bright_cloud_isnt_its_sun,
@@ -269,31 +261,23 @@ fn main() -> ExitCode {
     WALKED.store(true, Ordering::Relaxed);
     run!(
         tests walking hierarchies,
-        path_traced_metal_reflects_all_of_a_furnace,
-        path_traced_rough_metal_scatters_as_its_microsurface,
+        paths_traced_through_the_cornell_box_match_cycles,
+        path_traced_ground_shades_as_gltfs_brdf_scattering_once,
         path_traced_sky_light_is_drawn_toward_a_bright_patch,
-        path_traced_half_metal_shades_as_gltf_mixes_it,
-        path_traced_light_bounces_until_it_leaves_a_box_of_white_metal,
         path_traced_sunlight_matches_the_rasters,
         the_rasters_sky_light_matches_paths_traced,
         the_rasters_sky_light_matches_paths_traced_at_grazing,
         the_rasters_glass_matches_paths_traced,
-        the_rasters_lights_match_paths_traced,
         path_traced_light_leaves_the_rasters_passes_alone,
         path_traced_light_accumulates_until_the_view_moves,
         path_traced_masks_cover_as_the_raster_draws_them,
         path_traced_glass_passes_its_share_of_whats_behind,
         path_traced_sunlight_passes_through_glass,
         path_traced_blends_cover_as_their_alpha,
-        path_traced_emission_shows_but_lights_nothing,
         path_traced_tints_show_as_the_rasters,
         emissive_draws_add_to_their_emission_when_drawn_and_traced,
         path_traced_emitters_in_rough_reflections_converge,
         path_traced_light_is_even_where_a_normal_map_turns_from_the_view,
-        path_traced_light_is_even_off_a_mirror_after_a_rough_bounce,
-        path_traced_sunlight_fades_across_a_coarse_spheres_terminator,
-        path_traced_faint_colored_light_is_judged_by_its_strongest_channel,
-        path_traced_fireflies_are_held_back_until_confirmed,
     );
     WALKED.store(false, Ordering::Relaxed);
     run!(tests, walked_paths_find_what_ray_queries_find);
@@ -9583,7 +9567,7 @@ fn shaders_read_the_frames_data() {
 ///
 /// Under `E` = π lux and roughness 1 (GGX lobe 1/π, visibility 1/(4 cos)), a surface of diffuse
 /// color `c` shows `0.96 c cos + f0 / 4`. To that adds what its microsurface scatters more than
-/// once: 0.154 for the metal, by trace.slang's walk run offline, and under a byte for the
+/// once: 0.154 for the metal, by Heitz et al.'s random walk run offline, and under a byte for the
 /// dielectric. The squares cover unlit, emission, normal and metallic-roughness maps in each
 /// format, and maps never filled.
 ///
@@ -10129,11 +10113,13 @@ fn sky_pixels(size: [u32; 2], texel: impl Fn(u32, u32) -> [f32; 3]) -> Vec<u8> {
 /// - A smooth colored metal shows its color of the 0.5.
 /// - A half occlusion map shows half.
 /// - Unlit shows its color.
+/// - A white dielectric of specular factor 0 shows 0.5, Lambertian: Fresnel takes none of its
+///   diffuse.
 ///
 /// A new sky image prefilters again once it shows.
 fn a_uniform_sky_lights_white_as_itself() {
     const SIDE: u32 = 16;
-    const SQUARES: u32 = 7;
+    const SQUARES: u32 = 8;
     const WIDTH: u32 = SIDE * (SQUARES + 1);
     let mut renderer = renderer(WIDTH, SIDE);
     let mut stores = Stores::default();
@@ -10195,6 +10181,10 @@ fn a_uniform_sky_lights_white_as_itself() {
             unlit: true,
             ..white
         },
+        Material {
+            specular: 0.0,
+            ..white
+        },
     ];
     let at = |i: u32| Vec3::new(i as f32 - SQUARES as f32 / 2.0, 0.0, 0.0);
     let mut draws = Draws::default();
@@ -10209,7 +10199,8 @@ fn a_uniform_sky_lights_white_as_itself() {
     render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
     let frame = frame_pixels(&mut renderer);
     // A white dielectric of roughness 1, head-on, by glTF's BRDF: diffuse 1 - F0, 0.96, and
-    // specular 0.0139, the walk's albedo for F0 0.04 run offline. Its microsurface masks the rest.
+    // specular 0.0139, Heitz et al.'s random walk's albedo for F0 0.04, run offline. Its
+    // microsurface masks the rest.
     const ROUGH_WHITE: f32 = 0.9738;
     let occluded = 0.5 * 128.0 / 255.0;
     let expected = [
@@ -10220,6 +10211,7 @@ fn a_uniform_sky_lights_white_as_itself() {
         [0.5 * tint.x, 0.5 * tint.y, 0.5 * tint.z],
         [occluded * ROUGH_WHITE; 3],
         [0.3; 3],
+        [0.5; 3],
         // The sky, past the squares.
         [0.5; 3],
     ];
@@ -10452,8 +10444,8 @@ fn tracing_renderer(width: u32, height: u32) -> Option<Renderer> {
     }
 }
 
-/// Renders the stores' frame showing paths traced, `samples` a pixel, their fireflies kept, until
-/// each pixel has taken them all, and returns its pixels.
+/// Renders the stores' frame showing paths traced, `samples` a pixel, [`TRACED_BOUNCES`] bounces
+/// each, until each pixel has taken them all, and returns its pixels.
 ///
 /// A frame takes a path a pixel at least, except while a walk waits for a mesh's hierarchy: a GPU
 /// with a transfer queue copies it over a frame or more, more under load.
@@ -10465,26 +10457,13 @@ fn traced(
     draws: &Draws,
     samples: u32,
 ) -> Vec<u8> {
-    let fireflies = Fireflies::Kept;
-    traced_as(
-        renderer, stores, viewport, viewpoint, draws, samples, fireflies,
-    )
-}
-
-/// As [`traced`], their fireflies as `fireflies` says.
-fn traced_as(
-    renderer: &mut Renderer,
-    stores: &mut Stores,
-    viewport: Viewport,
-    viewpoint: Viewpoint,
-    draws: &Draws,
-    samples: u32,
-    fireflies: Fireflies,
-) -> Vec<u8> {
     let frames = samples + 100;
     for _ in 0..frames {
         let data = RenderData {
-            view_mode: Some(ViewMode::PathTraced { samples, fireflies }),
+            view_mode: Some(ViewMode::PathTraced {
+                samples,
+                bounces: TRACED_BOUNCES,
+            }),
             ..stores.data(viewport, viewpoint, draws)
         };
         render_without_ui(renderer, data);
@@ -10496,6 +10475,411 @@ fn traced_as(
         "{:?} of {samples} paths a pixel after {frames} frames",
         renderer.path_traced()
     );
+}
+
+/// The paths a pixel [`paths_traced_through_the_cornell_box_match_cycles`] traces, unless
+/// `GG_CORNELL_PATHS` sets them.
+const CORNELL_PATHS: u32 = 1_024;
+
+/// The batches [`paths_traced_through_the_cornell_box_match_cycles`] reads its light back after:
+/// their spread gives each pixel's standard error.
+const CORNELL_BATCHES: u32 = 64;
+
+/// The paths a pixel of each of the Cornell box's references took: 16 batches of 16,384, as
+/// `tools/blender/cycles_reference.py` rendered them.
+const CYCLES_PATHS: f64 = 262_144.0;
+
+/// Paths traced through the Cornell box match Cycles' render of it, pixel by pixel.
+///
+/// The box is `references/cornell_box.txt`: Lambertian walls and blocks lit only by the light in
+/// its ceiling, an emitter. It's traced bouncing at most once, then at most 8 times. Cycles
+/// rendered each with the same camera and box filter, by `tools/blender/cycles_reference.py`: 16
+/// batches of 16,384 paths a pixel, their mean `cornell_box_B.pfm` and its standard error
+/// `cornell_box_B_error.pfm`, B the bounces. At once, a bounce counted wrong is 14% of the light;
+/// at 8, the light of 9 bounces and more is 0.08%. The engine traces
+/// [`CORNELL_PATHS`] paths a pixel and reads its light back as floats after each of
+/// [`CORNELL_BATCHES`] batches, so each pixel's spread over them gives its standard error. That's
+/// at least what Cycles' spread says a path of its varies by: where a pixel's light comes by rare
+/// paths, as at a penumbra's end, its batches may miss them all and claim no noise. Each mean's
+/// difference from Cycles', over both standard errors:
+///
+/// - lies within 6 at every pixel, in each channel: chance alone takes one past it in about 200
+///   runs;
+/// - lies within 5 for each square of 8 pixels a side;
+/// - lies within 4 for the whole image, each channel's: at 1,024 paths a pixel, a bias of 0.2%
+///   fails, and of 0.025% at 65,536.
+///
+/// A mean of the pixels' differences over their errors would lean below 0 though nothing does: a
+/// pixel whose batches missed its rare paths reads dark and claims little noise.
+///
+/// `GG_CORNELL_PATHS`, a multiple of the batches, checks more closely. The test writes the
+/// engine's light and each pixel's difference over the errors as PFMs, and both as PNGs, the
+/// difference red where the engine's is brighter and blue where it's darker, and says where.
+fn paths_traced_through_the_cornell_box_match_cycles() {
+    let scene = CornellBox::read(include_str!("references/cornell_box.txt"));
+    let [width, height] = scene.size;
+    let Some(mut renderer) = tracing_renderer(width, height) else {
+        return;
+    };
+    renderer.read_path_traced(true);
+    let mut stores = Stores::default();
+    let mut draws = Draws::default();
+    for (name, reflectance, emission) in &scene.materials {
+        let quads = (scene.quads.iter()).filter(|(of, _)| of == name);
+        // Each triangle flat, its corners its own.
+        let mut vertices = Vec::new();
+        for (_, [a, b, c, d]) in quads {
+            for corners in [[*a, *b, *c], [*a, *c, *d]] {
+                let normal = (corners[1] - corners[0])
+                    .cross(corners[2] - corners[0])
+                    .normalize();
+                vertices.extend(corners.map(|position| ModelVertex {
+                    position,
+                    uv: Vec2::ZERO,
+                    color: Vec4::ONE,
+                    normal,
+                    tangent: normal.any_orthonormal_vector().extend(1.0),
+                }));
+            }
+        }
+        if vertices.is_empty() {
+            continue;
+        }
+        let indices: Vec<u32> = (0..vertices.len() as u32).collect();
+        let mesh = add_model(&mut stores.meshes, name, &vertices, &indices);
+        let material = Material {
+            base_color: reflectance.extend(1.0),
+            workflow: metallic(0.0, 1.0),
+            specular: 0.0,
+            emissive: *emission,
+            double_sided: true,
+            ..Material::default()
+        };
+        let material = stores.materials.add(&material);
+        let draw = MeshDraw::with_material(mesh, material, &stores.materials, &mut stores.shaders);
+        draws.push_draw(Mat4::IDENTITY, &draw, 0);
+    }
+    let (eye, toward, fov) = scene.camera;
+    let forward = (toward - eye).normalize();
+    let right = forward.cross(Vec3::Y).normalize();
+    let up = right.cross(forward);
+    let viewpoint = Viewpoint {
+        position: eye.as_dvec3(),
+        rotation: Quat::from_mat3(&math::Mat3::from_cols(right, up, -forward)),
+        projection: Projection::Perspective {
+            fov: math::to_radians(fov),
+            near: 0.01,
+        },
+    };
+    let viewport = filling(scene.size);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let paths = std::env::var("GG_CORNELL_PATHS").map_or(CORNELL_PATHS, |paths| {
+        paths.parse().expect("GG_CORNELL_PATHS is a count")
+    });
+    assert!(
+        paths > 0 && paths.is_multiple_of(CORNELL_BATCHES),
+        "GG_CORNELL_PATHS is a multiple of {CORNELL_BATCHES}"
+    );
+    let view = (viewport, viewpoint, &draws);
+    let references: [(u32, &[u8], &[u8]); 2] = [
+        (
+            1,
+            include_bytes!("references/cornell_box_1.pfm"),
+            include_bytes!("references/cornell_box_1_error.pfm"),
+        ),
+        (
+            8,
+            include_bytes!("references/cornell_box_8.pfm"),
+            include_bytes!("references/cornell_box_8_error.pfm"),
+        ),
+    ];
+    for (bounces, reference, error) in references {
+        let (size, cycles) = read_pfm(reference);
+        let (_, cycles_error) = read_pfm(error);
+        assert_eq!(size, scene.size, "the reference is of the scene's size");
+        let light = (&cycles[..], &cycles_error[..]);
+        compared_with_cycles(
+            &mut renderer,
+            &mut stores,
+            view,
+            size,
+            paths,
+            bounces,
+            light,
+        );
+    }
+}
+
+/// Checks the light `view` shows, traced `paths` a pixel bouncing at most `bounces` times, against
+/// Cycles' `light`, the mean and standard error of each pixel of `size`, as
+/// [`paths_traced_through_the_cornell_box_match_cycles`] says.
+fn compared_with_cycles(
+    renderer: &mut Renderer,
+    stores: &mut Stores,
+    view: (Viewport, Viewpoint, &Draws),
+    size: [u32; 2],
+    paths: u32,
+    bounces: u32,
+    light: (&[Vec3], &[Vec3]),
+) {
+    let ([width, height], (cycles, cycles_error)) = (size, light);
+    let pixels = (width * height) as usize;
+    // Each pixel's mean so far, and the sum of its batches' squared means.
+    let mut mean = vec![Vec3::ZERO; pixels];
+    let mut squares = vec![DVec3::ZERO; pixels];
+    for batch in 1..=CORNELL_BATCHES {
+        let read = traced_light(
+            renderer,
+            stores,
+            view,
+            batch * (paths / CORNELL_BATCHES),
+            bounces,
+        );
+        for ((now, before), squares) in read.iter().zip(&mut mean).zip(&mut squares) {
+            let batch_mean = *now * batch as f32 - *before * (batch - 1) as f32;
+            *squares += (batch_mean * batch_mean).as_dvec3();
+            *before = *now;
+        }
+    }
+    // Each mean's variance about Cycles': both standard errors squared, and the rounding of the
+    // engine's to a half float, a part in 2^11, taken as a part in 1,000.
+    let batches = f64::from(CORNELL_BATCHES);
+    let variance = |i: usize, channel: usize| {
+        let engine_mean = f64::from(mean[i][channel]);
+        let spread = squares[i][channel] - batches * engine_mean * engine_mean;
+        let reference = f64::from(cycles_error[i][channel]) * f64::from(cycles_error[i][channel]);
+        let engine = ((spread / (batches - 1.0)).max(0.0) / batches)
+            .max(reference * CYCLES_PATHS / f64::from(paths));
+        let rounding = 1e-3 * f64::from(mean[i][channel].max(cycles[i][channel])) + 1e-6;
+        engine + reference + rounding * rounding
+    };
+    let difference =
+        |i: usize, channel: usize| f64::from(mean[i][channel]) - f64::from(cycles[i][channel]);
+    let mut z = vec![DVec3::ZERO; pixels];
+    let mut worst = (0.0, 0, 0);
+    for (i, z) in z.iter_mut().enumerate() {
+        for channel in 0..3 {
+            z[channel] = difference(i, channel) / variance(i, channel).sqrt();
+            if z[channel].abs() > f64::abs(worst.0) {
+                worst = (z[channel], i, channel);
+            }
+        }
+    }
+    // How far the pixels' differences over their errors spread: about 1 where the errors are
+    // right.
+    let count = 3.0 * pixels as f64;
+    let mean_z = z.iter().map(|z| z.element_sum()).sum::<f64>() / count;
+    let spread_z =
+        (z.iter().map(|z| z.length_squared()).sum::<f64>() / count - mean_z * mean_z).sqrt();
+    let image_z: [f64; 3] = std::array::from_fn(|channel| {
+        let differs: f64 = (0..pixels).map(|i| difference(i, channel)).sum();
+        let varies: f64 = (0..pixels).map(|i| variance(i, channel)).sum();
+        differs / varies.sqrt()
+    });
+    const SQUARE: u32 = 8;
+    let mut worst_square = (0.0, [0, 0], 0);
+    for top in (0..height).step_by(SQUARE as usize) {
+        for left in (0..width).step_by(SQUARE as usize) {
+            for channel in 0..3 {
+                let (mut differs, mut varies) = (0.0, 0.0);
+                for y in top..(top + SQUARE).min(height) {
+                    for x in left..(left + SQUARE).min(width) {
+                        let i = (y * width + x) as usize;
+                        differs += difference(i, channel);
+                        varies += variance(i, channel);
+                    }
+                }
+                let z = differs / f64::sqrt(varies);
+                if z.abs() > f64::abs(worst_square.0) {
+                    worst_square = (z, [left, top], channel);
+                }
+            }
+        }
+    }
+    let image_mean = |light: &[Vec3]| light.iter().copied().sum::<Vec3>() / pixels as f32;
+    let (traced_mean, cycles_mean) = (image_mean(&mean), image_mean(cycles));
+    let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cornell_box");
+    fs::create_dir_all(&out).expect("a folder for the test's images");
+    let z_light: Vec<Vec3> = z.iter().map(|z| z.as_vec3()).collect();
+    write_pfm(&out.join(format!("traced_{bounces}.pfm")), size, &mean);
+    write_pfm(&out.join(format!("z_{bounces}.pfm")), size, &z_light);
+    let light_png: Vec<u8> = (mean.iter())
+        .flat_map(|light| {
+            let [r, g, b] = light.to_array().map(encoded);
+            [r, g, b, 255]
+        })
+        .collect();
+    write_png(
+        &out.join(format!("traced_{bounces}.png")),
+        width,
+        height,
+        &light_png,
+    );
+    let z_png: Vec<u8> = (z.iter())
+        .flat_map(|z| {
+            let z = z.element_sum() / 3.0;
+            let over = ((z / 6.0).clamp(0.0, 1.0) * 255.0) as u8;
+            let under = ((-z / 6.0).clamp(0.0, 1.0) * 255.0) as u8;
+            [over, 0, under, 255]
+        })
+        .collect();
+    write_png(&out.join(format!("z_{bounces}.png")), width, height, &z_png);
+    let (z, i, channel) = worst;
+    let (square_z, square, square_channel) = worst_square;
+    let summary = format!(
+        "{paths} paths a pixel bouncing up to {bounces} times: the image's mean {traced_mean} against Cycles' {cycles_mean}, \
+         {image_z:.2?} over its errors; the pixels' differences over theirs spread \
+         {spread_z:.3}, the farthest pixel's {z:.2} at {:?} in channel {channel}, the farthest \
+         square's {square_z:.2} at {square:?} in channel {square_channel}; images in {}",
+        [i as u32 % width, i as u32 / width],
+        out.display()
+    );
+    println!("the Cornell box: {summary}");
+    assert!(z.abs() < 6.0, "a pixel strays too far: {summary}");
+    assert!(square_z.abs() < 5.0, "a square strays too far: {summary}");
+    let image_z = image_z
+        .into_iter()
+        .fold(0.0, |far: f64, z| far.max(z.abs()));
+    assert!(image_z < 4.0, "the image strays too far: {summary}");
+}
+
+/// The light paths traced find in the stores' frame of `view`, `samples` paths a pixel and
+/// `bounces` bounces each, once each pixel has taken them all: each pixel's mean, top row first.
+fn traced_light(
+    renderer: &mut Renderer,
+    stores: &mut Stores,
+    view: (Viewport, Viewpoint, &Draws),
+    samples: u32,
+    bounces: u32,
+) -> Vec<Vec3> {
+    let (viewport, viewpoint, draws) = view;
+    let frames = samples + 100;
+    for _ in 0..frames {
+        let data = RenderData {
+            view_mode: Some(ViewMode::PathTraced { samples, bounces }),
+            ..stores.data(viewport, viewpoint, draws)
+        };
+        render_without_ui(renderer, data);
+        if renderer.path_traced() != Some(samples) {
+            continue;
+        }
+        let read = renderer.path_traced_read().expect("a wait for the frame");
+        let read = read.expect("frames read the paths' light back");
+        let mut bytes = vec![0; read.bytes() as usize];
+        read.read_into(&mut bytes).expect("the paths' light");
+        return (bytes.as_chunks::<8>().0.iter())
+            .map(|pixel| {
+                let half =
+                    |at: usize| math::from_half(u16::from_le_bytes([pixel[at], pixel[at + 1]]));
+                Vec3::new(half(0), half(2), half(4))
+            })
+            .collect();
+    }
+    panic!(
+        "{:?} of {samples} paths a pixel after {frames} frames",
+        renderer.path_traced()
+    );
+}
+
+/// A scene file of the Cornell box's format, as `references/cornell_box.txt` says.
+struct CornellBox {
+    size: [u32; 2],
+    /// Where the camera is, a point it looks at, and its field of view from top to bottom, in
+    /// degrees.
+    camera: (Vec3, Vec3, f32),
+    /// Each material's name, reflectance and the radiance it gives off.
+    materials: Vec<(String, Vec3, Vec3)>,
+    /// Each quad's material and corners.
+    quads: Vec<(String, [Vec3; 4])>,
+}
+
+impl CornellBox {
+    fn read(text: &str) -> Self {
+        let mut size = None;
+        let mut camera = None;
+        let mut materials = Vec::new();
+        let mut quads = Vec::new();
+        let numbers = |words: &[&str]| -> Vec<f32> {
+            (words.iter())
+                .map(|word| word.parse().expect("a number"))
+                .collect()
+        };
+        for line in text.lines() {
+            let line = line.split('#').next().unwrap_or_default();
+            let words: Vec<&str> = line.split_whitespace().collect();
+            let Some((&kind, rest)) = words.split_first() else {
+                continue;
+            };
+            match kind {
+                "size" => {
+                    let size_of = |word: &str| word.parse().expect("a size in pixels");
+                    size = Some([size_of(rest[0]), size_of(rest[1])]);
+                }
+                "camera" => {
+                    let read = numbers(rest);
+                    let point = |at: usize| Vec3::from_slice(&read[at..at + 3]);
+                    camera = Some((point(0), point(3), read[6]));
+                }
+                "material" => {
+                    let read = numbers(&rest[1..]);
+                    let color = |at: usize| Vec3::from_slice(&read[at..at + 3]);
+                    materials.push((rest[0].to_owned(), color(0), color(3)));
+                }
+                "quad" => {
+                    let read = numbers(&rest[1..]);
+                    let corner = |i: usize| Vec3::from_slice(&read[3 * i..3 * i + 3]);
+                    quads.push((rest[0].to_owned(), std::array::from_fn(corner)));
+                }
+                _ => panic!("no line of the Cornell box starts {kind:?}"),
+            }
+        }
+        Self {
+            size: size.expect("a size"),
+            camera: camera.expect("a camera"),
+            materials,
+            quads,
+        }
+    }
+}
+
+/// The pixels of a PFM of RGB, top row first, and its size.
+fn read_pfm(bytes: &[u8]) -> ([u32; 2], Vec<Vec3>) {
+    // Three lines: PF, the width and height, and a scale, negative for little-endian floats.
+    let mut parts = bytes.splitn(4, |&byte| byte == b'\n');
+    let mut line = || std::str::from_utf8(parts.next().expect("a PFM's line")).expect("text");
+    assert_eq!(line(), "PF", "a PFM of RGB");
+    let size: Vec<u32> = (line().split_whitespace())
+        .map(|side| side.parse().expect("a size"))
+        .collect();
+    let scale: f32 = line().trim().parse().expect("a scale");
+    assert!(scale < 0.0, "a PFM of little-endian floats");
+    let floats = parts.next().expect("a PFM's pixels");
+    let [width, height] = [size[0], size[1]];
+    let mut pixels: Vec<Vec3> = (floats.as_chunks::<12>().0.iter())
+        .map(|pixel| {
+            let channel =
+                |at: usize| f32::from_le_bytes(pixel[at..at + 4].try_into().expect("four bytes"));
+            Vec3::new(channel(0), channel(4), channel(8))
+        })
+        .collect();
+    assert_eq!(pixels.len(), (width * height) as usize, "a PFM's pixels");
+    // A PFM's rows run from the bottom.
+    let rows: Vec<Vec<Vec3>> = (pixels.chunks(width as usize).rev())
+        .map(<[Vec3]>::to_vec)
+        .collect();
+    pixels = rows.concat();
+    ([width, height], pixels)
+}
+
+/// Writes `pixels`, RGB of `size`, top row first, as a PFM.
+fn write_pfm(path: &Path, size: [u32; 2], pixels: &[Vec3]) {
+    let mut bytes = format!("PF\n{} {}\n-1.0\n", size[0], size[1]).into_bytes();
+    for row in pixels.chunks(size[0] as usize).rev() {
+        for channel in row.iter().flat_map(|pixel| pixel.to_array()) {
+            bytes.extend_from_slice(&channel.to_le_bytes());
+        }
+    }
+    fs::write(path, bytes).expect("a PFM written");
 }
 
 /// The linear mean of each channel over the square of pixels `2 * half + 1` across about `center`,
@@ -10511,105 +10895,54 @@ fn linear_mean(frame: &[u8], width: u32, center: [u32; 2], half: u32) -> Vec3 {
     sum / ((2 * half + 1) * (2 * half + 1)) as f32
 }
 
-/// Path-traced metal reflects all of a furnace's light.
+/// Path-traced ground shades as glTF's BRDF scatters light once, within 2% each channel.
 ///
-/// White metal spheres, so Fresnel 1 at every angle, sit at roughness 0.1 to 1 under a sky of one
-/// color and no lights. GGX scattering as often as it does reflects all the light reaching it. So
-/// each sphere shows the sky's light, within 2%. A rough black dielectric beside them shows far
-/// less, so the rays found the spheres.
-///
-/// The test fails on GGX sampled wrongly, on biased roulette, or on walks that lose light. Such a
-/// walk's loss grows with roughness.
-fn path_traced_metal_reflects_all_of_a_furnace() {
-    const WIDTH: u32 = 240;
-    const HEIGHT: u32 = 40;
-    const SPHERES: u32 = 6;
+/// Open ground in three strips is seen at 45 degrees: Lambertian (a dielectric of specular factor
+/// 0), half metal of roughness 0.5, and colored metal of roughness 1. It's traced under a sky of
+/// one color, then under only the sun. The reference is glTF's BRDF as shading.slang's `brdf` has
+/// it, integrated over the sky in f64 ([`gltf_albedo`]), and times the cosine toward the sun
+/// ([`gltf_reflected`]). So it fails on GGX sampled or weighed wrongly against the sky's own
+/// sampling, on the lobes' chances, and on the specular factor.
+fn path_traced_ground_shades_as_gltfs_brdf_scattering_once() {
+    const WIDTH: u32 = 96;
+    const HEIGHT: u32 = 32;
+    let grounds = [
+        Ground {
+            base: Vec3::splat(0.8),
+            metallic: 0.0,
+            roughness: 1.0,
+            specular: 0.0,
+        },
+        Ground {
+            base: Vec3::splat(0.8),
+            metallic: 0.5,
+            roughness: 0.5,
+            specular: 1.0,
+        },
+        ROUGH_METAL,
+    ];
     let Some(mut renderer) = tracing_renderer(WIDTH, HEIGHT) else {
         return;
     };
     let mut stores = Stores::default();
-    const SKY: f32 = 0.5;
-    let sky = sky_texture(&mut stores.textures, [8, 4], |_, _| [SKY; 3]);
-    stores.sky = Some(SkyImage {
-        texture: sky,
-        luminance: 1.0,
-        rotation: 0.0,
-    });
-    // 6 units across, the spheres a unit apart.
-    let viewpoint = Viewpoint {
-        position: DVec3::new(0.0, 0.0, 10.0),
-        projection: Projection::Orthographic {
-            height: 1.0,
-            near: 1.0,
-            far: 20.0,
-        },
-        ..Viewpoint::default()
-    };
-    let ball = sphere(&mut stores.meshes, 0.45, 24, 48);
+    let square = model_square(&mut stores.meshes);
     let mut draws = Draws::default();
-    for i in 0..SPHERES {
-        let material = if i + 1 < SPHERES {
-            Material {
-                base_color: Vec4::ONE,
-                workflow: metallic(1.0, 0.1 + 0.9 * i as f32 / (SPHERES - 2) as f32),
-                ..Material::default()
-            }
-        } else {
-            Material {
-                base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
-                workflow: metallic(0.0, 1.0),
-                ..Material::default()
-            }
+    for (i, ground) in grounds.iter().enumerate() {
+        let material = Material {
+            base_color: ground.base.extend(1.0),
+            workflow: metallic(ground.metallic, ground.roughness),
+            specular: ground.specular,
+            ..Material::default()
         };
         let material = stores.materials.add(&material);
-        let draw = MeshDraw::with_material(ball, material, &stores.materials, &mut stores.shaders);
-        let at = Vec3::new(i as f32 - (SPHERES - 1) as f32 / 2.0, 0.0, 0.0);
-        draws.push_draw(Mat4::from_translation(at), &draw, 0);
+        let draw =
+            MeshDraw::with_material(square, material, &stores.materials, &mut stores.shaders);
+        let strip = Mat4::from_translation(Vec3::new(4.0 * i as f32 - 4.0, 0.0, 0.0))
+            * Mat4::from_rotation_x(-FRAC_PI_2)
+            * Mat4::from_scale(Vec3::new(4.0, 8.0, 1.0));
+        draws.push_draw(strip, &draw, 0);
     }
-    let viewport = filling([WIDTH, HEIGHT]);
-    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
-    let frame = traced(&mut renderer, &mut stores, viewport, viewpoint, &draws, 64);
-    let middle = |i: u32| [WIDTH / SPHERES * i + WIDTH / SPHERES / 2, HEIGHT / 2];
-    for i in 0..SPHERES - 1 {
-        let mean = linear_mean(&frame, WIDTH, middle(i), 4);
-        let off = (mean / SKY - 1.0).abs().max_element();
-        assert!(
-            off < 0.02,
-            "sphere {i} shows {mean}, {off:.3} off the sky's {SKY}"
-        );
-    }
-    let black = linear_mean(&frame, WIDTH, middle(SPHERES - 1), 4);
-    assert!(
-        black.max_element() < 0.5 * SKY,
-        "the black sphere shows {black}"
-    );
-}
-
-/// Path-traced rough metal scatters like its microsurface, within 2% each channel.
-///
-/// Open ground of rough colored metal is seen at 45 degrees. It's traced under a sky of one color,
-/// then under only the sun. The reference is Heitz et al.'s random walk on its microsurface, run
-/// offline: uniform heights, Schlick's Fresnel at each scattering, four million paths in double
-/// precision, each mean to 0.03%.
-/// It fails on Turquin's compensation, 6% and 10% off in the sky's green and blue and 15% and 11%
-/// in the sun's red and green.
-fn path_traced_rough_metal_scatters_as_its_microsurface() {
-    const SIZE: u32 = 32;
-    let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
-        return;
-    };
-    let mut stores = Stores::default();
-    let square = model_square(&mut stores.meshes);
-    let metal = Material {
-        base_color: Vec4::new(0.9, 0.8, 0.6, 1.0),
-        workflow: metallic(1.0, 1.0),
-        ..Material::default()
-    };
-    let metal = stores.materials.add(&metal);
-    let floor = MeshDraw::with_material(square, metal, &stores.materials, &mut stores.shaders);
-    let mut draws = Draws::default();
-    draws.push_draw(facing_up(40.0, Vec3::ZERO), &floor, 0);
-    // Down at 45 degrees, orthographic, so every point is seen at one angle.
+    // Down at 45 degrees, orthographic, so every point of a strip is seen at one angle.
     let viewpoint = Viewpoint {
         position: DVec3::new(0.0, 10.0, 10.0),
         rotation: Quat::from_rotation_x(-FRAC_PI_4),
@@ -10619,7 +10952,7 @@ fn path_traced_rough_metal_scatters_as_its_microsurface() {
             far: 30.0,
         },
     };
-    let viewport = filling([SIZE, SIZE]);
+    let viewport = filling([WIDTH, HEIGHT]);
     const SKY: f32 = 0.5;
     let sky = sky_texture(&mut stores.textures, [8, 4], |_, _| [SKY; 3]);
     stores.sky = Some(SkyImage {
@@ -10628,36 +10961,110 @@ fn path_traced_rough_metal_scatters_as_its_microsurface() {
         rotation: 0.0,
     });
     const SUN: f32 = 2.0;
-    let mut check = |stores: &mut Stores, what: &str, expected: Vec3| {
+    let mut check = |stores: &mut Stores, what: &str, expected: &dyn Fn(Ground) -> Vec3| {
         settle(&mut renderer, stores, viewport, viewpoint, &draws);
         let frame = traced(&mut renderer, stores, viewport, viewpoint, &draws, 64);
-        let mean = linear_mean(&frame, SIZE, [SIZE / 2, SIZE / 2], 8);
-        let off = (mean / expected - 1.0).abs().max_element();
-        assert!(
-            off < 0.02,
-            "{what}: {mean} against {expected}, {off:.3} off"
-        );
+        for (i, ground) in grounds.iter().enumerate() {
+            let center = [WIDTH / 3 * i as u32 + WIDTH / 6, HEIGHT / 2];
+            let mean = linear_mean(&frame, WIDTH, center, 5);
+            let expected = expected(*ground);
+            let off = (mean / expected - 1.0).abs().max_element();
+            assert!(
+                off < 0.02,
+                "{what}, strip {i}: {mean} against {expected}, {off:.3} off"
+            );
+        }
     };
-    check(&mut stores, "the sky", ROUGH_METAL_ALBEDO * SKY);
+    let (up, seen) = (DVec3::Y, SEEN_AT_45.normalize());
+    check(&mut stores, "the sky", &|ground| {
+        (gltf_albedo(ground, up, seen) * f64::from(SKY)).as_vec3()
+    });
     stores.sky = None;
     stores.lights = vec![RenderLight {
         color: Vec3::splat(SUN),
         ..sun(-ROUGH_METAL_SUN, None)
     }];
-    check(&mut stores, "the sun", ROUGH_METAL_TOWARD_SUN * SUN);
+    let toward_sun = ROUGH_METAL_SUN.as_dvec3().normalize();
+    check(&mut stores, "the sun", &|ground| {
+        (gltf_reflected(ground, up, seen, toward_sun) * f64::from(SUN)).as_vec3()
+    });
 }
 
-/// [`path_traced_rough_metal_scatters_as_its_microsurface`]'s references: its ground's directional
-/// albedo at 45 degrees, and its BRDF times the cosine toward [`ROUGH_METAL_SUN`], across the
-/// view's way, 63 degrees up.
-const ROUGH_METAL_ALBEDO: Vec3 = Vec3::new(0.8176, 0.6610, 0.4117);
-const ROUGH_METAL_TOWARD_SUN: Vec3 = Vec3::new(0.2345, 0.1858, 0.1110);
+/// A ground's material, as glTF's metallic-roughness has it, with KHR_materials_specular's factor.
+#[derive(Clone, Copy)]
+struct Ground {
+    base: Vec3,
+    metallic: f32,
+    roughness: f32,
+    specular: f32,
+}
+
+/// [`path_traced_ground_shades_as_gltfs_brdf_scattering_once`]'s colored metal of roughness 1.
+const ROUGH_METAL: Ground = Ground {
+    base: Vec3::new(0.9, 0.8, 0.6),
+    metallic: 1.0,
+    roughness: 1.0,
+    specular: 1.0,
+};
+
+/// The way a sun lights [`ROUGH_METAL`] from, across the view's way, 63 degrees up.
 const ROUGH_METAL_SUN: Vec3 = Vec3::new(-0.5, 1.0, 0.0);
+
+/// The way toward a view down at 45 degrees from +Z, as the ground tests see it, unnormalized.
+const SEEN_AT_45: DVec3 = DVec3::new(0.0, 1.0, 1.0);
+
+/// What glTF's BRDF, as shading.slang's `brdf` has it, reflects of light from unit `l` toward unit
+/// `v`, times the cosine, on `ground` of unit normal `n`: Lambertian diffuse less the dielectric's
+/// Fresnel at v.h, and GGX scattering once, Smith's height-correlated, Schlick's Fresnel.
+fn gltf_reflected(ground: Ground, n: DVec3, v: DVec3, l: DVec3) -> DVec3 {
+    let (n_dot_l, n_dot_v) = (n.dot(l), n.dot(v));
+    if n_dot_l <= 0.0 || n_dot_v <= 0.0 {
+        return DVec3::ZERO;
+    }
+    let base = ground.base.as_dvec3();
+    let (metallic, specular) = (f64::from(ground.metallic), f64::from(ground.specular));
+    let alpha2 = math::libm::pow(f64::from(ground.roughness), 4.0);
+    let h = (v + l).normalize();
+    let grazing = math::libm::pow(1.0 - v.dot(h).max(0.0), 5.0);
+    let schlick = |f0: DVec3, f90: f64| f0 + (DVec3::splat(f90) - f0) * grazing;
+    let dielectric = DVec3::splat(0.04 * specular);
+    let fresnel = schlick(
+        dielectric.lerp(base, metallic),
+        specular + (1.0 - specular) * metallic,
+    );
+    let spread = n.dot(h) * n.dot(h) * (alpha2 - 1.0) + 1.0;
+    let distribution = alpha2 / (std::f64::consts::PI * spread * spread);
+    let visibility = 0.5
+        / (n_dot_l * (n_dot_v * n_dot_v * (1.0 - alpha2) + alpha2).sqrt()
+            + n_dot_v * (n_dot_l * n_dot_l * (1.0 - alpha2) + alpha2).sqrt());
+    let lost = schlick(dielectric, specular);
+    let diffuse = (DVec3::ONE - lost) * base * ((1.0 - metallic) / std::f64::consts::PI);
+    (diffuse + fresnel * (distribution * visibility)) * n_dot_l
+}
+
+/// What `ground` of unit normal `n` reflects toward unit `v` of a sky of one light, as a share:
+/// [`gltf_reflected`] integrated over the ways in, by the midpoint rule in their cosine and their
+/// angle round `n`. For roughness 0.5 and up, within 0.01%.
+fn gltf_albedo(ground: Ground, n: DVec3, v: DVec3) -> DVec3 {
+    const RINGS: u32 = 512;
+    const SEGMENTS: u32 = 1024;
+    let (t, b) = n.any_orthonormal_pair();
+    let mut sum = DVec3::ZERO;
+    for ring in 0..RINGS {
+        let cos = (f64::from(ring) + 0.5) / f64::from(RINGS);
+        let sin = (1.0 - cos * cos).sqrt();
+        for segment in 0..SEGMENTS {
+            let phi = std::f64::consts::TAU * (f64::from(segment) + 0.5) / f64::from(SEGMENTS);
+            let l = t * (sin * math::libm::cos(phi)) + b * (sin * math::libm::sin(phi)) + n * cos;
+            sum += gltf_reflected(ground, n, v, l);
+        }
+    }
+    sum * (std::f64::consts::TAU / f64::from(RINGS * SEGMENTS))
+}
 
 /// Path-traced sky light is drawn toward a bright patch of sky, as its light says.
 ///
-/// [`path_traced_rough_metal_scatters_as_its_microsurface`]'s ground is under a sky of 0.5 above
-/// the horizon and black below: first even, then 40 times as bright within 3 degrees of
+/// [`ROUGH_METAL`] is under a sky of 0.5 above the horizon and black below: first even, then 40 times as bright within 3 degrees of
 /// [`ROUGH_METAL_SUN`], then of that way mirrored across the view's plane. The patch is too dim
 /// beside the sky round it to be cut out as a sun.
 ///
@@ -10697,6 +11104,8 @@ fn path_traced_sky_light_is_drawn_toward_a_bright_patch() {
     const SKY_SIZE: [u32; 2] = [512, 256];
     const SKY: f32 = 0.5;
     const PATCH: f32 = 40.0 * SKY;
+    let seen = SEEN_AT_45.normalize();
+    let albedo = gltf_albedo(ROUGH_METAL, DVec3::Y, seen).as_vec3();
     let [width, height] = SKY_SIZE.map(|side| side as f32);
     // A texel's way, as an image sky maps it: center column toward +X, top row straight up.
     let way = |x: u32, y: u32| {
@@ -10733,7 +11142,8 @@ fn path_traced_sky_light_is_drawn_toward_a_bright_patch() {
             let texels = (0..SKY_SIZE[0]).filter(|&x| in_patch(x, y, toward)).count();
             illuminance += (PATCH - SKY) * solid * texels as f32;
         }
-        ROUGH_METAL_ALBEDO * SKY + ROUGH_METAL_TOWARD_SUN * illuminance
+        let reflected = gltf_reflected(ROUGH_METAL, DVec3::Y, seen, toward.as_dvec3().normalize());
+        albedo * SKY + reflected.as_vec3() * illuminance
     };
     // Checks the ground's mean light against `expected`, and that its pixels' luminance strays from
     // their mean by under `most` of it.
@@ -10771,7 +11181,7 @@ fn path_traced_sky_light_is_drawn_toward_a_bright_patch() {
         rotation: 0.0,
     });
     settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
-    let even = ROUGH_METAL_ALBEDO * SKY;
+    let even = albedo * SKY;
     let what = "under the even sky";
     check(&mut renderer, &mut stores, what, even, EVEN_SKY_STRAY);
     let replace = |stores: &mut Stores, toward: Vec3| {
@@ -10801,7 +11211,7 @@ fn path_traced_sky_light_is_drawn_toward_a_bright_patch() {
         let data = RenderData {
             view_mode: Some(ViewMode::PathTraced {
                 samples: 64,
-                fireflies: Fireflies::Kept,
+                bounces: TRACED_BOUNCES,
             }),
             ..stores.data(viewport, viewpoint, &draws)
         };
@@ -10832,131 +11242,6 @@ const EVEN_SKY_STRAY: f32 = 0.07;
 /// And under the patch: 0.072 as traced, and 0.073 moved; 0.19 with no ways drawn toward the sky,
 /// and 0.17 moved with the ways still drawn toward where it was.
 const PATCHED_SKY_STRAY: f32 = 0.12;
-
-/// Path-traced half metal shades the way glTF mixes it, within 2% each channel.
-///
-/// Open ground of base 0.8, metallic 0.5 and roughness 0.5 is seen like
-/// [`path_traced_rough_metal_scatters_as_its_microsurface`] sees it, under its sky and then its
-/// sun. The reference is glTF's BRDF integrated offline:
-///
-/// - a metal and a dielectric mixed by how metallic the ground is;
-/// - the dielectric's diffuse less Fresnel's share at its own F0 of 0.04;
-/// - plus the walk past the first scattering.
-///
-/// Diffuse less the share at the mixed F0 of 0.42 is 19% dark under the sky and 28% under the sun.
-fn path_traced_half_metal_shades_as_gltf_mixes_it() {
-    const SIZE: u32 = 32;
-    let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
-        return;
-    };
-    let mut stores = Stores::default();
-    let square = model_square(&mut stores.meshes);
-    let half_metal = Material {
-        base_color: Vec4::new(0.8, 0.8, 0.8, 1.0),
-        workflow: metallic(0.5, 0.5),
-        ..Material::default()
-    };
-    let half_metal = stores.materials.add(&half_metal);
-    let floor = MeshDraw::with_material(square, half_metal, &stores.materials, &mut stores.shaders);
-    let mut draws = Draws::default();
-    draws.push_draw(facing_up(40.0, Vec3::ZERO), &floor, 0);
-    let viewpoint = Viewpoint {
-        position: DVec3::new(0.0, 10.0, 10.0),
-        rotation: Quat::from_rotation_x(-FRAC_PI_4),
-        projection: Projection::Orthographic {
-            height: 4.0,
-            near: 1.0,
-            far: 30.0,
-        },
-    };
-    let viewport = filling([SIZE, SIZE]);
-    const SKY: f32 = 0.5;
-    let sky = sky_texture(&mut stores.textures, [8, 4], |_, _| [SKY; 3]);
-    stores.sky = Some(SkyImage {
-        texture: sky,
-        luminance: 1.0,
-        rotation: 0.0,
-    });
-    // The directional albedo at 45 degrees, and the BRDF times the cosine toward the sun.
-    let albedo = 0.7824;
-    const SUN: f32 = 2.0;
-    let toward_sun = 0.1552;
-    let mut check = |stores: &mut Stores, what: &str, expected: f32| {
-        settle(&mut renderer, stores, viewport, viewpoint, &draws);
-        let frame = traced(&mut renderer, stores, viewport, viewpoint, &draws, 64);
-        let mean = linear_mean(&frame, SIZE, [SIZE / 2, SIZE / 2], 8);
-        let off = (mean / expected - 1.0).abs().max_element();
-        assert!(
-            off < 0.02,
-            "{what}: {mean} against {expected}, {off:.3} off"
-        );
-    };
-    check(&mut stores, "the sky", albedo * SKY);
-    stores.sky = None;
-    stores.lights = vec![RenderLight {
-        color: Vec3::splat(SUN),
-        ..sun(Vec3::new(0.5, -1.0, 0.0), None)
-    }];
-    check(&mut stores, "the sun", toward_sun * SUN);
-}
-
-/// Path-traced light bounces until it leaves a box of white metal.
-///
-/// The box is at roughness 1, open toward the camera, under a sky of one color. Its walls lose no
-/// light, so the sky's light shows at any number of bounces a path takes to leave. The back wall
-/// shows the sky within 2%. Paths cut at 8 bounces show it 22% dark.
-fn path_traced_light_bounces_until_it_leaves_a_box_of_white_metal() {
-    const SIZE: u32 = 32;
-    let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
-        return;
-    };
-    let mut stores = Stores::default();
-    const SKY: f32 = 0.5;
-    let sky = sky_texture(&mut stores.textures, [8, 4], |_, _| [SKY; 3]);
-    stores.sky = Some(SkyImage {
-        texture: sky,
-        luminance: 1.0,
-        rotation: 0.0,
-    });
-    let square = model_square(&mut stores.meshes);
-    let white_metal = Material {
-        base_color: Vec4::ONE,
-        workflow: metallic(1.0, 1.0),
-        ..Material::default()
-    };
-    let white_metal = stores.materials.add(&white_metal);
-    let wall = MeshDraw::with_material(square, white_metal, &stores.materials, &mut stores.shaders);
-    // Two units across about the origin, each wall facing in, open toward +Z.
-    let mut draws = Draws::default();
-    for (turned, at) in [
-        (Quat::IDENTITY, Vec3::NEG_Z),
-        (Quat::from_rotation_x(-FRAC_PI_2), Vec3::NEG_Y),
-        (Quat::from_rotation_x(FRAC_PI_2), Vec3::Y),
-        (Quat::from_rotation_y(FRAC_PI_2), Vec3::NEG_X),
-        (Quat::from_rotation_y(-FRAC_PI_2), Vec3::X),
-    ] {
-        let placed = Mat4::from_scale_rotation_translation(Vec3::new(2.0, 2.0, 1.0), turned, at);
-        draws.push_draw(placed, &wall, 0);
-    }
-    // From the open side's middle, seeing only the back wall.
-    let viewpoint = Viewpoint {
-        position: DVec3::new(0.0, 0.0, 1.0),
-        projection: Projection::Perspective {
-            fov: FRAC_PI_4,
-            near: 0.1,
-        },
-        ..Viewpoint::default()
-    };
-    let viewport = filling([SIZE, SIZE]);
-    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
-    let frame = traced(&mut renderer, &mut stores, viewport, viewpoint, &draws, 64);
-    let mean = linear_mean(&frame, SIZE, [SIZE / 2, SIZE / 2], 8);
-    let off = (mean / SKY - 1.0).abs().max_element();
-    assert!(
-        off < 0.02,
-        "the back wall shows {mean}, {off:.3} off the sky's {SKY}"
-    );
-}
 
 /// Path-traced sunlight on a rough gray plane matches the raster's within 1%.
 ///
@@ -11011,8 +11296,9 @@ fn path_traced_sunlight_matches_the_rasters() {
 /// Open ground lies under a graded image sky, in strips of roughness 0 to 1, seen from above at 45
 /// degrees. Near strips are metal and far ones a gray dielectric. Only the sky lights the ground.
 /// So the raster's split sum and its irradiance stand against paths that sample the sky itself.
-/// Each strip's mean light is within [`SKY_LIGHT_ERROR`] of the paths' at 256 a pixel. The rough
-/// metals' is within their miss, which docs/DEFECTS.md keeps.
+/// Each strip's mean light is within [`SKY_LIGHT_ERROR`] of the paths' at 256 a pixel. The metals
+/// of roughness 0.5 and up aren't held to it: the raster adds the light GGX scatters more than
+/// once, which paths leave out (docs/DEFECTS.md), 9 to 114% over.
 fn the_rasters_sky_light_matches_paths_traced() {
     const WIDTH: u32 = 200;
     const HEIGHT: u32 = 80;
@@ -11068,12 +11354,10 @@ fn the_rasters_sky_light_matches_paths_traced() {
             let [raster, traced] =
                 [&raster, &traced].map(|frame| linear_mean(frame, WIDTH, center, 5));
             let off = luminance(raster) / luminance(traced) - 1.0;
-            let bound = if row == "metal" {
-                METAL_SKY_LIGHT_ERROR[i as usize]
-            } else {
-                SKY_LIGHT_ERROR
-            };
-            if off.abs() >= bound {
+            if row == "metal" && roughness(i) >= 0.5 {
+                continue;
+            }
+            if off.abs() >= SKY_LIGHT_ERROR {
                 missed.push(format!(
                     "{row} at roughness {:.2}: {:+.1}%",
                     roughness(i),
@@ -11192,9 +11476,6 @@ const GRAZING_SKY_LIGHT_ERROR: [f32; 5] = [0.05, 0.09, 0.08, 0.06, 0.05];
 
 /// How far the raster's sky light may stray from the paths', as a share of their luminance.
 const SKY_LIGHT_ERROR: f32 = 0.05;
-/// The same for the metal strips, by roughness. Roughness 0.75 misses by 5.4%, as docs/DEFECTS.md
-/// keeps.
-const METAL_SKY_LIGHT_ERROR: [f32; 5] = [0.05, 0.05, 0.05, 0.07, 0.05];
 
 /// The raster's glass checked against paths traced: a smooth pane of color C and transmission 0.8,
 /// double-sided, 1 above an unlit floor, under the graded sky, which lights the pane's own diffuse
@@ -11315,98 +11596,6 @@ fn the_rasters_glass_matches_paths_traced() {
     }
 }
 
-/// The raster's lights match the path tracer's on rough colored metal.
-///
-/// Open ground lies in strips of roughness 0.5, 0.75 and 1, seen from above at 45 degrees. One sun
-/// at a time lights it, in the view's mirror way and then across it. Paths walk the microsurface,
-/// so they check the raster's light scattered more than once (shading.slang's `lobe`).
-/// Each strip's mean light is within [`LIGHTS_ERROR`] of the paths' at 64 a pixel. Without the
-/// lobe, the roughest strips are 55% and 58% dark.
-fn the_rasters_lights_match_paths_traced() {
-    const WIDTH: u32 = 96;
-    const HEIGHT: u32 = 64;
-    const ROUGHNESS: [f32; 3] = [0.5, 0.75, 1.0];
-    let Some(mut renderer) = tracing_renderer(WIDTH, HEIGHT) else {
-        return;
-    };
-    let mut stores = Stores::default();
-    let square = model_square(&mut stores.meshes);
-    let mut draws = Draws::default();
-    for (i, roughness) in ROUGHNESS.into_iter().enumerate() {
-        let material = Material {
-            base_color: Vec4::new(0.9, 0.8, 0.6, 1.0),
-            workflow: metallic(1.0, roughness),
-            ..Material::default()
-        };
-        let material = stores.materials.add(&material);
-        let draw =
-            MeshDraw::with_material(square, material, &stores.materials, &mut stores.shaders);
-        let strip = Mat4::from_translation(Vec3::new(2.0 * i as f32 - 2.0, 0.0, 0.0))
-            * Mat4::from_rotation_x(-FRAC_PI_2)
-            * Mat4::from_scale(Vec3::new(2.0, 8.0, 1.0));
-        draws.push_draw(strip, &draw, 0);
-    }
-    // Down at 45 degrees, orthographic, so every point of a strip is seen at one angle.
-    let viewpoint = Viewpoint {
-        position: DVec3::new(0.0, 10.0, 10.0),
-        rotation: Quat::from_rotation_x(-FRAC_PI_4),
-        projection: Projection::Orthographic {
-            height: 4.0,
-            near: 1.0,
-            far: 30.0,
-        },
-    };
-    let viewport = filling([WIDTH, HEIGHT]);
-    let mut missed = Vec::new();
-    // Each sun's lux keeps its strips' light in the frame's range: 0.5 for the mirror's highlight.
-    for (sun_name, along, lux, bounds) in [
-        (
-            "the mirror sun",
-            Vec3::new(0.0, -1.0, 1.0),
-            0.5,
-            LIGHTS_ERROR[0],
-        ),
-        (
-            "the side sun",
-            Vec3::new(-0.8, -0.6, 0.0),
-            3.0,
-            LIGHTS_ERROR[1],
-        ),
-    ] {
-        stores.lights = vec![RenderLight {
-            color: Vec3::splat(lux),
-            ..sun(along, None)
-        }];
-        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
-        render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
-        let raster = frame_pixels(&mut renderer);
-        let traced = traced(&mut renderer, &mut stores, viewport, viewpoint, &draws, 64);
-        for (i, roughness) in ROUGHNESS.into_iter().enumerate() {
-            let center = [WIDTH / 3 * i as u32 + WIDTH / 6, HEIGHT / 2];
-            let [raster, traced] =
-                [&raster, &traced].map(|frame| linear_mean(frame, WIDTH, center, 5));
-            let off = luminance(raster) / luminance(traced) - 1.0;
-            if off.abs() >= bounds[i] {
-                missed.push(format!(
-                    "{sun_name} at roughness {roughness:.2}: {:+.1}%",
-                    100.0 * off
-                ));
-            }
-        }
-    }
-    assert!(
-        missed.is_empty(),
-        "the raster's light misses by: {}",
-        missed.join("; ")
-    );
-}
-
-/// How far the raster's lights may stray from the paths', as a share of their luminance.
-///
-/// The bounds are by sun, then roughness. The side sun on roughness 0.5 is 13.4% over, as
-/// docs/DEFECTS.md keeps. The rest are within 4%. Paths at 64 a pixel are within 1% of 256.
-const LIGHTS_ERROR: [[f32; 3]; 2] = [[0.05, 0.05, 0.05], [0.16, 0.05, 0.05]];
-
 /// Rec. 709's luminance of linear `color`.
 fn luminance(color: Vec3) -> f32 {
     color.dot(Vec3::new(0.2126, 0.7152, 0.0722))
@@ -11523,7 +11712,7 @@ fn path_traced_light_accumulates_until_the_view_moves() {
     let data = RenderData {
         view_mode: Some(ViewMode::PathTraced {
             samples: 256,
-            fireflies: Fireflies::Kept,
+            bounces: TRACED_BOUNCES,
         }),
         ..stores.data(viewport, moved, &draws)
     };
@@ -11747,7 +11936,7 @@ fn path_traced_micromaps_change_no_pixel() {
             let data = RenderData {
                 view_mode: Some(ViewMode::PathTraced {
                     samples: SAMPLES,
-                    fireflies: Fireflies::Kept,
+                    bounces: TRACED_BOUNCES,
                 }),
                 ..stores.data(viewport, viewpoint, &draws)
             };
@@ -11775,70 +11964,6 @@ fn path_traced_micromaps_change_no_pixel() {
     assert!(distinct.len() > 64, "{} colors", distinct.len());
 }
 
-/// Path-traced emission shows but lights nothing.
-///
-/// A white diffuse floor is seen straight down, with a mirror on it and a glowing square over it.
-/// A glowing ceiling is behind the view, with no lights and no sky. Traced, the square shows its
-/// emission and the mirror shows the ceiling's. The floor stays black, because the raster lights
-/// nothing by emission.
-fn path_traced_emission_shows_but_lights_nothing() {
-    const SIZE: u32 = 64;
-    const GLOW: f32 = 0.5;
-    let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
-        return;
-    };
-    let mut stores = Stores::default();
-    let square = model_square(&mut stores.meshes);
-    let materials = [
-        // A black metal reflects nothing, so it shows only its emission.
-        Material {
-            base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
-            workflow: metallic(1.0, 1.0),
-            emissive: Vec3::splat(GLOW),
-            double_sided: true,
-            ..Material::default()
-        },
-        // Only diffuse: a specular color of 0 reflects nothing.
-        Material {
-            base_color: Vec4::ONE,
-            workflow: Workflow::SpecularGlossiness {
-                specular: Vec3::ZERO,
-                glossiness: 0.0,
-            },
-            ..Material::default()
-        },
-        Material {
-            workflow: metallic(1.0, 0.1),
-            ..Material::default()
-        },
-    ];
-    let [glowing, floor, mirror] = materials.map(|material| {
-        let material = stores.materials.add(&material);
-        MeshDraw::with_material(square, material, &stores.materials, &mut stores.shaders)
-    });
-    let mut draws = Draws::default();
-    // 16 pixels a unit. The view's primary rays start at 1, and the ceiling is above them.
-    draws.push_draw(facing_up(40.0, Vec3::new(0.0, 3.0, 0.0)), &glowing, 0);
-    draws.push_draw(facing_up(1.0, Vec3::new(-1.0, 0.5, 0.0)), &glowing, 0);
-    draws.push_draw(facing_up(40.0, Vec3::ZERO), &floor, 0);
-    draws.push_draw(facing_up(1.0, Vec3::new(1.0, 0.01, 0.0)), &mirror, 0);
-    let viewpoint = looking_down(Vec3::new(0.0, 2.0, 0.0), 4.0, 4.0);
-    let viewport = filling([SIZE, SIZE]);
-    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
-    let frame = traced(&mut renderer, &mut stores, viewport, viewpoint, &draws, 64);
-    let [square, mirror, floor] =
-        [[16, 32], [48, 32], [32, 52]].map(|center| linear_mean(&frame, SIZE, center, 4));
-    assert!(
-        (square - Vec3::splat(GLOW)).abs().max_element() < 0.02,
-        "the glowing square shows {square}"
-    );
-    assert!(
-        (mirror - Vec3::splat(GLOW)).abs().max_element() < 0.03,
-        "the mirror shows {mirror}"
-    );
-    assert!(floor.max_element() < 0.01, "the floor shows {floor}");
-}
-
 /// A black dielectric floor of roughness 0.5 under two glowing squares, one facing it and one away,
 /// and no other light, seen straight down: small squares, then small ones over a pane of
 /// transmission 0.8, then large ones, then small ones with the facing one drawn twice in one place,
@@ -11851,8 +11976,8 @@ fn path_traced_emission_shows_but_lights_nothing() {
 /// black, some far too bright. The large one, which both ways find, checks they weigh each other
 /// right. A square drawn twice shows once, as a path hits one copy: picked from both, nearly twice.
 /// Picked by power alone, the near square would be picked once in 16,000 among the far ones. The
-/// hidden squares lie far off the floor's lobe: weighed without it, they take most picks, and pixels
-/// show 0.2 to 2.25 times their light.
+/// hidden squares lie far off the floor's lobe, which the tree doesn't weigh, so they take most
+/// picks: there only the mean is held, as pixels show 0.2 to 2.25 times their light.
 fn path_traced_emitters_in_rough_reflections_converge() {
     const SIZE: u32 = 64;
     const HEIGHT: f32 = 1.5;
@@ -12053,7 +12178,7 @@ fn path_traced_emitters_in_rough_reflections_converge() {
             }
         );
         assert!(
-            ratios[0] > 0.5 && ratios[1] < 2.0,
+            hidden_too || (ratios[0] > 0.5 && ratios[1] < 2.0),
             "{case}: pixels show {:.2} to {:.2} times their light",
             ratios[0],
             ratios[1]
@@ -12127,206 +12252,6 @@ fn path_traced_light_is_even_where_a_normal_map_turns_from_the_view() {
     );
 }
 
-/// Path-traced light is even off a mirror after a rough bounce.
-///
-/// A white mirror of roughness 0.05 hangs over a floor. It's tilted to face down and toward a level
-/// sun, and reflects the sun straight down. The sun comes from just under the floor's horizon, so
-/// it lights the floor nothing directly. The floor's light is the mirror's, the same under all of
-/// the mirror. Paths bouncing off the floor find that light in the mirror's sunlit peak. Unless the
-/// mirror turns rougher after such a bounce, a few paths in thousands bring all of it.
-///
-/// Traced, no pixel is 3 times the floor's median, on a white diffuse floor and on a white metal
-/// one of roughness 0.5. The mirror sends the diffuse floor at least the sun's light over π, and
-/// the floor's median is over 90% of that.
-fn path_traced_light_is_even_off_a_mirror_after_a_rough_bounce() {
-    const SIZE: u32 = 32;
-    let traced_floor = |workflow: Workflow| {
-        let mut renderer = tracing_renderer(SIZE, SIZE)?;
-        let mut stores = Stores::default();
-        let square = model_square(&mut stores.meshes);
-        let [floor, mirror] = [workflow, metallic(1.0, 0.05)].map(|workflow| {
-            let material = Material {
-                base_color: Vec4::ONE,
-                workflow,
-                ..Material::default()
-            };
-            let material = stores.materials.add(&material);
-            MeshDraw::with_material(square, material, &stores.materials, &mut stores.shaders)
-        });
-        let mut draws = Draws::default();
-        draws.push_draw(facing_up(40.0, Vec3::ZERO), &floor, 0);
-        // On the plane y = 6 - x, from x = -10 to 5.5, facing down and toward -X.
-        let tilted = Quat::from_rotation_z(3.0 * FRAC_PI_4) * Quat::from_rotation_x(-FRAC_PI_2);
-        let size = Vec3::new(15.5 * SQRT_2, 40.0, 1.0);
-        let at = Vec3::new(-2.25, 8.25, 0.0);
-        let placed = Mat4::from_scale_rotation_translation(size, tilted, at);
-        draws.push_draw(placed, &mirror, 0);
-        // Toward +X and a little up, behind the floor's face.
-        stores.lights = vec![sun(Vec3::new(1.0, 0.02, 0.0), None)];
-        // From above, through the mirror's back, which is culled.
-        let viewpoint = looking_down(Vec3::new(0.0, 20.0, 0.0), 4.0, 22.0);
-        let viewport = filling([SIZE, SIZE]);
-        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
-        let frame = traced(&mut renderer, &mut stores, viewport, viewpoint, &draws, 64);
-        let mut lights: Vec<f32> = (frame.as_chunks::<4>().0.iter())
-            .map(|&[r, g, b, _]| luminance(Vec3::new(decoded(r), decoded(g), decoded(b))))
-            .collect();
-        lights.sort_by(f32::total_cmp);
-        Some((lights[lights.len() / 2], lights[lights.len() - 1]))
-    };
-    // Only diffuse: a specular color of 0 reflects nothing.
-    let diffuse = Workflow::SpecularGlossiness {
-        specular: Vec3::ZERO,
-        glossiness: 0.0,
-    };
-    for (floor, least) in [(diffuse, 0.9 / PI), (metallic(1.0, 0.5), 0.0)] {
-        let Some((median, brightest)) = traced_floor(floor) else {
-            return;
-        };
-        assert!(
-            median > least && brightest < 3.0 * median,
-            "on {floor:?}, the floor's brightest pixel is {brightest}, its median {median}"
-        );
-    }
-}
-
-/// Path-traced sunlight fades across a coarse sphere's terminator as its normals turn, in no steps.
-///
-/// A white diffuse sphere of 30-degree facets is seen head-on, orthographic, under a sun across the
-/// view and askew of the facets. Its normals are interpolated: at a point of a facet, the normal is
-/// that point over its distance from the center. So n·l there is a smooth sphere's, up to about 7%
-/// more. In the sphere's middle, each pixel where a smooth sphere's n·l is 0.02 to 0.3 shows at
-/// least 85% of it, measured against the light per n·l where n·l is over 0.3.
-///
-/// A facet's flat face turns from the sun before its normals do. A shadow ray leaving that face
-/// finds the facet, so such facets would show black, in steps along the terminator.
-fn path_traced_sunlight_fades_across_a_coarse_spheres_terminator() {
-    const SIZE: u32 = 128;
-    // The view's height in units; the sphere's radius is 1.
-    const VIEW: f32 = 2.4;
-    let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
-        return;
-    };
-    let mut stores = Stores::default();
-    let sphere = sphere(&mut stores.meshes, 1.0, 6, 12);
-    // Only diffuse: a specular color of 0 reflects nothing.
-    let white = Material {
-        base_color: Vec4::ONE,
-        workflow: Workflow::SpecularGlossiness {
-            specular: Vec3::ZERO,
-            glossiness: 0.0,
-        },
-        ..Material::default()
-    };
-    let white = stores.materials.add(&white);
-    let draw = MeshDraw::with_material(sphere, white, &stores.materials, &mut stores.shaders);
-    let mut draws = Draws::default();
-    draws.push_draw(Mat4::IDENTITY, &draw, 0);
-    let to_light = Vec3::new(1.0, 0.6, 0.0).normalize();
-    stores.lights = vec![RenderLight {
-        color: Vec3::splat(3.0),
-        ..sun(-to_light, None)
-    }];
-    let viewpoint = Viewpoint {
-        position: DVec3::new(0.0, 0.0, 5.0),
-        rotation: Quat::IDENTITY,
-        projection: Projection::Orthographic {
-            height: VIEW,
-            near: 1.0,
-            far: 10.0,
-        },
-    };
-    let viewport = filling([SIZE, SIZE]);
-    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
-    let frame = traced(&mut renderer, &mut stores, viewport, viewpoint, &draws, 16);
-    // Each pixel within 0.7 of the sphere's center: its light, and a smooth sphere's n·l there.
-    let half = SIZE as f32 / 2.0;
-    let middle: Vec<(f32, f32)> = (0..SIZE * SIZE)
-        .filter_map(|i| {
-            let [x, y] = [i % SIZE, i / SIZE];
-            let at = Vec2::new(x as f32 + 0.5 - half, half - y as f32 - 0.5) * (VIEW / SIZE as f32);
-            (at.length() < 0.7).then(|| {
-                let [r, g, b, _] = pixel_at(&frame, SIZE, [x, y]);
-                let light = luminance(Vec3::new(decoded(r), decoded(g), decoded(b)));
-                (light, at.dot(to_light.truncate()))
-            })
-        })
-        .collect();
-    let mut lit: Vec<f32> = (middle.iter())
-        .filter(|&&(_, n_dot_l)| n_dot_l > 0.3)
-        .map(|&(light, n_dot_l)| light / n_dot_l)
-        .collect();
-    lit.sort_by(f32::total_cmp);
-    let per_n_dot_l = lit[lit.len() / 2];
-    let dark: Vec<_> = (middle.iter())
-        .filter(|&&(light, n_dot_l)| {
-            (0.02..=0.3).contains(&n_dot_l) && light < 0.85 * per_n_dot_l * n_dot_l
-        })
-        .collect();
-    assert!(
-        dark.is_empty(),
-        "{} pixels by the terminator show under 85% of their light at {per_n_dot_l} per n·l, \
-         as (light, n·l): {:?}",
-        dark.len(),
-        &dark[..dark.len().min(8)]
-    );
-}
-
-/// A white diffuse floor, seen from above, lit straight down by a pure blue sun. It reflects half
-/// the least light whose shadow rays are always traced, so they're traced half the time, each
-/// bringing twice the light. Judged by luminance, they'd be traced 1 time in 28, each bringing 14
-/// times it. The floor's blue is the sun's within 10%, and its pixels' blue strays from their mean
-/// by under 0.3 of it: 0.12 as traced, 0.64 judged by luminance.
-fn path_traced_faint_colored_light_is_judged_by_its_strongest_channel() {
-    const SIZE: u32 = 32;
-    let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
-        return;
-    };
-    let mut stores = Stores::default();
-    let square = model_square(&mut stores.meshes);
-    // Diffuse alone: a specular color of 0 reflects nothing.
-    let white = Material {
-        base_color: Vec4::ONE,
-        workflow: Workflow::SpecularGlossiness {
-            specular: Vec3::ZERO,
-            glossiness: 0.0,
-        },
-        ..Material::default()
-    };
-    let white = stores.materials.add(&white);
-    let floor = MeshDraw::with_material(square, white, &stores.materials, &mut stores.shaders);
-    let mut draws = Draws::default();
-    draws.push_draw(facing_up(40.0, Vec3::ZERO), &floor, 0);
-    // What the floor reflects, exposed at 1: half of trace.slang's `FAINT`.
-    const REFLECTED: f32 = 0.005;
-    stores.lights = vec![RenderLight {
-        color: Vec3::new(0.0, 0.0, REFLECTED * PI),
-        ..sun(Vec3::NEG_Y, None)
-    }];
-    let viewpoint = looking_down(Vec3::new(0.0, 20.0, 0.0), 4.0, 22.0);
-    let viewport = filling([SIZE, SIZE]);
-    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
-    let frame = traced(&mut renderer, &mut stores, viewport, viewpoint, &draws, 64);
-    let blues: Vec<f32> = (frame.as_chunks::<4>().0.iter())
-        .map(|&[_, _, b, _]| decoded(b))
-        .collect();
-    let mean = blues.iter().sum::<f32>() / blues.len() as f32;
-    assert!(
-        (mean / REFLECTED - 1.0).abs() < 0.1,
-        "the floor's blue is {mean}, not {REFLECTED}"
-    );
-    let variance = blues
-        .iter()
-        .map(|blue| (blue - mean) * (blue - mean))
-        .sum::<f32>()
-        / blues.len() as f32;
-    let stray = variance.sqrt() / mean;
-    assert!(
-        stray < 0.3,
-        "the floor's pixels' blue strays by {stray:.3} of its mean"
-    );
-}
-
 /// Draws of [`model_square`] facing up: of `floor`, 40 across at the origin, and of `over`, 2
 /// across and 1 above it, over the left half of a 64-pixel view [`looking_down`] from 3 up, 4
 /// across. [`over_and_beside`] reads it.
@@ -12346,108 +12271,6 @@ fn square_over_a_floor(stores: &mut Stores, floor: &Material, over: &Material) -
 /// beside it.
 fn over_and_beside(frame: &[u8]) -> [Vec3; 2] {
     [[16, 32], [48, 32]].map(|center| linear_mean(frame, 64, center, 8))
-}
-
-/// Bistro's railing in small: a white diffuse floor under a sky of one color, seen from above
-/// through a small plate of white metal at roughness 0.4 over it. The sun lights the plate but not
-/// the floor, so the floor's diffuse bounces find the sun's light off the plate about once in 450
-/// paths, each bringing about 70 times the floor's mean:
-/// - Under the sky alone, which paths find alike, reweighted shows as kept, within 0.5% (as
-///   traced, equal).
-/// - Under the sun at 64 paths, kept, the floor's brightest pixel is over 3 times its mean at
-///   1,024 (as traced, 1, clipped, 5.7 times); reweighted, under 3 times (2.1).
-/// - At 1,024 paths, reweighted, the floor's mean is kept's within 2% (0.01%).
-fn path_traced_fireflies_are_held_back_until_confirmed() {
-    const SIZE: u32 = 32;
-    let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
-        return;
-    };
-    let mut stores = Stores::default();
-    const SKY: f32 = 0.15;
-    let sky = sky_texture(&mut stores.textures, [8, 4], |_, _| [SKY; 3]);
-    stores.sky = Some(SkyImage {
-        texture: sky,
-        luminance: 1.0,
-        rotation: 0.0,
-    });
-    let square = model_square(&mut stores.meshes);
-    // Diffuse alone: a specular color of 0 reflects nothing.
-    let diffuse = Workflow::SpecularGlossiness {
-        specular: Vec3::ZERO,
-        glossiness: 0.0,
-    };
-    let [floor, plate] = [diffuse, metallic(1.0, 0.4)].map(|workflow| {
-        let material = Material {
-            base_color: Vec4::ONE,
-            workflow,
-            ..Material::default()
-        };
-        let material = stores.materials.add(&material);
-        MeshDraw::with_material(square, material, &stores.materials, &mut stores.shaders)
-    });
-    let mut draws = Draws::default();
-    draws.push_draw(facing_up(40.0, Vec3::ZERO), &floor, 0);
-    // 4 above the floor, facing down and toward -X, so it reflects the sun straight down.
-    let tilted = Quat::from_rotation_z(3.0 * FRAC_PI_4) * Quat::from_rotation_x(-FRAC_PI_2);
-    let placed = Mat4::from_scale_rotation_translation(
-        Vec3::new(0.4, 0.4, 1.0),
-        tilted,
-        Vec3::new(0.0, 4.0, 0.0),
-    );
-    draws.push_draw(placed, &plate, 0);
-    // From above, through the plate's back, which is culled.
-    let viewpoint = looking_down(Vec3::new(0.0, 20.0, 0.0), 4.0, 22.0);
-    let viewport = filling([SIZE, SIZE]);
-    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
-    let mut floor_lights = |stores: &mut Stores, samples: u32, fireflies: Fireflies| {
-        let frame = traced_as(
-            &mut renderer,
-            stores,
-            viewport,
-            viewpoint,
-            &draws,
-            samples,
-            fireflies,
-        );
-        let lights: Vec<f32> = (frame.as_chunks::<4>().0.iter())
-            .map(|&[r, g, b, _]| luminance(Vec3::new(decoded(r), decoded(g), decoded(b))))
-            .collect();
-        let mean = lights.iter().sum::<f32>() / lights.len() as f32;
-        let brightest = lights.iter().copied().fold(0.0, f32::max);
-        (mean, brightest)
-    };
-    let (kept, _) = floor_lights(&mut stores, 64, Fireflies::Kept);
-    let (reweighted, _) = floor_lights(&mut stores, 64, Fireflies::Reweighted);
-    assert!(
-        (reweighted / kept - 1.0).abs() < 0.005,
-        "under the sky alone, the floor's mean is {reweighted} reweighted, {kept} kept"
-    );
-    // Toward +X and a little up, behind the floor's face.
-    const SUN: f32 = 20.0;
-    stores.lights = vec![RenderLight {
-        color: Vec3::splat(SUN),
-        ..sun(Vec3::new(1.0, 0.02, 0.0), None)
-    }];
-    // Each run goes on from the last except where the lights or the fireflies change, which
-    // starts over. The sun comes while reweighting, so the sky's split light must go.
-    let (_, reweighted_brightest) = floor_lights(&mut stores, 64, Fireflies::Reweighted);
-    let (reweighted, _) = floor_lights(&mut stores, 1024, Fireflies::Reweighted);
-    let (_, kept_brightest) = floor_lights(&mut stores, 64, Fireflies::Kept);
-    let (converged, _) = floor_lights(&mut stores, 1024, Fireflies::Kept);
-    assert!(
-        kept_brightest > 3.0 * converged,
-        "kept, the floor's brightest pixel at 64 paths is {kept_brightest}, its mean at 1,024 \
-         {converged}: the plate makes no fireflies"
-    );
-    assert!(
-        reweighted_brightest < 3.0 * converged,
-        "reweighted, the floor's brightest pixel at 64 paths is {reweighted_brightest}, its mean \
-         at 1,024 {converged}"
-    );
-    assert!(
-        (reweighted / converged - 1.0).abs() < 0.02,
-        "at 1,024 paths, the floor's mean is {reweighted} reweighted, {converged} kept"
-    );
 }
 
 /// A pane of glass, smooth and thin, of color C and transmission 0.8, seen straight down over an
@@ -12746,7 +12569,7 @@ fn a_renderer_tracing_nothing_shows_black(log: &Path) {
         let data = RenderData {
             view_mode: Some(ViewMode::PathTraced {
                 samples: 4,
-                fireflies: Fireflies::Kept,
+                bounces: TRACED_BOUNCES,
             }),
             ..stores.data(viewport, viewpoint, &draws)
         };

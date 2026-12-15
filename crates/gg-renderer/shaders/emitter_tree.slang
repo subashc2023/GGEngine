@@ -7,8 +7,7 @@
 //   Inner node `k`'s children are `split` and `split + 1`, each a leaf or an inner node by its flag.
 //   The emitter at sorted position `s` is leaf row `count - 1 + s`.
 // - Each node bounds its emitters, as pbrt-v4's `LightBounds`: a box, their power, and their
-//   normals' cone. A walk weighs each by them, and half its share also by the specular lobe's D
-//   toward it.
+//   normals' cone. A walk weighs each by them.
 // - A walk takes a child by its share (`left_share`), so an emitter's chance is the product of the
 //   shares on its way. Picking an emitter and finding its chance multiply the same shares in the
 //   same order, so they agree to the bit.
@@ -77,33 +76,6 @@ uint2 children_of(EmitterNode node, uint count) {
     return uint2(left, right);
 }
 
-// The specular lobe a walk picks an emitter for: the unit way from the point to its view, and GGX's
-// alpha squared there.
-struct Lobe {
-    float3 view;
-    float alpha2;
-};
-
-// GGX's D, times π, from `p`, of unit normal `n`, toward the point of `node`'s box nearest `lobe`'s
-// mirror way, at the depth of the box's center: a guess at the lobe's most toward the box, the
-// peak where that way passes through it. Above 0 everywhere, so no emitter loses every pick by it.
-// A bound over the box's bounding sphere would be the peak for a row of emitters seen broadside,
-// however far off the lobe.
-float lobe_toward(EmitterNode node, float3 p, float3 n, Lobe lobe) {
-    float3 mirror = 2.0 * dot(n, lobe.view) * n - lobe.view;
-    float3 center = 0.5 * (node.lo + node.hi);
-    float along = max(dot(center - p, mirror), 0.0);
-    float3 to = clamp(p + along * mirror, node.lo, node.hi) - p;
-    float cos_h = 1.0;
-    if (dot(to, to) > 0.0) {
-        float3 halfway = lobe.view + normalize(to);
-        float across2 = dot(halfway, halfway);
-        cos_h = across2 > 0.0 ? max(dot(halfway, n), 0.0) * rsqrt(across2) : 1.0;
-    }
-    float spread = cos_h * cos_h * (lobe.alpha2 - 1.0) + 1.0;
-    return lobe.alpha2 / (spread * spread);
-}
-
 // `node`'s power toward `p`, on a surface of unit normal `n`, by its bounds, as pbrt-v4's
 // `LightBounds::Importance` but for distance: times the most of its normals' cosine toward `p` and
 // of `n`'s cosine toward its box. 0 where none of its light can reach `p` from above `n`'s horizon,
@@ -169,11 +141,7 @@ float lighting(EmitterNode node, float3 p, float3 n) {
 // Bistro's emitters: to the center, clamped as pbrt-v4 or Cycles clamps it, a tenth of points draw
 // picks bringing 12 to 15 times their light's share, against 6.7; to the nearest point alone, a
 // box holding `p` takes nearly every pick, however dim.
-//
-// Half the share weighs each child by `lobe`'s D toward it too (`lobe_toward`), and keeps it above
-// 0 where the lobe's guess is far off. In three views of Bistro, against no lobe, the lobe alone
-// left 1% fewer to 8% more isolated specks, and half of it 3 to 10% fewer.
-float left_share(EmitterNode left, EmitterNode right, float3 p, float3 n, Lobe lobe) {
+float left_share(EmitterNode left, EmitterNode right, float3 p, float3 n) {
     float lit_left = lighting(left, p, n);
     float lit_right = lighting(right, p, n);
     if (lit_left == 0.0 && lit_right == 0.0) {
@@ -192,10 +160,7 @@ float left_share(EmitterNode left, EmitterNode right, float3 p, float3 n, Lobe l
     float3 far_right = max(abs(p - right.lo), abs(p - right.hi));
     float near = max(dot(near_left, near_left), 1e-4) / max(dot(near_right, near_right), 1e-4);
     float far = max(dot(far_left, far_left), 1e-4) / max(dot(far_right, far_right), 1e-4);
-    float lobe_ratio = ratio * lobe_toward(right, p, n, lobe) / lobe_toward(left, p, n, lobe);
-    float share = 0.5 / (1.0 + ratio * near) + 0.5 / (1.0 + ratio * far);
-    float lobe_share = 0.5 / (1.0 + lobe_ratio * near) + 0.5 / (1.0 + lobe_ratio * far);
-    return 0.5 * (share + lobe_share);
+    return 0.5 / (1.0 + ratio * near) + 0.5 / (1.0 + ratio * far);
 }
 
 // The narrowest cone holding cones `a` and `b`, each an axis and the cosine of its spread, as

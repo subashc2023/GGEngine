@@ -146,7 +146,7 @@ impl ViewMode {
             Self::Shading(channel) => gg_renderer::ViewMode::Shading(*channel),
             Self::PathTraced => gg_renderer::ViewMode::PathTraced {
                 samples: gg_api::PATH_SAMPLES,
-                fireflies: gg_renderer::Fireflies::Reweighted,
+                bounces: gg_renderer::TRACED_BOUNCES,
             },
             Self::Image(name) => gg_renderer::ViewMode::Image(name),
         }

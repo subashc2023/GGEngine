@@ -137,9 +137,12 @@ Each phase's milestones, and what each deferred, are in git history.
 - **Text past Latin**: glyphs baked as text first draws them, fallback fonts with Noto Sans Arabic
   and Hebrew, and text that runs both ways by gg-bidi's UAX #9 (2026-12-13)
 - **The tracer's light through glass**: glass and blends traced, the sky and emitters by MIS,
-  fireflies held back, micromaps; the raster's glass shows what's behind it (2026-12-14)
+  micromaps; the raster's glass shows what's behind it (2026-12-14)
 - **The showcase in fewer scenes**: a camera's own Environment, and scenes of views picked by a
   bar or keys; 69 gallery scenes to 40, each feature shown once (2026-12-14)
+- **Paths traced as Cycles renders them**: textbook paths, emitters lighting what they face and
+  nothing clamped or dropped by chance, held pixel by pixel to Cycles' renders of the Cornell box;
+  KHR_materials_specular's factor (2026-12-14)
 
 ## Open
 
@@ -303,6 +306,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Detail that falls to fit the GPU: a frame's caps sized by its memory budget, the farthest draws dropped first, and textures streamed without their largest mips. The caps are now the same on every GPU, and a world past its memory ends a shipped game | A game's world nears the memory of a GPU it targets |
 | Upscalers behind the render scale: DLSS, FSR, XeSS | A game's frame needs one |
 | Ray-traced GI and reflections over the path tracer's scene, where the GPU has ray queries (no macOS driver does) | A game's look needs them |
+| The tracer held to Cycles past the Cornell box, a scene each: GGX and metals with multiple scattering as Cycles has it, glass, textures and normal maps, lights' units, cones and ranges, the sky | Traced views must stand for Blender's light past Lambertian surfaces |
 
 ### Text, a game's UI and audio
 

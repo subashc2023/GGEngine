@@ -2269,12 +2269,12 @@ pub enum ViewMode {
     ReflectionRays,
     /// The view's light as paths traced through its models find it, [`PATH_SAMPLES`] a pixel.
     ///
-    /// It's a reference for the light the view shades, read as [`ViewMode::DirectLight`]. It leaves
-    /// out fog, haze, skinned meshes and games' own shaders. The view grows less noisy frame by
-    /// frame. A rare bright path, which would show as a speck, counts in part until paths as bright
-    /// confirm it. A capture waits until every pixel has taken all its paths, at
-    /// most 25 s. After that, it fails with `api.path_traced`, saying how many each took. A GPU
-    /// without ray queries, as macOS's are, traces the same light several times slower.
+    /// It's light as it travels, as Cycles renders it, read as [`ViewMode::DirectLight`]: emitters
+    /// light what they face, and nothing is clamped. It leaves out fog, haze, skinned meshes and
+    /// games' own shaders. The view grows less noisy frame by frame. A capture waits until every
+    /// pixel has taken all its paths, at most 25 s. After that, it fails with `api.path_traced`,
+    /// saying how many each took. A GPU without ray queries, as macOS's are, traces the same
+    /// light several times slower.
     PathTraced,
     /// An image the frame makes, by debug name, read by its kind:
     ///

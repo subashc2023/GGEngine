@@ -1,4 +1,5 @@
-//! The path tracer: a reference for the light the view shades.
+//! The path tracer: light as it travels, as Cycles renders it, which the view's shading is checked
+//! against.
 //!
 //! [`ViewMode::PathTraced`] shows it. `shaders/trace.slang` says what it computes. This module
 //! keeps what it traces and plans its passes.
@@ -33,12 +34,9 @@
 //! - Each pixel's light is summed, unexposed, over its paths in a graph buffer that frames keep by
 //!   name. A pixel takes the paths a frame that come nearest [`FRAME_TIME`] on the GPU, one at
 //!   least ([`Pace`]), until the samples asked for. After that, the image holds.
-//! - For [`Fireflies::Reweighted`], each pixel's light again, exposed, split by brightness into 7
-//!   sums in a graph buffer of its own, 84 bytes a pixel, which a pass of its own reweights into
-//!   the view's colors.
 //! - Tracing starts over as what it reads changes: the viewpoint or the view's size, the
-//!   instances, the lights, the sky, the exposure, the fireflies' handling, a mesh, texture or
-//!   material coming, changing or going, or a frame that didn't trace.
+//!   instances, the lights, the sky, the exposure, the bounces, a mesh, texture or material
+//!   coming, changing or going, or a frame that didn't trace.
 //! - A frame that leaves out an instance whose hierarchy has yet to build or copy shows what it
 //!   traced, but its paths don't count: the next frame starts over. So an image counted whole has
 //!   every instance.
@@ -65,7 +63,7 @@ use tracing::debug;
 
 use crate::mesh::{FrameData, MeshPass, TracedInstance, TracedMesh};
 use crate::packed::HEADER_VERTICES;
-use crate::{Draws, Fireflies, PackedVertex, codes, halves};
+use crate::{Draws, PackedVertex, codes, halves};
 
 pub(crate) static QUERIED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/trace.spv"));
 pub(crate) static WALKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/trace_walked.spv"));
@@ -93,10 +91,6 @@ const TREE_BYTES: u64 = 116;
 /// The bytes the sky's distribution takes: `SKY_TEXELS` + 1 sums of an `f32`, as `sky_main` in
 /// `shaders/trace.slang` writes them.
 const SKY_BYTES: u64 = (6 * 64 * 64 + 1) * 4;
-
-/// The bytes a pixel's light split by brightness takes, for [`Fireflies::Reweighted`]:
-/// `BRIGHTNESS_CASCADES` in `shaders/trace.slang`, of three `f32`s each.
-const CASCADE_BYTES: u64 = 7 * 12;
 
 /// The most paths a pixel takes in a frame until a frame since tracing started over is timed.
 ///
@@ -304,7 +298,7 @@ struct TraceData {
     taken: u32,
     samples: u32,
     target: u32,
-    reweighting: u32,
+    bounces: u32,
     instance_count: u32,
     parts: [u32; 2],
     center: [f32; 3],
@@ -319,7 +313,6 @@ struct TracePush {
     frame: u64,
     traced: u64,
     sums: u64,
-    cascades: u64,
     emitters: u64,
     tree: u64,
     sky: u64,
@@ -417,7 +410,8 @@ pub(crate) struct Seen<'a> {
     pub(crate) uploaded: bool,
     /// The paths a pixel takes in all: at least one.
     pub(crate) samples: u32,
-    pub(crate) fireflies: Fireflies,
+    /// The most a path bounces ([`ViewMode::PathTraced`](crate::ViewMode::PathTraced)).
+    pub(crate) bounces: u32,
     /// The GPU time of the frame two before, if known ([`Frame::gpu_time`]).
     pub(crate) gpu_time: Option<Duration>,
 }
@@ -430,8 +424,9 @@ pub(crate) struct Seen<'a> {
 /// - The sky's, which makes its distribution, `sky`.
 /// - The paths', with the view's size, the light it sums into, and the colors it writes. The view
 ///   shows those colors.
-/// - For [`Fireflies::Reweighted`], the fireflies', which writes those colors in place of the
-///   paths' pass, from the light that pass splits into `cascades`.
+/// - Where asked, the read of those colors back ([`Renderer::path_traced_read`]).
+///
+/// [`Renderer::path_traced_read`]: crate::Renderer::path_traced_read
 pub(crate) struct Plan {
     micromaps: Option<(PassId, PassId, BufferId)>,
     emitting: PassId,
@@ -442,7 +437,7 @@ pub(crate) struct Plan {
     size: [u32; 2],
     sums: BufferId,
     shown: ImageId,
-    reweighting: Option<(PassId, BufferId)>,
+    read: Option<PassId>,
 }
 
 impl Plan {
@@ -1001,7 +996,6 @@ pub(crate) struct TracePass {
     pipeline: ComputePipeline,
     emitting: ComputePipeline,
     weighing: ComputePipeline,
-    reweighting: ComputePipeline,
     scene: Scene,
     /// The instances the frame traces, and their [`Bits`], kept so frames don't allocate.
     found: Vec<TracedInstance>,
@@ -1034,7 +1028,7 @@ pub(crate) struct TracePass {
     lights: Vec<u8>,
     sky: Option<f32>,
     exposure: f32,
-    fireflies: Fireflies,
+    bounces: u32,
     /// The paths each pixel took before the frame being recorded, and those it takes.
     taken: u32,
     taking: u32,
@@ -1090,12 +1084,6 @@ impl TracePass {
                 c"emitters_main",
             )?,
             weighing: ComputePipeline::new(device, "path traced sky", spirv, c"sky_main")?,
-            reweighting: ComputePipeline::new(
-                device,
-                "path traced fireflies",
-                spirv,
-                c"fireflies_main",
-            )?,
             scene,
             found: Vec::new(),
             kept: HashSet::new(),
@@ -1115,7 +1103,7 @@ impl TracePass {
             lights: Vec::new(),
             sky: None,
             exposure: 0.0,
-            fireflies: Fireflies::Kept,
+            bounces: 0,
             taken: 0,
             taking: 0,
             waiting: false,
@@ -1151,7 +1139,7 @@ impl TracePass {
 
     /// Declares in `graph` the passes tracing the view, of `size` pixels: the bake's and the
     /// build's, of `baking` bytes of micromaps' opacity, if any, the emitters', building a tree of
-    /// up to `room` emitters, the sky's, the paths', then the fireflies' as `fireflies` says.
+    /// up to `room` emitters, the sky's, the paths', then the read of their colors if `read`.
     ///
     /// The sky's and the paths' sample `sky`, the sky's light, if the frame prefilters it.
     pub(crate) fn plan(
@@ -1160,7 +1148,7 @@ impl TracePass {
         sky: impl Iterator<Item = ImageId> + Clone,
         room: u32,
         baking: u64,
-        fireflies: Fireflies,
+        read: bool,
     ) -> Plan {
         let micromaps = (baking > 0).then(|| {
             let opacity = graph.buffer("path traced opacity", baking);
@@ -1172,9 +1160,6 @@ impl TracePass {
         let shown = graph.hdr("path traced", size);
         let pixels = u64::from(size[0]) * u64::from(size[1]);
         let sums = graph.buffer("path traced light", pixels * 16);
-        // Only while reweighting: at 4K, 697 MB.
-        let cascades = (fireflies == Fireflies::Reweighted)
-            .then(|| graph.buffer("path traced cascades", pixels * CASCADE_BYTES));
         let tree = graph.buffer("path traced emitters", u64::from(room) * TREE_BYTES);
         let weights = graph.buffer("path traced sky", SKY_BYTES);
         // Added every frame that traces, so the frames keep the tree and the sky's distribution:
@@ -1190,16 +1175,10 @@ impl TracePass {
         let pass = pass
             .read_buffer(tree)
             .read_buffer(weights)
-            .write_buffer(sums);
-        let pass = match cascades {
-            Some(cascades) => pass.write_buffer(cascades),
-            None => pass.overwrite(shown),
-        };
-        let pass = pass.add();
-        let reweighting = cascades.map(|cascades| {
-            let pass = graph.compute(label!("path traced fireflies"));
-            (pass.read_buffer(cascades).overwrite(shown).add(), cascades)
-        });
+            .write_buffer(sums)
+            .overwrite(shown)
+            .add();
+        let read = read.then(|| graph.read_image(label!("read path traced"), shown));
         Plan {
             micromaps,
             emitting,
@@ -1210,7 +1189,7 @@ impl TracePass {
             size,
             sums,
             shown,
-            reweighting,
+            read,
         }
     }
 
@@ -1300,7 +1279,7 @@ impl TracePass {
             || seen.sky != self.sky
             || seen.prefiltered
             || seen.exposure != self.exposure
-            || seen.fireflies != self.fireflies
+            || seen.bounces != self.bounces
             || seen.uploaded
             || picked != self.picked;
         self.picked = picked;
@@ -1313,7 +1292,7 @@ impl TracePass {
             self.lights.extend_from_slice(seen.lights);
             self.sky = seen.sky;
             self.exposure = seen.exposure;
-            self.fireflies = seen.fireflies;
+            self.bounces = seen.bounces;
         }
         self.number = seen.number;
         self.waiting = waiting;
@@ -1322,7 +1301,8 @@ impl TracePass {
         Ok(())
     }
 
-    /// Records `plan`'s passes.
+    /// Records `plan`'s passes, and returns the frame's number if it reads the paths' colors back,
+    /// else 0.
     ///
     /// The bake's and the emitters' read only the materials of the frame's data that `partial`
     /// uploaded, the bake's `meshes` too. The sky's and the paths' read the frame's data that
@@ -1334,7 +1314,7 @@ impl TracePass {
         meshes: &MeshPass,
         partial: u64,
         frame_data: impl Fn(&dyn Fn(ImageId) -> u32) -> FrameData,
-    ) -> Result<()> {
+    ) -> Result<u64> {
         if let Some((baking, building, opacity)) = plan.micromaps {
             let Scene::Queried(Queried {
                 micromaps: Some(micromaps),
@@ -1354,7 +1334,6 @@ impl TracePass {
             frame: 0,
             traced: address(&self.traced_table),
             sums: 0,
-            cascades: 0,
             emitters: address(&self.emitter_table),
             tree: 0,
             sky: 0,
@@ -1389,17 +1368,13 @@ impl TracePass {
             size: plan.size,
             taken: self.taken,
             samples: self.taking,
-            target: 0,
-            reweighting: u32::from(plan.reweighting.is_some()),
+            target: pass.storage(plan.shown, 0),
+            bounces: self.bounces,
             instance_count: 0,
             parts: [0; 2],
             center: [0.0; 3],
             rows: [[0.0; 3]; 3],
         };
-        match plan.reweighting {
-            Some((_, cascades)) => push.cascades = pass.address(cascades),
-            None => trace.target = pass.storage(plan.shown, 0),
-        }
         match &self.scene {
             Scene::Queried(queried) => trace.scene = halves(queried.tlas.address()),
             Scene::Walked(walked) => {
@@ -1421,22 +1396,14 @@ impl TracePass {
         let [across, down] = plan.size.map(|side| side.div_ceil(GROUP));
         pass.dispatch([across, down, 1]);
         drop(pass);
-        if let Some((reweighting, cascades)) = plan.reweighting {
-            let mut pass = frame.compute(reweighting);
-            trace.target = pass.storage(plan.shown, 0);
-            let push = TracePush {
-                trace: pass.upload(bytemuck::bytes_of(&trace))?.address(),
-                cascades: pass.address(cascades),
-                ..push
-            };
-            pass.set_pipeline(&self.reweighting);
-            pass.push_constants(bytemuck::bytes_of(&push));
-            pass.dispatch([across, down, 1]);
-        }
         if !self.waiting {
             self.taken += self.taking;
         }
-        Ok(())
+        let Some(read) = plan.read else {
+            return Ok(0);
+        };
+        frame.read_image(read)?;
+        Ok(frame.number())
     }
 }
 

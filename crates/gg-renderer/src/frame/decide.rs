@@ -1,7 +1,7 @@
 //! What a frame does with the game's view, decided from its data and what the renderer knows, with
 //! no effects.
 
-use crate::{Antialiasing, Fireflies, Outline, RenderData, ViewMode};
+use crate::{Antialiasing, Outline, RenderData, ViewMode};
 
 /// What a frame shows as the game's view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,8 +58,8 @@ pub(super) struct Decided<'a> {
     pub(super) image_shown: Option<&'a str>,
     /// How many paths a pixel takes, if the view renders paths traced.
     pub(super) samples: Option<u32>,
-    /// How the paths traced show their fireflies; [`Fireflies::Kept`] without them.
-    pub(super) fireflies: Fireflies,
+    /// The most a path bounces; 0 without paths traced.
+    pub(super) bounces: u32,
     /// Whether the view shows paths traced: `Some(true)` if the renderer traces.
     pub(super) path_traced: Option<bool>,
     /// Whether the frame keeps the view tonemapped in 8-bit sRGB: for a read back, and for an SDR
@@ -94,9 +94,9 @@ pub(super) fn decide<'a>(data: &RenderData<'a>, facts: Facts) -> Decided<'a> {
         Shows::Nothing
     };
     let renders = shows == Shows::View;
-    let (samples, fireflies) = match data.view_mode {
-        Some(ViewMode::PathTraced { samples, fireflies }) if renders => (Some(samples), fireflies),
-        _ => (None, Fireflies::Kept),
+    let (samples, bounces) = match data.view_mode {
+        Some(ViewMode::PathTraced { samples, bounces }) if renders => (Some(samples), bounces),
+        _ => (None, 0),
     };
     // The view's tonemapped image is kept only for what reads it after the tonemapping: the
     // outline, a read back, and a UI painting the view among its shapes. Otherwise the frame pass
@@ -120,7 +120,7 @@ pub(super) fn decide<'a>(data: &RenderData<'a>, facts: Facts) -> Decided<'a> {
             _ => None,
         },
         samples,
-        fireflies,
+        bounces,
         path_traced: samples.map(|_| facts.traces),
         sdr_kept: data.read_view || (composed && !facts.hdr_output),
         hdr_kept: composed && facts.hdr_output,
@@ -362,7 +362,7 @@ mod tests {
         const TRACED: Change = |data| RenderData {
             view_mode: Some(ViewMode::PathTraced {
                 samples: 4,
-                fireflies: Fireflies::Kept,
+                bounces: 8,
             }),
             ..data
         };

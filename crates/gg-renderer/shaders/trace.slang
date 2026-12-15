@@ -1,56 +1,44 @@
-// Traces paths through the view's models, as src/trace.rs plans it: a reference for the light the
-// view shades. Each pixel, a thread, traces `Trace::samples` paths from the camera, adds what they
-// bring to the light its earlier paths brought, unexposed, and writes the mean, exposed, into the
-// view's colors for the tonemap pass.
+// Traces paths through the view's models, as src/trace.rs plans it: light as it travels, the plain
+// mean of the paths, as Cycles renders it. Each pixel, a thread, traces `Trace::samples` paths from
+// the camera, adds what they bring to the light its earlier paths brought, unexposed, and writes
+// the mean, exposed, into the view's colors for the tonemap pass.
 //
-// Unidirectional path tracing, at most `MOST_BOUNCES` bounces, Russian roulette after
-// `SURE_BOUNCES`:
-// - At each hit, every light whose light reaches it by next-event estimation, with a shadow ray:
-//   the frame's lights are deltas, and the sky holds no sun a directional light stands for. A
-//   faint light's shadow ray is traced by chance (`FAINT`).
-// - At each hit too, the sky's light by next-event estimation: a way drawn by its light
-//   (`sky_direction`), weighed against a bounce finding the sky by multiple importance sampling,
-//   as pbrt-v4's image light is. Bounces alone find a small bright patch of sky, such as the glow
-//   round a sun cut out as a light, in a few paths in hundreds: specks.
-// - Then a bounce: the walk's way out (below), the cosine, or straight through, picked by their
-//   estimated shares.
-// - Straight through is glass: a smooth thin wall, as KHR_materials_transmission has it without a
-//   volume, passing its transmission's share of the diffuse, tinted. Shadow rays pass it times
-//   what it lets through (`visibility`). The lobe is a delta, with no next-event estimate of its
-//   own: lights behind a pane reach a path only by the shadow rays of points past it.
-// - The sky's light (its specular cube's level 0) where a path escapes, weighed against its
-//   next-event estimate after a bounce; emission where it hits it, and an unlit material's color,
-//   each over the exposure, as the view shows them already exposed.
-// - Emission and unlit colors only on paths whose every bounce took the specular lobe or went
-//   straight through, as the raster shows them: directly and in reflections, lighting nothing;
-//   lights stand for what glows. There, the specular lobe also takes an emitter's light by
-//   next-event estimation, one picked by a light tree (emitter_tree.slang) by where it is and
-//   faces and, in part, by the lobe, weighed against hitting it by multiple importance sampling:
-//   a small emitter in a rough reflection would come in a few paths in thousands. It's tried as
-//   often as the lobe is picked, at least a quarter of the time (`glow_chance`), and a faint
-//   emitter's shadow ray is traced by chance (`FAINT`), each its light over the chance.
-// - Materials as shading.slang's `surface_of` reads them, their maps at level 0, by its `brdf`.
-//   Specular light scattered more than once, which `brdf`'s GGX loses, by Heitz et al.'s random
-//   walk on the microsurface (`walked`): exact, where compensations such as Turquin's and the
-//   raster's Fdez-Agüera's are 10% off for a rough colored metal.
-// - After a bounce, surfaces at least as rough as the roughest the path has bounced off (passing
-//   straight through isn't bouncing off), a diffuse bounce the roughest, up to
-//   `MOST_ROUGHNESS_FLOOR`: path space regularization (Kaplanyan and Dachsbacher, 2013). A rough
-//   bounce rarely finds a smooth surface's peak toward a light, so a few paths bring all its light:
-//   specks. It blurs that light, which the raster's diffuse light leaves out and its reflections
-//   show only as the view sees it.
-// - The first hit antialiased by jittering each path within its pixel.
-// - Back faces culled but where a material is double-sided, as the view's draws cull them.
-// - A masked material's triangles hit where its alpha, at level 0, is at least its cutoff, as the
-//   masked shader draws them. Over an opacity micromap (src/trace.rs), rays test only where
+// Unidirectional path tracing with next-event estimation, as pbrt-v4's `PathIntegrator` has it:
+// - At each point a path reaches, the light of each of the frame's lights, by a shadow ray: lights
+//   are deltas. The sky holds no sun a directional light stands for.
+// - The light of one emitter, a triangle whose material gives off light: one a light tree picks by
+//   where it is and faces (emitter_tree.slang), a point uniform on it, and a shadow ray.
+// - The sky's light: a way drawn by its light (`sky_direction`), and a shadow ray.
+// - Then a bounce by one of the point's lobes (`Lobes`): diffuse, specular, or straight through
+//   glass.
+// - Emitters and the sky are found both ways, by next-event estimation and by bouncing into them.
+//   Each way's light is weighed against the other's density by the power heuristic (Veach, 1997,
+//   chapter 9), so their weights add to 1 for each path.
+// - Emission counts wherever a path finds it: emitters light what they face. An unlit material's
+//   color is its emission.
+// - Bounces count as Cycles' Max Bounces counts them: at `Trace::bounces` of 0, points are lit only
+//   straight from lights, emitters and the sky. Next-event estimation runs at the camera's point
+//   and after each of the first `bounces` bounces; one bounce more finds only emission and the sky,
+//   weighed against it. Nothing ends a path sooner but its leaving the world or scattering nothing.
+// - Materials as shading.slang's `surface_of` reads them, their maps at level 0, by its `brdf`:
+//   glTF's BRDF, GGX scattering once.
+// - Glass is a thin wall, as KHR_materials_transmission has it without a volume, passing its
+//   transmission's share of the diffuse, tinted: a delta lobe. Shadow rays pass it times what it
+//   lets through (`visibility`), so lights behind a pane reach a path by the shadow rays of points
+//   past it.
+// - A blended material's triangles cover their alpha's share: paths pass them with the chance
+//   their alpha leaves, and shadow rays times that share. Passing isn't bouncing, for blends and
+//   glass alike.
+// - A masked material's triangles are hit where its alpha, at level 0, is at least its cutoff, as
+//   the masked shader draws them. Over an opacity micromap (src/trace.rs), rays test only where
 //   opacity.slang left the answer unknown.
-// - A blended material's triangles cover their alpha's share, as glTF's coverage: paths pass them
-//   with the chance their alpha leaves, and shadow rays times that share. Passes count toward
-//   `MOST_BOUNCES`.
+// - Back faces are culled, except where a material is double-sided, as the view's draws cull them.
+// - Ways below a point's shading normal's horizon or its triangle's carry nothing, whichever way
+//   finds them.
+// - The first hit is antialiased by jittering each path within its pixel: a box filter a pixel
+//   wide, as Cycles' Box filter of width 1.
 //
-// Where `Trace::reweighting`, each path's light is also split by brightness into cascades
-// (`split`), and `fireflies_main` writes the view's colors from them in place of the mean: a lone
-// bright path counts in part until paths as bright confirm it, which it otherwise shows as a speck.
+// gpu.rs's `paths_traced_through_the_cornell_box_match_cycles` holds it to Cycles, pixel by pixel.
 //
 // Rays find what they hit through ray queries (`trace_main`), or, on a GPU without them, by walking
 // the hierarchies of boxes src/trace.rs builds with gg-bvh (`walk_main`): one over the scene's
@@ -118,11 +106,10 @@ struct Trace {
     // The paths each pixel took in earlier frames, and how many more it takes in this one.
     uint taken;
     uint samples;
-    // The view's colors, a bindless storage image, which the paths' pass writes but where it
-    // reweights; then `fireflies_main` does.
+    // The view's colors, a bindless storage image, which the paths' pass writes.
     uint target;
-    // 1 where the paths' light also goes into `TracePush::cascades`, for `fireflies_main`.
-    uint reweighting;
+    // The most a path bounces, as `path` counts them.
+    uint bounces;
     // How many instances `walk_main` walks: without any, its hierarchy has no node.
     uint instance_count;
     // The parts of `walk_main`'s scene, two words each, an address as two words; else 0.
@@ -133,18 +120,14 @@ struct Trace {
 };
 
 // What the passes read: the paths' (`trace_main`, `walk_main`) all; the emitters'
-// (`emitters_main`) all but `trace`, `sums`, `cascades` and `sky`, and only the materials of
-// `frame`; the sky's (`sky_main`) `frame`'s sky and `sky`; the fireflies' (`fireflies_main`)
-// `trace` and `cascades`.
+// (`emitters_main`) all but `trace`, `sums` and `sky`, and only the materials of `frame`; the sky's
+// (`sky_main`) `frame`'s sky and `sky`.
 struct TracePush {
     Trace* trace;
     Frame* frame;
     Traced* traced;
     // Each pixel's light, summed over its paths, unexposed: RGB, by `y * width + x`.
     float4* sums;
-    // Where `Trace::reweighting`, each pixel's light again, exposed, split by brightness into
-    // `BRIGHTNESS_CASCADES` sums (`split`): RGB, by `(cascade * height + y) * width + x`.
-    float* cascades;
     // Each emitter, a triangle whose material gives off light: its instance's index in `traced`
     // and its index in the instance's mesh.
     uint2* emitters;
@@ -163,26 +146,6 @@ struct TracePush {
 
 // How many pixels across and down a workgroup takes: `GROUP` in src/trace.rs.
 static const uint GROUP = 8;
-// Roulette ends nearly every path before it: at 8, a closed room of albedo 0.8 loses 0.8^8 of its
-// light, 17%.
-static const uint MOST_BOUNCES = 64;
-static const uint SURE_BOUNCES = 3;
-// The most the roughness floor rises to. At 0.4, Bistro keeps half again as many specks by its
-// manhole; at 1, it loses nearly twice the light there, for a tenth fewer. Cycles' Filter Glossy,
-// at its default, floors GGX's alpha after a diffuse bounce at 0.41 or more; this, at 0.25.
-static const float MOST_ROUGHNESS_FLOOR = 0.5;
-// The least light a light's shadow ray is always traced for: what it reflects unshadowed, exposed,
-// in its strongest channel (`strongest`). A fainter one's is traced by chance, its light over the
-// chance, so none brings a path more than this in any channel; judged by luminance, a pure blue
-// one brought 14 times it. Bistro's 96 point lights' shadow rays were 40% of its paths' time. An
-// emitter's shadow ray is traced by the same rule, by what its point reflects singly scattered.
-static const float FAINT = 0.01;
-
-// The strongest of a color's channels.
-float strongest(float3 color) {
-    return max(max(color.r, color.g), color.b);
-}
-
 // PCG's 32-bit generator (O'Neill, 2014), its state seeded by `pcg2d` from the pixel and the path.
 struct Random {
     uint state;
@@ -318,13 +281,15 @@ float3 passed(Material* materials, uint instance, uint primitive, float2 weights
     float4 surface = sampled_at(material, 1, uv);
     float3 f0 = specular_color(material, color.rgb, surface);
     float3 diffuse_f0;
-    float3 diffuse = diffuse_of(material, color.rgb, surface, f0, diffuse_f0);
+    float diffuse_f90;
+    float3 diffuse = diffuse_of(material, color.rgb, surface, f0, diffuse_f0, diffuse_f90);
     float4x4 transform = world_from_mesh(corners.header, object_to_world);
     float3 a = mul(transform, float4(corners.a.position, 1.0)).xyz;
     float3 b = mul(transform, float4(corners.b.position, 1.0)).xyz;
     float3 c = mul(transform, float4(corners.c.position, 1.0)).xyz;
     float cosine = abs(dot(normalize(cross(b - a, c - a)), direction));
-    float3 through = material.transmission * diffuse * (1.0 - schlick(diffuse_f0, cosine));
+    float3 through =
+        material.transmission * diffuse * (1.0 - schlick(diffuse_f0, diffuse_f90, cosine));
     return left + (1.0 - left) * through;
 }
 
@@ -749,18 +714,8 @@ struct Found {
     float3 emissive;
     float3 geometric;
     bool front;
-    // The point lifted onto the smooth surface its corners' normals describe, on the side the ray
-    // came from: onto each corner's tangent plane it lies under, weighted as the point is (Hanika,
-    // "Hacking the Shadow Terminator", Ray Tracing Gems II, 2021).
-    float3 lifted;
     float area;
 };
-
-// How far `p` lies under the plane through `corner` square to unit `normal`, as a vector along
-// `normal`; 0 above it.
-float3 under(float3 p, float3 corner, float3 normal) {
-    return min(dot(p - corner, normal), 0.0) * normal;
-}
 
 Found found(Material* materials, Hit hit, float3 direction) {
     Corners corners = corners_of(hit.instance, hit.primitive);
@@ -787,10 +742,6 @@ Found found(Material* materials, Hit hit, float3 direction) {
     // A mirroring transform reverses the winding the cross product follows.
     out.geometric = normalize(crossed) * ta.side;
     out.front = dot(out.geometric, direction) < 0.0;
-    float toward = out.front ? 1.0 : -1.0;
-    out.lifted = out.world - w.x * under(out.world, wa, normalize(ta.normal) * toward)
-        - w.y * under(out.world, wb, normalize(tb.normal) * toward)
-        - w.z * under(out.world, wc, normalize(tc.normal) * toward);
     out.area = 0.5 * length(crossed);
     return out;
 }
@@ -817,117 +768,76 @@ float3 visible_normal(float3 v, float alpha, float2 u) {
     return normalize(float3(alpha * h.x, alpha * h.y, max(h.z, 0.0)));
 }
 
-// Specular light on a GGX microsurface by Heitz et al.'s random walk ("Multiple-Scattering
-// Microfacet BSDFs with the Smith Model", 2016, its conductor): heights uniform from -1 to 1,
-// directions about +Z. A walk from the top meets the surface where Smith's masking says, reflects
-// off a normal visible from where it came, by Schlick's Fresnel, and leaves or meets it again. Its
-// first scattering is `brdf`'s specular.
-
-// The most scatterings a walk takes: rough GGX's need more than 8 for 0.02% of their light, 16 for
-// none of a million paths.
-static const uint MOST_SCATTERINGS = 16;
-// The height of a walk that left: above every height of the surface.
-static const float LEFT = 2.0;
-
-// Smith's Λ of GGX of `alpha2` toward unit `w`, either side of the horizon: Λ(-w) = -1 - Λ(w).
+// GGX's Smith Λ toward unit `w`, above the horizon, of `alpha2`, roughness to the fourth power.
 float smith_lambda(float3 w, float alpha2) {
     float z2 = w.z * w.z;
-    float root = sqrt(1.0 + alpha2 * (1.0 - z2) / z2);
-    return w.z > 0.0 ? 0.5 * (root - 1.0) : -0.5 * (root + 1.0);
+    return 0.5 * (sqrt(1.0 + alpha2 * (1.0 - z2) / z2) - 1.0);
 }
 
-// The share of the surface's heights below `h`.
-float below(float h) {
-    return saturate(0.5 * (h + 1.0));
+// The density by solid angle with which GGX's normals of `alpha2` visible from `v` reflect `v` to
+// `l`, both about the normal, as `visible_normal` draws them: D(h) G1(v) / (4 v.z).
+float specular_density(float3 v, float3 l, float alpha2) {
+    float3 h = normalize(v + l);
+    float spread = h.z * h.z * (alpha2 - 1.0) + 1.0;
+    float distribution = alpha2 / (PI * spread * spread);
+    return distribution / ((1.0 + smith_lambda(v, alpha2)) * 4.0 * v.z);
 }
 
-// Where a walk going `w` from height `h` next meets the surface, or `LEFT`, from uniform `u`. Going
-// up, it leaves with the chance nothing above masks it, Smith's G1 at `h`: below(h)^Λ(w).
-float next_height(float3 w, float h, float alpha2, float u) {
-    if (w.z > 0.9999) {
-        return LEFT;
-    }
-    if (w.z < -0.9999) {
-        return 2.0 * u * below(h) - 1.0;
-    }
-    if (abs(w.z) < 0.0001) {
-        return h;
-    }
-    float lambda = smith_lambda(w, alpha2);
-    if (w.z > 0.0 && u > 1.0 - pow(below(h), lambda)) {
-        return LEFT;
-    }
-    return clamp(2.0 * below(h) / pow(1.0 - u, 1.0 / lambda) - 1.0, -1.0, 1.0);
+// What a point scatters, about its shading normal, +Z, in three lobes, and the chance a bounce
+// picks each. Their sum is `brdf`'s glTF BRDF and glass's straight way through.
+// - Diffuse: Lambertian, less the dielectric's Fresnel at v.h.
+// - Specular: GGX scattering once. Light its microsurface scatters more than once is lost, as
+//   pbrt-v4's and Cycles' plain GGX lose it.
+// - Straight through: a delta, glass's share of the diffuse less the dielectric's Fresnel toward
+//   the view, as shading.slang's `passing` lets it through.
+// Each lobe's chance is its share of what it scatters head-on, which bounds its weight. A bounce
+// picks one by its chance, then a way by it, and weighs the way by every lobe's density: one-sample
+// multiple importance sampling over the lobes (Veach, 1997, 9.2.4), as pbrt-v4's and Cycles'
+// mixtures do.
+struct Lobes {
+    // Toward the view.
+    float3 v;
+    float alpha2;
+    // What passes straight through, per unit of light behind.
+    float3 passing;
+    float specular_chance;
+    float diffuse_chance;
+    float passing_chance;
+};
+
+// `lit`'s lobes, `v` toward its view about its normal, and `passing`, glass's share of its diffuse
+// before Fresnel. Every chance is 0 where it scatters nothing.
+Lobes lobes_of(Surface lit, float3 v, float3 passing) {
+    Lobes lobes;
+    lobes.v = v;
+    lobes.alpha2 = lit.alpha2;
+    lobes.passing = passing * (1.0 - schlick(lit.diffuse_f0, lit.diffuse_f90, lit.n_dot_v));
+    float specular = luminance(schlick(lit.f0, lit.f90, lit.n_dot_v));
+    float diffuse = luminance(lit.diffuse_color * (1.0 - lit.diffuse_f0));
+    float through = luminance(lobes.passing);
+    float shares = specular + diffuse + through;
+    float scale = shares > 0.0 ? 1.0 / shares : 0.0;
+    lobes.specular_chance = specular * scale;
+    lobes.diffuse_chance = diffuse * scale;
+    lobes.passing_chance = through * scale;
+    return lobes;
 }
 
-// A way `l` out of the surface from view `v` by one walk, and what of the light arriving along it
-// reaches `v`, its scatterings' Fresnel: the BRDF times the cosine over the density of `l`. False
-// where the walk hasn't left after `MOST_SCATTERINGS`.
-bool walked(float3 v, float alpha2, float3 f0, inout Random random, out float3 l,
-            out float3 carried) {
-    float alpha = sqrt(alpha2);
-    l = -v;
-    carried = float3(1.0);
-    float h = 1.0;
-    for (uint i = 0; i <= MOST_SCATTERINGS; i++) {
-        h = next_height(l, h, alpha2, next(random));
-        if (h == LEFT) {
-            return true;
-        }
-        if (i == MOST_SCATTERINGS) {
-            break;
-        }
-        float3 from = -l;
-        float3 m = visible_normal(from, alpha, float2(next(random), next(random)));
-        carried *= schlick(f0, dot(from, m));
-        l = reflect(l, m);
+// The density by solid angle with which a bounce of `lobes` takes way `l`, about the normal: 0
+// below the horizon.
+float bounce_density(Lobes lobes, float3 l) {
+    if (l.z <= 0.0) {
+        return 0.0;
     }
-    return false;
+    float specular = lobes.specular_chance > 0.0
+        ? lobes.specular_chance * specular_density(lobes.v, l, lobes.alpha2)
+        : 0.0;
+    return specular + lobes.diffuse_chance * l.z / PI;
 }
-
-// The light from `l` that one walk from view `v` reflects toward `v` after its first scattering,
-// per unit of that light: the BRDF past `brdf`'s specular, times the cosine, as an estimate whose
-// mean is exact. At each scattering, the share its normals visible from where it came reflect
-// toward `l`, times the chance nothing above masks `l`.
-float3 scattered_later(float3 v, float3 l, float alpha2, float3 f0, inout Random random) {
-    float alpha = sqrt(alpha2);
-    float lambda = smith_lambda(l, alpha2);
-    float3 way = -v;
-    float3 carried = float3(1.0);
-    float3 sum = float3(0.0);
-    float h = 1.0;
-    for (uint i = 0; i < MOST_SCATTERINGS; i++) {
-        h = next_height(way, h, alpha2, next(random));
-        if (h == LEFT) {
-            break;
-        }
-        float3 from = -way;
-        float3 m = normalize(from + l);
-        float c = dot(from, m);
-        if (i > 0 && m.z > 0.0 && c > 0.0) {
-            float spread = m.z * m.z * (alpha2 - 1.0) + 1.0;
-            float distribution = alpha2 / (PI * spread * spread);
-            // The surface's area seen from `from`, by which its visible normals' density divides.
-            float seen = 0.5 * (from.z + sqrt(from.z * from.z + (1.0 - from.z * from.z) * alpha2));
-            float unmasked = l.z > 0.9999 ? 1.0 : pow(below(h), lambda);
-            sum += carried * schlick(f0, c) * (distribution / (4.0 * seen) * unmasked);
-        }
-        float3 next_normal = visible_normal(from, alpha, float2(next(random), next(random)));
-        carried *= schlick(f0, dot(from, next_normal));
-        way = reflect(way, next_normal);
-    }
-    return sum;
-}
-
-// Emitters, the triangles whose materials give off light, found two ways where that light counts:
-// by hitting them, and by next-event estimation (`glow_reaching`). Each way's light is weighed by
-// the power heuristic against the other's density (Veach, 1997, chapter 9). Weights need only add
-// to 1 for each path, so the lobe's density is its first scattering's (`lobe_density`). Both ways
-// ignore the chance of passing glass, blends and roulette, which costs variance only where it's
-// low.
 
 // The light a material gives off where its color, maps', vertices' and tint's, is `color`, at `uv`,
-// with its instance's `emissive`: an unlit one's color, else its emission. Unexposed.
+// with its instance's `emissive`: an unlit one's color, else its emission. As the view shows it,
+// exposed.
 float3 emitted(Material material, float4 color, float2 uv, float3 emissive) {
     if ((material.flags & UNLIT) != 0) {
         return color.rgb;
@@ -944,19 +854,10 @@ float weighed(float mine, float other) {
     return 1.0 / (1.0 + ratio * ratio);
 }
 
-// The density, by solid angle, of the specular lobe's way `l` from view `v`, both about the normal,
-// as the walk's first scattering takes it: GGX's visible normals, G1(v) D(h) / (4 v.z).
-float lobe_density(float3 v, float3 l, float alpha2) {
-    float3 h = normalize(v + l);
-    float spread = h.z * h.z * (alpha2 - 1.0) + 1.0;
-    float distribution = alpha2 / (PI * spread * spread);
-    return distribution / ((1.0 + smith_lambda(v, alpha2)) * 4.0 * v.z);
-}
-
-// The emitter a walk of the tree picks at `p`, on a surface of normal `n` and specular lobe `lobe`,
-// drawing a number at each node, and its chance: 0 where none can light `p`. A tree of one emitter
-// picks it where its power is above 0.
-uint picked_emitter(float3 p, float3 n, Lobe lobe, inout Random random, out float chance) {
+// The emitter a walk of the tree picks at `p`, on a surface of normal `n`, drawing a number at each
+// node, and its chance: 0 where none can light `p`. A tree of one emitter picks it where its power
+// is above 0.
+uint picked_emitter(float3 p, float3 n, inout Random random, out float chance) {
     uint count = push.emitter_count;
     TreeParts tree = parts_of(push.tree, count);
     if (count == 1) {
@@ -968,7 +869,7 @@ uint picked_emitter(float3 p, float3 n, Lobe lobe, inout Random random, out floa
     for (uint depth = 0; depth < MOST_DEPTH; depth++) {
         EmitterNode node = tree.nodes[row];
         uint2 children = children_of(node, count);
-        float share = left_share(tree.nodes[children.x], tree.nodes[children.y], p, n, lobe);
+        float share = left_share(tree.nodes[children.x], tree.nodes[children.y], p, n);
         if (share < 0.0) {
             break;
         }
@@ -983,9 +884,9 @@ uint picked_emitter(float3 p, float3 n, Lobe lobe, inout Random random, out floa
     return 0;
 }
 
-// The chance `picked_emitter` picks `emitter` at `p`, on a surface of normal `n` and specular lobe
-// `lobe`: the same shares, multiplied in the same order, on the way to its sorted position.
-float emitter_chance(uint emitter, float3 p, float3 n, Lobe lobe) {
+// The chance `picked_emitter` picks `emitter` at `p`, on a surface of normal `n`: the same shares,
+// multiplied in the same order, on the way to its sorted position.
+float emitter_chance(uint emitter, float3 p, float3 n) {
     uint count = push.emitter_count;
     TreeParts tree = parts_of(push.tree, count);
     if (count == 1) {
@@ -997,7 +898,7 @@ float emitter_chance(uint emitter, float3 p, float3 n, Lobe lobe) {
     for (uint depth = 0; depth < MOST_DEPTH; depth++) {
         EmitterNode node = tree.nodes[row];
         uint2 children = children_of(node, count);
-        float share = left_share(tree.nodes[children.x], tree.nodes[children.y], p, n, lobe);
+        float share = left_share(tree.nodes[children.x], tree.nodes[children.y], p, n);
         if (share < 0.0) {
             break;
         }
@@ -1011,18 +912,42 @@ float emitter_chance(uint emitter, float3 p, float3 n, Lobe lobe) {
     return 0.0;
 }
 
-// The light of an emitter that the specular lobe of `lit`, at `x`, reflects toward its view, by
-// next-event estimation: an emitter picked by the tree, a point on it uniformly, and a shadow ray
-// from `from` through `scene`. Weighed against the lobe finding it, which it's taken with chance
-// `lobe_share`. `t`, `b` and the normal make the lobe's basis, `v` the view in it; `geometric` faces
-// the view. `throughput` is what the path carries to `x`, which judges whether the light is faint.
-// Exposed, as emission is.
-float3 glow_reaching<S : IScene>(Frame frame, S scene, Surface lit, float3 x, float3 from,
-                                 float3 geometric, float3 t, float3 b, float3 v, float lobe_share,
-                                 float3 throughput, inout Random random) {
+// The light the frame's lights give `lit`, at `x`, that it reflects toward its view, each by a
+// shadow ray from `from` through `scene`. Each is a delta, which only next-event estimation finds.
+// `geometric` faces the view. Unexposed.
+float3 lights_reaching<S : IScene>(Frame frame, S scene, Surface lit, float3 x, float3 from,
+                                   float3 geometric) {
+    float3 light = float3(0.0);
+    for (uint i = 0; i < frame.light_count; i++) {
+        // Past its range a light's window is 0: skipped before `arriving` weighs its cone.
+        Light shining = frame.lights[i];
+        float3 between = shining.position - x;
+        float reach2 = dot(between, between) * shining.inverse_range * shining.inverse_range;
+        if (shining.kind != 0 && reach2 >= 1.0) {
+            continue;
+        }
+        float3 to_light;
+        float3 arrived = arriving(frame.lights, i, x, to_light);
+        float n_dot_l = dot(lit.normal, to_light);
+        if (n_dot_l <= 0.0 || dot(geometric, to_light) <= 0.0 || !any(arrived > 0.0)) {
+            continue;
+        }
+        float reach = shining.kind == 0 ? FARTHEST : length(shining.position - from);
+        float3 through = scene.visibility(frame.materials, from, to_light, reach);
+        light += brdf(lit, to_light, n_dot_l) * n_dot_l * arrived * through;
+    }
+    return light;
+}
+
+// The light of an emitter that `lit`, at `x`, reflects toward its view, by next-event estimation:
+// an emitter picked by the tree, a point uniform on it, and a shadow ray from `from` through
+// `scene`. Weighed against a bounce of `lobes` finding it. `t`, `b` and the normal make the lobes'
+// basis; `geometric` faces the view. Unexposed.
+float3 emitter_reaching<S : IScene>(Frame frame, S scene, Surface lit, Lobes lobes, float3 x,
+                                    float3 from, float3 geometric, float3 t, float3 b,
+                                    inout Random random) {
     float chance;
-    Lobe lobe = { lit.view, lit.alpha2 };
-    uint picked = picked_emitter(x, lit.normal, lobe, random, chance);
+    uint picked = picked_emitter(x, lit.normal, random, chance);
     if (!(chance > 0.0)) {
         return float3(0.0);
     }
@@ -1064,15 +989,7 @@ float3 glow_reaching<S : IScene>(Frame frame, S scene, Surface lit, float3 x, fl
     }
     float density = chance * distance2 / (0.5 * length(crossed) * abs(facing));
     float3 l = float3(dot(to_light, t), dot(to_light, b), n_dot_l);
-    Surface specular = lit;
-    specular.diffuse_color = float3(0.0);
-    float3 first = brdf(specular, to_light, n_dot_l) * n_dot_l;
-    float weight = weighed(density, lobe_share * lobe_density(v, l, lit.alpha2));
-    // A faint one's shadow ray is traced by chance, as a light's is. `given` is already exposed.
-    float kept = min(strongest(throughput * first * given * (weight / density)) / FAINT, 1.0);
-    if (!(kept > 0.0) || next(random) >= kept) {
-        return float3(0.0);
-    }
+    float weight = weighed(density, bounce_density(lobes, l));
     // To just short of it, so the shadow ray doesn't find it.
     float3 short_of = offset_ray(x + to, facing > 0.0 ? front : -front) - from;
     float reach = length(short_of);
@@ -1080,25 +997,24 @@ float3 glow_reaching<S : IScene>(Frame frame, S scene, Surface lit, float3 x, fl
     if (!any(through > 0.0)) {
         return float3(0.0);
     }
-    float3 reflected = first + scattered_later(v, l, lit.alpha2, lit.f0, random);
-    return reflected * given * through * (weight / (density * kept));
+    float3 reflected = brdf(lit, to_light, n_dot_l) * n_dot_l;
+    return reflected * given * through * (weight / (density * frame.exposure));
 }
 
-// What a path that last bounced off a specular lobe at `bounced_at`, of shading normal
-// `bounced_normal` and lobe `bounced_lobe`, its way's density there `bounced_density`, weighs the
-// light of what it hit, `at`, along `direction`, against next-event estimation picking it: 1 if it
-// hasn't bounced, as none estimates it, or the hit isn't an emitter paths pick.
-float hit_weight(Hit hit, Found at, float3 direction, bool bounced, float3 bounced_at,
-                 float3 bounced_normal, Lobe bounced_lobe, float bounced_density) {
+// What a path that last bounced at `last_at`, of shading normal `last_normal`, by a way of density
+// `last_density`, weighs the light of what it hit, `at`, along `direction`, against next-event
+// estimation from there picking it: 1 where the hit isn't an emitter paths pick.
+float hit_weight(Hit hit, Found at, float3 direction, float3 last_at, float3 last_normal,
+                 float last_density) {
     uint first = push.traced[hit.instance].emitters;
-    if (!bounced || push.emitter_count == 0 || first == NO_EMITTERS) {
+    if (push.emitter_count == 0 || first == NO_EMITTERS) {
         return 1.0;
     }
-    float3 to = at.world - bounced_at;
+    float3 to = at.world - last_at;
     float facing = abs(dot(at.geometric, direction));
-    float chance = emitter_chance(first + hit.primitive, bounced_at, bounced_normal, bounced_lobe);
+    float chance = emitter_chance(first + hit.primitive, last_at, last_normal);
     float density = chance * dot(to, to) / (at.area * facing);
-    return weighed(bounced_density, density);
+    return weighed(last_density, density);
 }
 
 // The sky as a light, as pbrt-v4's `ImageInfiniteLight` is, by a cube: next-event estimation draws
@@ -1166,82 +1082,56 @@ float sky_density(float3 way) {
     return drawn_density((face * SKY_FACE + texel.y) * SKY_FACE + texel.x, st);
 }
 
-// The density by solid angle with which a bounce takes way `l` from view `v`, both about the
-// normal, as the sky's light is weighed against it: each lobe's by the chance it's picked, the
-// diffuse's the cosine's. The specular's mixes its first scattering's (`lobe_density`) with the
-// cosine's for the walks that scatter again, `again` of them at F0 1, as Cycles' multiscatter GGX
-// did. Weights need only add to 1 for each way, as for emitters, but by the first scattering's
-// alone, rough metal under an even sky took 4 times the noise.
-float bounce_density(float3 v, float3 l, float alpha2, float again, float specular_chance,
-                     float diffuse_chance) {
-    float specular = (1.0 - again) * lobe_density(v, l, alpha2) + again * l.z / PI;
-    return specular_chance * specular + diffuse_chance * l.z / PI;
-}
-
-// The sky's light that `lit` reflects toward its view, times `throughput`, by next-event
-// estimation: a way `sky_direction` draws and a shadow ray from `from` through `scene`, out of the
-// world. Weighed against a bounce finding the sky, by `bounce_density`. A faint way's shadow ray is
-// traced by chance, as a faint light's is. `t`, `b` and the normal make the lobe's basis, `v` the
-// view in it; `geometric` faces the view. Unexposed.
-float3 sky_reaching<S : IScene>(Frame frame, S scene, Surface lit, float3 from, float3 geometric,
-                                float3 t, float3 b, float3 v, float again, float specular_chance,
-                                float diffuse_chance, float3 throughput, inout Random random) {
+// The sky's light that `lit` reflects toward its view by next-event estimation: a way
+// `sky_direction` draws and a shadow ray from `from` through `scene`, out of the world. Weighed
+// against a bounce of `lobes` finding the sky. `t`, `b` and the normal make the lobes' basis;
+// `geometric` faces the view. Unexposed.
+float3 sky_reaching<S : IScene>(Frame frame, S scene, Surface lit, Lobes lobes, float3 from,
+                                float3 geometric, float3 t, float3 b, inout Random random) {
     float density;
     float3 to_sky = sky_direction(random, density);
     float n_dot_l = dot(lit.normal, to_sky);
     if (!(density > 0.0) || n_dot_l <= 0.0 || dot(geometric, to_sky) <= 0.0) {
         return float3(0.0);
     }
-    SamplerState clamp_ = samplers[LINEAR_CLAMP];
-    float3 sky = cubes[frame.specular].SampleLevel(clamp_, to_sky, 0.0).rgb;
-    float3 l = float3(dot(to_sky, t), dot(to_sky, b), n_dot_l);
-    float weight = weighed(density, bounce_density(v, l, lit.alpha2, again, specular_chance,
-                                                   diffuse_chance));
-    float3 brought = throughput * sky * (frame.sky_luminance * weight / density);
-    float3 reflected = brdf(lit, to_sky, n_dot_l) * n_dot_l;
-    float kept = min(strongest(brought * reflected) * frame.exposure / FAINT, 1.0);
-    if (!(kept > 0.0) || next(random) >= kept) {
-        return float3(0.0);
-    }
     float3 through = scene.visibility(frame.materials, from, to_sky, FARTHEST);
     if (!any(through > 0.0)) {
         return float3(0.0);
     }
-    float3 later = scattered_later(v, l, lit.alpha2, lit.f0, random);
-    return brought * (reflected + later) * through / kept;
+    SamplerState clamp_ = samplers[LINEAR_CLAMP];
+    float3 sky = cubes[frame.specular].SampleLevel(clamp_, to_sky, 0.0).rgb * frame.sky_luminance;
+    float3 l = float3(dot(to_sky, t), dot(to_sky, b), n_dot_l);
+    float weight = weighed(density, bounce_density(lobes, l));
+    return brdf(lit, to_sky, n_dot_l) * n_dot_l * sky * through * (weight / density);
 }
 
-// The light one path from `origin` along `direction` brings, unexposed.
-float3 path<S : IScene>(Frame frame, S scene, float3 origin, float3 direction,
+// The most times a path passes through blends and straight through glass, which aren't bounces, as
+// Cycles' transparent ones aren't: past it, the path ends.
+static const uint MOST_PASSES = 64;
+
+// The light one path from `origin` along `direction` brings, bouncing at most `bounces` times,
+// unexposed.
+float3 path<S : IScene>(Frame frame, S scene, float3 origin, float3 direction, uint bounces,
                         inout Random random) {
     SamplerState clamp_ = samplers[LINEAR_CLAMP];
     float3 light = float3(0.0);
     float3 throughput = float3(1.0);
-    // Whether every bounce so far took the specular lobe or went straight through.
-    bool shown = true;
-    // How rough surfaces are at least: the roughest the path has bounced off, a diffuse bounce the
-    // roughest, up to `MOST_ROUGHNESS_FLOOR`. It never falls, as each surface is at least it.
-    float least_roughness = 0.0;
-    // Whether the path has bounced off a specular lobe, where it last did, its shading normal and
-    // lobe there, and the density of its way there, for `hit_weight`. Passing straight through or
-    // by a blend keeps them.
-    bool bounced = false;
-    float3 bounced_at = float3(0.0);
-    float3 bounced_normal = float3(0.0);
-    Lobe bounced_lobe = { float3(0.0), 1.0 };
-    float bounced_density = 0.0;
-    // Whether the path has bounced off either lobe, and the density of its way there by
-    // `bounce_density`, for weighing the sky it escapes to. Passing straight through or by a blend
-    // keeps them.
-    bool scattered = false;
-    float scattered_density = 0.0;
-    for (uint bounce = 0; bounce < MOST_BOUNCES; bounce++) {
+    // Where the path last bounced, its shading normal there, and the density of its way out, for
+    // weighing what its ray finds against next-event estimation from there: 0 before its first
+    // bounce, where none estimates it. Passing straight through keeps them, as shadow rays pass
+    // what paths pass.
+    float last_density = 0.0;
+    float3 last_at = float3(0.0);
+    float3 last_normal = float3(0.0);
+    uint bounce = 0;
+    uint passes = 0;
+    while (true) {
         Hit hit = scene.nearest(frame.materials, origin, direction);
         if (!hit.found) {
             if (frame.specular_levels > 0) {
                 float3 sky = cubes[frame.specular].SampleLevel(clamp_, direction, 0.0).rgb;
                 float weight =
-                    scattered ? weighed(scattered_density, sky_density(direction)) : 1.0;
+                    last_density > 0.0 ? weighed(last_density, sky_density(direction)) : 1.0;
                 light += throughput * sky * (frame.sky_luminance * weight);
             }
             break;
@@ -1254,21 +1144,27 @@ float3 path<S : IScene>(Frame frame, S scene, float3 origin, float3 direction,
         // A blended surface covers its alpha's share: the rest of the paths go on from its far
         // side, as if it weren't there.
         if ((material.flags & BLENDED) != 0 && next(random) >= color.a) {
+            passes++;
+            if (passes > MOST_PASSES) {
+                break;
+            }
             origin = offset_ray(at.world, -geometric);
             continue;
         }
-        if (shown) {
-            float weight = hit_weight(hit, at, direction, bounced, bounced_at, bounced_normal,
-                                      bounced_lobe, bounced_density);
-            float3 given = emitted(material, color, at.uv, at.emissive);
+        float3 given = emitted(material, color, at.uv, at.emissive);
+        if (any(given > 0.0)) {
+            float weight = last_density > 0.0
+                ? hit_weight(hit, at, direction, last_at, last_normal, last_density)
+                : 1.0;
             light += throughput * given * (weight / frame.exposure);
         }
-        if ((material.flags & UNLIT) != 0) {
+        // An unlit surface scatters nothing, and past `bounces` a point only gives off light.
+        if ((material.flags & UNLIT) != 0 || bounce > bounces) {
             break;
         }
         float4 surface = sampled_at(material, 1, at.uv);
         float2 mapped = sampled_at(material, 2, at.uv).xy * 2.0 - 1.0;
-        float roughness = max(roughness_of(material, surface), least_roughness);
+        float roughness = roughness_of(material, surface);
         float metallic;
         Surface lit = surface_of(material, at.world, -direction, at.normal, at.tangent, at.front,
                                  color.rgb, surface, roughness, mapped, metallic);
@@ -1276,198 +1172,74 @@ float3 path<S : IScene>(Frame frame, S scene, float3 origin, float3 direction,
         float3 passing = material.transmission * lit.diffuse_color;
         lit.diffuse_color -= passing;
         float3 from = offset_ray(at.world, geometric);
-        // Ways about the shading normal, for the walk.
+        // Ways about the shading normal.
         float3 t;
         float3 b;
         basis(lit.normal, t, b);
         float3 view = -direction;
         float3 v = normalize(float3(dot(view, t), dot(view, b), lit.n_dot_v));
-        for (uint i = 0; i < frame.light_count; i++) {
-            // Out of range: `arriving`'s window is 0 there, but it would weigh the cone first.
-            // Bistro's paths found 97% of its 96 lights out of range; skipping them here took a
-            // tenth off the pass.
-            Light shining = frame.lights[i];
-            float3 between = shining.position - at.world;
-            float reach2 = dot(between, between) * shining.inverse_range * shining.inverse_range;
-            if (shining.kind != 0 && reach2 >= 1.0) {
-                continue;
-            }
-            float3 to_light;
-            float3 arrived = arriving(frame.lights, i, at.world, to_light);
-            float n_dot_l = dot(lit.normal, to_light);
-            // Lights out of cone skipped too: under Bistro's 96 point lights, their shadow rays and
-            // walks would be most of a path's cost.
-            if (n_dot_l <= 0.0 || !any(arrived > 0.0)) {
-                continue;
-            }
-            // A faint light's shadow ray is traced by chance, its light over the chance: what it
-            // reflects unshadowed, exposed, in its strongest channel, over `FAINT`.
-            float3 reflected = brdf(lit, to_light, n_dot_l) * n_dot_l;
-            float kept = min(strongest(throughput * reflected * arrived) * frame.exposure / FAINT,
-                             1.0);
-            if (!(kept > 0.0) || next(random) >= kept) {
-                continue;
-            }
-            // Where the triangle's face turns from the light before its normal does, a shadow ray
-            // leaving the face would find the triangle: light would end at triangles' edges, in
-            // steps along the terminator. It leaves the smooth surface instead.
-            float3 leaving =
-                dot(geometric, to_light) > 0.0 ? from : offset_ray(at.lifted, geometric);
-            float reach = shining.kind == 0 ? FARTHEST : length(shining.position - leaving);
-            float3 through = scene.visibility(frame.materials, leaving, to_light, reach);
-            if (any(through > 0.0)) {
-                float3 l = float3(dot(to_light, t), dot(to_light, b), n_dot_l);
-                float3 later = scattered_later(v, l, lit.alpha2, lit.f0, random);
-                light += throughput * (reflected + later) * arrived * through / kept;
-            }
+        Lobes lobes = lobes_of(lit, v, passing);
+        light += throughput * lights_reaching(frame, scene, lit, at.world, from, geometric);
+        if (push.emitter_count > 0) {
+            light += throughput * emitter_reaching(frame, scene, lit, lobes, at.world, from,
+                                                   geometric, t, b, random);
         }
-        // The next way: one lobe, picked by its estimated share, its light over the chance. The
-        // diffuse's share takes the reflectance head-on, which bounds its weight. The reflectance
-        // toward the view is nearly 1 where a normal map turns the normal from it: the diffuse
-        // would be taken once in thousands of paths and weighed thousands of times. Straight
-        // through's share is its weight: what passes, less Fresnel's share toward the view.
-        passing *= 1.0 - schlick(lit.diffuse_f0, lit.n_dot_v);
-        float specular_share = luminance(schlick(lit.f0, lit.n_dot_v));
-        float diffuse_share = luminance(lit.diffuse_color * (1.0 - lit.diffuse_f0));
-        float passing_share = luminance(passing);
-        float shares = specular_share + diffuse_share + passing_share;
-        if (shares <= 0.0) {
-            break;
-        }
-        float specular_chance = specular_share / shares;
-        float diffuse_chance = diffuse_share / shares;
-        // Emitters' light comes only by the specular lobe, so it's tried as often as the lobe is
-        // picked, at least a quarter of the time, its light over the chance: on Bistro, mostly
-        // diffuse, a tenth off the pass for 2% more variance. A dull black floor shows only what it
-        // reflects, so it tries every time; by its absolute share of 0.04, a quarter of the time,
-        // pixels held 0.3 to 1.8 times their light at 256 paths. A chance of 1 draws no number.
-        float glow_chance = max(specular_chance, 0.25);
-        if (shown && push.emitter_count > 0 && specular_share > 0.0
-            && (glow_chance >= 1.0 || next(random) < glow_chance)) {
-            light += throughput * glow_reaching(frame, scene, lit, at.world, from, geometric, t, b,
-                                                v, specular_chance, throughput, random)
-                / (frame.exposure * glow_chance);
-        }
-        float again = missed(missed_fit(sqrt(lit.alpha2)), v.z);
         if (frame.specular_levels > 0) {
-            light += sky_reaching(frame, scene, lit, from, geometric, t, b, v, again,
-                                  specular_chance, diffuse_chance, throughput, random);
+            light += throughput * sky_reaching(frame, scene, lit, lobes, from, geometric, t, b,
+                                               random);
         }
-        float picked = next(random) * shares;
-        if (picked < specular_share + diffuse_share) {
-            float3 l;
-            if (picked < specular_share) {
-                float3 carried;
-                if (!walked(v, lit.alpha2, lit.f0, random, l, carried)) {
-                    break;
-                }
-                throughput *= carried * (shares / specular_share);
-                least_roughness = min(roughness, MOST_ROUGHNESS_FLOOR);
-                bounced = true;
-                bounced_at = at.world;
-                bounced_normal = lit.normal;
-                bounced_lobe.view = view;
-                bounced_lobe.alpha2 = lit.alpha2;
-                bounced_density = specular_share / shares * lobe_density(v, l, lit.alpha2);
-            } else {
-                float2 u = float2(next(random), next(random));
-                float r = sqrt(u.x);
-                float phi = 2.0 * PI * u.y;
-                l = float3(r * cos(phi), r * sin(phi), sqrt(1.0 - u.x));
-                // `brdf`'s diffuse over the cosine's density, l.z over π.
-                float3 halfway = normalize(v + l);
-                throughput *= (1.0 - schlick(lit.diffuse_f0, dot(v, halfway))) * lit.diffuse_color
-                    * (shares / diffuse_share);
-                shown = false;
-                least_roughness = MOST_ROUGHNESS_FLOOR;
-            }
-            direction = t * l.x + b * l.y + lit.normal * l.z;
-            if (l.z <= 0.0 || dot(direction, geometric) <= 0.0) {
+        // The next way: one lobe, picked by its chance.
+        float picked = next(random);
+        float specular_from = lobes.passing_chance;
+        float diffuse_from = specular_from + lobes.specular_chance;
+        if (picked < specular_from) {
+            // On the way it came, from the wall's far side.
+            throughput *= lobes.passing / lobes.passing_chance;
+            passes++;
+            if (passes > MOST_PASSES) {
                 break;
             }
-            scattered = true;
-            scattered_density =
-                bounce_density(v, l, lit.alpha2, again, specular_chance, diffuse_chance);
-        } else if (passing_share > 0.0) {
-            // On the way it came, from the wall's far side: a delta, so it keeps `shown` and the
-            // roughness floor.
-            throughput *= passing * (shares / passing_share);
-            from = offset_ray(at.world, -geometric);
+            origin = offset_ray(at.world, -geometric);
+            continue;
+        }
+        float3 l;
+        if (picked < diffuse_from) {
+            float3 m = visible_normal(v, sqrt(lit.alpha2), float2(next(random), next(random)));
+            l = reflect(-v, m);
+        } else if (lobes.diffuse_chance > 0.0) {
+            float2 u = float2(next(random), next(random));
+            float r = sqrt(u.x);
+            float phi = 2.0 * PI * u.y;
+            l = float3(r * cos(phi), r * sin(phi), sqrt(1.0 - u.x));
         } else {
-            // Only rounding takes `picked` past the shares.
+            // It scatters nothing, or rounding took `picked` past the chances.
             break;
         }
-        if (bounce + 1 >= SURE_BOUNCES) {
-            float kept = min(max(max(throughput.r, throughput.g), throughput.b), 0.95);
-            if (next(random) >= kept) {
-                break;
-            }
-            throughput /= kept;
+        direction = t * l.x + b * l.y + lit.normal * l.z;
+        float density = bounce_density(lobes, l);
+        if (!(density > 0.0) || dot(direction, geometric) <= 0.0) {
+            break;
         }
+        throughput *= brdf(lit, direction, l.z) * (l.z / density);
+        last_density = density;
+        last_at = at.world;
+        last_normal = lit.normal;
+        bounce++;
         origin = from;
     }
     return light;
 }
 
-// Fireflies held back until enough paths confirm them: Zirr, Hanika and Dachsbacher's reweighting
-// ("Reweighting Firefly Samples for Improved Finite-Sample Monte Carlo Estimates", 2018), as its
-// split.cpp and reweight.fs have it. Each path's light goes to the two cascades whose scales
-// bracket its brightness (`split`); `fireflies_main` counts a cascade's light as far as paths of
-// that brightness confirm it. Weights reach 1 as paths grow, so the mean is the same in the end.
-// The cascades: 7 did as well as 8 on Bistro, each `CASCADE_BASE` times the last's scale.
-static const uint BRIGHTNESS_CASCADES = 7;
-static const float CASCADE_BASE = 8.0;
-// The first cascade's scale, exposed; the last's is 4,096. At the paper's 1, Bistro's shade, near
-// 0.02, lost 57% of its light at 16 paths.
-static const float FIRST_CASCADE = 1.0 / 64.0;
-// How many paths of a brightness count it in full: the paper's 1 converges fastest. At 4, Bistro
-// lost 14% of a region's light at 16 paths.
-static const float KAPPA = 1.0;
-// Light as bright as this, exposed, always counts in full: the paper's "minimum image brightness
-// that we always consider reliable".
-static const float RELIABLE = 0.05;
-
-// Cascade `k`'s scale, exposed.
-float cascade_scale(uint k) {
-    return FIRST_CASCADE * pow(CASCADE_BASE, float(k));
+// The half float nearest `x`, 0 to `BRIGHTEST`, as an f32. The view's colors hold halves, and a
+// store may round toward zero, as KosmicKrisp's does: every pixel half a step dark, 0.035% on
+// average. A half stores exactly.
+float3 nearest_half(float3 x) {
+    // Normal halves keep 10 of an f32's 23 bits of mantissa; below 2^-14, steps of 2^-24.
+    uint3 kept = (asuint(x) + 0x1000u) & ~0x1FFFu;
+    return select(x < 6.103515625e-5, round(x * 16777216.0) / 16777216.0, asfloat(kept));
 }
 
-// Where pixel `index`'s light in cascade `k` starts in `TracePush::cascades`, of `pixels`.
-uint cascade_at(uint k, uint pixels, uint index) {
-    return (k * pixels + index) * 3;
-}
-
-void add_to_cascade(uint k, uint pixels, uint index, float3 light) {
-    uint at = cascade_at(k, pixels, index);
-    push.cascades[at] += light.r;
-    push.cascades[at + 1] += light.g;
-    push.cascades[at + 2] += light.b;
-}
-
-float3 cascade(uint k, uint pixels, uint index) {
-    uint at = cascade_at(k, pixels, index);
-    return float3(push.cascades[at], push.cascades[at + 1], push.cascades[at + 2]);
-}
-
-// Adds a path's `light`, exposed, to pixel `index`'s two cascades whose scales bracket its
-// luminance, by the paper's hyperbolic weights (its Eq. 16), which sum to 1. Past the last scale,
-// that scale's worth alone, as split.cpp keeps: 4,096 times white tone-maps to white anyway.
-void split(uint pixels, uint index, float3 light) {
-    float l = luminance(light);
-    uint j = l > FIRST_CASCADE ? uint(log2(l / FIRST_CASCADE) / log2(CASCADE_BASE)) : 0u;
-    j = min(j, BRIGHTNESS_CASCADES - 2);
-    float lower = cascade_scale(j);
-    float upper = lower * CASCADE_BASE;
-    // Rounding may take `l` past `upper` below the last cascade: then all of it to the upper one.
-    float below = l <= lower ? 1.0
-        : max((lower / l - 1.0 / CASCADE_BASE) / (1.0 - 1.0 / CASCADE_BASE), 0.0);
-    float above = j == BRIGHTNESS_CASCADES - 2 && l > upper ? upper / l : 1.0 - below;
-    add_to_cascade(j, pixels, index, light * below);
-    add_to_cascade(j + 1, pixels, index, light * above);
-}
-
-// Traces `pixel`'s paths of this frame through `scene`, and writes its light so far, or splits it
-// for `fireflies_main` to write where `Trace::reweighting`.
+// Traces `pixel`'s paths of this frame through `scene`, and writes its light so far.
 void traced<S : IScene>(Trace trace, S scene, uint2 pixel) {
     if (pixel.x >= trace.size.x || pixel.y >= trace.size.y) {
         return;
@@ -1475,16 +1247,7 @@ void traced<S : IScene>(Trace trace, S scene, uint2 pixel) {
     // Loaded whole, as model.slang's `shadow_main` says why.
     Frame frame = loadAligned<8>(push.frame);
     uint index = pixel.y * trace.size.x + pixel.x;
-    uint pixels = trace.size.x * trace.size.y;
     float3 sum = trace.taken > 0 ? push.sums[index].rgb : float3(0.0);
-    if (trace.reweighting != 0 && trace.taken == 0) {
-        for (uint k = 0; k < BRIGHTNESS_CASCADES; k++) {
-            uint at = cascade_at(k, pixels, index);
-            push.cascades[at] = 0.0;
-            push.cascades[at + 1] = 0.0;
-            push.cascades[at + 2] = 0.0;
-        }
-    }
     for (uint s = 0; s < trace.samples; s++) {
         Random random = seeded(pixel, trace.taken + s);
         float2 at = (float2(pixel) + float2(next(random), next(random))) / float2(trace.size);
@@ -1494,20 +1257,14 @@ void traced<S : IScene>(Trace trace, S scene, uint2 pixel) {
         float4 far = mul(trace.world_from_clip, float4(clip.xy, 0.0, 1.0));
         float3 origin = near.xyz / near.w;
         float3 direction = normalize(far.xyz - origin * far.w);
-        float3 light = path(frame, scene, origin, direction, random);
-        sum += light;
-        // After each path, so its registers don't hold the cascades across `path`.
-        if (trace.reweighting != 0) {
-            split(pixels, index, light * frame.exposure);
-        }
+        sum += path(frame, scene, origin, direction, trace.bounces, random);
     }
     push.sums[index] = float4(sum, 0.0);
-    if (trace.reweighting == 0) {
-        float3 mean = sum / float(trace.taken + trace.samples);
-        storage[trace.target][uint3(pixel, 0)] =
-            float4(min(mean * frame.exposure, BRIGHTEST), 1.0);
-    }
+    float3 mean = sum / float(trace.taken + trace.samples);
+    float3 shown = min(mean * frame.exposure, BRIGHTEST);
+    storage[trace.target][uint3(pixel, 0)] = float4(nearest_half(shown), 1.0);
 }
+
 
 [shader("compute")]
 [numthreads(GROUP, GROUP, 1)]
@@ -1530,71 +1287,6 @@ void walk_main(uint3 pixel: SV_DispatchThreadID) {
     scene.center = trace.center;
     scene.rows = trace.rows;
     traced(trace, scene, pixel.xy);
-}
-
-// Writes the view's colors from the cascades, as reweight.fs does: from the dimmest cascade up,
-// each weighed by two terms, clamped to 0..1.
-// - How many paths of its brightness there are, less 1 over `KAPPA`: its and its neighbors' light
-//   over their scales. Below 0 over the 3×3 pixels about it, a lone path's, it's held back; else
-//   the pixel's own count weighs it.
-// - How bright the picture the dimmer cascades show is, at least `RELIABLE`, against its scale:
-//   light no brighter than what's there already counts in full.
-[shader("compute")]
-[numthreads(GROUP, GROUP, 1)]
-void fireflies_main(uint3 pixel: SV_DispatchThreadID) {
-    Trace trace = *push.trace;
-    if (pixel.x >= trace.size.x || pixel.y >= trace.size.y) {
-        return;
-    }
-    uint pixels = trace.size.x * trace.size.y;
-    float paths = float(trace.taken + trace.samples);
-    // Each cascade's light at the pixel, and its luminance over its scale, at the pixel and summed
-    // over the 3×3 about it, the view's edge repeated.
-    float3 light[BRIGHTNESS_CASCADES];
-    float own[BRIGHTNESS_CASCADES];
-    float near[BRIGHTNESS_CASCADES];
-    for (uint k = 0; k < BRIGHTNESS_CASCADES; k++) {
-        own[k] = 0.0;
-        near[k] = 0.0;
-    }
-    for (int dy = -1; dy <= 1; dy++) {
-        for (int dx = -1; dx <= 1; dx++) {
-            int2 at = clamp(int2(pixel.xy) + int2(dx, dy), int2(0), int2(trace.size) - 1);
-            uint index = uint(at.y) * trace.size.x + uint(at.x);
-            for (uint k = 0; k < BRIGHTNESS_CASCADES; k++) {
-                float3 held = cascade(k, pixels, index);
-                float count = luminance(held) / cascade_scale(k);
-                near[k] += count;
-                if (dx == 0 && dy == 0) {
-                    light[k] = held;
-                    own[k] = count;
-                }
-            }
-        }
-    }
-    // reweight.fs's factor on the second term, 1 at a `KAPPA` of 1 or less.
-    float valued = lerp(lerp(1.0, CASCADE_BASE, 0.6), 1.0, saturate(1.0 / KAPPA));
-    float3 picture = float3(0.0);
-    for (uint j = 0; j < BRIGHTNESS_CASCADES; j++) {
-        float counted = near[j];
-        float counted_here = own[j];
-        if (j > 0) {
-            counted += near[j - 1];
-            counted_here += own[j - 1];
-        }
-        if (j + 1 < BRIGHTNESS_CASCADES) {
-            counted += near[j + 1];
-            counted_here += own[j + 1];
-        }
-        float confirmed = (counted / 9.0 - 1.0) / KAPPA;
-        if (confirmed >= 0.0) {
-            confirmed = (counted_here - 1.0) / KAPPA;
-        }
-        float shown = max(luminance(picture) / paths, RELIABLE);
-        float bright = shown * paths / (KAPPA * cascade_scale(j)) * valued;
-        picture += saturate((confirmed + bright) * 0.5) * light[j];
-    }
-    storage[trace.target][uint3(pixel.xy, 0)] = float4(min(picture / paths, BRIGHTEST), 1.0);
 }
 
 // Emitter `emitter`'s corners, `transform` taking them to the world, and their places there, a row
@@ -1638,7 +1330,7 @@ EmitterNode leaf_of(Material* materials, uint2 emitter) {
     leaf.power = power_of(materials, corners, at[0], at[1], at[2]);
     bool both = (push.traced[emitter.x].flags & TRACED_BOTH_FACES) != 0;
     leaf.packed = both ? TWO_SIDED : 0;
-    // As `glow_reaching` takes it; any way for a triangle of no area, whose power is 0.
+    // As `emitter_reaching` takes it; any way for a triangle of no area, whose power is 0.
     float side = determinant((float3x3)transform) < 0.0 ? -1.0 : 1.0;
     leaf.axis = dot(crossed, crossed) > 0.0 ? normalize(crossed) * side : float3(0.0, 0.0, 1.0);
     leaf.spread = 1.0;

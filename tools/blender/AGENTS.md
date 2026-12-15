@@ -7,6 +7,8 @@ opens with that SPDX line. Nothing else in the repository imports it, and no cra
 - [serve.py](serve.py): a worker's server, its protocol in its docstring.
 - [gg_blender](gg_blender/__init__.py): the library a worker's code reaches as `gg`, its conventions
   in its docstring.
+- [cycles_reference.py](cycles_reference.py): renders a scene file with Cycles as a plain path
+  tracer, the references gg-renderer's GPU tests hold paths traced to.
 
 ## Working here
 

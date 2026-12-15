@@ -40,34 +40,25 @@ pub enum ViewMode<'a> {
     ///
     /// An image the frame doesn't make shows black, warning `renderer.no_image` once.
     Image(&'a str),
-    /// The view's light as paths traced through its models find it, `samples` paths a pixel, rare
-    /// bright ones as `fireflies` says.
+    /// The view's light as paths traced through its models find it: `samples` paths a pixel, each
+    /// bouncing at most `bounces` times, shown like a light channel is.
     ///
-    /// It's a reference for the light the view shades, shown like a light channel is.
-    /// `shaders/trace.slang` says what it computes and leaves out.
-    /// [`Renderer::path_traced`](crate::Renderer::path_traced) says how far it's got. Black, warning
-    /// `renderer.no_tracing` once, if the renderer traces nothing
-    /// ([`Tracing::Off`](crate::Tracing::Off)).
-    PathTraced { samples: u32, fireflies: Fireflies },
+    /// - It's light as it travels, the plain mean of its paths, as Cycles renders it: emitters
+    ///   light what they face, and nothing is clamped or reweighted. `shaders/trace.slang` says
+    ///   what it computes and leaves out.
+    /// - `bounces` counts as Cycles' Max Bounces does: at 0, points are lit only straight from
+    ///   emitters, lights and the sky. Each more adds the light that bounced once more.
+    ///   [`TRACED_BOUNCES`] loses a closed room of albedo 0.8 under 3% of its light.
+    /// - Changing `bounces` starts tracing over.
+    /// - [`Renderer::path_traced`](crate::Renderer::path_traced) says how far it's got. Black,
+    ///   warning `renderer.no_tracing` once, if the renderer traces nothing
+    ///   ([`Tracing::Off`](crate::Tracing::Off)).
+    PathTraced { samples: u32, bounces: u32 },
 }
 
-/// How [`ViewMode::PathTraced`] shows the rare bright paths that would show as specks, fireflies,
-/// until enough paths confirm them.
-///
-/// Changing it starts tracing over.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Fireflies {
-    /// Every path counts in full: the paths' plain mean.
-    Kept,
-    /// A path brighter than the paths about it counts in part until paths as bright confirm it,
-    /// as `shaders/trace.slang`'s `fireflies_main` says.
-    ///
-    /// It takes 84 more bytes a pixel, 174 MB at 1080p, and 0.2 ms a frame at 1280×720 on an RTX
-    /// 4090. In Bistro at 40 paths, it leaves 6 to 23% of the specks, for 0.5% less light, 8%
-    /// round a lantern whose light comes through its glass by rare paths. At 1,024 paths, 0.1%
-    /// less, 1.3% round the lantern.
-    Reweighted,
-}
+/// The bounces a view of [`ViewMode::PathTraced`] takes unless told otherwise: what's left past
+/// them is the light of 17 bounces and more.
+pub const TRACED_BOUNCES: u32 = 16;
 
 /// An image a frame made that [`ViewMode::Image`] finds, as [`Renderer::images`] lists them.
 ///

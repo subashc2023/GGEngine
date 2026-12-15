@@ -133,6 +133,7 @@ pub(crate) fn model() -> Vec<u8> {
             "KHR_texture_transform",
             "KHR_lights_punctual",
             "KHR_materials_emissive_strength",
+            "KHR_materials_specular",
             "KHR_materials_transmission",
         ],
         "extensionsRequired": ["KHR_materials_unlit", "KHR_materials_transmission"],
@@ -239,11 +240,17 @@ pub(crate) fn model() -> Vec<u8> {
                 "emissiveTexture": {"index": 1, "texCoord": 1},
                 "alphaMode": "BLEND",
                 "doubleSided": true,
-                // Its factor read, its texture left out.
-                "extensions": {"KHR_materials_transmission": {
-                    "transmissionFactor": 0.75,
-                    "transmissionTexture": {"index": 2},
-                }},
+                // Their factors read, transmission's texture and specular's color left out.
+                "extensions": {
+                    "KHR_materials_transmission": {
+                        "transmissionFactor": 0.75,
+                        "transmissionTexture": {"index": 2},
+                    },
+                    "KHR_materials_specular": {
+                        "specularFactor": 0.5,
+                        "specularColorFactor": [1, 0.5, 0.5],
+                    },
+                },
             },
         ],
         // Two textures of one image, and one of a second.
@@ -389,6 +396,7 @@ fn a_model_reads_into_parts_primitives_and_images() {
                     alpha: AlphaMode::Blend,
                     double_sided: true,
                     transmission: 0.75,
+                    specular: 0.5,
                     ..Material::default()
                 },
                 joints: Vec::new(),
@@ -445,6 +453,7 @@ fn a_model_reads_into_parts_primitives_and_images() {
             "material 0's occlusionTexture, which samples image 0 as values where another \
                  texture samples it as colors",
             "material 1's transmissionTexture",
+            "material 1's specularColorFactor",
             "material 1's emissiveTexture, which reads TEXCOORD_1 where its others read \
                  TEXCOORD_0",
         ]

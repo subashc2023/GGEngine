@@ -38,10 +38,11 @@
 //!             specular-glossiness),
 //!             then its metallic and roughness (an f32 each) or its specular color (3 f32s) and
 //!             glossiness (an f32), its normal scale and occlusion strength (an f32 each),
-//!             emission (3 f32s) and transmission (an f32); each of its textures in `Slot`'s
-//!             order, as its image (u32::MAX for none), whether it's nearest (a byte) and its wrap
-//!             (a byte: clamp, repeat, mirror); its alpha mode (a byte: opaque, mask, blend), the
-//!             mask's cutoff (an f32), and whether it's double-sided and unlit (a byte each)
+//!             emission (3 f32s), transmission and specular factor (an f32 each); each of its
+//!             textures in `Slot`'s order, as its image (u32::MAX for none), whether it's nearest
+//!             (a byte) and its wrap (a byte: clamp, repeat, mirror); its alpha mode (a byte:
+//!             opaque, mask, blend), the mask's cutoff (an f32), and whether it's double-sided and
+//!             unlit (a byte each)
 //! skins       a count, then each one's joints' count, each joint's part's index, and each joint's
 //!             inverse bind matrix (16 f32s, column by column)
 //! clips       a count, then each one's name, as a string, its duration (an f32) and its channels'
@@ -256,7 +257,7 @@ fn encode_material(bytes: &mut Vec<u8>, material: &Material) {
     }
     floats(bytes, &[material.normal_scale, material.occlusion_strength]);
     floats(bytes, &material.emissive);
-    floats(bytes, &[material.transmission]);
+    floats(bytes, &[material.transmission, material.specular]);
     for texture in material.textures {
         index(bytes, texture.map(|texture| texture.image));
         let (nearest, wrap) = texture.map_or((false, Wrap::Repeat), |texture| {
@@ -673,7 +674,7 @@ impl<'a> Reader<'a> {
         };
         let [normal_scale, occlusion_strength] = self.floats()?;
         let emissive = self.floats()?;
-        let [transmission] = self.floats()?;
+        let [transmission, specular] = self.floats()?;
         let flag = |byte: u8, what: &str| match byte {
             0 => Ok(false),
             1 => Ok(true),
@@ -718,6 +719,7 @@ impl<'a> Reader<'a> {
             // Only bakes read it, and they read glTF.
             tint: false,
             transmission,
+            specular,
         };
         if !material.is_finite() {
             return Err("has a material of a number that isn't finite".to_owned());

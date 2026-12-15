@@ -743,8 +743,7 @@ pub fn show_run(
         "Rendering: the view's light is path traced. A click shows the game's own again"
     } else {
         "Render: the view's light path traced, less noisy frame by frame, starting over as the \
-         camera or the world moves. It leaves out fog, haze, what blends, skinned meshes and games' \
-         own shaders"
+         camera or the world moves. It leaves out fog, haze, skinned meshes and games' own shaders"
     };
     if icon_button(ui, Icon::Render, traced)
         .on_hover_text(tip)

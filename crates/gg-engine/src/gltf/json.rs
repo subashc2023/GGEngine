@@ -257,6 +257,17 @@ pub(super) struct MaterialExtensions {
     pub(super) specular_glossiness: Option<SpecularGlossiness>,
     #[serde(rename = "KHR_materials_transmission")]
     pub(super) transmission: Option<Transmission>,
+    #[serde(rename = "KHR_materials_specular")]
+    pub(super) specular: Option<Specular>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub(super) struct Specular {
+    pub(super) specular_factor: Option<f32>,
+    pub(super) specular_texture: Option<IgnoredAny>,
+    pub(super) specular_color_factor: Option<[f32; 3]>,
+    pub(super) specular_color_texture: Option<IgnoredAny>,
 }
 
 #[derive(Deserialize, Default)]

@@ -514,6 +514,7 @@ pub(crate) fn material(read: &gltf::Material, images: &[(Texture, Texels)]) -> M
         double_sided: read.double_sided,
         unlit: read.unlit,
         transmission: read.transmission,
+        specular: read.specular,
     }
 }
 
@@ -1147,6 +1148,7 @@ pub(crate) mod tests {
             emissive: [1.0, 2.0, 3.0],
             unlit: true,
             transmission: 0.25,
+            specular: 0.75,
             ..colored(1)
         };
         let images = [
@@ -1158,9 +1160,10 @@ pub(crate) mod tests {
         assert_eq!(made.metallic_roughness_texture, Sampled::WHITE);
         assert_eq!(made.normal_texture, None);
         assert_eq!(
-            (made.workflow, made.emissive, made.unlit, made.transmission),
-            (workflow, Vec3::new(1.0, 2.0, 3.0), true, 0.25)
+            (made.workflow, made.emissive, made.unlit),
+            (workflow, Vec3::new(1.0, 2.0, 3.0), true)
         );
+        assert_eq!((made.transmission, made.specular), (0.25, 0.75));
     }
 
     #[test]

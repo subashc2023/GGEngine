@@ -2683,7 +2683,7 @@ nothing.
 | Upscale | Below a render scale of 1, the colors to the view's size unless TAA resolved them there, and the IDs where something reads them | `upscale` (`view upscaled`, `view ids upscaled`) or `upscale ids` (`view ids upscaled`) | `upscale.rs` |
 | Canvas | The game's UI, in the view's pixels, into colors of its own; its IDs into the view's | `canvas` (`canvas colors`) | `frame/record.rs` |
 | View mode | An image, by its debug name, in place of the view's light | `view mode` (`view shown`) | `view_mode.rs` |
-| Path trace | Masked meshes' opacity micromaps and BLASes over them, as they come; the emitters' tree, only as they change; the sky's distribution, only as the sky changes; paths through the models, in place of the view's light; their fireflies held back | `path traced opacity`, `build BLAS`, `path traced emitters`, `path traced sky`, `path trace`, `path traced fireflies` (`path traced`) | `trace.rs` |
+| Path trace | Masked meshes' opacity micromaps and BLASes over them, as they come; the emitters' tree, only as they change; the sky's distribution, only as the sky changes; paths through the models, in place of the view's light | `path traced opacity`, `build BLAS`, `path traced emitters`, `path traced sky`, `path trace` (`path traced`) | `trace.rs` |
 | Picks | Reads the IDs at picked pixels, in a frame where a pick waits | `read ids` | `pick.rs` |
 | Tonemap | Into 8-bit sRGB, dithered, with the canvas over, after sharpening what the upscale drew; only for the outline, a capture or a UI painting the view. For those of an HDR output, into 16-bit floats | `tonemap` (`view`), `tonemap hdr` (`view hdr`) | `tonemap.rs` |
 | Outline | Row distances, then band and glow | `outline distances`, `outline` | `view.rs` |
@@ -3095,9 +3095,10 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
 
 ### Reference path tracer
 
-A path tracer over the scene the raster draws is the reference for the raster's light
-([`trace.rs`](crates/gg-renderer/src/trace.rs)). Tests and agents check the raster's light against
-it by numbers. It's not a mode games ship with.
+A path tracer over the scene the raster draws renders light as it travels, as Cycles does
+([`trace.rs`](crates/gg-renderer/src/trace.rs)). The GPU tests hold it to Cycles pixel by pixel,
+and tests and agents check the raster's light against it by numbers. It's not a mode games ship
+with.
 
 - Its rays find what they hit in a compute pass, one of two ways.
   - Through ray queries, on a device that has them. The TLAS is reached by address, like buffers
@@ -3136,37 +3137,37 @@ it by numbers. It's not a mode games ship with.
     find what testing finds.
   - It's baked the frame after the mesh is first traced, and dropped as anything uploads.
   - Only ray queries have them, not walks. They change no image, only time.
-- Paths use next-event estimation of the lights, which are deltas.
-  - The sky leaves out its sun, because the sun is a light. It is sampled both by its light and by
-    bounces, weighed by multiple importance sampling: bounces alone find the glow round its sun in
-    a few paths in hundreds.
-  - Where a triangle's face turns from a light its normals face, the shadow ray leaves the smooth
-    surface the normals describe, by Hanika's offset. From the face it would find the triangle, so
-    light would end in steps at triangles' edges.
-  - Emission shows only on paths whose every bounce was specular or passed straight through glass,
-    because the raster lights nothing by emission.
-  - There, emitters are lights too. A light tree built on the GPU picks them by where they are and
-    face, and in part by the specular lobe. Multiple importance sampling weighs them against
-    hitting them, so a small one in a rough reflection doesn't come in a few paths in thousands.
-  - A faint light's or emitter's shadow ray is traced by chance, its light over the chance, so none
-    adds a speck.
-  - GGX's specular light scattered more than once is exact, by Heitz et al.'s random walk on the
-    microsurface, for the sky and every light.
-  - The raster's fits are held to it, so what they miss shows as measured differences.
-- Russian roulette ends paths after 3 bounces, unbiased. A cap at 64 bounces nearly never ends one.
-  - A cap at 8 left a closed room of albedo 0.8 17% dark.
-- After a bounce, surfaces are at least as rough as the roughest the path has bounced off, up to
-  0.5. A diffuse bounce counts as roughest.
-  - Unblurred, a smooth surface's light, onto a rougher one or seen in it, would come in a few paths
-    in thousands, as specks. Blurred, it comes in many.
-  - The raster's diffuse light leaves that light out, and its reflections show only what the view
-    sees.
+- The paths are textbook: unidirectional, with next-event estimation, as pbrt-v4's
+  `PathIntegrator` traces them. Nothing is clamped, reweighted, blurred or dropped by chance. So the
+  mean of the paths is the light, and their only error is noise.
+  - At each point, each light by a shadow ray, because lights are deltas; one emitter, picked by a
+    light tree by where it is and faces; and the sky, by a way drawn by its light.
+  - Emitters and the sky are found both ways, by next-event estimation and by bouncing into them,
+    weighed by the power heuristic.
+  - Emission lights what it faces, and an unlit material's color is its emission. The raster lights
+    nothing by emission, so the two differ where emitters glow.
+  - The sky leaves out its sun, because the sun is a light.
+- Materials shade by glTF's BRDF, the raster's own function: Lambertian diffuse less a dielectric's
+  Fresnel, and GGX scattering once, as pbrt-v4's and Cycles' plain GGX do. Light the microsurface
+  scatters more than once is lost ([DEFECTS.md](docs/DEFECTS.md)).
+- A path bounces at most as many times as the view mode says, counted as Cycles' Max Bounces
+  counts them: 16 by default. Nothing ends a path sooner but its leaving or scattering nothing.
+- The GPU tests hold the paths to Cycles in the Cornell box, at 1 and at 8 bounces: every pixel's
+  mean within its standard errors and Cycles'
+  (`paths_traced_through_the_cornell_box_match_cycles`).
+  - A headless Blender renders the references from the same scene file
+    ([`cycles_reference.py`](tools/blender/cycles_reference.py)). It sets Cycles to a plain path
+    tracer: no clamping, glossy filter, light threshold, adaptive sampling or denoising, and a box
+    filter a pixel wide.
+  - Each pixel is held to Cycles within 6 of their standard errors, each 8-pixel square within 5,
+    and the image within 4: at 1,024 paths a pixel, a bias of 0.2% of the light fails.
+  - Other tests hold paths to glTF's BRDF integrated in f64.
 - Glass is a thin wall, as KHR_materials_transmission has it without a volume. Its transmission's
   share of the diffuse passes straight through, tinted.
   - Paths take it as a third lobe. Shadow rays pass it times what it lets through, so sunlight
     reaches rooms behind windows.
 - A blended surface covers its alpha's share. Paths pass it by that chance, and shadow rays times
-  the rest.
+  the rest. Passing glass or a blend isn't a bounce, as Cycles' transparent bounces aren't.
 - Shadow rays meet each triangle once, as what they pass multiplies.
   - A ray query's BLAS is built for that while an instance of its mesh lets light through, and
     gg-bvh holds each triangle in one leaf.
@@ -3177,12 +3178,6 @@ it by numbers. It's not a mode games ship with.
     measured: one at least, and 4 at most as tracing starts over. So cheap paths aren't held to
     the frame rate, and dear ones don't hold the frames up.
   - The image is the same however frames share the paths.
-- The view and captures hold back fireflies, rare bright paths, by Zirr et al.'s reweighting
-  (2018).
-  - Light is summed into 7 cascades by brightness. A pass counts each cascade's light as far as
-    paths as bright confirm it.
-  - Its weights reach 1 as paths grow, so it converges as the plain mean does.
-  - The GPU tests read the plain mean (`Fireflies::Kept`), which allocates nothing more.
 - It sees only models: no fog, haze, skinned meshes or games' own shaders.
 
 ### Antialiasing and post-processing
