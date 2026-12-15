@@ -17,7 +17,6 @@ use super::{Context, Pick, Seer};
 #[cfg(doc)]
 use crate::audio::Place;
 use crate::camera;
-#[cfg(doc)]
 use crate::camera::Camera;
 use crate::canvas::{self, Canvas};
 #[cfg(feature = "dev")]
@@ -764,7 +763,12 @@ impl Context {
             (id, seen)
         };
         self.drawing.seen = self.drawing.seen.map(shaken);
-        self.drawing.environment = environment::seen(world, &mut self.drawing.environment_tie);
+        // A camera's own environment, then the world's. A development viewport sees through no
+        // camera, so it shows the game's view's.
+        let camera = (self.drawing.seen).and_then(|(id, _)| world.entity(id));
+        let is_camera = |entity| world.get::<Camera>(entity).is_some();
+        let tie = &mut self.drawing.environment_tie;
+        self.drawing.environment = environment::seen(world, camera, is_camera, tie);
         (self.drawing.lit).find(
             world,
             past,

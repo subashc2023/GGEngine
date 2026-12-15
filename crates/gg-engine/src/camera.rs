@@ -38,6 +38,9 @@ use crate::{
 ///
 /// A camera teleported is drawn as a fast move, so TAA blurs the old view into the first frames.
 /// Call [`Context::cut_camera`] with the teleport to show the new view sharp at once.
+///
+/// An [`Environment`](crate::Environment) on its entity applies while the view sees through it,
+/// instead of the world's.
 #[derive(Clone, Copy, Debug, PartialEq, Reflect)]
 pub struct Camera {
     /// How it projects what's in front of it onto the view, fitted to the view's aspect ratio.

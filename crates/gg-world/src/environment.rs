@@ -1,8 +1,8 @@
 //! Environments: the component that says how the game's view shows its world's light and sky.
 //!
 //! An environment applies from any viewpoint the view sees from. The module also picks which of a
-//! world's environments the view renders with, and mirrors `gg-renderer`'s auto exposure for
-//! reflection.
+//! world's environments the view renders with, a camera's own first, and mirrors `gg-renderer`'s
+//! auto exposure for reflection.
 
 use gg_renderer::{
     AmbientOcclusion, Antialiasing, Atmosphere, AutoExposure, ColorGrading, DepthOfField, Fog,
@@ -15,8 +15,10 @@ use crate::{Component, Entity, EntityId, Reflect, Sky, World};
 
 /// How the game's view shows its world's light, from any viewpoint.
 ///
-/// The editor's and the tool API's viewports use it too. A world has one, on an entity of its own.
-/// If a world has several, the view uses the lowest ID and warns (`environment.tie`).
+/// A world has one on an entity of its own. A camera may have one too, which applies only while the
+/// view sees through that camera, such as a cutscene's grade. The editor's and the tool API's
+/// viewports use the one the game's view uses. If a world has several of its own, the view uses
+/// the lowest ID and warns (`environment.tie`).
 ///
 /// Without one, a world isn't tonemapped, antialiased, bloomed or graded. So in-range content like
 /// 2D sprites shows as drawn, each pixel what's at its center. Lit shading then exposes like the
@@ -214,14 +216,30 @@ struct AutoExposureMirror {
 /// are.
 pub type Tie = (EntityId, usize);
 
-/// The environment the view renders `world` with: the lowest ID's [`Environment`], if any.
+/// The environment the view renders `world` with, seen through `camera`.
 ///
-/// Several environments warn (`environment.tie`) when they arise and when they change, not
-/// every frame. `warned` tracks the tie.
-pub fn seen(world: &World, warned: &mut Option<Tie>) -> Option<Environment> {
+/// - `camera`'s own [`Environment`], if its entity has one.
+/// - Otherwise the lowest ID's of the entities that `is_camera` says aren't cameras. It's a
+///   function because this crate can't name gg-engine's `Camera`. Several of those warn
+///   (`environment.tie`) when they arise and when they change, not every frame. `warned` tracks
+///   the tie.
+///
+/// Other cameras' environments don't apply.
+pub fn seen(
+    world: &World,
+    camera: Option<Entity>,
+    is_camera: impl Fn(Entity) -> bool,
+    warned: &mut Option<Tie>,
+) -> Option<Environment> {
+    if let Some(own) = camera.and_then(|camera| world.get::<Environment>(camera)) {
+        return Some(*own);
+    }
     let mut lowest: Option<(EntityId, Environment)> = None;
     let mut count = 0;
     for (entity, &environment) in world.query::<(Entity, &Environment)>() {
+        if is_camera(entity) {
+            continue;
+        }
         let id = world.id(entity).expect("a query's entities are alive");
         count += 1;
         if lowest.is_none_or(|(low, _)| id < low) {
@@ -456,6 +474,7 @@ mod tests {
         let mut world = World::default();
         world.register::<Environment>().expect("described");
         let mut warned = None;
+        let seen = |world: &World, warned: &mut _| seen(world, None, |_| false, warned);
         assert_eq!(seen(&world, &mut warned), None);
         let dim = Environment {
             exposure: 7.0,
@@ -475,5 +494,32 @@ mod tests {
         };
         assert_eq!(seen(&world, &mut warned), Some(expected));
         assert_eq!(warned, Some((lowest, 2)));
+    }
+
+    /// A camera's own environment applies while the view sees through it, over the world's.
+    ///
+    /// Another camera's never applies, nor ties with the world's. Through a camera without one,
+    /// or none, the view uses the world's.
+    #[test]
+    fn a_cameras_own_environment_is_seen_through_it() {
+        let mut world = World::default();
+        world.register::<Environment>().expect("described");
+        let at = |exposure| Environment {
+            exposure,
+            ..Environment::default()
+        };
+        let _worlds = world.spawn(at(15.0));
+        let graded = world.spawn(at(7.0));
+        let other = world.spawn(at(4.0));
+        let plain = world.spawn(());
+        let cameras = [graded, other, plain];
+        let is_camera = |entity| cameras.contains(&entity);
+        let mut warned = None;
+        let mut through = |camera| seen(&world, camera, is_camera, &mut warned);
+        assert_eq!(through(Some(graded)), Some(at(7.0)));
+        assert_eq!(through(Some(other)), Some(at(4.0)));
+        assert_eq!(through(Some(plain)), Some(at(15.0)));
+        assert_eq!(through(None), Some(at(15.0)));
+        assert_eq!(warned, None, "cameras' don't tie with the world's");
     }
 }

@@ -2636,6 +2636,8 @@ A world's [`Environment`](crates/gg-world/src/environment.rs) sets how the view 
 
 - It applies to every viewpoint, including the editor's and tools' viewports. So they show what the
   game shows.
+- A camera's own Environment applies instead while the view sees through that camera, as Godot's
+  and Unreal's cameras carry theirs. So a scene's views, or a cutscene's grade, are each a camera.
 - A world without one isn't tonemapped, antialiased, bloomed or graded, so 2D sprites show as
   colored.
 - Ties between environments, and between primary cameras, go to the lowest entity ID, because
