@@ -32,7 +32,7 @@ crates/
   gg-relay/       the relay that sessions behind routers meet through
 apps/             sandbox (up to 100,000 sprites), editor, player (a package's scenes and scripts,
                   no game code), relay (the relay's executable)
-games/            the engine's demos: shards (2D, networked), showcase (a scene per feature), and
+games/            the engine's demos: shards (2D, networked), showcase (each feature once), and
                   six one-file genre demos: cards, fps, platformer, rts, topdown, tps. Games for
                   players are repositories of their own (ARCHITECTURE.md's Game code)
 tools/            gg/ (`cargo gg`), cook/ (the cooker of games' packages), art/ (`gg art`'s headless
@@ -70,8 +70,8 @@ A crate's docs are its root `//!` and its items' docs (`cargo doc --no-deps --op
   its components and styles, [gg.ui](crates/gg-ui/assets/gg.ui); driving one from Rust,
   [game_ui's root](crates/gg-engine/src/game_ui/mod.rs). Title, menus, settings and pause, the same
   in every game: [front_end's root](crates/gg-engine/src/front_end/mod.rs).
-- Scene files, prefabs, asset IDs and manifests: [Project state](ARCHITECTURE.md#project-state). A
-  scene per feature: [the showcase's scenes](games/showcase/scenes).
+- Scene files, prefabs, asset IDs and manifests: [Project state](ARCHITECTURE.md#project-state).
+  Every feature at work: [the showcase's scenes](games/showcase/scenes).
 - The simulation: [ECS](ARCHITECTURE.md#ecs), [Networking](ARCHITECTURE.md#networking),
   [Physics](ARCHITECTURE.md#physics), [Animation](ARCHITECTURE.md#animation),
   [Navigation](ARCHITECTURE.md#navigation), [Audio](ARCHITECTURE.md#audio). The demo's rules:
