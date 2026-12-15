@@ -143,6 +143,9 @@ pub(crate) struct Pointers {
     /// The cursor in the main window's physical pixels, while it's inside. Unlike
     /// [`Input::cursor`](crate::Input::cursor), it follows the cursor over egui too.
     at: Option<[f64; 2]>,
+    /// `moves` as the cursor was last seen there. A window that moves or changes size under a
+    /// still cursor sends no word of where the cursor now is in it.
+    seen: u32,
     /// Whether the frame being made draws the pointer, and whether the OS's cursor is hidden for
     /// another reason than a grab, both as last decided.
     draws: bool,
@@ -180,11 +183,23 @@ impl Pointers {
     /// Notes what `event` says of where the cursor and the window are.
     pub(crate) fn window_event(&mut self, event: &WindowEvent) {
         match event {
-            WindowEvent::CursorMoved { position, .. } => self.at = Some([position.x, position.y]),
+            WindowEvent::CursorMoved { position, .. } => self.put([position.x, position.y]),
             WindowEvent::CursorLeft { .. } => self.at = None,
             WindowEvent::Resized(_) | WindowEvent::Moved(_) => self.moves += 1,
             _ => {}
         }
+    }
+
+    /// Notes that the cursor is at `at` in the main window's physical pixels, as after the window
+    /// put it there, which sends a move only on some platforms.
+    pub(crate) fn put(&mut self, at: [f64; 2]) {
+        (self.at, self.seen) = (Some(at), self.moves);
+    }
+
+    /// Where the cursor is in the main window's physical pixels, if it was seen inside since the
+    /// window last moved or changed size.
+    pub(crate) fn seen_at(&self) -> Option<[f64; 2]> {
+        self.at.filter(|_| self.seen == self.moves)
     }
 
     /// Notes how far `event` has the stick that stands in for the mouse.
@@ -521,7 +536,8 @@ impl Context {
         }
     }
 
-    /// Has egui's `output` show the pointer, where egui asks for no cursor of its own.
+    /// Has egui's `output` show the pointer, where egui asks for no cursor of its own, and no
+    /// cursor at all while the cursor is `grabbed`.
     ///
     /// `over`, `grabbed` and `focused` are as [`show_pointer`](Self::show_pointer) takes them.
     #[cfg(feature = "dev")]
@@ -557,6 +573,12 @@ impl Context {
                 });
             }
         }
+        // egui shows its widgets' hover cursor unless told it's hidden. It's told after the pointer
+        // is decided, so `hidden` says what shows over the view as the grab ends. Otherwise the
+        // window would show a cursor that egui-winit, having hidden it already, doesn't hide again.
+        if grabbed {
+            output.cursor_icon = egui::CursorIcon::None;
+        }
     }
 }
 
@@ -575,7 +597,7 @@ pub(crate) struct WindowPointer {
 
 impl WindowPointer {
     /// Shows `cx`'s pointer through `output`, in a frame that ran an egui pass: egui-winit then
-    /// shows what the output says.
+    /// shows what the output says. A `grabbed` cursor shows nothing.
     ///
     /// `over` is whether the cursor is over the game's view, and not over egui.
     #[cfg(feature = "dev")]
@@ -801,6 +823,80 @@ mod tests {
         cx.show_pointer(true, false, true);
         let drawn = canvas(&mut stack, &mut cx);
         assert_eq!(drawn, expected(&mut stack, &cx, None), "left the window");
+    }
+
+    /// A grabbed cursor shows nothing in egui's output, and the pointer is still decided as over
+    /// the view. So the window, which shows the cursor again as the grab ends unless the pointer
+    /// hides it, leaves hidden what the frame after hides.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn a_grab_hides_egui_s_cursor_once_the_pointer_is_decided() {
+        use egui::CursorIcon;
+
+        let mut cx = Context::new(None);
+        let shown = |cx: &mut Context, over: bool, grabbed: bool| {
+            let mut output = egui::PlatformOutput::default();
+            cx.show_pointer_in_egui(&mut output, over, grabbed, true);
+            // Windows hides the cursor by a clear image where egui asks for none ([`Shown::Clear`]).
+            let image = output.cursor_image.as_ref();
+            if image.is_some_and(|image| image.rgba[..] == [0; 4]) {
+                output.cursor_icon = CursorIcon::None;
+            }
+            (output.cursor_icon, cx.player.pointers.hidden())
+        };
+        // An app without a pointer keeps the OS's cursor, which only the grab hides.
+        assert_eq!(shown(&mut cx, true, false), (CursorIcon::Default, false));
+        assert_eq!(shown(&mut cx, true, true), (CursorIcon::None, false));
+        // The engine draws a software pointer, so the OS's cursor stays hidden as the grab ends.
+        cx.set_pointer(software());
+        assert_eq!(shown(&mut cx, true, true), (CursorIcon::None, true));
+        assert_eq!(shown(&mut cx, true, false), (CursorIcon::None, true));
+        // Over the development UI, the grab hides egui's cursor, and its end shows it.
+        assert_eq!(shown(&mut cx, false, true), (CursorIcon::None, false));
+        assert_eq!(shown(&mut cx, false, false), (CursorIcon::Default, false));
+        // The OS draws a hardware pointer, which shows again unless a pad is in use.
+        cx.set_pointer(Pointer::default());
+        assert_eq!(shown(&mut cx, true, true), (CursorIcon::None, false));
+        let press = Event::PadButton {
+            pad: Pad(0),
+            button: PadButton::South,
+            pressed: true,
+        };
+        cx.player.devices.record(&press, 1.0);
+        assert_eq!(shown(&mut cx, true, true), (CursorIcon::None, true));
+    }
+
+    /// The cursor is known in the window from a move in it, or from the window putting it there,
+    /// until it leaves or the window moves or changes size under it. It's still drawn where it
+    /// was.
+    #[test]
+    fn the_cursor_is_seen_until_it_leaves_or_the_window_moves_under_it() {
+        use winit::dpi::PhysicalSize;
+
+        let mut cx = Context::new(None);
+        assert_eq!(cx.player.pointers.seen_at(), None);
+        moved(&mut cx, 300.0, 200.0);
+        assert_eq!(cx.player.pointers.seen_at(), Some([300.0, 200.0]));
+        for event in [
+            WindowEvent::Resized(PhysicalSize::new(800, 600)),
+            WindowEvent::Moved(PhysicalPosition::new(40, 30)),
+        ] {
+            cx.player.pointers.window_event(&event);
+            assert_eq!(cx.player.pointers.seen_at(), None, "{event:?}");
+            assert_eq!(cx.player.pointers.at, Some([300.0, 200.0]));
+            moved(&mut cx, 300.0, 200.0);
+            assert_eq!(cx.player.pointers.seen_at(), Some([300.0, 200.0]));
+        }
+        cx.player
+            .pointers
+            .window_event(&WindowEvent::Resized(PhysicalSize::new(640, 360)));
+        cx.player.pointers.put([320.0, 180.0]);
+        assert_eq!(cx.player.pointers.seen_at(), Some([320.0, 180.0]));
+        let left = WindowEvent::CursorLeft {
+            device_id: DeviceId::dummy(),
+        };
+        cx.player.pointers.window_event(&left);
+        assert_eq!(cx.player.pointers.seen_at(), None);
     }
 
     /// Either kind hides while a pad is in use, and comes back as the mouse moves.

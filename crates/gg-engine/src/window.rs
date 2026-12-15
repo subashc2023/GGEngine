@@ -17,9 +17,9 @@ use gg_core::{Error, Result};
 use gg_renderer::{GpuChoice, Renderer, Settings, Viewport, Vulkan};
 use tracing::{debug, info, trace, warn};
 use winit::application::ApplicationHandler;
-use winit::dpi::PhysicalSize;
 #[cfg(feature = "dev")]
-use winit::dpi::{PhysicalPosition, Position};
+use winit::dpi::Position;
+use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::error::ExternalError;
 #[cfg(feature = "dev")]
 use winit::event::ElementState;
@@ -761,15 +761,9 @@ impl Handler<'_> {
         if let Some(copied) = self.cx.output.copied.take() {
             self.clipboard.copy(copied);
         }
-        // egui shows its widgets' hover cursor unless told it's hidden.
-        #[cfg(feature = "dev")]
-        if self.grab.held
-            && let Some(output) = &mut output
-        {
-            output.platform_output.cursor_icon = egui::CursorIcon::None;
-        }
-        // The game's pointer over its view. egui keeps its own cursors over its panels.
-        let (grabbed, focused) = (self.grab.held, self.focused);
+        // The game's pointer over its view, and no cursor while it's grabbed. egui keeps its own
+        // cursors over its panels.
+        let (grabbed, focused) = (self.grab.hidden, self.focused);
         #[cfg(feature = "dev")]
         let in_egui = if let Some(output) = &mut output {
             let over = match &self.dev.view_input {
@@ -906,13 +900,10 @@ impl Handler<'_> {
     /// Grabs or releases the cursor as the layers want ([`Context::set_cursor_grabbed`]).
     ///
     /// It grabs only while the window has focus, the debug overlays' bar is closed and, in a
-    /// dockspace, the view shows and has the keys. It locks the cursor where the platform can
-    /// (Windows, macOS, Wayland). Otherwise it confines the cursor (X11, which still reports raw
-    /// motion past the edges). It warns `engine.cursor_grab` if neither works. A grab the OS refuses
-    /// for now is tried again each frame ([`Grab`]). [`Dock::grab_at`] covers a grab starting off
-    /// the view.
+    /// dockspace, the view shows and has the keys. A grabbed cursor is hidden, and held once it's
+    /// on the view ([`cursor_on_view`](Self::cursor_on_view)).
     fn hold_cursor(&mut self) {
-        let Some(window) = &self.window else {
+        let Some(window) = self.window.clone() else {
             return;
         };
         // The debug overlays' bar takes the mouse while it's open.
@@ -922,69 +913,142 @@ impl Handler<'_> {
             && !self.cx.dev.overlays.bar;
         #[cfg(not(feature = "dev"))]
         let view = true;
-        let grab = self.cx.cursor_grabbed() && view && window.has_focus();
-        if !self.grab.wants(grab) {
-            return;
-        }
-        // A try again leaves the cursor where the player moved it since.
+        let wants = self.cx.cursor_grabbed() && view;
+        // Whether the layers ask now, and didn't as the last frame started.
+        let asked = wants && !mem::replace(&mut self.grab.wanted, wants);
+        let grab = wants && window.has_focus();
+        let hold = grab && self.cursor_on_view(&window, asked);
+        self.grab_cursor(&window, grab, hold);
+    }
+
+    /// Whether the cursor is on the view, for a grab to hold it there.
+    ///
+    /// The platforms that lock a cursor lock it where it is, and hide it only over the window. So
+    /// a cursor held off the view would stay in sight there, and on macOS what's under it would
+    /// take its clicks. A grab that finds the cursor off the view does one of these:
+    ///
+    /// - In a dockspace, it moves the cursor to the view's center as it starts
+    ///   ([`Dock::grab_at`]), where the platform can, and holds the cursor either way.
+    /// - Elsewhere, a grab the layers newly `asked` for moves the cursor to the view's center.
+    /// - Any other grab waits until the cursor is seen on the view
+    ///   ([`Pointers::seen_at`](crate::pointer::Pointers::seen_at)). The focus may have come back
+    ///   by a press on the title bar, and a cursor moved under that press would drag the window.
+    ///   A window that moved or changed size lets go the same way, because the lock holds the
+    ///   cursor at a place on the screen.
+    fn cursor_on_view(&mut self, window: &Window, asked: bool) -> bool {
         #[cfg(feature = "dev")]
-        if grab
-            && !self.grab.refused
-            && let Some(input) = &self.dev.view_input
-            && let Some(at) = self.dev.dock.grab_at(
-                &self.dev.egui,
-                (self.dev.egui_winit.as_ref())
-                    .filter(|_| input.inside())
-                    .map(WindowInput::cursor),
-            )
-        {
-            let ppp = egui_winit::pixels_per_point(&self.dev.egui, window);
-            let at = PhysicalPosition::new(at.x * ppp, at.y * ppp);
-            match window.set_cursor_position(at) {
-                Ok(()) => debug!(x = at.x, y = at.y, "Cursor moved onto the view"),
-                // Wayland moves no cursor it hasn't locked. The grab goes on where the cursor is.
-                Err(error) => debug!("The cursor can't move onto the view: {error}"),
+        if let Some(input) = &self.dev.view_input {
+            // A hold tried again leaves the cursor where the player moved it since.
+            if !self.grab.hidden
+                && !self.grab.refused
+                && let Some(at) = self.dev.dock.grab_at(
+                    &self.dev.egui,
+                    (self.dev.egui_winit.as_ref())
+                        .filter(|_| input.inside())
+                        .map(WindowInput::cursor),
+                )
+            {
+                let ppp = egui_winit::pixels_per_point(&self.dev.egui, window);
+                let at = PhysicalPosition::new(at.x * ppp, at.y * ppp);
+                match window.set_cursor_position(at) {
+                    Ok(()) => debug!(x = at.x, y = at.y, "Cursor moved onto the view"),
+                    // Wayland moves no cursor it hasn't locked. The grab goes on where the cursor
+                    // is.
+                    Err(error) => debug!("The cursor can't move onto the view: {error}"),
+                }
+            }
+            return true;
+        }
+        let size = window.inner_size();
+        let [width, height] = [size.width, size.height].map(f64::from);
+        let pointers = &mut self.cx.player.pointers;
+        let on_view = |[x, y]: [f64; 2]| (0.0..width).contains(&x) && (0.0..height).contains(&y);
+        if pointers.seen_at().is_some_and(on_view) {
+            return true;
+        }
+        if !asked {
+            return false;
+        }
+        let at = PhysicalPosition::new(width / 2.0, height / 2.0);
+        match window.set_cursor_position(at) {
+            Ok(()) => {
+                debug!(x = at.x, y = at.y, "Cursor moved onto the view");
+                // macOS sends no move for it.
+                pointers.put([at.x, at.y]);
+                true
+            }
+            // Wayland moves no cursor it hasn't locked. The grab waits for the cursor.
+            Err(error) => {
+                debug!("The cursor can't move onto the view: {error}");
+                false
             }
         }
-        if grab {
-            use winit::window::CursorGrabMode;
-            let held = (window.set_cursor_grab(CursorGrabMode::Locked))
-                .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined));
-            match held {
-                Ok(()) => {
-                    self.grab.tried(true, false);
-                }
-                Err(error @ ExternalError::Os(_)) => {
-                    if self.grab.tried(true, true) {
+    }
+
+    /// Hides the cursor for a grab (`grab`) and holds it there (`hold`), or shows it and lets it
+    /// go, where either changed.
+    ///
+    /// It locks the cursor where the platform can (Windows, macOS, Wayland). Otherwise it confines
+    /// the cursor (X11, which still reports raw motion past the edges). A hold the OS refuses for
+    /// now is tried again each frame, and the cursor shows meanwhile ([`Grab`]). If neither works,
+    /// it warns `engine.cursor_grab` and keeps the cursor hidden.
+    fn grab_cursor(&mut self, window: &Window, grab: bool, hold: bool) {
+        use winit::window::CursorGrabMode;
+        if self.grab.wants(hold) {
+            if hold {
+                let held = (window.set_cursor_grab(CursorGrabMode::Locked))
+                    .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined));
+                match held {
+                    Ok(()) => {
+                        self.grab.tried(true, false);
+                        debug!("Cursor held");
+                    }
+                    Err(error @ ExternalError::Os(_)) => {
+                        if self.grab.tried(true, true) {
+                            warn!(
+                                code = codes::ENGINE_CURSOR_GRAB.as_str(),
+                                "The cursor can't be grabbed yet: {error}; each frame tries \
+                                 again, and the cursor shows meanwhile"
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        self.grab.tried(true, false);
                         warn!(
                             code = codes::ENGINE_CURSOR_GRAB.as_str(),
-                            "The cursor can't be grabbed yet: {error}; each frame tries again, and \
-                             the cursor shows meanwhile"
+                            "The cursor can't be grabbed: {error}; it's hidden, and the mouse's \
+                             raw motion still comes"
                         );
                     }
-                    return;
                 }
-                Err(error) => {
-                    self.grab.tried(true, false);
-                    warn!(
-                        code = codes::ENGINE_CURSOR_GRAB.as_str(),
-                        "The cursor can't be grabbed: {error}; it's hidden, and the mouse's raw \
-                         motion still comes"
-                    );
-                }
+            } else {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "a window that can't grab the cursor holds no grab to release"
+                )]
+                let _ = window.set_cursor_grab(CursorGrabMode::None);
+                self.grab.tried(false, false);
+                debug!("Cursor let go");
             }
-        } else {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "a window that can't grab the cursor holds no grab to release"
-            )]
-            let _ = window.set_cursor_grab(winit::window::CursorGrabMode::None);
-            self.grab.tried(false, false);
         }
-        // A pointer hidden apart from a grab is a clear cursor on Windows, which the pointer shows.
-        let hidden = self.cx.player.pointers.hidden() && pointer::HIDES == Shown::Hidden;
-        window.set_cursor_visible(!grab && !hidden);
-        debug!(grabbed = grab, "Cursor grab");
+        // A hold the OS refused for now shows the cursor, so it can't wander off unseen.
+        let hidden = grab && !self.grab.refused;
+        if hidden != self.grab.hidden {
+            self.grab.hidden = hidden;
+            // A pointer hidden apart from a grab is a clear cursor on Windows, which the pointer
+            // shows.
+            let pointer = self.cx.player.pointers.hidden() && pointer::HIDES == Shown::Hidden;
+            window.set_cursor_visible(!hidden && !pointer);
+            debug!(grabbed = hidden, "Cursor grab");
+        }
+    }
+
+    /// Lets go of the cursor at once, where the next frame may be late or never come: a window out
+    /// of focus mustn't hold it, and a minimized one runs no frames.
+    fn let_go_of_cursor(&mut self) {
+        if let Some(window) = self.window.clone() {
+            self.grab_cursor(&window, false, false);
+        }
     }
 
     /// Restarts the clock if a layer paused the frames, so no frame counts the pause.
@@ -1047,6 +1111,7 @@ impl Handler<'_> {
         if minimized {
             debug!("Window minimized; rendering pauses until it's restored");
             self.still();
+            self.let_go_of_cursor();
             self.awake.keep(false);
             api::frames_paused(&mut self.api, &mut self.cx);
             #[expect(
@@ -1398,6 +1463,7 @@ impl ApplicationHandler for Handler<'_> {
                     self.focused = focused;
                     if !focused {
                         self.still();
+                        self.let_go_of_cursor();
                     }
                 }
                 #[cfg(feature = "dev")]
@@ -1627,12 +1693,18 @@ fn launcher_attributes(attributes: WindowAttributes) -> WindowAttributes {
     attributes
 }
 
-/// The cursor's grab: what's held changes only once a try settles it.
+/// The cursor's grab: hidden while the layers want it, and held once it's on the view. What's
+/// held changes only once a try settles it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Grab {
-    /// Whether the cursor is grabbed: held, or hidden where the platform can't hold it.
+    /// Whether the layers wanted the cursor grabbed as `hold_cursor` last ran.
+    wanted: bool,
+    /// Whether the cursor is grabbed, and so hidden. A hold the OS refused for now shows it.
+    hidden: bool,
+    /// Whether the window holds the cursor: locked or confined, or hidden where the platform can
+    /// do neither.
     held: bool,
-    /// Whether the OS refused the grab wanted, for now, since a try last settled it.
+    /// Whether the OS refused the hold wanted, for now, since a try last settled it.
     ///
     /// An X server refuses while another client holds the pointer, such as a window manager's
     /// switcher as the focus comes back. The cursor shows meanwhile, so it can't wander off unseen.
@@ -1640,23 +1712,20 @@ struct Grab {
 }
 
 impl Grab {
-    /// Whether to try to grab the cursor, if `wanted`, or let it go: what's held isn't that. A
-    /// refusal ends once its grab isn't wanted.
+    /// Whether to try to hold the cursor, if `wanted`, or let it go: what's held isn't that. A
+    /// refusal ends once its hold isn't wanted.
     fn wants(&mut self, wanted: bool) -> bool {
         self.refused &= wanted;
         wanted != self.held
     }
 
-    /// Notes a try at grabbing the cursor, if `wanted`, or letting it go, which the OS `refused`
+    /// Notes a try at holding the cursor, if `wanted`, or letting it go, which the OS `refused`
     /// for now or settled. Returns whether it's the first refusal since a try settled it.
     fn tried(&mut self, wanted: bool, refused: bool) -> bool {
         if refused {
             return !mem::replace(&mut self.refused, true);
         }
-        *self = Self {
-            held: wanted,
-            refused: false,
-        };
+        (self.held, self.refused) = (wanted, false);
         false
     }
 }
@@ -1691,7 +1760,7 @@ mod tests {
         file
     }
 
-    /// A grab the OS refuses is tried again each frame until it's held, and warned of once.
+    /// A hold the OS refuses is tried again each frame until it's held, and warned of once.
     #[test]
     fn a_refused_grab_is_tried_again_until_held() {
         let mut grab = Grab::default();

@@ -760,8 +760,11 @@ impl Context {
     ///
     /// - The grab holds while the window has focus, and in a dockspace while the view has the
     ///   keys. It lets go as either goes and returns with it.
-    /// - In a dockspace, a grab that starts with the cursor off the view first moves the cursor
-    ///   to the view's center, where the platform can.
+    /// - A grab that starts with the cursor off the view first moves the cursor to the view's
+    ///   center, where the platform can.
+    /// - A grab that returns with the window's focus doesn't move the cursor, except in a
+    ///   dockspace. It hides the cursor over the view, and holds it once it's seen there. So does
+    ///   the grab of a window that moved or changed size.
     /// - Headless runs have no cursor.
     /// - In a game the editor plays, the editor grabs its own window's cursor while Play gives the
     ///   game its input. It lets go at Escape or Stop and grabs again at a click in the view.
