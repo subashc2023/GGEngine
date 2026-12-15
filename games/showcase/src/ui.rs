@@ -3,9 +3,9 @@
 use std::fmt::Write as _;
 
 use gg_engine::prelude::*;
-use gg_engine::{Collector2D, GameUi, Horde2D, Rewind, SwarmSpawner2D, UiValue};
+use gg_engine::{Collector2D, GameUi, Horde2D, Name, Rewind, SwarmSpawner2D, UiValue};
 
-use crate::components::{Dialogue, Hud, Menu, Themes, Widgets};
+use crate::components::{Dialogue, Hud, Menu, Themes, View, Widgets, shown};
 
 /// How far the HUD's labels are from the canvas's edges, in its units.
 const HUD_INSET: f32 = 36.0;
@@ -60,12 +60,13 @@ pub(crate) fn drive_dialogue(cx: &mut Context, ui: GameUi) {
     ui.draw(cx);
 }
 
-/// Shows the themes' page while the world has [`Themes`], in the theme it says.
+/// Shows the themes' page while the world has [`Themes`] that apply ([`shown`]), in the theme they
+/// say.
 ///
 /// The theme is the run's, the front end's too, so it goes as the [`Themes`] do. `brutal` is
 /// whether the run has it.
 pub(crate) fn drive_themes(cx: &mut Context, ui: GameUi, brutal: &mut bool) {
-    let themes = cx.world().query::<&Themes>().next().copied();
+    let themes = shown::<Themes>(cx.world()).copied();
     let wanted = themes.is_some_and(|themes| themes.brutal);
     if wanted != *brutal {
         *brutal = wanted;
@@ -110,6 +111,33 @@ pub(crate) fn drive_hud(cx: &mut Context, ui: GameUi) {
         ui.set(uis, "gems", gems);
     }
     ui.show(uis, true);
+    ui.draw(cx);
+}
+
+/// Shows the views' bar while the world has a [`View`]: a tab for each, in order, labeled by its
+/// key and its camera's name, the primary camera's lit.
+pub(crate) fn drive_views(cx: &mut Context, ui: GameUi) {
+    let (mut uis, world) = cx.uis_and_world();
+    let any = world.query::<&View>().next().is_some();
+    ui.show(&mut uis, any);
+    if any {
+        let mut views = world.query::<(&Camera, &View)>();
+        let seen = (views.find(|(camera, _)| camera.primary)).map_or(0, |(_, view)| view.order);
+        ui.set(&mut uis, "seen", seen);
+        let mut list = ui.list(&mut uis, "views");
+        // A scene has a few views, so a scan finds each next one and nothing allocates.
+        let mut past = 0;
+        while let Some((entity, order)) = (world.query::<(Entity, &View)>())
+            .filter(|(_, view)| view.order > past)
+            .map(|(entity, view)| (entity, view.order))
+            .min_by_key(|&(_, order)| order)
+        {
+            past = order;
+            let name = world.get::<Name>(entity).map_or("", |name| name.0.as_str());
+            list.item(order)
+                .set_fmt("label", format_args!("{}  {name}", order % 10));
+        }
+    }
     ui.draw(cx);
 }
 

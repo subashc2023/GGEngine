@@ -13,8 +13,27 @@ The user approved "as recommended":
 
 Done:
 
-- Step 1, in the working tree: `environment::seen` takes the camera seen through and a function
-  that says which entities are cameras, because gg-world can't name `Camera`.
+- Step 1, a454bf34: `environment::seen` takes the camera seen through and a function that says
+  which entities are cameras, because gg-world can't name `Camera`.
+- Steps 2 and 3 in one commit: views, and the ten merges that need no code: Light and lens
+  (`lab.ron`), Night, Sponza, atmosphere, Fox, 3D physics, Tweens and flipbooks, Prefabs and
+  hierarchy, Sprites and shapes, Text. 70 scenes to 48. They share the gallery, main.rs's docs
+  and the tests, so one commit per merge would have cost more than it showed.
+
+Decisions made while building:
+
+- The views' keys are raw keys beside Page Up and Page Down, not an `Act`: a view's pick is the
+  layer's, like a scene's, not a tick's input for scripts.
+- The bar takes only the pointer, so keys and a pad keep playing the scene. It sits on a
+  `hud.panel` so it reads over bright floors.
+- Each lab view keeps its old Environment whole. Copying shadows' sky onto all of them made five
+  views darker; under an image sky the one sun gives way to each view's sky's own anyway.
+- Models' view takes the studio's sky, because it lost its fill light. Night's lights view is
+  exposed two stops brighter, because it lost its dim sun.
+- Sponza's walk moves 3 m down the nave, behind the atrium's camera; the building stays.
+
+Left: Interface (menu, widgets, ui into ui_themes, with the crossing recording), Sound (sounds and
+music into listen), terrain (roofs), platforms (parallax).
 
 ## Goal
 

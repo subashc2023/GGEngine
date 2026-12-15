@@ -209,6 +209,60 @@
                 scale: (1.0, 1.0, 1.0),
             ),
         ),
+        "47a4ac8fa6fbc3c7": (
+            Name: ("Bold"),
+            Text: (
+                text: "Inter Bold falls back to bold: שלום سلام",
+                font: Some("d2f1930c7b1ab233"),
+                size: 0.4,
+                color: (1.0, 0.8, 0.15, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (40.0, -0.8, 0.5),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "4c06043b14e3a550": (
+            Name: ("Arabic with Latin"),
+            Text: (
+                text: "مرحبا بالعالم from GGEngine 2026",
+                font: None,
+                size: 0.4,
+                color: (0.95, 0.96, 1.0, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (40.0, 0.8, 0.5),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "4cebdb7712ba4f11": (
+            Name: ("Right to left"),
+            Text: (
+                text: "שלום עולם",
+                font: None,
+                size: 0.4,
+                color: (0.95, 0.96, 1.0, 1.0),
+                align: [
+                    Start,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (39.0, -2.6, 0.5),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
         "4d6db75049cb89a6": (
             Name: ("Title"),
             Text: (
@@ -223,6 +277,24 @@
             ),
             Transform: (
                 translation: (0.0, 4.1, 0.5),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "59133f3fec66d69c": (
+            Name: ("Hebrew with numbers"),
+            Text: (
+                text: "שלום עולם, 2026!",
+                font: None,
+                size: 0.4,
+                color: (0.95, 0.96, 1.0, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (40.0, 0.0, 0.5),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
@@ -258,6 +330,24 @@
                 scale: (1.0, 1.0, 1.0),
             ),
         ),
+        "5e9b399d1a63f3e0": (
+            Name: ("Icon"),
+            Text: (
+                text: "Press  to jump",
+                font: None,
+                size: 0.4,
+                color: (0.95, 0.96, 1.0, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (40.0, -1.6, 0.5),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
         "6e3ebd1b9dd9b7c6": (
             Circle: (
                 color: (1.0, 0.42, 0.1, 1.0),
@@ -289,6 +379,19 @@
                 scale: (1.0, 1.0, 1.0),
             ),
         ),
+        "7b566098fe471246": (
+            Circle: (
+                color: (1.0, 0.42, 0.1, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Name: ("Origin"),
+            Transform: (
+                translation: (41.0, -2.6, 0.4),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.1, 0.1, 1.0),
+            ),
+        ),
         "81fca9500221871a": (
             Name: ("Size 0.45"),
             Text: (
@@ -303,6 +406,24 @@
             ),
             Transform: (
                 translation: (0.2, 0.85, 0.5),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "90d56fa18bc8e0d9": (
+            Name: ("Latin with Hebrew"),
+            Text: (
+                text: "Shalom, שלום, means peace in Hebrew.",
+                font: None,
+                size: 0.4,
+                color: (0.95, 0.96, 1.0, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (40.0, 1.6, 0.5),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
@@ -343,6 +464,24 @@
                 scale: (1.0, 1.0, 1.0),
             ),
         ),
+        "a5f607d41d29a48b": (
+            Name: ("Label: left to right"),
+            Text: (
+                text: "Left to right, its start is its left",
+                font: None,
+                size: 0.2,
+                color: (0.62, 0.66, 0.78, 1.0),
+                align: [
+                    Start,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (41.0, -3.3, 0.5),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
         "ae7c9d793a07cd42": (
             Circle: (
                 color: (1.0, 0.42, 0.1, 1.0),
@@ -354,6 +493,74 @@
                 translation: (-2.1999998, -0.6999999, 0.4),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (0.1, 0.1, 1.0),
+            ),
+        ),
+        "afc171603e24439d": (
+            Name: ("Left to right"),
+            Text: (
+                text: "Hello, world",
+                font: None,
+                size: 0.4,
+                color: (0.95, 0.96, 1.0, 1.0),
+                align: [
+                    Start,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (41.0, -2.6, 0.5),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "b72f979f8094286b": (
+            Camera: (
+                projection: Orthographic(
+                    height: 10.0,
+                    near: 0.1,
+                    far: 100.0,
+                ),
+                primary: false,
+            ),
+            Name: ("Languages"),
+            Transform: (
+                translation: (40.0, 0.0, 10.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+            View: (
+                order: 2,
+            ),
+        ),
+        "bad90be0d8b5d01d": (
+            Circle: (
+                color: (1.0, 0.42, 0.1, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Name: ("Origin"),
+            Transform: (
+                translation: (39.0, -2.6, 0.4),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.1, 0.1, 1.0),
+            ),
+        ),
+        "bc9578e89d5d69c4": (
+            Name: ("Latin with Arabic"),
+            Text: (
+                text: "Hello is مرحبا in Arabic, and peace is سلام.",
+                font: None,
+                size: 0.4,
+                color: (0.95, 0.96, 1.0, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (40.0, 2.4, 0.5),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
             ),
         ),
         "bf4afdeb05be65bd": (
@@ -370,6 +577,24 @@
             ),
             Transform: (
                 translation: (-2.1999998, 0.45000005, 0.5),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "c0419b30cd37be81": (
+            Name: ("Hint"),
+            Text: (
+                text: "Arabic and Hebrew run right to left, and what's Latin among them left to right",
+                font: None,
+                size: 0.24,
+                color: (0.45, 0.5, 0.62, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (40.0, 3.4, 0.5),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
@@ -419,11 +644,14 @@
                 ),
                 primary: true,
             ),
-            Name: ("Camera"),
+            Name: ("Text"),
             Transform: (
                 translation: (0.0, 0.0, 10.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
+            ),
+            View: (
+                order: 1,
             ),
         ),
         "da7eb4beb0a6cf2f": (
@@ -531,6 +759,24 @@
                 translation: (-4.6, 1.6, 0.4),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (0.1, 0.1, 1.0),
+            ),
+        ),
+        "f80ec5689f3730ce": (
+            Name: ("Label: right to left"),
+            Text: (
+                text: "Right to left, its start is its right",
+                font: None,
+                size: 0.2,
+                color: (0.62, 0.66, 0.78, 1.0),
+                align: [
+                    End,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (39.0, -3.3, 0.5),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
             ),
         ),
     },

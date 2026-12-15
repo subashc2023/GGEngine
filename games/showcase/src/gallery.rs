@@ -21,8 +21,8 @@ const GROUPS: [Group; 7] = [
             (
                 "sponza",
                 "Sponza",
-                "Sponza atrium with fog, reflections and bloom.",
-                &[],
+                "Sponza in fog and height fog, and a walk through it.",
+                &[("Walk", "Walk"), ("Jump", "Jump")],
             ),
             (
                 "bistro",
@@ -31,101 +31,27 @@ const GROUPS: [Group; 7] = [
                 &[],
             ),
             (
-                "walk",
-                "A walk through Sponza",
-                "Third-person walking, collision and crate pushing.",
-                &[("Walk", "Walk"), ("Jump", "Jump")],
-            ),
-            (
                 "diorama",
                 "Diorama",
                 "Pixel-art characters in a 3D village, with tilt-shift.",
                 &[],
             ),
             (
+                "lab",
+                "Light and lens",
+                "Shadows, reflections, antialiasing, focus, motion blur and grading.",
+                &[],
+            ),
+            (
+                "night",
+                "Night",
+                "Lamps, bloom, particles and colors brighter than white.",
+                &[],
+            ),
+            (
                 "atmosphere",
                 "Atmosphere",
-                "A full day cycle in two minutes, with distance haze.",
-                &[],
-            ),
-            ("fog", "Height fog", "Low fog lit by the sky and sun.", &[]),
-            (
-                "bloom",
-                "Bloom",
-                "Neon, sparks and glowing objects at night.",
-                &[],
-            ),
-            (
-                "reflections",
-                "Reflections",
-                "Screen-space reflections on metal and stone.",
-                &[],
-            ),
-            (
-                "lights",
-                "Lights and materials",
-                "Metal and plastic materials under three light types.",
-                &[],
-            ),
-            (
-                "sky",
-                "Lit by the sky",
-                "The same materials lit only by an HDR sky.",
-                &[],
-            ),
-            (
-                "shadows",
-                "Shadows",
-                "Cascaded sun shadows, near to far.",
-                &[],
-            ),
-            (
-                "ambient_occlusion",
-                "Ambient occlusion",
-                "Ambient occlusion on shapes in a corner.",
-                &[],
-            ),
-            (
-                "exposure",
-                "Exposure",
-                "Auto exposure from noon to night.",
-                &[],
-            ),
-            (
-                "hdr",
-                "High dynamic range",
-                "Colors from 0.25× to 16× white.",
-                &[],
-            ),
-            ("grading", "Color grading", "A warm golden-hour grade.", &[]),
-            (
-                "depth_of_field",
-                "Depth of field",
-                "Focus at 7 m, f/1.4.",
-                &[],
-            ),
-            (
-                "motion_blur",
-                "Motion blur",
-                "Spinning objects with a 180° shutter.",
-                &[],
-            ),
-            (
-                "lens",
-                "Lens and film",
-                "Vignette, chromatic aberration and grain.",
-                &[],
-            ),
-            (
-                "antialiasing",
-                "Antialiasing",
-                "Thin geometry with temporal anti-aliasing.",
-                &[],
-            ),
-            (
-                "particles",
-                "Particles",
-                "Fountain, fire, smoke, sparks and trails.",
+                "A full day in two minutes, with haze and auto exposure.",
                 &[],
             ),
             (
@@ -298,14 +224,8 @@ const GROUPS: [Group; 7] = [
         &[
             (
                 "physics3d",
-                "Tumbling",
-                "Boxes, balls and capsules down a ramp.",
-                &[],
-            ),
-            (
-                "joints",
-                "Joints",
-                "Hinges, sliders, motors, ropes and continuous collision.",
+                "3D physics",
+                "Tumbling bodies, joints, motors, a rope and fast balls.",
                 &[],
             ),
             (
@@ -332,15 +252,9 @@ const GROUPS: [Group; 7] = [
         "CHARACTERS AND MOTION",
         &[
             (
-                "skeletal",
+                "fox",
                 "The fox",
-                "Skeletal fox animations, played alone and blended.",
-                &[],
-            ),
-            (
-                "states",
-                "State machine",
-                "An animation state machine blending by speed, with triggers.",
+                "Skeletal clips, blends and a state machine.",
                 &[],
             ),
             (
@@ -350,33 +264,15 @@ const GROUPS: [Group; 7] = [
                 &[("Walk", "Walk"), ("Talk", "Talk")],
             ),
             (
-                "models",
-                "Models",
-                "Flat, smooth, textured and unlit glTF models.",
-                &[],
-            ),
-            (
                 "tweens",
-                "Tweens",
-                "Scale, rotation, color and fade on every easing curve.",
-                &[],
-            ),
-            (
-                "flipbooks",
-                "Flipbooks",
-                "Frame animations that loop, ping-pong or play once.",
+                "Tweens and flipbooks",
+                "Every easing curve, and frame animations that loop or play once.",
                 &[],
             ),
             (
                 "prefabs",
-                "Prefabs",
-                "One lantern prefab placed four times with overrides.",
-                &[],
-            ),
-            (
-                "hierarchy",
-                "Hierarchy",
-                "Child entities moving with their parents.",
+                "Prefabs and hierarchy",
+                "A lantern placed four times, and children moving with parents.",
                 &[],
             ),
         ],
@@ -392,32 +288,14 @@ const GROUPS: [Group; 7] = [
             ),
             (
                 "sprites",
-                "Sprites",
-                "Tints, sheets, tiling, flips and blend modes.",
-                &[],
-            ),
-            (
-                "shapes",
-                "Shapes",
-                "Crisp and soft-edged discs and rings.",
+                "Sprites and shapes",
+                "Sprites, discs and rings, and a shader of the game's own.",
                 &[],
             ),
             (
                 "text",
                 "Text",
-                "Two fonts, sharp at any size and angle.",
-                &[],
-            ),
-            (
-                "languages",
-                "Languages",
-                "Arabic and Hebrew right to left, among Latin and icons.",
-                &[],
-            ),
-            (
-                "shader",
-                "A shader of its own",
-                "A custom plasma shader with hot reload.",
+                "Fonts at any size and angle, and Arabic and Hebrew.",
                 &[],
             ),
         ],
@@ -471,7 +349,7 @@ const SCREENS: [&str; 4] = ["menu", "widgets", "ui_themes", "ui"];
 
 /// What `cargo gg fetch` fetches, and the scenes that need it.
 const FETCHED: [(&str, &[&str]); 2] = [
-    ("models/sponza", &["sponza", "walk", "fog"]),
+    ("models/sponza", &["sponza"]),
     ("models/bistro", &["bistro", "bistro_grid"]),
 ];
 

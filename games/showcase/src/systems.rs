@@ -10,7 +10,7 @@ use gg_engine::{
 };
 
 use crate::components::{
-    Burster, Chime, Hud, Launch, Menu, Plasma, Quarry, StateLabel, Tether, Themes, Widgets,
+    Burster, Chime, Hud, Launch, Menu, Plasma, Quarry, StateLabel, Tether, Themes, View, Widgets,
 };
 use crate::{Command, Play, Waves};
 
@@ -61,6 +61,13 @@ pub(crate) fn apply(world: &mut World, command: &Command) {
             world.change_scene(path);
         }
         Command::Look { by } => turn_looks(world, by),
+        Command::View { order } => {
+            if world.query::<&View>().any(|view| view.order == order) {
+                for (camera, view) in world.query_mut::<(&mut Camera, &View)>() {
+                    camera.primary = view.order == order;
+                }
+            }
+        }
     }
 }
 

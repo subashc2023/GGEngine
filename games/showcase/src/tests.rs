@@ -169,7 +169,7 @@ fn fetched_files_stay_out_of_the_repository() {
 #[test]
 fn every_scene_loads_and_saves_as_it_is() {
     let scenes = scenes();
-    assert_eq!(scenes.len(), 70, "{scenes:?}");
+    assert_eq!(scenes.len(), 48, "{scenes:?}");
     let unfetched = unfetched();
     // One context serves every scene, and each scene loads into an empty world. A scene finds what
     // it names, by ID or path, whether or not an earlier scene loaded it. The prefabs' own tests
@@ -651,7 +651,8 @@ fn the_walker_walks_turns_and_jumps_and_its_camera_follows() {
     assert!(off.dot(behind) < 1.75, "in front of the wall: {off}");
 }
 
-/// The joints scene, played, holds its bodies, and its thin plate stops only what's swept.
+/// The physics scene's joints, played, hold their bodies, and its thin plate stops only what's
+/// swept.
 ///
 /// - Its bridge's planks stay on their hinges.
 /// - Its rope keeps its ball no further than its length. The rope's tether is drawn from the hook
@@ -661,11 +662,11 @@ fn the_walker_walks_turns_and_jumps_and_its_camera_follows() {
 /// - Balls are fired at the thin plate. The marbles have continuous collision and never pass it.
 ///   The orange balls don't have it, and some of them pass.
 #[test]
-fn the_joints_scene_holds_its_bodies_and_stops_only_whats_swept() {
+fn the_joints_view_holds_its_bodies_and_stops_only_whats_swept() {
     use gg_engine::{Joint3D, Name};
 
     let (mut cx, mut showcase) = loaded();
-    let path = dir().join("scenes").join("joints.ron");
+    let path = dir().join("scenes").join("physics3d.ron");
     cx.load_scene_file(&path).expect("loaded");
     let named = |world: &World, name: &str| -> Vec<Entity> {
         let found = world.query::<(Entity, &Name)>();
@@ -782,7 +783,7 @@ fn a_chime_rings_from_its_entity_and_flashes() {
 /// A burster raises its emitter's count of bursts every so often.
 ///
 /// It raises the count once its seconds have passed after its wait, and again each time they pass
-/// once more. The frames after a raise burst the emitter by it, as `particles.ron`'s sparks burst.
+/// once more. The frames after a raise burst the emitter by it, as `night.ron`'s sparks burst.
 #[test]
 fn a_burster_bursts_its_emitter_every_so_often() {
     let (mut cx, mut showcase) = loaded();
@@ -926,6 +927,58 @@ fn the_page_keys_step_through_the_scenes() {
     };
     assert_eq!(step(&mut cx, Key::PageDown), Some(order[1].clone()));
     assert_eq!(step(&mut cx, Key::PageUp), order.last().cloned());
+}
+
+/// A scene's views go by their keys: each makes its camera primary and the other views' not, and
+/// the camera carries its view's Environment. V goes to the next, and from the last to the first.
+/// Keys of views the scene hasn't do nothing.
+#[test]
+fn the_views_keys_pick_their_cameras() {
+    use crate::components::View;
+    use gg_engine::{Antialiasing, Environment};
+
+    let (mut cx, mut showcase) = loaded();
+    cx.load_scene_file(dir().join("scenes/lab.ron"))
+        .expect("the scene loads");
+    let seen = |world: &World| -> Vec<(u32, Antialiasing)> {
+        let primary = world.query::<(Entity, &Camera, &View)>();
+        let primary = primary.filter(|(_, camera, _)| camera.primary);
+        let environment = |entity| {
+            world
+                .get::<Environment>(entity)
+                .expect("its own")
+                .antialiasing
+        };
+        primary
+            .map(|(entity, _, view)| (view.order, environment(entity)))
+            .collect()
+    };
+    assert_eq!(seen(cx.world()), [(1, Antialiasing::Taa)]);
+    let mut press = |cx: &mut Context, key| {
+        taken(&showcase.commands);
+        let event = Event::Key {
+            key,
+            pressed: true,
+            repeat: false,
+        };
+        let _ = showcase.event(cx, &event);
+        let queued = queued(&showcase.commands);
+        showcase.tick(cx.world_mut(), Tick { number: 0 });
+        queued
+    };
+    assert_eq!(press(&mut cx, Key::Digit4), [Command::View { order: 4 }]);
+    assert_eq!(
+        seen(cx.world()),
+        [(4, Antialiasing::Smaa)],
+        "the antialiasing view's"
+    );
+    press(&mut cx, Key::KeyV);
+    assert_eq!(seen(cx.world())[0].0, 5);
+    press(&mut cx, Key::Digit9);
+    assert_eq!(press(&mut cx, Key::KeyV), [Command::View { order: 1 }]);
+    assert_eq!(seen(cx.world())[0].0, 1);
+    assert_eq!(press(&mut cx, Key::Digit0), [], "no tenth view");
+    assert_eq!(seen(cx.world())[0].0, 1);
 }
 
 /// The widgets' UI takes input only while widgets are in the world.
@@ -1147,18 +1200,19 @@ fn the_title_s_music_loops_without_a_jump() {
     }
 }
 
-/// The states scene's fox walks through its states, and its label says each state and speed.
+/// The fox scene's state machine walks its fox through its states, and its label says each state
+/// and speed.
 ///
 /// - The fox stands surveying, then walks round on only Walk at a walking speed. Pace sets the
 ///   speed through `gg.set_param`.
 /// - It jogs on Walk and Run blended in step.
 /// - At its look it stands and plays Look once, before it walks on.
 #[test]
-fn the_states_scene_walks_its_fox_through_its_states() {
+fn the_state_machine_walks_its_fox_through_its_states() {
     use gg_engine::{AnimationPlayer, AnimationStates, Text};
 
     let (mut cx, mut showcase) = loaded();
-    let scene = dir().join("scenes").join("states.ron");
+    let scene = dir().join("scenes").join("fox.ron");
     cx.load_scene_file(&scene).expect("the scene loads");
     let world = cx.world_mut();
     let fox = world
@@ -1230,7 +1284,7 @@ fn the_states_scene_walks_its_fox_through_its_states() {
 #[test]
 fn a_mood_cross_fades_its_fox_to_its_next_clip() {
     let (mut cx, mut showcase) = loaded();
-    let scene = dir().join("scenes").join("skeletal.ron");
+    let scene = dir().join("scenes").join("fox.ron");
     cx.load_scene_file(&scene).expect("the scene loads");
     let moody = cx.world().entities(Some("Moods")).expect("declared").next();
     let fox = moody.expect("a fox with moods");

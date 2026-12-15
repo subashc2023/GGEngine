@@ -1,6 +1,7 @@
-// The showcase's own shader, which `shader.ron`'s squares draw with: a unit square, its corners'
-// positions in its own space and where each is across it, from 0 to 1, as `Corner` in main.rs,
-// which the struct here matches field for field; colored by waves that drift with the frame's time,
+// The showcase's own shader, which the squares of `sprites.ron`'s Shader view draw with: a unit
+// square, its corners' positions in its own space and where each is across it, from 0 to 1, as
+// `Corner` in main.rs, which the struct here matches field for field; colored by waves that drift
+// with the frame's time,
 // `cells` of them across, at `speed`, tinted by `tint`, as `Plasma` gives them. The colors are
 // linear, as the view's are. Save a change to it while the showcase runs, and it reloads.
 

@@ -8,14 +8,6 @@
                 ),
                 primary: true,
             ),
-            Name: ("Camera"),
-            Transform: (
-                translation: (0.0, 1.7, 7.0),
-                rotation: (0.01999867, 0.0, 0.0, 0.9998),
-                scale: (1.0, 1.0, 1.0),
-            ),
-        ),
-        "1c7a2e5f8b046d93": (
             Environment: (
                 exposure: 15.0,
                 auto_exposure: None,
@@ -57,7 +49,82 @@
                     grain: 0.0,
                 ),
             ),
-            Name: ("Environment"),
+            Name: ("Fixed exposure"),
+            Transform: (
+                translation: (0.0, 1.7, 7.0),
+                rotation: (0.01999867, 0.0, 0.0, 0.9998),
+                scale: (1.0, 1.0, 1.0),
+            ),
+            View: (
+                order: 1,
+            ),
+        ),
+        "0c3e8a1f5b7d2946": (
+            Camera: (
+                projection: Perspective(
+                    fov: 0.87266463,
+                    near: 0.1,
+                ),
+                primary: false,
+            ),
+            Environment: (
+                exposure: 15.0,
+                auto_exposure: Some((
+                    min: 0.0,
+                    max: 18.0,
+                    compensation: 0.0,
+                    speed_up: 3.0,
+                    speed_down: 1.0,
+                    low_percentile: 0.1,
+                    high_percentile: 0.9,
+                )),
+                tonemapper: PbrNeutral,
+                antialiasing: Taa,
+                sky: Atmosphere((
+                    rayleigh: (5.802, 13.558, 33.1),
+                    mie: 3.996,
+                    mie_absorption: 0.444,
+                    mie_anisotropy: 0.8,
+                    ozone: (0.65, 1.881, 0.085),
+                    ground_albedo: (0.3, 0.3, 0.3),
+                    altitude: 0.0,
+                    sun_size: 0.00935,
+                )),
+                sky_luminance: 30000.0,
+                sky_rotation: 0.0,
+                bloom: 0.04,
+                color_grading: (
+                    temperature: 0.0,
+                    tint: 0.0,
+                    contrast: 1.0,
+                    saturation: 1.0,
+                    slope: (1.0, 1.0, 1.0),
+                    offset: (0.0, 0.0, 0.0),
+                    power: (1.0, 1.0, 1.0),
+                ),
+                ambient_occlusion: Some((
+                    radius: 0.5,
+                    strength: 1.0,
+                )),
+                fog: None,
+                reflections: None,
+                depth_of_field: None,
+                motion_blur: None,
+                lens: (
+                    vignette: 0.0,
+                    chromatic_aberration: 0.0,
+                    grain: 0.0,
+                ),
+            ),
+            Name: ("Auto exposure"),
+            Transform: (
+                translation: (0.0, 1.7, 7.5),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+            View: (
+                order: 2,
+            ),
         ),
         "2e93b05d7c4a1f68": (
             ModelRoot: ("f1335e6995be98d7"),
@@ -71,7 +138,7 @@
         "3a5d81c6e2f7b094": (
             Name: ("Hint"),
             Text: (
-                text: "Hillaire's atmosphere under a sun that a script turns through a day: the sky, its light from all around and the haze on the far towers all made from the sun",
+                text: "Hillaire's atmosphere through a day a script turns: sky, light and haze from the sun, seen as is or with exposure that adapts as eyes do",
                 font: None,
                 size: 0.14,
                 color: (0.45, 0.5, 0.62, 1.0),
@@ -117,6 +184,15 @@
                 scale: (1.0, 1.0, 1.0),
             ),
         ),
+        "6c9e4a7f1b3d85a2": (
+            ModelRoot: ("963ad8b306ccadf8"),
+            Name: ("Capsule"),
+            Transform: (
+                translation: (-4.5, 1.0, -2.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
         "6d1f7c3e0a92b584": (
             ModelRoot: ("f1335e6995be98d7"),
             Name: ("Tower 300 m"),
@@ -126,6 +202,24 @@
                 scale: (20.0, 80.0, 20.0),
             ),
         ),
+        "7d0f5b8a2c4e96b3": (
+            Light: (
+                kind: Point,
+                color: (1.0, 0.7, 0.4),
+                intensity: 400.0,
+                range: Some(10.0),
+                inner_cone: 0.0,
+                outer_cone: 0.7853982,
+                shadows: false,
+                shadow_distance: 100.0,
+            ),
+            Name: ("Lamp"),
+            Transform: (
+                translation: (-3.0, 2.6, 2.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
         "7e4a0b8d2c6f1395": (
             ModelRoot: ("f1335e6995be98d7"),
             Name: ("Tower 1.5 km"),
@@ -133,6 +227,24 @@
                 translation: (250.0, 100.0, -1500.0),
                 rotation: (0.0, 0.25881904, 0.0, 0.9659258),
                 scale: (60.0, 200.0, 60.0),
+            ),
+        ),
+        "8e1a6c9b3d5fa7c4": (
+            Light: (
+                kind: Point,
+                color: (1.0, 0.7, 0.4),
+                intensity: 400.0,
+                range: Some(10.0),
+                inner_cone: 0.0,
+                outer_cone: 0.7853982,
+                shadows: false,
+                shadow_distance: 100.0,
+            ),
+            Name: ("Lamp"),
+            Transform: (
+                translation: (3.0, 2.6, 2.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
             ),
         ),
         "8f2b6e1a4d0c7953": (
@@ -151,6 +263,24 @@
                 translation: (5000.0, 400.0, -12000.0),
                 rotation: (0.0, 0.25881904, 0.0, 0.9659258),
                 scale: (300.0, 800.0, 300.0),
+            ),
+        ),
+        "9f2b7d0c4e6ab8d5": (
+            ModelRoot: ("f1335e6995be98d7"),
+            Name: ("Post"),
+            Transform: (
+                translation: (-3.0, 1.2, 2.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.12, 2.4, 0.12),
+            ),
+        ),
+        "a03c8e1d5f7bc9e6": (
+            ModelRoot: ("f1335e6995be98d7"),
+            Name: ("Post"),
+            Transform: (
+                translation: (3.0, 1.2, 2.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.12, 2.4, 0.12),
             ),
         ),
         "a0d7e4b1c8f36259": (

@@ -30,7 +30,7 @@ pub(crate) struct Chime {
 }
 
 /// Bursts its entity's [`ParticleEmitter`] every `every` seconds of the world's ticks.
-/// It raises the emitter's count of bursts. It is the sparks of `particles.ron`.
+/// It raises the emitter's count of bursts. It is the sparks of `night.ron`.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 pub(crate) struct Burster {
     /// The seconds between its bursts.
@@ -99,7 +99,7 @@ pub(crate) struct Themes {
 }
 
 /// Has the game's shader, `shaders/plasma.slang`, draw its entity as a unit square of drifting
-/// waves, once the world ticks. It is used in `shader.ron`.
+/// waves, once the world ticks. It is used in `sprites.ron`.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 pub(crate) struct Plasma {
     /// What the waves' colors are multiplied by, in linear RGB. Its alpha is unused.
@@ -113,7 +113,7 @@ pub(crate) struct Plasma {
     pub(crate) speed: f32,
 }
 
-/// Has its entity's [`Text`] give `of`'s state machine's state and `speed`, in `states.ron`.
+/// Has its entity's [`Text`] give `of`'s state machine's state and `speed`, in `fox.ron`.
 /// The text reads like `Move  ·  speed 3.3`.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 pub(crate) struct StateLabel {
@@ -122,7 +122,7 @@ pub(crate) struct StateLabel {
 }
 
 /// Stretches its entity, a model a unit tall along Y, between the anchors of the [`Joint3D`] on it.
-/// It is the rope of `joints.ron`.
+/// It is the rope of `physics3d.ron`.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 pub(crate) struct Tether {
     /// How wide and deep it is.
@@ -131,7 +131,7 @@ pub(crate) struct Tether {
 }
 
 /// Fires its entity, a body, from `from` every `every` seconds of the world's ticks.
-/// It is the balls of `joints.ron`, fired at a thin plate.
+/// It is the balls of `physics3d.ron`, fired at a thin plate.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 pub(crate) struct Launch {
     /// Where it's fired from.
@@ -172,11 +172,40 @@ impl Component for Quarry {}
 
 impl Writable for Quarry {}
 
+/// Makes its entity's camera a view of its scene, which the views' bar shows as a tab named by the
+/// entity's `Name`, in `order`.
+///
+/// - Keys 1 to 9 pick the views of `order` 1 to 9, and 0 the tenth. V and a pad's Select pick the
+///   next, round. Each pick is a [`Command::View`](crate::Command::View).
+/// - An [`Environment`](gg_engine::Environment) on the camera's entity applies while the view sees
+///   through it.
+/// - So do the showcase's [`Hud`], [`Themes`] and [`Jukebox`] there ([`shown`]).
+///
+/// A scene's views have orders of their own.
+#[derive(Clone, Copy, Debug, PartialEq, Component)]
+pub(crate) struct View {
+    /// Its place in the bar, from 1 at the left.
+    #[reflect(min = 1, default = 1)]
+    pub(crate) order: u32,
+}
+
+/// `world`'s first `T` that applies now: one on an entity without a camera, or on the primary
+/// camera's. So a [`View`]'s own `T` applies only while the view sees through it.
+pub(crate) fn shown<T: Component>(world: &World) -> Option<&T> {
+    let applies = |entity| {
+        world
+            .get::<Camera>(entity)
+            .is_none_or(|camera| camera.primary)
+    };
+    let mut found = world.query::<(Entity, &T)>();
+    found.find(|&(entity, _)| applies(entity)).map(|(_, t)| t)
+}
+
 /// Registers the game's own components with `world`, and the engine's [`Look`], which the engine
 /// leaves to games.
 /// Its scenes, the Inspector's Add Component and the tool API then know them before any entity has
 /// one.
 pub(crate) fn register(world: &mut World) -> Result<(), Error> {
     world.register_all::<(Chime, Burster, Jukebox, Hud, Menu, Widgets, Plasma, Look)>()?;
-    world.register_all::<(StateLabel, Tether, Launch, Dialogue, Themes, Quarry)>()
+    world.register_all::<(StateLabel, Tether, Launch, Dialogue, Themes, Quarry, View)>()
 }

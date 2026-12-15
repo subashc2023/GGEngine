@@ -3,6 +3,11 @@
 //! The editor's Scenes panel opens each one. While the game plays, Page Down and Page Up step
 //! through them in the Scenes menu's order, through `World::change_scene`. Each has its own camera.
 //!
+//! A scene that shows several features, or one in several ways, has views: a camera for each,
+//! with a [`View`] and the Environment it shows with. A bar along the bottom picks among them
+//! (`ui/views.ui`), as do keys 1 to 9 and 0, V and a pad's Select ([`Command::View`]). Each part a
+//! view looks at stands far from the others, out of its frame.
+//!
 //! Play starts in `welcome.ron`, the backdrop behind the title and menus, so it holds no text. The
 //! engine's mark, `models/mark.gltf`, stands at night on a wet floor, `models/wet_floor.glb`. The
 //! left of the view stays dark for a menu.
@@ -15,20 +20,21 @@
 //!
 //! # 2D
 //!
-//! - `sprites.ron`: tints, textures, a sheet's cells, tiling, crisp and smooth sampling, flips and
-//!   blends.
-//! - `flipbooks.ron`: sheet animation looping, back and forth and once, at its own rates, flipped.
-//!   Its sheet, `textures/flipbook.png`, comes from a script outside the repository.
-//! - `tweens.ron`: tweens along each curve, of a size, a turn, a color and an alpha. A script pops
-//!   a crate.
-//! - `shapes.ron`: circles, discs and rings, crisp and faded.
-//! - `text.ron`: the engine's font and the project's, aligned, sized, colored and turned.
-//! - `languages.ron`: Arabic and Hebrew running right to left, with Latin and digits among them and
-//!   they among Latin. A bold font falls back to the engine's bold Noto, and a button's picture
-//!   draws inside a sentence. Two texts set at Start show each direction's start side.
-//! - `hierarchy.ron`: children carried by their parents.
+//! - `sprites.ron`, three views:
+//!   - Sprites: tints, textures, a sheet's cells, tiling, crisp and smooth sampling, flips and
+//!     blends.
+//!   - Shapes: circles, discs and rings, crisp and faded.
+//!   - Shader: the game's own shader, `shaders/plasma.slang`, reloading as it's saved.
+//! - `tweens.ron`, two views:
+//!   - Tweens: along each curve, of a size, a turn, a color and an alpha. A script pops a crate.
+//!   - Flipbooks: sheet animation looping, back and forth and once, at its own rates, flipped. Its
+//!     sheet, `textures/flipbook.png`, comes from a script outside the repository.
+//! - `text.ron`, two views:
+//!   - Text: the engine's font and the project's, aligned, sized, colored and turned.
+//!   - Languages: Arabic and Hebrew running right to left, with Latin and digits among them and
+//!     they among Latin. A bold font falls back to the engine's bold Noto, and a button's picture
+//!     draws inside a sentence. Two texts set at Start show each direction's start side.
 //! - `physics.ron`: 2D boxes and circles, dynamic, kinematic and static.
-//! - `shader.ron`: the game's own shader, `shaders/plasma.slang`, reloading as it's saved.
 //! - `iso.ron`: an isometric plaza at night. Its props are lit billboards of sheets baked from 3D
 //!   models (`gg-cook bake`, at the default 8 directions and a 96-pixel cell), each showing one
 //!   direction's row: `models/crate.gltf`, and a barrel, rock, column and gear from glTF models
@@ -62,49 +68,52 @@
 //!
 //! # Models and animation
 //!
-//! - `models.ron`: glTF models, lit, flat and smooth, textured, and unlit of several nodes.
-//! - `skeletal.ron`: Khronos's Fox, skinned, playing Survey, Walk and Run each on its own, blended
-//!   and cross-faded. `models/fox` is CC0 by PixelMannen, rigged and animated by tomkranis, and
-//!   made glTF by AsoboStudio and scurest under CC BY 4.0. See its README.
-//! - `states.ron`: the Fox on a state machine, blending by speed round a circle, with a trigger
-//!   once a round.
-//! - `prefabs.ron`: `prefabs/lantern.prefab` placed four times, three overriding a field, and
-//!   `prefabs/lamppost.prefab` linking two. All follow their files as they're saved.
+//! - `fox.ron`, two views of Khronos's Fox, skinned. `models/fox` is CC0 by PixelMannen, rigged
+//!   and animated by tomkranis, and made glTF by AsoboStudio and scurest under CC BY 4.0. See its
+//!   README.
+//!   - Clips: Survey, Walk and Run each on its own, blended and cross-faded.
+//!   - State machine: blending by speed round a circle, with a trigger once a round.
+//! - `prefabs.ron`, two views:
+//!   - Prefabs: `prefabs/lantern.prefab` placed four times, three overriding a field, and
+//!     `prefabs/lamppost.prefab` linking two. All follow their files as they're saved.
+//!   - Hierarchy: children carried by their parents.
 //!
 //! # Light and post-processing
 //!
-//! - `hdr.ron`: colors from a quarter of white's brightness to 16 times, tonemapped.
-//! - `bloom.ron`: neon tubes, sparks and a glowing sphere at night.
-//! - `grading.ron`: a golden hour's color grading: warmer, more contrast and saturation, teal
-//!   shadows.
-//! - `lights.ron`: metallic-roughness materials under a sun, a point light and a spot.
-//! - `sky.ron`: the same under only a sky: Poly Haven's Kloofendal 48d Partly Cloudy Puresky at
-//!   1K, CC0.
+//! - `lab.ron`, Light and lens: a studio's views, each its own Environment, under one sun that
+//!   gives way to each view's image sky's own: Poly Haven's Kloofendal 48d Partly Cloudy Puresky
+//!   at 1K, CC0.
+//!   - Shadows: a sun's shadows.
+//!   - Ambient occlusion: shapes piled in a corner.
+//!   - Reflections: screen-space reflections in steel, stone and bronze (`models/gloss.gltf`),
+//!     blurring with roughness.
+//!   - Antialiasing: SMAA on thin slats, rails and a pole, without ghosts.
+//!   - Depth of field: a focus at 7 m, as through a lens of f/1.4.
+//!   - Motion blur: a carousel, a spinning crate and a tumbling torus, through a 180° shutter.
+//!   - Lens: vignette, chromatic aberration and grain.
+//!   - Color grading: a golden hour's: warmer, more contrast and saturation, teal shadows.
+//!   - Models: glTF models, flat and smooth, textured, and unlit of several nodes.
+//! - `night.ron`, under one moon:
+//!   - Bloom: neon tubes, sparks and a glowing sphere.
+//!   - Particles: a fountain blended by alpha, a fire adding light over its smoke, a burster's
+//!     sparks, and a comet's trail.
+//!   - Lights: metallic-roughness materials under a point light and a spot.
+//!   - High dynamic range: colors from a quarter of white's brightness to 16 times, tonemapped.
 //! - `atmosphere.ron`: Hillaire's atmosphere through a two-minute day, haze deepening on towers
-//!   300 m to 12 km off.
-//! - `exposure.ron`: auto exposure from noon to two lamps at night, faster to light than to
-//!   dark.
-//! - `shadows.ron`: a sun's shadows.
-//! - `ambient_occlusion.ron`: shapes piled in a corner, lit only by the Puresky.
-//! - `reflections.ron`: screen-space reflections in steel, stone and bronze (`models/gloss.gltf`),
-//!   blurring with roughness.
-//! - `antialiasing.ron`: SMAA on thin slats, rails and a pole, without ghosts.
-//! - `depth_of_field.ron`: a focus at 7 m, as through a lens of f/1.4.
+//!   300 m to 12 km off. Its second view adapts its exposure, down to two lamps at night, faster to
+//!   light than to dark.
 //! - `diorama.ron`: HD-2D, a village at sundown seen as a miniature through a tilt-shift. Its
 //!   folk and trees are pixel art (`textures/diorama`), cut lit billboards that cast long shadows
 //!   from the low sun and take the houses'. A traveler walks the road a texel at a time
 //!   (`scripts/stroll.luau`), and torches and windows glow. A script outside the repository drew
 //!   the pixel art.
-//! - `motion_blur.ron`: a carousel, a spinning crate and a tumbling torus, through a 180° shutter.
-//! - `lens.ron`: vignette, chromatic aberration and grain.
-//! - `particles.ron`: a fountain blended by alpha, a fire adding light over its smoke, a burster's
-//!   sparks, and a comet's trail.
 //!
 //! # Physics, navigation and worlds
 //!
-//! - `physics3d.ron`: boxes, balls and capsules, dynamic, kinematic and static, down a ramp.
-//! - `joints.ron`: revolute, spherical and prismatic joints, motors and limits, a rope, and
-//!   continuous collision against a thin turning plate.
+//! - `physics3d.ron`, two views:
+//!   - Tumbling: boxes, balls and capsules, dynamic, kinematic and static, down a ramp.
+//!   - Joints: revolute, spherical and prismatic joints, motors and limits, a rope, and continuous
+//!     collision against a thin turning plate.
 //! - `navigation.ron`: a navmesh baked from a maze, a dozen agents walking it, shown as lines.
 //! - `paths.ron`: a 2D navmesh baked from a dungeon's tile map. Slimes find their way round its
 //!   walls to the hero, whom the `Walk` keys move (`scripts/roam.luau`, `scripts/chase.luau`).
@@ -238,11 +247,12 @@
 //!
 //! These need `cargo gg fetch` first.
 //!
-//! - `sponza.ron`: Sponza in a low fog under its sun's sky, with AO, bloom, color grading,
-//!   reflections, auto exposure and a light lens.
-//! - `fog.ron`: Sponza in a height fog that the Puresky and a sun light.
-//! - `walk.ron`: a character walking Sponza, colliding with its triangles and pushing crates, a
-//!   camera following it (`CameraFollow`).
+//! - `sponza.ron`, three views of Sponza:
+//!   - Atrium: in a low fog under its sun's sky, with AO, bloom, color grading, reflections, auto
+//!     exposure and a light lens.
+//!   - Height fog: in a height fog that the Puresky and a sun light.
+//!   - Walk: a character walking it, colliding with its triangles and pushing crates, a camera
+//!     following it (`CameraFollow`).
 //! - `bistro.ron`: Amazon Lumberyard Bistro: specular-glossiness materials, BC7 DDS images, its sun
 //!   and 96 point lights.
 //! - `bistro_grid.ron`: 16 Bistros, 4 by 4, each with its lights, exposed 4 stops down.
@@ -274,12 +284,13 @@ use gg_engine::prelude::*;
 use gg_engine::{Cell, CursorGrab, FogOfWar, FrontEnd, Grab, Look, MeshDraw, Music};
 use gg_engine::{Data, GameMod, Grant, Mods};
 
-use components::{Hud, Jukebox, Menu, Themes, Tone, register};
+use components::{Hud, Jukebox, Menu, Themes, Tone, View, register, shown};
 #[cfg(doc)]
 use components::{Plasma, Widgets};
 use systems::apply;
 use ui::{
-    draw_hud, drive_dialogue, drive_hud, drive_menu, drive_themes, drive_widgets, on_button, said,
+    draw_hud, drive_dialogue, drive_hud, drive_menu, drive_themes, drive_views, drive_widgets,
+    on_button, said,
 };
 
 #[cfg(test)]
@@ -355,6 +366,9 @@ enum Command {
     SwapTheme,
     /// Replaces the world's entities with the scene at `path`, from the game's directory.
     Scene { path: String },
+    /// Makes the camera of the [`View`] of `order` primary, and the other views' not. Nothing
+    /// changes if no view has it.
+    View { order: u32 },
 }
 
 /// The scripts' types that read the pointer (`Point`): `scripts/digger.luau`'s,
@@ -488,6 +502,47 @@ fn mix(seed: u64) -> u64 {
     z ^ (z >> 31)
 }
 
+/// The keys that pick views 1 to 10.
+const VIEW_KEYS: [Key; 10] = [
+    Key::Digit1,
+    Key::Digit2,
+    Key::Digit3,
+    Key::Digit4,
+    Key::Digit5,
+    Key::Digit6,
+    Key::Digit7,
+    Key::Digit8,
+    Key::Digit9,
+    Key::Digit0,
+];
+
+/// The order of the [`View`] that `key` picks in `world`: one of [`VIEW_KEYS`] its own, and V the
+/// next ([`next_view`]). `None` if no view has it.
+fn picked_view(world: &World, key: Key) -> Option<u32> {
+    if key == Key::KeyV {
+        return next_view(world);
+    }
+    let at = VIEW_KEYS.iter().position(|&picks| picks == key)?;
+    let order = u32::try_from(at + 1).expect("ten keys");
+    world
+        .query::<&View>()
+        .any(|view| view.order == order)
+        .then_some(order)
+}
+
+/// The order of the [`View`] after the one the view sees through, or the first after the last.
+/// `None` without views.
+fn next_view(world: &World) -> Option<u32> {
+    let mut views = world.query::<(&Camera, &View)>();
+    let seen = (views.find(|(camera, _)| camera.primary)).map_or(0, |(_, view)| view.order);
+    let after = |past: u32| {
+        (world.query::<&View>().map(|view| view.order))
+            .filter(|&order| order > past)
+            .min()
+    };
+    after(seen).or_else(|| after(0))
+}
+
 /// The game's scenes, by their paths from the asset root: [`START`], then the gallery's order, as
 /// the Scenes menu lists them. Any the gallery lacks follow by name.
 /// A run from a package (a build without `dev`) lists the package's. Otherwise it lists the scenes
@@ -538,6 +593,8 @@ struct Assets {
     dialogue: GameUi,
     /// The page of widgets, `ui/themes.ui`, that [`Themes`] gives a theme.
     themes: GameUi,
+    /// The views' bar, `ui/views.ui`, while the world has a [`View`].
+    views: GameUi,
 }
 
 impl Assets {
@@ -562,6 +619,7 @@ impl Assets {
         let widgets = cx.add_ui("widgets", "ui/widgets.ui")?;
         let dialogue = cx.add_ui("dialogue", "ui/dialogue.ui")?;
         let themes = cx.add_ui("themes", "ui/themes.ui")?;
+        let views = cx.add_ui("views", "ui/views.ui")?;
         Ok(Self {
             tones,
             music,
@@ -573,6 +631,7 @@ impl Assets {
             widgets,
             dialogue,
             themes,
+            views,
         })
     }
 }
@@ -746,7 +805,7 @@ impl Showcase {
         ]);
         bound.expect("the game's bindings are each of one kind, of other sources");
         // What `gg actions` says each control does.
-        let walk = "Walks every entity with a `Walk` component, in `walk.ron` and `cells.ron`: \
+        let walk = "Walks every entity with a `Walk` component, in `sponza.ron` and `cells.ron`: \
                     [x, y], right and up. Up walks forward along where it faces at `Walk.speed` \
                     units a second; right turns it right at `Walk.turn_speed` radians a second";
         actions.describe(Act::Walk, walk);
@@ -820,6 +879,15 @@ impl Showcase {
         let before = "Changes to the previous scene in the Scenes menu's order, wrapping from the \
                       first to the last";
         actions.describe_control(Control::Source(Source::Key(Key::PageUp)), before);
+        let view = "In a scene with views, picks the view of its number, 0 the tenth: sees \
+                    through its camera, with the Environment and screens on it";
+        for key in VIEW_KEYS {
+            actions.describe_control(Control::Source(Source::Key(key)), view);
+        }
+        let next = "In a scene with views, picks the next view, from the last to the first";
+        actions.describe_control(Control::Source(Source::Key(Key::KeyV)), next);
+        let select = Control::Source(Source::PadButton(PadButton::Select));
+        actions.describe_control(select, next);
         Self {
             actions,
             commands: Queue::new(),
@@ -840,12 +908,18 @@ impl Showcase {
         let Some(assets) = &self.assets else {
             return;
         };
-        let themed = cx.world().query::<&Themes>().next().is_some();
+        let themed = shown::<Themes>(cx.world()).is_some();
         // The run's theme is the menus' too, so it goes with its scene.
         if !themed {
             drive_themes(cx, assets.themes, &mut self.brutal);
         }
-        let others = [assets.hud, assets.menu, assets.widgets, assets.dialogue];
+        let others = [
+            assets.hud,
+            assets.menu,
+            assets.widgets,
+            assets.dialogue,
+            assets.views,
+        ];
         for ui in (others.into_iter()).chain(themed.then_some(assets.themes)) {
             ui.show(cx, false);
             ui.draw(cx);
@@ -931,7 +1005,7 @@ impl Layer for Showcase {
             return;
         };
         let (music, font) = (assets.music, assets.font);
-        let jukebox = cx.world().query::<&Jukebox>().next().copied();
+        let jukebox = shown::<Jukebox>(cx.world()).copied();
         cx.play_music(jukebox.map(|_| music), MUSIC_FADE);
         if let Some(Jukebox { volume }) = jukebox
             && volume.is_finite()
@@ -946,7 +1020,7 @@ impl Layer for Showcase {
             self.give_way(cx);
             return;
         }
-        if let Some(hud) = cx.world().query::<&Hud>().next().copied() {
+        if let Some(hud) = shown::<Hud>(cx.world()).copied() {
             draw_hud(cx, hud, font, &mut self.text);
         }
         drive_hud(cx, assets.hud);
@@ -954,6 +1028,7 @@ impl Layer for Showcase {
         drive_widgets(cx, assets.widgets);
         drive_dialogue(cx, assets.dialogue);
         drive_themes(cx, assets.themes, &mut self.brutal);
+        drive_views(cx, assets.views);
     }
 
     fn event(&mut self, cx: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
@@ -965,7 +1040,7 @@ impl Layer for Showcase {
             pressed: true,
         };
         if *event == click
-            && cx.world().query::<&Hud>().next().is_some()
+            && shown::<Hud>(cx.world()).is_some()
             && cx
                 .canvas([Align::Center; 2])
                 .cursor()
@@ -999,7 +1074,28 @@ impl Layer for Showcase {
             }
             // The script reads the choice pressed as input.
             let _ = assets.dialogue.event(cx, event);
+            // The views' bar takes only the pointer, so keys and a pad keep playing the scene.
+            let pointer = matches!(
+                event,
+                Event::CursorMoved { .. }
+                    | Event::CursorEntered
+                    | Event::CursorLeft
+                    | Event::MouseButton { .. }
+                    | Event::Scroll(_)
+            );
+            if pointer
+                && let Some(UiEvent::Pressed(button)) = assets.views.event(cx, event)
+                && let Some(order) = button
+                    .strip_prefix("view:")
+                    .and_then(|key| key.parse().ok())
+            {
+                commands.push(Command::View { order });
+            }
         }
+        // The page's name field takes the keys that type, and the views' keys type too.
+        let typing = shown::<Themes>(cx.world()).is_some()
+            && (self.assets.as_ref())
+                .is_some_and(|assets| assets.themes.focused(cx).as_deref() == Some("name"));
         // Each tick turns the looks once, by the motion since the tick before.
         if let Grab::Motion(by) = self.grab.event(cx, event) {
             commands.with_pending(|pending| match pending.last_mut() {
@@ -1022,6 +1118,24 @@ impl Layer for Showcase {
                 let at = at.map_or(0, |at| (at + by) % count);
                 let path = self.scenes[at].clone();
                 commands.push(Command::Scene { path });
+            }
+            Event::Key {
+                key,
+                pressed: true,
+                repeat: false,
+            } if !typing => {
+                if let Some(order) = picked_view(cx.world(), key) {
+                    commands.push(Command::View { order });
+                }
+            }
+            Event::PadButton {
+                button: PadButton::Select,
+                pressed: true,
+                ..
+            } => {
+                if let Some(order) = next_view(cx.world()) {
+                    commands.push(Command::View { order });
+                }
             }
             _ => {}
         }

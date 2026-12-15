@@ -40,6 +40,86 @@
                 scale: (1.0, 1.0, 1.0),
             ),
         ),
+        "08a38102a816acd8": (
+            Name: ("Label: Thin ring"),
+            Text: (
+                text: "Thin ring",
+                font: None,
+                size: 0.24,
+                color: (0.62, 0.66, 0.78, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (41.75, -0.1, 0.5),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "0915030a28dee2e0": (
+            Name: ("Label: Stretched"),
+            Text: (
+                text: "Stretched",
+                font: None,
+                size: 0.24,
+                color: (0.62, 0.66, 0.78, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (35.0, -3.5, 0.5),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "0c4c49fb84e0deb6": (
+            Name: ("Plasma: Cells 1, speed 1"),
+            Plasma: (
+                tint: (1.0, 1.0, 1.0, 1.0),
+                cells: 1.0,
+                speed: 1.0,
+            ),
+            Transform: (
+                translation: (75.4, 0.4, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (3.4, 3.4, 1.0),
+            ),
+        ),
+        "0f90f857c828e6c9": (
+            Circle: (
+                color: (1.0, 0.8, 0.15, 1.0),
+                thickness: 0.3,
+                fade: 0.0,
+            ),
+            Name: ("Ring"),
+            Transform: (
+                translation: (40.0, -2.2, 0.1),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (2.2, 2.2, 1.0),
+            ),
+        ),
+        "129d6a6d84273d4c": (
+            Name: ("Label: Cells 0.5, speed 0.5, cool"),
+            Text: (
+                text: "Cells 0.5, speed 0.5, cool",
+                font: None,
+                size: 0.24,
+                color: (0.62, 0.66, 0.78, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (84.6, -2.3, 0.5),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
         "17be16e198a7dea6": (
             Name: ("Hint"),
             Text: (
@@ -54,6 +134,37 @@
             ),
             Transform: (
                 translation: (0.0, 3.4, 0.5),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "216ef28822c29df8": (
+            Name: ("Plasma: Cells 0.5, speed 0.5, cool"),
+            Plasma: (
+                tint: (0.12, 0.55, 1.0, 1.0),
+                cells: 0.5,
+                speed: 0.5,
+            ),
+            Transform: (
+                translation: (84.6, 0.4, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (3.4, 3.4, 1.0),
+            ),
+        ),
+        "223a6f0e441d15c7": (
+            Name: ("Hint"),
+            Text: (
+                text: "Circles: discs and rings, crisp and faded, stretched into ellipses",
+                font: None,
+                size: 0.24,
+                color: (0.45, 0.5, 0.62, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (40.0, 3.4, 0.5),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
@@ -74,6 +185,19 @@
                 translation: (0.0, 0.3, 0.5),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "26df89f144fc3abf": (
+            Circle: (
+                color: (0.2, 0.8, 0.35, 1.0),
+                thickness: 0.06,
+                fade: 0.0,
+            ),
+            Name: ("Thin ring"),
+            Transform: (
+                translation: (41.75, 1.2, 0.1),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.8, 1.8, 1.0),
             ),
         ),
         "271aa95a31eb21a8": (
@@ -138,6 +262,37 @@
                 scale: (1.7, 1.7, 1.0),
             ),
         ),
+        "2f8d1757762fe3a4": (
+            Circle: (
+                color: (1.0, 0.42, 0.1, 1.0),
+                thickness: 0.3,
+                fade: 0.0,
+            ),
+            Name: ("Ring"),
+            Transform: (
+                translation: (40.0, -2.2, 0.15),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.7, 1.7, 1.0),
+            ),
+        ),
+        "3158fda3823067c6": (
+            Name: ("Label: Disc"),
+            Text: (
+                text: "Disc",
+                font: None,
+                size: 0.24,
+                color: (0.62, 0.66, 0.78, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (34.75, -0.1, 0.5),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
         "3999929716e66c95": (
             Name: ("Cell 2"),
             Sprite: (
@@ -156,6 +311,24 @@
             ),
             Transform: (
                 translation: (0.60000014, 1.4, 0.1),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "4f3872307113b577": (
+            Name: ("Label: Bobbing, a script"),
+            Text: (
+                text: "Bobbing, a script",
+                font: None,
+                size: 0.24,
+                color: (0.62, 0.66, 0.78, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (44.6, -3.5, 0.5),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
@@ -184,6 +357,24 @@
                 translation: (-5.0, 1.4, 0.1),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "56bc2f95047e7125": (
+            Bob: (
+                height: 0.45,
+                period: 1.6,
+                time: 0.0,
+            ),
+            Circle: (
+                color: (0.17500001, 0.625, 0.675, 1.0),
+                thickness: 1.0,
+                fade: 0.15,
+            ),
+            Name: ("Bobbing disc"),
+            Transform: (
+                translation: (44.6, -2.2, 0.1),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.6, 0.6, 1.0),
             ),
         ),
         "598c292cc1feccd4": (
@@ -270,6 +461,55 @@
                 scale: (1.2, 1.2, 1.0),
             ),
         ),
+        "759afdd8f93196fc": (
+            Name: ("Label: Each is a Plasma of the showcase's, which gives its entity a draw with the shader at each tick"),
+            Text: (
+                text: "One shader, each time with its own cells, speed and tint",
+                font: None,
+                size: 0.24,
+                color: (0.62, 0.66, 0.78, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (80.0, -3.6, 0.5),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "76bef0650b633467": (
+            Bob: (
+                height: 0.45,
+                period: 2.0,
+                time: 0.0,
+            ),
+            Circle: (
+                color: (0.2, 0.8, 0.35, 1.0),
+                thickness: 1.0,
+                fade: 0.15,
+            ),
+            Name: ("Bobbing disc"),
+            Transform: (
+                translation: (46.3999996, -2.2, 0.1),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.6, 0.6, 1.0),
+            ),
+        ),
+        "815e469b592561e0": (
+            Circle: (
+                color: (1.0, 0.42, 0.1, 1.0),
+                thickness: 0.25,
+                fade: 0.0,
+            ),
+            Name: ("Ring"),
+            Transform: (
+                translation: (38.25, 1.2, 0.1),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.8, 1.8, 1.0),
+            ),
+        ),
         "817ff13a3d894707": (
             Name: ("Label: Flipped across, then down"),
             Text: (
@@ -284,6 +524,60 @@
             ),
             Transform: (
                 translation: (0.0, -3.3, 0.5),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "843f2c9d726e380b": (
+            Name: ("Label: Cells 1, speed 1"),
+            Text: (
+                text: "Cells 1, speed 1",
+                font: None,
+                size: 0.24,
+                color: (0.62, 0.66, 0.78, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (75.4, -2.3, 0.5),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "862f1e245ba9e719": (
+            Bob: (
+                height: 0.45,
+                period: 1.8000001,
+                time: 0.0,
+            ),
+            Circle: (
+                color: (0.1875, 0.71250004, 0.5125, 1.0),
+                thickness: 1.0,
+                fade: 0.15,
+            ),
+            Name: ("Bobbing disc"),
+            Transform: (
+                translation: (45.5, -2.2, 0.1),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.6, 0.6, 1.0),
+            ),
+        ),
+        "8951f207bafa8572": (
+            Name: ("Title"),
+            Text: (
+                text: "Shapes",
+                font: Some("d2f1930c7b1ab233"),
+                size: 0.6,
+                color: (0.95, 0.96, 1.0, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (40.0, 4.1, 0.5),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
@@ -330,6 +624,42 @@
                 translation: (-3.7000003, 1.4, 0.1),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "9d98a65a271d137e": (
+            Name: ("Plasma: Cells 2.5, speed 2, warm, turning"),
+            Plasma: (
+                tint: (1.0, 0.42, 0.1, 1.0),
+                cells: 2.5,
+                speed: 2.0,
+            ),
+            Spin: (
+                axis: (0.0, 0.0, 1.0),
+                speed: 0.3926991,
+            ),
+            Transform: (
+                translation: (80.0, 0.4, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (3.4, 3.4, 1.0),
+            ),
+        ),
+        "9fc9ec070feb3cb2": (
+            Camera: (
+                projection: Orthographic(
+                    height: 10.0,
+                    near: 0.1,
+                    far: 100.0,
+                ),
+                primary: false,
+            ),
+            Name: ("Shader"),
+            Transform: (
+                translation: (80.0, 0.0, 10.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+            View: (
+                order: 3,
             ),
         ),
         "ae9004a1081d53cf": (
@@ -394,6 +724,24 @@
                 scale: (1.7, 1.7, 1.0),
             ),
         ),
+        "bc1c74fbbd48ed2c": (
+            Bob: (
+                height: 0.45,
+                period: 1.4000001,
+                time: 0.0,
+            ),
+            Circle: (
+                color: (0.16250001, 0.53749996, 0.8375, 1.0),
+                thickness: 1.0,
+                fade: 0.15,
+            ),
+            Name: ("Bobbing disc"),
+            Transform: (
+                translation: (43.6999998, -2.2, 0.1),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.6, 0.6, 1.0),
+            ),
+        ),
         "bd6901fac12ec444": (
             Name: ("Cell 3"),
             Sprite: (
@@ -416,6 +764,43 @@
                 scale: (1.0, 1.0, 1.0),
             ),
         ),
+        "be44c49dffd3fedc": (
+            Name: ("Label: Cells 2.5, speed 2, warm, turning"),
+            Text: (
+                text: "Cells 2.5, speed 2, warm, turning",
+                font: None,
+                size: 0.24,
+                color: (0.62, 0.66, 0.78, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (80.0, -2.3, 0.5),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "be9a414c5fd82ae5": (
+            Camera: (
+                projection: Orthographic(
+                    height: 10.0,
+                    near: 0.1,
+                    far: 100.0,
+                ),
+                primary: false,
+            ),
+            Name: ("Shapes"),
+            Transform: (
+                translation: (40.0, 0.0, 10.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+            View: (
+                order: 2,
+            ),
+        ),
         "c12246e01b1d9f7e": (
             Name: ("Gem, flipped down"),
             Sprite: (
@@ -436,6 +821,32 @@
                 translation: (1.3, -2.0, 0.1),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.1, 1.1, 1.0),
+            ),
+        ),
+        "c653619b5c1f5b4e": (
+            Circle: (
+                color: (0.15, 0.45, 1.0, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Name: ("Disc"),
+            Transform: (
+                translation: (34.75, 1.2, 0.1),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.8, 1.8, 1.0),
+            ),
+        ),
+        "c7f8639295feff12": (
+            Circle: (
+                color: (0.95, 0.25, 0.55, 1.0),
+                thickness: 1.0,
+                fade: 0.7,
+            ),
+            Name: ("Faded disc"),
+            Transform: (
+                translation: (45.25, 1.2, 0.1),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.8, 1.8, 1.0),
             ),
         ),
         "c9e777eeec8442e3": (
@@ -469,11 +880,14 @@
                 ),
                 primary: true,
             ),
-            Name: ("Camera"),
+            Name: ("Sprites"),
             Transform: (
                 translation: (0.0, 0.0, 10.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
+            ),
+            View: (
+                order: 1,
             ),
         ),
         "d0d3c416fd5a7532": (
@@ -496,6 +910,99 @@
                 translation: (0.0, -2.0, 0.1),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.1, 1.1, 1.0),
+            ),
+        ),
+        "d7c23bf9fb06b392": (
+            Circle: (
+                color: (0.5, 0.3, 1.0, 1.0),
+                thickness: 0.3,
+                fade: 0.0,
+            ),
+            Name: ("Ring"),
+            Transform: (
+                translation: (40.0, -2.2, 0.25),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.70000005, 0.70000005, 1.0),
+            ),
+        ),
+        "e1a2874c07de8147": (
+            Bob: (
+                height: 0.45,
+                period: 1.2,
+                time: 0.0,
+            ),
+            Circle: (
+                color: (0.15, 0.45, 1.0, 1.0),
+                thickness: 1.0,
+                fade: 0.15,
+            ),
+            Name: ("Bobbing disc"),
+            Transform: (
+                translation: (42.8, -2.2, 0.1),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.6, 0.6, 1.0),
+            ),
+        ),
+        "e8934946b163bacb": (
+            Name: ("Label: Faded disc"),
+            Text: (
+                text: "Faded disc",
+                font: None,
+                size: 0.24,
+                color: (0.62, 0.66, 0.78, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (45.25, -0.1, 0.5),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "e905256340f922bb": (
+            Name: ("Label: Nested"),
+            Text: (
+                text: "Nested",
+                font: None,
+                size: 0.24,
+                color: (0.62, 0.66, 0.78, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (40.0, -3.5, 0.5),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "f2cefb5584a2429b": (
+            Circle: (
+                color: (0.95, 0.25, 0.55, 1.0),
+                thickness: 0.3,
+                fade: 0.0,
+            ),
+            Name: ("Ring"),
+            Transform: (
+                translation: (40.0, -2.2, 0.2),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.2, 1.2, 1.0),
+            ),
+        ),
+        "f30650a182ea4a32": (
+            Circle: (
+                color: (0.5, 0.3, 1.0, 1.0),
+                thickness: 1.0,
+                fade: 0.0,
+            ),
+            Name: ("Ellipse"),
+            Transform: (
+                translation: (35.0, -2.2, 0.1),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (3.0, 1.3, 1.0),
             ),
         ),
         "f4c412d8e76e9047": (
@@ -536,6 +1043,42 @@
                 translation: (-1.3, -2.0, 0.1),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.1, 1.1, 1.0),
+            ),
+        ),
+        "f9e818cc6d2906f0": (
+            Name: ("Hint"),
+            Text: (
+                text: "A shader of the game's own, which reloads as it's saved",
+                font: None,
+                size: 0.24,
+                color: (0.45, 0.5, 0.62, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (80.0, 3.9, 0.5),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "fb9792e3b818c6b8": (
+            Name: ("Label: Ring"),
+            Text: (
+                text: "Ring",
+                font: None,
+                size: 0.24,
+                color: (0.62, 0.66, 0.78, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (38.25, -0.1, 0.5),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
             ),
         ),
     },

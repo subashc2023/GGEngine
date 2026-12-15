@@ -1,0 +1,26 @@
+// The views of a scene that has some: a tab per camera with a `View`, the one the view sees through
+// underlined. The layer writes `views` in order, each labeled by its key and its camera's name, and
+// `seen`. It gives the bar only the pointer, so keys and a pad keep playing the scene: keys 1 to 9
+// and 0, V and a pad's Select pick views instead.
+data {
+    seen: 1
+    views: [
+        { key: 1, label: "1  Shadows" }
+        { key: 2, label: "2  Lens" }
+    ]
+}
+
+// A page's tab, in sentence case and tighter, so that ten fit across the view.
+style view: tab {
+    padding: $space.s $space.s
+    text.case: as_written
+    text.tracking: 0
+}
+
+// On a panel, so that it reads over any scene.
+row views { style: hud.panel; anchor: center end; margin: 0 $space.m; gap: $space.xs
+    highlight: TabUnderline follows selected
+    for view in views {
+        button view "{view.label}" { style: view; selected: {view.key == seen} }
+    }
+}
