@@ -63,8 +63,8 @@ use gg_world::Tint;
 #[cfg(doc)]
 use gg_world::{Billboard, Resource};
 use gg_world::{
-    Component, Deferred, Entity, EntityId, Model, ModelRoot, Name, Parent, Prefab, PrefabRoot,
-    Reflect, StreamingSource, Tick, Transform, World,
+    Component, Deferred, Entity, EntityId, Light, Model, ModelRoot, Name, Parent, Prefab,
+    PrefabRoot, Reflect, StreamingSource, Tick, Transform, World,
 };
 #[cfg(test)]
 use gg_world::{allocations, test_support as testing};

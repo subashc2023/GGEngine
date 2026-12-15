@@ -124,8 +124,11 @@ Measured with `gg status` over 4 s, RTX 4090, 1600x900, frames uncapped.
 4. **gg.ui's widget chrome**: done (2026-12-15), as [widget-chrome.md](widget-chrome.md) says.
    Menu rows already had their highlight. Option rows show their arrows at rest, buttons are
    raised above fields, and the footer is inside the title-safe area.
-5. **Engine look features**, each a plan of its own: volumetric fog with sun shafts; glow and light
-   from 2D emitters (bullets, lava, fire); soft and streaked particles; bounce light; bokeh.
+5. **Engine look features**, each a plan of its own: volumetric fog with sun shafts; soft
+   particles; bounce light; bokeh.
+   - Glow and light in 2D and streaked particles: done ([2d-glow.md](2d-glow.md), 2026-12-15).
+   - Left: Fortress's lava and Fields' fire. A tile map draws its sheet under one color, so no tile
+     can glow without a per-tile emission.
 6. **Art**: characters, props and tile sets for the D-grade scenes, made with `gg art`. This is the
    largest item.
 

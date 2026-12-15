@@ -224,6 +224,38 @@
                 scale: (6.0, 0.5, 1.0),
             ),
         ),
+        "bf63207e048b5155": (
+            Environment: (
+                exposure: 15.0,
+                auto_exposure: None,
+                tonemapper: r#None,
+                antialiasing: r#None,
+                sky: ClearColor,
+                sky_luminance: 30000.0,
+                sky_rotation: 0.0,
+                bloom: 0.08,
+                color_grading: (
+                    temperature: 0.0,
+                    tint: 0.0,
+                    contrast: 1.0,
+                    saturation: 1.0,
+                    slope: (1.0, 1.0, 1.0),
+                    offset: (0.0, 0.0, 0.0),
+                    power: (1.0, 1.0, 1.0),
+                ),
+                ambient_occlusion: None,
+                fog: None,
+                reflections: None,
+                depth_of_field: None,
+                motion_blur: None,
+                lens: (
+                    vignette: 0.0,
+                    chromatic_aberration: 0.0,
+                    grain: 0.0,
+                ),
+            ),
+            Name: ("Environment"),
+        ),
         "cc189dbbdf741298": (
             BoxCollider2D: (
                 offset: (0.0, 0.0),

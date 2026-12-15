@@ -83,6 +83,7 @@
                     0.0,
                     0.0,
                 ],
+                stretch: 0.0,
                 texture: None,
                 cells: [
                     1,
@@ -249,6 +250,7 @@
                     -1.5,
                     1.5,
                 ],
+                stretch: 0.0,
                 texture: None,
                 cells: [
                     1,
@@ -510,6 +512,7 @@
                     -0.5,
                     0.5,
                 ],
+                stretch: 0.0,
                 texture: None,
                 cells: [
                     1,
@@ -706,6 +709,7 @@
                     0.0,
                     0.0,
                 ],
+                stretch: 0.0,
                 texture: None,
                 cells: [
                     1,
@@ -795,6 +799,7 @@
                     0.0,
                     0.0,
                 ],
+                stretch: 0.05,
                 texture: None,
                 cells: [
                     1,
@@ -1057,6 +1062,7 @@
                     0.0,
                     0.0,
                 ],
+                stretch: 0.04,
                 texture: None,
                 cells: [
                     1,
@@ -1159,6 +1165,7 @@
                     0.0,
                     0.0,
                 ],
+                stretch: 0.06,
                 texture: None,
                 cells: [
                     1,

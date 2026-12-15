@@ -14,10 +14,10 @@ local Cannon = gg.declare("Cannon", {
 
 -- The balls' colors, taken in turn.
 local COLORS = {
-    vector.create(0.95, 0.45, 0.35, 1),
-    vector.create(0.35, 0.75, 0.95, 1),
-    vector.create(0.95, 0.85, 0.4, 1),
-    vector.create(0.55, 0.9, 0.5, 1),
+    vector.create(1.8, 0.55, 0.4, 1),
+    vector.create(0.4, 0.95, 1.8, 1),
+    vector.create(1.8, 1.5, 0.45, 1),
+    vector.create(0.65, 1.8, 0.55, 1),
 }
 
 function Cannon.tick(entity, dt)

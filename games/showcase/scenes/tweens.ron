@@ -895,7 +895,7 @@
         "b1abac56ee22b9b5": (
             Name: ("Glow, faded"),
             Sprite: (
-                color: (0.55, 0.85, 1.0, 1.0),
+                color: (0.9, 1.6, 2.4, 1.0),
                 texture: Some("378f7dddb11ce002"),
                 rect: [
                     (0.0, 0.0),
@@ -1233,6 +1233,38 @@
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (6.4, 0.04, 1.0),
             ),
+        ),
+        "f62569af402164b0": (
+            Environment: (
+                exposure: 15.0,
+                auto_exposure: None,
+                tonemapper: r#None,
+                antialiasing: r#None,
+                sky: ClearColor,
+                sky_luminance: 30000.0,
+                sky_rotation: 0.0,
+                bloom: 0.06,
+                color_grading: (
+                    temperature: 0.0,
+                    tint: 0.0,
+                    contrast: 1.0,
+                    saturation: 1.0,
+                    slope: (1.0, 1.0, 1.0),
+                    offset: (0.0, 0.0, 0.0),
+                    power: (1.0, 1.0, 1.0),
+                ),
+                ambient_occlusion: None,
+                fog: None,
+                reflections: None,
+                depth_of_field: None,
+                motion_blur: None,
+                lens: (
+                    vignette: 0.0,
+                    chromatic_aberration: 0.0,
+                    grain: 0.0,
+                ),
+            ),
+            Name: ("Environment"),
         ),
     },
 )

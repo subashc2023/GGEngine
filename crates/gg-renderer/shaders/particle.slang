@@ -56,7 +56,8 @@ struct Look {
     float now_fraction;
     // The seconds a tick takes.
     float tick_seconds;
-    uint unused;
+    // Seconds of motion a particle's length spans, along its velocity as seen: 0 or less for none.
+    float stretch;
 };
 
 // What emitting an emitter's particles for a frame reads besides its look: where and how they're

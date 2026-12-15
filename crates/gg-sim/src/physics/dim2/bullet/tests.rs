@@ -389,21 +389,61 @@ fn an_emitter_keeps_at_most_its_bullets_alive() {
     }
 }
 
-/// A bullet an emitter fires, a sprite or a disc with its mark, measures no more than an emitter
-/// counts for it.
+/// An emitter's light goes with each bullet it fires, disc or sprite. One without a light fires
+/// bullets without one.
 #[test]
-fn a_fired_bullet_measures_within_what_its_emitter_counts() {
-    for texture in [None, Some(Texture::WHITE)] {
+fn an_emitters_light_goes_with_each_bullet() {
+    let light = Light {
+        kind: gg_world::LightKind::Point,
+        color: Vec3::new(1.0, 0.5, 0.2),
+        intensity: 2.0e6,
+        range: Some(3.0),
+        ..Light::default()
+    };
+    for (texture, light) in [
+        (None, Some(light)),
+        (Some(Texture::WHITE), Some(light)),
+        (None, None),
+    ] {
         let mut world = World::default();
         let emitter = BulletEmitter2D {
+            count: 3,
+            spread: TAU,
             texture,
+            light,
             ..BulletEmitter2D::default()
         };
         world.spawn((Transform::IDENTITY, emitter));
         step(&mut world, 1);
-        let fired = world.query::<(Entity, &Fired)>().next().expect("fired").0;
-        let measured = world.measure_tree(&mut crate::ecs::Measured::default(), fired);
-        assert!(measured <= BULLET_BYTES, "{measured}: {texture:?}");
+        let bullets: Vec<Entity> = (world.query::<(Entity, &Bullet2D)>())
+            .map(|(bullet, _)| bullet)
+            .collect();
+        let lights: Vec<_> = (bullets.iter())
+            .map(|&bullet| world.get::<Light>(bullet).copied())
+            .collect();
+        assert_eq!(lights, [light; 3], "{texture:?}");
+    }
+}
+
+/// A bullet an emitter fires, a sprite or a disc with its mark and any light, measures no more
+/// than an emitter counts for it.
+#[test]
+fn a_fired_bullet_measures_within_what_its_emitter_counts() {
+    for texture in [None, Some(Texture::WHITE)] {
+        for light in [None, Some(Light::default())] {
+            let mut world = World::default();
+            let emitter = BulletEmitter2D {
+                texture,
+                light,
+                ..BulletEmitter2D::default()
+            };
+            world.spawn((Transform::IDENTITY, emitter));
+            step(&mut world, 1);
+            let fired = world.query::<(Entity, &Fired)>().next().expect("fired").0;
+            let measured = world.measure_tree(&mut crate::ecs::Measured::default(), fired);
+            let counted = emitter.made_bytes(&world) / emitter.most();
+            assert!(measured <= counted, "{measured}: {texture:?}, {light:?}");
+        }
     }
 }
 
@@ -511,7 +551,7 @@ fn a_barrage_hashes_as_its_reference_says() {
     step(&mut world, 256);
     assert!(world.query::<&Bullet2D>().count() > 100);
     let content = world.hash().content;
-    assert_eq!(content, 0x6131_1518_96c6_702b, "{content:#018x}");
+    assert_eq!(content, 0x3400_9abf_f552_54d7, "{content:#018x}");
 }
 
 /// What 4,000 bullets cost, 100 spawned and 100 ending each tick, beside 20 targets.

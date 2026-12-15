@@ -31,7 +31,7 @@ function Mortar.tick(entity, dt)
             translation = vector.create(from.x, from.y, 0.1),
             scale = vector.create(0.35, 0.35, 1),
         },
-        Circle = { color = vector.create(0.95, 0.9, 0.75, 1), thickness = 1, fade = 0.05 },
+        Circle = { color = vector.create(2.4, 2.0, 1.2, 1), thickness = 1, fade = 0.05 },
         RigidBody2D = {
             body_type = "Dynamic",
             continuous_collision = true,

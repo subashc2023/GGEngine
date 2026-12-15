@@ -15,7 +15,8 @@ use rapier2d::prelude::{Pose, QueryFilter};
 use super::{Physics2D, angle, at, body_entity, groups, vector};
 use crate::ecs::{Hooks, ReadOnly, Writable};
 use crate::{
-    Circle, Component, Entity, Horde2D, Parent, Reflect, Sprite, Texture, Tick, Transform, World,
+    Circle, Component, Entity, Horde2D, Light, Parent, Reflect, Sprite, Texture, Tick, Transform,
+    World,
 };
 
 /// A bullet that 2D physics flies in the XY plane and sweeps against colliders, without a body.
@@ -143,8 +144,9 @@ pub struct BulletHit {
 ///
 /// Each bullet starts at the entity's place, with its `z`, facing its way, `size` across. It draws
 /// as a disc of `color` ([`Circle`]), or with a `texture`, as a sprite of it tinted `color`. It
-/// flies in the same step. Its owner is the entity's root, so a ship's guns don't hit the ship. The rest of
-/// it is this emitter's fields of its name.
+/// carries `light`, if any, as its entity's [`Light`]. It flies in the same step. Its owner is the
+/// entity's root, so a ship's guns don't hit the ship. The rest of it is this emitter's fields of
+/// its name.
 ///
 /// It keeps at most `count` bullets for each of their `ticks` alive, or for 640 volleys
 /// where `ticks` is 0, as the world's measure counts them. Its bullets count by their [`Fired`]
@@ -205,6 +207,11 @@ pub struct BulletEmitter2D {
     pub color: Vec4,
     /// Its bullets' texture: `None` draws a disc.
     pub texture: Option<Texture>,
+    /// The light each of its bullets carries, from the bullet's place: `None` for none.
+    ///
+    /// A point light of short range lights the lit sprites round a bullet. A frame keeps at most
+    /// 4,096 lights, so past that some bullets go dark.
+    pub light: Option<Light>,
 }
 
 impl Default for BulletEmitter2D {
@@ -229,6 +236,7 @@ impl Default for BulletEmitter2D {
             size: 0.25,
             color: Vec4::ONE,
             texture: None,
+            light: None,
         }
     }
 }
@@ -246,14 +254,15 @@ impl BulletEmitter2D {
 }
 
 impl Component for BulletEmitter2D {
-    /// The bullets it keeps alive at most, 576 bytes each: a volley of `count` for each of their
-    /// `ticks`, or for 640 volleys of bullets that fly until they hit. Its bullets' marks
-    /// hold it to that ([`Fired`]), however often scripts have it fire.
+    /// The bullets it keeps alive at most, 576 bytes each and 112 more with a light: a volley of
+    /// `count` for each of their `ticks`, or for 640 volleys of bullets that fly until they hit.
+    /// Its bullets' marks hold it to that ([`Fired`]), however often scripts have it fire.
     ///
     /// It counts while they fly, as entities the world's measure counts too. So the world counts
     /// its bullets alive and to come, up to twice as many as can be alive.
     fn made_bytes(&self, _world: &World) -> u64 {
-        self.most().saturating_mul(BULLET_BYTES)
+        let lit = if self.light.is_some() { LIGHT_BYTES } else { 0 };
+        self.most().saturating_mul(BULLET_BYTES + lit)
     }
 
     fn makes() -> bool {
@@ -271,6 +280,9 @@ impl Writable for BulletEmitter2D {}
 /// `Transform`, `Bullet2D`, `Fired` and `Sprite` or `Circle`.
 pub(crate) const BULLET_BYTES: u64 = 576;
 
+/// What a bullet's `Light` adds to [`BULLET_BYTES`] at most, where its emitter has a `light`.
+pub(crate) const LIGHT_BYTES: u64 = 112;
+
 /// The volleys an emitter whose bullets fly until they hit (`ticks` 0) keeps alive at most.
 pub(crate) const FLIGHT: u32 = 640;
 
@@ -284,6 +296,7 @@ pub(super) struct Shot {
     size: f32,
     color: Vec4,
     texture: Option<Texture>,
+    light: Option<Light>,
 }
 
 /// The bullets' and emitters' state between steps: workspaces only, which a copy makes anew.
@@ -351,13 +364,13 @@ impl Physics2D {
                     texture: shot.texture,
                     ..Sprite::default()
                 };
-                world.spawn((at, sprite, shot.bullet, Fired(Some(shot.emitter))));
+                spawn(world, shot, at, sprite);
             } else {
                 let disc = Circle {
                     color: shot.color,
                     ..Circle::default()
                 };
-                world.spawn((at, disc, shot.bullet, Fired(Some(shot.emitter))));
+                spawn(world, shot, at, disc);
             }
         }
     }
@@ -512,6 +525,15 @@ fn heading(velocity: Vec2) -> f32 {
     libm::atan2f(velocity.y, velocity.x)
 }
 
+/// Spawns `shot` at `at`, drawn by `drawn`, with its mark and any light.
+fn spawn(world: &mut World, shot: &Shot, at: Transform, drawn: impl Writable) {
+    let fired = Fired(Some(shot.emitter));
+    match shot.light {
+        Some(light) => world.spawn((at, drawn, shot.bullet, fired, light)),
+        None => world.spawn((at, drawn, shot.bullet, fired)),
+    };
+}
+
 /// Adds `emitter`'s volley from `entity` to `shots`.
 fn volley(world: &World, entity: Entity, emitter: &BulletEmitter2D, shots: &mut Vec<Shot>) {
     let Ok(placed) = world.global_transform(entity) else {
@@ -564,6 +586,7 @@ fn volley(world: &World, entity: Entity, emitter: &BulletEmitter2D, shots: &mut 
             size: emitter.size,
             color: emitter.color,
             texture: emitter.texture,
+            light: emitter.light,
         });
     }
 }

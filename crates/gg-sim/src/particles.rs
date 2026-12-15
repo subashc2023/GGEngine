@@ -85,6 +85,12 @@ pub struct ParticleEmitter {
     /// Each particle gets a random value between, from a random starting turn.
     #[reflect(degrees)]
     pub spin: [f32; 2],
+    /// Seconds of motion each particle's length spans, along its velocity as seen: 0 for none.
+    ///
+    /// Sparks and rain streak. A stretched particle lies along its motion, behind where it is, and
+    /// doesn't spin.
+    #[reflect(min = 0.0)]
+    pub stretch: f32,
     /// What a particle shows, tinted by its color. None is a soft disc, brightest at its middle.
     pub texture: Option<Texture>,
     /// Cells across and down the texture, cut evenly. A particle plays through them over its
@@ -119,6 +125,7 @@ impl Default for ParticleEmitter {
             size: SIZE,
             color: COLOR,
             spin: [0.0; 2],
+            stretch: 0.0,
             texture: None,
             cells: CELLS,
             blend: ParticleBlend::Alpha,

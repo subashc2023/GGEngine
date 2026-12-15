@@ -109,6 +109,11 @@ pub struct Emission {
     pub cells: [u32; 2],
     /// Adds light to what's behind, rather than blending by alpha.
     pub additive: bool,
+    /// Seconds of motion a particle's length spans, along its velocity as seen: 0 or less for
+    /// none.
+    ///
+    /// A stretched particle lies along its motion and doesn't turn. It streaks behind where it is.
+    pub stretch: f32,
 }
 
 /// An emitter's births in a frame: `count` particles numbered from `first`.
@@ -642,7 +647,7 @@ struct GpuLook {
     now_tick: u32,
     now_fraction: f32,
     tick_seconds: f32,
-    unused: u32,
+    stretch: f32,
 }
 
 /// `Emission` in `shaders/particle.slang`, field for field.
@@ -742,7 +747,7 @@ fn gpu_emitter(drawn: &Particles, planned: &Planned) -> GpuEmitter {
             now_tick,
             now_fraction,
             tick_seconds: *tick,
-            unused: 0,
+            stretch: emission.stretch,
         },
         emission: GpuEmission {
             from: births.from,
@@ -1085,6 +1090,7 @@ mod tests {
                 texture: None,
                 cells: [1, 1],
                 additive: false,
+                stretch: 0.0,
             },
         }
     }

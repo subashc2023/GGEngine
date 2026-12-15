@@ -185,7 +185,7 @@
         "29e40643c99a21eb": (
             Name: ("Glow"),
             Sprite: (
-                color: (0.2, 0.8, 0.35, 0.8),
+                color: (0.3, 2.0, 0.6, 0.8),
                 texture: Some("378f7dddb11ce002"),
                 rect: [
                     (0.0, 0.0),
@@ -531,7 +531,7 @@
         "8a83f471b5cb8aad": (
             Name: ("Glow"),
             Sprite: (
-                color: (0.95, 0.25, 0.55, 0.8),
+                color: (2.2, 0.4, 1.1, 0.8),
                 texture: Some("378f7dddb11ce002"),
                 rect: [
                     (0.0, 0.0),
@@ -820,6 +820,38 @@
                 order: 1,
                 caption: "Sprites tinted, tiled, flipped and cut from a sheet.",
             ),
+        ),
+        "cd43eb9572782e93": (
+            Environment: (
+                exposure: 15.0,
+                auto_exposure: None,
+                tonemapper: r#None,
+                antialiasing: r#None,
+                sky: ClearColor,
+                sky_luminance: 30000.0,
+                sky_rotation: 0.0,
+                bloom: 0.06,
+                color_grading: (
+                    temperature: 0.0,
+                    tint: 0.0,
+                    contrast: 1.0,
+                    saturation: 1.0,
+                    slope: (1.0, 1.0, 1.0),
+                    offset: (0.0, 0.0, 0.0),
+                    power: (1.0, 1.0, 1.0),
+                ),
+                ambient_occlusion: None,
+                fog: None,
+                reflections: None,
+                depth_of_field: None,
+                motion_blur: None,
+                lens: (
+                    vignette: 0.0,
+                    chromatic_aberration: 0.0,
+                    grain: 0.0,
+                ),
+            ),
+            Name: ("Environment"),
         ),
         "d0d3c416fd5a7532": (
             Name: ("Gem, flipped across"),

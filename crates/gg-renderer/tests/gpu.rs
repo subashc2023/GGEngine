@@ -217,6 +217,7 @@ fn main() -> ExitCode {
         tinted_models_match_their_reference,
         skinned_meshes_move_with_their_joints,
         particles_match_their_reference,
+        particles_stretch_along_their_motion,
         mixed_textures_match_their_reference,
         picks_answer_what_their_frame_drew,
         picks_wait_through_frames_that_read_none,
@@ -4648,6 +4649,7 @@ fn particles_match_their_reference() {
         texture: None,
         cells: [1, 1],
         additive: false,
+        stretch: 0.0,
     };
     let fountain = Emission {
         shape: EmitterShape::Cone {
@@ -4760,6 +4762,132 @@ fn particles_match_their_reference() {
         "a frame at the same time without births draws the same"
     );
     check(renderer, "particles", WIDTH, HEIGHT);
+}
+
+/// A stretched particle draws along its motion, as long as its size and its streak, behind where
+/// it is. One without a stretch draws round.
+///
+/// Each speeds up along +X from rest, a unit a pixel. At 1 s it goes 16 units a second, 8 units on
+/// from its birth. A stretch of 2 s streaks it 32 units behind, besides its size of 8.
+fn particles_stretch_along_their_motion() {
+    const WIDTH: u32 = 128;
+    const HEIGHT: u32 = 64;
+    let mut renderer = renderer(WIDTH, HEIGHT);
+    let mut stores = Stores::default();
+    let viewpoint = Viewpoint {
+        projection: Projection::Orthographic {
+            height: HEIGHT as f32,
+            near: -1.0,
+            far: 1.0,
+        },
+        ..Viewpoint::default()
+    };
+    let round = Emission {
+        shape: EmitterShape::Point,
+        speed: [0.0; 2],
+        lifetime: [10.0; 2],
+        spin: [0.0; 2],
+        acceleration: Vec3::new(16.0, 0.0, 0.0),
+        drag: 0.0,
+        size: [8.0; 2],
+        color: [Vec4::ONE; 2],
+        texture: None,
+        cells: [1, 1],
+        additive: false,
+        stretch: 0.0,
+    };
+    let stretched = Emission {
+        stretch: 2.0,
+        ..round
+    };
+    // One particle born at (20, y) at tick 0, drawn at tick 64.
+    let one = |id: u64, y: f32, emission: Emission| {
+        let at = Mat4::from_translation(Vec3::new(20.0, y, 0.0));
+        let births = Births {
+            first: 0,
+            count: 1,
+            time: 0.0,
+            every: 1.0,
+            from: at,
+            to: at,
+            along: 1.0,
+            step: 0.0,
+        };
+        Particles {
+            id,
+            fresh: false,
+            most: 1,
+            now: 64.0,
+            tick: 1.0 / 64.0,
+            births,
+            bursts: Bursts::none(at),
+            emission,
+        }
+    };
+    let viewport = filling([WIDTH, HEIGHT]);
+    settle(
+        &mut renderer,
+        &mut stores,
+        viewport,
+        viewpoint,
+        &Draws::default(),
+    );
+    // The frame they're born in, then one at the same time without births, which reads them back
+    // as the reference test does.
+    for born in [true, false] {
+        let mut draws = Draws::default();
+        for (id, y, emission) in [(1, 16.0, round), (2, -16.0, stretched)] {
+            let drawn = one(id, y, emission);
+            let births = if born {
+                drawn.births
+            } else {
+                Births::none(drawn.births.to)
+            };
+            draws.push_particles(Particles { births, ..drawn });
+        }
+        render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
+    }
+    let pixels = frame_pixels(&mut renderer);
+    // The least and most columns and rows, of `rows`, that differ from the clear color.
+    let drawn = |rows: std::ops::Range<u32>| {
+        let mut bounds = [u32::MAX, u32::MAX, 0, 0];
+        for y in rows.clone() {
+            for x in 0..WIDTH {
+                let at = ((y * WIDTH + x) * 4) as usize;
+                if pixels[at..at + 4] != CLEARED {
+                    bounds = [
+                        bounds[0].min(x),
+                        bounds[1].min(y),
+                        bounds[2].max(x),
+                        bounds[3].max(y),
+                    ];
+                }
+            }
+        }
+        assert!(bounds[0] <= bounds[2], "nothing drew in rows {rows:?}");
+        [
+            bounds[2] - bounds[0] + 1,
+            bounds[3] - bounds[1] + 1,
+            bounds[0],
+            bounds[2],
+        ]
+    };
+    let [wide, tall, _, front] = drawn(0..HEIGHT / 2);
+    assert!(wide.abs_diff(tall) <= 1, "round: {wide} by {tall}");
+    let [long, thick, back, ahead] = drawn(HEIGHT / 2..HEIGHT);
+    assert!(
+        thick.abs_diff(tall) <= 1,
+        "as thick as round: {thick}, {tall}"
+    );
+    assert!(
+        long.abs_diff(wide + 32) <= 2,
+        "streaked 32 units: {long}, {wide}"
+    );
+    assert!(
+        ahead.abs_diff(front) <= 1,
+        "its front where it is: {ahead}, {front}"
+    );
+    assert!(back + 30 <= front, "streaked behind: {back} to {ahead}");
 }
 
 /// A run of sprites and a run of model squares, against their reference.
@@ -7351,6 +7479,7 @@ impl Held {
                 texture: None,
                 cells: [1, 1],
                 additive: false,
+                stretch: 0.0,
             },
         });
         let mut square = Draws::default();
@@ -15184,6 +15313,7 @@ fn a_part_of_shading_shows_no_particles_and_unlit_draws_as_unlit_materials() {
         texture: Some(Texture::WHITE),
         cells: [1, 1],
         additive: true,
+        stretch: 0.0,
     };
     let births = Births {
         first: 0,
@@ -16445,6 +16575,7 @@ fn fog_dims_and_lights_as_its_integral_says() {
                 texture: Some(Texture::WHITE),
                 cells: [1, 1],
                 additive: false,
+                stretch: 0.0,
             };
             let births = Births {
                 first: 0,
@@ -16781,6 +16912,7 @@ impl FoggedScene {
             texture: None,
             cells: [1, 1],
             additive: false,
+            stretch: 0.0,
         };
         let births = if born {
             Births {
@@ -18371,6 +18503,7 @@ fn a_world_draws_again_after_a_skipped_frame_grew_its_particle_pool() {
         texture: None,
         cells: [1, 1],
         additive: false,
+        stretch: 0.0,
     };
     let emitter = |id: u64, most: u32| Particles {
         id,
@@ -20439,6 +20572,7 @@ fn a_far_scene_draws_as_at_the_origin_through_its_origins_move() {
         texture: None,
         cells: [1, 1],
         additive: true,
+        stretch: 0.0,
     };
     // Each frame's pixels of the scene at `far`, drawn from `origins[0]` until `MOVED_AT`, then
     // `origins[1]`.

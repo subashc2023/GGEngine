@@ -25,7 +25,7 @@
         ),
         "7d3a95b2bde986a4": (
             Circle: (
-                color: (0.4, 0.7, 1.0, 0.55),
+                color: (0.5, 1.0, 2.2, 0.55),
                 thickness: 0.05,
                 fade: 0.4,
             ),
@@ -35,6 +35,24 @@
                 translation: (0.0, 0.0, -0.1),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (4.4, 4.4, 1.0),
+            ),
+        ),
+        "8021cafc36e34782": (
+            Light: (
+                kind: Directional,
+                color: (1.0, 1.0, 1.0),
+                intensity: 123500.0,
+                range: None,
+                inner_cone: 0.0,
+                outer_cone: 0.7853982,
+                shadows: false,
+                shadow_distance: 100.0,
+            ),
+            Name: ("Sun"),
+            Transform: (
+                translation: (0.0, 0.0, 5.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
             ),
         ),
         "88eea33af2195703": (
@@ -79,14 +97,14 @@
         "a395b7c9a3851c65": (
             Name: ("Ground"),
             Sprite: (
-                color: (0.012, 0.016, 0.014, 1.0),
+                color: (0.0021, 0.0063, 0.0042, 1.0),
                 texture: None,
                 rect: [
                     (0.0, 0.0),
                     (1.0, 1.0),
                 ],
                 sampler: LinearClamp,
-                lit: false,
+                lit: true,
                 normal_map: None,
                 surface_map: None,
                 cutoff: None,
@@ -96,6 +114,57 @@
                 translation: (0.0, 0.0, -1.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (600.0, 600.0, 1.0),
+            ),
+        ),
+        "b924ea52e5221825": (
+            Environment: (
+                exposure: 15.0,
+                auto_exposure: None,
+                tonemapper: r#None,
+                antialiasing: r#None,
+                sky: ClearColor,
+                sky_luminance: 30000.0,
+                sky_rotation: 0.0,
+                bloom: 0.1,
+                color_grading: (
+                    temperature: 0.0,
+                    tint: 0.0,
+                    contrast: 1.0,
+                    saturation: 1.0,
+                    slope: (1.0, 1.0, 1.0),
+                    offset: (0.0, 0.0, 0.0),
+                    power: (1.0, 1.0, 1.0),
+                ),
+                ambient_occlusion: None,
+                fog: None,
+                reflections: None,
+                depth_of_field: None,
+                motion_blur: None,
+                lens: (
+                    vignette: 0.0,
+                    chromatic_aberration: 0.0,
+                    grain: 0.0,
+                ),
+            ),
+            Name: ("Environment"),
+        ),
+        "bf4a5ac631c7952d": (
+            Light: (
+                kind: Point,
+                color: (1.0, 0.8, 0.5),
+                intensity: 8000000.0,
+                range: Some(10.0),
+                inner_cone: 0.0,
+                outer_cone: 0.7853982,
+                shadows: false,
+                shadow_distance: 100.0,
+            ),
+            Name: ("Hero light"),
+            Parent: ("d6a33c1c83548c68"),
+            Transform: (
+                translation: (0.0, 0.0, 1.5),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
             ),
         ),
         "d6a33c1c83548c68": (
@@ -120,8 +189,18 @@
                 membership: 2,
                 filter: 4294967295,
                 size: 0.25,
-                color: (1.0, 0.9, 0.45, 1.0),
+                color: (4.0, 3.2, 0.6, 1.0),
                 texture: None,
+                light: Some((
+                    kind: Point,
+                    color: (1.0, 0.85, 0.4),
+                    intensity: 3000000.0,
+                    range: Some(2.5),
+                    inner_cone: 0.0,
+                    outer_cone: 0.7853982,
+                    shadows: false,
+                    shadow_distance: 100.0,
+                )),
             ),
             CharacterController2D: (
                 velocity: (0.0, 0.0),
@@ -195,7 +274,7 @@
             Name: ("Blade"),
             Parent: ("88eea33af2195703"),
             Sprite: (
-                color: (0.85, 0.9, 1.0, 1.0),
+                color: (1.4, 1.6, 2.0, 1.0),
                 texture: None,
                 rect: [
                     (0.0, 0.0),
@@ -228,7 +307,7 @@
             Name: ("Blade"),
             Parent: ("88eea33af2195703"),
             Sprite: (
-                color: (0.85, 0.9, 1.0, 1.0),
+                color: (1.4, 1.6, 2.0, 1.0),
                 texture: None,
                 rect: [
                     (0.0, 0.0),

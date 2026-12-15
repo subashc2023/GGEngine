@@ -3,6 +3,10 @@
 // acceleration and linear drag; sized, colored, turned and on its texture's cell by its share of
 // its life. So it draws alike whatever the frames. A slot not yet born, or dead, draws nothing.
 //
+// A stretched one lies along its velocity as seen instead of turning. It reaches back over the
+// ground its velocity covers in `stretch` seconds, besides its size, so it streaks behind where it
+// is.
+//
 // Each shows its texture or a soft disc, tinted, over what's behind by premultiplied alpha, or
 // adding its light, writing no alpha. Its emitter's ID goes where it shows, but not where it adds
 // next to nothing. Fogged by the frame's fog at its corners, as fog.slang says. `DrawPush` matches
@@ -85,11 +89,23 @@ Varyings vertex_main(uint vertex: SV_VulkanVertexID, uint instance: SV_VulkanIns
     float share = age / lifetime;
     float3 position = particle.position + moved(velocity, look.acceleration, look.drag, age);
     float size = lerp(look.size.x, look.size.y, share);
-    float turn = particle.angle + spin * age;
     float2 corner = CORNERS[vertex];
-    float2 turned = float2(cos(turn) * corner.x - sin(turn) * corner.y,
-                           sin(turn) * corner.x + cos(turn) * corner.y) * size;
-    float3 world = position + push.right * turned.x + push.up * turned.y;
+    // Its velocity now as seen, along the view's right and up.
+    float3 now = moving(velocity, look.acceleration, look.drag, age);
+    float2 seen = float2(dot(now, push.right), dot(now, push.up));
+    float streak = look.stretch * length(seen);
+    float2 placed;
+    // False for no stretch, one that isn't a number, and a particle at rest as seen.
+    if (streak > 0.0) {
+        float2 along = seen / length(seen);
+        float2 across = float2(-along.y, along.x);
+        placed = along * (corner.x * (size + streak) - streak * 0.5) + across * corner.y * size;
+    } else {
+        float turn = particle.angle + spin * age;
+        placed = float2(cos(turn) * corner.x - sin(turn) * corner.y,
+                        sin(turn) * corner.x + cos(turn) * corner.y) * size;
+    }
+    float3 world = position + push.right * placed.x + push.up * placed.y;
     out.position = mul(push.clip_from_world, float4(world, 1.0));
     Frame frame = *push.frame;
     out.fog = fog_at(frame, world);
@@ -171,4 +187,20 @@ float3 moved(float3 v, float3 a, float k, float t) {
         pulled = (t - carried) / k;
     }
     return v * carried + a * pulled;
+}
+
+// The velocity `moved`'s particle has `t` seconds on, its derivative: ve^-kt + a(1 - e^-kt)/k.
+// Small kt takes the series, as `moved` does.
+float3 moving(float3 v, float3 a, float k, float t) {
+    float kt = k * t;
+    float kept;
+    float gained;
+    if (kt < 0.01) {
+        kept = 1.0 - kt * (1.0 - kt * 0.5);
+        gained = t * (1.0 - kt * (0.5 - kt / 6.0));
+    } else {
+        kept = exp(-kt);
+        gained = (1.0 - kept) / k;
+    }
+    return v * kept + a * gained;
 }

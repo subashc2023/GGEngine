@@ -120,6 +120,46 @@
                 scale: (0.8, 0.8, 1.0),
             ),
         ),
+        "3a64e42402f765f2": (
+            Light: (
+                kind: Directional,
+                color: (1.0, 1.0, 1.0),
+                intensity: 123500.0,
+                range: None,
+                inner_cone: 0.0,
+                outer_cone: 0.7853982,
+                shadows: false,
+                shadow_distance: 100.0,
+            ),
+            Name: ("Sun"),
+            Transform: (
+                translation: (0.0, 0.0, 5.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "3f43b946592c8e74": (
+            Name: ("Backdrop"),
+            Sprite: (
+                color: (0.0104, 0.0104, 0.0104, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: true,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (0.0, 7.0, -1.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (48.0, 26.0, 1.0),
+            ),
+        ),
         "452744c6a7320449": (
             Mortar: (
                 angle: 128.0,
@@ -150,6 +190,38 @@
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.2, 1.2, 1.0),
             ),
+        ),
+        "46b5026c5fb1d346": (
+            Environment: (
+                exposure: 15.0,
+                auto_exposure: None,
+                tonemapper: r#None,
+                antialiasing: r#None,
+                sky: ClearColor,
+                sky_luminance: 30000.0,
+                sky_rotation: 0.0,
+                bloom: 0.1,
+                color_grading: (
+                    temperature: 0.0,
+                    tint: 0.0,
+                    contrast: 1.0,
+                    saturation: 1.0,
+                    slope: (1.0, 1.0, 1.0),
+                    offset: (0.0, 0.0, 0.0),
+                    power: (1.0, 1.0, 1.0),
+                ),
+                ambient_occlusion: None,
+                fog: None,
+                reflections: None,
+                depth_of_field: None,
+                motion_blur: None,
+                lens: (
+                    vignette: 0.0,
+                    chromatic_aberration: 0.0,
+                    grain: 0.0,
+                ),
+            ),
+            Name: ("Environment"),
         ),
         "4e4191d98266f25e": (
             Mortar: (

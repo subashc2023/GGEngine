@@ -66,6 +66,7 @@
                     0.0,
                     0.0,
                 ],
+                stretch: 0.0,
                 texture: None,
                 cells: [
                     1,
@@ -186,10 +187,42 @@
                 scale: (1.0, 1.0, 1.0),
             ),
         ),
+        "734ff5241ba82815": (
+            Environment: (
+                exposure: 15.0,
+                auto_exposure: None,
+                tonemapper: r#None,
+                antialiasing: r#None,
+                sky: ClearColor,
+                sky_luminance: 30000.0,
+                sky_rotation: 0.0,
+                bloom: 0.08,
+                color_grading: (
+                    temperature: 0.0,
+                    tint: 0.0,
+                    contrast: 1.0,
+                    saturation: 1.0,
+                    slope: (1.0, 1.0, 1.0),
+                    offset: (0.0, 0.0, 0.0),
+                    power: (1.0, 1.0, 1.0),
+                ),
+                ambient_occlusion: None,
+                fog: None,
+                reflections: None,
+                depth_of_field: None,
+                motion_blur: None,
+                lens: (
+                    vignette: 0.0,
+                    chromatic_aberration: 0.0,
+                    grain: 0.0,
+                ),
+            ),
+            Name: ("Environment"),
+        ),
         "8f3b6d2e9a1c7405": (
             Name: ("Goal"),
             Sprite: (
-                color: (1.0, 0.8, 0.2, 1.0),
+                color: (2.5, 1.8, 0.3, 1.0),
                 texture: None,
                 rect: [
                     (0.0, 0.0),
@@ -249,7 +282,7 @@
                 pivot: (0.0, -0.5),
                 afterimages: 4,
                 afterimage_time: 0.25,
-                afterimage_color: (0.55, 0.8, 1.0, 0.5),
+                afterimage_color: (0.8, 1.4, 2.5, 0.5),
             ),
             Name: ("Climber"),
             PlatformerMotor: (

@@ -1713,6 +1713,7 @@ mod tests {
                 texture: None,
                 cells: [1, 1],
                 additive: false,
+                stretch: 0.0,
             },
         }
     }

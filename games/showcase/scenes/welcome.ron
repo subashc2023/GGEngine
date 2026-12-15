@@ -164,6 +164,7 @@
                     0.0,
                     0.0,
                 ],
+                stretch: 0.0,
                 texture: None,
                 cells: [
                     1,
@@ -208,6 +209,7 @@
                     0.0,
                     0.0,
                 ],
+                stretch: 0.0,
                 texture: None,
                 cells: [
                     1,
