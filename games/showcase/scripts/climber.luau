@@ -1,9 +1,8 @@
 -- A climb against the clock, beside a PlatformerMotor that moves the climber. It counts the ticks
--- of a run and shows them, the best run's and the climbs so far, on the `label` entity's Text.
+-- of a run, the best run's and the climbs so far, which the showcase's HUD shows.
 -- Reaching within `reach` of the `goal` entity ends the run and puts the climber back at `start`.
 -- Each landing bursts the `dust` emitter, and one faster than `hard` units a second adds `shake`
 -- to the `camera`'s CameraShake.
-local Text = gg.component("Text")
 local Transform = gg.component("Transform")
 local Character = gg.component("CharacterController2D")
 local Emitter = gg.component("ParticleEmitter")
@@ -13,7 +12,6 @@ local Climb = gg.declare("Climb", {
     start = vector.create(3, 1.52, 0.2),
     goal = gg.entity,
     reach = 1,
-    label = gg.entity,
     dust = gg.entity,
     camera = gg.entity,
     hard = 14,
@@ -38,11 +36,6 @@ function Climb.received(entity, name, event)
     end
 end
 
--- Ticks as seconds, to the hundredth.
-local function seconds(ticks)
-    return string.format("%.2f", ticks / 64)
-end
-
 function Climb.tick(entity)
     entity[Climb.ticks] += 1
     local goal = entity[Climb.goal]
@@ -61,15 +54,6 @@ function Climb.tick(entity)
             entity[Transform.translation] = entity[Climb.start]
             entity[Character.velocity] = vector.create(0, 0, 0)
         end
-    end
-    local label = entity[Climb.label]
-    if gg.alive(label) then
-        local best = entity[Climb.best]
-        local text = `TIME {seconds(entity[Climb.ticks])}`
-        if best > 0 then
-            text = `{text}   BEST {seconds(best)}   CLIMBS {entity[Climb.climbs]}`
-        end
-        label[Text.text] = text
     end
 end
 

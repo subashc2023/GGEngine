@@ -3,7 +3,7 @@
         "5e19a7c3d2084b6f": (
             Camera: (
                 projection: Orthographic(
-                    height: 20.0,
+                    height: 30.0,
                     near: 0.1,
                     far: 100.0,
                 ),
@@ -21,9 +21,32 @@
             ),
             Name: ("Camera"),
             Transform: (
-                translation: (0.5, -53.0, 10.0),
+                translation: (-13.5, -71.0, 10.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "66ff0ca1a870b4a9": (
+            Name: ("Sky"),
+            Parent: ("5e19a7c3d2084b6f"),
+            Sprite: (
+                color: (0.12, 0.3, 0.65, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (0.0, 0.0, -50.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (160.0, 60.0, 1.0),
             ),
         ),
         "9a3f6e0b8c271d45": (
@@ -56,7 +79,7 @@
             ),
             TileLight: (
                 sky: (1.0, 0.97, 0.9),
-                ambient: (0.02, 0.02, 0.03),
+                ambient: (0.06, 0.06, 0.08),
                 falloff: 0.07,
                 solid: 0.25,
                 tiles: [
@@ -236,10 +259,10 @@
             ),
             TileLamp: (
                 color: (1.0, 0.8, 0.55),
-                radius: 9.0,
+                radius: 12.0,
             ),
             Transform: (
-                translation: (0.5, -52.0, 0.2),
+                translation: (-13.5, -72.0, 0.2),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (0.8, 1.6, 1.0),
             ),

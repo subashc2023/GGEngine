@@ -3,17 +3,19 @@
 use std::fmt::Write as _;
 
 use gg_engine::prelude::*;
+use gg_engine::reflect::Value;
 use gg_engine::{Collector2D, GameUi, Horde2D, Name, Rewind, SwarmSpawner2D, UiValue};
 
 use crate::components::{Dialogue, Hud, Themes, View, shown};
 use crate::gallery;
 
-/// How far the HUD's labels are from the canvas's edges, in its units.
-const HUD_INSET: f32 = 36.0;
+/// How far the HUD's labels are from the canvas's sides, then its top and bottom, in its units: the
+/// default theme's `margin.x` and `margin.y`, which keep inside the view's title-safe area.
+const HUD_INSET: Vec2 = Vec2::new(128.0, 76.0);
 
 /// How much higher the HUD's bottom labels stand in a scene with views, clear of the views' bar:
-/// `ui/views.ui`'s panel and its margin, about 86 units, and a gap.
-const VIEWS_BAR: f32 = 64.0;
+/// `ui/views.ui`'s panel, about 65 units, and a gap.
+const VIEWS_BAR: f32 = 90.0;
 
 /// The HUD's edge and corner labels, by anchor, across then down.
 const ANCHORED: [([Align; 2], &str); 8] = [
@@ -113,6 +115,26 @@ pub(crate) fn drive_hud(cx: &mut Context, ui: GameUi) {
         ui.set(uis, "foes", foes);
         ui.set(uis, "gems", gems);
     }
+    // `scripts/climber.luau`'s climber: its run's ticks, its best run's and its climbs.
+    let climber = (world.entities(Some("Climb")).ok()).and_then(|mut found| found.next());
+    let field = |climber, name| match world.get_field(climber, "Climb", name) {
+        Ok(Value::F64(number)) => Some(number),
+        _ => None,
+    };
+    let climb = climber.and_then(|climber| {
+        Some((
+            field(climber, "ticks")?,
+            field(climber, "best")?,
+            field(climber, "climbs")?,
+        ))
+    });
+    ui.set(uis, "climb", climb.is_some());
+    if let Some((ticks, best, climbs)) = climb {
+        let seconds = f64::from(Tick::SECONDS);
+        ui.set(uis, "climbing", ticks * seconds);
+        ui.set(uis, "best", best * seconds);
+        ui.set(uis, "climbs", climbs);
+    }
     ui.show(uis, true);
     ui.draw(cx);
 }
@@ -173,21 +195,21 @@ pub(crate) fn draw_hud(cx: &mut Context, hud: Hud, font: Font, text: &mut String
     let dim = Vec4::new(0.62, 0.66, 0.78, 1.0);
     let viewed = cx.world().query::<&View>().next().is_some();
     let bottom = if viewed {
-        HUD_INSET + VIEWS_BAR
+        HUD_INSET.y + VIEWS_BAR
     } else {
-        HUD_INSET
+        HUD_INSET.y
     };
     for (anchor, label) in ANCHORED {
         // Inward from the edges it's anchored to: across from the left or the right, and down from
         // the top or up from the bottom.
-        let inward = |align: Align, toward: f32, end: f32| match align {
-            Align::Start => toward * HUD_INSET,
+        let inward = |align: Align, toward: f32, start: f32, end: f32| match align {
+            Align::Start => toward * start,
             Align::Center => 0.0,
             Align::End => -toward * end,
         };
         let place = at(
-            inward(anchor[0], 1.0, HUD_INSET),
-            inward(anchor[1], -1.0, bottom),
+            inward(anchor[0], 1.0, HUD_INSET.x, HUD_INSET.x),
+            inward(anchor[1], -1.0, HUD_INSET.y, bottom),
         );
         cx.canvas(anchor)
             .draw_text(place, label, &style(30.0, dim, anchor));

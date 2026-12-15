@@ -407,8 +407,8 @@
                     power: (1.0, 1.0, 1.0),
                 ),
                 ambient_occlusion: Some((
-                    radius: 0.5,
-                    strength: 1.0,
+                    radius: 1.0,
+                    strength: 2.0,
                 )),
                 fog: None,
                 reflections: None,

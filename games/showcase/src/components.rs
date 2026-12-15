@@ -65,6 +65,13 @@ pub(crate) struct Hud {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
 pub(crate) struct Dialogue;
 
+/// Has the showcase draw the world's navmesh and its agents' paths while it applies ([`shown`]).
+///
+/// It is used in `navigation.ron`, whose navmesh is what it shows. Elsewhere the lines would cover
+/// play.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
+pub(crate) struct NavmeshLines;
+
 /// Has the showcase draw `ui/themes.ui` and give it input while it applies ([`shown`]).
 ///
 /// It is used in `interface.ron`. Alt on the page swaps the theme, as a command. Each press and
@@ -191,6 +198,6 @@ pub(crate) fn shown<T: Component>(world: &World) -> Option<&T> {
 /// Its scenes, the Inspector's Add Component and the tool API then know them before any entity has
 /// one.
 pub(crate) fn register(world: &mut World) -> Result<(), Error> {
-    world.register_all::<(Chime, Burster, Jukebox, Hud, Plasma, Look)>()?;
+    world.register_all::<(Chime, Burster, Jukebox, Hud, Plasma, Look, NavmeshLines)>()?;
     world.register_all::<(StateLabel, Tether, Launch, Dialogue, Themes, Quarry, View)>()
 }

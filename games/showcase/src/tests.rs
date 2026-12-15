@@ -293,7 +293,8 @@ fn the_crossing_replays_to_its_hashes() {
     let replay = replay.as_mut().unwrap_or_else(|error| panic!("{error:#}"));
     let mut ticks = 0;
     // Each flier's cells at the ends of its way. The east flier starts near the origin and ends
-    // 976 cells east. The west flier goes the other way round, 976 cells south of it.
+    // 975 cells east, inside the world's last cell but one. The west flier goes the other way
+    // round, 976 cells south of it.
     let near = |world: &World, x: i32, z: i32| {
         let mut cells = world.cells_in();
         cells.any(|cell| (cell.0.x - x).abs() <= 2 && (cell.0.z - z).abs() <= 2)
@@ -1942,6 +1943,19 @@ fn the_talk_scenes_hero_shops_at_miras_stall_by_keys() {
     assert_eq!(field(&cx, "sword"), Value::Bool(false));
 }
 
+/// Only the maze draws its navmesh: the chase and the swarm play without its lines.
+#[test]
+fn only_the_maze_draws_its_navmesh() {
+    let (mut cx, mut showcase) = loaded();
+    for (stem, drawn) in [("navigation", true), ("paths", false), ("swarm", false)] {
+        cx.world_mut().clear();
+        let scene = dir().join("scenes").join(format!("{stem}.ron"));
+        cx.load_scene_file(&scene).expect("the scene loads");
+        showcase.update(&mut cx, Duration::from_millis(16));
+        assert_eq!(cx.navmesh_shown(), drawn, "{stem}");
+    }
+}
+
 /// The navigation scene bakes its navmesh, and its agents walk their tours round each other.
 ///
 /// Tour sends each agent on to its stops in turn, as it arrives at each. The platform up the ramp
@@ -3514,9 +3528,10 @@ fn the_climb_scenes_climber_climbs_to_the_goal_by_keys() {
         assert!(clipping, "it stood clipping the hole's corner");
         let best = field(&cx, "best");
         assert!(best > 64.0 * 5.0 && best < 64.0 * 30.0, "{best} ticks");
-        let shown = format!("BEST {:.2}", best / 64.0);
-        let mut texts = cx.world().query::<&gg_engine::Text>();
-        assert!(texts.any(|text| text.text.contains(&shown)), "{shown}");
+        // The HUD shows the best climb once there is one.
+        showcase.update(&mut cx, Duration::from_millis(16));
+        let hud = showcase.assets.as_ref().expect("loaded").hud;
+        assert!(hud.rect(&mut cx, "best").is_some(), "the best shows");
         let start = cx
             .world()
             .get::<Transform>(climber)

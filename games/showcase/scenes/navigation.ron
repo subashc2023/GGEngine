@@ -375,7 +375,7 @@
             Name: ("Camera"),
             Transform: (
                 translation: (0.0, 12.5, 11.0),
-                rotation: (-0.42261827, 0.0, 0.0, 0.90630776),
+                rotation: (-0.410719, 0.0, 0.0, 0.911762),
                 scale: (1.0, 1.0, 1.0),
             ),
         ),
@@ -390,6 +390,7 @@
                 cell_size: 0.25,
                 cell_height: 0.1,
             ),
+            NavmeshLines: (),
             Transform: (
                 translation: (0.0, 1.5, 0.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),

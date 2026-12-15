@@ -237,7 +237,6 @@
                 dust: Some("4b7e0d9c2a6f1385"),
                 goal: Some("8f3b6d2e9a1c7405"),
                 hard: 14.0,
-                label: Some("e2c4f8a61b3d9057"),
                 reach: 1.0,
                 shake: 0.4,
                 start: (3.0, 1.52, 0.2),
@@ -368,25 +367,6 @@
                 translation: (17.0, 17.85, 0.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (4.0, 0.3, 1.0),
-            ),
-        ),
-        "e2c4f8a61b3d9057": (
-            Name: ("Clock"),
-            Parent: ("1d5a93e7c4b8f260"),
-            Text: (
-                text: "TIME 0.00",
-                font: None,
-                size: 0.5,
-                color: (0.95, 0.95, 1.0, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (0.0, 6.2, -9.0),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
             ),
         ),
     },

@@ -1,5 +1,5 @@
 // Over play: the caption card, which says what the scene is and what its view shows, and what some
-// scenes count: the village's clock, the time a rewind keeps, and the horde.
+// scenes count: the village's clock, the time a rewind keeps, the horde, and the climb's times.
 data {
     card: false
     name: "Light and lens"
@@ -19,6 +19,11 @@ data {
     horde: false
     foes: 30000
     gems: 12
+
+    climb: false
+    climbing: 4.5           // the seconds of the climb under way
+    best: 12.25             // the fastest climb's seconds
+    climbs: 0
 }
 
 // A strip from the view's left edge, on the shade of the level's toast, so that it reads over any
@@ -99,6 +104,16 @@ row { anchor: start start
                 text "{foes}" { style: count }
             }
             Stat { label: "Gems"; value: {gems} }
+        }
+        if climb {
+            column {
+                text "Time" { style: hud.label }
+                text "{climbing:.2}" { style: count }
+            }
+            if climbs > 0 {
+                Stat best { label: "Best"; value: "{best:.2}" }
+                Stat { label: "Climbs"; value: {climbs} }
+            }
         }
     }
 }

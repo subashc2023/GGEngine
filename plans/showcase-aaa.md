@@ -1,7 +1,7 @@
 # The showcase at an AAA console bar
 
-Status: audit done and first fixes made (2026-12-14). Item 1 done as option A (2026-12-15); items 2
-to 6 open.
+Status: audit done and first fixes made (2026-12-14). Items 1 (as option A) and 2 done
+(2026-12-15); items 3 to 6 open.
 
 ## Goal
 
@@ -88,25 +88,29 @@ Measured with `gg status` over 4 s, RTX 4090, 1600x900, frames uncapped.
      on went, and words at the focus distance ("In focus at 7 m") stand in open sky.
    - World labels under about 14 px capitals at 900p were raised to about 16 px, measured by
      `world-to-screen` in every view: Village, Bullets, Physics3d, Tweens, Prefabs, Sound, Fields,
-     Sand, Building, Text, Fox. Labels at 14.4 to 15.7 px stayed.
-2. **Scene polish, no engine work:**
-   - Lab: one sky and exposure across views (1, 4 and 8 are murky beside the rest; the merge kept
-     each view's own environment on purpose, which this would revisit). The AO view's effect barely
-     shows. The Reflections view mixes three floors.
-   - World: the ground is blown white, and the fliers are a few pixels. Cells: a capsule on a blank
-     plane; nothing shows what streams.
-   - Bistro: reflections are off on its street, and its lamps leave no warm pools. Sixteen Bistros:
-     the camera stands inside one block, so one Bistro shows, not sixteen.
-   - Diorama: a bright strip at the ground's near edge; the card covers a roof peak.
-   - Sound: the Listen view's right bell and its label are cut off at the view's right edge.
-   - Fox: the floor captions are grey on grey, skewed, and crossed by tile gaps. The state machine's
-     fox is small and off to the right.
-   - Caves: no cave or ore shows where the view opens. Iso: too dark to read the gear and lamp.
-   - Outside the title-safe area: Scout's minimap, Platforms' layer panel (which also touches
-     SLOPES), Talk's gold, Climb's timer, Hitboxes' bar ends and legends, Interface's counters
-     (which also crowd its saves list).
-   - Navigation's far wall touches the card's bottom edge.
-   - Swarm and Paths: navmesh outlines over the play view.
+     Sand, Building, Text, Fox. Labels at 14.4 to 15.7 px2. **Scene polish, no engine work**: done (2026-12-15), except what needs the engine or art.
+   - Inside the title-safe area now: Scout's minimap, Platforms' legend, Talk's gold and prompts,
+     Hitboxes' bars and legends, the views bar, and Interface's HUD view. Climb's time is in the
+     HUD beside the card, as the other counts are. Interface's saves list has room.
+   - Only the maze draws its navmesh (`NavmeshLines`); Swarm and Paths play without the lines.
+   - Reframed: Navigation, Sound's right bell, Fox's state machine, Diorama, Sixteen Bistros (from
+     the air), and Sprites' and Prefabs' views, clear of the higher views bar.
+   - Fox's cross-fading label stands upright in dark ink; the pace caption went. Caves opens in a
+     cavern with ore, its caves readable, under a sky. Bistro and Sixteen Bistros are at dusk, so
+     their lamps show. Iso is brighter and its lamp reaches farther. World and Cells take a clear
+     sky's light, not blown white; World flies at 40 m and ends inside the world, not past its
+     edge. Lab's AO view darkens at radius 1 and strength 2.
+   - Left as they are: Lab's views keep their own skies, as the merge chose. The Reflections view's
+     three floors are its steel, stone and bronze.
+   - Left for the engine or art:
+     - gg.ui's Footer sits 32 units from the view's bottom, outside the title-safe area (item 4).
+       Minimap's default margin is 24 units.
+     - Bistro's street is rough, so reflections add only glints: a wet street needs its materials.
+       Sixteen Bistros float over a void, which shows the model's untextured backs. World's and
+       Cells' grounds are plain concrete with few props (item 6).
+     - World's cells can't stream in under a flier crossing 31 km a second, so no ground shows
+       until it stops.
+ay view.
 3. **Terrain's Survey drawing cost**: profile it, then fix what dominates.
 4. **gg.ui's widget chrome**: a selection pill on menu rows, arrows on option rows, filled buttons
    with hover and press states. The interface scene is C+ against console menus.

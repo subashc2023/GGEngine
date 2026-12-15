@@ -37,8 +37,8 @@
             ),
             Name: ("Camera"),
             Transform: (
-                translation: (-42.067825, 3.156161, 93.66811),
-                rotation: (-0.0142109, -0.0944423, -0.0193406, 0.995241),
+                translation: (22.0, 250.0, 600.0),
+                rotation: (-0.196116, 0.0, 0.0, 0.980581),
                 scale: (1.0, 1.0, 1.0),
             ),
         ),
@@ -80,12 +80,12 @@
         ),
         "873752785259c1c2": (
             Environment: (
-                exposure: 14.5,
+                exposure: 5.5,
                 auto_exposure: None,
                 tonemapper: PbrNeutral,
                 antialiasing: Taa,
                 sky: Image("93955ed372497870"),
-                sky_luminance: 16000.0,
+                sky_luminance: 20.0,
                 sky_rotation: 0.0,
                 bloom: 0.04,
                 color_grading: (

@@ -282,7 +282,7 @@
             Text: (
                 text: "A sun carrying planets, carrying a moon",
                 font: None,
-                size: 0.26,
+                size: 0.28,
                 color: (0.62, 0.66, 0.78, 1.0),
                 align: [
                     Center,
@@ -298,7 +298,7 @@
         "d60cdc8d7c9acce1": (
             Camera: (
                 projection: Orthographic(
-                    height: 10.4,
+                    height: 11.2,
                     near: 0.1,
                     far: 100.0,
                 ),
@@ -306,7 +306,7 @@
             ),
             Name: ("Hierarchy"),
             Transform: (
-                translation: (40.0, -0.3, 10.0),
+                translation: (40.0, -0.5, 10.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
@@ -391,7 +391,7 @@
             Text: (
                 text: "A chain of joints",
                 font: None,
-                size: 0.26,
+                size: 0.28,
                 color: (0.62, 0.66, 0.78, 1.0),
                 align: [
                     Center,

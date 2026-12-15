@@ -18,7 +18,7 @@ style view: tab {
 }
 
 // On a panel, so that it reads over any scene.
-row views { style: hud.panel; anchor: center end; margin: 0 $space.m; gap: $space.xs
+row views { style: hud.panel; anchor: center end; margin: 0 $margin.y; gap: $space.xs
     highlight: TabUnderline follows selected
     for view in views {
         button view "{view.label}" { style: view; selected: {view.key == seen} }

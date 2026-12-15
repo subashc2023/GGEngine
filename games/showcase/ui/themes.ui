@@ -62,7 +62,7 @@ row { anchor: start start; margin: $margin.x $margin.y; gap: $space.xl
             button erase "Erase" { disabled: true }
         }
     }
-    column { width: 420; gap: $space.l
+    column { width: 360; gap: $space.l
         text "Saves" { style: title.page }
         scroll saves { width: fill; height: 14.4em; fade: 48        // seven rows
             focus: group; highlight: MenuHighlight

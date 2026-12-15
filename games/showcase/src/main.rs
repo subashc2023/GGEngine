@@ -256,8 +256,8 @@
 //!   - Walk: a character walking it, colliding with its triangles and pushing crates, a camera
 //!     following it (`CameraFollow`).
 //! - `bistro.ron`: Amazon Lumberyard Bistro: specular-glossiness materials, BC7 DDS images, its sun
-//!   and 96 point lights.
-//! - `bistro_grid.ron`: 16 Bistros, 4 by 4, each with its lights, exposed 4 stops down.
+//!   and 96 point lights, under a dusk sky dim enough for the lamps to show.
+//! - `bistro_grid.ron`: 16 Bistros, 4 by 4, each with its lights, seen from the air.
 //!
 //! The Luau scripts in `scripts/` each say at their top what they do.
 //!
@@ -283,12 +283,12 @@ use std::time::Duration;
 use bytemuck::NoUninit;
 use gg_engine::math::IVec3;
 use gg_engine::prelude::*;
-use gg_engine::{Cell, CursorGrab, FogOfWar, FrontEnd, Grab, Look, MeshDraw, Music};
+use gg_engine::{Cell, CursorGrab, FrontEnd, Grab, Look, MeshDraw, Music};
 use gg_engine::{Data, GameMod, Grant, Mods};
 
 #[cfg(doc)]
 use components::Plasma;
-use components::{Hud, Jukebox, Themes, Tone, View, register, shown};
+use components::{Hud, Jukebox, NavmeshLines, Themes, Tone, View, register, shown};
 use systems::apply;
 use ui::{draw_hud, drive_dialogue, drive_hud, drive_themes, drive_views, on_button, said};
 
@@ -978,10 +978,7 @@ impl Layer for Showcase {
     fn update(&mut self, cx: &mut Context, _: Duration) {
         self.grab.set_allowed(shown::<Look>(cx.world()).is_some());
         self.grab.update(cx);
-        // Scenes with a navmesh volume show it, except under fog, which it would give away, and
-        // by a clock, whose daylight it would cover.
-        let fogged = cx.world().query::<&FogOfWar>().next().is_some();
-        cx.set_navmesh_shown(!fogged && cx.world().clock().is_none());
+        cx.set_navmesh_shown(shown::<NavmeshLines>(cx.world()).is_some());
         Self::share_stick(cx);
         let Some(assets) = &self.assets else {
             return;

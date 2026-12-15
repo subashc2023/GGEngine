@@ -27,7 +27,7 @@ const GROUPS: [Group; 7] = [
             (
                 "bistro",
                 "Bistro",
-                "A street corner lit by 96 lamps at sunset.",
+                "A street corner lit by 96 lamps at dusk.",
                 &[],
             ),
             (

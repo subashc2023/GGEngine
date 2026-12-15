@@ -600,7 +600,7 @@
             ),
             Name: ("Shader"),
             Transform: (
-                translation: (80.0, 0.0, 10.0),
+                translation: (80.0, -0.35, 10.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
@@ -722,7 +722,7 @@
             ),
             Name: ("Shapes"),
             Transform: (
-                translation: (40.0, 0.0, 10.0),
+                translation: (40.0, -0.35, 10.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),

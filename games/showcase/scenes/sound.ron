@@ -108,7 +108,7 @@
                 ],
             ),
             Transform: (
-                translation: (0.0, -3.3, 0.5),
+                translation: (0.0, -2.9, 0.5),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
@@ -267,7 +267,7 @@
                 ],
             ),
             Transform: (
-                translation: (0.0, -4.2, 0.5),
+                translation: (0.0, -3.8, 0.5),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
@@ -542,8 +542,8 @@
             ModelRoot: ("48899f3b379ae447"),
             Name: ("Bell: Right, far"),
             Transform: (
-                translation: (-286.0, 3.0, -14.0),
-                rotation: (0.0, -0.38268343, 0.0, 0.9238795),
+                translation: (-289.51, 3.0, -16.79),
+                rotation: (0.0, -0.275637, 0.0, 0.961262),
                 scale: (3.0, 3.0, 3.0),
             ),
         ),
@@ -578,9 +578,9 @@
                 ],
             ),
             Transform: (
-                translation: (-286.0, 0.6, -14.0),
-                rotation: (0.0, -0.38268343, 0.0, 0.9238795),
-                scale: (3.0, 3.0, 3.0),
+                translation: (-289.51, 0.6, -16.79),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (3.8, 3.8, 3.8),
             ),
         ),
         "cbfe4097f317b970": (

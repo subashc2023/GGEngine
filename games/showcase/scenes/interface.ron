@@ -46,9 +46,9 @@
                 snap: false,
             ),
             Transform: (
-                translation: (493.2, -2.0, 0.0),
+                translation: (504.1, -1.0, 0.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.6, 1.6, 1.0),
+                scale: (1.2, 1.2, 1.0),
             ),
         ),
         "6f20c8a3e51b7d94": (
@@ -203,7 +203,7 @@
                 ],
             ),
             Transform: (
-                translation: (493.2, -3.4, 0.5),
+                translation: (504.1, 0.3, 0.5),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),

@@ -5,7 +5,7 @@
                 kind: Point,
                 color: (1.0, 0.62, 0.3),
                 intensity: 1500.0,
-                range: Some(7.0),
+                range: Some(9.5),
                 inner_cone: 0.0,
                 outer_cone: 0.7853982,
                 shadows: false,
@@ -263,7 +263,7 @@
         ),
         "7768c69a7c070467": (
             Environment: (
-                exposure: 7.0,
+                exposure: 6.3,
                 auto_exposure: None,
                 tonemapper: PbrNeutral,
                 antialiasing: Taa,

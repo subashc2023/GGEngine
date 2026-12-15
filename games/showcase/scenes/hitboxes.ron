@@ -2,7 +2,7 @@
     entities: {
         "0677d3a30121ef4e": (
             Fighter: (
-                anchor: 8.0,
+                anchor: 7.55,
                 bar: Some("583196df229637f5"),
                 clock: 0.0,
                 foe: Some("74036daffd23b426"),
@@ -145,7 +145,7 @@
                 ],
             ),
             Transform: (
-                translation: (2.2, -4.1, 0.5),
+                translation: (2.2, -3.75, 0.5),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
@@ -162,7 +162,7 @@
                 ],
             ),
             Transform: (
-                translation: (5.0, 2.35, 0.5),
+                translation: (4.55, 2.35, 0.5),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
@@ -205,7 +205,7 @@
                 snap: false,
             ),
             Transform: (
-                translation: (5.0, 3.0, 0.3),
+                translation: (4.55, 3.0, 0.3),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (6.0, 0.36, 1.0),
             ),
@@ -226,7 +226,7 @@
                 snap: false,
             ),
             Transform: (
-                translation: (-5.0, 3.0, 0.2),
+                translation: (-4.55, 3.0, 0.2),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (6.2, 0.5, 1.0),
             ),
@@ -247,7 +247,7 @@
                 snap: false,
             ),
             Transform: (
-                translation: (-5.0, 3.0, 0.3),
+                translation: (-4.55, 3.0, 0.3),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (6.0, 0.36, 1.0),
             ),
@@ -276,7 +276,7 @@
         ),
         "74036daffd23b426": (
             Fighter: (
-                anchor: -8.0,
+                anchor: -7.55,
                 bar: Some("632faa15c58a18c9"),
                 clock: 0.0,
                 foe: Some("0677d3a30121ef4e"),
@@ -419,7 +419,7 @@
                 ],
             ),
             Transform: (
-                translation: (-2.2, -4.1, 0.5),
+                translation: (-2.2, -3.75, 0.5),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
@@ -440,7 +440,7 @@
                 snap: false,
             ),
             Transform: (
-                translation: (5.0, 3.0, 0.2),
+                translation: (4.55, 3.0, 0.2),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (6.2, 0.5, 1.0),
             ),
@@ -473,7 +473,7 @@
                 ],
             ),
             Transform: (
-                translation: (-5.0, 2.35, 0.5),
+                translation: (-4.55, 2.35, 0.5),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),

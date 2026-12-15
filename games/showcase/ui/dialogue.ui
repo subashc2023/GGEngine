@@ -29,7 +29,7 @@ style speech {
     leave { opacity: 0; motion: $motion.page }
 }
 
-row { anchor: end start; margin: $space.xl; gap: $space.xl
+row { anchor: end start; margin: $margin.x $margin.y; gap: $space.xl
     if sword { text "Sword" { style: hud.label } }
     if potions > 0 { Stat { label: "Potions"; value: {potions} } }
     Stat { label: "Gold"; value: {gold} }
@@ -56,7 +56,7 @@ if speaker != "" {
         }
     }
 } else {
-    row { style: fade; anchor: center end; margin: $space.l; gap: $space.xl
+    row { style: fade; anchor: center end; margin: $space.l $margin.y; gap: $space.xl
         Prompt { action: "Walk"; label: "Walk" }
         if near != "" { Prompt { action: "Talk"; label: "Talk to {near}" } }
     }
