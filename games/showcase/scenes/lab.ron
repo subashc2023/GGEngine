@@ -52,6 +52,7 @@
             ),
             View: (
                 order: 5,
+                caption: "Focus at 7 m, as through a lens at f/1.4.",
             ),
         ),
         "070a371e22650cbe": (
@@ -59,33 +60,6 @@
             Name: ("Ball before the focus"),
             Transform: (
                 translation: (159.3, 0.5, 5.5),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
-            ),
-        ),
-        "0a078490df7b26cf": (
-            ModelRoot: ("f1335e6995be98d7"),
-            Name: ("Sign in focus"),
-            Transform: (
-                translation: (160.3, 1.68, 1.85),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (2.3, 0.34, 0.05),
-            ),
-        ),
-        "0a1f3dc12b66bf20": (
-            Name: ("Hint"),
-            Text: (
-                text: "glTF, lit and unlit: flat and smooth normals, a texture, vertex colors, and a model of two nodes, through a camera with perspective",
-                font: None,
-                size: 0.2,
-                color: (0.45, 0.5, 0.62, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (320.0, 2.3, 0.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
@@ -156,6 +130,7 @@
             ),
             View: (
                 order: 4,
+                caption: "SMAA smooths thin slats and rails without ghosting.",
             ),
         ),
         "133f3127bd49c156": (
@@ -187,24 +162,6 @@
                 translation: (320.0, -1.4, -2.0),
                 rotation: (-0.70710677, 0.0, 0.0, 0.70710677),
                 scale: (14.0, 10.0, 1.0),
-            ),
-        ),
-        "174ab218fdccf590": (
-            Name: ("Hint"),
-            Text: (
-                text: "SMAA from each frame alone: pixels blended across the edges their lines of edges stand for, with no history to ghost",
-                font: None,
-                size: 0.16,
-                color: (0.45, 0.5, 0.62, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (120.0, 2.5, -1.0),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
             ),
         ),
         "1a6f3c8e2b9d4057": (
@@ -259,6 +216,7 @@
             ),
             View: (
                 order: 3,
+                caption: "Screen-space reflections in steel, stone and bronze.",
             ),
         ),
         "1c5eea11e2d26c07": (
@@ -347,6 +305,7 @@
             ),
             View: (
                 order: 6,
+                caption: "What moves blurs along its path, through a 180° shutter.",
             ),
         ),
         "3627b37c3685fa57": (
@@ -409,6 +368,7 @@
             ),
             View: (
                 order: 1,
+                caption: "A sun's shadows in four cascades fitted to the view.",
             ),
         ),
         "3c8b5e0a4d1f6279": (
@@ -468,6 +428,7 @@
             ),
             View: (
                 order: 2,
+                caption: "Ambient occlusion darkens where shapes crowd together.",
             ),
         ),
         "460c116837af589a": (
@@ -737,24 +698,6 @@
                 scale: (1.0, 1.0, 1.0),
             ),
         ),
-        "7c0906762e15b2a4": (
-            Name: ("Hint"),
-            Text: (
-                text: "A sun's shadows, in four cascades fitted to the view, over the sky's light",
-                font: None,
-                size: 0.2,
-                color: (0.45, 0.5, 0.62, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (0.0, 2.5, -1.0),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
-            ),
-        ),
         "7c3406718e1303af": (
             ModelRoot: ("f1335e6995be98d7"),
             Name: ("Back wall"),
@@ -814,24 +757,6 @@
                 scale: (1.0, 1.0, 1.0),
             ),
         ),
-        "85d8adaf2de4c163": (
-            Name: ("Hint"),
-            Text: (
-                text: "What's nearer or farther than the focus blurs, as through a lens: the Environment's depth of field, f/1.4 at 7 m",
-                font: None,
-                size: 0.036,
-                color: (0.2, 0.23, 0.3, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (160.3, 1.58, 1.9),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
-            ),
-        ),
         "87944fc8384efc71": (
             ModelRoot: ("25ea9ac40f5d8623"),
             Name: ("Tumbling torus"),
@@ -845,30 +770,12 @@
                 scale: (1.0, 1.0, 1.0),
             ),
         ),
-        "8b3a0d5f9c6eb7c4": (
-            Name: ("Hint"),
-            Text: (
-                text: "Screen-space reflections, traced through the view's depth, in place of the sky's light where they find what a mirror shows, blurred as the floor's roughness spreads them",
-                font: None,
-                size: 0.13,
-                color: (0.22, 0.25, 0.33, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (80.0, 2.75, -2.9),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
-            ),
-        ),
         "8d33c2e0969993cf": (
-            Name: ("Title"),
+            Name: ("Sign words"),
             Text: (
-                text: "Depth of field",
+                text: "In focus at 7 m",
                 font: Some("d2f1930c7b1ab233"),
-                size: 0.13,
+                size: 0.2,
                 color: (0.06, 0.07, 0.1, 1.0),
                 align: [
                     Center,
@@ -876,7 +783,7 @@
                 ],
             ),
             Transform: (
-                translation: (160.3, 1.72, 1.9),
+                translation: (160.0, 1.33, 1.9),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
@@ -904,24 +811,6 @@
             Name: ("Floor"),
             Transform: (
                 translation: (200.0, 0.0, 0.0),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
-            ),
-        ),
-        "9c4b1e6a0d7fc8d5": (
-            Name: ("Title"),
-            Text: (
-                text: "Reflections",
-                font: Some("d2f1930c7b1ab233"),
-                size: 0.55,
-                color: (0.95, 0.96, 1.0, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (80.0, 3.2, -2.9),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
@@ -1018,42 +907,7 @@
             ),
             View: (
                 order: 8,
-            ),
-        ),
-        "a5184610e37a8935": (
-            Name: ("Hint"),
-            Text: (
-                text: "What moves blurs along its way while the shutter's open, half the frame: the Environment's motion blur",
-                font: None,
-                size: 0.16,
-                color: (0.45, 0.5, 0.62, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (200.0, 3.15, -2.9),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
-            ),
-        ),
-        "a97fa5c886c8498b": (
-            Name: ("Title"),
-            Text: (
-                text: "Motion blur",
-                font: Some("d2f1930c7b1ab233"),
-                size: 0.55,
-                color: (0.95, 0.96, 1.0, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (200.0, 3.55, -2.9),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
+                caption: "A golden-hour grade: warmer, more contrast, teal shadows.",
             ),
         ),
         "acd1b9ac83323e26": (
@@ -1167,6 +1021,7 @@
             ),
             View: (
                 order: 7,
+                caption: "A vignette, color fringes at the edges, and film grain.",
             ),
         ),
         "b8fd058a0e01f27e": (
@@ -1321,42 +1176,6 @@
                 scale: (1.0, 1.0, 1.0),
             ),
         ),
-        "d06bcbdd9863e687": (
-            Name: ("Title"),
-            Text: (
-                text: "Shadows",
-                font: Some("d2f1930c7b1ab233"),
-                size: 0.55,
-                color: (0.95, 0.96, 1.0, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (0.0, 3.1, -1.0),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
-            ),
-        ),
-        "d3bf7a5bae6c9842": (
-            Name: ("Hint"),
-            Text: (
-                text: "Ambient occlusion from the view's depth, as XeGTAO finds it, darkening the sky's light where what's near hides it",
-                font: None,
-                size: 0.16,
-                color: (0.45, 0.5, 0.62, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (40.0, 3.15, -2.9),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
-            ),
-        ),
         "d4fe8170a0571f8f": (
             ModelRoot: ("f1335e6995be98d7"),
             Name: ("Back wall"),
@@ -1364,60 +1183,6 @@
                 translation: (240.0, 1.5, -3.15),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (8.0, 3.0, 0.3),
-            ),
-        ),
-        "dce94192437296c8": (
-            Name: ("Hint"),
-            Text: (
-                text: "A lens and its film: the Environment's lens, its vignette darkening the corners, red and blue parting toward the edges, and grain",
-                font: None,
-                size: 0.15,
-                color: (0.45, 0.5, 0.62, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (240.0, 3.15, -2.9),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
-            ),
-        ),
-        "e4c08b6cbf7da953": (
-            Name: ("Title"),
-            Text: (
-                text: "Ambient occlusion",
-                font: Some("d2f1930c7b1ab233"),
-                size: 0.55,
-                color: (0.95, 0.96, 1.0, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (40.0, 3.55, -2.9),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
-            ),
-        ),
-        "e572eb8fd0d90147": (
-            Name: ("Title"),
-            Text: (
-                text: "Lens",
-                font: Some("d2f1930c7b1ab233"),
-                size: 0.55,
-                color: (0.95, 0.96, 1.0, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (240.0, 3.55, -2.9),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
             ),
         ),
         "e64346d64dc5a156": (
@@ -1468,24 +1233,7 @@
             ),
             View: (
                 order: 9,
-            ),
-        ),
-        "e71d9477b468e1db": (
-            Name: ("Hint"),
-            Text: (
-                text: "A golden hour's color grading: warmer, more contrast and saturation, the shadows teal, set by the Environment's color grading",
-                font: None,
-                size: 0.2,
-                color: (0.45, 0.5, 0.62, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (280.0, 2.5, -1.0),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
+                caption: "glTF models: flat, smooth, textured and unlit.",
             ),
         ),
         "e8d0e9318785652f": (
@@ -1506,66 +1254,12 @@
                 scale: (1.0, 1.0, 1.0),
             ),
         ),
-        "ef563d7ccbcc4988": (
-            Name: ("Title"),
-            Text: (
-                text: "Color grading",
-                font: Some("d2f1930c7b1ab233"),
-                size: 0.55,
-                color: (0.95, 0.96, 1.0, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (280.0, 3.1, -1.0),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
-            ),
-        ),
-        "f6dca996c317984d": (
-            Name: ("Title"),
-            Text: (
-                text: "Antialiasing",
-                font: Some("d2f1930c7b1ab233"),
-                size: 0.55,
-                color: (0.95, 0.96, 1.0, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (120.0, 3.1, -1.0),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
-            ),
-        ),
         "f8d7d1cad67fd0d8": (
             ModelRoot: ("25ea9ac40f5d8623"),
             Name: ("Torus"),
             Transform: (
                 translation: (277.8, 0.75, -1.8),
                 rotation: (0.70710677, 0.0, 0.0, 0.70710677),
-                scale: (1.0, 1.0, 1.0),
-            ),
-        ),
-        "f94bf85b9d47299e": (
-            Name: ("Title"),
-            Text: (
-                text: "Models",
-                font: Some("d2f1930c7b1ab233"),
-                size: 0.55,
-                color: (0.95, 0.96, 1.0, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (320.0, 2.9, 0.0),
-                rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
         ),

@@ -1,23 +1,5 @@
 (
     entities: {
-        "0da0c38dde138007": (
-            Name: ("Title"),
-            Text: (
-                text: "Physics",
-                font: Some("d2f1930c7b1ab233"),
-                size: 0.6,
-                color: (0.95, 0.96, 1.0, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (0.0, 4.1, 0.5),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
-            ),
-        ),
         "0e110e6ffec7c5ce": (
             BoxCollider2D: (
                 offset: (0.0, 0.0),
@@ -329,24 +311,6 @@
                 bodies_collide: false,
             ),
             Name: ("Chain joint"),
-        ),
-        "3bf585bed7c35883": (
-            Name: ("Hint"),
-            Text: (
-                text: "Boxes stack and topple, balls bounce down the ramp, a paddle turns and a chain swings",
-                font: None,
-                size: 0.24,
-                color: (0.45, 0.5, 0.62, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (0.0, 3.4, 0.5),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
-            ),
         ),
         "3f73a4572c389e08": (
             Circle: (
@@ -1065,7 +1029,7 @@
         "e8a7f76412f61d5d": (
             Camera: (
                 projection: Orthographic(
-                    height: 10.0,
+                    height: 10.5,
                     near: 0.1,
                     far: 100.0,
                 ),
@@ -1073,7 +1037,7 @@
             ),
             Name: ("Camera"),
             Transform: (
-                translation: (0.0, 0.0, 10.0),
+                translation: (0.0, 0.25, 10.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),

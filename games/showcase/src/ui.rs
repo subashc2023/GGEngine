@@ -6,6 +6,7 @@ use gg_engine::prelude::*;
 use gg_engine::{Collector2D, GameUi, Horde2D, Name, Rewind, SwarmSpawner2D, UiValue};
 
 use crate::components::{Dialogue, Hud, Themes, View, shown};
+use crate::gallery;
 
 /// How far the HUD's labels are from the canvas's edges, in its units.
 const HUD_INSET: f32 = 36.0;
@@ -66,11 +67,28 @@ pub(crate) fn drive_themes(cx: &mut Context, ui: GameUi, brutal: &mut bool) {
     ui.draw(cx);
 }
 
-/// Shows what the scene counts, in `ui/hud.ui`: its clock, the time its [`Rewind`] keeps, and its
-/// horde.
+/// What the caption card says while `world` plays a scene of the gallery: the scene's name, then
+/// the caption of the [`View`] the view sees through. A scene without views, or a view without a
+/// caption, has the gallery's sentence about the scene. `None` where [`gallery::card`] is.
+pub(crate) fn caption(world: &World) -> Option<(&'static str, &str)> {
+    let (name, about) = gallery::card(world.scene()?)?;
+    let mut views = world.query::<(&Camera, &View)>();
+    let seen = views.find(|(camera, _)| camera.primary);
+    let said = seen.map(|(_, view)| view.caption.as_str());
+    Some((name, said.filter(|said| !said.is_empty()).unwrap_or(about)))
+}
+
+/// Shows the caption card ([`caption`]) and what the scene counts, in `ui/hud.ui`: its clock, the
+/// time its [`Rewind`] keeps, and its horde.
 pub(crate) fn drive_hud(cx: &mut Context, ui: GameUi) {
     let (mut uis, world) = cx.uis_and_world();
     let uis = &mut uis;
+    let card = caption(world);
+    ui.set(uis, "card", card.is_some());
+    if let Some((name, said)) = card {
+        ui.set(uis, "name", name);
+        ui.set(uis, "caption", said);
+    }
     let clock = world.clock();
     ui.set(uis, "clock", clock.is_some());
     if let Some(clock) = clock {

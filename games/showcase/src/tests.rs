@@ -997,6 +997,90 @@ fn the_views_keys_pick_their_cameras() {
     assert_eq!(seen(cx.world())[0].0, 1);
 }
 
+/// The HUD's caption card says the scene's name and what the view sees: each view's own caption as
+/// the views change, and the gallery's sentence in a scene without views. It isn't there in a scene
+/// whose own screens say what it is, nor in one the gallery lacks. Each caption and sentence is one
+/// line of the card.
+#[test]
+fn the_caption_card_says_the_scene_and_what_its_view_shows() {
+    use crate::components::View;
+    use crate::ui::caption;
+
+    let (mut cx, mut showcase) = loaded();
+    let hud = showcase.assets.as_ref().expect("loaded").hud;
+    let frame = Duration::from_millis(16);
+    // As a change of scene puts it in, so that the world knows its scene.
+    let open = |cx: &mut Context, stem: &str| {
+        let path = format!("scenes/{stem}.ron");
+        cx.load_scene_file(dir().join(&path))
+            .expect("the scene loads");
+        let text = fs::read_to_string(dir().join(&path)).expect("the scene");
+        cx.world_mut()
+            .change_entities(&path, &text)
+            .expect("the scene goes in");
+    };
+    open(&mut cx, "lab");
+    showcase.update(&mut cx, frame);
+    let shadows = "A sun's shadows in four cascades fitted to the view.";
+    assert_eq!(caption(cx.world()), Some(("Light and lens", shadows)));
+    assert!(hud.rect(&mut cx, "card").is_some(), "the card shows");
+    let _ = showcase.event(
+        &mut cx,
+        &Event::Key {
+            key: Key::Digit3,
+            pressed: true,
+            repeat: false,
+        },
+    );
+    showcase.tick(cx.world_mut(), Tick { number: 0 });
+    let reflections = "Screen-space reflections in steel, stone and bronze.";
+    assert_eq!(caption(cx.world()), Some(("Light and lens", reflections)));
+    open(&mut cx, "caves");
+    let caves = Some(("Caves", "Endless generated caves. Dig for ore."));
+    assert_eq!(caption(cx.world()), caves, "the gallery's");
+    for stem in ["interface", "welcome"] {
+        open(&mut cx, stem);
+        showcase.update(&mut cx, frame);
+        assert_eq!(caption(cx.world()), None, "{stem}");
+        assert!(hud.rect(&mut cx, "card").is_none(), "{stem}");
+    }
+    // What the card can say: each view's caption, and the gallery's sentence of a scene without
+    // views.
+    let mut said = Vec::new();
+    let unfetched = unfetched();
+    for level in crate::gallery::levels()
+        .into_iter()
+        .filter(|level| !level.quiet)
+    {
+        let path = dir().join(&level.scene);
+        let text = fs::read_to_string(&path).expect("the scene");
+        if !text.contains("View: (") {
+            said.push(level.about);
+            continue;
+        }
+        if (unfetched.iter()).any(|name| text.contains(&format!("\"{name}\""))) {
+            continue;
+        }
+        cx.world_mut().clear();
+        cx.load_scene_file(&path).expect("the scene loads");
+        said.extend((cx.world().query::<&View>()).map(|view| view.caption.clone()));
+    }
+    // Each is a sentence on one line of the card, at the player's usual text size.
+    let height = |cx: &mut Context, said: &str| {
+        hud.set(cx, "card", true);
+        hud.set(cx, "caption", said);
+        hud.draw(cx);
+        hud.rect(cx, "said").expect("the caption shows").size.y
+    };
+    let line = height(&mut cx, "A short sentence.");
+    let long = said.concat();
+    assert!(height(&mut cx, &long) > 1.5 * line, "a long one wraps");
+    for said in &said {
+        assert!(said.ends_with('.'), "{said:?}");
+        assert!(height(&mut cx, said) < 1.5 * line, "one line: {said:?}");
+    }
+}
+
 /// The themes' page swaps the run's theme by R, through a command, while [`Themes`] are in the
 /// world. The run has the engine's look back once they're gone.
 #[test]

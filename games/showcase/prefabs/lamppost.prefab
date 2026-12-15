@@ -3,6 +3,7 @@
         "013fb1879066bec1": (
             Text: (
                 text: "BLUE",
+                size: 0.36,
             ),
         ),
         "1b8e4f2a9c7d0365": (
@@ -48,6 +49,7 @@
         "7c8e572f678692b4": (
             Text: (
                 text: "NESTED",
+                size: 0.36,
             ),
         ),
         "8f04c6d2b9a17e35": (
@@ -93,7 +95,7 @@
             Text: (
                 text: "LAMPPOST, OF TWO LANTERNS",
                 font: None,
-                size: 0.2,
+                size: 0.25,
                 color: (0.95, 0.96, 1.0, 1.0),
                 align: [
                     Center,

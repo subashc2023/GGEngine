@@ -165,11 +165,13 @@ impl Writable for Quarry {}
 /// - So do the showcase's [`Hud`], [`Themes`] and [`Jukebox`] there ([`shown`]).
 ///
 /// A scene's views have orders of their own.
-#[derive(Clone, Copy, Debug, PartialEq, Component)]
+#[derive(Clone, Debug, PartialEq, Component)]
 pub(crate) struct View {
     /// Its place in the bar, from 1 at the left.
     #[reflect(min = 1, default = 1)]
     pub(crate) order: u32,
+    /// What the caption card says the view shows, in one sentence.
+    pub(crate) caption: String,
 }
 
 /// `world`'s first `T` that applies now: one on an entity without a camera, or on the primary

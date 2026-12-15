@@ -65,7 +65,7 @@
             Text: (
                 text: "LANTERN",
                 font: None,
-                size: 0.2,
+                size: 0.25,
                 color: (0.95, 0.96, 1.0, 1.0),
                 align: [
                     Center,

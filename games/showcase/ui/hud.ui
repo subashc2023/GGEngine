@@ -1,5 +1,10 @@
-// What some scenes count, over play: the village's clock, the time a rewind keeps, and the horde.
+// Over play: the caption card, which says what the scene is and what its view shows, and what some
+// scenes count: the village's clock, the time a rewind keeps, and the horde.
 data {
+    card: false
+    name: "Light and lens"
+    caption: "Screen-space reflections in steel, stone and bronze."
+
     clock: false
     day: 1
     weekday: "Monday"
@@ -16,6 +21,36 @@ data {
     gems: 12
 }
 
+// A strip from the view's left edge, on the shade of the level's toast, so that it reads over any
+// scene. Its words keep inside the view's title-safe 90%. A caption is one line, which wraps only
+// at a player's larger text sizes.
+style card {
+    padding: $margin.x $space.m $space.m $space.m
+    max_width: 1000
+    gap: $space.xs
+    fill: $color.shade
+}
+
+// Past the words, the shade fades out, so that the strip has no hard edge over the scene.
+style card.fade {
+    width: 200
+    height: fill
+    fill: across $color.shade $color.shade.end
+}
+
+style card.name {
+    text.font: $font.strong
+    text.size: $type.head
+    text.shadow: $text.shadow.scene
+    text.outline: $text.outline.scene
+}
+
+style card.caption {
+    text.size: $type.body
+    text.shadow: $text.shadow.scene
+    text.outline: $text.outline.scene
+}
+
 // A number that changes all the time, so it doesn't flash like a `hud.value`.
 style count {
     text.font: $font.strong
@@ -25,31 +60,45 @@ style count {
     back { text.color: $color.accent }
 }
 
-// At the top left, out of the way of the toast at the lower left. The clock is in one line, because
-// the village is right under it.
-row { anchor: start start; margin: $margin.x $space.l; gap: $space.xl
-    if clock {
-        row { gap: $space.m; align: start center
-            text "{time}" { style: count }
-            text "{weekday}, {season} {day}" { style: hud.label }
-            if scale != 1 { text "{scale}×" { style: hud.label } }
-        }
-    }
-    if rewind {
-        column {
-            if rewinding {
-                text "Rewinding" { style: hud.label }
-            } else {
-                text "Can rewind" { style: hud.label }
+// At the top left, out of the way of the toast at the lower left: the card, then the counts beside
+// it, level with its name. So the HUD is only as tall as the card, over a scene's top. Without a
+// card, the counts keep inside the title-safe area.
+row { anchor: start start
+    if card {
+        row card { margin: 0 $margin.y $space.l 0
+            column { style: card
+                text "{name}" { style: card.name }
+                text said "{caption}" { style: card.caption; wrap: true }
             }
-            text "{kept:.1} s" { style: count; flag back: {rewinding} }
+            stack { style: card.fade }
         }
+    } else {
+        stack { width: $margin.x }
     }
-    if horde {
-        column {
-            text "Foes" { style: hud.label }
-            text "{foes}" { style: count }
+    row { margin: 0 $margin.y 0 0; padding: 0 $space.m 0 0; gap: $space.xl
+        if clock {
+            row { gap: $space.m; align: start center
+                text "{time}" { style: count }
+                text "{weekday}, {season} {day}" { style: hud.label }
+                if scale != 1 { text "{scale}×" { style: hud.label } }
+            }
         }
-        Stat { label: "Gems"; value: {gems} }
+        if rewind {
+            column {
+                if rewinding {
+                    text "Rewinding" { style: hud.label }
+                } else {
+                    text "Can rewind" { style: hud.label }
+                }
+                text "{kept:.1} s" { style: count; flag back: {rewinding} }
+            }
+        }
+        if horde {
+            column {
+                text "Foes" { style: hud.label }
+                text "{foes}" { style: count }
+            }
+            Stat { label: "Gems"; value: {gems} }
+        }
     }
 }

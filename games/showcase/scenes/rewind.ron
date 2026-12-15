@@ -224,24 +224,6 @@
                 scale: (6.0, 0.5, 1.0),
             ),
         ),
-        "c0472ab2e0fe150e": (
-            Name: ("Hint"),
-            Text: (
-                text: "Rewind up to 10 seconds, and the balls fly back into the cannon.",
-                font: None,
-                size: 0.55,
-                color: (0.62, 0.66, 0.78, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (0.0, 17.8, 0.5),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
-            ),
-        ),
         "cc189dbbdf741298": (
             BoxCollider2D: (
                 offset: (0.0, 0.0),

@@ -70,24 +70,6 @@
                 scale: (1.0, 1.0, 1.0),
             ),
         ),
-        "1512b98de556d890": (
-            Name: ("Title"),
-            Text: (
-                text: "Skeletal animation",
-                font: Some("d2f1930c7b1ab233"),
-                size: 0.55,
-                color: (0.95, 0.96, 1.0, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (50.0, 4.55, -1.0),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
-            ),
-        ),
         "2f8a6c1d9e3b7054": (
             ModelRoot: ("dbb3e3cdedb40fcf"),
             Name: ("Floor"),
@@ -181,6 +163,7 @@
             ),
             View: (
                 order: 1,
+                caption: "Survey, walk and run, alone, blended and cross-faded.",
             ),
         ),
         "5a7e1c93b2d04f68": (
@@ -361,30 +344,12 @@
                 scale: (0.02, 0.02, 0.02),
             ),
         ),
-        "71c5e9a3d0b28f46": (
-            Name: ("Title"),
-            Text: (
-                text: "Animation state machines",
-                font: Some("d2f1930c7b1ab233"),
-                size: 0.55,
-                color: (0.95, 0.96, 1.0, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (0.0, 3.85, -1.0),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
-            ),
-        ),
         "779a19a8c9ffcd01": (
             Name: ("Label: Cross-fading"),
             Text: (
                 text: "Cross-fading from clip to clip every three seconds, by a script",
                 font: None,
-                size: 0.28,
+                size: 0.32,
                 color: (0.62, 0.66, 0.78, 1.0),
                 align: [
                     Center,
@@ -394,24 +359,6 @@
             Transform: (
                 translation: (50.0, 0.05, 3.4),
                 rotation: (-0.707107, 0.0, 0.0, 0.707107),
-                scale: (1.0, 1.0, 1.0),
-            ),
-        ),
-        "a3d9f2b7c6e10584": (
-            Name: ("Hint"),
-            Text: (
-                text: "Idle surveys, Move blends Walk and Run by speed, their feet in step, and the look trigger plays Look once, from any state",
-                font: None,
-                size: 0.22,
-                color: (0.45, 0.5, 0.62, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (0.0, 3.4, -1.0),
-                rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
         ),
@@ -481,24 +428,7 @@
             ),
             View: (
                 order: 2,
-            ),
-        ),
-        "c99aec4543703c8a": (
-            Name: ("Hint"),
-            Text: (
-                text: "The Fox's clips played on its joints, which move its skinned mesh on the GPU: each fox poses apart",
-                font: None,
-                size: 0.22,
-                color: (0.45, 0.5, 0.62, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (50.0, 3.95, -1.0),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
+                caption: "A state machine blends walk and run by speed.",
             ),
         ),
         "d6b04e8f3a7c2915": (
@@ -517,7 +447,7 @@
                 ],
             ),
             Transform: (
-                translation: (0.0, 2.88, -1.0),
+                translation: (0.0, 2.5, -1.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),

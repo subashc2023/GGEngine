@@ -12,7 +12,7 @@
             Text: (
                 text: "",
                 font: None,
-                size: 0.35,
+                size: 0.42,
                 color: (0.95, 0.95, 0.9, 1.0),
                 align: [
                     Center,
@@ -40,7 +40,7 @@
             Text: (
                 text: "",
                 font: None,
-                size: 0.35,
+                size: 0.42,
                 color: (0.95, 0.95, 0.9, 1.0),
                 align: [
                     Center,
@@ -48,7 +48,7 @@
                 ],
             ),
             Transform: (
-                translation: (20.5, -8.5, 1.0),
+                translation: (20.5, -7.95, 1.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
@@ -90,7 +90,7 @@
                 wait: 0.0,
             ),
             Transform: (
-                translation: (0.0, -7.5, -1.0),
+                translation: (0.0, -6.9, -1.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),

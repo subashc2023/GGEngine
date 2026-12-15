@@ -29,6 +29,7 @@
             ),
             View: (
                 order: 1,
+                caption: "One lantern prefab placed six times, each with changes.",
             ),
         ),
         "1784953e974a7f34": (
@@ -66,42 +67,6 @@
                 translation: (0.5, 0.0, 0.1),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 0.2, 1.0),
-            ),
-        ),
-        "1eb319c2c30a62b1": (
-            Name: ("Hint"),
-            Text: (
-                text: "Each child moves with its parent, and each turns what it carries",
-                font: None,
-                size: 0.24,
-                color: (0.45, 0.5, 0.62, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (40.0, 3.4, 0.5),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
-            ),
-        ),
-        "1f4a8c2e6b9d0375": (
-            Name: ("Title"),
-            Text: (
-                text: "Linked prefabs",
-                font: Some("d2f1930c7b1ab233"),
-                size: 0.6,
-                color: (0.95, 0.96, 1.0, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (0.0, 3.9, 0.5),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
             ),
         ),
         "27f9d03c6a8e15b4": (
@@ -147,24 +112,6 @@
         "396a2914b935e115": (
             Sprite: (
                 color: (0.75, 0.22, 0.28, 1.0),
-            ),
-        ),
-        "3b6d9f1a2c8e4705": (
-            Name: ("Hint"),
-            Text: (
-                text: "One lantern, placed four times on its own and twice on the lamppost.\nEach keeps only what's different about it, and follows the first in everything else.",
-                font: None,
-                size: 0.2,
-                color: (0.45, 0.5, 0.62, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (0.0, 3.1, 0.5),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
             ),
         ),
         "3d30009d91d705b1": (
@@ -289,24 +236,6 @@
                 scale: (1.5, 1.5, 1.0),
             ),
         ),
-        "922181665725168e": (
-            Name: ("Title"),
-            Text: (
-                text: "Hierarchy",
-                font: Some("d2f1930c7b1ab233"),
-                size: 0.6,
-                color: (0.95, 0.96, 1.0, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (40.0, 4.1, 0.5),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
-            ),
-        ),
         "add113cf296427e9": (
             Text: (
                 text: "GREEN FLAME",
@@ -353,7 +282,7 @@
             Text: (
                 text: "A sun carrying planets, carrying a moon",
                 font: None,
-                size: 0.24,
+                size: 0.26,
                 color: (0.62, 0.66, 0.78, 1.0),
                 align: [
                     Center,
@@ -369,7 +298,7 @@
         "d60cdc8d7c9acce1": (
             Camera: (
                 projection: Orthographic(
-                    height: 10.0,
+                    height: 10.4,
                     near: 0.1,
                     far: 100.0,
                 ),
@@ -377,12 +306,13 @@
             ),
             Name: ("Hierarchy"),
             Transform: (
-                translation: (40.0, -0.5, 10.0),
+                translation: (40.0, -0.3, 10.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
             View: (
                 order: 2,
+                caption: "Children move and turn with their parents.",
             ),
         ),
         "d7826376425eb72d": (
@@ -461,7 +391,7 @@
             Text: (
                 text: "A chain of joints",
                 font: None,
-                size: 0.24,
+                size: 0.26,
                 color: (0.62, 0.66, 0.78, 1.0),
                 align: [
                     Center,

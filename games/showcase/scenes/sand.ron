@@ -671,7 +671,7 @@
         "5a4d0000000000c1": (
             Camera: (
                 projection: Orthographic(
-                    height: 22.0,
+                    height: 25.8,
                     near: 0.1,
                     far: 100.0,
                 ),
@@ -679,7 +679,7 @@
             ),
             Name: ("Camera"),
             Transform: (
-                translation: (0.0, 0.0, 10.0),
+                translation: (0.0, 1.9, 10.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
@@ -695,7 +695,7 @@
             Text: (
                 text: "",
                 font: None,
-                size: 0.45,
+                size: 0.63,
                 color: (0.95, 0.9, 0.75, 1.0),
                 align: [
                     Center,
@@ -703,7 +703,7 @@
                 ],
             ),
             Transform: (
-                translation: (0.0, -10.3, 0.5),
+                translation: (0.0, -9.3, 0.5),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),

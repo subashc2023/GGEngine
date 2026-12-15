@@ -92,6 +92,7 @@
             ),
             View: (
                 order: 1,
+                caption: "Click and look about to hear where each chime rings.",
             ),
         ),
         "2682f634108b9a50": (
@@ -186,6 +187,7 @@
             ),
             View: (
                 order: 3,
+                caption: "Music that loops without a seam, fading in and out.",
             ),
         ),
         "4d6f8b0c2e3a5791": (
@@ -252,24 +254,6 @@
                 scale: (1.6, 1.6, 1.0),
             ),
         ),
-        "5e7a9c1d3f4b6802": (
-            Name: ("Title"),
-            Text: (
-                text: "Sounds in 3D",
-                font: Some("d2f1930c7b1ab233"),
-                size: 0.45,
-                color: (0.95, 0.96, 1.0, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (-300.0, 3.4, -5.0),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
-            ),
-        ),
         "668f3eaf369511c4": (
             Name: ("Label: Each is a Chime of the showcase's: its tone, the seconds between its rings, and its time"),
             Text: (
@@ -284,42 +268,6 @@
             ),
             Transform: (
                 translation: (0.0, -4.2, 0.5),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
-            ),
-        ),
-        "6f8b0d2e4a5c7913": (
-            Name: ("Hint"),
-            Text: (
-                text: "Look about. Each chime is heard from where it is, behind you too, fainter the farther it is",
-                font: None,
-                size: 0.13,
-                color: (0.62, 0.66, 0.78, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (-300.0, 3.0, -5.0),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
-            ),
-        ),
-        "71073031615b7d58": (
-            Name: ("Hint"),
-            Text: (
-                text: "Sounds, each heard from where it's played",
-                font: None,
-                size: 0.24,
-                color: (0.45, 0.5, 0.62, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (0.0, 3.9, 0.5),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
@@ -523,6 +471,7 @@
             ),
             View: (
                 order: 2,
+                caption: "Bells and a sweeping pluck, panned by where they are.",
             ),
         ),
         "af89dd3049d21e30": (
@@ -634,24 +583,6 @@
                 scale: (3.0, 3.0, 3.0),
             ),
         ),
-        "c98c76c2fc4cd776": (
-            Name: ("Hint"),
-            Text: (
-                text: "Music that loops without a seam while you're here, and fades in and out",
-                font: None,
-                size: 0.24,
-                color: (0.45, 0.5, 0.62, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (300.0, 3.9, 0.5),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
-            ),
-        ),
         "cbfe4097f317b970": (
             Name: ("Bar 7"),
             Sprite: (
@@ -748,7 +679,7 @@
             Text: (
                 text: "Pluck ahead, 40 units off",
                 font: None,
-                size: 0.16,
+                size: 0.24,
                 color: (0.62, 0.66, 0.78, 1.0),
                 align: [
                     Center,

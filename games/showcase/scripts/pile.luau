@@ -35,7 +35,7 @@ function Pile.tick(entity)
             entity[Pile.look] = gg.spawn(placed, { prefab = material.look, parent = entity })
         end
         entity[Pile.label] = gg.spawn({
-            Text = { text = "", size = 0.3, color = LABEL_COLOR },
+            Text = { text = "", size = 0.44, color = LABEL_COLOR },
             Transform = { translation = LABEL },
         }, { parent = entity })
         entity[Pile.shown] = -1

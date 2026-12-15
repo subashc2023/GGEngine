@@ -5,7 +5,7 @@
             Text: (
                 text: "Linear",
                 font: None,
-                size: 0.22,
+                size: 0.31,
                 color: (0.62, 0.66, 0.78, 1.0),
                 align: [
                     Start,
@@ -13,7 +13,7 @@
                 ],
             ),
             Transform: (
-                translation: (-8.2, 2.7, 0.5),
+                translation: (-9.3, 2.7, 0.5),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
@@ -23,7 +23,7 @@
             Text: (
                 text: "Sine, in and out",
                 font: None,
-                size: 0.22,
+                size: 0.31,
                 color: (0.62, 0.66, 0.78, 1.0),
                 align: [
                     Start,
@@ -31,7 +31,7 @@
                 ],
             ),
             Transform: (
-                translation: (-8.2, 1.9, 0.5),
+                translation: (-9.3, 1.9, 0.5),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
@@ -193,6 +193,7 @@
             ),
             View: (
                 order: 1,
+                caption: "Sizes, turns, colors and alphas eased along every curve.",
             ),
         ),
         "3d2bd371fc80be13": (
@@ -362,7 +363,7 @@
             Text: (
                 text: "Color",
                 font: None,
-                size: 0.22,
+                size: 0.31,
                 color: (0.62, 0.66, 0.78, 1.0),
                 align: [
                     Center,
@@ -412,7 +413,7 @@
             Text: (
                 text: "Back, out",
                 font: None,
-                size: 0.22,
+                size: 0.31,
                 color: (0.62, 0.66, 0.78, 1.0),
                 align: [
                     Start,
@@ -420,7 +421,7 @@
                 ],
             ),
             Transform: (
-                translation: (-8.2, -0.5, 0.5),
+                translation: (-9.3, -0.5, 0.5),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
@@ -430,7 +431,7 @@
             Text: (
                 text: "Elastic, out",
                 font: None,
-                size: 0.22,
+                size: 0.31,
                 color: (0.62, 0.66, 0.78, 1.0),
                 align: [
                     Start,
@@ -438,7 +439,7 @@
                 ],
             ),
             Transform: (
-                translation: (-8.2, -1.3, 0.5),
+                translation: (-9.3, -1.3, 0.5),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
@@ -668,7 +669,7 @@
             Text: (
                 text: "Alpha",
                 font: None,
-                size: 0.22,
+                size: 0.31,
                 color: (0.62, 0.66, 0.78, 1.0),
                 align: [
                     Center,
@@ -722,7 +723,7 @@
             Text: (
                 text: "Cubic, in and out",
                 font: None,
-                size: 0.22,
+                size: 0.31,
                 color: (0.62, 0.66, 0.78, 1.0),
                 align: [
                     Start,
@@ -730,7 +731,7 @@
                 ],
             ),
             Transform: (
-                translation: (-8.2, 0.3, 0.5),
+                translation: (-9.3, 0.3, 0.5),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
@@ -772,7 +773,7 @@
             Text: (
                 text: "Size, back and forth",
                 font: None,
-                size: 0.22,
+                size: 0.31,
                 color: (0.62, 0.66, 0.78, 1.0),
                 align: [
                     Center,
@@ -781,24 +782,6 @@
             ),
             Transform: (
                 translation: (3.8, 0.65, 0.5),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
-            ),
-        ),
-        "8575062102fbcd4f": (
-            Name: ("Hint"),
-            Text: (
-                text: "Fields eased from one value to another: by each curve, a size, a turn, a color and an alpha, and from a script",
-                font: None,
-                size: 0.24,
-                color: (0.45, 0.5, 0.62, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (0.0, 3.9, 0.5),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
@@ -888,6 +871,7 @@
             ),
             View: (
                 order: 2,
+                caption: "Flipbooks that loop, play back and forth, or play once.",
             ),
         ),
         "a1fa7d4acde560db": (
@@ -949,7 +933,7 @@
             Text: (
                 text: "Quad, in and out",
                 font: None,
-                size: 0.22,
+                size: 0.31,
                 color: (0.62, 0.66, 0.78, 1.0),
                 align: [
                     Start,
@@ -957,7 +941,7 @@
                 ],
             ),
             Transform: (
-                translation: (-8.2, 1.1, 0.5),
+                translation: (-9.3, 1.1, 0.5),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
@@ -967,7 +951,7 @@
             Text: (
                 text: "Bounce, out",
                 font: None,
-                size: 0.22,
+                size: 0.31,
                 color: (0.62, 0.66, 0.78, 1.0),
                 align: [
                     Start,
@@ -975,7 +959,7 @@
                 ],
             ),
             Transform: (
-                translation: (-8.2, -2.1, 0.5),
+                translation: (-9.3, -2.1, 0.5),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
@@ -1012,24 +996,6 @@
                 scale: (1.9, 1.9, 1.0),
             ),
         ),
-        "c15521b1b3dca50a": (
-            Name: ("Hint"),
-            Text: (
-                text: "Sprites played through a sheet's cells: looping, back and forth, once, at their own rates, and flipped",
-                font: None,
-                size: 0.24,
-                color: (0.45, 0.5, 0.62, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (40.0, 3.4, 0.5),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
-            ),
-        ),
         "c6e22ec667b4a948": (
             Name: ("Crate, popped"),
             Pulse: (
@@ -1063,7 +1029,7 @@
             Text: (
                 text: "Turn, elastic",
                 font: None,
-                size: 0.22,
+                size: 0.31,
                 color: (0.62, 0.66, 0.78, 1.0),
                 align: [
                     Center,
@@ -1121,7 +1087,7 @@
             Text: (
                 text: "Popped by a script, through gg.tween",
                 font: None,
-                size: 0.22,
+                size: 0.31,
                 color: (0.62, 0.66, 0.78, 1.0),
                 align: [
                     Start,

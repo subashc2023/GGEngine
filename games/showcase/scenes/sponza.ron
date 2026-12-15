@@ -58,6 +58,7 @@
             ),
             View: (
                 order: 3,
+                caption: "Walk Sponza's halls, pushing crates as you go.",
             ),
         ),
         "4867d999133483cc": (
@@ -196,6 +197,7 @@
             ),
             View: (
                 order: 2,
+                caption: "A height fog lit by the sky and a low sun.",
             ),
         ),
         "71073031615b7d58": (
@@ -303,6 +305,7 @@
             ),
             View: (
                 order: 1,
+                caption: "Sponza in low fog, with AO, bloom and reflections.",
             ),
         ),
         "a92eb7469089d4fa": (

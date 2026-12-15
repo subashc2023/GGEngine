@@ -162,7 +162,7 @@
                 ],
             ),
             Transform: (
-                translation: (5.0, 3.95, 0.5),
+                translation: (5.0, 2.35, 0.5),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
@@ -189,23 +189,6 @@
                 scale: (24.0, 2.4, 1.0),
             ),
         ),
-        "382c8cdf68c42003": (
-            Text: (
-                text: "HITBOXES",
-                font: None,
-                size: 0.5,
-                color: (0.95, 0.95, 0.95, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (0.0, 4.6, 0.5),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
-            ),
-        ),
         "583196df229637f5": (
             Sprite: (
                 color: (0.95, 0.8, 0.2, 1.0),
@@ -222,7 +205,7 @@
                 snap: false,
             ),
             Transform: (
-                translation: (5.0, 4.6, 0.3),
+                translation: (5.0, 3.0, 0.3),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (6.0, 0.36, 1.0),
             ),
@@ -243,7 +226,7 @@
                 snap: false,
             ),
             Transform: (
-                translation: (-5.0, 4.6, 0.2),
+                translation: (-5.0, 3.0, 0.2),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (6.2, 0.5, 1.0),
             ),
@@ -264,7 +247,7 @@
                 snap: false,
             ),
             Transform: (
-                translation: (-5.0, 4.6, 0.3),
+                translation: (-5.0, 3.0, 0.3),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (6.0, 0.36, 1.0),
             ),
@@ -457,7 +440,7 @@
                 snap: false,
             ),
             Transform: (
-                translation: (5.0, 4.6, 0.2),
+                translation: (5.0, 3.0, 0.2),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (6.2, 0.5, 1.0),
             ),
@@ -490,7 +473,7 @@
                 ],
             ),
             Transform: (
-                translation: (-5.0, 3.95, 0.5),
+                translation: (-5.0, 2.35, 0.5),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),

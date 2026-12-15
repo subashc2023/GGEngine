@@ -236,27 +236,6 @@
                 scale: (0.77962023, 0.77962023, 1.0),
             ),
         ),
-        "70f4cd3e2481be58": (
-            Billboard: (
-                pivot: (0.0, 0.0),
-            ),
-            Name: ("Title"),
-            Text: (
-                text: "Isometric",
-                font: Some("d2f1930c7b1ab233"),
-                size: 0.55,
-                color: (0.95, 0.96, 1.0, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (-5.6, 5.6, 0.0),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
-            ),
-        ),
         "76d7bd463677ff91": (
             Billboard: (
                 pivot: (0.0, -0.39606613),

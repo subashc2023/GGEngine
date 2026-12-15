@@ -389,24 +389,6 @@
                 scale: (0.8, 0.8, 1.0),
             ),
         ),
-        "8b11e961539dec25": (
-            Name: ("Hint"),
-            Text: (
-                text: "Two mortars lob shells. Each shell carves a crater out of the tile maps, whose colliders rebuild at the next step, so crates fall in.",
-                font: None,
-                size: 0.55,
-                color: (0.62, 0.66, 0.78, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (0.0, 16.8, 0.5),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
-            ),
-        ),
         "a6001badc921a20b": (
             BoxCollider2D: (
                 offset: (0.0, 0.0),

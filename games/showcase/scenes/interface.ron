@@ -127,6 +127,7 @@
             ),
             View: (
                 order: 1,
+                caption: "A menu and widgets from a UI file, in two themes.",
             ),
         ),
         "7c41e0b8d2956fa3": (
@@ -168,6 +169,7 @@
             ),
             View: (
                 order: 2,
+                caption: "A HUD drawn by code, keeping to the view's edges.",
             ),
         ),
         "91f6a3d50c8e27b4": (

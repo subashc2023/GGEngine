@@ -3,7 +3,7 @@
         "c0105e0000000001": (
             Camera: (
                 projection: Orthographic(
-                    height: 22.5,
+                    height: 26.8,
                     near: 0.1,
                     far: 100.0,
                 ),
@@ -11,25 +11,7 @@
             ),
             Name: ("Camera"),
             Transform: (
-                translation: (20.0, -9.75, 10.0),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
-            ),
-        ),
-        "c0105e0000000002": (
-            Name: ("Hint"),
-            Text: (
-                text: "Colonists mine the quarry's ore, which grows back. Hunger sends them to the table, tiredness to bed",
-                font: None,
-                size: 0.42,
-                color: (0.75, 0.78, 0.85, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (20.0, 0.7, 0.5),
+                translation: (20.0, -7.6, 10.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),

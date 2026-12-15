@@ -57,6 +57,7 @@
             ),
             View: (
                 order: 1,
+                caption: "A day in two minutes: sky, sun and haze at fixed exposure.",
             ),
         ),
         "0c3e8a1f5b7d2946": (
@@ -124,6 +125,7 @@
             ),
             View: (
                 order: 2,
+                caption: "Exposure adapts as eyes do, down to two lamps at night.",
             ),
         ),
         "2e93b05d7c4a1f68": (
@@ -133,24 +135,6 @@
                 translation: (0.0, -0.5, 0.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (20000.0, 1.0, 20000.0),
-            ),
-        ),
-        "3a5d81c6e2f7b094": (
-            Name: ("Hint"),
-            Text: (
-                text: "Hillaire's atmosphere through a day a script turns: sky, light and haze from the sun, seen as is or with exposure that adapts as eyes do",
-                font: None,
-                size: 0.14,
-                color: (0.45, 0.5, 0.62, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (0.0, 2.5, -1.0),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
             ),
         ),
         "4f0c9a7e3b6d2851": (
@@ -281,24 +265,6 @@
                 translation: (3.0, 1.2, 2.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (0.12, 2.4, 0.12),
-            ),
-        ),
-        "a0d7e4b1c8f36259": (
-            Name: ("Title"),
-            Text: (
-                text: "Atmosphere",
-                font: Some("d2f1930c7b1ab233"),
-                size: 0.55,
-                color: (0.95, 0.96, 1.0, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (0.0, 3.1, -1.0),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
             ),
         ),
     },

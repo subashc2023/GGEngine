@@ -80,24 +80,6 @@
                 scale: (1.0, 1.0, 1.0),
             ),
         ),
-        "26e7742a27c7ef83": (
-            Name: ("Hint"),
-            Text: (
-                text: "In the engine's Inter or the project's Inter Bold: aligned, sized, colored and turned",
-                font: None,
-                size: 0.24,
-                color: (0.45, 0.5, 0.62, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (0.0, 3.4, 0.5),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
-            ),
-        ),
         "361a23ec56a50d66": (
             Circle: (
                 color: (1.0, 0.42, 0.1, 1.0),
@@ -259,24 +241,6 @@
             ),
             Transform: (
                 translation: (39.0, -2.6, 0.5),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
-            ),
-        ),
-        "4d6db75049cb89a6": (
-            Name: ("Title"),
-            Text: (
-                text: "Text",
-                font: Some("d2f1930c7b1ab233"),
-                size: 0.6,
-                color: (0.95, 0.96, 1.0, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (0.0, 4.1, 0.5),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
@@ -469,7 +433,7 @@
             Text: (
                 text: "Left to right, its start is its left",
                 font: None,
-                size: 0.2,
+                size: 0.25,
                 color: (0.62, 0.66, 0.78, 1.0),
                 align: [
                     Start,
@@ -530,6 +494,7 @@
             ),
             View: (
                 order: 2,
+                caption: "Arabic and Hebrew run right to left, among Latin text.",
             ),
         ),
         "bad90be0d8b5d01d": (
@@ -577,24 +542,6 @@
             ),
             Transform: (
                 translation: (-2.1999998, 0.45000005, 0.5),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
-            ),
-        ),
-        "c0419b30cd37be81": (
-            Name: ("Hint"),
-            Text: (
-                text: "Arabic and Hebrew run right to left, and what's Latin among them left to right",
-                font: None,
-                size: 0.24,
-                color: (0.45, 0.5, 0.62, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (40.0, 3.4, 0.5),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
@@ -652,6 +599,7 @@
             ),
             View: (
                 order: 1,
+                caption: "Two fonts, aligned, sized, colored and turned.",
             ),
         ),
         "da7eb4beb0a6cf2f": (
@@ -766,7 +714,7 @@
             Text: (
                 text: "Right to left, its start is its right",
                 font: None,
-                size: 0.2,
+                size: 0.25,
                 color: (0.62, 0.66, 0.78, 1.0),
                 align: [
                     End,

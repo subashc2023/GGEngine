@@ -435,24 +435,6 @@
                 scale: (2.52, 2.016, 1.0),
             ),
         ),
-        "26c380b24bded3fa": (
-            Parent: ("a02d9523b044ba47"),
-            Text: (
-                text: "PLATFORMS",
-                font: None,
-                size: 0.6,
-                color: (0.92, 0.94, 1.0, 1.0),
-                align: [
-                    Start,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (-10.0, 7.6, 0.0),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
-            ),
-        ),
         "28b9dae0326f57d7": (
             Circle: (
                 color: (1.0, 0.8, 0.78, 0.9),

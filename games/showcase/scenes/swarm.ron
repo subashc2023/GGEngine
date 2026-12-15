@@ -210,28 +210,10 @@
                 scale: (1.0, 1.0, 1.0),
             ),
         ),
-        "a7c04e92b6d15f38": (
-            Name: ("Hint"),
-            Text: (
-                text: "400 units follow one flow field to the flag, round the walls and each other.",
-                font: None,
-                size: 0.55,
-                color: (0.62, 0.66, 0.78, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (28.0, -32.7, 0.5),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
-            ),
-        ),
         "f1b7c38e5a6d904e": (
             Camera: (
                 projection: Orthographic(
-                    height: 34.0,
+                    height: 41.5,
                     near: 0.1,
                     far: 100.0,
                 ),
@@ -239,7 +221,7 @@
             ),
             Name: ("Camera"),
             Transform: (
-                translation: (28.0, -16.6, 10.0),
+                translation: (28.0, -12.85, 10.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),

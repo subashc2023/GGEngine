@@ -27,25 +27,7 @@
             ),
             View: (
                 order: 2,
-            ),
-        ),
-        "5e0f1a2c00000002": (
-            Name: ("Hint"),
-            Parent: ("5e0f1a2c00000001"),
-            Text: (
-                text: "Walk out of the cave and the mountain closes over it. Walk into a cave or a ruin and its roof lifts.",
-                font: None,
-                size: 0.55,
-                color: (0.95, 0.95, 0.9, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (0.0, -9.3, -1.0),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
+                caption: "Walk into a cave or a ruin and its roof lifts.",
             ),
         ),
         "5e0f1a2c00000004": (
@@ -126,25 +108,7 @@
             ),
             View: (
                 order: 1,
-            ),
-        ),
-        "7e5a1c0d00000002": (
-            Name: ("Hint"),
-            Parent: ("7e5a1c0d00000001"),
-            Text: (
-                text: "Terrain from a seed: levels, cliffs, ramps, and a bridge arched for a boat to pass under",
-                font: None,
-                size: 0.9,
-                color: (0.95, 0.95, 0.9, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (0.0, -15.6, -1.0),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
+                caption: "Terrain from a seed: cliffs, ramps and an arched bridge.",
             ),
         ),
         "7e5a1c0d00000003": (

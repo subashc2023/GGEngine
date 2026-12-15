@@ -3,7 +3,7 @@
         "fac7000000000001": (
             Camera: (
                 projection: Orthographic(
-                    height: 13.0,
+                    height: 15.2,
                     near: 0.1,
                     far: 100.0,
                 ),
@@ -11,25 +11,7 @@
             ),
             Name: ("Camera"),
             Transform: (
-                translation: (0.0, 0.0, 10.0),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
-            ),
-        ),
-        "fac7000000000002": (
-            Name: ("Hint"),
-            Text: (
-                text: "A mod's recipes: miners put ore on the lines, and the smelter sleeps until ore arrives. Power runs short, so they slow. The pipes fill",
-                font: None,
-                size: 0.26,
-                color: (0.45, 0.5, 0.62, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (0.0, 5.9, 0.5),
+                translation: (0.0, 0.75, 10.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),

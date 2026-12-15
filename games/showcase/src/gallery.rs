@@ -321,6 +321,16 @@ fn scene(stem: &str) -> String {
     format!("scenes/{stem}.ron")
 }
 
+/// What the caption card says of the scene at `path`, as `scenes/caves.ron`: its name, then the
+/// sentence about it. `None` for a scene the gallery lacks, and for one whose own screens say what
+/// it is.
+pub(crate) fn card(path: &str) -> Option<(&'static str, &'static str)> {
+    let stem = path.strip_prefix("scenes/")?.strip_suffix(".ron")?;
+    let mut scenes = GROUPS.iter().flat_map(|(_, scenes)| scenes.iter());
+    let &(_, name, about, _) = scenes.find(|(listed, ..)| *listed == stem)?;
+    (!SCREENS.contains(&stem)).then_some((name, about))
+}
+
 /// The gallery's scenes. The menus leave out those whose models aren't fetched.
 pub(crate) fn levels() -> Vec<Level> {
     let levels = GROUPS.iter().flat_map(|(group, scenes)| {

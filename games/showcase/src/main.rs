@@ -3,6 +3,10 @@
 //! The editor's Scenes panel opens each one. While the game plays, Page Down and Page Up step
 //! through them in the Scenes menu's order, through `World::change_scene`. Each has its own camera.
 //!
+//! A card at the top left says what the scene is and what its view shows (`ui/hud.ui`): the
+//! gallery's name, and the view's caption or else the gallery's sentence. In-world text is left to
+//! labels of what's there and to what scripts count.
+//!
 //! A scene that shows several features, or one in several ways, has views: a camera for each,
 //! with a [`View`] and the Environment it shows with. A bar along the bottom picks among them
 //! (`ui/views.ui`), as do keys 1 to 9 and 0, V and a pad's Select ([`Command::View`]). Each part a
@@ -990,8 +994,8 @@ impl Layer for Showcase {
         {
             cx.set_volume(Bus::Music, volume, VOLUME_FADE);
         }
-        // The scenes' captions would run through the menus' words. The pause blurs them with the
-        // rest, and `text.ron` has nothing else.
+        // The scenes' labels would run through the menus' words. The pause blurs them with the rest,
+        // and `text.ron` has nothing else.
         let only_texts = cx.world().scene() == Some("scenes/text.ron");
         cx.set_texts_shown(!cx.in_menus() || cx.world_held() || only_texts);
         if cx.in_menus() {

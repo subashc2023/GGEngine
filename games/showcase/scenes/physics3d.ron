@@ -1,23 +1,5 @@
 (
     entities: {
-        "02f460519b5685a0": (
-            Name: ("Hint"),
-            Text: (
-                text: "Joints hold bodies together, and continuous collision stops fast bodies at what a step would carry them through",
-                font: None,
-                size: 0.22,
-                color: (0.45, 0.5, 0.62, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (0.0, 5.75, -3.2),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
-            ),
-        ),
         "064731a4645c0764": (
             BoxCollider3D: (
                 offset: (0.0, 0.0, 0.0),
@@ -150,6 +132,7 @@
             ),
             View: (
                 order: 1,
+                caption: "Boxes, balls and capsules tumble down a ramp in 3D.",
             ),
         ),
         "0bd32a1526c4c613": (
@@ -242,10 +225,10 @@
         "21d981e234691691": (
             Name: ("Caption"),
             Text: (
-                text: "A bridge of planks on revolute joints",
+                text: "Revolute bridge",
                 font: None,
-                size: 0.24,
-                color: (0.62, 0.66, 0.78, 1.0),
+                size: 0.36,
+                color: (0.02, 0.02, 0.03, 1.0),
                 align: [
                     Center,
                     Center,
@@ -273,24 +256,6 @@
                 scale: (0.15, 0.15, 0.15),
             ),
         ),
-        "2b8f4e6a1c9d3075": (
-            Name: ("Title"),
-            Text: (
-                text: "Physics in 3D",
-                font: Some("d2f1930c7b1ab233"),
-                size: 0.55,
-                color: (0.95, 0.96, 1.0, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (50.0, 3.3, -3.6),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
-            ),
-        ),
         "2eda9a635a13df56": (
             Joint3D: (
                 body_a: Some("9353276ba0649386"),
@@ -311,24 +276,6 @@
                 bodies_collide: false,
             ),
             Name: ("Bridge hinge"),
-        ),
-        "34c1a8e7d2f6b905": (
-            Name: ("Hint"),
-            Text: (
-                text: "Boxes, balls and capsules, dynamic, kinematic and static, which rapier moves in 3D",
-                font: None,
-                size: 0.2,
-                color: (0.45, 0.5, 0.62, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (50.0, 2.8, -3.6),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
-            ),
         ),
         "34e49836861a5ba5": (
             BoxCollider3D: (
@@ -435,24 +382,6 @@
             ),
             Transform: (
                 translation: (50.0, 0.0, 0.0),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
-            ),
-        ),
-        "4620d4e454429d73": (
-            Name: ("Title"),
-            Text: (
-                text: "Joints and continuous collision",
-                font: Some("d2f1930c7b1ab233"),
-                size: 0.55,
-                color: (0.95, 0.96, 1.0, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (0.0, 6.3, -3.2),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
@@ -643,17 +572,17 @@
         "59a88613ac37d0b6": (
             Name: ("Caption"),
             Text: (
-                text: "A door its motor swings,\nwithin its limits",
+                text: "Motor door within limits",
                 font: None,
-                size: 0.17,
-                color: (0.62, 0.66, 0.78, 1.0),
+                size: 0.28,
+                color: (0.02, 0.02, 0.03, 1.0),
                 align: [
                     Center,
                     Center,
                 ],
             ),
             Transform: (
-                translation: (-6.4, 0.32, 2.3),
+                translation: (-6.4, 0.32, 2.9),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
@@ -905,10 +834,10 @@
         "76bfc46c36661803": (
             Name: ("Caption"),
             Text: (
-                text: "A ball on a rope",
+                text: "Ball on a rope",
                 font: None,
-                size: 0.24,
-                color: (0.62, 0.66, 0.78, 1.0),
+                size: 0.36,
+                color: (0.02, 0.02, 0.03, 1.0),
                 align: [
                     Center,
                     Center,
@@ -1164,10 +1093,10 @@
         "9b3dbc8fe85bea8e": (
             Name: ("Caption"),
             Text: (
-                text: "A pendulum on a spherical joint",
+                text: "Spherical pendulum",
                 font: None,
-                size: 0.24,
-                color: (0.62, 0.66, 0.78, 1.0),
+                size: 0.36,
+                color: (0.02, 0.02, 0.03, 1.0),
                 align: [
                     Center,
                     Center,
@@ -1182,17 +1111,17 @@
         "9dd388b33d96fec0": (
             Name: ("Caption"),
             Text: (
-                text: "Balls fired at a thin turning plate: the green, with\ncontinuous collision, all stop; of the orange, without, some pass",
+                text: "Continuous collision stops the green\nballs; the orange pass through",
                 font: None,
-                size: 0.17,
-                color: (0.62, 0.66, 0.78, 1.0),
+                size: 0.28,
+                color: (0.02, 0.02, 0.03, 1.0),
                 align: [
                     Center,
                     Center,
                 ],
             ),
             Transform: (
-                translation: (4.0, 0.32, 2.5),
+                translation: (4.0, 0.32, 3.6),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
@@ -1551,17 +1480,17 @@
         "c53e81ec8cd77896": (
             Name: ("Caption"),
             Text: (
-                text: "A piston on a prismatic joint,\nbetween its limits",
+                text: "Prismatic piston",
                 font: None,
-                size: 0.17,
-                color: (0.62, 0.66, 0.78, 1.0),
+                size: 0.28,
+                color: (0.02, 0.02, 0.03, 1.0),
                 align: [
                     Center,
                     Center,
                 ],
             ),
             Transform: (
-                translation: (-3.0, 0.32, 2.3),
+                translation: (-3.0, 0.32, 2.9),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
@@ -1928,6 +1857,7 @@
             ),
             View: (
                 order: 2,
+                caption: "Joints, motors and limits, and continuous collision.",
             ),
         ),
         "f709aa6e77a7d615": (

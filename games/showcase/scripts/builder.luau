@@ -262,9 +262,9 @@ local function name_tool(entity, tool, turn)
     if hint ~= nil then
         local turned = if tool.stem then TURNED[turn] else ""
         local cost = Construction.named(Construction.COSTS[tool.cost])
-        hint[Text.text] = `Building: {tool.name}{turned}, {cost}. The left button plans it, dragged `
-            .. "for walls and floors, and colonists build it; the right, dragged, takes down.\nE "
-            .. "takes the next tool, and Q turns a building. Walk into a room to lift its roof."
+        -- One line, clear of the piles near the view's bottom.
+        hint[Text.text] = `Building: {tool.name}{turned}, {cost}. E: next tool. Q: turn. `
+            .. "Drag to build, right-drag to take down."
     end
 end
 

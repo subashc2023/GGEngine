@@ -859,7 +859,7 @@
             Text: (
                 text: "Building: stone wall, 2 stone. The left button plans it, dragged for walls and floors, and colonists build it; the right, dragged, takes down.\nE takes the next tool, and Q turns a building. Walk into a room to lift its roof.",
                 font: None,
-                size: 0.4,
+                size: 0.44,
                 color: (0.95, 0.95, 0.9, 1.0),
                 align: [
                     Center,
@@ -867,7 +867,7 @@
                 ],
             ),
             Transform: (
-                translation: (0.0, -8.0, -1.0),
+                translation: (0.0, -7.83, -1.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),

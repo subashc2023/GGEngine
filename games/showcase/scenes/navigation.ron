@@ -735,24 +735,6 @@
                 scale: (2.4, 0.24, 1.8),
             ),
         ),
-        "9c3e5a7b2d1f4086": (
-            Name: ("Title"),
-            Text: (
-                text: "Navigation",
-                font: Some("d2f1930c7b1ab233"),
-                size: 0.75,
-                color: (0.95, 0.96, 1.0, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (0.0, 2.6, -6.6),
-                rotation: (-0.42261827, 0.0, 0.0, 0.90630776),
-                scale: (1.0, 1.0, 1.0),
-            ),
-        ),
         "a534a6a6b7fd0b63": (
             CapsuleCollider3D: (
                 offset: (0.0, 0.0, 0.0),
@@ -803,24 +785,6 @@
                 translation: (6.4, 0.77, 4.8),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (0.6, 0.75, 0.6),
-            ),
-        ),
-        "ad4f6b8c3e2a5097": (
-            Name: ("Hint"),
-            Text: (
-                text: "A navmesh baked from the colliders, in blue: agents walk their paths, in amber, to their stops in turn, round each other",
-                font: None,
-                size: 0.22,
-                color: (0.62, 0.68, 0.8, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (0.0, 1.9, -6.3),
-                rotation: (-0.42261827, 0.0, 0.0, 0.90630776),
-                scale: (1.0, 1.0, 1.0),
             ),
         ),
         "ae84379630af89ee": (
