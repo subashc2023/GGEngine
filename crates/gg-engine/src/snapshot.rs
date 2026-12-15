@@ -23,6 +23,9 @@
 //!   ([`SessionPart::took_world`](crate::layer::SessionPart::took_world)), so its saves are that
 //!   run's. A run restored from the file writes no saves file either. The world a host or a
 //!   server sends has no such line;
+//! - `exposure` and the game's view's exposure value, if its auto exposure adapted it. The
+//!   restored run's view adapts anew from there, so its first frames don't flash. The world a host
+//!   or a server sends has no such line;
 //! - the scene files' texts the run keeps for scene changes
 //!   ([`Context::scene_text`](crate::Context::scene_text)), on `cached` lines: path, author and
 //!   text, written like a recording's values. A snapshot of what a server's client sees leaves
@@ -164,6 +167,9 @@ pub(crate) struct Of<'r> {
     /// worlds' resources are then written as such a run reads them
     /// ([`Saved::save_sent`](crate::ecs::Saved::save_sent)): physics without rapier's state.
     pub(crate) sent: bool,
+    /// The game's view's exposure value as its auto exposure adapted it, if it did: the file's
+    /// `exposure` line. `None` for a snapshot sent to another run, whose view is its own.
+    pub(crate) exposure: Option<f32>,
 }
 
 /// The snapshot file of `of` for app `app`, with `layers` from the bottom up, after `ticks` ticks.
@@ -207,6 +213,7 @@ pub(crate) fn write_paused(
         seen,
         took,
         sent,
+        exposure,
     } = *of;
     // Text lines gather in `out`, and go to `file` before each world's bytes and at the end.
     let mut file = Vec::new();
@@ -242,6 +249,9 @@ pub(crate) fn write_paused(
     }
     if took {
         out.push_str("took\n");
+    }
+    if let Some(exposure) = exposure {
+        writeln!(out, "exposure {exposure}").expect(written);
     }
     let folder = seen
         .and(world.world_cells())
@@ -697,6 +707,8 @@ pub(crate) struct Snapshot {
     pub(crate) mods: Vec<ModText>,
     /// Whether its world came from a lockstep host or a server, as its `took` line says.
     pub(crate) took: bool,
+    /// The game's view's exposure value its run last adapted to, as its `exposure` line says.
+    pub(crate) exposure: Option<f32>,
     pub(crate) scenes: Vec<SceneFile>,
     /// The scene files' texts its run kept for scene changes.
     pub(crate) cached: Vec<SceneFile>,
@@ -983,6 +995,22 @@ impl Snapshot {
         if took {
             world += 1;
         }
+        // Likewise, and a file whose view didn't adapt has none.
+        let line = lines.get(world).copied().unwrap_or_default();
+        let exposure = match line.strip_prefix("exposure ") {
+            Some(value) => {
+                let value = value.parse::<f32>().ok().filter(|value| value.is_finite());
+                let value = value.ok_or_else(|| {
+                    refused(format!(
+                        "line {}: an exposure is a finite exposure value",
+                        world + 1
+                    ))
+                })?;
+                world += 1;
+                Some(value)
+            }
+            None => None,
+        };
         // The `kind` scene files from line `at` and the next line's index.
         let read_files = |mut at: usize, kind: &str| {
             let mut scenes = Vec::new();
@@ -1102,6 +1130,7 @@ impl Snapshot {
             scripts,
             mods,
             took,
+            exposure,
             scenes,
             cached,
             open,
@@ -1450,6 +1479,7 @@ mod tests {
             seen: None,
             took: false,
             sent: false,
+            exposure: None,
         };
         let file = super::write(&of, run, app, layers, ticks);
         file.map(|file| as_text(&file, world, run))
@@ -1537,6 +1567,7 @@ mod tests {
             seen: None,
             took: false,
             sent: false,
+            exposure: None,
         };
         let file = super::write(&of, &held, "Tested", &[], 9).expect("written");
         let text = as_text(&file, saved.world(), &held);
@@ -1680,6 +1711,7 @@ mod tests {
             seen: None,
             took: false,
             sent: false,
+            exposure: None,
         };
         let text = write_paused(&of, &Run::Playing, false, &[], "Tested", &["Tester"], 77);
         let text = text.expect("written");
@@ -1766,6 +1798,7 @@ mod tests {
             seen: None,
             took,
             sent: false,
+            exposure: None,
         };
         let written = |took| {
             let text = write_paused(&of(took), &Run::Playing, false, &[], "Tested", &[], 3);
@@ -1787,6 +1820,50 @@ mod tests {
             let files = (&snapshot.scenes, &snapshot.cached);
             assert_eq!(files, (&own.scenes, &own.cached));
         }
+    }
+
+    /// A snapshot keeps the game's view's adapted exposure on an `exposure` line, after `took`.
+    ///
+    /// A snapshot without the line, of a view that didn't adapt or written before snapshots held
+    /// it, reads as none. A line whose value isn't a finite number is refused.
+    #[test]
+    fn a_snapshot_keeps_its_views_adapted_exposure() {
+        let saved = Context::seeded(1);
+        let none = Open::default();
+        let of = |exposure| Of {
+            world: saved.world(),
+            scenes: &[],
+            cached: &[],
+            open: &none,
+            scripts: &[],
+            mods: &[],
+            seen: None,
+            took: true,
+            sent: false,
+            exposure,
+        };
+        let written = |exposure| {
+            let text = write_paused(&of(exposure), &Run::Playing, false, &[], "Tested", &[], 3);
+            text.expect("written")
+        };
+        let (adapted, unadapted) = (written(Some(11.25)), written(None));
+        let lines: Vec<&str> = adapted.lines().collect();
+        let at = lines.iter().position(|&line| line == "took");
+        assert_eq!(lines[at.expect("a took line") + 1], "exposure 11.25");
+        let without = adapted.replace("\nexposure 11.25\n", "\n");
+        assert_eq!(without, unadapted, "the line alone differs");
+        let read = |text: Vec<u8>| Snapshot::parse(text, "a test".to_owned(), "Tested");
+        let packed = super::write(&of(Some(11.25)), &Run::Playing, "Tested", &[], 3);
+        let packed = read(packed.expect("written")).expect("read");
+        assert_eq!(packed.exposure, Some(11.25));
+        let text = read(adapted.clone().into_bytes()).expect("read");
+        assert_eq!(text.exposure, Some(11.25));
+        let unadapted = read(unadapted.into_bytes()).expect("read");
+        assert_eq!(unadapted.exposure, None);
+        let broken = adapted.replace("exposure 11.25", "exposure inf");
+        let refused = read(broken.into_bytes()).err();
+        let refused = refused.map(|error| error.code().to_string());
+        assert_eq!(refused.as_deref(), Some("snapshot.format"));
     }
 
     /// The open scene of a file with a non-Unicode path (left out) is written untitled.
@@ -1941,6 +2018,7 @@ mod tests {
             seen: None,
             took: false,
             sent: false,
+            exposure: None,
         };
         let held = Run::Held {
             world: Box::new(world.clone()),
@@ -2003,6 +2081,7 @@ mod tests {
             seen: None,
             took: false,
             sent: false,
+            exposure: None,
         };
         let commands = vec![Value::UInt(7), Value::Entity(hero)];
         let queued = [("Keeper", commands.clone()), ("Idle", Vec::new())];
@@ -2053,6 +2132,7 @@ mod tests {
             seen: None,
             took: false,
             sent: false,
+            exposure: None,
         };
         let sent = |file: Vec<u8>| Snapshot::sent(file, "the host".to_owned(), "Tested");
         let playing = super::write(&of, &Run::Playing, "Tested", &[], 5).expect("written");
@@ -2130,6 +2210,7 @@ mod tests {
             seen: None,
             took: false,
             sent: false,
+            exposure: None,
         };
         let written = super::write(&of, &Run::Playing, "Tested", &[], 0).expect("written");
         let at = (written.windows(7).position(|line| line == b"\nworld ")).expect("a world line");
@@ -2208,6 +2289,7 @@ mod tests {
             seen: None,
             took: false,
             sent: false,
+            exposure: None,
         };
         let held = Run::Held {
             world: Box::new(world.clone()),
@@ -2337,6 +2419,7 @@ mod tests {
             seen: None,
             took: false,
             sent: false,
+            exposure: None,
         };
         let file = super::write(&of, &Run::Playing, "Tested", &["Tester"], 5).expect("written");
         let text = as_text(&file, &world, &Run::Playing);

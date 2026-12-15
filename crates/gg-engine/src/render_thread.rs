@@ -44,6 +44,9 @@ pub(crate) struct Extracted {
     /// See [`RenderData::exposure`].
     pub(crate) exposure: f32,
     pub(crate) auto_exposure: Option<gg_renderer::AutoExposure>,
+    /// An exposure value for the game's view's auto exposure to adapt anew from, a restored run's
+    /// ([`Renderer::adapt_from`]), which the render thread takes.
+    pub(crate) adapt_from: Option<f32>,
     /// See [`RenderData::from_viewport`]; never without `dev`.
     pub(crate) from_viewport: bool,
     /// Keeps its memory.
@@ -168,6 +171,7 @@ impl Default for Extracted {
             view_blur: 0.0,
             exposure: 1.0,
             auto_exposure: None,
+            adapt_from: None,
             from_viewport: false,
             lights: Vec::new(),
             sky: None,
@@ -268,6 +272,8 @@ pub(crate) struct Rendered {
     pub(crate) drawn: DrawCounts,
     /// GPU time of the frame two before ([`Renderer::gpu_time`]).
     pub(crate) gpu: Option<Duration>,
+    /// The game's view's exposure value, as its auto exposure adapted it ([`Renderer::adapted`]).
+    pub(crate) adapted: Option<f32>,
 }
 
 /// What renders frames on the render thread: the renderer, or a test's stand-in.
@@ -289,6 +295,9 @@ pub(crate) trait Render: Send + 'static {
 impl Render for Renderer {
     fn render(&mut self, frame: &mut Extracted) -> Rendered {
         let start = Instant::now();
+        if let Some(adapted) = frame.adapt_from.take() {
+            self.adapt_from(adapted);
+        }
         #[cfg(feature = "dev")]
         let read_view = frame.dev.capture || frame.dev.publish.as_ref().is_some_and(|p| !p.skip);
         #[cfg(not(feature = "dev"))]
@@ -412,6 +421,7 @@ impl Render for Renderer {
             publish,
             drawn,
             gpu: self.gpu_time(),
+            adapted: self.adapted(),
         }
     }
 
@@ -792,6 +802,7 @@ mod tests {
                     triangles: 0,
                 },
                 gpu: None,
+                adapted: None,
             }
         }
     }

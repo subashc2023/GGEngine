@@ -1894,6 +1894,7 @@ fn taken(
         scripts: cx.script.hosts.applied(),
         mods: cx.script.mods.applied(),
         took: cx.session.took_world,
+        exposure: cx.gpu.adapted,
         run,
         queued,
         paused: stepper.paused(),

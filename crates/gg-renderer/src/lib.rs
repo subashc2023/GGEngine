@@ -723,6 +723,21 @@ impl Renderer {
         self.exposed
     }
 
+    /// The exposure value the game's view's [`RenderData::auto_exposure`] last adapted to, before
+    /// its compensation. `None` while it doesn't adapt.
+    pub fn adapted(&self) -> Option<f32> {
+        self.adapting[0].adapted()
+    }
+
+    /// Has the game's view's [`RenderData::auto_exposure`] adapt anew from exposure value
+    /// `adapted`, in place of [`RenderData::exposure`]'s, as [`Renderer::adapted`] gave it.
+    ///
+    /// A run restored from another's snapshot shows its first frames at that run's exposure, not
+    /// at the environment's until the first metering.
+    pub fn adapt_from(&mut self, adapted: f32) {
+        self.adapting[0].adapt_from(adapted);
+    }
+
     /// What the last frame that cast shadows drew of each cascade's shadow map of what holds
     /// still, nearest first. `None` before any, and once a frame renders the view without shadows.
     ///

@@ -564,6 +564,7 @@ impl Stack {
                         seen,
                         took: false,
                         sent: true,
+                        exposure: None,
                     };
                     let text = crate::snapshot::write(&of, &Run::Playing, app, names, next);
                     // Assets renamed since they loaded go by their files' paths now, which the
@@ -1033,6 +1034,8 @@ impl Stack {
         cx.script.hosts.keep(&[]);
         loaded?;
         cx.run.attached = true;
+        // The view's first frames show at the exposure the snapshot's run last showed.
+        cx.gpu.adapt_from = snapshot.exposure;
         self.list_actions(cx);
         // A joiner's textures go by its host's names, and its scripts and mods are its host's.
         // Its snapshot keeps them so, whatever its own files hold. So a restart in place, which

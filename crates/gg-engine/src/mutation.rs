@@ -432,6 +432,7 @@ mod tests {
             seen: None,
             took: false,
             sent: true,
+            exposure: None,
         };
         let file = crate::snapshot::write(&of, &Run::Playing, "Tested", &[], 9).expect("written");
         let empty = Context::seeded(2).world().clone();

@@ -1076,6 +1076,7 @@ impl Context {
         self.view.display.extract(frame);
         frame.exposure = self.drawing.environment.unwrap_or_default().light_scale();
         frame.auto_exposure = self.drawing.environment.and_then(|seen| seen.auto_exposure);
+        frame.adapt_from = self.gpu.adapt_from.take();
         let sky = self.drawing.environment.and_then(|seen| seen.sky());
         let broken = sky.and_then(|sky| Some((sky, sky.non_finite()?)));
         if let Some((sky, field)) = broken

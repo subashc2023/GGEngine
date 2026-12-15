@@ -43,6 +43,8 @@ pub(super) struct Taken {
     /// Whether the world came from a lockstep host or a server. If so, the restored run writes no
     /// saves file either.
     pub(super) took: bool,
+    /// The game's view's exposure value as its auto exposure adapted it, if it did.
+    pub(super) exposure: Option<f32>,
     /// What the run was doing, with any world as edited it held. The restored run goes on doing it.
     pub(super) run: Run,
     /// Each layer's commands queued for the world as edited's next tick, by its name, bottom up.
@@ -379,6 +381,7 @@ pub(super) fn write_snapshots(taken: &Receiver<Taken>, app: &str) {
         scripts,
         mods,
         took,
+        exposure,
         run,
         queued,
         paused,
@@ -400,6 +403,7 @@ pub(super) fn write_snapshots(taken: &Receiver<Taken>, app: &str) {
             seen: None,
             took,
             sent: false,
+            exposure,
         };
         let written = snapshot::write_paused(&of, &run, paused, &queued, app, &layers, ticks);
         let written = written.and_then(|text| {

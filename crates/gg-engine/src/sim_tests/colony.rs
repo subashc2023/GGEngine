@@ -86,6 +86,7 @@ fn hauls_restored_from_a_snapshot_go_on_alike() {
         seen: None,
         took: false,
         sent: false,
+        exposure: None,
     };
     let text = crate::snapshot::write(&of, &Run::Playing, "Tested", &[], number).expect("written");
     let snapshot = Snapshot::parse(text, "a test".to_owned(), "Tested").expect("read");

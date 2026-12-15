@@ -1524,6 +1524,7 @@ fn the_open_scene_lets_go_of_gone_entities_as_the_log_does() {
         seen: None,
         took: false,
         sent: false,
+        exposure: None,
     };
     let text = snapshot::write(&of, &Run::Playing, "Tested", &[], 3).expect("written");
     let snapshot = Snapshot::parse(text, "kept".to_owned(), "Tested").expect("read");
@@ -1584,6 +1585,7 @@ fn the_open_scene_lasts_across_play_stop_and_a_snapshots_restore() {
         seen: None,
         took: false,
         sent: false,
+        exposure: None,
     };
     let text = snapshot::write(&of, &run, "Tested", &[], 3).expect("written");
     assert_eq!(stack.stop(&mut cx), Some(0));
@@ -1655,6 +1657,7 @@ fn restored_from(dir: &Path, sent: &Context, run: &Run) -> Context {
         seen: None,
         took: false,
         sent: false,
+        exposure: None,
     };
     let text = snapshot::write(&of, run, "Tested", &[], 3).expect("written");
     let from = "another run's world".to_owned();

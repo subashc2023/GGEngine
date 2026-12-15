@@ -720,6 +720,9 @@ pub(crate) fn take_back<R: Render>(
     let start = Instant::now();
     let rendered = render.take();
     (cx.frame.perf).rendered(tessellated, start.elapsed(), rendered.as_ref());
+    if let Some(rendered) = &rendered {
+        cx.gpu.adapted = rendered.adapted;
+    }
     let answers = if rendered.is_some() {
         cx.gpu.streamed = render.frame().streaming;
         if let Some(started) = cx.take_loaded() {

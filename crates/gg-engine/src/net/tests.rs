@@ -790,6 +790,7 @@ fn a_joiner_joins_the_whole_mid_game_and_hashes_alike() {
         seen: None,
         took: false,
         sent: true,
+        exposure: None,
     };
     let names = host.stack.names().to_vec();
     let text = crate::snapshot::write(&of, &crate::snapshot::Run::Playing, "Tested", &names, 0);
@@ -1013,6 +1014,7 @@ fn a_joiner_and_its_host_step_physics_alike_after_a_join() {
             seen: None,
             took: false,
             sent: true,
+            exposure: None,
         };
         let names = host.stack.names().to_vec();
         let run = crate::snapshot::Run::Playing;
@@ -2336,6 +2338,7 @@ fn peers_are_networked_as_their_layers_attach_and_pick_up() {
         seen: None,
         took: false,
         sent: false,
+        exposure: None,
     };
     let playing = &crate::snapshot::Run::Playing;
     let text = crate::snapshot::write(&of, playing, "Tested", host.stack.names(), host.next);
@@ -5414,6 +5417,7 @@ fn a_joiner_whose_host_s_world_fails_to_restore_writes_no_saves_file() {
         seen: None,
         took: false,
         sent: true,
+        exposure: None,
     };
     let playing = crate::snapshot::Run::Playing;
     let mut text = crate::snapshot::write(&of, &playing, app, &names, host.next).expect("written");
@@ -5512,6 +5516,7 @@ fn a_run_restored_alone_from_a_joiner_s_snapshot_writes_no_saves_file() {
         seen: None,
         took: joiner.cx.session.took_world,
         sent: false,
+        exposure: None,
     };
     let playing = Run::Playing;
     let text = crate::snapshot::write(&of, &playing, "Tested", &names, joiner.next);
@@ -5571,6 +5576,7 @@ fn a_joiner_refuses_a_world_no_host_sends() {
             seen: None,
             took: false,
             sent: true,
+            exposure: None,
         };
         let playing = crate::snapshot::Run::Playing;
         let next = host.next;
@@ -5921,6 +5927,7 @@ impl Peer {
             seen: None,
             took: false,
             sent: false,
+            exposure: None,
         };
         let names = self.stack.names().to_vec();
         let run = crate::snapshot::Run::Playing;

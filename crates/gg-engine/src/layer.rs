@@ -664,6 +664,12 @@ pub(crate) struct GpuPart {
     loader: Loader,
     /// What the renderer was streaming after the last frame it handed back.
     pub(crate) streamed: Streaming,
+    /// The game's view's exposure value as its auto exposure adapted it, in the last frame the
+    /// renderer handed back. A snapshot keeps it.
+    pub(crate) adapted: Option<f32>,
+    /// A restored run's exposure value for the game's view to adapt anew from, until a frame
+    /// takes it to the renderer.
+    pub(crate) adapt_from: Option<f32>,
     fonts: Fonts,
 }
 
@@ -679,6 +685,8 @@ impl Default for GpuPart {
             // Decodes on the calling thread, for a test or replay, because those draw nothing.
             loader: Loader::inline(),
             streamed: Streaming::default(),
+            adapted: None,
+            adapt_from: None,
             fonts,
         }
     }

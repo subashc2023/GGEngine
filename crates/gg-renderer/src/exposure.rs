@@ -305,9 +305,26 @@ pub(crate) struct Adapting {
     taken: bool,
     called: f32,
     time: f32,
+    /// The exposure value called for that adapting starts from, in place of the scale's, until it
+    /// starts.
+    from: Option<f32>,
 }
 
 impl Adapting {
+    /// The exposure value called for, before the compensation, while it adapts.
+    pub(crate) fn adapted(&self) -> Option<f32> {
+        self.percentiles.map(|_| self.called)
+    }
+
+    /// Has it adapt anew from exposure value `called`, before the compensation.
+    pub(crate) fn adapt_from(&mut self, called: f32) {
+        *self = Self {
+            time: self.time,
+            from: Some(called),
+            ..Self::default()
+        };
+    }
+
     /// Takes frame `frame`'s mean, if adapting and the frame metered by the current percentiles.
     pub(crate) fn meter(&mut self, frame: u64, mean: f32) {
         if self.percentiles.is_some() && frame >= self.since {
@@ -321,9 +338,9 @@ impl Adapting {
     ///
     /// When it adapts, the exposure value called for, before the compensation, moves toward the
     /// last mean's. It moves by at most a speed's stops a second, and never past the last mean's.
-    /// It shows less the compensation, within the bounds. It starts at `scale`'s value. It takes
-    /// the first mean metered by its percentiles at once, also after they change. Until then it
-    /// moves toward the last mean of those before.
+    /// It shows less the compensation, within the bounds. It starts at `scale`'s value, or at
+    /// [`adapt_from`](Self::adapt_from)'s. It takes the first mean metered by its percentiles at
+    /// once, also after they change. Until then it moves toward the last mean of those before.
     pub(crate) fn step(
         &mut self,
         auto_exposure: Option<AutoExposure>,
@@ -337,6 +354,7 @@ impl Adapting {
         let Some(auto_exposure) = auto_exposure.map(AutoExposure::bounded) else {
             *self = Self {
                 time,
+                from: self.from,
                 ..Self::default()
             };
             return scale;
@@ -345,10 +363,11 @@ impl Adapting {
         let percentiles = [auto_exposure.low_percentile, auto_exposure.high_percentile];
         match self.percentiles {
             None => {
+                let from = self.from.unwrap_or(exposure_value(scale) + compensation);
                 *self = Self {
                     percentiles: Some(percentiles),
                     since: number,
-                    called: exposure_value(scale) + compensation,
+                    called: from,
                     time,
                     ..Self::default()
                 };
@@ -465,6 +484,25 @@ mod tests {
         assert_eq!(settled(brighter, -5.0), -3.5);
         assert_eq!(settled(brighter, -6.0), -4.0);
         assert_eq!(brighter.called(-20.0), -2.5);
+    }
+
+    /// Adapting anew from an exposure value, frames shade at it until the first metering, not at
+    /// the given exposure. A frame that doesn't adapt keeps it for the first that does.
+    #[test]
+    fn exposure_adapted_from_a_value_starts_there() {
+        let mut adapting = Adapting::default();
+        adapting.adapt_from(9.0);
+        assert_eq!(adapting.adapted(), None, "nothing adapts yet");
+        // The given exposure is 15. Frame 4 has 2's, a luminance of 2^7, for 10.
+        let frames = [
+            (None, None),
+            (Some(WIDE), None),
+            (Some(WIDE), None),
+            (Some(WIDE), Some(7.0)),
+        ];
+        let got = shown_each(&mut adapting, 1, 0.0, &frames);
+        assert_near(&got, &[15.0, 9.0, 9.0, 10.0]);
+        assert_eq!(adapting.adapted(), Some(10.0));
     }
 
     /// Until the first metering, frames shade at the given exposure within the bounds. After it,

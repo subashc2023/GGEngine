@@ -3210,6 +3210,8 @@ it by numbers. It's not a mode games ship with.
   pixels, from a camera on the pixel grid, without antialiasing.
 - The exposure adapts on the CPU, from a meter read back two frames later, by the simulation's time.
   - So the same frames show the same exposure, and a paused game's exposure holds.
+  - A snapshot keeps the game's view's adapted exposure. A run restored from it adapts anew from
+    there, so `gg run`'s restarts don't flash.
   - A tool's viewport adapts separately. So looking around a dark room changes neither the game's
     view nor its captures.
   - The meter treats what isn't lit as lit ([DEFECTS.md](docs/DEFECTS.md)).
@@ -3260,8 +3262,9 @@ it by numbers. It's not a mode games ship with.
 
 ### State outside the world
 
-What only drawing needs never enters the world. No hash, scene, snapshot or recording holds it. So
-lockstep peers and replays agree no matter what each draws or chooses.
+What only drawing needs never enters the world. No hash, scene or recording holds it, and a snapshot
+holds only the game's view's adapted exposure, beside its world. So lockstep peers and replays agree
+no matter what each draws or chooses.
 
 - **Between ticks.** Frames draw the world between ticks, from a copy of where entities were as the
   latest tick started ([`interpolation.rs`](crates/gg-world/src/interpolation.rs)).

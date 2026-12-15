@@ -794,6 +794,7 @@ mod tests {
             publish: Duration::ZERO,
             drawn,
             gpu: None,
+            adapted: None,
         }
     }
 
