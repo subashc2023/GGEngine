@@ -16,6 +16,7 @@ use gg_core::math::{Mat4, Vec2, Vec3};
 use gg_core::{Error, Result};
 use gg_renderer::{Draws, Sprite, Texture, Textures, Viewport};
 use tracing::{debug, warn};
+use winit::error::ExternalError;
 use winit::event::WindowEvent;
 use winit::event_loop::ActiveEventLoop;
 use winit::window::{CursorGrabMode, CursorIcon, CustomCursor, Window};
@@ -665,6 +666,12 @@ impl WindowPointer {
         };
         match window.set_cursor_grab(mode) {
             Ok(()) => debug!(confined = confine, "Cursor confined"),
+            // An X server refuses while another client holds the pointer, such as a window
+            // manager's switcher as the focus comes back. The next frame tries again.
+            Err(ExternalError::Os(error)) => {
+                (self.looked, self.confined) = (None, !confine);
+                debug!("The cursor can't be confined yet: {error}");
+            }
             // macOS, for one.
             Err(error) => debug!("The cursor can't be confined: {error}"),
         }

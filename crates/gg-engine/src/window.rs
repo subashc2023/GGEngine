@@ -20,6 +20,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 #[cfg(feature = "dev")]
 use winit::dpi::{PhysicalPosition, Position};
+use winit::error::ExternalError;
 #[cfg(feature = "dev")]
 use winit::event::ElementState;
 use winit::event::{DeviceEvent, DeviceId, WindowEvent};
@@ -157,7 +158,7 @@ pub(crate) fn run(
         focused: false,
         covered: false,
         shown: false,
-        grabbed: false,
+        grab: Grab::default(),
         awake: Awake::default(),
         pointer: WindowPointer::default(),
         waiting: None,
@@ -243,8 +244,8 @@ struct Handler<'a> {
     covered: bool,
     /// Whether the window has shown, once the layers loaded. It opens hidden.
     shown: bool,
-    /// Whether the cursor is grabbed, as [`hold_cursor`](Self::hold_cursor) last left it.
-    grabbed: bool,
+    /// The cursor's grab, as [`hold_cursor`](Self::hold_cursor) last left it.
+    grab: Grab,
     awake: Awake,
     pointer: WindowPointer,
     /// Tells `ping` that frames have paused while minimized.
@@ -685,7 +686,7 @@ impl Handler<'_> {
         // As the frames before asked.
         self.hold_cursor();
         if let Some(window) = &self.window {
-            (self.pointer).confine(window, &self.cx, self.grabbed, self.focused);
+            (self.pointer).confine(window, &self.cx, self.grab.held, self.focused);
         }
         #[cfg(feature = "dev")]
         let (Some(window), Some(render), Some(egui_winit), Some(viewports)) = (
@@ -762,13 +763,13 @@ impl Handler<'_> {
         }
         // egui shows its widgets' hover cursor unless told it's hidden.
         #[cfg(feature = "dev")]
-        if self.grabbed
+        if self.grab.held
             && let Some(output) = &mut output
         {
             output.platform_output.cursor_icon = egui::CursorIcon::None;
         }
         // The game's pointer over its view. egui keeps its own cursors over its panels.
-        let (grabbed, focused) = (self.grabbed, self.focused);
+        let (grabbed, focused) = (self.grab.held, self.focused);
         #[cfg(feature = "dev")]
         let in_egui = if let Some(output) = &mut output {
             let over = match &self.dev.view_input {
@@ -907,8 +908,9 @@ impl Handler<'_> {
     /// It grabs only while the window has focus, the debug overlays' bar is closed and, in a
     /// dockspace, the view shows and has the keys. It locks the cursor where the platform can
     /// (Windows, macOS, Wayland). Otherwise it confines the cursor (X11, which still reports raw
-    /// motion past the edges). It warns `engine.cursor_grab` if neither works. [`Dock::grab_at`]
-    /// covers a grab starting off the view.
+    /// motion past the edges). It warns `engine.cursor_grab` if neither works. A grab the OS refuses
+    /// for now is tried again each frame ([`Grab`]). [`Dock::grab_at`] covers a grab starting off
+    /// the view.
     fn hold_cursor(&mut self) {
         let Some(window) = &self.window else {
             return;
@@ -921,12 +923,13 @@ impl Handler<'_> {
         #[cfg(not(feature = "dev"))]
         let view = true;
         let grab = self.cx.cursor_grabbed() && view && window.has_focus();
-        if grab == self.grabbed {
+        if !self.grab.wants(grab) {
             return;
         }
-        self.grabbed = grab;
+        // A try again leaves the cursor where the player moved it since.
         #[cfg(feature = "dev")]
         if grab
+            && !self.grab.refused
             && let Some(input) = &self.dev.view_input
             && let Some(at) = self.dev.dock.grab_at(
                 &self.dev.egui,
@@ -947,12 +950,28 @@ impl Handler<'_> {
             use winit::window::CursorGrabMode;
             let held = (window.set_cursor_grab(CursorGrabMode::Locked))
                 .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined));
-            if let Err(error) = held {
-                warn!(
-                    code = codes::ENGINE_CURSOR_GRAB.as_str(),
-                    "The cursor can't be grabbed: {error}; it's hidden, and the mouse's raw motion \
-                     still comes"
-                );
+            match held {
+                Ok(()) => {
+                    self.grab.tried(true, false);
+                }
+                Err(error @ ExternalError::Os(_)) => {
+                    if self.grab.tried(true, true) {
+                        warn!(
+                            code = codes::ENGINE_CURSOR_GRAB.as_str(),
+                            "The cursor can't be grabbed yet: {error}; each frame tries again, and \
+                             the cursor shows meanwhile"
+                        );
+                    }
+                    return;
+                }
+                Err(error) => {
+                    self.grab.tried(true, false);
+                    warn!(
+                        code = codes::ENGINE_CURSOR_GRAB.as_str(),
+                        "The cursor can't be grabbed: {error}; it's hidden, and the mouse's raw \
+                         motion still comes"
+                    );
+                }
             }
         } else {
             #[expect(
@@ -960,6 +979,7 @@ impl Handler<'_> {
                 reason = "a window that can't grab the cursor holds no grab to release"
             )]
             let _ = window.set_cursor_grab(winit::window::CursorGrabMode::None);
+            self.grab.tried(false, false);
         }
         // A pointer hidden apart from a grab is a clear cursor on Windows, which the pointer shows.
         let hidden = self.cx.player.pointers.hidden() && pointer::HIDES == Shown::Hidden;
@@ -1607,6 +1627,40 @@ fn launcher_attributes(attributes: WindowAttributes) -> WindowAttributes {
     attributes
 }
 
+/// The cursor's grab: what's held changes only once a try settles it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Grab {
+    /// Whether the cursor is grabbed: held, or hidden where the platform can't hold it.
+    held: bool,
+    /// Whether the OS refused the grab wanted, for now, since a try last settled it.
+    ///
+    /// An X server refuses while another client holds the pointer, such as a window manager's
+    /// switcher as the focus comes back. The cursor shows meanwhile, so it can't wander off unseen.
+    refused: bool,
+}
+
+impl Grab {
+    /// Whether to try to grab the cursor, if `wanted`, or let it go: what's held isn't that. A
+    /// refusal ends once its grab isn't wanted.
+    fn wants(&mut self, wanted: bool) -> bool {
+        self.refused &= wanted;
+        wanted != self.held
+    }
+
+    /// Notes a try at grabbing the cursor, if `wanted`, or letting it go, which the OS `refused`
+    /// for now or settled. Returns whether it's the first refusal since a try settled it.
+    fn tried(&mut self, wanted: bool, refused: bool) -> bool {
+        if refused {
+            return !mem::replace(&mut self.refused, true);
+        }
+        *self = Self {
+            held: wanted,
+            refused: false,
+        };
+        false
+    }
+}
+
 /// The window's icon from `png`, decoded to RGBA.
 ///
 /// Fails with `engine.icon` if it doesn't decode.
@@ -1635,6 +1689,27 @@ mod tests {
         writer.write_image_data(&pixels).expect("written");
         writer.finish().expect("finished");
         file
+    }
+
+    /// A grab the OS refuses is tried again each frame until it's held, and warned of once.
+    #[test]
+    fn a_refused_grab_is_tried_again_until_held() {
+        let mut grab = Grab::default();
+        assert!(grab.wants(true));
+        assert!(grab.tried(true, true), "the first refusal is warned of");
+        assert!(grab.wants(true), "the next frame tries again");
+        assert!(!grab.tried(true, true), "once");
+        assert!(!grab.tried(true, false));
+        assert!(!grab.wants(true) && grab.held, "held");
+        assert!(grab.wants(false));
+        assert!(!grab.tried(false, false) && !grab.held);
+        // A refusal of a grab no longer wanted is forgotten.
+        assert!(grab.wants(true) && grab.tried(true, true));
+        assert!(!grab.wants(false));
+        assert!(
+            grab.wants(true) && grab.tried(true, true),
+            "warned of again"
+        );
     }
 
     /// winit takes the icon's RGBA only if it's as long as its size says.

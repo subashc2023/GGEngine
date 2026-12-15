@@ -194,7 +194,7 @@ gg_diag::codes! {
     CAMERA_UNSTEPPED = "camera.unstepped";
     /// Several cameras are primary, so the view sees through the lowest ID's.
     ENGINE_CAMERA_TIE = "engine.camera_tie";
-    /// The cursor can't be grabbed, so it's hidden while raw motion still comes.
+    /// The cursor can't be grabbed: it's hidden as raw motion comes, or shown as each frame retries.
     ENGINE_CURSOR_GRAB = "engine.cursor_grab";
     /// The window can't take its icon, so it opens without one.
     ENGINE_ICON = "engine.icon";
