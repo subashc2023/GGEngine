@@ -67,7 +67,7 @@ column page {
     }
 
     row { width: fill; height: fill; gap: $space.xl
-          padding: $margin.x 0 $margin.x $margin.y; margin: 0 0 0 $space.l
+          padding: $margin.x 0 $margin.x $margin.y; margin: 0 0 0 92     // clear of the footer
         // Down from the last row goes on to Play.
         scroll rows { width: fill 3; max_width: 1100; height: fill; fade: 72
             focus: group

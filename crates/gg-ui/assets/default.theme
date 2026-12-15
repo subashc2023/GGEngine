@@ -26,7 +26,8 @@ color.flash:       #ffffff@0.3          // what a press flashes it to
 // Grounds and lines.
 color.shade:       $color.black@0.92    // over the live scene, behind a menu or a page
 color.shade.end:   $color.black@0       // where a menu's shade ends, on its right
-color.surface:     $color.black@0.92    // a button, a key cap, a panel
+color.surface:     $color.black@0.92    // a field, a key cap, a panel
+color.raised:      #262626@0.92         // a button, lighter than a field so that it reads as one
 color.list:        $color.black         // a drop-down's list. Opaque, because it's over other rows
 color.selected:    $color.text@0        // behind the chosen tab, entry or option
 color.line:        #ffffff@0.1          // the edge of a surface

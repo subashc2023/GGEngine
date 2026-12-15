@@ -16,7 +16,7 @@ wasd: true
 // (`calibrate.ui`).
 style ask.picture: fade {
     anchor: end end
-    margin: 0 0 $margin.x 150
+    margin: 0 0 $margin.x 206
     width: 40%
     padding: $space.xl $space.l
     align: center center

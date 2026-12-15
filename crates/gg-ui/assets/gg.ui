@@ -250,11 +250,11 @@ style widget {
                   on    { fill: $color.text }
                   hover { fill: $color.text }
                   focus { fill: $color.focus.text; scale: 1.2 } }
-    // A stepper's arrows show only where left and right work: on the focused one.
-    part arrow  { padding: 0.25em 0; opacity: 0; text.color: $color.text
+    // A stepper's arrows show at rest, dim as its value, so a player sees what can be changed.
+    part arrow  { padding: 0.25em 0; text.color: $color.text.dim
                   transition: $motion.quick
-                  hover { opacity: 1 }
-                  focus { opacity: 1; text.color: $color.focus.text } }
+                  hover { text.color: $color.text }
+                  focus { text.color: $color.focus.text } }
     part value  { min_width: 7em; text.align: center; text.color: $color.text.dim
                   transition: $motion.quick
                   hover { text.color: $color.text }
@@ -290,7 +290,7 @@ style control: widget {
 // A button in a game's own panels. Menus have `menu.item`.
 style button: control {
     align: center center
-    fill: $color.surface
+    fill: $color.raised
     border: $line.w $color.line
     shadow: $shadow.panel
     text.font: $font.strong
@@ -313,7 +313,6 @@ style dropdown: control {
     fill: $color.surface
     border: $line.w $color.line
     part value { text.align: start }
-    part arrow { opacity: 1; text.color: $color.text.dim }
 }
 
 // A line to type in: a name, a chat.
@@ -349,7 +348,7 @@ style setting.button: setting.row { sound.press: $sound.confirm }
 style setting.locked: setting.row {
     opacity: 0.4
     focus { opacity: 0.7 }
-    part arrow { opacity: 0; hover { opacity: 0 } focus { opacity: 0 } }
+    part arrow { opacity: 0 }
 }
 
 // What a row is called.
@@ -569,10 +568,10 @@ component PromptButton(control = back, label = "") {
 style footer { padding: 0 $space.s $margin.x $space.s; gap: $space.l; fill: $color.shade }
 style footer.end { width: 6em; height: fill; fill: across $color.shade.end $color.shade }
 
-// A page's prompts at the view's lower right, each there if it's given a label. All but confirm's
-// can be clicked: a click confirms whatever it's on.
+// A page's prompts at the view's lower right, inside the title-safe area, each there if it's given a
+// label. All but confirm's can be clicked: a click confirms whatever it's on.
 component Footer(confirm = "", back = "", alt = "", tabs = "") {
-    row { style: fade; anchor: end end; margin: 0 0 0 $space.m
+    row { style: fade; anchor: end end; margin: 0 0 0 $margin.y
         stack { style: footer.end }
         row { style: footer
             if tabs != "" {

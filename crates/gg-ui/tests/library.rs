@@ -27,6 +27,8 @@ const SKETCH: &str = include_str!("files/brutal.theme");
 /// WCAG's least contrast of text, and of a shape that says something.
 const TEXT: f32 = 4.5;
 const SHAPE: f32 = 3.0;
+/// Two grounds read as different surfaces: black against about sRGB 30.
+const APART: f32 = 1.25;
 
 struct NoFiles;
 
@@ -468,6 +470,21 @@ fn the_focus_shows_without_color() {
             }
             assert!(most >= SHAPE, "{}: {control}: {most:.2}", view.called);
         }
+    });
+}
+
+/// A button at rest stands apart from a field, which is typed in, by a lighter fill or a shadow.
+/// So a player sees which one presses.
+#[test]
+fn a_button_stands_apart_from_a_field() {
+    for_each_view(&mut |view| {
+        let page = view.under(On::Page);
+        let [button, field] = ["button", "field"].map(|style| view.filled(style, None, "", page));
+        let ratio = contrast(button[0], field[0]);
+        let shadow = view.given("button", None, "", "shadow").expect("a shadow");
+        let casts =
+            matches!(view.theme.parts(shadow)[..], [.., Part::Color(color)] if color.w > 0.0);
+        assert!(ratio >= APART || casts, "{}: {ratio:.2}", view.called);
     });
 }
 

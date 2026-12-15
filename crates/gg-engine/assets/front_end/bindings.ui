@@ -107,7 +107,7 @@ column page {
     text "Key bindings" { style: title.page; text.case: upper; padding: 0 $space.s
                           margin: 0 0 0 $space.l; wrap: true }
 
-    row { width: fill; height: fill; gap: $space.xl; margin: 0 0 0 $space.l
+    row { width: fill; height: fill; gap: $space.xl; margin: 0 0 0 92     // clear of the footer
         // The columns' names stay as the lines scroll. The scroll's bar takes no room from them.
         column { width: fill 3; max_width: 1100; height: fill
             row { style: columns

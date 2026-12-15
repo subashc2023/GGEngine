@@ -122,7 +122,7 @@ column page {
         }
     }
 
-    row { width: fill; height: fill; gap: $space.xl; margin: 0 0 0 $space.l
+    row { width: fill; height: fill; gap: $space.xl; margin: 0 0 0 92     // clear of the footer
         scroll rows { width: fill 3; max_width: 1100; height: fill; fade: 72
             focus: group wrap
             highlight: MenuHighlight

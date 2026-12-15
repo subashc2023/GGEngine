@@ -1516,6 +1516,34 @@ fn a_locked_row_takes_the_focus_and_refuses() {
     }
 }
 
+/// A row of choices shows its arrows without the focus, so a player sees what can be changed. A
+/// locked row never shows them.
+#[test]
+fn a_choice_s_arrows_show_at_rest() {
+    for look in LOOKS {
+        let mut stage = Stage::new(
+            look.theme,
+            r#"data { locked: false }
+            focus: other
+            column { width: 800
+                button other "Other"
+                SettingRow { label: "Quality"; shape: "choice"; text: "High"; enabled: {!locked} }
+            }"#,
+        );
+        stage.run(30);
+        let arrows = |stage: &Stage| ["‹", "›"].map(|arrow| stage.text(arrow).is_some());
+        assert_eq!(arrows(&stage), [true; 2], "at rest");
+        stage.ui.set("locked", true);
+        stage.run(30);
+        assert_eq!(arrows(&stage), [false; 2], "locked");
+        stage.press(Way::Down);
+        stage.run(30);
+        assert_eq!(stage.focused(), Some("row"));
+        assert_eq!(arrows(&stage), [false; 2], "locked and focused");
+        stage.assert_no_warnings();
+    }
+}
+
 /// A drop-down and a field work as rows of settings. The options are on an opaque panel under the
 /// value, and a field has its caret, and its text where other rows' values start.
 #[test]

@@ -60,7 +60,7 @@ if paged {
     if page == 1 { column { style: credits.page; for line in engine { Line { ..line } } } }
     if page == 2 { column { style: credits.page; Licenses } }
 } else {
-    scroll view { style: credits.view; anchor: start start; margin: 0 0 0 110     // clear of the footer
+    scroll view { style: credits.view; anchor: start start; margin: 0 0 0 166     // clear of the footer
         width: fill; height: fill; fade: 150; at: {at}
         column all { width: fill; align: center start; padding: $margin.x 0
             spacer 980

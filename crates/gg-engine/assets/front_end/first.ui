@@ -40,7 +40,7 @@ row {
             button continue "Continue" { style: menu.item }
         }
     }
-    column { width: fill 3; gap: $space.l
+    column { width: fill 3; gap: $space.l; margin: 0 0 0 56     // clear of the footer
         if shows == "marks" { BrightnessMark }
         if shows == "colors" { stack { width: fill; height: 260; ColorSwatches } }
         column { width: fill; gap: $space.s; min_height: 10em

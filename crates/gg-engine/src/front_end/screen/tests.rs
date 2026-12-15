@@ -245,6 +245,76 @@ fn a_click_on_back_goes_back() {
     assert_eq!(bench.focused().as_deref(), Some("entry:credits"));
 }
 
+/// Every page's footer is inside the title-safe area and clear of all else the page shows, at each
+/// shape of view and the largest text. The settings' and the bindings' tests check theirs, row by
+/// row.
+#[test]
+fn every_page_s_footer_is_safe_and_clear() {
+    let check = |bench: &mut Bench, page: &str| {
+        for (size, text_size) in [
+            ([1440, 1080], 1.4),
+            ([2520, 1080], 1.4),
+            ([1920, 1080], 1.0),
+        ] {
+            bench.cx.set_player_settings(PlayerSettings {
+                text_size,
+                ..bench.cx.player_settings().clone()
+            });
+            bench.view(size);
+            bench.seconds(0.5);
+            let faults = bench.footer_faults();
+            assert!(
+                faults.is_empty(),
+                "{page}, {size:?} {text_size}: {faults:#?}"
+            );
+        }
+    };
+    let mut bench = Bench::at_menu("front-footers", with_levels());
+    check(&mut bench, "the menu");
+    for (entry, page) in [
+        ("entry:levels", Page::Levels),
+        ("entry:quit", Page::Ask),
+        ("entry:credits", Page::Credits),
+    ] {
+        bench.focus_down_to(entry);
+        bench.press(Key::Enter);
+        assert_eq!(bench.page(), Some(page));
+        check(&mut bench, entry);
+        bench.press(Key::Escape);
+    }
+    // The credits pass by it.
+    bench.press(Key::Enter);
+    while bench.page() == Some(Page::Credits) {
+        let faults = bench.footer_faults();
+        assert!(faults.is_empty(), "the credits: {faults:#?}");
+        bench.seconds(0.25);
+    }
+
+    let mut bench = Bench::in_play("front-footers-pause", with_levels());
+    bench.press(Key::Escape);
+    assert_eq!(bench.page(), Some(Page::Pause));
+    check(&mut bench, "the pause");
+
+    let mut bench = calibrating("front-footers-first");
+    check(&mut bench, "HDR");
+    bench.press(Key::Enter);
+    assert_eq!(bench.page(), Some(Page::Ask));
+    check(&mut bench, "whether HDR stays");
+    bench.press(Key::ArrowUp);
+    bench.press(Key::Enter);
+    assert!(bench.cx.player_settings().hdr);
+    for step in ["the peak", "the paper white", "brightness"] {
+        go_on(&mut bench);
+        check(&mut bench, step);
+    }
+    go_on(&mut bench);
+    assert_eq!(bench.page(), Some(Page::First));
+    check(&mut bench, "the first run");
+
+    let mut bench = Bench::launching("front-footers-launcher");
+    check(&mut bench, "the launcher");
+}
+
 /// While the menus show, the game hears no input and polls none. It hears what's let go.
 #[test]
 fn the_game_hears_nothing_behind_the_menus() {

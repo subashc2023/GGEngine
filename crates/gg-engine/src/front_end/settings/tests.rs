@@ -819,7 +819,8 @@ fn a_row_that_cant_act_says_why() {
     assert_eq!(bench.window().monitor, 0);
 }
 
-/// Every tab keeps inside the view, its panel too, at each shape of view and the largest text.
+/// Every tab keeps inside the view, its panel too, and clear of the footer, at each shape of view
+/// and the largest text.
 #[test]
 fn the_page_stays_in_the_view() {
     let mut bench = Bench::at_settings("settings-views");
@@ -851,6 +852,11 @@ fn the_page_stays_in_the_view() {
                 }
                 let [row, about] = [&*focused, "about"].map(|name| bench.rect(name));
                 assert!(row.end().x <= about.at.x, "{focused} under its panel");
+                let faults = bench.footer_faults();
+                assert!(
+                    faults.is_empty(),
+                    "{size:?} {text_size} {focused}: {faults:#?}"
+                );
                 bench.press(Key::ArrowDown);
                 if bench.focused() == first {
                     break;

@@ -104,16 +104,16 @@ Measured with `gg status` over 4 s, RTX 4090, 1600x900, frames uncapped.
    - Left as they are: Lab's views keep their own skies, as the merge chose. The Reflections view's
      three floors are its steel, stone and bronze.
    - Left for the engine or art:
-     - gg.ui's Footer sits 32 units from the view's bottom, outside the title-safe area (item 4).
-       Minimap's default margin is 24 units.
+     - Minimap's default margin is 24 units.
      - Bistro's street is rough, so reflections add only glints: a wet street needs its materials.
        Sixteen Bistros float over a void, which shows the model's untextured backs. World's and
        Cells' grounds are plain concrete with few props (item 6).
      - World's cells can't stream in under a flier crossing 31 km a second, so no ground shows
        until it stops.
 3. **Terrain's Survey drawing cost**: profile it, then fix what dominates.
-4. **gg.ui's widget chrome**: a selection pill on menu rows, arrows on option rows, filled buttons
-   with hover and press states. The interface scene is C+ against console menus.
+4. **gg.ui's widget chrome**: done (2026-12-15), as [widget-chrome.md](widget-chrome.md) says.
+   Menu rows already had their highlight. Option rows show their arrows at rest, buttons are
+   raised above fields, and the footer is inside the title-safe area.
 5. **Engine look features**, each a plan of its own: volumetric fog with sun shafts; glow and light
    from 2D emitters (bullets, lava, fire); soft and streaked particles; bounce light; bokeh.
 6. **Art**: characters, props and tile sets for the D-grade scenes, made with `gg art`. This is the

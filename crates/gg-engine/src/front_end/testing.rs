@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use gg_core::math::Vec2;
 use gg_renderer::Viewport;
-use gg_ui::{Kind, Piece};
+use gg_ui::{InspectedNode, Kind, Piece};
 
 use super::flow::Stage;
 use super::screen::{Page, Shell};
@@ -394,6 +394,64 @@ impl Bench {
         let texts = texts.filter_map(|node| Some(node.text?.to_owned()));
         let states = node.states.iter().map(|&state| state.to_owned());
         Some((node.kind, states.collect(), texts.collect()))
+    }
+
+    /// What's wrong with the footer of the page that shows: a prompt of it outside the title-safe
+    /// area, the middle 90% of the view, or anything else the page shows under the strip its
+    /// prompts are on. The strip's left end fades out over what's past it. Rows, columns, stacks
+    /// and scrolls only hold what shows, so they aren't counted.
+    pub(super) fn footer_faults(&mut self) -> Vec<String> {
+        let page = self.ui().ui(&mut self.cx).inspect();
+        let nodes = &page.nodes;
+        let in_footer = |node: &InspectedNode<'_>| node.component == Some("Footer");
+        let Some(footer) = nodes.iter().position(in_footer) else {
+            return vec!["no footer".to_owned()];
+        };
+        let strip = nodes
+            .iter()
+            .find(|node| in_footer(node) && node.style == "footer");
+        let area = strip.expect("the footer's strip").rect;
+        let [width, height] = self.view.map(|side| side as f32);
+        let view = Vec2::new(1080.0 * width / height, 1080.0);
+        let safe = [view * 0.05, view * 0.95];
+        let above = |mut at: usize| {
+            std::iter::from_fn(move || {
+                at = nodes[at].parent?;
+                Some(at)
+            })
+        };
+        let mut faults = Vec::new();
+        for (at, node) in nodes.iter().enumerate() {
+            let holds = matches!(
+                node.kind,
+                Kind::Row | Kind::Column | Kind::Stack | Kind::Scroll | Kind::Spacer
+            );
+            if holds || !node.visible || node.opacity <= 0.0 {
+                continue;
+            }
+            // What shows of it, inside every scroll it's in.
+            let [mut start, mut end] = [node.rect.at, node.rect.end()];
+            for scroll in above(at).filter(|&above| nodes[above].kind == Kind::Scroll) {
+                start = start.max(nodes[scroll].rect.at);
+                end = end.min(nodes[scroll].rect.end());
+            }
+            if start.cmpge(end).any() {
+                continue;
+            }
+            let called = node.name.or(node.text).unwrap_or("?");
+            if above(at).any(|above| above == footer) {
+                if start.cmplt(safe[0]).any() || end.cmpgt(safe[1]).any() {
+                    faults.push(format!(
+                        "{called} at {start}..{end} is past the title-safe area"
+                    ));
+                }
+            } else if start.cmplt(area.end()).all() && end.cmpgt(area.at).all() {
+                faults.push(format!(
+                    "{called} at {start}..{end} is under the footer at {area:?}"
+                ));
+            }
+        }
+        faults
     }
 
     /// The name of the focused node of the page that shows.

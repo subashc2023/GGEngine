@@ -336,7 +336,8 @@ fn start_stops_listening_before_it_resumes() {
     assert_eq!(bench.focused().as_deref(), Some("row:bindings"));
 }
 
-/// Every line and the panel stay inside the view, at each shape of view and the largest text.
+/// Every line and the panel stay inside the view and clear of the footer, at each shape of view and
+/// the largest text.
 #[test]
 fn the_page_stays_in_the_view() {
     let mut bench = Bench::at_bindings("bindings-views");
@@ -365,6 +366,11 @@ fn the_page_stays_in_the_view() {
             }
             let [line, about] = [&*focused, "about"].map(|name| bench.rect(name));
             assert!(line.end().x <= about.at.x, "{focused} under its panel");
+            let faults = bench.footer_faults();
+            assert!(
+                faults.is_empty(),
+                "{size:?} {text_size} {focused}: {faults:#?}"
+            );
             bench.press(Key::ArrowDown);
             if bench.focused() == first {
                 break;

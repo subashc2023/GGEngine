@@ -33,7 +33,7 @@ style calibrate.picture {
 // middle, which is judged too. A question's picture is in the same place (`ask.ui`).
 style calibrate.card: fade {
     anchor: end end
-    margin: 0 0 $margin.x 150
+    margin: 0 0 $margin.x 206
     width: 40%
     padding: $space.xl $space.l
     align: center center

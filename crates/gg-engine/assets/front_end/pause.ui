@@ -44,7 +44,7 @@ column { anchor: start end; margin: $margin.x $margin.y; width: 560; gap: $space
 
 // What plays the level, for whoever looks it up again.
 if controls.count > 0 {
-    row { style: fade; anchor: end end; margin: 0 0 0 120
+    row { style: fade; anchor: end end; margin: 0 0 0 176
         stack { style: footer.end }
         column { style: footer; padding: 0 $space.m $margin.x $space.m; gap: $space.s
             text "Controls" { style: hud.label }

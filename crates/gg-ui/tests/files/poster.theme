@@ -19,6 +19,7 @@ color.flash:       #c1121f
 color.shade:       #c1121f
 color.shade.end:   #c1121f
 color.surface:     #c1121f
+color.raised:      #c1121f              // the hard shadow sets a button apart
 color.list:        #c1121f
 color.selected:    #000000
 color.line:        #000000

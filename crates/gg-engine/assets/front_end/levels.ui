@@ -49,7 +49,7 @@ style levels.locked: list.item {
 
 // What the focused level is. It comes in again for each.
 style levels.about {
-    margin: 760 340 $margin.x 132
+    margin: 760 340 $margin.x 188
     width: 560
     gap: $space.s
     pulse change { opacity: 0; motion: $motion.enter }
