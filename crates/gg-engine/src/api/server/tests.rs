@@ -179,7 +179,8 @@ fn said(
 
 /// Runs `client` against `session`'s API on its own thread, then returns `client`'s result.
 ///
-/// Meanwhile this thread serves `api` as frames would, a tick each.
+/// Meanwhile this thread serves `api` as frames would, a tick each. Like a run's, the first frame
+/// answers nothing, so a request finds what `frame` makes, such as drawn UIs.
 fn serving<T: Send + 'static>(
     api: &mut Api,
     cx: &mut Context,
@@ -197,7 +198,11 @@ fn serving<T: Send + 'static>(
         assert!(start.elapsed() < DEADLINE, "the client never finished");
         cx.take_reloaded(stack.records());
         crate::scene_files::sync_watch(cx, stack);
-        api.serve(cx, stack, stepper);
+        if api.framed() {
+            api.serve(cx, stack, stepper);
+        } else {
+            api.serve_first(cx);
+        }
         stepper.step(Tick::DT, |_| true, || Duration::ZERO);
         frame(api, cx, stepper);
         thread::sleep(Duration::from_millis(1));
