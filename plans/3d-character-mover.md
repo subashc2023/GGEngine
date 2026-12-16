@@ -1,7 +1,14 @@
 # 3D characters' own mover
 
-Status: awaiting approval (2026-12-16). Read in the source at 25e222fb, with the falling split
-uncommitted.
+Status: approved and implemented 2026-12-16: step 1 in 464d300a, steps 2 to 4 in the three
+commits after 63dbb3cc. Their messages hold the numbers.
+
+Decided while building:
+
+- A plane within 8 degrees of one the move hit replaces it, where Quake skips it. Skipped, a walk
+  onto a 5-degree ramp lost 72% of a tick at the fold.
+- A steep slope's own surface isn't a plane of the list: it's clipped after the list. In the list,
+  an 85-degree slope's surface replaced its vertical plane, and a walk climbed 2 cm a second.
 
 ## Goal
 

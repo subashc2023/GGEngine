@@ -637,7 +637,18 @@ impl Physics3D {
     /// Writes its velocity, `grounded` and `crushed` into its entity's controller, if they
     /// changed.
     pub(super) fn move_characters(&mut self, world: &mut World) {
-        self.hold_moving();
+        // The kinematic bodies that go by their velocities, as they go this step. Each character
+        // moves against them where they are, then is carried and pushed by them.
+        self.moving.clear();
+        if !self.characters.linked.is_empty() {
+            for linked in &self.links.linked {
+                let body = &self.rapier.bodies[linked.body];
+                if body.body_type() == RigidBodyType::KinematicVelocityBased {
+                    self.moving
+                        .push((linked.body, body.linvel(), body.angvel()));
+                }
+            }
+        }
         self.touched.clear();
         for character in &mut self.characters.linked {
             move_character(
@@ -662,42 +673,6 @@ impl Physics3D {
                 self.touched.push((character.entity, other, at, normal));
             }
         }
-        self.release_moving();
-    }
-
-    /// Holds the velocity-driven kinematic bodies still while there are characters, saving them in
-    /// `moving`.
-    fn hold_moving(&mut self) {
-        let step = Tick::DT.as_secs_f64();
-        // The bodies are held still while characters move. Each character then moves against them
-        // as they are, and is carried and pushed after, alike walking or standing. This is because
-        // rapier's controller takes a kinematic body's motion into a move that hits the body, not
-        // into one that stands still. The controller then sets what's left of the move along the
-        // body's normal to the body's motion there. At no motion, that loses the nudge off the
-        // surface that a slide along anything else gives. That holds the character at the
-        // surface, walking nowhere. So the bodies go up by that nudge meanwhile.
-        let held = &mut self.moving;
-        held.clear();
-        if !self.characters.linked.is_empty() {
-            let nudge =
-                Vector::Y * (KinematicCharacterController::default().normal_nudge_factor / step);
-            for linked in &self.links.linked {
-                let body = &mut self.rapier.bodies[linked.body];
-                if body.body_type() == RigidBodyType::KinematicVelocityBased {
-                    held.push((linked.body, body.linvel(), body.angvel()));
-                    body.set_linvel(nudge, false);
-                    body.set_angvel(Vector::ZERO, false);
-                }
-            }
-        }
-    }
-
-    fn release_moving(&mut self) {
-        for &(by, linvel, angvel) in &self.moving {
-            let body = &mut self.rapier.bodies[by];
-            body.set_linvel(linvel, false);
-            body.set_angvel(angvel, false);
-        }
     }
 
     pub(super) fn write_back_characters(&mut self, world: &mut World) {
@@ -714,11 +689,12 @@ impl Physics3D {
     }
 }
 
-/// Moves `character` like [`Physics3D::move_characters`] says. `held` is the bodies held still.
+/// Moves `character` like [`Physics3D::move_characters`] says. `moving` is the kinematic bodies
+/// that go by their velocities.
 fn move_character(
     rapier: &mut Rapier,
     character: &mut Character,
-    held: &[Moving],
+    moving: &[Moving],
     gravity: Vec3,
     hits: &mut Vec<CharacterCollision>,
     world: &mut World,
@@ -780,7 +756,7 @@ fn move_character(
     let gap = gap(&*shape);
     let ground = if controller.grounded {
         let under = platform(&queries, &*shape, &at, gap);
-        under.and_then(|under| held.iter().find(|(by, ..)| *by == under))
+        under.and_then(|under| moving.iter().find(|(by, ..)| *by == under))
     } else {
         None
     };
@@ -829,7 +805,7 @@ fn move_character(
             crushed |= way.y > 0.0 && blocked(up, went.translation);
         }
     }
-    for pusher in held {
+    for pusher in moving {
         let by = pusher.0;
         if ground.is_some_and(|(under, ..)| *under == by) {
             continue;

@@ -568,8 +568,8 @@ pub struct Physics3D {
     /// It serves the Contacts overlay and the tool API's `entity`, because rapier's contacts leave
     /// characters out. It is a workspace too.
     touched: Vec<(Entity, Option<Entity>, Vector, Vector)>,
-    /// The kinematic bodies that go by their velocities, with those velocities.
-    /// The characters' moves hold the bodies from those velocities meanwhile. A workspace too.
+    /// The kinematic bodies that go by their velocities, with those velocities, while characters
+    /// move. A workspace too.
     moving: Vec<character::Moving>,
     /// The kinematic bodies a transform's change drives this step ([`drive`]). A workspace too.
     driven: Vec<Driven>,
