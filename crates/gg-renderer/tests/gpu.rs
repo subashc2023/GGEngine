@@ -116,7 +116,10 @@ fn main() -> ExitCode {
         a_uniform_sky_lights_white_as_itself,
         the_sky_shows_each_way_behind_the_world,
         sky_lit_spheres_match_their_reference,
-        paths_traced_through_the_cornell_box_match_cycles,
+    );
+    run_cornell_boxes(&mut tests, "");
+    run!(
+        tests,
         the_rasters_lights_match_cycles_in_the_cornell_box,
         path_traced_ground_shades_as_its_brdf,
         path_traced_sky_light_is_drawn_toward_a_bright_patch,
@@ -272,9 +275,9 @@ fn main() -> ExitCode {
     // The path tracer again, walking the renderer's own hierarchies as a GPU without ray queries
     // has it, against the same numbers and references.
     WALKED.store(true, Ordering::Relaxed);
+    run_cornell_boxes(&mut tests, " walking hierarchies");
     run!(
         tests walking hierarchies,
-        paths_traced_through_the_cornell_box_match_cycles,
         path_traced_ground_shades_as_its_brdf,
         path_traced_sky_light_is_drawn_toward_a_bright_patch,
         path_traced_sunlight_matches_the_rasters,
@@ -10826,17 +10829,104 @@ const CORNELL_BATCHES: u32 = 64;
 /// `tools/blender/cycles_reference.py` rendered them.
 const CYCLES_PATHS: f64 = 262_144.0;
 
-/// Paths traced through the Cornell box match Cycles' render of it, pixel by pixel.
+/// The Cornell boxes [`paths_traced_through_the_cornell_box_match_cycles`] traces: each one's name,
+/// scene, and Cycles' renders of it.
+const CORNELL_BOXES: [(&str, &str, [CyclesRender; 2]); 4] = [
+    (
+        "cornell_box",
+        include_str!("references/cornell_box.txt"),
+        [
+            (
+                1,
+                include_bytes!("references/cornell_box_1.pfm"),
+                include_bytes!("references/cornell_box_1_error.pfm"),
+            ),
+            (
+                8,
+                include_bytes!("references/cornell_box_8.pfm"),
+                include_bytes!("references/cornell_box_8_error.pfm"),
+            ),
+        ],
+    ),
+    (
+        "cornell_box_lights",
+        include_str!("references/cornell_box_lights.txt"),
+        [
+            (
+                1,
+                include_bytes!("references/cornell_box_lights_1.pfm"),
+                include_bytes!("references/cornell_box_lights_1_error.pfm"),
+            ),
+            (
+                8,
+                include_bytes!("references/cornell_box_lights_8.pfm"),
+                include_bytes!("references/cornell_box_lights_8_error.pfm"),
+            ),
+        ],
+    ),
+    (
+        "cornell_box_metal",
+        include_str!("references/cornell_box_metal.txt"),
+        [
+            (
+                1,
+                include_bytes!("references/cornell_box_metal_1.pfm"),
+                include_bytes!("references/cornell_box_metal_1_error.pfm"),
+            ),
+            (
+                8,
+                include_bytes!("references/cornell_box_metal_8.pfm"),
+                include_bytes!("references/cornell_box_metal_8_error.pfm"),
+            ),
+        ],
+    ),
+    (
+        "cornell_box_plastic",
+        include_str!("references/cornell_box_plastic.txt"),
+        [
+            (
+                1,
+                include_bytes!("references/cornell_box_plastic_1.pfm"),
+                include_bytes!("references/cornell_box_plastic_1_error.pfm"),
+            ),
+            (
+                8,
+                include_bytes!("references/cornell_box_plastic_8.pfm"),
+                include_bytes!("references/cornell_box_plastic_8_error.pfm"),
+            ),
+        ],
+    ),
+];
+
+/// Runs [`paths_traced_through_the_cornell_box_match_cycles`] as one test for each box, named for
+/// the box and then `way`.
 ///
-/// The box is `references/cornell_box.txt`: Lambertian walls and blocks lit only by the light in
-/// its ceiling, an emitter. Then it's `references/cornell_box_lights.txt`, the box lit instead by
-/// three point lights and the sun, a hundredfold apart, so the light each point picks changes
-/// across it. Then it's `references/cornell_box_metal.txt`, its blocks rough silver and gold, lit
-/// by its ceiling's light and the sun: what they scatter more than once comes by Cycles'
-/// Multiscatter GGX, which gives the silver seen head-on twice the light it scatters once. Then
-/// it's `references/cornell_box_plastic.txt`, its blocks black plastic, glossy and rough, lit
-/// alike: the Principled BSDF's specular alone, the coat paths traced lay over a dielectric's base.
-/// Each is traced bouncing at most once, then at most 8 times. Cycles rendered each
+/// They're the slowest tests by far, and `--shard` deals tests in turn, so four in a row go to four
+/// shards.
+fn run_cornell_boxes(tests: &mut Tests, way: &str) {
+    for cornell_box in CORNELL_BOXES {
+        let name = format!(
+            "paths_traced_through_the_cornell_box_match_cycles in {}{way}",
+            cornell_box.0
+        );
+        tests.run(&name, || {
+            paths_traced_through_the_cornell_box_match_cycles(cornell_box);
+        });
+    }
+}
+
+/// Paths traced through a Cornell box match Cycles' render of it, pixel by pixel.
+///
+/// The boxes are [`CORNELL_BOXES`]. The first is `references/cornell_box.txt`: Lambertian walls
+/// and blocks lit only by the light in its ceiling, an emitter. Then it's
+/// `references/cornell_box_lights.txt`, the box lit instead by three point lights and the sun, a
+/// hundredfold apart, so the light each point picks changes across it. Then it's
+/// `references/cornell_box_metal.txt`, its blocks rough silver and gold, lit by its ceiling's light
+/// and the sun: what they scatter more than once comes by Cycles' Multiscatter GGX, which gives the
+/// silver seen head-on twice the light it scatters once. Then it's
+/// `references/cornell_box_plastic.txt`, its blocks black plastic, glossy and rough, lit alike: the
+/// Principled BSDF's specular alone, the coat paths traced lay over a dielectric's base. Each is
+/// traced bouncing at most once, then at most 8 times. Cycles rendered each
 /// with the same camera and box filter, by `tools/blender/cycles_reference.py`: 16 batches of
 /// 16,384 paths a pixel, their mean `BOX_B.pfm` and its standard error `BOX_B_error.pfm`, BOX the
 /// box's file and B the bounces. At once, a bounce counted wrong is 14% of the light; at 8, the
@@ -10862,7 +10952,9 @@ const CYCLES_PATHS: f64 = 262_144.0;
 /// `GG_CORNELL_PATHS`, a multiple of the batches, checks more closely. The test writes the
 /// engine's light and each pixel's difference over the errors as PFMs, and both as PNGs, the
 /// difference red where the engine's is brighter and blue where it's darker, and says where.
-fn paths_traced_through_the_cornell_box_match_cycles() {
+fn paths_traced_through_the_cornell_box_match_cycles(
+    (name, text, references): (&str, &str, [CyclesRender; 2]),
+) {
     let paths = std::env::var("GG_CORNELL_PATHS").map_or(CORNELL_PATHS, |paths| {
         paths.parse().expect("GG_CORNELL_PATHS is a count")
     });
@@ -10870,100 +10962,32 @@ fn paths_traced_through_the_cornell_box_match_cycles() {
         paths > 0 && paths.is_multiple_of(CORNELL_BATCHES),
         "GG_CORNELL_PATHS is a multiple of {CORNELL_BATCHES}"
     );
-    let boxes: [(&str, &str, [CyclesRender; 2]); 4] = [
-        (
-            "cornell_box",
-            include_str!("references/cornell_box.txt"),
-            [
-                (
-                    1,
-                    include_bytes!("references/cornell_box_1.pfm"),
-                    include_bytes!("references/cornell_box_1_error.pfm"),
-                ),
-                (
-                    8,
-                    include_bytes!("references/cornell_box_8.pfm"),
-                    include_bytes!("references/cornell_box_8_error.pfm"),
-                ),
-            ],
-        ),
-        (
-            "cornell_box_lights",
-            include_str!("references/cornell_box_lights.txt"),
-            [
-                (
-                    1,
-                    include_bytes!("references/cornell_box_lights_1.pfm"),
-                    include_bytes!("references/cornell_box_lights_1_error.pfm"),
-                ),
-                (
-                    8,
-                    include_bytes!("references/cornell_box_lights_8.pfm"),
-                    include_bytes!("references/cornell_box_lights_8_error.pfm"),
-                ),
-            ],
-        ),
-        (
-            "cornell_box_metal",
-            include_str!("references/cornell_box_metal.txt"),
-            [
-                (
-                    1,
-                    include_bytes!("references/cornell_box_metal_1.pfm"),
-                    include_bytes!("references/cornell_box_metal_1_error.pfm"),
-                ),
-                (
-                    8,
-                    include_bytes!("references/cornell_box_metal_8.pfm"),
-                    include_bytes!("references/cornell_box_metal_8_error.pfm"),
-                ),
-            ],
-        ),
-        (
-            "cornell_box_plastic",
-            include_str!("references/cornell_box_plastic.txt"),
-            [
-                (
-                    1,
-                    include_bytes!("references/cornell_box_plastic_1.pfm"),
-                    include_bytes!("references/cornell_box_plastic_1_error.pfm"),
-                ),
-                (
-                    8,
-                    include_bytes!("references/cornell_box_plastic_8.pfm"),
-                    include_bytes!("references/cornell_box_plastic_8_error.pfm"),
-                ),
-            ],
-        ),
-    ];
-    for (name, text, references) in boxes {
-        let scene = CornellBox::read(text);
-        let [width, height] = scene.size;
-        let Some(mut renderer) = tracing_renderer(width, height) else {
-            return;
+    let scene = CornellBox::read(text);
+    let [width, height] = scene.size;
+    let Some(mut renderer) = tracing_renderer(width, height) else {
+        return;
+    };
+    renderer.read_light(true);
+    let mut stores = Stores {
+        lights: scene.lights.clone(),
+        ..Stores::default()
+    };
+    let draws = scene.draws(&mut stores, |_, finish| finish.material());
+    let viewpoint = scene.viewpoint();
+    let viewport = filling(scene.size);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let view = (viewport, viewpoint, &draws);
+    for (bounces, reference, error) in references {
+        let (size, cycles) = read_pfm(reference);
+        let (_, cycles_error) = read_pfm(error);
+        assert_eq!(size, scene.size, "the reference is of the scene's size");
+        let rendered = Rendered {
+            name,
+            size,
+            mean: &cycles,
+            error: &cycles_error,
         };
-        renderer.read_light(true);
-        let mut stores = Stores {
-            lights: scene.lights.clone(),
-            ..Stores::default()
-        };
-        let draws = scene.draws(&mut stores, |_, finish| finish.material());
-        let viewpoint = scene.viewpoint();
-        let viewport = filling(scene.size);
-        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
-        let view = (viewport, viewpoint, &draws);
-        for (bounces, reference, error) in references {
-            let (size, cycles) = read_pfm(reference);
-            let (_, cycles_error) = read_pfm(error);
-            assert_eq!(size, scene.size, "the reference is of the scene's size");
-            let rendered = Rendered {
-                name,
-                size,
-                mean: &cycles,
-                error: &cycles_error,
-            };
-            compared_with_cycles(&mut renderer, &mut stores, view, paths, bounces, rendered);
-        }
+        compared_with_cycles(&mut renderer, &mut stores, view, paths, bounces, rendered);
     }
 }
 
