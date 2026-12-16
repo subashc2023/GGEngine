@@ -278,9 +278,10 @@ impl Mover {
     /// - It slides along what it hit, nudged off it.
     /// - Up a wall it walks into without meaning to climb, it goes nowhere along it.
     /// - Down a slope gentle enough to stand on, without meaning to go down, it goes only as far
-    ///   along as its level part takes it. rapier's 3D controller keeps that part as the slope's
-    ///   level tangent. In the plane a slope has none, so rapier2d's drops it, and a character on
-    ///   flat ground that the hit's rounding tilts walks nowhere for a tick.
+    ///   along as its level part takes it. rapier's controllers keep that part as the slope's
+    ///   level tangent, its normal crossed with up. The plane has none, nor has space where the
+    ///   normal rounds to straight up. There rapier drops it, and a character on flat ground walks
+    ///   nowhere for a tick.
     fn slide(self, normal: Vector, wall: bool, way: Vector, remaining: Vector) -> Vector {
         let tangent = |v: Vector| v - normal * v.dot(normal);
         let off = normal * remaining.dot(normal).max(0.0);

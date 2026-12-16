@@ -7,7 +7,8 @@ use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
 
 use gg_core::math::{DVec3, Quat, Vec3};
 use rapier3d::control::{
-    CharacterAutostep, CharacterCollision, CharacterLength, KinematicCharacterController,
+    CharacterAutostep, CharacterCollision, CharacterLength, EffectiveCharacterMovement,
+    KinematicCharacterController,
 };
 use rapier3d::parry::bounding_volume::BoundingVolume;
 use rapier3d::parry::query::ShapeCastOptions;
@@ -55,8 +56,7 @@ pub struct CharacterController3D {
     ///
     /// Across is to walk, up is to jump. Each step pulls it down by the world's gravity times
     /// `gravity`. Its fall stops as it lands, and its rise stops at a ceiling. The across part
-    /// stays as set. Walking, it goes a hundredth or so slower, because rapier's controller
-    /// slides it along the ground.
+    /// stays as set.
     pub velocity: Vec3,
     /// How much of the world's gravity, [`Physics3D::gravity`], pulls it down: 1 is all of it, and
     /// 0 is none, such as for something that flies.
@@ -343,11 +343,10 @@ fn move_character(
         ..
     } = rapier;
     let mut controller = character.controller;
-    // Gravity pulls it while walking too. That keeps the controller's gap from the ground (it
-    // slides a hundredth or so slower). Without gravity, a character on a large box sinks some
-    // centimeters as the snaps miss. Standing still, it moves by nothing: the controller snaps
-    // that to the ground and leaves it unchanged. Gravity would leave it a little higher or
-    // lower each step.
+    // Gravity pulls it while walking too. That keeps the controller's gap from the ground.
+    // Without gravity, a character on a large box sinks some centimeters as the snaps miss.
+    // Standing still, it moves by nothing: the controller snaps that to the ground and leaves it
+    // unchanged. Gravity would leave it a little higher or lower each step.
     let still = controller.velocity == Vec3::ZERO;
     let mut velocity = controller.velocity;
     if !(still && controller.grounded) {
@@ -399,9 +398,27 @@ fn move_character(
         linvel + angvel.cross(point - bodies[by].center_of_mass())
     };
     hits.clear();
-    let moved = moving.move_shape(step, &queries, &*shape, &at, vector(way), |hit| {
-        hits.push(hit);
-    });
+    let mut cast = |from: &Pose, way: Vector| {
+        moving.move_shape(step, &queries, &*shape, from, way, |hit| hits.push(hit))
+    };
+    // Falling, it walks the level part of the way, then falls the rest. In one cast, rapier 0.36's
+    // controller can lose the walk: on ground whose normal rounds to straight up, it takes the
+    // level part for a slide down a slope too gentle to slide on (its issue 1019). A level cast
+    // leaves it no slide to find, and the fall holds no level part to lose. Rising, it moves in
+    // one cast, because a level cast snaps it to the ground, which would cut a jump down a slope.
+    let level = vector(way.with_y(0.0));
+    let moved = if level != Vector::ZERO && way.y < 0.0 {
+        let walked = cast(&at, level);
+        let fall = Vector::new(0.0, way.y.into(), 0.0);
+        let fell = cast(&(Pose::from_translation(walked.translation) * at), fall);
+        EffectiveCharacterMovement {
+            translation: walked.translation + fell.translation,
+            grounded: fell.grounded,
+            is_sliding_down_slope: fell.is_sliding_down_slope,
+        }
+    } else {
+        cast(&at, vector(way))
+    };
     // The controller for being carried and pushed by what moves it. It sweeps against the rest,
     // without the stepping or snapping its own move did.
     let carried = KinematicCharacterController {
@@ -745,9 +762,55 @@ pub(super) mod tests {
     /// the controller's gap, a hundredth of its height.
     const ON_FLOOR: f32 = 0.5 + 1.0 + 0.02;
 
-    /// A character falls, lands grounded with its fall stopped, and walks at its velocity, within
-    /// the few hundredths the controller slides it slower. Stopped, it stays put, its components
-    /// unchanged from step to step.
+    /// A character walking on flat ground goes its whole way each step, even where the floor's
+    /// normal rounds to straight up.
+    ///
+    /// Here the cast that walks it hits the floor with the normal (0, 1 - 2^-53, 0). rapier 0.36's
+    /// controller takes the step's level part for a slide down a slope too gentle to slide on, and
+    /// drops it: the character went 2 mm of its 4.7 cm (rapier's issue 1019). The place and the
+    /// velocity are a networked test's steered fox's, whose client then parted from its server.
+    #[test]
+    fn a_character_walks_its_whole_way_where_the_floor_s_normal_rounds_to_straight_up() {
+        let mut world = World::default();
+        let at = Transform {
+            translation: DVec3::new(0.0, -0.5, 0.0),
+            scale: Vec3::new(16.0, 1.0, 16.0),
+            ..Transform::IDENTITY
+        };
+        let body = RigidBody3D {
+            body_type: BodyType::Static,
+            ..RigidBody3D::default()
+        };
+        world.spawn((at, body, BoxCollider3D::default()));
+        let capsule = CapsuleCollider3D {
+            height: 1.0,
+            radius: 0.35,
+            friction: 0.0,
+            ..CapsuleCollider3D::default()
+        };
+        let start = DVec3::new(0.10435474512204644, 0.510099999999993, 2.036183866424652);
+        let standing = CharacterController3D {
+            grounded: true,
+            ..CharacterController3D::default()
+        };
+        let at = Transform {
+            translation: start,
+            ..Transform::IDENTITY
+        };
+        let walker = world.spawn((at, capsule, standing));
+        // A still step first, so rapier's queries hold the floor.
+        step(&mut world, 1);
+        assert_eq!(transform(&world, walker).translation, start);
+        let velocity = Vec3::new(0.10601522, 0.0, 2.998126);
+        set_velocity(&mut world, walker, velocity);
+        step(&mut world, 1);
+        let went = transform(&world, walker).translation - start;
+        let way = (velocity * Tick::DT.as_secs_f32()).as_dvec3();
+        assert!(went.distance(way) < 1e-6, "{went}, not {way}");
+    }
+
+    /// A character falls, lands grounded with its fall stopped, and walks at exactly its velocity.
+    /// Stopped, it stays put, its components unchanged from step to step.
     #[test]
     fn a_character_falls_lands_walks_and_stands() {
         let mut world = World::default();
@@ -769,8 +832,8 @@ pub(super) mod tests {
         set_velocity(&mut world, walker, Vec3::new(2.0, 0.0, -1.0));
         step(&mut world, 64);
         let walked = transform(&world, walker).translation;
-        let want = DVec3::new(at.x + 2.0, at.y, at.z - 1.0);
-        assert!(walked.distance(want) < 0.08, "{walked}, not {want}");
+        let want = DVec3::new(at.x + 2.0, walked.y, at.z - 1.0);
+        assert!(walked.distance(want) < 1e-9, "{walked}, not {want}");
         assert!((walked.y - at.y).abs() < 0.005, "{walked}");
         assert!(controller(&world, walker).grounded);
         assert_eq!(
@@ -1119,6 +1182,37 @@ pub(super) mod tests {
             }
         }
         assert!(left[0] == 0 && left[1] > 0, "ticks off the slope: {left:?}");
+    }
+
+    /// A character that jumps as it walks down a slope leaves with its jump's whole speed: the snap
+    /// that keeps it to the slope takes none of the rise.
+    #[test]
+    fn a_character_jumping_down_a_slope_keeps_its_jump() {
+        let mut world = World::default();
+        floor(&mut world);
+        let angle = to_radians(30.0);
+        let (sin, cos) = libm::sincosf(angle);
+        let length = 6.0;
+        let middle = Vec3::new(
+            -length * 0.5 * cos - 0.1 * sin,
+            0.5 + length * 0.5 * sin - 0.1 * cos,
+            0.0,
+        );
+        let size = Vec3::new(length, 0.2, 4.0);
+        wall(&mut world, middle, size, Quat::from_rotation_z(-angle));
+        let jumper = character(&mut world, Vec3::new(-4.0, 5.0, 0.0));
+        step(&mut world, 64);
+        set_velocity(&mut world, jumper, Vec3::new(2.0, 0.0, 0.0));
+        step(&mut world, 8);
+        assert!(
+            controller(&world, jumper).grounded,
+            "walking down the slope"
+        );
+        set_velocity(&mut world, jumper, Vec3::new(2.0, 6.0, 0.0));
+        step(&mut world, 1);
+        let rising = controller(&world, jumper);
+        // Less only the tick's gravity, 0.15.
+        assert!(!rising.grounded && rising.velocity.y > 5.8, "{rising:?}");
     }
 
     /// A character given an upward velocity leaves the ground, slows, and lands where it left; one
@@ -1683,6 +1777,6 @@ pub(super) mod tests {
         let walkers = course(&mut world);
         walk(&mut world, &walkers, 256);
         let content = world.hash().content;
-        assert_eq!(content, 0x8d47_481a_e07e_1062, "{content:#018x}");
+        assert_eq!(content, 0x0e8a_c59d_0901_19c4, "{content:#018x}");
     }
 }
