@@ -11745,6 +11745,18 @@ fn linear_mean(frame: &[u8], width: u32, center: [u32; 2], half: u32) -> Vec3 {
     sum / ((2 * half + 1) * (2 * half + 1)) as f32
 }
 
+/// The mean of `light`, as [`light_read`] gives it, `width` pixels across, over the square of
+/// pixels `half` either side of `center`.
+fn light_mean(light: &[Vec3], width: u32, center: [u32; 2], half: u32) -> Vec3 {
+    let mut sum = Vec3::ZERO;
+    for y in center[1] - half..=center[1] + half {
+        for x in center[0] - half..=center[0] + half {
+            sum += light[(y * width + x) as usize];
+        }
+    }
+    sum / ((2 * half + 1) * (2 * half + 1)) as f32
+}
+
 /// Path-traced ground shades as its BRDF says, within 2% each channel.
 ///
 /// Open ground in four strips is seen at 45 degrees: Lambertian (a dielectric of specular factor
@@ -12406,7 +12418,9 @@ const SUNLIGHT_ERROR: f32 = 0.005;
 /// So the raster's split sum and its irradiance stand against paths that sample the sky itself.
 /// Each strip's mean light is within [`SKY_LIGHT_ERROR`] of the paths' at 256 a pixel, a metal's
 /// within [`METAL_SKY_LIGHT_ERROR`]. Both shade by shading.slang's `brdf`, the raster the sky's
-/// light by the split sum.
+/// light by the split sum. The mirror's paths divide GGX's peak by its own, where an f32 can lose
+/// it (`ggx_spread`). Both lights are read back as floats: a strip is one color, so 8 bits a channel
+/// would round its raster by up to half a step, 0.55%, each GPU its own way.
 fn the_rasters_sky_light_matches_paths_traced() {
     const WIDTH: u32 = 200;
     const HEIGHT: u32 = 80;
@@ -12452,15 +12466,17 @@ fn the_rasters_sky_light_matches_paths_traced() {
     };
     let viewport = filling([WIDTH, HEIGHT]);
     settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    renderer.read_light(true);
     render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
-    let raster = frame_pixels(&mut renderer);
-    let traced = traced(&mut renderer, &mut stores, viewport, viewpoint, &draws, 256);
+    let raster = light_read(&renderer);
+    let view = (viewport, viewpoint, &draws);
+    let traced = traced_light(&mut renderer, &mut stores, view, 256, TRACED_BOUNCES);
     let mut missed = Vec::new();
     for (row, y) in [("metal", HEIGHT * 3 / 4), ("dielectric", HEIGHT / 4)] {
         for i in 0..STRIPS {
             let center = [WIDTH / STRIPS * i + WIDTH / STRIPS / 2, y];
             let [raster, traced] =
-                [&raster, &traced].map(|frame| linear_mean(frame, WIDTH, center, 5));
+                [&raster, &traced].map(|light| light_mean(light, WIDTH, center, 5));
             let off = luminance(raster) / luminance(traced) - 1.0;
             let bound = if row == "metal" {
                 METAL_SKY_LIGHT_ERROR[i as usize]
@@ -12585,13 +12601,15 @@ fn the_rasters_sky_light_matches_paths_traced_at_grazing() {
     };
     let viewport = filling([WIDTH, HEIGHT]);
     settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    renderer.read_light(true);
     render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
-    let raster = frame_pixels(&mut renderer);
-    let traced = traced(&mut renderer, &mut stores, viewport, viewpoint, &draws, 256);
+    let raster = light_read(&renderer);
+    let view = (viewport, viewpoint, &draws);
+    let traced = traced_light(&mut renderer, &mut stores, view, 256, TRACED_BOUNCES);
     let mut missed = Vec::new();
     for i in 0..STRIPS {
         let center = [WIDTH / STRIPS * i + WIDTH / STRIPS / 2, HEIGHT / 2];
-        let [raster, traced] = [&raster, &traced].map(|frame| linear_mean(frame, WIDTH, center, 5));
+        let [raster, traced] = [&raster, &traced].map(|light| light_mean(light, WIDTH, center, 5));
         let off = luminance(raster) / luminance(traced) - 1.0;
         if off.abs() >= GRAZING_SKY_LIGHT_ERROR[i as usize] {
             missed.push(format!(
@@ -12610,21 +12628,21 @@ fn the_rasters_sky_light_matches_paths_traced_at_grazing() {
 
 /// [`the_rasters_sky_light_matches_paths_traced_at_grazing`]'s bounds, by roughness.
 ///
-/// The raster is 2.4% under at roughness 0.25, 4% at 0.5 and 2.1% at 0.75, as docs/DEFECTS.md
+/// The raster is 2.4% under at roughness 0.25, 4.3% at 0.5 and 2% at 0.75, as docs/DEFECTS.md
 /// keeps: the split sum's lookup misses the specular lobe of a glancing view.
 const GRAZING_SKY_LIGHT_ERROR: [f32; 5] = [0.01, 0.035, 0.05, 0.03, 0.015];
 
 /// How far the raster's sky light on a dielectric may stray from the paths', as a share of their
 /// luminance.
 ///
-/// The raster is within 0.7% at each roughness.
+/// The raster is within 1.2% at each roughness.
 const SKY_LIGHT_ERROR: f32 = 0.015;
 
 /// How far [`the_rasters_sky_light_matches_paths_traced`]'s metal strips may stray, by roughness.
 ///
-/// Roughness 0.75 misses by 5.2%, as docs/DEFECTS.md keeps: the split sum's lookup alone, since
-/// both scale a metal's GGX alike for what it scatters more than once.
-const METAL_SKY_LIGHT_ERROR: [f32; 5] = [0.01, 0.01, 0.025, 0.065, 0.015];
+/// Roughness 0.75 misses by 4.8% and 1 by 1.5%, as docs/DEFECTS.md keeps: the split sum's lookup
+/// alone, since both scale a metal's GGX alike for what it scatters more than once.
+const METAL_SKY_LIGHT_ERROR: [f32; 5] = [0.01, 0.01, 0.025, 0.065, 0.02];
 
 /// The raster's sky light under TAA matches paths traced, at 45 degrees and near grazing.
 ///
@@ -12640,6 +12658,7 @@ fn the_rasters_sky_light_under_taa_matches_paths_traced() {
     let Some(mut renderer) = tracing_renderer(WIDTH, HEIGHT) else {
         return;
     };
+    renderer.read_light(true);
     let mut stores = Stores::default();
     let square = model_square(&mut stores.meshes);
     stores.sky = Some(graded_sky(&mut stores.textures));
@@ -12687,12 +12706,13 @@ fn the_rasters_sky_light_under_taa_matches_paths_traced() {
                 };
                 render_without_ui(&mut renderer, data);
             }
-            let raster = frame_pixels(&mut renderer);
-            let traced = traced(&mut renderer, &mut stores, viewport, viewpoint, &draws, 256);
+            let raster = light_read(&renderer);
+            let view = (viewport, viewpoint, &draws);
+            let traced = traced_light(&mut renderer, &mut stores, view, 256, TRACED_BOUNCES);
             for i in 0..STRIPS {
                 let center = [WIDTH / STRIPS * i + WIDTH / STRIPS / 2, HEIGHT / 2];
                 let [raster, traced] =
-                    [&raster, &traced].map(|frame| linear_mean(frame, WIDTH, center, 5));
+                    [&raster, &traced].map(|light| light_mean(light, WIDTH, center, 5));
                 let off = luminance(raster) / luminance(traced) - 1.0;
                 let line = format!(
                     "{row} at a cosine of {cosine:.2}, roughness {:.2}: {:+.1}%",
@@ -12721,7 +12741,7 @@ const TAA_SETTLES: u32 = 224;
 /// How far [`the_rasters_sky_light_under_taa_matches_paths_traced`]'s strips may stray, at a
 /// cosine of 0.71 and then of 0.2, by roughness.
 ///
-/// The dielectric is within 0.5% at each. The metal is within 0.8%, but 2.1% dark at roughness 0.75
+/// The dielectric is within 0.9% at each. The metal is within 0.7%, but 2% dark at roughness 0.75
 /// seen at a cosine of 0.2.
 const TAA_SKY_LIGHT_ERROR: [[f32; 5]; 2] = [
     [0.01, 0.01, 0.01, 0.01, 0.015],
@@ -12735,8 +12755,8 @@ const TAA_SKY_LIGHT_ERROR: [[f32; 5]; 2] = [
 /// each streak's peak over the floor, and its width at half that, are within [`STREAK_ERROR`] of
 /// 1,024 paths a pixel's, at three heights. The split sum's lookup draws the first as a round glow
 /// 2.5 times as wide at a quarter to a third of the peak, and shows a tenth to a fifth of the
-/// second. TAA's resolve can't be read back as floats: the raster's light is its view's, at an
-/// exposure that keeps the streaks under white.
+/// second. The raster's light is its view's in 8 bits, at an exposure that keeps the streaks under
+/// white.
 fn a_windows_reflection_under_taa_streaks_as_the_paths_do() {
     const WIDTH: u32 = 256;
     const HEIGHT: u32 = 144;

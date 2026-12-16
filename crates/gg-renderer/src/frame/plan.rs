@@ -656,7 +656,7 @@ fn plan_draws(
 ///
 /// - TAA: one of its images, at the view's own size. It also writes the view's colors apart if
 ///   what follows writes over them in place, because the next frame resolves against what only the
-///   resolve wrote. SMAA: colors of its own, with no history.
+///   resolve wrote, or if they're read back. SMAA: colors of its own, with no history.
 /// - The passes after antialiasing run at [`Viewing::post_size`], reading depth and motion at the
 ///   drawn size.
 /// - Depth of field: those colors. Motion blur and the lens: their own, because they read the
@@ -691,6 +691,7 @@ fn plan_post(
         reflected,
         resolved,
         reflections_first,
+        read_light,
         ..
     } = *viewing;
     let Drawn {
@@ -716,8 +717,10 @@ fn plan_post(
     let taa = antialiased.then(|| {
         // The resolve writes apart when what follows writes the resolved colors in place. That's
         // depth of field, or bloom's last pass, unless motion blur wrote colors of its own before
-        // it.
-        let apart = circle.is_some() || (blur.is_none() && (blooms || grades) && !late);
+        // it. It does too where the light is read back, because nothing copies out of TAA's
+        // images, which are storage images.
+        let apart =
+            circle.is_some() || (blur.is_none() && (blooms || grades) && !late) || read_light;
         let drawn = [hdr, depth, motion];
         taa.plan(graph, resolved, number, size, view_size, drawn, apart)
     });
