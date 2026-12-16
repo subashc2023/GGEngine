@@ -546,19 +546,21 @@ fn a_pulse_pops_and_a_tween_eases_it_back() {
     assert_eq!(settling.last(), Some(&Vec3::ONE));
 }
 
-/// Walk walks and jumps its character by the actions, and a `CameraFollow` keeps its camera
-/// behind the character.
+/// Walk walks and jumps its character by the actions, the way its view looks, and its view's orbit
+/// keeps the camera behind the way the mouse turns it.
 ///
-/// - Walk moves the character the way the keys say: forward along its -Z, turning about Y.
+/// - Walk moves the character the way the keys say: forward and right of where its view looks, by
+///   the view's `Look`'s yaw. It turns to face the way it walks.
 /// - Walk jumps once when the jump key is pressed, if the character stands.
-/// - The follow keeps its camera behind and above the character, turning with it. The camera
-///   comes nearer where a wall comes between them.
+/// - The orbit keeps its camera behind and above where it looks, and the mouse's motion turns it
+///   round the character. The camera comes nearer where a wall comes between them.
 #[test]
-fn the_walker_walks_turns_and_jumps_and_its_camera_follows() {
+fn the_walker_walks_the_way_its_view_looks_and_the_view_orbits() {
     use gg_engine::{
-        BodyType, BoxCollider3D, CameraFollow, CapsuleCollider3D, CharacterController3D,
-        RigidBody3D,
+        BodyType, BoxCollider3D, CameraFollow, CapsuleCollider3D, CharacterController3D, LookTurns,
+        Name, RigidBody3D,
     };
+    use std::f32::consts::FRAC_PI_2;
 
     let (mut cx, mut showcase) = loaded();
     let world = cx.world_mut();
@@ -577,15 +579,33 @@ fn the_walker_walks_turns_and_jumps_and_its_camera_follows() {
     world
         .add_default(walker, "Walk")
         .expect("its script loaded");
+    let view = Value::String("Eye".to_owned());
+    world
+        .set_field(walker, "Walk", "view", &view)
+        .expect("a field");
+    // 5 behind and 2 above a point 0.75 over the walker's origin, as the scenes have it.
     let follow = CameraFollow {
-        offset: Vec3::new(0.0, 2.0, 5.0),
-        turn_with_target: true,
         aim: Vec3::new(0.0, 0.75, 0.0),
         lag: 0.0,
         pull_in: 0.25,
         ..CameraFollow::of(walker)
     };
-    let camera = world.spawn((Transform::IDENTITY, follow));
+    let look = Look {
+        pitch: -0.244_978_67,
+        min_pitch: -1.2,
+        max_pitch: 0.35,
+        turns: LookTurns::Nothing,
+        ..Look::default()
+    };
+    let eye = Name("Eye".to_owned());
+    let camera = world.spawn((Transform::IDENTITY, follow, look, eye));
+    world
+        .add_default(camera, "Orbit")
+        .expect("its script loaded");
+    let distance = Value::F64(5.153_882);
+    world
+        .set_field(camera, "Orbit", "distance", &distance)
+        .expect("a field");
     let mut ticks = (0..).map(|number| Tick { number });
     let mut run = |showcase: &mut Game, cx: &mut Context, count: usize| {
         for tick in ticks.by_ref().take(count) {
@@ -608,7 +628,7 @@ fn the_walker_walks_turns_and_jumps_and_its_camera_follows() {
     };
     run(&mut showcase, &mut cx, 16);
     let start = transform(cx.world(), walker).translation;
-    // A second forward, at 4 units a second.
+    // A second forward, at 4 units a second, along the view's -Z.
     key(&mut showcase, &mut cx, Key::KeyW, true);
     run(&mut showcase, &mut cx, 64);
     let walked = transform(cx.world(), walker).translation;
@@ -623,16 +643,32 @@ fn the_walker_walks_turns_and_jumps_and_its_camera_follows() {
     // It looks down at the walker, ahead.
     let looks = followed.forward();
     assert!(looks.z < -0.9 && looks.y < -0.2, "{looks}");
-    // Half a second turning right, still, then a jump.
+    // Half a second right: the walker turns to face right, and walks there, 4 units a second.
     key(&mut showcase, &mut cx, Key::KeyW, false);
     key(&mut showcase, &mut cx, Key::KeyD, true);
     run(&mut showcase, &mut cx, 32);
-    let turned = transform(cx.world(), walker).rotation;
-    assert!(
-        turned.angle_between(Quat::from_rotation_y(-1.25)) < 1e-3,
-        "{turned}"
-    );
     key(&mut showcase, &mut cx, Key::KeyD, false);
+    let turned = transform(cx.world(), walker);
+    let right = Quat::from_rotation_y(-FRAC_PI_2);
+    assert!(turned.rotation.angle_between(right) < 1e-3, "{turned:?}");
+    let across = turned.translation - walked;
+    assert!(across.x > 1.8 && across.z.abs() < 0.05, "{across}");
+    // The mouse turns the view a quarter right, round the walker: the camera goes behind it, on
+    // its -X side, and forward is now +X.
+    let quarter = FRAC_PI_2 / 0.0025;
+    showcase.commands.push(Command::Look {
+        by: Vec2::new(quarter, 0.0),
+    });
+    run(&mut showcase, &mut cx, 2);
+    let at = transform(cx.world(), walker).translation;
+    let followed = transform(cx.world(), camera);
+    let want = DVec3::new(at.x - 5.0, at.y + 2.0, at.z);
+    assert!(followed.translation.distance(want) < 0.1, "{followed:?}");
+    key(&mut showcase, &mut cx, Key::KeyW, true);
+    run(&mut showcase, &mut cx, 32);
+    key(&mut showcase, &mut cx, Key::KeyW, false);
+    let ahead = transform(cx.world(), walker).translation - at;
+    assert!(ahead.x > 1.8 && ahead.z.abs() < 0.05, "{ahead}");
     key(&mut showcase, &mut cx, Key::Space, true);
     key(&mut showcase, &mut cx, Key::Space, false);
     run(&mut showcase, &mut cx, 8);
@@ -647,17 +683,17 @@ fn the_walker_walks_turns_and_jumps_and_its_camera_follows() {
     assert!(controller(cx.world()).grounded, "landed");
     // A wall goes 2 behind the walker, on the camera's side. The camera comes in front of the wall.
     let at = transform(cx.world(), walker);
-    let behind = at.rotation * Vec3::Z;
+    let behind = DVec3::NEG_X;
     let wall = Transform {
-        translation: at.translation + (behind * 2.0).as_dvec3(),
-        rotation: at.rotation,
+        translation: at.translation + behind * 2.0,
+        rotation: Quat::from_rotation_y(FRAC_PI_2),
         scale: Vec3::new(6.0, 8.0, 0.5),
     };
     cx.world_mut()
         .spawn((wall, fixed, BoxCollider3D::default()));
     run(&mut showcase, &mut cx, 2);
     let near = transform(cx.world(), camera).translation;
-    let off = (near - transform(cx.world(), walker).translation).as_vec3();
+    let off = near - transform(cx.world(), walker).translation;
     assert!(off.dot(behind) < 1.75, "in front of the wall: {off}");
 }
 

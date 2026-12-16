@@ -1,19 +1,32 @@
 -- A walker: walks its character, a CharacterController3D's, by the game's actions, which the layer
--- shares: forward along -Z as `Walk` goes up, turning about Y as it goes across; and jumps as `Jump`
--- is pressed, if it's standing. `heading` is the walk as the last tick read it, across in x and
--- forward as -z. `jump` is a press not yet taken.
-local Transform = gg.component("Transform")
+-- shares, and jumps as `Jump` is pressed, if it's standing.
+--
+-- `Walk` goes across and up: right and forward of where the camera named `view` looks, by its
+-- `Look`'s yaw, which the mouse and a pad's right stick turn (`orbit.luau`). The walker turns to
+-- face the way it walks, the shorter way round, at `turn_speed` radians a second. Without such a
+-- view, it walks right and forward of where it faces, and keeps facing so.
+--
+-- `heading` is the walk as the last tick read it, across in x and forward as -z. `jump` is a press
+-- not yet taken.
 local Character = gg.component("CharacterController3D")
+local Look = gg.component("Look")
+local Transform = gg.component("Transform")
 
 local Walk = gg.declare("Walk", {
     heading = vector.create(0, 0, 0),
     jump = false,
     jump_speed = 5,
     speed = 4,
-    turn_speed = 2.5,
+    turn_speed = 10,
+    view = "",
 })
 
 local forward = vector.create(0, 0, -1)
+
+-- `angle` as a turn between -π and π.
+local function wrapped(angle)
+    return (angle + math.pi) % (2 * math.pi) - math.pi
+end
 
 function Walk.tick(entity, dt)
     local walk = gg.action.axis2("Walk")
@@ -22,11 +35,21 @@ function Walk.tick(entity, dt)
     if gg.action.pressed("Jump") then
         entity[Walk.jump] = true
     end
-    local turn = gg.quat.from_rotation_y(-heading.x * entity[Walk.turn_speed] * dt)
-    -- A unit again, as each product of two rounds a little off one.
-    local turned = vector.normalize(gg.quat.mul(turn, entity[Transform.rotation]))
-    entity[Transform.rotation] = turned
-    local across = gg.quat.rotate(turned, forward) * (-heading.z * entity[Walk.speed])
+    local rotation = entity[Transform.rotation]
+    local view = if entity[Walk.view] ~= "" then gg.find(entity[Walk.view]) else nil
+    local looked = view ~= nil and gg.has(view, "Look")
+    local frame = if looked then gg.quat.from_rotation_y(view[Look.yaw]) else rotation
+    local way = gg.quat.rotate(frame, heading)
+    if looked and vector.magnitude(way) > 1e-4 then
+        -- Its yaw and the way's, each a turn to the left from facing -Z.
+        local ahead = gg.quat.rotate(rotation, forward)
+        local facing = math.atan2(-ahead.x, -ahead.z)
+        local wants = math.atan2(-way.x, -way.z)
+        local most = entity[Walk.turn_speed] * dt
+        local turn = math.clamp(wrapped(wants - facing), -most, most)
+        entity[Transform.rotation] = gg.quat.from_rotation_y(facing + turn)
+    end
+    local across = way * entity[Walk.speed]
     local velocity = entity[Character.velocity]
     local up = velocity.y
     if entity[Walk.jump] then

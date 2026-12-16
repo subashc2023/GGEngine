@@ -10,8 +10,8 @@
             ),
             CameraFollow: (
                 target: Some("c98c76c2fc4cd776"),
-                offset: (0.0, 2.0, 5.0),
-                turn_with_target: true,
+                offset: (-4.7190046, 2.0, -1.652572),
+                turn_with_target: false,
                 aim: (0.0, 0.75, 0.0),
                 look_at: true,
                 turn_with_look: false,
@@ -50,7 +50,18 @@
                     grain: 0.0,
                 ),
             ),
+            Look: (
+                yaw: 4.3755403,
+                pitch: -0.24497867,
+                sensitivity: 0.0025,
+                min_pitch: -1.2,
+                max_pitch: 0.35,
+                turns: Nothing,
+            ),
             Name: ("Walk"),
+            Orbit: (
+                distance: 5.153882,
+            ),
             Transform: (
                 translation: (-1.7190000000000003, 3.5, -1.653),
                 rotation: (-0.07213301, -0.80926913, -0.10168883, 0.57405543),
@@ -410,7 +421,8 @@
                 jump: false,
                 jump_speed: 5.0,
                 speed: 4.0,
-                turn_speed: 2.5,
+                turn_speed: 10.0,
+                view: "Walk",
             ),
         ),
         "fca07f5d1244e52a": (

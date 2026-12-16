@@ -156,7 +156,8 @@
 //!   grass, fire takes wood and burns to ash that falls, and a dam breaks at 6 s
 //!   (`scripts/dam.luau`): water falls, boils on lava into rising steam and cools it to obsidian.
 //! - `cells.ron`: an 8 by 8 grid of 64 m cells in `scenes/cells`, streaming in and out round a
-//!   walking character.
+//!   walking character. The mouse or a pad's right stick turns the camera round it
+//!   (`scripts/orbit.luau`), and `Walk` walks it the way the camera looks (`scripts/walk.luau`).
 //! - `world.ron`: 1,024 m cells reaching 1,000 km out. [`world_cell`] makes them. Two fliers 1,000
 //!   km apart cross the world in 32 s, and each is a streaming source. A gate of the cells' models
 //!   at the east one's start keeps them loaded, as a server's session loads nothing as it plays.
@@ -289,7 +290,8 @@
 //!   - Height fog: in a height fog that the Puresky and its sun light, the sky turned so the sun
 //!     falls down the courtyard in a shaft.
 //!   - Walk: a character walking it, colliding with its triangles and pushing crates, a camera
-//!     following it (`CameraFollow`).
+//!     following it (`CameraFollow`). The mouse or a pad's right stick turns the camera round the
+//!     character (`scripts/orbit.luau`), and `Walk` walks it the way the camera looks.
 //! - `volumetrics.ron`, Volumetric fog: Sponza at night, in a fog that takes the moon's shadows,
 //!   so the moonlight falls down its courtyard in a shaft. Fire bowls light the fog round them. Its
 //!   sky is the clear color, because an image sky's sun would take the moon's place.
@@ -847,8 +849,9 @@ impl Showcase {
         bound.expect("the game's bindings are each of one kind, of other sources");
         // What `gg actions` says each control does.
         let walk = "Walks every entity with a `Walk` component, in `sponza.ron` and `cells.ron`: \
-                    [x, y], right and up. Up walks forward along where it faces at `Walk.speed` \
-                    units a second; right turns it right at `Walk.turn_speed` radians a second";
+                    [x, y], right and forward of where the camera named `Walk.view` looks by its \
+                    `Look.yaw`, at `Walk.speed` units a second. The walker turns to face the way \
+                    it walks at `Walk.turn_speed` radians a second";
         actions.describe(Act::Walk, walk);
         let jump = "Jumps every `Walk` and `Hop` entity that stands, leaving the ground at its \
                     `jump_speed` in units a second; a press in the air does nothing. In \
@@ -902,12 +905,15 @@ impl Showcase {
         let roll = "In `climb.ron`, rolls the climber along the ground the way it faces, \
                     invulnerable for the roll's first 0.2 seconds";
         actions.describe(Act::Roll, roll);
-        let look = "In `sound.ron`, turns the camera while the cursor is grabbed, \
-                    `Look.sensitivity` radians a unit: right turns right, lowering `Look.yaw`, and \
-                    down looks down, lowering `Look.pitch`. The pitch stops at `Look.min_pitch` \
-                    and `Look.max_pitch`, 89° either way";
+        let look = "In `sound.ron`, `sponza.ron`'s Walk view and `cells.ron`, turns the camera \
+                    while the cursor is grabbed, `Look.sensitivity` radians a unit: right turns \
+                    right, lowering `Look.yaw`, and down looks down, lowering `Look.pitch`. The \
+                    pitch stops at `Look.min_pitch` and `Look.max_pitch`: 89° either way in \
+                    `sound.ron`, and 69° down to 20° up round the walkers, whose cameras orbit \
+                    them (`Orbit`). A pad's right stick turns it too";
         actions.describe_control(Control::Motion, look);
-        let click = "In `sound.ron`, a press in the view, off its UI, grabs the cursor. In \
+        let click = "In `sound.ron`, `sponza.ron`'s Walk view and `cells.ron`, a press in the \
+                     view, off its UI, grabs the cursor. In \
                      `interface.ron`, a click presses the page's button or widget under the \
                      cursor, and with the cursor on the HUD's button counts a click. On the views' \
                      bar, it picks a view";
@@ -1016,10 +1022,11 @@ impl Showcase {
 impl Layer for Showcase {
     fn load(&mut self, cx: &mut Context) -> Result<(), Error> {
         // Each script declares the component it is. Development builds reload a script as it's
-        // saved, and load one added to the folder.
+        // saved, and load one added to the folder. The game's own types come first, because
+        // scripts name them, as the walker's and the orbit's name `Look`.
+        register(cx.world_mut())?;
         let mut scripts = Scripts::new()?;
         scripts.load_folder(cx, "scripts")?;
-        register(cx.world_mut())?;
         // Mods read the world and write only lines, as the factory's sink takes from its line.
         let grant = Grant::parse(["read", "write:Belt"]).expect("capabilities");
         let mods = Mods::load_with(cx, grant, &[FACTORY]);

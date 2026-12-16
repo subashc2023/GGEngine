@@ -37,14 +37,25 @@
             CameraFollow: (
                 target: Some("7a1d3c5e9f2b4086"),
                 offset: (0.0, 2.0, 5.0),
-                turn_with_target: true,
+                turn_with_target: false,
                 aim: (0.0, 0.75, 0.0),
                 look_at: true,
                 turn_with_look: false,
                 lag: 0.0,
                 pull_in: 0.25,
             ),
+            Look: (
+                yaw: 0.0,
+                pitch: -0.24497867,
+                sensitivity: 0.0025,
+                min_pitch: -1.2,
+                max_pitch: 0.35,
+                turns: Nothing,
+            ),
             Name: ("Camera"),
+            Orbit: (
+                distance: 5.153882,
+            ),
             Transform: (
                 translation: (32.0, 3.5, 37.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),
@@ -122,7 +133,8 @@
                 jump: false,
                 jump_speed: 5.0,
                 speed: 4.0,
-                turn_speed: 2.5,
+                turn_speed: 10.0,
+                view: "Camera",
             ),
         ),
         "8d2e4f6a1b3c5d70": (
