@@ -2,10 +2,11 @@
 // and in slices from the eye that thicken with distance (fog.slang's `volume_depth`).
 //
 // - `light_main`, a thread a froxel: at a point in it, the fog's density and the light it scatters
-//   toward the eye, per unit of density: the sun's shadowed, and the point and spot lights' that
-//   light everywhere or in its cluster, unshadowed, by the same phase function. The point moves
-//   through the froxel frame by frame, and each frame's light is blended into the last frame's
-//   where the point was then, so slices don't band and shadows' edges don't step.
+//   toward the eye, per unit of density: the sky's in the share the cover lets reach it
+//   (`sky_seen`), the sun's shadowed, and the point and spot lights' that light everywhere or in
+//   its cluster, unshadowed, by the same phase function. The point moves through the froxel frame
+//   by frame, and so do the ways it looks for the sky. Each frame's light is blended into the last
+//   frame's where the point was then, so slices don't band and shadows' edges don't step.
 // - `sum_main`, a thread a column: from the eye out, the light scattered toward the eye and the
 //   share let through, to each slice's far side. A slice's step is Hillaire's energy-conserving one
 //   ("Physically Based and Unified Volumetric Rendering in Frostbite", 2015): over a thickness `d`
@@ -18,7 +19,26 @@
 #include "shading.slang"
 #include "fog.slang"
 
+[[vk::binding(0, 0)]] Texture2D<float> depths[];
 [[vk::binding(2, 0)]] [format("rgba16f")] RWTexture3D<float4> written[];
+
+// Ways a frame that blends into the last looks round a point, and a frame without history.
+static const uint WAYS = 6;
+static const uint FRESH_WAYS = 16;
+// Distances each way looks at, and how far: `MARCH` in src/fog/cover.rs.
+static const uint STEPS = 8;
+static const float MARCH = 16.0;
+
+// The fog's cover: `CoverData` in src/fog/cover.rs, which says how its texels lie.
+struct Cover {
+    float2 corner;
+    float per_unit;
+    float bottom;
+    float rise;
+    uint size;
+    uint texture;
+    uint unused;
+};
 
 // What the frame's light takes of the frame and the one before: `VolumeFrame` in src/fog.rs.
 struct VolumeFrame {
@@ -32,7 +52,11 @@ struct VolumeFrame {
     float blend;
     // Where in its froxel the frame samples, 0 to 1 each way, before each froxel's own turn.
     float3 jitter;
-    uint unused;
+    // How far round the frame turns the ways a point looks for the sky, 0 to 1, before each
+    // froxel's own turn.
+    float turn;
+    // Its texture slot is 0 where nothing covers the fog.
+    Cover cover;
 };
 
 struct VolumePush {
@@ -98,6 +122,49 @@ float3 lamps(Frame* frame, float3 point, float3 way) {
     return sum;
 }
 
+// The cover's height over `xz`, from its texel there: its highest opaque surface, or its bottom
+// where there's none. Past its edges, its edges' texels.
+float cover_height(Cover cover, float2 xz) {
+    int2 texel = clamp(int2(floor((xz - cover.corner) * cover.per_unit)), 0, int(cover.size) - 1);
+    return cover.bottom + depths[cover.texture].Load(int3(texel, 0)) * cover.rise;
+}
+
+// The share of the sky's light from all around that reaches `point`, 0 to 1, as the cover hides
+// it: none under cover; else the mean over `ways` azimuths, turned by `turn` (0 to 1), of 1 less
+// the sine of the horizon's elevation that way. The horizon is sought at `STEPS` distances from a
+// texel to `MARCH`, a geometric series moved along by `along` (0 to 1) of a step.
+//
+// Fog scatters the light from all round alike, so each way's slice of the upper sky counts by its
+// solid angle above the horizon: 1 - sin(elevation). What's under an overhang sees no sky past the
+// overhang's side, and a narrow gap seen past its edge lets in a little more than it should: the
+// first distance past an edge is up to a step's ratio beyond it.
+float sky_seen(Cover cover, float3 point, uint ways, float turn, float along) {
+    float texel = 1.0 / cover.per_unit;
+    if (cover_height(cover, point.xz) > point.y + texel) {
+        return 0.0;
+    }
+    // Each step's distance is `ratio` times the last's, from a texel to `MARCH` over the steps.
+    float ratio = pow(MARCH * cover.per_unit, 1.0 / float(STEPS));
+    float first = texel * pow(ratio, along);
+    float seen = 0.0;
+    for (uint i = 0; i < ways; i++) {
+        float angle = 2.0 * PI * (float(i) + turn) / float(ways);
+        float2 way = float2(cos(angle), sin(angle));
+        // The sine of the horizon's elevation that way, at least 0.
+        float horizon = 0.0;
+        float distance = first;
+        for (uint step = 0; step < STEPS; step++) {
+            float above = cover_height(cover, point.xz + way * distance) - point.y;
+            if (above > 0.0) {
+                horizon = max(horizon, above * rsqrt(above * above + distance * distance));
+            }
+            distance *= ratio;
+        }
+        seen += 1.0 - horizon;
+    }
+    return seen / float(ways);
+}
+
 [shader("compute")]
 [numthreads(4, 4, 4)]
 void light_main(uint3 froxel: SV_DispatchThreadID) {
@@ -107,14 +174,21 @@ void light_main(uint3 froxel: SV_DispatchThreadID) {
     Frame* frame = push.frame;
     VolumeFrame volume = *push.volume;
     Fog fog = frame.fog;
-    // A frame with nothing to blend into samples the froxels' middles. Others turn the frame's
-    // place by each froxel's own hash (Cranley and Patterson's rotation), so neighbors, and the
-    // slices along a way, don't move alike and brighten and darken together.
+    // A frame with nothing to blend into samples the froxels' middles, and looks for the sky fixed
+    // ways at the steps' middles. Others turn the frame's place, and its ways and steps, by each
+    // froxel's own hash (Cranley and Patterson's rotation), so neighbors, and the slices along a
+    // way, don't move alike and brighten and darken together.
     float3 place = float3(0.5, 0.5, 0.5);
+    float2 looks = float2(0.5, 0.5);
+    uint ways = FRESH_WAYS;
     if (push.history != 0) {
         uint2 turn = pcg2d(uint2(froxel.x | (froxel.y << 16), froxel.z));
-        float3 turned = float3(turn, pcg2d(turn).x) * (1.0 / 4294967296.0);
+        uint2 next = pcg2d(turn);
+        float3 turned = float3(turn, next.x) * (1.0 / 4294967296.0);
         place = frac(volume.jitter + turned);
+        float2 spun = float2(next.y, pcg2d(next).x) * (1.0 / 4294967296.0);
+        looks = frac(volume.turn + spun);
+        ways = WAYS;
     }
     float3 at = (float3(froxel) + place) / float3(float2(push.size), FOG_SLICES);
     // Through the point's way at the near plane, reversed depth 1.
@@ -127,7 +201,10 @@ void light_main(uint3 froxel: SV_DispatchThreadID) {
     float sunlit = frame.shadows.light == NO_LIGHT
         ? 1.0
         : shadowed(frame, point, fog.to_sun, fog.to_sun);
-    float4 lit = float4(fog_light(*frame, way, sunlit) + lamps(frame, point, way), density);
+    float sky = volume.cover.texture == 0
+        ? 1.0
+        : sky_seen(volume.cover, point, ways, looks.x, looks.y);
+    float4 lit = float4(fog_light(*frame, way, sunlit, sky) + lamps(frame, point, way), density);
     if (push.history != 0) {
         // Where the point was among the frame before's froxels, by their middles.
         float4 clip = mul(volume.last_clip_from_world, float4(point, 1.0));

@@ -154,7 +154,7 @@
                 antialiasing: Taa,
                 sky: Image("93955ed372497870"),
                 sky_luminance: 30000.0,
-                sky_rotation: 0.0,
+                sky_rotation: -3.067,
                 bloom: 0.04,
                 color_grading: (
                     temperature: 0.0,

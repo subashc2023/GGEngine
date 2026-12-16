@@ -180,6 +180,8 @@ fn main() -> ExitCode {
         fog_of_no_density_or_opacity_changes_nothing,
         fogged_scenes_match_their_reference,
         fog_takes_the_suns_shadows,
+        fog_under_a_roof_takes_none_of_the_skys_light,
+        a_slot_lets_in_less_of_the_sky_than_the_open,
         volumetric_fog_settles_in_a_still_view,
         lamps_light_the_fog_round_them,
         a_sprite_fogs_as_what_is_behind_it,
@@ -17081,16 +17083,8 @@ fn fogged_scenes_match_their_reference() {
 /// Black models in fog lit by a sun alone: a roof with a slot along the view, a floor and a wall
 /// ahead, `along` the sun's way.
 fn under_a_slotted_roof(stores: &mut Stores) -> Draws {
-    let square = model_square(&mut stores.meshes);
-    let black = Material {
-        base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
-        unlit: true,
-        ..Material::default()
-    };
-    let black = stores.materials.add(&black);
-    let model = MeshDraw::with_material(square, black, &stores.materials, &mut stores.shaders);
+    let (mut draws, model) = a_floor_and_a_wall(stores);
     let turned = Quat::from_rotation_x(-FRAC_PI_2);
-    let mut draws = Draws::default();
     // The roof's halves, 10 up, 2 apart, from behind the eye to past the wall.
     for x in [-10.5, 10.5] {
         let half = Vec3::new(19.0, 50.0, 1.0);
@@ -17101,12 +17095,27 @@ fn under_a_slotted_roof(stores: &mut Stores) -> Draws {
             0,
         );
     }
+    draws
+}
+
+/// `under_a_slotted_roof` without its roof: a black floor, and a black wall 30 along -Z. Their
+/// model draws them, unlit.
+fn a_floor_and_a_wall(stores: &mut Stores) -> (Draws, MeshDraw) {
+    let square = model_square(&mut stores.meshes);
+    let black = Material {
+        base_color: Vec4::new(0.0, 0.0, 0.0, 1.0),
+        unlit: true,
+        ..Material::default()
+    };
+    let black = stores.materials.add(&black);
+    let model = MeshDraw::with_material(square, black, &stores.materials, &mut stores.shaders);
+    let mut draws = Draws::default();
     draws.push_draw(facing_up(100.0, Vec3::new(0.0, 0.0, -20.0)), &model, 0);
     let wall = Vec3::new(0.0, 5.0, -30.0);
     let wall =
         Mat4::from_scale_rotation_translation(Vec3::new(60.0, 20.0, 1.0), Quat::IDENTITY, wall);
     draws.push_draw(wall, &model, 0);
-    draws
+    (draws, model)
 }
 
 /// Fog under a roof with a slot along the view, lit by a sun from above alone, takes its shadows.
@@ -17163,19 +17172,17 @@ fn fog_takes_the_suns_shadows() {
     shut_down(renderer);
 }
 
-/// Fog's shafts settle in a still view: after 32 frames, each frame shows within 3 levels of the one
-/// before, though each moves the points its froxels are lit at.
-///
-/// The shafts' edges run along the view, so every slice of a pixel's way crosses them. Without
-/// blending into the frames before, frames differ there by up to 20 levels.
-fn volumetric_fog_settles_in_a_still_view() {
+/// Fog lit by its luminance alone, as if by a sky, in `under_a_slotted_roof` from 4 up: its pixels
+/// after `frames` frames, without the roof's halves if not `roofed`.
+fn sky_lit_under_a_slotted_roof(fog: Fog, roofed: bool, frames: usize) -> Vec<u8> {
     const SIZE: [u32; 2] = [96, 64];
     let mut renderer = renderer(SIZE[0], SIZE[1]);
     let mut stores = Stores::default();
-    let draws = under_a_slotted_roof(&mut stores);
-    let mut sun = sun(Vec3::new(0.05, -1.0, 0.02), Some(60.0));
-    sun.color = Vec3::splat(8.0);
-    stores.lights = vec![sun];
+    let draws = if roofed {
+        under_a_slotted_roof(&mut stores)
+    } else {
+        a_floor_and_a_wall(&mut stores).0
+    };
     let looking = Viewpoint {
         position: DVec3::new(0.0, 4.0, 0.0),
         projection: Projection::Perspective {
@@ -17185,6 +17192,99 @@ fn volumetric_fog_settles_in_a_still_view() {
         ..Viewpoint::default()
     };
     settle(&mut renderer, &mut stores, filling(SIZE), looking, &draws);
+    let none = Draws::default();
+    let mut frame = Vec::new();
+    for _ in 0..frames {
+        let (renderer, stores) = (&mut renderer, &mut stores);
+        frame = fogged_frame(
+            renderer,
+            stores,
+            SIZE,
+            looking,
+            &draws,
+            &none,
+            fog,
+            Antialiasing::None,
+        );
+    }
+    shut_down(renderer);
+    frame
+}
+
+/// Fog under a roof takes none of the sky's light.
+///
+/// In one frame, the air in the roof's shade shows darker than the air under its slot, lit by the
+/// fog's luminance alone. With no volume, the fog takes the whole sky's light everywhere, and the
+/// two show alike.
+///
+/// The fog starts 3 away: nearer, the shade's pixel's way still lies under the slot, so it would
+/// show air that sees the sky. The fog is dense enough that the wall's distance, which differs
+/// between the two pixels, changes nothing.
+fn fog_under_a_roof_takes_none_of_the_skys_light() {
+    const WIDTH: u32 = 96;
+    let fog = Fog {
+        density: 0.2,
+        falloff: 0.0,
+        start: 3.0,
+        luminance: 1.0,
+        anisotropy: 0.0,
+        ..Fog::default()
+    };
+    let covered = sky_lit_under_a_slotted_roof(fog, true, 1);
+    let uncovered = sky_lit_under_a_slotted_roof(Fog { volume: 0.0, ..fog }, true, 1);
+    // Along the slot, and a quarter of the view to its left, at the eye's height.
+    let (slot, shade) = ([48, 32], [24, 32]);
+    let [open, dark] = [slot, shade].map(|at| pixel_at(&covered, WIDTH, at));
+    assert!(
+        u16::from(dark[0]) + 40 < u16::from(open[0]),
+        "the air under the slot shows {open:?}, too near the covered air's {dark:?}"
+    );
+    let [open, beside] = [slot, shade].map(|at| pixel_at(&uncovered, WIDTH, at));
+    assert!(
+        close(open, beside),
+        "without a volume, the air under the slot shows {open:?}, unlike the covered air's \
+         {beside:?}"
+    );
+}
+
+/// The air under a slot in a roof takes the share of the sky's light that the slot shows.
+///
+/// After 32 still frames, the air along the slot, in linear light, shows between half and twice
+/// that share of what it shows without the roof: 2·atan(1/6)/π = 0.105, for a slot 2 wide 6 above
+/// the eye. Air seen as open would show it whole.
+fn a_slot_lets_in_less_of_the_sky_than_the_open() {
+    const WIDTH: u32 = 96;
+    let fog = Fog {
+        density: 0.1,
+        falloff: 0.0,
+        luminance: 1.0,
+        anisotropy: 0.0,
+        ..Fog::default()
+    };
+    let [slotted, open] = [true, false].map(|roofed| {
+        let frame = sky_lit_under_a_slotted_roof(fog, roofed, 32);
+        pixel_at(&frame, WIDTH, [48, 32])
+    });
+    let share = decoded(slotted[0]) / decoded(open[0]);
+    let slot = 2.0 * math::libm::atanf(1.0 / 6.0) / PI;
+    assert!(
+        (slot / 2.0..=slot * 2.0).contains(&share),
+        "the air under the slot shows {slotted:?}, {share} of the open's {open:?}, not near {slot}"
+    );
+}
+
+/// Fog's shafts settle in a still view: after 32 frames, each frame shows within 3 levels of the one
+/// before, though each moves the points its froxels are lit at. So does the sky's light it takes
+/// under a slotted roof, within 5, though each frame also turns the ways each point looks for the
+/// sky.
+///
+/// The shafts' edges run along the view, so every slice of a pixel's way crosses them. Without
+/// blending into the frames before, frames differ there by up to 20 levels. The cover's edges do
+/// the same to the sky's light, and froxels this large reach above the roof. So the sky's light
+/// flickers by the froxels' points as the shafts do, by up to 5 levels over frames 20 to 33. The
+/// ways add nothing to that: 16 fixed ways each frame flickered by up to 4, as 6 turned ones do.
+fn volumetric_fog_settles_in_a_still_view() {
+    const SIZE: [u32; 2] = [96, 64];
     let fog = Fog {
         density: 0.1,
         falloff: 0.0,
@@ -17192,33 +17292,58 @@ fn volumetric_fog_settles_in_a_still_view() {
         anisotropy: 0.0,
         ..Fog::default()
     };
-    let none = Draws::default();
-    let frames: Vec<Vec<u8>> = (0..34)
-        .map(|_| {
-            let (renderer, stores) = (&mut renderer, &mut stores);
-            fogged_frame(
-                renderer,
-                stores,
-                SIZE,
-                looking,
-                &draws,
-                &none,
-                fog,
-                Antialiasing::None,
-            )
-        })
-        .collect();
-    for (number, pair) in (32..).zip(frames[32..].windows(2)) {
-        let most = (pair[0].iter().zip(&pair[1]))
-            .map(|(a, b)| a.abs_diff(*b))
-            .max()
-            .unwrap_or(0);
-        assert!(
-            most <= 3,
-            "frame {number} differs from the one before by up to {most} levels"
-        );
+    let mut sun = sun(Vec3::new(0.05, -1.0, 0.02), Some(60.0));
+    sun.color = Vec3::splat(8.0);
+    let sky_lit = Fog {
+        luminance: 1.0,
+        ..fog
+    };
+    let cases = [
+        ("the sun", vec![sun], fog, 3),
+        ("the sky", Vec::new(), sky_lit, 5),
+    ];
+    for (name, lights, fog, bound) in cases {
+        let mut renderer = renderer(SIZE[0], SIZE[1]);
+        let mut stores = Stores::default();
+        let draws = under_a_slotted_roof(&mut stores);
+        stores.lights = lights;
+        let looking = Viewpoint {
+            position: DVec3::new(0.0, 4.0, 0.0),
+            projection: Projection::Perspective {
+                fov: 1.0,
+                near: 0.1,
+            },
+            ..Viewpoint::default()
+        };
+        settle(&mut renderer, &mut stores, filling(SIZE), looking, &draws);
+        let none = Draws::default();
+        let frames: Vec<Vec<u8>> = (0..34)
+            .map(|_| {
+                let (renderer, stores) = (&mut renderer, &mut stores);
+                fogged_frame(
+                    renderer,
+                    stores,
+                    SIZE,
+                    looking,
+                    &draws,
+                    &none,
+                    fog,
+                    Antialiasing::None,
+                )
+            })
+            .collect();
+        for (number, pair) in (32..).zip(frames[32..].windows(2)) {
+            let most = (pair[0].iter().zip(&pair[1]))
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+                .unwrap_or(0);
+            assert!(
+                most <= bound,
+                "lit by {name}, frame {number} differs from the one before by up to {most} levels"
+            );
+        }
+        shut_down(renderer);
     }
-    shut_down(renderer);
 }
 
 /// A lamp in fog in the dark lights the air round it.

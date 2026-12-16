@@ -2660,7 +2660,7 @@ nothing.
 | Sky light | Finds an image sky's sun and reads it back. Only as the sky changes, prefilters it into diffuse and specular cubes; makes the split sum's table once | `sky sun`, `read sky sun`, `sky cube`, `sky levels`, `sky light`, `split sum` | `sky.rs` |
 | Skin | Moves skinned meshes' vertices by their joints | `skin` (`skinned vertices`) | `skin.rs` |
 | Particle births | Writes the frame's births into the particle pool | `particle pool growth`, `particles moved`, `particles` | `particles.rs` |
-| Cull | Gathers opaque instances, culls them for the view and each cascade, picks levels, culls meshlets; on the compute queue | `cull gather`, `cull choose`, `cull offsets`, `cull write`, `cull meshlets` | `mesh/cull.rs` |
+| Cull | Gathers opaque instances, culls them for the view, each cascade and the fog's cover, picks levels, culls meshlets; on the compute queue | `cull gather`, `cull choose`, `cull offsets`, `cull write`, `cull meshlets` | `mesh/cull.rs` |
 | Shadows | Where something opaque draws: the depth of what holds still, into four cascades' kept maps, only the tiles a map lacks, drawn into their bounds of a scratch map and copied. Then what moves, over a copy of the tiles under it in a second map a cascade | `shadow cascade 0`–`3`, `shadow cascade 0 tiles`–`3 tiles`, `shadow cascade 0 still`–`3 still`, `shadow cascade 0 moving`–`3 moving` (`shadow scratch`) | `shadow.rs`, `shadow/cache.rs` |
 | Light clusters | Bins lights into the view's 16×9×24 clusters; on the compute queue, beside the shadows | `light clusters` | `cluster.rs` |
 | View, first pass | Draws what was unhidden last frame: into the visibility buffer, as depth only, or shaded | `view visibility`, `opaque depth` or `view` (`view visibility`, `view ids`, `view depth`, `view colors`, `view motion`) | `frame/plan.rs`, `frame/record.rs`, `mesh.rs` |
@@ -2671,7 +2671,7 @@ nothing.
 | Ambient occlusion | XeGTAO from the depth, denoised, accumulated over frames; at half size past 1920×1080 pixels, upsampled by depth | `ambient occlusion prefilter`, `ambient occlusion`, `ambient occlusion denoise`, `ambient occlusion upsample` | `ao.rs` |
 | Reflections | Mirror rays traced through a pyramid of the nearest front and farthest back depths; levels of the reflections and their surfaces, by which shading blurs them | `reflections depth`, `reflections`, `reflections blur` | `reflections.rs` |
 | Shading | Shades the visibility buffer, then draws the rest: sky, other opaque runs, what blends. Without a buffer, the forward `view` pass | `view shading`, `view rest`, `view` | `mesh/visibility.rs`, `mesh.rs` |
-| Fog | Under a perspective, lights a volume of froxels within its reach, blended into the last frame's, and sums it front to back. Fogs what's opaque from depth; then what blends draws and fogs itself | `fog volume light`, `fog volume sums`, `fog`, `view blended` | `fog.rs` |
+| Fog | Under a perspective: after the shadows, draws what covers the fog from above; lights a volume of froxels within its reach, blended into the last frame's, and sums it front to back. Fogs what's opaque from depth; then what blends draws and fogs itself | `fog cover` (`fog cover`), `fog volume light`, `fog volume sums`, `fog`, `view blended` | `fog.rs`, `fog/cover.rs` |
 | Antialiasing | TAA's resolve, at the view's size; or SMAA | `taa resolve` (`view resolved`); `smaa edges`, `smaa weights`, `smaa blend` (`view antialiased`) | `taa.rs`, `smaa.rs` |
 | Keep | Copies the antialiased colors for the next frame's reflections | `reflections keep` | `reflections.rs` |
 | Exposure meter | Luminance histogram and mean, read back two frames later | `exposure clear`, `exposure histogram`, `exposure average`, `read exposure` | `exposure.rs` |
@@ -3075,6 +3075,13 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
     pass and what blends read the sums, and the closed form goes on past them.
   - Froxels, not a march per pixel: what blends reads the same volume, and the cost is per froxel.
     So a shaft narrower than a froxel blurs.
+  - Within the volume, the sky lights only air that sees the sky. A cover, the depth of what's
+    opaque drawn straight down round the eye each frame, gives each froxel's point the share of
+    the sky above its horizon, by solid angle: none under a roof. So shafts show in daylight fog
+    indoors.
+    - A height map, not probes or distance fields, because the engine has neither. It can't see
+      under overhangs: air there sees no sky past the overhang's side.
+    - Surfaces keep the whole sky's light: without bounce light, covered rooms would go black.
 - Ambient occlusion and reflections need opaque depth before anything shades.
   - Without a visibility buffer, the view's two passes draw only depth, and a third draws everything
     shaded.

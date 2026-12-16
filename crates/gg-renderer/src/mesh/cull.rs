@@ -1,8 +1,9 @@
 //! GPU culling of a frame's batched runs, opaque and glass, per view.
 //!
-//! It culls the draws' runs and the scene's runs. The views are the game's view's two passes and
-//! the shadow cascades the frame draws: one for a cascade's map of what holds still, and one for
-//! what moves over it. The second pass also tests the depth pyramid of the first pass's depth.
+//! It culls the draws' runs and the scene's runs. The views are the game's view's two passes, the
+//! shadow cascades the frame draws, and the fog's cover. A cascade takes one for its map of what
+//! holds still, and one for what moves over it. The second pass also tests the depth pyramid of the
+//! first pass's depth.
 //! Glass, which writes no depth, draws what both passes kept, with what blends.
 //!
 //! `shaders/gather.slang` gathers the instances, `shaders/cull.slang` culls them and picks their
@@ -70,8 +71,9 @@ fn meshlet_words(placed: &PlacedMeshlets, count: u64) -> u64 {
 ///
 /// Runs past it draw by their levels' indices, without meshlet culling or a visibility buffer. It
 /// fits one run's largest draw: 32 MiB a view, 64 MiB for the game's view's two passes, and 32 MiB
-/// more for each view of a cascade drawn through mesh shaders. A frame has up to eight of those:
-/// one for each cascade's still map it draws, and one for what moves over each.
+/// more for each view of a cascade or the fog's cover drawn through mesh shaders. A frame has up
+/// to nine of those: one for each cascade's still map it draws, one for what moves over each, and
+/// the cover's.
 ///
 /// Room is planned per meshlet of every instance. Without a ceiling, a few runs of many instances
 /// (foliage) outgrow GPU memory, and a frame that can't make its buffers ends the renderer. Room
@@ -87,11 +89,12 @@ const MOST_MESHLET_WORDS: u64 = MESHLET_DRAW + 2 * MOST_MESHLETS;
 /// culled.
 ///
 /// With [`MOST_CULLED_BYTES`], it keeps each of the culling's buffers within any device's limit
-/// in a frame of up to six views: the game's view's two passes, and a view for each cascade's
-/// still map or for what moves over it. "culled instances" then takes at most 472 MiB, 512 MiB as
-/// the graph rounds it. "culled draws" takes at most 672 MiB, for runs of an instance each, which
-/// the graph rounds to 1 GiB. A frame that draws a cascade's still map and what moves over it has
-/// up to ten views, and past six its buffers hold that much only below these limits.
+/// in a frame of up to seven views: the game's view's two passes, a view for each cascade's still
+/// map or for what moves over it, and the fog's cover. "culled instances" then takes at most 540
+/// MiB, which the graph rounds to 1 GiB. "culled draws" takes at most 784 MiB, for runs of an
+/// instance each, which the graph rounds to 1 GiB too. A frame that draws a cascade's still map and
+/// what moves over it has up to eleven views, and past seven its buffers hold that much only below
+/// these limits.
 const MOST_CULLED: u64 = 1 << 19;
 
 /// The most bytes a view keeps of the instances a frame culls: their transforms, IDs and
@@ -205,7 +208,8 @@ const MOST_PYRAMID_LEVELS: usize = 32;
 /// The game's view's first pass's slot: `FIRST` in `shaders/cull.slang`.
 ///
 /// The cascades' views follow from slot 1: those of the still maps the frame draws, nearest
-/// first, then those of what moves. The second pass ([`CullPlan::second`]) comes last.
+/// first, then those of what moves. The fog's cover's view follows, if the frame draws it. The
+/// second pass ([`CullPlan::second`]) comes last.
 pub(crate) const FIRST: usize = 0;
 
 /// What a view keeps inside its planes: the `KEEP_` constants in `shaders/culling.slang`.
@@ -484,8 +488,9 @@ impl CullPlan {
         self.bounds.upload_bytes(self.views as u64)
     }
 
-    /// Declares the culling of runs within `bounds` for the view's two passes, and for the
-    /// `cascades` views of cascades the frame draws.
+    /// Declares the culling of runs within `bounds` for the view's two passes, and for
+    /// `cascades` more views: of the cascades the frame draws, then of the fog's cover, if it
+    /// draws one.
     ///
     /// The first pass runs on the compute queue, before the draws that take it through
     /// [`CullPlan::drawn`]. The second pass ([`CullPlan::second_pass`]) follows the view's first
@@ -1052,7 +1057,8 @@ impl MeshPass {
     /// Culls the runs of `draws` and the scene for the first pass, as `plan` declared.
     ///
     /// It culls the runs with drawable meshes and culled shaders, for the view (`seen`) and
-    /// `cascades`, within the [`Budget`] as [`MeshPass::cull_bounds`] counted them. It first
+    /// `cascades`, the views of the cascades and the fog's cover in their slots' order
+    /// ([`FIRST`]), within the [`Budget`] as [`MeshPass::cull_bounds`] counted them. It first
     /// gathers their instances: `uploaded` for the draws, and the scene's table for the scene's
     /// own. It records the frame's next passes. Returns whether it culled any run. If it culled
     /// none, the readback counts nothing. [`MeshPass::cull_second`] culls for the second pass.

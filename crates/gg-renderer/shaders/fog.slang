@@ -20,8 +20,9 @@
 //   Greenstein, "Diffuse Radiation in the Galaxy", 1941). It's scaled by `sun_share`.
 //
 // Within the fog's volume (`sums` not 0), the way to a point is read from the sums that
-// fog_volume.slang adds up front to back, where the sun's light is shadowed instead of scaled. Past
-// the volume's reach, the closed form goes on from its far side.
+// fog_volume.slang adds up front to back, where the sun's light is shadowed instead of scaled, and
+// the sky's reaches only air that sees the sky. Past the volume's reach, the closed form goes on
+// from its far side, lit by the whole sky.
 //
 // What's let through is `least` or more, the opacity's cap, over the whole way.
 
@@ -74,10 +75,11 @@ float fog_phase(float g, float3 way, float3 to_light) {
 }
 
 // The light the fog scatters toward the eye, exposed, per unit of light it takes out, seen along
-// `way`: the ambient light, and the sun's times its phase and `sunlit`.
-float3 fog_light(Frame frame, float3 way, float sunlit) {
+// `way`: the ambient light times `sky`, the share of the sky's light reaching the point, and the
+// sun's times its phase and `sunlit`.
+float3 fog_light(Frame frame, float3 way, float sunlit, float sky) {
     Fog fog = frame.fog;
-    float3 light = fog.ambient;
+    float3 light = fog.ambient * sky;
     if (frame.specular_levels > 0) {
         SamplerState clamp_ = samplers[LINEAR_CLAMP];
         light *= cubes[frame.irradiance].SampleLevel(clamp_, way, 0.0).rgb;
@@ -117,7 +119,7 @@ float4 fog_along(Frame frame, float3 origin, float3 way, float distance, bool en
     if (!(fog.density > 0.0)) {
         return float4(0.0, 0.0, 0.0, 1.0);
     }
-    float3 light = fog_light(frame, way, fog.sun_share);
+    float3 light = fog_light(frame, way, fog.sun_share, 1.0);
     if (fog.sums == 0) {
         float through = max(transmittance(fog, origin, way, 0.0, distance, endless), fog.least);
         return float4(light * (1.0 - through), through);

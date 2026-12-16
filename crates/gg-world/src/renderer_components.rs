@@ -586,8 +586,9 @@ impl Reflect for Fog {
                     Show::Plain,
                     amount,
                     base.volume.to_value(),
-                    "How far from the eye, in units, it takes the sun's shadows, lit in froxels; \
-                     past it every point is lit alike. 0 for nowhere, which costs nothing.",
+                    "How far from the eye, in units, it takes the sun's shadows, lit in froxels, \
+                     and the sky lights only air that sees the sky; past it every point is lit \
+                     alike. 0 for nowhere, which costs nothing.",
                 ),
             ];
             Ok(Shape::Struct {

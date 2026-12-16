@@ -186,10 +186,13 @@ enum ViewPlan<'a> {
 struct Before {
     skin: Option<SkinPlan>,
     particles: Option<ParticlePlan>,
-    /// Culls the view's batched runs and the shadows' casters.
+    /// Culls the view's batched runs, the shadows' casters and what covers the fog.
     cull: Option<CullPlan>,
     clusters: Option<ClusterPlan>,
     shadows: Option<ShadowPasses>,
+    /// Draws what covers the fog from above, and its depth, if the frame fits a cover
+    /// ([`fog::Volumed::cover`]).
+    cover: Option<(PassId, ImageId)>,
 }
 
 /// The view's draws and the images they draw into, at the size it renders at.
@@ -931,7 +934,10 @@ impl Renderer {
             fogged: data.fog.is_some_and(|fog| fog.shows()),
             fog_volume: effects.volumed.then(|| {
                 let reach = data.fog.map_or(0.0, |fog| fog.volume);
-                (self.carried.fog).volumed(firsts.fog, drawing, rendered, reach, data.cut)
+                // Only what casts shadows covers the fog.
+                let cover = (self.passes.meshes.casts(data.draws))
+                    .then(|| fog::Cover::fit(data.viewpoint.position, data.origin, reach));
+                (self.carried.fog).volumed(firsts.fog, drawing, rendered, reach, data.cut, cover)
             }),
             visibility_buffer: self.visibility_buffer,
             occluded: effects.occluded,

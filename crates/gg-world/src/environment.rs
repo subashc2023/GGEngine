@@ -86,8 +86,9 @@ pub struct Environment {
     /// Height fog, densest low and thinning upward ([`Fog`]).
     ///
     /// The sky lights it (without a sky, its own luminance does), and so does the sun, the
-    /// brightest directional light, whose shadows it takes within its volume. `None` (default) for
-    /// none. Fog with a non-finite number is drawn as none, with a warning (`fog.not_finite`).
+    /// brightest directional light, whose shadows it takes within its volume. Within it too, the
+    /// sky lights only air that sees the sky past what's opaque. `None` (default) for none. Fog
+    /// with a non-finite number is drawn as none, with a warning (`fog.not_finite`).
     pub fog: Option<Fog>,
     /// Opaque surfaces reflect the view ([`Reflections`]).
     ///

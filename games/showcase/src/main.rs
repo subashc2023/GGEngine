@@ -252,13 +252,13 @@
 //! - `sponza.ron`, three views of Sponza:
 //!   - Atrium: in a low fog under its sun's sky, with AO, bloom, color grading, reflections, auto
 //!     exposure and a light lens.
-//!   - Height fog: in a height fog that the Puresky and a sun light.
+//!   - Height fog: in a height fog that the Puresky and its sun light, the sky turned so the sun
+//!     falls down the courtyard in a shaft.
 //!   - Walk: a character walking it, colliding with its triangles and pushing crates, a camera
 //!     following it (`CameraFollow`).
 //! - `volumetrics.ron`, Volumetric fog: Sponza at night, in a fog that takes the moon's shadows,
 //!   so the moonlight falls down its courtyard in a shaft. Fire bowls light the fog round them. Its
-//!   sky is the clear color: an image sky's sun would take the moon's place, and the fog would take
-//!   any sky's light alike in shade and out.
+//!   sky is the clear color, because an image sky's sun would take the moon's place.
 //! - `bistro.ron`: Amazon Lumberyard Bistro: specular-glossiness materials, BC7 DDS images, its sun
 //!   and 96 point lights, under a dusk sky dim enough for the lamps to show.
 //! - `bistro_grid.ron`: 16 Bistros, 4 by 4, each with its lights, seen from the air.

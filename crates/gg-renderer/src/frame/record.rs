@@ -189,7 +189,8 @@ impl Recorder<'_> {
     }
 
     /// Moves the skinned meshes and bears the particles, copies every pass's instances, culls them
-    /// for the view and the cascades, draws the casters and bins the lights.
+    /// for the view, the cascades and the fog's cover, draws the casters and the cover, and bins
+    /// the lights.
     fn record_before(
         &mut self,
         frame: &mut Frame<'_>,
@@ -207,6 +208,10 @@ impl Recorder<'_> {
         // Every pass's instances, copied once, culled for the view and the cascades.
         let uploaded = MeshPass::upload_draws(frame, data.draws)?;
         let on_canvas = MeshPass::upload_draws(frame, data.canvas)?;
+        let cover = before.cover.map(|(pass, _)| {
+            let fitted = viewing.fog_volume.and_then(|volumed| volumed.cover());
+            (pass, fitted.expect("a frame plans the cover it fits"))
+        });
         let culled = match &before.cull {
             Some(plan) => {
                 let seen = CullView {
@@ -219,8 +224,9 @@ impl Recorder<'_> {
                     casting: Casting::All,
                 };
                 // The cascades' views, as the frame's plan counted them: of the still maps it
-                // draws, nearest first, then of what moves over the moving maps.
-                let mut cascades = [seen; 2 * CASCADES];
+                // draws, nearest first, then of what moves over the moving maps. Then the fog's
+                // cover's.
+                let mut cascades = [seen; 2 * CASCADES + 1];
                 let mut count = 0;
                 if let Some(shadows) = &before.shadows {
                     let fitted = &shadows.cascades;
@@ -262,6 +268,19 @@ impl Recorder<'_> {
                         }
                     }
                 }
+                // Like a cascade's map drawn afresh: all that casts in its box.
+                if let Some((_, cover)) = cover {
+                    cascades[count] = CullView {
+                        clip_from_world: cover.clip_from_world(),
+                        size: cover.size(),
+                        clamped: true,
+                        casters: [Vec4::W; OUTLINE],
+                        least: 0.0,
+                        tiles: None,
+                        casting: Casting::All,
+                    };
+                    count += 1;
+                }
                 let cascades = &cascades[..count];
                 (self.passes.meshes).cull(frame, plan, data.draws, uploaded, seen, cascades)?
             }
@@ -291,20 +310,20 @@ impl Recorder<'_> {
                 .unwrap_or_default(),
             ..shared
         };
-        // The maps have their own pixels, whatever the view's are.
+        // The maps and the cover have their own pixels, whatever the view's are.
         let unbiased = FrameData {
             mip_bias: 0.0,
             ..partial
         };
         let biased = partial.mip_bias != 0.0;
         let partial = frame.upload(bytemuck::bytes_of(&partial))?.address();
+        let casting = if biased && (before.shadows.is_some() || cover.is_some()) {
+            frame.upload(bytemuck::bytes_of(&unbiased))?.address()
+        } else {
+            partial
+        };
         // The casters, each cascade's from the light.
         if let Some(shadows) = &before.shadows {
-            let casting = if biased {
-                frame.upload(bytemuck::bytes_of(&unbiased))?.address()
-            } else {
-                partial
-            };
             let map = shadows.cascades.map_size();
             let draws = data.draws;
             // The culling's slots of the cascades' views follow the view's first, in order.
@@ -371,6 +390,17 @@ impl Recorder<'_> {
                     )?;
                 }
             }
+        }
+        // What covers the fog, from above, by the culling's last view before the second pass's.
+        if let Some((pass, cover)) = cover {
+            let mut pass = (frame.render(pass)).expect("the graph's own images are always there");
+            let cull = before.cull.as_ref();
+            let kept = runs(cull, cull.map_or(FIRST, |plan| plan.second() - 1));
+            let (clip, size) = (cover.clip_from_world(), cover.size());
+            let way = Way::Shadows(Casting::All);
+            (self.passes.meshes).draw(
+                &mut pass, clip, casting, false, size, data.draws, uploaded, kept, way, None,
+            )?;
         }
         let aspect = data.viewport.aspect();
         let (binning, viewpoint) = (before.clusters.as_ref(), &data.viewpoint);

@@ -13,7 +13,7 @@ use crate::bloom::BloomPass;
 use crate::cluster::{ClusterPlan, Lighting};
 use crate::depth_of_field::DepthOfFieldPass;
 use crate::exposure::ExposurePass;
-use crate::fog::FogPass;
+use crate::fog::{Cover, FogPass};
 use crate::lens::LensPass;
 use crate::mesh::{CullPlan, MeshPass};
 use crate::motion_blur::MotionBlurPass;
@@ -149,7 +149,10 @@ pub(super) fn plan_view(
     viewing: &Viewing<'_>,
     shadowed: Option<&Shadowed>,
 ) -> ViewPasses {
-    let mut before = plan_before(graph, meshes, skinning, particles, lighting, data, shadowed);
+    let cover = viewing.fog_volume.and_then(|volumed| volumed.cover());
+    let mut before = plan_before(
+        graph, meshes, skinning, particles, lighting, data, shadowed, cover,
+    );
     let drawn = plan_draws(graph, &mut before, data, viewing);
     let Before {
         skin,
@@ -289,8 +292,8 @@ fn plan_canvas(
 }
 
 /// Plans what comes before the view's first pass, in order: the skinning and the particles'
-/// births, which the drawing passes read; the culling of the view's opaque runs and the cascades'
-/// casters; the shadows; then the lights' binning.
+/// births, which the drawing passes read; the culling of the view's opaque runs, the cascades'
+/// casters and what covers the fog; the shadows; the fog's cover; then the lights' binning.
 ///
 /// The culling and the binning run on the compute queue where there's one. The binning runs beside
 /// the shadows.
@@ -299,6 +302,13 @@ fn plan_canvas(
 /// maps. A still map drawn in part is drawn into one scratch map, which the frame's parts share
 /// one after another, and copied from there. Then each moving map takes its tiles from its still
 /// map, and what moves is drawn over them where the map holds them.
+///
+/// `cover` is what covers the fog, if the frame fits one. It's drawn afresh, as a cascade's map
+/// drawn whole is.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the renderer's parts it plans by, each borrowed apart"
+)]
 fn plan_before(
     graph: &mut Graph,
     meshes: &MeshPass,
@@ -307,18 +317,19 @@ fn plan_before(
     lighting: &Lighting,
     data: &RenderData<'_>,
     shadowed: Option<&Shadowed>,
+    cover: Option<Cover>,
 ) -> Before {
     let skin = skinning.plan(graph, data.draws, meshes);
     let particles = particles.plan(graph, data.draws);
     // A frame culls only for the cascades whose maps it draws: once for a still map it draws, and
-    // once for what moves over a moving map.
+    // once for what moves over a moving map. Then once for the fog's cover.
     let drawn = shadowed.map_or(0, |shadowed| {
         let views = shadowed.steps.iter().map(|step| {
             let moves = (step.moving).is_some_and(|moving| moving.drawn != [0; TILES]);
             usize::from(step.still != Redraw::Hold) + usize::from(moves)
         });
         views.sum()
-    });
+    }) + usize::from(cover.is_some());
     let cull = (meshes.cull_bounds(data.draws)).map(|bounds| CullPlan::new(graph, bounds, drawn));
     let shadows = shadowed.map(|shadowed| {
         let labels = [
@@ -403,6 +414,12 @@ fn plan_before(
             moving,
         }
     });
+    let cover = cover.map(|cover| {
+        let image = graph.depth("fog cover", cover.size());
+        let pass = graph.render(label!("fog cover")).depth(image);
+        let pass = culled(cull.as_ref(), skinned(skin.as_ref(), pass)).add();
+        (pass, image)
+    });
     let clusters = lighting.plan(graph);
     Before {
         skin,
@@ -410,6 +427,7 @@ fn plan_before(
         cull,
         clusters,
         shadows,
+        cover,
     }
 }
 
@@ -441,6 +459,7 @@ fn plan_draws(
         cull,
         clusters,
         shadows,
+        cover,
     } = before;
     let reads = Reads::new(skin, particles, clusters, shadows, data, viewing);
     let skin = reads.skin;
@@ -601,7 +620,8 @@ fn plan_draws(
     let fog = fogged.then(|| {
         let sky_light = plan.iter().flat_map(sky::Plan::sampled);
         let clusters = reads.clusters.map(|clusters| clusters.buffer);
-        let volume = (viewing.fog_volume).map(|volumed| (volumed, reads.lit(), clusters));
+        let covered = cover.map(|(_, image)| image);
+        let volume = (viewing.fog_volume).map(|volumed| (volumed, reads.lit(), clusters, covered));
         let plan = FogPass::plan(graph, size, depth, hdr, sky_light, volume);
         let blended = reads.shading(graph.render(label!("view blended")), cull, [None; 3]);
         let blended = match plan.sums() {
