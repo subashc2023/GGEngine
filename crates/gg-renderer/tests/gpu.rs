@@ -141,6 +141,8 @@ fn main() -> ExitCode {
         path_traced_emitters_in_rough_reflections_converge,
         path_traced_light_is_even_where_a_normal_map_turns_from_the_view,
         metal_turned_from_the_view_reflects_no_sky,
+        the_rasters_sky_light_on_bumps_matches_paths_traced,
+        the_rasters_sky_reflections_on_bumps_under_taa_match_paths_traced,
         specular_glossiness_shades_as_its_metallic_roughness_equal,
         a_skys_sun_lights_once,
         a_skys_bright_cloud_isnt_its_sun,
@@ -298,6 +300,8 @@ fn main() -> ExitCode {
         path_traced_emitters_in_rough_reflections_converge,
         path_traced_light_is_even_where_a_normal_map_turns_from_the_view,
         metal_turned_from_the_view_reflects_no_sky,
+        the_rasters_sky_light_on_bumps_matches_paths_traced,
+        the_rasters_sky_reflections_on_bumps_under_taa_match_paths_traced,
     );
     WALKED.store(false, Ordering::Relaxed);
     run!(tests, walked_paths_find_what_ray_queries_find);
@@ -14097,6 +14101,242 @@ fn metal_turned_from_the_view_reflects_no_sky() {
             "{what}'s brightest channel of the metal"
         );
     }
+}
+
+/// The raster's sky light on a normal map's bumps matches paths traced, which take nothing from
+/// below the interpolated normal's horizon.
+///
+/// White Lambertian squares lie under [`graded_sky`], their normals tilted as [`BUMPS`] says. They
+/// face straight down, down at 45 degrees, sideways, up at 45 degrees and straight up, each way
+/// seen head-on alone. Each square's mean light is within [`BUMPS_SKY_LIGHT_ERROR`] of 256 paths a
+/// pixel. The irradiance toward the bent normal alone was up to 9.5% too bright facing up, 42%
+/// sideways and 4.7 times the paths' facing down.
+fn the_rasters_sky_light_on_bumps_matches_paths_traced() {
+    let Some(mut renderer) = tracing_renderer(BUMPS_SIDE, BUMPS_SIDE) else {
+        return;
+    };
+    renderer.read_light(true);
+    let mut stores = Stores::default();
+    stores.sky = Some(graded_sky(&mut stores.textures));
+    let white = Material {
+        base_color: Vec4::ONE,
+        workflow: metallic(0.0, 1.0),
+        specular: 0.0,
+        ..Material::default()
+    };
+    let bumps = bumps(&mut stores, white);
+    let viewport = filling([BUMPS_SIDE; 2]);
+    let mut missed = Vec::new();
+    let mut found = Vec::new();
+    for (facing, &up) in BUMPS_FACING.iter().enumerate() {
+        let (draws, viewpoint) = bumps_facing(&bumps, up, 0.0);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
+        let raster = light_read(&renderer);
+        let view = (viewport, viewpoint, &draws);
+        let traced = traced_light(&mut renderer, &mut stores, view, 256, TRACED_BOUNCES);
+        for &(at, tilt, toward) in &BUMPS {
+            let [raster, traced] = [&raster, &traced].map(|light| bump_light(light, at, 0.0));
+            let off = raster / traced - 1.0;
+            let line = format!(
+                "facing {up} degrees up, tilted {tilt} toward {toward}: {:+.1}%",
+                100.0 * off
+            );
+            if off.abs() >= BUMPS_SKY_LIGHT_ERROR[facing][(tilt / 30.0) as usize] {
+                missed.push(line.clone());
+            }
+            found.push(line);
+        }
+    }
+    println!("{}", found.join("\n"));
+    assert!(
+        missed.is_empty(),
+        "the raster's sky light on bumps misses by: {}",
+        missed.join("; ")
+    );
+}
+
+/// How far [`the_rasters_sky_light_on_bumps_matches_paths_traced`]'s squares may stray, as a share
+/// of the paths' luminance: by [`BUMPS_FACING`], then by tilt, 0, 30 and 64 degrees.
+///
+/// Facing up, each is within 0.3%: the ground below the horizon, all a floor's bumps hide, is even.
+/// Elsewhere the sky above is graded, so its light round the hidden part's middle isn't that
+/// part's. Tilted 64 degrees, the raster is 3.4% over up at 45 degrees, 4.7% under sideways and
+/// 8.9% over down at 45 degrees. Facing down, it's up to 11% over tilted 30 degrees and 50% tilted
+/// 64, as docs/DEFECTS.md keeps.
+const BUMPS_SKY_LIGHT_ERROR: [[f32; 3]; 5] = [
+    [0.01, 0.13, 0.6],
+    [0.01, 0.025, 0.12],
+    [0.01, 0.015, 0.07],
+    [0.01, 0.01, 0.05],
+    [0.01, 0.01, 0.01],
+];
+
+/// The raster's sky reflections on a normal map's bumps under TAA match paths traced, which take
+/// nothing from below the interpolated normal's horizon.
+///
+/// [`the_rasters_sky_light_on_bumps_matches_paths_traced`]'s squares are metal of F0 (0.9, 0.8,
+/// 0.6) and roughness 0.5, seen 45 degrees off head-on, toward their +Y. Under TAA, the sky's
+/// specular light is `sky_lobe`'s taps. Once TAA settles, each square's mean light is within
+/// [`BUMPS_REFLECTION_ERROR`] of 256 paths a pixel. The squares tilted 64 degrees away from the
+/// view show black in both. Taps that took light from below the horizon were up to 1.7 times the
+/// paths' light facing up, 2.6 times sideways and 25 times facing down.
+fn the_rasters_sky_reflections_on_bumps_under_taa_match_paths_traced() {
+    let Some(mut renderer) = tracing_renderer(BUMPS_SIDE, BUMPS_SIDE) else {
+        return;
+    };
+    let mut stores = Stores::default();
+    stores.sky = Some(graded_sky(&mut stores.textures));
+    let gold = Material {
+        base_color: Vec4::new(0.9, 0.8, 0.6, 1.0),
+        workflow: metallic(1.0, 0.5),
+        ..Material::default()
+    };
+    let bumps = bumps(&mut stores, gold);
+    let viewport = filling([BUMPS_SIDE; 2]);
+    let light = |frame: Vec<u8>| -> Vec<Vec3> {
+        (frame.as_chunks::<4>().0.iter())
+            .map(|&[r, g, b, _]| Vec3::new(decoded(r), decoded(g), decoded(b)))
+            .collect()
+    };
+    let mut missed = Vec::new();
+    let mut found = Vec::new();
+    for (facing, &up) in BUMPS_FACING.iter().enumerate() {
+        let (draws, viewpoint) = bumps_facing(&bumps, up, 45.0);
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        for _ in 0..TAA_SETTLES {
+            let data = RenderData {
+                antialiasing: Antialiasing::Taa,
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+        }
+        let raster = light(frame_pixels(&mut renderer));
+        let frame = traced(&mut renderer, &mut stores, viewport, viewpoint, &draws, 256);
+        let traced = light(frame);
+        for &(at, tilt, toward) in &BUMPS {
+            let [raster, traced] = [&raster, &traced].map(|light| bump_light(light, at, 45.0));
+            let case = format!("facing {up} degrees up, tilted {tilt} toward {toward}");
+            if traced == 0.0 {
+                if raster != 0.0 {
+                    missed.push(format!("{case}: {raster} where the paths show black"));
+                }
+                continue;
+            }
+            let off = raster / traced - 1.0;
+            let line = format!("{case}: {:+.1}%", 100.0 * off);
+            if off.abs() >= BUMPS_REFLECTION_ERROR[facing][(tilt / 30.0) as usize] {
+                missed.push(line.clone());
+            }
+            found.push(line);
+        }
+    }
+    println!("{}", found.join("\n"));
+    assert!(
+        missed.is_empty(),
+        "the raster's sky reflections on bumps under TAA miss by: {}",
+        missed.join("; ")
+    );
+}
+
+/// How far [`the_rasters_sky_reflections_on_bumps_under_taa_match_paths_traced`]'s squares may
+/// stray, as a share of the paths' luminance: by [`BUMPS_FACING`], then by tilt, 0, 30 and 64
+/// degrees.
+///
+/// The raster is within 1.3% untilted, 3.5% tilted 30 degrees and 4.2% tilted 64, all dark: each
+/// tap's blur, as docs/DEFECTS.md keeps.
+const BUMPS_REFLECTION_ERROR: [[f32; 3]; 5] = [[0.03, 0.06, 0.07]; 5];
+
+/// The bumps tests' squares ([`the_rasters_sky_light_on_bumps_matches_paths_traced`]): each one's
+/// place in a 3 by 3, and its normal map's tilt and the way it tilts, in degrees: 0 toward the
+/// square's +X, 90 its +Y. The middle one's map leaves the normal as it is.
+const BUMPS: [([i32; 2], f32, f32); 9] = [
+    ([0, 0], 0.0, 0.0),
+    ([1, 0], 30.0, 0.0),
+    ([0, 1], 30.0, 90.0),
+    ([-1, 0], 30.0, 180.0),
+    ([0, -1], 30.0, 270.0),
+    ([1, 1], 64.0, 0.0),
+    ([-1, 1], 64.0, 90.0),
+    ([-1, -1], 64.0, 180.0),
+    ([1, -1], 64.0, 270.0),
+];
+
+/// How far up the bumps tests' squares face, in degrees, from straight down to straight up.
+const BUMPS_FACING: [f32; 5] = [-90.0, -45.0, 0.0, 45.0, 90.0];
+
+/// The bumps tests' view's pixels across and down.
+const BUMPS_SIDE: u32 = 105;
+
+/// The bumps tests' view's pixels per unit of the world.
+const BUMPS_PER_UNIT: f32 = 15.0;
+
+/// [`BUMPS`]' squares of `material`, each with its own normal map, added to `stores`.
+fn bumps(stores: &mut Stores, material: Material) -> Vec<MeshDraw> {
+    let square = model_square(&mut stores.meshes);
+    (BUMPS.iter().enumerate())
+        .map(|(i, &(_, tilt, toward))| {
+            let [tilt, toward] = [tilt, toward].map(math::to_radians);
+            let sine = math::libm::sinf(tilt);
+            let byte = |axis: f32| (255.0 * (0.5 + 0.5 * sine * axis)).round() as u8;
+            let x = byte(math::libm::cosf(toward));
+            let y = byte(math::libm::sinf(toward));
+            let pixels = [[x, y, 255, 255]; 16];
+            let texels = Texels::Map(Map::Normal);
+            let name = format!("bumps {i}");
+            let added = (stores.textures).add(&name, [4, 4], pixels.as_flattened(), texels);
+            let bumped = Material {
+                normal_texture: Some(Sampled::of(added.expect("a map"))),
+                ..material
+            };
+            let bumped = stores.materials.add(&bumped);
+            MeshDraw::with_material(square, bumped, &stores.materials, &mut stores.shaders)
+        })
+        .collect()
+}
+
+/// [`bumps`]' squares facing `up` degrees up, 2 across and 2.2 apart, and the orthographic
+/// viewpoint that sees them from `seen` degrees off head-on, toward their +Y.
+fn bumps_facing(bumps: &[MeshDraw], up: f32, seen: f32) -> (Draws, Viewpoint) {
+    let turned = Quat::from_rotation_x(-math::to_radians(up));
+    let mut draws = Draws::default();
+    for (&([x, y], _, _), draw) in BUMPS.iter().zip(bumps) {
+        let at = Vec3::new(2.2 * x as f32, 2.2 * y as f32, 0.0);
+        let placed = Mat4::from_quat(turned)
+            * Mat4::from_translation(at)
+            * Mat4::from_scale(Vec3::new(2.0, 2.0, 1.0));
+        draws.push_draw(placed, draw, 0);
+    }
+    let looking = turned * Quat::from_rotation_x(-math::to_radians(seen));
+    let viewpoint = Viewpoint {
+        position: (looking * Vec3::new(0.0, 0.0, 10.0)).as_dvec3(),
+        rotation: looking,
+        projection: Projection::Orthographic {
+            height: BUMPS_SIDE as f32 / BUMPS_PER_UNIT,
+            near: 1.0,
+            far: 30.0,
+        },
+    };
+    (draws, viewpoint)
+}
+
+/// The mean luminance of `light`, its squares laid out as [`bumps_facing`] lays them out seen from
+/// `seen` degrees, over 11 by 11 pixels round the middle of the square at `at`.
+fn bump_light(light: &[Vec3], [x, y]: [i32; 2], seen: f32) -> f32 {
+    let middle = (BUMPS_SIDE / 2) as i32;
+    let apart = 2.2 * BUMPS_PER_UNIT;
+    let center = [
+        middle + (apart * x as f32) as i32,
+        middle - (apart * math::libm::cosf(math::to_radians(seen)) * y as f32) as i32,
+    ];
+    let mut sum = 0.0;
+    for dy in -5..=5 {
+        for dx in -5..=5 {
+            let at = (center[1] + dy) as u32 * BUMPS_SIDE + (center[0] + dx) as u32;
+            sum += luminance(light[at as usize]);
+        }
+    }
+    sum / 121.0
 }
 
 /// A white floor of `workflow`, its normal map tilting its normal 64 degrees from the view, under a

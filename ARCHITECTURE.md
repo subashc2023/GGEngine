@@ -3243,10 +3243,17 @@ with.
     toward it by GGX, as Cycles' GGX takes no view from below its normal, while a Lambertian base
     is lit as ever.
   - Where it turns the normal past the interpolated normal's horizon, ways below that horizon light
-    nothing, except a specular bounce's, as Cycles' `bump_shadowing_term` has it. A model's lights
-    light nothing from there in the raster either. A sprite's do, because its quad only stands for
-    a solid seen from the front. The raster's sky light still counts the sky from there
-    ([DEFECTS.md](docs/DEFECTS.md)).
+    nothing, except a specular bounce's, as Cycles' `bump_shadowing_term` has it. In the raster, a
+    model's lights and sky light nothing from there either, except the split sum's reflections
+    without TAA ([DEFECTS.md](docs/DEFECTS.md)). A sprite's quad only stands for a solid seen from
+    the front, so its normal maps take light from behind it.
+    - The raster's diffuse takes the sky's irradiance toward the normal, less the light of the lune
+      that normal's cosine reaches behind the horizon (shading.slang's `hidden_sky`). The lune's part
+      above the world's horizon is a spherical triangle, whose cosine-weighted area is Lambert's
+      formula's. The ground below is taken as even, and the sky above as its light round the lune's
+      middle. So it's exact under a sky even above and below the world's horizon, and on floors over
+      an even ground. Elsewhere it's near ([DEFECTS.md](docs/DEFECTS.md)).
+    - Under TAA, the reflections' taps below the horizon take no light (`sky_tap`).
 - Paths shade a smooth mesh by its interpolated normals, as Cycles does.
   - Next-event estimation takes a light below a triangle's horizon if it's above the interpolated
     normal's, and the shadow ray decides. Bounces below the triangle's horizon end, as Cycles'

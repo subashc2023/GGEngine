@@ -173,7 +173,8 @@ Each phase's milestones, and what each deferred, are in git history.
   normal maps in MikkTSpace's frame as interpolated, in the raster too (2026-12-16)
 - **The raster's normal maps as Cycles renders them**: held pixel by pixel in a box of maps seen
   near grazing, lit from behind and on a smooth sphere; GGX reflects nothing where a map turns the
-  normal from the view, and a model takes no light from behind its surface (2026-12-16)
+  normal from the view, and a model takes no light from behind its surface, of the sky too: its
+  diffuse by a closed form of the hidden sky's light, its reflections by TAA's taps (2026-12-16)
 
 ## Open
 

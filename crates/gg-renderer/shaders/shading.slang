@@ -17,8 +17,9 @@
 //   glossiness.
 // - Smith's height-correlated visibility, and light falloff by KHR_lights_punctual's reference.
 // - A normal map's normal as paths traced and Cycles take it: GGX reflects nothing where it turns
-//   from the view (`Surface::specular_weight`), and a model's lights don't light it from below its
-//   interpolated normal (`reflected`).
+//   from the view (`Surface::specular_weight`), and a model's lights and sky light it from nowhere
+//   below its interpolated normal (`reflected`, `hidden_sky`, `sky_tap`). The split sum's
+//   reflections still take the sky from there (docs/DEFECTS.md).
 // - Roughness widened by how far the normal turns across the pixel (`filtered_roughness`), so a
 //   highlight narrower than a pixel spreads over it rather than flickering as it moves.
 // - The sky's prefiltered light by the split sum, looked up toward the normal as roughness grows.
@@ -477,6 +478,9 @@ struct SkyLobe {
     float3 b;
     float3 n;
     float3 v;
+    // The normal below whose horizon a tap takes no light: the interpolated normal on a solid's
+    // surface (`lit`'s `solid`), else `n`, below whose horizon no tap falls.
+    float3 horizon;
     float alpha;
     float alpha2;
     float lambda_v;
@@ -489,7 +493,9 @@ struct SkyLobe {
 };
 
 // Adds `sky_lobe`'s tap `i` of `lobe`, turned by `turned`: its light times its weight to `sum`,
-// and its weight to `weights`; nothing where it reflects below the horizon.
+// and its weight to `weights`; nothing where it reflects below the horizon. Below the interpolated
+// normal's horizon it adds its weight alone: paths traced take no light from there, as Cycles'
+// samples don't (trace.slang's header).
 void sky_tap(Frame* frame, Surface surface, SkyLobe lobe, uint i, float2 turned,
              inout float3 sum, inout float3 weights) {
     float2 u = frac(float2(float(i), float(i * SKY_LATTICE)) / float(SKY_TAPS) + turned);
@@ -512,11 +518,16 @@ void sky_tap(Frame* frame, Surface surface, SkyLobe lobe, uint i, float2 turned,
     float spread = m.z * m.z * (alpha2 - 1.0) + 1.0;
     float density = alpha2 / (PI * spread * spread) * lobe.per_distribution;
     float solid = 1.0 / (SKY_TAPS_AVERAGED * density);
-    // Each level's texels span 4 times the last's solid angle; l.z, in radians, is about the tap's
-    // height above the horizon, and the next level's texel spans 2^(level + 1) of the first's
-    // across.
-    float level = min(0.5 * log2(solid / lobe.texel), log2(l.z / lobe.width) - 1.0);
     float3 way = l.x * lobe.t + l.y * lobe.b + l.z * lobe.n;
+    float above = dot(way, lobe.horizon);
+    if (above < 0.0) {
+        weights += weight;
+        return;
+    }
+    // Each level's texels span 4 times the last's solid angle; the lesser of l.z and `above`, in
+    // radians, is about the tap's height above the horizons, and the next level's texel spans
+    // 2^(level + 1) of the first's across.
+    float level = min(0.5 * log2(solid / lobe.texel), log2(min(l.z, above) / lobe.width) - 1.0);
     sum += weight * cubes[frame.radiance]
         .SampleLevel(samplers[LINEAR_CLAMP], way, clamp(level, 0.0, lobe.most)).rgb;
     weights += weight;
@@ -525,7 +536,8 @@ void sky_tap(Frame* frame, Surface surface, SkyLobe lobe, uint i, float2 turned,
 // The prefiltered sky's light over `surface`'s GGX lobe toward its view, per unit of reflectance,
 // by taps that `pixel` turns each frame, where the split sum's one lookup misses a glancing view's
 // lobe: `SKY_TAPS` where `strong`, half of them elsewhere. False if no tap reflects above the
-// horizon.
+// horizon. Where `solid`, as `lit` says, a tap below the interpolated normal's horizon counts its
+// weight but no light, as a normal map's bumps on paths traced take none from there.
 // - Each tap reflects the view off a normal visible from it, drawn as trace.slang's
 //   `visible_normal` draws them, from Eto and Tokuyoshi's bounded cap ("Bounded VNDF Sampling for
 //   Smith-GGX Reflections", 2023): less the normals whose reflections all fall below the horizon,
@@ -539,11 +551,12 @@ void sky_tap(Frame* frame, Surface surface, SkyLobe lobe, uint i, float2 turned,
 //   its density. Each level averages the one before, so its blur reaches about a texel: unlike the
 //   specular light's levels, whose GGX lobes reach far, it can be kept above the horizon. So a
 //   tap reads no level whose texels, or the next level's that trilinear filtering takes, span
-//   more than its height above the horizon: the ground below adds no light the lobe can't see.
+//   more than its height above either horizon: what's below adds no light the lobe can't see.
 // - The taps lie on a lattice of the cap's two numbers (`SKY_LATTICE`), turned by the pixel's
 //   noise for the frame (`noise_at`, `Frame::sky_noise`). Half the taps are the lattice's even
 //   ones.
-bool sky_lobe(Frame* frame, Surface surface, uint2 pixel, bool strong, out float3 radiance) {
+bool sky_lobe(Frame* frame, Surface surface, uint2 pixel, bool strong, bool solid,
+              out float3 radiance) {
     radiance = float3(0.0);
     if (frame.radiance == 0) {
         return false;
@@ -551,6 +564,7 @@ bool sky_lobe(Frame* frame, Surface surface, uint2 pixel, bool strong, out float
     SkyLobe lobe;
     float3 n = surface.normal;
     lobe.n = n;
+    lobe.horizon = solid ? surface.vertex_normal : n;
     // About the normal, the view in the XZ plane, at the cosine the rest of shading takes.
     float3 across = surface.view - n * dot(surface.view, n);
     float sideways = dot(across, across);
@@ -603,12 +617,78 @@ bool sky_lobe(Frame* frame, Surface surface, uint2 pixel, bool strong, out float
     return true;
 }
 
+// The angle between `u` and `v`, which needn't be unit: atan2's, exact near 0 and π, where acos's
+// isn't.
+float angle_between(float3 u, float3 v) {
+    return atan2(length(cross(u, v)), dot(u, v));
+}
+
+// What the irradiance looked up toward a normal map's normal `n` takes from below the
+// interpolated normal `v`'s horizon, in the irradiance cube's units, irradiance over π. Paths
+// traced and Cycles' Lambertian take nothing from there (`reflected`).
+// - What `n`'s cosine reaches behind that horizon is a lune, which takes (1 - n.v) / 2 of a sky of
+//   1: the tilted plane's (1 + cos θ) / 2 is what's left.
+// - The lune's part above the world's horizon is the triangle n.w > 0, v.w < 0, w.y > 0. By
+//   Lambert's formula, it takes half the sum, over its edges, of each edge's angle times `n`'s
+//   cosine to the inward normal of the edge's circle, over π. Where two circles are one, it's all
+//   the lune or none of it.
+// - The ground below the world's horizon is taken as even: the cube's light straight down. So a
+//   floor's hidden light is exact under any sky over an even ground.
+// - The sky above it is the cube's light toward the lune's middle, lifted to the horizon if below,
+//   less the ground that lookup takes: (1 - y) / 2 of its cosine's weight. The lune's
+//   cosine-weighted middle is along θ n - sin θ v. So the whole is exact under a sky even above
+//   the horizon and even below.
+float3 hidden_sky(Frame* frame, float3 n, float3 v) {
+    float cosine = dot(n, v);
+    float lune = 0.5 - 0.5 * cosine;
+    if (lune < 1e-6) {
+        return float3(0.0);
+    }
+    float3 up = float3(0.0, 1.0, 0.0);
+    float3 behind = -v;
+    float3 behind_up = cross(behind, up);
+    float3 up_n = cross(up, n);
+    float3 n_behind = cross(n, behind);
+    float above;
+    if (dot(behind_up, behind_up) < 1e-12) {
+        above = v.y > 0.0 ? 0.0 : lune;
+    } else if (dot(up_n, up_n) < 1e-12) {
+        above = n.y > 0.0 ? lune : 0.0;
+    } else {
+        // Each corner is where two circles meet, along the cross product of their normals, signed
+        // to lie inside the third.
+        float inside = dot(n, behind_up) >= 0.0 ? 1.0 : -1.0;
+        behind_up *= inside;
+        up_n *= inside;
+        n_behind *= inside;
+        float along_n = angle_between(up_n, n_behind);
+        float along_behind = angle_between(n_behind, behind_up);
+        float along_up = angle_between(behind_up, up_n);
+        above = clamp((along_n - along_behind * cosine + along_up * n.y) / (2.0 * PI), 0.0, lune);
+    }
+    SamplerState clamp_ = samplers[LINEAR_CLAMP];
+    TextureCube irradiance = cubes[frame.irradiance];
+    float3 ground = irradiance.SampleLevel(clamp_, -up, 0.0).rgb;
+    float3 hidden = ground * (lune - above);
+    if (above > 0.0) {
+        float sine = length(n_behind);
+        float3 middle = atan2(sine, cosine) * n - sine * v;
+        middle.y = max(middle.y, 0.0);
+        float3 way = dot(middle, middle) > 1e-12 ? normalize(middle) : up;
+        float3 seen = irradiance.SampleLevel(clamp_, way, 0.0).rgb;
+        float3 sky = max((seen - ground * (0.5 - 0.5 * way.y)) / (0.5 + 0.5 * way.y), 0.0);
+        hidden += sky * above;
+    }
+    return hidden;
+}
+
 // The sky's light that `surface` diffuses, as luminance before the exposure, and reflects, in
 // `specular_light`, by the split sum: `metallic` of it metal, as `brdf` mixes them. Specular takes
 // `specular_occlusion` and 1 less `taken`, the reflection's share. `reflectance`: how much of a
 // reflection's light it reflects, by `Surface::specular_weight`, so none where a normal map turns
 // the normal from the view. Under TAA, with `taps`, the specular's light is `sky_lobe`'s, turned by
-// `pixel`, in place of the split sum's lookup.
+// `pixel`, in place of the split sum's lookup. Where `solid`, as `lit` says, the diffuse takes
+// nothing from below the interpolated normal's horizon (`hidden_sky`).
 // - A metallic-roughness material's dielectric reflects its coat's albedo toward the view, A(v),
 //   which Multiscatter GGX's scattering more than once already scales. Its base takes the sky's
 //   irradiance times 1 less A(v), as the coat's base takes a uniform sky. Under any other sky it
@@ -620,13 +700,17 @@ bool sky_lobe(Frame* frame, Surface surface, uint2 pixel, bool strong, out float
 //   takes all of `sky_lobe`'s taps only where that's `SKY_TAPS_ALL` or more, and half elsewhere.
 //   No tap decides, so both counts' mean is the same. Where none of it shows, it takes no tap.
 float3 sky_light(Frame* frame, Surface surface, float metallic, float occlusion, float taken,
-                 uint2 pixel, bool taps, out float3 reflectance, out float3 specular_light) {
+                 uint2 pixel, bool taps, bool solid, out float3 reflectance,
+                 out float3 specular_light) {
     SamplerState clamp_ = samplers[LINEAR_CLAMP];
     float3 normal = surface.normal;
     float n_dot_v = surface.n_dot_v;
     float roughness = surface.roughness;
-    float3 diffuse = cubes[frame.irradiance].SampleLevel(clamp_, normal, 0.0).rgb
-        * surface.diffuse_color * occlusion;
+    float3 irradiance = cubes[frame.irradiance].SampleLevel(clamp_, normal, 0.0).rgb;
+    if (solid) {
+        irradiance = max(irradiance - hidden_sky(frame, normal, surface.vertex_normal), 0.0);
+    }
+    float3 diffuse = irradiance * surface.diffuse_color * occlusion;
     // The metal's GGX's reflectance scattering once, its head-on color's scale and bias by the
     // split sum's table, by its weight; and the coat's albedo, by the dielectric's share.
     float2 table = textures[frame.brdf].SampleLevel(clamp_, float2(n_dot_v, roughness), 0.0).rg;
@@ -636,7 +720,7 @@ float3 sky_light(Frame* frame, Surface surface, float metallic, float occlusion,
     float3 prefiltered;
     if (!taps || frame.sky_noise == 0 || luminance(reflectance) * shown <= 0.0
         || !sky_lobe(frame, surface, pixel, luminance(reflectance) * shown >= SKY_TAPS_ALL,
-                     prefiltered)) {
+                     solid, prefiltered)) {
         float level = roughness * float(frame.specular_levels - 1);
         // The cube's lobes are about their texels' ways, but a rough surface's isn't about the
         // mirror way: it leans toward the normal, where the mirror way's would reach below the
@@ -1082,10 +1166,10 @@ float3 passing(Frame* frame, float* coat, Material material, float3 world, float
 // `roughness`: the surface's, as `filtered_roughness` widens it. `pixel`: where it's shown. `taps`:
 // whether TAA's history holds the point whole, as it holds what's opaque or masked, so the sky's
 // specular light may take `sky_lobe`'s taps. `solid`: whether the point is on a solid's surface,
-// which hides lights below its interpolated normal from its normal map's bumps (`reflected`), as a
-// model's is. A sprite's quad only stands for a solid seen from the front, so its map's normals
-// take light from behind it. Where `view_mode` asks: an input (`surface_in_mode`), or a part of its
-// light, exposed, unhazed, none for what's unlit.
+// which hides lights and the sky below its interpolated normal from its normal map's bumps
+// (`reflected`, `hidden_sky`), as a model's is. A sprite's quad only stands for a solid seen from
+// the front, so its map's normals take light from behind it. Where `view_mode` asks: an input
+// (`surface_in_mode`), or a part of its light, exposed, unhazed, none for what's unlit.
 //
 // `frame` is read through, each field where it's used. Held whole, its 528 bytes spilled from an
 // M3's registers each pixel: 8 of Bistro's 47 ms at 3024×1890. `lights` and `coat` are its lights'
@@ -1127,7 +1211,7 @@ float4 lit(Frame* frame, Light* lights, float* coat, Material material, float3 w
     if (frame.specular_levels > 0) {
         float3 reflectance;
         sky_diffused = sky_light(frame, lit, metallic, occlusion, reflection.a, pixel, taps,
-                                 reflectance, sky_reflected);
+                                 solid, reflectance, sky_reflected);
         mirrored = reflection.rgb * reflection.a * reflectance;
     }
     float exposure = frame.exposure;
