@@ -1308,12 +1308,6 @@ float3 path<S : IScene>(Frame frame, S scene, float3 origin, float3 direction, u
         float metallic;
         Surface lit = surface_of(material, at.world, -direction, at.normal, at.tangent, at.front,
                                  color.rgb, surface, roughness, mapped, push.coat, metallic);
-        // A normal map can turn the normal away from the view. Cycles' GGX then reflects nothing
-        // toward it, as it takes no view from below its normal, while its Lambertian is as lit as
-        // ever.
-        if (dot(lit.normal, -direction) <= 0.0) {
-            lit.specular_weight = float3(0.0);
-        }
         // A flat face's own normal, as Cycles takes it, where its corners' packed copies of it
         // would tip ways at its horizon to either side.
         if (at.flat) {

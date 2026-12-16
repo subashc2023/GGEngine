@@ -1,0 +1,57 @@
+# The Cornell box of cornell_box_gold.txt, normal-mapped: a floor of glossy gold, a wall of glossy
+# black plastic, the green wall and the back wall, and a knobbly matte sphere in place of the
+# blocks. Like it, only point lights and the sun light it. gpu.rs's
+# `the_rasters_lights_match_cycles_in_the_cornell_box` draws it through the raster, and
+# tools/blender's cycles_reference.py renders its reference with Cycles: direct light only, no
+# object casting shadows, and a sample at each pixel's middle.
+#
+# Its format is cornell_box_smooth.txt's.
+#
+# - The floor and the plastic wall are seen 11 to 19 degrees from grazing, and their map tilts
+#   normals up to 45 degrees. So many texels turn the normal from the view, where Cycles' GGX
+#   reflects nothing.
+# - The sun shines on the green wall from 17 degrees behind it. Where the map tilts the normal
+#   toward the sun, Cycles takes none of its light: the wall hides it. So do the sphere's knobs
+#   past each light's terminator.
+# - The sphere's map takes MikkTSpace's frame on a smooth mesh, as cornell_box_smooth.txt's.
+# - Only flat faces are glossy. The raster widens GGX's roughness where the interpolated normal
+#   turns across a pixel (shading.slang's `filtered_roughness`), so its highlights on curved
+#   meshes differ from Cycles' by design.
+
+size 128 128
+camera 0.278 0.273 -0.8  0.278 0.273 0  39.3077
+point 0.278 0.45 0.28  0.2 0.16 0.1
+point 0.3 0.26 0.5  0.02 0.03 0.05
+point 0.07 0.12 0.02  0.02 0.012 0.004
+sun 0.3 -0.5 0.81  1 1 1.1
+material plain  0.725 0.71 0.68  0 0 0
+material back  0.725 0.71 0.68  0 0 0
+material green  0.14 0.45 0.091  0 0 0
+material knobbly  0.7 0.72 0.75  0 0 0
+metal gold  0.9 0.8 0.6  0.25
+plastic black  0 0 0  0.3
+
+texture tilts  4 4  normal repeat
+texels 0 0.5  0.375 -0.375  -0.5 0  0.125 -0.625
+texels -0.375 0.25  0 -0.5  0.5 0.25  -0.25 -0.375
+texels 0.25 0.375  -0.125 -0.25  0 0  0.375 0.5
+texels -0.5 -0.5  0.25 0  -0.25 0.625  0.5 -0.125
+
+texture knobs  4 4  normal repeat
+texels 0.375 0.25  -0.25 0.375  0 -0.5  0.125 0
+texels -0.5 0  0.25 -0.25  0.375 0.375  -0.125 0.25
+texels 0 0.5  -0.375 -0.25  0.25 0.125  0.5 -0.125
+texels 0.25 -0.375  0 0  -0.25 0.25  -0.375 0.125
+
+map gold normal tilts
+map black normal tilts
+map green normal tilts
+map back normal tilts
+map knobbly normal knobs
+
+quad gold 0.5528 0 0 0 1  0 0 0 1 1  0 0 0.5592 1 0  0.5496 0 0.5592 0 0
+quad plain 0 0.5488 0  0.556 0.5488 0  0.556 0.5488 0.5592  0 0.5488 0.5592
+quad back 0.5496 0 0.5592 0 1  0 0 0.5592 1 1  0 0.5488 0.5592 1 0  0.556 0.5488 0.5592 0 0
+quad green 0 0 0.5592 0 1  0 0 0 1 1  0 0.5488 0 1 0  0 0.5488 0.5592 0 0
+quad black 0.5528 0 0 0 1  0.5496 0 0.5592 1 1  0.556 0.5488 0.5592 1 0  0.556 0.5488 0 0 0
+sphere knobbly  0.38 0.131 0.33  0.13  10 6  3 2

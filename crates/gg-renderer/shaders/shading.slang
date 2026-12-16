@@ -16,6 +16,9 @@
 //   color, 1 less that color's strongest channel, less Fresnel at v.h. Roughness is 1 less
 //   glossiness.
 // - Smith's height-correlated visibility, and light falloff by KHR_lights_punctual's reference.
+// - A normal map's normal as paths traced and Cycles take it: GGX reflects nothing where it turns
+//   from the view (`Surface::specular_weight`), and a model's lights don't light it from below its
+//   interpolated normal (`reflected`).
 // - Roughness widened by how far the normal turns across the pixel (`filtered_roughness`), so a
 //   highlight narrower than a pixel spreads over it rather than flickering as it moves.
 // - The sky's prefiltered light by the split sum, looked up toward the normal as roughness grows.
@@ -301,8 +304,9 @@ struct Surface {
     float alpha2;
     float roughness;
     // What specular light is scaled by: 1, or 0 where the view shows diffuse light alone (a
-    // diffuse color of 0 shows specular alone), or where paths traced see a point from below its
-    // normal.
+    // diffuse color of 0 shows specular alone). Also 0 where a normal map turns the normal from
+    // the view: Cycles' GGX then reflects nothing toward it, as it takes no view from below its
+    // normal, while its Lambertian is as lit as ever.
     float3 specular_weight;
     // Schlick's head-on color of the metal, or of a specular-glossiness material's specular, and
     // what its GGX takes of that Fresnel: how metallic the point is, times 1 more than
@@ -410,14 +414,17 @@ float3 through_toward_view(Surface surface) {
 
 // The light the frame's `i`th light reflects from `surface` toward the view by `brdf`, the coat's
 // tables `coat`, before the exposure. Light `shadowing` takes `shadow`, as `shadow_of` found it.
+// On a `solid`'s surface (`lit`), none comes from below the interpolated normal, however a normal
+// map turns the normal toward the light: the surface hides it, as paths traced and Cycles take it.
 float3 reflected(Light* lights, float* coat, Surface surface, uint i, uint shadowing,
-                 float shadow) {
+                 float shadow, bool solid) {
     float3 to_light;
     float3 radiance = arriving(lights, i, surface.world, to_light);
     float n_dot_l = dot(surface.normal, to_light);
     // None from behind, or from past its range or outside its cone: a cluster lists every light
     // reaching its box, and most of its points can lie beyond a light's range.
-    if (n_dot_l <= 0.0 || all(radiance <= 0.0)) {
+    if (n_dot_l <= 0.0 || (solid && dot(surface.vertex_normal, to_light) < 0.0)
+        || all(radiance <= 0.0)) {
         return float3(0.0);
     }
     if (i == shadowing) {
@@ -599,8 +606,9 @@ bool sky_lobe(Frame* frame, Surface surface, uint2 pixel, bool strong, out float
 // The sky's light that `surface` diffuses, as luminance before the exposure, and reflects, in
 // `specular_light`, by the split sum: `metallic` of it metal, as `brdf` mixes them. Specular takes
 // `specular_occlusion` and 1 less `taken`, the reflection's share. `reflectance`: how much of a
-// reflection's light it reflects. Under TAA, with `taps`, the specular's light is `sky_lobe`'s,
-// turned by `pixel`, in place of the split sum's lookup.
+// reflection's light it reflects, by `Surface::specular_weight`, so none where a normal map turns
+// the normal from the view. Under TAA, with `taps`, the specular's light is `sky_lobe`'s, turned by
+// `pixel`, in place of the split sum's lookup.
 // - A metallic-roughness material's dielectric reflects its coat's albedo toward the view, A(v),
 //   which Multiscatter GGX's scattering more than once already scales. Its base takes the sky's
 //   irradiance times 1 less A(v), as the coat's base takes a uniform sky. Under any other sky it
@@ -622,11 +630,11 @@ float3 sky_light(Frame* frame, Surface surface, float metallic, float occlusion,
     // The metal's GGX's reflectance scattering once, its head-on color's scale and bias by the
     // split sum's table, by its weight; and the coat's albedo, by the dielectric's share.
     float2 table = textures[frame.brdf].SampleLevel(clamp_, float2(n_dot_v, roughness), 0.0).rg;
-    reflectance = (surface.metal * table.x + table.y) * surface.metal_weight
-        + (1.0 - metallic) * surface.coat;
+    reflectance = ((surface.metal * table.x + table.y) * surface.metal_weight
+        + (1.0 - metallic) * surface.coat) * surface.specular_weight;
     float shown = specular_occlusion(n_dot_v, occlusion, roughness) * (1.0 - taken);
     float3 prefiltered;
-    if (!taps || frame.sky_noise == 0 || shown <= 0.0
+    if (!taps || frame.sky_noise == 0 || luminance(reflectance) * shown <= 0.0
         || !sky_lobe(frame, surface, pixel, luminance(reflectance) * shown >= SKY_TAPS_ALL,
                      prefiltered)) {
         float level = roughness * float(frame.specular_levels - 1);
@@ -1016,7 +1024,8 @@ Surface surface_of(Material material, float3 world, float3 view, float3 interpol
     out.world = world;
     out.normal = shading_normal(material, interpolated, tangent, front, mapped, out.vertex_normal);
     out.view = view;
-    out.n_dot_v = max(dot(out.normal, view), 1e-4);
+    float facing = dot(out.normal, view);
+    out.n_dot_v = max(facing, 1e-4);
     float3 f0 = specular_color(material, base, surface);
     out.diffuse_color = diffuse_of(material, base, surface, f0);
     out.glossy = (material.flags & SPECULAR_GLOSSINESS) != 0;
@@ -1024,7 +1033,7 @@ Surface surface_of(Material material, float3 world, float3 view, float3 interpol
     float alpha = roughness * roughness;
     out.alpha2 = alpha * alpha;
     out.roughness = roughness;
-    out.specular_weight = float3(1.0);
+    out.specular_weight = float3(facing > 0.0 ? 1.0 : 0.0);
     if (out.glossy) {
         out.metal = f0;
         out.metal_weight = float3(1.0);
@@ -1072,8 +1081,11 @@ float3 passing(Frame* frame, float* coat, Material material, float3 world, float
 // factor's in), `surface`, `mapped` (X and Y, -1 to 1), `occlusion`, `emission`: its maps there.
 // `roughness`: the surface's, as `filtered_roughness` widens it. `pixel`: where it's shown. `taps`:
 // whether TAA's history holds the point whole, as it holds what's opaque or masked, so the sky's
-// specular light may take `sky_lobe`'s taps. Where `view_mode` asks: an input
-// (`surface_in_mode`), or a part of its light, exposed, unhazed, none for what's unlit.
+// specular light may take `sky_lobe`'s taps. `solid`: whether the point is on a solid's surface,
+// which hides lights below its interpolated normal from its normal map's bumps (`reflected`), as a
+// model's is. A sprite's quad only stands for a solid seen from the front, so its map's normals
+// take light from behind it. Where `view_mode` asks: an input (`surface_in_mode`), or a part of its
+// light, exposed, unhazed, none for what's unlit.
 //
 // `frame` is read through, each field where it's used. Held whole, its 528 bytes spilled from an
 // M3's registers each pixel: 8 of Bistro's 47 ms at 3024×1890. `lights` and `coat` are its lights'
@@ -1083,7 +1095,7 @@ float3 passing(Frame* frame, float* coat, Material material, float3 world, float
 float4 lit(Frame* frame, Light* lights, float* coat, Material material, float3 world,
            float3 interpolated, float4 tangent, bool front, float4 color, float4 surface,
            float roughness, float2 mapped, float occlusion, float3 emission, float4 reflection,
-           uint2 pixel, bool taps) {
+           uint2 pixel, bool taps, bool solid) {
     if (frame.view_mode != VIEW_MODE_LIGHT && frame.view_mode < VIEW_MODE_DIRECT_LIGHT) {
         return surface_in_mode(frame.view_mode, material, interpolated, tangent, front, color,
                                surface, roughness, mapped, occlusion, emission);
@@ -1150,11 +1162,11 @@ float4 lit(Frame* frame, Light* lights, float* coat, Material material, float3 w
     float shadow = shadow_of(frame, lights, lit);
     uint everywhere = frame.clusters.everywhere;
     for (uint i = 0; i < everywhere; i++) {
-        light_sum += reflected(lights, coat, lit, i, shadowing, shadow);
+        light_sum += reflected(lights, coat, lit, i, shadowing, shadow, solid);
     }
     if (found == NO_CLUSTER) {
         for (uint i = everywhere; i < frame.light_count; i++) {
-            light_sum += reflected(lights, coat, lit, i, shadowing, shadow);
+            light_sum += reflected(lights, coat, lit, i, shadowing, shadow, solid);
         }
     } else {
         // Through the lights' address, which the bits follow (`Clusters` says why), by a pointer
@@ -1171,7 +1183,7 @@ float4 lit(Frame* frame, Light* lights, float* coat, Material material, float3 w
                 uint bit = firstbitlow(bits);
                 bits &= bits - 1;
                 light_sum += reflected(lights, coat, lit, everywhere + word * 32 + bit, shadowing,
-                                       shadow);
+                                       shadow, solid);
             }
         }
     }

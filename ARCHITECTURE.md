@@ -3039,17 +3039,19 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
   - Without TAA, and on what blends, whose history TAA keeps less of, it's the split sum: one
     lookup in the prefiltered cube, leaning toward the normal as roughness grows, like Filament's.
     It misses a glancing view's lobe ([docs/DEFECTS.md](docs/DEFECTS.md)).
-- The GPU tests hold the raster's lights to Cycles pixel by pixel, in a Cornell box lit only by
-  point lights and the sun, its blocks rough gold
-  (`the_rasters_lights_match_cycles_in_the_cornell_box`).
+- The GPU tests hold the raster's lights to Cycles pixel by pixel, in two Cornell boxes lit only
+  by point lights and the sun (`the_rasters_lights_match_cycles_in_the_cornell_box`). One's blocks
+  are rough gold. The other's surfaces are normal-mapped: glossy gold and black plastic seen near
+  grazing, a wall the sun lights from behind, and a smooth sphere.
   - Cycles renders the box's direct light with no object casting shadows, a sample at each
     pixel's middle. The raster draws it without shadows or antialiasing, and its light is read
     back before tonemapping. So only the BRDFs and the lights' units and falloff can differ.
   - Each pixel is held within Cycles' noise, the raster's rounding to half floats, and 0.02% of its
     light for the raster's packed corners and normals. Over each square of 8 pixels and the image,
     the rounding and that 0.02% count in full, because neighbors round alike.
-  - Pixels beside an edge between quads are left out. Cycles takes about one sample in 1,000 up to
-    half a pixel from the middle, whatever its filter, which shows past its noise across an edge.
+  - Pixels beside an edge between quads or a map's texels are left out. Cycles takes about one
+    sample in 1,000 up to half a pixel from the middle, whatever its filter, which shows past its
+    noise across an edge.
 - The sky's light takes the coat as lights do. Its specular reflects the coat's albedo toward the
   view, A(v), and its base the sky's irradiance times 1 − A(v), as under a uniform sky. So a white
   dielectric shows all of a white sky, smooth or rough. A specular-glossiness material's diffuse
@@ -3237,10 +3239,14 @@ with.
   MikkTSpace's frame as its bakers and Cycles take it: the interpolated tangent as it is, along U,
   shorter than a unit between unlike corners and not square to the normal, and the bitangent up
   the texture. The raster takes the same frame.
-  - A normal map can turn the normal away from the view. Paths then reflect nothing toward it by
-    GGX, as Cycles' GGX takes no view from below its normal, while a Lambertian base is lit as ever.
+  - A normal map can turn the normal away from the view. Paths and the raster then reflect nothing
+    toward it by GGX, as Cycles' GGX takes no view from below its normal, while a Lambertian base
+    is lit as ever.
   - Where it turns the normal past the interpolated normal's horizon, ways below that horizon light
-    nothing, except a specular bounce's, as Cycles' `bump_shadowing_term` has it.
+    nothing, except a specular bounce's, as Cycles' `bump_shadowing_term` has it. A model's lights
+    light nothing from there in the raster either. A sprite's do, because its quad only stands for
+    a solid seen from the front. The raster's sky light still counts the sky from there
+    ([DEFECTS.md](docs/DEFECTS.md)).
 - Paths shade a smooth mesh by its interpolated normals, as Cycles does.
   - Next-event estimation takes a light below a triangle's horizon if it's above the interpolated
     normal's, and the shadow ray decides. Bounces below the triangle's horizon end, as Cycles'

@@ -233,7 +233,7 @@ Shaded fragment_main(Varyings input, bool front: SV_IsFrontFace) {
 #endif
     out.color = lit(frame, whole.lights, whole.coat, material, input.world, input.normal,
                     input.tangent, shows_front, color, surface, roughness, mapped, occlusion,
-                    emission, reflected, pixel, taps);
+                    emission, reflected, pixel, taps, true);
     out.motion = float4(input.moved, 0.0);
 #if defined(GLASS)
     // Its light where it covers, `a`, added to what `through_main` left of what's behind, which is

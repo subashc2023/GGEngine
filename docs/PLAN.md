@@ -171,6 +171,9 @@ Each phase's milestones, and what each deferred, are in git history.
 - **Smooth meshes as Cycles renders them**: paths held to Cycles on coarse smooth spheres, their
   shadow rays lifted off facets near the terminator as Cycles' Geometry Offset lifts them, and
   normal maps in MikkTSpace's frame as interpolated, in the raster too (2026-12-16)
+- **The raster's normal maps as Cycles renders them**: held pixel by pixel in a box of maps seen
+  near grazing, lit from behind and on a smooth sphere; GGX reflects nothing where a map turns the
+  normal from the view, and a model takes no light from behind its surface (2026-12-16)
 
 ## Open
 

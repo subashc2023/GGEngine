@@ -34,9 +34,11 @@ gg art run tools/blender/cycles_reference.py --args \
 ## Holding the raster's lights to Cycles
 
 `the_rasters_lights_match_cycles_in_the_cornell_box` compares the raster's light with Cycles' in
-[cornell_box_gold.txt](tests/references/cornell_box_gold.txt): matte walls and blocks of rough
-gold, lit only by point lights and the sun. Its reference is Cycles' direct light, with no object
-casting shadows and a sample at each pixel's middle. After changing the box, render it again:
+two boxes lit only by point lights and the sun:
+[cornell_box_gold.txt](tests/references/cornell_box_gold.txt), matte walls and blocks of rough
+gold, and [cornell_box_bumps.txt](tests/references/cornell_box_bumps.txt), its surfaces
+normal-mapped. Each reference is Cycles' direct light, with no object casting shadows and a sample
+at each pixel's middle. After changing a box, render it again:
 
 ```sh
 gg art run tools/blender/cycles_reference.py --args \
@@ -45,14 +47,16 @@ gg art run tools/blender/cycles_reference.py --args \
     "bounces": 0, "shadows": false, "filter": "point"}'
 ```
 
-- It takes about 17 s on an M5 Max's GPU.
+- It takes about 20 s a box on an M5 Max's GPU.
 - The test runs forward and by meshlets. It writes the raster's light and each pixel's difference
-  over the errors in `target/tmp/cornell_box_gold`, and prints each material's light against
-  Cycles'.
-- Its walls are Lambertian and its blocks metal, which Cycles shades as the raster does. A colored
-  dielectric's coat isn't Cycles' layering
+  over the errors in a folder of `target/tmp` named for each box, and prints each material's light
+  against Cycles'.
+- Its materials are Lambertian, metal and black plastic, which Cycles shades as the raster does. A
+  colored dielectric's coat isn't Cycles' layering
   ([ARCHITECTURE.md](../../ARCHITECTURE.md#reference-path-tracer)). The raster shares the paths'
   coat, and `path_traced_sunlight_matches_the_rasters` and the sky-light tests hold it to them.
+- Only flat faces are glossy. The raster widens GGX's roughness where the interpolated normal turns
+  across a pixel, against flicker, so its highlights on curved meshes aren't Cycles'.
 
 ## Profiling with Tracy
 

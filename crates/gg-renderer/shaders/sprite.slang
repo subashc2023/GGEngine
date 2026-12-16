@@ -443,7 +443,7 @@ MarkedTargets shown(Varyings input) {
 #endif
     float4 shaded = lit(push.frame, whole.lights, whole.coat, material, input.world, input.normal,
                         input.tangent, true, color, surface, roughness_of(material, surface),
-                        mapped, occlusion, float3(0.0), float4(0.0), pixel, taps);
+                        mapped, occlusion, float3(0.0), float4(0.0), pixel, taps, false);
 #if defined(CUT)
     out.color = shaded;
     return out;

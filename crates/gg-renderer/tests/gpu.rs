@@ -140,6 +140,7 @@ fn main() -> ExitCode {
         emissive_draws_add_to_their_emission_when_drawn_and_traced,
         path_traced_emitters_in_rough_reflections_converge,
         path_traced_light_is_even_where_a_normal_map_turns_from_the_view,
+        metal_turned_from_the_view_reflects_no_sky,
         specular_glossiness_shades_as_its_metallic_roughness_equal,
         a_skys_sun_lights_once,
         a_skys_bright_cloud_isnt_its_sun,
@@ -296,6 +297,7 @@ fn main() -> ExitCode {
         emissive_draws_add_to_their_emission_when_drawn_and_traced,
         path_traced_emitters_in_rough_reflections_converge,
         path_traced_light_is_even_where_a_normal_map_turns_from_the_view,
+        metal_turned_from_the_view_reflects_no_sky,
     );
     WALKED.store(false, Ordering::Relaxed);
     run!(tests, walked_paths_find_what_ray_queries_find);
@@ -11035,21 +11037,28 @@ fn paths_traced_through_the_cornell_box_match_cycles(
     }
 }
 
-/// The raster's lights light the Cornell box as Cycles' do, pixel by pixel.
+/// The raster's lights light two Cornell boxes as Cycles' do, pixel by pixel.
 ///
-/// The box is `references/cornell_box_gold.txt`: Lambertian walls, and blocks of rough gold at
-/// roughness 0.25, 0.5, 0.75 and 1, lit only by three point lights and the sun. The raster draws it
-/// as a view without an environment draws: unantialiased, untonemapped, and with no light casting
-/// shadows. Its light is read back as floats. Cycles rendered it from the same camera, by
-/// `tools/blender/cycles_reference.py`: direct light only, no object casting shadows, and a sample
-/// at each pixel's middle, as the raster takes one. So each pixel shows the same point in both, lit
-/// by the same lights, and only the BRDFs and the lights' units and falloff can differ. Cycles took
-/// 16 batches of 16,384 paths a pixel: their mean `cornell_box_gold_direct.pfm` and its standard
-/// error `cornell_box_gold_direct_error.pfm`.
+/// Only three point lights and the sun light each box:
 ///
-/// - Pixels beside an edge between quads are left out. Cycles takes about one sample in 1,000 up to
-///   half a pixel from the middle, whatever its filter, so it shows 0.05% to 0.1% of the light
-///   across an edge 0.15 to 0.25 pixels away, far past its noise.
+/// - `references/cornell_box_gold.txt`: Lambertian walls, and blocks of rough gold at roughness
+///   0.25, 0.5, 0.75 and 1.
+/// - `references/cornell_box_bumps.txt`: normal maps on glossy gold and black plastic seen near
+///   grazing, where they turn normals from the view, on a wall the sun lights from behind, and on a
+///   smooth sphere.
+///
+/// The raster draws each as a view without an environment draws: unantialiased, untonemapped, and
+/// with no light casting shadows. Its light is read back as floats. Cycles rendered each from the
+/// same camera, by `tools/blender/cycles_reference.py`: direct light only, no object casting
+/// shadows, and a sample at each pixel's middle, as the raster takes one. So each pixel shows the
+/// same point in both, lit by the same lights, and only the BRDFs and the lights' units and falloff
+/// can differ. Cycles took 16 batches of 16,384 paths a pixel: their mean, as
+/// `cornell_box_gold_direct.pfm`, and its standard error, as `cornell_box_gold_direct_error.pfm`.
+///
+/// - Pixels beside an edge between quads, a sphere's outline, or an edge between a map's texels are
+///   left out. Cycles takes about one sample in 1,000 up to half a pixel from the middle, whatever
+///   its filter, so it shows 0.05% to 0.1% of the light across an edge 0.15 to 0.25 pixels away,
+///   far past its noise.
 /// - The raster's light is held as half floats, which some GPUs round toward zero, as an M5 Max
 ///   does: 0.035% dark on average. A color between two half floats, drawn unlit, shows which way
 ///   this GPU rounds, and each light is taken at the middle of the floats its half float stands
@@ -11059,9 +11068,31 @@ fn paths_traced_through_the_cornell_box_match_cycles(
 ///
 /// Each held pixel's difference from Cycles' is held as [`held_to_cycles`] says, over Cycles'
 /// standard error, that rounding and that precision. The test writes the raster's light and those
-/// differences in `target/tmp/cornell_box_gold`. It prints each material's light against Cycles'.
+/// differences in a folder of `target/tmp` named for each box. It prints each material's light
+/// against Cycles'.
 fn the_rasters_lights_match_cycles_in_the_cornell_box() {
-    let scene = CornellBox::read(include_str!("references/cornell_box_gold.txt"));
+    let boxes: [(&str, &str, &[u8], &[u8]); 2] = [
+        (
+            "cornell_box_gold",
+            include_str!("references/cornell_box_gold.txt"),
+            include_bytes!("references/cornell_box_gold_direct.pfm"),
+            include_bytes!("references/cornell_box_gold_direct_error.pfm"),
+        ),
+        (
+            "cornell_box_bumps",
+            include_str!("references/cornell_box_bumps.txt"),
+            include_bytes!("references/cornell_box_bumps_direct.pfm"),
+            include_bytes!("references/cornell_box_bumps_direct_error.pfm"),
+        ),
+    ];
+    for (name, file, mean, error) in boxes {
+        rasters_light_held_to_cycles(name, &CornellBox::read(file), mean, error);
+    }
+}
+
+/// [`the_rasters_lights_match_cycles_in_the_cornell_box`] in one box, `scene`, named `name`,
+/// against Cycles' render of it: its mean and its standard error, as PFMs.
+fn rasters_light_held_to_cycles(name: &str, scene: &CornellBox, mean: &[u8], error: &[u8]) {
     let [width, height] = scene.size;
     let mut renderer = renderer(width, height);
     renderer.read_light(true);
@@ -11070,24 +11101,55 @@ fn the_rasters_lights_match_cycles_in_the_cornell_box() {
         ..Stores::default()
     };
     let draws = scene.draws(&mut stores, |_, finish| finish.material());
-    // Each quad unlit: red its index plus 1 over 64 and blue its material's over 16, which half
-    // floats hold exactly, and green `PROBE`, which they don't: three quarters of the way from
-    // 0.75 to the next half float, 0.75 + 1/2048.
-    const PROBE: f32 = 0.75 + 0.75 / 2048.0;
-    let parts = scene.quads_drawn(&mut stores, |quad, material| Material {
-        base_color: Vec4::new(
-            (quad + 1) as f32 / 64.0,
-            PROBE,
-            (material + 1) as f32 / 16.0,
-            1.0,
-        ),
+    let unlit = |color: Vec4| Material {
+        base_color: color,
         unlit: true,
         double_sided: true,
         ..Material::default()
+    };
+    // Each quad and sphere unlit: red its index plus 1 over 64 and blue its material's over 16,
+    // which half floats hold exactly, and green `PROBE`, which they don't: three quarters of the
+    // way from 0.75 to the next half float, 0.75 + 1/2048.
+    const PROBE: f32 = 0.75 + 0.75 / 2048.0;
+    let parts = scene.parts_drawn(&mut stores, |part, material| {
+        unlit(Vec4::new(
+            (part + 1) as f32 / 64.0,
+            PROBE,
+            (material + 1) as f32 / 16.0,
+            1.0,
+        ))
     });
+    // And unlit again for each place in the materials' lists of maps: red each texel's number
+    // there ([`BoxTexture::numbered`]), black where a material has no map in that place.
+    let numbered: Vec<(&str, Sampled)> = (scene.textures.iter())
+        .map(|(name, texture)| (name.as_str(), texture.numbered(&mut stores, name)))
+        .collect();
+    let maps_of = |material: usize| {
+        let name = &scene.materials[material].0;
+        (scene.maps.iter()).filter(move |map| map.material == *name)
+    };
+    let most_maps = (0..scene.materials.len())
+        .map(|material| maps_of(material).count())
+        .max()
+        .unwrap_or(0);
+    let texels: Vec<Draws> = (0..most_maps)
+        .map(|place| {
+            scene.parts_drawn(&mut stores, |_, material| {
+                let Some(map) = maps_of(material).nth(place) else {
+                    return unlit(Vec4::new(0.0, 0.0, 0.0, 1.0));
+                };
+                let found = numbered.iter().find(|(name, _)| *name == map.texture);
+                Material {
+                    base_color_texture: found.expect("a map's texture").1,
+                    ..unlit(Vec4::ONE)
+                }
+            })
+        })
+        .collect();
     let (viewport, viewpoint) = (filling(scene.size), scene.viewpoint());
-    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
-    settle(&mut renderer, &mut stores, viewport, viewpoint, &parts);
+    for drawn in [&draws, &parts].into_iter().chain(&texels) {
+        settle(&mut renderer, &mut stores, viewport, viewpoint, drawn);
+    }
     // Black where nothing is drawn, as Cycles' world is.
     let mut light_of = |draws: &Draws| {
         let data = RenderData {
@@ -11098,8 +11160,15 @@ fn the_rasters_lights_match_cycles_in_the_cornell_box() {
         light_read(&renderer)
     };
     let shown = light_of(&parts);
+    let texel_of: Vec<Vec<u8>> = (texels.iter())
+        .map(|drawn| {
+            (light_of(drawn).iter())
+                .map(|shown| (shown.x * 255.0).round() as u8)
+                .collect()
+        })
+        .collect();
     let light = light_of(&draws);
-    let quad_of: Vec<u8> = (shown.iter())
+    let drawn_of: Vec<u8> = (shown.iter())
         .map(|shown| (shown.x * 64.0).round() as u8)
         .collect();
     let part_of: Vec<u8> = (shown.iter())
@@ -11117,15 +11186,17 @@ fn the_rasters_lights_match_cycles_in_the_cornell_box() {
             let [near_x, near_y] = [x as i32 + dx, y as i32 + dy];
             let inside =
                 (0..width as i32).contains(&near_x) && (0..height as i32).contains(&near_y);
-            !inside || quad_of[(near_y as u32 * width + near_x as u32) as usize] == quad_of[i]
+            if !inside {
+                return true;
+            }
+            let near = (near_y as u32 * width + near_x as u32) as usize;
+            drawn_of[near] == drawn_of[i] && texel_of.iter().all(|texel| texel[near] == texel[i])
         };
         !(-1..=1).all(|dy| (-1..=1).all(|dx| alike(dx, dy)))
     };
     let left_out: Vec<bool> = (0..light.len()).map(edge).collect();
-    let (size, cycles) = read_pfm(include_bytes!("references/cornell_box_gold_direct.pfm"));
-    let (_, cycles_error) = read_pfm(include_bytes!(
-        "references/cornell_box_gold_direct_error.pfm"
-    ));
+    let (size, cycles) = read_pfm(mean);
+    let (_, cycles_error) = read_pfm(error);
     assert_eq!(size, scene.size, "the reference is of the scene's size");
     let names: Vec<String> = (scene.materials.iter())
         .map(|(name, _)| name.clone())
@@ -11158,7 +11229,7 @@ fn the_rasters_lights_match_cycles_in_the_cornell_box() {
         }),
     };
     let rendered = Rendered {
-        name: "cornell_box_gold",
+        name,
         size,
         mean: &cycles,
         error: &cycles_error,
@@ -11596,6 +11667,25 @@ impl BoxTexture {
             wrap: self.wrap,
         }
     }
+
+    /// A texture of its size, added to `stores` as `name` numbered, sampled as it is: each texel's
+    /// red its index plus 1, top row first, over 255.
+    fn numbered(&self, stores: &mut Stores, name: &str) -> Sampled {
+        let [width, height] = self.size;
+        let count = width * height;
+        assert!(
+            count < 255,
+            "{name}: under 255 texels, so a byte numbers each"
+        );
+        let pixels: Vec<u8> = (0..count).flat_map(|i| [i as u8 + 1, 0, 0, 255]).collect();
+        let added =
+            (stores.textures).add(&format!("{name} numbered"), self.size, pixels, Texels::Data);
+        Sampled {
+            texture: added.expect("a texture"),
+            nearest: true,
+            wrap: self.wrap,
+        }
+    }
 }
 
 /// A material's map of a [`CornellBox`]: the material, the slot it fills, the texture's name, and
@@ -11837,18 +11927,20 @@ impl CornellBox {
         draws
     }
 
-    /// Its quads drawn, a mesh of each in `stores`, as [`CornellBox::draws`] draws them. Each draws
-    /// in the material `material` makes of its index and its material's.
-    fn quads_drawn(
+    /// Its quads, then its spheres, drawn, a mesh of each in `stores`, as [`CornellBox::draws`]
+    /// draws them. Each draws in the material `material` makes of its index and its material's.
+    fn parts_drawn(
         &self,
         stores: &mut Stores,
         material: impl Fn(usize, usize) -> Material,
     ) -> Draws {
+        let quads = (self.quads.iter())
+            .map(|(name, corners, uvs)| (name, flat(std::iter::once((corners, uvs)))));
+        let spheres = (self.spheres.iter()).map(|sphere| (&sphere.material, sphere.vertices()));
         let mut draws = Draws::default();
-        for (i, (material_name, corners, uvs)) in self.quads.iter().enumerate() {
+        for (i, (material_name, vertices)) in quads.chain(spheres).enumerate() {
             let of = (self.materials.iter()).position(|(name, _)| name == material_name);
-            let of = of.expect("a quad's material");
-            let vertices = flat(std::iter::once((corners, uvs)));
+            let of = of.expect("a part's material");
             draw_triangles(
                 stores,
                 &mut draws,
@@ -13951,49 +14043,17 @@ fn path_traced_emitters_in_rough_reflections_converge() {
 
 /// Path-traced light is even where a normal map turns the normal from the view.
 ///
-/// A white floor's normal map tilts its normal 64 degrees away from the view. The floor is seen
-/// from above at 45 degrees under a sky of one color. Every pixel expects the same light, and no
-/// traced pixel is 3 times their median (1.7 here). Picking the diffuse lobe by the reflectance
-/// toward the view, nearly 1 there, would fail. It takes the lobe once in thousands of paths and
-/// weighs it thousands of times, so specks show on a floor whose median is nearly black.
+/// A white floor of roughness 0.5 is [`floor_turned_from_the_view`]. Every pixel expects the same
+/// light, and no traced pixel is 3 times their median (1.7 here). Picking the diffuse lobe by the
+/// reflectance toward the view, nearly 1 there, would fail. It takes the lobe once in thousands of
+/// paths and weighs it thousands of times, so specks show on a floor whose median is nearly black.
 fn path_traced_light_is_even_where_a_normal_map_turns_from_the_view() {
     const SIZE: u32 = 32;
     let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
         return;
     };
     let mut stores = Stores::default();
-    let sky = sky_texture(&mut stores.textures, [8, 4], |_, _| [0.5; 3]);
-    stores.sky = Some(SkyImage {
-        texture: sky,
-        luminance: 1.0,
-        rotation: 0.0,
-    });
-    // A Y of 242/255 as a normal map holds it, about 0.9. It tilts toward the square's +Y, the
-    // world's -Z.
-    let pixels = [[128, 242, 255, 255]; 16];
-    let texels = Texels::Map(Map::Normal);
-    let added = (stores.textures).add("tilted", [4, 4], pixels.as_flattened(), texels);
-    let white = Material {
-        base_color: Vec4::ONE,
-        workflow: metallic(0.0, 0.5),
-        normal_texture: Some(Sampled::of(added.expect("a map"))),
-        ..Material::default()
-    };
-    let white = stores.materials.add(&white);
-    let square = model_square(&mut stores.meshes);
-    let floor = MeshDraw::with_material(square, white, &stores.materials, &mut stores.shaders);
-    let mut draws = Draws::default();
-    draws.push_draw(facing_up(40.0, Vec3::ZERO), &floor, 0);
-    // From +Z, down at 45 degrees, orthographic, so every point is seen at one angle.
-    let viewpoint = Viewpoint {
-        position: DVec3::new(0.0, 10.0, 10.0),
-        rotation: Quat::from_rotation_x(-FRAC_PI_4),
-        projection: Projection::Orthographic {
-            height: 4.0,
-            near: 1.0,
-            far: 30.0,
-        },
-    };
+    let (draws, viewpoint) = floor_turned_from_the_view(&mut stores, metallic(0.0, 0.5));
     let viewport = filling([SIZE, SIZE]);
     settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
     let frame = traced(&mut renderer, &mut stores, viewport, viewpoint, &draws, 64);
@@ -14007,6 +14067,74 @@ fn path_traced_light_is_even_where_a_normal_map_turns_from_the_view() {
         median > 0.01 && brightest < 3.0 * median,
         "the floor's brightest pixel is {brightest}, its median {median}"
     );
+}
+
+/// Metal whose normal map turns its normal from the view reflects none of the sky, in the raster
+/// as in paths traced: Cycles' GGX takes no view from below its normal.
+///
+/// A white metal floor of roughness 0.5 is [`floor_turned_from_the_view`], so it diffuses nothing
+/// either. The raster and paths traced both show it black. The raster took GGX there at a cosine of
+/// 1e-4, as its split sum's table read it, and showed it gray.
+fn metal_turned_from_the_view_reflects_no_sky() {
+    const SIZE: u32 = 32;
+    let Some(mut renderer) = tracing_renderer(SIZE, SIZE) else {
+        return;
+    };
+    let mut stores = Stores::default();
+    let (draws, viewpoint) = floor_turned_from_the_view(&mut stores, metallic(1.0, 0.5));
+    let viewport = filling([SIZE, SIZE]);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
+    let raster = frame_pixels(&mut renderer);
+    let traced = traced(&mut renderer, &mut stores, viewport, viewpoint, &draws, 16);
+    for (what, frame) in [("the raster", &raster), ("paths traced", &traced)] {
+        let brightest = (frame.as_chunks::<4>().0.iter())
+            .map(|&[r, g, b, _]| r.max(g).max(b))
+            .max();
+        assert_eq!(
+            brightest,
+            Some(0),
+            "{what}'s brightest channel of the metal"
+        );
+    }
+}
+
+/// A white floor of `workflow`, its normal map tilting its normal 64 degrees from the view, under a
+/// sky of one color: its draws, and the viewpoint that sees it from +Z, down at 45 degrees. The
+/// view is orthographic, so every point is seen at one angle.
+fn floor_turned_from_the_view(stores: &mut Stores, workflow: Workflow) -> (Draws, Viewpoint) {
+    let sky = sky_texture(&mut stores.textures, [8, 4], |_, _| [0.5; 3]);
+    stores.sky = Some(SkyImage {
+        texture: sky,
+        luminance: 1.0,
+        rotation: 0.0,
+    });
+    // A Y of 242/255 as a normal map holds it, about 0.9. It tilts toward the square's +Y, the
+    // world's -Z.
+    let pixels = [[128, 242, 255, 255]; 16];
+    let texels = Texels::Map(Map::Normal);
+    let added = (stores.textures).add("tilted", [4, 4], pixels.as_flattened(), texels);
+    let white = Material {
+        base_color: Vec4::ONE,
+        workflow,
+        normal_texture: Some(Sampled::of(added.expect("a map"))),
+        ..Material::default()
+    };
+    let white = stores.materials.add(&white);
+    let square = model_square(&mut stores.meshes);
+    let floor = MeshDraw::with_material(square, white, &stores.materials, &mut stores.shaders);
+    let mut draws = Draws::default();
+    draws.push_draw(facing_up(40.0, Vec3::ZERO), &floor, 0);
+    let viewpoint = Viewpoint {
+        position: DVec3::new(0.0, 10.0, 10.0),
+        rotation: Quat::from_rotation_x(-FRAC_PI_4),
+        projection: Projection::Orthographic {
+            height: 4.0,
+            near: 1.0,
+            far: 30.0,
+        },
+    };
+    (draws, viewpoint)
 }
 
 /// Draws of [`model_square`] facing up: of `floor`, 40 across at the origin, and of `over`, 2

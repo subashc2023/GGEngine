@@ -241,7 +241,7 @@ void shade_main(uint3 pixel: SV_DispatchThreadID) {
     storage[push.target][at] =
         lit(frame, whole.lights, whole.coat, material, shown.world, shown.normal, shown.tangent,
             shown.front, color, surface, roughness, mapped, occlusion, emission, reflected,
-            pixel.xy, true);
+            pixel.xy, true, true);
 }
 
 // Each pixel's unit normal in the world, as shading turns it, with its normal map's bumps, in RGB,
