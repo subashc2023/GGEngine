@@ -1,7 +1,10 @@
 // The views of a scene that has some: a tab per camera with a `View`, the one the view sees through
-// underlined. The layer writes `views` in order, each labeled by its key and its camera's name, and
-// `seen`. It gives the bar only the pointer, so keys and a pad keep playing the scene: keys 1 to 9
-// and 0, V and a pad's Select pick views instead.
+// underlined, between arrows that step to the view before and after. Each arrow shows what steps
+// its way on the player's device: Q and E, or a pad's shoulders. The layer writes `views` in order,
+// each labeled by its key and its camera's name, and `seen`. Past six views, only the seen one is
+// named, so the bar fits a 4:3 view. It gives the bar only the pointer, so keys and a pad keep
+// playing the scene: keys 1 to 9 and 0, Q, E and V, and a pad's shoulders and Select pick views
+// instead.
 data {
     seen: 1
     views: [
@@ -17,10 +20,35 @@ style view: tab {
     text.tracking: 0
 }
 
+// An arrow's button: what steps that way, and the arrow. It stands for a control, so it never has
+// the focus, and a click steps as the control does.
+style step: prompt.button {
+    padding: 0 $space.s
+    radius: $radius.s
+    hover { fill: $color.text@0.08 }
+}
+
+style step.arrow {
+    text.font: $font.strong
+    text.size: $type.head
+    text.color: $color.text.dim
+    text.shadow: $text.shadow.scene
+    text.outline: $text.outline.scene
+}
+
 // On a panel, so that it reads over any scene.
 row views { style: hud.panel; anchor: center end; margin: 0 $margin.y; gap: $space.xs
+    align: start center
     highlight: TabUnderline follows selected
+    button before { style: step; control: previous
+        text "‹" { style: step.arrow }
+        prompt { control: previous }
+    }
     for view in views {
         button view "{view.label}" { style: view; selected: {view.key == seen} }
+    }
+    button after { style: step; control: next
+        prompt { control: next }
+        text "›" { style: step.arrow }
     }
 }

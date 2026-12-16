@@ -139,16 +139,22 @@ pub(crate) fn drive_hud(cx: &mut Context, ui: GameUi) {
     ui.draw(cx);
 }
 
+/// The most views whose tabs are each named. A scene of more names only the one seen, so its bar
+/// fits a 4:3 view with its arrows.
+const NAMED_VIEWS: usize = 6;
+
 /// Shows the views' bar while the world has a [`View`]: a tab for each, in order, labeled by its
-/// key and its camera's name, the primary camera's lit.
+/// key and its camera's name, the primary camera's lit. Past [`NAMED_VIEWS`], the other tabs show
+/// only their keys.
 pub(crate) fn drive_views(cx: &mut Context, ui: GameUi) {
     let (mut uis, world) = cx.uis_and_world();
-    let any = world.query::<&View>().next().is_some();
-    ui.show(&mut uis, any);
-    if any {
+    let count = world.query::<&View>().count();
+    ui.show(&mut uis, count > 0);
+    if count > 0 {
         let mut views = world.query::<(&Camera, &View)>();
         let seen = (views.find(|(camera, _)| camera.primary)).map_or(0, |(_, view)| view.order);
         ui.set(&mut uis, "seen", seen);
+        let named = count <= NAMED_VIEWS;
         let mut list = ui.list(&mut uis, "views");
         // A scene has a few views, so a scan finds each next one and nothing allocates.
         let mut past = 0;
@@ -158,9 +164,14 @@ pub(crate) fn drive_views(cx: &mut Context, ui: GameUi) {
             .min_by_key(|&(_, order)| order)
         {
             past = order;
-            let name = world.get::<Name>(entity).map_or("", |name| name.0.as_str());
-            list.item(order)
-                .set_fmt("label", format_args!("{}  {name}", order % 10));
+            let key = order % 10;
+            if named || order == seen {
+                let name = world.get::<Name>(entity).map_or("", |name| name.0.as_str());
+                list.item(order)
+                    .set_fmt("label", format_args!("{key}  {name}"));
+            } else {
+                list.item(order).set_fmt("label", key);
+            }
         }
     }
     ui.draw(cx);

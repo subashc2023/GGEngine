@@ -1006,6 +1006,53 @@ fn the_views_keys_pick_their_cameras() {
     assert_eq!(seen(cx.world())[0].0, 1);
 }
 
+/// The views step both ways: E and a pad's right shoulder to the next, Q and its left shoulder to
+/// the one before, each wrapping round. The views' bar has an arrow at each end, which shows what
+/// steps that way. The lab's nine name only the one seen, so the bar fits a 4:3 view, 1,440 wide.
+#[test]
+fn q_e_and_the_shoulders_step_through_the_views() {
+    use crate::components::View;
+
+    let (mut cx, mut showcase) = loaded();
+    let views = showcase.assets.as_ref().expect("loaded").views;
+    cx.load_scene_file(dir().join("scenes/lab.ron"))
+        .expect("the scene loads");
+    showcase.update(&mut cx, Duration::from_millis(16));
+    for arrow in ["before", "after"] {
+        assert!(views.rect(&mut cx, arrow).is_some(), "{arrow} shows");
+    }
+    let bar = views.rect(&mut cx, "views").expect("the bar shows");
+    assert!(bar.size.x < 1440.0, "{bar:?}");
+    let seen = |world: &World| {
+        let mut views = world.query::<(&Camera, &View)>();
+        (views.find(|(camera, _)| camera.primary)).map(|(_, view)| view.order)
+    };
+    let mut send = |cx: &mut Context, event: Event<'_>| {
+        taken(&showcase.commands);
+        let _ = showcase.event(cx, &event);
+        showcase.tick(cx.world_mut(), Tick { number: 0 });
+        seen(cx.world())
+    };
+    let key = |key| Event::Key {
+        key,
+        pressed: true,
+        repeat: false,
+    };
+    let pad = |button| Event::PadButton {
+        pad: gg_engine::Pad(0),
+        button,
+        pressed: true,
+    };
+    assert_eq!(seen(cx.world()), Some(1));
+    // Back from the first goes round to the last, the lab's ninth.
+    assert_eq!(send(&mut cx, key(Key::KeyQ)), Some(9));
+    assert_eq!(send(&mut cx, key(Key::KeyE)), Some(1));
+    assert_eq!(send(&mut cx, pad(PadButton::RightShoulder)), Some(2));
+    assert_eq!(send(&mut cx, pad(PadButton::LeftShoulder)), Some(1));
+    assert_eq!(send(&mut cx, pad(PadButton::LeftShoulder)), Some(9));
+    assert_eq!(send(&mut cx, pad(PadButton::RightShoulder)), Some(1));
+}
+
 /// The HUD's caption card says the scene's name and what the view sees: each view's own caption as
 /// the views change, and the gallery's sentence in a scene without views. It isn't there in a scene
 /// whose own screens say what it is, nor in one the gallery lacks. Each caption and sentence is one

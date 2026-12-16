@@ -9,7 +9,9 @@
 //!
 //! A scene that shows several features, or one in several ways, has views: a camera for each,
 //! with a [`View`] and the Environment it shows with. A bar along the bottom picks among them
-//! (`ui/views.ui`), as do keys 1 to 9 and 0, V and a pad's Select ([`Command::View`]). Each part a
+//! (`ui/views.ui`), as do keys 1 to 9 and 0, Q and E, V, and a pad's shoulders and Select
+//! ([`Command::View`]). The arrows at its ends show the keys or buttons that step. A scene of more
+//! than six views names only the one seen, and its other tabs show their keys. Each part a
 //! view looks at stands far from the others, out of its frame. Parts that would light each other
 //! wherever they stood share one place instead, each its view's [`Scenery`].
 //!
@@ -546,11 +548,13 @@ const VIEW_KEYS: [Key; 10] = [
     Key::Digit0,
 ];
 
-/// The order of the [`View`] that `key` picks in `world`: one of [`VIEW_KEYS`] its own, and V the
-/// next ([`next_view`]). `None` if no view has it.
+/// The order of the [`View`] that `key` picks in `world`: one of [`VIEW_KEYS`] its own, V and E the
+/// next and Q the one before ([`stepped_view`]). `None` if no view has it.
 fn picked_view(world: &World, key: Key) -> Option<u32> {
-    if key == Key::KeyV {
-        return next_view(world);
+    match key {
+        Key::KeyV | Key::KeyE => return stepped_view(world, true),
+        Key::KeyQ => return stepped_view(world, false),
+        _ => {}
     }
     let at = VIEW_KEYS.iter().position(|&picks| picks == key)?;
     let order = u32::try_from(at + 1).expect("ten keys");
@@ -561,16 +565,18 @@ fn picked_view(world: &World, key: Key) -> Option<u32> {
 }
 
 /// The order of the [`View`] after the one the view sees through, or the first after the last.
-/// `None` without views.
-fn next_view(world: &World) -> Option<u32> {
+/// Not `forward`, the one before it, or the last before the first. `None` without views.
+fn stepped_view(world: &World, forward: bool) -> Option<u32> {
     let mut views = world.query::<(&Camera, &View)>();
-    let seen = (views.find(|(camera, _)| camera.primary)).map_or(0, |(_, view)| view.order);
-    let after = |past: u32| {
-        (world.query::<&View>().map(|view| view.order))
-            .filter(|&order| order > past)
-            .min()
-    };
-    after(seen).or_else(|| after(0))
+    let seen = (views.find(|(camera, _)| camera.primary)).map(|(_, view)| view.order);
+    let orders = || world.query::<&View>().map(|view| view.order);
+    if forward {
+        let after = |past: u32| orders().filter(|&order| order > past).min();
+        after(seen.unwrap_or(0)).or_else(|| after(0))
+    } else {
+        let before = |next: u32| orders().filter(|&order| order < next).max();
+        before(seen.unwrap_or(u32::MAX)).or_else(|| before(u32::MAX))
+    }
 }
 
 /// The game's scenes, by their paths from the asset root: [`START`], then the gallery's order, as
@@ -906,10 +912,22 @@ impl Showcase {
         for key in VIEW_KEYS {
             actions.describe_control(Control::Source(Source::Key(key)), view);
         }
-        let next = "In a scene with views, picks the next view, from the last to the first";
-        actions.describe_control(Control::Source(Source::Key(Key::KeyV)), next);
-        let select = Control::Source(Source::PadButton(PadButton::Select));
-        actions.describe_control(select, next);
+        let next = "In a scene with views, picks the next view, from the last to the first, as \
+                    the arrow at the views' bar's right does";
+        let before = "In a scene with views, picks the view before, from the first to the last, \
+                      as the arrow at the views' bar's left does";
+        let keys = [(Key::KeyV, next), (Key::KeyE, next), (Key::KeyQ, before)];
+        let pads = [
+            (PadButton::Select, next),
+            (PadButton::RightShoulder, next),
+            (PadButton::LeftShoulder, before),
+        ];
+        for (key, does) in keys {
+            actions.describe_control(Control::Source(Source::Key(key)), does);
+        }
+        for (button, does) in pads {
+            actions.describe_control(Control::Source(Source::PadButton(button)), does);
+        }
         Self {
             actions,
             commands: Queue::new(),
@@ -1085,12 +1103,15 @@ impl Layer for Showcase {
                     | Event::MouseButton { .. }
                     | Event::Scroll(_)
             );
-            if pointer
-                && let Some(UiEvent::Pressed(button)) = assets.views.event(cx, event)
-                && let Some(order) = button
+            let picked = match pointer.then(|| assets.views.event(cx, event)).flatten() {
+                Some(UiEvent::Pressed(button)) => button
                     .strip_prefix("view:")
-                    .and_then(|key| key.parse().ok())
-            {
+                    .and_then(|key| key.parse().ok()),
+                // The arrows at the bar's ends.
+                Some(UiEvent::Next(by)) => stepped_view(cx.world(), by > 0),
+                _ => None,
+            };
+            if let Some(order) = picked {
                 commands.push(Command::View { order });
             }
         }
@@ -1131,11 +1152,17 @@ impl Layer for Showcase {
                 }
             }
             Event::PadButton {
-                button: PadButton::Select,
+                button,
                 pressed: true,
                 ..
             } => {
-                if let Some(order) = next_view(cx.world()) {
+                // The shoulders step either way, and Select steps on.
+                let forward = match button {
+                    PadButton::LeftShoulder => Some(false),
+                    PadButton::RightShoulder | PadButton::Select => Some(true),
+                    _ => None,
+                };
+                if let Some(order) = forward.and_then(|forward| stepped_view(cx.world(), forward)) {
                     commands.push(Command::View { order });
                 }
             }
