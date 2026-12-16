@@ -10901,8 +10901,7 @@ const CORNELL_BOXES: [(&str, &str, [CyclesRender; 2]); 4] = [
 /// Runs [`paths_traced_through_the_cornell_box_match_cycles`] as one test for each box, named for
 /// the box and then `way`.
 ///
-/// They're the slowest tests by far, and `--shard` deals tests in turn, so four in a row go to four
-/// shards.
+/// So a failure names its box. `--shard` deals tests in turn, so the four go to four shards.
 fn run_cornell_boxes(tests: &mut Tests, way: &str) {
     for cornell_box in CORNELL_BOXES {
         let name = format!(
@@ -10952,6 +10951,9 @@ fn run_cornell_boxes(tests: &mut Tests, way: &str) {
 /// `GG_CORNELL_PATHS`, a multiple of the batches, checks more closely. The test writes the
 /// engine's light and each pixel's difference over the errors as PFMs, and both as PNGs, the
 /// difference red where the engine's is brighter and blue where it's darker, and says where.
+///
+/// It skips lavapipe, where a box takes about a minute and a GPU about a second. The gates still
+/// run it on a GPU, and shorter path traced tests still run on lavapipe.
 fn paths_traced_through_the_cornell_box_match_cycles(
     (name, text, references): (&str, &str, [CyclesRender; 2]),
 ) {
@@ -10967,6 +10969,10 @@ fn paths_traced_through_the_cornell_box_match_cycles(
     let Some(mut renderer) = tracing_renderer(width, height) else {
         return;
     };
+    if renderer.gpu_name().contains("llvmpipe") {
+        println!("{name} skipped: it takes about a minute on lavapipe");
+        return;
+    }
     renderer.read_light(true);
     let mut stores = Stores {
         lights: scene.lights.clone(),

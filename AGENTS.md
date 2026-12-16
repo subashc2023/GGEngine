@@ -187,6 +187,27 @@ CI ([ci.yml](.github/workflows/ci.yml)) runs on every push that changes more tha
 - Minutes are billed, macOS at ten times Linux. Push a branch to probe CI only for what another OS
   could break, and run [ship.yml](.github/workflows/ship.yml) only when asked.
 
+### Where tests run
+
+Each check runs at the earliest stage that can catch its failure, because later stages take longer.
+
+| Stage | What runs | Time |
+|---|---|---|
+| While working | The tests of what changed, by name: `cargo test -p <crate> <filter>` | Seconds |
+| Before a commit | `cargo gg gates` | Minutes |
+| After a push | CI, as the table above says | Tens of minutes |
+
+- A test kept in the tree guards behavior that players, games or other crates see. Delete a test
+  that only helped build something before the commit.
+- Every gates run and every push pays for each test kept, so size a new one like its neighbors.
+  Most GPU tests take about a second on lavapipe.
+- A GPU test that needs far longer on lavapipe, such as paths converging, skips it if shorter tests
+  run its shaders there. The gates still run it on a GPU:
+  `paths_traced_through_the_cornell_box_match_cycles` shows how.
+- A test that fails only sometimes is a bug: fix it instead of rerunning until it passes.
+- Keep working while CI runs. Read a failed job's log before rerunning it: a rerun costs its
+  minutes again, and can land on a runner as slow.
+
 ## Rust
 
 - Stable Rust, the release `rust-toolchain.toml` pins; edition 2024, resolver 3.
