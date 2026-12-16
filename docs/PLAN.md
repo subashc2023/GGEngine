@@ -242,7 +242,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Faster CI builds: rust-lld on Windows (−9 to −16 s a job), gg-engine's four one-test binaries as one (−2 to −6 s) | CI's minutes or waits matter more |
 | Tracy: thread names on macOS, egui's own scopes (`profiling` 1.0.18 takes tracy-client 0.18) | Someone profiles on macOS, or `profiling` moves to 0.19 |
 | A clean exit on Ctrl+C in windowed runs; layers pushed and popped mid-run; a layer reading and drawing in one loop | A console ends runs, or a tool needs it |
-| Hand checks: Windows' frame on Windows 10 and across monitors of mixed scale; the cursor's grab on each OS | Someone is at such a machine |
+| Hand checks: Windows' frame on Windows 10 and across monitors of mixed scale; the cursor's grab on Windows and Linux | Someone is at such a machine |
 | Devices without BC (ASTC) or D32_SFLOAT depth, and compute where the one spare compute family takes uploads | A target device is such |
 | Host image copy, and meshes written straight to GPU memory (ReBAR, unified memory) | Either measures faster |
 | Android: `android_main` in a `cdylib`, a small crate of its own, the one exception to a thin `main` | The engine targets Android |
