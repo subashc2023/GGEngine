@@ -10,7 +10,9 @@
 use std::any::Any;
 use std::mem;
 use std::panic::{self, AssertUnwindSafe};
-use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::mpsc;
+#[cfg(not(target_os = "windows"))]
+use std::sync::mpsc::{Receiver, SyncSender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -24,8 +26,9 @@ use gg_renderer::{
 use crate::codes;
 #[cfg(feature = "dev")]
 use crate::viewports::Drawn;
+// The main thread's wait for the renderer answers what the driver sends its windows meanwhile.
 #[cfg(target_os = "windows")]
-use crate::windows_wait::recv as wait;
+use crate::windows_wait::{Receiver, SyncSender, sync_channel as back_channel};
 
 /// A frame's render data: plain data the main thread fills in and the render thread renders.
 ///
@@ -507,7 +510,7 @@ pub(crate) struct RenderThread<R: Render = Renderer> {
     /// The renderer and its last frame, while back.
     home: Option<Box<Trip<R>>>,
     /// Sends to the render thread, until the thread is to end.
-    to: Option<SyncSender<Box<Trip<R>>>>,
+    to: Option<mpsc::SyncSender<Box<Trip<R>>>>,
     from: Receiver<Box<Trip<R>>>,
     thread: Option<JoinHandle<()>>,
 }
@@ -526,17 +529,18 @@ impl<R: Render> RenderThread<R> {
     /// Starts the render thread, which `renderer` renders on. Fails with `engine.render_thread` if
     /// the thread can't start.
     pub(crate) fn start(renderer: R) -> Result<Self> {
+        let failed = |error| {
+            Error::new(codes::ENGINE_RENDER_THREAD, "can't start the render thread")
+                .with_source(error)
+        };
         // One trip, so neither thread waits to send.
         let (to, handed) = mpsc::sync_channel(1);
-        let (back, from) = mpsc::sync_channel(1);
+        let (back, from) = back_channel(1).map_err(failed)?;
         let thread = thread::Builder::new()
             // Within the 15 bytes Linux keeps of a thread's name.
             .name("gg-render".to_owned())
             .spawn(move || serve(&handed, &back))
-            .map_err(|error| {
-                Error::new(codes::ENGINE_RENDER_THREAD, "can't start the render thread")
-                    .with_source(error)
-            })?;
+            .map_err(failed)?;
         Ok(Self {
             home: Some(Box::new(Trip {
                 renderer,
@@ -652,8 +656,7 @@ impl<R: Render> RenderThread<R> {
             return None;
         }
         let _zone = gg_core::zone!("wait for the render thread");
-        let back = wait(&self.from);
-        let Ok(mut trip) = back else {
+        let Ok(mut trip) = self.from.recv() else {
             return Some(Err(self.died()));
         };
         let rendered = trip.rendered.take();
@@ -699,7 +702,7 @@ impl<R: Render> Drop for RenderThread<R> {
 /// Runs the render thread: renders each frame handed to it and hands it back.
 ///
 /// It stops once nothing more can be sent.
-fn serve<R: Render>(handed: &Receiver<Box<Trip<R>>>, back: &SyncSender<Box<Trip<R>>>) {
+fn serve<R: Render>(handed: &mpsc::Receiver<Box<Trip<R>>>, back: &SyncSender<Box<Trip<R>>>) {
     while let Ok(mut trip) = handed.recv() {
         let Trip {
             renderer,
@@ -722,12 +725,13 @@ fn serve<R: Render>(handed: &Receiver<Box<Trip<R>>>, back: &SyncSender<Box<Trip<
 }
 
 #[cfg(not(target_os = "windows"))]
-fn wait<T>(from: &Receiver<T>) -> Result<T, mpsc::RecvError> {
-    from.recv()
+fn back_channel<T>(bound: usize) -> std::io::Result<(SyncSender<T>, Receiver<T>)> {
+    Ok(mpsc::sync_channel(bound))
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc::{Receiver, SyncSender};
     use std::sync::{Arc, Mutex};
     use std::thread::ThreadId;
 

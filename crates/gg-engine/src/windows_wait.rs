@@ -6,35 +6,136 @@
 //! The Vulkan spec's WSI chapter warns that the window's thread must keep answering
 //! (<https://docs.vulkan.org/spec/latest/chapters/VK_KHR_surface/wsi.html>).
 //!
+//! The wait wakes at once for a sent message and for the render thread's frame. The sender sets a
+//! Win32 event as it sends, and `MsgWaitForMultipleObjectsEx` waits on both. A timed wait would end
+//! only on Windows' timer tick, about 16 ms unless the process asks for less.
+//!
 //! The answers run winit's window procedure inside the waiting frame. That is safe, because winit
 //! holds back the events they make until the frame's handler returns. A script's stop also takes
 //! posted messages off the queue: see [`pump`].
 
-use std::mem;
-use std::sync::mpsc::{Receiver, RecvError, RecvTimeoutError};
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::mpsc::{self, RecvError, SendError, TryRecvError};
+use std::{io, mem, ptr};
 
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent};
 #[cfg(feature = "dev")]
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, PM_REMOVE, PostQuitMessage, TranslateMessage, WM_PAINT, WM_QUIT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    MSG, PM_NOREMOVE, PM_QS_SENDMESSAGE, PeekMessageW,
+    MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_NOREMOVE, PM_QS_SENDMESSAGE,
+    PeekMessageW, QS_SENDMESSAGE,
 };
 
-/// Like [`Receiver::recv`], but each 1 ms timeout answers the messages other threads sent the
-/// calling thread's windows.
+/// Like [`mpsc::sync_channel`], but [`Receiver::recv`] answers the messages other threads send the
+/// receiving thread's windows as they come.
 ///
-/// Other messages wait for the event loop. A timed wait ends on Windows' timer tick, about 16 ms
-/// unless the process asks for less, so an answer can take that long. A received value wakes the
-/// wait at once.
-pub(crate) fn recv<T>(from: &Receiver<T>) -> Result<T, RecvError> {
-    loop {
-        match from.recv_timeout(Duration::from_millis(1)) {
-            Ok(value) => return Ok(value),
-            Err(RecvTimeoutError::Disconnected) => return Err(RecvError),
-            Err(RecvTimeoutError::Timeout) => answer_sent_messages(),
+/// # Errors
+///
+/// - If Windows can't make the event the sender wakes the receiver by.
+pub(crate) fn sync_channel<T>(bound: usize) -> io::Result<(SyncSender<T>, Receiver<T>)> {
+    let event = Arc::new(Event::new()?);
+    let (sender, receiver) = mpsc::sync_channel(bound);
+    let sender = SyncSender {
+        sender: Some(sender),
+        event: event.clone(),
+    };
+    Ok((sender, Receiver { receiver, event }))
+}
+
+/// Like [`mpsc::SyncSender`], and it wakes its [`Receiver`] as it sends and as it drops.
+pub(crate) struct SyncSender<T> {
+    /// `None` only as it drops, so the woken receiver finds it gone.
+    sender: Option<mpsc::SyncSender<T>>,
+    event: Arc<Event>,
+}
+
+impl<T> SyncSender<T> {
+    /// Like [`mpsc::SyncSender::send`].
+    pub(crate) fn send(&self, value: T) -> Result<(), SendError<T>> {
+        let sender = (self.sender.as_ref()).expect("the sender is there until it drops");
+        sender.send(value)?;
+        self.event.set();
+        Ok(())
+    }
+}
+
+impl<T> Drop for SyncSender<T> {
+    fn drop(&mut self) {
+        drop(self.sender.take());
+        self.event.set();
+    }
+}
+
+/// Like [`mpsc::Receiver`], from [`sync_channel`].
+pub(crate) struct Receiver<T> {
+    receiver: mpsc::Receiver<T>,
+    event: Arc<Event>,
+}
+
+impl<T> Receiver<T> {
+    /// Like [`mpsc::Receiver::recv`], but answers the messages other threads send the calling
+    /// thread's windows as they come.
+    ///
+    /// Other messages wait for the event loop.
+    pub(crate) fn recv(&self) -> Result<T, RecvError> {
+        loop {
+            match self.receiver.try_recv() {
+                Ok(value) => return Ok(value),
+                Err(TryRecvError::Disconnected) => return Err(RecvError),
+                Err(TryRecvError::Empty) => {}
+            }
+            // A value sent before the wait leaves the event set, which wakes it once for nothing.
+            // SAFETY: one live event's handle. `MWMO_INPUTAVAILABLE` also wakes for messages sent
+            // before the wait.
+            let woke = unsafe {
+                MsgWaitForMultipleObjectsEx(
+                    1,
+                    &self.event.0,
+                    INFINITE,
+                    QS_SENDMESSAGE,
+                    MWMO_INPUTAVAILABLE,
+                )
+            };
+            match woke {
+                WAIT_OBJECT_0 => {}
+                sent if sent == WAIT_OBJECT_0 + 1 => answer_sent_messages(),
+                _ => panic!(
+                    "the wait on the render thread's event failed: {}",
+                    io::Error::last_os_error()
+                ),
+            }
         }
+    }
+}
+
+/// An auto-reset Win32 event: setting it wakes one wait, or the next.
+struct Event(HANDLE);
+
+impl Event {
+    fn new() -> io::Result<Self> {
+        // SAFETY: a plain call making an unnamed auto-reset event, not set, of default security.
+        let handle = unsafe { CreateEventW(ptr::null(), 0, 0, ptr::null()) };
+        if handle == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self(handle))
+    }
+
+    fn set(&self) {
+        // SAFETY: the handle is a live event's.
+        let set = unsafe { SetEvent(self.0) };
+        assert_ne!(set, 0, "a live event sets: {}", io::Error::last_os_error());
+    }
+}
+
+impl Drop for Event {
+    fn drop(&mut self) {
+        // SAFETY: the handle is a live event's, and nothing uses it after this.
+        let closed = unsafe { CloseHandle(self.0) };
+        debug_assert_ne!(closed, 0, "a live event closes");
     }
 }
 
@@ -83,8 +184,6 @@ pub(crate) fn pump(most: usize) {
 
 #[cfg(test)]
 mod tests {
-    use std::ptr;
-    use std::sync::mpsc;
     use std::thread;
 
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -130,7 +229,7 @@ mod tests {
             )
         };
         assert_ne!(hwnd, 0);
-        let (answered, answers) = mpsc::sync_channel(1);
+        let (answered, answers) = sync_channel(1).expect("an event");
         // Sends like a driver's swapchain call does from the render thread.
         let sender = thread::spawn(move || {
             let mut result = 0;
@@ -141,7 +240,7 @@ mod tests {
             answered.send(sent != 0).unwrap();
         });
         assert_eq!(
-            recv(&answers),
+            answers.recv(),
             Ok(true),
             "the message wasn't answered while this thread waited"
         );
