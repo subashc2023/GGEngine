@@ -27,5 +27,5 @@ pub(super) fn run() {
     } else {
         "engine.no_package"
     };
-    run_log::assert_ends_in_error(&logs, "", code);
+    run_log::assert_ends_in_error(&logs, "bad-project-", code);
 }

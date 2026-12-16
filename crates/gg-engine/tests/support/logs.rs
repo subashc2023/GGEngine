@@ -13,7 +13,9 @@ pub fn assert_ends_in_error(dir: &Path, prefix: &str, code: &str) {
 /// Like [`assert_ends_in_error`], for the process of ID `pid`. Returns the log's last line.
 ///
 /// Other apps' logs share the folder, and a PID can be an earlier run's, so the latest counts.
+/// Names compare by their app's name first, so `prefix` names the app and the time decides.
 pub fn assert_process_ends_in_error(dir: &Path, prefix: &str, pid: u32, code: &str) -> String {
+    assert!(!prefix.is_empty(), "the prefix names the run's app");
     let ending = format!("-{pid}.jsonl");
     let log = fs::read_dir(dir)
         .into_iter()
