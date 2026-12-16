@@ -648,14 +648,40 @@ fn doc_tests(
 }
 
 /// What a failed run's log says of its failures: libtest's sections from the first `---- NAME
-/// stdout ----` on, or else the log's last 40 lines, at most 200 lines either way.
+/// stdout ----` on, at most 200 lines. Or else, as a GPU harness logs them, each failed test's
+/// panic (`log.panic`), whose backtrace can push it out of the log's last 40 lines, and those
+/// lines.
 fn said_of_failures(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
-    let first = lines
-        .iter()
-        .position(|line| line.starts_with("---- ") && line.ends_with(" ----"))
-        .unwrap_or(lines.len().saturating_sub(40));
-    let said = &lines[first..];
+    let sections =
+        (lines.iter()).position(|line| line.starts_with("---- ") && line.ends_with(" ----"));
+    let said: Vec<String> = match sections {
+        Some(first) => lines[first..].iter().map(|&line| line.to_owned()).collect(),
+        None => {
+            let mut said = Vec::new();
+            // A test's panic, until a line says how it ended: a passing test may catch one.
+            let mut panic = None;
+            for line in &lines {
+                if let Some((_, message)) = line.split_once("[log.panic] ") {
+                    // The logger's fields follow the message, the backtrace among them.
+                    let message = message
+                        .split_once("  location=")
+                        .map_or(message, |(m, _)| m);
+                    panic = Some(message);
+                } else if let Some(ended) = line.strip_prefix("test ") {
+                    let message = panic.take();
+                    if let (Some(named), Some(message)) =
+                        (ended.strip_suffix(" ... FAILED"), message)
+                    {
+                        said.push(format!("{named} panicked: {message}"));
+                    }
+                }
+            }
+            let last = &lines[lines.len().saturating_sub(40)..];
+            said.extend(last.iter().map(|&line| line.to_owned()));
+            said
+        }
+    };
     let mut out = said[..said.len().min(200)].join("\n");
     if said.len() > 200 {
         out.push_str(&format!(
@@ -772,7 +798,7 @@ test result: 36 passed; 0 failed
     }
 
     #[test]
-    fn a_failed_runs_failures_are_said_from_libtests_sections_or_the_logs_end() {
+    fn a_failed_runs_failures_are_said_from_libtests_sections_or_its_panics_and_the_logs_end() {
         let libtest = "\
 running 2 tests
 test a ... ok
@@ -799,6 +825,27 @@ test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out
         let said = said_of_failures(&harness);
         assert!(said.starts_with("line 10\n"));
         assert!(said.ends_with("line 49"));
+
+        // A GPU harness's panics, each a line its backtrace follows, far from the log's end. The
+        // first test caught its panic and passed.
+        let panic = |message: &str| {
+            format!(
+                "   0.4 ERROR  panic  [log.panic] {message}  location=gpu.rs:1:5 backtrace=   0:\n"
+            )
+        };
+        let harness = [
+            panic("caught"),
+            "test a ... ok\n".to_owned(),
+            panic("two isn't three"),
+            (0..50).map(|n| format!("   {n}: frame\n")).collect(),
+            "test b ... FAILED\n".to_owned(),
+            (0..50).map(|n| format!("test c{n} ... ok\n")).collect(),
+        ]
+        .concat();
+        let said = said_of_failures(&harness);
+        assert!(said.starts_with("b panicked: two isn't three\ntest c10 ... ok\n"));
+        assert!(!said.contains("caught"));
+        assert!(said.ends_with("test c49 ... ok"));
 
         let long: String = std::iter::once("---- b stdout ----\n".to_owned())
             .chain((0..300).map(|n| format!("line {n}\n")))
