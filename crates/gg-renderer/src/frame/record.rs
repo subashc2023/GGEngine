@@ -18,12 +18,16 @@ use crate::mesh::{
 use crate::particles::{Emitted, ParticleDraws};
 use crate::reflections::ReflectionData;
 use crate::shadow::{self, CASCADES, OUTLINE, ShadowData, TILES};
-use crate::sky::{SkyData, Source};
+use crate::sky::{SkyData, SkyLit, Source};
 use crate::upscale;
 use crate::{
     Channel, DrawCounts, RenderData, ViewMode, ao, atmosphere, exposure, reflections, taa,
     view_mode,
 };
+
+/// The frames of noise the sky's specular taps turn through under TAA: `noise_at`'s 64 in
+/// `shaders/common.slang`.
+const SKY_NOISE_FRAMES: u64 = 64;
 
 /// What the passes before the view's draws leave its draws.
 struct Prepared {
@@ -51,7 +55,7 @@ struct Lit {
 
 /// The sky's light the view's pass shades by: as the frame prefilters it, through `sampled`'s
 /// indices, or as an earlier frame left it.
-fn sky_data(viewing: &Viewing<'_>, sampled: &dyn Fn(ImageId) -> u32) -> Option<SkyData> {
+fn sky_data(viewing: &Viewing<'_>, sampled: &dyn Fn(ImageId) -> u32) -> Option<SkyLit> {
     match (viewing.plan, viewing.sky) {
         (Some(plan), Some((_, luminance))) => Some(plan.data(sampled, luminance)),
         _ => viewing.held,
@@ -183,8 +187,11 @@ impl Recorder<'_> {
             reflections: ReflectionData::default(),
             mip_bias: 0.0,
             alpha: data.draws.kept_alpha(),
-            unused: 0,
+            sky_noise: 0,
             shadow_places: [Vec4::ZERO; CASCADES],
+            coat: self.passes.meshes.coat_address(),
+            radiance: 0,
+            radiance_size: 0,
         }
     }
 
@@ -474,7 +481,7 @@ impl Recorder<'_> {
                 .map(|shadows| shadows.cascades.data(shadows.maps.map(sampled)));
             let shadow_places = (before.shadows.as_ref())
                 .map_or([Vec4::ZERO; CASCADES], |shadows| shadows.cascades.places());
-            let sky = lit.map(|sky| sky.luminance);
+            let sky = lit.map(|sky| sky.data.luminance);
             let aerial = atmosphere
                 .as_ref()
                 .zip(tables.as_ref())
@@ -482,9 +489,17 @@ impl Recorder<'_> {
                     let froxels = sampled(tables.aerial());
                     AerialData::new(unjittered, froxels, seen.illuminance())
                 });
+            let [radiance, radiance_size] = lit.map_or([0; 2], |sky| sky.radiance);
             let shared = FrameData {
                 lights: view_lights,
-                sky: lit.unwrap_or_default(),
+                sky: lit.map(|sky| sky.data).unwrap_or_default(),
+                radiance,
+                radiance_size,
+                sky_noise: if viewing.antialiased {
+                    1 + (viewing.number % SKY_NOISE_FRAMES) as u32
+                } else {
+                    0
+                },
                 shadows: shadows.unwrap_or_default(),
                 shadow_places,
                 clusters,
@@ -921,13 +936,15 @@ impl Recorder<'_> {
             // their rays, and leave the haze out. The data holds the lights as uploaded, not as
             // the binning pass copies them, because the tracer doesn't wait for the binning pass.
             let traced_data = |sampled: &dyn Fn(ImageId) -> u32| FrameData {
-                sky: sky_data(viewing, sampled).unwrap_or_default(),
+                sky: sky_data(viewing, sampled)
+                    .map(|sky| sky.data)
+                    .unwrap_or_default(),
                 ..*shared
             };
             // The micromaps' bake and the emitters' pass read only the materials of `shared`.
             let partial = frame.upload(bytemuck::bytes_of(shared))?.address();
             let trace = (self.passes.trace.as_mut()).expect("made by the frame that planned it");
-            *self.traced_read =
+            *self.light_read =
                 trace.record(frame, plan, &self.passes.meshes, partial, traced_data)?;
         }
         if let Some(read) = finish.read_ids {
@@ -951,6 +968,10 @@ impl Recorder<'_> {
         }
         if let Some(read) = finish.read_view {
             *self.view_read = frame.number();
+            frame.read_image(read)?;
+        }
+        if let Some(read) = finish.read_light {
+            *self.light_read = frame.number();
             frame.read_image(read)?;
         }
         Ok(())

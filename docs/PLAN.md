@@ -145,6 +145,22 @@ Each phase's milestones, and what each deferred, are in git history.
   KHR_materials_specular's factor (2026-12-14)
 - **Paths ended and lit by chance, exactly**: pbrt's Russian roulette and one light a point, held to
   Cycles in the box lit by point lights and the sun (2026-12-15)
+- **Rough metals as Cycles renders them**: a metal's light scattered more than once, as Cycles'
+  Multiscatter GGX adds it from its own tables, held to Cycles in a box of rough silver and gold
+  (2026-12-15)
+- **Dielectrics as a coat over their base**: the Principled BSDF's specular, held to Cycles in a box
+  of black plastic, over a Lambertian base, the light between them summed in closed form and held
+  to Heitz et al.'s walk on the coat's microsurface, simulated in f64 (2026-12-15)
+- **The raster's metals as Cycles renders them**: a metal's light scattered more than once, as the
+  paths take it from Cycles' tables, in place of fits to a random walk; the raster's lights held to
+  Cycles pixel by pixel in a box of rough gold (2026-12-15)
+- **The raster's dielectrics as the paths' coat**: one BRDF for the raster and paths traced, from
+  one buffer of the coat's tables; the sky's light by the coat's albedo (2026-12-15)
+- **The sky's irradiance summed exactly**: each texel of a level by its solid angle, where
+  sampling blurred the horizon; a Lambertian surface's sky light held to the paths' (2026-12-15)
+- **The sky's reflections along each view's own lobe under TAA**: taps turned each frame, from the
+  cube the sky is prefiltered from, held to the paths at glancing views and in a bright window's
+  stretched reflection (2026-12-15)
 
 ## Open
 
@@ -308,7 +324,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Detail that falls to fit the GPU: a frame's caps sized by its memory budget, the farthest draws dropped first, and textures streamed without their largest mips. The caps are now the same on every GPU, and a world past its memory ends a shipped game | A game's world nears the memory of a GPU it targets |
 | Upscalers behind the render scale: DLSS, FSR, XeSS | A game's frame needs one |
 | Ray-traced GI and reflections over the path tracer's scene, where the GPU has ray queries (no macOS driver does) | A game's look needs them |
-| The tracer held to Cycles past the Cornell box, a scene each: GGX and metals with multiple scattering as Cycles has it, glass, textures and normal maps, spots' cones and lights' ranges, the sky | Traced views must stand for Blender's light past Lambertian surfaces |
+| The tracer held to Cycles past Lambertian surfaces, metals and plastic's coat, a scene each: glass, textures and normal maps, spots' cones and lights' ranges, the sky | Traced views must stand for Blender's light past Lambertian surfaces, metals and plastic's coat |
 
 ### Text, a game's UI and audio
 

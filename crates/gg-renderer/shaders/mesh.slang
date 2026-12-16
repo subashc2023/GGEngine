@@ -255,7 +255,10 @@ struct Frame {
     // How far kept sprites are from where the tick before left them to where the latest did, 0 to
     // 1: src/kept_sprites.rs's `KeptSprite`.
     float alpha;
-    uint unused;
+    // Under TAA, 1 more than which of 64 frames' noise turns the sky's specular taps (shading.slang's
+    // `sky_lobe`). 0 without TAA, and outside the view's shading: the sky's specular is then the
+    // split sum's.
+    uint sky_noise;
     // Where each of `shadows`' cascades is in its map, which is kept from frame to frame. XY are
     // the map's UV at the sphere's center. A point `(x, y)` radii right and up from the center is
     // at that plus `(x, -y) * 0.5 * SPAN`, where `SPAN` is the sphere's share of the map's side,
@@ -263,6 +266,15 @@ struct Frame {
     // The depth of a point `z` radii toward the light from the center is `z * place.z + place.w`:
     // 0.5 and 0.5 for a map drawn afresh, between its sphere's sides.
     float4 shadow_places[CASCADES];
+    // The coat's tables, by which lit shading layers a dielectric's specular over its diffuse
+    // (dielectric.slang's `coat_albedo` and `coat_mean`): src/ggx_coat.rs's `GGX_COAT`, then its
+    // `GGX_COAT_MEAN`.
+    float* coat;
+    // The cube the sky's light above is prefiltered from, bindless, each level averaging the one
+    // before, and its texels a side at its first level: what the taps of the sky's specular light
+    // read under TAA (shading.slang's `sky_lobe`). 0 without a sky, and outside the view's shading.
+    uint radiance;
+    uint radiance_size;
 };
 
 // What the view shows in place of its light, `Frame::view_mode`, numbered as `Channel` in

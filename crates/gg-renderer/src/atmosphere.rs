@@ -142,7 +142,7 @@ const MOST_TURN: f32 = std::f32::consts::PI / 180.0;
 const NIGHT: f32 = -18.0 * std::f32::consts::PI / 180.0;
 const RISE: f32 = 100.0;
 
-/// Samples per texel of the sky's prefiltered light from the atmosphere's cube.
+/// Samples per texel of the sky's prefiltered specular light from the atmosphere's cube.
 ///
 /// They're fewer than an image sky's, because the sky is smooth and prefiltered often.
 pub(crate) const SAMPLES: u32 = 64;

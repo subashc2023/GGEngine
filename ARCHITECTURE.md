@@ -2816,7 +2816,7 @@ nothing.
   isometric.
   - A `Billboard` sprite, circle or text draws turned to face the view, standing on its pivot.
     Like parallax, only drawing turns it.
-  - A lit sprite shades by glTF's BRDF under the frame's lights, from normal and surface maps in
+  - A lit sprite shades as a model does under the frame's lights, from normal and surface maps in
     its texture's layout. It takes the sun's shadows. It takes no reflections, because sprites
     write no normals.
   - `gg-cook bake` draws a glTF model offscreen through the renderer's shading views into sheets
@@ -3005,24 +3005,56 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
 
 ### Light
 
-- Models shade by glTF's metallic-roughness BRDF. Lights are KHR_lights_punctual's, binned into
-  clusters.
+- Models shade by the BRDF paths traced take (`shading.slang`'s `brdf`): glTF's
+  metallic-roughness, its dielectric a coat over its base, as the
+  [reference path tracer](#reference-path-tracer) says. Lights are KHR_lights_punctual's, binned
+  into clusters.
   - Each point shades by the lights that light everywhere, then by its cluster's lights, in the
     frame's order. So the sum is what every light the frame keeps would add.
   - A frame keeps at most 4,096 lights. Past that it keeps the shadows' caster, then directional
     lights, then those nearest the view, where their ranges reach. A light at NaN is never the
     nearest. The cap warns `renderer.too_many_draws` once a run.
-- GGX's specular light scattered more than once comes back by fits to the path tracer's walk.
-  glTF's BRDF loses this light.
-  - In the sky's light, the fit is Kulla and Conty's form. In each light's light, it is their lobe.
-  - A rough surface looks the sky up toward its normal, like Filament does.
-  - What the fits miss against traced paths is in [docs/DEFECTS.md](docs/DEFECTS.md).
-- The sky's diffuse light loses to Fresnel what glTF's BRDF loses, the way lights and paths compute
-  it. It does not lose what the surface reflects.
-  - glTF's BRDF doesn't conserve energy: a white rough dielectric under a white sky shows 2.6% less
-    than the sky.
+- Each GGX's light scattered more than once comes back as Cycles' Multiscatter GGX adds it. A
+  factor from Cycles' tables of GGX's albedo scales a metal's GGX, read once a pixel
+  (`ggx_albedo.slang`). The coat's albedo holds its own, read from the coat's tables toward the
+  view once a pixel and toward each light (`dielectric.slang`).
+- The sky's specular light follows each view's own GGX lobe under TAA, and the split sum without.
+  - Under TAA, what's opaque or masked takes taps each frame, each the reflection off a normal
+    visible from the view, on a lattice turned by the pixel's noise. TAA averages the frames
+    (`shading.slang`'s `sky_lobe`). So the light converges on the paths', a bright window's
+    stretched reflection included.
+  - A point that shows a quarter or more of the sky's light by reflection, as metal does, takes 16
+    taps, and any other 8. The taps' grain scales with that share. No tap sets the count, so both
+    counts converge on the same light. Where the view's reflection replaces it all, there's none.
+  - Each tap reads the cube the sky is prefiltered from, at the level whose texels span the solid
+    angle it stands for: Křivánek and Colbert's filtered importance sampling. Its blur is kept
+    above the surface's horizon, so the ground below adds nothing.
+  - The cube is kept for the taps: up to 17 MB for an image sky.
+  - Without TAA, and on what blends, whose history TAA keeps less of, it's the split sum: one
+    lookup in the prefiltered cube, leaning toward the normal as roughness grows, like Filament's.
+    It misses a glancing view's lobe ([docs/DEFECTS.md](docs/DEFECTS.md)).
+- The GPU tests hold the raster's lights to Cycles pixel by pixel, in a Cornell box lit only by
+  point lights and the sun, its blocks rough gold
+  (`the_rasters_lights_match_cycles_in_the_cornell_box`).
+  - Cycles renders the box's direct light with no object casting shadows, a sample at each
+    pixel's middle. The raster draws it without shadows or antialiasing, and its light is read
+    back before tonemapping. So only the BRDFs and the lights' units and falloff can differ.
+  - Each pixel is held within Cycles' noise, the raster's rounding to half floats, and 0.02% of its
+    light for the raster's packed corners and normals. Over each square of 8 pixels and the image,
+    the rounding and that 0.02% count in full, because neighbors round alike.
+  - Pixels beside an edge between quads are left out. Cycles takes about one sample in 1,000 up to
+    half a pixel from the middle, whatever its filter, which shows past its noise across an edge.
+- The sky's light takes the coat as lights do. Its specular reflects the coat's albedo toward the
+  view, A(v), and its base the sky's irradiance times 1 − A(v), as under a uniform sky. So a white
+  dielectric shows all of a white sky, smooth or rough. A specular-glossiness material's diffuse
+  loses to Fresnel what glTF's BRDF loses, the way its lights compute it.
+- So lit by lights alone, unshadowed, the raster shows what paths traced show without bounces.
+  The GPU tests hold its sky light to the paths', by the split sum
+  (`the_rasters_sky_light_matches_paths_traced`) and under TAA
+  (`the_rasters_sky_light_under_taa_matches_paths_traced`,
+  `a_windows_reflection_under_taa_streaks_as_the_paths_do`).
 - Glass is a thin wall, as paths traced take it. Its transmission's share of its diffuse passes
-  what's behind straight through, tinted, less Fresnel's share toward the view.
+  what's behind straight through, tinted, times what its coat lets through toward the view.
   - As what blends, it casts no shadow and takes neither ambient occlusion nor the view's
     reflections.
 - One directional light casts shadows: the brightest one that casts. It uses four cascades, kept
@@ -3173,16 +3205,35 @@ with.
   - Emission lights what it faces, and an unlit material's color is its emission. The raster lights
     nothing by emission, so the two differ where emitters glow.
   - The sky leaves out its sun, because the sun is a light.
-- Materials shade by glTF's BRDF, the raster's own function: Lambertian diffuse less a dielectric's
-  Fresnel, and GGX scattering once, as pbrt-v4's and Cycles' plain GGX do. Light the microsurface
-  scatters more than once is lost ([DEFECTS.md](docs/DEFECTS.md)).
+- A metal shades as Blender's glTF importer makes it Cycles' Principled BSDF: GGX of Schlick's
+  Fresnel of its color. Its light scattered more than once comes back as Cycles' Multiscatter GGX
+  adds it, the Principled BSDF's default. A factor from Cycles' own tables of GGX's albedo scales
+  its GGX, so a white metal loses none (`ggx_albedo.slang`).
+- A dielectric is a coat over a Lambertian base, and the light that bounces between them is summed
+  (`dielectric.slang`). The raster shades it alike.
+  - The coat is the Principled BSDF's specular, as Blender's glTF importer makes it: IOR 1.5,
+    glTF's, its Specular IOR Level half the specular factor. Its GGX takes the dielectric's own
+    Fresnel, scaled by Multiscatter GGX. The black plastic box holds it to Cycles.
+  - The base gives off the same light each way, so the series sums in closed form: b (1 − A(wi))
+    (1 − A(wo)) / (π (1 − Ā)), A the coat's albedo and Ā its mean. b, glTF's base color, is the
+    albedo seen through the coat. Glass passes what the coat lets through straight through.
+  - The closed form is reciprocal, and of white it reflects all of a white sky seen from any way.
+    The coat itself is reciprocal within 0.25%, as Multiscatter GGX scales GGX by the view.
+  - It's exact where the coat is reciprocal and loses nothing. Heitz et al.'s random walk on the
+    coat's microsurface, simulated in f64 over a Lambertian base, holds it there (`tests/coat.rs`).
+  - Cycles' Principled BSDF scales the diffuse by 1 less its estimate of the specular's albedo
+    toward the view alone, so it's not reciprocal. Of white, lit at a cosine of 0.05, it reflects
+    up to 36% more than it's lit by at roughness 0.25, and lit head-on 4.4% less.
+- A specular-glossiness material keeps glTF's BRDF: Lambertian diffuse less Fresnel at v·h, and
+  GGX of Schlick's Fresnel ([DEFECTS.md](docs/DEFECTS.md)).
 - A path bounces at most as many times as the view mode says, counted as Cycles' Max Bounces
   counts them: 16 by default. From the second bounce, Russian roulette ends dim paths sooner, as
   pbrt-v4's does: a path goes on with the chance of its throughput's largest part, below 1.
 - The GPU tests hold the paths to Cycles in the Cornell box, at 1 and at 8 bounces: every pixel's
   mean within its standard errors and Cycles'
   (`paths_traced_through_the_cornell_box_match_cycles`). The box is lit by its ceiling's emitter,
-  then by point lights and the sun, a hundredfold apart.
+  then by point lights and the sun, a hundredfold apart, then by its emitter and the sun with
+  blocks of rough silver and gold, then with blocks of glossy and rough black plastic.
   - A headless Blender renders the references from the same scene file
     ([`cycles_reference.py`](tools/blender/cycles_reference.py)). It sets Cycles to a plain path
     tracer: no clamping, glossy filter, light threshold, adaptive sampling or denoising, and a box
@@ -3191,7 +3242,7 @@ with.
     and the image within 4: at 1,024 paths a pixel, a bias of 0.25% of the light fails.
   - A pixel's error is the larger of its own and its neighbors' mean. A pixel whose paths missed
     the rare bright ones, as roulette makes, reads dark and claims little noise.
-  - Other tests hold paths to glTF's BRDF integrated in f64.
+  - Other tests hold paths to their BSDF integrated in f64.
 - Glass is a thin wall, as KHR_materials_transmission has it without a volume. Its transmission's
   share of the diffuse passes straight through, tinted.
   - Paths take it as a third lobe. Shadow rays pass it times what it lets through, so sunlight

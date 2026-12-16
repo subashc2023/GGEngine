@@ -2,7 +2,8 @@
 //!
 //! Compute passes prefilter it in the first frame that shows an image or a turn of it:
 //!
-//! - into a cube, each level averaging the one before;
+//! - into a cube, each level averaging the one before, which the view's taps of its specular light
+//!   sample under TAA (`shaders/shading.slang`'s `sky_lobe`);
 //! - from that, Lambert's diffuse light, and GGX's specular at each step of roughness;
 //! - once, the split sum's table.
 //!
@@ -30,8 +31,9 @@ static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sky.spv"));
 /// The cube's most and fewest texels a side.
 ///
 /// The cube takes a quarter of the sky's width, rounded up to a power of two: about the image's
-/// texels across, round its middle. The view draws the sky from its image, so the cube is only for
-/// prefiltering, and capped at 512 (about 17 MB).
+/// texels across, round its middle. The view draws the sky from its image, so the cube is for
+/// prefiltering and for the view's taps of the sky's specular light under TAA. It's capped at 512
+/// (about 17 MB).
 const MOST_CUBE: u32 = 512;
 const LEAST_CUBE: u32 = 8;
 
@@ -50,10 +52,10 @@ const LEAST_SPECULAR: u32 = 8;
 const IRRADIANCE: u32 = 32;
 const TABLE: u32 = 128;
 
-/// Samples per texel of an image sky's specular light, diffuse light and table. The atmosphere's
-/// take [`atmosphere::SAMPLES`].
+/// Samples per texel of an image sky's specular light and table. The atmosphere's specular light
+/// takes [`atmosphere::SAMPLES`]. The diffuse light sums texels instead (`prefilter.slang`'s
+/// `irradiance_main`).
 const SPECULAR_SAMPLES: u32 = 512;
-const IRRADIANCE_SAMPLES: u32 = 512;
 const TABLE_SAMPLES: u32 = 512;
 
 /// Threads across and down per workgroup: `prefilter.slang`'s `numthreads`.
@@ -261,6 +263,15 @@ pub(crate) struct SkyData {
     pub(crate) luminance: f32,
 }
 
+/// The sky's light the view's pass shades by: [`SkyData`], and the cube's slot, each level
+/// averaging the one before, with its texels a side at its first level. `Frame` holds the cube's
+/// two at its end, `radiance` and `radiance_size` in `shaders/mesh.slang`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct SkyLit {
+    pub(crate) data: SkyData,
+    pub(crate) radiance: [u32; 2],
+}
+
 /// `Push` in `shaders/prefilter.slang`, field for field.
 #[repr(C)]
 #[derive(Clone, Copy, NoUninit)]
@@ -430,7 +441,7 @@ impl SkyPass {
                 target: pass.storage(specular, level),
                 size,
                 roughness,
-                samples: plan.samples[0],
+                samples: plan.samples,
                 rotation: 0.0,
             };
             pass.push_constants(bytemuck::bytes_of(&push));
@@ -444,7 +455,7 @@ impl SkyPass {
             target: pass.storage(irradiance, 0),
             size: IRRADIANCE,
             roughness: 0.0,
-            samples: plan.samples[1],
+            samples: 0,
             rotation: 0.0,
         };
         pass.push_constants(bytemuck::bytes_of(&push));
@@ -507,8 +518,8 @@ impl SkyPass {
 pub(crate) struct Plan {
     source: Source,
     cube_face: u32,
-    /// Samples per texel of the specular light and the diffuse light.
-    samples: [u32; 2],
+    /// Samples per texel of the specular light.
+    samples: u32,
     specular_face: u32,
     specular_levels: u32,
     /// The cube, the specular light, the diffuse light and the table, among the frame's targets.
@@ -527,24 +538,27 @@ pub(crate) struct Plan {
 }
 
 impl Plan {
-    /// The images the view's pass samples to light by: the specular light, the diffuse light and
-    /// the table.
-    pub(crate) fn sampled(&self) -> [ImageId; 3] {
-        let [_, specular, irradiance, table] = self.images;
-        [specular, irradiance, table]
+    /// The images the view's pass samples to light by: the specular light, the diffuse light, the
+    /// table and the cube.
+    pub(crate) fn sampled(&self) -> [ImageId; 4] {
+        let [cube, specular, irradiance, table] = self.images;
+        [specular, irradiance, table, cube]
     }
 
     /// The sky's part of the frame's data for a frame that prefilters as planned. `sampled` gives
     /// the light's sampled indices. A texel of 1 stands for `luminance`.
-    pub(crate) fn data(&self, sampled: impl Fn(ImageId) -> u32, luminance: f32) -> SkyData {
-        let [specular, irradiance, table] = self.sampled();
-        SkyData {
-            sky: self.source.texture(),
-            irradiance: sampled(irradiance),
-            specular: sampled(specular),
-            specular_levels: self.specular_levels,
-            brdf: sampled(table),
-            luminance,
+    pub(crate) fn data(&self, sampled: impl Fn(ImageId) -> u32, luminance: f32) -> SkyLit {
+        let [specular, irradiance, table, cube] = self.sampled();
+        SkyLit {
+            data: SkyData {
+                sky: self.source.texture(),
+                irradiance: sampled(irradiance),
+                specular: sampled(specular),
+                specular_levels: self.specular_levels,
+                brdf: sampled(table),
+                luminance,
+            },
+            radiance: [sampled(cube), self.cube_face],
         }
     }
 
@@ -580,18 +594,25 @@ impl SkyLight {
 
     /// The sky's part of the frame's data for a frame that doesn't prefilter `source`. A texel of 1
     /// stands for `luminance`. `None` unless the light holds `source` and is left to sample.
-    pub(crate) fn data(&self, source: &Source, luminance: f32) -> Option<SkyData> {
+    pub(crate) fn data(&self, source: &Source, luminance: f32) -> Option<SkyLit> {
         if !self.holds(source) {
             return None;
         }
         let specular = self.specular.as_ref()?;
-        Some(SkyData {
-            sky: source.texture(),
-            irradiance: self.irradiance.as_ref()?.sampled()?,
-            specular: specular.sampled()?,
-            specular_levels: specular.levels(),
-            brdf: self.table.as_ref()?.sampled()?,
-            luminance,
+        // Without the cube, the view's shading takes the split sum.
+        let radiance = (self.cube.as_ref())
+            .and_then(|cube| Some([cube.sampled()?, cube.size()[0]]))
+            .unwrap_or_default();
+        Some(SkyLit {
+            data: SkyData {
+                sky: source.texture(),
+                irradiance: self.irradiance.as_ref()?.sampled()?,
+                specular: specular.sampled()?,
+                specular_levels: specular.levels(),
+                brdf: self.table.as_ref()?.sampled()?,
+                luminance,
+            },
+            radiance,
         })
     }
 
@@ -624,8 +645,8 @@ impl SkyLight {
             Source::Atmosphere(_) => atmosphere::CUBE,
         };
         let samples = match source {
-            Source::Image { .. } => [SPECULAR_SAMPLES, IRRADIANCE_SAMPLES],
-            Source::Atmosphere(_) => [atmosphere::SAMPLES; 2],
+            Source::Image { .. } => SPECULAR_SAMPLES,
+            Source::Atmosphere(_) => atmosphere::SAMPLES,
         };
         let cube_levels = face.ilog2() + 1;
         let specular_face = face.min(MOST_SPECULAR);
@@ -710,14 +731,12 @@ impl SkyLight {
 
     /// Notes that a frame has prefiltered by `plan`.
     ///
-    /// An image sky's cube is dropped, and retires once the GPU is done. The atmosphere's cube, a
-    /// megabyte, is kept for frames that prefilter again as its sun turns.
+    /// The cube is kept, up to 17 MB for an image sky and a megabyte for the atmosphere: the view's
+    /// taps of the sky's specular light sample it, and frames prefilter the atmosphere again from it
+    /// as its sun turns.
     pub(crate) fn prefiltered(&mut self, plan: &Plan) {
         self.from = Some(plan.source);
         self.tabled |= plan.table.is_some();
-        if let Source::Image { .. } = plan.source {
-            self.cube = None;
-        }
     }
 }
 

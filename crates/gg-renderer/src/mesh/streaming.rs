@@ -446,7 +446,8 @@ impl MeshPass {
     /// Takes `uploads`' changes to meshes, textures and materials, and streams the queue, before
     /// the frame's passes.
     ///
-    /// - It writes materials and the scene's changes to their tables.
+    /// - It writes materials and the scene's changes to their tables, and the coat's tables in the
+    ///   first frame.
     /// - Assets queue in order. Each frame copies parts, within the frame's budget.
     /// - An asset's buffers or image are made in its turn if memory has room ([`waits`],
     ///   [`room_for`]). Else it waits, warning once, while later ones go on. A mesh whose buffer
@@ -473,6 +474,7 @@ impl MeshPass {
         }
         self.write_textures(frame, uploads)?;
         (self.materials).write(&self.device, frame, &mut uploads.materials)?;
+        self.coat.write(frame)?;
         self.scene.write(&self.device, frame)?;
         self.kept_sprites.apply(&mut uploads.kept_sprites);
         self.kept_sprites.write(&self.device, frame)?;
@@ -502,6 +504,11 @@ impl MeshPass {
     /// The materials table's address, which the frame's data carries. 0 before any is added.
     pub(crate) fn materials_address(&self) -> u64 {
         self.materials.address()
+    }
+
+    /// The coat's tables' address, which the frame's data and the path tracer carry.
+    pub(crate) fn coat_address(&self) -> u64 {
+        self.coat.address()
     }
 
     /// Queues what was added, or removes a mesh.

@@ -21,7 +21,7 @@ use crate::passes::Passes;
 use crate::pick::Picks;
 use crate::shadow::{self, CASCADES, Cascades, Piece, Step, Tiles};
 use crate::skin::SkinPlan;
-use crate::sky::{SkyData, SkyPass, Source};
+use crate::sky::{SkyLit, SkyPass, Source};
 use crate::smaa::SmaaPass;
 use crate::tonemap::{self, Look};
 use crate::trace::{self, TracePass};
@@ -317,6 +317,8 @@ struct Finish {
     read_ids: Option<PassId>,
     outline: Option<OutlinePlan>,
     read_view: Option<PassId>,
+    /// The read of the view's light, `shown`, where it isn't traced ([`Viewing::read_light`]).
+    read_light: Option<PassId>,
 }
 
 impl Finish {
@@ -498,15 +500,15 @@ struct Viewing<'a> {
     emitter_room: u32,
     /// The bytes of micromaps the path tracer bakes ([`TracePass::baking`]).
     baking: u64,
-    /// Whether the paths' colors are read back ([`Renderer::read_path_traced`]). A frame reads one
-    /// image back, so never in a frame reading its view back.
-    read_traced: bool,
+    /// Whether the view's light is read back ([`Renderer::read_light`]). A frame reads one image
+    /// back, so never in a frame reading its view back.
+    read_light: bool,
     atmosphere: Option<atmosphere::Seen>,
     shining: &'a [RenderLight],
     sky: Option<(Source, f32)>,
     tables: &'a Option<atmosphere::Plan>,
     plan: &'a Option<sky::Plan>,
-    held: Option<SkyData>,
+    held: Option<SkyLit>,
     /// Whether the frame's fog shows.
     fogged: bool,
     /// What the frame takes of the fog's volume, if it fogs through one.
@@ -541,8 +543,8 @@ struct Viewing<'a> {
 struct Recorder<'a> {
     passes: &'a mut Passes,
     view_read: &'a mut u64,
-    /// The number of the last frame that read the paths' colors back.
-    traced_read: &'a mut u64,
+    /// The number of the last frame that read the view's light back.
+    light_read: &'a mut u64,
     picks: &'a mut Picks,
 }
 
@@ -926,7 +928,7 @@ impl Renderer {
             path_traced: decided.path_traced,
             emitter_room: self.passes.trace.as_ref().map_or(1, TracePass::room),
             baking: self.passes.trace.as_ref().map_or(0, TracePass::baking),
-            read_traced: self.read_traced && !data.read_view,
+            read_light: self.read_light && !data.read_view,
             atmosphere,
             shining,
             sky,
@@ -1108,7 +1110,7 @@ impl Renderer {
         let recorder = Recorder {
             passes: &mut self.passes,
             view_read: &mut self.view_read,
-            traced_read: &mut self.traced_read,
+            light_read: &mut self.light_read,
             picks: &mut self.picks,
         };
         // What the view shows, the area it covers, what its unculled draws drew, and whether the

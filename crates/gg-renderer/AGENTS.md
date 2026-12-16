@@ -5,9 +5,12 @@ Rules for work on rendering, beside the workspace's [AGENTS.md](../../AGENTS.md)
 ## Holding paths traced to Cycles
 
 `paths_traced_through_the_cornell_box_match_cycles` compares paths traced with Cycles' renders of
-two boxes, at 1 and 8 bounces:
-[tests/references/cornell_box.txt](tests/references/cornell_box.txt), lit by an emitter, and
-[cornell_box_lights.txt](tests/references/cornell_box_lights.txt), by point lights and the sun.
+four boxes, at 1 and 8 bounces:
+[tests/references/cornell_box.txt](tests/references/cornell_box.txt), lit by an emitter,
+[cornell_box_lights.txt](tests/references/cornell_box_lights.txt), by point lights and the sun,
+[cornell_box_metal.txt](tests/references/cornell_box_metal.txt), its blocks rough silver and
+gold, and [cornell_box_plastic.txt](tests/references/cornell_box_plastic.txt), its blocks black
+plastic, glossy and rough.
 After changing a scene file, render each of its references again in a headless Blender, by
 absolute paths:
 
@@ -18,9 +21,32 @@ gg art run tools/blender/cycles_reference.py --args \
 ```
 
 - It takes 40 to 60 s a reference on an M5 Max's GPU.
-- `GG_CORNELL_PATHS=65536` checks to 0.04% of the light, in about 50 s there.
+- `GG_CORNELL_PATHS=65536` checks to 0.04% of the light, in about 100 s there.
 - The test writes its light, and each pixel's difference over the errors, in
   `target/tmp/cornell_box` and `target/tmp/cornell_box_lights`.
+
+## Holding the raster's lights to Cycles
+
+`the_rasters_lights_match_cycles_in_the_cornell_box` compares the raster's light with Cycles' in
+[cornell_box_gold.txt](tests/references/cornell_box_gold.txt): matte walls and blocks of rough
+gold, lit only by point lights and the sun. Its reference is Cycles' direct light, with no object
+casting shadows and a sample at each pixel's middle. After changing the box, render it again:
+
+```sh
+gg art run tools/blender/cycles_reference.py --args \
+  '{"scene": "<repo>/crates/gg-renderer/tests/references/cornell_box_gold.txt",
+    "out": "<repo>/crates/gg-renderer/tests/references/cornell_box_gold_direct",
+    "bounces": 0, "shadows": false, "filter": "point"}'
+```
+
+- It takes about 17 s on an M5 Max's GPU.
+- The test runs forward and by meshlets. It writes the raster's light and each pixel's difference
+  over the errors in `target/tmp/cornell_box_gold`, and prints each material's light against
+  Cycles'.
+- Its walls are Lambertian and its blocks metal, which Cycles shades as the raster does. A colored
+  dielectric's coat isn't Cycles' layering
+  ([ARCHITECTURE.md](../../ARCHITECTURE.md#reference-path-tracer)). The raster shares the paths'
+  coat, and `path_traced_sunlight_matches_the_rasters` and the sky-light tests hold it to them.
 
 ## Profiling with Tracy
 

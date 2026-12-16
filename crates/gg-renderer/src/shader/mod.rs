@@ -328,10 +328,10 @@ impl Shaders {
     ///   light_count; Light* lights; Material* materials; float4 eye; uint sky; uint irradiance;
     ///   uint specular; uint specular_levels; uint brdf; float sky_luminance; Shadows shadows;
     ///   Clusters clusters; uint ambient_occlusion; uint view_mode; Fog fog; Aerial aerial;
-    ///   Reflected reflections; float mip_bias; float alpha; uint unused; float4
-    ///   shadow_places[4]; }`. A shader may instead declare a struct of only its first fields,
-    ///   because the engine adds fields at its end. `shaders/mesh.slang` declares it and its
-    ///   structs, and says what each field holds and when it's 0. Beyond that:
+    ///   Reflected reflections; float mip_bias; float alpha; uint sky_noise; float4
+    ///   shadow_places[4]; float* coat; uint radiance; uint radiance_size; }`. A shader may instead
+    ///   declare a struct of only its first fields, because the engine adds fields at its end. `shaders/mesh.slang` declares it and
+    ///   its structs, and says what each field holds and when it's 0. Beyond that:
     ///   - `lights` are [`RenderData`](crate::RenderData)'s: those lighting everywhere (directional
     ///     lights and those without a range) first, then the rest, each in given order.
     ///   - `ambient_occlusion` is the view's [`AmbientOcclusion`](crate::AmbientOcclusion). Opaque
@@ -1510,7 +1510,7 @@ mod tests {
             refusal::<Vertex, Color>("push_extra.slang"),
             &[
                 "its push constants' view isn't a float2",
-                "its frame's data, Frame, take 692 bytes, past the 688 the engine's take",
+                "its frame's data, Frame, take 708 bytes, past the 704 the engine's take",
                 "it reads brightness from its push constants, past the 128 bytes",
             ],
         );
@@ -1777,6 +1777,8 @@ mod tests {
             "common.slang",
             "mesh.slang",
             "aerial.slang",
+            "ggx_albedo.slang",
+            "dielectric.slang",
             "fog.slang",
         ];
         for file in files {

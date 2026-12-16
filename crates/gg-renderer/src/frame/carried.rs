@@ -7,7 +7,7 @@ use gg_core::Result;
 use gg_gpu::{Device, Graph, Target};
 
 use crate::atmosphere::AtmosphereData;
-use crate::sky::{SkyData, SkyLight, Source};
+use crate::sky::{SkyLight, SkyLit, Source};
 use crate::{ao, atmosphere, fog, reflections, shadow, sky, taa};
 
 /// The images frames carry from one to the next: TAA's history, the reflections' kept colors, the
@@ -93,7 +93,7 @@ pub(super) struct Planned {
     /// The sky's prefiltering, if the frame prefilters it.
     pub(super) plan: Option<sky::Plan>,
     /// The sky's light as an earlier frame prefiltered it, in a frame that doesn't.
-    pub(super) held: Option<SkyData>,
+    pub(super) held: Option<SkyLit>,
 }
 
 impl Carried {

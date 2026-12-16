@@ -316,6 +316,7 @@ struct TracePush {
     emitters: u64,
     tree: u64,
     sky: u64,
+    coat: u64,
     emitter_count: u32,
     refitting: u32,
 }
@@ -424,9 +425,9 @@ pub(crate) struct Seen<'a> {
 /// - The sky's, which makes its distribution, `sky`.
 /// - The paths', with the view's size, the light it sums into, and the colors it writes. The view
 ///   shows those colors.
-/// - Where asked, the read of those colors back ([`Renderer::path_traced_read`]).
+/// - Where asked, the read of those colors back ([`Renderer::light_read`]).
 ///
-/// [`Renderer::path_traced_read`]: crate::Renderer::path_traced_read
+/// [`Renderer::light_read`]: crate::Renderer::light_read
 pub(crate) struct Plan {
     micromaps: Option<(PassId, PassId, BufferId)>,
     emitting: PassId,
@@ -1337,6 +1338,7 @@ impl TracePass {
             emitters: address(&self.emitter_table),
             tree: 0,
             sky: 0,
+            coat: meshes.coat_address(),
             emitter_count: self.picked,
             refitting: u32::from(self.refitting),
         };

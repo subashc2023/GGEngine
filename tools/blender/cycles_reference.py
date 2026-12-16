@@ -1,14 +1,18 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Renders a scene file with Cycles, as a reference the engine's path tracer is held to.
+"""Renders a scene file with Cycles, as a reference the engine's paths and raster are held to.
 
 Run it in a worker::
 
     gg art run tools/blender/cycles_reference.py --args '{"scene": SCENE, "out": OUT,
-        "bounces": 8, "batches": 16, "samples": 16384}'
+        "bounces": 8, "batches": 16, "samples": 16384, "shadows": true, "filter": "box"}'
 
 `scene` is a file of the format crates/gg-renderer/tests/references/cornell_box.txt describes,
-with the lights cornell_box_lights.txt adds. `bounces` is the most a path bounces, as Cycles' Max Bounces counts them. `out` is the path the
-images go to, without an extension:
+with the lights cornell_box_lights.txt adds, the metals cornell_box_metal.txt adds and the plastics
+cornell_box_plastic.txt adds. `bounces` is the most a path bounces, as Cycles' Max Bounces counts
+them: 0 lights each point only straight from the lights. `shadows` false turns every object's
+shadow-ray visibility off, so nothing casts a shadow. `filter` is `box`, a box filter a pixel
+wide, as the engine's paths jitter within their pixels, or `point`, a sample at each pixel's
+middle, as the raster takes one. `out` is the path the images go to, without an extension:
 
 - OUT.pfm: each pixel's light, the mean of the batches, linear Rec. 709 RGB.
 - OUT_error.pfm: the standard error of that mean, each channel's, from the batches' spread.
@@ -17,11 +21,16 @@ A PFM (Portable Float Map) holds three little-endian 32-bit floats a pixel, its 
 
 Each batch renders `samples` paths a pixel with a seed of its own, so the batches are
 independent. The settings make Cycles a plain path tracer: no clamping, glossy filter, light
-threshold, adaptive sampling or denoising, every kind of bounce up to `bounces`, and a box filter
-a pixel wide, as the engine's paths jitter within their pixels. Its
-materials are a Diffuse BSDF of roughness 0, Lambertian, and an Emission, both faces of every
-triangle flat, in a black world. Its point lights have no radius and its suns no angle: deltas,
-as the engine's lights are.
+threshold, adaptive sampling or denoising, and every kind of bounce up to `bounces`. Its materials
+are a Diffuse BSDF of roughness 0, Lambertian, and an Emission, or a Principled BSDF by
+Multiscatter GGX, Blender's default, its Specular Tint white and its diffuse Lambertian:
+
+- for a metal, of Metallic 1: Schlick's Fresnel of its base color;
+- for a plastic, of Metallic 0, IOR 1.5 and Specular IOR Level 0.5: the dielectric Blender's glTF
+  importer makes of glTF's default IOR and a specular factor of 1.
+
+Both faces of every triangle are flat, in a black world. Its point lights have no radius and its
+suns no angle: deltas, as the engine's lights are.
 
 It sets `result` to what it rendered: Blender's version, the device, the seconds each batch took,
 and each channel's mean over the image.
@@ -54,7 +63,13 @@ def read_scene(path):
                 scene['camera'] = (Vector(values[0:3]), Vector(values[3:6]), values[6])
             elif kind == 'material':
                 values = [float(word) for word in rest[1:]]
-                scene['materials'][rest[0]] = (values[0:3], values[3:6])
+                scene['materials'][rest[0]] = {'reflectance': values[0:3], 'emission': values[3:6]}
+            elif kind == 'metal':
+                values = [float(word) for word in rest[1:]]
+                scene['materials'][rest[0]] = {'metal': values[0:3], 'roughness': values[3]}
+            elif kind == 'plastic':
+                values = [float(word) for word in rest[1:]]
+                scene['materials'][rest[0]] = {'plastic': values[0:3], 'roughness': values[3]}
             elif kind == 'quad':
                 values = [float(word) for word in rest[1:]]
                 corners = [Vector(values[i:i + 3]) for i in range(0, 12, 3)]
@@ -71,14 +86,45 @@ def read_scene(path):
 UP = Matrix.Rotation(math.pi / 2, 4, 'X')
 
 
-def material_of(name, reflectance, emission):
-    """A Lambertian material of `reflectance` that gives off `emission`."""
+def material_of(name, made_of):
+    """The material `made_of` says, as `read_scene` reads it.
+
+    Lambertian of its `reflectance` that gives off its `emission`, a metal of head-on color
+    `metal` and `roughness`, or a plastic of base color `plastic` and `roughness`.
+    """
     material = bpy.data.materials.new(name)
     if hasattr(material, 'use_nodes'):
         material.use_nodes = True
     nodes = material.node_tree.nodes
     nodes.clear()
     output = nodes.new('ShaderNodeOutputMaterial')
+    links = material.node_tree.links
+    if 'metal' in made_of or 'plastic' in made_of:
+        metal = 'metal' in made_of
+        principled = nodes.new('ShaderNodeBsdfPrincipled')
+        principled.distribution = 'MULTI_GGX'
+        inputs = {
+            'Base Color': (*made_of['metal' if metal else 'plastic'], 1.0),
+            'Metallic': 1.0 if metal else 0.0,
+            'Roughness': made_of['roughness'],
+            'IOR': 1.5,
+            'Specular IOR Level': 0.5,
+            'Specular Tint': (1.0, 1.0, 1.0, 1.0),
+            'Diffuse Roughness': 0.0,
+            'Subsurface Weight': 0.0,
+            'Transmission Weight': 0.0,
+            'Anisotropic': 0.0,
+            'Coat Weight': 0.0,
+            'Sheen Weight': 0.0,
+            'Thin Film Thickness': 0.0,
+            'Emission Strength': 0.0,
+            'Alpha': 1.0,
+        }
+        for socket, value in inputs.items():
+            principled.inputs[socket].default_value = value
+        links.new(principled.outputs['BSDF'], output.inputs['Surface'])
+        return material
+    reflectance, emission = made_of['reflectance'], made_of['emission']
     shaders = []
     if any(channel > 0.0 for channel in reflectance) or not any(emission):
         diffuse = nodes.new('ShaderNodeBsdfDiffuse')
@@ -91,7 +137,6 @@ def material_of(name, reflectance, emission):
         glow.inputs['Strength'].default_value = 1.0
         shaders.append(glow.outputs['Emission'])
         material.cycles.emission_sampling = 'FRONT_BACK'
-    links = material.node_tree.links
     if len(shaders) == 1:
         links.new(shaders[0], output.inputs['Surface'])
     else:
@@ -102,10 +147,14 @@ def material_of(name, reflectance, emission):
     return material
 
 
-def build(read, bounces):
-    """A new Blender scene of `read`, set to render it bouncing at most `bounces` times."""
+def build(read, bounces, shadows, point):
+    """A new Blender scene of `read`, set to render it bouncing at most `bounces` times.
+
+    Its objects cast shadows if `shadows`. Its pixels take a sample at their middles if `point`,
+    else a box filter a pixel wide.
+    """
     scene = bpy.data.scenes.new('cycles reference')
-    for name, (reflectance, emission) in read['materials'].items():
+    for name, made_of in read['materials'].items():
         quads = [corners for material, corners in read['quads'] if material == name]
         if not quads:
             continue
@@ -119,12 +168,13 @@ def build(read, bounces):
         mesh.from_pydata(vertices, [], faces)
         for polygon in mesh.polygons:
             polygon.use_smooth = False
-        mesh.materials.append(material_of(name, reflectance, emission))
+        mesh.materials.append(material_of(name, made_of))
         mesh.update()
         thing = bpy.data.objects.new(name, mesh)
         thing.matrix_world = UP
         thing.cycles.shadow_terminator_geometry_offset = 0.0
         thing.cycles.shadow_terminator_offset = 0.0
+        thing.visible_shadow = shadows
         scene.collection.objects.link(thing)
     for kind, where, color in read['lights']:
         strongest = max(color)
@@ -200,8 +250,14 @@ def build(read, bounces):
     cycles.use_adaptive_sampling = False
     cycles.use_denoising = False
     cycles.use_guiding = False
-    cycles.pixel_filter_type = 'BOX'
-    cycles.filter_width = 1.0
+    if point:
+        # Cycles' box filter is a pixel wide whatever its width, so a Gaussian of the least width
+        # Blender takes, its samples within 0.015 pixels of the middle.
+        cycles.pixel_filter_type = 'GAUSSIAN'
+        cycles.filter_width = 0.01
+    else:
+        cycles.pixel_filter_type = 'BOX'
+        cycles.filter_width = 1.0
     cycles.film_exposure = 1.0
     cycles.use_animated_seed = False
     cycles.auto_scrambling_distance = False
@@ -237,7 +293,11 @@ def main(args):
     read = read_scene(args['scene'])
     batches = int(args.get('batches', 16))
     samples = int(args.get('samples', 16384))
-    scene = build(read, int(args['bounces']))
+    shadows = bool(args.get('shadows', True))
+    filtered = args.get('filter', 'box')
+    if filtered not in ('box', 'point'):
+        raise ValueError(f'no filter {filtered!r}: box or point')
+    scene = build(read, int(args['bounces']), shadows, filtered == 'point')
     device = use_gpu(scene)
     scene.cycles.samples = samples
     width, height = read['size']
@@ -272,6 +332,8 @@ def main(args):
         'device': device,
         'working_space': getattr(space, 'working_space', None),
         'paths': batches * samples,
+        'shadows': shadows,
+        'filter': filtered,
         'seconds': seconds,
         'mean': [round(float(channel), 6) for channel in mean.mean(axis=(0, 1))],
         'largest_error': round(float(error.max()), 6),

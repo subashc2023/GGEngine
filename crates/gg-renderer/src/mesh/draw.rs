@@ -691,9 +691,19 @@ pub(crate) struct FrameData {
     pub(crate) mip_bias: f32,
     /// How far kept sprites are on their way, 0 to 1 ([`Draws::set_kept_alpha`]).
     pub(crate) alpha: f32,
-    /// Ends the fields above on the struct's 8-byte alignment.
-    pub(crate) unused: u32,
+    /// Under TAA, 1 more than which of 64 frames' noise turns the sky's specular taps in the view's
+    /// shading (`shaders/shading.slang`'s `sky_lobe`). 0 without TAA, and in every other pass: the
+    /// sky's specular is then the split sum's.
+    pub(crate) sky_noise: u32,
     /// Where each of `shadows`' cascades' boxes is in its map
     /// ([`Cascades::places`](crate::shadow::Cascades::places)).
     pub(crate) shadow_places: [Vec4; crate::shadow::CASCADES],
+    /// The address of the coat's tables
+    /// ([`CoatTables`](crate::ggx_coat::CoatTables)).
+    pub(crate) coat: u64,
+    /// The sky's cube, each level averaging the one before, as the view's shading samples it, and
+    /// its texels a side at its first level ([`SkyLit::radiance`](crate::sky::SkyLit::radiance)).
+    /// 0 without a sky, and in every other pass.
+    pub(crate) radiance: u32,
+    pub(crate) radiance_size: u32,
 }

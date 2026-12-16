@@ -59,3 +59,31 @@ uint2 pcg2d(uint2 v) {
     v.y += v.x * 1664525u;
     return v ^ (v >> 16u);
 }
+
+// XeGTAO's `HilbertIndex`: pixel `x`, `y`'s place along a Hilbert curve through a 64 by 64 tile.
+uint hilbert_index(uint x, uint y) {
+    uint index = 0;
+    for (uint level = 32; level > 0; level /= 2) {
+        uint region_x = (x & level) > 0 ? 1 : 0;
+        uint region_y = (y & level) > 0 ? 1 : 0;
+        index += level * level * ((3 * region_x) ^ region_y);
+        if (region_y == 0) {
+            if (region_x == 1) {
+                x = 63 - x;
+                y = 63 - y;
+            }
+            uint swapped = x;
+            x = y;
+            y = swapped;
+        }
+    }
+    return index;
+}
+
+// XeGTAO's `SpatioTemporalNoise`: the R2 sequence (Roberts, "The Unreasonable Effectiveness of
+// Quasirandom Sequences", 2018) at `pixel`'s place along the Hilbert curve, 288 on for each of the
+// 64 frames' noise, `frame`.
+float2 noise_at(uint2 pixel, uint frame) {
+    uint index = hilbert_index(pixel.x % 64, pixel.y % 64) + 288 * (frame % 64);
+    return frac(0.5 + float(index) * float2(0.75487766624669276005, 0.5698402909980532659114));
+}

@@ -57,6 +57,7 @@ mod egui_frame;
 mod exposure;
 mod fog;
 mod frame;
+mod ggx_coat;
 mod grid;
 mod kept_sprites;
 mod kept_view;
@@ -213,10 +214,10 @@ pub struct Renderer {
     pixels: Option<(GpuTexture, bool)>,
     /// The last frame's number if it read the view back, else 0: [`Renderer::view_read`]'s frame.
     view_read: u64,
-    /// Whether frames showing paths traced read their colors back
-    /// ([`Renderer::read_path_traced`]), and the last frame's number if it did, else 0.
-    read_traced: bool,
-    traced_read: u64,
+    /// Whether frames read the view's light back ([`Renderer::read_light`]), and the last frame's
+    /// number if it did, else 0.
+    read_light: bool,
+    light_read: u64,
     /// From asked to answered.
     picks: Picks,
     instance: Arc<Instance>,
@@ -392,8 +393,8 @@ impl Renderer {
             window_passes: Vec::new(),
             pixels: None,
             view_read: 0,
-            read_traced: false,
-            traced_read: 0,
+            read_light: false,
+            light_read: 0,
             picks: Picks::default(),
             instance: instance.clone(),
             device: device.clone(),
@@ -672,7 +673,7 @@ impl Renderer {
         self.waited = Duration::ZERO;
         self.drawn = DrawCounts::default();
         self.view_read = 0;
-        self.traced_read = 0;
+        self.light_read = 0;
         self.picks.ask(data.picks);
         if self.failed {
             return Err(Error::new(
@@ -893,27 +894,27 @@ impl Renderer {
         self.frames.image_read(self.view_read)
     }
 
-    /// Has later frames that show [`ViewMode::PathTraced`] read the paths' colors back, as
-    /// [`Renderer::path_traced_read`] gives them. For the GPU tests, which compare them with other
-    /// renderers' as floats.
+    /// Has later frames read the view's light back, as [`Renderer::light_read`] gives it: the
+    /// paths' colors where the view shows [`ViewMode::PathTraced`], else what the tonemapping reads.
+    /// For the GPU tests, which compare it with other renderers' as floats.
     ///
     /// A frame that reads its view back ([`RenderData::read_view`]) reads none.
     #[doc(hidden)]
-    pub fn read_path_traced(&mut self, read: bool) {
-        self.read_traced = read;
+    pub fn read_light(&mut self, read: bool) {
+        self.read_light = read;
     }
 
-    /// The paths' colors as the last [`Renderer::render`] read them back
-    /// ([`Renderer::read_path_traced`]): each pixel's mean light, exposed, as linear RGBA in 16-bit
+    /// The view's light as the last [`Renderer::render`] read it back ([`Renderer::read_light`]):
+    /// each pixel's light, exposed, before tonemapping and the canvas, as linear RGBA in 16-bit
     /// floats. For the GPU tests.
     ///
     /// Waits for the GPU to finish that frame, holding back the next. `None` if that call read none.
     #[doc(hidden)]
-    pub fn path_traced_read(&self) -> Result<Option<ImageRead<'_>>> {
-        if self.traced_read == 0 {
+    pub fn light_read(&self) -> Result<Option<ImageRead<'_>>> {
+        if self.light_read == 0 {
             return Ok(None);
         }
-        self.frames.image_read(self.traced_read)
+        self.frames.image_read(self.light_read)
     }
 
     /// What validation reports. It outlives the renderer, so it also counts reports during

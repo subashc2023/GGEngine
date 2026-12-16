@@ -229,11 +229,12 @@ pub struct Material {
     /// glass, which blends whatever its alpha mode, batched and culled as opaque draws are; an
     /// unlit material passes none.
     pub transmission: f32,
-    /// How strongly a [`Workflow::MetallicRoughness`]'s dielectric reflects, as glTF's
-    /// KHR_materials_specular's factor has it: its Fresnel, head-on and at grazing, times this.
+    /// How strongly a [`Workflow::MetallicRoughness`]'s dielectric reflects, as Blender's glTF
+    /// importer reads KHR_materials_specular's factor: head-on, 0.04 times this, and toward
+    /// grazing as a dielectric of the IOR that reflects that head-on.
     ///
-    /// 1 reflects as glTF's metallic-roughness does, and 0 not at all: a dielectric of 0 is
-    /// Lambertian diffuse alone. A specular-glossiness material ignores it.
+    /// 1 reflects as glTF's metallic-roughness does, IOR 1.5, and 0 not at all: a dielectric of 0
+    /// is Lambertian diffuse alone. A specular-glossiness material ignores it.
     pub specular: f32,
 }
 

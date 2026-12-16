@@ -14,6 +14,7 @@ use gg_gpu::Format;
 use gg_gpu::{ComputePipeline, Device, Faces, GpuBuffer, Pipeline};
 use tracing::warn;
 
+use crate::ggx_coat::CoatTables;
 use crate::trace::Source;
 use crate::{Draws, codes, model, parallel, shader};
 
@@ -63,6 +64,8 @@ pub(crate) struct MeshPass {
     streaming: VecDeque<Item>,
     /// The materials models' draws index.
     materials: MaterialTable,
+    /// The coat's tables, by which lit shading layers a dielectric's specular over its diffuse.
+    coat: CoatTables,
     /// The most bytes a frame copies ([`Settings::upload_budget`](crate::Settings::upload_budget)),
     /// except for the smallest whole part.
     budget: u64,
@@ -315,6 +318,7 @@ impl MeshPass {
                 table: None,
                 entries: Vec::new(),
             },
+            coat: CoatTables::new(device)?,
             budget,
             culling,
             shading,

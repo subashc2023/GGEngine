@@ -1,0 +1,53 @@
+# The Cornell box of cornell_box_lights.txt, its blocks gold of four roughnesses, lit only by point
+# lights and the sun: no emitter and no sky, which the raster can't match. gpu.rs's
+# `the_rasters_lights_match_cycles_in_the_cornell_box` draws it through the raster, and
+# tools/blender's cycles_reference.py renders its reference with Cycles: direct light only, no
+# object casting shadows, and a sample at each pixel's middle.
+#
+# Its format is cornell_box_metal.txt's.
+#
+# The gold is F0 (0.9, 0.8, 0.6): the short block at roughness 0.5, the tall one at 1, a cube at
+# the front left at 0.25 and a block at the back right at 0.75. Three of them lie between the
+# tables' entries. Each light meets the blocks' faces from another way: the warm one under the
+# ceiling from above, the cool one behind the blocks from behind them, the amber one at the front
+# right across the view, and the sun from beside the view.
+
+size 128 128
+camera 0.278 0.273 -0.8  0.278 0.273 0  39.3077
+point 0.278 0.45 0.28  0.2 0.16 0.1
+point 0.3 0.26 0.5  0.02 0.03 0.05
+point 0.07 0.12 0.02  0.02 0.012 0.004
+sun 0.3 -0.5 0.81  1 1 1.1
+material white  0.725 0.71 0.68  0 0 0
+material red  0.63 0.065 0.05  0 0 0
+material green  0.14 0.45 0.091  0 0 0
+metal gold_25  0.9 0.8 0.6  0.25
+metal gold_50  0.9 0.8 0.6  0.5
+metal gold_75  0.9 0.8 0.6  0.75
+metal gold_100  0.9 0.8 0.6  1
+
+quad white 0.5528 0 0  0 0 0  0 0 0.5592  0.5496 0 0.5592
+quad white 0 0.5488 0  0.556 0.5488 0  0.556 0.5488 0.5592  0 0.5488 0.5592
+quad white 0.5496 0 0.5592  0 0 0.5592  0 0.5488 0.5592  0.556 0.5488 0.5592
+quad green 0 0 0.5592  0 0 0  0 0.5488 0  0 0.5488 0.5592
+quad red 0.5528 0 0  0.5496 0 0.5592  0.556 0.5488 0.5592  0.556 0.5488 0
+quad gold_50 0.13 0.165 0.065  0.082 0.165 0.225  0.24 0.165 0.272  0.29 0.165 0.114
+quad gold_50 0.29 0 0.114  0.29 0.165 0.114  0.24 0.165 0.272  0.24 0 0.272
+quad gold_50 0.13 0 0.065  0.13 0.165 0.065  0.29 0.165 0.114  0.29 0 0.114
+quad gold_50 0.082 0 0.225  0.082 0.165 0.225  0.13 0.165 0.065  0.13 0 0.065
+quad gold_50 0.24 0 0.272  0.24 0.165 0.272  0.082 0.165 0.225  0.082 0 0.225
+quad gold_100 0.423 0.33 0.247  0.265 0.33 0.296  0.314 0.33 0.456  0.472 0.33 0.406
+quad gold_100 0.423 0 0.247  0.423 0.33 0.247  0.472 0.33 0.406  0.472 0 0.406
+quad gold_100 0.472 0 0.406  0.472 0.33 0.406  0.314 0.33 0.456  0.314 0 0.456
+quad gold_100 0.314 0 0.456  0.314 0.33 0.456  0.265 0.33 0.296  0.265 0 0.296
+quad gold_100 0.265 0 0.296  0.265 0.33 0.296  0.423 0.33 0.247  0.423 0 0.247
+quad gold_25  0.4099 0.12 0.1901  0.5051 0.12 0.1351  0.4501 0.12 0.0399  0.3549 0.12 0.0949
+quad gold_25  0.3549 0.12 0.0949  0.4501 0.12 0.0399  0.4501 0 0.0399  0.3549 0 0.0949
+quad gold_25  0.4501 0.12 0.0399  0.5051 0.12 0.1351  0.5051 0 0.1351  0.4501 0 0.0399
+quad gold_25  0.5051 0.12 0.1351  0.4099 0.12 0.1901  0.4099 0 0.1901  0.5051 0 0.1351
+quad gold_25  0.4099 0.12 0.1901  0.3549 0.12 0.0949  0.3549 0 0.0949  0.4099 0 0.1901
+quad gold_75  0.0381 0.3 0.4659  0.1509 0.3 0.5069  0.1919 0.3 0.3941  0.0791 0.3 0.3531
+quad gold_75  0.0791 0.3 0.3531  0.1919 0.3 0.3941  0.1919 0 0.3941  0.0791 0 0.3531
+quad gold_75  0.1919 0.3 0.3941  0.1509 0.3 0.5069  0.1509 0 0.5069  0.1919 0 0.3941
+quad gold_75  0.1509 0.3 0.5069  0.0381 0.3 0.4659  0.0381 0 0.4659  0.1509 0 0.5069
+quad gold_75  0.0381 0.3 0.4659  0.0791 0.3 0.3531  0.0791 0 0.3531  0.0381 0 0.4659

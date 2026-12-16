@@ -823,7 +823,7 @@ fn plan_finish(
         path_traced,
         emitter_room,
         baking,
-        read_traced,
+        read_light,
         plan,
         sdr_kept,
         hdr_kept,
@@ -847,7 +847,7 @@ fn plan_finish(
     };
     let trace = (path_traced == Some(true)).then(|| {
         let sky = plan.iter().flat_map(sky::Plan::sampled);
-        TracePass::plan(graph, view_size, sky, emitter_room, baking, read_traced)
+        TracePass::plan(graph, view_size, sky, emitter_room, baking, read_light)
     });
     // What's shown in the view's place shows without the canvas.
     let own = Look {
@@ -899,6 +899,9 @@ fn plan_finish(
     let [color, floats] = images;
     let read_view = (data.read_view)
         .then(|| graph.read_image(label!("read view"), color.expect("kept to be read back")));
+    // Paths traced are read back by their own pass's plan.
+    let read_light =
+        (read_light && trace.is_none()).then(|| graph.read_image(label!("read light"), shown));
     let kept = if viewing.light.hdr() { floats } else { color };
     Finish {
         view_mode,
@@ -913,5 +916,6 @@ fn plan_finish(
         read_ids,
         outline,
         read_view,
+        read_light,
     }
 }

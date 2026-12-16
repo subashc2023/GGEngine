@@ -430,16 +430,20 @@ MarkedTargets shown(Varyings input) {
         Texture2D surfaces = textures[NonUniformResourceIndex(sprite.surface_map)];
         surface.rgb = encoded(surfaces.SampleGrad(sampler, uv, across, down).rgb);
     }
-    // Loaded whole for its lights' address, as model.slang's fragments load it.
+    // Loaded whole for its addresses, as model.slang's fragments load it.
     Frame whole = loadAligned<8>(push.frame);
     float occlusion = surface.r;
+    uint2 pixel = uint2(input.position.xy);
+    // A sprite that blends takes the sky's specular by the split sum, as model.slang's do.
+    bool taps = false;
 #if defined(CUT)
     // The view's ambient occlusion is of the opaque depth, which it's part of.
-    occlusion = ambient(push.frame, uint2(input.position.xy), occlusion);
+    occlusion = ambient(push.frame, pixel, occlusion);
+    taps = true;
 #endif
-    float4 shaded = lit(push.frame, whole.lights, material, input.world, input.normal,
+    float4 shaded = lit(push.frame, whole.lights, whole.coat, material, input.world, input.normal,
                         input.tangent, true, color, surface, roughness_of(material, surface),
-                        mapped, occlusion, float3(0.0), float4(0.0));
+                        mapped, occlusion, float3(0.0), float4(0.0), pixel, taps);
 #if defined(CUT)
     out.color = shaded;
     return out;

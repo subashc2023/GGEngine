@@ -24,8 +24,12 @@
 // - From the second bounce on, Russian roulette ends dim paths, as pbrt-v4's does: a path whose
 //   throughput's largest part is below 1 goes on with that chance, weighed by 1 over it. Else
 //   nothing ends a path sooner but its leaving the world or scattering nothing.
-// - Materials as shading.slang's `surface_of` reads them, their maps at level 0, by its `brdf`:
-//   glTF's BRDF, GGX scattering once.
+// - Materials as shading.slang's `surface_of` reads them, their maps at level 0, lit by its
+//   `brdf`, as the raster lights them. A metallic-roughness material's dielectric is a coat over a
+//   Lambertian base, the light between them summed (dielectric.slang): the coat is Cycles'
+//   Principled BSDF's specular, GGX of the dielectric's own Fresnel. Its metal is GGX of Schlick's
+//   Fresnel of its color. Each GGX is scaled as Cycles' Multiscatter GGX scales it
+//   (`scattered_again`, `dielectric_again`). A specular-glossiness material keeps glTF's BRDF.
 // - Glass is a thin wall, as KHR_materials_transmission has it without a volume, passing its
 //   transmission's share of the diffuse, tinted: a delta lobe. Shadow rays pass it times what it
 //   lets through (`visibility`), so lights behind a pane reach a path by the shadow rays of points
@@ -53,6 +57,8 @@
 // `Instance` in src/trace.rs field for field.
 
 #include "shading.slang"
+#include "ggx_albedo.slang"
+#include "dielectric.slang"
 #include "emitter_tree.slang"
 #include "equirect.slang"
 
@@ -140,6 +146,9 @@ struct TracePush {
     // The sky's distribution, which `sky_main` makes: `SKY_TEXELS` + 1 sums, each of the texels'
     // weights before it, the last their total. A total of 0 draws none.
     float* sky;
+    // The coat's tables (dielectric.slang's `coat_albedo` and `coat_mean`): src/ggx_coat.rs's
+    // `GGX_COAT`, then its `GGX_COAT_MEAN`, as written once.
+    float* coat;
     // How many emitters there are: 0 for none, or where `tree` holds too few rows for them.
     uint emitter_count;
     // For the emitters' pass: 1 to keep the tree's order and hierarchy, refitting its nodes, as the
@@ -262,10 +271,23 @@ bool covers(Material* materials, uint instance, uint primitive, float2 weights) 
     return alpha >= material.cutoff;
 }
 
+// The share of glass's diffuse that passes straight through at a cosine of `cosine` to its normal,
+// of `material` where its metallic-roughness map holds `surface`, as `lobes_of` lets it through:
+// what its dielectric's coat lets through that way, or 1 less a specular-glossiness material's
+// Fresnel there, of specular color `f0`.
+float3 passes_at(Material material, float4 surface, float3 f0, float cosine) {
+    if ((material.flags & SPECULAR_GLOSSINESS) != 0) {
+        return 1.0 - schlick(f0, 1.0, cosine);
+    }
+    float roughness = roughness_of(material, surface);
+    Dielectric dielectric = dielectric_of(material.specular_factor);
+    return float3(1.0 - coat_albedo_at(dielectric, cosine, roughness, push.coat));
+}
+
 // What candidate `primitive` of the instance of custom index `instance` lets straight through of
 // light along `direction`, where its second and third corners weigh `weights`: all where it
 // doesn't cover, as `covers` says. Else what its alpha leaves if it blends, and of what it covers,
-// its transmission's share of its diffuse, less Fresnel's share at its triangle's normal, as
+// its transmission's share of its diffuse that passes at its triangle's normal (`passes_at`), as
 // shadow rays read no normal map. `object_to_world` is the instance's transform.
 float3 passed(Material* materials, uint instance, uint primitive, float2 weights,
               float3x4 object_to_world, float3 direction) {
@@ -284,16 +306,14 @@ float3 passed(Material* materials, uint instance, uint primitive, float2 weights
     }
     float4 surface = sampled_at(material, 1, uv);
     float3 f0 = specular_color(material, color.rgb, surface);
-    float3 diffuse_f0;
-    float diffuse_f90;
-    float3 diffuse = diffuse_of(material, color.rgb, surface, f0, diffuse_f0, diffuse_f90);
+    float3 diffuse = diffuse_of(material, color.rgb, surface, f0);
     float4x4 transform = world_from_mesh(corners.header, object_to_world);
     float3 a = mul(transform, float4(corners.a.position, 1.0)).xyz;
     float3 b = mul(transform, float4(corners.b.position, 1.0)).xyz;
     float3 c = mul(transform, float4(corners.c.position, 1.0)).xyz;
     float cosine = abs(dot(normalize(cross(b - a, c - a)), direction));
-    float3 through =
-        material.transmission * diffuse * (1.0 - schlick(diffuse_f0, diffuse_f90, cosine));
+    float3 through = material.transmission * diffuse
+        * passes_at(material, surface, f0, cosine);
     return left + (1.0 - left) * through;
 }
 
@@ -750,16 +770,6 @@ Found found(Material* materials, Hit hit, float3 direction) {
     return out;
 }
 
-// An orthonormal basis about unit `n` (Duff et al., "Building an Orthonormal Basis, Revisited",
-// 2017).
-void basis(float3 n, out float3 t, out float3 b) {
-    float s = n.z >= 0.0 ? 1.0 : -1.0;
-    float a = -1.0 / (s + n.z);
-    float c = n.x * n.y * a;
-    t = float3(1.0 + s * n.x * n.x * a, s * c, -s * n.x);
-    b = float3(c, s + n.y * n.y * a, -n.y);
-}
-
 // A normal of GGX's of `alpha` visible from `v`, about +Z, from two uniform numbers `u` (Dupuy and
 // Benyoub, "Sampling Visible GGX Normals with Spherical Caps", 2023). `v` may be below the horizon,
 // as a walk's are: its density, v·h over π on the sphere, holds for any `v`.
@@ -772,12 +782,6 @@ float3 visible_normal(float3 v, float alpha, float2 u) {
     return normalize(float3(alpha * h.x, alpha * h.y, max(h.z, 0.0)));
 }
 
-// GGX's Smith Λ toward unit `w`, above the horizon, of `alpha2`, roughness to the fourth power.
-float smith_lambda(float3 w, float alpha2) {
-    float z2 = w.z * w.z;
-    return 0.5 * (sqrt(1.0 + alpha2 * (1.0 - z2) / z2) - 1.0);
-}
-
 // The density by solid angle with which GGX's normals of `alpha2` visible from `v` reflect `v` to
 // `l`, both about the normal, as `visible_normal` draws them: D(h) G1(v) / (4 v.z).
 float specular_density(float3 v, float3 l, float alpha2) {
@@ -788,16 +792,18 @@ float specular_density(float3 v, float3 l, float alpha2) {
 }
 
 // What a point scatters, about its shading normal, +Z, in three lobes, and the chance a bounce
-// picks each. Their sum is `brdf`'s glTF BRDF and glass's straight way through.
-// - Diffuse: Lambertian, less the dielectric's Fresnel at v.h.
-// - Specular: GGX scattering once. Light its microsurface scatters more than once is lost, as
-//   pbrt-v4's and Cycles' plain GGX lose it.
-// - Straight through: a delta, glass's share of the diffuse less the dielectric's Fresnel toward
-//   the view, as shading.slang's `passing` lets it through.
-// Each lobe's chance is its share of what it scatters head-on, which bounds its weight. A bounce
-// picks one by its chance, then a way by it, and weighs the way by every lobe's density: one-sample
-// multiple importance sampling over the lobes (Veach, 1997, 9.2.4), as pbrt-v4's and Cycles'
-// mixtures do.
+// picks each. Their sum is shading.slang's `brdf` and glass's straight way through.
+// - Specular: GGX scattering once, of the metal's Fresnel and the dielectric's coat's, or a
+//   specular-glossiness material's.
+// - Diffuse: the coat's Lambertian base, or a specular-glossiness material's Lambertian diffuse
+//   less Fresnel at v.h.
+// - Straight through: a delta, glass's share of the diffuse, as shading.slang's `passing` lets it
+//   through: what the coat lets through toward the view, or less a specular-glossiness material's
+//   Fresnel there (`through_toward_view`).
+// Each lobe's chance is its share of what it scatters toward the view, which bounds its weight. A
+// bounce picks one by its chance, then a way by it, and weighs the way by every lobe's density:
+// one-sample multiple importance sampling over the lobes (Veach, 1997, 9.2.4), as pbrt-v4's and
+// Cycles' mixtures do. The coat's base takes ways by their cosine, as Lambertian diffuse does.
 struct Lobes {
     // Toward the view.
     float3 v;
@@ -809,18 +815,25 @@ struct Lobes {
     float passing_chance;
 };
 
-// `lit`'s lobes, `v` toward its view about its normal, and `passing`, glass's share of its diffuse
-// before Fresnel. Every chance is 0 where it scatters nothing.
-Lobes lobes_of(Surface lit, float3 v, float3 passing) {
+// `lit`'s lobes, `v` toward its view about its normal, `metallic` of it metal, and `passing`,
+// glass's share of its diffuse before what its coat keeps. Every chance is 0 where it scatters
+// nothing.
+Lobes lobes_of(Surface lit, float3 v, float3 passing, float metallic) {
     Lobes lobes;
     lobes.v = v;
     lobes.alpha2 = lit.alpha2;
-    lobes.passing = passing * (1.0 - schlick(lit.diffuse_f0, lit.diffuse_f90, lit.n_dot_v));
-    float specular = luminance(schlick(lit.f0, lit.f90, lit.n_dot_v));
-    float diffuse = luminance(lit.diffuse_color * (1.0 - lit.diffuse_f0));
+    lobes.passing = passing * through_toward_view(lit);
+    // Each lobe's share by its albedo toward the view: the coat's and the metal's, and the base's,
+    // the base color times what the coat lets through; a specular-glossiness material's diffuse
+    // less its head-on Fresnel.
+    float specular = (1.0 - metallic) * lit.coat
+        + luminance(schlick(lit.metal, 1.0, lit.n_dot_v) * lit.metal_weight);
+    float diffuse = lit.glossy
+        ? luminance(lit.diffuse_color * (1.0 - lit.metal))
+        : luminance(lit.diffuse_color) * (1.0 - lit.coat);
     float through = luminance(lobes.passing);
-    float shares = specular + diffuse + through;
-    float scale = shares > 0.0 ? 1.0 / shares : 0.0;
+    float shares_sum = specular + diffuse + through;
+    float scale = shares_sum > 0.0 ? 1.0 / shares_sum : 0.0;
     lobes.specular_chance = specular * scale;
     lobes.diffuse_chance = diffuse * scale;
     lobes.passing_chance = through * scale;
@@ -926,8 +939,8 @@ float emitter_chance(uint emitter, float3 p, float3 n) {
 // - The pick takes one pass, by weighted reservoir sampling (Chao, 1982), as pbrt-v4's
 //   `WeightedReservoirSampler` does: each light takes the place of the one held with the chance of
 //   its share of the shares so far, so it's held at the end with the chance of its share of all.
-float3 light_reaching<S : IScene>(Frame frame, S scene, Surface lit, float3 x, float3 from,
-                                  float3 geometric, inout Random random) {
+float3 light_reaching<S : IScene>(Frame frame, S scene, Surface lit, Lobes lobes, float3 x,
+                                  float3 from, float3 geometric, inout Random random) {
     // The shares so far, and the held light's: its share, what it would reflect, its way and how
     // far its shadow ray reaches.
     float total = 0.0;
@@ -949,7 +962,7 @@ float3 light_reaching<S : IScene>(Frame frame, S scene, Surface lit, float3 x, f
         if (n_dot_l <= 0.0 || dot(geometric, to_light) <= 0.0 || !any(arrived > 0.0)) {
             continue;
         }
-        float3 reflected = brdf(lit, to_light, n_dot_l) * n_dot_l * arrived;
+        float3 reflected = brdf(lit, to_light, n_dot_l, push.coat) * n_dot_l * arrived;
         float share = luminance(reflected);
         if (!(share > 0.0)) {
             continue;
@@ -1027,7 +1040,7 @@ float3 emitter_reaching<S : IScene>(Frame frame, S scene, Surface lit, Lobes lob
     if (!any(through > 0.0)) {
         return float3(0.0);
     }
-    float3 reflected = brdf(lit, to_light, n_dot_l) * n_dot_l;
+    float3 reflected = brdf(lit, to_light, n_dot_l, push.coat) * n_dot_l;
     return reflected * given * through * (weight / (density * frame.exposure));
 }
 
@@ -1132,7 +1145,7 @@ float3 sky_reaching<S : IScene>(Frame frame, S scene, Surface lit, Lobes lobes, 
     float3 sky = cubes[frame.specular].SampleLevel(clamp_, to_sky, 0.0).rgb * frame.sky_luminance;
     float3 l = float3(dot(to_sky, t), dot(to_sky, b), n_dot_l);
     float weight = weighed(density, bounce_density(lobes, l));
-    return brdf(lit, to_sky, n_dot_l) * n_dot_l * sky * through * (weight / density);
+    return brdf(lit, to_sky, n_dot_l, push.coat) * n_dot_l * sky * through * (weight / density);
 }
 
 // The most times a path passes through blends and straight through glass, which aren't bounces, as
@@ -1197,7 +1210,7 @@ float3 path<S : IScene>(Frame frame, S scene, float3 origin, float3 direction, u
         float roughness = roughness_of(material, surface);
         float metallic;
         Surface lit = surface_of(material, at.world, -direction, at.normal, at.tangent, at.front,
-                                 color.rgb, surface, roughness, mapped, metallic);
+                                 color.rgb, surface, roughness, mapped, push.coat, metallic);
         // The share of the diffuse that passes straight through instead.
         float3 passing = material.transmission * lit.diffuse_color;
         lit.diffuse_color -= passing;
@@ -1208,8 +1221,9 @@ float3 path<S : IScene>(Frame frame, S scene, float3 origin, float3 direction, u
         basis(lit.normal, t, b);
         float3 view = -direction;
         float3 v = normalize(float3(dot(view, t), dot(view, b), lit.n_dot_v));
-        Lobes lobes = lobes_of(lit, v, passing);
-        light += throughput * light_reaching(frame, scene, lit, at.world, from, geometric, random);
+        Lobes lobes = lobes_of(lit, v, passing, metallic);
+        light += throughput
+            * light_reaching(frame, scene, lit, lobes, at.world, from, geometric, random);
         if (push.emitter_count > 0) {
             light += throughput * emitter_reaching(frame, scene, lit, lobes, at.world, from,
                                                    geometric, t, b, random);
@@ -1250,7 +1264,7 @@ float3 path<S : IScene>(Frame frame, S scene, float3 origin, float3 direction, u
         if (!(density > 0.0) || dot(direction, geometric) <= 0.0) {
             break;
         }
-        throughput *= brdf(lit, direction, l.z) * (l.z / density);
+        throughput *= brdf(lit, direction, l.z, push.coat) * (l.z / density);
         last_density = density;
         last_at = at.world;
         last_normal = lit.normal;
