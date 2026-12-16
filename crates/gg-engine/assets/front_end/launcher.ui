@@ -1,6 +1,7 @@
 // The launcher, before the game starts, in a small window of its own: a few settings on the left,
-// and on the right what the focused one does, with Play under it. It's on black, because the game
-// doesn't run behind it.
+// and on the right what the focused one does, over Play in a cartouche of its own. The game doesn't
+// run behind it, so it lies on a ground of its own, inside a gold frame with brackets at its
+// corners. The window's own buttons close and minimize it, so it has no Quit.
 data {
     game: "GAME"
     tab: "launch"
@@ -28,22 +29,103 @@ data {
 focus: play
 wasd: true
 
+// The launcher's gold, of its frame and its Play, is its own rather than the theme's: the default
+// theme has no color. A game that wants others replaces this page with its own
+// `ui/front_end/launcher.ui`.
+
 // What scrolls only at large text in a narrow view, where what's cut says so.
 style unbarred { part bar { width: 0 } }
+
+// The ground: blue-black, warmed by gold under the title, falling to black.
+style launcher.ground {
+    width: fill; height: fill
+    fill: corners #2a2415 #0f131b #06070b #000000
+}
+
+// A gold line round the page, a little in from the window's edge, its corners round as the
+// system rounds a window's.
+style launcher.frame {
+    width: fill; height: fill
+    margin: 12
+    radius: 16
+    border: 2 #e3b04b@0.3
+}
+
+// A bracket at one of the frame's corners: two strokes of brighter gold, in from the curve.
+style launcher.bracket { width: 54; height: 54; margin: 14 }
+style launcher.across { width: 54; height: 3; fill: #f0c566 }
+style launcher.down { width: 3; height: 54; fill: #f0c566 }
+
+// Under the title bar, a gold rule that fades out to the right.
+style launcher.rule {
+    width: fill; height: 2
+    margin: 96 0 $space.xl $space.l
+    fill: across #e3b04b@0.7 #e3b04b@0
+}
+
+// The rows and the panel, each on a pane of dark glass.
+style launcher.glass {
+    radius: 10
+    fill: #0b0e14@0.78
+    border: 1 #ffffff@0.07
+}
+
+style launcher.rows: unbarred {
+    width: fill; height: fill
+    padding: $space.m $space.m $space.m $space.s
+}
 
 style launcher.panel: unbarred {
     width: fill; height: fill
     gap: $space.m
+    padding: $space.l
 }
 
 style why: body { text.color: $color.text }
 
-style launcher.go: menu.item { width: 10em }
+// Play's cartouche: a double rule of gold round it, glowing on the ground.
+style launcher.cartouche {
+    width: fill
+    padding: 10
+    radius: 16
+    fill: down #e3b04b@0.12 #e3b04b@0.03
+    border: 2 #e3b04b@0.8
+    shadow: 0 0 24 #e3b04b@0.14
+}
+style launcher.cartouche.inner {
+    width: fill
+    padding: 10
+    radius: 10
+    border: 1 #e3b04b@0.4
+}
+
+// Play: gold, with ink on it, the one thing most players came to press. It's focused at first,
+// so its focus glows rather than changing its color.
+style launcher.play {
+    width: fill
+    padding: $space.m 0
+    radius: 6
+    align: center center
+    fill: down #f2cb71 #d39a34
+    text.font: $font.strong
+    text.size: $type.head
+    text.case: upper
+    text.tracking: 0.18
+    text.color: #1a1309
+    transition: $motion.quick
+    sound.focus: $sound.move
+    sound.press: $sound.confirm
+    hover { fill: down #f7d68a #dca63f }
+    focus { fill: down #fde0a0 #e6ae46; shadow: 0 0 18 #f2cb71@0.35 }
+    press { fill: down #d9ab4c #b8852b; offset: $nudge.press $nudge.press }
+    pulse press { shine: 0.5 0.7 #ffffff@0.6; motion: $motion.flash }
+}
 
 // The window's own buttons, in its top right corner as a title bar has them. Close lights red.
 style launcher.window: widget {
     width: 2.4em; height: 1.5em
     align: center center
+    radius: 6
     text.size: $type.head
     sound.press: $sound.confirm
     hover { fill: $color.text@0.12 }
@@ -54,48 +136,74 @@ style launcher.close: launcher.window {
     focus { fill: $color.danger; text.color: $color.text }
 }
 
+stack ground { style: launcher.ground }
+
+stack frame { style: launcher.frame
+    stack { style: launcher.bracket; anchor: start start
+        stack { style: launcher.across; anchor: start start }
+        stack { style: launcher.down; anchor: start start }
+    }
+    stack { style: launcher.bracket; anchor: end start
+        stack { style: launcher.across; anchor: end start }
+        stack { style: launcher.down; anchor: end start }
+    }
+    stack { style: launcher.bracket; anchor: start end
+        stack { style: launcher.across; anchor: start end }
+        stack { style: launcher.down; anchor: start end }
+    }
+    stack { style: launcher.bracket; anchor: end end
+        stack { style: launcher.across; anchor: end end }
+        stack { style: launcher.down; anchor: end end }
+    }
+}
+
 column page {
     width: fill; height: fill
-    gap: $space.l
+    padding: 12
 
     // The window has no other title bar. A press on it, off its buttons, moves the window.
-    row bar { width: fill
-        text "{game}" { style: title.page; wrap: true; width: fill
-                        margin: $margin.x $margin.y $space.l 0 }
+    row bar { width: fill; align: start center; padding: 96 $space.l $space.xl 0; gap: $space.xs
+        text "{game}" { style: title.page; wrap: true; width: fill }
         button minimize "–" { style: launcher.window }
         button close "×" { style: launcher.close }
     }
+    stack { style: launcher.rule }
 
-    row { width: fill; height: fill; gap: $space.xl
-          padding: $margin.x 0 $margin.x $margin.y; margin: 0 0 0 92     // clear of the footer
+    row { width: fill; height: fill; gap: $space.l
+          padding: 96 $space.l 96 $margin.y; margin: 0 0 0 92     // clear of the footer
         // Down from the last row goes on to Play.
-        scroll rows { width: fill 3; max_width: 1100; height: fill; fade: 72
-            focus: group
-            highlight: MenuHighlight
-            stagger: 0.015
-            for row in rows {
-                if row.shape == "heading" {
-                    text "{row.label}" { style: group.heading }
-                } else if row.shape == "reset" {
-                    button row { style: setting.button; margin: 0 $space.l $space.s 0
-                        text "{row.label}" { style: setting.label; wrap: true }
+        stack { style: launcher.glass; width: fill 3; max_width: 1100; height: fill
+            scroll rows { style: launcher.rows; fade: 72
+                focus: group
+                highlight: MenuHighlight
+                stagger: 0.015
+                for row in rows {
+                    if row.shape == "heading" {
+                        text "{row.label}" { style: group.heading }
+                    } else if row.shape == "reset" {
+                        button row { style: setting.button; margin: 0 $space.l $space.s 0
+                            text "{row.label}" { style: setting.label; wrap: true }
+                        }
+                    } else {
+                        SettingRow { ..row }
                     }
-                } else {
-                    SettingRow { ..row }
                 }
             }
         }
 
-        column { width: fill 2; height: fill; gap: $space.l; padding: 0 $space.l 0 0
-            scroll about { style: launcher.panel; watch: {title}
-                text "{title}" { style: head; wrap: true; lines: 4 }
-                text "{help}" { style: body; wrap: true; lines: 16; width: fill }
-                if why != "" { text "{why}" { style: why; wrap: true; width: fill } }
-                if note != "" { text "{note}" { style: small; wrap: true; width: fill } }
+        column { width: fill 2; height: fill; gap: $space.l
+            stack { style: launcher.glass; width: fill; height: fill
+                scroll about { style: launcher.panel; watch: {title}
+                    text "{title}" { style: head; wrap: true; lines: 4 }
+                    text "{help}" { style: body; wrap: true; lines: 16; width: fill }
+                    if why != "" { text "{why}" { style: why; wrap: true; width: fill } }
+                    if note != "" { text "{note}" { style: small; wrap: true; width: fill } }
+                }
             }
-            row { gap: $space.m; focus: group; highlight: MenuHighlight
-                button play "Play" { style: launcher.go }
-                button quit "Quit" { style: launcher.go }
+            stack cartouche { style: launcher.cartouche
+                stack { style: launcher.cartouche.inner
+                    button play "Play" { style: launcher.play }
+                }
             }
         }
     }

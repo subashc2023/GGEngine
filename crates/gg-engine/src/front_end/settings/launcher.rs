@@ -77,7 +77,8 @@ impl Screen for Launcher {
     fn on(&mut self, here: &mut Here<'_>, event: &UiEvent) -> Go {
         match event {
             UiEvent::Pressed(name) if &**name == "play" => Self::play(here),
-            UiEvent::Pressed(name) if matches!(&**name, "quit" | "close") => Go::Quit,
+            // The window's Close: the launcher has no Quit of its own.
+            UiEvent::Pressed(name) if &**name == "close" => Go::Quit,
             UiEvent::Pressed(name) if &**name == "minimize" => {
                 if let Some(window) = here.cx.window() {
                     window.minimize();
@@ -92,7 +93,8 @@ impl Screen for Launcher {
 
     fn update(&mut self, here: &mut Here<'_>, dt: f32) -> Go {
         let go = self.rows.update(here, dt);
-        // Over Play and Quit, the footer says what they do, not what the last row did.
+        // Over Play and the window's buttons, the footer says what they do, not what the last row
+        // did.
         let focused = here.ui.focused(here.cx);
         if !focused.is_some_and(|name| name.starts_with("row:")) {
             here.set("confirm", "Select");

@@ -84,15 +84,24 @@ fn a_launchers_run_opens_on_it_and_play_ends_it_to_start_the_game() {
     assert_eq!(bench.cx.ui.front.unkept, None, "kept for the game's run");
 }
 
-/// Only the launcher's run opens on the launcher. Quit on it ends the run without the game.
+/// Only the launcher's run opens on the launcher. It has no Quit: a pad goes up from Play to the
+/// window's buttons, and over to Close, which ends the run without the game.
 #[test]
-fn only_the_launchers_run_shows_it_and_quit_ends_it() {
+fn only_the_launchers_run_shows_it_and_a_pad_closes_it() {
     let game = Bench::new("front-launcher-game", with_levels().launcher());
     assert_eq!(game.stage(), Stage::Boot);
-    let mut quits = Bench::launching("front-launcher-quits");
-    quits.click("quit");
-    assert_eq!(quits.stage(), Stage::Leaving);
-    let launch = quits.cx.ui.front.launch.as_ref();
+    let mut closes = Bench::launching("front-launcher-closes");
+    closes.seconds(1.0);
+    let ui = closes.ui();
+    assert_eq!(ui.rect(&mut closes.cx, "quit"), None, "no Quit");
+    assert_eq!(closes.focused().as_deref(), Some("play"));
+    closes.press_pad(PadButton::DPadUp);
+    assert_eq!(closes.focused().as_deref(), Some("minimize"));
+    closes.press_pad(PadButton::DPadRight);
+    assert_eq!(closes.focused().as_deref(), Some("close"));
+    closes.press_pad(PadButton::South);
+    assert_eq!(closes.stage(), Stage::Leaving);
+    let launch = closes.cx.ui.front.launch.as_ref();
     assert!(launch.is_some_and(|launch| !launch.plays), "{launch:?}");
 }
 /// A press on the launcher's title bar, off its buttons, moves the window, and one on a button

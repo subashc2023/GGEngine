@@ -1883,9 +1883,11 @@ needs no other code.
 - A game may open on a launcher (`FrontEnd::launcher`): the game's window, V-Sync, the quality
   preset, the GPU, the sound and its output device, and the button prompts, then Play
   ([launch.rs](crates/gg-engine/src/launch.rs)).
-  - It's a run of the game's own executable that loads nothing of the game, in a small window
-    without the system's frame: its page draws the title bar. So one executable ships, with one
-    UI and one settings file, and a pad works it.
+  - It's a run of the game's own executable that loads nothing of the game. So one executable
+    ships, with one UI and one settings file, and a pad works it.
+  - Its small window has no title bar of the system's: its page draws one, whose buttons minimize
+    and close it, so it has no Quit. Windows 11 and macOS round the window's corners and shadow
+    it.
   - Its window rows choose the game's window and ask nothing of its own, which is never
     fullscreen.
   - Play starts the executable again with `--launched`, and the launcher waits for the game to end

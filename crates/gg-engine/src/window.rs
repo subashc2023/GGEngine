@@ -1678,18 +1678,37 @@ impl ApplicationHandler for Handler<'_> {
     }
 }
 
-/// The launcher's window: without the system's frame, which its page draws, and never resized or
-/// maximized. Windows still shadows it.
+/// The launcher's window: without the system's title bar, which its page draws, and never resized
+/// or maximized. Windows 11 and macOS round its corners and shadow it, as their own windows.
+///
+/// - Windows rounds a window without a frame only when asked, from Windows 11. Its border takes
+///   the page's frame's gold, dimmed.
+/// - macOS rounds only a titled window, so the launcher's has a title bar, hidden: clear, under
+///   the page, without its title or buttons.
 fn launcher_attributes(attributes: WindowAttributes) -> WindowAttributes {
     let attributes = attributes
-        .with_decorations(false)
         .with_resizable(false)
         .with_enabled_buttons(WindowButtons::CLOSE | WindowButtons::MINIMIZE);
     #[cfg(target_os = "windows")]
     let attributes = {
-        use winit::platform::windows::WindowAttributesExtWindows as _;
-        attributes.with_undecorated_shadow(true)
+        use winit::platform::windows::{Color, CornerPreference, WindowAttributesExtWindows as _};
+        attributes
+            .with_decorations(false)
+            .with_undecorated_shadow(true)
+            .with_corner_preference(CornerPreference::Round)
+            .with_border_color(Some(Color::from_rgb(0x5c, 0x4a, 0x26)))
     };
+    #[cfg(target_os = "macos")]
+    let attributes = {
+        use winit::platform::macos::WindowAttributesExtMacOS as _;
+        attributes
+            .with_titlebar_transparent(true)
+            .with_fullsize_content_view(true)
+            .with_title_hidden(true)
+            .with_titlebar_buttons_hidden(true)
+    };
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let attributes = attributes.with_decorations(false);
     attributes
 }
 
