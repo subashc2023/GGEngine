@@ -713,7 +713,8 @@ impl Recorder<'_> {
         let runs = |slot| runs(cull, slot);
         // In fog, a view that culls nothing has nothing opaque to draw before the fog except the
         // sky. All it draws blends, or is opaque past the culling's budget and draws over the fog.
-        let mut counts = if drawn.fog.is_some() && cull.is_none() {
+        // Soft particles draw apart only where the view culls.
+        let mut counts = if drawn.blended.is_some() && cull.is_none() {
             DrawCounts::default()
         } else {
             let (at, draws) = (view_projection, data.draws);
@@ -736,8 +737,8 @@ impl Recorder<'_> {
                 meshes.cull_second(frame, plan)?;
                 pass = (frame.render(second)).expect("the graph's own images are always there");
             }
-            // In fog, what blends draws after the fog's pass.
-            let rest = if drawn.fog.is_some() {
+            // What blends draws apart under fog or soft particles, in a pass of its own.
+            let rest = if drawn.blended.is_some() {
                 Runs::Culled(plan, plan.second())
             } else {
                 Runs::CulledThenRest(plan, plan.second())
@@ -747,23 +748,34 @@ impl Recorder<'_> {
                 &mut pass, at, shared, biased, size, draws, uploaded, rest, way, born,
             )?;
         }
-        // In fog, what's opaque is fogged, the sky included. Then what blends draws over it in its
-        // own pass, and fogs itself.
-        if let Some(fog) = &drawn.fog {
+        // Soft particles' distances are found from what's opaque. In fog, what's opaque is fogged,
+        // the sky included. Then what blends draws over it in its own pass, and fogs itself.
+        if let Some(blended) = &drawn.blended {
             drop(pass);
-            let fogged = self.passes.fog.record(
-                frame,
-                &fog.plan,
-                view_projection,
-                unjittered,
-                &frame_data,
-                shared,
-            )?;
-            pass = (frame.render(fog.blended)).expect("the graph's own images are always there");
+            if let Some(distances) = blended.distances {
+                let projection = data.viewpoint.projection_matrix(aspect);
+                let particles = &self.passes.particles;
+                particles.record_distances(frame, distances, drawn.depth, projection, size);
+            }
+            let fogged = match &drawn.fog {
+                Some(fog) => self.passes.fog.record(
+                    frame,
+                    fog,
+                    view_projection,
+                    unjittered,
+                    &frame_data,
+                    shared,
+                )?,
+                None => shared,
+            };
+            pass = (frame.render(blended.pass)).expect("the graph's own images are always there");
             let rest = match cull {
                 Some(plan) => Runs::Rest(plan),
                 None => Runs::All,
             };
+            let fading = (born.copied().zip(blended.distances))
+                .map(|(born, (_, distances))| born.fading(pass.sampled(distances)));
+            let born = fading.as_ref().or(born);
             let (at, draws) = (view_projection, data.draws);
             counts += meshes.draw(
                 &mut pass, at, fogged, biased, size, draws, uploaded, rest, way, born,

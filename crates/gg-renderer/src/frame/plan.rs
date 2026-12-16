@@ -5,7 +5,7 @@ use gg_core::label;
 use gg_gpu::{ComputePass, Graph, ImageId, ImageKind, PassId, RenderPass};
 
 use super::{
-    Before, Canvas, Drawn, EarlyPasses, Finish, FogPasses, KeptPasses, MovingDraw, Opaque, Post,
+    Before, Blended, Canvas, Drawn, EarlyPasses, Finish, KeptPasses, MovingDraw, Opaque, Post,
     ShadowDraw, ShadowPasses, Shadowed, Upscale, ViewPasses, Viewing, show_missing,
 };
 use crate::ao::AoPass;
@@ -17,7 +17,7 @@ use crate::fog::{Cover, FogPass};
 use crate::lens::LensPass;
 use crate::mesh::{CullPlan, MeshPass};
 use crate::motion_blur::MotionBlurPass;
-use crate::particles::{ParticlePass, ParticlePlan};
+use crate::particles::{self, ParticlePass, ParticlePlan};
 use crate::reflections::ReflectionPass;
 use crate::shadow::{self, CASCADES, Moving, Redraw, TILES};
 use crate::skin::{SkinPlan, Skinning};
@@ -29,7 +29,7 @@ use crate::view::OutlinePass;
 use crate::view_blur::ViewBlurPass;
 use crate::view_mode::ViewModePass;
 use crate::{
-    FrameImage, MotionBlur, Outline, RenderData, atmosphere, bloom, depth_of_field, lens,
+    FrameImage, MotionBlur, Outline, RenderData, atmosphere, bloom, depth_of_field, fog, lens,
     motion_blur, sky, smaa, taa, upscale, view_blur, view_mode,
 };
 
@@ -617,19 +617,26 @@ fn plan_draws(
             unreachable!("only a view that culls has a visibility buffer or early passes")
         }
     };
+    // Soft particles fade by distances, where they draw and something is opaque: only what's
+    // culled writes depth.
+    let soft = reads.born.is_some() && cull.is_some() && particles::soft(data.draws);
+    let distances = soft.then(|| ParticlePass::plan_distances(graph, depth, size));
     let fog = fogged.then(|| {
         let sky_light = plan.iter().flat_map(sky::Plan::sampled);
         let clusters = reads.clusters.map(|clusters| clusters.buffer);
         let covered = cover.map(|(_, image)| image);
         let volume = (viewing.fog_volume).map(|volumed| (volumed, reads.lit(), clusters, covered));
-        let plan = FogPass::plan(graph, size, depth, hdr, sky_light, volume);
-        let blended = reads.shading(graph.render(label!("view blended")), cull, [None; 3]);
-        let blended = match plan.sums() {
-            Some(sums) => blended.sample(sums),
-            None => blended,
-        };
-        let blended = blended.keep(hdr).keep(ids).keep(motion).keep(depth).add();
-        FogPasses { plan, blended }
+        FogPass::plan(graph, size, depth, hdr, sky_light, volume)
+    });
+    let blended = (fog.is_some() || distances.is_some()).then(|| {
+        let pass = reads.shading(graph.render(label!("view blended")), cull, sampled_early);
+        let sums = fog.as_ref().and_then(fog::Plan::sums);
+        let sampled = sums.into_iter().chain(distances.map(|(_, image)| image));
+        let pass = sampling(sampled, pass);
+        Blended {
+            distances,
+            pass: pass.keep(hdr).keep(ids).keep(motion).keep(depth).add(),
+        }
     });
     Drawn {
         hdr,
@@ -638,6 +645,7 @@ fn plan_draws(
         depth,
         opaque,
         fog,
+        blended,
     }
 }
 

@@ -2671,7 +2671,9 @@ nothing.
 | Ambient occlusion | XeGTAO from the depth, denoised, accumulated over frames; at half size past 1920×1080 pixels, upsampled by depth | `ambient occlusion prefilter`, `ambient occlusion`, `ambient occlusion denoise`, `ambient occlusion upsample` | `ao.rs` |
 | Reflections | Mirror rays traced through a pyramid of the nearest front and farthest back depths; levels of the reflections and their surfaces, by which shading blurs them | `reflections depth`, `reflections`, `reflections blur` | `reflections.rs` |
 | Shading | Shades the visibility buffer, then draws the rest: sky, other opaque runs, what blends. Without a buffer, the forward `view` pass | `view shading`, `view rest`, `view` | `mesh/visibility.rs`, `mesh.rs` |
-| Fog | Under a perspective: after the shadows, draws what covers the fog from above; lights a volume of froxels within its reach, blended into the last frame's, and sums it front to back. Fogs what's opaque from depth; then what blends draws and fogs itself | `fog cover` (`fog cover`), `fog volume light`, `fog volume sums`, `fog`, `view blended` | `fog.rs`, `fog/cover.rs` |
+| Distances | Where soft particles draw over something opaque: how far ahead along the view what's opaque is, from depth | `view distances` (`view distances`) | `particles.rs` |
+| Fog | Under a perspective: after the shadows, draws what covers the fog from above; lights a volume of froxels within its reach, blended into the last frame's, and sums it front to back. Fogs what's opaque from depth | `fog cover` (`fog cover`), `fog volume light`, `fog volume sums`, `fog` | `fog.rs`, `fog/cover.rs` |
+| What blends, apart | Under fog or soft particles: what blends, fogging itself, soft particles fading by the distances | `view blended` | `frame/plan.rs`, `frame/record.rs` |
 | Antialiasing | TAA's resolve, at the view's size; or SMAA | `taa resolve` (`view resolved`); `smaa edges`, `smaa weights`, `smaa blend` (`view antialiased`) | `taa.rs`, `smaa.rs` |
 | Keep | Copies the antialiased colors for the next frame's reflections | `reflections keep` | `reflections.rs` |
 | Exposure meter | Luminance histogram and mean, read back two frames later | `exposure clear`, `exposure histogram`, `exposure average`, `read exposure` | `exposure.rs` |
@@ -2785,6 +2787,14 @@ nothing.
     sort wrong against each other. Against opaque draws, the order is always right.
   - Of two opaque draws at one depth, the later goes over. The exception is the frame in which the
     earlier one comes into view, because it then draws in the second pass.
+- **What blends draws apart under fog or soft particles**, in a pass after what's opaque.
+  - Both read the view's depth, which no pass samples while it tests it. The fog's pass fogs what's
+    opaque from it. A compute pass turns it into distances along the view for soft particles.
+  - The split falls between the culled runs and the rest, so the order holds.
+  - Soft particles fade only against what's culled, which writes depth: models and cut sprites.
+    What blends writes none, and opaque runs past the culling's budget draw after the distances.
+  - A frame without either doesn't split: on a tile GPU, the split stores and loads the view's
+    images once more.
 - **Glass.** A lit material with transmission draws by the glass model shader, whatever its alpha
   mode.
   - Each run draws twice: first multiplying what's behind by what passes through it, then adding

@@ -1714,6 +1714,7 @@ mod tests {
                 cells: [1, 1],
                 additive: false,
                 stretch: 0.0,
+                softness: 0.0,
             },
         }
     }

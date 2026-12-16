@@ -33,7 +33,7 @@ const SHADERS: [&str; 18] = [
 ];
 
 /// Shaders that compute, with their entry points.
-const COMPUTE: [(&str, &[&str]); 26] = [
+const COMPUTE: [(&str, &[&str]); 27] = [
     (
         "ao",
         &[
@@ -103,6 +103,7 @@ const COMPUTE: [(&str, &[&str]); 26] = [
         ],
     ),
     ("view_blur", &["first_main", "last_main"]),
+    ("view_distances", &["distances_main"]),
     ("view_mode", &["view_mode_main"]),
     ("skin", &["skin_main"]),
     ("smaa", &["edges_main", "weights_main", "blend_main"]),

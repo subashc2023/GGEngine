@@ -58,6 +58,10 @@ struct Look {
     float tick_seconds;
     // Seconds of motion a particle's length spans, along its velocity as seen: 0 or less for none.
     float stretch;
+    // World units over which each particle fades out in front of what's opaque behind it, along the
+    // view: more than 0, or 0 for none.
+    float softness;
+    uint unused[3];
 };
 
 // What emitting an emitter's particles for a frame reads besides its look: where and how they're

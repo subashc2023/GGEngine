@@ -5,6 +5,10 @@
 //! before the view's (`shaders/emit.slang`). It draws every ring slot among the blended draws
 //! (`shaders/particles.slang`). Particles draw before TAA's resolve and write no motion, so the
 //! resolve takes what's behind them. Their soft edges shimmer little under its jitter.
+//!
+//! Soft particles fade out in front of what's opaque. A compute pass turns the view's depth into
+//! distances along the view first (`shaders/view_distances.slang`), because no pass samples the
+//! depth it tests.
 
 use std::sync::Arc;
 
@@ -13,7 +17,7 @@ use gg_core::math::{Mat4, Vec3, Vec4};
 use gg_core::{Result, label};
 use gg_gpu::{
     Blend, BufferId, ComputePipeline, Device, Faces, Format, Frame, GpuBuffer, Graph, GraphicsDesc,
-    Pass, PassId, Pipeline, RenderPass, Sampler,
+    ImageId, Pass, PassId, Pipeline, RenderPass, Sampler,
 };
 use tracing::warn;
 
@@ -21,6 +25,11 @@ use crate::{DrawCounts, Draws, Texture, codes};
 
 static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/particles.spv"));
 static EMIT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/emit.spv"));
+static DISTANCES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/view_distances.spv"));
+
+/// Pixels across and down per workgroup of the distances' pass: `GROUP` in
+/// `shaders/view_distances.slang`.
+const DISTANCES_GROUP: u32 = 8;
 
 /// The pool's capacity, all emitters together: 2^20, 32 MiB of birth records.
 pub const MAX_PARTICLES: u32 = 1 << 20;
@@ -114,6 +123,13 @@ pub struct Emission {
     ///
     /// A stretched particle lies along its motion and doesn't turn. It streaks behind where it is.
     pub stretch: f32,
+    /// World units over which a particle fades out in front of what's opaque behind it, along the
+    /// view: 0 or less, or not finite, for none.
+    ///
+    /// It shows by smoothstep: not at all at the surface, and whole from `softness` in front of
+    /// it. A frame that draws one draws what blends in a pass of its own, after a pass that finds
+    /// the view's distances from its depth.
+    pub softness: f32,
 }
 
 /// An emitter's births in a frame: `count` particles numbered from `first`.
@@ -620,11 +636,24 @@ struct DrawPush {
     pool: u64,
     look: u64,
     right: Vec3,
-    unused_right: f32,
+    /// The bindless slot of the view's distances, which soft particles fade by: 0 for none. A graph
+    /// image's slot is never 0: gg-gpu gives them slots past its placed textures'.
+    distances: u32,
     up: Vec3,
     unused_up: f32,
     /// The frame's [`FrameData`](crate::mesh::FrameData), whose fog the particles take.
     frame: u64,
+}
+
+/// `DistancesPush` in `shaders/view_distances.slang`, field for field.
+#[repr(C)]
+#[derive(Clone, Copy, NoUninit)]
+struct DistancesPush {
+    size: [u32; 2],
+    depth: u32,
+    target: u32,
+    /// The projection's third row's Z and W, then its fourth's.
+    rows: Vec4,
 }
 
 /// `Look` in `shaders/particle.slang`, field for field.
@@ -648,6 +677,8 @@ struct GpuLook {
     now_fraction: f32,
     tick_seconds: f32,
     stretch: f32,
+    softness: f32,
+    unused: [u32; 3],
 }
 
 /// `Emission` in `shaders/particle.slang`, field for field.
@@ -690,6 +721,22 @@ struct GpuEmission {
 struct GpuEmitter {
     look: GpuLook,
     emission: GpuEmission,
+}
+
+/// `emission`'s softness as the shaders take it: 0 unless it's finite and more than 0.
+fn softness(emission: &Emission) -> f32 {
+    let softness = emission.softness;
+    if softness > 0.0 && softness.is_finite() {
+        softness
+    } else {
+        0.0
+    }
+}
+
+/// Whether any emitter of `draws` fades its particles in front of what's opaque
+/// ([`Emission::softness`]).
+pub(crate) fn soft(draws: &Draws) -> bool {
+    (draws.particles.iter()).any(|drawn| softness(&drawn.emission) > 0.0)
 }
 
 /// World ticks as the shaders take them: the low 32 bits of the whole ticks, and the fraction.
@@ -748,6 +795,8 @@ fn gpu_emitter(drawn: &Particles, planned: &Planned) -> GpuEmitter {
             now_fraction,
             tick_seconds: *tick,
             stretch: emission.stretch,
+            softness: softness(emission),
+            unused: [0; 3],
         },
         emission: GpuEmission {
             from: births.from,
@@ -815,6 +864,7 @@ pub(crate) struct ParticlePass {
     grow: ComputePipeline,
     moved: ComputePipeline,
     draw: Pipeline,
+    distances: ComputePipeline,
     rings: Rings,
     emitters: Vec<GpuEmitter>,
     /// How far the origin moved since particles were last drawn. The next frame drawing them moves
@@ -844,6 +894,12 @@ impl ParticlePass {
             grow: ComputePipeline::new(device, "particle pool growth", EMIT, c"grow_main")?,
             moved: ComputePipeline::new(device, "particle pool moved", EMIT, c"moved_main")?,
             draw,
+            distances: ComputePipeline::new(
+                device,
+                "view distances",
+                DISTANCES,
+                c"distances_main",
+            )?,
             rings: Rings::default(),
             emitters: Vec::new(),
             shift: Vec3::ZERO,
@@ -993,10 +1049,47 @@ impl ParticlePass {
         Ok(Emitted { pool, emitters })
     }
 
+    /// Declares in `graph` the pass that finds the view's distances from `depth`, `size` pixels
+    /// at the drawn size, and returns the pass with the distances, which soft particles sample.
+    pub(crate) fn plan_distances(
+        graph: &mut Graph,
+        depth: ImageId,
+        size: [u32; 2],
+    ) -> (PassId, ImageId) {
+        let distances = graph.scalar("view distances", size);
+        let pass = graph.compute(label!("view distances")).sample(depth);
+        (pass.overwrite(distances).add(), distances)
+    }
+
+    /// Records the distances' pass from `projection`, the view's without antialiasing's offset.
+    /// Where depth is 0, nothing opaque is there, and the distance is `f32::MAX`.
+    pub(crate) fn record_distances(
+        &self,
+        frame: &mut Frame<'_>,
+        (pass, distances): (PassId, ImageId),
+        depth: ImageId,
+        projection: Mat4,
+        size: [u32; 2],
+    ) {
+        let mut pass = frame.compute(pass);
+        let [third, fourth] = [projection.row(2), projection.row(3)];
+        let push = DistancesPush {
+            size,
+            depth: pass.sampled(depth),
+            target: pass.storage(distances, 0),
+            rows: Vec4::new(third.z, third.w, fourth.z, fourth.w),
+        };
+        pass.set_pipeline(&self.distances);
+        pass.push_constants(bytemuck::bytes_of(&push));
+        let [across, down] = size.map(|side| side.div_ceil(DISTANCES_GROUP));
+        pass.dispatch([across, down, 1]);
+    }
+
     /// The particle draws for the view's passes.
     ///
     /// Call it once [`record`](Self::record) has written the particles where `emitted` says. The
-    /// particles face the view along `right` and `up`.
+    /// particles face the view along `right` and `up`. Soft ones draw hard until
+    /// [`fading`](ParticleDraws::fading).
     pub(crate) fn draws(&self, emitted: Emitted, right: Vec3, up: Vec3) -> ParticleDraws<'_> {
         ParticleDraws {
             pipeline: &self.draw,
@@ -1004,6 +1097,7 @@ impl ParticlePass {
             emitted,
             right,
             up,
+            distances: 0,
         }
     }
 }
@@ -1016,9 +1110,16 @@ pub(crate) struct ParticleDraws<'a> {
     emitted: Emitted,
     right: Vec3,
     up: Vec3,
+    /// [`DrawPush::distances`].
+    distances: u32,
 }
 
 impl ParticleDraws<'_> {
+    /// These draws, fading soft particles by the view's distances at bindless slot `distances`.
+    pub(crate) fn fading(self, distances: u32) -> Self {
+        Self { distances, ..self }
+    }
+
     /// Draws the particles of the frame's draw `index`, if they have a ring, and returns what it
     /// drew.
     ///
@@ -1043,7 +1144,7 @@ impl ParticleDraws<'_> {
             pool: self.emitted.pool,
             look: self.emitted.emitters + (at * size_of::<GpuEmitter>()) as u64,
             right: self.right,
-            unused_right: 0.0,
+            distances: self.distances,
             up: self.up,
             unused_up: 0.0,
             frame,
@@ -1091,6 +1192,7 @@ mod tests {
                 cells: [1, 1],
                 additive: false,
                 stretch: 0.0,
+                softness: 0.0,
             },
         }
     }

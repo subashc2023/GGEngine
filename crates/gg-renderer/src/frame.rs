@@ -204,8 +204,9 @@ struct Drawn {
     motion: ImageId,
     depth: ImageId,
     opaque: Opaque,
-    /// Fogs what's opaque, then draws what blends over it.
-    fog: Option<FogPasses>,
+    /// Fogs what's opaque, the sky or clear color included, from the view's depth.
+    fog: Option<fog::Plan>,
+    blended: Option<Blended>,
 }
 
 /// How the game's view draws what's opaque, in a frame's graph.
@@ -215,8 +216,8 @@ struct Drawn {
 enum Opaque {
     /// The culled runs of the opaque and masked model shaders draw into a visibility buffer by their
     /// meshlets, in the two passes. A compute pass then shades the view from it, and `rest` draws
-    /// everything else: the sky, culled runs drawn otherwise and what blends. Only a view that culls
-    /// by meshlets has one.
+    /// everything else: the sky, culled runs drawn otherwise and what blends, unless what blends
+    /// draws apart ([`Blended`]). Only a view that culls by meshlets has one.
     Visibility {
         visibility: ImageId,
         first: PassId,
@@ -385,15 +386,16 @@ impl EarlyPasses {
     }
 }
 
-/// The game's view's fog, in a frame's graph.
+/// The pass that draws what blends apart from what's opaque: after the fog's pass, or after the
+/// distances' pass that soft particles read.
 ///
-/// A pass fogs what's opaque, the sky or clear color included, from the view's depth. A pass after
-/// it draws what blends. What blends fogs
-/// itself, because a pass over the colors would fog it as though it were as far as what's behind
-/// it.
-struct FogPasses {
-    plan: fog::Plan,
-    blended: PassId,
+/// What blends fogs itself, because a pass over the colors would fog it as though it were as far as
+/// what's behind it. Soft particles read the view's depth, which no pass samples while it tests it.
+/// The pass samples all that shading samples, because lit blended draws read the same frame data.
+struct Blended {
+    /// The distances' pass and the distances, where soft particles draw and something is opaque.
+    distances: Option<(PassId, ImageId)>,
+    pass: PassId,
 }
 
 /// The shadows' cascades, fitted to the view and placed in their maps, and what the frame draws of

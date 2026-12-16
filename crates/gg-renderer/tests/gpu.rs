@@ -224,6 +224,7 @@ fn main() -> ExitCode {
         skinned_meshes_move_with_their_joints,
         particles_match_their_reference,
         particles_stretch_along_their_motion,
+        particles_fade_where_they_meet_what_is_opaque,
         mixed_textures_match_their_reference,
         picks_answer_what_their_frame_drew,
         picks_wait_through_frames_that_read_none,
@@ -4658,6 +4659,7 @@ fn particles_match_their_reference() {
         cells: [1, 1],
         additive: false,
         stretch: 0.0,
+        softness: 0.0,
     };
     let fountain = Emission {
         shape: EmitterShape::Cone {
@@ -4803,6 +4805,7 @@ fn particles_stretch_along_their_motion() {
         cells: [1, 1],
         additive: false,
         stretch: 0.0,
+        softness: 0.0,
     };
     let stretched = Emission {
         stretch: 2.0,
@@ -4895,6 +4898,174 @@ fn particles_stretch_along_their_motion() {
         "its front where it is: {ahead}, {front}"
     );
     assert!(back + 30 <= front, "streaked behind: {back} to {ahead}");
+}
+
+/// Soft particles fade out in front of what's opaque behind them, by smoothstep over their
+/// softness, and nowhere else. Only a frame drawing soft particles makes the view's distances, and
+/// they change no other draw.
+///
+/// Black walls fill the view's lower half: the left a quarter of the softness behind the particles'
+/// plane, and the right twice it. Additive discs of size 24 and softness 8 sit over the walls'
+/// seam and over nothing. Of the light a hard disc adds, a soft one adds smoothstep of 1/4 over the
+/// near wall, 0.156, and all of it elsewhere. Alike under an orthographic and a perspective
+/// projection, without and with fog.
+fn particles_fade_where_they_meet_what_is_opaque() {
+    const WIDTH: u32 = 128;
+    const HEIGHT: u32 = 64;
+    const SOFTNESS: f32 = 8.0;
+    let mut renderer = renderer(WIDTH, HEIGHT);
+    let mut stores = Stores::default();
+    let flat = flat_shader(&mut stores.shaders);
+    let square = square(&mut stores.meshes);
+    let viewport = filling([WIDTH, HEIGHT]);
+    // From 64 units ahead of the particles' plane, z = 0, a unit a pixel there in both projections.
+    let looking = |projection| Viewpoint {
+        position: DVec3::new(0.0, 0.0, 64.0),
+        projection,
+        ..Viewpoint::default()
+    };
+    let projections = [
+        Projection::Orthographic {
+            height: HEIGHT as f32,
+            near: 1.0,
+            far: 256.0,
+        },
+        Projection::Perspective {
+            fov: 2.0 * math::libm::atanf(0.5),
+            near: 1.0,
+        },
+    ];
+    // The walls' tops are at y = 0, and they meet at x = 0: the view's middle row and column.
+    let wall = |x: f32, z: f32| {
+        Mat4::from_translation(Vec3::new(x, -128.0, z)) * Mat4::from_scale(Vec3::splat(256.0))
+    };
+    let walled = |particles: &[Particles]| {
+        let mut draws = Draws::default();
+        draws.push(square, flat, wall(-128.0, -SOFTNESS / 4.0), Vec4::W);
+        draws.push(square, flat, wall(128.0, -2.0 * SOFTNESS), Vec4::W);
+        for &drawn in particles {
+            draws.push_particles(drawn);
+        }
+        draws
+    };
+    let disc = Emission {
+        shape: EmitterShape::Point,
+        speed: [0.0; 2],
+        lifetime: [10.0; 2],
+        spin: [0.0; 2],
+        acceleration: Vec3::ZERO,
+        drag: 0.0,
+        size: [24.0; 2],
+        // Half white, so neither the walls nor the clear color clips the light it adds.
+        color: [Vec4::new(0.5, 0.5, 0.5, 1.0); 2],
+        texture: None,
+        cells: [1, 1],
+        additive: true,
+        stretch: 0.0,
+        softness: SOFTNESS,
+    };
+    // A particle of emitter `id` at (0, y), born at tick 0 if `born`, drawn at tick 64.
+    let one = |id: u64, y: f32, softness: f32, born: bool| {
+        let at = Mat4::from_translation(Vec3::new(0.0, y, 0.0));
+        let births = Births {
+            first: 0,
+            count: u32::from(born),
+            time: 0.0,
+            every: 1.0,
+            from: at,
+            to: at,
+            along: 1.0,
+            step: 0.0,
+        };
+        Particles {
+            id,
+            fresh: false,
+            most: 1,
+            now: 64.0,
+            tick: 1.0 / 64.0,
+            births,
+            bursts: Bursts::none(at),
+            emission: Emission { softness, ..disc },
+        }
+    };
+    let pair =
+        |softness: f32, born: bool| [one(1, -16.0, softness, born), one(2, 16.0, softness, born)];
+    // Over the near wall, the far wall and nothing: the lower disc's left and right halves, and the
+    // upper disc, as left, top, right and bottom.
+    let regions = [[52, 36, 64, 60], [64, 36, 76, 60], [52, 4, 76, 28]];
+    let thin = Fog {
+        density: 0.004,
+        falloff: 0.0,
+        luminance: 0.05,
+        volume: 0.0,
+        ..Fog::default()
+    };
+    settle(
+        &mut renderer,
+        &mut stores,
+        viewport,
+        looking(projections[0]),
+        &walled(&[]),
+    );
+    for (projection, fog) in projections
+        .into_iter()
+        .flat_map(|seen| [(seen, None), (seen, Some(thin))])
+    {
+        let case = format!("{projection:?}, fogged {}", fog.is_some());
+        // The frame's pixels, and whether it made the view's distances.
+        let mut render = |draws: &Draws| {
+            let data = RenderData {
+                fog,
+                list_images: true,
+                ..stores.data(viewport, looking(projection), draws)
+            };
+            render_without_ui(&mut renderer, data);
+            let made = (renderer.images().iter()).any(|image| image.name == "view distances");
+            (frame_pixels(&mut renderer), made)
+        };
+        let (bare, made) = render(&walled(&[]));
+        assert!(!made, "{case}: walls alone make distances");
+        render(&walled(&pair(SOFTNESS, true)));
+        let (soft, made) = render(&walled(&pair(SOFTNESS, false)));
+        assert!(made, "{case}: soft particles make no distances");
+        let (hard, made) = render(&walled(&pair(0.0, false)));
+        assert!(!made, "{case}: hard particles make distances");
+        // The linear light `pixels` add to the walls' alone over `region`.
+        let added = |pixels: &[u8], [left, top, right, bottom]: [u32; 4]| {
+            let mut sum = 0.0;
+            for y in top..bottom {
+                for x in left..right {
+                    let [shown, under] =
+                        [pixels, &bare].map(|frame| pixel_at(frame, WIDTH, [x, y]));
+                    sum += (0..3)
+                        .map(|c| decoded(shown[c]) - decoded(under[c]))
+                        .sum::<f32>();
+                }
+            }
+            sum
+        };
+        let [near, far, nothing] =
+            regions.map(|region| added(&soft, region) / added(&hard, region));
+        assert!(
+            (near - 0.156).abs() < 0.03,
+            "{case}: over the near wall, {near} of the light"
+        );
+        assert!(
+            (far - 1.0).abs() < 0.03 && (nothing - 1.0).abs() < 0.03,
+            "{case}: over the far wall, {far} of the light, and over nothing, {nothing}"
+        );
+        // An emitter with no particles yet makes the distances and the pass of what blends.
+        let unborn = Particles {
+            fresh: true,
+            ..one(3, 0.0, SOFTNESS, false)
+        };
+        let (empty, made) = render(&walled(&[unborn]));
+        assert!(made, "{case}: an unborn soft emitter makes no distances");
+        assert!(
+            empty == bare,
+            "{case}: drawing what blends apart changes the walls"
+        );
+    }
 }
 
 /// A run of sprites and a run of model squares, against their reference.
@@ -7487,6 +7658,7 @@ impl Held {
                 cells: [1, 1],
                 additive: false,
                 stretch: 0.0,
+                softness: 0.0,
             },
         });
         let mut square = Draws::default();
@@ -15321,6 +15493,7 @@ fn a_part_of_shading_shows_no_particles_and_unlit_draws_as_unlit_materials() {
         cells: [1, 1],
         additive: true,
         stretch: 0.0,
+        softness: 0.0,
     };
     let births = Births {
         first: 0,
@@ -16583,6 +16756,7 @@ fn fog_dims_and_lights_as_its_integral_says() {
                 cells: [1, 1],
                 additive: false,
                 stretch: 0.0,
+                softness: 0.0,
             };
             let births = Births {
                 first: 0,
@@ -16935,6 +17109,7 @@ impl FoggedScene {
             cells: [1, 1],
             additive: false,
             stretch: 0.0,
+            softness: 0.0,
         };
         let births = if born {
             Births {
@@ -18943,6 +19118,7 @@ fn a_world_draws_again_after_a_skipped_frame_grew_its_particle_pool() {
         cells: [1, 1],
         additive: false,
         stretch: 0.0,
+        softness: 0.0,
     };
     let emitter = |id: u64, most: u32| Particles {
         id,
@@ -21012,6 +21188,7 @@ fn a_far_scene_draws_as_at_the_origin_through_its_origins_move() {
         cells: [1, 1],
         additive: true,
         stretch: 0.0,
+        softness: 0.0,
     };
     // Each frame's pixels of the scene at `far`, drawn from `origins[0]` until `MOVED_AT`, then
     // `origins[1]`.

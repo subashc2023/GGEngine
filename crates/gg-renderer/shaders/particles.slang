@@ -11,10 +11,16 @@
 // adding its light, writing no alpha. Its emitter's ID goes where it shows, but not where it adds
 // next to nothing. Fogged by the frame's fog at its corners, as fog.slang says. `DrawPush` matches
 // the one in src/particles.rs byte for byte.
+//
+// A soft one, in a pass with the view's distances (view_distances.slang), fades out in front of
+// what's opaque behind it. It shows by smoothstep of the gap along the view, over its softness:
+// linear would show a faint line at each end of the fade.
 
 #include "mesh.slang"
 #include "fog.slang"
 #include "particle.slang"
+
+[[vk::binding(0, 0)]] Texture2D<float> floats[];
 
 struct DrawPush {
     float4x4 clip_from_world;
@@ -23,7 +29,8 @@ struct DrawPush {
     Look* look;
     // The view's right and up, in the world, which a particle's quad faces along.
     float3 right;
-    float unused_right;
+    // The view's distances, a bindless texture, which soft particles fade by: 0 for none.
+    uint distances;
     float3 up;
     float unused_up;
     // The frame's data, for its fog.
@@ -48,6 +55,10 @@ struct Varyings {
     nointerpolation uint texture;
     nointerpolation uint sampler;
     nointerpolation uint additive;
+    // How far ahead of the viewpoint along the view, alike over its quad, which faces the view.
+    nointerpolation float ahead;
+    // Over how far it fades in front of what's opaque: 0 for not at all, as without distances.
+    nointerpolation float softness;
 };
 
 // The quad's corners in index order, counterclockwise from its bottom left.
@@ -78,6 +89,8 @@ Varyings vertex_main(uint vertex: SV_VulkanVertexID, uint instance: SV_VulkanIns
     out.texture = look.texture;
     out.sampler = look.sampler;
     out.additive = look.additive;
+    out.ahead = 0.0;
+    out.softness = 0.0;
     // Not born yet, or dead: every corner at one point past the far plane, drawing nothing.
     if (!(age >= 0.0 && age < lifetime)) {
         out.position = float4(0.0, 0.0, -1.0, 1.0);
@@ -109,6 +122,9 @@ Varyings vertex_main(uint vertex: SV_VulkanVertexID, uint instance: SV_VulkanIns
     out.position = mul(push.clip_from_world, float4(world, 1.0));
     Frame frame = *push.frame;
     out.fog = fog_at(frame, world);
+    // Up across right is the way the view looks.
+    out.ahead = dot(world - frame.camera, cross(push.up, push.right));
+    out.softness = push.distances != 0 ? look.softness : 0.0;
     out.disc = corner * 2.0;
     out.color = lerp(look.color_birth, look.color_death, share);
     // The cell for its share of its life, row by row from the top left.
@@ -153,6 +169,11 @@ Drawn fragment_main(Varyings input) {
         color *= texture.SampleBias(sampler, uv, push.frame.mip_bias);
     }
     float alpha = saturate(color.a);
+    // Read only where it shows. Where nothing opaque is, the distance is the largest float.
+    if (input.softness > 0.0 && alpha > 0.0) {
+        float behind = floats[push.distances].Load(int3(int2(input.position.xy), 0));
+        alpha *= smoothstep(0.0, input.softness, behind - input.ahead);
+    }
     float3 premultiplied = max(color.rgb, float3(0.0)) * alpha;
     // What adds or covers next to nothing changes no pixel, but its ID would hide what's behind it
     // from picks. It writes no depth, so it keeps early depth testing.

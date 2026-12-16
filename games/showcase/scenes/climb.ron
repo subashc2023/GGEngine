@@ -67,6 +67,7 @@
                     0.0,
                 ],
                 stretch: 0.0,
+                softness: 0.0,
                 texture: None,
                 cells: [
                     1,

@@ -91,6 +91,13 @@ pub struct ParticleEmitter {
     /// doesn't spin.
     #[reflect(min = 0.0)]
     pub stretch: f32,
+    /// World units over which each particle fades out in front of what's opaque behind it: 0 for
+    /// none.
+    ///
+    /// Smoke and fire that cross a floor or wall then show no hard line there. They fade only
+    /// against models and cut sprites, which hide what's behind them, and not where nothing is.
+    #[reflect(min = 0.0)]
+    pub softness: f32,
     /// What a particle shows, tinted by its color. None is a soft disc, brightest at its middle.
     pub texture: Option<Texture>,
     /// Cells across and down the texture, cut evenly. A particle plays through them over its
@@ -126,6 +133,7 @@ impl Default for ParticleEmitter {
             color: COLOR,
             spin: [0.0; 2],
             stretch: 0.0,
+            softness: 0.0,
             texture: None,
             cells: CELLS,
             blend: ParticleBlend::Alpha,

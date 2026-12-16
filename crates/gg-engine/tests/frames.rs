@@ -518,8 +518,10 @@ impl Layer for Scene {
             ..Text::default()
         };
         let label = world.spawn((at(0.0, -1.0, 0.0), label));
+        // Soft, beside the opaque square it's a child of, so frames find the view's distances.
         let fountain = ParticleEmitter {
             rate: 300.0,
+            softness: 0.5,
             ..ParticleEmitter::default()
         };
         let fountain = world.spawn((at(0.0, 2.0, 0.0), fountain));
