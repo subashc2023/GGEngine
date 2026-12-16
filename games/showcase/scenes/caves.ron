@@ -203,6 +203,19 @@
                 scale: (1.0, 1.0, 1.0),
             ),
         ),
+        "9c2b2a006e7c3e59": (
+            Circle: (
+                color: (1.0, 0.86, 0.55, 0.0),
+                thickness: 0.14,
+                fade: 0.1,
+            ),
+            Name: ("Dig ring"),
+            Transform: (
+                translation: (-13.5, -72.0, 0.3),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.5, 1.5, 1.0),
+            ),
+        ),
         "c4d83a2f71e05b96": (
             BoxCollider2D: (
                 offset: (0.0, 0.0),
@@ -226,11 +239,14 @@
                 drop_through: false,
             ),
             Digger: (
+                aim: (1.0, 0.0, 0.0),
                 dug: 0.0,
                 every: 6.0,
                 hole: ".",
+                marker: "Dig ring",
                 placed: 0.0,
                 reach: 5.0,
+                stick: false,
                 torch: "*",
                 wait: 0.0,
             ),

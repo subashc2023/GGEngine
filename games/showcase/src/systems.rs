@@ -3,6 +3,7 @@
 use std::fmt::Write as _;
 
 use gg_engine::prelude::*;
+use gg_engine::reflect::Value;
 use gg_engine::{
     AnimationStates, Curve, Data, Ease, EntityId, Job, Joint3D, MeshDraw, ParamValue,
     ParticleEmitter, Pipe, PipeNetwork, Prefab, PrefabRoot, SoundOptions, Text, TileMap, Tween,
@@ -12,7 +13,7 @@ use gg_engine::{
 use crate::components::{
     Burster, Chime, Hud, Launch, Plasma, Quarry, Scenery, StateLabel, Tether, Themes, View,
 };
-use crate::{Command, Play, Waves};
+use crate::{Command, DIGGER, Play, Waves};
 
 /// The thickness a chime's ring thins back to after its flash.
 pub(crate) const RING: f32 = 0.12;
@@ -61,6 +62,16 @@ pub(crate) fn apply(world: &mut World, command: &Command) {
                     camera.primary = view.order == order;
                 }
                 stage(world, order);
+            }
+        }
+        Command::Aim { stick } => {
+            // Only as the player's device changes, so the list's room is no frame's.
+            let diggers: Vec<Entity> =
+                (world.entities(Some(DIGGER)).into_iter().flatten()).collect();
+            for digger in diggers {
+                if let Err(error) = world.set_field(digger, DIGGER, "stick", &Value::Bool(stick)) {
+                    warn!(code = error.code().as_str(), "{error:#}");
+                }
             }
         }
     }

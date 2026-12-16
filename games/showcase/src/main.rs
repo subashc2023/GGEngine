@@ -165,7 +165,10 @@
 //!   view looks: hills, dirt, stone, caves, ore and lava. Light floods it by tile (`TileLight`):
 //!   the sky down open columns, ore and lava glowing deep, and the miner's lamp. `Walk` runs and
 //!   `Jump` jumps; `Dig` digs where the pointer is (`Point`) and `Place` places a torch, within
-//!   reach (`scripts/digger.luau`). Chunks far behind are dropped, and what was dug in them stays dug.
+//!   reach (`scripts/digger.luau`). On a pad, the right stick aims instead (`Aim`): `Dig` digs the
+//!   first tile in its way from the miner, which a ring shows, and `Place` lights the open tile
+//!   before it ([`Command::Aim`]). Chunks far behind are dropped, and what was dug in them stays
+//!   dug.
 //! - `sand.ron`: a cave of 384 by 216 cells of falling sand (`Sand`), each a material that falls,
 //!   flows, rises, burns or eats. Sand pours through an hourglass onto crates, oil rises through
 //!   water in a basin and floats on it, a torch sets a wooden frame burning to smoke, and acid eats
@@ -318,7 +321,8 @@ use std::time::Duration;
 use bytemuck::NoUninit;
 use gg_engine::math::IVec3;
 use gg_engine::prelude::*;
-use gg_engine::{Cell, CursorGrab, FrontEnd, Grab, Look, MeshDraw, Music};
+use gg_engine::reflect::Value;
+use gg_engine::{Cell, CursorGrab, FrontEnd, Grab, InputDevice, Look, MeshDraw, Music};
 use gg_engine::{Data, GameMod, Grant, Mods};
 
 use components::{Hud, Jukebox, NavmeshLines, Themes, Tone, View, register, shown};
@@ -364,9 +368,9 @@ fn front_end() -> FrontEnd {
 }
 
 /// What the keys, the pointer and a pad do: walk the walkers of `walk.luau`, have them jump, talk
-/// in `talk.ron`, rewind in `rewind.ron`, dig and place tiles in `caves.ron`, build in
-/// `building.ron` and `fields.ron`, light fires in `fields.ron`, paint in `sand.ron`, change the
-/// time scale in `village.ron`, and dash and roll in `climb.ron`.
+/// in `talk.ron`, rewind in `rewind.ron`, dig and place tiles in `caves.ron`, aim there by a pad,
+/// build in `building.ron` and `fields.ron`, light fires in `fields.ron`, paint in `sand.ron`,
+/// change the time scale in `village.ron`, and dash and roll in `climb.ron`.
 /// The layer shares them, so the scripts and motors read them by name (`gg.action`,
 /// `PlatformerMotor`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -382,6 +386,7 @@ enum Act {
     Roll,
     Turn,
     Point,
+    Aim,
 }
 
 /// What the mouse, the menus and the page keys do, queued for the next tick. Recordings keep them.
@@ -401,12 +406,19 @@ enum Command {
     /// Makes the camera of the [`View`] of `order` primary, and the other views' not, and puts its
     /// [`Scenery`] in place of theirs. Nothing changes if no view has it.
     View { order: u32 },
+    /// Has each digger, `scripts/digger.luau`'s, aim by a pad's right stick (`Aim`), or by the
+    /// pointer (`Point`): its `stick`. The layer sends it as the player's device changes.
+    Aim { stick: bool },
 }
 
-/// The scripts' types that read the pointer (`Point`): `scripts/digger.luau`'s,
-/// `scripts/painter.luau`'s, `scripts/builder.luau`'s and `scripts/mason.luau`'s. While the world
-/// has one, a pad's right stick moves the pointer.
-const POINTED: [&str; 4] = ["Digger", "Painter", "Builder", "Mason"];
+/// The scripts' types that read the pointer (`Point`): `scripts/painter.luau`'s,
+/// `scripts/builder.luau`'s and `scripts/mason.luau`'s. While the world has one, a pad's right
+/// stick moves the pointer. A digger reads the stick itself ([`Command::Aim`]).
+const POINTED: [&str; 3] = ["Painter", "Builder", "Mason"];
+
+/// The script's type that aims by a pad's right stick while the player plays by pad
+/// ([`Command::Aim`]).
+const DIGGER: &str = "Digger";
 
 /// A corner of the plasma's square, laid out as `shaders/plasma.slang` reads it.
 #[repr(C)]
@@ -830,6 +842,7 @@ impl Showcase {
                 Binding::Button(Source::PadButton(PadButton::RightShoulder)),
             ),
             (Act::Point, Binding::Pointer),
+            (Act::Aim, Binding::stick(Stick::Right)),
         ]);
         bound.expect("the game's bindings are each of one kind, of other sources");
         // What `gg actions` says each control does.
@@ -850,7 +863,9 @@ impl Showcase {
                       (`Rewind`)";
         actions.describe(Act::Rewind, rewind);
         let dig = "In `caves.ron`, held, digs out the tile where the pointer is (`Point`), within \
-                   the digger's reach. In `sand.ron`, held, paints the brush where the pointer is. \
+                   the digger's reach; while the player plays by pad, the first tile in the way \
+                   that `Aim` points from the digger's middle. In `sand.ron`, held, paints the \
+                   brush where the pointer is. \
                    In `building.ron`, plans the tool for colonists to build: a door or a building \
                    where the pointer is as it's pressed; walls along a line and floors over a \
                    rectangle, from the tile where it was pressed to the pointer's, as it's \
@@ -858,19 +873,25 @@ impl Showcase {
                    one on ground";
         actions.describe(Act::Dig, dig);
         let place = "In `caves.ron`, places a torch where the pointer is, in open air within the \
-                     digger's reach. In `sand.ron`, takes the next brush. In `building.ron`, takes \
-                     down a layer on each tile of the rectangle from where it was pressed to the \
-                     pointer's, as it's released: a building, else a wall or door, else a floor, \
-                     a blueprint before what's built. What comes down is piled as its materials. \
-                     In `fields.ron`, warms the tile where the pointer is, lighting it if it burns";
+                     digger's reach; while the player plays by pad, in the open tile before the \
+                     one `Dig` would dig. In `sand.ron`, takes the next brush. In \
+                     `building.ron`, takes down a layer on each tile of the rectangle from where \
+                     it was pressed to the pointer's, as it's released: a building, else a wall \
+                     or door, else a floor, a blueprint before what's built. What comes down is \
+                     piled as its materials. In `fields.ron`, warms the tile where the pointer \
+                     is, lighting it if it burns";
         actions.describe(Act::Place, place);
         let turn = "In `building.ron`, turns the building held a quarter clockwise, its columns \
                     and rows swapped";
         actions.describe(Act::Turn, turn);
         let point = "Where the pointer points in the world, on the plane z 0, which the mouse and, \
-                     in `caves.ron`, `sand.ron`, `building.ron` and `fields.ron`, a pad's right \
-                     stick move: where the scripts dig, paint and build";
+                     in `sand.ron`, `building.ron` and `fields.ron`, a pad's right stick move: \
+                     where the scripts dig, paint and build";
         actions.describe(Act::Point, point);
+        let aim = "In `caves.ron`, while the player plays by pad, the way the digger digs from its \
+                   middle: [x, y], right and up. A push past 0.3 of the way sets it, and it stays \
+                   as the stick comes to rest. A ring shows the tile it would dig";
+        actions.describe(Act::Aim, aim);
         let time = "In `village.ron`, a press halves the time scale (negative) or doubles it \
                     (positive), from a quarter to 4, so the clock and villagers run slower or \
                     faster";
@@ -957,6 +978,25 @@ impl Showcase {
         for ui in (others.into_iter()).chain(themed.then_some(assets.themes)) {
             ui.show(cx, false);
             ui.draw(cx);
+        }
+    }
+
+    /// Has each digger aim by a pad's right stick while the player plays by pad, and by the
+    /// pointer otherwise, through a [`Command::Aim`] once its `stick` differs. It's sent from
+    /// events, as the device changes with them, so a replay applies only what was recorded.
+    fn aim_by(cx: &Context, commands: &Queue<Command>) {
+        let stick = matches!(cx.input_device(), InputDevice::Pad(_));
+        let world = cx.world();
+        let Ok(mut diggers) = world.entities(Some(DIGGER)) else {
+            return;
+        };
+        let stale = diggers.any(|digger| {
+            let at = world.get_field(digger, DIGGER, "stick");
+            !matches!(at, Ok(Value::Bool(on)) if on == stick)
+        });
+        let wanted = Command::Aim { stick };
+        if stale && !commands.with_pending(|pending| pending.contains(&wanted)) {
+            commands.push(wanted);
         }
     }
 
@@ -1063,6 +1103,7 @@ impl Layer for Showcase {
         // Queued as input for the next tick, whose scripts read it.
         self.actions.event_shared(cx, event, |_| {});
         let commands = &self.commands;
+        Self::aim_by(cx, commands);
         let click = Event::MouseButton {
             button: MouseButton::Left,
             pressed: true,

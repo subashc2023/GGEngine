@@ -2542,6 +2542,108 @@ fn the_caves_scenes_holes_stay_dug_as_their_chunks_go_and_come() {
     assert_eq!(run(), run(), "the same in every run");
 }
 
+/// The caves' miner aims by a pad's right stick while the player plays by pad: it digs the first
+/// tile that's neither open nor a torch the way the stick points from its middle, and a ring shows
+/// that tile. A torch goes in the last open tile before it. The way stays as the stick comes to
+/// rest. Once the player uses the mouse, the pointer aims again and the ring hides.
+#[test]
+fn the_caves_miner_digs_where_a_pads_right_stick_points() {
+    use gg_engine::{CharacterController2D, Circle, Name, Stick, world_tile};
+
+    let (mut cx, mut showcase) = loaded();
+    let scene = dir().join("scenes").join("caves.ron");
+    cx.load_scene_file(&scene).expect("the scene loads");
+    let named = |world: &World, name: &str| {
+        let mut found = world.query::<(gg_engine::Entity, &Name)>();
+        found.find(|(_, named)| named.0 == name).expect("named").0
+    };
+    let (miner, ring) = (named(cx.world(), "Miner"), named(cx.world(), "Dig ring"));
+    let frame = Duration::from_millis(16);
+    let mut ticks = (0..).map(|number| Tick { number });
+    let mut run = |showcase: &mut Game, cx: &mut Context, count: usize| {
+        for tick in ticks.by_ref().take(count) {
+            cx.tick_with(&mut showcase.ticks, tick);
+            showcase.update(cx, frame);
+        }
+    };
+    // The pad's input reaches the actions alone: this context's player is on the keyboard and
+    // mouse, which the layer would give the aim back to.
+    let pad = gg_engine::Pad(0);
+    let press = |showcase: &mut Game, cx: &mut Context, event: Event<'_>| {
+        showcase.actions.event_shared(cx, &event, |_| {});
+    };
+    let stick = |value| Event::PadStick {
+        pad,
+        stick: Stick::Right,
+        value,
+    };
+    let trigger = |button, pressed| Event::PadButton {
+        pad,
+        button,
+        pressed,
+    };
+    let field = |cx: &Context, name| cx.world().get_field(miner, "Digger", name).ok();
+    // Where the ring is, while it shows.
+    let ringed = |cx: &Context| {
+        let shows = cx.world().get::<Circle>(ring).expect("a ring").color.w > 0.5;
+        let at = cx
+            .world()
+            .get::<Transform>(ring)
+            .expect("placed")
+            .translation;
+        shows.then(|| Vec2::new(at.x as f32, at.y as f32))
+    };
+    let middle = |at: Vec2| at.floor() + Vec2::splat(0.5);
+
+    run(&mut showcase, &mut cx, 90);
+    let controller = cx.world().get::<CharacterController2D>(miner);
+    assert!(controller.expect("a character").grounded, "landed");
+    assert_eq!(ringed(&cx), None, "the pointer aims");
+    showcase.commands.push(Command::Aim { stick: true });
+    // Down: the tile under its feet, 0.8 under its middle, is the first that isn't open.
+    press(&mut showcase, &mut cx, stick(Vec2::new(0.0, -1.0)));
+    run(&mut showcase, &mut cx, 1);
+    assert_eq!(field(&cx, "stick"), Some(Value::Bool(true)));
+    let placed = cx
+        .world()
+        .get::<Transform>(miner)
+        .expect("placed")
+        .translation;
+    let stood = Vec2::new(placed.x as f32, placed.y as f32);
+    let under = middle(stood - Vec2::Y * 1.3);
+    assert_eq!(ringed(&cx), Some(under));
+    // At rest, the way stays.
+    press(&mut showcase, &mut cx, stick(Vec2::ZERO));
+    run(&mut showcase, &mut cx, 1);
+    assert_eq!(ringed(&cx), Some(under));
+    // A torch in the open tile above it, where the miner's feet are, then a dig.
+    let feet = under + Vec2::Y;
+    for (button, pressed) in [
+        (PadButton::LeftTrigger, true),
+        (PadButton::LeftTrigger, false),
+    ] {
+        press(&mut showcase, &mut cx, trigger(button, pressed));
+        run(&mut showcase, &mut cx, 1);
+    }
+    assert_eq!(field(&cx, "placed"), Some(Value::F64(1.0)));
+    assert_eq!(world_tile(cx.world(), feet), Some('*'));
+    for (button, pressed) in [
+        (PadButton::RightTrigger, true),
+        (PadButton::RightTrigger, false),
+    ] {
+        press(&mut showcase, &mut cx, trigger(button, pressed));
+        run(&mut showcase, &mut cx, 1);
+    }
+    assert_eq!(field(&cx, "dug"), Some(Value::F64(1.0)));
+    assert_eq!(world_tile(cx.world(), under), Some('.'));
+    // The mouse, through the layer.
+    let _ = showcase.event(&mut cx, &Event::Pointed { at: stood });
+    assert_eq!(queued(&showcase.commands), [Command::Aim { stick: false }]);
+    run(&mut showcase, &mut cx, 1);
+    assert_eq!(field(&cx, "stick"), Some(Value::Bool(false)));
+    assert_eq!(ringed(&cx), None, "the pointer aims again");
+}
+
 /// The building scene's builder plans the tool `Talk` picks where the pointer is, colonists build
 /// it, and `Place` takes down what a drag covers.
 ///
