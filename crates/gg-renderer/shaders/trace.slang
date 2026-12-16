@@ -785,7 +785,7 @@ float3 visible_normal(float3 v, float alpha, float2 u) {
 // `l`, both about the normal, as `visible_normal` draws them: D(h) G1(v) / (4 v.z).
 float specular_density(float3 v, float3 l, float alpha2) {
     float3 h = normalize(v + l);
-    float spread = h.z * h.z * (alpha2 - 1.0) + 1.0;
+    float spread = ggx_spread(float3(-h.y, h.x, 0.0), h.z, alpha2);
     float distribution = alpha2 / (PI * spread * spread);
     return distribution / ((1.0 + smith_lambda(v, alpha2)) * 4.0 * v.z);
 }

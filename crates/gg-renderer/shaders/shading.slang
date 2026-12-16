@@ -349,6 +349,16 @@ float3 arriving(Light* lights, uint i, float3 world, out float3 to_light) {
     return radiance;
 }
 
+// GGX's distribution's denominator before its square, (n.h)² (α² - 1) + 1, for unit normal and
+// halfway ways whose cross product is `n_cross_h`. It takes 1 - (n.h)² as |n × h|² (Lagrange's
+// identity), as Filament's `D_GGX` does. By subtraction, at the peak of a lobe of the least
+// roughness, each f32 step in n.h moves D by 6%. The paths divide `brdf` by trace.slang's
+// `specular_density`, which find n.h apart, so a mirror's light erred by percents: 2.7% dark on an
+// RTX 4090.
+float ggx_spread(float3 n_cross_h, float n_dot_h, float alpha2) {
+    return dot(n_cross_h, n_cross_h) + alpha2 * n_dot_h * n_dot_h;
+}
+
 // GGX's specular for `surface` lit from `to_light`, at a cosine of `n_dot_l` to its normal, per
 // unit of Fresnel: its distribution times Smith's height-correlated visibility. `v_dot_h`: the
 // cosine Fresnel takes, of the view to the halfway way.
@@ -358,7 +368,7 @@ float ggx_specular(Surface surface, float3 to_light, float n_dot_l, out float v_
     float3 halfway = normalize(to_light + surface.view);
     float n_dot_h = saturate(dot(surface.normal, halfway));
     v_dot_h = saturate(dot(surface.view, halfway));
-    float spread = n_dot_h * n_dot_h * (alpha2 - 1.0) + 1.0;
+    float spread = ggx_spread(cross(surface.normal, halfway), n_dot_h, alpha2);
     float distribution = alpha2 / (PI * spread * spread);
     float visibility = 0.5
         / (n_dot_l * sqrt(n_dot_v * n_dot_v * (1.0 - alpha2) + alpha2)
