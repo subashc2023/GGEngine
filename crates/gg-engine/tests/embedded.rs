@@ -13,7 +13,6 @@
 #![allow(clippy::let_underscore_must_use, reason = "tests discard freely")]
 
 use std::ops::ControlFlow;
-use std::panic::{self, AssertUnwindSafe};
 use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -85,27 +84,8 @@ fn an_embedded_run_publishes_its_view_as_its_client_takes_it() {
         println!("skipped: GG_SKIP_GPU_TESTS is set");
         return;
     }
-    // The run is on this thread, because layers stay on the thread they're made on.
-    let client = thread::spawn(|| {
-        let mut client = Client::connect(
-            &session::session("Embedded Test", DEADLINE),
-            "test",
-            DEADLINE,
-        )
-        .expect("it connects");
-        let checked = panic::catch_unwind(AssertUnwindSafe(|| check(&mut client)));
-        // Whatever the checks found, end the run.
-        let quit = client.call("quit", Value::Null);
-        if let Err(panic) = checked {
-            panic::resume_unwind(panic);
-        }
-        quit.expect("the run asked to end");
-    });
     let app = App::new("Embedded Test").layer(Lit);
-    let status = gg_engine::run_with(app, ["--embedded"]);
-    if let Err(panic) = client.join() {
-        panic::resume_unwind(panic);
-    }
+    let status = session::drive(app, "Embedded Test", ["--embedded"], DEADLINE, check);
     assert_eq!(
         status,
         ExitCode::SUCCESS,

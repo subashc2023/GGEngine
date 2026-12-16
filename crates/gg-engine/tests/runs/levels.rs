@@ -8,7 +8,6 @@
 
 use std::fs;
 use std::ops::ControlFlow;
-use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
 use std::process::ExitCode;
 use std::thread;
@@ -190,18 +189,6 @@ pub(super) fn run() {
             });
         }
     }
-    // The run is on this thread, because layers stay on the thread they're made on.
-    let client = thread::spawn(|| {
-        let session = session::session("Levels Test", DEADLINE);
-        let mut client = Client::connect(&session, "test", DEADLINE).expect("it connects");
-        let checked = panic::catch_unwind(AssertUnwindSafe(|| check(&mut client)));
-        // Whatever the checks found, end the run.
-        let quit = client.call("quit", Value::Null);
-        if let Err(panic) = checked {
-            panic::resume_unwind(panic);
-        }
-        quit.expect("the run asked to end");
-    });
     let app = App::new("Levels Test")
         .root(dir)
         .layer(Game::default())
@@ -210,10 +197,8 @@ pub(super) fn run() {
                 .levels(levels)
                 .levels_called("Scene", "Scenes"),
         );
-    let status = gg_engine::run_with(app, ["--embedded", "--menu"]);
-    if let Err(panic) = client.join() {
-        panic::resume_unwind(panic);
-    }
+    let args = ["--embedded", "--menu"];
+    let status = session::drive(app, "Levels Test", args, DEADLINE, check);
     assert_eq!(
         status,
         ExitCode::SUCCESS,

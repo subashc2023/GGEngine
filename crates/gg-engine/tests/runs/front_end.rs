@@ -12,7 +12,6 @@
 //! captures as the new references instead of comparing.
 
 use std::fs;
-use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -81,28 +80,14 @@ pub(super) fn run() {
         .map(|line| format!("{line}\n"))
         .collect();
     fs::write(dir.join("brutal.theme"), silent).expect("the theme is written");
-    // The run is on this thread, because layers stay on the thread they're made on.
-    let client = thread::spawn(|| {
-        let session = session::session("Front End Test", DEADLINE);
-        let mut client = Client::connect(&session, "test", DEADLINE).expect("it connects");
-        let checked = panic::catch_unwind(AssertUnwindSafe(|| check(&mut client)));
-        // Whatever the checks found, end the run.
-        let quit = client.call("quit", Value::Null);
-        if let Err(panic) = checked {
-            panic::resume_unwind(panic);
-        }
-        quit.expect("the run asked to end");
-    });
     let front_end = FrontEnd::new("NIGHT HARBOR").credit("MADE BY", ["One"]);
     let app = App::new("Front End Test")
         .root(dir)
         .layer(Backdrop::default())
         .front_end(front_end);
     let size = format!("{}x{}", SIZE[0], SIZE[1]);
-    let status = gg_engine::run_with(app, ["--headless", "--menu", "--size", &size]);
-    if let Err(panic) = client.join() {
-        panic::resume_unwind(panic);
-    }
+    let args = ["--headless", "--menu", "--size", &size];
+    let status = session::drive(app, "Front End Test", args, DEADLINE, check);
     assert_eq!(
         status,
         ExitCode::SUCCESS,

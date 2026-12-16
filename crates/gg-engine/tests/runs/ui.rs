@@ -13,7 +13,6 @@
 //! capture as the new reference instead of comparing.
 
 use std::fs;
-use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
 use std::process::ExitCode;
 use std::thread;
@@ -157,23 +156,8 @@ pub(super) fn run() {
             _ => [250, 250, 250, 255],
         }
     });
-    // The run is on this thread, because layers stay on the thread they're made on.
-    let client = thread::spawn(|| {
-        let mut client = Client::connect(&session::session("UI Test", DEADLINE), "test", DEADLINE)
-            .expect("it connects");
-        let checked = panic::catch_unwind(AssertUnwindSafe(|| check(&mut client)));
-        // Whatever the checks found, end the run.
-        let quit = client.call("quit", Value::Null);
-        if let Err(panic) = checked {
-            panic::resume_unwind(panic);
-        }
-        quit.expect("the run asked to end");
-    });
     let app = App::new("UI Test").root(dir).layer(Menu::default());
-    let status = gg_engine::run_with(app, ["--embedded"]);
-    if let Err(panic) = client.join() {
-        panic::resume_unwind(panic);
-    }
+    let status = session::drive(app, "UI Test", ["--embedded"], DEADLINE, check);
     assert_eq!(
         status,
         ExitCode::SUCCESS,

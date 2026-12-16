@@ -15,7 +15,6 @@
 //! capture as the new reference instead of comparing.
 
 use std::fs;
-use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
 use std::process::ExitCode;
 use std::thread;
@@ -24,7 +23,7 @@ use std::time::{Duration, Instant};
 use gg_api::{Captured, Client};
 use gg_engine::math::{Mat4, Vec3, Vec4};
 use gg_engine::{Align, App, Context, Error, Font, Layer, Sprite, TextStyle};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::{reference, session};
 
@@ -125,23 +124,8 @@ pub(super) fn run() {
     fs::create_dir_all(&dir).expect("the test's directory is made");
     let bold = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/fonts/Inter/Inter-Bold.ttf");
     fs::copy(bold, dir.join("bold.ttf")).expect("the font is copied");
-    // The run is on this thread, because layers stay on the thread they're made on.
-    let client = thread::spawn(|| {
-        let session = session::session("Text Test", DEADLINE);
-        let mut client = Client::connect(&session, "test", DEADLINE).expect("it connects");
-        let checked = panic::catch_unwind(AssertUnwindSafe(|| check(&mut client)));
-        // Whatever the checks found, end the run.
-        let quit = client.call("quit", Value::Null);
-        if let Err(panic) = checked {
-            panic::resume_unwind(panic);
-        }
-        quit.expect("the run asked to end");
-    });
     let app = App::new("Text Test").root(dir).layer(Texts::default());
-    let status = gg_engine::run_with(app, ["--embedded"]);
-    if let Err(panic) = client.join() {
-        panic::resume_unwind(panic);
-    }
+    let status = session::drive(app, "Text Test", ["--embedded"], DEADLINE, check);
     assert_eq!(
         status,
         ExitCode::SUCCESS,
