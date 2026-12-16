@@ -1008,6 +1008,65 @@ pub(super) mod tests {
         assert!(at.z > 0.0, "slid along: {at}");
     }
 
+    /// A character walking into a corner sharper than square slides into it and stays there,
+    /// still, rather than jittering from one wall to the other.
+    #[test]
+    fn a_character_walking_into_a_corner_stays_still_there() {
+        let mut world = World::default();
+        floor(&mut world);
+        // Two walls 60 degrees apart, their middles meeting at x 3, opening toward -X.
+        for degrees in [30.0_f32, -30.0] {
+            let turn = Quat::from_rotation_y(to_radians(degrees));
+            let middle = Vec3::new(3.0, 2.0, 0.0) - turn * Vec3::new(3.0, 0.0, 0.0);
+            wall(&mut world, middle, Vec3::new(6.0, 3.0, 0.5), turn);
+        }
+        let walker = character(&mut world, Vec3::new(-1.0, ON_FLOOR, 0.0));
+        step(&mut world, 4);
+        set_velocity(&mut world, walker, Vec3::new(2.0, 0.0, 0.3));
+        // Into the corner, at x 1.46, in about 80 ticks.
+        step(&mut world, 128);
+        let stood = transform(&world, walker).translation;
+        assert!(stood.x > 1.3, "in the corner: {stood}");
+        for _ in 0..16 {
+            step(&mut world, 1);
+            let at = transform(&world, walker).translation;
+            assert!(at.distance(stood) < 1e-3, "{at}, not {stood}");
+        }
+    }
+
+    /// A character walking at a slant into a slope too steep to climb slides along its foot,
+    /// level, at the part of its velocity along it. It climbs one nearly upright no more.
+    #[test]
+    fn a_character_slides_level_along_a_slope_too_steep_to_climb() {
+        for degrees in [60.0, 85.0] {
+            let mut world = World::default();
+            floor(&mut world);
+            // A ramp rising along +X, its top face's low edge at x 0 on the floor's top.
+            let angle = to_radians(degrees);
+            let (sin, cos) = libm::sincosf(angle);
+            let length = 6.0;
+            let middle = Vec3::new(
+                length * 0.5 * cos + 0.1 * sin,
+                0.5 + length * 0.5 * sin - 0.1 * cos,
+                0.0,
+            );
+            let size = Vec3::new(length, 0.2, 10.0);
+            wall(&mut world, middle, size, Quat::from_rotation_z(angle));
+            let walker = character(&mut world, Vec3::new(-1.0, ON_FLOOR, -3.0));
+            step(&mut world, 4);
+            set_velocity(&mut world, walker, Vec3::new(2.0, 0.0, 2.0));
+            // At its foot, at x -0.3 for 60 degrees, in about 22 ticks.
+            step(&mut world, 32);
+            let reached = transform(&world, walker).translation;
+            step(&mut world, 64);
+            let went = transform(&world, walker).translation - reached;
+            assert!(
+                went.abs_diff_eq(DVec3::new(0.0, 0.0, 2.0), 0.005),
+                "two units along a {degrees} degree slope, level: {went}"
+            );
+        }
+    }
+
     /// A character walks through a sensor and through a wall in a group its capsule's filter
     /// leaves out. It stops at a wall it meets. The sensor finds it (overlap starting, stopping).
     /// Casts pass through only the sensor.
@@ -1099,6 +1158,60 @@ pub(super) mod tests {
             "at the steep slope's foot: {stopped}"
         );
         assert!(stopped.x < 0.5, "{stopped}");
+    }
+
+    /// A character that climbs no slope at all, `max_slope` 0, still walks its whole way on flat
+    /// ground.
+    #[test]
+    fn a_character_climbing_no_slope_walks_on_flat_ground() {
+        let mut world = World::default();
+        floor(&mut world);
+        let walker = character(&mut world, Vec3::new(-1.0, ON_FLOOR, 0.0));
+        let held = world
+            .get_mut::<CharacterController3D>(walker)
+            .expect("alive");
+        held.max_slope = 0.0;
+        step(&mut world, 4);
+        let at = transform(&world, walker).translation;
+        set_velocity(&mut world, walker, Vec3::new(2.0, 0.0, 0.0));
+        step(&mut world, 64);
+        let walked = transform(&world, walker).translation;
+        let want = DVec3::new(at.x + 2.0, walked.y, at.z);
+        assert!(walked.distance(want) < 1e-9, "{walked}, not {want}");
+        assert!((walked.y - at.y).abs() < 0.005, "{walked}");
+        assert!(controller(&world, walker).grounded);
+    }
+
+    /// A character walking from the floor onto a ramp of 5 degrees keeps going each tick, across
+    /// the fold where they meet and up the ramp.
+    #[test]
+    fn a_character_walks_across_a_shallow_fold() {
+        let mut world = World::default();
+        floor(&mut world);
+        // Rising along +X, its top face's low edge at x 0 on the floor's top.
+        let angle = to_radians(5.0);
+        let (sin, cos) = libm::sincosf(angle);
+        let length = 6.0;
+        let middle = Vec3::new(
+            length * 0.5 * cos + 0.1 * sin,
+            0.5 + length * 0.5 * sin - 0.1 * cos,
+            0.0,
+        );
+        let size = Vec3::new(length, 0.2, 3.0);
+        wall(&mut world, middle, size, Quat::from_rotation_z(angle));
+        let walker = character(&mut world, Vec3::new(-1.5, ON_FLOOR, 0.0));
+        step(&mut world, 4);
+        set_velocity(&mut world, walker, Vec3::new(2.0, 0.0, 0.0));
+        let mut least = f64::INFINITY;
+        for _ in 0..96 {
+            let was = transform(&world, walker).translation;
+            step(&mut world, 1);
+            least = least.min(transform(&world, walker).translation.x - was.x);
+        }
+        // Up the ramp, the slope and gravity take about 1.5% of a tick's walk across.
+        let full = 2.0 * Tick::DT.as_secs_f64();
+        assert!(least > 0.95 * full, "{least} of {full} in a tick");
+        assert!(transform(&world, walker).translation.y > f64::from(ON_FLOOR) + 0.1);
     }
 
     /// A character climbs a step within its `step_height`, not a higher one, and walks off its
@@ -1253,6 +1366,41 @@ pub(super) mod tests {
         let stopped = transform(&world, under).translation;
         // Its top, a unit above its middle, under the ceiling, the gap from it.
         assert!(stopped.y < 2.5, "{stopped}");
+    }
+
+    /// A character that jumps into a ceiling as it walks goes its whole way across while it rises
+    /// into the ceiling and slides along it.
+    #[test]
+    fn a_character_jumping_into_a_ceiling_keeps_its_walk() {
+        let mut world = World::default();
+        floor(&mut world);
+        // Its bottom face 0.3 above the character's head, scaled as the floor is.
+        let at = Transform {
+            translation: DVec3::new(0.0, f64::from(ON_FLOOR) + 1.8, 0.0),
+            scale: Vec3::new(10.0, 1.0, 10.0),
+            ..Transform::IDENTITY
+        };
+        let body = RigidBody3D {
+            body_type: BodyType::Static,
+            ..RigidBody3D::default()
+        };
+        world.spawn((at, body, BoxCollider3D::default()));
+        let jumper = character(&mut world, Vec3::new(-2.0, ON_FLOOR, 0.0));
+        step(&mut world, 4);
+        let at = transform(&world, jumper).translation;
+        // At the ceiling in about 4 ticks.
+        set_velocity(&mut world, jumper, Vec3::new(2.0, 6.0, 0.0));
+        let mut highest = 0.0_f64;
+        for _ in 0..16 {
+            step(&mut world, 1);
+            highest = highest.max(transform(&world, jumper).translation.y - at.y);
+        }
+        assert!(highest > 0.25, "up to the ceiling: {highest}");
+        let went = transform(&world, jumper).translation - at;
+        assert!(
+            went.abs_diff_eq(DVec3::new(0.5, went.y, 0.0), 1e-6),
+            "{went}"
+        );
     }
 
     #[test]
