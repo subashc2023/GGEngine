@@ -3036,9 +3036,18 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
     angle it stands for: Křivánek and Colbert's filtered importance sampling. Its blur is kept
     above the surface's horizon, so the ground below adds nothing.
   - The cube is kept for the taps: up to 17 MB for an image sky.
-  - Without TAA, and on what blends, whose history TAA keeps less of, it's the split sum: one
-    lookup in the prefiltered cube, leaning toward the normal as roughness grows, like Filament's.
-    It misses a glancing view's lobe ([docs/DEFECTS.md](docs/DEFECTS.md)).
+  - Without TAA, and on what blends, whose history TAA keeps less of, it's the split sum: a
+    lookup in the prefiltered cube along the view's GGX lobe, weighed by that lobe's shares of the
+    sky above the horizon and the ground below (`shading.slang`'s `split_sum_light`).
+    - The lobe is a linearly transformed cosine fitted to GGX's (src/ggx_ltc.rs). Its shares above
+      planes are Lambert's formula's, and its axis holds a wide lobe's lean toward the normal.
+    - The cube's lobe reaches below the horizon as far as above it, and a glancing view's doesn't.
+      So the lookup's light is split into the sky's and the ground's, the ground looked up just
+      below the horizon in its heading. The lookup is scaled by the view's lobe's light over its
+      own. So it keeps what it sees, and under a sky even above and below the horizon, it's the
+      paths' light.
+    - What's left is the cube's lobe's round shape, where a glancing view's is stretched
+      ([docs/DEFECTS.md](docs/DEFECTS.md)).
 - The GPU tests hold the raster's lights to Cycles pixel by pixel, in two Cornell boxes lit only
   by point lights and the sun (`the_rasters_lights_match_cycles_in_the_cornell_box`). One's blocks
   are rough gold. The other's surfaces are normal-mapped: glossy gold and black plastic seen near
@@ -3247,18 +3256,14 @@ with.
     model's lights and sky light nothing from there either. A sprite's quad only stands for a solid
     seen from the front, so its normal maps take light from behind it.
     - The raster's diffuse takes the sky's irradiance toward the normal, less the light of the lune
-      that normal's cosine reaches behind the horizon (shading.slang's `hidden_sky`). The lune's part
-      above the world's horizon is a spherical triangle, whose cosine-weighted area is Lambert's
-      formula's. The ground below is taken as even, and the sky above as its light round the lune's
-      middle. So it's exact under a sky even above and below the world's horizon, and on floors over
-      an even ground. Elsewhere it's near ([DEFECTS.md](docs/DEFECTS.md)).
+      that normal's cosine reaches behind the horizon (shading.slang's `hidden_sky`). The lune's
+      part above the world's horizon is a spherical triangle, whose cosine-weighted area is
+      Lambert's formula's. The ground below is taken as even, and the sky above as its light round
+      the lune's middle. So it's exact under a sky even above and below the world's horizon, and on
+      floors over an even ground. Elsewhere it's near ([DEFECTS.md](docs/DEFECTS.md)).
     - Under TAA, the reflections' taps below the horizon take no light (`sky_tap`).
-    - Without TAA, the split sum's reflections keep the light of the part of GGX's lobe above the
-      horizon (`reflection_kept`). The lobe is a linearly transformed cosine fitted to it
-      (src/ggx_ltc.rs), whose share above planes is Lambert's formula's too: above the lobe's own
-      horizon, the interpolated normal's and the world's. The sky's light is the lookup's, less the
-      ground's, taken as even. So the leak is gone, and the split sum's own error stays
-      ([DEFECTS.md](docs/DEFECTS.md)).
+    - Without TAA, the split sum weighs its lookup by GGX's lobe's shares above that horizon too
+      (`split_sum_light`), so the bumps reflect nothing from below it.
 - Paths shade a smooth mesh by its interpolated normals, as Cycles does.
   - Next-event estimation takes a light below a triangle's horizon if it's above the interpolated
     normal's, and the shadow ray decides. Bounces below the triangle's horizon end, as Cycles'

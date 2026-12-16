@@ -249,7 +249,7 @@ impl Cosine {
     }
 
     /// Its share above the horizon and the plane of unit normal `shown`, and of `sky` too if given,
-    /// of that above the horizon, as shading.slang's `reflection_kept` finds it: the horizon and
+    /// of that above the horizon, as shading.slang's `split_sum_light` finds it: the horizon and
     /// `sky` turned apart by [`NUDGE`].
     fn share_above(&self, shown: DVec3, sky: Option<DVec3>) -> f64 {
         let horizon = (self.plane(DVec3::Z) + DVec3::new(NUDGE, 0.0, 0.0)).normalize();
@@ -281,9 +281,11 @@ impl Cosine {
 /// The angle between the ways unit `q` and `r` lean along the circle of unit `p`, as
 /// shading.slang's `lean_between` finds it.
 fn lean_between(p: DVec3, q: DVec3, r: DVec3) -> f64 {
+    let q_part = q - p * p.dot(q);
+    let r_part = r - p * p.dot(r);
     libm::atan2(
-        p.dot(q.cross(r)).abs(),
-        q.dot(r) - p.dot(q) * p.dot(r) + 1e-30,
+        p.dot(q_part.cross(r_part)).abs(),
+        q_part.dot(r_part) + 1e-30,
     )
 }
 
@@ -529,8 +531,8 @@ fn leaning(tilt: f64, round: f64) -> DVec3 {
 }
 
 /// The table's shares of twelve GGX lobes above an interpolated normal's horizon, and above it and
-/// the world's, hold the lobes' own: within 0.065 where the view is at a cosine of 0.1 or more to the
-/// normal, and 0.16 nearer grazing, where the cosines fit GGX worst. `GG_UPDATE_REFERENCES=1`
+/// the world's, hold the lobes' own: within 0.065 where the view is at a cosine of 0.1 or more to
+/// the normal, and 0.16 nearer grazing, where the cosines fit GGX worst. `GG_UPDATE_REFERENCES=1`
 /// fits the table anew.
 #[test]
 fn the_table_holds_ggx_lobes_shares() {
@@ -577,7 +579,7 @@ fn the_table_holds_ggx_lobes_shares() {
 }
 
 /// The shares of the clamped cosine above two and three planes besides +Z hold its integral within
-/// 0.005 of a sum over 256 by 512 ways, as shading.slang's `reflection_kept` takes them: the first
+/// 0.005 of a sum over 256 by 512 ways, as shading.slang's `split_sum_light` takes them: the first
 /// and last planes turned apart by [`NUDGE`]. Among the planes are the cases where two would be
 /// one: a head-on view's horizon on +Z, a level floor's or ceiling's world horizon on the
 /// interpolated normal's, and planes a hair apart.

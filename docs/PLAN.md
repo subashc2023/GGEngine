@@ -176,6 +176,9 @@ Each phase's milestones, and what each deferred, are in git history.
   normal from the view, and a model takes no light from behind its surface, of the sky too: its
   diffuse by a closed form of the hidden sky's light, its reflections by TAA's taps, or without
   TAA by GGX's lobes as linearly transformed cosines (2026-12-16)
+- **The split sum weighed by each view's own lobe**: without TAA, the sky's reflection looked up
+  along GGX's lobe and scaled by its shares of the sky and the ground, held to the paths on
+  ceilings, walls and floors seen at a glance and under a hazy horizon (2026-12-16)
 
 ## Open
 

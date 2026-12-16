@@ -126,6 +126,7 @@ fn main() -> ExitCode {
         path_traced_sunlight_matches_the_rasters,
         the_rasters_sky_light_matches_paths_traced,
         the_rasters_sky_light_matches_paths_traced_at_grazing,
+        the_rasters_sky_reflections_of_a_hazy_horizon_match_paths_traced,
         the_rasters_sky_light_under_taa_matches_paths_traced,
         a_windows_reflection_under_taa_streaks_as_the_paths_do,
         the_rasters_glass_matches_paths_traced,
@@ -287,6 +288,7 @@ fn main() -> ExitCode {
         path_traced_sunlight_matches_the_rasters,
         the_rasters_sky_light_matches_paths_traced,
         the_rasters_sky_light_matches_paths_traced_at_grazing,
+        the_rasters_sky_reflections_of_a_hazy_horizon_match_paths_traced,
         the_rasters_sky_light_under_taa_matches_paths_traced,
         a_windows_reflection_under_taa_streaks_as_the_paths_do,
         the_rasters_glass_matches_paths_traced,
@@ -13000,8 +13002,10 @@ fn windowed_sky(textures: &mut Textures) -> SkyImage {
 
 /// The raster's sky light matches the paths' near grazing.
 ///
-/// [`the_rasters_sky_light_matches_paths_traced`]'s dielectric strips are seen at a cosine of 0.2.
-/// There the sky's diffuse gives way most to its specular. Each strip's mean light is within
+/// [`the_rasters_sky_light_matches_paths_traced`]'s strips are seen at a cosine of 0.2, then of
+/// 0.04, long, so the view sees nothing past them: metal, then the gray dielectric. There the sky's
+/// diffuse gives way most to its specular, and the split sum's lookup misses a glancing view's lobe
+/// most (shading.slang's `split_sum_light`). Each strip's mean light is within
 /// [`GRAZING_SKY_LIGHT_ERROR`] of the paths' at 256 a pixel.
 fn the_rasters_sky_light_matches_paths_traced_at_grazing() {
     const WIDTH: u32 = 200;
@@ -13010,31 +13014,116 @@ fn the_rasters_sky_light_matches_paths_traced_at_grazing() {
     let Some(mut renderer) = tracing_renderer(WIDTH, HEIGHT) else {
         return;
     };
+    renderer.read_light(true);
     let mut stores = Stores::default();
     let square = model_square(&mut stores.meshes);
     stores.sky = Some(graded_sky(&mut stores.textures));
-    let mut draws = Draws::default();
     let roughness = |i: u32| i as f32 / (STRIPS - 1) as f32;
-    for i in 0..STRIPS {
+    let viewport = filling([WIDTH, HEIGHT]);
+    let mut missed = Vec::new();
+    let mut found = Vec::new();
+    for (row, (named, base_color, metal)) in [
+        ("metal", Vec4::new(0.9, 0.8, 0.6, 1.0), 1.0),
+        ("dielectric", Vec4::new(0.5, 0.5, 0.5, 1.0), 0.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut draws = Draws::default();
+        for i in 0..STRIPS {
+            let material = Material {
+                base_color,
+                workflow: metallic(metal, roughness(i)),
+                ..Material::default()
+            };
+            let material = stores.materials.add(&material);
+            let draw =
+                MeshDraw::with_material(square, material, &stores.materials, &mut stores.shaders);
+            let strip = Mat4::from_translation(Vec3::new(2.0 * i as f32 - 4.0, 0.0, 0.0))
+                * Mat4::from_rotation_x(-FRAC_PI_2)
+                * Mat4::from_scale(Vec3::new(2.0, 40.0, 1.0));
+            draws.push_draw(strip, &draw, 0);
+        }
+        for (at, cosine) in [(0, 0.2), (1, 0.04)] {
+            // Orthographic, so every point of a strip is seen at one angle, and 20 of its 40 long.
+            let down = math::libm::asin(cosine);
+            let viewpoint = Viewpoint {
+                position: DVec3::new(0.0, 14.0 * cosine, 14.0 * math::libm::cos(down)),
+                rotation: Quat::from_rotation_x(-down as f32),
+                projection: Projection::Orthographic {
+                    height: 20.0 * cosine as f32,
+                    near: 1.0,
+                    far: 30.0,
+                },
+            };
+            settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+            render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
+            let raster = light_read(&renderer);
+            let view = (viewport, viewpoint, &draws);
+            let traced = traced_light(&mut renderer, &mut stores, view, 256, TRACED_BOUNCES);
+            for i in 0..STRIPS {
+                let center = [WIDTH / STRIPS * i + WIDTH / STRIPS / 2, HEIGHT / 2];
+                let [raster, traced] =
+                    [&raster, &traced].map(|light| light_mean(light, WIDTH, center, 5));
+                let off = luminance(raster) / luminance(traced) - 1.0;
+                let line = format!(
+                    "{named} at a cosine of {cosine:.2}, roughness {:.2}: {:+.1}%",
+                    roughness(i),
+                    100.0 * off
+                );
+                if off.abs() >= GRAZING_SKY_LIGHT_ERROR[row][at][i as usize] {
+                    missed.push(line.clone());
+                }
+                found.push(line);
+            }
+        }
+    }
+    println!("{}", found.join("\n"));
+    assert!(
+        missed.is_empty(),
+        "the raster's sky light at grazing misses by: {}",
+        missed.join("; ")
+    );
+}
+
+/// The raster's reflections of a hazy horizon match paths traced.
+///
+/// Long gold ceilings of the roughnesses [`HAZY_ROUGHNESS`] are seen from below at a cosine of
+/// 0.05, so each reflects the ground just below the horizon. [`hazy_sky`]'s ground glows toward the
+/// horizon, so the split sum's ground must be looked up near it (shading.slang's
+/// `split_sum_light`), not straight down. Each ceiling's mean light is within [`HAZY_SKY_ERROR`] of
+/// 256 paths a pixel.
+fn the_rasters_sky_reflections_of_a_hazy_horizon_match_paths_traced() {
+    const WIDTH: u32 = 120;
+    const HEIGHT: u32 = 80;
+    let strips = HAZY_ROUGHNESS.len() as u32;
+    let Some(mut renderer) = tracing_renderer(WIDTH, HEIGHT) else {
+        return;
+    };
+    let mut stores = Stores::default();
+    let square = model_square(&mut stores.meshes);
+    stores.sky = Some(hazy_sky(&mut stores.textures));
+    let mut draws = Draws::default();
+    for (i, &roughness) in HAZY_ROUGHNESS.iter().enumerate() {
         let material = Material {
-            base_color: Vec4::new(0.5, 0.5, 0.5, 1.0),
-            workflow: metallic(0.0, roughness(i)),
+            base_color: Vec4::new(0.9, 0.8, 0.6, 1.0),
+            workflow: metallic(1.0, roughness),
             ..Material::default()
         };
         let material = stores.materials.add(&material);
         let draw =
             MeshDraw::with_material(square, material, &stores.materials, &mut stores.shaders);
-        // Long, so the view sees nothing past it.
-        let strip = Mat4::from_translation(Vec3::new(2.0 * i as f32 - 4.0, 0.0, 0.0))
-            * Mat4::from_rotation_x(-FRAC_PI_2)
+        // Facing down, and long, so the middle of the view sees nothing past it.
+        let strip = Mat4::from_translation(Vec3::new(2.0 * i as f32 - 2.0, 0.0, 0.0))
+            * Mat4::from_rotation_x(FRAC_PI_2)
             * Mat4::from_scale(Vec3::new(2.0, 40.0, 1.0));
         draws.push_draw(strip, &draw, 0);
     }
-    // Orthographic, so every point of a strip is seen at one angle.
-    let down = math::libm::asin(0.2);
+    // Orthographic, so every point of a ceiling is seen at one angle.
+    let up = math::libm::asin(0.05);
     let viewpoint = Viewpoint {
-        position: DVec3::new(0.0, 14.0 * 0.2, 14.0 * math::libm::cos(down)),
-        rotation: Quat::from_rotation_x(-down as f32),
+        position: DVec3::new(0.0, -14.0 * 0.05, 14.0 * math::libm::cos(up)),
+        rotation: Quat::from_rotation_x(up as f32),
         projection: Projection::Orthographic {
             height: 4.0,
             near: 1.0,
@@ -13049,30 +13138,73 @@ fn the_rasters_sky_light_matches_paths_traced_at_grazing() {
     let view = (viewport, viewpoint, &draws);
     let traced = traced_light(&mut renderer, &mut stores, view, 256, TRACED_BOUNCES);
     let mut missed = Vec::new();
-    for i in 0..STRIPS {
-        let center = [WIDTH / STRIPS * i + WIDTH / STRIPS / 2, HEIGHT / 2];
+    let mut found = Vec::new();
+    for (i, &roughness) in HAZY_ROUGHNESS.iter().enumerate() {
+        let center = [WIDTH / strips * i as u32 + WIDTH / strips / 2, HEIGHT / 2];
         let [raster, traced] = [&raster, &traced].map(|light| light_mean(light, WIDTH, center, 5));
         let off = luminance(raster) / luminance(traced) - 1.0;
-        if off.abs() >= GRAZING_SKY_LIGHT_ERROR[i as usize] {
-            missed.push(format!(
-                "roughness {:.2}: {:+.1}%",
-                roughness(i),
-                100.0 * off
-            ));
+        let line = format!("roughness {roughness:.2}: {:+.1}%", 100.0 * off);
+        if off.abs() >= HAZY_SKY_ERROR[i] {
+            missed.push(line.clone());
         }
+        found.push(line);
     }
+    println!("{}", found.join("\n"));
     assert!(
         missed.is_empty(),
-        "the raster's sky light at grazing misses by: {}",
+        "the raster's reflections of a hazy horizon miss by: {}",
         missed.join("; ")
     );
 }
 
-/// [`the_rasters_sky_light_matches_paths_traced_at_grazing`]'s bounds, by roughness.
+/// [`the_rasters_sky_reflections_of_a_hazy_horizon_match_paths_traced`]'s ceilings' roughnesses.
+const HAZY_ROUGHNESS: [f32; 3] = [0.05, 0.1, 0.15];
+
+/// How far [`the_rasters_sky_reflections_of_a_hazy_horizon_match_paths_traced`]'s ceilings may
+/// stray, by [`HAZY_ROUGHNESS`].
 ///
-/// The raster is 2.4% under at roughness 0.25, 4.3% at 0.5 and 2% at 0.75, as docs/DEFECTS.md
-/// keeps: the split sum's lookup misses the specular lobe of a glancing view.
-const GRAZING_SKY_LIGHT_ERROR: [f32; 5] = [0.01, 0.035, 0.05, 0.03, 0.015];
+/// The raster is within 4.1%. With its ground looked up straight down, it was 19% and 41% dark at
+/// roughness 0.1 and 0.15. Weighed by the cube's own lobe, the split sum was 8.6% and 22% bright.
+const HAZY_SKY_ERROR: [f32; 3] = [0.05, 0.06, 0.065];
+
+/// [`graded_sky`] over a ground that glows toward the horizon, as haze does: 5 times as bright at
+/// the horizon as straight down, by e less each 11 degrees lower.
+fn hazy_sky(textures: &mut Textures) -> SkyImage {
+    let [_, height] = GRADED_SKY;
+    let texture = sky_texture(textures, GRADED_SKY, |x, y| {
+        let up = 1.0 - 2.0 * (y as f32 + 0.5) / height as f32;
+        if up > 0.0 {
+            graded(x, y)
+        } else {
+            let glow = 1.0 + 4.0 * math::libm::expf(8.0 * up);
+            [0.12 * glow, 0.09 * glow, 0.06 * glow]
+        }
+    });
+    SkyImage {
+        texture,
+        luminance: 1.0,
+        rotation: 0.0,
+    }
+}
+
+/// [`the_rasters_sky_light_matches_paths_traced_at_grazing`]'s bounds: the metal's, then the
+/// dielectric's; at a cosine of 0.2, then of 0.04; by roughness.
+///
+/// - At 0.2, the metal is 3.9% over at roughness 0.5, and 5.3% and 4.7% under at 0.75 and 1, as
+///   docs/DEFECTS.md keeps. The dielectric is within 1%. Weighed by the cube's own lobe, the split
+///   sum was 12% under at 0.5 and 0.75 on metal, and 4% on the dielectric.
+/// - At 0.04, the metal is within 0.7% and the dielectric 2.8%. Weighed by the cube's own lobe,
+///   the split sum was 20% to 25% under on metal, and 8% to 15% on the dielectric.
+const GRAZING_SKY_LIGHT_ERROR: [[[f32; 5]; 2]; 2] = [
+    [
+        [0.025, 0.03, 0.05, 0.07, 0.06],
+        [0.02, 0.02, 0.02, 0.02, 0.02],
+    ],
+    [
+        [0.01, 0.01, 0.01, 0.015, 0.015],
+        [0.04, 0.03, 0.03, 0.035, 0.035],
+    ],
+];
 
 /// How far the raster's sky light on a dielectric may stray from the paths', as a share of their
 /// luminance.
@@ -13082,9 +13214,10 @@ const SKY_LIGHT_ERROR: f32 = 0.015;
 
 /// How far [`the_rasters_sky_light_matches_paths_traced`]'s metal strips may stray, by roughness.
 ///
-/// Roughness 0.75 misses by 4.8% and 1 by 1.5%, as docs/DEFECTS.md keeps: the split sum's lookup
-/// alone, since both scale a metal's GGX alike for what it scatters more than once.
-const METAL_SKY_LIGHT_ERROR: [f32; 5] = [0.01, 0.01, 0.025, 0.065, 0.02];
+/// Roughness 0.75 misses by 2.5% and 1 by 1.4%, as docs/DEFECTS.md keeps: the split sum's lookup
+/// alone, since both scale a metal's GGX alike for what it scatters more than once. Weighed by the
+/// cube's own lobe, 0.75 missed by 4.8%.
+const METAL_SKY_LIGHT_ERROR: [f32; 5] = [0.01, 0.01, 0.025, 0.04, 0.02];
 
 /// The raster's sky light under TAA matches paths traced, at 45 degrees and near grazing.
 ///
@@ -13092,7 +13225,7 @@ const METAL_SKY_LIGHT_ERROR: [f32; 5] = [0.01, 0.01, 0.025, 0.065, 0.02];
 /// frame (shading.slang's `sky_lobe`). Long strips of metal of F0 (0.9, 0.8, 0.6), then of a gray
 /// dielectric, of roughness 0 to 1, lie under [`graded_sky`], seen at a cosine of 0.71 and then
 /// of 0.2. Once TAA settles, each strip's mean light is within [`TAA_SKY_LIGHT_ERROR`] of 256 paths
-/// a pixel. The split sum's is up to 18% dark there (docs/DEFECTS.md).
+/// a pixel. The split sum's is up to 5.3% off there (docs/DEFECTS.md).
 fn the_rasters_sky_light_under_taa_matches_paths_traced() {
     const WIDTH: u32 = 200;
     const HEIGHT: u32 = 80;
@@ -13196,9 +13329,8 @@ const TAA_SKY_LIGHT_ERROR: [[f32; 5]; 2] = [
 /// over a dark gray floor, of roughness 0.25 on the left and 0.5 on the right. Once TAA settles,
 /// each streak's peak over the floor, and its width at half that, are within [`STREAK_ERROR`] of
 /// 1,024 paths a pixel's, at three heights. The split sum's lookup draws the first as a round glow
-/// 2.5 times as wide at a quarter to a third of the peak, and shows a tenth to a fifth of the
-/// second. The raster's light is its view's in 8 bits, at an exposure that keeps the streaks under
-/// white.
+/// 2 to 2.3 times as wide at a third of the peak, and shows a seventh to a fifth of the second.
+/// The raster's light is its view's in 8 bits, at an exposure that keeps the streaks under white.
 fn a_windows_reflection_under_taa_streaks_as_the_paths_do() {
     const WIDTH: u32 = 256;
     const HEIGHT: u32 = 144;
@@ -14253,10 +14385,12 @@ const BUMPS_REFLECTION_ERROR: [[f32; 3]; 5] = [[0.03, 0.06, 0.07]; 5];
 /// nothing from below the interpolated normal's horizon.
 ///
 /// [`the_rasters_sky_reflections_on_bumps_under_taa_match_paths_traced`]'s gold squares, without
-/// antialiasing: the sky's specular light is the split sum's, kept to its lobe's share above the
-/// horizon (`reflection_kept`). They lie under [`graded_sky`], then under a sky of one color. Each
-/// square's mean light is within [`BUMPS_SPLIT_SUM_ERROR`] of 256 paths a pixel. The squares tilted
-/// 64 degrees away from the view show black in both.
+/// antialiasing: the sky's specular light is the split sum's, weighed by GGX's lobe's shares of
+/// the sky and the ground, none below the interpolated normal's horizon (shading.slang's
+/// `split_sum_light`). The middle squares have no normal map: a ceiling, walls leaning both ways,
+/// and a floor. They lie under [`graded_sky`], then under a sky of one color. Each square's mean
+/// light is within [`BUMPS_SPLIT_SUM_ERROR`] of 256 paths a pixel. The squares tilted 64 degrees
+/// away from the view show black in both.
 fn the_rasters_sky_reflections_on_bumps_match_paths_traced() {
     let Some(mut renderer) = tracing_renderer(BUMPS_SIDE, BUMPS_SIDE) else {
         return;
@@ -14318,20 +14452,21 @@ fn the_rasters_sky_reflections_on_bumps_match_paths_traced() {
 /// share of the paths' luminance: under the graded sky, then the sky of one color; by
 /// [`BUMPS_FACING`]; by tilt, 0, 30 and 64 degrees.
 ///
-/// - Under the graded sky, the split sum's own error stays (docs/DEFECTS.md): its lobe takes the
-///   sky and the ground in other shares than GGX's lobe toward the view. Untilted, the raster is
-///   17% over facing down and 20% under sideways. Tilted, it's up to 50% over down at 45 degrees and
-///   39% under up at 45. The split sum alone was 26 times the paths' light facing down, 6.4 times
-///   down at 45 degrees, 2.3 times sideways, 1.6 times up at 45 and 1.4 times facing up.
+/// - Under the graded sky, what's left of the split sum's own error stays (docs/DEFECTS.md): the
+///   lookup's lobe isn't GGX's toward the view, though weighed by its shares. Untilted, the raster
+///   is within 5.3%. Tilted, it's up to 13% under down at 45 degrees and 15% over sideways.
+///   Weighed by the cube's own lobe, it was 17% over facing down and 20% under sideways untilted,
+///   and up to 51% over tilted. The split sum alone was 26 times the paths' light facing down, 6.4
+///   times down at 45 degrees, 2.3 times sideways, 1.6 times up at 45 and 1.4 times facing up.
 /// - Under the sky of one color, the split sum is exact, and the cosines' shares of the lobe err
 ///   by up to 3.3%.
 const BUMPS_SPLIT_SUM_ERROR: [[[f32; 3]; 5]; 2] = [
     [
-        [0.19, 0.33, 0.08],
-        [0.11, 0.33, 0.54],
-        [0.22, 0.23, 0.16],
-        [0.06, 0.4, 0.41],
-        [0.03, 0.37, 0.36],
+        [0.07, 0.12, 0.07],
+        [0.04, 0.16, 0.1],
+        [0.08, 0.12, 0.18],
+        [0.05, 0.05, 0.1],
+        [0.03, 0.05, 0.09],
     ],
     [[0.01, 0.05, 0.05]; 5],
 ];

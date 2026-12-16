@@ -1,5 +1,6 @@
-//! GGX's lobe as linearly transformed cosines, by which the raster finds how much of a
-//! normal-mapped point's lobe its surface hides (shaders/shading.slang's `reflection_kept`).
+//! GGX's lobe as linearly transformed cosines, by which the raster's split sum weighs the sky's
+//! light above the horizon and the ground's below by GGX's own lobe, and looks the sky up along the
+//! lobe's axis (shaders/shading.slang's `split_sum_light`).
 //!
 //! A linearly transformed cosine (Heitz, Dupuy, Hill and Neubelt, "Real-Time Polygonal-Light
 //! Shading with Linearly Transformed Cosines", 2016) is a clamped cosine whose ways a matrix M
