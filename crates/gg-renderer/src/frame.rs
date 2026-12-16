@@ -941,7 +941,8 @@ impl Renderer {
                 // Only what casts shadows covers the fog.
                 let cover = (self.passes.meshes.casts(data.draws))
                     .then(|| fog::Cover::fit(data.viewpoint.position, data.origin, reach));
-                (self.carried.fog).volumed(firsts.fog, drawing, rendered, reach, data.cut, cover)
+                let forgets = data.forgets_history();
+                (self.carried.fog).volumed(firsts.fog, drawing, rendered, reach, forgets, cover)
             }),
             visibility_buffer: self.visibility_buffer,
             occluded: effects.occluded,
@@ -1312,7 +1313,7 @@ impl Renderer {
         }
         // TAA's history is of the view before the cut. It's forgotten even if this frame doesn't
         // render, so the next frame doesn't resolve against it either.
-        if data.cut && !data.from_viewport {
+        if data.forgets_history() {
             self.passes.taa.forget();
         }
         RenderData {
@@ -1407,14 +1408,14 @@ impl Renderer {
             .filter(|occlusion| occlusion.darkens() && skied && perspective);
         // The occlusion is averaged over frames in a history of the occlusion's size. A frame
         // rendering the view without occlusion lets the history go. The average is against what
-        // the frame before accumulated, if it did at this size and the view isn't cut.
+        // the frame before accumulated, if it did at this size and this frame keeps its history.
         let occlusion_size = ao::occlusion_size(rendered, self.half_size_occlusion);
         if occluded.is_some() {
             self.carried.ao.prepare(&self.device, occlusion_size)?;
         } else if renders_view {
             self.carried.ao.forget();
         }
-        let occluded_against = (self.carried.ao).against(number, rendered, data.cut);
+        let occluded_against = (self.carried.ao).against(number, rendered, data.forgets_history());
         // Under a perspective, reflections trace through its depth against the colors the frame
         // before kept. Each reflecting frame keeps its colors for the next, in images of the view's
         // size. A frame rendering the view without reflections lets the images go.

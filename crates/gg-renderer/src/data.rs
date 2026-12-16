@@ -385,11 +385,13 @@ pub struct RenderData<'a> {
     /// A viewpoint set through the tool API's viewport, a camera switch, or a game's
     /// `Context::cut_camera` cuts. A cut frame keeps nothing of the view before it:
     ///
-    /// - TAA resolves without its history, so the frame shows only what it draws. A frame
-    ///   [`from_viewport`](Self::from_viewport) keeps the history, because a tool's look cuts with
-    ///   every move, and TAA follows a move.
+    /// - TAA resolves without its history, so the frame shows only what it draws.
     /// - Ambient occlusion doesn't average with the frame before's.
+    /// - The fog's volume doesn't blend into the frame before's light.
     /// - Motion blur treats the camera as still.
+    ///
+    /// A frame [`from_viewport`](Self::from_viewport) keeps the first three histories, because a
+    /// tool's look cuts with every move, and they follow a move.
     pub cut: bool,
     /// The meshes, shaders and textures added, replaced or removed since a frame last took them.
     /// The frame takes them first.
@@ -438,6 +440,13 @@ pub struct RenderData<'a> {
     /// reaches. The rest is the clear color. The frame then draws nothing in the view and answers
     /// its picks 0. Pixels to show again that no frame wrote at their size show nothing.
     pub pixels: Option<Pixels<'a>>,
+}
+
+impl RenderData<'_> {
+    /// Whether the frame keeps none of the view's histories, as [`cut`](Self::cut) says.
+    pub(crate) fn forgets_history(&self) -> bool {
+        self.cut && !self.from_viewport
+    }
 }
 
 /// Pixels for [`RenderData::pixels`].

@@ -187,6 +187,7 @@ fn main() -> ExitCode {
         fog_under_a_roof_takes_none_of_the_skys_light,
         a_slot_lets_in_less_of_the_sky_than_the_open,
         volumetric_fog_settles_in_a_still_view,
+        the_viewport_turning_keeps_the_fog_and_occlusion_histories,
         lamps_light_the_fog_round_them,
         a_sprite_fogs_as_what_is_behind_it,
         shadows_fall_where_their_casters_put_them,
@@ -18528,6 +18529,62 @@ fn volumetric_fog_settles_in_a_still_view() {
             );
         }
         shut_down(renderer);
+    }
+}
+
+/// A tool's viewport turning shows what a camera turning shows: the fog's volume and ambient
+/// occlusion keep their histories through the viewport's cuts, as TAA does.
+///
+/// [`FoggedScene`] turns a little each frame, in a fog with a volume or under ambient occlusion.
+/// Seen from the viewport, which cuts with every move, its last frame matches the camera's. Cut to
+/// each frame from the camera, it differs, because both histories go.
+fn the_viewport_turning_keeps_the_fog_and_occlusion_histories() {
+    const SIZE: [u32; 2] = [96, 64];
+    const FRAMES: usize = 16;
+    let fog = Fog {
+        density: 0.06,
+        falloff: 0.5,
+        luminance: 1.0,
+        ..Fog::default()
+    };
+    // The turn's last frame, each frame cut to or not, from the viewport or not.
+    let turned = |fog: Option<Fog>, occlusion, cut: bool, from_viewport: bool| {
+        let mut scene = FoggedScene::new(SIZE[0], SIZE[1]);
+        scene.stores.ambient_occlusion = occlusion;
+        scene.settle();
+        let draws = scene.draws(false);
+        let start = scene.viewpoint;
+        for frame in 0..FRAMES {
+            let viewpoint = Viewpoint {
+                rotation: Quat::from_rotation_y(0.01 * frame as f32) * start.rotation,
+                ..start
+            };
+            let data = RenderData {
+                fog,
+                cut,
+                from_viewport,
+                ..scene.stores.data(scene.viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut scene.renderer, data);
+        }
+        let pixels = frame_pixels(&mut scene.renderer);
+        shut_down(scene.renderer);
+        pixels
+    };
+    let cases = [
+        ("the fog's volume", Some(fog), None),
+        ("ambient occlusion", None, Some(AmbientOcclusion::default())),
+    ];
+    for (name, fog, occlusion) in cases {
+        let moved = turned(fog, occlusion, false, false);
+        assert!(
+            turned(fog, occlusion, true, true) == moved,
+            "{name} forgets its history as the viewport turns"
+        );
+        assert!(
+            turned(fog, occlusion, true, false) != moved,
+            "{name} turns alike when cut to, so the test tests nothing"
+        );
     }
 }
 

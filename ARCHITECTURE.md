@@ -3360,10 +3360,10 @@ no matter what each draws or chooses.
     `step_cameras` steps both in a layer's tick. A world holding rigs that no layer steps warns
     `camera.unstepped`, once.
   - A frame cuts when the viewpoint's source or projection kind changes, or a game calls
-    `Context::cut_camera`. A cut frame keeps nothing of the view before: TAA, ambient occlusion
-    and motion blur start over.
-  - A tool's viewport cuts with every move of its viewpoint, so TAA keeps its history there. TAA's
-    reprojection follows a move.
+    `Context::cut_camera`. A cut frame keeps nothing of the view before: TAA, ambient occlusion,
+    the fog's volume and motion blur start over.
+  - A tool's viewport cuts with every move of its viewpoint, so TAA, ambient occlusion and the
+    fog's volume keep their histories there. Their reprojections follow a move.
 - **Particles.** The world holds emitters, which its hash reads. Particles belong to the frames.
   - Each particle is a birth record. Its age gives its motion and look in closed form.
   - Its randomness is a hash of its emitter's ID and its number.
