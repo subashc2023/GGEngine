@@ -174,7 +174,8 @@ Each phase's milestones, and what each deferred, are in git history.
 - **The raster's normal maps as Cycles renders them**: held pixel by pixel in a box of maps seen
   near grazing, lit from behind and on a smooth sphere; GGX reflects nothing where a map turns the
   normal from the view, and a model takes no light from behind its surface, of the sky too: its
-  diffuse by a closed form of the hidden sky's light, its reflections by TAA's taps (2026-12-16)
+  diffuse by a closed form of the hidden sky's light, its reflections by TAA's taps, or without
+  TAA by GGX's lobes as linearly transformed cosines (2026-12-16)
 
 ## Open
 

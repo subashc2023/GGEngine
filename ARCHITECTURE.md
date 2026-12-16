@@ -3244,9 +3244,8 @@ with.
     is lit as ever.
   - Where it turns the normal past the interpolated normal's horizon, ways below that horizon light
     nothing, except a specular bounce's, as Cycles' `bump_shadowing_term` has it. In the raster, a
-    model's lights and sky light nothing from there either, except the split sum's reflections
-    without TAA ([DEFECTS.md](docs/DEFECTS.md)). A sprite's quad only stands for a solid seen from
-    the front, so its normal maps take light from behind it.
+    model's lights and sky light nothing from there either. A sprite's quad only stands for a solid
+    seen from the front, so its normal maps take light from behind it.
     - The raster's diffuse takes the sky's irradiance toward the normal, less the light of the lune
       that normal's cosine reaches behind the horizon (shading.slang's `hidden_sky`). The lune's part
       above the world's horizon is a spherical triangle, whose cosine-weighted area is Lambert's
@@ -3254,6 +3253,12 @@ with.
       middle. So it's exact under a sky even above and below the world's horizon, and on floors over
       an even ground. Elsewhere it's near ([DEFECTS.md](docs/DEFECTS.md)).
     - Under TAA, the reflections' taps below the horizon take no light (`sky_tap`).
+    - Without TAA, the split sum's reflections keep the light of the part of GGX's lobe above the
+      horizon (`reflection_kept`). The lobe is a linearly transformed cosine fitted to it
+      (src/ggx_ltc.rs), whose share above planes is Lambert's formula's too: above the lobe's own
+      horizon, the interpolated normal's and the world's. The sky's light is the lookup's, less the
+      ground's, taken as even. So the leak is gone, and the split sum's own error stays
+      ([DEFECTS.md](docs/DEFECTS.md)).
 - Paths shade a smooth mesh by its interpolated normals, as Cycles does.
   - Next-event estimation takes a light below a triangle's horizon if it's above the interpolated
     normal's, and the shadow ray decides. Bounces below the triangle's horizon end, as Cycles'

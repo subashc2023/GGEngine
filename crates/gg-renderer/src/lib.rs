@@ -58,6 +58,7 @@ mod exposure;
 mod fog;
 mod frame;
 mod ggx_coat;
+mod ggx_ltc;
 mod grid;
 mod kept_sprites;
 mod kept_view;

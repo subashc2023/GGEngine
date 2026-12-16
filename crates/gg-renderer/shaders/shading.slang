@@ -19,7 +19,8 @@
 // - A normal map's normal as paths traced and Cycles take it: GGX reflects nothing where it turns
 //   from the view (`Surface::specular_weight`), and a model's lights and sky light it from nowhere
 //   below its interpolated normal (`reflected`, `hidden_sky`, `sky_tap`). The split sum's
-//   reflections still take the sky from there (docs/DEFECTS.md).
+//   reflections keep their lobe's share of light above it, by GGX's lobes as linearly transformed
+//   cosines (`reflection_kept`).
 // - Roughness widened by how far the normal turns across the pixel (`filtered_roughness`), so a
 //   highlight narrower than a pixel spreads over it rather than flickering as it moves.
 // - The sky's prefiltered light by the split sum, looked up toward the normal as roughness grows.
@@ -682,13 +683,140 @@ float3 hidden_sky(Frame* frame, float3 n, float3 v) {
     return hidden;
 }
 
+// Where GGX's lobes as cosines start in the buffer of GGX's tables, after the coat's: `GGX_LTC` in
+// src/ggx_ltc.rs, four tables of 32 rows of 32 entries.
+static const uint LTC_FIRST = COAT_MEAN_FIRST + COAT_SLICES * 32;
+
+// GGX's lobe toward a view at a cosine of `n_dot_v` to the normal, of `roughness`, as a linearly
+// transformed cosine, from GGX's tables `tables` (src/ggx_ltc.rs): p, q, r and s of M's inverse,
+// [[p, 0, q], [0, 1, 0], [r, 0, s]] in the normal's frame, the view toward +X.
+float4 ggx_ltc(float* tables, float n_dot_v, float roughness) {
+    float y = sqrt(saturate(1.0 - n_dot_v));
+    return float4(read_table(tables, LTC_FIRST, 32, roughness, y),
+                  read_table(tables, LTC_FIRST + 1024, 32, roughness, y),
+                  read_table(tables, LTC_FIRST + 2048, 32, roughness, y),
+                  read_table(tables, LTC_FIRST + 3072, 32, roughness, y));
+}
+
+// The plane of unit normal `plane`, in the frame of `ltc`'s lobe, as its clamped cosine sees it:
+// M's transpose turns it. M is [[s, 0, -q], [0, p s - q r, 0], [-r, 0, p]] over p s - q r, which
+// is more than 0.
+float3 ltc_plane(float4 ltc, float3 plane) {
+    float det = ltc.x * ltc.w - ltc.y * ltc.z;
+    return normalize(float3(ltc.w * plane.x - ltc.z * plane.z, det * plane.y,
+                            ltc.x * plane.z - ltc.y * plane.x));
+}
+
+// The angle between the ways unit `q` and `r` lean along the circle of unit `p`: their parts
+// square to `p`. 0, not undefined, where one of them is `p`.
+float lean_between(float3 p, float3 q, float3 r) {
+    return atan2(abs(dot(p, cross(q, r))), dot(q, r) - dot(p, q) * dot(p, r) + 1e-30);
+}
+
+// The arc of the circle of unit `p` that the half-spaces of unit `q`, `r` and `s` leave: π less
+// half the loop through the ways they lean along it, or none past a half turn.
+float arc_left(float3 p, float3 q, float3 r, float3 s) {
+    float loop = lean_between(p, q, r) + lean_between(p, r, s) + lean_between(p, s, q);
+    return max(PI - 0.5 * loop, 0.0);
+}
+
+// The clamped cosine about +Z's share above the planes of unit normals +Z, `p1` and `p2`, no two
+// of them one: half the sum over the region's edges of each one's length times its plane's Z,
+// over π (Lambert's formula). The region is a triangle, whose edge on each plane's circle is π
+// less the angle between the other two's ways along it. src/ggx_ltc/tests.rs holds it to the
+// integral.
+float cosine_share(float3 p1, float3 p2) {
+    float3 z = float3(0.0, 0.0, 1.0);
+    float sum = PI - lean_between(z, p1, p2) + (PI - lean_between(p1, z, p2)) * p1.z
+        + (PI - lean_between(p2, z, p1)) * p2.z;
+    return max(sum / (2.0 * PI), 0.0);
+}
+
+// The clamped cosine about +Z's share above the planes of unit normals +Z, `p1`, `p2` and `p3`, no
+// two of them one, as the share above three: each plane's edge is the arc of its circle the
+// others leave (`arc_left`).
+float cosine_share(float3 p1, float3 p2, float3 p3) {
+    float3 z = float3(0.0, 0.0, 1.0);
+    float sum = arc_left(z, p1, p2, p3) + arc_left(p1, z, p2, p3) * p1.z
+        + arc_left(p2, z, p1, p3) * p2.z + arc_left(p3, z, p1, p2) * p3.z;
+    return max(sum / (2.0 * PI), 0.0);
+}
+
+// How far `reflection_kept` turns the planes that could be one with others: the lobe's horizon,
+// one with +Z where the view is head-on, and the world's horizon, one with the interpolated
+// normal's on a level floor or ceiling. A thousandth of a radian moves a share by less than its
+// cosine's fit errs (src/ggx_ltc/tests.rs).
+static const float NUDGE = 1e-3;
+
+// The share of the split sum's light that a normal-mapped `surface` keeps, as paths traced take no
+// light from below its interpolated normal's horizon (trace.slang's header). `seen`: that light,
+// looked up toward `lookup` at `level`. It's the light of the part of `surface`'s lobe above that
+// horizon over the whole's, the lobe as a cosine (`ggx_ltc`), each part's light the sky's above
+// the world's horizon and the ground's below. 1 where the map leaves the normal as it was.
+// - Each part's share is the cosine's above the planes that the lobe's horizon, the interpolated
+//   normal's horizon and the world's horizon become (`ltc_plane`, `cosine_share`), two of them
+//   turned apart by `NUDGE`, so that no two are one.
+// - The ground is taken as even, at the irradiance straight down. The sky is `seen` less the ground
+//   its lookup's lobe takes below the horizon, by the head-on lobe's share there. Where `lookup`
+//   points below the horizon, it's looked up at the horizon instead.
+// - So the split sum's own error is kept, and its reflections of what's below the horizon are not.
+//   Under a sky even above the horizon and even below, the share kept is the paths', but for the
+//   cosine's fit.
+float3 reflection_kept(Frame* frame, float* tables, Surface surface, float3 lookup, float level,
+                       float3 seen) {
+    float3 n = surface.normal;
+    float3 bent = surface.vertex_normal;
+    if (dot(n, bent) > 1.0 - 1e-6) {
+        return float3(1.0);
+    }
+    // The lobe's frame, the view toward +X.
+    float3 across = surface.view - n * dot(surface.view, n);
+    float3 t;
+    float3 b;
+    if (dot(across, across) > 1e-8) {
+        t = normalize(across);
+        b = cross(n, t);
+    } else {
+        basis(n, t, b);
+    }
+    float4 ltc = ggx_ltc(tables, surface.n_dot_v, surface.roughness);
+    float3 horizon = normalize(ltc_plane(ltc, float3(0.0, 0.0, 1.0)) + float3(NUDGE, 0.0, 0.0));
+    float3 shown = ltc_plane(ltc, float3(dot(bent, t), dot(bent, b), dot(bent, n)));
+    float3 sky = normalize(ltc_plane(ltc, float3(t.y, b.y, n.y)) + float3(0.0, NUDGE, 1.3 * NUDGE));
+    float whole = 0.5 + 0.5 * horizon.z;
+    float above = cosine_share(horizon, shown);
+    float sky_whole = cosine_share(horizon, sky);
+    float sky_above = cosine_share(horizon, shown, sky);
+    SamplerState clamp_ = samplers[LINEAR_CLAMP];
+    float3 ground = cubes[frame.irradiance].SampleLevel(clamp_, float3(0.0, -1.0, 0.0), 0.0).rgb;
+    float3 way = normalize(lookup);
+    float3 sky_seen = seen;
+    if (way.y < 0.0) {
+        float2 heading = way.xz;
+        way = dot(heading, heading) > 1e-8 ? normalize(float3(heading.x, 0.0, heading.y))
+                                           : float3(1.0, 0.0, 0.0);
+        sky_seen = cubes[frame.specular].SampleLevel(clamp_, way, level).rgb;
+    }
+    // The lookup's lobe is the head-on lobe about `way`: the world's up is in its XZ plane.
+    float4 head_on = ggx_ltc(tables, 1.0, surface.roughness);
+    float sideways = sqrt(saturate(1.0 - way.y * way.y));
+    float upper = 0.5 + 0.5 * ltc_plane(head_on, float3(sideways, 0.0, way.y)).z;
+    float3 sky_light = max((sky_seen - ground * (1.0 - upper)) / max(upper, 1e-3), 0.0);
+    float3 kept = sky_above * sky_light + (above - sky_above) * ground;
+    float3 all = sky_whole * sky_light + (whole - sky_whole) * ground;
+    float3 share = kept / max(all, 1e-12);
+    float3 safe = select(isnan(share), float3(1.0), saturate(share));
+    return select(all > 0.0, safe, float3(1.0));
+}
+
 // The sky's light that `surface` diffuses, as luminance before the exposure, and reflects, in
 // `specular_light`, by the split sum: `metallic` of it metal, as `brdf` mixes them. Specular takes
 // `specular_occlusion` and 1 less `taken`, the reflection's share. `reflectance`: how much of a
 // reflection's light it reflects, by `Surface::specular_weight`, so none where a normal map turns
 // the normal from the view. Under TAA, with `taps`, the specular's light is `sky_lobe`'s, turned by
-// `pixel`, in place of the split sum's lookup. Where `solid`, as `lit` says, the diffuse takes
-// nothing from below the interpolated normal's horizon (`hidden_sky`).
+// `pixel`, in place of the split sum's lookup. Where `solid`, as `lit` says, neither takes light
+// from below the interpolated normal's horizon: the diffuse by `hidden_sky`, the split sum's by
+// `reflection_kept`, from GGX's tables `tables`.
 // - A metallic-roughness material's dielectric reflects its coat's albedo toward the view, A(v),
 //   which Multiscatter GGX's scattering more than once already scales. Its base takes the sky's
 //   irradiance times 1 less A(v), as the coat's base takes a uniform sky. Under any other sky it
@@ -699,8 +827,8 @@ float3 hidden_sky(Frame* frame, float3 n, float3 v) {
 // - The taps' grain scales with how much of the sky's light the point shows by reflection. So it
 //   takes all of `sky_lobe`'s taps only where that's `SKY_TAPS_ALL` or more, and half elsewhere.
 //   No tap decides, so both counts' mean is the same. Where none of it shows, it takes no tap.
-float3 sky_light(Frame* frame, Surface surface, float metallic, float occlusion, float taken,
-                 uint2 pixel, bool taps, bool solid, out float3 reflectance,
+float3 sky_light(Frame* frame, float* tables, Surface surface, float metallic, float occlusion,
+                 float taken, uint2 pixel, bool taps, bool solid, out float3 reflectance,
                  out float3 specular_light) {
     SamplerState clamp_ = samplers[LINEAR_CLAMP];
     float3 normal = surface.normal;
@@ -729,6 +857,9 @@ float3 sky_light(Frame* frame, Surface surface, float metallic, float occlusion,
         float alpha = roughness * roughness;
         float3 reflected = lerp(reflect(-surface.view, normal), normal, alpha * alpha);
         prefiltered = cubes[frame.specular].SampleLevel(clamp_, reflected, level).rgb;
+        if (solid) {
+            prefiltered *= reflection_kept(frame, tables, surface, reflected, level, prefiltered);
+        }
     }
     specular_light = prefiltered * shown * reflectance * frame.sky_luminance;
     float3 kept;
@@ -1167,9 +1298,10 @@ float3 passing(Frame* frame, float* coat, Material material, float3 world, float
 // whether TAA's history holds the point whole, as it holds what's opaque or masked, so the sky's
 // specular light may take `sky_lobe`'s taps. `solid`: whether the point is on a solid's surface,
 // which hides lights and the sky below its interpolated normal from its normal map's bumps
-// (`reflected`, `hidden_sky`), as a model's is. A sprite's quad only stands for a solid seen from
-// the front, so its map's normals take light from behind it. Where `view_mode` asks: an input
-// (`surface_in_mode`), or a part of its light, exposed, unhazed, none for what's unlit.
+// (`reflected`, `hidden_sky`, `reflection_kept`), as a model's is. A sprite's quad only stands for
+// a solid seen from the front, so its map's normals take light from behind it. Where `view_mode`
+// asks: an input (`surface_in_mode`), or a part of its light, exposed, unhazed, none for what's
+// unlit.
 //
 // `frame` is read through, each field where it's used. Held whole, its 528 bytes spilled from an
 // M3's registers each pixel: 8 of Bistro's 47 ms at 3024×1890. `lights` and `coat` are its lights'
@@ -1210,7 +1342,7 @@ float4 lit(Frame* frame, Light* lights, float* coat, Material material, float3 w
     float3 sky_reflected = float3(0.0);
     if (frame.specular_levels > 0) {
         float3 reflectance;
-        sky_diffused = sky_light(frame, lit, metallic, occlusion, reflection.a, pixel, taps,
+        sky_diffused = sky_light(frame, coat, lit, metallic, occlusion, reflection.a, pixel, taps,
                                  solid, reflectance, sky_reflected);
         mirrored = reflection.rgb * reflection.a * reflectance;
     }
