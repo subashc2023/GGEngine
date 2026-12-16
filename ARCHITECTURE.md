@@ -3234,9 +3234,26 @@ with.
   GGX of Schlick's Fresnel ([DEFECTS.md](docs/DEFECTS.md)).
 - Paths read a material's maps at their full size, as Cycles reads images without its texture
   cache, so a pixel's paths average the texels its filter covers. A normal map turns the normal in
-  MikkTSpace's frame: its tangent along U, its bitangent up the texture.
+  MikkTSpace's frame as its bakers and Cycles take it: the interpolated tangent as it is, along U,
+  shorter than a unit between unlike corners and not square to the normal, and the bitangent up
+  the texture. The raster takes the same frame.
   - A normal map can turn the normal away from the view. Paths then reflect nothing toward it by
     GGX, as Cycles' GGX takes no view from below its normal, while a Lambertian base is lit as ever.
+  - Where it turns the normal past the interpolated normal's horizon, ways below that horizon light
+    nothing, except a specular bounce's, as Cycles' `bump_shadowing_term` has it.
+- Paths shade a smooth mesh by its interpolated normals, as Cycles does.
+  - Next-event estimation takes a light below a triangle's horizon if it's above the interpolated
+    normal's, and the shadow ray decides. Bounces below the triangle's horizon end, as Cycles'
+    samples do.
+  - Where only one way can find a light, it takes all the weight: next-event estimation below a
+    triangle's horizon, and a specular bounce below the interpolated normal, where next-event
+    estimation takes none. Cycles weighs both against the other way's density all the same, and
+    loses that way's share: 1% of its ceiling light at a normal-mapped sphere's terminator, where
+    a point light close by made its tree of lights rarely pick the ceiling's.
+  - Near a terminator, a shadow ray starts lifted off its facet toward the smooth surface the
+    corners' normals stand for: Hanika's offset, as Cycles' Geometry Offset of 0.1, its default,
+    lifts it. So a coarse smooth mesh's terminator doesn't step from facet to facet. A flat face,
+    whose corners' normals are alike, lifts none and takes its own normal, as Cycles takes it.
   - The GPU filters sRGB texels as linear light. Cycles filters them as stored, then decodes them,
     which darkens a blend of two colors. So the textured box samples the nearest texel, where the
     two agree.
@@ -3249,7 +3266,9 @@ with.
   then by point lights and the sun, a hundredfold apart, then by its emitter and the sun with
   blocks of rough silver and gold, then with blocks of glossy and rough black plastic. Then its
   surfaces are textured: a floor of tiles, normal maps on a Lambertian wall and a copper face, a
-  block's metallic and roughness from maps, and a patterned emitter.
+  block's metallic and roughness from maps, and a patterned emitter. Then its blocks are coarse
+  smooth spheres of chalk, of a normal map's knobs and of brass, lit by its emitter and the sun,
+  their terminators toward the camera.
   - A headless Blender renders the references from the same scene file
     ([`cycles_reference.py`](tools/blender/cycles_reference.py)). It sets Cycles to a plain path
     tracer: no clamping, glossy filter, light threshold, adaptive sampling, denoising, texture

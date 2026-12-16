@@ -1,0 +1,79 @@
+# The Cornell box of cornell_box.txt, its blocks taken out for three coarse smooth spheres: one of
+# chalk, one normal-mapped, and one of rough brass. Its ceiling's light lights it, and the sun falls
+# in through its open front from its red wall's side. gpu.rs's
+# `paths_traced_through_the_cornell_box_match_cycles` traces it, and tools/blender's
+# cycles_reference.py renders its references with Cycles, each of a number of bounces.
+#
+# Its format is cornell_box_textured.txt's, with one line more:
+#
+# sphere MATERIAL  X Y Z  R  SEGMENTS RINGS  [U V]
+#                               a sphere about (X, Y, Z) of radius R, of SEGMENTS columns about +Y
+#                               and RINGS rows, its corners' normals pointing out from its middle,
+#                               and its texture coordinates running U times about it (1) and V
+#                               times down it (1)
+#
+# A sphere's corner (i, j), for i from 0 to SEGMENTS and j from 0 to RINGS, is at R times
+# (sin θ sin φ, cos θ, sin θ cos φ) from its middle, θ = π j / RINGS from +Y and φ = 2π i / SEGMENTS
+# from +Z toward +X. Its texture coordinates are (U i / SEGMENTS, V j / RINGS), glTF's: corners
+# i = 0 and i = SEGMENTS are the seam's two sides, at its back. Each quad from (i, j) to
+# (i + 1, j + 1) is two triangles split from (i, j) to (i + 1, j + 1) where i + j is even, else from
+# (i + 1, j) to (i, j + 1). A fan closes each pole: its corner there takes the U of its column's
+# middle.
+#
+# Alternate splits make each corner's triangles mirror images about its meridian. So MikkTSpace's
+# tangent there runs exactly along its circle of latitude, as both its triangles' do once squared
+# to its normal: a sphere's tangents are known without running MikkTSpace. On the seam and at the
+# poles, a corner has its column's triangles alone, and its tangent is their edge along the circle,
+# squared to its normal. Every bitangent runs up the texture, toward +Y.
+#
+# Paths traced and Cycles shade each sphere by its interpolated normals.
+#
+# - The spheres' facets turn from the lights near each terminator, where Cycles lifts shadow rays
+#   off the facet toward the smooth surface (its Geometry Offset, 0.1 by default), as paths traced
+#   do. The ceiling's light falls on their tops, and the sun on their sides toward the red wall, so
+#   the camera sees the sun's terminators where only the ceiling's light falls.
+# - Cycles weighs a light's light from below a facet, above the smooth horizon, against bounces
+#   its BSDFs never take there, and loses the bounces' share. Paths traced give it all the weight.
+#   The share grows where Cycles' tree of lights rarely picks the light: a point light 17 cm from
+#   the normal-mapped sphere left its ceiling's light 1% dark at 65,536 paths a pixel, where the
+#   map turns the normal toward it at its terminator. So the box has no point light.
+# - The normal-mapped sphere's 36-degree columns and 30-degree rows bend its interpolated
+#   tangents most. Its knobs tilt up to 32 degrees, through MikkTSpace's frame as Cycles takes it:
+#   the interpolated tangent as it is, not unit and not square to the normal.
+# - The brass's GGX takes its interpolated normals, which its silhouette turns from the view.
+
+size 128 128
+camera 0.278 0.273 -0.8  0.278 0.273 0  39.3077
+sun -0.3 -0.5 0.81  0.5 0.5 0.55
+material white  0.725 0.71 0.68  0 0 0
+material red  0.63 0.065 0.05  0 0 0
+material green  0.14 0.45 0.091  0 0 0
+material light  0 0 0  17 12 4
+material chalk  0.8 0.78 0.74  0 0 0
+material knobbly  0.7 0.72 0.75  0 0 0
+metal brass  0.95 0.78 0.45  0.35
+
+texture knobs  4 4  normal repeat
+texels 0.375 0.25  -0.25 0.375  0 -0.5  0.125 0
+texels -0.5 0  0.25 -0.25  0.375 0.375  -0.125 0.25
+texels 0 0.5  -0.375 -0.25  0.25 0.125  0.5 -0.125
+texels 0.25 -0.375  0 0  -0.25 0.25  -0.375 0.125
+
+map knobbly normal knobs
+
+quad white 0.5528 0 0  0 0 0  0 0 0.5592  0.5496 0 0.5592
+quad white 0 0.5488 0  0.213 0.5488 0  0.213 0.5488 0.227  0 0.5488 0.227
+quad white 0 0.5488 0.227  0.213 0.5488 0.227  0.213 0.5488 0.332  0 0.5488 0.332
+quad white 0 0.5488 0.332  0.213 0.5488 0.332  0.213 0.5488 0.5592  0 0.5488 0.5592
+quad white 0.213 0.5488 0  0.343 0.5488 0  0.343 0.5488 0.227  0.213 0.5488 0.227
+quad white 0.213 0.5488 0.332  0.343 0.5488 0.332  0.343 0.5488 0.5592  0.213 0.5488 0.5592
+quad white 0.343 0.5488 0  0.556 0.5488 0  0.556 0.5488 0.227  0.343 0.5488 0.227
+quad white 0.343 0.5488 0.227  0.556 0.5488 0.227  0.556 0.5488 0.332  0.343 0.5488 0.332
+quad white 0.343 0.5488 0.332  0.556 0.5488 0.332  0.556 0.5488 0.5592  0.343 0.5488 0.5592
+quad white 0.5496 0 0.5592  0 0 0.5592  0 0.5488 0.5592  0.556 0.5488 0.5592
+quad green 0 0 0.5592  0 0 0  0 0.5488 0  0 0.5488 0.5592
+quad red 0.5528 0 0  0.5496 0 0.5592  0.556 0.5488 0.5592  0.556 0.5488 0
+quad light 0.343 0.5488 0.227  0.343 0.5488 0.332  0.213 0.5488 0.332  0.213 0.5488 0.227
+sphere chalk  0.15 0.101 0.17  0.1  12 8
+sphere knobbly  0.41 0.101 0.18  0.1  10 6  3 2
+sphere brass  0.27 0.141 0.4  0.14  16 10

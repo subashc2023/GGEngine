@@ -270,6 +270,9 @@
 //! - Textures (`prefabs/cornell_box_textured.prefab`): a tiled floor, a back wall of mapped facets,
 //!   a block whose metallic and roughness come from maps, a ridged copper face and a patterned
 //!   ceiling light, lit by it and the sun. Its textures are sampled at the nearest texel.
+//! - Smooth spheres (`prefabs/cornell_box_smooth.prefab`): three coarse smooth spheres, of chalk,
+//!   of knobs a normal map gives, and of brass, lit by its ceiling's light and the sun, their
+//!   terminators toward the camera.
 //!
 //! # Sponza and Bistro
 //!

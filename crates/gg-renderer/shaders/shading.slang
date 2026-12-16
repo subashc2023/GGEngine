@@ -117,8 +117,8 @@ struct Turned {
     float side;
 };
 
-// `vertex`'s normal and tangent in the world; the normal unnormalized, as interpolation
-// denormalizes it anyway.
+// `vertex`'s normal and tangent in the world: the normal unnormalized, as interpolation
+// denormalizes it anyway, and the tangent unit, as `shading_normal` takes it.
 Turned turned(Vertex vertex, float4x4 transform) {
     float3x3 linear = (float3x3)transform;
     // Normals go by the inverse transpose: up to the determinant, the cofactor matrix, whose
@@ -133,7 +133,7 @@ Turned turned(Vertex vertex, float4x4 transform) {
         + vertex.normal.z * cross(a, b);
     Turned out;
     out.normal = normal * side;
-    out.tangent = float4(mul(linear, vertex.tangent.xyz), vertex.tangent.w * side);
+    out.tangent = float4(normalize(mul(linear, vertex.tangent.xyz)), vertex.tangent.w * side);
     out.side = side;
     return out;
 }
@@ -925,7 +925,8 @@ uint cluster(Frame* frame, float3 world) {
 
 // Which way a point of `material` faces, as `lit` shades it: its `interpolated` normal, flipped
 // toward the view on a back face (a double-sided material's), then bent along `tangent` by its
-// normal map's X and Y, `mapped`, -1 to 1, if it has one. `vertex_normal`: before the normal map.
+// normal map's X and Y, `mapped`, -1 to 1, if it has one. `tangent` is interpolated from tangents
+// unit at the corners, as `turned` gives them. `vertex_normal`: before the normal map.
 float3 shading_normal(Material material, float3 interpolated, float4 tangent, bool front,
                       float2 mapped, out float3 vertex_normal) {
     // A double-sided material's back face faces the other way, its tangent space too.
@@ -933,9 +934,11 @@ float3 shading_normal(Material material, float3 interpolated, float4 tangent, bo
     float3 normal = normalize(interpolated) * facing;
     vertex_normal = normal;
     if ((material.flags & NORMAL_MAPPED) != 0) {
-        // Square to the normal again: interpolation doesn't keep it so.
+        // MikkTSpace's frame, as its bakers and Cycles' Normal Map node take it: the tangent as
+        // interpolated, shorter than a unit between unlike corners and not square to the normal.
+        // Squared up, the map's X and Y would bend a smooth mesh's normal further than it was
+        // baked to.
         float3 along = tangent.xyz * facing;
-        along = normalize(along - normal * dot(normal, along));
         // Flipped with them, as glTF flips all three; their cross product alone isn't.
         float3 bitangent = cross(normal, along) * tangent.w * facing;
         // Z from the map's X and Y, all a BC5 map holds; then scaled, as glTF scales X and Y.

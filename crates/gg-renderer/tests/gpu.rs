@@ -10831,7 +10831,7 @@ const CYCLES_PATHS: f64 = 262_144.0;
 
 /// The Cornell boxes [`paths_traced_through_the_cornell_box_match_cycles`] traces: each one's name,
 /// scene, and Cycles' renders of it.
-const CORNELL_BOXES: [(&str, &str, [CyclesRender; 2]); 5] = [
+const CORNELL_BOXES: [(&str, &str, [CyclesRender; 2]); 6] = [
     (
         "cornell_box",
         include_str!("references/cornell_box.txt"),
@@ -10912,6 +10912,22 @@ const CORNELL_BOXES: [(&str, &str, [CyclesRender; 2]); 5] = [
             ),
         ],
     ),
+    (
+        "cornell_box_smooth",
+        include_str!("references/cornell_box_smooth.txt"),
+        [
+            (
+                1,
+                include_bytes!("references/cornell_box_smooth_1.pfm"),
+                include_bytes!("references/cornell_box_smooth_1_error.pfm"),
+            ),
+            (
+                8,
+                include_bytes!("references/cornell_box_smooth_8.pfm"),
+                include_bytes!("references/cornell_box_smooth_8_error.pfm"),
+            ),
+        ],
+    ),
 ];
 
 /// Runs [`paths_traced_through_the_cornell_box_match_cycles`] as one test for each box, named for
@@ -10943,8 +10959,11 @@ fn run_cornell_boxes(tests: &mut Tests, way: &str) {
 /// Principled BSDF's specular alone, the coat paths traced lay over a dielectric's base. Then it's
 /// `references/cornell_box_textured.txt`, lit alike, its maps sampled at the nearest texel: tiles
 /// on its floor, a normal map's facets on its back wall, a block whose metallic and roughness come
-/// from maps, a ridged copper face, and a patterned light. Each is traced bouncing at most once,
-/// then at most 8 times. Cycles rendered each
+/// from maps, a ridged copper face, and a patterned light. Then it's
+/// `references/cornell_box_smooth.txt`, its blocks three coarse smooth spheres, of chalk, of knobs
+/// a normal map gives, and of brass, lit alike: their terminators, where Cycles' Geometry Offset
+/// lifts shadow rays off the facets, and a normal map on interpolated tangents. Each is traced
+/// bouncing at most once, then at most 8 times. Cycles rendered each
 /// with the same camera and box filter, by `tools/blender/cycles_reference.py`: 16 batches of
 /// 16,384 paths a pixel, their mean `BOX_B.pfm` and its standard error `BOX_B_error.pfm`, BOX the
 /// box's file and B the bounces. At once, a bounce counted wrong is 14% of the light; at 8, the
@@ -11507,8 +11526,9 @@ fn light_read(renderer: &Renderer) -> Vec<Vec3> {
 
 /// A scene file of the Cornell box's format, as `references/cornell_box.txt` says, with the lights
 /// `references/cornell_box_lights.txt` adds, the metals `references/cornell_box_metal.txt` adds,
-/// the plastics `references/cornell_box_plastic.txt` adds and the textures
-/// `references/cornell_box_textured.txt` adds.
+/// the plastics `references/cornell_box_plastic.txt` adds, the textures
+/// `references/cornell_box_textured.txt` adds and the spheres `references/cornell_box_smooth.txt`
+/// adds.
 struct CornellBox {
     size: [u32; 2],
     /// Where the camera is, a point it looks at, and its field of view from top to bottom, in
@@ -11522,6 +11542,7 @@ struct CornellBox {
     maps: Vec<BoxMap>,
     /// Each quad's material, corners and texture coordinates: 0 where its line gives none.
     quads: Vec<(String, [Vec3; 4], [Vec2; 4])>,
+    spheres: Vec<BoxSphere>,
     /// Its point lights and suns, at an exposure of 1.
     lights: Vec<RenderLight>,
 }
@@ -11596,6 +11617,86 @@ enum Slot {
     Emission,
 }
 
+/// A smooth sphere of a [`CornellBox`], laid out as `references/cornell_box_smooth.txt` says.
+struct BoxSphere {
+    material: String,
+    center: Vec3,
+    radius: f32,
+    /// Its columns about +Y and its rows down it.
+    segments: u32,
+    rings: u32,
+    /// How many times its texture coordinates run about it and down it.
+    repeats: Vec2,
+}
+
+impl BoxSphere {
+    /// Its triangles' corners, three a triangle, their normals out from its middle and their
+    /// tangents MikkTSpace's. Its layout lets those be known without running MikkTSpace, as its
+    /// file's format says: along the circle of latitude, or on the seam and at the poles, along
+    /// the one column's edge. Every bitangent runs up the texture, so each W is 1.
+    fn vertices(&self) -> Vec<ModelVertex> {
+        use std::f64::consts::{PI, TAU};
+        let [segments, rings] = [self.segments, self.rings];
+        // The way out to corner (i, j), from +Y down and from +Z toward +X; the poles exactly.
+        let out = |i: u32, j: u32| -> DVec3 {
+            if j == 0 || j == rings {
+                return if j == 0 { DVec3::Y } else { DVec3::NEG_Y };
+            }
+            let theta = PI * f64::from(j) / f64::from(rings);
+            let phi = TAU * f64::from(i) / f64::from(segments);
+            let (sin, cos) = (math::libm::sin, math::libm::cos);
+            DVec3::new(sin(theta) * sin(phi), cos(theta), sin(theta) * cos(phi))
+        };
+        // Column i's edge along the circle of ring j, U rising, squared to `normal`.
+        let along = |i: u32, j: u32, normal: DVec3| {
+            let edge = out(i + 1, j) - out(i, j);
+            (edge - normal * normal.dot(edge)).normalize()
+        };
+        let vertex = |normal: DVec3, tangent: DVec3, uv: Vec2| ModelVertex {
+            position: self.center + self.radius * normal.as_vec3(),
+            uv,
+            color: Vec4::ONE,
+            normal: normal.as_vec3(),
+            tangent: tangent.as_vec3().extend(1.0),
+        };
+        let uv = |i: f32, j: f32| self.repeats * Vec2::new(i / segments as f32, j / rings as f32);
+        let at = |i: u32, j: u32| {
+            let normal = out(i, j);
+            let tangent = if i == 0 {
+                along(0, j, normal)
+            } else if i == segments {
+                along(segments - 1, j, normal)
+            } else {
+                let phi = TAU * f64::from(i) / f64::from(segments);
+                DVec3::new(math::libm::cos(phi), 0.0, -math::libm::sin(phi))
+            };
+            vertex(normal, tangent, uv(i as f32, j as f32))
+        };
+        let mut corners = Vec::new();
+        for i in 0..segments {
+            // The poles' corners, each its column's own.
+            let middle = i as f32 + 0.5;
+            let top = vertex(DVec3::Y, along(i, 1, DVec3::Y), uv(middle, 0.0));
+            let bottom = vertex(
+                DVec3::NEG_Y,
+                along(i, rings - 1, DVec3::NEG_Y),
+                uv(middle, rings as f32),
+            );
+            corners.extend([top, at(i, 1), at(i + 1, 1)]);
+            corners.extend([bottom, at(i + 1, rings - 1), at(i, rings - 1)]);
+            for j in 1..rings - 1 {
+                let [a, b, c, d] = [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)];
+                if (i + j) % 2 == 0 {
+                    corners.extend([a, d, c, a, c, b]);
+                } else {
+                    corners.extend([a, d, b, b, d, c]);
+                }
+            }
+        }
+        corners
+    }
+}
+
 /// The vertices of `quads`, each corners and their texture coordinates, two flat triangles a quad
 /// whose corners are their own: of its first, second and third corners, and of its first, third
 /// and fourth. Each triangle's tangent is [`tangent_of`] it.
@@ -11641,8 +11742,9 @@ fn tangent_of(corners: [Vec3; 3], uvs: [Vec2; 3], normal: Vec3) -> Vec4 {
     tangent.extend(sign)
 }
 
-/// Draws `vertices`, a mesh named `name` added to `stores`, in `material`, into `draws`.
-fn draw_flat(
+/// Draws `vertices`, three a triangle, a mesh named `name` added to `stores`, in `material`, into
+/// `draws`.
+fn draw_triangles(
     stores: &mut Stores,
     draws: &mut Draws,
     name: &str,
@@ -11699,9 +11801,10 @@ impl Finish {
 }
 
 impl CornellBox {
-    /// Its quads drawn, a mesh of each material's in `stores`, each triangle flat, its corners its
-    /// own. Each mesh draws in the material `material` makes of its material's index and finish,
-    /// with the material's maps, its textures added to `stores`.
+    /// Its quads and spheres drawn, a mesh of each material's in `stores`: each quad's triangles
+    /// flat, their corners their own, and each sphere's smooth. Each mesh draws in the material
+    /// `material` makes of its material's index and finish, with the material's maps, its textures
+    /// added to `stores`.
     fn draws(&self, stores: &mut Stores, material: impl Fn(usize, Finish) -> Material) -> Draws {
         let textures: Vec<(&str, Sampled)> = (self.textures.iter())
             .map(|(name, texture)| (name.as_str(), texture.sampled(stores, name)))
@@ -11709,7 +11812,9 @@ impl CornellBox {
         let mut draws = Draws::default();
         for (i, (material_name, finish)) in self.materials.iter().enumerate() {
             let quads = (self.quads.iter()).filter(|(of, ..)| of == material_name);
-            let vertices = flat(quads.map(|(_, corners, uvs)| (corners, uvs)));
+            let mut vertices = flat(quads.map(|(_, corners, uvs)| (corners, uvs)));
+            let spheres = (self.spheres.iter()).filter(|sphere| sphere.material == *material_name);
+            vertices.extend(spheres.flat_map(BoxSphere::vertices));
             if vertices.is_empty() {
                 continue;
             }
@@ -11727,7 +11832,7 @@ impl CornellBox {
                     Slot::Emission => drawn.emissive_texture = sampled,
                 }
             }
-            draw_flat(stores, &mut draws, material_name, &vertices, &drawn);
+            draw_triangles(stores, &mut draws, material_name, &vertices, &drawn);
         }
         draws
     }
@@ -11744,7 +11849,7 @@ impl CornellBox {
             let of = (self.materials.iter()).position(|(name, _)| name == material_name);
             let of = of.expect("a quad's material");
             let vertices = flat(std::iter::once((corners, uvs)));
-            draw_flat(
+            draw_triangles(
                 stores,
                 &mut draws,
                 material_name,
@@ -11778,6 +11883,7 @@ impl CornellBox {
         let mut textures: Vec<(String, BoxTexture)> = Vec::new();
         let mut maps = Vec::new();
         let mut quads = Vec::new();
+        let mut spheres = Vec::new();
         let mut lights = Vec::new();
         let numbers = |words: &[&str]| -> Vec<f32> {
             (words.iter())
@@ -11879,6 +11985,24 @@ impl CornellBox {
                     let uvs = std::array::from_fn(uv);
                     quads.push((rest[0].to_owned(), std::array::from_fn(corner), uvs));
                 }
+                "sphere" => {
+                    // Its middle and radius, its columns and rows, and its texture's repeats.
+                    let read = numbers(&rest[1..5]);
+                    let count = |word: &str| word.parse().expect("a count");
+                    let repeats = match rest.len() {
+                        7 => Vec2::ONE,
+                        9 => Vec2::from_slice(&numbers(&rest[7..9])),
+                        count => panic!("a sphere of {} numbers: 6, or 8 with repeats", count - 1),
+                    };
+                    spheres.push(BoxSphere {
+                        material: rest[0].to_owned(),
+                        center: Vec3::from_slice(&read[..3]),
+                        radius: read[3],
+                        segments: count(rest[5]),
+                        rings: count(rest[6]),
+                        repeats,
+                    });
+                }
                 "point" | "sun" => {
                     let read = numbers(rest);
                     let (at, color) = (Vec3::from_slice(&read[..3]), Vec3::from_slice(&read[3..6]));
@@ -11906,6 +12030,7 @@ impl CornellBox {
             textures,
             maps,
             quads,
+            spheres,
             lights,
         }
     }

@@ -341,6 +341,7 @@ fn every_prefab_loads_and_saves_as_it_is() {
         "cornell_box_metal",
         "cornell_box_plastic",
         "cornell_box_textured",
+        "cornell_box_smooth",
     ]
     .map(str::to_owned);
     let names = names.into_iter().chain(buildings.map(str::to_owned));

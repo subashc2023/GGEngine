@@ -16,7 +16,7 @@ use crate::systems::apply;
 /// Each box: its name, which names its model and its prefab, and its file in gg-renderer's
 /// references, which its test `paths_traced_through_the_cornell_box_match_cycles` traces. In the
 /// order of the scene's views.
-const BOXES: [(&str, &str); 5] = [
+const BOXES: [(&str, &str); 6] = [
     (
         "cornell_box",
         include_str!("../../../../crates/gg-renderer/tests/references/cornell_box.txt"),
@@ -37,13 +37,18 @@ const BOXES: [(&str, &str); 5] = [
         "cornell_box_textured",
         include_str!("../../../../crates/gg-renderer/tests/references/cornell_box_textured.txt"),
     ),
+    (
+        "cornell_box_smooth",
+        include_str!("../../../../crates/gg-renderer/tests/references/cornell_box_smooth.txt"),
+    ),
 ];
 
 /// The showcase's Cornell scene shows the boxes gg-renderer's paths are held to, a view of each.
 ///
-/// - Each box's model is written from its file, a node and a mesh of each material's quads, each
-///   triangle flat, as the renderer's test draws them, its textures PNGs sampled at the nearest
-///   texel. `GG_UPDATE_REFERENCES=1` writes it again.
+/// - Each box's model is written from its file, a node and a mesh of each material's quads and
+///   spheres, each quad's triangles flat and each sphere's smooth, as the renderer's test draws
+///   them, its textures PNGs sampled at the nearest texel. `GG_UPDATE_REFERENCES=1` writes it
+///   again.
 /// - The scene is exposed at 1 under no sky.
 /// - A pick of a view puts its box in place of the last: the box's prefab alone, holding its model
 ///   and nothing else to see, and its lights, as its file has them. The view sees through the
@@ -80,7 +85,7 @@ fn the_cornell_scene_shows_the_renderers_boxes() {
     );
     assert_eq!(environment.sky, Sky::ClearColor, "no sky");
     assert!(environment.fog.is_none(), "no fog");
-    for order in [1, 2, 3, 4, 5, 1] {
+    for order in [1, 2, 3, 4, 5, 6, 1] {
         let (name, boxed) = &boxes[order as usize - 1];
         apply(cx.world_mut(), &Command::View { order });
         shows(cx.world(), order, name, boxed);
@@ -175,7 +180,7 @@ fn shows(world: &World, order: u32, name: &str, boxed: &Cornell) {
 }
 
 /// A Cornell box as its file says, in the format `cornell_box.txt` gives, with the textures
-/// `cornell_box_textured.txt` adds.
+/// `cornell_box_textured.txt` adds and the spheres `cornell_box_smooth.txt` adds.
 struct Cornell {
     /// Where the camera is, a point it looks at, and its field of view from top to bottom, in
     /// degrees.
@@ -189,7 +194,61 @@ struct Cornell {
     /// Each quad's material, corners, counterclockwise seen from the side it faces, and texture
     /// coordinates, if its line gives them.
     quads: Vec<(String, [Vec3; 4], Option<[Vec2; 4]>)>,
+    spheres: Vec<Sphere>,
     lights: Vec<Lamp>,
+}
+
+/// A smooth sphere of a [`Cornell`] box, laid out as `cornell_box_smooth.txt` says.
+struct Sphere {
+    material: String,
+    center: Vec3,
+    radius: f32,
+    /// Its columns about +Y and its rows down it.
+    segments: u32,
+    rings: u32,
+    /// How many times its texture coordinates run about it and down it.
+    repeats: Vec2,
+}
+
+impl Sphere {
+    /// Its triangles' corners, three a triangle: each one's place, its normal out from the middle,
+    /// and its texture coordinates.
+    fn corners(&self) -> Vec<(Vec3, Vec3, Vec2)> {
+        use std::f64::consts::{PI, TAU};
+        let [segments, rings] = [self.segments, self.rings];
+        // The way out to corner (i, j), from +Y down and from +Z toward +X; the poles exactly.
+        let out = |i: u32, j: u32| {
+            if j == 0 || j == rings {
+                return if j == 0 { Vec3::Y } else { Vec3::NEG_Y };
+            }
+            let theta = PI * f64::from(j) / f64::from(rings);
+            let phi = TAU * f64::from(i) / f64::from(segments);
+            let (sin, cos) = (gg_engine::math::libm::sin, gg_engine::math::libm::cos);
+            let way = [sin(theta) * sin(phi), cos(theta), sin(theta) * cos(phi)];
+            Vec3::from_array(way.map(|part| part as f32))
+        };
+        let uv = |i: f32, j: f32| self.repeats * Vec2::new(i / segments as f32, j / rings as f32);
+        let corner = |normal: Vec3, uv: Vec2| (self.center + self.radius * normal, normal, uv);
+        let at = |i: u32, j: u32| corner(out(i, j), uv(i as f32, j as f32));
+        let mut corners = Vec::new();
+        for i in 0..segments {
+            // The poles' corners, each its column's own.
+            let middle = i as f32 + 0.5;
+            let top = corner(Vec3::Y, uv(middle, 0.0));
+            let bottom = corner(Vec3::NEG_Y, uv(middle, rings as f32));
+            corners.extend([top, at(i, 1), at(i + 1, 1)]);
+            corners.extend([bottom, at(i + 1, rings - 1), at(i, rings - 1)]);
+            for j in 1..rings - 1 {
+                let [a, b, c, d] = [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)];
+                if (i + j) % 2 == 0 {
+                    corners.extend([a, d, c, a, c, b]);
+                } else {
+                    corners.extend([a, d, b, b, d, c]);
+                }
+            }
+        }
+        corners
+    }
 }
 
 /// A texture of a [`Cornell`] box, sampled at the nearest texel.
@@ -264,6 +323,7 @@ impl Cornell {
     fn read(text: &str) -> Self {
         let mut camera = None;
         let (mut materials, mut quads, mut lights) = (Vec::new(), Vec::new(), Vec::new());
+        let mut spheres = Vec::new();
         let (mut textures, mut maps): (Vec<(String, Texture)>, _) = (Vec::new(), Vec::new());
         for line in text.lines() {
             let line = line.split('#').next().unwrap_or_default();
@@ -347,6 +407,24 @@ impl Cornell {
                     });
                     quads.push((rest[0].to_owned(), corners, uvs));
                 }
+                "sphere" => {
+                    let read = numbers(1);
+                    // Its middle and radius, its columns and rows, and its texture's repeats.
+                    let repeats = match read.len() {
+                        6 => Vec2::ONE,
+                        8 => Vec2::new(read[6], read[7]),
+                        count => panic!("a sphere of {count} numbers: 6, or 8 with repeats"),
+                    };
+                    let count = |word: &str| word.parse().expect("a count");
+                    spheres.push(Sphere {
+                        material: rest[0].to_owned(),
+                        center: vector(&read, 0),
+                        radius: read[3],
+                        segments: count(rest[5]),
+                        rings: count(rest[6]),
+                        repeats,
+                    });
+                }
                 "point" | "sun" => {
                     let read = numbers(0);
                     lights.push(Lamp {
@@ -364,13 +442,15 @@ impl Cornell {
             textures,
             maps,
             quads,
+            spheres,
             lights,
         }
     }
 }
 
-/// The box's model, a GLB: a node and a mesh of each material's quads, its two triangles flat,
-/// with their texture coordinates where its file gives them, and its textures as PNGs.
+/// The box's model, a GLB: a node and a mesh of each material's quads, its two triangles flat, and
+/// spheres, smooth, with their texture coordinates where its file gives them, and its textures as
+/// PNGs. A mesh with texture coordinates has them at every corner: 0 at a quad's that has none.
 ///
 /// Matte materials are Lambertian, of specular factor 0, their light glTF's emission. Plastic is
 /// glTF's dielectric as it stands. Every material is double-sided. Every texture is sampled at the
@@ -388,14 +468,28 @@ fn model(name: &str, boxed: &Cornell) -> Vec<u8> {
                 let [p, q, r] = triangle.map(|at| corners[at]);
                 positions.extend([p, q, r]);
                 normals.extend([(q - p).cross(r - p).normalize(); 3]);
-                if let Some(quad_uvs) = quad_uvs {
-                    uvs.extend(triangle.map(|at| quad_uvs[at]));
-                }
+                uvs.extend(triangle.map(|at| quad_uvs.map(|quad_uvs| quad_uvs[at])));
+            }
+        }
+        for sphere in boxed
+            .spheres
+            .iter()
+            .filter(|sphere| sphere.material == *material)
+        {
+            for (position, normal, uv) in sphere.corners() {
+                positions.push(position);
+                normals.push(normal);
+                uvs.push(Some(uv));
             }
         }
         if positions.is_empty() {
             continue;
         }
+        let uvs: Vec<Vec2> = if uvs.iter().any(Option::is_some) {
+            uvs.into_iter().map(Option::unwrap_or_default).collect()
+        } else {
+            Vec::new()
+        };
         let low = positions
             .iter()
             .copied()
@@ -427,7 +521,6 @@ fn model(name: &str, boxed: &Cornell) -> Vec<u8> {
         let (position, normal) = (accessors.len() - 2, accessors.len() - 1);
         let mut attributes = format!(r#""POSITION":{position},"NORMAL":{normal}"#);
         if !uvs.is_empty() {
-            assert_eq!(uvs.len(), positions.len(), "{material}: UVs on every quad");
             views.push(format!(
                 r#"{{"buffer":0,"byteOffset":{},"byteLength":{},"target":34962}}"#,
                 bin.len(),

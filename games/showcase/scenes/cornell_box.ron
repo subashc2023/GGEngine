@@ -1,5 +1,27 @@
 (
     entities: {
+        "0f88807a22fb1af1": (
+            Camera: (
+                projection: Perspective(
+                    fov: 0.6860488,
+                    near: 0.01,
+                ),
+                primary: false,
+            ),
+            Name: ("Smooth spheres"),
+            Scenery: (
+                prefab: Some("ab1469a966a3d9f4"),
+            ),
+            Transform: (
+                translation: (0.278, 0.273, -0.8),
+                rotation: (0.0, 1.0, 0.0, 0.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+            View: (
+                order: 6,
+                caption: "Coarse smooth spheres of chalk, knobs and brass.",
+            ),
+        ),
         "1a680158f9a6618a": (
             Camera: (
                 projection: Perspective(

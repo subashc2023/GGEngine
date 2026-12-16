@@ -168,6 +168,9 @@ Each phase's milestones, and what each deferred, are in git history.
   textured box: tiles, normal maps on Lambertian and metal faces, metallic and roughness from
   maps, and a patterned emitter; GGX reflects nothing where a normal map turns the normal from
   the view (2026-12-16)
+- **Smooth meshes as Cycles renders them**: paths held to Cycles on coarse smooth spheres, their
+  shadow rays lifted off facets near the terminator as Cycles' Geometry Offset lifts them, and
+  normal maps in MikkTSpace's frame as interpolated, in the raster too (2026-12-16)
 
 ## Open
 
@@ -331,7 +334,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Detail that falls to fit the GPU: a frame's caps sized by its memory budget, the farthest draws dropped first, and textures streamed without their largest mips. The caps are now the same on every GPU, and a world past its memory ends a shipped game | A game's world nears the memory of a GPU it targets |
 | Upscalers behind the render scale: DLSS, FSR, XeSS | A game's frame needs one |
 | Ray-traced GI and reflections over the path tracer's scene, where the GPU has ray queries (no macOS driver does) | A game's look needs them |
-| The tracer held to Cycles past Lambertian surfaces, metals, plastic's coat and textures, a scene each: glass, spots' cones and lights' ranges, the sky | Traced views must stand for Blender's light past Lambertian surfaces, metals, plastic's coat and textures |
+| The tracer held to Cycles past Lambertian surfaces, metals, plastic's coat, textures and smooth meshes, a scene each: glass, spots' cones and lights' ranges, the sky | Traced views must stand for Blender's light past Lambertian surfaces, metals, plastic's coat, textures and smooth meshes |
 
 ### Text, a game's UI and audio
 

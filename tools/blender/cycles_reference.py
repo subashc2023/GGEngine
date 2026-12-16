@@ -8,7 +8,8 @@ Run it in a worker::
 
 `scene` is a file of the format crates/gg-renderer/tests/references/cornell_box.txt describes,
 with the lights cornell_box_lights.txt adds, the metals cornell_box_metal.txt adds, the plastics
-cornell_box_plastic.txt adds and the textures cornell_box_textured.txt adds. `bounces` is the most
+cornell_box_plastic.txt adds, the textures cornell_box_textured.txt adds and the spheres
+cornell_box_smooth.txt adds. `bounces` is the most
 a path bounces, as Cycles' Max Bounces counts them: 0 lights each point only straight from the
 lights. `shadows` false turns every object's shadow-ray visibility off, so nothing casts a shadow.
 `filter` is `box`, a box filter a pixel wide, as the engine's paths jitter within their pixels, or
@@ -30,8 +31,11 @@ Multiscatter GGX, Blender's default, its Specular Tint white and its diffuse Lam
 - for a plastic, of Metallic 0, IOR 1.5 and Specular IOR Level 0.5: the dielectric Blender's glTF
   importer makes of glTF's default IOR and a specular factor of 1.
 
-Both faces of every triangle are flat, in a black world. Its point lights have no radius and its
-suns no angle: deltas, as the engine's lights are.
+Both faces of every triangle are shaded, in a black world. Quads are flat. A sphere is smooth, of
+custom normals out from its middle, its corners shared so that MikkTSpace's tangents are the ones
+its file's format gives. Every object keeps Cycles' default Geometry Offset of 0.1, which lifts
+shadow rays off a smooth triangle that turns from the light, and no Shading Offset. Its point
+lights have no radius and its suns no angle: deltas, as the engine's lights are.
 
 Textures are images made from the scene's texels, sampled at the nearest texel (Closest) at their
 full size, with the texture cache off, as the engine's paths sample them. Maps hook up as Blender's
@@ -61,10 +65,14 @@ EXTENSIONS = {'repeat': 'REPEAT', 'extend': 'EXTEND', 'mirror': 'MIRROR'}
 # The UV map every mesh's texture coordinates go in, which normal maps take tangents along.
 UV_MAP = 'UVMap'
 
+# Cycles' default Geometry Offset, which paths traced take: below this cosine to a light, shadow
+# rays from a smooth triangle start lifted off it.
+GEOMETRY_OFFSET = 0.1
+
 
 def read_scene(path):
     """The scene in the file at `path`, as a dict."""
-    scene = {'materials': {}, 'quads': [], 'lights': [], 'textures': {}}
+    scene = {'materials': {}, 'quads': [], 'spheres': [], 'lights': [], 'textures': {}}
     texture = None
     with open(path, encoding='utf-8') as file:
         for number, line in enumerate(file, 1):
@@ -128,6 +136,19 @@ def read_scene(path):
                 else:
                     raise ValueError(f'{where}: a quad takes 12 numbers, or 20 with its UVs')
                 scene['quads'].append((rest[0], corners, uvs))
+            elif kind == 'sphere':
+                if len(rest) not in (7, 9):
+                    raise ValueError(f'{where}: a sphere takes 6 numbers, or 8 with its repeats')
+                values = [float(word) for word in rest[1:5]]
+                repeats = (float(rest[7]), float(rest[8])) if len(rest) == 9 else (1.0, 1.0)
+                scene['spheres'].append({
+                    'material': rest[0],
+                    'center': Vector(values[0:3]),
+                    'radius': values[3],
+                    'segments': int(rest[5]),
+                    'rings': int(rest[6]),
+                    'repeats': repeats,
+                })
             elif kind in ('point', 'sun'):
                 values = [float(word) for word in rest]
                 scene['lights'].append((kind.upper(), Vector(values[0:3]), values[3:6]))
@@ -138,6 +159,47 @@ def read_scene(path):
 
 # From the scene's +Y up to Blender's +Z up: a quarter turn about X.
 UP = Matrix.Rotation(math.pi / 2, 4, 'X')
+
+
+def sphere_of(sphere):
+    """The corners, normals and triangles of `sphere`, as `read_scene` reads it.
+
+    Laid out as the scene file's format says. Corners are shared, one a place, so that each has one
+    custom normal. Each triangle is three of its corners, each an index and its (U, V) there,
+    glTF's: a seam's two sides share their corners and differ in U.
+    """
+    segments, rings = sphere['segments'], sphere['rings']
+    repeat_u, repeat_v = sphere['repeats']
+
+    def out(i, j):
+        if j in (0, rings):
+            return Vector((0.0, 1.0 if j == 0 else -1.0, 0.0))
+        theta = math.pi * j / rings
+        phi = 2.0 * math.pi * i / segments
+        return Vector((math.sin(theta) * math.sin(phi), math.cos(theta),
+                       math.sin(theta) * math.cos(phi)))
+
+    # The poles, then rings 1 to RINGS - 1, each of its columns' corners.
+    normals = [out(0, 0), out(0, rings)]
+    normals += [out(i, j) for j in range(1, rings) for i in range(segments)]
+    corners = [tuple(sphere['center'] + sphere['radius'] * normal) for normal in normals]
+
+    def at(i, j):
+        index = 2 + (j - 1) * segments + i % segments
+        return index, (repeat_u * i / segments, repeat_v * j / rings)
+
+    triangles = []
+    for i in range(segments):
+        middle = repeat_u * (i + 0.5) / segments
+        triangles.append(((0, (middle, 0.0)), at(i, 1), at(i + 1, 1)))
+        triangles.append(((1, (middle, repeat_v)), at(i + 1, rings - 1), at(i, rings - 1)))
+        for j in range(1, rings - 1):
+            a, b, c, d = at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)
+            if (i + j) % 2 == 0:
+                triangles += [(a, d, c), (a, c, b)]
+            else:
+                triangles += [(a, d, b), (b, d, c)]
+    return corners, normals, triangles
 
 
 def image_of(name, texture):
@@ -291,6 +353,24 @@ def build(read, bounces, shadows, point):
     """
     scene = bpy.data.scenes.new('cycles reference')
     images = {name: image_of(name, texture) for name, texture in read['textures'].items()}
+    materials = {}
+
+    def material(name):
+        """The material named `name`, made once."""
+        if name not in materials:
+            made_of = read['materials'][name]
+            materials[name] = material_of(name, made_of, read['textures'], images)
+        return materials[name]
+
+    def placed(name, mesh):
+        """An object of `mesh` placed in `scene`, set as every object is."""
+        thing = bpy.data.objects.new(name, mesh)
+        thing.matrix_world = UP
+        thing.shadow_terminator_geometry_offset = GEOMETRY_OFFSET
+        thing.shadow_terminator_shading_offset = 0.0
+        thing.visible_shadow = shadows
+        scene.collection.objects.link(thing)
+
     for name, made_of in read['materials'].items():
         quads = [(corners, uvs) for material, corners, uvs in read['quads'] if material == name]
         if not quads:
@@ -314,14 +394,25 @@ def build(read, bounces, shadows, point):
             layer = mesh.uv_layers.new(name=UV_MAP)
             for loop in mesh.loops:
                 layer.data[loop.index].uv = uvs[loop.vertex_index]
-        mesh.materials.append(material_of(name, made_of, read['textures'], images))
+        mesh.materials.append(material(name))
         mesh.update()
-        thing = bpy.data.objects.new(name, mesh)
-        thing.matrix_world = UP
-        thing.cycles.shadow_terminator_geometry_offset = 0.0
-        thing.cycles.shadow_terminator_offset = 0.0
-        thing.visible_shadow = shadows
-        scene.collection.objects.link(thing)
+        placed(name, mesh)
+    for number, sphere in enumerate(read['spheres']):
+        corners, normals, triangles = sphere_of(sphere)
+        name = f"{sphere['material']} sphere {number}"
+        mesh = bpy.data.meshes.new(name)
+        mesh.from_pydata(corners, [], [[index for index, _ in triangle] for triangle in triangles])
+        for polygon in mesh.polygons:
+            polygon.use_smooth = True
+        layer = mesh.uv_layers.new(name=UV_MAP)
+        for polygon, triangle in zip(mesh.polygons, triangles):
+            for loop, (_, (u, v)) in zip(polygon.loop_indices, triangle):
+                # glTF's V runs down an image, Blender's up it.
+                layer.data[loop].uv = (u, 1.0 - v)
+        mesh.normals_split_custom_set_from_vertices(normals)
+        mesh.materials.append(material(sphere['material']))
+        mesh.update()
+        placed(name, mesh)
     for kind, where, color in read['lights']:
         strongest = max(color)
         if strongest <= 0.0:

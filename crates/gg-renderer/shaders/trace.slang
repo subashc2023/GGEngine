@@ -41,8 +41,15 @@
 //   the masked shader draws them. Over an opacity micromap (src/trace.rs), rays test only where
 //   opacity.slang left the answer unknown.
 // - Back faces are culled, except where a material is double-sided, as the view's draws cull them.
-// - Ways below a point's shading normal's horizon or its triangle's carry nothing, whichever way
-//   finds them.
+// - Ways below a point's shading normal's horizon carry nothing. Nor do ways below its interpolated
+//   normal's, where a normal map bends past it, except a specular bounce's, as Cycles'
+//   `bump_shadowing_term` has it. Bounces below its triangle's horizon end, as Cycles' samples do,
+//   while next-event estimation takes light from there and leaves it to the shadow ray, as Cycles'
+//   evaluation does. Where only one way finds a light, it takes all the weight (`below`,
+//   `last_beneath`).
+// - Shadow rays from a smooth triangle near its terminator start off it, lifted toward the smooth
+//   surface its corners' normals stand for, as Cycles' Geometry Offset of 0.1 lifts them
+//   (`shadow_from`). So a coarse smooth mesh's terminator doesn't step from facet to facet.
 // - The first hit is antialiased by jittering each path within its pixel: a box filter a pixel
 //   wide, as Cycles' Box filter of width 1.
 //
@@ -726,7 +733,8 @@ struct Walked : IScene {
 // What a hit found of its mesh, in the world: its material, the point, its interpolated normal and
 // tangent as shading takes them, its UV, its vertices' color times its tint, its emissive, the
 // triangle's unit normal on the side its mesh winds counterclockwise, whether the ray came from that
-// side, and the triangle's area.
+// side, the triangle's area, whether its corners' normals are alike, as on a flat face, and how far
+// shadow rays start off it at most (`lifted_by`): 0 on a flat face, as Cycles lifts none there.
 struct Found {
     Material material;
     float3 world;
@@ -738,7 +746,42 @@ struct Found {
     float3 geometric;
     bool front;
     float area;
+    bool flat;
+    float3 lifted;
 };
+
+// How far corner `corner`'s tangent plane lies over `p` on the side `side` of its triangle of
+// corners `corner`, `q` and `r`, raised by the farther of `q` and `r` over that plane on that side:
+// 0 at least. Cycles' bound on `lifted_by`'s patch.
+float over(Vertex corner, Vertex q, Vertex r, float3 p, float side) {
+    float3 at = corner.position;
+    float farther = max(max(side * dot(q.position - at, corner.normal),
+                            side * dot(r.position - at, corner.normal)), 0.0);
+    return max(side * dot(at - p, corner.normal) + farther, 0.0);
+}
+
+// How far a shadow ray from where corners `a`, `b` and `c` weigh `w` starts off their triangle at
+// most, toward the smooth surface their normals stand for, in the world by `linear` from their
+// mesh's space; on the side of `toward`, the triangle's unit normal toward the view. Hanika's
+// offset ("Hacking the Shadow Terminator", Ray Tracing Gems II, 2021), as Cycles'
+// `shadow_ray_smooth_surface_offset` takes it: a quadratic patch through the corners whose
+// normals there are theirs, at least half of it, kept below the corners' tangent planes. Along
+// the interpolated normal, unnormalized, as Cycles' is. 0 where the corners' normals are the
+// triangle's.
+float3 lifted_by(Vertex a, Vertex b, Vertex c, float3 w, float3x3 linear, float3 toward) {
+    float3 p = w.x * a.position + w.y * b.position + w.z * c.position;
+    float3 n = mul(linear, w.x * a.normal + w.y * b.normal + w.z * c.normal);
+    // Each edge's bend, how far its corners' normals part along it, and the patch over the point.
+    float ab = dot(a.normal - b.normal, a.position - b.position);
+    float ac = dot(a.normal - c.normal, a.position - c.position);
+    float bc = dot(b.normal - c.normal, b.position - c.position);
+    float patch = ab * w.x * w.y + ac * w.x * w.z + bc * w.y * w.z;
+    // On the interpolated normal's side of the triangle, or its other where that faces away.
+    float side = dot(n, toward) > 0.0 ? 1.0 : -1.0;
+    float under = min(min(over(a, b, c, p, side), over(b, a, c, p, side)), over(c, a, b, p, side));
+    float h = side > 0.0 ? max(under, patch * 0.5) : min(-under, patch * 0.5);
+    return n * h;
+}
 
 Found found(Material* materials, Hit hit, float3 direction) {
     Corners corners = corners_of(hit.instance, hit.primitive);
@@ -766,6 +809,9 @@ Found found(Material* materials, Hit hit, float3 direction) {
     out.geometric = normalize(crossed) * ta.side;
     out.front = dot(out.geometric, direction) < 0.0;
     out.area = 0.5 * length(crossed);
+    out.flat = all(a.normal == b.normal) && all(b.normal == c.normal);
+    float3 toward = out.front ? out.geometric : -out.geometric;
+    out.lifted = out.flat ? float3(0.0) : lifted_by(a, b, c, w, (float3x3)transform, toward);
     return out;
 }
 
@@ -840,16 +886,22 @@ Lobes lobes_of(Surface lit, float3 v, float3 passing, float metallic) {
     return lobes;
 }
 
+// The density by solid angle with which a bounce of `lobes` takes way `l` by its specular lobe,
+// about the normal: 0 below the horizon.
+float specular_bounce_density(Lobes lobes, float3 l) {
+    if (l.z <= 0.0 || !(lobes.specular_chance > 0.0)) {
+        return 0.0;
+    }
+    return lobes.specular_chance * specular_density(lobes.v, l, lobes.alpha2);
+}
+
 // The density by solid angle with which a bounce of `lobes` takes way `l`, about the normal: 0
 // below the horizon.
 float bounce_density(Lobes lobes, float3 l) {
     if (l.z <= 0.0) {
         return 0.0;
     }
-    float specular = lobes.specular_chance > 0.0
-        ? lobes.specular_chance * specular_density(lobes.v, l, lobes.alpha2)
-        : 0.0;
-    return specular + lobes.diffuse_chance * l.z / PI;
+    return specular_bounce_density(lobes, l) + lobes.diffuse_chance * l.z / PI;
 }
 
 // The light a material gives off where its color, maps', vertices' and tint's, is `color`, at `uv`,
@@ -929,9 +981,37 @@ float emitter_chance(uint emitter, float3 p, float3 n) {
     return 0.0;
 }
 
+// Whether way `l` is below the horizon of the triangle of unit normal `geometric`, facing the view,
+// where bounces end. Next-event estimation takes light from there, above the interpolated normal,
+// with all the weight: no bounce could find it. Cycles weighs it against its bounces' density
+// all the same, and so loses some, the most where its lights' tree rarely picks the light.
+bool below(float3 geometric, float3 l) {
+    return dot(geometric, l) <= 0.0;
+}
+
+// Cycles' Geometry Offset, by default: below this cosine to a light, shadow rays start lifted.
+static const float GEOMETRY_OFFSET = 0.1;
+
+// Where a shadow ray from `x` toward `to_light` starts: off the triangle of unit normal
+// `geometric`, facing the view, and lifted by `lifted` (`Found::lifted`) toward the smooth
+// surface as far as Cycles' `shadow_ray_offset` lifts it, `normal` the interpolated normal facing
+// the view. Wholly where the light is below the triangle's horizon or near both, easing to not at
+// all where it's `GEOMETRY_OFFSET` above the triangle's. A coarse smooth mesh's facet that turns
+// from the light then doesn't shadow itself where the smooth surface would be lit, and the
+// terminator doesn't step from facet to facet.
+float3 shadow_from(float3 x, float3 geometric, float3 normal, float3 lifted, float3 to_light) {
+    float n_dot_l = dot(normal, to_light);
+    float g_dot_l = dot(geometric, to_light);
+    float lift = n_dot_l < GEOMETRY_OFFSET
+        ? saturate(2.0 - (g_dot_l + n_dot_l) / GEOMETRY_OFFSET)
+        : saturate(1.0 - g_dot_l / GEOMETRY_OFFSET);
+    return offset_ray(x + lifted * lift, geometric);
+}
+
 // The light of one of the frame's lights that `lit`, at `x`, reflects toward its view, by a shadow
-// ray from `from` through `scene`, weighed by 1 over the chance it was picked. Each light is a
-// delta, which only next-event estimation finds. `geometric` faces the view. Unexposed.
+// ray through `scene` from `x` lifted by `lifted` (`shadow_from`), weighed by 1 over the chance it
+// was picked. Each light is a delta, which only next-event estimation finds. `geometric` faces the
+// view. Unexposed.
 //
 // - A light's chance is its share of the light they all would reflect there unshadowed, by
 //   luminance: what pbrt-v4's light samplers bound by each light's importance, here exact. A light
@@ -940,14 +1020,14 @@ float emitter_chance(uint emitter, float3 p, float3 n) {
 //   `WeightedReservoirSampler` does: each light takes the place of the one held with the chance of
 //   its share of the shares so far, so it's held at the end with the chance of its share of all.
 float3 light_reaching<S : IScene>(Frame frame, S scene, Surface lit, Lobes lobes, float3 x,
-                                  float3 from, float3 geometric, inout Random random) {
-    // The shares so far, and the held light's: its share, what it would reflect, its way and how
-    // far its shadow ray reaches.
+                                  float3 lifted, float3 geometric, inout Random random) {
+    // The shares so far, and the held light's: its share, what it would reflect, its way and which
+    // it is.
     float total = 0.0;
     float held = 0.0;
     float3 unshadowed = float3(0.0);
     float3 to_held = float3(0.0);
-    float reach = 0.0;
+    uint held_light = 0;
     for (uint i = 0; i < frame.light_count; i++) {
         // Past its range a light's window is 0: skipped before `arriving` weighs its cone.
         Light shining = frame.lights[i];
@@ -959,7 +1039,7 @@ float3 light_reaching<S : IScene>(Frame frame, S scene, Surface lit, Lobes lobes
         float3 to_light;
         float3 arrived = arriving(frame.lights, i, x, to_light);
         float n_dot_l = dot(lit.normal, to_light);
-        if (n_dot_l <= 0.0 || dot(geometric, to_light) <= 0.0 || !any(arrived > 0.0)) {
+        if (n_dot_l <= 0.0 || dot(lit.vertex_normal, to_light) < 0.0 || !any(arrived > 0.0)) {
             continue;
         }
         float3 reflected = brdf(lit, to_light, n_dot_l, push.coat) * n_dot_l * arrived;
@@ -972,22 +1052,32 @@ float3 light_reaching<S : IScene>(Frame frame, S scene, Surface lit, Lobes lobes
             held = share;
             unshadowed = reflected;
             to_held = to_light;
-            reach = shining.kind == 0 ? FARTHEST : length(shining.position - from);
+            held_light = i;
         }
     }
     if (!(held > 0.0)) {
         return float3(0.0);
     }
-    float3 through = scene.visibility(frame.materials, from, to_held, reach);
+    // A point's shadow ray runs from where it starts to the point, as Cycles' does.
+    float3 from = shadow_from(x, geometric, lit.vertex_normal, lifted, to_held);
+    float3 way = to_held;
+    float reach = FARTHEST;
+    Light shining = frame.lights[held_light];
+    if (shining.kind != 0) {
+        float3 between = shining.position - from;
+        reach = length(between);
+        way = between / reach;
+    }
+    float3 through = scene.visibility(frame.materials, from, way, reach);
     return unshadowed * through * (total / held);
 }
 
 // The light of an emitter that `lit`, at `x`, reflects toward its view, by next-event estimation:
-// an emitter picked by the tree, a point uniform on it, and a shadow ray from `from` through
-// `scene`. Weighed against a bounce of `lobes` finding it. `t`, `b` and the normal make the lobes'
-// basis; `geometric` faces the view. Unexposed.
+// an emitter picked by the tree, a point uniform on it, and a shadow ray through `scene` from `x`
+// lifted by `lifted` (`shadow_from`). Weighed against a bounce of `lobes` finding it. `t`, `b` and
+// the normal make the lobes' basis; `geometric` faces the view. Unexposed.
 float3 emitter_reaching<S : IScene>(Frame frame, S scene, Surface lit, Lobes lobes, float3 x,
-                                    float3 from, float3 geometric, float3 t, float3 b,
+                                    float3 lifted, float3 geometric, float3 t, float3 b,
                                     inout Random random) {
     float chance;
     uint picked = picked_emitter(x, lit.normal, random, chance);
@@ -1013,7 +1103,7 @@ float3 emitter_reaching<S : IScene>(Frame frame, S scene, Surface lit, Lobes lob
     float n_dot_l = dot(lit.normal, to_light);
     float facing = -dot(front, to_light);
     bool both = (push.traced[emitter.x].flags & TRACED_BOTH_FACES) != 0;
-    if (n_dot_l <= 0.0 || dot(geometric, to_light) <= 0.0 || facing == 0.0
+    if (n_dot_l <= 0.0 || dot(lit.vertex_normal, to_light) < 0.0 || facing == 0.0
         || (facing < 0.0 && !both)) {
         return float3(0.0);
     }
@@ -1032,8 +1122,9 @@ float3 emitter_reaching<S : IScene>(Frame frame, S scene, Surface lit, Lobes lob
     }
     float density = chance * distance2 / (0.5 * length(crossed) * abs(facing));
     float3 l = float3(dot(to_light, t), dot(to_light, b), n_dot_l);
-    float weight = weighed(density, bounce_density(lobes, l));
+    float weight = below(geometric, to_light) ? 1.0 : weighed(density, bounce_density(lobes, l));
     // To just short of it, so the shadow ray doesn't find it.
+    float3 from = shadow_from(x, geometric, lit.vertex_normal, lifted, to_light);
     float3 short_of = offset_ray(x + to, facing > 0.0 ? front : -front) - from;
     float reach = length(short_of);
     float3 through = scene.visibility(frame.materials, from, short_of / reach, reach);
@@ -1125,18 +1216,20 @@ float sky_density(float3 way) {
     return drawn_density((face * SKY_FACE + texel.y) * SKY_FACE + texel.x, st);
 }
 
-// The sky's light that `lit` reflects toward its view by next-event estimation: a way
-// `sky_direction` draws and a shadow ray from `from` through `scene`, out of the world. Weighed
-// against a bounce of `lobes` finding the sky. `t`, `b` and the normal make the lobes' basis;
-// `geometric` faces the view. Unexposed.
-float3 sky_reaching<S : IScene>(Frame frame, S scene, Surface lit, Lobes lobes, float3 from,
-                                float3 geometric, float3 t, float3 b, inout Random random) {
+// The sky's light that `lit`, at `x`, reflects toward its view by next-event estimation: a way
+// `sky_direction` draws and a shadow ray through `scene` from `x` lifted by `lifted`
+// (`shadow_from`), out of the world. Weighed against a bounce of `lobes` finding the sky. `t`, `b`
+// and the normal make the lobes' basis; `geometric` faces the view. Unexposed.
+float3 sky_reaching<S : IScene>(Frame frame, S scene, Surface lit, Lobes lobes, float3 x,
+                                float3 lifted, float3 geometric, float3 t, float3 b,
+                                inout Random random) {
     float density;
     float3 to_sky = sky_direction(random, density);
     float n_dot_l = dot(lit.normal, to_sky);
-    if (!(density > 0.0) || n_dot_l <= 0.0 || dot(geometric, to_sky) <= 0.0) {
+    if (!(density > 0.0) || n_dot_l <= 0.0 || dot(lit.vertex_normal, to_sky) < 0.0) {
         return float3(0.0);
     }
+    float3 from = shadow_from(x, geometric, lit.vertex_normal, lifted, to_sky);
     float3 through = scene.visibility(frame.materials, from, to_sky, FARTHEST);
     if (!any(through > 0.0)) {
         return float3(0.0);
@@ -1144,7 +1237,7 @@ float3 sky_reaching<S : IScene>(Frame frame, S scene, Surface lit, Lobes lobes, 
     SamplerState clamp_ = samplers[LINEAR_CLAMP];
     float3 sky = cubes[frame.specular].SampleLevel(clamp_, to_sky, 0.0).rgb * frame.sky_luminance;
     float3 l = float3(dot(to_sky, t), dot(to_sky, b), n_dot_l);
-    float weight = weighed(density, bounce_density(lobes, l));
+    float weight = below(geometric, to_sky) ? 1.0 : weighed(density, bounce_density(lobes, l));
     return brdf(lit, to_sky, n_dot_l, push.coat) * n_dot_l * sky * through * (weight / density);
 }
 
@@ -1166,6 +1259,9 @@ float3 path<S : IScene>(Frame frame, S scene, float3 origin, float3 direction, u
     float last_density = 0.0;
     float3 last_at = float3(0.0);
     float3 last_normal = float3(0.0);
+    // Whether the path's last way ran below the interpolated normal there, where next-event
+    // estimation takes no light: what the way finds then takes all the weight.
+    bool last_beneath = false;
     uint bounce = 0;
     uint passes = 0;
     while (true) {
@@ -1173,8 +1269,9 @@ float3 path<S : IScene>(Frame frame, S scene, float3 origin, float3 direction, u
         if (!hit.found) {
             if (frame.specular_levels > 0) {
                 float3 sky = cubes[frame.specular].SampleLevel(clamp_, direction, 0.0).rgb;
-                float weight =
-                    last_density > 0.0 ? weighed(last_density, sky_density(direction)) : 1.0;
+                float weight = last_density > 0.0 && !last_beneath
+                    ? weighed(last_density, sky_density(direction))
+                    : 1.0;
                 light += throughput * sky * (frame.sky_luminance * weight);
             }
             break;
@@ -1196,7 +1293,7 @@ float3 path<S : IScene>(Frame frame, S scene, float3 origin, float3 direction, u
         }
         float3 given = emitted(material, color, at.uv, at.emissive);
         if (any(given > 0.0)) {
-            float weight = last_density > 0.0
+            float weight = last_density > 0.0 && !last_beneath
                 ? hit_weight(hit, at, direction, last_at, last_normal, last_density)
                 : 1.0;
             light += throughput * given * (weight / frame.exposure);
@@ -1217,10 +1314,14 @@ float3 path<S : IScene>(Frame frame, S scene, float3 origin, float3 direction, u
         if (dot(lit.normal, -direction) <= 0.0) {
             lit.specular_weight = float3(0.0);
         }
+        // A flat face's own normal, as Cycles takes it, where its corners' packed copies of it
+        // would tip ways at its horizon to either side.
+        if (at.flat) {
+            lit.vertex_normal = geometric;
+        }
         // The share of the diffuse that passes straight through instead.
         float3 passing = material.transmission * lit.diffuse_color;
         lit.diffuse_color -= passing;
-        float3 from = offset_ray(at.world, geometric);
         // Ways about the shading normal.
         float3 t;
         float3 b;
@@ -1229,14 +1330,14 @@ float3 path<S : IScene>(Frame frame, S scene, float3 origin, float3 direction, u
         float3 v = normalize(float3(dot(view, t), dot(view, b), lit.n_dot_v));
         Lobes lobes = lobes_of(lit, v, passing, metallic);
         light += throughput
-            * light_reaching(frame, scene, lit, lobes, at.world, from, geometric, random);
+            * light_reaching(frame, scene, lit, lobes, at.world, at.lifted, geometric, random);
         if (push.emitter_count > 0) {
-            light += throughput * emitter_reaching(frame, scene, lit, lobes, at.world, from,
+            light += throughput * emitter_reaching(frame, scene, lit, lobes, at.world, at.lifted,
                                                    geometric, t, b, random);
         }
         if (frame.specular_levels > 0) {
-            light += throughput * sky_reaching(frame, scene, lit, lobes, from, geometric, t, b,
-                                               random);
+            light += throughput * sky_reaching(frame, scene, lit, lobes, at.world, at.lifted,
+                                               geometric, t, b, random);
         }
         // The next way: one lobe, picked by its chance.
         float picked = next(random);
@@ -1266,16 +1367,28 @@ float3 path<S : IScene>(Frame frame, S scene, float3 origin, float3 direction, u
             break;
         }
         direction = t * l.x + b * l.y + lit.normal * l.z;
-        float density = bounce_density(lobes, l);
+        // Below the interpolated normal, which only a normal map's normal reaches past, Cycles'
+        // Lambertian takes no way (its `bump_shadowing_term`): a diffuse bounce there ends the
+        // path, and a specular one counts the specular lobe alone, in what it scatters and in its
+        // density, as Cycles' mixture of closures then does.
+        bool beneath = dot(direction, lit.vertex_normal) < 0.0;
+        if (beneath && picked >= diffuse_from) {
+            break;
+        }
+        float density = beneath ? specular_bounce_density(lobes, l) : bounce_density(lobes, l);
         if (!(density > 0.0) || dot(direction, geometric) <= 0.0) {
             break;
+        }
+        if (beneath) {
+            lit.diffuse_color = float3(0.0);
         }
         throughput *= brdf(lit, direction, l.z, push.coat) * (l.z / density);
         last_density = density;
         last_at = at.world;
         last_normal = lit.normal;
+        last_beneath = beneath;
         bounce++;
-        origin = from;
+        origin = offset_ray(at.world, geometric);
         // Russian roulette, as pbrt-v4's `PathIntegrator` plays it: from the second bounce on, a
         // path whose throughput's largest part is below 1 goes on with that part's chance, and
         // what it brings is weighed by 1 over it. It ends dim paths, and leaves the mean as it was.
@@ -1307,7 +1420,12 @@ void traced<S : IScene>(Trace trace, S scene, uint2 pixel) {
     // Loaded whole, as model.slang's `shadow_main` says why.
     Frame frame = loadAligned<8>(push.frame);
     uint index = pixel.y * trace.size.x + pixel.x;
-    float3 sum = trace.taken > 0 ? push.sums[index].rgb : float3(0.0);
+    // Each path's light goes into the sums as it's traced, so no sum is held across a path. Held
+    // there, the sums' blue restarted from 0 for one SIMD group in a frame, on an M5 Max under
+    // KosmicKrisp, in most runs of 65,536 paths a pixel, though no code wrote it.
+    if (trace.taken == 0) {
+        push.sums[index] = float4(0.0);
+    }
     for (uint s = 0; s < trace.samples; s++) {
         Random random = seeded(pixel, trace.taken + s);
         float2 at = (float2(pixel) + float2(next(random), next(random))) / float2(trace.size);
@@ -1317,10 +1435,10 @@ void traced<S : IScene>(Trace trace, S scene, uint2 pixel) {
         float4 far = mul(trace.world_from_clip, float4(clip.xy, 0.0, 1.0));
         float3 origin = near.xyz / near.w;
         float3 direction = normalize(far.xyz - origin * far.w);
-        sum += path(frame, scene, origin, direction, trace.bounces, random);
+        float3 light = path(frame, scene, origin, direction, trace.bounces, random);
+        push.sums[index] = push.sums[index] + float4(light, 0.0);
     }
-    push.sums[index] = float4(sum, 0.0);
-    float3 mean = sum / float(trace.taken + trace.samples);
+    float3 mean = push.sums[index].rgb / float(trace.taken + trace.samples);
     float3 shown = min(mean * frame.exposure, BRIGHTEST);
     storage[trace.target][uint3(pixel, 0)] = float4(nearest_half(shown), 1.0);
 }
