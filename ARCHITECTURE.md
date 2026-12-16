@@ -2069,6 +2069,9 @@ Physics is rapier's, in gg-sim's `physics` module.
     (its issue 1019).
   - In space a slide keeps out of the planes the move hit, as Quake's does, and a walk takes a
     slope too steep to climb for a vertical wall, as Jolt's does.
+  - It stands only on a slope it climbs, on the edge of one, or wedged where it can't slide down.
+    So it slides down steeper slopes and can't jump from them. An edge counts by the top beside
+    it, as Kinematic Character Controller's ledges do, and a wedge as Jolt's does.
   - Kinematic bodies carry, push and crush characters alike in both dimensions.
   - A one-way 2D box stops only what meets its top. Characters test it as they cast. Dynamic
     bodies go through rapier's hook for it, which keeps each pair's state in its contacts, so

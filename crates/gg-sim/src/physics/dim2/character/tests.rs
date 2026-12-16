@@ -305,6 +305,87 @@ fn a_character_climbs_slopes_up_to_its_limit() {
     }
 }
 
+/// A character on a slope too steep to climb slides down it and stands nowhere on it, so it can't
+/// jump from it. It stands again at its foot. On either side alike.
+#[test]
+fn a_character_slides_down_a_slope_too_steep_to_stand_on() {
+    for side in SIDES {
+        let mut world = World::default();
+        floor(&mut world);
+        ramp(&mut world, 60.0, side);
+        // Over the ramp where its face is 1.7 to 3.5 above the floor.
+        let slider = character(&mut world, Vec2::new(1.5 * side, 5.0));
+        let mut stood = 0;
+        for _ in 0..128 {
+            step(&mut world, 1);
+            let on_it = at(&world, slider).y > f64::from(ON_FLOOR) + 0.1;
+            stood += u32::from(on_it && controller(&world, slider).grounded);
+        }
+        assert_eq!(stood, 0, "ticks standing on the slope");
+        let foot = at(&world, slider);
+        assert!(controller(&world, slider).grounded, "{foot}");
+        let across = foot.x * f64::from(side);
+        assert!(
+            (foot.y - f64::from(ON_FLOOR)).abs() < 0.03 && across < 0.0,
+            "at its foot: {foot}"
+        );
+    }
+}
+
+/// A character falling into a cleft between slopes too steep to climb stands where they wedge it,
+/// still, its fall stopped.
+#[test]
+fn a_character_wedged_in_a_cleft_stands_there() {
+    let mut world = World::default();
+    floor(&mut world);
+    // A cleft 60 degrees wide at x 0, too narrow for the character to reach the floor.
+    for side in SIDES {
+        ramp(&mut world, 60.0, side);
+    }
+    let wedged = character(&mut world, Vec2::new(0.0, 5.0));
+    step(&mut world, 96);
+    let held = controller(&world, wedged);
+    assert!(held.grounded && held.velocity == Vec2::ZERO, "{held:?}");
+    let stood = at(&world, wedged);
+    // Its corners 0.87 above the cleft's foot, the floor out of reach below.
+    assert!(stood.y > f64::from(ON_FLOOR) + 0.5, "{stood}");
+    step(&mut world, 16);
+    assert_eq!(at(&world, wedged), stood);
+}
+
+/// A character that stops past a ledge's edge stands on the edge and stays, though it touches the
+/// edge at a slant steeper than it climbs: the top beside the edge is level. A circle touches the
+/// edge so, where a box stands on the top.
+#[test]
+fn a_character_stands_where_it_stops_past_a_ledge() {
+    let mut world = World::default();
+    floor(&mut world);
+    // A ledge a unit high, its edge at x 0.
+    wall(&mut world, Vec2::new(-2.0, 0.5), Vec2::new(4.0, 1.0), 0.0);
+    let at_start = Transform {
+        translation: DVec3::new(-1.0, 1.51, 0.0),
+        ..Transform::IDENTITY
+    };
+    let round = CircleCollider2D::default();
+    let walker = world.spawn((at_start, CharacterController2D::default(), round));
+    step(&mut world, 4);
+    set_velocity(&mut world, walker, Vec2::new(1.0, 0.0));
+    // Until its middle is 0.4 past the edge, which it then touches 52 degrees from up.
+    for _ in 0..128 {
+        if at(&world, walker).x >= 0.4 {
+            break;
+        }
+        step(&mut world, 1);
+    }
+    set_velocity(&mut world, walker, Vec2::ZERO);
+    step(&mut world, 1);
+    let stood = at(&world, walker);
+    assert!(stood.x >= 0.4 && stood.y > 1.0, "{stood}");
+    step(&mut world, 32);
+    assert!(controller(&world, walker).grounded);
+    assert_eq!(at(&world, walker), stood);
+}
+
 /// A character climbs a step within its `step_height`, not a higher one, and walks off its edge
 /// grounded throughout. On either side alike.
 #[test]
@@ -902,7 +983,7 @@ fn a_course_hashes_as_its_reference_says() {
     let walkers = course(&mut world);
     walk(&mut world, &walkers, 256);
     let content = world.hash().content;
-    assert_eq!(content, 0x1f76_8fc9_8ab4_c635, "{content:#018x}");
+    assert_eq!(content, 0x0bc6_a575_abce_ba30, "{content:#018x}");
 }
 
 /// A tween of a kinematic lift's height carries a character on it up, as a velocity would.

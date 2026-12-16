@@ -12,7 +12,7 @@ use rapier3d::control::{CharacterCollision, KinematicCharacterController};
 use rapier3d::geometry::ContactManifold;
 use rapier3d::parry::bounding_volume::BoundingVolume;
 use rapier3d::parry::query::{
-    DefaultQueryDispatcher, PersistentQueryDispatcher, ShapeCastHit, ShapeCastOptions,
+    DefaultQueryDispatcher, PersistentQueryDispatcher, Ray, ShapeCastHit, ShapeCastOptions,
 };
 use rapier3d::pipeline::{QueryFilterFlags, QueryPipeline};
 use rapier3d::prelude::{
@@ -75,8 +75,8 @@ pub struct CharacterController3D {
     /// in units: none at 0. The ground falls away such as down a slope or step.
     #[reflect(min = 0.0, default = 0.2)]
     pub snap: f32,
-    /// Whether it stood on something after it last moved. A game reads it, such as to allow a
-    /// jump.
+    /// Whether it stood on ground after it last moved: a slope it climbs or the edge of one, or
+    /// where slopes wedge it. A game reads it, such as to allow a jump.
     pub grounded: bool,
     /// Whether a kinematic body pressed it against something at its last move, so it went less
     /// than half the way the body carried or pushed it. Examples: a lift carrying it into a
@@ -192,6 +192,74 @@ impl Mover {
         up >= 0.0 && up <= self.climbs && level(normal).length() > 1.0e-6
     }
 
+    /// Whether a surface of `normal` is ground: up at all, within 89.94 degrees of up like
+    /// rapier's, and a slope it climbs or level.
+    fn ground(self, normal: Vector) -> bool {
+        let up = normal.dot(UP);
+        up >= 1.0e-3 && (up > self.climbs || level(normal).length() <= 1.0e-6)
+    }
+
+    /// Whether `collider` is ground beside `point`, where it touches a character at a slant
+    /// `normal`: the top of a ledge or step whose edge the character hangs past.
+    fn ledge(self, collider: &Collider, point: Vector, normal: Vector, reach: f64) -> bool {
+        // Straight down onto the point, from over the side away from the character: onto the top
+        // beside an edge, or onto the face of a slope.
+        let from = point + UP * reach - level(normal).normalize_or_zero() * NUDGE;
+        let ray = Ray::new(from, -UP);
+        let shape = collider.shape();
+        let hit = shape.cast_ray_and_get_normal(collider.position(), &ray, 2.0 * reach, true);
+        // A ray from inside, under a face too steep for the nudge, meets no normal.
+        hit.is_some_and(|hit| self.ground(hit.normal))
+    }
+
+    /// Whether `shape` at `at` stands on ground: within `gap` and the ground reach of a slope it
+    /// climbs, of a ledge's edge, or of slopes and walls that wedge it.
+    ///
+    /// - It doesn't stand on a slope too steep to climb, so it slides down one and can't jump
+    ///   from it.
+    /// - Hanging past a ledge or step, it touches the edge at a slant. The edge counts where the
+    ///   top beside it does, as Kinematic Character Controller's ledge check counts it. So it keeps
+    ///   to ledges, and stays grounded up stairs.
+    /// - Where a fall kept out of what it touches goes no way down, such as in a narrow cleft, it
+    ///   stands, as Jolt's `CharacterVirtual` does. Else it couldn't jump out, and its fall would
+    ///   speed up for good.
+    fn grounded(self, queries: &QueryPipeline<'_>, shape: &dyn Shape, at: &Pose, gap: f64) -> bool {
+        let reach = gap + GROUND_REACH;
+        let around = shape.compute_aabb(at).loosened(reach);
+        let mut manifolds: Vec<ContactManifold> = Vec::new();
+        let mut steep = Planes::default();
+        for (_, collider) in queries.intersect_aabb_conservative(around) {
+            manifolds.clear();
+            let between = at.inv_mul(collider.position());
+            let found = DefaultQueryDispatcher.contact_manifolds(
+                &between,
+                shape,
+                collider.shape(),
+                reach,
+                &mut manifolds,
+                &mut None,
+            );
+            if found.is_err() {
+                continue;
+            }
+            for manifold in &manifolds {
+                let near = manifold.points.iter().find(|point| point.dist <= reach);
+                let Some(point) = near else {
+                    continue;
+                };
+                let normal = -(at.rotation * manifold.local_n1);
+                let point = collider.position().transform_point(point.local_p2);
+                let slant = normal.dot(UP) >= 1.0e-3;
+                if self.ground(normal) || slant && self.ledge(collider, point, normal, reach) {
+                    return true;
+                }
+                // Past the most planes, the rest only leave the wedge check.
+                steep.add(normal);
+            }
+        }
+        steep.keep_out(-UP).dot(UP) > -1.0e-6
+    }
+
     /// Moves `shape` at `at` by as much of `way` as `queries` lets it, sliding, stepping and
     /// snapping. Each hit goes into `hits`.
     fn move_shape(
@@ -210,7 +278,7 @@ impl Mover {
             // Nothing moves it, so no cast stops what was pushed into it from passing through.
             translation = depenetrate(queries, shape, at, gap, height);
         }
-        let started_grounded = grounded(queries, shape, &place(translation), gap);
+        let started_grounded = self.grounded(queries, shape, &place(translation), gap);
         let mut planes = Planes::default();
         let mut remaining = way;
         for _ in 0..20 {
@@ -248,7 +316,6 @@ impl Mover {
                 None => remaining = self.slide(hit.normal1, wall, way, remaining, &mut planes),
             }
         }
-        let mut grounded = grounded(queries, shape, &place(translation), gap);
         if started_grounded
             && let Some(snap) = self.snap
             && translation.dot(UP) <= 0.0
@@ -256,8 +323,9 @@ impl Mover {
                 queries.cast_shape(&place(translation), -UP, shape, cast(gap, snap))
         {
             translation -= UP * hit.time_of_impact;
-            grounded = true;
         }
+        // Snapped onto a slope too steep to climb, it doesn't stand there.
+        let grounded = self.grounded(queries, shape, &place(translation), gap);
         Moved {
             translation,
             grounded,
@@ -454,38 +522,6 @@ fn subtract_hit(way: Vector, hit: &ShapeCastHit) -> Vector {
     // A little more than all, so it doesn't go into the surface by rounding.
     let into = (-way).dot(hit.normal1).max(0.0) * (1.0 + 1.0e-5);
     way + hit.normal1 * into
-}
-
-/// Whether `shape` at `at` stands on something: touching, within `gap` and the ground reach, what
-/// faces up at all.
-fn grounded(queries: &QueryPipeline<'_>, shape: &dyn Shape, at: &Pose, gap: f64) -> bool {
-    let reach = gap + GROUND_REACH;
-    let around = shape.compute_aabb(at).loosened(reach);
-    let mut manifolds: Vec<ContactManifold> = Vec::new();
-    for (_, collider) in queries.intersect_aabb_conservative(around) {
-        manifolds.clear();
-        let between = at.inv_mul(collider.position());
-        let found = DefaultQueryDispatcher.contact_manifolds(
-            &between,
-            shape,
-            collider.shape(),
-            reach,
-            &mut manifolds,
-            &mut None,
-        );
-        if found.is_err() {
-            continue;
-        }
-        let stands = manifolds.iter().any(|manifold| {
-            let normal = -(at.rotation * manifold.local_n1);
-            // Up at all: within 89.94 degrees of up, like rapier's.
-            normal.dot(UP) >= 1.0e-3 && manifold.points.iter().any(|point| point.dist <= reach)
-        });
-        if stands {
-            return true;
-        }
-    }
-    false
 }
 
 /// How far to move `shape` at `at` out of what it overlaps, back to `gap` from it.
@@ -1498,6 +1534,93 @@ pub(super) mod tests {
         assert!(stopped.x < 0.5, "{stopped}");
     }
 
+    /// A static ramp 6 long and 3 wide, rising from x 0 toward `side` at `degrees`, its top face's
+    /// low edge on the floor's top.
+    fn ramp(world: &mut World, degrees: f32, side: f32) -> Entity {
+        let angle = to_radians(degrees);
+        let (sin, cos) = libm::sincosf(angle);
+        let length = 6.0;
+        let middle = Vec3::new(
+            (length * 0.5 * cos + 0.1 * sin) * side,
+            0.5 + length * 0.5 * sin - 0.1 * cos,
+            0.0,
+        );
+        let size = Vec3::new(length, 0.2, 3.0);
+        wall(world, middle, size, Quat::from_rotation_z(angle * side))
+    }
+
+    /// A character on a slope too steep to climb slides down it and stands nowhere on it, so it
+    /// can't jump from it. It stands again at its foot.
+    #[test]
+    fn a_character_slides_down_a_slope_too_steep_to_stand_on() {
+        let mut world = World::default();
+        floor(&mut world);
+        ramp(&mut world, 60.0, 1.0);
+        // Over the ramp where its face is 2.6 above the floor.
+        let slider = character(&mut world, Vec3::new(1.5, 5.0, 0.0));
+        let mut stood = 0;
+        for _ in 0..128 {
+            step(&mut world, 1);
+            let on_it = transform(&world, slider).translation.y > f64::from(ON_FLOOR) + 0.1;
+            stood += u32::from(on_it && controller(&world, slider).grounded);
+        }
+        assert_eq!(stood, 0, "ticks standing on the slope");
+        let at = transform(&world, slider).translation;
+        assert!(controller(&world, slider).grounded, "{at}");
+        assert!(
+            (at.y - f64::from(ON_FLOOR)).abs() < 0.03 && at.x < 0.0,
+            "at its foot: {at}"
+        );
+    }
+
+    /// A character that stops past a ledge's edge stands on the edge and stays, though it touches
+    /// the edge at a slant steeper than it climbs: the top beside the edge is level.
+    #[test]
+    fn a_character_stands_where_it_stops_past_a_ledge() {
+        let mut world = World::default();
+        floor(&mut world);
+        // A ledge a unit high, its edge at x 0.
+        let size = Vec3::new(4.0, 1.0, 3.0);
+        wall(&mut world, Vec3::new(-2.0, 1.0, 0.0), size, Quat::IDENTITY);
+        let walker = character(&mut world, Vec3::new(-1.0, ON_FLOOR + 1.0, 0.0));
+        step(&mut world, 4);
+        set_velocity(&mut world, walker, Vec3::new(1.0, 0.0, 0.0));
+        // Until its middle is 0.4 past the edge, which it then touches 50 degrees from up.
+        for _ in 0..128 {
+            if transform(&world, walker).translation.x >= 0.4 {
+                break;
+            }
+            step(&mut world, 1);
+        }
+        set_velocity(&mut world, walker, Vec3::ZERO);
+        step(&mut world, 1);
+        let at = transform(&world, walker).translation;
+        assert!(at.x >= 0.4 && at.y > f64::from(ON_FLOOR) + 0.5, "{at}");
+        step(&mut world, 32);
+        assert!(controller(&world, walker).grounded);
+        assert_eq!(transform(&world, walker).translation, at);
+    }
+
+    /// A character falling into a cleft between slopes too steep to climb stands where they wedge
+    /// it, still, its fall stopped.
+    #[test]
+    fn a_character_wedged_in_a_cleft_stands_there() {
+        let mut world = World::default();
+        floor(&mut world);
+        // A cleft 60 degrees wide at x 0, too narrow for the character to reach the floor.
+        ramp(&mut world, 60.0, 1.0);
+        ramp(&mut world, 60.0, -1.0);
+        let wedged = character(&mut world, Vec3::new(0.0, 5.0, 0.0));
+        step(&mut world, 96);
+        let held = controller(&world, wedged);
+        assert!(held.grounded && held.velocity == Vec3::ZERO, "{held:?}");
+        let at = transform(&world, wedged).translation;
+        // Its lower sphere's middle 1.04 above the cleft's foot, the floor out of reach below.
+        assert!(at.y > f64::from(ON_FLOOR) + 0.3, "{at}");
+        step(&mut world, 16);
+        assert_eq!(transform(&world, wedged).translation, at);
+    }
+
     /// A character that climbs no slope at all, `max_slope` 0, still walks its whole way on flat
     /// ground.
     #[test]
@@ -2263,6 +2386,6 @@ pub(super) mod tests {
         let walkers = course(&mut world);
         walk(&mut world, &walkers, 256);
         let content = world.hash().content;
-        assert_eq!(content, 0x015f_660d_1702_697a, "{content:#018x}");
+        assert_eq!(content, 0x8345_8b0e_911f_0912, "{content:#018x}");
     }
 }

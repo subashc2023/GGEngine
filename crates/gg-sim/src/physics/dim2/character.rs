@@ -13,7 +13,7 @@ use rapier2d::control::{CharacterCollision, KinematicCharacterController};
 use rapier2d::geometry::ContactManifold;
 use rapier2d::parry::bounding_volume::BoundingVolume;
 use rapier2d::parry::query::{
-    DefaultQueryDispatcher, PersistentQueryDispatcher, ShapeCastHit, ShapeCastOptions,
+    DefaultQueryDispatcher, PersistentQueryDispatcher, Ray, ShapeCastHit, ShapeCastOptions,
 };
 use rapier2d::pipeline::{QueryFilterFlags, QueryPipeline};
 use rapier2d::prelude::{
@@ -78,8 +78,8 @@ pub struct CharacterController2D {
     /// in units: none at 0. The ground falls away such as down a slope or step.
     #[reflect(min = 0.0, default = 0.2)]
     pub snap: f32,
-    /// Whether it stood on something after it last moved. A game reads it, such as to allow a
-    /// jump.
+    /// Whether it stood on ground after it last moved: a slope it climbs or the edge of one, or
+    /// where slopes wedge it. A game reads it, such as to allow a jump.
     pub grounded: bool,
     /// Whether a kinematic body pressed it against something at its last move, so it went less
     /// than half the way the body carried or pushed it. Examples: a lift carrying it into a
@@ -201,6 +201,78 @@ impl Mover {
         normal.dot(UP) >= 0.0 && normal.dot(UP) <= self.climbs
     }
 
+    /// Whether a surface of `normal` is ground: up at all, within 89.94 degrees of up like
+    /// rapier's, and a slope it climbs or level, which a `max_slope` of 0 climbs.
+    fn ground(self, normal: Vector) -> bool {
+        let up = normal.dot(UP);
+        up >= 1.0e-3 && (up > self.climbs || (normal - UP * up).length() <= 1.0e-6)
+    }
+
+    /// Whether `collider` is ground beside `point`, where it touches a character at a slant
+    /// `normal`: the top of a ledge or step whose edge the character hangs past.
+    fn ledge(self, collider: &Collider, point: Vector, normal: Vector, reach: f64) -> bool {
+        // Straight down onto the point, from over the side away from the character: onto the top
+        // beside an edge, or onto the face of a slope.
+        let away = (normal - UP * normal.dot(UP)).normalize_or_zero();
+        let ray = Ray::new(point + UP * reach - away * NUDGE, -UP);
+        let shape = collider.shape();
+        let hit = shape.cast_ray_and_get_normal(collider.position(), &ray, 2.0 * reach, true);
+        // A ray from inside, under a face too steep for the nudge, meets no normal.
+        hit.is_some_and(|hit| self.ground(hit.normal))
+    }
+
+    /// Whether `shape` at `at` stands on ground: within `gap` and the ground reach of a slope it
+    /// climbs, of a ledge's edge, or of slopes and walls that wedge it. 3D's mover says why.
+    ///
+    /// A one-way collider counts only on its top, and only when `shape` isn't inside it and isn't
+    /// dropping through.
+    fn grounded(self, queries: &QueryPipeline<'_>, shape: &dyn Shape, at: &Pose, gap: f64) -> bool {
+        let reach = gap + GROUND_REACH;
+        let around = shape.compute_aabb(at).loosened(reach);
+        let mut manifolds: Vec<ContactManifold> = Vec::new();
+        // The first few slopes and walls it touches, for the wedge check.
+        let (mut steep, mut count) = ([Vector::ZERO; 4], 0);
+        for (_, collider) in queries.intersect_aabb_conservative(around) {
+            let top = one_way_up(collider);
+            if top.is_some() && (self.drop || inside(queries, shape, at, collider)) {
+                continue;
+            }
+            manifolds.clear();
+            let between = at.inv_mul(collider.position());
+            let found = DefaultQueryDispatcher.contact_manifolds(
+                &between,
+                shape,
+                collider.shape(),
+                reach,
+                &mut manifolds,
+                &mut None,
+            );
+            if found.is_err() {
+                continue;
+            }
+            for manifold in &manifolds {
+                let near = manifold.points.iter().find(|point| point.dist <= reach);
+                let Some(point) = near else {
+                    continue;
+                };
+                let normal = -(at.rotation * manifold.local_n1);
+                if top.is_some_and(|top| normal.dot(top) < ONE_WAY_COS) {
+                    continue;
+                }
+                let point = collider.position().transform_point(point.local_p2);
+                let slant = normal.dot(UP) >= 1.0e-3;
+                if self.ground(normal) || slant && self.ledge(collider, point, normal, reach) {
+                    return true;
+                }
+                if count < steep.len() {
+                    steep[count] = normal;
+                    count += 1;
+                }
+            }
+        }
+        wedged(&steep[..count])
+    }
+
     /// Moves `shape` at `at` by as much of `way` as `queries` lets it, sliding, stepping and
     /// snapping. Each hit goes into `hits`.
     fn move_shape(
@@ -219,7 +291,7 @@ impl Mover {
             // Nothing moves it, so no cast stops what was pushed into it from passing through.
             translation = depenetrate(queries, shape, at, gap, height);
         }
-        let started_grounded = grounded(queries, shape, &place(translation), gap, self.drop);
+        let started_grounded = self.grounded(queries, shape, &place(translation), gap);
         // The one-way colliders it met other than from above, which it passes through this move.
         let mut passing = Passing::new(self.drop);
         let mut remaining = way;
@@ -257,7 +329,6 @@ impl Mover {
                 None => remaining = self.slide(hit.normal1, wall, way, remaining),
             }
         }
-        let mut grounded = grounded(queries, shape, &place(translation), gap, self.drop);
         if started_grounded
             && let Some(snap) = self.snap
             && translation.dot(UP) <= 0.0
@@ -265,8 +336,9 @@ impl Mover {
                 passing.cast(queries, &place(translation), -UP, shape, cast(gap, snap))
         {
             translation -= UP * hit.time_of_impact;
-            grounded = true;
         }
+        // Snapped onto a slope too steep to climb, it doesn't stand there.
+        let grounded = self.grounded(queries, shape, &place(translation), gap);
         Moved {
             translation,
             grounded,
@@ -381,52 +453,19 @@ fn subtract_hit(way: Vector, hit: &ShapeCastHit) -> Vector {
     way + hit.normal1 * into
 }
 
-/// Whether `shape` at `at` stands on something: touching, within `gap` and the ground reach, what
-/// faces up at all.
+/// Whether a fall kept out of `normals`, those a character touches, goes no way down: in the
+/// plane, slid along the first it goes into, it then goes into another, which stops it.
 ///
-/// A one-way collider counts only on its top, and only when `shape` isn't inside it and isn't
-/// dropping through, `drop`.
-fn grounded(
-    queries: &QueryPipeline<'_>,
-    shape: &dyn Shape,
-    at: &Pose,
-    gap: f64,
-    drop: bool,
-) -> bool {
-    let reach = gap + GROUND_REACH;
-    let around = shape.compute_aabb(at).loosened(reach);
-    let mut manifolds: Vec<ContactManifold> = Vec::new();
-    for (_, collider) in queries.intersect_aabb_conservative(around) {
-        let top = one_way_up(collider);
-        if top.is_some() && (drop || inside(queries, shape, at, collider)) {
-            continue;
-        }
-        manifolds.clear();
-        let between = at.inv_mul(collider.position());
-        let found = DefaultQueryDispatcher.contact_manifolds(
-            &between,
-            shape,
-            collider.shape(),
-            reach,
-            &mut manifolds,
-            &mut None,
-        );
-        if found.is_err() {
-            continue;
-        }
-        let stands = manifolds.iter().any(|manifold| {
-            let normal = -(at.rotation * manifold.local_n1);
-            let on_top = top.is_none_or(|top| normal.dot(top) >= ONE_WAY_COS);
-            // Up at all: within 89.94 degrees of up, like rapier's.
-            on_top
-                && normal.dot(UP) >= 1.0e-3
-                && manifold.points.iter().any(|point| point.dist <= reach)
-        });
-        if stands {
-            return true;
-        }
-    }
-    false
+/// A normal within about 8 degrees of the first is the same line, as 3D's planes take it.
+fn wedged(normals: &[Vector]) -> bool {
+    let down = -UP;
+    let Some(first) = normals.iter().position(|normal| down.dot(*normal) < 0.0) else {
+        return false;
+    };
+    let line = normals[first];
+    let along = down - line * down.dot(line);
+    let mut others = normals.iter().filter(|normal| normal.dot(line) <= 0.99);
+    others.any(|normal| along.dot(*normal) < 0.0)
 }
 
 /// How far to move `shape` at `at` out of what it overlaps, back to `gap` from it.
