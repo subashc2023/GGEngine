@@ -1,7 +1,7 @@
 //! 3D physics: bodies, characters, casts, and the resource holding rapier's bodies and contacts.
 //!
 //! - Bodies: rapier moves them at the world's ticks, as their entities' components describe them.
-//! - Characters: rapier's character controller moves them ([`character`]).
+//! - Characters: a kinematic character controller moves them ([`character`]).
 //! - Casts: they go through the colliders ([`query`]).
 //! - The resource: snapshots copy it, and snapshot files hold it.
 

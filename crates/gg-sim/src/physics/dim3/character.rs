@@ -1,18 +1,20 @@
-//! Characters: entities that rapier's kinematic character controller moves each step.
+//! Characters: entities that a kinematic character controller moves each step.
 //!
 //! A character goes at its game's velocity, slides along what it hits, climbs slopes and steps,
-//! and keeps to the ground going down.
+//! and keeps to the ground going down. It works like 2D's ([`CharacterController2D`]).
+//!
+//! [`CharacterController2D`]: crate::CharacterController2D
 
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
 
-use gg_core::math::{DVec3, Quat, Vec3};
-use rapier3d::control::{
-    CharacterAutostep, CharacterCollision, CharacterLength, EffectiveCharacterMovement,
-    KinematicCharacterController,
-};
+use gg_core::math::{DVec3, Quat, Vec3, libm};
+use rapier3d::control::{CharacterCollision, KinematicCharacterController};
+use rapier3d::geometry::ContactManifold;
 use rapier3d::parry::bounding_volume::BoundingVolume;
-use rapier3d::parry::query::ShapeCastOptions;
-use rapier3d::pipeline::QueryPipeline;
+use rapier3d::parry::query::{
+    DefaultQueryDispatcher, PersistentQueryDispatcher, ShapeCastHit, ShapeCastOptions,
+};
+use rapier3d::pipeline::{QueryFilterFlags, QueryPipeline};
 use rapier3d::prelude::{
     Collider, ColliderHandle, Pose, QueryFilter, RigidBodyBuilder, RigidBodyHandle, RigidBodyType,
     RigidBodyVelocity, Shape, Vector,
@@ -28,7 +30,7 @@ use crate::ecs::{Hooks, Writable};
 use crate::physics::{Link, kept, unfinite};
 use crate::{Component, Entity, Reflect, Tick, Transform, World};
 
-/// A character that 3D physics moves through rapier's kinematic character controller.
+/// A character that 3D physics moves through a kinematic character controller.
 ///
 /// It moves in the ticks a layer runs [`step_physics`](crate::step_physics) in. It goes at
 /// `velocity`, slides along what it hits, climbs slopes up to `max_slope` and steps up to
@@ -112,33 +114,422 @@ impl Default for CharacterController3D {
     }
 }
 
-impl CharacterController3D {
-    fn controller(&self) -> KinematicCharacterController {
+/// Up, as characters stand.
+const UP: Vector = Vector::Y;
+
+/// How far past its gap from the ground a character reaches for the ground: rapier's controller's.
+const GROUND_REACH: f64 = 0.05;
+
+/// How far off what it slides along a slide nudges a character: rapier's controller's.
+const NUDGE: f64 = 1.0e-4;
+
+/// The room a character needs past a step's edge to step up. rapier's default, half its width,
+/// rules out stairs as narrow as a person's.
+const STEP_ROOM: f64 = 0.1;
+
+/// The most planes a move keeps out of, as Quake's `MAX_CLIP_PLANES`. Past them it stops.
+const PLANES: usize = 5;
+
+/// What moves a character: rapier's kinematic character controller's way, with slides that
+/// project onto the planes hit.
+///
+/// rapier3d's controller keeps a slide's level part as the slope's level tangent, its normal
+/// crossed with up. Where the normal rounds to straight up there is none, and it drops a walk (its
+/// issue 1019). This one keeps a move out of the planes it hits as Quake's `PM_SlideMove` does:
+/// along the crease of two, and stopped by a third. A walk takes a slope too steep to climb for a
+/// vertical wall, as Jolt's `CharacterVirtual` does. It casts, steps and snaps like rapier's
+/// otherwise, and like 2D's.
+///
+/// It leaves out rapier's carrying by kinematic bodies. [`move_character`] carries and pushes
+/// characters itself, from the bodies' velocities. Its arithmetic is parry's, libm's and plain
+/// `f64`s, so every platform moves a character alike.
+#[derive(Clone, Copy)]
+struct Mover {
+    /// The cosine of `max_slope`: a hit whose normal's up part is at most this is a wall, and one
+    /// at least this doesn't slide.
+    climbs: f64,
+    /// How high a step it climbs, if it climbs any.
+    step: Option<f64>,
+    /// How far down it keeps to the ground, if it does.
+    snap: Option<f64>,
+}
+
+/// What a move did: how far it went, and whether it ended on the ground.
+struct Moved {
+    translation: Vector,
+    grounded: bool,
+}
+
+impl Mover {
+    fn new(controller: &CharacterController3D) -> Self {
         // Compared rather than `min`ed, so a NaN slope climbs nothing.
-        let slope = if self.max_slope < FRAC_PI_2 {
-            self.max_slope
+        let slope = if controller.max_slope < FRAC_PI_2 {
+            controller.max_slope
         } else {
             FRAC_PI_2
         };
         let slope = if slope > 0.0 { slope } else { 0.0 };
-        let autostep = (self.step_height > 0.0).then_some(CharacterAutostep {
-            max_height: CharacterLength::Absolute(self.step_height.into()),
-            // The room needed past a step's edge. rapier's default, half the width, rules out
-            // stairs as narrow as a person's.
-            min_width: CharacterLength::Absolute(0.1),
-            // It pushes what's dynamic rather than climb it.
-            include_dynamic_bodies: false,
-        });
-        KinematicCharacterController {
-            up: Vector::Y,
-            autostep,
-            max_slope_climb_angle: slope.into(),
-            min_slope_slide_angle: slope.into(),
-            snap_to_ground: (self.snap > 0.0)
-                .then_some(CharacterLength::Absolute(self.snap.into())),
-            ..KinematicCharacterController::default()
+        Self {
+            climbs: libm::cos(slope.into()),
+            step: (controller.step_height > 0.0).then_some(controller.step_height.into()),
+            snap: (controller.snap > 0.0).then_some(controller.snap.into()),
         }
     }
+
+    /// The same, without stepping or snapping: for being carried or pushed.
+    fn carried(self) -> Self {
+        Self {
+            step: None,
+            snap: None,
+            ..self
+        }
+    }
+
+    /// Whether a hit of `normal` is a wall: a slope too steep to climb, neither a ceiling nor
+    /// level, which a `max_slope` of 0 would otherwise make one.
+    fn wall(self, normal: Vector) -> bool {
+        let up = normal.dot(UP);
+        up >= 0.0 && up <= self.climbs && level(normal).length() > 1.0e-6
+    }
+
+    /// Moves `shape` at `at` by as much of `way` as `queries` lets it, sliding, stepping and
+    /// snapping. Each hit goes into `hits`.
+    fn move_shape(
+        self,
+        queries: &QueryPipeline<'_>,
+        shape: &dyn Shape,
+        at: &Pose,
+        way: Vector,
+        hits: &mut Vec<CharacterCollision>,
+    ) -> Moved {
+        let height = shape.compute_local_aabb().extents().y;
+        let gap = gap(shape);
+        let place = |translation: Vector| Pose::from_translation(translation) * *at;
+        let mut translation = Vector::ZERO;
+        if direction(way).is_none() {
+            // Nothing moves it, so no cast stops what was pushed into it from passing through.
+            translation = depenetrate(queries, shape, at, gap, height);
+        }
+        let started_grounded = grounded(queries, shape, &place(translation), gap);
+        let mut planes = Planes::default();
+        let mut remaining = way;
+        for _ in 0..20 {
+            let Some((toward, length)) = direction(remaining) else {
+                break;
+            };
+            let options = cast(gap, length);
+            let Some((handle, hit)) =
+                queries.cast_shape(&place(translation), toward, shape, options)
+            else {
+                translation += remaining;
+                break;
+            };
+            let allowed = toward * hit.time_of_impact;
+            translation += allowed;
+            remaining -= allowed;
+            hits.push(CharacterCollision {
+                handle,
+                character_pos: place(translation),
+                translation_applied: translation,
+                translation_remaining: remaining,
+                hit,
+            });
+            let wall = self.wall(hit.normal1);
+            let at = place(translation);
+            let stepped = wall
+                .then(|| self.step_up(queries, shape, &at, gap, handle, &mut remaining))
+                .flatten();
+            match stepped {
+                Some(up) => {
+                    translation += up;
+                    // Up the step, the planes it hit below are behind it.
+                    planes = Planes::default();
+                }
+                None => remaining = self.slide(hit.normal1, wall, way, remaining, &mut planes),
+            }
+        }
+        let mut grounded = grounded(queries, shape, &place(translation), gap);
+        if started_grounded
+            && let Some(snap) = self.snap
+            && translation.dot(UP) <= 0.0
+            && let Some((_, hit)) =
+                queries.cast_shape(&place(translation), -UP, shape, cast(gap, snap))
+        {
+            translation -= UP * hit.time_of_impact;
+            grounded = true;
+        }
+        Moved {
+            translation,
+            grounded,
+        }
+    }
+
+    /// What's left of `remaining` after a hit of `normal`, as `way` meant it to go. The hit's plane
+    /// joins `planes`, those the move hit, and what's left keeps out of them all.
+    ///
+    /// - It slides along what it hit, nudged off it.
+    /// - Into a wall, without meaning to rise, it slides along it level. The wall is a vertical
+    ///   plane to it, and its surface keeps it out after, so it still slides down the wall
+    ///   falling. That clip never turns it back into the vertical plane.
+    /// - Down a slope gentle enough to stand on, without meaning to go down, it goes only as far
+    ///   along as its level part takes it.
+    /// - Into two planes it slides along their crease, and into three it stops.
+    fn slide(
+        self,
+        normal: Vector,
+        wall: bool,
+        way: Vector,
+        remaining: Vector,
+        planes: &mut Planes,
+    ) -> Vector {
+        let upright = wall && way.dot(UP) <= 0.0;
+        let plane = if upright {
+            level(normal).normalize()
+        } else {
+            normal
+        };
+        let tangent = |v: Vector| v - normal * v.dot(normal);
+        let slipping = tangent(remaining).dot(UP) < 0.0;
+        let remaining =
+            if normal.dot(UP) >= self.climbs && slipping && tangent(level(way)).dot(UP) >= 0.0 {
+                level(remaining)
+            } else {
+                remaining
+            };
+        if !planes.add(plane) {
+            // Past Quake's planes it stops, as Quake does.
+            return Vector::ZERO;
+        }
+        let kept = planes.keep_out(remaining);
+        let kept = if upright { clip(kept, normal) } else { kept };
+        kept + plane * NUDGE
+    }
+
+    /// Steps `shape`, at `at` against a wall it hit, `stair`, up onto it, if it can.
+    ///
+    /// It can if the step is no higher than `step`, it isn't dynamic, there's room above and
+    /// beyond, and what it lands on isn't too steep to climb. Gives how far it went, and takes
+    /// that from `remaining`.
+    fn step_up(
+        self,
+        queries: &QueryPipeline<'_>,
+        shape: &dyn Shape,
+        at: &Pose,
+        gap: f64,
+        stair: ColliderHandle,
+        remaining: &mut Vector,
+    ) -> Option<Vector> {
+        let step = self.step?;
+        let stair = queries.colliders.get(stair)?;
+        let dynamic = stair.parent().and_then(|body| queries.bodies.get(body));
+        if dynamic.is_some_and(|body| body.is_dynamic()) {
+            // It pushes what's dynamic rather than climb it.
+            return None;
+        }
+        let mut queries = *queries;
+        queries.filter.flags |= QueryFilterFlags::EXCLUDE_DYNAMIC;
+        let (high, room) = (step + gap, STEP_ROOM + gap);
+        let (across, _) = direction(level(*remaining))?;
+        if queries.cast_shape(at, UP, shape, cast(gap, high)).is_some() {
+            return None;
+        }
+        let raised = Pose::from_parts(at.translation + UP * high, at.rotation);
+        if queries
+            .cast_shape(&raised, across, shape, cast(gap, room))
+            .is_some()
+        {
+            return None;
+        }
+        let beyond = Pose::from_parts(raised.translation + across * room, raised.rotation);
+        let landing = queries.cast_shape(&beyond, -UP, shape, cast(gap, high));
+        if let Some((_, hit)) = landing {
+            let up = UP * remaining.dot(UP);
+            let along = subtract_hit(up, &hit) + subtract_hit(*remaining - up, &hit);
+            if along.dot(UP) >= 0.0 && hit.normal1.dot(UP) < self.climbs {
+                return None;
+            }
+        }
+        let height = high - landing.map_or(high, |(_, hit)| hit.time_of_impact);
+        *remaining -= UP * height;
+        let ahead = across * across.dot(*remaining).min(room);
+        *remaining -= ahead;
+        Some(UP * height + ahead)
+    }
+}
+
+/// The planes a move hit, as unit normals: the first [`PLANES`] of them, each once.
+#[derive(Default)]
+struct Planes {
+    normals: [Vector; PLANES],
+    count: usize,
+}
+
+impl Planes {
+    /// Adds `normal`, in place of one added within about 8 degrees of it, as Quake takes those for
+    /// one plane. So a mesh's faces meeting at a shallow fold keep the one last hit.
+    ///
+    /// Returns false if there's no room for it.
+    fn add(&mut self, normal: Vector) -> bool {
+        let added = &mut self.normals[..self.count];
+        if let Some(alike) = added.iter_mut().find(|it| it.dot(normal) > 0.99) {
+            *alike = normal;
+        } else if self.count < PLANES {
+            self.normals[self.count] = normal;
+            self.count += 1;
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// `way` kept out of the planes, as Quake's `PM_SlideMove` keeps a move.
+    ///
+    /// It's clipped by the first plane it goes into, then by each other it goes into after. If a
+    /// second clip turns it back into the first plane, it goes along the two planes' crease
+    /// instead, as far as `way` goes along it. A third plane it goes into then stops it, and so do
+    /// opposite planes.
+    fn keep_out(&self, way: Vector) -> Vector {
+        let planes = &self.normals[..self.count];
+        let Some(first) = planes.iter().position(|&plane| way.dot(plane) < 0.0) else {
+            return way;
+        };
+        let mut kept = clip(way, planes[first]);
+        for (second, &plane) in planes.iter().enumerate() {
+            if second == first || kept.dot(plane) >= 0.0 {
+                continue;
+            }
+            kept = clip(kept, plane);
+            if kept.dot(planes[first]) >= 0.0 {
+                continue;
+            }
+            // Opposite planes, such as a floor and a ceiling, have no crease, and wedge it.
+            let Some((crease, _)) = direction(planes[first].cross(plane)) else {
+                return Vector::ZERO;
+            };
+            kept = crease * crease.dot(way);
+            let third = (planes.iter().enumerate())
+                .any(|(third, &it)| third != first && third != second && kept.dot(it) < 0.0);
+            if third {
+                return Vector::ZERO;
+            }
+        }
+        kept
+    }
+}
+
+/// `way` with what goes into the plane of `normal` taken out.
+fn clip(way: Vector, normal: Vector) -> Vector {
+    // A little more than all, so rounding leaves it out of the plane, as Quake's overclip does.
+    way - normal * way.dot(normal).min(0.0) * (1.0 + 1.0e-5)
+}
+
+/// The level part of `v`.
+fn level(v: Vector) -> Vector {
+    v - UP * v.dot(UP)
+}
+
+/// The unit direction and length of `way`, unless it's too short to go.
+fn direction(way: Vector) -> Option<(Vector, f64)> {
+    let length = way.length();
+    (length > 1.0e-5).then(|| (way / length, length))
+}
+
+/// A character's gap from what it moves against: a hundredth of its height, like rapier's.
+fn gap(shape: &dyn Shape) -> f64 {
+    0.01 * shape.compute_local_aabb().extents().y
+}
+
+/// A cast up to `length`, stopping `gap` short.
+fn cast(gap: f64, length: f64) -> ShapeCastOptions {
+    ShapeCastOptions {
+        max_time_of_impact: length,
+        target_distance: gap,
+        stop_at_penetration: false,
+        compute_impact_geometry_on_penetration: true,
+    }
+}
+
+/// `way` with what goes into `hit`'s surface taken out.
+fn subtract_hit(way: Vector, hit: &ShapeCastHit) -> Vector {
+    // A little more than all, so it doesn't go into the surface by rounding.
+    let into = (-way).dot(hit.normal1).max(0.0) * (1.0 + 1.0e-5);
+    way + hit.normal1 * into
+}
+
+/// Whether `shape` at `at` stands on something: touching, within `gap` and the ground reach, what
+/// faces up at all.
+fn grounded(queries: &QueryPipeline<'_>, shape: &dyn Shape, at: &Pose, gap: f64) -> bool {
+    let reach = gap + GROUND_REACH;
+    let around = shape.compute_aabb(at).loosened(reach);
+    let mut manifolds: Vec<ContactManifold> = Vec::new();
+    for (_, collider) in queries.intersect_aabb_conservative(around) {
+        manifolds.clear();
+        let between = at.inv_mul(collider.position());
+        let found = DefaultQueryDispatcher.contact_manifolds(
+            &between,
+            shape,
+            collider.shape(),
+            reach,
+            &mut manifolds,
+            &mut None,
+        );
+        if found.is_err() {
+            continue;
+        }
+        let stands = manifolds.iter().any(|manifold| {
+            let normal = -(at.rotation * manifold.local_n1);
+            // Up at all: within 89.94 degrees of up, like rapier's.
+            normal.dot(UP) >= 1.0e-3 && manifold.points.iter().any(|point| point.dist <= reach)
+        });
+        if stands {
+            return true;
+        }
+    }
+    false
+}
+
+/// How far to move `shape` at `at` out of what it overlaps, back to `gap` from it.
+///
+/// It goes at most a quarter of `height` in all, in up to four passes, so being pushed out of one
+/// collider doesn't leave it in another.
+fn depenetrate(
+    queries: &QueryPipeline<'_>,
+    shape: &dyn Shape,
+    at: &Pose,
+    gap: f64,
+    height: f64,
+) -> Vector {
+    let most = height * 0.25;
+    let (mut moved, mut applied) = (Vector::ZERO, 0.0);
+    for _ in 0..4 {
+        let now = Pose::from_translation(moved) * *at;
+        let around = shape.compute_aabb(&now).loosened(gap);
+        let mut corrected = false;
+        for (_, collider) in queries.intersect_aabb_conservative(around) {
+            if collider.is_sensor() {
+                continue;
+            }
+            let now = Pose::from_translation(moved) * *at;
+            let between = now.inv_mul(collider.position());
+            let contact = (queries.dispatcher).contact(&between, shape, collider.shape(), 0.0);
+            if let Ok(Some(contact)) = contact
+                && contact.dist < -1.0e-5
+            {
+                let push = (gap - contact.dist).min(most - applied);
+                if push <= 0.0 {
+                    return moved;
+                }
+                // The normal points from the character into what it overlaps.
+                moved -= (now.rotation * contact.normal1) * push;
+                applied += push;
+                corrected = true;
+            }
+        }
+        if !corrected {
+            break;
+        }
+    }
+    moved
 }
 
 /// A character with its entity's components as the last step left or took them.
@@ -365,7 +756,7 @@ fn move_character(
     // collider.
     let at = *body.position() * on_body.unwrap_or(Pose::IDENTITY);
     let mass = collider.mass();
-    let moving = controller.controller();
+    let mover = Mover::new(&controller);
     let own = character.body;
     // Leaves out what a joint keeps it from colliding with. rapier's contacts leave that out, but
     // its queries don't. Only a character joined to something asks, so the rest sweep as before.
@@ -386,8 +777,7 @@ fn move_character(
     }
     let dispatcher = narrow_phase.query_dispatcher();
     let queries = broad_phase.as_query_pipeline(dispatcher, bodies, colliders, alone);
-    // The controller's default gap from what it moves against: a hundredth of the height.
-    let gap = 0.01 * shape.compute_local_aabb().extents().y;
+    let gap = gap(&*shape);
     let ground = if controller.grounded {
         let under = platform(&queries, &*shape, &at, gap);
         under.and_then(|under| held.iter().find(|(by, ..)| *by == under))
@@ -398,34 +788,10 @@ fn move_character(
         linvel + angvel.cross(point - bodies[by].center_of_mass())
     };
     hits.clear();
-    let mut cast = |from: &Pose, way: Vector| {
-        moving.move_shape(step, &queries, &*shape, from, way, |hit| hits.push(hit))
-    };
-    // Falling, it walks the level part of the way, then falls the rest. In one cast, rapier 0.36's
-    // controller can lose the walk: on ground whose normal rounds to straight up, it takes the
-    // level part for a slide down a slope too gentle to slide on (its issue 1019). A level cast
-    // leaves it no slide to find, and the fall holds no level part to lose. Rising, it moves in
-    // one cast, because a level cast snaps it to the ground, which would cut a jump down a slope.
-    let level = vector(way.with_y(0.0));
-    let moved = if level != Vector::ZERO && way.y < 0.0 {
-        let walked = cast(&at, level);
-        let fall = Vector::new(0.0, way.y.into(), 0.0);
-        let fell = cast(&(Pose::from_translation(walked.translation) * at), fall);
-        EffectiveCharacterMovement {
-            translation: walked.translation + fell.translation,
-            grounded: fell.grounded,
-            is_sliding_down_slope: fell.is_sliding_down_slope,
-        }
-    } else {
-        cast(&at, vector(way))
-    };
-    // The controller for being carried and pushed by what moves it. It sweeps against the rest,
-    // without the stepping or snapping its own move did.
-    let carried = KinematicCharacterController {
-        autostep: None,
-        snap_to_ground: None,
-        ..moving
-    };
+    let moved = mover.move_shape(&queries, &*shape, &at, vector(way), hits);
+    // Being carried and pushed sweeps against the rest, without the stepping or snapping its own
+    // move did.
+    let carried = mover.carried();
     let mut total = moved.translation;
     let mut crushed = false;
     // Carries it as the body it stands on goes this step, from the body's position to the one its
@@ -456,9 +822,7 @@ fn move_character(
                 .predicate(&beside);
             let queries = broad_phase.as_query_pipeline(dispatcher, bodies, colliders, filter);
             let from = Pose::from_translation(total) * at;
-            let went = carried.move_shape(step, &queries, &*shape, &from, way, |hit| {
-                hits.push(hit);
-            });
+            let went = carried.move_shape(&queries, &*shape, &from, way, hits);
             total += went.translation;
             // Only a lift crushes what it carries. Across, the body slides on under it.
             let up = Vector::new(0.0, way.y, 0.0);
@@ -514,16 +878,17 @@ fn move_character(
             .predicate(&beside);
         let queries = broad_phase.as_query_pipeline(dispatcher, bodies, colliders, filter);
         let push = speed * (step - hit.time_of_impact);
-        let went = carried.move_shape(step, &queries, &*shape, &from, push, |hit| {
-            hits.push(hit);
-        });
+        let went = carried.move_shape(&queries, &*shape, &from, push, hits);
         total += went.translation;
         crushed |= blocked(push, went.translation);
     }
     if !character.capsule.sensor {
+        // rapier's controller pushes what's dynamic that the character hit. It reads only its up
+        // and its gap, both as the mover's.
+        let pushes = KinematicCharacterController::default();
         let mut pushing = broad_phase.as_query_pipeline_mut(dispatcher, bodies, colliders, alone);
         let hits = &*hits;
-        moving.solve_character_collision_impulses(step, &mut pushing, &*shape, mass, hits);
+        pushes.solve_character_collision_impulses(step, &mut pushing, &*shape, mass, hits);
     }
     let body = &mut bodies[character.body];
     body.set_next_kinematic_translation(body.translation() + total);
@@ -603,10 +968,8 @@ fn ground(rapier: &Rapier, character: &Character) -> Option<(Option<Entity>, Vec
         .predicate(&apart);
     let queries =
         broad_phase.as_query_pipeline(narrow_phase.query_dispatcher(), bodies, colliders, filter);
-    // The controller's gap from the ground, a hundredth of the height, and its reach past it.
-    let gap = 0.01 * shape.compute_local_aabb().extents().y;
     let down = ShapeCastOptions {
-        max_time_of_impact: gap + 0.05,
+        max_time_of_impact: gap(&**shape) + GROUND_REACH,
         target_distance: 0.0,
         stop_at_penetration: false,
         compute_impact_geometry_on_penetration: true,
@@ -617,8 +980,8 @@ fn ground(rapier: &Rapier, character: &Character) -> Option<(Option<Entity>, Vec
 
 /// The velocity-driven kinematic body that `shape`, at `at`, stands on, if any.
 ///
-/// That is what a cast of the shape straight down meets within `gap`, the controller's gap from
-/// the ground, plus its ground prediction.
+/// That is what a cast of the shape straight down meets within `gap`, the gap from the ground,
+/// plus the reach for the ground.
 fn platform(
     queries: &QueryPipeline<'_>,
     shape: &dyn Shape,
@@ -626,8 +989,7 @@ fn platform(
     gap: f64,
 ) -> Option<RigidBodyHandle> {
     let down = ShapeCastOptions {
-        // rapier's controller's reach for the ground, its `predict_ground`.
-        max_time_of_impact: gap + 0.05,
+        max_time_of_impact: gap + GROUND_REACH,
         target_distance: 0.0,
         stop_at_penetration: false,
         compute_impact_geometry_on_penetration: false,
@@ -1925,6 +2287,6 @@ pub(super) mod tests {
         let walkers = course(&mut world);
         walk(&mut world, &walkers, 256);
         let content = world.hash().content;
-        assert_eq!(content, 0x0e8a_c59d_0901_19c4, "{content:#018x}");
+        assert_eq!(content, 0x015f_660d_1702_697a, "{content:#018x}");
     }
 }

@@ -2063,9 +2063,12 @@ Physics is rapier's, in gg-sim's `physics` module.
     step.
 - **A character** is a `CharacterController3D` beside a `CapsuleCollider3D`, or a
   `CharacterController2D` beside a `BoxCollider2D` or `CircleCollider2D`.
-  - A kinematic character controller moves it at the `velocity` its game sets: rapier's in space,
-    and in the plane one of the engine's that works as rapier's does. rapier2d's measures slopes'
-    angles signed, so it would climb any slope facing +X.
+  - A kinematic character controller of the engine's moves it at the `velocity` its game sets. It
+    casts, steps and snaps as rapier's does. rapier2d's measures slopes' angles signed, so it would
+    climb any slope facing +X. rapier3d's drops a walk where a hit's normal rounds to straight up
+    (its issue 1019).
+  - In space a slide keeps out of the planes the move hit, as Quake's does, and a walk takes a
+    slope too steep to climb for a vertical wall, as Jolt's does.
   - Kinematic bodies carry, push and crush characters alike in both dimensions.
   - A one-way 2D box stops only what meets its top. Characters test it as they cast. Dynamic
     bodies go through rapier's hook for it, which keeps each pair's state in its contacts, so
