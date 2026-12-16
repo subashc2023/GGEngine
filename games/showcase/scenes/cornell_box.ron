@@ -44,6 +44,28 @@
                 caption: "Glossy and rough plastic under the ceiling light and the sun.",
             ),
         ),
+        "9014ec8f03e4234f": (
+            Camera: (
+                projection: Perspective(
+                    fov: 0.6860488,
+                    near: 0.01,
+                ),
+                primary: false,
+            ),
+            Name: ("Textures"),
+            Scenery: (
+                prefab: Some("8f8ee7d6d3216a9d"),
+            ),
+            Transform: (
+                translation: (0.278, 0.273, -0.8),
+                rotation: (0.0, 1.0, 0.0, 0.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+            View: (
+                order: 5,
+                caption: "Tiles, normal maps and alloys under a patterned light.",
+            ),
+        ),
         "929329bdb0a3448a": (
             Camera: (
                 projection: Perspective(

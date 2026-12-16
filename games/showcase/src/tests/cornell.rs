@@ -3,7 +3,7 @@
 
 use std::fs;
 
-use gg_engine::math::{Vec3, to_radians};
+use gg_engine::math::{Vec2, Vec3, to_radians};
 use gg_engine::{
     Camera, Environment, Light, LightKind, ModelRoot, PrefabRoot, Projection, Sky, Transform, World,
 };
@@ -16,7 +16,7 @@ use crate::systems::apply;
 /// Each box: its name, which names its model and its prefab, and its file in gg-renderer's
 /// references, which its test `paths_traced_through_the_cornell_box_match_cycles` traces. In the
 /// order of the scene's views.
-const BOXES: [(&str, &str); 4] = [
+const BOXES: [(&str, &str); 5] = [
     (
         "cornell_box",
         include_str!("../../../../crates/gg-renderer/tests/references/cornell_box.txt"),
@@ -33,12 +33,17 @@ const BOXES: [(&str, &str); 4] = [
         "cornell_box_plastic",
         include_str!("../../../../crates/gg-renderer/tests/references/cornell_box_plastic.txt"),
     ),
+    (
+        "cornell_box_textured",
+        include_str!("../../../../crates/gg-renderer/tests/references/cornell_box_textured.txt"),
+    ),
 ];
 
 /// The showcase's Cornell scene shows the boxes gg-renderer's paths are held to, a view of each.
 ///
 /// - Each box's model is written from its file, a node and a mesh of each material's quads, each
-///   triangle flat, as the renderer's test draws them. `GG_UPDATE_REFERENCES=1` writes it again.
+///   triangle flat, as the renderer's test draws them, its textures PNGs sampled at the nearest
+///   texel. `GG_UPDATE_REFERENCES=1` writes it again.
 /// - The scene is exposed at 1 under no sky.
 /// - A pick of a view puts its box in place of the last: the box's prefab alone, holding its model
 ///   and nothing else to see, and its lights, as its file has them. The view sees through the
@@ -75,7 +80,7 @@ fn the_cornell_scene_shows_the_renderers_boxes() {
     );
     assert_eq!(environment.sky, Sky::ClearColor, "no sky");
     assert!(environment.fog.is_none(), "no fog");
-    for order in [1, 2, 3, 4, 1] {
+    for order in [1, 2, 3, 4, 5, 1] {
         let (name, boxed) = &boxes[order as usize - 1];
         apply(cx.world_mut(), &Command::View { order });
         shows(cx.world(), order, name, boxed);
@@ -169,16 +174,70 @@ fn shows(world: &World, order: u32, name: &str, boxed: &Cornell) {
     );
 }
 
-/// A Cornell box as its file says, in the format `cornell_box.txt` gives.
+/// A Cornell box as its file says, in the format `cornell_box.txt` gives, with the textures
+/// `cornell_box_textured.txt` adds.
 struct Cornell {
     /// Where the camera is, a point it looks at, and its field of view from top to bottom, in
     /// degrees.
     camera: (Vec3, Vec3, f32),
     /// Each material's name and what it is.
     materials: Vec<(String, Finish)>,
-    /// Each quad's material and corners, counterclockwise seen from the side it faces.
-    quads: Vec<(String, [Vec3; 4])>,
+    /// Each texture's name and texels.
+    textures: Vec<(String, Texture)>,
+    /// Each material's maps: the material, glTF's slot, the texture and its scale.
+    maps: Vec<(String, Slot, String, f32)>,
+    /// Each quad's material, corners, counterclockwise seen from the side it faces, and texture
+    /// coordinates, if its line gives them.
+    quads: Vec<(String, [Vec3; 4], Option<[Vec2; 4]>)>,
     lights: Vec<Lamp>,
+}
+
+/// A texture of a [`Cornell`] box, sampled at the nearest texel.
+struct Texture {
+    size: [u32; 2],
+    /// A normal map's, its X and Y a texel, else bytes, R, G and B a texel.
+    normal: bool,
+    /// glTF's wrap mode.
+    wrap: u32,
+    texels: Vec<f32>,
+}
+
+impl Texture {
+    /// Its texels as a PNG: a normal map's X, Y and Z, its Z what X and Y leave of a unit's
+    /// length, each stored as (N + 1) / 2 in a byte, as models' normal maps are.
+    fn png(&self) -> Vec<u8> {
+        let rgba: Vec<u8> = if self.normal {
+            let bytes = |n: f32| ((n + 1.0) / 2.0 * 255.0).round() as u8;
+            (self.texels.as_chunks::<2>().0.iter())
+                .flat_map(|&[x, y]| {
+                    let z = (1.0 - x * x - y * y).max(0.0).sqrt();
+                    [bytes(x), bytes(y), bytes(z), 255]
+                })
+                .collect()
+        } else {
+            (self.texels.as_chunks::<3>().0.iter())
+                .flat_map(|rgb| [rgb[0], rgb[1], rgb[2], 255.0].map(|byte| byte as u8))
+                .collect()
+        };
+        let mut file = Vec::new();
+        let mut encoder = png::Encoder::new(&mut file, self.size[0], self.size[1]);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().expect("a PNG's header");
+        writer.write_image_data(&rgba).expect("the texels");
+        writer.finish().expect("a PNG");
+        file
+    }
+}
+
+/// What a map of a [`Cornell`] box's material fills: glTF's base color, metallic-roughness,
+/// normal or emissive texture.
+#[derive(Clone, Copy, PartialEq)]
+enum Slot {
+    Color,
+    Surface,
+    Normal,
+    Emission,
 }
 
 /// A material of a [`Cornell`] box.
@@ -205,6 +264,7 @@ impl Cornell {
     fn read(text: &str) -> Self {
         let mut camera = None;
         let (mut materials, mut quads, mut lights) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut textures, mut maps): (Vec<(String, Texture)>, _) = (Vec::new(), Vec::new());
         for line in text.lines() {
             let line = line.split('#').next().unwrap_or_default();
             let words: Vec<&str> = line.split_whitespace().collect();
@@ -241,10 +301,51 @@ impl Cornell {
                     };
                     materials.push((rest[0].to_owned(), finish));
                 }
+                "texture" => {
+                    let size = |word: &str| word.parse().expect("a size in texels");
+                    // glTF's REPEAT, CLAMP_TO_EDGE and MIRRORED_REPEAT.
+                    let wrap = match rest[4] {
+                        "repeat" => 10497,
+                        "extend" => 33071,
+                        "mirror" => 33648,
+                        wrap => panic!("no texture wrapping {wrap:?}"),
+                    };
+                    let texture = Texture {
+                        size: [size(rest[1]), size(rest[2])],
+                        normal: rest[3] == "normal",
+                        wrap,
+                        texels: Vec::new(),
+                    };
+                    textures.push((rest[0].to_owned(), texture));
+                }
+                "texels" => {
+                    let (_, texture) = textures.last_mut().expect("texels after a texture");
+                    texture.texels.extend(numbers(0));
+                }
+                "map" => {
+                    let slot = match rest[1] {
+                        "color" => Slot::Color,
+                        "surface" => Slot::Surface,
+                        "normal" => Slot::Normal,
+                        "emission" => Slot::Emission,
+                        slot => panic!("no map of slot {slot:?}"),
+                    };
+                    let scale = rest
+                        .get(3)
+                        .map_or(1.0, |scale| scale.parse().expect("a scale"));
+                    maps.push((rest[0].to_owned(), slot, rest[2].to_owned(), scale));
+                }
                 "quad" => {
                     let read = numbers(1);
-                    let corners = std::array::from_fn(|corner| vector(&read, 3 * corner));
-                    quads.push((rest[0].to_owned(), corners));
+                    // Each corner's X, Y and Z, or those and its U and V.
+                    let stride = if read.len() == 20 { 5 } else { 3 };
+                    let corners = std::array::from_fn(|corner| vector(&read, stride * corner));
+                    let uvs = (stride == 5).then(|| {
+                        std::array::from_fn(|corner| {
+                            Vec2::from_slice(&read[stride * corner + 3..stride * corner + 5])
+                        })
+                    });
+                    quads.push((rest[0].to_owned(), corners, uvs));
                 }
                 "point" | "sun" => {
                     let read = numbers(0);
@@ -260,27 +361,36 @@ impl Cornell {
         Self {
             camera: camera.expect("a camera"),
             materials,
+            textures,
+            maps,
             quads,
             lights,
         }
     }
 }
 
-/// The box's model, a GLB: a node and a mesh of each material's quads, its two triangles flat.
+/// The box's model, a GLB: a node and a mesh of each material's quads, its two triangles flat,
+/// with their texture coordinates where its file gives them, and its textures as PNGs.
 ///
 /// Matte materials are Lambertian, of specular factor 0, their light glTF's emission. Plastic is
-/// glTF's dielectric as it stands. Every material is double-sided.
+/// glTF's dielectric as it stands. Every material is double-sided. Every texture is sampled at the
+/// nearest texel, as the renderer's test samples it. A normal-mapped mesh has no TANGENTs, so the
+/// engine gives it MikkTSpace's, as glTF says.
 fn model(name: &str, boxed: &Cornell) -> Vec<u8> {
     let mut bin: Vec<u8> = Vec::new();
     let (mut nodes, mut meshes, mut materials) = (Vec::new(), Vec::new(), Vec::new());
     let (mut accessors, mut views) = (Vec::new(), Vec::new());
     let mut glows = false;
     for (material, finish) in &boxed.materials {
-        let (mut positions, mut normals) = (Vec::new(), Vec::new());
-        for (_, [a, b, c, d]) in boxed.quads.iter().filter(|(of, _)| of == material) {
-            for [p, q, r] in [[*a, *b, *c], [*a, *c, *d]] {
+        let (mut positions, mut normals, mut uvs) = (Vec::new(), Vec::new(), Vec::new());
+        for (_, corners, quad_uvs) in boxed.quads.iter().filter(|(of, ..)| of == material) {
+            for triangle in [[0, 1, 2], [0, 2, 3]] {
+                let [p, q, r] = triangle.map(|at| corners[at]);
                 positions.extend([p, q, r]);
                 normals.extend([(q - p).cross(r - p).normalize(); 3]);
+                if let Some(quad_uvs) = quad_uvs {
+                    uvs.extend(triangle.map(|at| quad_uvs[at]));
+                }
             }
         }
         if positions.is_empty() {
@@ -315,10 +425,45 @@ fn model(name: &str, boxed: &Cornell) -> Vec<u8> {
         }
         let index = materials.len();
         let (position, normal) = (accessors.len() - 2, accessors.len() - 1);
+        let mut attributes = format!(r#""POSITION":{position},"NORMAL":{normal}"#);
+        if !uvs.is_empty() {
+            assert_eq!(uvs.len(), positions.len(), "{material}: UVs on every quad");
+            views.push(format!(
+                r#"{{"buffer":0,"byteOffset":{},"byteLength":{},"target":34962}}"#,
+                bin.len(),
+                uvs.len() * size_of::<Vec2>(),
+            ));
+            let floats = uvs.iter().flat_map(|uv| uv.to_array());
+            bin.extend(floats.flat_map(f32::to_le_bytes));
+            accessors.push(format!(
+                r#"{{"bufferView":{},"componentType":5126,"count":{},"type":"VEC2"}}"#,
+                views.len() - 1,
+                uvs.len(),
+            ));
+            attributes += &format!(r#","TEXCOORD_0":{}"#, accessors.len() - 1);
+        }
         meshes.push(format!(
-            r#"{{"name":"{material}","primitives":[{{"attributes":{{"POSITION":{position},"NORMAL":{normal}}},"material":{index}}}]}}"#
+            r#"{{"name":"{material}","primitives":[{{"attributes":{{{attributes}}},"material":{index}}}]}}"#
         ));
         nodes.push(format!(r#"{{"name":"{material}","mesh":{index}}}"#));
+        // The material's map in `slot`: its texture's index and its scale.
+        let mapped = |slot: Slot| {
+            let (.., texture, scale) =
+                (boxed.maps.iter()).find(|(of, filled, ..)| of == material && *filled == slot)?;
+            let index = boxed.textures.iter().position(|(name, _)| name == texture);
+            Some((index.expect("a map's texture"), *scale))
+        };
+        let texture = |slot: Slot, key: &str| {
+            mapped(slot).map_or(String::new(), |(index, _)| {
+                format!(r#","{key}":{{"index":{index}}}"#)
+            })
+        };
+        let base = texture(Slot::Color, "baseColorTexture");
+        let surface = texture(Slot::Surface, "metallicRoughnessTexture");
+        let normal = mapped(Slot::Normal).map_or(String::new(), |(index, scale)| {
+            format!(r#","normalTexture":{{"index":{index},"scale":{scale}}}"#)
+        });
+        let glow = texture(Slot::Emission, "emissiveTexture");
         materials.push(match *finish {
             Finish::Matte {
                 reflectance,
@@ -335,20 +480,52 @@ fn model(name: &str, boxed: &Cornell) -> Vec<u8> {
                     (String::new(), specular.to_owned())
                 };
                 format!(
-                    r#"{{"name":"{material}","pbrMetallicRoughness":{{"baseColorFactor":{},"metallicFactor":0,"roughnessFactor":1}}{emissive},"doubleSided":true,"extensions":{{{extensions}}}}}"#,
+                    r#"{{"name":"{material}","pbrMetallicRoughness":{{"baseColorFactor":{}{base},"metallicFactor":0,"roughnessFactor":1}}{normal}{emissive}{glow},"doubleSided":true,"extensions":{{{extensions}}}}}"#,
                     opaque(reflectance)
                 )
             }
             Finish::Metal { color, roughness } => format!(
-                r#"{{"name":"{material}","pbrMetallicRoughness":{{"baseColorFactor":{},"metallicFactor":1,"roughnessFactor":{roughness}}},"doubleSided":true}}"#,
+                r#"{{"name":"{material}","pbrMetallicRoughness":{{"baseColorFactor":{}{base},"metallicFactor":1,"roughnessFactor":{roughness}{surface}}}{normal},"doubleSided":true}}"#,
                 opaque(color)
             ),
             Finish::Plastic { color, roughness } => format!(
-                r#"{{"name":"{material}","pbrMetallicRoughness":{{"baseColorFactor":{},"metallicFactor":0,"roughnessFactor":{roughness}}},"doubleSided":true}}"#,
+                r#"{{"name":"{material}","pbrMetallicRoughness":{{"baseColorFactor":{}{base},"metallicFactor":0,"roughnessFactor":{roughness}{surface}}}{normal},"doubleSided":true}}"#,
                 opaque(color)
             ),
         });
     }
+    // The textures, past the meshes' floats: a PNG, a buffer view and a sampler each. Its sampler
+    // takes the nearest texel of the nearest level.
+    let (mut images, mut samplers, mut textures) = (Vec::new(), Vec::new(), Vec::new());
+    for (i, (_, texture)) in boxed.textures.iter().enumerate() {
+        let png = texture.png();
+        views.push(format!(
+            r#"{{"buffer":0,"byteOffset":{},"byteLength":{}}}"#,
+            bin.len(),
+            png.len(),
+        ));
+        bin.extend(png);
+        bin.resize(bin.len().next_multiple_of(4), 0);
+        images.push(format!(
+            r#"{{"bufferView":{},"mimeType":"image/png"}}"#,
+            views.len() - 1
+        ));
+        samplers.push(format!(
+            r#"{{"magFilter":9728,"minFilter":9984,"wrapS":{wrap},"wrapT":{wrap}}}"#,
+            wrap = texture.wrap
+        ));
+        textures.push(format!(r#"{{"source":{i},"sampler":{i}}}"#));
+    }
+    let textured = if textures.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#","images":[{}],"samplers":[{}],"textures":[{}]"#,
+            images.join(","),
+            samplers.join(","),
+            textures.join(","),
+        )
+    };
     let used = if glows {
         r#""KHR_materials_specular","KHR_materials_emissive_strength""#
     } else {
@@ -356,7 +533,7 @@ fn model(name: &str, boxed: &Cornell) -> Vec<u8> {
     };
     let roots: Vec<String> = (0..nodes.len()).map(|node| node.to_string()).collect();
     let json = format!(
-        r#"{{"asset":{{"version":"2.0","generator":"The showcase's tests, from gg-renderer's tests/references/{name}.txt"}},"extensionsUsed":[{used}],"scene":0,"scenes":[{{"nodes":[{}]}}],"nodes":[{}],"meshes":[{}],"materials":[{}],"accessors":[{}],"bufferViews":[{}],"buffers":[{{"byteLength":{}}}]}}"#,
+        r#"{{"asset":{{"version":"2.0","generator":"The showcase's tests, from gg-renderer's tests/references/{name}.txt"}},"extensionsUsed":[{used}],"scene":0,"scenes":[{{"nodes":[{}]}}],"nodes":[{}],"meshes":[{}],"materials":[{}]{textured},"accessors":[{}],"bufferViews":[{}],"buffers":[{{"byteLength":{}}}]}}"#,
         roots.join(","),
         nodes.join(","),
         meshes.join(","),
@@ -366,7 +543,7 @@ fn model(name: &str, boxed: &Cornell) -> Vec<u8> {
         bin.len(),
     );
     // A GLB: its header, then its JSON padded with spaces, then its binary chunk. Every chunk
-    // starts 4-byte aligned, and the binary chunk is floats.
+    // starts 4-byte aligned, and the binary chunk is floats, then PNGs padded to 4 bytes.
     let mut json = json.into_bytes();
     json.resize(json.len().next_multiple_of(4), b' ');
     let length = 12 + 8 + json.len() + 8 + bin.len();

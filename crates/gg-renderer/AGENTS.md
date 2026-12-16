@@ -5,12 +5,14 @@ Rules for work on rendering, beside the workspace's [AGENTS.md](../../AGENTS.md)
 ## Holding paths traced to Cycles
 
 `paths_traced_through_the_cornell_box_match_cycles` compares paths traced with Cycles' renders of
-four boxes, at 1 and 8 bounces:
+five boxes, at 1 and 8 bounces:
 [tests/references/cornell_box.txt](tests/references/cornell_box.txt), lit by an emitter,
 [cornell_box_lights.txt](tests/references/cornell_box_lights.txt), by point lights and the sun,
 [cornell_box_metal.txt](tests/references/cornell_box_metal.txt), its blocks rough silver and
-gold, and [cornell_box_plastic.txt](tests/references/cornell_box_plastic.txt), its blocks black
-plastic, glossy and rough.
+gold, [cornell_box_plastic.txt](tests/references/cornell_box_plastic.txt), its blocks black
+plastic, glossy and rough, and
+[cornell_box_textured.txt](tests/references/cornell_box_textured.txt), its surfaces textured and
+normal-mapped.
 After changing a scene file, render each of its references again in a headless Blender, by
 absolute paths:
 
@@ -20,10 +22,10 @@ gg art run tools/blender/cycles_reference.py --args \
     "out": "<repo>/crates/gg-renderer/tests/references/cornell_box_8", "bounces": 8}'
 ```
 
-- It takes 40 to 60 s a reference on an M5 Max's GPU.
-- `GG_CORNELL_PATHS=65536` checks to 0.04% of the light, in about 100 s there.
-- The test writes its light, and each pixel's difference over the errors, in
-  `target/tmp/cornell_box` and `target/tmp/cornell_box_lights`.
+- It takes 30 to 60 s a reference on an M5 Max's GPU.
+- `GG_CORNELL_PATHS=65536` checks to 0.04% of the light, in about 120 s there.
+- The test writes its light, and each pixel's difference over the errors, in a folder of
+  `target/tmp` named for each box.
 - The showcase's `cornell_box.ron` shows each box as a view, for the editor's Render to trace.
   After a box's file changes, `GG_UPDATE_REFERENCES=1 cargo test -p showcase cornell` writes its
   model again. A new box needs a prefab of its model and lights, and a view showing it.

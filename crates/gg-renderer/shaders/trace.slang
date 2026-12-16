@@ -822,11 +822,12 @@ Lobes lobes_of(Surface lit, float3 v, float3 passing, float metallic) {
     lobes.v = v;
     lobes.alpha2 = lit.alpha2;
     lobes.passing = passing * through_toward_view(lit);
-    // Each lobe's share by its albedo toward the view: the coat's and the metal's, and the base's,
-    // the base color times what the coat lets through; a specular-glossiness material's diffuse
-    // less its head-on Fresnel.
-    float specular = (1.0 - metallic) * lit.coat
-        + luminance(schlick(lit.metal, 1.0, lit.n_dot_v) * lit.metal_weight);
+    // Each lobe's share by its albedo toward the view: the coat's and the metal's, none where
+    // `specular_weight` takes them away, and the base's, the base color times what the coat lets
+    // through; a specular-glossiness material's diffuse less its head-on Fresnel.
+    float specular = ((1.0 - metallic) * lit.coat
+        + luminance(schlick(lit.metal, 1.0, lit.n_dot_v) * lit.metal_weight))
+        * luminance(lit.specular_weight);
     float diffuse = lit.glossy
         ? luminance(lit.diffuse_color * (1.0 - lit.metal))
         : luminance(lit.diffuse_color) * (1.0 - lit.coat);
@@ -1210,6 +1211,12 @@ float3 path<S : IScene>(Frame frame, S scene, float3 origin, float3 direction, u
         float metallic;
         Surface lit = surface_of(material, at.world, -direction, at.normal, at.tangent, at.front,
                                  color.rgb, surface, roughness, mapped, push.coat, metallic);
+        // A normal map can turn the normal away from the view. Cycles' GGX then reflects nothing
+        // toward it, as it takes no view from below its normal, while its Lambertian is as lit as
+        // ever.
+        if (dot(lit.normal, -direction) <= 0.0) {
+            lit.specular_weight = float3(0.0);
+        }
         // The share of the diffuse that passes straight through instead.
         float3 passing = material.transmission * lit.diffuse_color;
         lit.diffuse_color -= passing;

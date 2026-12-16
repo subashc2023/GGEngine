@@ -7,12 +7,13 @@ Run it in a worker::
         "bounces": 8, "batches": 16, "samples": 16384, "shadows": true, "filter": "box"}'
 
 `scene` is a file of the format crates/gg-renderer/tests/references/cornell_box.txt describes,
-with the lights cornell_box_lights.txt adds, the metals cornell_box_metal.txt adds and the plastics
-cornell_box_plastic.txt adds. `bounces` is the most a path bounces, as Cycles' Max Bounces counts
-them: 0 lights each point only straight from the lights. `shadows` false turns every object's
-shadow-ray visibility off, so nothing casts a shadow. `filter` is `box`, a box filter a pixel
-wide, as the engine's paths jitter within their pixels, or `point`, a sample at each pixel's
-middle, as the raster takes one. `out` is the path the images go to, without an extension:
+with the lights cornell_box_lights.txt adds, the metals cornell_box_metal.txt adds, the plastics
+cornell_box_plastic.txt adds and the textures cornell_box_textured.txt adds. `bounces` is the most
+a path bounces, as Cycles' Max Bounces counts them: 0 lights each point only straight from the
+lights. `shadows` false turns every object's shadow-ray visibility off, so nothing casts a shadow.
+`filter` is `box`, a box filter a pixel wide, as the engine's paths jitter within their pixels, or
+`point`, a sample at each pixel's middle, as the raster takes one. `out` is the path the images go
+to, without an extension:
 
 - OUT.pfm: each pixel's light, the mean of the batches, linear Rec. 709 RGB.
 - OUT_error.pfm: the standard error of that mean, each channel's, from the batches' spread.
@@ -32,13 +33,21 @@ Multiscatter GGX, Blender's default, its Specular Tint white and its diffuse Lam
 Both faces of every triangle are flat, in a black world. Its point lights have no radius and its
 suns no angle: deltas, as the engine's lights are.
 
+Textures are images made from the scene's texels, sampled at the nearest texel (Closest) at their
+full size, with the texture cache off, as the engine's paths sample them. Maps hook up as Blender's
+glTF importer hooks them: a color map times the base color or reflectance, a metallic-roughness
+map's green times the roughness and blue times the metallic, a normal map through a Normal Map node
+in tangent space, its Strength the map's scale, and an emission map times the emission. Normal maps
+take MikkTSpace's tangents along the quads' texture coordinates. Bump Map Correction is off, so a
+mapped normal shades as it is: on, it bends normals toward the view and softens Lambertian light at
+grazing angles, which the textbook paths don't.
+
 It sets `result` to what it rendered: Blender's version, the device, the seconds each batch took,
 and each channel's mean over the image.
 """
 
 import math
 import os
-import struct
 import tempfile
 import time
 
@@ -46,16 +55,24 @@ import bpy
 import numpy as np
 from mathutils import Matrix, Vector
 
+# What a texture's wrap is called in the scene file, and the Image Texture node's extension.
+EXTENSIONS = {'repeat': 'REPEAT', 'extend': 'EXTEND', 'mirror': 'MIRROR'}
+
+# The UV map every mesh's texture coordinates go in, which normal maps take tangents along.
+UV_MAP = 'UVMap'
+
 
 def read_scene(path):
     """The scene in the file at `path`, as a dict."""
-    scene = {'materials': {}, 'quads': [], 'lights': []}
+    scene = {'materials': {}, 'quads': [], 'lights': [], 'textures': {}}
+    texture = None
     with open(path, encoding='utf-8') as file:
         for number, line in enumerate(file, 1):
             words = line.split('#', 1)[0].split()
             if not words:
                 continue
             kind, rest = words[0], words[1:]
+            where = f'{path}:{number}'
             if kind == 'size':
                 scene['size'] = (int(rest[0]), int(rest[1]))
             elif kind == 'camera':
@@ -63,22 +80,59 @@ def read_scene(path):
                 scene['camera'] = (Vector(values[0:3]), Vector(values[3:6]), values[6])
             elif kind == 'material':
                 values = [float(word) for word in rest[1:]]
-                scene['materials'][rest[0]] = {'reflectance': values[0:3], 'emission': values[3:6]}
+                scene['materials'][rest[0]] = {
+                    'reflectance': values[0:3],
+                    'emission': values[3:6],
+                    'maps': {},
+                }
             elif kind == 'metal':
                 values = [float(word) for word in rest[1:]]
-                scene['materials'][rest[0]] = {'metal': values[0:3], 'roughness': values[3]}
+                scene['materials'][rest[0]] = {
+                    'metal': values[0:3],
+                    'roughness': values[3],
+                    'maps': {},
+                }
             elif kind == 'plastic':
                 values = [float(word) for word in rest[1:]]
-                scene['materials'][rest[0]] = {'plastic': values[0:3], 'roughness': values[3]}
+                scene['materials'][rest[0]] = {
+                    'plastic': values[0:3],
+                    'roughness': values[3],
+                    'maps': {},
+                }
+            elif kind == 'texture':
+                if rest[3] not in ('srgb', 'data', 'normal') or rest[4] not in EXTENSIONS:
+                    raise ValueError(f'{where}: no texture {rest[3]!r} wrapping {rest[4]!r}')
+                texture = {
+                    'size': (int(rest[1]), int(rest[2])),
+                    'kind': rest[3],
+                    'wrap': rest[4],
+                    'texels': [],
+                }
+                scene['textures'][rest[0]] = texture
+            elif kind == 'texels':
+                if texture is None:
+                    raise ValueError(f'{where}: texels before any texture')
+                texture['texels'] += [float(word) for word in rest]
+            elif kind == 'map':
+                made_of = scene['materials'][rest[0]]
+                scale = float(rest[3]) if len(rest) > 3 else 1.0
+                made_of['maps'][rest[1]] = (rest[2], scale)
             elif kind == 'quad':
                 values = [float(word) for word in rest[1:]]
-                corners = [Vector(values[i:i + 3]) for i in range(0, 12, 3)]
-                scene['quads'].append((rest[0], corners))
+                if len(values) == 12:
+                    corners = [Vector(values[i:i + 3]) for i in range(0, 12, 3)]
+                    uvs = None
+                elif len(values) == 20:
+                    corners = [Vector(values[i:i + 3]) for i in range(0, 20, 5)]
+                    uvs = [(values[i + 3], values[i + 4]) for i in range(0, 20, 5)]
+                else:
+                    raise ValueError(f'{where}: a quad takes 12 numbers, or 20 with its UVs')
+                scene['quads'].append((rest[0], corners, uvs))
             elif kind in ('point', 'sun'):
                 values = [float(word) for word in rest]
                 scene['lights'].append((kind.upper(), Vector(values[0:3]), values[3:6]))
             else:
-                raise ValueError(f'{path}:{number}: no line starts {kind!r}')
+                raise ValueError(f'{where}: no line starts {kind!r}')
     return scene
 
 
@@ -86,25 +140,92 @@ def read_scene(path):
 UP = Matrix.Rotation(math.pi / 2, 4, 'X')
 
 
-def material_of(name, made_of):
-    """The material `made_of` says, as `read_scene` reads it.
+def image_of(name, texture):
+    """An image of `texture`'s texels, as `read_scene` reads them.
+
+    srgb and data texels are bytes, of an 8-bit image in sRGB or read as stored. A normal map's are
+    X and Y, its Z what they leave of a unit's length, each stored as (N + 1) / 2 in a float image.
+    """
+    width, height = texture['size']
+    kind = texture['kind']
+    texels = texture['texels']
+    count = width * height
+    rgba = np.ones((height, width, 4))
+    if kind == 'normal':
+        if len(texels) != 2 * count:
+            raise ValueError(f'texture {name!r} takes {2 * count} numbers, X and Y a texel')
+        xy = np.array(texels).reshape(height, width, 2)
+        exact = np.all(xy * 1024.0 == np.round(xy * 1024.0))
+        if not exact or np.any(np.hypot(xy[..., 0], xy[..., 1]) >= 1.0):
+            raise ValueError(f'texture {name!r} holds X and Y in 1/1024ths, inside the unit circle')
+        z = np.sqrt(1.0 - xy[..., 0] ** 2 - xy[..., 1] ** 2)
+        rgba[..., 0:2] = (xy + 1.0) / 2.0
+        rgba[..., 2] = (z + 1.0) / 2.0
+    else:
+        if len(texels) != 3 * count:
+            raise ValueError(f'texture {name!r} takes {3 * count} bytes, RGB a texel')
+        rgba[..., 0:3] = np.array(texels).reshape(height, width, 3) / 255.0
+    image = bpy.data.images.new(name, width, height, alpha=True, float_buffer=kind == 'normal')
+    image.colorspace_settings.name = 'sRGB' if kind == 'srgb' else 'Non-Color'
+    # Blender's rows run from the bottom.
+    image.pixels.foreach_set(rgba[::-1].astype(np.float32).ravel())
+    return image
+
+
+def material_of(name, made_of, textures, images):
+    """The material `made_of` says, as `read_scene` reads it, with its maps of `textures`.
 
     Lambertian of its `reflectance` that gives off its `emission`, a metal of head-on color
-    `metal` and `roughness`, or a plastic of base color `plastic` and `roughness`.
+    `metal` and `roughness`, or a plastic of base color `plastic` and `roughness`. `images` holds
+    each texture's image.
     """
     material = bpy.data.materials.new(name)
     if hasattr(material, 'use_nodes'):
         material.use_nodes = True
+    material.cycles.use_bump_map_correction = False
     nodes = material.node_tree.nodes
     nodes.clear()
     output = nodes.new('ShaderNodeOutputMaterial')
     links = material.node_tree.links
+    maps = made_of['maps']
+
+    def sampled(slot):
+        """The Image Texture node of the map in `slot`."""
+        texture, _ = maps[slot]
+        node = nodes.new('ShaderNodeTexImage')
+        node.image = images[texture]
+        node.interpolation = 'Closest'
+        node.extension = EXTENSIONS[textures[texture]['wrap']]
+        return node
+
+    def times(slot, color, socket):
+        """Links the color map in `slot` times `color` to `socket`, else sets it to `color`."""
+        if slot not in maps:
+            socket.default_value = (*color, 1.0)
+            return
+        multiplied = nodes.new('ShaderNodeVectorMath')
+        multiplied.operation = 'MULTIPLY'
+        links.new(sampled(slot).outputs['Color'], multiplied.inputs[0])
+        multiplied.inputs[1].default_value = color
+        links.new(multiplied.outputs['Vector'], socket)
+
+    def bent(socket):
+        """Links the normal map, if there is one, to `socket`, a shader's normal."""
+        if 'normal' not in maps:
+            return
+        normal = nodes.new('ShaderNodeNormalMap')
+        normal.space = 'TANGENT'
+        normal.uv_map = UV_MAP
+        normal.convention = 'OPENGL'
+        normal.inputs['Strength'].default_value = maps['normal'][1]
+        links.new(sampled('normal').outputs['Color'], normal.inputs['Color'])
+        links.new(normal.outputs['Normal'], socket)
+
     if 'metal' in made_of or 'plastic' in made_of:
         metal = 'metal' in made_of
         principled = nodes.new('ShaderNodeBsdfPrincipled')
         principled.distribution = 'MULTI_GGX'
         inputs = {
-            'Base Color': (*made_of['metal' if metal else 'plastic'], 1.0),
             'Metallic': 1.0 if metal else 0.0,
             'Roughness': made_of['roughness'],
             'IOR': 1.5,
@@ -122,18 +243,33 @@ def material_of(name, made_of):
         }
         for socket, value in inputs.items():
             principled.inputs[socket].default_value = value
+        times('color', made_of['metal' if metal else 'plastic'], principled.inputs['Base Color'])
+        if 'surface' in maps:
+            channels = nodes.new('ShaderNodeSeparateColor')
+            links.new(sampled('surface').outputs['Color'], channels.inputs['Color'])
+            for channel, socket in (('Green', 'Roughness'), ('Blue', 'Metallic')):
+                product = nodes.new('ShaderNodeMath')
+                product.operation = 'MULTIPLY'
+                product.use_clamp = False
+                links.new(channels.outputs[channel], product.inputs[0])
+                product.inputs[1].default_value = principled.inputs[socket].default_value
+                links.new(product.outputs['Value'], principled.inputs[socket])
+        bent(principled.inputs['Normal'])
         links.new(principled.outputs['BSDF'], output.inputs['Surface'])
         return material
+    if 'surface' in maps:
+        raise ValueError(f'material {name!r} is Lambertian: it takes no metallic-roughness map')
     reflectance, emission = made_of['reflectance'], made_of['emission']
     shaders = []
     if any(channel > 0.0 for channel in reflectance) or not any(emission):
         diffuse = nodes.new('ShaderNodeBsdfDiffuse')
-        diffuse.inputs['Color'].default_value = (*reflectance, 1.0)
+        times('color', reflectance, diffuse.inputs['Color'])
         diffuse.inputs['Roughness'].default_value = 0.0
+        bent(diffuse.inputs['Normal'])
         shaders.append(diffuse.outputs['BSDF'])
     if any(channel > 0.0 for channel in emission):
         glow = nodes.new('ShaderNodeEmission')
-        glow.inputs['Color'].default_value = (*emission, 1.0)
+        times('emission', emission, glow.inputs['Color'])
         glow.inputs['Strength'].default_value = 1.0
         shaders.append(glow.outputs['Emission'])
         material.cycles.emission_sampling = 'FRONT_BACK'
@@ -154,12 +290,16 @@ def build(read, bounces, shadows, point):
     else a box filter a pixel wide.
     """
     scene = bpy.data.scenes.new('cycles reference')
+    images = {name: image_of(name, texture) for name, texture in read['textures'].items()}
     for name, made_of in read['materials'].items():
-        quads = [corners for material, corners in read['quads'] if material == name]
+        quads = [(corners, uvs) for material, corners, uvs in read['quads'] if material == name]
         if not quads:
             continue
+        textured = any(uvs is not None for _, uvs in quads)
+        if made_of['maps'] and not all(uvs is not None for _, uvs in quads):
+            raise ValueError(f'material {name!r} has maps, so each of its quads takes UVs')
         mesh = bpy.data.meshes.new(name)
-        vertices = [tuple(corner) for corners in quads for corner in corners]
+        vertices = [tuple(corner) for corners, _ in quads for corner in corners]
         faces = []
         for i in range(len(quads)):
             first = 4 * i
@@ -168,7 +308,13 @@ def build(read, bounces, shadows, point):
         mesh.from_pydata(vertices, [], faces)
         for polygon in mesh.polygons:
             polygon.use_smooth = False
-        mesh.materials.append(material_of(name, made_of))
+        if textured:
+            # glTF's V runs down an image, Blender's up it.
+            uvs = [(u, 1.0 - v) for _, quad_uvs in quads for u, v in quad_uvs or [(0.0, 0.0)] * 4]
+            layer = mesh.uv_layers.new(name=UV_MAP)
+            for loop in mesh.loops:
+                layer.data[loop.index].uv = uvs[loop.vertex_index]
+        mesh.materials.append(material_of(name, made_of, read['textures'], images))
         mesh.update()
         thing = bpy.data.objects.new(name, mesh)
         thing.matrix_world = UP
@@ -227,6 +373,9 @@ def build(read, bounces, shadows, point):
     render.pixel_aspect_x = render.pixel_aspect_y = 1.0
     render.film_transparent = False
     render.use_persistent_data = True
+    if hasattr(render, 'use_texture_cache'):
+        # The cache samples mipmaps by ray differentials. Without it, each image at its full size.
+        render.use_texture_cache = False
     render.image_settings.file_format = 'OPEN_EXR'
     render.image_settings.color_depth = '32'
     render.image_settings.exr_codec = 'NONE'

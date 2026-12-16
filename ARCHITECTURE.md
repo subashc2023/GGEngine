@@ -3232,6 +3232,14 @@ with.
     up to 36% more than it's lit by at roughness 0.25, and lit head-on 4.4% less.
 - A specular-glossiness material keeps glTF's BRDF: Lambertian diffuse less Fresnel at v·h, and
   GGX of Schlick's Fresnel ([DEFECTS.md](docs/DEFECTS.md)).
+- Paths read a material's maps at their full size, as Cycles reads images without its texture
+  cache, so a pixel's paths average the texels its filter covers. A normal map turns the normal in
+  MikkTSpace's frame: its tangent along U, its bitangent up the texture.
+  - A normal map can turn the normal away from the view. Paths then reflect nothing toward it by
+    GGX, as Cycles' GGX takes no view from below its normal, while a Lambertian base is lit as ever.
+  - The GPU filters sRGB texels as linear light. Cycles filters them as stored, then decodes them,
+    which darkens a blend of two colors. So the textured box samples the nearest texel, where the
+    two agree.
 - A path bounces at most as many times as the view mode says, counted as Cycles' Max Bounces
   counts them: 16 by default. From the second bounce, Russian roulette ends dim paths sooner, as
   pbrt-v4's does: a path goes on with the chance of its throughput's largest part, below 1.
@@ -3239,11 +3247,13 @@ with.
   mean within its standard errors and Cycles'
   (`paths_traced_through_the_cornell_box_match_cycles`). The box is lit by its ceiling's emitter,
   then by point lights and the sun, a hundredfold apart, then by its emitter and the sun with
-  blocks of rough silver and gold, then with blocks of glossy and rough black plastic.
+  blocks of rough silver and gold, then with blocks of glossy and rough black plastic. Then its
+  surfaces are textured: a floor of tiles, normal maps on a Lambertian wall and a copper face, a
+  block's metallic and roughness from maps, and a patterned emitter.
   - A headless Blender renders the references from the same scene file
     ([`cycles_reference.py`](tools/blender/cycles_reference.py)). It sets Cycles to a plain path
-    tracer: no clamping, glossy filter, light threshold, adaptive sampling or denoising, and a box
-    filter a pixel wide.
+    tracer: no clamping, glossy filter, light threshold, adaptive sampling, denoising, texture
+    cache or bump map correction, and a box filter a pixel wide.
   - The showcase shows each box as a view of one scene, for the editor's Render to trace
     ([its doc](games/showcase/src/main.rs)). Its tests write each box's model from the same file.
   - Each pixel is held to Cycles within 6 of their standard errors, each 8-pixel square within 5,

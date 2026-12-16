@@ -1,0 +1,124 @@
+# The Cornell box of cornell_box_metal.txt, its surfaces textured: tiles on its floor, facets
+# mapped on its back wall, a block of alloys whose metallic and roughness come from maps, a
+# ridged copper face, and a patterned light. Its ceiling's light lights it, and the sun falls in
+# through its open front. gpu.rs's `paths_traced_through_the_cornell_box_match_cycles` traces it,
+# and tools/blender's cycles_reference.py renders its references with Cycles, each of a number of
+# bounces.
+#
+# Its format is cornell_box_metal.txt's, with three lines more and quads that hold texture
+# coordinates:
+#
+# texture NAME  W H  KIND WRAP  a texture W texels across and H down, sampled at the nearest
+#                               texel, its texels on the `texels` lines after it. KIND: srgb, a
+#                               color map's 8-bit sRGB; data, a metallic-roughness map's bytes,
+#                               read as stored; normal, a normal map's, as half floats. WRAP:
+#                               repeat, extend (to the edge's texels) or mirror
+# texels ...                    the last texture's next texels, its top row first. srgb and data
+#                               take R G B, each 0 to 255, alpha 255. normal takes a unit normal's
+#                               X and Y in tangent space, each a multiple of 1/1024 from -1 to 1,
+#                               its Z positive
+# map MATERIAL SLOT TEXTURE [SCALE]
+#                               glTF's maps, each multiplying its material's factor: color, the
+#                               base color or reflectance; surface, roughness in green and metallic
+#                               in blue; normal, its X and Y times SCALE (1), the Normal Map node's
+#                               Strength; emission
+# quad MATERIAL  X Y Z U V  x4  a quad with texture coordinates at its corners, glTF's: (0, 0) is
+#                               a texture's top left. Its tangent runs along U, and its bitangent
+#                               up the texture, as MikkTSpace gives a flat quad's to Cycles
+#
+# Every texture is sampled at the nearest texel at its full size, as Cycles samples it without its
+# texture cache. Linear filtering would differ by design: the GPU filters sRGB texels as linear,
+# and Cycles filters them as stored, then decodes. Each normal map's Z is what its X and Y leave,
+# which the engine computes and Cycles reads, so they agree to a float's rounding.
+#
+# - The floor's tiles repeat three times each way, and the back wall's facets mirror twice.
+# - The back wall's facets tilt up to 32 degrees, seen within 20 degrees of head-on, so every
+#   mapped normal faces the view. Lambertian, they take the sun and the ceiling's light unevenly.
+# - The tall block's maps give its texels metallic 1, 128/255 and 0, and roughness 0.3 to 1. Where
+#   it's not all metal, its color is black: a dielectric's base is layered unlike Cycles' (the
+#   plastic box's file says why), and black leaves its coat alone. Its metal is then black too.
+# - The short block's face toward the view carries ridges tilting up to 42 degrees, at Strength
+#   1.5, where Cycles scales X and Y as glTF does. Rays off the floor meet some ridges from below,
+#   turned away from them, where GGX reflects nothing. Its other faces are plain copper.
+# - The light's pattern has black texels where its two triangles' centers fall, so a light tree
+#   that weighed an emitter by the texel at its center would never pick it.
+
+size 128 128
+camera 0.278 0.273 -0.8  0.278 0.273 0  39.3077
+sun 0.3 -0.5 0.81  0.5 0.5 0.55
+material white  0.725 0.71 0.68  0 0 0
+material red  0.63 0.065 0.05  0 0 0
+material green  0.14 0.45 0.091  0 0 0
+material light  0 0 0  17 12 4
+material floor  1 1 1  0 0 0
+material back  0.725 0.71 0.68  0 0 0
+metal alloy  1 1 1  1
+metal copper  0.95 0.64 0.54  0.4
+metal ridged  0.95 0.64 0.54  0.4
+
+texture tiles  4 4  srgb repeat
+texels 230 230 230  200 60 50  230 230 230  60 90 200
+texels 90 170 80  230 230 230  240 200 60  230 230 230
+texels 230 230 230  40 40 40  230 230 230  150 80 180
+texels 200 120 60  230 230 230  60 160 170  120 120 120
+
+texture glow  4 4  srgb repeat
+texels 255 255 255  255 255 255  255 224 180  255 224 180
+texels 255 255 255  0 0 0  0 0 0  255 224 180
+texels 180 200 255  0 0 0  64 64 64  255 255 255
+texels 180 200 255  180 200 255  255 255 255  255 255 255
+
+texture dents  4 4  normal mirror
+texels -0.375 0.375  0 0.5  0.375 0.375  0.25 0
+texels -0.5 0  0 0  0.5 0  0 -0.25
+texels -0.375 -0.375  0 -0.5  0.375 -0.375  -0.25 0
+texels 0.125 0.125  -0.125 0.25  0.25 -0.125  0 0.125
+
+texture alloys  4 4  srgb extend
+texels 255 200 90  250 170 140  245 240 232  180 175 170
+texels 200 220 255  255 200 90  250 170 140  245 240 232
+texels 0 0 0  0 0 0  0 0 0  0 0 0
+texels 0 0 0  0 0 0  0 0 0  0 0 0
+
+texture cells  4 4  data extend
+texels 255 77 255  255 128 255  255 191 255  255 255 255
+texels 255 255 255  255 191 255  255 128 255  255 77 255
+texels 255 77 128  255 128 128  255 191 128  255 255 128
+texels 255 255 0  255 191 0  255 128 0  255 77 0
+
+texture ridges  4 4  normal extend
+texels 0.25 0.125  0.5 0  -0.5 0  -0.25 -0.125
+texels 0.25 0  0.5 0.125  -0.5 -0.125  -0.25 0
+texels 0.25 -0.125  0.5 0  -0.5 0  -0.25 0.125
+texels 0.375 0  0.25 0.25  -0.25 -0.25  -0.375 0
+
+map light emission glow
+map floor color tiles
+map back normal dents
+map alloy color alloys
+map alloy surface cells
+map ridged normal ridges 1.5
+
+quad floor 0.5528 0 0 0 3  0 0 0 3 3  0 0 0.5592 3 0  0.5496 0 0.5592 0 0
+quad white 0 0.5488 0  0.213 0.5488 0  0.213 0.5488 0.227  0 0.5488 0.227
+quad white 0 0.5488 0.227  0.213 0.5488 0.227  0.213 0.5488 0.332  0 0.5488 0.332
+quad white 0 0.5488 0.332  0.213 0.5488 0.332  0.213 0.5488 0.5592  0 0.5488 0.5592
+quad white 0.213 0.5488 0  0.343 0.5488 0  0.343 0.5488 0.227  0.213 0.5488 0.227
+quad white 0.213 0.5488 0.332  0.343 0.5488 0.332  0.343 0.5488 0.5592  0.213 0.5488 0.5592
+quad white 0.343 0.5488 0  0.556 0.5488 0  0.556 0.5488 0.227  0.343 0.5488 0.227
+quad white 0.343 0.5488 0.227  0.556 0.5488 0.227  0.556 0.5488 0.332  0.343 0.5488 0.332
+quad white 0.343 0.5488 0.332  0.556 0.5488 0.332  0.556 0.5488 0.5592  0.343 0.5488 0.5592
+quad back 0.5496 0 0.5592 0 2  0 0 0.5592 2 2  0 0.5488 0.5592 2 0  0.556 0.5488 0.5592 0 0
+quad green 0 0 0.5592  0 0 0  0 0.5488 0  0 0.5488 0.5592
+quad red 0.5528 0 0  0.5496 0 0.5592  0.556 0.5488 0.5592  0.556 0.5488 0
+quad copper 0.13 0.165 0.065  0.082 0.165 0.225  0.24 0.165 0.272  0.29 0.165 0.114
+quad copper 0.29 0 0.114  0.29 0.165 0.114  0.24 0.165 0.272  0.24 0 0.272
+quad ridged 0.13 0 0.065 0 1  0.13 0.165 0.065 0 0  0.29 0.165 0.114 1 0  0.29 0 0.114 1 1
+quad copper 0.082 0 0.225  0.082 0.165 0.225  0.13 0.165 0.065  0.13 0 0.065
+quad copper 0.24 0 0.272  0.24 0.165 0.272  0.082 0.165 0.225  0.082 0 0.225
+quad alloy 0.423 0.33 0.247 0 1  0.265 0.33 0.296 0 0  0.314 0.33 0.456 1 0  0.472 0.33 0.406 1 1
+quad alloy 0.423 0 0.247 0 1  0.423 0.33 0.247 0 0  0.472 0.33 0.406 1 0  0.472 0 0.406 1 1
+quad alloy 0.472 0 0.406 0 1  0.472 0.33 0.406 0 0  0.314 0.33 0.456 1 0  0.314 0 0.456 1 1
+quad alloy 0.314 0 0.456 0 1  0.314 0.33 0.456 0 0  0.265 0.33 0.296 1 0  0.265 0 0.296 1 1
+quad alloy 0.265 0 0.296 0 1  0.265 0.33 0.296 0 0  0.423 0.33 0.247 1 0  0.423 0 0.247 1 1
+quad light 0.343 0.5488 0.227 0 0  0.343 0.5488 0.332 1 0  0.213 0.5488 0.332 1 1  0.213 0.5488 0.227 0 1

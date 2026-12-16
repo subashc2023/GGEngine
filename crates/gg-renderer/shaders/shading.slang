@@ -301,7 +301,8 @@ struct Surface {
     float alpha2;
     float roughness;
     // What specular light is scaled by: 1, or 0 where the view shows diffuse light alone (a
-    // diffuse color of 0 shows specular alone).
+    // diffuse color of 0 shows specular alone), or where paths traced see a point from below its
+    // normal.
     float3 specular_weight;
     // Schlick's head-on color of the metal, or of a specular-glossiness material's specular, and
     // what its GGX takes of that Fresnel: how metallic the point is, times 1 more than

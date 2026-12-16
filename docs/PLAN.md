@@ -164,6 +164,10 @@ Each phase's milestones, and what each deferred, are in git history.
 - **The sky's reflections along each view's own lobe under TAA**: taps turned each frame, from the
   cube the sky is prefiltered from, held to the paths at glancing views and in a bright window's
   stretched reflection (2026-12-15)
+- **Textures and normal maps as Cycles renders them**: paths held pixel by pixel to Cycles in a
+  textured box: tiles, normal maps on Lambertian and metal faces, metallic and roughness from
+  maps, and a patterned emitter; GGX reflects nothing where a normal map turns the normal from
+  the view (2026-12-16)
 
 ## Open
 
@@ -327,7 +331,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Detail that falls to fit the GPU: a frame's caps sized by its memory budget, the farthest draws dropped first, and textures streamed without their largest mips. The caps are now the same on every GPU, and a world past its memory ends a shipped game | A game's world nears the memory of a GPU it targets |
 | Upscalers behind the render scale: DLSS, FSR, XeSS | A game's frame needs one |
 | Ray-traced GI and reflections over the path tracer's scene, where the GPU has ray queries (no macOS driver does) | A game's look needs them |
-| The tracer held to Cycles past Lambertian surfaces, metals and plastic's coat, a scene each: glass, textures and normal maps, spots' cones and lights' ranges, the sky | Traced views must stand for Blender's light past Lambertian surfaces, metals and plastic's coat |
+| The tracer held to Cycles past Lambertian surfaces, metals, plastic's coat and textures, a scene each: glass, spots' cones and lights' ranges, the sky | Traced views must stand for Blender's light past Lambertian surfaces, metals, plastic's coat and textures |
 
 ### Text, a game's UI and audio
 

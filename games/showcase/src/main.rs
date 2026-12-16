@@ -267,6 +267,9 @@
 //!   by its ceiling's light and the sun.
 //! - Plastic (`prefabs/cornell_box_plastic.prefab`): its blocks black plastic, the tall one glossy
 //!   and the short one rough, lit by its ceiling's light and the sun.
+//! - Textures (`prefabs/cornell_box_textured.prefab`): a tiled floor, a back wall of mapped facets,
+//!   a block whose metallic and roughness come from maps, a ridged copper face and a patterned
+//!   ceiling light, lit by it and the sun. Its textures are sampled at the nearest texel.
 //!
 //! # Sponza and Bistro
 //!

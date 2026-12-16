@@ -3342,6 +3342,7 @@ dependencies = [
  "bytemuck",
  "gg-api",
  "gg-engine",
+ "png",
 ]
 
 [[package]]
