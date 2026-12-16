@@ -446,8 +446,8 @@ impl MeshPass {
     /// Takes `uploads`' changes to meshes, textures and materials, and streams the queue, before
     /// the frame's passes.
     ///
-    /// - It writes materials and the scene's changes to their tables, and the coat's tables in the
-    ///   first frame.
+    /// - It writes materials and the scene's changes to their tables, and GGX's tables in the first
+    ///   frame.
     /// - Assets queue in order. Each frame copies parts, within the frame's budget.
     /// - An asset's buffers or image are made in its turn if memory has room ([`waits`],
     ///   [`room_for`]). Else it waits, warning once, while later ones go on. A mesh whose buffer
@@ -506,7 +506,7 @@ impl MeshPass {
         self.materials.address()
     }
 
-    /// The coat's tables' address, which the frame's data and the path tracer carry.
+    /// GGX's tables' address, which the frame's data and the path tracer carry.
     pub(crate) fn coat_address(&self) -> u64 {
         self.coat.address()
     }

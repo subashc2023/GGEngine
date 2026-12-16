@@ -1766,6 +1766,25 @@ mod tests {
         assert!(declared > 0, "no shader declares a ray query");
     }
 
+    /// No shader copies a constant array of more than 64 entries into a variable. slangc,
+    /// unoptimized, copies a `static const` array into a new variable at each read, and llvmpipe
+    /// took seconds to compile each lit pipeline that read GGX's albedo so. Such tables go in a
+    /// buffer, as ggx_albedo.slang's do.
+    #[test]
+    fn no_shader_copies_a_large_array() {
+        let mut read = 0;
+        for entry in std::fs::read_dir(env!("OUT_DIR")).expect("the build's SPIR-V") {
+            let path = entry.expect("an entry").path();
+            if path.extension().is_some_and(|extension| extension == "spv") {
+                let copied = spirv::copied_constant_arrays(&std::fs::read(&path).expect("SPIR-V"));
+                let large = copied.iter().any(|&length| length > 64);
+                assert!(!large, "{} copies arrays of {copied:?}", path.display());
+                read += 1;
+            }
+        }
+        assert!(read > 0, "no SPIR-V");
+    }
+
     #[test]
     fn a_shader_compiled_again_lists_its_files_and_replaces_itself() {
         let dir = Scratch::new("compiled-again");

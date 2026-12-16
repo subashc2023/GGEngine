@@ -404,7 +404,7 @@ fn walk_coated(coat: Coat, rho: f64, w: DVec3, random: &mut Random) -> Option<bo
 /// specular factor 1, from the tables they read.
 struct Shaders;
 
-/// Cycles' tables of GGX's albedo (shaders/ggx_albedo.slang), and the coat's (src/ggx_coat.rs).
+/// Cycles' tables of GGX's albedo, and the coat's (src/ggx_coat.rs).
 static TABLES: LazyLock<[Vec<f64>; 4]> = LazyLock::new(|| {
     let parse = |source: &str, name: &str, open: &str, close: &str| -> Vec<f64> {
         let table = &source[source.find(name).expect("the table")..];
@@ -416,11 +416,10 @@ static TABLES: LazyLock<[Vec<f64>; 4]> = LazyLock::new(|| {
             .map(|entry| entry.parse().expect("an entry"))
             .collect()
     };
-    let slang = include_str!("../shaders/ggx_albedo.slang");
     let coat = include_str!("../src/ggx_coat.rs");
     [
-        parse(slang, "GGX_E[", "{", "}"),
-        parse(slang, "GGX_E_AVG[", "{", "}"),
+        parse(coat, "GGX_E:", "= [", "];"),
+        parse(coat, "GGX_E_AVG:", "= [", "];"),
         parse(coat, "GGX_COAT:", "= [", "];"),
         parse(coat, "GGX_COAT_MEAN:", "= [", "];"),
     ]

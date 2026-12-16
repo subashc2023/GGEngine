@@ -266,9 +266,9 @@ struct Frame {
     // The depth of a point `z` radii toward the light from the center is `z * place.z + place.w`:
     // 0.5 and 0.5 for a map drawn afresh, between its sphere's sides.
     float4 shadow_places[CASCADES];
-    // The coat's tables, by which lit shading layers a dielectric's specular over its diffuse
-    // (dielectric.slang's `coat_albedo` and `coat_mean`): src/ggx_coat.rs's `GGX_COAT`, then its
-    // `GGX_COAT_MEAN`.
+    // GGX's tables, by which lit shading scales GGX as Multiscatter GGX does and layers a
+    // dielectric's specular over its diffuse: src/ggx_coat.rs's `GGX_E`, `GGX_E_AVG`, `GGX_COAT`
+    // and `GGX_COAT_MEAN`, as ggx_albedo.slang and dielectric.slang read them.
     float* coat;
     // The cube the sky's light above is prefiltered from, bindless, each level averaging the one
     // before, and its texels a side at its first level: what the taps of the sky's specular light

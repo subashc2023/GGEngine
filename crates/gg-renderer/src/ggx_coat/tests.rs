@@ -8,21 +8,11 @@ use std::sync::LazyLock;
 
 use gg_core::math::libm;
 
-use super::{COAT_SLICES, GGX_COAT, GGX_COAT_MEAN};
+use super::{COAT_SLICES, GGX_COAT, GGX_COAT_MEAN, GGX_E, GGX_E_AVG};
 
-/// Cycles' tables of GGX's albedo, `GGX_E` and `GGX_E_AVG`, as shaders/ggx_albedo.slang holds them.
+/// Cycles' tables of GGX's albedo, [`GGX_E`] and [`GGX_E_AVG`], in f64.
 static GGX_TABLES: LazyLock<[Vec<f64>; 2]> = LazyLock::new(|| {
-    let source = include_str!("../../shaders/ggx_albedo.slang");
-    ["GGX_E[", "GGX_E_AVG["].map(|name| {
-        let table = &source[source.find(name).expect("the table")..];
-        let entries = &table[table.find('{').expect("its entries") + 1..];
-        let entries = &entries[..entries.find('}').expect("their end")];
-        (entries.split(','))
-            .map(str::trim)
-            .filter(|entry| !entry.is_empty())
-            .map(|entry| entry.parse().expect("an entry"))
-            .collect()
-    })
+    [&GGX_E[..], &GGX_E_AVG[..]].map(|table| table.iter().copied().map(f64::from).collect())
 });
 
 /// `table`, of `rows` rows of 32 entries from `first`, at `x` across and `y` down, 0 to 1 each,

@@ -698,8 +698,7 @@ pub(crate) struct FrameData {
     /// Where each of `shadows`' cascades' boxes is in its map
     /// ([`Cascades::places`](crate::shadow::Cascades::places)).
     pub(crate) shadow_places: [Vec4; crate::shadow::CASCADES],
-    /// The address of the coat's tables
-    /// ([`CoatTables`](crate::ggx_coat::CoatTables)).
+    /// The address of GGX's tables ([`CoatTables`](crate::ggx_coat::CoatTables)).
     pub(crate) coat: u64,
     /// The sky's cube, each level averaging the one before, as the view's shading samples it, and
     /// its texels a side at its first level ([`SkyLit::radiance`](crate::sky::SkyLit::radiance)).

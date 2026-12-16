@@ -104,12 +104,12 @@ float fresnel_dielectric_mean(float eta) {
 }
 
 // What `dielectric`'s GGX scatters past its first scattering, over what it scatters once, seen at a
-// cosine of `mu`, of `roughness`: as ggx_albedo.slang's `scattered_again` has a metal's, with
-// Fresnel's mean that of `dielectric_fresnel`, which Cycles'
+// cosine of `mu`, of `roughness`, from GGX's tables `tables`: as ggx_albedo.slang's
+// `scattered_again` has a metal's, with Fresnel's mean that of `dielectric_fresnel`, which Cycles'
 // `bsdf_microfacet_setup_fresnel_generalized_schlick` remaps as it remaps Fresnel.
-float dielectric_again(Dielectric dielectric, float mu, float roughness) {
-    float albedo = ggx_albedo(mu, roughness);
-    float mean = ggx_mean_albedo(roughness);
+float dielectric_again(Dielectric dielectric, float mu, float roughness, float* tables) {
+    float albedo = ggx_albedo(mu, roughness, tables);
+    float mean = ggx_mean_albedo(roughness, tables);
     float real = fresnel_dielectric_mean(dielectric.eta);
     float s = saturate((real - dielectric.f0_real) / (1.0 - dielectric.f0_real));
     float fresnel = lerp(dielectric.f0, 1.0, s);
@@ -117,26 +117,12 @@ float dielectric_again(Dielectric dielectric, float mu, float roughness) {
     return tinted * ((1.0 - albedo) / albedo);
 }
 
-// How many slices of z the coat's tables hold, and where its means start in them: src/ggx_coat.rs's
-// `COAT_SLICES`, and its `GGX_COAT` then `GGX_COAT_MEAN`, as the tracer's tables hold them.
+// How many slices of z the coat's tables hold, and where they and their means start in the buffer
+// of GGX's tables, after ggx_albedo.slang's: src/ggx_coat.rs's `COAT_SLICES`, and its `GGX_COAT`
+// then `GGX_COAT_MEAN`, as `CoatTables` writes them.
 static const uint COAT_SLICES = 15;
-static const uint COAT_MEAN_FIRST = COAT_SLICES * 1024;
-
-// `table`'s `rows` rows of 32 entries from `first`, at `x` across and `y` down, 0 to 1 each, linear
-// between its entries: Cycles' `lookup_table_read_2D`.
-float read_table(float* table, uint first, uint rows, float x, float y) {
-    float down = saturate(y) * float(rows - 1);
-    uint row = min(uint(down), rows - 1);
-    uint next_row = min(row + 1, rows - 1);
-    float across = saturate(x) * 31.0;
-    uint column = min(uint(across), 31);
-    uint next_column = min(column + 1, 31);
-    float t = across - float(column);
-    float low = lerp(table[first + row * 32 + column], table[first + row * 32 + next_column], t);
-    float high = lerp(table[first + next_row * 32 + column],
-                      table[first + next_row * 32 + next_column], t);
-    return lerp(low, high, down - float(row));
-}
+static const uint COAT_FIRST = GGX_TABLES_END;
+static const uint COAT_MEAN_FIRST = COAT_FIRST + COAT_SLICES * 1024;
 
 // The coat's slice of z for IOR `eta`, kept to its tables' last: the slice below, and the fraction
 // of the way to the next.
@@ -157,8 +143,9 @@ float coat_albedo(Dielectric dielectric, float again, float mu, float roughness,
     uint slice;
     float t = coat_slice(dielectric.eta, slice);
     float y = sqrt(saturate(mu));
-    float low = read_table(coat, slice * 1024, 32, roughness, y);
-    float high = read_table(coat, min(slice + 1, COAT_SLICES - 1) * 1024, 32, roughness, y);
+    float low = read_table(coat, COAT_FIRST + slice * 1024, 32, roughness, y);
+    uint next = min(slice + 1, COAT_SLICES - 1);
+    float high = read_table(coat, COAT_FIRST + next * 1024, 32, roughness, y);
     return (1.0 + again) * lerp(low, high, t);
 }
 
@@ -169,7 +156,7 @@ float coat_albedo_at(Dielectric dielectric, float mu, float roughness, float* co
     if (dielectric.eta == 1.0) {
         return 0.0;
     }
-    float again = dielectric_again(dielectric, mu, roughness);
+    float again = dielectric_again(dielectric, mu, roughness, coat);
     return coat_albedo(dielectric, again, mu, roughness, coat);
 }
 

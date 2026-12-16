@@ -44,6 +44,8 @@ const OP_TYPE_RUNTIME_ARRAY: u32 = 29;
 const OP_TYPE_STRUCT: u32 = 30;
 const OP_TYPE_POINTER: u32 = 32;
 const OP_CONSTANT: u32 = 43;
+#[cfg(test)]
+const OP_CONSTANT_COMPOSITE: u32 = 44;
 const OP_CONSTANT_NULL: u32 = 46;
 const OP_SPEC_CONSTANT: u32 = 50;
 const OP_SPEC_CONSTANT_OP: u32 = 52;
@@ -679,6 +681,40 @@ pub(super) fn ray_queries(spirv: &[u8]) -> (usize, usize) {
         }
     }
     (declared, passed)
+}
+
+/// The lengths of the constant arrays `spirv` copies into variables, by a store or as their
+/// initial values: a table made again by each function, or each read, that holds it.
+#[cfg(test)]
+pub(super) fn copied_constant_arrays(spirv: &[u8]) -> Vec<u32> {
+    let words = words(spirv).expect("SPIR-V");
+    let (mut constants, mut lengths, mut arrays) = (HashMap::new(), HashMap::new(), HashMap::new());
+    let mut copied = Vec::new();
+    // Types and constants come before what uses them, as SPIR-V's layout has them.
+    for instruction in instructions(&words) {
+        match instruction.expect("an instruction that can be read") {
+            (_, OP_CONSTANT, &[_, id, value, ..]) => {
+                constants.insert(id, value);
+            }
+            (_, OP_TYPE_ARRAY, &[id, _, length]) => {
+                if let Some(&length) = constants.get(&length) {
+                    lengths.insert(id, length);
+                }
+            }
+            (_, OP_CONSTANT_COMPOSITE, &[ty, id, ..]) => {
+                if let Some(&length) = lengths.get(&ty) {
+                    arrays.insert(id, length);
+                }
+            }
+            (_, OP_STORE, &[_, object, ..]) | (_, OP_VARIABLE, &[_, _, _, object]) => {
+                if let Some(&length) = arrays.get(&object) {
+                    copied.push(length);
+                }
+            }
+            _ => {}
+        }
+    }
+    copied
 }
 
 #[cfg(test)]

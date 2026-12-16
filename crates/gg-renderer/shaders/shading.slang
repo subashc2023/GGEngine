@@ -993,8 +993,8 @@ float3 diffuse_of(Material material, float3 base, float4 surface, float3 f0) {
 }
 
 // What the lights shade at `world` of a point of `material` seen from `view`, with `lit`'s
-// arguments (`base`, its color's RGB), the coat's tables `coat`; `metallic`: how metallic it is, 0
-// for specular-glossiness.
+// arguments (`base`, its color's RGB), GGX's tables `coat` (`Frame::coat`); `metallic`: how
+// metallic it is, 0 for specular-glossiness.
 Surface surface_of(Material material, float3 world, float3 view, float3 interpolated,
                    float4 tangent, bool front, float3 base, float4 surface, float roughness,
                    float2 mapped, float* coat, out float metallic) {
@@ -1024,12 +1024,13 @@ Surface surface_of(Material material, float3 world, float3 view, float3 interpol
     }
     out.metal = base;
     float3 again = metallic > 0.0
-        ? metallic * scattered_again(base, out.n_dot_v, roughness)
+        ? metallic * scattered_again(base, out.n_dot_v, roughness, coat)
         : float3(0.0);
     out.metal_weight = metallic + again;
     Dielectric dielectric = dielectric_of(material.specular_factor);
     bool reflecting = dielectric.eta != 1.0;
-    float coat_again = reflecting ? dielectric_again(dielectric, out.n_dot_v, roughness) : 0.0;
+    float coat_again =
+        reflecting ? dielectric_again(dielectric, out.n_dot_v, roughness, coat) : 0.0;
     out.dielectric = dielectric;
     out.dielectric_weight = reflecting ? (1.0 - metallic) * (1.0 + coat_again) : 0.0;
     out.coat = coat_albedo(dielectric, coat_again, out.n_dot_v, roughness, coat);

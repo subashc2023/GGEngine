@@ -146,8 +146,7 @@ struct TracePush {
     // The sky's distribution, which `sky_main` makes: `SKY_TEXELS` + 1 sums, each of the texels'
     // weights before it, the last their total. A total of 0 draws none.
     float* sky;
-    // The coat's tables (dielectric.slang's `coat_albedo` and `coat_mean`): src/ggx_coat.rs's
-    // `GGX_COAT`, then its `GGX_COAT_MEAN`, as written once.
+    // GGX's tables, as `Frame::coat` in mesh.slang, written once.
     float* coat;
     // How many emitters there are: 0 for none, or where `tree` holds too few rows for them.
     uint emitter_count;

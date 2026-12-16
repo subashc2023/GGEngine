@@ -12123,13 +12123,13 @@ fn scattered_again(f0: DVec3, mu: f64, roughness: f64) -> DVec3 {
     tinted * ((1.0 - albedo) / albedo)
 }
 
-/// Cycles' tables of GGX's albedo, `GGX_E` and `GGX_E_AVG`, as shaders/ggx_albedo.slang holds them.
+/// Cycles' tables of GGX's albedo, `GGX_E` and `GGX_E_AVG`, as src/ggx_coat.rs holds them.
 static GGX_TABLES: std::sync::LazyLock<[Vec<f64>; 2]> = std::sync::LazyLock::new(|| {
-    let source = include_str!("../shaders/ggx_albedo.slang");
-    ["GGX_E[", "GGX_E_AVG["].map(|name| {
+    let source = include_str!("../src/ggx_coat.rs");
+    ["GGX_E:", "GGX_E_AVG:"].map(|name| {
         let table = &source[source.find(name).expect("the table")..];
-        let entries = &table[table.find('{').expect("its entries") + 1..];
-        let entries = &entries[..entries.find('}').expect("their end")];
+        let entries = &table[table.find("= [").expect("its entries") + 3..];
+        let entries = &entries[..entries.find("];").expect("their end")];
         (entries.split(','))
             .map(str::trim)
             .filter(|entry| !entry.is_empty())

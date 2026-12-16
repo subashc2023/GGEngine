@@ -64,7 +64,8 @@ pub(crate) struct MeshPass {
     streaming: VecDeque<Item>,
     /// The materials models' draws index.
     materials: MaterialTable,
-    /// The coat's tables, by which lit shading layers a dielectric's specular over its diffuse.
+    /// GGX's tables, by which lit shading scales GGX and layers a dielectric's specular over its
+    /// diffuse.
     coat: CoatTables,
     /// The most bytes a frame copies ([`Settings::upload_budget`](crate::Settings::upload_budget)),
     /// except for the smallest whole part.
