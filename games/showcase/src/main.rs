@@ -10,7 +10,8 @@
 //! A scene that shows several features, or one in several ways, has views: a camera for each,
 //! with a [`View`] and the Environment it shows with. A bar along the bottom picks among them
 //! (`ui/views.ui`), as do keys 1 to 9 and 0, V and a pad's Select ([`Command::View`]). Each part a
-//! view looks at stands far from the others, out of its frame.
+//! view looks at stands far from the others, out of its frame. Parts that would light each other
+//! wherever they stood share one place instead, each its view's [`Scenery`].
 //!
 //! Play starts in `welcome.ron`, the backdrop behind the title and menus, so it holds no text. The
 //! engine's mark, `models/mark.gltf`, stands at night on a wet floor, `models/wet_floor.glb`. The
@@ -245,6 +246,28 @@
 //!   paths round the walls (`Walker`), tinted by what it does: orange mines, green eats, blue
 //!   sleeps and grey waits.
 //!
+//! # Paths traced
+//!
+//! `cornell_box.ron` holds the Cornell boxes that gg-renderer's paths are held to, pixel by pixel,
+//! against Cycles' renders. The editor's Render traces each as Cycles renders it.
+//!
+//! - It has a view of each box, all through the same camera. A view's box is a prefab, its
+//!   [`Scenery`], which takes the last view's place: each box's lights would light the others'.
+//! - Each box's file in gg-renderer's `tests/references` gives its model, which a test writes
+//!   (`models/cornell_box*.glb`), and its camera and lights.
+//! - The scene is exposed at 1 under no sky, tonemapped by AgX, as Blender shows Cycles' render.
+//!
+//! Its views:
+//!
+//! - Ceiling light (`prefabs/cornell_box.prefab`): lit only by the light in its ceiling, an
+//!   emitter. Only paths traced light by an emitter, so the raster shows the box dark.
+//! - Lamps and sun (`prefabs/cornell_box_lights.prefab`): its ceiling closed, lit by three point
+//!   lights and the sun through its open front.
+//! - Silver and gold (`prefabs/cornell_box_metal.prefab`): its blocks rough silver and gold, lit
+//!   by its ceiling's light and the sun.
+//! - Plastic (`prefabs/cornell_box_plastic.prefab`): its blocks black plastic, the tall one glossy
+//!   and the short one rough, lit by its ceiling's light and the sun.
+//!
 //! # Sponza and Bistro
 //!
 //! These need `cargo gg fetch` first.
@@ -290,9 +313,9 @@ use gg_engine::prelude::*;
 use gg_engine::{Cell, CursorGrab, FrontEnd, Grab, Look, MeshDraw, Music};
 use gg_engine::{Data, GameMod, Grant, Mods};
 
-#[cfg(doc)]
-use components::Plasma;
 use components::{Hud, Jukebox, NavmeshLines, Themes, Tone, View, register, shown};
+#[cfg(doc)]
+use components::{Plasma, Scenery};
 use systems::apply;
 use ui::{draw_hud, drive_dialogue, drive_hud, drive_themes, drive_views, on_button, said};
 
@@ -367,8 +390,8 @@ enum Command {
     SwapTheme,
     /// Replaces the world's entities with the scene at `path`, from the game's directory.
     Scene { path: String },
-    /// Makes the camera of the [`View`] of `order` primary, and the other views' not. Nothing
-    /// changes if no view has it.
+    /// Makes the camera of the [`View`] of `order` primary, and the other views' not, and puts its
+    /// [`Scenery`] in place of theirs. Nothing changes if no view has it.
     View { order: u32 },
 }
 

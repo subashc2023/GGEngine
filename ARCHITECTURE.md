@@ -3238,6 +3238,8 @@ with.
     ([`cycles_reference.py`](tools/blender/cycles_reference.py)). It sets Cycles to a plain path
     tracer: no clamping, glossy filter, light threshold, adaptive sampling or denoising, and a box
     filter a pixel wide.
+  - The showcase shows each box as a view of one scene, for the editor's Render to trace
+    ([its doc](games/showcase/src/main.rs)). Its tests write each box's model from the same file.
   - Each pixel is held to Cycles within 6 of their standard errors, each 8-pixel square within 5,
     and the image within 4: at 1,024 paths a pixel, a bias of 0.25% of the light fails.
   - A pixel's error is the larger of its own and its neighbors' mean. A pixel whose paths missed

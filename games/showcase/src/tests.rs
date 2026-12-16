@@ -14,6 +14,8 @@ use super::*;
 use crate::components::{Burster, Chime, Plasma, StateLabel, Themes};
 use crate::systems::RING;
 
+mod cornell;
+
 /// The game's project's directory.
 fn dir() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -169,7 +171,7 @@ fn fetched_files_stay_out_of_the_repository() {
 #[test]
 fn every_scene_loads_and_saves_as_it_is() {
     let scenes = scenes();
-    assert_eq!(scenes.len(), 42, "{scenes:?}");
+    assert_eq!(scenes.len(), 43, "{scenes:?}");
     let unfetched = unfetched();
     // One context serves every scene, and each scene loads into an empty world. A scene finds what
     // it names, by ID or path, whether or not an earlier scene loaded it. The prefabs' own tests
@@ -334,6 +336,10 @@ fn every_prefab_loads_and_saves_as_it_is() {
         "foe",
         "stone_pile",
         "wood_pile",
+        "cornell_box",
+        "cornell_box_lights",
+        "cornell_box_metal",
+        "cornell_box_plastic",
     ]
     .map(str::to_owned);
     let names = names.into_iter().chain(buildings.map(str::to_owned));

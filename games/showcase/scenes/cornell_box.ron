@@ -1,0 +1,132 @@
+(
+    entities: {
+        "1a680158f9a6618a": (
+            Camera: (
+                projection: Perspective(
+                    fov: 0.6860488,
+                    near: 0.01,
+                ),
+                primary: false,
+            ),
+            Name: ("Lamps and sun"),
+            Scenery: (
+                prefab: Some("5ca39739f391c459"),
+            ),
+            Transform: (
+                translation: (0.278, 0.273, -0.8),
+                rotation: (0.0, 1.0, 0.0, 0.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+            View: (
+                order: 2,
+                caption: "Its ceiling closed, lit by three lamps and the sun.",
+            ),
+        ),
+        "61fe23cb3bf7c18c": (
+            Camera: (
+                projection: Perspective(
+                    fov: 0.6860488,
+                    near: 0.01,
+                ),
+                primary: false,
+            ),
+            Name: ("Plastic"),
+            Scenery: (
+                prefab: Some("91034004df1e0d8f"),
+            ),
+            Transform: (
+                translation: (0.278, 0.273, -0.8),
+                rotation: (0.0, 1.0, 0.0, 0.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+            View: (
+                order: 4,
+                caption: "Glossy and rough plastic under the ceiling light and the sun.",
+            ),
+        ),
+        "929329bdb0a3448a": (
+            Camera: (
+                projection: Perspective(
+                    fov: 0.6860488,
+                    near: 0.01,
+                ),
+                primary: true,
+            ),
+            Name: ("Ceiling light"),
+            Scenery: (
+                prefab: Some("efcb3c3d99170cce"),
+            ),
+            Transform: (
+                translation: (0.278, 0.273, -0.8),
+                rotation: (0.0, 1.0, 0.0, 0.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+            View: (
+                order: 1,
+                caption: "The Cornell box, lit by the light in its ceiling.",
+            ),
+        ),
+        "bba53946bafe7181": (
+            Camera: (
+                projection: Perspective(
+                    fov: 0.6860488,
+                    near: 0.01,
+                ),
+                primary: false,
+            ),
+            Name: ("Silver and gold"),
+            Scenery: (
+                prefab: Some("1e95b6122f9af9b9"),
+            ),
+            Transform: (
+                translation: (0.278, 0.273, -0.8),
+                rotation: (0.0, 1.0, 0.0, 0.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+            View: (
+                order: 3,
+                caption: "Rough silver and gold blocks under the ceiling light and the sun.",
+            ),
+        ),
+        "e53fa78a8cca8d3e": (
+            Environment: (
+                exposure: -0.2630344,
+                auto_exposure: None,
+                tonemapper: Agx,
+                antialiasing: Taa,
+                sky: ClearColor,
+                sky_luminance: 30000.0,
+                sky_rotation: 0.0,
+                bloom: 0.0,
+                color_grading: (
+                    temperature: 0.0,
+                    tint: 0.0,
+                    contrast: 1.0,
+                    saturation: 1.0,
+                    slope: (1.0, 1.0, 1.0),
+                    offset: (0.0, 0.0, 0.0),
+                    power: (1.0, 1.0, 1.0),
+                ),
+                ambient_occlusion: None,
+                fog: None,
+                reflections: None,
+                depth_of_field: None,
+                motion_blur: None,
+                lens: (
+                    vignette: 0.0,
+                    chromatic_aberration: 0.0,
+                    grain: 0.0,
+                ),
+            ),
+            Name: ("Environment"),
+        ),
+        "f9cae25072bbdcf4": (
+            PrefabRoot: ("efcb3c3d99170cce"),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+    },
+)

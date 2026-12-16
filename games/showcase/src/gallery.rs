@@ -66,6 +66,12 @@ const GROUPS: [Group; 7] = [
                 "16 Bistro scenes with every lamp lit.",
                 &[],
             ),
+            (
+                "cornell_box",
+                "Cornell box",
+                "Four Cornell boxes, as Blender's Cycles renders them.",
+                &[],
+            ),
         ],
     ),
     (

@@ -1,0 +1,32 @@
+(
+    entities: {
+        "4704efc2a7913c8d": (
+            Light: (
+                kind: Directional,
+                color: (0.90909094, 0.90909094, 1.0),
+                intensity: 0.55,
+                range: None,
+                inner_cone: 0.0,
+                outer_cone: 0.7853982,
+                shadows: true,
+                shadow_distance: 3.0,
+            ),
+            Name: ("Sun"),
+            Parent: ("b3e538eaef2b8867"),
+            Transform: (
+                translation: (0.278, 0.6, -0.4),
+                rotation: (-0.8161027, -0.4896616, 0.0, 0.3069331),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "b3e538eaef2b8867": (
+            ModelRoot: ("bd308cfc3831aa19"),
+            Name: ("Cornell box"),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+    },
+)

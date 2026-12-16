@@ -1,0 +1,13 @@
+(
+    entities: {
+        "d9dce2bd52db7fa2": (
+            ModelRoot: ("ffdf984eeafbf6fd"),
+            Name: ("Cornell box"),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+    },
+)

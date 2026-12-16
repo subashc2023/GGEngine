@@ -148,6 +148,9 @@ Each phase's milestones, and what each deferred, are in git history.
 - **Rough metals as Cycles renders them**: a metal's light scattered more than once, as Cycles'
   Multiscatter GGX adds it from its own tables, held to Cycles in a box of rough silver and gold
   (2026-12-15)
+- **The Cornell boxes in the showcase**: one scene with a view of each box the paths are held to,
+  for the editor's Render; a view swaps its box in as a prefab, its model written from the test's
+  file (2026-12-15)
 - **Dielectrics as a coat over their base**: the Principled BSDF's specular, held to Cycles in a box
   of black plastic, over a Lambertian base, the light between them summed in closed form and held
   to Heitz et al.'s walk on the coat's microsurface, simulated in f64 (2026-12-15)

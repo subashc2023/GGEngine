@@ -5,12 +5,12 @@ use std::fmt::Write as _;
 use gg_engine::prelude::*;
 use gg_engine::{
     AnimationStates, Curve, Data, Ease, EntityId, Job, Joint3D, MeshDraw, ParamValue,
-    ParticleEmitter, Pipe, PipeNetwork, SoundOptions, Text, TileMap, Tween, Walker, Worker,
-    step_belts, step_colony, step_fields, step_machines, step_networks, turn_looks,
+    ParticleEmitter, Pipe, PipeNetwork, Prefab, PrefabRoot, SoundOptions, Text, TileMap, Tween,
+    Walker, Worker, step_belts, step_colony, step_fields, step_machines, step_networks, turn_looks,
 };
 
 use crate::components::{
-    Burster, Chime, Hud, Launch, Plasma, Quarry, StateLabel, Tether, Themes, View,
+    Burster, Chime, Hud, Launch, Plasma, Quarry, Scenery, StateLabel, Tether, Themes, View,
 };
 use crate::{Command, Play, Waves};
 
@@ -60,8 +60,36 @@ pub(crate) fn apply(world: &mut World, command: &Command) {
                 for (camera, view) in world.query_mut::<(&mut Camera, &View)>() {
                     camera.primary = view.order == order;
                 }
+                stage(world, order);
             }
         }
+    }
+}
+
+/// Puts the [`Scenery`] of the view of `order` in place of the other views': takes their
+/// instances away, then spawns its own at the identity unless the world holds one. Nothing changes
+/// for a view without scenery.
+fn stage(world: &mut World, order: u32) {
+    let sceneries: Vec<(u32, Prefab)> = (world.query::<(&View, &Scenery)>())
+        .filter_map(|(view, scenery)| Some((view.order, scenery.prefab?)))
+        .collect();
+    let Some(&(_, shown)) = sceneries.iter().find(|&&(of, _)| of == order) else {
+        return;
+    };
+    let others: Vec<Entity> = (world.query::<(Entity, &PrefabRoot)>())
+        .filter(|&(_, root)| root.0 != shown && sceneries.iter().any(|&(_, of)| of == root.0))
+        .map(|(entity, _)| entity)
+        .collect();
+    for entity in others {
+        // An instance inside another's goes with the outer one.
+        if world.contains(entity) {
+            world.despawn(entity).expect("alive");
+        }
+    }
+    if !world.query::<&PrefabRoot>().any(|root| root.0 == shown)
+        && let Err(error) = shown.spawn(world, Transform::IDENTITY)
+    {
+        warn!(code = error.code().as_str(), "{error:#}");
     }
 }
 

@@ -24,6 +24,9 @@ gg art run tools/blender/cycles_reference.py --args \
 - `GG_CORNELL_PATHS=65536` checks to 0.04% of the light, in about 100 s there.
 - The test writes its light, and each pixel's difference over the errors, in
   `target/tmp/cornell_box` and `target/tmp/cornell_box_lights`.
+- The showcase's `cornell_box.ron` shows each box as a view, for the editor's Render to trace.
+  After a box's file changes, `GG_UPDATE_REFERENCES=1 cargo test -p showcase cornell` writes its
+  model again. A new box needs a prefab of its model and lights, and a view showing it.
 
 ## Holding the raster's lights to Cycles
 

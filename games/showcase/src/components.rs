@@ -1,10 +1,10 @@
 //! The showcase's components, which its scenes give entities.
 
-use gg_engine::Look;
 use gg_engine::ecs::Writable;
 use gg_engine::prelude::*;
 #[cfg(doc)]
 use gg_engine::{AnimationStates, Joint3D, ParticleEmitter, Text};
+use gg_engine::{Look, Prefab};
 
 /// A sound of the showcase's, which a [`Chime`] rings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
@@ -181,6 +181,19 @@ pub(crate) struct View {
     pub(crate) caption: String,
 }
 
+/// Makes a [`View`]'s camera show a prefab of its own: while the view sees through it, the world
+/// holds the prefab's instance in place of the other views' scenery.
+///
+/// A pick of the view ([`Command::View`](crate::Command::View)) takes the other views' scenery's
+/// instances away, then spawns this one's at the identity unless the world holds one. So views
+/// whose parts would light each other wherever they stood, as suns do, share one place. The scene
+/// holds its primary view's instance.
+#[derive(Clone, Copy, Debug, PartialEq, Component)]
+pub(crate) struct Scenery {
+    /// What the view shows: none for nothing of its own.
+    pub(crate) prefab: Option<Prefab>,
+}
+
 /// `world`'s first `T` that applies now: one on an entity without a camera, or on the primary
 /// camera's. So a [`View`]'s own `T` applies only while the view sees through it.
 pub(crate) fn shown<T: Component>(world: &World) -> Option<&T> {
@@ -199,5 +212,14 @@ pub(crate) fn shown<T: Component>(world: &World) -> Option<&T> {
 /// one.
 pub(crate) fn register(world: &mut World) -> Result<(), Error> {
     world.register_all::<(Chime, Burster, Jukebox, Hud, Plasma, Look, NavmeshLines)>()?;
-    world.register_all::<(StateLabel, Tether, Launch, Dialogue, Themes, Quarry, View)>()
+    world.register_all::<(
+        StateLabel,
+        Tether,
+        Launch,
+        Dialogue,
+        Themes,
+        Quarry,
+        View,
+        Scenery,
+    )>()
 }
