@@ -3850,7 +3850,10 @@ fn closes(mut stream: &TcpStream, time: Duration) -> bool {
         .checked_sub(start.elapsed())
         .filter(|left| !left.is_zero())
     {
-        stream.set_read_timeout(Some(left)).expect("a timeout");
+        // macOS refuses to set options on a connection the other end reset.
+        if stream.set_read_timeout(Some(left)).is_err() {
+            return true;
+        }
         match stream.read(&mut bytes) {
             Ok(0) => return true,
             Ok(_) => {}
@@ -4088,6 +4091,8 @@ fn a_refused_joiner_reads_why_and_keeps_none_of_its_host_s_threads() {
         &net.data,
         9,
     );
+    // Before the host can reset the connection: macOS then refuses to set options.
+    joiner.set_read_timeout(Some(LOST)).expect("a timeout");
     sealer
         .write(&mut joiner, said.as_bytes())
         .expect("said hello");
@@ -4097,7 +4102,6 @@ fn a_refused_joiner_reads_why_and_keeps_none_of_its_host_s_threads() {
         host.turn();
         thread::sleep(Duration::from_millis(1));
     }
-    joiner.set_read_timeout(Some(LOST)).expect("a timeout");
     let mut reading = Opened::new(BufReader::new(&joiner), keys);
     let mut last = String::new();
     while let Ok(Some(line)) = read_line(&mut reading, MAX_LINE) {
@@ -4142,6 +4146,10 @@ fn a_joiner_that_says_hello_again_keeps_none_of_its_host_s_threads() {
         for _ in 0..queued >> 16 {
             host.net().send(line.clone());
         }
+        // Before the host can reset the connection: macOS then refuses to set options.
+        joiner
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("a timeout");
         sealer
             .write(&mut joiner, again.as_bytes())
             .expect("said hello again");
@@ -4155,9 +4163,6 @@ fn a_joiner_that_says_hello_again_keeps_none_of_its_host_s_threads() {
             host.turn();
             thread::sleep(Duration::from_millis(1));
         }
-        joiner
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .expect("a timeout");
         let mut bytes = vec![0; 1 << 16];
         let mut read = joiner.read(&mut bytes).unwrap_or(0);
         thread::sleep(Duration::from_secs(1));
