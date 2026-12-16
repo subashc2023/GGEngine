@@ -4,7 +4,7 @@
 //! - `cargo test --workspace --no-run` then builds every test binary. Worker threads run the
 //!   binaries across the CPU's cores, heaviest first, sharding gg-renderer's GPU tests four ways,
 //!   while the docs build and the doc-tests run.
-//! - gg-engine's clock-paced `net::` tests run alone once the pool and doc-tests end.
+//! - Tests that wait on the clock run alone once the pool and doc-tests end ([`ALONE`]).
 //! - `--tests` skips fmt, clippy and `cargo doc`; `--locked` passes `--locked` to cargo.
 //! - Each binary's output goes to a log in the target directory's `gg/gates`, named in its line. A
 //!   failing binary's failures also go to stderr, because CI's runners don't keep the logs.
@@ -35,6 +35,42 @@ pub(crate) struct Gates {
 
 /// How many shards `gg-renderer`'s `gpu` test binary splits into when GPU tests run.
 const GPU_SHARDS: usize = 4;
+
+/// Tests that run alone once the pool and doc-tests end, because they wait on the clock.
+///
+/// The pool's load can stall a process's work for most of a minute: on 2026-12-16, three of the
+/// client-driven runs on a 16-core Windows PC took 48 s to start, and a thumbnail drawn on a thread
+/// took over 10 s. gg-engine's `net::` tests are paced by the clock.
+const ALONE: &[Alone] = &[
+    Alone {
+        name: "editor bin gg-editor",
+        tests: Some((
+            "assets::tests::a_textures_cell_shows_its_thumbnail",
+            "thumbnail",
+        )),
+    },
+    Alone {
+        name: "gg-engine lib",
+        tests: Some(("net::", "net")),
+    },
+    Alone {
+        name: "gg-engine test embedded",
+        tests: None,
+    },
+    Alone {
+        name: "gg-engine test runs",
+        tests: None,
+    },
+];
+
+/// A test binary, or some of its tests, that runs alone.
+struct Alone {
+    /// The binary, named as [`Binary::name`].
+    name: &'static str,
+    /// The filter of the tests that run alone, and what their run's name adds to the binary's.
+    /// `None`: all of them.
+    tests: Option<(&'static str, &'static str)>,
+}
 
 /// The gates cargo runs one after another before the tests are built, as AGENTS.md lists them.
 const CHECKS: &[&[&str]] = &[
@@ -408,7 +444,6 @@ fn weight(binary: &Binary) -> u8 {
         "gg-engine test frames" => 1,
         "gg-engine lib" => 2,
         "gg-engine test ticks" => 3,
-        "gg-engine test runs" => 4,
         _ if binary.package == "showcase" => 5,
         "gg-sim lib" => 6,
         "gg-world lib" => 7,
@@ -453,24 +488,33 @@ fn binaries(
         .rsplit_once('#')
         .and_then(|(_, named)| named.split_once('@'))
         .map_or(package, |(name, _)| name.to_owned());
-    if package == "gg-engine" && kind == "lib" {
-        let rest = Binary {
-            exe: exe.clone(),
-            dir: dir.clone(),
-            package: package.clone(),
-            name: "gg-engine lib".to_owned(),
-            args: vec!["--skip".to_owned(), "net::".to_owned()],
-            envs: Vec::new(),
-        };
-        let net = Binary {
+    let name = match kind {
+        "lib" | "proc-macro" => format!("{package} lib"),
+        kind => format!("{package} {kind} {target_name}"),
+    };
+    let alone = ALONE.iter().find(|alone| alone.name == name);
+    if let Some(Alone { tests, .. }) = alone {
+        let whole = Binary {
             exe,
             dir,
             package,
-            name: "gg-engine lib net".to_owned(),
-            args: vec!["net::".to_owned()],
+            name,
+            args: Vec::new(),
             envs: Vec::new(),
         };
-        return vec![(rest, false), (net, true)];
+        let Some((tests, suffix)) = tests else {
+            return vec![(whole, true)];
+        };
+        let rest = Binary {
+            args: vec!["--skip".to_owned(), (*tests).to_owned()],
+            ..whole.clone()
+        };
+        let alone = Binary {
+            name: format!("{} {suffix}", whole.name),
+            args: vec![(*tests).to_owned()],
+            ..whole
+        };
+        return vec![(rest, false), (alone, true)];
     }
     if !skip_gpu && package == "gg-renderer" && kind == "test" && target_name == "gpu" {
         let envs = if lp_threads_set {
@@ -493,10 +537,6 @@ fn binaries(
             })
             .collect();
     }
-    let name = match kind {
-        "lib" | "proc-macro" => format!("{package} lib"),
-        kind => format!("{package} {kind} {target_name}"),
-    };
     vec![(
         Binary {
             exe,
@@ -976,15 +1016,17 @@ test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out
     }
 
     #[test]
-    fn heavy_binaries_start_first_and_net_waits_in_solo() {
+    fn heavy_binaries_start_first_and_clock_bound_tests_wait_in_solo() {
         let messages = vec![
             artifact("gg-core", "lib", "gg_core", true),
             artifact("cook", "lib", "cook", true),
+            artifact("editor", "bin", "gg-editor", true),
             artifact("gg-ui", "test", "ui", true),
             artifact("gg-world", "lib", "gg_world", true),
             artifact("gg-sim", "lib", "gg_sim", true),
             artifact("showcase", "bin", "gg-showcase", true),
             artifact("gg-engine", "test", "runs", true),
+            artifact("gg-engine", "test", "embedded", true),
             artifact("gg-engine", "test", "ticks", true),
             artifact("gg-engine", "lib", "gg_engine", true),
             artifact("gg-engine", "test", "frames", true),
@@ -1002,17 +1044,30 @@ test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out
                 "gg-engine test frames",
                 "gg-engine lib",
                 "gg-engine test ticks",
-                "gg-engine test runs",
                 "showcase bin gg-showcase",
                 "gg-sim lib",
                 "gg-world lib",
                 "gg-ui test ui",
                 "cook lib",
+                "editor bin gg-editor",
                 "gg-core lib",
             ]
         );
+        let editor = &parallel[12];
+        let thumbnail = "assets::tests::a_textures_cell_shows_its_thumbnail".to_owned();
+        assert_eq!(editor.args, ["--skip".to_owned(), thumbnail.clone()]);
         let solo_names: Vec<&str> = solo.iter().map(|b| b.name.as_str()).collect();
-        assert_eq!(solo_names, ["gg-engine lib net"]);
+        assert_eq!(
+            solo_names,
+            [
+                "editor bin gg-editor thumbnail",
+                "gg-engine lib net",
+                "gg-engine test embedded",
+                "gg-engine test runs",
+            ]
+        );
+        assert_eq!(solo[0].args, [thumbnail]);
+        assert!(solo[2].args.is_empty() && solo[3].args.is_empty());
     }
 
     #[test]

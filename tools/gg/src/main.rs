@@ -342,9 +342,10 @@ terminal, curl draws each download's progress on stderr.
                 details: "\
 Runs the gates AGENTS.md lists, in the engine's workspace: fmt and the four clippy runs one after
 another, cargo's output on stderr; then builds every test binary and runs them across the CPU's
-cores, sharding gg-renderer's GPU tests four ways, while the docs build and the doc-tests run, and
-runs gg-engine's `net::` tests alone after. Gives the same verdicts as the seven commands in about a
-third of the time (`gg.gates` outside the engine's workspace).
+cores, sharding gg-renderer's GPU tests four ways, while the docs build and the doc-tests run. Then
+it runs the tests that wait on the clock alone: gg-engine's `net::` tests and client-driven runs,
+and the editor's thumbnail test. Gives the same verdicts as the seven commands in about a third of
+the time (`gg.gates` outside the engine's workspace).
   --tests   Build and run the test binaries and doc-tests alone, without fmt, clippy or `cargo doc`
   --locked  Pass `--locked` to cargo
 Prints a line per gate, `gate` with `passed` and `seconds`; a line per test binary as it ends,
