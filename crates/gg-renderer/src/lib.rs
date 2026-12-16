@@ -717,8 +717,8 @@ impl Renderer {
         self.drawn
     }
 
-    /// The GPU time of the frame two before the last [`Renderer::render`] that rendered one, from
-    /// its first pass's start to its last pass's end.
+    /// The GPU time of the frame two before the last [`Renderer::render`] that rendered one, as
+    /// [`Frames::gpu_time`](gg_gpu::Frames::gpu_time) says.
     ///
     /// `None` before then, and when the graphics queue writes no timestamps. With gg-core's `tracy`
     /// feature, Tracy's GPU timeline shows each pass.

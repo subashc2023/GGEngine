@@ -52,8 +52,8 @@ pub(crate) struct Sample {
     pub(crate) wait: u64,
     /// The part of the render that copies the game's view to the client it's published to.
     pub(crate) publish: u64,
-    /// GPU time of the frame two before, from its first pass's start to its last pass's end.
-    /// It is 0 where none came back.
+    /// GPU time of the frame two before, as [`Renderer::gpu_time`](gg_renderer::Renderer::gpu_time)
+    /// says. It is 0 where none came back.
     pub(crate) gpu: u64,
     /// Instanced draws in the game's view.
     pub(crate) draws: u64,

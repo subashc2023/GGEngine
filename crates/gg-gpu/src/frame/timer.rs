@@ -1,8 +1,9 @@
 //! A frame's time on the GPU, from timestamps read back once the frame has finished.
 //!
-//! The frame's time runs from its first pass's start on either queue to its last pass's end. It
-//! goes to [`Frames::gpu_time`](crate::Frames::gpu_time). With gg-core's `tracy` feature, each
-//! pass's begin and end are timed too, and Tracy shows one GPU timeline per queue.
+//! Each queue's timer gives the span from the frame's first pass's start on it to its last pass's
+//! end. [`Frames::gpu_time`](crate::Frames::gpu_time) makes the frame's time of them. With
+//! gg-core's `tracy` feature, each pass's begin and end are timed too, and Tracy shows one GPU
+//! timeline per queue.
 //!
 //! Without the feature, a queue writes two timestamps a frame, not two a pass. On an M3 under
 //! KosmicKrisp at 1280×720, timestamps for each pass left the GPU idle 3.8 ms of the 16 Bistros'
@@ -110,6 +111,11 @@ impl Timer {
     /// and for a queue that writes no timestamps.
     pub(crate) fn span(&self) -> Option<(u64, u64)> {
         self.span
+    }
+
+    /// The bits of the queue's timestamps that count, `None` for a queue that writes none.
+    pub(crate) fn mask(&self) -> Option<u64> {
+        self.mask
     }
 
     /// Reads the timestamps slot `slot`'s last frame wrote, once that frame has finished.
@@ -325,6 +331,20 @@ impl Timer {
     }
 }
 
+/// The ticks a frame took on the GPU: from its `first` timestamp, or from `before` if that's later,
+/// to its `last`.
+///
+/// `before` is the end of the frame timed before it, which a compute-queue pass of this frame can
+/// begin beside: that time is the frame before's. `first` and `before` are in the bits `mask`
+/// keeps, and `last` is as many ticks after `first` as passed.
+pub(crate) fn frame_ticks(first: u64, last: u64, before: Option<u64>, mask: u64) -> u64 {
+    let ticks = last.saturating_sub(first);
+    // How far past `first` the frame before ended, counted past a wrap of the bits. An end before
+    // `first` wraps to past the frame's ticks.
+    let into = before.map_or(0, |end| end.wrapping_sub(first) & mask);
+    if into < ticks { ticks - into } else { ticks }
+}
+
 /// The number Tracy's timeline knows slot `slot`'s `query`th timestamp by.
 fn id(slot: usize, query: u32) -> u16 {
     (slot as u32 * MOST_TIMESTAMPS + query) as u16
@@ -360,4 +380,31 @@ fn read_clock(device: &Device) -> Result<u64> {
     // SAFETY: as above.
     unsafe { device.raw().destroy_query_pool(pool, None) };
     read.map(|()| timestamp)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A frame's time leaves out what ran before the frame before ended, past a wrap of the bits
+    /// too, and keeps the whole span where the frame before ended before it began.
+    #[test]
+    fn a_frame_takes_only_its_time_past_the_frame_before() {
+        let mask = u64::MAX >> (64 - 36);
+        // A first timestamp 10 ticks short of the wrap.
+        let wrapping = mask - 9;
+        // Each frame is 100 ticks long: its first timestamp, the frame before's end, its ticks.
+        let frames = [
+            ("none before", 1_000, None, 100),
+            ("ended before", 1_000, Some(990), 100),
+            ("ended 30 in", 1_000, Some(1_030), 70),
+            ("ended past the wrap", wrapping, Some(10), 80),
+            ("ended before the wrap", wrapping, Some(mask - 20), 100),
+            ("ended before, across it", 5, Some(mask - 5), 100),
+        ];
+        for (what, first, before, ticks) in frames {
+            let took = frame_ticks(first, first + 100, before, mask);
+            assert_eq!(took, ticks, "{what}");
+        }
+    }
 }

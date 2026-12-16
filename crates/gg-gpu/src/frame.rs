@@ -185,6 +185,10 @@ pub struct Frames {
     transients: Transients,
     /// The passes' timestamps on each queue, by [`Queue::index`].
     timers: [Timer; 2],
+    /// The GPU time of the last frame whose timestamps came back, as [`Frames::gpu_time`] says.
+    gpu_time: Option<Duration>,
+    /// The last timestamp of the last frame that was timed, in the bits that count.
+    timed_end: Option<u64>,
     /// The barriers before the pass being recorded, kept so frames don't allocate.
     barriers: Vec<vk::ImageMemoryBarrier2<'static>>,
     buffer_barriers: Vec<vk::BufferMemoryBarrier2<'static>>,
@@ -414,6 +418,8 @@ impl Frames {
             images: Vec::new(),
             transients: Transients::new(device),
             timers,
+            gpu_time: None,
+            timed_end: None,
             barriers: Vec::new(),
             buffer_barriers: Vec::new(),
             spare_targets: Vec::new(),
@@ -582,6 +588,7 @@ impl Frames {
         for timer in &mut self.timers {
             timer.finished(&self.device, slot, &mut clock)?;
         }
+        self.time_finished();
         let mut list: Vec<Target<'a>> = std::mem::take(&mut self.spare_targets);
         list.extend(targets);
         assert!(!list.is_empty(), "a frame renders into at least one target");
@@ -908,17 +915,29 @@ impl Frames {
 
     /// The GPU time of the last frame whose timestamps came back.
     ///
-    /// A frame's begin reads the timestamps of the frame two before it. The time runs from the
-    /// frame's first pass's beginning, on either queue, to its last pass's end, barrier and
-    /// semaphore waits included. `None` before then, after a frame of no passes, and for a GPU
-    /// whose graphics queue writes no timestamps.
+    /// A frame's begin reads the timestamps of the frame two before it. The time runs to the
+    /// frame's last pass's end, barrier and semaphore waits included. It runs from the frame's
+    /// first pass's beginning, on either queue, or from the end of the frame timed before it if
+    /// that's later. A compute-queue pass can begin beside the frame before's graphics passes, and
+    /// that time is the frame before's. `None` before then, after a frame of no passes, and for a
+    /// GPU whose graphics queue writes no timestamps.
     pub fn gpu_time(&self) -> Option<Duration> {
+        self.gpu_time
+    }
+
+    /// Takes [`Frames::gpu_time`] from the timers' spans, once they've read a frame's timestamps.
+    fn time_finished(&mut self) {
         let spans = self.timers.iter().filter_map(Timer::span);
-        let (first, last) = spans.reduce(|(a, b), (c, d)| (a.min(c), b.max(d)))?;
+        let Some((first, last)) = spans.reduce(|(a, b), (c, d)| (a.min(c), b.max(d))) else {
+            self.gpu_time = None;
+            return;
+        };
+        // Spans come only from a queue with a mask, and both queues' masks are the bits both count.
+        let mask = (self.timers.iter().find_map(Timer::mask)).expect("a timed queue's mask");
+        let ticks = timer::frame_ticks(first, last, self.timed_end, mask);
+        self.timed_end = Some(last & mask);
         let period = f64::from(self.device.limits().timestamp_period);
-        Some(Duration::from_nanos(
-            (last.saturating_sub(first) as f64 * period) as u64,
-        ))
+        self.gpu_time = Some(Duration::from_nanos((ticks as f64 * period) as u64));
     }
 
     /// The bytes of GPU memory the graphs' own images are in, as the last frame begun made or
