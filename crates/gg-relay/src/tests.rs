@@ -1044,9 +1044,20 @@ fn an_end_tries_each_of_a_relay_s_addresses_ipv4_first() {
 }
 
 /// Another relay can then take the port.
+///
+/// The port is below 32768, where no OS picks ports for sockets bound to port 0: Linux picks from
+/// 32768, Windows and macOS from 49152. At a dynamic port, another process's socket can take the
+/// port once it's free, as Windows hands those ports out in turn.
 #[test]
 fn a_relay_stopped_closes_its_connections_and_its_port() {
-    let relay = relay(most(16));
+    let relay = (0..PICKS)
+        .find_map(|_| {
+            let [low, high, ..] = random().expect("random numbers");
+            // 0x4000 to 0x7FFF: the low 14 bits pick one.
+            let port = 0x4000 | (u16::from_le_bytes([low, high]) & 0x3FFF);
+            serve(&format!("127.0.0.1:{port}"), most(16)).ok()
+        })
+        .expect("a relay below the dynamic ports");
     let at = relay.address();
     let mut hosting = Hosting::start(at, ROOM, None).expect("hosting");
     relay.stop();
